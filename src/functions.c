@@ -429,7 +429,23 @@ static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *ou
         *out = v;
         return true;
     }
-    if (v.type == VT_TEXT) return vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, call->args[i]->off);
+    if (v.type == VT_TEXT) {
+        /* A constant text argument, e.g. vec_distance_cosine(emb, '[…]'),
+         * is parsed once per statement, not once per row. Calls are left
+         * out: their cache holds their own result. */
+        Expr *arg = call->args[i];
+        bool cacheable = arg->konst && arg->kind != EX_FUNC;
+        if (cacheable && arg->cache_store.done) {
+            *out = arg->cache_store.v;
+            return true;
+        }
+        if (!vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, arg->off)) return false;
+        if (cacheable) {
+            arg->cache_store.v = *out;
+            arg->cache_store.done = true;
+        }
+        return true;
+    }
     db_error(ctx->err, "invalid_vector", call->args[i]->off, "%s(): argument %d is not a vector",
              call->name, i + 1);
     db_error_hint(ctx->err, "use vector('[...]') or a VECTOR column");

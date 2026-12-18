@@ -24,6 +24,9 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- Speed: a constant text vector argument (vec_distance_cosine(emb,
+  '[…]') without vector()) was parsed per row; now once per statement
+  (20 queries over 20k×384: 19.6 → 0.12 s). unittests/sql/vec_text_arg.sql.
 - WHERE indexed_col = constant: column index (colindex.c) = row positions
   sorted by the index's columns then rowid, built when wanted twice at
   one Table.version (table_touch at every row change), SQLite comparison
@@ -48,8 +51,6 @@ none (stage 7 complete as far as SPEC goes; see Next).
 - embed() for static models (potion), numpy reference min cosine 1.0.
 - Unicode tables + WordPiece tokenizer (tools/tokdiff.py: 0 diffs).
 - Models folder, JSON + safetensors readers, minidb_models.
-- Search speed: constant calls cached (5.19 → 0.076 s), avx2_f64
-  distance, top-k heap, no per-call aggregate check (→ 0.027 s).
 
 ## Next (at most 10)
 1. Lookups: ranges (BETWEEN, <, >, ORDER BY col LIMIT) via colindex;

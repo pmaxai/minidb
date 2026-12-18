@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id"], "rows": [[5], [3], [1]]}
+{"ok": true, "columns": ["id", "round(vec_distance_l2(e, '[0,0,1]'), 6)"], "rows": [[1, 1.414214], [2, 1.414214], [3, 1.732051], [4, 0.0], [5, null]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id", "vec_dims('[1,2,3,4]')", "vec_to_json('[1, 2]')"], "rows": [[1, 4, "[1,2]"], [2, 4, "[1,2]"]]}
+{"ok": true, "columns": ["(SELECT count(*) FROM d AS x WHERE vec_distance_l2(x.e, '[1,0,0]') <= vec_distance_l2(o.e, '[1,0,0]'))"], "rows": [[1], [4], [2], [4], [0]]}
+{"ok": false, "error": {"code": "vector_dimension_mismatch", "message": "vec_distance_cosine(): vectors have different dimensions (3 and 2)", "line": 11, "column": 27, "hint": "expected 3 dimensions, got 2"}}
+{"ok": false, "error": {"code": "invalid_vector", "message": "malformed vector: expected a JSON array of numbers", "line": 12, "column": 50, "hint": "write vectors like '[0.1, 0.2, 0.3]'"}}
+{"ok": true, "columns": ["id"], "rows": [[5], [1]]}
