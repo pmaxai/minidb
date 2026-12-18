@@ -257,6 +257,29 @@ static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
     return true;
 }
 
+/* Whether a one-table scan yields its rows in ORDER BY order: ascending
+ * terms (NULLs first) on plain columns that match the scan's index order
+ * (index columns, then rowid) or rowid order. An unnarrowed scan is
+ * switched to the order of an index on the first term when that makes it
+ * presorted. Ties then arrive in the order the collector keeps them. */
+static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
+                           EvalCtx *ctx) {
+    if (s->distinct || s->norder == 0 || sl->n != 1) return false;
+    int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (s->order[i].desc || s->order[i].nulls == 2 || !e || e->kind != EX_COLUMN || e->depth != 0) return false;
+        cols[i] = e->col;
+    }
+    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, s->norder)) {
+        sc->ix = NULL; /* back to a plain scan */
+        sc->ix_n = 0;
+        sc->ix_key = NULL;
+        sc->narrowed = false;
+    }
+    return scan_sorted_by(sc, cols, s->norder);
+}
+
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
@@ -265,10 +288,16 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
+    bool presorted = limit >= 0 && presorted_scan(s, sl, rcs, ref, &sc, ctx);
+    int64_t kept = 0;
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
-        if (ok && keep) ok = collect_row(&c);
+        if (ok && keep) {
+            ok = collect_row(&c);
+            /* rows arrive in ORDER BY order: the first offset + limit are the answer */
+            if (presorted && ++kept - offset >= limit) break;
+        }
     }
     if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);

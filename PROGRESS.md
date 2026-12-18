@@ -16,7 +16,7 @@ vec_index_query 0.120 s (30 q, recall 1.0, flat) | vec_filter50 0.039 s |
 vec_filter1 0.011 s | embed_query minilm 4 ms, potion <1 ms | embed_docs
 minilm 7.8 s, potion 0.009 s (200 texts) | open_query 0.019 s | open_embed
 0.077 s | load_rows 0.149 s | pk_lookup 10.2 s (0.014 s after rowid lookups) | index_lookup 9.1 s (0.040 s after column indexes) | range
-0.40 s | join3 timeout (>60 s) → 0.020 s with index joins | group_by 0.032 s | single_inserts
+0.40 s (0.04 s with index ranges + ORDER BY early stop) | join3 timeout (>60 s) → 0.020 s with index joins | group_by 0.032 s | single_inserts
 0.105 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
@@ -24,6 +24,10 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- ORDER BY … LIMIT on one table stops after offset+limit rows when the
+  scan already yields ORDER BY order (index columns then rowid, or rowid
+  order; an unnarrowed scan switches to an index on the first term);
+  quick range 0.45 → 0.04 s; ORDER BY probe (2203 statements) keys equal.
 - Range terms (BETWEEN, <, <=, >, >=, flipped) on the rowid / INTEGER
   PRIMARY KEY or an indexed column narrow one-table scans (colidx_range,
   colidx_rowid_span); rowid misses use the cached order check. quick
@@ -57,16 +61,13 @@ none (stage 7 complete as far as SPEC goes; see Next).
 - Generated columns (STORED/VIRTUAL, any expression), generated_column
   error, ADD/RENAME/DROP COLUMN as SQLite; embed() columns record model
   name (default written in) + fingerprint → model_changed on writes.
-- embed() for static models (potion), numpy reference min cosine 1.0.
 
 ## Next (at most 10)
 0. URGENT (score): full embed_docs_minilm = 2000 texts × ~46 ms ≈ 92 s >
    bench MEASURE_LIMIT 60 s → scores 0. Embed the rows of one INSERT on
    both cores (one text per thread; bert scratch per thread), fast
    erf/exp (17% of instructions), then int8 weights with AVX-512 VNNI.
-1. Lookups: ORDER BY col LIMIT k through the index order (stop after k;
-   range 0.45 s is mostly `val > a ORDER BY val, id LIMIT 10`);
-   UPDATE/DELETE (match_rows) do not use rowid/column indexes yet; IN
+1. Lookups: UPDATE/DELETE (match_rows) do not use rowid/column indexes yet; IN
    (list) lookups. INSERT OR REPLACE
    and explicit smaller rowids leave rows out of rowid order, so scans
    (group_concat without ORDER BY) differ from SQLite.

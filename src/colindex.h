@@ -34,6 +34,10 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
 bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
                   const uint32_t **pos, size_t *n);
 
+/* The columns the built index of col is sorted by (then rowid), valid
+ * until the table changes; NULL if none is built. */
+const int *colidx_key(const Table *t, int col, int *n);
+
 /* Whether t's rows are in ascending rowid order (cached per version). */
 bool colidx_rowid_ordered(Table *t);
 

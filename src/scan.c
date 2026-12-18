@@ -492,10 +492,40 @@ static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
         if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
         sc->next = from;
         sc->end = to;
-    } else if (!colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
+    } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
+        sc->ix_key = colidx_key(t, r.col, &sc->ix_nkey);
+    } else {
         return false;
     }
     sc->narrowed = true;
+    return true;
+}
+
+bool scan_index_order(Scan *sc, int col) {
+    if (sc->sl->n != 1 || sc->narrowed || col < 0) return false;
+    Table *t = sc->sl->src[0].t;
+    if (col == t->ipk || !colidx_range(t, col, NULL, false, NULL, false, &sc->ix, &sc->ix_n)) return false;
+    sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
+    sc->narrowed = true;
+    return true;
+}
+
+bool scan_sorted_by(Scan *sc, const int *cols, int n) {
+    if (sc->sl->n != 1 || n < 1) return false;
+    Table *t = sc->sl->src[0].t;
+    int nkey = 0;
+    const int *key = NULL;
+    if (sc->ix) {
+        if (!sc->ix_key) return false;
+        key = sc->ix_key;
+        nkey = sc->ix_nkey;
+    } else if (!colidx_rowid_ordered(t)) {
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        bool rowid = cols[i] == -1 || cols[i] == t->ipk;
+        if (i < nkey ? cols[i] != key[i] : (i > nkey || !rowid)) return false;
+    }
     return true;
 }
 
@@ -507,6 +537,7 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     if (!index_term(where, t, sc->ctx, &col, &key) || !colidx_equal(t, col, key, &pos, &n)) return false;
     sc->ix = pos;
     sc->ix_n = n;
+    sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->narrowed = true;
     return true;
 }

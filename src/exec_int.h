@@ -174,6 +174,8 @@ typedef struct Scan {
     bool narrowed;
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
+    const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
+    int ix_nkey;
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     bool started, done;
 } Scan;
@@ -192,6 +194,12 @@ void scan_narrow(Scan *sc, const Expr *where);
  * level's round (its keys read the earlier levels' current rows); next
  * row of the round, NULL at its end. */
 void access_plan_join(Scan *sc, const Expr *where);
+/* One table, not narrowed: visit the rows in the order of the index on
+ * col (for ORDER BY col … LIMIT). False if no index is usable. */
+bool scan_index_order(Scan *sc, int col);
+/* Whether a one-table scan yields rows in ascending order of these
+ * columns (rowid = -1) as far as they go. */
+bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
 const Row *access_level_next(Scan *sc, int k);
 

@@ -129,6 +129,17 @@ bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Valu
     return true;
 }
 
+const int *colidx_key(const Table *t, int col, int *n) {
+    for (int i = 0; i < t->ncolidx; i++) {
+        const ColIndex *ci = &t->colidx[i];
+        if (ci->col == col && ci->pos && ci->version == t->version) {
+            *n = ci->nkey;
+            return ci->key;
+        }
+    }
+    return NULL;
+}
+
 bool colidx_rowid_ordered(Table *t) {
     if (t->ord_known && t->ord_version == t->version) return t->ord;
     bool ord = true;
