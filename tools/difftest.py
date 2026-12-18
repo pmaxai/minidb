@@ -115,6 +115,15 @@ def query(rnd):
         f"SELECT b FROM t EXCEPT SELECT y FROM u",
         f"SELECT a, b FROM t INTERSECT SELECT x, y FROM u",
         f"SELECT s FROM (SELECT {expr(rnd)} AS s FROM t) WHERE s IS NOT NULL",
+        f"WITH w AS (SELECT a, b, {expr(rnd)} AS e FROM t{where}) SELECT e, count(*) FROM w GROUP BY e",
+        f"WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < {rnd.randint(0, 6)}) "
+        f"SELECT n, (SELECT count(*) FROM t WHERE a > n) FROM r",
+        f"SELECT CASE {expr(rnd)} WHEN {lit(rnd)} THEN {expr(rnd)} WHEN {lit(rnd)} THEN 'w2' ELSE {expr(rnd)} END FROM t",
+        f"SELECT t.a, count(u.x), group_concat(u.y) FROM t LEFT JOIN u ON t.a = u.x GROUP BY t.a",
+        f"SELECT {rnd.choice(['round', 'iif', 'replace', 'instr', 'nullif', 'ifnull'])}"
+        f"({expr(rnd)}, {expr(rnd)}{', ' + expr(rnd) if rnd.random() < 0.5 else ''}) FROM t",
+        f"SELECT total({col(rnd)}), avg({col(rnd)}), group_concat({col(rnd)}, '-') FROM t{where}",
+        f"SELECT a FROM t WHERE a IN (SELECT x FROM u WHERE x > {rnd.randint(-3, 3)}) OR b IN (SELECT y FROM u)",
     ])
     return sub, False
 
