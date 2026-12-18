@@ -571,7 +571,9 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
 }
 
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
-    if (aggregate_kind(e) != AGG_NONE) {
+    /* bind set fdef only for scalar calls, so the (string-comparing)
+     * aggregate check runs just for unbound expressions */
+    if (!e->fdef && aggregate_kind(e) != AGG_NONE) {
         db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()", e->name);
         db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
         return false;
