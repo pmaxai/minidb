@@ -1,0 +1,59 @@
+/* Method registry: see methods.h. */
+#include "methods.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "util.h"
+
+typedef struct MethodInfo {
+    const char *area;
+    const char *name;
+    const char *note;
+} MethodInfo;
+
+static const MethodInfo methods[] = {
+    {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
+    {"distance", "scalar_f64", "reference loop in 64-bit floats"},
+};
+#define NMETHODS (sizeof methods / sizeof *methods)
+
+const char *default_method(const char *area) {
+    char env[64];
+    snprintf(env, sizeof env, "MINIDB_%s", area);
+    for (char *c = env; *c; c++) *c = (char)(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
+    const char *v = getenv(env);
+    if (v && *v) return v;
+    for (size_t i = 0; i < NMETHODS; i++) {
+        if (strcmp(methods[i].area, area) == 0) return methods[i].name;
+    }
+    return "";
+}
+
+const char *method_find(const char *area, const char *name) {
+    for (size_t i = 0; i < NMETHODS; i++) {
+        if (strcmp(methods[i].area, area) == 0 &&
+            ascii_casecmp_n(methods[i].name, strlen(methods[i].name), name, strlen(name)) == 0) {
+            return methods[i].name;
+        }
+    }
+    return NULL;
+}
+
+Table *methods_table(void) {
+    Table *mt = table_new("minidb_methods");
+    table_add_column(mt, "area", "TEXT");
+    table_add_column(mt, "name", "TEXT");
+    table_add_column(mt, "is_default", "INTEGER");
+    table_add_column(mt, "note", "TEXT");
+    for (size_t i = 0; i < NMETHODS; i++) {
+        const MethodInfo *m = &methods[i];
+        Value vals[4] = {v_text(m->area, (uint32_t)strlen(m->area)),
+                         v_text(m->name, (uint32_t)strlen(m->name)),
+                         v_int(strcmp(default_method(m->area), m->name) == 0),
+                         v_text(m->note, (uint32_t)strlen(m->note))};
+        table_insert(mt, vals);
+    }
+    return mt;
+}

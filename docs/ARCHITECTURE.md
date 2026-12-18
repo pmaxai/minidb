@@ -24,7 +24,12 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `catalog` | in-memory tables (rows = one malloc block each), affinity rules, CAST |
 | `vector` | JSON ↔ vector, scalar f64 reference distances |
 | `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
-| `exec` | runs statements; owns `Db`; binding (names → column index, aliases), SELECT pipeline: scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit; `read_vectors()` |
+| `exec` | owns `Db`; runs statements (CREATE/DROP TABLE, INSERT) and dispatches the rest; `exec_int.h` is the executor-internal header |
+| `bind` | name binding: column refs → column index, rowid names, result aliases in WHERE/GROUP BY/HAVING |
+| `select` | SELECT pipeline: scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
+| `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
+| `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
+| `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
 | `output` | builds one JSON line per statement in a buffer; printed and flushed at statement end (errors replace partial results) |
 | `value` | `Value` type, text↔number, comparison order, real formatting (shortest round-trip, SQLite style) |
 | `error` | `DbError {code, message, hint, off}`; `off` → line/column via `text_position` |
@@ -47,8 +52,9 @@ Planned areas: `distance` (scalar, avx2, …), `vector_index` (flat, ivf,
 hnsw, …), `vector_store`, `embed` (model compute), `text_index` (fts),
 `executor`, `storage`.
 
-Now: the method table `methods[]` and `default_method(area)` live in
-exec.c (move to their own module when the first real interface comes).
+Now: the registry (`methods[]`, `default_method(area)`, `method_find`)
+lives in methods.c; areas get interface structs as their second method
+arrives.
 `vector_index`: only `flat` (keeps no data; searches are exact scans and
 the planner does not use indexes yet). `distance`: only `scalar_f64`
 (vector.c), not switchable yet.

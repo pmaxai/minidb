@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 18:20 CET
+Updated: 2026-12-18 18:52 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -10,13 +10,15 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 50/307 | stage5 144/43
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Refactor first: exec.c is 901 lines (over the 800 limit). Move SELECT
-(binding, collector, grouping, read_vectors, minidb_methods) to select.c and
-vector index code to vindex.c; results must stay 1662/2432. Then stage 4.
-Stages 1–3 are done, so later sessions without a named focus may rotate
-(build → speed → …); this session (build) started 2026-12-18 17:51.
+INSERT … SELECT (benchmarks load data with it), then stage 4: a source list
+in select.c/bind.c (aliases, joins). Stages 1–3 are done, so later sessions
+without a named focus may rotate (build → speed → …); this session (build)
+started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Refactor: exec.c (901 lines) split into exec.c (statements), bind.c,
+  select.c, tablefunc.c (read_vectors), vindex.c, methods.c (registry);
+  shared executor header exec_int.h. Results identical (1662/2432).
 - Stage 3 at 100%: CREATE VECTOR INDEX … METRIC … [USING] [WITH (…)],
   DROP INDEX, method "flat" (exact scan, keeps no data), minidb_methods,
   MINIDB_VECTOR_INDEX picks the default. Index is not used by the planner
@@ -50,18 +52,17 @@ Stages 1–3 are done, so later sessions without a named focus may rotate
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Split exec.c into exec.c / select.c / vindex.c (see Current task).
-2. INSERT … SELECT (benchmarks load data with it from read_vectors()).
-3. Stage 4: source list in select.c → table aliases, joins (INNER/LEFT/
+1. INSERT … SELECT (benchmarks load data with it from read_vectors()).
+2. Stage 4: source list in select.c → table aliases, joins (INNER/LEFT/
    CROSS/USING/comma), subqueries (scalar, IN, EXISTS, FROM, correlated),
    UNION/INTERSECT/EXCEPT, VALUES, WITH [RECURSIVE].
-4. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
+3. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
    ALTER TABLE, statement atomicity.
-5. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
+4. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
-6. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
+5. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
-7. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
+6. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
 
 ## Parked (tried 3 times)
 

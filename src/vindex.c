@@ -1,0 +1,102 @@
+/* Vector indexes: see exec_int.h. */
+#include "exec_int.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* A vector index. Only the "flat" method exists so far: it keeps no data
+ * and searches stay exact scans. */
+typedef struct VecIndex {
+    char *name;
+    char *table;
+    int col;
+    bool l2;            /* metric: l2 (true) or cosine (false) */
+    const char *method; /* static name from the method registry */
+} VecIndex;
+
+static void vindex_free(VecIndex *vi) {
+    free(vi->name);
+    free(vi->table);
+    free(vi);
+}
+
+void vindex_free_all(Db *db) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) vindex_free(he->value);
+    hm_free(&db->vindexes);
+}
+
+bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
+    if (hm_get(&db->vindexes, d->name, strlen(d->name), NULL)) {
+        return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
+    }
+    Table *t = catalog_find(&db->catalog, d->table);
+    if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    int col = table_find_column(t, d->column);
+    if (col < 0) {
+        db_error(err, "no_such_column", d->column_off, "no such column: %s", d->column);
+        column_list_hint(err, t);
+        return false;
+    }
+    if (t->cols[col].vec_dims <= 0) {
+        db_error(err, "syntax_error", d->column_off, "column %s is not a VECTOR column", d->column);
+        db_error_hint(err, "vector indexes need a column declared as VECTOR(n)");
+        return false;
+    }
+    bool l2 = ascii_casecmp_n(d->metric, strlen(d->metric), "l2", 2) == 0;
+    bool cos = ascii_casecmp_n(d->metric, strlen(d->metric), "cosine", 6) == 0;
+    if (!l2 && !cos) {
+        db_error(err, "syntax_error", d->metric_off, "unknown metric: %s", d->metric);
+        db_error_hint(err, "expected METRIC cosine or METRIC l2");
+        return false;
+    }
+    const char *want = d->method ? d->method : default_method("vector_index");
+    const char *method = method_find("vector_index", want);
+    if (!method) {
+        db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
+                 "no such vector_index method: %s", want);
+        db_error_hint(err, "methods for vector_index: flat");
+        return false;
+    }
+    VecIndex *vi = xcalloc(1, sizeof(VecIndex));
+    vi->name = xstrndup(d->name, strlen(d->name));
+    vi->table = xstrndup(t->name, strlen(t->name));
+    vi->col = col;
+    vi->l2 = l2;
+    vi->method = method;
+    hm_put(&db->vindexes, d->name, strlen(d->name), vi);
+    out_changes(out, 0);
+    return true;
+}
+
+bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
+    void *v = NULL;
+    if (!hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
+        if (d->if_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        return db_error(err, "no_such_index", d->name_off, "no such index: %s", d->name);
+    }
+    vindex_free(v);
+    out_changes(out, 0);
+    return true;
+}
+
+/* Drops the vector indexes of a table that is being dropped. */
+void drop_table_indexes(Db *db, const char *table) {
+    for (;;) {
+        size_t it = 0;
+        const HmEntry *he;
+        VecIndex *hit = NULL;
+        while (hm_next(&db->vindexes, &it, &he)) {
+            VecIndex *vi = he->value;
+            if (ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) hit = vi;
+        }
+        if (!hit) return;
+        hm_remove(&db->vindexes, hit->name, strlen(hit->name), NULL);
+        vindex_free(hit);
+    }
+}

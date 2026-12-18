@@ -1,0 +1,458 @@
+/* SELECT pipeline: see exec_int.h. */
+#include "exec_int.h"
+#include "aggregate.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *result_name(const ResultCol *rc, const Table *t) {
+    if (rc->alias) return rc->alias;
+    if (rc->e->kind == EX_COLUMN) {
+        /* the table's spelling of the name, as SQLite reports it */
+        if (t && rc->e->col >= 0) return t->cols[rc->e->col].name;
+        return rc->e->name;
+    }
+    return rc->text;
+}
+
+/* ---- buffered SELECT: DISTINCT and ORDER BY ---- */
+
+typedef struct SortRow {
+    Value *vals;
+    Value *keys;
+} SortRow;
+
+typedef struct SortSpec {
+    const OrderTerm *terms;
+    int n;
+} SortSpec;
+
+static int compare_keys(const SortSpec *sp, const Value *a, const Value *b) {
+    for (int i = 0; i < sp->n; i++) {
+        const OrderTerm *ot = &sp->terms[i];
+        bool an = a[i].type == VT_NULL, bn = b[i].type == VT_NULL;
+        int c;
+        if (an || bn) {
+            if (an && bn) continue;
+            bool nulls_first = ot->nulls ? ot->nulls == 1 : !ot->desc;
+            c = an ? -1 : 1;
+            if (!nulls_first) c = -c;
+            return c;
+        }
+        c = value_compare(a[i], b[i]);
+        if (c) return ot->desc ? -c : c;
+    }
+    return 0;
+}
+
+/* Stable merge sort (keeps insertion order for equal keys). */
+static void merge_sort(SortRow *v, SortRow *tmp, size_t n, const SortSpec *sp) {
+    if (n < 2) return;
+    size_t h = n / 2;
+    merge_sort(v, tmp, h, sp);
+    merge_sort(v + h, tmp, n - h, sp);
+    size_t i = 0, j = h, k = 0;
+    while (i < h && j < n) {
+        if (compare_keys(sp, v[j].keys, v[i].keys) < 0) tmp[k++] = v[j++];
+        else tmp[k++] = v[i++];
+    }
+    while (i < h) tmp[k++] = v[i++];
+    while (j < n) tmp[k++] = v[j++];
+    memcpy(v, tmp, n * sizeof(SortRow));
+}
+
+/* Serializes a row so that rows equal for DISTINCT give equal bytes. */
+static void distinct_key(StrBuf *sb, const Value *vals, int n) {
+    sb_clear(sb);
+    for (int i = 0; i < n; i++) {
+        Value v = vals[i];
+        if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
+            (double)(int64_t)v.u.r == v.u.r) {
+            v = v_int((int64_t)v.u.r);
+        }
+        char tag = "nirtbv"[v.type];
+        sb_putc(sb, tag);
+        switch (v.type) {
+        case VT_NULL: break;
+        case VT_INT: sb_append(sb, (const char *)&v.u.i, 8); break;
+        case VT_REAL: sb_append(sb, (const char *)&v.u.r, 8); break;
+        case VT_TEXT:
+        case VT_BLOB:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, v.u.s, v.n);
+            break;
+        case VT_VECTOR:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, (const char *)v.u.v, (size_t)v.n * sizeof(float));
+            break;
+        }
+    }
+}
+
+/* ORDER BY terms that are a column number or a result alias refer to a
+ * result column (index >= 0); others are evaluated on the source row. */
+static bool resolve_order(const Select *s, const Table *t, const ResultCol *rcs, int ncols,
+                          int *ref, DbError *err) {
+    for (int i = 0; i < s->norder; i++) {
+        Expr *e = s->order[i].e;
+        ref[i] = -1;
+        if (e->kind == EX_LITERAL && e->lit.type == VT_INT) {
+            if (e->lit.u.i < 1 || e->lit.u.i > ncols) {
+                return db_error(err, "syntax_error", e->off,
+                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1,
+                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", ncols);
+            }
+            ref[i] = (int)e->lit.u.i - 1;
+            continue;
+        }
+        if (e->kind == EX_COLUMN && !e->table) {
+            for (int c = 0; c < ncols; c++) {
+                const char *al = rcs[c].alias;
+                if (al && ascii_casecmp_n(al, strlen(al), e->name, strlen(e->name)) == 0) {
+                    ref[i] = c;
+                    break;
+                }
+            }
+            if (ref[i] >= 0) continue;
+        }
+        if (!bind_expr(e, t, err)) return false;
+    }
+    return true;
+}
+
+/* Collects result rows for DISTINCT / ORDER BY / grouped queries, then
+ * sorts and prints them. */
+typedef struct Collector {
+    Select *s;
+    ResultCol *rcs;
+    int ncols;
+    int *ref;
+    EvalCtx *ctx;
+    VEC(SortRow) rows;
+    HashMap seen;
+    StrBuf key;
+} Collector;
+
+static void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx) {
+    memset(c, 0, sizeof *c);
+    c->s = s;
+    c->rcs = rcs;
+    c->ncols = ncols;
+    c->ref = ref;
+    c->ctx = ctx;
+    hm_init(&c->seen, false);
+    sb_init(&c->key);
+}
+
+static void collector_free(Collector *c) {
+    vec_free(&c->rows);
+    hm_free(&c->seen);
+    sb_free(&c->key);
+}
+
+/* Evaluates the result columns and sort keys for the current row. */
+static bool collect_row(Collector *c) {
+    Arena *a = c->ctx->arena;
+    SortRow sr;
+    sr.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+    for (int i = 0; i < c->ncols; i++) {
+        if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
+    }
+    if (c->s->distinct) {
+        distinct_key(&c->key, sr.vals, c->ncols);
+        if (hm_get(&c->seen, c->key.buf, c->key.len, NULL)) return true;
+        hm_put(&c->seen, c->key.buf, c->key.len, NULL);
+    }
+    sr.keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->s->norder + 1));
+    for (int i = 0; i < c->s->norder; i++) {
+        if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
+        else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
+    }
+    vec_push(&c->rows, sr);
+    return true;
+}
+
+static void collector_finish(Collector *c, int64_t limit, int64_t offset, Output *out) {
+    if (c->s->norder && c->rows.len > 1) {
+        SortSpec sp = {c->s->order, c->s->norder};
+        SortRow *tmp = xmalloc(sizeof(SortRow) * c->rows.len);
+        merge_sort(c->rows.items, tmp, c->rows.len, &sp);
+        free(tmp);
+    }
+    int64_t produced = 0;
+    for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
+        out_row(out, c->rows.items[i].vals);
+        if (limit > 0 && ++produced >= limit) break;
+    }
+    out_end_rows(out);
+}
+
+static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
+    *keep = true;
+    if (!where) return true;
+    Value w;
+    if (!eval_expr(ctx, where, &w)) return false;
+    *keep = value_truth(w) == 1;
+    return true;
+}
+
+static void set_row(EvalCtx *ctx, Table *t, size_t r) {
+    if (!t) return;
+    ctx->row = t->rows.items[r]->vals;
+    ctx->rowid = t->rows.items[r]->rowid;
+}
+
+static bool select_buffered(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                            int64_t limit, int64_t offset, Output *out) {
+    Collector c;
+    collector_init(&c, s, rcs, ncols, ref, ctx);
+    bool ok = true;
+    size_t nsrc = t ? t->rows.len : 1;
+    for (size_t r = 0; r < nsrc && ok; r++) {
+        set_row(ctx, t, r);
+        bool keep;
+        ok = where_ok(ctx, s->where, &keep);
+        if (ok && keep) ok = collect_row(&c);
+    }
+    if (ok) collector_finish(&c, limit, offset, out);
+    collector_free(&c);
+    return ok;
+}
+
+/* ---- GROUP BY and aggregates ---- */
+
+typedef VEC(Expr *) ExprList;
+
+static bool has_aggregate(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return true;
+    if (has_aggregate(e->a) || has_aggregate(e->b) || has_aggregate(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_aggregate(e->args[i])) return true;
+    }
+    return false;
+}
+
+static void collect_aggs(Expr *e, ExprList *calls) {
+    if (!e) return;
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
+        vec_push(calls, e);
+        e->agg = (int)calls->len;
+        return;
+    }
+    collect_aggs(e->a, calls);
+    collect_aggs(e->b, calls);
+    collect_aggs(e->c, calls);
+    for (int i = 0; i < e->nargs; i++) collect_aggs(e->args[i], calls);
+}
+
+typedef struct Group {
+    const Value *row;
+    int64_t rowid;
+    AggState *states;
+} Group;
+
+static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                           int64_t limit, int64_t offset, Output *out) {
+    Arena *a = ctx->arena;
+    DbError *err = ctx->err;
+    ExprList calls = {0};
+    for (int i = 0; i < ncols; i++) collect_aggs(rcs[i].e, &calls);
+    collect_aggs(s->having, &calls);
+    for (int i = 0; i < s->norder; i++) {
+        if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
+    }
+    BindScope scope = {t, rcs, ncols};
+    for (int i = 0; i < s->ngroup; i++) {
+        if (!bind_scoped(s->group[i], &scope, err)) {
+            vec_free(&calls);
+            return false;
+        }
+        if (has_aggregate(s->group[i])) {
+            vec_free(&calls);
+            return db_error(err, "misuse_of_aggregate", s->group[i]->off,
+                            "aggregate functions are not allowed in the GROUP BY clause");
+        }
+    }
+    if (!bind_scoped(s->having, &scope, err)) {
+        vec_free(&calls);
+        return false;
+    }
+    int nagg = (int)calls.len;
+    AggKind *kinds = arena_alloc(a, sizeof(AggKind) * (size_t)(nagg + 1));
+    for (int i = 0; i < nagg; i++) kinds[i] = aggregate_kind(calls.items[i]);
+
+    VEC(Group) groups = {0};
+    HashMap index;
+    hm_init(&index, false);
+    StrBuf key;
+    sb_init(&key);
+    Value *gvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
+    bool ok = true;
+    size_t nsrc = t ? t->rows.len : 1;
+    for (size_t r = 0; r < nsrc && ok; r++) {
+        set_row(ctx, t, r);
+        bool keep;
+        ok = where_ok(ctx, s->where, &keep);
+        if (!ok || !keep) continue;
+        for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &gvals[i]);
+        if (!ok) break;
+        distinct_key(&key, gvals, s->ngroup);
+        void *slot = NULL;
+        size_t g;
+        if (hm_get(&index, key.buf, key.len, &slot)) {
+            g = (size_t)(uintptr_t)slot - 1;
+        } else {
+            Group ng = {0};
+            ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+            vec_push(&groups, ng);
+            g = groups.len - 1;
+            hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
+        }
+        groups.items[g].row = ctx->row;
+        groups.items[g].rowid = ctx->rowid;
+        for (int i = 0; i < nagg && ok; i++) {
+            ok = agg_step(&groups.items[g].states[i], kinds[i], calls.items[i], ctx);
+        }
+    }
+    sb_free(&key);
+    hm_free(&index);
+    if (ok && s->ngroup == 0 && groups.len == 0) {
+        Group ng = {0};
+        ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+        if (t) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1)); /* all NULL */
+        vec_push(&groups, ng);
+    }
+    Collector c;
+    collector_init(&c, s, rcs, ncols, ref, ctx);
+    Value *agg_vals = arena_alloc(a, sizeof(Value) * (size_t)(nagg + 1));
+    for (size_t g = 0; g < groups.len && ok; g++) {
+        Group *gr = &groups.items[g];
+        for (int i = 0; i < nagg && ok; i++) ok = agg_final(&gr->states[i], kinds[i], calls.items[i], ctx, &agg_vals[i]);
+        if (!ok) break;
+        ctx->row = gr->row;
+        ctx->rowid = gr->rowid;
+        ctx->agg_vals = agg_vals;
+        bool keep;
+        ok = where_ok(ctx, s->having, &keep);
+        if (ok && keep) ok = collect_row(&c);
+        ctx->agg_vals = NULL;
+    }
+    if (ok) collector_finish(&c, limit, offset, out);
+    collector_free(&c);
+    for (size_t g = 0; g < groups.len; g++) {
+        for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
+    }
+    vec_free(&groups);
+    vec_free(&calls);
+    return ok;
+}
+
+static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
+    Value v;
+    if (!bind_expr(e, NULL, ctx->err) || !eval_expr(ctx, e, &v)) return false;
+    *out = value_as_int(v);
+    return true;
+}
+
+static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *err);
+
+bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
+    Table *t = NULL, *tmp = NULL;
+    if (s->from && s->from_func) {
+        EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
+        t = tmp = table_function(s, &ctx);
+        if (!t) return false;
+    } else if (s->from) {
+        t = catalog_find(&db->catalog, s->from);
+        if (!t && ascii_casecmp_n(s->from, strlen(s->from), "minidb_methods", 14) == 0) {
+            t = tmp = methods_table();
+        }
+        if (!t) return db_error(err, "no_such_table", s->from_off, "no such table: %s", s->from);
+    }
+    bool ok = exec_select_on(db, s, t, out, err);
+    if (tmp) table_free(tmp);
+    return ok;
+}
+
+static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    EvalCtx ctx = {.arena = a, .err = err};
+    /* expand * into one expression per column */
+    VEC(ResultCol) cols = {0};
+    for (int i = 0; i < s->ncols; i++) {
+        ResultCol rc = s->cols[i];
+        if (rc.e->kind != EX_STAR) {
+            vec_push(&cols, rc);
+            continue;
+        }
+        if (!t) {
+            vec_free(&cols);
+            return db_error(err, "syntax_error", rc.e->off, "no tables specified");
+        }
+        for (int c = 0; c < t->ncols; c++) {
+            ResultCol x = {0};
+            x.e = arena_alloc(a, sizeof(Expr));
+            x.e->kind = EX_COLUMN;
+            x.e->off = rc.e->off;
+            x.e->name = t->cols[c].name;
+            x.text = t->cols[c].name;
+            vec_push(&cols, x);
+        }
+    }
+    int ncols = (int)cols.len;
+    ResultCol *rcs = arena_alloc(a, sizeof(ResultCol) * (cols.len + 1));
+    if (cols.len) memcpy(rcs, cols.items, sizeof(ResultCol) * cols.len);
+    vec_free(&cols);
+
+    for (int i = 0; i < ncols; i++) {
+        if (!bind_expr(rcs[i].e, t, err)) return false;
+    }
+    BindScope where_scope = {t, rcs, ncols};
+    if (!bind_scoped(s->where, &where_scope, err)) return false;
+    int64_t limit = -1, offset = 0;
+    if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
+    if (s->offset && !eval_int(&ctx, s->offset, &offset)) return false;
+    if (offset < 0) offset = 0;
+
+    const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
+    Value *row = arena_alloc(a, sizeof(Value) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i], t);
+    out_begin_rows(out, ncols, names);
+
+    size_t nsrc = t ? t->rows.len : 1;
+    bool grouped = s->ngroup > 0 || s->having;
+    for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
+    for (int i = 0; i < s->norder && !grouped; i++) grouped = has_aggregate(s->order[i].e);
+    if (grouped || s->norder || s->distinct) {
+        int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
+        if (!resolve_order(s, t, rcs, ncols, ref, err)) return false;
+        if (grouped) return select_grouped(s, t, rcs, ncols, ref, &ctx, limit, offset, out);
+        return select_buffered(s, t, rcs, ncols, ref, &ctx, limit, offset, out);
+    }
+    int64_t produced = 0;
+    for (size_t r = 0; r < nsrc && limit != 0; r++) {
+        if (t) {
+            ctx.row = t->rows.items[r]->vals;
+            ctx.rowid = t->rows.items[r]->rowid;
+        }
+        if (s->where) {
+            Value w;
+            if (!eval_expr(&ctx, s->where, &w)) return false;
+            if (value_truth(w) != 1) continue;
+        }
+        if (offset > 0) {
+            offset--;
+            continue;
+        }
+        for (int i = 0; i < ncols; i++) {
+            if (!eval_expr(&ctx, rcs[i].e, &row[i])) return false;
+        }
+        out_row(out, row);
+        produced++;
+        if (limit > 0 && produced >= limit) break;
+    }
+    out_end_rows(out);
+    return true;
+}
