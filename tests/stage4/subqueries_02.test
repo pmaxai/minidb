@@ -1,0 +1,271 @@
+# Stage 4: subqueries
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (3, '2.5', -10.0), (4, 'apple', 0.0), (5, 'under_score', 19.25), (NULL, '2.5', 20.0), (5, 'banana', 1.25), (4, 'under_score', 1.25), (4, 'O''Neil', 8.75), (NULL, 'a b', 16.0);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (2, '2.5'), (1, 'abc%'), (5, 'Cherry'), (3, ' x '), (5, 'banana'), (2, ' x '), (4, 'under_score');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (4, 2), (5, 3), (3, 4), (5, 4), (1, 3), (NULL, 4);
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2);
+----
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2 WHERE k IS NOT NULL);
+----
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[3, "2.5"]
+[4, "apple"]
+[5, "under_score"]
+[5, "banana"]
+[4, "under_score"]
+[4, "O'Neil"]
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 3) AS sub;
+----
+[5, "Cherry"]
+[5, "banana"]
+[4, "under_score"]
+
+query sorted
+SELECT v, (SELECT max(w) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", " x "]
+["apple", "under_score"]
+["under_score", "banana"]
+["2.5", null]
+["banana", "banana"]
+["under_score", "under_score"]
+["O'Neil", "under_score"]
+["a b", null]
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[3]
+[4]
+[5]
+[5]
+[4]
+[4]
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2);
+----
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2 WHERE k IS NOT NULL);
+----
+
+query sorted
+SELECT v, (SELECT count(*) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", 1]
+["apple", 1]
+["under_score", 2]
+["2.5", 0]
+["banana", 2]
+["under_score", 1]
+["O'Neil", 1]
+["a b", 0]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 1);
+----
+[null]
+[null]
+
+query sorted
+SELECT k, (SELECT j FROM t3 WHERE t3.k = t1.k ORDER BY j DESC LIMIT 1) FROM t1;
+----
+[3, 4]
+[4, 2]
+[5, 4]
+[null, null]
+[5, 4]
+[4, 2]
+[4, 2]
+[null, null]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[3, "2.5"]
+[4, "apple"]
+[5, "under_score"]
+[5, "banana"]
+[4, "under_score"]
+[4, "O'Neil"]
+
+query sorted
+SELECT v, (SELECT max(w) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", " x "]
+["apple", "under_score"]
+["under_score", "banana"]
+["2.5", null]
+["banana", "banana"]
+["under_score", "under_score"]
+["O'Neil", "under_score"]
+["a b", null]
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[3]
+[4]
+[5]
+[5]
+[4]
+[4]
+
+query sorted
+SELECT v, (SELECT count(*) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", 1]
+["apple", 1]
+["under_score", 2]
+["2.5", 0]
+["banana", 2]
+["under_score", 1]
+["O'Neil", 1]
+["a b", 0]
+
+query sorted
+SELECT v, (SELECT count(*) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", 1]
+["apple", 1]
+["under_score", 2]
+["2.5", 0]
+["banana", 2]
+["under_score", 1]
+["O'Neil", 1]
+["a b", 0]
+
+query sorted
+SELECT v, (SELECT max(w) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", " x "]
+["apple", "under_score"]
+["under_score", "banana"]
+["2.5", null]
+["banana", "banana"]
+["under_score", "under_score"]
+["O'Neil", "under_score"]
+["a b", null]
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[3]
+[4]
+[5]
+[5]
+[4]
+[4]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[3, "2.5"]
+[4, "apple"]
+[5, "under_score"]
+[5, "banana"]
+[4, "under_score"]
+[4, "O'Neil"]
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 2) AS sub;
+----
+[5, "Cherry"]
+[3, " x "]
+[5, "banana"]
+[4, "under_score"]
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 1) AS sub;
+----
+[2, "2.5"]
+[5, "Cherry"]
+[3, " x "]
+[5, "banana"]
+[2, " x "]
+[4, "under_score"]
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2 WHERE k IS NOT NULL);
+----
+
+query sorted
+SELECT (SELECT count(*) FROM t1), (SELECT sum(j) FROM t3);
+----
+[8, 20]
+
+query sorted
+SELECT s.x, count(*) FROM (SELECT k % 2 AS x FROM t1) AS s GROUP BY s.x;
+----
+[null, 2]
+[0, 3]
+[1, 3]
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 5) AS sub;
+----
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 4) AS sub;
+----
+[5, "Cherry"]
+[5, "banana"]
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[3]
+[4]
+[5]
+[5]
+[4]
+[4]
+
+query sorted
+SELECT v, (SELECT max(w) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["2.5", " x "]
+["apple", "under_score"]
+["under_score", "banana"]
+["2.5", null]
+["banana", "banana"]
+["under_score", "under_score"]
+["O'Neil", "under_score"]
+["a b", null]
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2);
+----
+
+query sorted
+SELECT k, j FROM t3 WHERE j = (SELECT min(j) FROM t3 AS inner3 WHERE inner3.k = t3.k);
+----
+[4, 2]
+[5, 3]
+[3, 4]
+[1, 3]

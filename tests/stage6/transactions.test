@@ -1,0 +1,201 @@
+# Stage 6: BEGIN, COMMIT, ROLLBACK
+# Generated from real SQLite. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE acct (id INTEGER PRIMARY KEY, owner TEXT UNIQUE, balance INTEGER CHECK (balance >= 0));
+
+statement ok changes=3
+INSERT INTO acct (owner, balance) VALUES ('ann', 100), ('bob', 50), ('cy', 0);
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE acct SET balance = balance - 30 WHERE owner = 'ann';
+
+statement ok changes=1
+UPDATE acct SET balance = balance + 30 WHERE owner = 'bob';
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 0]
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 100]
+["bob", 50]
+["cy", 0]
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE acct SET balance = balance - 30 WHERE owner = 'ann';
+
+statement ok changes=1
+UPDATE acct SET balance = balance + 30 WHERE owner = 'bob';
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 0]
+
+# A failing statement undoes only itself; the transaction stays open.
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+INSERT INTO acct (owner, balance) VALUES ('dee', 10);
+
+statement error
+INSERT INTO acct (owner, balance) VALUES ('eve', 5), ('ann', 1);
+
+statement error
+UPDATE acct SET balance = balance - 60;
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 0]
+["dee", 10]
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 0]
+["dee", 10]
+
+# Wrong transaction commands are errors and change nothing.
+
+statement ok
+BEGIN;
+
+statement error
+BEGIN;
+
+statement ok
+COMMIT;
+
+statement error
+COMMIT;
+
+statement error
+ROLLBACK;
+
+# Schema changes are part of transactions too.
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE TABLE tmp (x INTEGER);
+
+statement ok changes=2
+INSERT INTO tmp VALUES (1), (2);
+
+query sorted
+SELECT * FROM tmp;
+----
+[1]
+[2]
+
+statement ok
+ROLLBACK;
+
+statement error
+SELECT * FROM tmp;
+
+statement ok
+BEGIN;
+
+statement ok
+DROP TABLE acct;
+
+statement error
+SELECT * FROM acct;
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT count(*) FROM acct;
+----
+[4]
+
+statement ok
+BEGIN;
+
+statement ok
+CREATE INDEX acct_balance ON acct (balance);
+
+statement ok
+ROLLBACK;
+
+statement error
+DROP INDEX acct_balance;
+
+# Committed changes survive reopening; an unfinished transaction does not.
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE acct SET balance = 999 WHERE owner = 'cy';
+
+statement ok
+COMMIT;
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+INSERT INTO acct (owner, balance) VALUES ('lost', 1);
+
+statement ok changes=5
+UPDATE acct SET balance = 0;
+
+reopen
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 999]
+["dee", 10]
+
+statement ok changes=1
+INSERT INTO acct (owner, balance) VALUES ('after', 7);
+
+reopen
+
+query sorted
+SELECT owner, balance FROM acct;
+----
+["ann", 70]
+["bob", 80]
+["cy", 999]
+["dee", 10]
+["after", 7]

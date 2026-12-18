@@ -1,0 +1,458 @@
+# Stage 1: tables, inserts, WHERE, declared types
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (c0 INT, c1 BLOB, c2 DECIMAL(10,2), c3 VARCHAR(20));
+
+statement ok changes=4
+INSERT INTO t (c0, c1, c2, c3) VALUES (-4.0, -1, -18.5, '10'), (NULL, 6, 'Apple', 'banana'), (4.5, 2.75, -4.75, -1000), ('Apple', 'date', -14, 'naïve');
+
+statement ok changes=3
+INSERT INTO t VALUES (0, NULL, 'date', -14.25), ('10', 1, -19.25, '日本語'), (123456, 8.0, 123456, -6);
+
+statement ok changes=4
+INSERT INTO t VALUES (-17.75, -1, 'zebra', 'Äpfel'), (-1, -6.5, 'a b', 0), (-1.5, 'banana', 10, 16.25), ('banana', NULL, 'banana', 8);
+
+query sorted
+SELECT * FROM t;
+----
+[-4, -1, -18.5, "10"]
+[null, 6, "Apple", "banana"]
+[4.5, 2.75, -4.75, "-1000"]
+["Apple", "date", -14, "naïve"]
+[0, null, "date", "-14.25"]
+[10, 1, -19.25, "日本語"]
+[123456, 8.0, 123456, "-6"]
+[-17.75, -1, "zebra", "Äpfel"]
+[-1, -6.5, "a b", "0"]
+[-1.5, "banana", 10, "16.25"]
+["banana", null, "banana", "8"]
+
+query sorted
+SELECT typeof(c0), c0, typeof(c1), c1, typeof(c2), c2, typeof(c3), c3 FROM t;
+----
+["integer", -4, "integer", -1, "real", -18.5, "text", "10"]
+["null", null, "integer", 6, "text", "Apple", "text", "banana"]
+["real", 4.5, "real", 2.75, "real", -4.75, "text", "-1000"]
+["text", "Apple", "text", "date", "integer", -14, "text", "naïve"]
+["integer", 0, "null", null, "text", "date", "text", "-14.25"]
+["integer", 10, "integer", 1, "real", -19.25, "text", "日本語"]
+["integer", 123456, "real", 8.0, "integer", 123456, "text", "-6"]
+["real", -17.75, "integer", -1, "text", "zebra", "text", "Äpfel"]
+["integer", -1, "real", -6.5, "text", "a b", "text", "0"]
+["real", -1.5, "text", "banana", "integer", 10, "text", "16.25"]
+["text", "banana", "null", null, "text", "banana", "text", "8"]
+
+query sorted
+SELECT NULL, +(c0) FROM t WHERE (c2) + c1;
+----
+[null, -4]
+[null, null]
+[null, 4.5]
+[null, "Apple"]
+[null, 10]
+[null, 123456]
+[null, -17.75]
+[null, -1]
+[null, -1.5]
+
+query sorted
+SELECT NOT c3 FROM t WHERE +(c3) / 20;
+----
+[0]
+[0]
+[0]
+
+query sorted
+SELECT NOT c3 == '-7' % NULL, (c2) IS c1 IS NOT c2 FROM t WHERE +(NOT -19);
+----
+
+query sorted
+SELECT -15, '' AND c2 <= c1, c1 FROM t WHERE c0;
+----
+[-15, 0, -1]
+[-15, 0, 2.75]
+[-15, 0, 1]
+[-15, 0, 8.0]
+[-15, 0, -1]
+[-15, 0, -6.5]
+[-15, 0, "banana"]
+
+query sorted
+SELECT 'a b' > c0 != NULL - c2, c1 FROM t WHERE c1;
+----
+[null, -1]
+[null, 6]
+[null, 2.75]
+[null, 1]
+[null, 8.0]
+[null, -1]
+[null, -6.5]
+
+query sorted
+SELECT 'O''Neil' || c0 - c3 < '2.5', +(c1) FROM t WHERE (c3);
+----
+[1, -1]
+[1, 2.75]
+[1, null]
+[1, 8.0]
+[1, "banana"]
+[1, null]
+
+query sorted
+SELECT -(c1 / c3), c2 <= 'O''Neil' - c2, '2.5' <> c1 != c2 FROM t WHERE NOT 0 IS NOT -5;
+----
+
+query sorted
+SELECT +(c1 * c3) FROM t WHERE 'a b';
+----
+
+query sorted
+SELECT 'zebra' FROM t WHERE -(c0) <= c3 IS NOT c1;
+----
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+["zebra"]
+
+query sorted
+SELECT c2, ((c0)), c2 FROM t WHERE c2 % c2 <> 'ABC';
+----
+[-18.5, -4, -18.5]
+[-4.75, 4.5, -4.75]
+[-14, "Apple", -14]
+[-19.25, 10, -19.25]
+[123456, 123456, 123456]
+[10, -1.5, 10]
+
+query sorted
+SELECT c2 / NOT c3 FROM t WHERE '日本語';
+----
+
+query sorted
+SELECT (c1) IS 'naïve' / 0, NOT c3 = c2 FROM t WHERE -12 <= 1 IS NOT -2;
+----
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[1, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[1, 1]
+
+query sorted
+SELECT c2 FROM t WHERE c3 != c2 <= c3;
+----
+[-18.5]
+["Apple"]
+[-4.75]
+[-14]
+["date"]
+[-19.25]
+[123456]
+["zebra"]
+[10]
+["banana"]
+
+query sorted
+SELECT (c3), c2, 5.5 FROM t WHERE c1 OR c3 % 0 >= NULL;
+----
+["10", -18.5, 5.5]
+["banana", "Apple", 5.5]
+["-1000", -4.75, 5.5]
+["日本語", -19.25, 5.5]
+["-6", 123456, 5.5]
+["Äpfel", "zebra", 5.5]
+["0", "a b", 5.5]
+
+query sorted
+SELECT c2 || c3 IS NOT (c2), +(1000) || c0 < c3, c1 IS c2 || ('ABC') FROM t WHERE -(NULL) == 7 AND c3;
+----
+
+query sorted
+SELECT (c3 IS NULL) FROM t WHERE c0;
+----
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+
+query sorted
+SELECT c1 OR c3 IS NOT c3, c3 OR c0 || 'date' AND FALSE FROM t WHERE c2 - -(c1);
+----
+[1, 1]
+[1, 0]
+[1, 1]
+[0, 0]
+[1, 0]
+[1, 1]
+[1, 0]
+[1, 0]
+[0, 1]
+
+query sorted
+SELECT c0 IS -17 || ('Äpfel'), (-5.5 IS c1) FROM t WHERE NOT NOT 123456;
+----
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+[0, 0]
+
+query sorted
+SELECT c2 + 1000 || c3 || c2, -11.75, NULL || TRUE + c3 FROM t WHERE '-7';
+----
+[99991.5, -11.75, null]
+[1000, -11.75, null]
+[995.25, -11.75, null]
+[986, -11.75, null]
+[1000, -11.75, null]
+[980.75, -11.75, null]
+[124456, -11.75, null]
+[1000, -11.75, null]
+[10000, -11.75, null]
+[100026.251, -11.75, null]
+[10008, -11.75, null]
+
+query sorted
+SELECT -(c1) - c1 % 13.5, -(c1 IS NOT c2), 'zebra' FROM t WHERE (c3) != -18.0 > -3.25;
+----
+[2.0, -1, "zebra"]
+[-12.0, -1, "zebra"]
+[-4.75, -1, "zebra"]
+[0.0, -1, "zebra"]
+[null, -1, "zebra"]
+[-2.0, -1, "zebra"]
+[-16.0, -1, "zebra"]
+[2.0, -1, "zebra"]
+[0.0, -1, "zebra"]
+[null, -1, "zebra"]
+
+query sorted
+SELECT NOT c0 FROM t WHERE 'Cherry' != c3 || NOT 7;
+----
+[0]
+[null]
+[0]
+[1]
+[1]
+[0]
+[0]
+[0]
+[0]
+[0]
+[1]
+
+query sorted
+SELECT c3 || TRUE >= c3, 4 >= c1 || NULL % c1 FROM t WHERE c1;
+----
+[1, null]
+[1, null]
+[1, null]
+[1, null]
+[1, null]
+[1, null]
+[1, null]
+
+query sorted
+SELECT NOT c0 OR 'abc%' FROM t WHERE NOT c1 % c2 / 0;
+----
+
+query sorted
+SELECT NOT c0 / 5 FROM t WHERE NOT NULL / c0;
+----
+
+query sorted
+SELECT -(NOT c2), c3, c1 FROM t WHERE c3 - c1 < c2;
+----
+[-1, "banana", 6]
+[0, "-1000", 2.75]
+[0, "-6", 8.0]
+[-1, "Äpfel", -1]
+[-1, "0", -6.5]
+
+query sorted
+SELECT -('10') OR -(c2) FROM t WHERE c1 AND 11.5 % c3 IS NOT c1;
+----
+[1]
+[1]
+[1]
+[1]
+[1]
+[1]
+[1]
+
+query sorted
+SELECT NOT c0 % 'under_score' IS c1, c2, c3 FROM t WHERE (c2);
+----
+[1, -18.5, "10"]
+[1, -4.75, "-1000"]
+[1, -14, "naïve"]
+[1, -19.25, "日本語"]
+[1, 123456, "-6"]
+[1, 10, "16.25"]
+
+query sorted
+SELECT 'under_score' <> 19 || c0, -(c3), c2 || 3 OR c2 FROM t WHERE c0;
+----
+[1, -10, 1]
+[1, 1000, 1]
+[1, 0, 1]
+[1, 6, 1]
+[1, 0, 0]
+[1, 0, 0]
+[1, -16.25, 1]
+
+query sorted
+SELECT c0 IS c1 / '', c3 || c1 || c1 + c1 FROM t WHERE 'straße';
+----
+
+query sorted
+SELECT 1 - c2 OR -5 FROM t WHERE ((c1));
+----
+[1]
+[1]
+[1]
+[1]
+[1]
+[1]
+[1]
+
+query sorted
+SELECT c3, -17 FROM t WHERE 'O''Neil';
+----
+
+query sorted
+SELECT c0 = c1 IS (c0), (c0) FROM t WHERE c3;
+----
+[0, -4]
+[0, 4.5]
+[0, 0]
+[0, 123456]
+[0, -1.5]
+[0, "banana"]
+
+query sorted
+SELECT NOT (c3), 20, 12 < 'abc%' > c0 FROM t WHERE +(c1) == 1000 < 0;
+----
+
+query sorted
+SELECT -(c3), -(c3), +(17) <> -17 <= 'Cherry' FROM t WHERE 1000;
+----
+[-10, -10, 1]
+[0, 0, 1]
+[1000, 1000, 1]
+[0, 0, 1]
+[14.25, 14.25, 1]
+[0, 0, 1]
+[6, 6, 1]
+[0, 0, 1]
+[0, 0, 1]
+[-16.25, -16.25, 1]
+[-8, -8, 1]
+
+query sorted
+SELECT (c3) FROM t WHERE 'a b';
+----
+
+query sorted
+SELECT (NULL) FROM t WHERE 'straße' > NOT c2;
+----
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+
+query sorted
+SELECT 'Cherry' || c2 < 18 == 'under_score' FROM t WHERE NULL <= 1000;
+----
+
+query sorted
+SELECT c0 FROM t WHERE c1;
+----
+[-4]
+[null]
+[4.5]
+[10]
+[123456]
+[-17.75]
+[-1]
+
+query sorted
+SELECT (NULL IS NOT c0), 1000 > c0 >= +(c1), (c3 IS c3) FROM t WHERE c0 || 'apple' IS 'apple';
+----
+
+query sorted
+SELECT NOT NULL + c2 FROM t WHERE NOT c1 != NULL;
+----
+
+query sorted names=first,Second,c0
+SELECT c0 AS first, c2 AS "Second", c0 FROM t WHERE c1;
+----
+[-4, -18.5, -4]
+[null, "Apple", null]
+[4.5, -4.75, 4.5]
+[10, -19.25, 10]
+[123456, 123456, 123456]
+[-17.75, "zebra", -17.75]
+[-1, "a b", -1]
+
+query sorted names=first,Second,c3
+SELECT c3 AS first, c0 AS "Second", c3 FROM t WHERE c2;
+----
+["10", -4, "10"]
+["-1000", 4.5, "-1000"]
+["naïve", "Apple", "naïve"]
+["日本語", 10, "日本語"]
+["-6", 123456, "-6"]
+["16.25", -1.5, "16.25"]
+
+query sorted names=first,Second,c3
+SELECT c3 AS first, c2 AS "Second", c3 FROM t WHERE 0.25 || c0;
+----
+["10", -18.5, "10"]
+["-1000", -4.75, "-1000"]
+["naïve", -14, "naïve"]
+["-14.25", "date", "-14.25"]
+["日本語", -19.25, "日本語"]
+["-6", 123456, "-6"]
+["Äpfel", "zebra", "Äpfel"]
+["0", "a b", "0"]
+["16.25", 10, "16.25"]
+["8", "banana", "8"]
+
+query sorted names=first,Second,c0
+SELECT c0 AS first, c1 AS "Second", c0 FROM t WHERE c2;
+----
+[-4, -1, -4]
+[4.5, 2.75, 4.5]
+["Apple", "date", "Apple"]
+[10, 1, 10]
+[123456, 8.0, 123456]
+[-1.5, "banana", -1.5]

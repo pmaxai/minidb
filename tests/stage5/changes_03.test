@@ -1,0 +1,367 @@
+# Stage 5: UPDATE, DELETE, INSERT SELECT, INSERT OR IGNORE/REPLACE
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=12
+INSERT INTO t VALUES (0, NULL, 16.75, ' x '), (-16, '', -4.25, X'2ee6'), (1000, NULL, -10.75, '2.5'), (123456, NULL, 16.25, 'date'), (NULL, '10', -7.5, '10'), (-17, 'Äpfel', -8.5, NULL), (-1, 'Apple', -7.75, 14), (-1000, 'O''Neil', -19.0, -8), (0, 'a b', 16.5, 'under_score'), (-15, 'under_score', NULL, NULL), (-1, 'abc%', 0.25, NULL), (-19, 'naïve', -19.75, NULL);
+
+statement ok
+CREATE TABLE u (k INTEGER UNIQUE, v TEXT);
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (5, 'ABC');
+
+statement ok changes=5
+UPDATE t SET c = nullif(c, c) WHERE d + a;
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (2, '日本語');
+
+query sorted
+SELECT * FROM t;
+----
+[0, null, 16.75, " x "]
+[-16, "", null, {"blob": "2ee6"}]
+[1000, null, null, "2.5"]
+[123456, null, null, "date"]
+[null, "10", -7.5, "10"]
+[-17, "Äpfel", -8.5, null]
+[-1, "Apple", null, 14]
+[-1000, "O'Neil", null, -8]
+[0, "a b", 16.5, "under_score"]
+[-15, "under_score", null, null]
+[-1, "abc%", 0.25, null]
+[-19, "naïve", -19.75, null]
+
+query sorted
+SELECT * FROM u;
+----
+[5, "ABC"]
+[2, "日本語"]
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (5, 'apple');
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (3, '');
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (1, 'a b');
+
+query sorted
+SELECT * FROM t;
+----
+[0, null, 16.75, " x "]
+[-16, "", null, {"blob": "2ee6"}]
+[1000, null, null, "2.5"]
+[123456, null, null, "date"]
+[null, "10", -7.5, "10"]
+[-17, "Äpfel", -8.5, null]
+[-1, "Apple", null, 14]
+[-1000, "O'Neil", null, -8]
+[0, "a b", 16.5, "under_score"]
+[-15, "under_score", null, null]
+[-1, "abc%", 0.25, null]
+[-19, "naïve", -19.75, null]
+
+query sorted
+SELECT * FROM u;
+----
+[5, "ABC"]
+[2, "日本語"]
+[3, ""]
+[1, "a b"]
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE NOT '-7' ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET c = c IS NULL WHERE nullif('naïve', b);
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (5, '10');
+
+query sorted
+SELECT * FROM t;
+----
+[0, null, 16.75, " x "]
+[-16, "", null, {"blob": "2ee6"}]
+[1000, null, null, "2.5"]
+[123456, null, null, "date"]
+[null, "10", -7.5, "10"]
+[-17, "Äpfel", -8.5, null]
+[-1, "Apple", null, 14]
+[-1000, "O'Neil", null, -8]
+[0, "a b", 16.5, "under_score"]
+[-15, "under_score", null, null]
+[-1, "abc%", 0.25, null]
+[-19, "naïve", -19.75, null]
+
+query sorted
+SELECT * FROM u;
+----
+[2, "日本語"]
+[3, ""]
+[1, "a b"]
+[5, "10"]
+
+statement ok changes=1
+UPDATE t SET b = b IS NULL WHERE 1 * b;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE NULL ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET b = b WHERE NULL;
+
+query sorted
+SELECT * FROM t;
+----
+[0, null, 16.75, " x "]
+[-16, "", null, {"blob": "2ee6"}]
+[1000, null, null, "2.5"]
+[123456, null, null, "date"]
+[null, "0", -7.5, "10"]
+[-17, "Äpfel", -8.5, null]
+[-1, "Apple", null, 14]
+[-1000, "O'Neil", null, -8]
+[0, "a b", 16.5, "under_score"]
+[-15, "under_score", null, null]
+[-1, "abc%", 0.25, null]
+[-19, "naïve", -19.75, null]
+
+query sorted
+SELECT * FROM u;
+----
+[2, "日本語"]
+[3, ""]
+[1, "a b"]
+[5, "10"]
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (5, 'under_score');
+
+statement ok changes=1
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE a IS NULL ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET b = '' WHERE b;
+
+query sorted
+SELECT * FROM t;
+----
+[0, null, 16.75, " x "]
+[-16, "", null, {"blob": "2ee6"}]
+[1000, null, null, "2.5"]
+[123456, null, null, "date"]
+[null, "0", -7.5, "10"]
+[-17, "Äpfel", -8.5, null]
+[-1, "Apple", null, 14]
+[-1000, "O'Neil", null, -8]
+[0, "a b", 16.5, "under_score"]
+[-15, "under_score", null, null]
+[-1, "abc%", 0.25, null]
+[-19, "naïve", -19.75, null]
+[null, "0", -7.5, "10"]
+
+query sorted
+SELECT * FROM u;
+----
+[2, "日本語"]
+[3, ""]
+[1, "a b"]
+[5, "10"]
+
+statement ok changes=5
+UPDATE t SET b = ltrim(X'00', -3.0) WHERE a || d;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE c = b ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=13
+UPDATE t SET a = c WHERE 3.0 OR 'date';
+
+query sorted
+SELECT * FROM t;
+----
+[16.75, null, 16.75, " x "]
+[null, "\u0000", null, {"blob": "2ee6"}]
+[null, "\u0000", null, "2.5"]
+[null, "\u0000", null, "date"]
+[-7.5, "0", -7.5, "10"]
+[-8.5, "Äpfel", -8.5, null]
+[null, "\u0000", null, 14]
+[null, "\u0000", null, -8]
+[16.5, "a b", 16.5, "under_score"]
+[null, "under_score", null, null]
+[0.25, "abc%", 0.25, null]
+[-19.75, "naïve", -19.75, null]
+[-7.5, "0", -7.5, "10"]
+
+query sorted
+SELECT * FROM u;
+----
+[2, "日本語"]
+[3, ""]
+[1, "a b"]
+[5, "10"]
+
+statement ok changes=7
+UPDATE t SET c = NULL WHERE a;
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (1, '2.5');
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'Apple');
+
+query sorted
+SELECT * FROM t;
+----
+[16.75, null, null, " x "]
+[null, "\u0000", null, {"blob": "2ee6"}]
+[null, "\u0000", null, "2.5"]
+[null, "\u0000", null, "date"]
+[-7.5, "0", null, "10"]
+[-8.5, "Äpfel", null, null]
+[null, "\u0000", null, 14]
+[null, "\u0000", null, -8]
+[16.5, "a b", null, "under_score"]
+[null, "under_score", null, null]
+[0.25, "abc%", null, null]
+[-19.75, "naïve", null, null]
+[-7.5, "0", null, "10"]
+
+query sorted
+SELECT * FROM u;
+----
+[3, ""]
+[5, "10"]
+[1, "2.5"]
+[2, "Apple"]
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (5, 'Cherry');
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (3, 'Äpfel');
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (5, 'date');
+
+query sorted
+SELECT * FROM t;
+----
+[16.75, null, null, " x "]
+[null, "\u0000", null, {"blob": "2ee6"}]
+[null, "\u0000", null, "2.5"]
+[null, "\u0000", null, "date"]
+[-7.5, "0", null, "10"]
+[-8.5, "Äpfel", null, null]
+[null, "\u0000", null, 14]
+[null, "\u0000", null, -8]
+[16.5, "a b", null, "under_score"]
+[null, "under_score", null, null]
+[0.25, "abc%", null, null]
+[-19.75, "naïve", null, null]
+[-7.5, "0", null, "10"]
+
+query sorted
+SELECT * FROM u;
+----
+[1, "2.5"]
+[2, "Apple"]
+[5, "Cherry"]
+[3, "Äpfel"]
+
+statement ok changes=5
+UPDATE t SET d = 'banana' + d WHERE d + 'O''Neil';
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (4, '-7');
+
+statement ok changes=3
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE a ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+[16.75, null, null, " x "]
+[null, "\u0000", null, {"blob": "2ee6"}]
+[null, "\u0000", null, 2.5]
+[null, "\u0000", null, "date"]
+[-7.5, "0", null, 10]
+[-8.5, "Äpfel", null, null]
+[null, "\u0000", null, 14]
+[null, "\u0000", null, -8]
+[16.5, "a b", null, "under_score"]
+[null, "under_score", null, null]
+[0.25, "abc%", null, null]
+[-19.75, "naïve", null, null]
+[-7.5, "0", null, 10]
+[-18.75, "naïve", null, null]
+[-7.5, "Äpfel", null, null]
+[-6.5, "0", null, 10]
+
+query sorted
+SELECT * FROM u;
+----
+[1, "2.5"]
+[2, "Apple"]
+[5, "Cherry"]
+[3, "Äpfel"]
+[4, "-7"]
+
+statement ok changes=16
+UPDATE t SET c = c <> b WHERE 5 IS NOT NULL;
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'Äpfel');
+
+statement ok changes=3
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE d ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+[16.75, null, null, " x "]
+[null, "\u0000", null, {"blob": "2ee6"}]
+[null, "\u0000", null, 2.5]
+[null, "\u0000", null, "date"]
+[-7.5, "0", null, 10]
+[-8.5, "Äpfel", null, null]
+[null, "\u0000", null, 14]
+[null, "\u0000", null, -8]
+[16.5, "a b", null, "under_score"]
+[null, "under_score", null, null]
+[0.25, "abc%", null, null]
+[-19.75, "naïve", null, null]
+[-7.5, "0", null, 10]
+[-18.75, "naïve", null, null]
+[-7.5, "Äpfel", null, null]
+[-6.5, "0", null, 10]
+[null, "\u0000", null, -8]
+[null, "\u0000", null, 2.5]
+[null, "\u0000", null, 14]
+
+query sorted
+SELECT * FROM u;
+----
+[1, "2.5"]
+[5, "Cherry"]
+[3, "Äpfel"]
+[4, "-7"]
+[2, "Äpfel"]
+
+statement ok changes=19
+UPDATE t SET a = a * 2;
+
+statement ok changes=19
+DELETE FROM t;
+
+query sorted
+SELECT count(*) FROM t;
+----
+[0]

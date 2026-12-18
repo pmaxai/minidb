@@ -1,0 +1,141 @@
+# Stage 4: WITH, WITH RECURSIVE, VALUES
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (1, 'Apple', -0.25), (1, '-7', 15.5), (2, 'apple', 11.75), (5, 'apple', 19.25), (5, 'apple', -16.5), (2, 'abc%', 7.0), (1, '10', -6.25), (NULL, 'ABC', -10.0);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (NULL, 'zebra'), (6, 'straße'), (2, 'zebra'), (NULL, 'naïve'), (2, 'abc%'), (4, 'ABC'), (2, 'O''Neil');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (2, 4), (3, 4), (6, 1), (3, 2), (1, 3), (6, 3);
+
+query sorted
+WITH c AS (SELECT k, count(*) AS n FROM t1 GROUP BY k) SELECT * FROM c WHERE n >= 1;
+----
+[null, 1]
+[1, 3]
+[2, 2]
+[5, 2]
+
+query sorted
+WITH a AS (SELECT k FROM t1), b AS (SELECT k FROM a WHERE k > 2) SELECT count(*) FROM b;
+----
+[2]
+
+query sorted
+WITH a AS (SELECT k FROM t2) SELECT x.k, y.k FROM a x JOIN a y ON x.k = y.k;
+----
+[6, 6]
+[2, 2]
+[2, 2]
+[2, 2]
+[2, 2]
+[2, 2]
+[2, 2]
+[4, 4]
+[2, 2]
+[2, 2]
+[2, 2]
+
+query sorted
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10) SELECT x FROM cnt;
+----
+[1]
+[2]
+[3]
+[4]
+[5]
+[6]
+[7]
+[8]
+[9]
+[10]
+
+query sorted
+WITH RECURSIVE fib(a, b, n) AS (SELECT 0, 1, 1 UNION ALL SELECT b, a + b, n + 1 FROM fib WHERE n < 20) SELECT n, a FROM fib;
+----
+[1, 0]
+[2, 1]
+[3, 1]
+[4, 2]
+[5, 3]
+[6, 5]
+[7, 8]
+[8, 13]
+[9, 21]
+[10, 34]
+[11, 55]
+[12, 89]
+[13, 144]
+[14, 233]
+[15, 377]
+[16, 610]
+[17, 987]
+[18, 1597]
+[19, 2584]
+[20, 4181]
+
+query sorted
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION SELECT x + 1 FROM cnt LIMIT 5) SELECT sum(x) FROM cnt;
+----
+[15]
+
+query sorted
+VALUES (1, 'a'), (2, 'b'), (3, NULL);
+----
+[1, "a"]
+[2, "b"]
+[3, null]
+
+query sorted
+SELECT * FROM (VALUES (1), (2), (3)) AS v;
+----
+[1]
+[2]
+[3]
+
+query sorted
+SELECT column1 + 1, column2 FROM (VALUES (1, 'x'), (5, 'y'));
+----
+[2, "x"]
+[6, "y"]
+
+query sorted
+SELECT t1.k FROM t1 JOIN (VALUES (1), (2)) AS v ON v.column1 = t1.k;
+----
+[1]
+[1]
+[1]
+[2]
+[2]
+
+statement ok
+CREATE TABLE tree (id INTEGER, parent INTEGER, name TEXT);
+
+statement ok changes=6
+INSERT INTO tree VALUES (1, NULL, 'root'), (2, 1, 'a'), (3, 1, 'b'), (4, 2, 'a1'), (5, 4, 'a1x'), (6, 3, 'b1');
+
+query sorted
+WITH RECURSIVE sub(id, depth) AS (SELECT 2, 0 UNION ALL SELECT tree.id, sub.depth + 1 FROM tree JOIN sub ON tree.parent = sub.id) SELECT tree.name, sub.depth FROM sub JOIN tree USING (id);
+----
+["a", 0]
+["a1", 1]
+["a1x", 2]
+
+query sorted
+WITH RECURSIVE up(id, name) AS (SELECT id, name FROM tree WHERE name = 'a1x' UNION ALL SELECT tree.parent, (SELECT name FROM tree AS p WHERE p.id = tree.parent) FROM tree JOIN up ON tree.id = up.id WHERE tree.parent IS NOT NULL) SELECT name FROM up;
+----
+["a1x"]
+["a1"]
+["a"]
+["root"]

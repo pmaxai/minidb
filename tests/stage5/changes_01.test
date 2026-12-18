@@ -1,0 +1,230 @@
+# Stage 5: UPDATE, DELETE, INSERT SELECT, INSERT OR IGNORE/REPLACE
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=12
+INSERT INTO t VALUES (-10, 'O''Neil', -4.75, X'6296'), (-20, 'banana', -15.75, '-7'), (-1, 'naïve', 4.75, -1), (1000, '2.5', NULL, 15), (-10, 'date', -15.5, NULL), (0, 'Cherry', 14.75, 15), (-1, NULL, 2.5, ' x '), (NULL, 'zebra', -9.75, X'c50f17'), (NULL, '10', 4.0, 10), (-5, 'abc%', -12.0, -8), (NULL, 'naïve', 10.25, -2), (-7, 'Cherry', 8.0, NULL);
+
+statement ok
+CREATE TABLE u (k INTEGER UNIQUE, v TEXT);
+
+statement ok changes=12
+UPDATE t SET b = ltrim(-1) WHERE +(-1);
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (1, 'O''Neil');
+
+statement ok changes=11
+UPDATE t SET d = d WHERE c;
+
+query sorted
+SELECT * FROM t;
+----
+[-10, "-1", -4.75, {"blob": "6296"}]
+[-20, "-1", -15.75, "-7"]
+[-1, "-1", 4.75, -1]
+[1000, "-1", null, 15]
+[-10, "-1", -15.5, null]
+[0, "-1", 14.75, 15]
+[-1, "-1", 2.5, " x "]
+[null, "-1", -9.75, {"blob": "c50f17"}]
+[null, "-1", 4.0, 10]
+[-5, "-1", -12.0, -8]
+[null, "-1", 10.25, -2]
+[-7, "-1", 8.0, null]
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+
+statement ok changes=12
+DELETE FROM t WHERE 7.0;
+
+statement ok changes=0
+UPDATE t SET c = (d) WHERE ltrim(X'9f68');
+
+statement ok changes=0
+DELETE FROM t WHERE b;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (2, '10');
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE '日本語' IN ('banana', X'0951fa', -1, 0) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET c = +(a) WHERE -1 IS NOT NULL;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+[2, "10"]
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (2, '');
+
+statement ok changes=0
+UPDATE t SET b = +(-17) WHERE lower(a);
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE a >= a ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+[2, "10"]
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE hex(d) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (1, '2.5');
+
+statement ok changes=0
+UPDATE t SET b = b IN (-0.25) WHERE NOT 2;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+[2, "10"]
+
+statement ok changes=0
+UPDATE t SET d = b WHERE (a);
+
+statement ok changes=0
+UPDATE t SET b = d WHERE X'588e' OR b;
+
+statement ok changes=0
+UPDATE t SET b = a || -19 WHERE X'd420' != -1.75;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+[2, "10"]
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (5, 'banana');
+
+statement ok changes=0
+UPDATE t SET a = a WHERE NOT b;
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (6, '2.5');
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[1, "O'Neil"]
+[2, "10"]
+[5, "banana"]
+[6, "2.5"]
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE NULL BETWEEN NULL AND -6.0 ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (1, 'apple');
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE -17.0 == c ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[2, "10"]
+[5, "banana"]
+[6, "2.5"]
+[1, "apple"]
+
+statement ok changes=0
+UPDATE t SET b = d IN (1000, FALSE, 18) WHERE CAST(c AS NUMERIC);
+
+statement ok changes=0
+DELETE FROM t WHERE TRUE LIKE '%_%';
+
+statement ok changes=0
+UPDATE t SET b = CASE WHEN d THEN 'Äpfel' ELSE c END WHERE lower(b);
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[2, "10"]
+[5, "banana"]
+[6, "2.5"]
+[1, "apple"]
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'banana');
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE -(c) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET a = 3.25 WHERE a;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[5, "banana"]
+[6, "2.5"]
+[1, "apple"]
+[2, "banana"]
+
+statement ok changes=0
+UPDATE t SET a = a * 2;
+
+statement ok changes=0
+DELETE FROM t;
+
+query sorted
+SELECT count(*) FROM t;
+----
+[0]

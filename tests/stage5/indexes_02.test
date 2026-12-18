@@ -1,0 +1,457 @@
+# Stage 5: indexes never change results; unique indexes enforce uniqueness
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=25
+INSERT INTO t VALUES (-18, 'abc%', -0.5, NULL), (17, ' x ', -1.25, 'a b'), (8, 'straße', -9.75, 1), (NULL, 'abc%', 15.5, 'Cherry'), (123456, ' x ', 6.0, 16), (9, '', 10.25, -4.75), (123456, '-7', NULL, 4.25), (NULL, 'Apple', -3.0, NULL), (11, 'naïve', 13.5, NULL), (-1000, 'ABC', -16.75, NULL), (14, 'abc%', 1.5, 10), (0, '日本語', -12.5, 'abc%'), (123456, '日本語', -7.25, NULL), (-13, 'apple', -6.75, '10'), (NULL, 'zebra', 5.5, NULL), (-1, '-7', 10.75, NULL), (NULL, 'a b', 16.0, X'b9bb8b'), (1, 'banana', NULL, 1000), (1, 'O''Neil', -7.75, 7), (-3, '日本語', -8.25, 0), (3, 'apple', -3.5, NULL), (-1, '', 11.5, 'banana'), (0, 'zebra', 8.0, X'cde1'), (1000, 'date', 12.0, 'a b'), (13, '2.5', -4.0, 'zebra');
+
+query sorted
+SELECT b, count(*) FROM t GROUP BY b;
+----
+["", 2]
+[" x ", 2]
+["-7", 2]
+["2.5", 1]
+["ABC", 1]
+["Apple", 1]
+["O'Neil", 1]
+["a b", 1]
+["abc%", 3]
+["apple", 2]
+["banana", 1]
+["date", 1]
+["naïve", 1]
+["straße", 1]
+["zebra", 2]
+["日本語", 3]
+
+query sorted
+SELECT * FROM t WHERE a = 'abc%';
+----
+
+query sorted
+SELECT c, count(*) FROM t GROUP BY c;
+----
+[null, 2]
+[-16.75, 1]
+[-12.5, 1]
+[-9.75, 1]
+[-8.25, 1]
+[-7.75, 1]
+[-7.25, 1]
+[-6.75, 1]
+[-4.0, 1]
+[-3.5, 1]
+[-3.0, 1]
+[-1.25, 1]
+[-0.5, 1]
+[1.5, 1]
+[5.5, 1]
+[6.0, 1]
+[8.0, 1]
+[10.25, 1]
+[10.75, 1]
+[11.5, 1]
+[12.0, 1]
+[13.5, 1]
+[15.5, 1]
+[16.0, 1]
+
+query sorted
+SELECT b, count(*) FROM t GROUP BY b;
+----
+["", 2]
+[" x ", 2]
+["-7", 2]
+["2.5", 1]
+["ABC", 1]
+["Apple", 1]
+["O'Neil", 1]
+["a b", 1]
+["abc%", 3]
+["apple", 2]
+["banana", 1]
+["date", 1]
+["naïve", 1]
+["straße", 1]
+["zebra", 2]
+["日本語", 3]
+
+query sorted
+SELECT * FROM t WHERE a IN (-11, 3);
+----
+[3, "apple", -3.5, null]
+
+query ordered
+SELECT a, b FROM t ORDER BY c DESC, 1, 2 LIMIT 5;
+----
+[null, "a b"]
+[null, "abc%"]
+[11, "naïve"]
+[1000, "date"]
+[-1, ""]
+
+query ordered
+SELECT a, b FROM t ORDER BY b DESC, 1, 2 LIMIT 5;
+----
+[-3, "日本語"]
+[0, "日本語"]
+[123456, "日本語"]
+[null, "zebra"]
+[0, "zebra"]
+
+query sorted
+SELECT * FROM t WHERE b IN ('banana', -10.75);
+----
+[1, "banana", null, 1000]
+
+query sorted
+SELECT * FROM t WHERE a > -1;
+----
+[17, " x ", -1.25, "a b"]
+[8, "straße", -9.75, 1]
+[123456, " x ", 6.0, 16]
+[9, "", 10.25, -4.75]
+[123456, "-7", null, 4.25]
+[11, "naïve", 13.5, null]
+[14, "abc%", 1.5, 10]
+[0, "日本語", -12.5, "abc%"]
+[123456, "日本語", -7.25, null]
+[1, "banana", null, 1000]
+[1, "O'Neil", -7.75, 7]
+[3, "apple", -3.5, null]
+[0, "zebra", 8.0, {"blob": "cde1"}]
+[1000, "date", 12.0, "a b"]
+[13, "2.5", -4.0, "zebra"]
+
+query sorted
+SELECT * FROM t WHERE c IN (9, 6.5);
+----
+
+query sorted
+SELECT a, count(*) FROM t GROUP BY a;
+----
+[null, 4]
+[-1000, 1]
+[-18, 1]
+[-13, 1]
+[-3, 1]
+[-1, 2]
+[0, 2]
+[1, 2]
+[3, 1]
+[8, 1]
+[9, 1]
+[11, 1]
+[13, 1]
+[14, 1]
+[17, 1]
+[1000, 1]
+[123456, 3]
+
+query ordered
+SELECT a FROM t WHERE a BETWEEN ' x ' AND ' x ' ORDER BY 1;
+----
+
+statement ok
+CREATE INDEX t_a ON t (a);
+
+statement ok
+CREATE INDEX IF NOT EXISTS t_a ON t (b);
+
+statement error
+CREATE INDEX t_a ON t (b);
+
+statement ok
+CREATE INDEX t_bc ON t (b, c);
+
+query sorted
+SELECT b, count(*) FROM t GROUP BY b;
+----
+["", 2]
+[" x ", 2]
+["-7", 2]
+["2.5", 1]
+["ABC", 1]
+["Apple", 1]
+["O'Neil", 1]
+["a b", 1]
+["abc%", 3]
+["apple", 2]
+["banana", 1]
+["date", 1]
+["naïve", 1]
+["straße", 1]
+["zebra", 2]
+["日本語", 3]
+
+query sorted
+SELECT * FROM t WHERE a = 'abc%';
+----
+
+query sorted
+SELECT c, count(*) FROM t GROUP BY c;
+----
+[null, 2]
+[-16.75, 1]
+[-12.5, 1]
+[-9.75, 1]
+[-8.25, 1]
+[-7.75, 1]
+[-7.25, 1]
+[-6.75, 1]
+[-4.0, 1]
+[-3.5, 1]
+[-3.0, 1]
+[-1.25, 1]
+[-0.5, 1]
+[1.5, 1]
+[5.5, 1]
+[6.0, 1]
+[8.0, 1]
+[10.25, 1]
+[10.75, 1]
+[11.5, 1]
+[12.0, 1]
+[13.5, 1]
+[15.5, 1]
+[16.0, 1]
+
+query sorted
+SELECT b, count(*) FROM t GROUP BY b;
+----
+["", 2]
+[" x ", 2]
+["-7", 2]
+["2.5", 1]
+["ABC", 1]
+["Apple", 1]
+["O'Neil", 1]
+["a b", 1]
+["abc%", 3]
+["apple", 2]
+["banana", 1]
+["date", 1]
+["naïve", 1]
+["straße", 1]
+["zebra", 2]
+["日本語", 3]
+
+query sorted
+SELECT * FROM t WHERE a IN (-11, 3);
+----
+[3, "apple", -3.5, null]
+
+query ordered
+SELECT a, b FROM t ORDER BY c DESC, 1, 2 LIMIT 5;
+----
+[null, "a b"]
+[null, "abc%"]
+[11, "naïve"]
+[1000, "date"]
+[-1, ""]
+
+query ordered
+SELECT a, b FROM t ORDER BY b DESC, 1, 2 LIMIT 5;
+----
+[-3, "日本語"]
+[0, "日本語"]
+[123456, "日本語"]
+[null, "zebra"]
+[0, "zebra"]
+
+query sorted
+SELECT * FROM t WHERE b IN ('banana', -10.75);
+----
+[1, "banana", null, 1000]
+
+query sorted
+SELECT * FROM t WHERE a > -1;
+----
+[0, "日本語", -12.5, "abc%"]
+[0, "zebra", 8.0, {"blob": "cde1"}]
+[1, "banana", null, 1000]
+[1, "O'Neil", -7.75, 7]
+[3, "apple", -3.5, null]
+[8, "straße", -9.75, 1]
+[9, "", 10.25, -4.75]
+[11, "naïve", 13.5, null]
+[13, "2.5", -4.0, "zebra"]
+[14, "abc%", 1.5, 10]
+[17, " x ", -1.25, "a b"]
+[1000, "date", 12.0, "a b"]
+[123456, " x ", 6.0, 16]
+[123456, "-7", null, 4.25]
+[123456, "日本語", -7.25, null]
+
+query sorted
+SELECT * FROM t WHERE c IN (9, 6.5);
+----
+
+query sorted
+SELECT a, count(*) FROM t GROUP BY a;
+----
+[null, 4]
+[-1000, 1]
+[-18, 1]
+[-13, 1]
+[-3, 1]
+[-1, 2]
+[0, 2]
+[1, 2]
+[3, 1]
+[8, 1]
+[9, 1]
+[11, 1]
+[13, 1]
+[14, 1]
+[17, 1]
+[1000, 1]
+[123456, 3]
+
+query ordered
+SELECT a FROM t WHERE a BETWEEN ' x ' AND ' x ' ORDER BY 1;
+----
+
+statement error
+CREATE UNIQUE INDEX t_b_unique ON t (b);
+
+statement ok
+CREATE TABLE w (k INTEGER, v TEXT);
+
+statement ok
+CREATE UNIQUE INDEX w_k ON w (k);
+
+statement ok changes=4
+INSERT INTO w VALUES (1, 'a'), (2, 'b'), (NULL, 'c'), (NULL, 'd');
+
+statement error
+INSERT INTO w VALUES (2, 'again');
+
+statement ok
+DROP INDEX w_k;
+
+statement ok changes=1
+INSERT INTO w VALUES (2, 'again');
+
+statement error
+DROP INDEX w_k;
+
+statement ok
+DROP INDEX IF EXISTS w_k;
+
+query sorted
+SELECT * FROM w;
+----
+[1, "a"]
+[2, "b"]
+[null, "c"]
+[null, "d"]
+[2, "again"]
+
+statement ok changes=8
+UPDATE t SET a = d IS NULL WHERE upper(d);
+
+query sorted
+SELECT * FROM t WHERE b IN ('banana', -10.75);
+----
+[0, "banana", null, 1000]
+
+statement ok changes=0
+UPDATE t SET a = d WHERE b = 13.5;
+
+query sorted
+SELECT * FROM t WHERE a IN (-11, 3);
+----
+[3, "apple", -3.5, null]
+
+statement ok changes=11
+UPDATE t SET a = 13 >= -2.5 WHERE a || a;
+
+query sorted
+SELECT b, count(*) FROM t GROUP BY b;
+----
+["", 2]
+[" x ", 2]
+["-7", 2]
+["2.5", 1]
+["ABC", 1]
+["Apple", 1]
+["O'Neil", 1]
+["a b", 1]
+["abc%", 3]
+["apple", 2]
+["banana", 1]
+["date", 1]
+["naïve", 1]
+["straße", 1]
+["zebra", 2]
+["日本語", 3]
+
+statement ok changes=0
+UPDATE t SET a = b WHERE nullif('O''Neil', -19.75);
+
+query sorted
+SELECT c, count(*) FROM t GROUP BY c;
+----
+[null, 2]
+[-16.75, 1]
+[-12.5, 1]
+[-9.75, 1]
+[-8.25, 1]
+[-7.75, 1]
+[-7.25, 1]
+[-6.75, 1]
+[-4.0, 1]
+[-3.5, 1]
+[-3.0, 1]
+[-1.25, 1]
+[-0.5, 1]
+[1.5, 1]
+[5.5, 1]
+[6.0, 1]
+[8.0, 1]
+[10.25, 1]
+[10.75, 1]
+[11.5, 1]
+[12.0, 1]
+[13.5, 1]
+[15.5, 1]
+[16.0, 1]
+
+statement ok changes=0
+UPDATE t SET a = d WHERE CASE WHEN d THEN NULL END;
+
+query sorted
+SELECT * FROM t WHERE b IN ('banana', -10.75);
+----
+[0, "banana", null, 1000]
+
+statement ok changes=3
+UPDATE t SET a = 'O''Neil' > d WHERE (b);
+
+query sorted
+SELECT * FROM t WHERE a > -1;
+----
+[0, "straße", -9.75, 1]
+[0, " x ", 6.0, 16]
+[0, "", 10.25, -4.75]
+[0, "abc%", 1.5, 10]
+[0, "日本語", -12.5, "abc%"]
+[0, "apple", -6.75, "10"]
+[0, "banana", null, 1000]
+[0, "O'Neil", -7.75, 7]
+[0, "zebra", 8.0, {"blob": "cde1"}]
+[0, "2.5", -4.0, "zebra"]
+[1, "abc%", -0.5, null]
+[1, " x ", -1.25, "a b"]
+[1, "-7", null, 4.25]
+[1, "naïve", 13.5, null]
+[1, "ABC", -16.75, null]
+[1, "日本語", -7.25, null]
+[1, "日本語", -8.25, 0]
+[1, "apple", -3.5, null]
+[1, "", 11.5, "banana"]
+[1, "date", 12.0, "a b"]

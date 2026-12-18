@@ -1,0 +1,65 @@
+# Stage 1: CREATE and DROP, IF [NOT] EXISTS, case-insensitive names, quoted names
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE items (id INTEGER, name TEXT);
+
+statement ok
+create table IF NOT EXISTS Items (x);
+
+statement error
+CREATE TABLE ITEMS (y);
+
+statement ok changes=2
+INSERT INTO Items VALUES (1, 'one'), (2, 'two');
+
+query sorted names=id,name
+SELECT ID, Name FROM ITEMS;
+----
+[1, "one"]
+[2, "two"]
+
+query sorted
+select id from items where NAME = 'two';
+----
+[2]
+
+statement ok
+CREATE TABLE "my table" ("first col" INTEGER, "select" TEXT);
+
+statement ok changes=1
+INSERT INTO "my table" VALUES (5, 'quoted');
+
+query sorted names=first col,select
+SELECT "first col", "select" FROM "my table";
+----
+[5, "quoted"]
+
+statement ok
+DROP TABLE items;
+
+statement error
+SELECT * FROM items;
+
+statement error
+DROP TABLE items;
+
+statement ok
+DROP TABLE IF EXISTS items;
+
+statement ok
+CREATE TABLE items (z REAL);
+
+query sorted
+SELECT * FROM items;
+----
+
+statement ok changes=3
+INSERT INTO items (z) VALUES (1), (2.5), ('3');
+
+query sorted
+SELECT z, typeof(z) FROM items;
+----
+[1.0, "real"]
+[2.5, "real"]
+[3.0, "real"]

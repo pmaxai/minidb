@@ -1,0 +1,254 @@
+# Stage 5: PRIMARY KEY, NOT NULL, UNIQUE, DEFAULT, CHECK; failing statements change nothing
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE p (id INTEGER PRIMARY KEY, code TEXT UNIQUE NOT NULL, qty INTEGER DEFAULT 0 CHECK (qty >= 0), note TEXT DEFAULT 'none');
+
+statement ok
+CREATE TABLE m (a INTEGER, b TEXT, c, PRIMARY KEY (a, b));
+
+statement ok changes=1
+INSERT INTO p VALUES (NULL, 'D', 7, 'apple');
+
+statement ok changes=1
+INSERT INTO p (code) VALUES ('C');
+
+statement ok changes=1
+INSERT INTO p (code) VALUES ('E');
+
+statement ok changes=0
+DELETE FROM p WHERE id = 4 OR qty > 9;
+
+query sorted
+SELECT * FROM p;
+----
+[1, "D", 7, "apple"]
+[2, "C", 0, "none"]
+[3, "E", 0, "none"]
+
+query sorted
+SELECT * FROM m;
+----
+
+statement error
+INSERT INTO p VALUES (6, 'D', 0, ' x ');
+
+statement ok changes=1
+DELETE FROM p WHERE id = 2 OR qty > 7;
+
+statement ok changes=0
+UPDATE p SET code = NULL WHERE id = 5;
+
+statement ok changes=0
+UPDATE p SET code = NULL WHERE id = 11;
+
+query sorted
+SELECT * FROM p;
+----
+[1, "D", 7, "apple"]
+[3, "E", 0, "none"]
+
+query sorted
+SELECT * FROM m;
+----
+
+statement ok changes=1
+INSERT INTO p (code) VALUES ('C');
+
+statement ok changes=0
+UPDATE p SET id = 3 WHERE id = 7;
+
+statement ok changes=1
+DELETE FROM p WHERE id = 2 OR qty > 6;
+
+statement ok changes=1
+INSERT INTO p VALUES (9, 'B', 9, 'zebra');
+
+query sorted
+SELECT * FROM p;
+----
+[3, "E", 0, "none"]
+[4, "C", 0, "none"]
+[9, "B", 9, "zebra"]
+
+query sorted
+SELECT * FROM m;
+----
+
+statement ok changes=1
+INSERT INTO m VALUES (1, 'y', 8);
+
+statement ok changes=1
+INSERT INTO m VALUES (3, 'y', 3);
+
+statement error
+INSERT INTO p (code, qty) VALUES ('F', 5), ('C', 6), ('F', 0);
+
+statement ok changes=1
+DELETE FROM p WHERE id = 5 OR qty > 7;
+
+query sorted
+SELECT * FROM p;
+----
+[3, "E", 0, "none"]
+[4, "C", 0, "none"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement ok changes=1
+INSERT INTO p (code) VALUES ('B');
+
+statement ok changes=0
+UPDATE p SET code = 'C' WHERE id = 11;
+
+statement ok changes=1
+DELETE FROM p WHERE id = 3 OR qty > 7;
+
+statement ok changes=0
+DELETE FROM p WHERE id = 3 OR qty > 5;
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[5, "B", 0, "none"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement error
+INSERT INTO p VALUES (NULL, 'B', 2, 'under_score');
+
+statement ok changes=0
+UPDATE p SET code = NULL WHERE id = 11;
+
+statement error
+INSERT INTO p VALUES (NULL, 'a', -1, 'banana');
+
+statement ok changes=0
+DELETE FROM p WHERE id = 2 OR qty > 9;
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[5, "B", 0, "none"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement ok changes=1
+UPDATE p SET code = 'F' WHERE id = 5;
+
+statement error
+INSERT INTO m VALUES (1, 'y', 7);
+
+statement ok changes=1
+INSERT INTO p VALUES (12, 'A', 7, '10');
+
+statement ok changes=0
+DELETE FROM p WHERE id = 3 OR qty > 8;
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[5, "F", 0, "none"]
+[12, "A", 7, "10"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement ok changes=0
+UPDATE p SET code = 'A' WHERE id = 3;
+
+statement ok changes=0
+UPDATE p SET code = 'A' WHERE id = 9;
+
+statement error
+INSERT INTO p (code) VALUES ('F');
+
+statement error
+INSERT INTO p VALUES (7, 'E', -2, '日本語');
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[5, "F", 0, "none"]
+[12, "A", 7, "10"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement ok changes=1
+INSERT INTO p VALUES (NULL, 'B', 3, 'under_score');
+
+statement error
+INSERT INTO p (code, qty) VALUES ('a', 2), ('F', 1), ('B', 7);
+
+statement error
+INSERT INTO p VALUES (NULL, 'B', 2, 'naïve');
+
+statement error
+INSERT INTO p VALUES (5, 'a', 9, 'a b');
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[5, "F", 0, "none"]
+[12, "A", 7, "10"]
+[13, "B", 3, "under_score"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+statement error
+INSERT INTO p VALUES (NULL, 'C', 9, 'abc%');
+
+statement error
+INSERT INTO p (code, qty) VALUES ('a', -1), ('D', 7), ('C', 9);
+
+statement error
+INSERT INTO p VALUES (3, 'B', 0, '-7');
+
+statement ok changes=2
+DELETE FROM p WHERE id = 5 OR qty > 5;
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[13, "B", 3, "under_score"]
+
+query sorted
+SELECT * FROM m;
+----
+[1, "y", 8]
+[3, "y", 3]
+
+query sorted
+SELECT * FROM p;
+----
+[4, "C", 0, "none"]
+[13, "B", 3, "under_score"]

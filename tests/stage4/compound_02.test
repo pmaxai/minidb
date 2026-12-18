@@ -1,0 +1,255 @@
+# Stage 4: UNION, INTERSECT, EXCEPT
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (3, 'Äpfel', 4.25), (2, '', 15.25), (1, 'zebra', 1.75), (6, '-7', 16.5), (4, 'date', 8.25), (6, '', -13.25), (3, 'zebra', -16.75), (NULL, 'abc%', -7.75);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (6, 'ABC'), (5, 'Apple'), (1, 'date'), (NULL, 'a b'), (1, 'abc%'), (NULL, 'Apple'), (1, 'straße');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (3, 3), (4, 4), (NULL, 3), (3, 3), (1, 1), (3, 4);
+
+query sorted
+SELECT 3 UNION SELECT k FROM t1 EXCEPT SELECT k FROM t1;
+----
+
+query sorted
+SELECT j FROM t3 INTERSECT SELECT k FROM t3 EXCEPT SELECT j FROM t3;
+----
+
+query ordered
+SELECT j FROM t3 INTERSECT SELECT k FROM t2 ORDER BY 1 LIMIT 5;
+----
+[1]
+
+query sorted
+SELECT k FROM t1 WHERE k > 2 UNION SELECT k FROM t1;
+----
+[null]
+[1]
+[2]
+[3]
+[4]
+[6]
+
+query sorted
+SELECT 3 UNION ALL SELECT k FROM t1;
+----
+[3]
+[3]
+[2]
+[1]
+[6]
+[4]
+[6]
+[3]
+[null]
+
+query ordered
+SELECT k FROM t3 UNION SELECT k FROM t3 ORDER BY 1 DESC LIMIT 4;
+----
+[4]
+[3]
+[1]
+[null]
+
+query ordered
+SELECT k FROM t2 INTERSECT SELECT 3 ORDER BY 1 LIMIT 2;
+----
+
+query sorted
+SELECT k FROM t2 INTERSECT SELECT NULL;
+----
+[null]
+
+query sorted
+SELECT k FROM t3 INTERSECT SELECT k FROM t1 WHERE k > 2;
+----
+[3]
+[4]
+
+query ordered
+SELECT k FROM t1 EXCEPT SELECT j FROM t3 ORDER BY 1 DESC LIMIT 2;
+----
+[6]
+[2]
+
+query ordered
+SELECT k FROM t1 UNION SELECT k FROM t2 ORDER BY 1 DESC LIMIT 3;
+----
+[6]
+[5]
+[4]
+
+query ordered
+SELECT j FROM t3 INTERSECT SELECT NULL ORDER BY 1 LIMIT 3;
+----
+
+query sorted
+SELECT k FROM t2 INTERSECT SELECT k FROM t1 WHERE k > 2 UNION SELECT j FROM t3;
+----
+[1]
+[3]
+[4]
+[6]
+
+query sorted
+SELECT NULL UNION SELECT j FROM t3;
+----
+[null]
+[1]
+[3]
+[4]
+
+query sorted
+SELECT NULL EXCEPT SELECT NULL;
+----
+
+query sorted
+SELECT k FROM t1 WHERE k > 2 UNION ALL SELECT k FROM t3 EXCEPT SELECT k FROM t3;
+----
+[6]
+
+query sorted
+SELECT NULL EXCEPT SELECT k FROM t3;
+----
+
+query sorted
+SELECT k FROM t1 INTERSECT SELECT k FROM t2;
+----
+[null]
+[1]
+[6]
+
+query ordered
+SELECT 3 UNION SELECT NULL ORDER BY 1 DESC LIMIT 5;
+----
+[3]
+[null]
+
+query sorted
+SELECT k FROM t3 UNION ALL SELECT NULL;
+----
+[3]
+[4]
+[null]
+[3]
+[1]
+[3]
+[null]
+
+query ordered
+SELECT k FROM t1 INTERSECT SELECT k FROM t2 UNION SELECT k FROM t2 ORDER BY 1 LIMIT 4;
+----
+[null]
+[1]
+[5]
+[6]
+
+query sorted
+SELECT k FROM t2 EXCEPT SELECT k FROM t2;
+----
+
+query sorted
+SELECT NULL UNION ALL SELECT NULL;
+----
+[null]
+[null]
+
+query sorted
+SELECT k FROM t1 INTERSECT SELECT NULL;
+----
+[null]
+
+query ordered
+SELECT k FROM t2 UNION ALL SELECT k FROM t2 ORDER BY 1 LIMIT 3;
+----
+[null]
+[null]
+[null]
+
+query ordered
+SELECT NULL INTERSECT SELECT k FROM t1 WHERE k > 2 ORDER BY 1 DESC LIMIT 4;
+----
+
+query sorted
+SELECT k FROM t2 UNION ALL SELECT j FROM t3 UNION ALL SELECT j FROM t3;
+----
+[6]
+[5]
+[1]
+[null]
+[1]
+[null]
+[1]
+[3]
+[4]
+[3]
+[3]
+[1]
+[4]
+[3]
+[4]
+[3]
+[3]
+[1]
+[4]
+
+query sorted
+SELECT k FROM t1 WHERE k > 2 EXCEPT SELECT k FROM t2;
+----
+[3]
+[4]
+
+query sorted
+SELECT k FROM t2 INTERSECT SELECT k FROM t1 UNION SELECT k FROM t1 WHERE k > 2;
+----
+[null]
+[1]
+[3]
+[4]
+[6]
+
+query sorted
+SELECT j FROM t3 UNION ALL SELECT k FROM t1 WHERE k > 2;
+----
+[3]
+[4]
+[3]
+[3]
+[1]
+[4]
+[3]
+[6]
+[4]
+[6]
+[3]
+
+query ordered
+SELECT k, v FROM t1 UNION SELECT k, w FROM t2 ORDER BY 1, 2;
+----
+[null, "Apple"]
+[null, "a b"]
+[null, "abc%"]
+[1, "abc%"]
+[1, "date"]
+[1, "straße"]
+[1, "zebra"]
+[2, ""]
+[3, "zebra"]
+[3, "Äpfel"]
+[4, "date"]
+[5, "Apple"]
+[6, ""]
+[6, "-7"]
+[6, "ABC"]

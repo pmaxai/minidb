@@ -1,0 +1,715 @@
+# Stage 2: ORDER BY, DISTINCT, LIMIT
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=14
+INSERT INTO t VALUES (-3, 'apple', -16.0, -1000), (-18, 'date', -13.5, X'512b8c'), (-1000, NULL, 20.0, NULL), (-11, '10', -5.0, 2), (1, 'date', 2.75, -10), (8, 'apple', 11.25, 8.75), (18, NULL, -9.5, '-7'), (1, 'Cherry', -17.25, 'banana'), (16, NULL, -13.75, 'Apple'), (NULL, 'under_score', -10.5, 'straße'), (-9, NULL, -17.5, X''), (123456, ' x ', -18.75, 'Cherry'), (1, '', 9.75, NULL), (19, 'naïve', -17.5, '2.5');
+
+query ordered
+SELECT NOT 'Äpfel', typeof(c) FROM t ORDER BY 2 DESC, 1, 2;
+----
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+[1, "real"]
+
+query ordered
+SELECT NULL, iif(a, d, c) FROM t ORDER BY 2 DESC, 1, 2 LIMIT 1 OFFSET 3;
+----
+[null, "Cherry"]
+
+query ordered
+SELECT CAST(b AS INTEGER) FROM t ORDER BY 1 DESC, 1;
+----
+[10]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[null]
+[null]
+[null]
+[null]
+
+query ordered
+SELECT ltrim(a) FROM t ORDER BY d DESC, 1 LIMIT 1;
+----
+["-18"]
+
+query ordered
+SELECT c FROM t ORDER BY c, d, 1 LIMIT 6 OFFSET 0;
+----
+[-18.75]
+[-17.5]
+[-17.5]
+[-17.25]
+[-16.0]
+[-13.75]
+
+query ordered
+SELECT DISTINCT d <= '2.5', 0, b IS NOT d FROM t ORDER BY 2, 1, 2, 3;
+----
+[null, 0, 0]
+[null, 0, 1]
+[0, 0, 1]
+[1, 0, 1]
+
+query ordered
+SELECT DISTINCT c, +(a) FROM t ORDER BY 1 DESC, 1, 2;
+----
+[20.0, -1000]
+[11.25, 8]
+[9.75, 1]
+[2.75, 1]
+[-5.0, -11]
+[-9.5, 18]
+[-10.5, null]
+[-13.5, -18]
+[-13.75, 16]
+[-16.0, -3]
+[-17.25, 1]
+[-17.5, -9]
+[-17.5, 19]
+[-18.75, 123456]
+
+query ordered
+SELECT length(-20), -6.0 IS NOT d FROM t ORDER BY b || 7.5 DESC, d, 1, 2 LIMIT 4;
+----
+[3, 1]
+[3, 1]
+[3, 1]
+[3, 1]
+
+query ordered
+SELECT c, 'zebra' FROM t ORDER BY 1 DESC, d DESC, 1, 2 LIMIT 6 OFFSET 0;
+----
+[20.0, "zebra"]
+[11.25, "zebra"]
+[9.75, "zebra"]
+[2.75, "zebra"]
+[-5.0, "zebra"]
+[-9.5, "zebra"]
+
+query ordered
+SELECT DISTINCT a, +(d), hex(a) FROM t ORDER BY 1 DESC, 1, 2, 3;
+----
+[123456, "Cherry", "313233343536"]
+[19, "2.5", "3139"]
+[18, "-7", "3138"]
+[16, "Apple", "3136"]
+[8, 8.75, "38"]
+[1, null, "31"]
+[1, -10, "31"]
+[1, "banana", "31"]
+[-3, -1000, "2D33"]
+[-9, {"blob": ""}, "2D39"]
+[-11, 2, "2D3131"]
+[-18, {"blob": "512b8c"}, "2D3138"]
+[-1000, null, "2D31303030"]
+[null, "straße", ""]
+
+query ordered
+SELECT +(d), d % X'9f0a' FROM t ORDER BY c, c DESC, 1, 2;
+----
+["Cherry", null]
+["2.5", null]
+[{"blob": ""}, null]
+["banana", null]
+[-1000, null]
+["Apple", null]
+[{"blob": "512b8c"}, null]
+["straße", null]
+["-7", null]
+[2, null]
+[-10, null]
+[null, null]
+[8.75, null]
+[null, null]
+
+query ordered
+SELECT c FROM t ORDER BY 'date' <= c, 123456 - 11 DESC, 1;
+----
+[-18.75]
+[-17.5]
+[-17.5]
+[-17.25]
+[-16.0]
+[-13.75]
+[-13.5]
+[-10.5]
+[-9.5]
+[-5.0]
+[2.75]
+[9.75]
+[11.25]
+[20.0]
+
+query ordered
+SELECT d LIKE '' FROM t ORDER BY b DESC, 1, 1;
+----
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[null]
+[null]
+[0]
+[0]
+[1]
+
+query ordered
+SELECT DISTINCT 1000, NULL FROM t ORDER BY 2 DESC, 1, 2;
+----
+[1000, null]
+
+query ordered
+SELECT CASE c WHEN 2 THEN '10' WHEN 12 THEN -18.0 ELSE a END FROM t ORDER BY 1, b DESC, 1;
+----
+[null]
+[-1000]
+[-18]
+[-11]
+[-9]
+[-3]
+[1]
+[1]
+[1]
+[8]
+[16]
+[18]
+[19]
+[123456]
+
+query ordered
+SELECT trim(14), (-8) FROM t ORDER BY d NOT LIKE 'A%' DESC, a DESC, 1, 2;
+----
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+["14", -8]
+
+query ordered
+SELECT a + d FROM t ORDER BY 1.5 AND a, 1;
+----
+[null]
+[null]
+[null]
+[-1003]
+[-18]
+[-9]
+[-9]
+[-9]
+[1]
+[11]
+[16]
+[16.75]
+[21.5]
+[123456]
+
+query ordered
+SELECT DISTINCT a, iif(d, a, b), instr(X'c8168a', a) FROM t ORDER BY 3, 1, 2, 3;
+----
+[null, "under_score", null]
+[-1000, null, 0]
+[-18, "date", 0]
+[-11, -11, 0]
+[-9, null, 0]
+[-3, -3, 0]
+[1, 1, 0]
+[1, "", 0]
+[1, "Cherry", 0]
+[8, 8, 0]
+[16, null, 0]
+[18, 18, 0]
+[19, 19, 0]
+[123456, " x ", 0]
+
+query ordered
+SELECT d AND d, NULL, -(15.25) FROM t ORDER BY c, d DESC, 1, 2, 3;
+----
+[0, null, -15.25]
+[0, null, -15.25]
+[1, null, -15.25]
+[0, null, -15.25]
+[1, null, -15.25]
+[0, null, -15.25]
+[0, null, -15.25]
+[0, null, -15.25]
+[1, null, -15.25]
+[1, null, -15.25]
+[1, null, -15.25]
+[null, null, -15.25]
+[1, null, -15.25]
+[null, null, -15.25]
+
+query ordered
+SELECT d FROM t ORDER BY c, 1;
+----
+["Cherry"]
+["2.5"]
+[{"blob": ""}]
+["banana"]
+[-1000]
+["Apple"]
+[{"blob": "512b8c"}]
+["straße"]
+["-7"]
+[2]
+[-10]
+[null]
+[8.75]
+[null]
+
+query ordered
+SELECT DISTINCT a, d LIKE '%ß%' FROM t ORDER BY 1, 1, 2;
+----
+[null, 1]
+[-1000, null]
+[-18, 0]
+[-11, 0]
+[-9, 0]
+[-3, 0]
+[1, null]
+[1, 0]
+[8, 0]
+[16, 0]
+[18, 0]
+[19, 0]
+[123456, 0]
+
+query ordered
+SELECT DISTINCT CASE 11 WHEN 'Cherry' THEN -10.0 WHEN 19.0 THEN 0 ELSE c END, c BETWEEN c AND a, 6 IS NOT NULL FROM t ORDER BY 3 DESC, 1, 2, 3 LIMIT 5;
+----
+[-18.75, 1, 1]
+[-17.5, 1, 1]
+[-17.25, 1, 1]
+[-16.0, 1, 1]
+[-13.75, 1, 1]
+
+query ordered
+SELECT NULL, NOT c, a FROM t ORDER BY a DESC, 1, 2, 3 LIMIT 5;
+----
+[null, 0, 123456]
+[null, 0, 19]
+[null, 0, 18]
+[null, 0, 16]
+[null, 0, 8]
+
+query ordered
+SELECT DISTINCT -11.0 OR '-7' FROM t ORDER BY 1 DESC, 1;
+----
+[1]
+
+query ordered
+SELECT a IS b FROM t ORDER BY 1, 1;
+----
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+
+query ordered
+SELECT a, c FROM t ORDER BY d BETWEEN d AND d, 2, 1, 2;
+----
+[1, 9.75]
+[-1000, 20.0]
+[123456, -18.75]
+[-9, -17.5]
+[19, -17.5]
+[1, -17.25]
+[-3, -16.0]
+[16, -13.75]
+[-18, -13.5]
+[null, -10.5]
+[18, -9.5]
+[-11, -5.0]
+[1, 2.75]
+[8, 11.25]
+
+query ordered
+SELECT CASE WHEN 1 THEN c WHEN a THEN d WHEN -4 THEN 'abc%' ELSE TRUE END, CAST(c AS INTEGER), nullif(1000, b) FROM t ORDER BY 1 DESC, 'zebra' NOT IN (-1), 1, 2, 3;
+----
+[20.0, 20, 1000]
+[11.25, 11, 1000]
+[9.75, 9, 1000]
+[2.75, 2, 1000]
+[-5.0, -5, 1000]
+[-9.5, -9, 1000]
+[-10.5, -10, 1000]
+[-13.5, -13, 1000]
+[-13.75, -13, 1000]
+[-16.0, -16, 1000]
+[-17.25, -17, 1000]
+[-17.5, -17, 1000]
+[-17.5, -17, 1000]
+[-18.75, -18, 1000]
+
+query ordered
+SELECT c BETWEEN d AND X'' FROM t ORDER BY d, 1 LIMIT 0;
+----
+
+query ordered
+SELECT b <= c, CAST(8 AS TEXT), NOT c FROM t ORDER BY c, 1, 2, 3;
+----
+[0, "8", 0]
+[null, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[null, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[null, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[0, "8", 0]
+[null, "8", 0]
+
+query ordered
+SELECT c != X'f9b531', 12, 9 FROM t ORDER BY a DESC, a, 1, 2, 3;
+----
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+[1, 12, 9]
+
+query ordered
+SELECT iif(d, d, d), CAST(a AS INTEGER) FROM t ORDER BY a DESC, rtrim(d), 1, 2;
+----
+["Cherry", 123456]
+["2.5", 19]
+["-7", 18]
+["Apple", 16]
+[8.75, 8]
+[null, 1]
+[-10, 1]
+["banana", 1]
+[-1000, -3]
+[{"blob": ""}, -9]
+[2, -11]
+[{"blob": "512b8c"}, -18]
+[null, -1000]
+["straße", null]
+
+query ordered
+SELECT X'd3c538' NOT LIKE '', 'straße' <> -13.75, CAST(c AS BLOB) FROM t ORDER BY typeof(a), 1, 1, 2, 3;
+----
+[1, 1, {"blob": "2d31332e35"}]
+[1, 1, {"blob": "2d31332e3735"}]
+[1, 1, {"blob": "2d31362e30"}]
+[1, 1, {"blob": "2d31372e3235"}]
+[1, 1, {"blob": "2d31372e35"}]
+[1, 1, {"blob": "2d31372e35"}]
+[1, 1, {"blob": "2d31382e3735"}]
+[1, 1, {"blob": "2d352e30"}]
+[1, 1, {"blob": "2d392e35"}]
+[1, 1, {"blob": "31312e3235"}]
+[1, 1, {"blob": "322e3735"}]
+[1, 1, {"blob": "32302e30"}]
+[1, 1, {"blob": "392e3735"}]
+[1, 1, {"blob": "2d31302e35"}]
+
+query ordered
+SELECT d, '' IS NULL FROM t ORDER BY 1 DESC, c IS NULL, 1, 2;
+----
+[{"blob": "512b8c"}, 0]
+[{"blob": ""}, 0]
+["straße", 0]
+["banana", 0]
+["Cherry", 0]
+["Apple", 0]
+["2.5", 0]
+["-7", 0]
+[8.75, 0]
+[2, 0]
+[-10, 0]
+[-1000, 0]
+[null, 0]
+[null, 0]
+
+query ordered
+SELECT CAST(c AS TEXT), c FROM t ORDER BY b DESC, 1 DESC, 1, 2;
+----
+["-10.5", -10.5]
+["-17.5", -17.5]
+["2.75", 2.75]
+["-13.5", -13.5]
+["11.25", 11.25]
+["-16.0", -16.0]
+["-17.25", -17.25]
+["-5.0", -5.0]
+["-18.75", -18.75]
+["9.75", 9.75]
+["20.0", 20.0]
+["-9.5", -9.5]
+["-17.5", -17.5]
+["-13.75", -13.75]
+
+query ordered
+SELECT DISTINCT b != a, CASE WHEN d THEN a END, d FROM t ORDER BY 1, 1, 2, 3;
+----
+[null, null, null]
+[null, null, "Apple"]
+[null, null, "straße"]
+[null, null, {"blob": ""}]
+[null, 18, "-7"]
+[1, null, null]
+[1, null, "Cherry"]
+[1, null, "banana"]
+[1, null, {"blob": "512b8c"}]
+[1, -11, 2]
+[1, -3, -1000]
+[1, 1, -10]
+[1, 8, 8.75]
+[1, 19, "2.5"]
+
+query ordered
+SELECT b LIKE '_a%' FROM t ORDER BY a, 1 DESC, 1 LIMIT 3;
+----
+[0]
+[null]
+[1]
+
+query ordered
+SELECT NULL, -13 BETWEEN a AND X'a7a2' FROM t ORDER BY 1 DESC, 1, 2 LIMIT 0;
+----
+
+query ordered
+SELECT TRUE NOT IN (123456, NULL, '10', X'81df02'), b IS NOT 'ABC' FROM t ORDER BY a DESC, d, 1, 2;
+----
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+
+query ordered
+SELECT DISTINCT 3, b * c, a OR c FROM t ORDER BY 1, 1, 2, 3 LIMIT 1 OFFSET 3;
+----
+
+query ordered
+SELECT NOT d FROM t ORDER BY b, 1;
+----
+[null]
+[0]
+[1]
+[1]
+[null]
+[1]
+[0]
+[1]
+[0]
+[0]
+[0]
+[1]
+[0]
+[1]
+
+query ordered
+SELECT +(NULL), upper(c), b FROM t ORDER BY a, 1, 2, 3 LIMIT 3;
+----
+[null, "-10.5", "under_score"]
+[null, "20.0", null]
+[null, "-13.5", "date"]
+
+query ordered
+SELECT 9 BETWEEN 'Äpfel' AND b FROM t ORDER BY 1, 1 LIMIT 1 OFFSET 3;
+----
+[0]
+
+query ordered
+SELECT DISTINCT 'Äpfel' - 14 FROM t ORDER BY 1 DESC, 1 LIMIT 6;
+----
+[-14]
+
+query ordered
+SELECT c, CASE WHEN 'O''Neil' THEN -1000 WHEN d THEN b ELSE c END FROM t ORDER BY 2, b DESC, 1, 2;
+----
+[-9.5, null]
+[-18.75, -18.75]
+[-17.5, -17.5]
+[-17.25, -17.25]
+[-13.75, -13.75]
+[-13.5, -13.5]
+[-10.5, -10.5]
+[9.75, 9.75]
+[20.0, 20.0]
+[-5.0, "10"]
+[-16.0, "apple"]
+[11.25, "apple"]
+[2.75, "date"]
+[-17.5, "naïve"]
+
+query ordered
+SELECT X'de5eba' + b FROM t ORDER BY b, 1;
+----
+[null]
+[null]
+[null]
+[null]
+[0]
+[0]
+[10]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+
+query sorted
+SELECT DISTINCT a FROM t;
+----
+[-3]
+[-18]
+[-1000]
+[-11]
+[1]
+[8]
+[18]
+[16]
+[null]
+[-9]
+[123456]
+[19]
+
+query sorted
+SELECT DISTINCT b FROM t;
+----
+["apple"]
+["date"]
+[null]
+["10"]
+["Cherry"]
+["under_score"]
+[" x "]
+[""]
+["naïve"]
+
+query sorted
+SELECT DISTINCT b FROM t;
+----
+["apple"]
+["date"]
+[null]
+["10"]
+["Cherry"]
+["under_score"]
+[" x "]
+[""]
+["naïve"]
+
+query sorted
+SELECT DISTINCT c FROM t;
+----
+[-16.0]
+[-13.5]
+[20.0]
+[-5.0]
+[2.75]
+[11.25]
+[-9.5]
+[-17.25]
+[-13.75]
+[-10.5]
+[-17.5]
+[-18.75]
+[9.75]
+
+query sorted
+SELECT DISTINCT d FROM t;
+----
+[-1000]
+[{"blob": "512b8c"}]
+[null]
+[2]
+[-10]
+[8.75]
+["-7"]
+["banana"]
+["Apple"]
+["straße"]
+[{"blob": ""}]
+["Cherry"]
+["2.5"]
+
+query ordered
+SELECT a AS x, b FROM t ORDER BY x DESC, b;
+----
+[123456, " x "]
+[19, "naïve"]
+[18, null]
+[16, null]
+[8, "apple"]
+[1, ""]
+[1, "Cherry"]
+[1, "date"]
+[-3, "apple"]
+[-9, null]
+[-11, "10"]
+[-18, "date"]
+[-1000, null]
+[null, "under_score"]

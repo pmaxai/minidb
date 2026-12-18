@@ -1,0 +1,77 @@
+# Stage 5: INTEGER PRIMARY KEY numbering, atomic failing statements
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE n (id INTEGER PRIMARY KEY, v TEXT);
+
+statement ok changes=2
+INSERT INTO n (v) VALUES ('a'), ('b');
+
+statement ok changes=1
+INSERT INTO n VALUES (NULL, 'c');
+
+statement ok changes=1
+INSERT INTO n VALUES (10, 'd');
+
+statement ok changes=1
+INSERT INTO n (v) VALUES ('e');
+
+statement ok changes=1
+DELETE FROM n WHERE id = 11;
+
+statement ok changes=1
+INSERT INTO n (v) VALUES ('f');
+
+statement ok changes=1
+UPDATE n SET id = 20 WHERE v = 'a';
+
+statement ok changes=1
+INSERT INTO n (v) VALUES ('g');
+
+statement error
+INSERT INTO n VALUES (2, 'duplicate');
+
+statement error
+INSERT INTO n VALUES ('text id', 'x');
+
+query ordered
+SELECT id, v FROM n ORDER BY id;
+----
+[2, "b"]
+[3, "c"]
+[10, "d"]
+[11, "f"]
+[20, "a"]
+[21, "g"]
+
+statement ok
+CREATE TABLE q (k INTEGER UNIQUE, v TEXT NOT NULL);
+
+statement ok changes=3
+INSERT INTO q VALUES (1, 'a'), (2, 'b'), (3, 'c');
+
+statement error
+INSERT INTO q VALUES (4, 'd'), (5, 'e'), (1, 'again'), (6, 'f'), (7, 'g');
+
+statement error
+INSERT INTO q VALUES (8, 'h'), (9, NULL);
+
+statement error
+UPDATE q SET v = NULL WHERE k > 1;
+
+query sorted
+SELECT * FROM q;
+----
+[1, "a"]
+[2, "b"]
+[3, "c"]
+
+statement ok changes=3
+UPDATE q SET k = k + 10;
+
+query sorted
+SELECT * FROM q;
+----
+[11, "a"]
+[12, "b"]
+[13, "c"]

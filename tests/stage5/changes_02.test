@@ -1,0 +1,229 @@
+# Stage 5: UPDATE, DELETE, INSERT SELECT, INSERT OR IGNORE/REPLACE
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=12
+INSERT INTO t VALUES (-11, 'ABC', 0.75, 'under_score'), (-1000, ' x ', 7.75, -5.25), (-1000, NULL, -9.75, -5), (12, NULL, -13.25, 14), (9, 'straße', 11.0, -1), (-1000, 'straße', 15.0, NULL), (20, 'a b', 2.25, -11.5), (-12, 'abc%', NULL, NULL), (3, NULL, 17.5, 1000), (-1, '2.5', 14.75, 19), (1, NULL, 2.25, ' x '), (18, 'naïve', 2.25, '');
+
+statement ok
+CREATE TABLE u (k INTEGER UNIQUE, v TEXT);
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (4, 'naïve');
+
+statement ok changes=0
+DELETE FROM t WHERE NULL NOT LIKE 'A%';
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (4, 'Apple');
+
+query sorted
+SELECT * FROM t;
+----
+[-11, "ABC", 0.75, "under_score"]
+[-1000, " x ", 7.75, -5.25]
+[-1000, null, -9.75, -5]
+[12, null, -13.25, 14]
+[9, "straße", 11.0, -1]
+[-1000, "straße", 15.0, null]
+[20, "a b", 2.25, -11.5]
+[-12, "abc%", null, null]
+[3, null, 17.5, 1000]
+[-1, "2.5", 14.75, 19]
+[1, null, 2.25, " x "]
+[18, "naïve", 2.25, ""]
+
+query sorted
+SELECT * FROM u;
+----
+[4, "naïve"]
+
+statement ok changes=7
+UPDATE t SET c = 14 WHERE c - b;
+
+statement ok changes=3
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE a + a ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=15
+DELETE FROM t WHERE a;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[4, "naïve"]
+
+statement ok changes=1
+INSERT OR IGNORE INTO u VALUES (3, 'Apple');
+
+statement ok changes=0
+UPDATE t SET a = NULL AND ' x ' WHERE b;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE '2.5' IN (NULL, FALSE) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[4, "naïve"]
+[3, "Apple"]
+
+statement ok changes=0
+UPDATE t SET a = -1000 NOT LIKE '%' WHERE 'under_score' || d;
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (4, 'ABC');
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'Äpfel');
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "Äpfel"]
+
+statement ok changes=0
+UPDATE t SET c = 'naïve' WHERE b LIKE '%_%';
+
+statement ok changes=0
+DELETE FROM t WHERE b NOT IN (NULL, X'9ab8', -1000);
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'under_score');
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "under_score"]
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (2, 'apple');
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE FALSE + 'straße' ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE d < ' x ' ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "apple"]
+
+statement ok changes=0
+UPDATE t SET b = a WHERE c IS NOT 123456;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE (a) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+UPDATE t SET c = 7 WHERE substr(c, -3, 0);
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "apple"]
+
+statement ok changes=0
+DELETE FROM t WHERE ltrim(d, 'Cherry');
+
+statement ok changes=0
+UPDATE t SET b = TRUE AND c WHERE NULL;
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE rtrim(1, c) ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "apple"]
+
+statement ok changes=0
+INSERT INTO t SELECT a + 1, b, c, d FROM t WHERE d ORDER BY 1, 2, 3, 4 LIMIT 3;
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (4, 'naïve');
+
+statement ok changes=0
+INSERT OR IGNORE INTO u VALUES (4, 'ABC');
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[3, "Apple"]
+[4, "ABC"]
+[2, "apple"]
+
+statement ok changes=0
+DELETE FROM t WHERE NULL NOT BETWEEN NULL AND 'a b';
+
+statement ok changes=1
+INSERT OR REPLACE INTO u VALUES (3, 'straße');
+
+statement ok changes=0
+UPDATE t SET c = NOT '-7' WHERE instr(-2.5, c);
+
+query sorted
+SELECT * FROM t;
+----
+
+query sorted
+SELECT * FROM u;
+----
+[4, "ABC"]
+[2, "apple"]
+[3, "straße"]
+
+statement ok changes=0
+UPDATE t SET a = a * 2;
+
+statement ok changes=0
+DELETE FROM t;
+
+query sorted
+SELECT count(*) FROM t;
+----
+[0]

@@ -1,0 +1,302 @@
+# Stage 1: expressions on literals, without a table
+# Generated from real SQLite. Do not edit.
+
+query sorted
+SELECT -12 < 123456 OR 8.5 <= -19.5, typeof(-12 < 123456 OR 8.5 <= -19.5);
+----
+[1, "integer"]
+
+query sorted
+SELECT NULL - '10' - 2.0 == 'O''Neil' IS (1000), typeof(NULL - '10' - 2.0 == 'O''Neil' IS (1000));
+----
+[0, "integer"]
+
+query sorted
+SELECT -(-1000) OR 'ABC' AND ' x ' || -8 % 'straße' + -1 / '2.5', typeof(-(-1000) OR 'ABC' AND ' x ' || -8 % 'straße' + -1 / '2.5');
+----
+[1, "integer"]
+
+query sorted
+SELECT NOT 'O''Neil' IS NOT 14.0 AND NULL, typeof(NOT 'O''Neil' IS NOT 14.0 AND NULL);
+----
+[0, "integer"]
+
+query sorted
+SELECT ((TRUE != NULL)), typeof(((TRUE != NULL)));
+----
+[null, "null"]
+
+query sorted
+SELECT 'Apple' || -(4.75) < +(7 IS NULL), typeof('Apple' || -(4.75) < +(7 IS NULL));
+----
+[0, "integer"]
+
+query sorted
+SELECT -1.75;
+----
+[-1.75]
+
+query sorted
+SELECT ((NULL)), typeof(((NULL)));
+----
+[null, "null"]
+
+query sorted
+SELECT NOT '10' >= NULL IS NOT 123456 IS NOT 0 OR 17 % -0.75, typeof(NOT '10' >= NULL IS NOT 123456 IS NOT 0 OR 17 % -0.75);
+----
+[null, "null"]
+
+query sorted
+SELECT '日本語', typeof('日本語');
+----
+["日本語", "text"]
+
+query sorted
+SELECT 19.75 > -(13.0) <> 6 OR '10' || 18.5, typeof(19.75 > -(13.0) <> 6 OR '10' || 18.5);
+----
+[1, "integer"]
+
+query sorted
+SELECT NULL, typeof(NULL);
+----
+[null, "null"]
+
+query sorted
+SELECT (NULL) != NOT -17.75;
+----
+[null]
+
+query sorted
+SELECT -((12.5 <= NULL));
+----
+[null]
+
+query sorted
+SELECT '', typeof('');
+----
+["", "text"]
+
+query sorted
+SELECT 'under_score' >= (1000) + 'Apple' / -20, typeof('under_score' >= (1000) + 'Apple' / -20);
+----
+[1, "integer"]
+
+query sorted
+SELECT (0), typeof((0));
+----
+[0, "integer"]
+
+query sorted
+SELECT -13.75 <> 15.5 AND '-7' || ('');
+----
+[1]
+
+query sorted
+SELECT -7 || -('ABC');
+----
+["-70"]
+
+query sorted
+SELECT (NOT -(1000));
+----
+[0]
+
+query sorted
+SELECT -(' x ' <= 0) || -1 * 2.5, typeof(-(' x ' <= 0) || -1 * 2.5);
+----
+[0.0, "real"]
+
+query sorted
+SELECT -1000 AND -8 || (FALSE) || NULL || 'naïve', typeof(-1000 AND -8 || (FALSE) || NULL || 'naïve');
+----
+[null, "null"]
+
+query sorted
+SELECT ' x ', typeof(' x ');
+----
+[" x ", "text"]
+
+query sorted
+SELECT 1000 >= NULL - NULL || 14.75 || 'Cherry', typeof(1000 >= NULL - NULL || 14.75 || 'Cherry');
+----
+[null, "null"]
+
+query sorted
+SELECT 0, typeof(0);
+----
+[0, "integer"]
+
+query sorted
+SELECT +(123456) <> 11.25, typeof(+(123456) <> 11.25);
+----
+[1, "integer"]
+
+query sorted
+SELECT 0, typeof(0);
+----
+[0, "integer"]
+
+query sorted
+SELECT +(+(FALSE) IS (NULL));
+----
+[0]
+
+query sorted
+SELECT 'a b' < -5.25 + -20 != '-7' == 0 % 1 IS NOT -19.5 AND 1, typeof('a b' < -5.25 + -20 != '-7' == 0 % 1 IS NOT -19.5 AND 1);
+----
+[1, "integer"]
+
+query sorted
+SELECT NOT ('Äpfel') IS 'Äpfel' % NULL, typeof(NOT ('Äpfel') IS 'Äpfel' % NULL);
+----
+[1, "integer"]
+
+query sorted
+SELECT +(NULL) IS NOT 'Apple', typeof(+(NULL) IS NOT 'Apple');
+----
+[1, "integer"]
+
+query sorted
+SELECT NOT 18.25 + NULL AND 123456 > 'banana' || -2.0 || 'date', typeof(NOT 18.25 + NULL AND 123456 > 'banana' || -2.0 || 'date');
+----
+[0, "integer"]
+
+query sorted
+SELECT '日本語', typeof('日本語');
+----
+["日本語", "text"]
+
+query sorted
+SELECT 7, typeof(7);
+----
+[7, "integer"]
+
+query sorted
+SELECT 0.75 > NULL OR 'Apple' < 'date' >= -6;
+----
+[1]
+
+query sorted
+SELECT -6.0 AND +('-7') IS -(NULL <= 'abc%'), typeof(-6.0 AND +('-7') IS -(NULL <= 'abc%'));
+----
+[0, "integer"]
+
+query sorted
+SELECT -17.75 OR NULL <= 8.25 <= 3 || -19.0 IS NOT '-7' < NULL OR -1000, typeof(-17.75 OR NULL <= 8.25 <= 3 || -19.0 IS NOT '-7' < NULL OR -1000);
+----
+[1, "integer"]
+
+query sorted
+SELECT 19 OR '-7' || NOT 2 <= 'naïve', typeof(19 OR '-7' || NOT 2 <= 'naïve');
+----
+[1, "integer"]
+
+query sorted
+SELECT '-7', typeof('-7');
+----
+["-7", "text"]
+
+query sorted
+SELECT +(NULL || 'Cherry' / (NULL));
+----
+[null]
+
+query sorted
+SELECT '日本語' / +('10') % 1 || NULL;
+----
+[null]
+
+query sorted
+SELECT -20, typeof(-20);
+----
+[-20, "integer"]
+
+query sorted
+SELECT 'under_score';
+----
+["under_score"]
+
+query sorted
+SELECT NULL, typeof(NULL);
+----
+[null, "null"]
+
+query sorted
+SELECT (NOT NULL || NULL), typeof((NOT NULL || NULL));
+----
+[null, "null"]
+
+query sorted
+SELECT -19, typeof(-19);
+----
+[-19, "integer"]
+
+query sorted
+SELECT NOT NOT 19.5 AND 7 AND +(NULL);
+----
+[null]
+
+query sorted
+SELECT NOT NOT '10' % FALSE;
+----
+[null]
+
+query sorted
+SELECT 'Cherry' - 20;
+----
+[-20]
+
+query sorted
+SELECT FALSE OR -1 < NOT 'straße';
+----
+[1]
+
+query sorted
+SELECT 1000, typeof(1000);
+----
+[1000, "integer"]
+
+query sorted
+SELECT 1000, typeof(1000);
+----
+[1000, "integer"]
+
+query sorted
+SELECT NOT 20 + 'straße' AND -9 / -16.75, typeof(NOT 20 + 'straße' AND -9 / -16.75);
+----
+[0, "integer"]
+
+query sorted
+SELECT (' x ' IS -10.5) < '' = FALSE - FALSE, typeof((' x ' IS -10.5) < '' = FALSE - FALSE);
+----
+[0, "integer"]
+
+query sorted
+SELECT +(NULL <= '日本語');
+----
+[null]
+
+query sorted
+SELECT '日本語' == 15;
+----
+[0]
+
+query sorted
+SELECT NOT 0 + 'abc%' IS NOT NULL <= NOT 0.75 IS NULL;
+----
+[0]
+
+query sorted
+SELECT +(NULL) >= -3.75 % 0.0, typeof(+(NULL) >= -3.75 % 0.0);
+----
+[null, "null"]
+
+query sorted
+SELECT -1, typeof(-1);
+----
+[-1, "integer"]
+
+query sorted
+SELECT NOT 'ABC', typeof(NOT 'ABC');
+----
+[1, "integer"]

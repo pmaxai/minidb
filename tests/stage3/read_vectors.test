@@ -1,0 +1,97 @@
+# Stage 3: bulk import with read_vectors()
+# Generated; expected answers computed with 32-bit stored values. Do not edit.
+
+query sorted
+SELECT count(*) FROM read_vectors('{dir}/data/vec16.f32', 16);
+----
+[300]
+
+query sorted
+SELECT n, vec_dims(v) FROM read_vectors('{dir}/data/vec16.f32', 16) WHERE n < 3;
+----
+[0, 16]
+[1, 16]
+[2, 16]
+
+query sorted
+SELECT v FROM read_vectors('{dir}/data/vec16.f32', 16) WHERE n = 7;
+----
+[{"vector": [-0.6834999918937683, 3.517899990081787, -2.287899971008301, 0.04259999841451645, -1.3157999515533447, 0.11400000005960464, 0.7569000124931335, 0.6987000107765198, 1.631700038909912, -0.4781999886035919, 0.9304999709129333, -0.7544000148773193, -1.8359999656677246, -1.2786999940872192, -1.1268999576568604, 0.3183000087738037]}]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-1.3016, 1.0876, 0.0461, -0.7624, 1.7385, -0.1425, 0.296, 0.5553, 0.3194, 2.3352, -2.4847, 1.6335, -0.9445, 0.5113, 1.0421, 1.4761]')) LIMIT 5;
+----
+[197]
+[184]
+[183]
+[83]
+[155]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[0.157, -0.4052, -0.7845, -1.2419, 0.0694, 0.2718, -0.6396, 0.1536, 1.9772, -0.7838, -0.3608, -2.2204, -0.2715, 0.1833, 0.1252, -0.9216]')) LIMIT 5;
+----
+[187]
+[79]
+[43]
+[50]
+[282]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-1.2158, -0.6961, 0.3337, 0.7388, -1.7958, 0.6962, 0.5921, 1.9819, 0.1116, -1.2394, -1.3362, 1.7891, 2.1348, -0.8289, 0.8779, 1.842]')) LIMIT 5;
+----
+[42]
+[128]
+[228]
+[67]
+[180]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-0.613, 2.9172, -2.8371, 0.1039, -0.8915, 1.0324, 1.2932, 0.0553, 1.2845, 0.0069, 0.4199, -0.3964, -1.8966, -0.9551, -1.5708, 0.5296]')) LIMIT 5;
+----
+[200]
+[127]
+[160]
+[215]
+[118]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-1.3852, 0.0942, 0.759, 0.7919, -1.4485, 0.4527, 1.5186, 1.0912, -0.2313, -0.8765, -2.734, 1.6583, 1.9763, -1.639, 0.8334, 1.7939]')) LIMIT 5;
+----
+[124]
+[67]
+[243]
+[77]
+[164]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-0.7074, 0.9403, -1.2112, 1.6376, 1.7606, -0.4199, 2.1466, 0.6728, 1.3901, -1.8393, -1.3439, 1.4315, 0.4249, 1.1994, 0.1169, 0.781]')) LIMIT 5;
+----
+[192]
+[263]
+[178]
+[288]
+[151]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-0.4408, 1.0801, -1.0708, 2.1996, 1.5281, -0.0952, 2.6143, 0.3925, 0.7831, -1.8319, -1.0217, 2.0463, 0.0604, 0.6906, -0.0996, 0.8486]')) LIMIT 5;
+----
+[37]
+[290]
+[100]
+[192]
+[10]
+
+query ordered
+SELECT n FROM read_vectors('{dir}/data/vec16.f32', 16) ORDER BY vec_distance_l2(v, vector('[-1.0842, 0.5091, 0.7778, -1.1577, 0.5851, 0.4052, 0.1722, 0.3286, -0.5016, 0.5509, 2.7932, -1.4406, 0.2758, 0.0117, -0.0574, 0.2679]')) LIMIT 5;
+----
+[231]
+[139]
+[264]
+[72]
+[227]
+
+statement error
+SELECT count(*) FROM read_vectors('{dir}/data/vec16.f32', 7);
+
+statement error
+SELECT count(*) FROM read_vectors('{dir}/data/no_such_file.f32', 16);

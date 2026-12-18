@@ -1,0 +1,518 @@
+# Stage 1: tables, inserts, WHERE, declared types
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (c0 INTEGER, c1 REAL);
+
+statement ok changes=1
+INSERT INTO t VALUES ('日本語', -4.75);
+
+statement ok changes=2
+INSERT INTO t VALUES (3.0, -7), ('a b', '10');
+
+statement ok changes=3
+INSERT INTO t (c0, c1) VALUES (0, ''), (19, 7), (5, 'Äpfel');
+
+statement ok changes=5
+INSERT INTO t (c0) VALUES (123456), (20), ('straße'), (NULL), ('apple');
+
+statement ok changes=1
+INSERT INTO t (c0) VALUES ('-7');
+
+statement ok changes=2
+INSERT INTO t (c0) VALUES ('zebra'), ('日本語');
+
+statement ok changes=1
+INSERT INTO t (c0, c1) VALUES (-14, 2.0);
+
+query sorted
+SELECT * FROM t;
+----
+["日本語", -4.75]
+[3, -7.0]
+["a b", 10.0]
+[0, ""]
+[19, 7.0]
+[5, "Äpfel"]
+[123456, null]
+[20, null]
+["straße", null]
+[null, null]
+["apple", null]
+[-7, null]
+["zebra", null]
+["日本語", null]
+[-14, 2.0]
+
+query sorted
+SELECT typeof(c0), c0, typeof(c1), c1 FROM t;
+----
+["text", "日本語", "real", -4.75]
+["integer", 3, "real", -7.0]
+["text", "a b", "real", 10.0]
+["integer", 0, "text", ""]
+["integer", 19, "real", 7.0]
+["integer", 5, "text", "Äpfel"]
+["integer", 123456, "null", null]
+["integer", 20, "null", null]
+["text", "straße", "null", null]
+["null", null, "null", null]
+["text", "apple", "null", null]
+["integer", -7, "null", null]
+["text", "zebra", "null", null]
+["text", "日本語", "null", null]
+["integer", -14, "real", 2.0]
+
+query sorted
+SELECT NOT -19.5 OR 'straße', c1 OR c0 >= c1 >= c0, (c0 <= c1) FROM t WHERE c0 IS NOT NULL OR c1;
+----
+[0, 1, 0]
+[0, 1, 0]
+[0, 1, 0]
+[0, 1, 1]
+[0, 1, 0]
+[0, 0, 1]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, 1, 1]
+
+query sorted
+SELECT c1 / '日本語' || NOT c1, '日本語', c1 FROM t WHERE 15.0 AND 'Apple' * c0;
+----
+
+query sorted
+SELECT 'zebra' AND -19 || c1, c0 = 7 / c0 FROM t WHERE NOT NOT c1;
+----
+[0, null]
+[0, 0]
+[0, null]
+[0, 0]
+[0, 0]
+
+query sorted
+SELECT +(NULL <> c0), c1 AND 'date' || 13.25 > c1 FROM t WHERE c0;
+----
+[null, 1]
+[null, 1]
+[null, 0]
+[null, null]
+[null, null]
+[null, null]
+[null, 1]
+
+query sorted
+SELECT (c0 OR -17.75), 1, +(NOT -11) FROM t WHERE c0;
+----
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+
+query sorted
+SELECT -7 > +(-19.0), +(c1 IS NOT c0), +(NULL + -1) FROM t WHERE c1 AND c1 = NULL;
+----
+
+query sorted
+SELECT c1 AND c1 - c1 OR c1, c1, c1 FROM t WHERE -12 || c1;
+----
+[1, -4.75, -4.75]
+[1, -7.0, -7.0]
+[1, 10.0, 10.0]
+[0, "", ""]
+[1, 7.0, 7.0]
+[0, "Äpfel", "Äpfel"]
+[1, 2.0, 2.0]
+
+query sorted
+SELECT c0 FROM t WHERE c0;
+----
+[3]
+[19]
+[5]
+[123456]
+[20]
+[-7]
+[-14]
+
+query sorted
+SELECT c0 || NULL OR c0, 17 AND c0 > (c1), c0 - -1 || c0 != c0 FROM t WHERE -('under_score') * 9.75 IS NOT c0;
+----
+[null, 1, 1]
+[1, 1, 1]
+[null, 1, 1]
+[1, 1, 1]
+[1, 0, 1]
+[1, null, 1]
+[1, null, 1]
+[null, null, 1]
+[null, null, null]
+[null, null, 1]
+[1, null, 1]
+[null, null, 1]
+[null, null, 1]
+[1, 0, 1]
+
+query sorted
+SELECT -1000, +(NULL) FROM t WHERE c1 > -2.5 OR c0 >= c1;
+----
+[-1000, null]
+[-1000, null]
+[-1000, null]
+[-1000, null]
+[-1000, null]
+[-1000, null]
+[-1000, null]
+
+query sorted
+SELECT c1 IS NOT NULL || c0 <= c0, c0 = c1 || c1, c1 || c0 % -1 FROM t WHERE -8.0;
+----
+[1, 0, 0.0]
+[1, 0, 0.0]
+[1, 0, 0.0]
+[1, 0, 0]
+[1, 0, 0.0]
+[1, 0, 0]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[0, null, null]
+[1, 0, 0.0]
+
+query sorted
+SELECT +(c1 IS c0), NOT c0 OR TRUE FROM t WHERE c0;
+----
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+[0, 1]
+
+query sorted
+SELECT (c0) > c1 + c1 FROM t WHERE 13 / c0 = c0;
+----
+
+query sorted
+SELECT c0 FROM t WHERE c1 - c1 || 'apple' <> c0;
+----
+["日本語"]
+[3]
+["a b"]
+[19]
+[5]
+[-14]
+
+query sorted
+SELECT c0 <> TRUE, c0 != 123456 || 'date' > c0, (c0) || c0 || c1 FROM t WHERE c0;
+----
+[1, 1, "33-7.0"]
+[1, 1, "19197.0"]
+[1, 1, "55Äpfel"]
+[1, 1, null]
+[1, 1, null]
+[1, 1, null]
+[1, 1, "-14-142.0"]
+
+query sorted
+SELECT c1, c0 % c1 % c1 + NULL FROM t WHERE c0 IS 123456;
+----
+[null, null]
+
+query sorted
+SELECT NOT NULL % 10 FROM t WHERE '10' IS c0 < NOT c1;
+----
+
+query sorted
+SELECT c1 || c1 == -1000, '10' < NULL || NOT c0, c0 IS NOT c0 / c1 FROM t WHERE c1;
+----
+[0, null, 1]
+[0, null, 1]
+[0, null, 1]
+[0, null, 1]
+[0, null, 1]
+
+query sorted
+SELECT -17 IS NOT 'ABC' - c0 % c0, TRUE - c0 || NOT c0 FROM t WHERE (NOT 1);
+----
+
+query sorted
+SELECT c1 < FALSE > 3.0 IS 9, c0, -(NULL || NULL) FROM t WHERE c0 + (c0);
+----
+[0, 3, null]
+[0, 19, null]
+[0, 5, null]
+[0, 123456, null]
+[0, 20, null]
+[0, -7, null]
+[0, -14, null]
+
+query sorted
+SELECT c0, '-7' FROM t WHERE -(('2.5'));
+----
+["日本語", "-7"]
+[3, "-7"]
+["a b", "-7"]
+[0, "-7"]
+[19, "-7"]
+[5, "-7"]
+[123456, "-7"]
+[20, "-7"]
+["straße", "-7"]
+[null, "-7"]
+["apple", "-7"]
+[-7, "-7"]
+["zebra", "-7"]
+["日本語", "-7"]
+[-14, "-7"]
+
+query sorted
+SELECT 'date', NULL || -12 % c0 FROM t WHERE c1 AND -12.75 OR -3;
+----
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+["date", null]
+
+query sorted
+SELECT 11.25 IS NOT c0 OR -10.75, c0 + -6 IS NOT (c1), ('zebra') / c0 FROM t WHERE 'date' <> c0 OR c1;
+----
+[1, 1, null]
+[1, 1, 0]
+[1, 1, null]
+[1, 1, null]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, 0]
+[1, 1, null]
+[1, 1, null]
+[1, 1, 0]
+[1, 1, null]
+[1, 1, null]
+[1, 1, 0]
+
+query sorted
+SELECT c0 FROM t WHERE c1;
+----
+["日本語"]
+[3]
+["a b"]
+[19]
+[-14]
+
+query sorted
+SELECT NOT c0, c0 / c1 <= c1 % c1 FROM t WHERE c1 AND c1 AND 'zebra' IS NOT NULL;
+----
+[1, 1]
+[0, 1]
+[1, 1]
+[0, 0]
+[0, 1]
+
+query sorted
+SELECT +(-19.75 IS c0), c1 OR 'straße' >= '10' FROM t WHERE c1 || c0 AND NOT c0;
+----
+[0, 1]
+[0, 1]
+
+query sorted
+SELECT NULL, c1 || c1 % -(c0) FROM t WHERE +(c1);
+----
+[null, null]
+[null, -1.0]
+[null, null]
+[null, 7.0]
+[null, 2.0]
+
+query sorted
+SELECT c0 || 13.0 < c0 FROM t WHERE 1 || -(c1);
+----
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[1]
+
+query sorted
+SELECT 'straße', 'straße' FROM t WHERE -1000 == c1 <> c1 / -16.5;
+----
+["straße", "straße"]
+["straße", "straße"]
+["straße", "straße"]
+["straße", "straße"]
+["straße", "straße"]
+
+query sorted
+SELECT NOT NOT -17.75, 'Äpfel' / c0 != (c0) FROM t WHERE (' x ');
+----
+
+query sorted
+SELECT NOT c1 + c0 AND c0 FROM t WHERE +(c0) IS NOT c1;
+----
+[0]
+[0]
+[0]
+[0]
+[0]
+[0]
+[null]
+[null]
+[0]
+[0]
+[null]
+[0]
+[0]
+[0]
+
+query sorted
+SELECT +(c1 - c1), c1, '10' FROM t WHERE 0 % +(c0);
+----
+
+query sorted
+SELECT -14 FROM t WHERE NOT c0 AND c1;
+----
+[-14]
+[-14]
+
+query sorted
+SELECT NOT -3, c0 OR c1 IS c1 > 'Cherry' FROM t WHERE c1 || c1 <> c0 IS NOT c1;
+----
+[0, 0]
+[0, 1]
+[0, 0]
+[0, 0]
+[0, 1]
+[0, 1]
+[0, 1]
+
+query sorted
+SELECT c0 != 123456 IS NOT c0, -(c0) || c0 FROM t WHERE -1000 % 17 || c0;
+----
+[1, "0日本語"]
+[1, "-33"]
+[1, "0a b"]
+[1, "00"]
+[1, "-1919"]
+[1, "-55"]
+[1, "-123456123456"]
+[1, "-2020"]
+[1, "0straße"]
+[1, "0apple"]
+[1, "7-7"]
+[1, "0zebra"]
+[1, "0日本語"]
+[1, "14-14"]
+
+query sorted
+SELECT c0 * +(c1) FROM t WHERE -13.0 <> -1000 >= NULL AND c1;
+----
+
+query sorted
+SELECT c0 * -1 IS NOT 0 FROM t WHERE c1 / '' IS 10;
+----
+
+query sorted
+SELECT -('zebra') IS NOT -13 != c0 FROM t WHERE (c1);
+----
+[1]
+[1]
+[1]
+[1]
+[1]
+
+query sorted
+SELECT +('apple') % NULL / c0 FROM t WHERE +(NOT 'zebra');
+----
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+[null]
+
+query sorted
+SELECT c0 FROM t WHERE c1 <> 12 == c1;
+----
+
+query sorted names=first,Second,c1
+SELECT c1 AS first, c0 AS "Second", c1 FROM t WHERE c0;
+----
+[-7.0, 3, -7.0]
+[7.0, 19, 7.0]
+["Äpfel", 5, "Äpfel"]
+[null, 123456, null]
+[null, 20, null]
+[null, -7, null]
+[2.0, -14, 2.0]
+
+query sorted names=first,Second,c0
+SELECT c0 AS first, c1 AS "Second", c0 FROM t WHERE 1000 / c1;
+----
+["日本語", -4.75, "日本語"]
+[3, -7.0, 3]
+["a b", 10.0, "a b"]
+[19, 7.0, 19]
+[-14, 2.0, -14]
+
+query sorted names=first,Second,c0
+SELECT c0 AS first, c1 AS "Second", c0 FROM t WHERE -2 != c0;
+----
+["日本語", -4.75, "日本語"]
+[3, -7.0, 3]
+["a b", 10.0, "a b"]
+[0, "", 0]
+[19, 7.0, 19]
+[5, "Äpfel", 5]
+[123456, null, 123456]
+[20, null, 20]
+["straße", null, "straße"]
+["apple", null, "apple"]
+[-7, null, -7]
+["zebra", null, "zebra"]
+["日本語", null, "日本語"]
+[-14, 2.0, -14]
+
+query sorted names=first,Second,c1
+SELECT c1 AS first, c0 AS "Second", c1 FROM t WHERE c1 + c0;
+----
+[-4.75, "日本語", -4.75]
+[-7.0, 3, -7.0]
+[10.0, "a b", 10.0]
+[7.0, 19, 7.0]
+["Äpfel", 5, "Äpfel"]
+[2.0, -14, 2.0]

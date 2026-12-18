@@ -1,0 +1,65 @@
+# Stage 1: statements that must fail
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT);
+
+statement error
+SELECT * FROM nothing_here;
+
+statement error
+SELECT nope FROM t;
+
+statement error
+SELEC 1;
+
+statement error
+SELECT 1 +;
+
+statement error
+INSERT INTO t VALUES (1);
+
+statement error
+INSERT INTO t VALUES (1, 2, 3);
+
+statement error
+INSERT INTO t (zz) VALUES (1);
+
+statement error
+INSERT INTO missing VALUES (1);
+
+statement error
+CREATE TABLE t (c);
+
+statement error
+SELECT (1, 2;
+
+statement error
+SELECT * FROM t WHERE;
+
+statement error
+DROP TABLE nothing_here;
+
+statement error
+SELECT nosuchfunction(1);
+
+statement error
+CREATE TABLE (a);
+
+query sorted
+SELECT 1 + 1;
+----
+[2]
+
+statement ok changes=1
+INSERT INTO t VALUES (1, 'still works');
+
+query sorted
+SELECT * FROM t;
+----
+[1, "still works"]
+
+# An unterminated string runs to the end of the input, so this must be the last statement.
+
+statement error
+SELECT 'unterminated;

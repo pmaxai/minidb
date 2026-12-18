@@ -1,0 +1,322 @@
+# Stage 6: data, schema and indexes survive closing and reopening; transactions
+# Generated from real SQLite. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=15
+INSERT INTO t VALUES (6, 'Äpfel', -10.75, 1000), (1, 'Apple', NULL, -2), (3, 'apple', 19.25, 0.25), (NULL, NULL, 2.0, NULL), (-14, 'Äpfel', 6.75, '2.5'), (13, 'O''Neil', -6.25, X'f3cbc7'), (18, 'a b', -0.25, NULL), (10, NULL, -4.25, -7), (18, NULL, -11.0, 10.25), (19, 'Cherry', -3.25, ' x '), (0, 'ABC', -4.75, 1), (-6, 'banana', 19.75, X'c98e8e'), (NULL, NULL, 11.25, 1.25), (NULL, 'straße', 8.5, 'O''Neil'), (0, 'zebra', -9.0, 'straße');
+
+statement ok
+CREATE TABLE kv (k INTEGER PRIMARY KEY, v TEXT UNIQUE);
+
+statement ok changes=5
+INSERT INTO kv (v) VALUES ('red0'), ('teal1'), ('grey2'), ('gold3'), ('blue4');
+
+statement ok
+CREATE INDEX t_a ON t (a);
+
+reopen
+
+query sorted
+SELECT * FROM t;
+----
+[6, "Äpfel", -10.75, 1000]
+[1, "Apple", null, -2]
+[3, "apple", 19.25, 0.25]
+[null, null, 2.0, null]
+[-14, "Äpfel", 6.75, "2.5"]
+[13, "O'Neil", -6.25, {"blob": "f3cbc7"}]
+[18, "a b", -0.25, null]
+[10, null, -4.25, -7]
+[18, null, -11.0, 10.25]
+[19, "Cherry", -3.25, " x "]
+[0, "ABC", -4.75, 1]
+[-6, "banana", 19.75, {"blob": "c98e8e"}]
+[null, null, 11.25, 1.25]
+[null, "straße", 8.5, "O'Neil"]
+[0, "zebra", -9.0, "straße"]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+
+statement ok changes=3
+INSERT INTO t VALUES ('a b', -7, 1000, 'O''Neil'), (13.5, 4.5, 14, 'Äpfel'), (16.25, 1000, 1, X'00');
+
+statement ok changes=2
+UPDATE t SET b = a < X'e3e0' WHERE b NOT BETWEEN 123456 AND b;
+
+statement ok changes=1
+INSERT INTO t VALUES (-4.0, -5.0, 'abc%', 2.0);
+
+statement ok changes=8
+UPDATE t SET a = NULL WHERE NOT d;
+
+statement ok changes=3
+INSERT INTO t VALUES (NULL, NULL, X'944f', NULL), ('a b', ' x ', 'O''Neil', 123456), ('zebra', '-7', 19.0, 0);
+
+statement ok changes=1
+INSERT INTO kv (v) VALUES ('new');
+
+reopen
+
+query sorted
+SELECT * FROM t;
+----
+[6, "Äpfel", -10.75, 1000]
+[1, "Apple", null, -2]
+[3, "apple", 19.25, 0.25]
+[null, null, 2.0, null]
+[-14, "Äpfel", 6.75, "2.5"]
+[null, "O'Neil", -6.25, {"blob": "f3cbc7"}]
+[18, "a b", -0.25, null]
+[10, null, -4.25, -7]
+[18, null, -11.0, 10.25]
+[null, "Cherry", -3.25, " x "]
+[0, "ABC", -4.75, 1]
+[null, "banana", 19.75, {"blob": "c98e8e"}]
+[null, null, 11.25, 1.25]
+[null, "straße", 8.5, "O'Neil"]
+[null, "zebra", -9.0, "straße"]
+[null, "1", 1000.0, "O'Neil"]
+[null, "4.5", 14.0, "Äpfel"]
+[null, "1", 1.0, {"blob": "00"}]
+[-4, "-5.0", "abc%", 2.0]
+[null, null, {"blob": "944f"}, null]
+["a b", " x ", "O'Neil", 123456]
+["zebra", "-7", 19.0, 0]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+[6, "new"]
+
+query sorted
+SELECT * FROM t WHERE a = 1000;
+----
+
+statement ok
+BEGIN;
+
+statement ok changes=0
+DELETE FROM t WHERE 'apple';
+
+statement ok changes=3
+INSERT INTO t VALUES (11.25, -1000, 'date', 10), (-9.0, X'f4', NULL, 1000), (' x ', '10', 1, 'a b');
+
+statement ok changes=1
+INSERT INTO t VALUES (X'91', 8, -9.5, '10');
+
+query sorted
+SELECT count(*) FROM t;
+----
+[26]
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT * FROM t;
+----
+[6, "Äpfel", -10.75, 1000]
+[1, "Apple", null, -2]
+[3, "apple", 19.25, 0.25]
+[null, null, 2.0, null]
+[-14, "Äpfel", 6.75, "2.5"]
+[null, "O'Neil", -6.25, {"blob": "f3cbc7"}]
+[18, "a b", -0.25, null]
+[10, null, -4.25, -7]
+[18, null, -11.0, 10.25]
+[null, "Cherry", -3.25, " x "]
+[0, "ABC", -4.75, 1]
+[null, "banana", 19.75, {"blob": "c98e8e"}]
+[null, null, 11.25, 1.25]
+[null, "straße", 8.5, "O'Neil"]
+[null, "zebra", -9.0, "straße"]
+[null, "1", 1000.0, "O'Neil"]
+[null, "4.5", 14.0, "Äpfel"]
+[null, "1", 1.0, {"blob": "00"}]
+[-4, "-5.0", "abc%", 2.0]
+[null, null, {"blob": "944f"}, null]
+["a b", " x ", "O'Neil", 123456]
+["zebra", "-7", 19.0, 0]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+[6, "new"]
+
+query sorted
+SELECT * FROM t WHERE a = -1;
+----
+
+statement ok changes=22
+DELETE FROM t WHERE c IS NOT 16;
+
+statement ok changes=2
+INSERT INTO t VALUES (NULL, 'zebra', 'abc%', '10'), ('日本語', 0, 'naïve', 'date');
+
+statement ok changes=0
+UPDATE t SET d = CAST(c AS TEXT) WHERE c IS NULL;
+
+statement error
+INSERT INTO kv (v) VALUES ('red0');
+
+statement ok changes=1
+INSERT INTO kv (v) VALUES ('x2');
+
+reopen
+
+query sorted
+SELECT * FROM t;
+----
+[null, "zebra", "abc%", "10"]
+["日本語", "0", "naïve", "date"]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+[6, "new"]
+[7, "x2"]
+
+query sorted
+SELECT * FROM t WHERE a = 15;
+----
+
+statement ok
+BEGIN;
+
+statement ok changes=3
+INSERT INTO t VALUES (NULL, NULL, 'naïve', NULL), (-9.0, NULL, '2.5', 14), (-16, -14, -16.75, '');
+
+statement ok changes=5
+UPDATE t SET b = a NOT IN ('O''Neil', ' x ', 9.0, '-7') WHERE 'zebra' != '';
+
+statement ok changes=0
+UPDATE t SET d = 10.75 WHERE 123456 IN ('under_score', NULL, X'f5', TRUE);
+
+statement ok changes=1
+INSERT INTO t VALUES (0.75, -12.5, NULL, 1);
+
+query sorted
+SELECT count(*) FROM t;
+----
+[6]
+
+# The input ends inside a transaction: reopening must roll it back.
+
+reopen
+
+reopen
+
+query sorted
+SELECT * FROM t;
+----
+[null, "zebra", "abc%", "10"]
+["日本語", "0", "naïve", "date"]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+[6, "new"]
+[7, "x2"]
+
+query sorted
+SELECT * FROM t WHERE a = -13;
+----
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+INSERT INTO kv (v) VALUES ('other');
+
+statement ok changes=3
+INSERT INTO t VALUES (-1, '日本語', X'd663f4', NULL), (NULL, 4, X'30', 'Äpfel'), (NULL, '2.5', 'naïve', NULL);
+
+statement error
+INSERT INTO kv (v) VALUES ('new');
+
+statement error
+INSERT INTO kv (v) VALUES ('other');
+
+query sorted
+SELECT count(*) FROM t;
+----
+[5]
+
+statement ok
+ROLLBACK;
+
+reopen
+
+query sorted
+SELECT * FROM t;
+----
+[null, "zebra", "abc%", "10"]
+["日本語", "0", "naïve", "date"]
+
+query sorted
+SELECT * FROM kv;
+----
+[1, "red0"]
+[2, "teal1"]
+[3, "grey2"]
+[4, "gold3"]
+[5, "blue4"]
+[6, "new"]
+[7, "x2"]
+
+query sorted
+SELECT * FROM t WHERE a = -17;
+----
+
+statement ok
+ALTER TABLE t ADD COLUMN e TEXT DEFAULT 'added';
+
+statement ok
+DROP INDEX t_a;
+
+statement ok
+DROP TABLE kv;
+
+reopen
+
+query sorted
+SELECT e, count(*) FROM t GROUP BY e;
+----
+["added", 2]
+
+statement error
+SELECT * FROM kv;
+
+statement error
+DROP INDEX t_a;

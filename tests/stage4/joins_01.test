@@ -1,0 +1,882 @@
+# Stage 4: joins
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (NULL, 'banana', 1.5), (3, '', 3.75), (NULL, '日本語', -18.0), (5, 'abc%', 10.0), (1, '-7', 0.25), (3, 'O''Neil', 4.75), (1, 'Äpfel', 8.25), (5, 'a b', 18.75);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (NULL, 'Cherry'), (2, 'Apple'), (6, 'apple'), (3, 'apple'), (5, '日本語'), (5, 'Apple'), (3, 'O''Neil');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (6, 1), (5, 3), (4, 2), (6, 1), (1, 1), (6, 4);
+
+query sorted
+SELECT x.k, y.k FROM t1 x LEFT JOIN t3 y ON x.k IS y.k;
+----
+[null, null]
+[3, null]
+[null, null]
+[5, 5]
+[1, 1]
+[3, null]
+[1, 1]
+[5, 5]
+
+query sorted
+SELECT x.n, x.v, x.k, y.k FROM t1 x, t2 y WHERE x.k > 1;
+----
+[3.75, "", 3, null]
+[3.75, "", 3, 2]
+[3.75, "", 3, 6]
+[3.75, "", 3, 3]
+[3.75, "", 3, 5]
+[3.75, "", 3, 5]
+[3.75, "", 3, 3]
+[10.0, "abc%", 5, null]
+[10.0, "abc%", 5, 2]
+[10.0, "abc%", 5, 6]
+[10.0, "abc%", 5, 3]
+[10.0, "abc%", 5, 5]
+[10.0, "abc%", 5, 5]
+[10.0, "abc%", 5, 3]
+[4.75, "O'Neil", 3, null]
+[4.75, "O'Neil", 3, 2]
+[4.75, "O'Neil", 3, 6]
+[4.75, "O'Neil", 3, 3]
+[4.75, "O'Neil", 3, 5]
+[4.75, "O'Neil", 3, 5]
+[4.75, "O'Neil", 3, 3]
+[18.75, "a b", 5, null]
+[18.75, "a b", 5, 2]
+[18.75, "a b", 5, 6]
+[18.75, "a b", 5, 3]
+[18.75, "a b", 5, 5]
+[18.75, "a b", 5, 5]
+[18.75, "a b", 5, 3]
+
+query sorted
+SELECT x.k, x.w, y.j FROM t2 x LEFT JOIN t3 y ON x.k = y.k AND y.k > 2;
+----
+[null, "Cherry", null]
+[2, "Apple", null]
+[6, "apple", 1]
+[6, "apple", 1]
+[6, "apple", 4]
+[3, "apple", null]
+[5, "日本語", 3]
+[5, "Apple", 3]
+[3, "O'Neil", null]
+
+query sorted
+SELECT x.v, x.n, y.k FROM t1 x JOIN t3 y ON x.k = y.k WHERE x.k > 1;
+----
+["abc%", 10.0, 5]
+["a b", 18.75, 5]
+
+query sorted
+SELECT x.k, x.w, y.j, y.k FROM t2 AS x JOIN t3 AS y USING (k);
+----
+[6, "apple", 1, 6]
+[6, "apple", 1, 6]
+[6, "apple", 4, 6]
+[5, "日本語", 3, 5]
+[5, "Apple", 3, 5]
+
+query sorted
+SELECT x.k, y.k, y.w FROM t3 x LEFT OUTER JOIN t2 y ON x.k = y.k AND y.k > 2 WHERE x.k > 1;
+----
+[6, 6, "apple"]
+[5, 5, "Apple"]
+[5, 5, "日本語"]
+[4, null, null]
+[6, 6, "apple"]
+[6, 6, "apple"]
+
+query sorted
+SELECT x.k, y.j FROM t1 x, t3 y WHERE x.k = 3 OR y.k = 4;
+----
+[null, 2]
+[3, 1]
+[3, 3]
+[3, 2]
+[3, 1]
+[3, 1]
+[3, 4]
+[null, 2]
+[5, 2]
+[1, 2]
+[3, 1]
+[3, 3]
+[3, 2]
+[3, 1]
+[3, 1]
+[3, 4]
+[1, 2]
+[5, 2]
+
+query sorted
+SELECT x.v, y.k, y.j FROM t1 AS x JOIN t3 AS y USING (k);
+----
+["abc%", 5, 3]
+["-7", 1, 1]
+["Äpfel", 1, 1]
+["a b", 5, 3]
+
+query sorted
+SELECT x.j, y.w FROM t3 x JOIN t2 y ON x.k < y.k WHERE x.k > 1;
+----
+[3, "apple"]
+[2, "apple"]
+[2, "日本語"]
+[2, "Apple"]
+
+query sorted
+SELECT x.k, x.n, x.v, y.j, y.k FROM t1 x INNER JOIN t3 y ON x.k = y.k AND y.k > 2 WHERE x.k > 1;
+----
+[5, 10.0, "abc%", 3, 5]
+[5, 18.75, "a b", 3, 5]
+
+query sorted
+SELECT x.k, x.w, y.n, y.k FROM t2 x JOIN t1 y ON x.k < y.k;
+----
+[2, "Apple", 3.75, 3]
+[2, "Apple", 10.0, 5]
+[2, "Apple", 4.75, 3]
+[2, "Apple", 18.75, 5]
+[3, "apple", 10.0, 5]
+[3, "apple", 18.75, 5]
+[3, "O'Neil", 10.0, 5]
+[3, "O'Neil", 18.75, 5]
+
+query sorted
+SELECT x.k, x.j, y.k, y.w FROM t3 x, t2 y;
+----
+[6, 1, null, "Cherry"]
+[6, 1, 2, "Apple"]
+[6, 1, 6, "apple"]
+[6, 1, 3, "apple"]
+[6, 1, 5, "日本語"]
+[6, 1, 5, "Apple"]
+[6, 1, 3, "O'Neil"]
+[5, 3, null, "Cherry"]
+[5, 3, 2, "Apple"]
+[5, 3, 6, "apple"]
+[5, 3, 3, "apple"]
+[5, 3, 5, "日本語"]
+[5, 3, 5, "Apple"]
+[5, 3, 3, "O'Neil"]
+[4, 2, null, "Cherry"]
+[4, 2, 2, "Apple"]
+[4, 2, 6, "apple"]
+[4, 2, 3, "apple"]
+[4, 2, 5, "日本語"]
+[4, 2, 5, "Apple"]
+[4, 2, 3, "O'Neil"]
+[6, 1, null, "Cherry"]
+[6, 1, 2, "Apple"]
+[6, 1, 6, "apple"]
+[6, 1, 3, "apple"]
+[6, 1, 5, "日本語"]
+[6, 1, 5, "Apple"]
+[6, 1, 3, "O'Neil"]
+[1, 1, null, "Cherry"]
+[1, 1, 2, "Apple"]
+[1, 1, 6, "apple"]
+[1, 1, 3, "apple"]
+[1, 1, 5, "日本語"]
+[1, 1, 5, "Apple"]
+[1, 1, 3, "O'Neil"]
+[6, 4, null, "Cherry"]
+[6, 4, 2, "Apple"]
+[6, 4, 6, "apple"]
+[6, 4, 3, "apple"]
+[6, 4, 5, "日本語"]
+[6, 4, 5, "Apple"]
+[6, 4, 3, "O'Neil"]
+
+query sorted
+SELECT x.w, y.j FROM t2 AS x JOIN t3 AS y USING (k);
+----
+["apple", 1]
+["apple", 1]
+["apple", 4]
+["日本語", 3]
+["Apple", 3]
+
+query sorted
+SELECT x.k, x.n, y.k, y.w FROM t1 x JOIN t2 y ON x.k < y.k;
+----
+[3, 3.75, 6, "apple"]
+[3, 3.75, 5, "日本語"]
+[3, 3.75, 5, "Apple"]
+[5, 10.0, 6, "apple"]
+[1, 0.25, 2, "Apple"]
+[1, 0.25, 6, "apple"]
+[1, 0.25, 3, "apple"]
+[1, 0.25, 5, "日本語"]
+[1, 0.25, 5, "Apple"]
+[1, 0.25, 3, "O'Neil"]
+[3, 4.75, 6, "apple"]
+[3, 4.75, 5, "日本語"]
+[3, 4.75, 5, "Apple"]
+[1, 8.25, 2, "Apple"]
+[1, 8.25, 6, "apple"]
+[1, 8.25, 3, "apple"]
+[1, 8.25, 5, "日本語"]
+[1, 8.25, 5, "Apple"]
+[1, 8.25, 3, "O'Neil"]
+[5, 18.75, 6, "apple"]
+
+query sorted
+SELECT x.*, y.k FROM t3 x CROSS JOIN t1 y;
+----
+[6, 1, null]
+[6, 1, 3]
+[6, 1, null]
+[6, 1, 5]
+[6, 1, 1]
+[6, 1, 3]
+[6, 1, 1]
+[6, 1, 5]
+[5, 3, null]
+[5, 3, 3]
+[5, 3, null]
+[5, 3, 5]
+[5, 3, 1]
+[5, 3, 3]
+[5, 3, 1]
+[5, 3, 5]
+[4, 2, null]
+[4, 2, 3]
+[4, 2, null]
+[4, 2, 5]
+[4, 2, 1]
+[4, 2, 3]
+[4, 2, 1]
+[4, 2, 5]
+[6, 1, null]
+[6, 1, 3]
+[6, 1, null]
+[6, 1, 5]
+[6, 1, 1]
+[6, 1, 3]
+[6, 1, 1]
+[6, 1, 5]
+[1, 1, null]
+[1, 1, 3]
+[1, 1, null]
+[1, 1, 5]
+[1, 1, 1]
+[1, 1, 3]
+[1, 1, 1]
+[1, 1, 5]
+[6, 4, null]
+[6, 4, 3]
+[6, 4, null]
+[6, 4, 5]
+[6, 4, 1]
+[6, 4, 3]
+[6, 4, 1]
+[6, 4, 5]
+
+query sorted
+SELECT x.*, y.k FROM t1 x, t2 y WHERE x.k > 1;
+----
+[3, "", 3.75, null]
+[3, "", 3.75, 2]
+[3, "", 3.75, 6]
+[3, "", 3.75, 3]
+[3, "", 3.75, 5]
+[3, "", 3.75, 5]
+[3, "", 3.75, 3]
+[5, "abc%", 10.0, null]
+[5, "abc%", 10.0, 2]
+[5, "abc%", 10.0, 6]
+[5, "abc%", 10.0, 3]
+[5, "abc%", 10.0, 5]
+[5, "abc%", 10.0, 5]
+[5, "abc%", 10.0, 3]
+[3, "O'Neil", 4.75, null]
+[3, "O'Neil", 4.75, 2]
+[3, "O'Neil", 4.75, 6]
+[3, "O'Neil", 4.75, 3]
+[3, "O'Neil", 4.75, 5]
+[3, "O'Neil", 4.75, 5]
+[3, "O'Neil", 4.75, 3]
+[5, "a b", 18.75, null]
+[5, "a b", 18.75, 2]
+[5, "a b", 18.75, 6]
+[5, "a b", 18.75, 3]
+[5, "a b", 18.75, 5]
+[5, "a b", 18.75, 5]
+[5, "a b", 18.75, 3]
+
+query sorted
+SELECT x.j, y.w FROM t3 x LEFT JOIN t2 y ON x.k < y.k;
+----
+[1, null]
+[3, "apple"]
+[2, "apple"]
+[2, "日本語"]
+[2, "Apple"]
+[1, null]
+[1, "Apple"]
+[1, "apple"]
+[1, "apple"]
+[1, "日本語"]
+[1, "Apple"]
+[1, "O'Neil"]
+[4, null]
+
+query sorted
+SELECT x.n, x.v, x.k, y.j, y.k FROM t1 x, t3 y;
+----
+[1.5, "banana", null, 1, 6]
+[1.5, "banana", null, 3, 5]
+[1.5, "banana", null, 2, 4]
+[1.5, "banana", null, 1, 6]
+[1.5, "banana", null, 1, 1]
+[1.5, "banana", null, 4, 6]
+[3.75, "", 3, 1, 6]
+[3.75, "", 3, 3, 5]
+[3.75, "", 3, 2, 4]
+[3.75, "", 3, 1, 6]
+[3.75, "", 3, 1, 1]
+[3.75, "", 3, 4, 6]
+[-18.0, "日本語", null, 1, 6]
+[-18.0, "日本語", null, 3, 5]
+[-18.0, "日本語", null, 2, 4]
+[-18.0, "日本語", null, 1, 6]
+[-18.0, "日本語", null, 1, 1]
+[-18.0, "日本語", null, 4, 6]
+[10.0, "abc%", 5, 1, 6]
+[10.0, "abc%", 5, 3, 5]
+[10.0, "abc%", 5, 2, 4]
+[10.0, "abc%", 5, 1, 6]
+[10.0, "abc%", 5, 1, 1]
+[10.0, "abc%", 5, 4, 6]
+[0.25, "-7", 1, 1, 6]
+[0.25, "-7", 1, 3, 5]
+[0.25, "-7", 1, 2, 4]
+[0.25, "-7", 1, 1, 6]
+[0.25, "-7", 1, 1, 1]
+[0.25, "-7", 1, 4, 6]
+[4.75, "O'Neil", 3, 1, 6]
+[4.75, "O'Neil", 3, 3, 5]
+[4.75, "O'Neil", 3, 2, 4]
+[4.75, "O'Neil", 3, 1, 6]
+[4.75, "O'Neil", 3, 1, 1]
+[4.75, "O'Neil", 3, 4, 6]
+[8.25, "Äpfel", 1, 1, 6]
+[8.25, "Äpfel", 1, 3, 5]
+[8.25, "Äpfel", 1, 2, 4]
+[8.25, "Äpfel", 1, 1, 6]
+[8.25, "Äpfel", 1, 1, 1]
+[8.25, "Äpfel", 1, 4, 6]
+[18.75, "a b", 5, 1, 6]
+[18.75, "a b", 5, 3, 5]
+[18.75, "a b", 5, 2, 4]
+[18.75, "a b", 5, 1, 6]
+[18.75, "a b", 5, 1, 1]
+[18.75, "a b", 5, 4, 6]
+
+query sorted
+SELECT x.n, x.v, x.k, y.k, y.j FROM t1 x LEFT JOIN t3 y ON x.k = y.k WHERE x.k = 3 OR y.k = 4;
+----
+[3.75, "", 3, null, null]
+[4.75, "O'Neil", 3, null, null]
+
+query sorted
+SELECT x.k, y.j, y.k FROM t2 x, t3 y WHERE x.k > 1;
+----
+[2, 1, 6]
+[2, 3, 5]
+[2, 2, 4]
+[2, 1, 6]
+[2, 1, 1]
+[2, 4, 6]
+[6, 1, 6]
+[6, 3, 5]
+[6, 2, 4]
+[6, 1, 6]
+[6, 1, 1]
+[6, 4, 6]
+[3, 1, 6]
+[3, 3, 5]
+[3, 2, 4]
+[3, 1, 6]
+[3, 1, 1]
+[3, 4, 6]
+[5, 1, 6]
+[5, 3, 5]
+[5, 2, 4]
+[5, 1, 6]
+[5, 1, 1]
+[5, 4, 6]
+[5, 1, 6]
+[5, 3, 5]
+[5, 2, 4]
+[5, 1, 6]
+[5, 1, 1]
+[5, 4, 6]
+[3, 1, 6]
+[3, 3, 5]
+[3, 2, 4]
+[3, 1, 6]
+[3, 1, 1]
+[3, 4, 6]
+
+query sorted
+SELECT x.*, y.k FROM t2 x, t1 y;
+----
+[null, "Cherry", null]
+[null, "Cherry", 3]
+[null, "Cherry", null]
+[null, "Cherry", 5]
+[null, "Cherry", 1]
+[null, "Cherry", 3]
+[null, "Cherry", 1]
+[null, "Cherry", 5]
+[2, "Apple", null]
+[2, "Apple", 3]
+[2, "Apple", null]
+[2, "Apple", 5]
+[2, "Apple", 1]
+[2, "Apple", 3]
+[2, "Apple", 1]
+[2, "Apple", 5]
+[6, "apple", null]
+[6, "apple", 3]
+[6, "apple", null]
+[6, "apple", 5]
+[6, "apple", 1]
+[6, "apple", 3]
+[6, "apple", 1]
+[6, "apple", 5]
+[3, "apple", null]
+[3, "apple", 3]
+[3, "apple", null]
+[3, "apple", 5]
+[3, "apple", 1]
+[3, "apple", 3]
+[3, "apple", 1]
+[3, "apple", 5]
+[5, "日本語", null]
+[5, "日本語", 3]
+[5, "日本語", null]
+[5, "日本語", 5]
+[5, "日本語", 1]
+[5, "日本語", 3]
+[5, "日本語", 1]
+[5, "日本語", 5]
+[5, "Apple", null]
+[5, "Apple", 3]
+[5, "Apple", null]
+[5, "Apple", 5]
+[5, "Apple", 1]
+[5, "Apple", 3]
+[5, "Apple", 1]
+[5, "Apple", 5]
+[3, "O'Neil", null]
+[3, "O'Neil", 3]
+[3, "O'Neil", null]
+[3, "O'Neil", 5]
+[3, "O'Neil", 1]
+[3, "O'Neil", 3]
+[3, "O'Neil", 1]
+[3, "O'Neil", 5]
+
+query sorted
+SELECT x.k, x.j, y.w FROM t3 AS x JOIN t2 AS y USING (k);
+----
+[6, 1, "apple"]
+[5, 3, "Apple"]
+[5, 3, "日本語"]
+[6, 1, "apple"]
+[6, 4, "apple"]
+
+query sorted
+SELECT x.k, y.j, y.k FROM t1 x, t3 y WHERE y.k IS NOT NULL;
+----
+[null, 1, 6]
+[3, 1, 6]
+[null, 1, 6]
+[5, 1, 6]
+[1, 1, 6]
+[3, 1, 6]
+[1, 1, 6]
+[5, 1, 6]
+[null, 3, 5]
+[3, 3, 5]
+[null, 3, 5]
+[5, 3, 5]
+[1, 3, 5]
+[3, 3, 5]
+[1, 3, 5]
+[5, 3, 5]
+[null, 2, 4]
+[3, 2, 4]
+[null, 2, 4]
+[5, 2, 4]
+[1, 2, 4]
+[3, 2, 4]
+[1, 2, 4]
+[5, 2, 4]
+[null, 1, 6]
+[3, 1, 6]
+[null, 1, 6]
+[5, 1, 6]
+[1, 1, 6]
+[3, 1, 6]
+[1, 1, 6]
+[5, 1, 6]
+[null, 1, 1]
+[3, 1, 1]
+[null, 1, 1]
+[5, 1, 1]
+[1, 1, 1]
+[3, 1, 1]
+[1, 1, 1]
+[5, 1, 1]
+[null, 4, 6]
+[3, 4, 6]
+[null, 4, 6]
+[5, 4, 6]
+[1, 4, 6]
+[3, 4, 6]
+[1, 4, 6]
+[5, 4, 6]
+
+query sorted
+SELECT x.j, y.w FROM t3 x, t2 y WHERE x.k > 1;
+----
+[1, "Cherry"]
+[1, "Apple"]
+[1, "apple"]
+[1, "apple"]
+[1, "日本語"]
+[1, "Apple"]
+[1, "O'Neil"]
+[3, "Cherry"]
+[3, "Apple"]
+[3, "apple"]
+[3, "apple"]
+[3, "日本語"]
+[3, "Apple"]
+[3, "O'Neil"]
+[2, "Cherry"]
+[2, "Apple"]
+[2, "apple"]
+[2, "apple"]
+[2, "日本語"]
+[2, "Apple"]
+[2, "O'Neil"]
+[1, "Cherry"]
+[1, "Apple"]
+[1, "apple"]
+[1, "apple"]
+[1, "日本語"]
+[1, "Apple"]
+[1, "O'Neil"]
+[4, "Cherry"]
+[4, "Apple"]
+[4, "apple"]
+[4, "apple"]
+[4, "日本語"]
+[4, "Apple"]
+[4, "O'Neil"]
+
+query sorted
+SELECT x.j, x.k, y.k, y.w FROM t3 x INNER JOIN t2 y ON x.k IS y.k;
+----
+[1, 6, 6, "apple"]
+[3, 5, 5, "Apple"]
+[3, 5, 5, "日本語"]
+[1, 6, 6, "apple"]
+[4, 6, 6, "apple"]
+
+query sorted
+SELECT x.j, x.k, y.n FROM t3 x INNER JOIN t1 y ON x.k < y.k WHERE y.k IS NOT NULL;
+----
+[1, 1, 3.75]
+[2, 4, 10.0]
+[1, 1, 10.0]
+[1, 1, 4.75]
+[2, 4, 18.75]
+[1, 1, 18.75]
+
+query sorted
+SELECT x.v, x.n, x.k, y.j, y.k FROM t1 x CROSS JOIN t3 y WHERE y.k IS NULL;
+----
+
+query sorted
+SELECT x.k, x.j, y.w, y.k FROM t3 x JOIN t2 y ON x.k = y.k;
+----
+[6, 1, "apple", 6]
+[5, 3, "Apple", 5]
+[5, 3, "日本語", 5]
+[6, 1, "apple", 6]
+[6, 4, "apple", 6]
+
+query sorted
+SELECT x.k, x.v, y.j FROM t1 x LEFT JOIN t3 y ON x.k < y.k;
+----
+[null, "banana", null]
+[3, "", 1]
+[3, "", 3]
+[3, "", 2]
+[3, "", 1]
+[3, "", 4]
+[null, "日本語", null]
+[5, "abc%", 1]
+[5, "abc%", 1]
+[5, "abc%", 4]
+[1, "-7", 1]
+[1, "-7", 3]
+[1, "-7", 2]
+[1, "-7", 1]
+[1, "-7", 4]
+[3, "O'Neil", 1]
+[3, "O'Neil", 3]
+[3, "O'Neil", 2]
+[3, "O'Neil", 1]
+[3, "O'Neil", 4]
+[1, "Äpfel", 1]
+[1, "Äpfel", 3]
+[1, "Äpfel", 2]
+[1, "Äpfel", 1]
+[1, "Äpfel", 4]
+[5, "a b", 1]
+[5, "a b", 1]
+[5, "a b", 4]
+
+query sorted
+SELECT x.k, x.v, y.w, y.k FROM t1 x CROSS JOIN t2 y;
+----
+[null, "banana", "Cherry", null]
+[null, "banana", "Apple", 2]
+[null, "banana", "apple", 6]
+[null, "banana", "apple", 3]
+[null, "banana", "日本語", 5]
+[null, "banana", "Apple", 5]
+[null, "banana", "O'Neil", 3]
+[3, "", "Cherry", null]
+[3, "", "Apple", 2]
+[3, "", "apple", 6]
+[3, "", "apple", 3]
+[3, "", "日本語", 5]
+[3, "", "Apple", 5]
+[3, "", "O'Neil", 3]
+[null, "日本語", "Cherry", null]
+[null, "日本語", "Apple", 2]
+[null, "日本語", "apple", 6]
+[null, "日本語", "apple", 3]
+[null, "日本語", "日本語", 5]
+[null, "日本語", "Apple", 5]
+[null, "日本語", "O'Neil", 3]
+[5, "abc%", "Cherry", null]
+[5, "abc%", "Apple", 2]
+[5, "abc%", "apple", 6]
+[5, "abc%", "apple", 3]
+[5, "abc%", "日本語", 5]
+[5, "abc%", "Apple", 5]
+[5, "abc%", "O'Neil", 3]
+[1, "-7", "Cherry", null]
+[1, "-7", "Apple", 2]
+[1, "-7", "apple", 6]
+[1, "-7", "apple", 3]
+[1, "-7", "日本語", 5]
+[1, "-7", "Apple", 5]
+[1, "-7", "O'Neil", 3]
+[3, "O'Neil", "Cherry", null]
+[3, "O'Neil", "Apple", 2]
+[3, "O'Neil", "apple", 6]
+[3, "O'Neil", "apple", 3]
+[3, "O'Neil", "日本語", 5]
+[3, "O'Neil", "Apple", 5]
+[3, "O'Neil", "O'Neil", 3]
+[1, "Äpfel", "Cherry", null]
+[1, "Äpfel", "Apple", 2]
+[1, "Äpfel", "apple", 6]
+[1, "Äpfel", "apple", 3]
+[1, "Äpfel", "日本語", 5]
+[1, "Äpfel", "Apple", 5]
+[1, "Äpfel", "O'Neil", 3]
+[5, "a b", "Cherry", null]
+[5, "a b", "Apple", 2]
+[5, "a b", "apple", 6]
+[5, "a b", "apple", 3]
+[5, "a b", "日本語", 5]
+[5, "a b", "Apple", 5]
+[5, "a b", "O'Neil", 3]
+
+query sorted
+SELECT x.k, x.w, y.k, y.j FROM t2 x, t3 y;
+----
+[null, "Cherry", 6, 1]
+[null, "Cherry", 5, 3]
+[null, "Cherry", 4, 2]
+[null, "Cherry", 6, 1]
+[null, "Cherry", 1, 1]
+[null, "Cherry", 6, 4]
+[2, "Apple", 6, 1]
+[2, "Apple", 5, 3]
+[2, "Apple", 4, 2]
+[2, "Apple", 6, 1]
+[2, "Apple", 1, 1]
+[2, "Apple", 6, 4]
+[6, "apple", 6, 1]
+[6, "apple", 5, 3]
+[6, "apple", 4, 2]
+[6, "apple", 6, 1]
+[6, "apple", 1, 1]
+[6, "apple", 6, 4]
+[3, "apple", 6, 1]
+[3, "apple", 5, 3]
+[3, "apple", 4, 2]
+[3, "apple", 6, 1]
+[3, "apple", 1, 1]
+[3, "apple", 6, 4]
+[5, "日本語", 6, 1]
+[5, "日本語", 5, 3]
+[5, "日本語", 4, 2]
+[5, "日本語", 6, 1]
+[5, "日本語", 1, 1]
+[5, "日本語", 6, 4]
+[5, "Apple", 6, 1]
+[5, "Apple", 5, 3]
+[5, "Apple", 4, 2]
+[5, "Apple", 6, 1]
+[5, "Apple", 1, 1]
+[5, "Apple", 6, 4]
+[3, "O'Neil", 6, 1]
+[3, "O'Neil", 5, 3]
+[3, "O'Neil", 4, 2]
+[3, "O'Neil", 6, 1]
+[3, "O'Neil", 1, 1]
+[3, "O'Neil", 6, 4]
+
+query sorted
+SELECT x.w, x.k, y.n, y.v, y.k FROM t2 AS x JOIN t1 AS y USING (k);
+----
+["apple", 3, 3.75, "", 3]
+["apple", 3, 4.75, "O'Neil", 3]
+["日本語", 5, 18.75, "a b", 5]
+["日本語", 5, 10.0, "abc%", 5]
+["Apple", 5, 18.75, "a b", 5]
+["Apple", 5, 10.0, "abc%", 5]
+["O'Neil", 3, 3.75, "", 3]
+["O'Neil", 3, 4.75, "O'Neil", 3]
+
+query sorted
+SELECT x.k, y.w FROM t1 x INNER JOIN t2 y ON x.k IS y.k;
+----
+[null, "Cherry"]
+[3, "O'Neil"]
+[3, "apple"]
+[null, "Cherry"]
+[5, "Apple"]
+[5, "日本語"]
+[3, "O'Neil"]
+[3, "apple"]
+[5, "Apple"]
+[5, "日本語"]
+
+query sorted
+SELECT x.k, y.n FROM t2 x JOIN t1 y ON x.k < y.k WHERE x.k > 1;
+----
+[2, 3.75]
+[2, 10.0]
+[2, 4.75]
+[2, 18.75]
+[3, 10.0]
+[3, 18.75]
+[3, 10.0]
+[3, 18.75]
+
+query sorted
+SELECT x.n, x.v, y.w, y.k FROM t1 x LEFT OUTER JOIN t2 y ON x.k IS y.k;
+----
+[1.5, "banana", "Cherry", null]
+[3.75, "", "O'Neil", 3]
+[3.75, "", "apple", 3]
+[-18.0, "日本語", "Cherry", null]
+[10.0, "abc%", "Apple", 5]
+[10.0, "abc%", "日本語", 5]
+[0.25, "-7", null, null]
+[4.75, "O'Neil", "O'Neil", 3]
+[4.75, "O'Neil", "apple", 3]
+[8.25, "Äpfel", null, null]
+[18.75, "a b", "Apple", 5]
+[18.75, "a b", "日本語", 5]
+
+query sorted
+SELECT a.k, b.k FROM t1 a JOIN t1 b ON a.k < b.k;
+----
+[3, 5]
+[3, 5]
+[1, 3]
+[1, 5]
+[1, 3]
+[1, 5]
+[3, 5]
+[3, 5]
+[1, 3]
+[1, 5]
+[1, 3]
+[1, 5]
+
+query sorted
+SELECT t1.v, t2.w, t3.j FROM t1 JOIN t2 ON t1.k = t2.k JOIN t3 ON t3.k = t2.k;
+----
+["abc%", "Apple", 3]
+["abc%", "日本語", 3]
+["a b", "Apple", 3]
+["a b", "日本語", 3]
+
+query sorted
+SELECT t1.k, t2.w, t3.j FROM t1 LEFT JOIN t2 ON t1.k = t2.k LEFT JOIN t3 ON t3.k = t1.k;
+----
+[null, null, null]
+[3, "O'Neil", null]
+[3, "apple", null]
+[null, null, null]
+[5, "Apple", 3]
+[5, "日本語", 3]
+[1, null, 1]
+[3, "O'Neil", null]
+[3, "apple", null]
+[1, null, 1]
+[5, "Apple", 3]
+[5, "日本語", 3]
+
+query sorted
+SELECT * FROM t2 JOIN t3 USING (k);
+----
+[6, "apple", 1]
+[6, "apple", 1]
+[6, "apple", 4]
+[5, "日本語", 3]
+[5, "Apple", 3]
+
+query sorted
+SELECT count(*) FROM t1, t2, t3;
+----
+[336]
+
+query sorted
+SELECT x.k, count(y.k) FROM t1 x LEFT JOIN t2 y ON x.k = y.k GROUP BY x.k;
+----
+[null, 0]
+[1, 0]
+[3, 4]
+[5, 4]

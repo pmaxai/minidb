@@ -1,0 +1,589 @@
+# Stage 2: functions, CASE, CAST, IN, BETWEEN, LIKE, IS NULL
+# Generated from real SQLite. Do not edit.
+
+query sorted
+SELECT nullif(NULL, lower(CAST(TRUE AS REAL))), typeof(nullif(NULL, lower(CAST(TRUE AS REAL))));
+----
+[null, "null"]
+
+query sorted
+SELECT '日本語' NOT IN (-1000, 'under_score', 123456, X''), typeof('日本語' NOT IN (-1000, 'under_score', 123456, X''));
+----
+[1, "integer"]
+
+query sorted
+SELECT 'Cherry', typeof('Cherry');
+----
+["Cherry", "text"]
+
+query sorted
+SELECT -7, typeof(-7);
+----
+[-7, "integer"]
+
+query sorted
+SELECT ifnull('zebra', 8.0), typeof(ifnull('zebra', 8.0));
+----
+["zebra", "text"]
+
+query sorted
+SELECT X'fc', typeof(X'fc');
+----
+[{"blob": "fc"}, "blob"]
+
+query sorted
+SELECT NULL / X'', typeof(NULL / X'');
+----
+[null, "null"]
+
+query sorted
+SELECT -(instr(NULL, 11.0)) || 'apple' IS NOT X'93' NOT IN (NULL, 0, X'669a03'), typeof(-(instr(NULL, 11.0)) || 'apple' IS NOT X'93' NOT IN (NULL, 0, X'669a03'));
+----
+[null, "null"]
+
+query sorted
+SELECT X'', typeof(X'');
+----
+[{"blob": ""}, "blob"]
+
+query sorted
+SELECT NOT CASE 'ABC' WHEN 4.0 THEN NULL ELSE 123456 END IS nullif(X'44', '') IS NULL, typeof(NOT CASE 'ABC' WHEN 4.0 THEN NULL ELSE 123456 END IS nullif(X'44', '') IS NULL);
+----
+[1, "integer"]
+
+query sorted
+SELECT lower(123456 <> NULL) LIKE '', typeof(lower(123456 <> NULL) LIKE '');
+----
+[null, "null"]
+
+query sorted
+SELECT -6, typeof(-6);
+----
+[-6, "integer"]
+
+query sorted
+SELECT '10' IS X'', typeof('10' IS X'');
+----
+[0, "integer"]
+
+query sorted
+SELECT (X'24df'), typeof((X'24df'));
+----
+[{"blob": "24df"}, "blob"]
+
+query sorted
+SELECT substr((CAST(-10.25 AS REAL)), 3, 1), typeof(substr((CAST(-10.25 AS REAL)), 3, 1));
+----
+["0", "text"]
+
+query sorted
+SELECT '' BETWEEN NULL AND X'c0f88c' != (-2.75) NOT BETWEEN -4.25 AND '10', typeof('' BETWEEN NULL AND X'c0f88c' != (-2.75) NOT BETWEEN -4.25 AND '10');
+----
+[null, "null"]
+
+query sorted
+SELECT max(NULL IS NOT '10', 'apple' LIKE '_a%'), typeof(max(NULL IS NOT '10', 'apple' LIKE '_a%'));
+----
+[1, "integer"]
+
+query sorted
+SELECT NOT X'913a08', typeof(NOT X'913a08');
+----
+[1, "integer"]
+
+query sorted
+SELECT iif(-18, -10.25, 15) NOT IN (-1000) BETWEEN -1 AND 0, typeof(iif(-18, -10.25, 15) NOT IN (-1000) BETWEEN -1 AND 0);
+----
+[0, "integer"]
+
+query sorted
+SELECT 1000, typeof(1000);
+----
+[1000, "integer"]
+
+query sorted
+SELECT ifnull(1000, CAST(123456 AS REAL)) - 5 BETWEEN TRUE AND -14.25, typeof(ifnull(1000, CAST(123456 AS REAL)) - 5 BETWEEN TRUE AND -14.25);
+----
+[0, "integer"]
+
+query sorted
+SELECT X'', typeof(X'');
+----
+[{"blob": ""}, "blob"]
+
+query sorted
+SELECT -17.25 NOT BETWEEN NULL AND TRUE, typeof(-17.25 NOT BETWEEN NULL AND TRUE);
+----
+[null, "null"]
+
+query sorted
+SELECT NOT 15 * 'Cherry', typeof(NOT 15 * 'Cherry');
+----
+[1, "integer"]
+
+query sorted
+SELECT +(CAST(14 AS REAL) OR (4)), typeof(+(CAST(14 AS REAL) OR (4)));
+----
+[1, "integer"]
+
+query sorted
+SELECT -9 NOT BETWEEN X'5c' AND -1000 != 'Cherry' IS NULL, typeof(-9 NOT BETWEEN X'5c' AND -1000 != 'Cherry' IS NULL);
+----
+[0, "integer"]
+
+query sorted
+SELECT NOT length(11), typeof(NOT length(11));
+----
+[0, "integer"]
+
+query sorted
+SELECT X'1e' LIKE '_a%' NOT BETWEEN '10' AND NULL LIKE '%a%', typeof(X'1e' LIKE '_a%' NOT BETWEEN '10' AND NULL LIKE '%a%');
+----
+[0, "integer"]
+
+query sorted
+SELECT -6.0, typeof(-6.0);
+----
+[-6.0, "real"]
+
+query sorted
+SELECT -17.25, typeof(-17.25);
+----
+[-17.25, "real"]
+
+query sorted
+SELECT (coalesce('Äpfel', 'date') NOT BETWEEN X'' AND ''), typeof((coalesce('Äpfel', 'date') NOT BETWEEN X'' AND ''));
+----
+[1, "integer"]
+
+query sorted
+SELECT max(CAST(X'91' AS NUMERIC), 1000 IN (NULL, X'', 'O''Neil', 'naïve')) IS NULL, typeof(max(CAST(X'91' AS NUMERIC), 1000 IN (NULL, X'', 'O''Neil', 'naïve')) IS NULL);
+----
+[1, "integer"]
+
+query sorted
+SELECT NULL NOT IN (-2.25, X'c7b45c', NULL), typeof(NULL NOT IN (-2.25, X'c7b45c', NULL));
+----
+[null, "null"]
+
+query sorted
+SELECT 'banana' <> FALSE NOT IN ('日本語', X'7f', NULL), typeof('banana' <> FALSE NOT IN ('日本語', X'7f', NULL));
+----
+[null, "null"]
+
+query sorted
+SELECT CASE 2.0 WHEN 'Äpfel' THEN CASE WHEN (FALSE) THEN -(-4.25) WHEN -17.75 OR X'5ccc42' THEN -1000 >= -17.5 WHEN 19.0 IS X'' THEN ltrim(X'4b006d', 'apple') END WHEN 11.5 THEN NULL ELSE (-(-20)) END, typeof(CASE 2.0 WHEN 'Äpfel' THEN CASE WHEN (FALSE) THEN -(-4.25) WHEN -17.75 OR X'5ccc42' THEN -1000 >= -17.5 WHEN 19.0 IS X'' THEN ltrim(X'4b006d', 'apple') END WHEN 11.5 THEN NULL ELSE (-(-20)) END);
+----
+[20, "integer"]
+
+query sorted
+SELECT hex(CAST('zebra' AS TEXT)), typeof(hex(CAST('zebra' AS TEXT)));
+----
+["7A65627261", "text"]
+
+query sorted
+SELECT ifnull(NULL OR 'zebra', NULL) + 'straße' / 'abc%' IN (-1, NULL), typeof(ifnull(NULL OR 'zebra', NULL) + 'straße' / 'abc%' IN (-1, NULL));
+----
+[null, "null"]
+
+query sorted
+SELECT FALSE NOT LIKE '%' IS NOT -(X'') / nullif(X'8e82be', X'' * 12), typeof(FALSE NOT LIKE '%' IS NOT -(X'') / nullif(X'8e82be', X'' * 12));
+----
+[1, "integer"]
+
+query sorted
+SELECT +(0) IS NOT 'naïve' != -1 NOT IN (-5), typeof(+(0) IS NOT 'naïve' != -1 NOT IN (-5));
+----
+[1, "integer"]
+
+query sorted
+SELECT X'f7d4', typeof(X'f7d4');
+----
+[{"blob": "f7d4"}, "blob"]
+
+query sorted
+SELECT NULL IS NOT NULL, typeof(NULL IS NOT NULL);
+----
+[0, "integer"]
+
+query sorted
+SELECT ltrim(coalesce('zebra', NOT 18.0), '-7'), typeof(ltrim(coalesce('zebra', NOT 18.0), '-7'));
+----
+["zebra", "text"]
+
+query sorted
+SELECT typeof(ltrim(X'' IS NULL, 'straße' BETWEEN 'Apple' AND 'Cherry')), typeof(typeof(ltrim(X'' IS NULL, 'straße' BETWEEN 'Apple' AND 'Cherry')));
+----
+["text", "text"]
+
+query sorted
+SELECT X'9c' LIKE 'A%', typeof(X'9c' LIKE 'A%');
+----
+[0, "integer"]
+
+query sorted
+SELECT 'abc%', typeof('abc%');
+----
+["abc%", "text"]
+
+query sorted
+SELECT length(NULL) NOT BETWEEN X'f5' AND -13 IS ifnull(X'' AND -1, -1 IS NOT 'apple'), typeof(length(NULL) NOT BETWEEN X'f5' AND -13 IS ifnull(X'' AND -1, -1 IS NOT 'apple'));
+----
+[0, "integer"]
+
+query sorted
+SELECT iif(NOT -11, 13.75, -2.25 NOT LIKE '_a%') OR 14 LIKE '%_%' / NOT X'be85', typeof(iif(NOT -11, 13.75, -2.25 NOT LIKE '_a%') OR 14 LIKE '%_%' / NOT X'be85');
+----
+[1, "integer"]
+
+query sorted
+SELECT 6.25, typeof(6.25);
+----
+[6.25, "real"]
+
+query sorted
+SELECT 'straße', typeof('straße');
+----
+["straße", "text"]
+
+query sorted
+SELECT 'abc%' IS NOT 'banana' NOT LIKE '%' AND ltrim('' <> FALSE), typeof('abc%' IS NOT 'banana' NOT LIKE '%' AND ltrim('' <> FALSE));
+----
+[0, "integer"]
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=14
+INSERT INTO t VALUES (3, 'date', -5.5, 1), (-16, '', 9.25, 'Äpfel'), (10, 'banana', -7.0, 1), (18, 'Äpfel', 14.5, 19.0), (-1, ' x ', 10.0, X'3a73'), (-16, 'ABC', -16.5, 19), (0, NULL, 5.75, 9.5), (-5, '10', 11.75, 6), (1000, '2.5', 5.75, 16.0), (-6, '2.5', 12.25, -1000), (0, 'zebra', NULL, X''), (1, 'date', -17.25, NULL), (NULL, 'date', -6.0, 'Apple'), (-12, NULL, NULL, X'11');
+
+query sorted
+SELECT d, b FROM t WHERE (a) % 'date' > b;
+----
+
+query sorted
+SELECT a, b FROM t WHERE -('') - trim(d, c);
+----
+[3, "date"]
+[10, "banana"]
+[18, "Äpfel"]
+[-16, "ABC"]
+[0, null]
+[-5, "10"]
+[1000, "2.5"]
+[-6, "2.5"]
+
+query sorted
+SELECT c, c > a FROM t WHERE ifnull(d, a) BETWEEN 'zebra' AND a;
+----
+
+query sorted
+SELECT NOT 'Apple' + trim('apple', 1), length(a) FROM t WHERE (1 NOT LIKE '%_%');
+----
+
+query sorted
+SELECT -1 <> FALSE, 1000 IS NOT NULL FROM t WHERE 'naïve' % 'apple' NOT LIKE '%_%';
+----
+
+query sorted
+SELECT hex(b) > b, 'abc%' NOT BETWEEN c AND 0 FROM t WHERE substr(a, 0, 2);
+----
+[0, 1]
+[0, 1]
+[0, 1]
+[1, 1]
+[0, 1]
+
+query sorted
+SELECT 'Cherry' + 'straße' NOT LIKE 'A%', trim(d, -1000) FROM t WHERE a;
+----
+[1, ""]
+[1, "Äpfel"]
+[1, ""]
+[1, "9."]
+[1, ":s"]
+[1, "9"]
+[1, "6"]
+[1, "6."]
+[1, ""]
+[1, null]
+[1, "\u0011"]
+
+query sorted
+SELECT NULL, d AND d FROM t WHERE -3.5 || ' x ' + lower(a);
+----
+[null, 1]
+[null, 0]
+[null, 1]
+[null, 1]
+[null, 0]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 0]
+[null, null]
+[null, 0]
+
+query sorted
+SELECT a, c NOT BETWEEN d AND X'ab' FROM t WHERE typeof(a) || c > c;
+----
+[3, 1]
+[-16, 1]
+[10, 1]
+[18, 1]
+[-1, 1]
+[-16, 1]
+[0, 1]
+[-5, 0]
+[1000, 1]
+[-6, 0]
+[1, null]
+[null, 1]
+
+query sorted
+SELECT 3.5 BETWEEN -1000 AND -1 + (d), c OR b FROM t WHERE NULL = FALSE NOT IN (TRUE, NULL, 0);
+----
+
+query sorted
+SELECT FALSE, NULL FROM t WHERE b * 1 NOT BETWEEN c AND '10';
+----
+[0, null]
+[0, null]
+[0, null]
+[0, null]
+[0, null]
+[0, null]
+
+query sorted
+SELECT NOT 'a b' IS NOT NULL, CAST(c AS NUMERIC) FROM t WHERE -1;
+----
+[0, -5.5]
+[0, 9.25]
+[0, -7.0]
+[0, 14.5]
+[0, 10.0]
+[0, -16.5]
+[0, 5.75]
+[0, 11.75]
+[0, 5.75]
+[0, 12.25]
+[0, null]
+[0, -17.25]
+[0, -6.0]
+[0, null]
+
+query sorted
+SELECT nullif(a, a) LIKE '%a%', c AND a FROM t WHERE b BETWEEN 1.0 AND c / c;
+----
+
+query sorted
+SELECT NULL, nullif(c, a) FROM t WHERE 'under_score' IN (4, 'zebra', '') NOT BETWEEN b AND a;
+----
+[null, -5.5]
+[null, 9.25]
+[null, -7.0]
+[null, 14.5]
+[null, 10.0]
+[null, -16.5]
+[null, 11.75]
+[null, 5.75]
+[null, 12.25]
+[null, null]
+[null, -17.25]
+[null, -6.0]
+[null, null]
+
+query sorted
+SELECT round(d) NOT IN (X'a7', NULL, -11, FALSE), b > d FROM t WHERE d;
+----
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, null]
+[null, 1]
+[null, 1]
+[null, 1]
+
+query sorted
+SELECT X'401005' <= b IS NULL, d NOT BETWEEN c AND 1000 FROM t WHERE CAST(d AS TEXT) IS NOT '';
+----
+[0, 0]
+[0, 1]
+[0, 0]
+[0, 0]
+[0, 1]
+[0, 0]
+[1, 0]
+[0, 1]
+[0, 0]
+[0, 1]
+[0, null]
+[0, 1]
+[1, 1]
+
+query sorted
+SELECT upper(b || -1000), a FROM t WHERE d;
+----
+["DATE-1000", 3]
+["BANANA-1000", 10]
+["ÄPFEL-1000", 18]
+["ABC-1000", -16]
+[null, 0]
+["10-1000", -5]
+["2.5-1000", 1000]
+["2.5-1000", -6]
+
+query sorted
+SELECT (CAST(a AS BLOB)), c NOT LIKE 'b_n%' FROM t WHERE 3.25 IS NOT NULL % 1000;
+----
+[{"blob": "33"}, 1]
+[{"blob": "2d3136"}, 1]
+[{"blob": "3130"}, 1]
+[{"blob": "3138"}, 1]
+[{"blob": "2d31"}, 1]
+[{"blob": "2d3136"}, 1]
+[{"blob": "30"}, 1]
+[{"blob": "2d35"}, 1]
+[{"blob": "31303030"}, 1]
+[{"blob": "2d36"}, 1]
+[{"blob": "30"}, null]
+[{"blob": "31"}, 1]
+[null, 1]
+[{"blob": "2d3132"}, null]
+
+query sorted
+SELECT X'1282e1', b FROM t WHERE d;
+----
+[{"blob": "1282e1"}, "date"]
+[{"blob": "1282e1"}, "banana"]
+[{"blob": "1282e1"}, "Äpfel"]
+[{"blob": "1282e1"}, "ABC"]
+[{"blob": "1282e1"}, null]
+[{"blob": "1282e1"}, "10"]
+[{"blob": "1282e1"}, "2.5"]
+[{"blob": "1282e1"}, "2.5"]
+
+query sorted
+SELECT NULL, d + 'Apple' FROM t WHERE 'Äpfel' IS a * d;
+----
+
+query sorted
+SELECT c AND a IS NOT 'abc%', a + d FROM t WHERE b;
+----
+[1, 1]
+[1, 1016.0]
+[1, -1006]
+
+query sorted
+SELECT c, -5 FROM t WHERE b > a IS NOT NULL;
+----
+[-5.5, -5]
+[9.25, -5]
+[-7.0, -5]
+[14.5, -5]
+[10.0, -5]
+[-16.5, -5]
+[11.75, -5]
+[5.75, -5]
+[12.25, -5]
+[null, -5]
+[-17.25, -5]
+
+query sorted
+SELECT b, c - d FROM t WHERE NULL <= NULL IS NULL;
+----
+["date", -6.5]
+["", 9.25]
+["banana", -8.0]
+["Äpfel", -4.5]
+[" x ", 10.0]
+["ABC", -35.5]
+[null, -3.75]
+["10", 5.75]
+["2.5", -10.25]
+["2.5", 1012.25]
+["zebra", null]
+["date", null]
+["date", -6.0]
+[null, null]
+
+query sorted
+SELECT b - NULL - (X'04aa'), d IS NOT NULL FROM t WHERE ltrim(FALSE IS NOT 'straße');
+----
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 1]
+[null, 0]
+[null, 1]
+[null, 1]
+
+query sorted
+SELECT c >= d, -(d) FROM t WHERE b;
+----
+[1, -6]
+[0, -16.0]
+[1, 1000]
+
+query sorted
+SELECT b, b * c FROM t WHERE -11.5;
+----
+["date", -0.0]
+["", 0.0]
+["banana", -0.0]
+["Äpfel", 0.0]
+[" x ", 0.0]
+["ABC", -0.0]
+[null, null]
+["10", 117.5]
+["2.5", 14.375]
+["2.5", 30.625]
+["zebra", null]
+["date", -0.0]
+["date", -0.0]
+[null, null]
+
+query sorted
+SELECT CASE a WHEN 3.75 THEN rtrim(b) END, +(X'cd0e') FROM t WHERE -19.25 NOT BETWEEN d AND 0;
+----
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+[null, {"blob": "cd0e"}]
+
+query sorted
+SELECT max(a, 'date') IS NOT NULL, 'naïve' FROM t WHERE CASE d WHEN 0 THEN CAST(-1000 AS REAL) WHEN X'a192' THEN TRUE NOT IN (X'6ed4') WHEN NULL THEN 'O''Neil' BETWEEN d AND d ELSE b END;
+----
+[1, "naïve"]
+[1, "naïve"]
+[1, "naïve"]
+
+query sorted
+SELECT +(3) <> a, CAST(b AS TEXT) FROM t WHERE replace(b <= b, c NOT IN (11.75, NULL), c < -11.75);
+----
+[1, "10"]
+
+query sorted
+SELECT round(a * 5, -3), '10' % d FROM t WHERE b;
+----
+[-25.0, 4]
+[5000.0, 10.0]
+[-30.0, 10]

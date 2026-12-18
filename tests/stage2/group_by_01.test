@@ -1,0 +1,384 @@
+# Stage 2: GROUP BY, HAVING, aggregates
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER, b TEXT, c REAL, d);
+
+statement ok changes=18
+INSERT INTO t VALUES (-1000, 'apple', NULL, -8.5), (-13, 'Äpfel', -19.5, -1), (NULL, 'abc%', -11.75, X'f9'), (-9, NULL, -0.25, '10'), (-20, NULL, 10.75, 123456), (1, 'banana', -16.5, 123456), (1000, 'banana', -4.25, 'apple'), (-1, 'date', 14.75, -3.0), (16, '', NULL, -19), (-1000, '10', 10.0, '10'), (10, '10', -4.25, X'23a341'), (NULL, NULL, 11.75, NULL), (1, 'Apple', 8.25, 16), (18, 'ABC', -11.25, X''), (-18, NULL, -16.25, 19.5), (0, '日本語', 7.75, 'abc%'), (-1, ' x ', -19.5, 8), (1, 'abc%', -4.25, NULL);
+
+query sorted
+SELECT b, count(DISTINCT b), avg(c), sum(c), sum(a) FROM t GROUP BY b;
+----
+[null, 0, 1.5, 6.0, -47]
+["", 1, null, null, 16]
+[" x ", 1, -19.5, -19.5, -1]
+["10", 1, 2.875, 5.75, -990]
+["ABC", 1, -11.25, -11.25, 18]
+["Apple", 1, 8.25, 8.25, 1]
+["abc%", 1, -8.0, -16.0, 1]
+["apple", 1, null, null, -1000]
+["banana", 1, -10.375, -20.75, 1001]
+["date", 1, 14.75, 14.75, -1]
+["Äpfel", 1, -19.5, -19.5, -13]
+["日本語", 1, 7.75, 7.75, 0]
+
+query sorted
+SELECT c > 0, total(c), sum(c), count(a) FROM t GROUP BY c > 0 HAVING sum(a) > 0;
+----
+[0, -107.75, -107.75, 9]
+
+query sorted
+SELECT b IS NULL, max(d) FROM t GROUP BY b IS NULL;
+----
+[0, {"blob": "f9"}]
+[1, "10"]
+
+query sorted
+SELECT b, max(b), length(group_concat(b, '-')), sum(c) FROM t GROUP BY b HAVING avg(c) IS NOT NULL;
+----
+[null, null, null, 6.0]
+[" x ", " x ", 3, -19.5]
+["10", "10", 5, 5.75]
+["ABC", "ABC", 3, -11.25]
+["Apple", "Apple", 5, 8.25]
+["abc%", "abc%", 9, -16.0]
+["banana", "banana", 13, -20.75]
+["date", "date", 4, 14.75]
+["Äpfel", "Äpfel", 5, -19.5]
+["日本語", "日本語", 3, 7.75]
+
+query sorted
+SELECT typeof(d), max(d), sum(a), min(d), count(DISTINCT b) FROM t GROUP BY typeof(d) HAVING min(b) < 'c';
+----
+["blob", {"blob": "f9"}, 28, {"blob": ""}, 3]
+["integer", 123456, -16, -19, 5]
+["null", null, 1, null, 1]
+["real", 19.5, -1019, -8.5, 2]
+["text", "apple", -9, "10", 3]
+
+query sorted
+SELECT b IS NULL, sum(a), length(group_concat(b)), count(*) FROM t GROUP BY b IS NULL HAVING count(*) > 1;
+----
+[0, -968, 65, 14]
+[1, -47, null, 4]
+
+query sorted
+SELECT typeof(d), count(DISTINCT b), max(a) - min(a), count(a) FROM t GROUP BY typeof(d);
+----
+["blob", 3, 8, 2]
+["integer", 5, 36, 6]
+["null", 1, 0, 1]
+["real", 2, 999, 3]
+["text", 3, 2000, 4]
+
+query sorted
+SELECT c > 0, length(group_concat(b)), count(*) FROM t GROUP BY c > 0;
+----
+[null, 6, 2]
+[0, 40, 10]
+[1, 17, 6]
+
+query sorted
+SELECT a, min(d), min(b), count(*), count(a) FROM t GROUP BY a HAVING avg(c) IS NOT NULL;
+----
+[null, {"blob": "f9"}, "abc%", 2, 0]
+[-1000, -8.5, "10", 2, 2]
+[-20, 123456, null, 1, 1]
+[-18, 19.5, null, 1, 1]
+[-13, -1, "Äpfel", 1, 1]
+[-9, "10", null, 1, 1]
+[-1, -3.0, " x ", 2, 2]
+[0, "abc%", "日本語", 1, 1]
+[1, 16, "Apple", 3, 3]
+[10, {"blob": "23a341"}, "10", 1, 1]
+[18, {"blob": ""}, "ABC", 1, 1]
+[1000, "apple", "banana", 1, 1]
+
+query sorted
+SELECT length(b), min(d), count(a), sum(a), min(b) FROM t GROUP BY length(b);
+----
+[null, 19.5, 3, -47, null]
+[0, -19, 1, 16, ""]
+[2, "10", 2, -990, "10"]
+[3, 8, 3, 17, " x "]
+[4, -3.0, 2, 0, "abc%"]
+[5, -8.5, 3, -1012, "Apple"]
+[6, 123456, 2, 1001, "banana"]
+
+query sorted
+SELECT a, total(c), max(a) - min(a), min(b) FROM t GROUP BY a HAVING count(*) > 1;
+----
+[null, 0.0, null, "abc%"]
+[-1000, 10.0, 0, "10"]
+[-1, -4.75, 0, " x "]
+[1, -12.5, 0, "Apple"]
+
+query sorted
+SELECT a, count(*), max(a) - min(a) FROM t GROUP BY a HAVING count(*) > 1;
+----
+[null, 2, null]
+[-1000, 2, 0]
+[-1, 2, 0]
+[1, 3, 0]
+
+query sorted
+SELECT b IS NULL, min(b) FROM t GROUP BY b IS NULL;
+----
+[0, ""]
+[1, null]
+
+query sorted
+SELECT b, avg(a), count(a), max(b), length(group_concat(b, '-')) FROM t GROUP BY b;
+----
+[null, -15.666666666666666, 3, null, null]
+["", 16.0, 1, "", 0]
+[" x ", -1.0, 1, " x ", 3]
+["10", -495.0, 2, "10", 5]
+["ABC", 18.0, 1, "ABC", 3]
+["Apple", 1.0, 1, "Apple", 5]
+["abc%", 1.0, 1, "abc%", 9]
+["apple", -1000.0, 1, "apple", 5]
+["banana", 500.5, 2, "banana", 13]
+["date", -1.0, 1, "date", 4]
+["Äpfel", -13.0, 1, "Äpfel", 5]
+["日本語", 0.0, 1, "日本語", 3]
+
+query sorted
+SELECT b, sum(c) FROM t GROUP BY b HAVING min(b) < 'c';
+----
+["", null]
+[" x ", -19.5]
+["10", 5.75]
+["ABC", -11.25]
+["Apple", 8.25]
+["abc%", -16.0]
+["apple", null]
+["banana", -20.75]
+
+query sorted
+SELECT typeof(d), total(c), avg(c) FROM t GROUP BY typeof(d);
+----
+["blob", -27.25, -9.083333333333334]
+["integer", -36.5, -7.3]
+["null", 7.5, 3.75]
+["real", -1.5, -0.75]
+["text", 13.25, 3.3125]
+
+query sorted
+SELECT b, max(b), min(b) FROM t GROUP BY b HAVING min(b) < 'c';
+----
+["", "", ""]
+[" x ", " x ", " x "]
+["10", "10", "10"]
+["ABC", "ABC", "ABC"]
+["Apple", "Apple", "Apple"]
+["abc%", "abc%", "abc%"]
+["apple", "apple", "apple"]
+["banana", "banana", "banana"]
+
+query sorted
+SELECT c > 0, max(b) FROM t GROUP BY c > 0;
+----
+[null, "apple"]
+[0, "Äpfel"]
+[1, "日本語"]
+
+query sorted
+SELECT a % 3, max(b), max(d), sum(c) FROM t GROUP BY a % 3;
+----
+[null, "abc%", {"blob": "f9"}, 0.0]
+[-2, null, 123456, 10.75]
+[-1, "Äpfel", "10", -14.25]
+[0, "日本語", {"blob": ""}, -20.0]
+[1, "banana", {"blob": "23a341"}, -21.0]
+
+query sorted
+SELECT a, count(DISTINCT b), avg(a) FROM t GROUP BY a;
+----
+[null, 1, null]
+[-1000, 2, -1000.0]
+[-20, 0, -20.0]
+[-18, 0, -18.0]
+[-13, 1, -13.0]
+[-9, 0, -9.0]
+[-1, 2, -1.0]
+[0, 1, 0.0]
+[1, 3, 1.0]
+[10, 1, 10.0]
+[16, 1, 16.0]
+[18, 1, 18.0]
+[1000, 1, 1000.0]
+
+query sorted
+SELECT a % 3, avg(a), avg(c) FROM t GROUP BY a % 3;
+----
+[null, null, 0.0]
+[-2, -20.0, 10.75]
+[-1, -403.0, -3.5625]
+[0, -2.25, -5.0]
+[1, 171.5, -4.2]
+
+query sorted
+SELECT c > 0, max(a) - min(a) FROM t GROUP BY c > 0;
+----
+[null, 1016]
+[0, 1018]
+[1, 1001]
+
+query sorted
+SELECT a % 3, count(*), max(b) FROM t GROUP BY a % 3;
+----
+[null, 2, "abc%"]
+[-2, 1, null]
+[-1, 5, "Äpfel"]
+[0, 4, "日本語"]
+[1, 6, "banana"]
+
+query sorted
+SELECT a % 3, length(group_concat(b, '-')), count(a), total(c) FROM t GROUP BY a % 3 HAVING min(b) < 'c';
+----
+[null, 4, 0, 0.0]
+[-1, 23, 5, -14.25]
+[0, 7, 4, -20.0]
+[1, 28, 6, -21.0]
+
+query sorted
+SELECT length(b), count(DISTINCT b) FROM t GROUP BY length(b) HAVING sum(a) > 0;
+----
+[0, 1]
+[3, 3]
+[6, 1]
+
+query sorted
+SELECT b, count(*), sum(a), min(b) FROM t GROUP BY b;
+----
+[null, 4, -47, null]
+["", 1, 16, ""]
+[" x ", 1, -1, " x "]
+["10", 2, -990, "10"]
+["ABC", 1, 18, "ABC"]
+["Apple", 1, 1, "Apple"]
+["abc%", 2, 1, "abc%"]
+["apple", 1, -1000, "apple"]
+["banana", 2, 1001, "banana"]
+["date", 1, -1, "date"]
+["Äpfel", 1, -13, "Äpfel"]
+["日本語", 1, 0, "日本語"]
+
+query sorted
+SELECT b IS NULL, length(group_concat(b)) FROM t GROUP BY b IS NULL;
+----
+[0, 65]
+[1, null]
+
+query sorted
+SELECT length(b), total(c), sum(c), count(DISTINCT b), length(group_concat(b, '-')) FROM t GROUP BY length(b);
+----
+[null, 6.0, 6.0, 0, null]
+[0, 0.0, null, 1, 0]
+[2, 5.75, 5.75, 1, 5]
+[3, -23.0, -23.0, 3, 11]
+[4, -1.25, -1.25, 2, 14]
+[5, -11.25, -11.25, 3, 17]
+[6, -20.75, -20.75, 1, 13]
+
+query sorted
+SELECT c > 0, max(b), total(c), sum(c) FROM t GROUP BY c > 0 HAVING sum(a) > 0;
+----
+[0, "Äpfel", -107.75, -107.75]
+
+query sorted
+SELECT typeof(d), max(a) - min(a) FROM t GROUP BY typeof(d) HAVING sum(a) > 0;
+----
+["blob", 8]
+["null", 0]
+
+query sorted
+SELECT a, length(group_concat(b)) FROM t GROUP BY a HAVING sum(a) > 0;
+----
+[1, 17]
+[10, 2]
+[16, 0]
+[18, 3]
+[1000, 6]
+
+query sorted
+SELECT a, max(a) - min(a) FROM t GROUP BY a;
+----
+[null, null]
+[-1000, 0]
+[-20, 0]
+[-18, 0]
+[-13, 0]
+[-9, 0]
+[-1, 0]
+[0, 0]
+[1, 0]
+[10, 0]
+[16, 0]
+[18, 0]
+[1000, 0]
+
+query sorted
+SELECT a, avg(a), length(group_concat(b)), max(d) FROM t GROUP BY a HAVING sum(a) > 0;
+----
+[1, 1.0, 17, 123456]
+[10, 10.0, 2, {"blob": "23a341"}]
+[16, 16.0, 0, -19]
+[18, 18.0, 3, {"blob": ""}]
+[1000, 1000.0, 6, "apple"]
+
+query sorted
+SELECT typeof(d), sum(c), count(a), count(*), sum(a) FROM t GROUP BY typeof(d);
+----
+["blob", -27.25, 2, 3, 28]
+["integer", -36.5, 6, 6, -16]
+["null", 7.5, 1, 2, 1]
+["real", -1.5, 3, 3, -1019]
+["text", 13.25, 4, 4, -9]
+
+query sorted
+SELECT length(b), min(d), sum(a), count(DISTINCT b) FROM t GROUP BY length(b) HAVING count(*) > 1;
+----
+[null, 19.5, -47, 0]
+[2, "10", -990, 1]
+[3, 8, 17, 3]
+[4, -3.0, 0, 2]
+[5, -8.5, -1012, 3]
+[6, 123456, 1001, 1]
+
+query sorted
+SELECT min(d), length(group_concat(b, '-')), sum(a), max(b) FROM t WHERE a;
+----
+[-19, 56, -1015, "Äpfel"]
+
+query sorted
+SELECT sum(a), length(group_concat(b, '-')), count(a), avg(a) FROM t WHERE b;
+----
+[-990, 5, 2, -495.0]
+
+query sorted
+SELECT sum(a), max(a) - min(a), max(b), avg(a) FROM t WHERE hex(NULL);
+----
+[null, null, null, null]
+
+query sorted
+SELECT avg(a), min(d), sum(c), count(a) FROM t WHERE d / c;
+----
+[-117.77777777777777, -3.0, -28.25, 9]
+
+query sorted
+SELECT length(group_concat(b)), max(a) - min(a), sum(c), min(d) FROM t WHERE CASE NULL WHEN 4.75 THEN NULL END;
+----
+[null, null, null, null]
+
+query sorted
+SELECT total(c), avg(a), count(a), sum(a) FROM t WHERE round(d, -2);
+----
+[-28.25, -185.8181818181818, 11, -2044]
+
+query sorted
+SELECT count(*), sum(a), total(a), avg(a), min(a), max(a), group_concat(b) FROM t WHERE 0;
+----
+[0, null, 0.0, null, null, null, null]

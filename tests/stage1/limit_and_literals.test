@@ -1,0 +1,126 @@
+# Stage 1: LIMIT and OFFSET, literals and number edge cases
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE same (v TEXT);
+
+statement ok changes=5
+INSERT INTO same VALUES ('x'), ('x'), ('x'), ('x'), ('x');
+
+query sorted
+SELECT v FROM same LIMIT 2;
+----
+["x"]
+["x"]
+
+query sorted
+SELECT v FROM same LIMIT 2 OFFSET 2;
+----
+["x"]
+["x"]
+
+query sorted
+SELECT v FROM same LIMIT 0;
+----
+
+query sorted
+SELECT v FROM same LIMIT 10 OFFSET 4;
+----
+["x"]
+
+query sorted
+SELECT v FROM same LIMIT 3 OFFSET 9;
+----
+
+query sorted
+SELECT 1 LIMIT 1;
+----
+[1]
+
+query sorted
+SELECT 1 LIMIT 0;
+----
+
+query sorted
+SELECT 'a' LIMIT 1 OFFSET 1;
+----
+
+query sorted
+SELECT 7 / 2, 7.0 / 2, -7 / 2, 7 % 3, -7 % 3, 7 % -3;
+----
+[3, 3.5, -3, 1, -1, 1]
+
+query sorted
+SELECT 1 / 0, 1 % 0, 1.5 / 0;
+----
+[null, null, null]
+
+query sorted
+SELECT 9223372036854775807 + 1, typeof(9223372036854775807 + 1);
+----
+[9.223372036854776e+18, "real"]
+
+query sorted
+SELECT -9223372036854775808, typeof(-9223372036854775808);
+----
+[-9223372036854775808, "integer"]
+
+query sorted
+SELECT 9223372036854775807 * 2, 4611686018427387904 * 2;
+----
+[1.8446744073709552e+19, 9.223372036854776e+18]
+
+query sorted
+SELECT 'it''s', '', typeof('');
+----
+["it's", "", "text"]
+
+query sorted
+SELECT 0.1 + 0.2, (0.1 + 0.2) || '', 1e20 || '', 100.0 || '', 1.0e-7 || '';
+----
+[0.30000000000000004, "0.30000000000000004", "1.0e+20", "100.0", "1.0e-07"]
+
+query sorted
+SELECT TRUE, FALSE, typeof(TRUE), NULL, typeof(NULL);
+----
+[1, 0, "integer", null, "null"]
+
+query sorted
+SELECT 1 + 2 * 3, (1 + 2) * 3, -2 * 3, 2 - -3, - - 4;
+----
+[7, 9, -6, 5, 4]
+
+query sorted
+SELECT 1 < 2 = 1, NOT 1 = 2, 1 = 1 AND 0, 1 OR 0 AND 0;
+----
+[1, 1, 0, 1]
+
+query sorted
+SELECT 'a' || 1 || 2.5, 1 || 2, typeof(1 || 2);
+----
+["a12.5", "12", "text"]
+
+query sorted
+SELECT '2.5' + 1, 'abc' + 1, ' 12 ' * 2, '3x' - 1;
+----
+[3.5, 1, 24, 2]
+
+query sorted
+SELECT NULL = NULL, NULL IS NULL, 1 IS 1, 1 IS NOT NULL, NULL AND 0, NULL OR 1;
+----
+[null, 1, 1, 1, 0, 1]
+
+query sorted
+SELECT 'a' < 'b', 'B' < 'a', 1 < 'a', 'Z' > 'z', 2 = 2.0;
+----
+[1, 1, 1, 0, 1]
+
+query sorted
+SELECT 123456789012345678 * 10, 0.5e1, .5, 5., 1e0;
+----
+[1234567890123456780, 5.0, 0.5, 5.0, 1.0]
+
+query sorted
+SELECT typeof(1), typeof(1.0), typeof('1'), typeof(1 / 2), typeof(1 / 2.0);
+----
+["integer", "real", "text", "integer", "real"]

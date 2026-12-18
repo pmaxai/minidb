@@ -1,0 +1,137 @@
+# Stage 2: hand-picked edge cases
+# Generated from real SQLite. Do not edit.
+
+query sorted
+SELECT substr('hello', 2), substr('hello', 2, 2), substr('hello', -3), substr('hello', 0, 2), substr('日本語', 2, 1);
+----
+["ello", "el", "llo", "h", "本"]
+
+query sorted
+SELECT length('日本語'), length(''), length(NULL), length(12.5), length(X'0102');
+----
+[3, 0, null, 4, 2]
+
+query sorted
+SELECT upper('straße'), lower('ÄBC'), upper('abc'), lower(NULL);
+----
+["STRAßE", "Äbc", "ABC", null]
+
+query sorted
+SELECT trim('  x  '), ltrim('xxaxx', 'x'), rtrim('xxaxx', 'x'), trim('abcba', 'ab');
+----
+["x", "axx", "xxa", "c"]
+
+query sorted
+SELECT replace('banana', 'an', 'AN'), replace('abc', '', 'x'), instr('banana', 'na'), instr('abc', 'z');
+----
+["bANANa", "abc", 3, 0]
+
+query sorted
+SELECT round(2.5), round(-2.5), round(2.25, 1), round(1.005, 2), round(7), typeof(round(7));
+----
+[3.0, -3.0, 2.3, 1.0, 7.0, "real"]
+
+query sorted
+SELECT hex('abc'), hex(10), hex(2.0), hex(X'00ff'), hex(NULL);
+----
+["616263", "3130", "322E30", "00FF", ""]
+
+query sorted
+SELECT abs(-3), abs(-3.5), abs(NULL), abs('-2');
+----
+[3, 3.5, null, 2.0]
+
+query sorted
+SELECT coalesce(NULL, NULL, 3), ifnull(NULL, 'x'), nullif(1, 1), nullif(1, 2), iif(1 > 2, 'y', 'n');
+----
+[3, "x", null, 1, "n"]
+
+query sorted
+SELECT min(3, 1, 2), max('a', 'b'), min(1, NULL), max(1, 'a', X'00');
+----
+[1, "b", null, {"blob": "00"}]
+
+query sorted
+SELECT CAST('12abc' AS INTEGER), CAST('3.0' AS NUMERIC), typeof(CAST('3.0' AS NUMERIC)), CAST(1e20 AS INTEGER);
+----
+[12, 3, "integer", 9223372036854775807]
+
+query sorted
+SELECT CAST(2.5 AS TEXT), CAST('x' AS REAL), CAST(NULL AS TEXT), CAST(65 AS BLOB), typeof(CAST(65 AS BLOB));
+----
+["2.5", 0.0, null, {"blob": "3635"}, "blob"]
+
+query sorted
+SELECT 'abc' LIKE 'ABC', 'Äbc' LIKE 'äbc', 'a_c' LIKE 'a_c', 'abc' LIKE 'a%', NULL LIKE 'a';
+----
+[1, 0, 1, 1, null]
+
+query sorted
+SELECT 2 BETWEEN 1 AND 3, 'b' BETWEEN 'a' AND 'c', NULL BETWEEN 1 AND 2, 5 NOT BETWEEN 1 AND 3;
+----
+[1, 1, null, 1]
+
+query sorted
+SELECT 1 IN (1, 2), 3 IN (1, 2), NULL IN (1, 2), 3 IN (1, NULL), 1 NOT IN (2, NULL), 1 NOT IN (2, 3);
+----
+[1, 0, null, null, null, 1]
+
+query sorted
+SELECT CASE 1 WHEN 1 THEN 'one' WHEN 2 THEN 'two' END, CASE WHEN NULL THEN 1 ELSE 2 END, CASE 3 WHEN 1 THEN 'x' END;
+----
+["one", 2, null]
+
+query sorted
+SELECT X'', typeof(X''), X'0aff', length(X'0aff');
+----
+[{"blob": ""}, "blob", {"blob": "0aff"}, 2]
+
+statement ok
+CREATE TABLE e (a INTEGER, b TEXT);
+
+query sorted
+SELECT count(*), sum(a), total(a), avg(a), min(b), max(b) FROM e;
+----
+[0, null, 0.0, null, null, null]
+
+statement ok changes=2
+INSERT INTO e VALUES (NULL, NULL), (NULL, NULL);
+
+query sorted
+SELECT count(*), count(a), sum(a), total(a), avg(a), group_concat(b) FROM e;
+----
+[2, 0, null, 0.0, null, null]
+
+statement ok changes=4
+INSERT INTO e VALUES (1, 'x'), (2, 'y'), (2, 'y'), (NULL, 'z');
+
+query ordered
+SELECT a, count(*) FROM e GROUP BY a ORDER BY a;
+----
+[null, 3]
+[1, 1]
+[2, 2]
+
+query ordered
+SELECT a FROM e ORDER BY a DESC;
+----
+[2]
+[2]
+[1]
+[null]
+[null]
+[null]
+
+query sorted
+SELECT DISTINCT a, b FROM e;
+----
+[null, null]
+[1, "x"]
+[2, "y"]
+[null, "z"]
+
+query ordered
+SELECT b, count(*) AS n FROM e GROUP BY b HAVING n > 1 ORDER BY n DESC, b;
+----
+[null, 2]
+["y", 2]

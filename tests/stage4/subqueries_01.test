@@ -1,0 +1,301 @@
+# Stage 4: subqueries
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (NULL, 'date', -17.75), (5, '日本語', -0.75), (6, 'Cherry', -11.75), (1, '2.5', -5.75), (5, 'Äpfel', 14.5), (1, 'apple', -19.25), (6, 'abc%', -6.75), (1, 'under_score', 14.75);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (4, 'banana'), (3, '2.5'), (2, 'ABC'), (2, 'straße'), (6, ''), (1, 'abc%'), (5, 'zebra');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (6, 3), (1, 1), (4, 3), (NULL, 4), (NULL, 3), (3, 4);
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[5, "日本語"]
+[6, "Cherry"]
+[1, "2.5"]
+[5, "Äpfel"]
+[1, "apple"]
+[6, "abc%"]
+[1, "under_score"]
+
+query sorted
+SELECT k, (SELECT j FROM t3 WHERE t3.k = t1.k ORDER BY j DESC LIMIT 1) FROM t1;
+----
+[null, null]
+[5, null]
+[6, 3]
+[1, 1]
+[5, null]
+[1, 1]
+[6, 3]
+[1, 1]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 5);
+----
+[null]
+[5]
+[6]
+[1]
+[5]
+[1]
+[6]
+[1]
+
+query sorted
+SELECT * FROM (SELECT k, w FROM t2 WHERE k > 2) AS sub;
+----
+[4, "banana"]
+[3, "2.5"]
+[6, ""]
+[5, "zebra"]
+
+query sorted
+SELECT k FROM t2 WHERE k > (SELECT avg(k) FROM t1);
+----
+[4]
+[6]
+[5]
+
+query sorted
+SELECT k, j FROM t3 WHERE j = (SELECT min(j) FROM t3 AS inner3 WHERE inner3.k = t3.k);
+----
+[6, 3]
+[1, 1]
+[4, 3]
+[3, 4]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 1);
+----
+[null]
+[5]
+[1]
+[5]
+[1]
+[1]
+
+query sorted
+SELECT k, j FROM t3 WHERE j = (SELECT min(j) FROM t3 AS inner3 WHERE inner3.k = t3.k);
+----
+[6, 3]
+[1, 1]
+[4, 3]
+[3, 4]
+
+query sorted
+SELECT k, v FROM t1 WHERE k NOT IN (SELECT k FROM t2);
+----
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[6]
+[1]
+[1]
+[6]
+[1]
+
+query sorted
+SELECT k, j FROM t3 WHERE j = (SELECT min(j) FROM t3 AS inner3 WHERE inner3.k = t3.k);
+----
+[6, 3]
+[1, 1]
+[4, 3]
+[3, 4]
+
+query sorted
+SELECT k, j FROM t3 WHERE j = (SELECT min(j) FROM t3 AS inner3 WHERE inner3.k = t3.k);
+----
+[6, 3]
+[1, 1]
+[4, 3]
+[3, 4]
+
+query sorted
+SELECT k, (SELECT j FROM t3 WHERE t3.k = t1.k ORDER BY j DESC LIMIT 1) FROM t1;
+----
+[null, null]
+[5, null]
+[6, 3]
+[1, 1]
+[5, null]
+[1, 1]
+[6, 3]
+[1, 1]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[5, "日本語"]
+[6, "Cherry"]
+[1, "2.5"]
+[5, "Äpfel"]
+[1, "apple"]
+[6, "abc%"]
+[1, "under_score"]
+
+query sorted
+SELECT v, (SELECT count(*) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["date", 0]
+["日本語", 1]
+["Cherry", 1]
+["2.5", 1]
+["Äpfel", 1]
+["apple", 1]
+["abc%", 1]
+["under_score", 1]
+
+query sorted
+SELECT v FROM t1 WHERE k IN (SELECT k FROM t3 WHERE j IN (SELECT j FROM t3 WHERE k = 3));
+----
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 5);
+----
+[null]
+[5]
+[6]
+[1]
+[5]
+[1]
+[6]
+[1]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[5, "日本語"]
+[6, "Cherry"]
+[1, "2.5"]
+[5, "Äpfel"]
+[1, "apple"]
+[6, "abc%"]
+[1, "under_score"]
+
+query sorted
+SELECT s.x, count(*) FROM (SELECT k % 2 AS x FROM t1) AS s GROUP BY s.x;
+----
+[null, 1]
+[0, 2]
+[1, 5]
+
+query sorted
+SELECT k FROM t2 WHERE k > (SELECT avg(k) FROM t1);
+----
+[4]
+[6]
+[5]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[5, "日本語"]
+[6, "Cherry"]
+[1, "2.5"]
+[5, "Äpfel"]
+[1, "apple"]
+[6, "abc%"]
+[1, "under_score"]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 4);
+----
+[null]
+[5]
+[6]
+[1]
+[5]
+[1]
+[6]
+[1]
+
+query sorted
+SELECT k, v FROM t1 WHERE k IN (SELECT k FROM t2);
+----
+[5, "日本語"]
+[6, "Cherry"]
+[1, "2.5"]
+[5, "Äpfel"]
+[1, "apple"]
+[6, "abc%"]
+[1, "under_score"]
+
+query sorted
+SELECT v FROM t1 WHERE k IN (SELECT k FROM t3 WHERE j IN (SELECT j FROM t3 WHERE k = 3));
+----
+
+query sorted
+SELECT k, (SELECT j FROM t3 WHERE t3.k = t1.k ORDER BY j DESC LIMIT 1) FROM t1;
+----
+[null, null]
+[5, null]
+[6, 3]
+[1, 1]
+[5, null]
+[1, 1]
+[6, 3]
+[1, 1]
+
+query sorted
+SELECT k FROM t2 WHERE k > (SELECT avg(k) FROM t1);
+----
+[4]
+[6]
+[5]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 1);
+----
+[null]
+[5]
+[1]
+[5]
+[1]
+[1]
+
+query sorted
+SELECT v, (SELECT count(*) FROM t2 WHERE t2.k = t1.k) FROM t1;
+----
+["date", 0]
+["日本語", 1]
+["Cherry", 1]
+["2.5", 1]
+["Äpfel", 1]
+["apple", 1]
+["abc%", 1]
+["under_score", 1]
+
+query sorted
+SELECT k FROM t1 WHERE EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k);
+----
+[6]
+[1]
+[1]
+[6]
+[1]
+
+query sorted
+SELECT k FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t3 WHERE t3.k = t1.k AND t3.j > 5);
+----
+[null]
+[5]
+[6]
+[1]
+[5]
+[1]
+[6]
+[1]

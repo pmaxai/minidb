@@ -1,0 +1,55 @@
+# Stage 5: ALTER TABLE
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE a (x INTEGER);
+
+statement ok changes=2
+INSERT INTO a VALUES (1), (2);
+
+statement ok
+ALTER TABLE a ADD COLUMN y TEXT DEFAULT 'new';
+
+statement ok
+ALTER TABLE a ADD COLUMN z;
+
+query sorted
+SELECT * FROM a;
+----
+[1, "new", null]
+[2, "new", null]
+
+statement ok changes=1
+INSERT INTO a (x) VALUES (3);
+
+query sorted
+SELECT x, y, z FROM a;
+----
+[1, "new", null]
+[2, "new", null]
+[3, "new", null]
+
+statement ok
+ALTER TABLE a RENAME TO b;
+
+statement error
+SELECT * FROM a;
+
+query sorted
+SELECT * FROM b;
+----
+[1, "new", null]
+[2, "new", null]
+[3, "new", null]
+
+statement error
+ALTER TABLE missing ADD COLUMN q;
+
+statement error
+ALTER TABLE b ADD COLUMN x INTEGER;
+
+statement ok
+CREATE TABLE c (k INTEGER);
+
+statement error
+ALTER TABLE b RENAME TO c;

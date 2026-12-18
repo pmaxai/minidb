@@ -1,0 +1,733 @@
+# Stage 4: joins
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t1 (k INTEGER, v TEXT, n REAL);
+
+statement ok
+CREATE TABLE t2 (k INTEGER, w TEXT);
+
+statement ok
+CREATE TABLE t3 (k INTEGER, j INTEGER);
+
+statement ok changes=8
+INSERT INTO t1 VALUES (1, 'straße', 17.25), (4, 'under_score', -6.5), (4, 'apple', -4.0), (6, 'Apple', -12.0), (1, 'straße', 6.25), (5, '', -11.25), (1, 'a b', -14.5), (2, '', -10.25);
+
+statement ok changes=7
+INSERT INTO t2 VALUES (3, ' x '), (5, 'abc%'), (3, '-7'), (5, '-7'), (2, 'ABC'), (3, ' x '), (5, 'under_score');
+
+statement ok changes=6
+INSERT INTO t3 VALUES (4, 3), (2, 4), (6, 3), (NULL, 3), (5, 3), (5, 3);
+
+query sorted
+SELECT x.j, y.k, y.w FROM t3 x INNER JOIN t2 y ON x.k < y.k;
+----
+[3, 5, "abc%"]
+[3, 5, "-7"]
+[3, 5, "under_score"]
+[4, 3, " x "]
+[4, 5, "abc%"]
+[4, 3, "-7"]
+[4, 5, "-7"]
+[4, 3, " x "]
+[4, 5, "under_score"]
+
+query sorted
+SELECT x.j, y.k, y.v, y.n FROM t3 x LEFT OUTER JOIN t1 y ON x.k < y.k;
+----
+[3, 6, "Apple", -12.0]
+[3, 5, "", -11.25]
+[4, 4, "under_score", -6.5]
+[4, 4, "apple", -4.0]
+[4, 6, "Apple", -12.0]
+[4, 5, "", -11.25]
+[3, null, null, null]
+[3, null, null, null]
+[3, 6, "Apple", -12.0]
+[3, 6, "Apple", -12.0]
+
+query sorted
+SELECT x.k, x.j, y.w, y.k FROM t3 x JOIN t2 y ON x.k < y.k;
+----
+[4, 3, "abc%", 5]
+[4, 3, "-7", 5]
+[4, 3, "under_score", 5]
+[2, 4, " x ", 3]
+[2, 4, "abc%", 5]
+[2, 4, "-7", 3]
+[2, 4, "-7", 5]
+[2, 4, " x ", 3]
+[2, 4, "under_score", 5]
+
+query sorted
+SELECT x.w, y.n, y.v, y.k FROM t2 x CROSS JOIN t1 y WHERE x.k = 3 OR y.k = 4;
+----
+[" x ", 17.25, "straße", 1]
+[" x ", -6.5, "under_score", 4]
+[" x ", -4.0, "apple", 4]
+[" x ", -12.0, "Apple", 6]
+[" x ", 6.25, "straße", 1]
+[" x ", -11.25, "", 5]
+[" x ", -14.5, "a b", 1]
+[" x ", -10.25, "", 2]
+["abc%", -6.5, "under_score", 4]
+["abc%", -4.0, "apple", 4]
+["-7", 17.25, "straße", 1]
+["-7", -6.5, "under_score", 4]
+["-7", -4.0, "apple", 4]
+["-7", -12.0, "Apple", 6]
+["-7", 6.25, "straße", 1]
+["-7", -11.25, "", 5]
+["-7", -14.5, "a b", 1]
+["-7", -10.25, "", 2]
+["-7", -6.5, "under_score", 4]
+["-7", -4.0, "apple", 4]
+["ABC", -6.5, "under_score", 4]
+["ABC", -4.0, "apple", 4]
+[" x ", 17.25, "straße", 1]
+[" x ", -6.5, "under_score", 4]
+[" x ", -4.0, "apple", 4]
+[" x ", -12.0, "Apple", 6]
+[" x ", 6.25, "straße", 1]
+[" x ", -11.25, "", 5]
+[" x ", -14.5, "a b", 1]
+[" x ", -10.25, "", 2]
+["under_score", -6.5, "under_score", 4]
+["under_score", -4.0, "apple", 4]
+
+query sorted
+SELECT x.k, x.j, y.k, y.w FROM t3 x LEFT JOIN t2 y ON x.k < y.k WHERE y.k IS NULL;
+----
+[6, 3, null, null]
+[null, 3, null, null]
+[5, 3, null, null]
+[5, 3, null, null]
+
+query sorted
+SELECT x.j, y.k FROM t3 x LEFT OUTER JOIN t2 y ON x.k IS y.k WHERE y.k IS NOT NULL;
+----
+[3, 5]
+[3, 5]
+[3, 5]
+[3, 5]
+[4, 2]
+[3, 5]
+[3, 5]
+
+query sorted
+SELECT x.j, x.k, y.k FROM t3 x CROSS JOIN t2 y WHERE x.k = 3 OR y.k = 4;
+----
+
+query sorted
+SELECT x.v, y.w FROM t1 x LEFT JOIN t2 y ON x.k < y.k WHERE y.k IS NOT NULL;
+----
+["straße", " x "]
+["straße", " x "]
+["a b", " x "]
+["", " x "]
+["straße", "abc%"]
+["under_score", "abc%"]
+["apple", "abc%"]
+["straße", "abc%"]
+["a b", "abc%"]
+["", "abc%"]
+["straße", "-7"]
+["straße", "-7"]
+["a b", "-7"]
+["", "-7"]
+["straße", "-7"]
+["under_score", "-7"]
+["apple", "-7"]
+["straße", "-7"]
+["a b", "-7"]
+["", "-7"]
+["straße", "ABC"]
+["straße", "ABC"]
+["a b", "ABC"]
+["straße", " x "]
+["straße", " x "]
+["a b", " x "]
+["", " x "]
+["straße", "under_score"]
+["under_score", "under_score"]
+["apple", "under_score"]
+["straße", "under_score"]
+["a b", "under_score"]
+["", "under_score"]
+
+query sorted
+SELECT x.n, x.k, x.v, y.k FROM t1 x INNER JOIN t3 y ON x.k < y.k WHERE x.k = 3 OR y.k = 4;
+----
+[17.25, 1, "straße", 4]
+[6.25, 1, "straße", 4]
+[-14.5, 1, "a b", 4]
+[-10.25, 2, "", 4]
+
+query sorted
+SELECT x.w, x.k, y.k, y.v FROM t2 x JOIN t1 y ON x.k < y.k;
+----
+[" x ", 3, 4, "under_score"]
+[" x ", 3, 4, "apple"]
+[" x ", 3, 6, "Apple"]
+[" x ", 3, 5, ""]
+["abc%", 5, 6, "Apple"]
+["-7", 3, 4, "under_score"]
+["-7", 3, 4, "apple"]
+["-7", 3, 6, "Apple"]
+["-7", 3, 5, ""]
+["-7", 5, 6, "Apple"]
+["ABC", 2, 4, "under_score"]
+["ABC", 2, 4, "apple"]
+["ABC", 2, 6, "Apple"]
+["ABC", 2, 5, ""]
+[" x ", 3, 4, "under_score"]
+[" x ", 3, 4, "apple"]
+[" x ", 3, 6, "Apple"]
+[" x ", 3, 5, ""]
+["under_score", 5, 6, "Apple"]
+
+query sorted
+SELECT x.v, x.k, y.j, y.k FROM t1 x JOIN t3 y ON x.k IS y.k WHERE x.k = 3 OR y.k = 4;
+----
+["under_score", 4, 3, 4]
+["apple", 4, 3, 4]
+
+query sorted
+SELECT x.j, y.k, y.w FROM t3 x JOIN t2 y ON x.k = y.k AND y.k > 2;
+----
+[3, 5, "abc%"]
+[3, 5, "abc%"]
+[3, 5, "-7"]
+[3, 5, "-7"]
+[3, 5, "under_score"]
+[3, 5, "under_score"]
+
+query sorted
+SELECT x.k, x.w, y.n, y.v FROM t2 x LEFT OUTER JOIN t1 y ON x.k = y.k;
+----
+[3, " x ", null, null]
+[5, "abc%", -11.25, ""]
+[3, "-7", null, null]
+[5, "-7", -11.25, ""]
+[2, "ABC", -10.25, ""]
+[3, " x ", null, null]
+[5, "under_score", -11.25, ""]
+
+query sorted
+SELECT x.n, x.v, x.k, y.w, y.k FROM t1 x LEFT OUTER JOIN t2 y ON x.k < y.k;
+----
+[17.25, "straße", 1, " x ", 3]
+[17.25, "straße", 1, "abc%", 5]
+[17.25, "straße", 1, "-7", 3]
+[17.25, "straße", 1, "-7", 5]
+[17.25, "straße", 1, "ABC", 2]
+[17.25, "straße", 1, " x ", 3]
+[17.25, "straße", 1, "under_score", 5]
+[-6.5, "under_score", 4, "abc%", 5]
+[-6.5, "under_score", 4, "-7", 5]
+[-6.5, "under_score", 4, "under_score", 5]
+[-4.0, "apple", 4, "abc%", 5]
+[-4.0, "apple", 4, "-7", 5]
+[-4.0, "apple", 4, "under_score", 5]
+[-12.0, "Apple", 6, null, null]
+[6.25, "straße", 1, " x ", 3]
+[6.25, "straße", 1, "abc%", 5]
+[6.25, "straße", 1, "-7", 3]
+[6.25, "straße", 1, "-7", 5]
+[6.25, "straße", 1, "ABC", 2]
+[6.25, "straße", 1, " x ", 3]
+[6.25, "straße", 1, "under_score", 5]
+[-11.25, "", 5, null, null]
+[-14.5, "a b", 1, " x ", 3]
+[-14.5, "a b", 1, "abc%", 5]
+[-14.5, "a b", 1, "-7", 3]
+[-14.5, "a b", 1, "-7", 5]
+[-14.5, "a b", 1, "ABC", 2]
+[-14.5, "a b", 1, " x ", 3]
+[-14.5, "a b", 1, "under_score", 5]
+[-10.25, "", 2, " x ", 3]
+[-10.25, "", 2, "abc%", 5]
+[-10.25, "", 2, "-7", 3]
+[-10.25, "", 2, "-7", 5]
+[-10.25, "", 2, " x ", 3]
+[-10.25, "", 2, "under_score", 5]
+
+query sorted
+SELECT x.j, y.w, y.k FROM t3 x LEFT OUTER JOIN t2 y ON x.k = y.k AND y.k > 2 WHERE x.k > 1;
+----
+[3, null, null]
+[4, null, null]
+[3, null, null]
+[3, "-7", 5]
+[3, "abc%", 5]
+[3, "under_score", 5]
+[3, "-7", 5]
+[3, "abc%", 5]
+[3, "under_score", 5]
+
+query sorted
+SELECT x.*, y.k FROM t1 AS x JOIN t3 AS y USING (k);
+----
+[4, "under_score", -6.5, 4]
+[4, "apple", -4.0, 4]
+[6, "Apple", -12.0, 6]
+[5, "", -11.25, 5]
+[5, "", -11.25, 5]
+[2, "", -10.25, 2]
+
+query sorted
+SELECT x.k, x.j, y.w FROM t3 x INNER JOIN t2 y ON x.k IS y.k;
+----
+[2, 4, "ABC"]
+[5, 3, "-7"]
+[5, 3, "abc%"]
+[5, 3, "under_score"]
+[5, 3, "-7"]
+[5, 3, "abc%"]
+[5, 3, "under_score"]
+
+query sorted
+SELECT x.k, x.v, x.n, y.j, y.k FROM t1 x LEFT JOIN t3 y ON x.k = y.k AND y.k > 2;
+----
+[1, "straße", 17.25, null, null]
+[4, "under_score", -6.5, 3, 4]
+[4, "apple", -4.0, 3, 4]
+[6, "Apple", -12.0, 3, 6]
+[1, "straße", 6.25, null, null]
+[5, "", -11.25, 3, 5]
+[5, "", -11.25, 3, 5]
+[1, "a b", -14.5, null, null]
+[2, "", -10.25, null, null]
+
+query sorted
+SELECT x.w, y.j FROM t2 x LEFT OUTER JOIN t3 y ON x.k = y.k WHERE x.k > 1;
+----
+[" x ", null]
+["abc%", 3]
+["abc%", 3]
+["-7", null]
+["-7", 3]
+["-7", 3]
+["ABC", 4]
+[" x ", null]
+["under_score", 3]
+["under_score", 3]
+
+query sorted
+SELECT x.k, x.n, y.w FROM t1 AS x JOIN t2 AS y USING (k) WHERE x.k > 1;
+----
+[5, -11.25, "-7"]
+[5, -11.25, "abc%"]
+[5, -11.25, "under_score"]
+[2, -10.25, "ABC"]
+
+query sorted
+SELECT x.*, y.k FROM t2 x JOIN t1 y ON x.k = y.k AND y.k > 2;
+----
+[5, "-7", 5]
+[5, "abc%", 5]
+[5, "under_score", 5]
+
+query sorted
+SELECT x.w, x.k, y.k, y.n, y.v FROM t2 x CROSS JOIN t1 y WHERE x.k > 1;
+----
+[" x ", 3, 1, 17.25, "straße"]
+[" x ", 3, 4, -6.5, "under_score"]
+[" x ", 3, 4, -4.0, "apple"]
+[" x ", 3, 6, -12.0, "Apple"]
+[" x ", 3, 1, 6.25, "straße"]
+[" x ", 3, 5, -11.25, ""]
+[" x ", 3, 1, -14.5, "a b"]
+[" x ", 3, 2, -10.25, ""]
+["abc%", 5, 1, 17.25, "straße"]
+["abc%", 5, 4, -6.5, "under_score"]
+["abc%", 5, 4, -4.0, "apple"]
+["abc%", 5, 6, -12.0, "Apple"]
+["abc%", 5, 1, 6.25, "straße"]
+["abc%", 5, 5, -11.25, ""]
+["abc%", 5, 1, -14.5, "a b"]
+["abc%", 5, 2, -10.25, ""]
+["-7", 3, 1, 17.25, "straße"]
+["-7", 3, 4, -6.5, "under_score"]
+["-7", 3, 4, -4.0, "apple"]
+["-7", 3, 6, -12.0, "Apple"]
+["-7", 3, 1, 6.25, "straße"]
+["-7", 3, 5, -11.25, ""]
+["-7", 3, 1, -14.5, "a b"]
+["-7", 3, 2, -10.25, ""]
+["-7", 5, 1, 17.25, "straße"]
+["-7", 5, 4, -6.5, "under_score"]
+["-7", 5, 4, -4.0, "apple"]
+["-7", 5, 6, -12.0, "Apple"]
+["-7", 5, 1, 6.25, "straße"]
+["-7", 5, 5, -11.25, ""]
+["-7", 5, 1, -14.5, "a b"]
+["-7", 5, 2, -10.25, ""]
+["ABC", 2, 1, 17.25, "straße"]
+["ABC", 2, 4, -6.5, "under_score"]
+["ABC", 2, 4, -4.0, "apple"]
+["ABC", 2, 6, -12.0, "Apple"]
+["ABC", 2, 1, 6.25, "straße"]
+["ABC", 2, 5, -11.25, ""]
+["ABC", 2, 1, -14.5, "a b"]
+["ABC", 2, 2, -10.25, ""]
+[" x ", 3, 1, 17.25, "straße"]
+[" x ", 3, 4, -6.5, "under_score"]
+[" x ", 3, 4, -4.0, "apple"]
+[" x ", 3, 6, -12.0, "Apple"]
+[" x ", 3, 1, 6.25, "straße"]
+[" x ", 3, 5, -11.25, ""]
+[" x ", 3, 1, -14.5, "a b"]
+[" x ", 3, 2, -10.25, ""]
+["under_score", 5, 1, 17.25, "straße"]
+["under_score", 5, 4, -6.5, "under_score"]
+["under_score", 5, 4, -4.0, "apple"]
+["under_score", 5, 6, -12.0, "Apple"]
+["under_score", 5, 1, 6.25, "straße"]
+["under_score", 5, 5, -11.25, ""]
+["under_score", 5, 1, -14.5, "a b"]
+["under_score", 5, 2, -10.25, ""]
+
+query sorted
+SELECT x.j, y.n, y.k FROM t3 x LEFT OUTER JOIN t1 y ON x.k IS y.k WHERE y.k IS NOT NULL;
+----
+[3, -6.5, 4]
+[3, -4.0, 4]
+[3, -12.0, 6]
+[3, -11.25, 5]
+[3, -11.25, 5]
+[4, -10.25, 2]
+
+query sorted
+SELECT x.w, y.v, y.k FROM t2 x LEFT OUTER JOIN t1 y ON x.k = y.k WHERE y.k IS NOT NULL;
+----
+["-7", "", 5]
+["abc%", "", 5]
+["under_score", "", 5]
+["ABC", "", 2]
+
+query sorted
+SELECT x.*, y.k FROM t2 x CROSS JOIN t1 y WHERE x.k = 3 OR y.k = 4;
+----
+[3, " x ", 1]
+[3, " x ", 4]
+[3, " x ", 4]
+[3, " x ", 6]
+[3, " x ", 1]
+[3, " x ", 5]
+[3, " x ", 1]
+[3, " x ", 2]
+[5, "abc%", 4]
+[5, "abc%", 4]
+[3, "-7", 1]
+[3, "-7", 4]
+[3, "-7", 4]
+[3, "-7", 6]
+[3, "-7", 1]
+[3, "-7", 5]
+[3, "-7", 1]
+[3, "-7", 2]
+[5, "-7", 4]
+[5, "-7", 4]
+[2, "ABC", 4]
+[2, "ABC", 4]
+[3, " x ", 1]
+[3, " x ", 4]
+[3, " x ", 4]
+[3, " x ", 6]
+[3, " x ", 1]
+[3, " x ", 5]
+[3, " x ", 1]
+[3, " x ", 2]
+[5, "under_score", 4]
+[5, "under_score", 4]
+
+query sorted
+SELECT x.*, y.k FROM t3 x CROSS JOIN t2 y;
+----
+[4, 3, 3]
+[4, 3, 5]
+[4, 3, 3]
+[4, 3, 5]
+[4, 3, 2]
+[4, 3, 3]
+[4, 3, 5]
+[2, 4, 3]
+[2, 4, 5]
+[2, 4, 3]
+[2, 4, 5]
+[2, 4, 2]
+[2, 4, 3]
+[2, 4, 5]
+[6, 3, 3]
+[6, 3, 5]
+[6, 3, 3]
+[6, 3, 5]
+[6, 3, 2]
+[6, 3, 3]
+[6, 3, 5]
+[null, 3, 3]
+[null, 3, 5]
+[null, 3, 3]
+[null, 3, 5]
+[null, 3, 2]
+[null, 3, 3]
+[null, 3, 5]
+[5, 3, 3]
+[5, 3, 5]
+[5, 3, 3]
+[5, 3, 5]
+[5, 3, 2]
+[5, 3, 3]
+[5, 3, 5]
+[5, 3, 3]
+[5, 3, 5]
+[5, 3, 3]
+[5, 3, 5]
+[5, 3, 2]
+[5, 3, 3]
+[5, 3, 5]
+
+query sorted
+SELECT x.k, x.w, y.k FROM t2 x, t3 y WHERE y.k IS NOT NULL;
+----
+[3, " x ", 4]
+[5, "abc%", 4]
+[3, "-7", 4]
+[5, "-7", 4]
+[2, "ABC", 4]
+[3, " x ", 4]
+[5, "under_score", 4]
+[3, " x ", 2]
+[5, "abc%", 2]
+[3, "-7", 2]
+[5, "-7", 2]
+[2, "ABC", 2]
+[3, " x ", 2]
+[5, "under_score", 2]
+[3, " x ", 6]
+[5, "abc%", 6]
+[3, "-7", 6]
+[5, "-7", 6]
+[2, "ABC", 6]
+[3, " x ", 6]
+[5, "under_score", 6]
+[3, " x ", 5]
+[5, "abc%", 5]
+[3, "-7", 5]
+[5, "-7", 5]
+[2, "ABC", 5]
+[3, " x ", 5]
+[5, "under_score", 5]
+[3, " x ", 5]
+[5, "abc%", 5]
+[3, "-7", 5]
+[5, "-7", 5]
+[2, "ABC", 5]
+[3, " x ", 5]
+[5, "under_score", 5]
+
+query sorted
+SELECT x.j, y.k FROM t3 x JOIN t2 y ON x.k = y.k AND y.k > 2 WHERE x.k = 3 OR y.k = 4;
+----
+
+query sorted
+SELECT x.j, x.k, y.w FROM t3 x LEFT JOIN t2 y ON x.k < y.k;
+----
+[3, 4, "abc%"]
+[3, 4, "-7"]
+[3, 4, "under_score"]
+[4, 2, " x "]
+[4, 2, "abc%"]
+[4, 2, "-7"]
+[4, 2, "-7"]
+[4, 2, " x "]
+[4, 2, "under_score"]
+[3, 6, null]
+[3, null, null]
+[3, 5, null]
+[3, 5, null]
+
+query sorted
+SELECT x.j, x.k, y.k, y.v FROM t3 AS x JOIN t1 AS y USING (k) WHERE x.k = 3 OR y.k = 4;
+----
+[3, 4, 4, "apple"]
+[3, 4, 4, "under_score"]
+
+query sorted
+SELECT x.w, y.j, y.k FROM t2 x, t3 y WHERE y.k IS NULL;
+----
+[" x ", 3, null]
+["abc%", 3, null]
+["-7", 3, null]
+["-7", 3, null]
+["ABC", 3, null]
+[" x ", 3, null]
+["under_score", 3, null]
+
+query sorted
+SELECT x.w, x.k, y.v, y.k FROM t2 x, t1 y;
+----
+[" x ", 3, "straße", 1]
+[" x ", 3, "under_score", 4]
+[" x ", 3, "apple", 4]
+[" x ", 3, "Apple", 6]
+[" x ", 3, "straße", 1]
+[" x ", 3, "", 5]
+[" x ", 3, "a b", 1]
+[" x ", 3, "", 2]
+["abc%", 5, "straße", 1]
+["abc%", 5, "under_score", 4]
+["abc%", 5, "apple", 4]
+["abc%", 5, "Apple", 6]
+["abc%", 5, "straße", 1]
+["abc%", 5, "", 5]
+["abc%", 5, "a b", 1]
+["abc%", 5, "", 2]
+["-7", 3, "straße", 1]
+["-7", 3, "under_score", 4]
+["-7", 3, "apple", 4]
+["-7", 3, "Apple", 6]
+["-7", 3, "straße", 1]
+["-7", 3, "", 5]
+["-7", 3, "a b", 1]
+["-7", 3, "", 2]
+["-7", 5, "straße", 1]
+["-7", 5, "under_score", 4]
+["-7", 5, "apple", 4]
+["-7", 5, "Apple", 6]
+["-7", 5, "straße", 1]
+["-7", 5, "", 5]
+["-7", 5, "a b", 1]
+["-7", 5, "", 2]
+["ABC", 2, "straße", 1]
+["ABC", 2, "under_score", 4]
+["ABC", 2, "apple", 4]
+["ABC", 2, "Apple", 6]
+["ABC", 2, "straße", 1]
+["ABC", 2, "", 5]
+["ABC", 2, "a b", 1]
+["ABC", 2, "", 2]
+[" x ", 3, "straße", 1]
+[" x ", 3, "under_score", 4]
+[" x ", 3, "apple", 4]
+[" x ", 3, "Apple", 6]
+[" x ", 3, "straße", 1]
+[" x ", 3, "", 5]
+[" x ", 3, "a b", 1]
+[" x ", 3, "", 2]
+["under_score", 5, "straße", 1]
+["under_score", 5, "under_score", 4]
+["under_score", 5, "apple", 4]
+["under_score", 5, "Apple", 6]
+["under_score", 5, "straße", 1]
+["under_score", 5, "", 5]
+["under_score", 5, "a b", 1]
+["under_score", 5, "", 2]
+
+query sorted
+SELECT x.v, x.n, y.w, y.k FROM t1 x CROSS JOIN t2 y WHERE y.k IS NULL;
+----
+
+query sorted
+SELECT x.k, y.n, y.k, y.v FROM t2 x JOIN t1 y ON x.k < y.k WHERE x.k = 3 OR y.k = 4;
+----
+[3, -6.5, 4, "under_score"]
+[3, -4.0, 4, "apple"]
+[3, -12.0, 6, "Apple"]
+[3, -11.25, 5, ""]
+[3, -6.5, 4, "under_score"]
+[3, -4.0, 4, "apple"]
+[3, -12.0, 6, "Apple"]
+[3, -11.25, 5, ""]
+[2, -6.5, 4, "under_score"]
+[2, -4.0, 4, "apple"]
+[3, -6.5, 4, "under_score"]
+[3, -4.0, 4, "apple"]
+[3, -12.0, 6, "Apple"]
+[3, -11.25, 5, ""]
+
+query sorted
+SELECT x.j, x.k, y.w, y.k FROM t3 x, t2 y WHERE y.k IS NULL;
+----
+
+query sorted
+SELECT a.k, b.k FROM t1 a JOIN t1 b ON a.k < b.k;
+----
+[1, 4]
+[1, 4]
+[1, 6]
+[1, 5]
+[1, 2]
+[4, 6]
+[4, 5]
+[4, 6]
+[4, 5]
+[1, 4]
+[1, 4]
+[1, 6]
+[1, 5]
+[1, 2]
+[5, 6]
+[1, 4]
+[1, 4]
+[1, 6]
+[1, 5]
+[1, 2]
+[2, 4]
+[2, 4]
+[2, 6]
+[2, 5]
+
+query sorted
+SELECT t1.v, t2.w, t3.j FROM t1 JOIN t2 ON t1.k = t2.k JOIN t3 ON t3.k = t2.k;
+----
+["", "-7", 3]
+["", "-7", 3]
+["", "abc%", 3]
+["", "abc%", 3]
+["", "under_score", 3]
+["", "under_score", 3]
+["", "ABC", 4]
+
+query sorted
+SELECT t1.k, t2.w, t3.j FROM t1 LEFT JOIN t2 ON t1.k = t2.k LEFT JOIN t3 ON t3.k = t1.k;
+----
+[1, null, null]
+[4, null, 3]
+[4, null, 3]
+[6, null, 3]
+[1, null, null]
+[5, "-7", 3]
+[5, "-7", 3]
+[5, "abc%", 3]
+[5, "abc%", 3]
+[5, "under_score", 3]
+[5, "under_score", 3]
+[1, null, null]
+[2, "ABC", 4]
+
+query sorted
+SELECT * FROM t2 JOIN t3 USING (k);
+----
+[5, "abc%", 3]
+[5, "abc%", 3]
+[5, "-7", 3]
+[5, "-7", 3]
+[2, "ABC", 4]
+[5, "under_score", 3]
+[5, "under_score", 3]
+
+query sorted
+SELECT count(*) FROM t1, t2, t3;
+----
+[336]
+
+query sorted
+SELECT x.k, count(y.k) FROM t1 x LEFT JOIN t2 y ON x.k = y.k GROUP BY x.k;
+----
+[1, 0]
+[2, 1]
+[4, 0]
+[5, 3]
+[6, 0]
