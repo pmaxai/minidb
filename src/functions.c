@@ -123,10 +123,16 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     }
     Value x = argv[0];
     bool blob = x.type == VT_BLOB;
+    if (blob && x.n == 0) { /* SQLite: an empty blob has no data -> NULL */
+        *out = v_null();
+        return true;
+    }
     if (!blob) x = value_to_text(ctx->arena, x);
     int64_t len = blob ? (int64_t)x.n : (int64_t)utf8_length(x.u.s, x.n);
-    int64_t p1 = value_as_int(argv[1]);
-    int64_t p2 = argc == 3 ? value_as_int(argv[2]) : INT64_MAX / 4;
+    int64_t p1 = value_as_int_arg(argv[1]);
+    /* without a length: SQLite's length limit (1e9), not "infinite", so a
+     * hugely negative start still gives '' */
+    int64_t p2 = argc == 3 ? value_as_int_arg(argv[2]) : 1000000000;
     bool neg2 = false;
     if (p2 < 0) {
         neg2 = true;
@@ -216,7 +222,7 @@ static bool fn_rtrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
 
 static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    /* SQLite's order: NULL X or Y gives NULL; an empty Y returns X as is,
+    /* SQLite's order: NULL X or Y gives NULL; an empty Y returns X (as text),
      * even when Z is NULL. */
     if (argv[0].type == VT_NULL || argv[1].type == VT_NULL) {
         *out = v_null();
@@ -224,7 +230,7 @@ static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Va
     }
     Value y = value_to_text(ctx->arena, argv[1]);
     if (y.n == 0) {
-        *out = argv[0];
+        *out = value_to_text(ctx->arena, argv[0]); /* as text, like SQLite */
         return true;
     }
     if (argv[2].type == VT_NULL) {
@@ -315,7 +321,7 @@ static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
         return true;
     }
     double r = value_as_real(argv[0]);
-    int64_t n = argc > 1 ? value_as_int(argv[1]) : 0;
+    int64_t n = argc > 1 ? value_as_int_arg(argv[1]) : 0;
     if (n < 0) n = 0;
     if (n > 30) n = 30;
     if (n == 0 && fabs(r) < 9223372036854775807.0) {

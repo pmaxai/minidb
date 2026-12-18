@@ -61,6 +61,11 @@ Value value_to_numeric(Value v);
 int value_truth(Value v);
 double value_as_real(Value v);
 int64_t value_as_int(Value v);
+/* Leading integer of text (SQLite's sqlite3Atoi64): "3.5e1" -> 3, clamped. */
+int64_t value_text_int(const char *s, size_t n);
+/* An integer argument as sqlite3_value_int64 reads it: text and blobs by
+ * their leading integer, reals truncated (substr, round, bit operators). */
+int64_t value_as_int_arg(Value v);
 
 /* SQLite ordering: NULL < numbers < text < blob (< vector). Returns <0,0,>0.
  * Text compares byte by byte (BINARY collation). */

@@ -160,3 +160,6 @@ Older reflections from PROGRESS.md, newest first.
   copied); vector indexes copied at BEGIN; input ending in a transaction
   rolls it back. Also fixed: ADD COLUMN on a table with UNIQUE keys
   clashed each row with itself.
+- Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
+  4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
+  the COW B+tree (src/btree.c), both unit-tested, not wired in yet.

@@ -114,6 +114,32 @@ double value_as_real(Value v) {
     return 0.0;
 }
 
+/* Leading integer of text for CAST(... AS INTEGER): digits only, clamped. */
+int64_t value_text_int(const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
+    bool neg = false;
+    if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
+    uint64_t acc = 0;
+    bool big = false;
+    for (; i < n && s[i] >= '0' && s[i] <= '9'; i++) {
+        unsigned d = (unsigned)(s[i] - '0');
+        if (acc > (UINT64_MAX - d) / 10) big = true;
+        else acc = acc * 10 + d;
+    }
+    if (neg) {
+        if (big || acc > (uint64_t)INT64_MAX + 1) return INT64_MIN;
+        return acc == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)acc;
+    }
+    if (big || acc > (uint64_t)INT64_MAX) return INT64_MAX;
+    return (int64_t)acc;
+}
+
+int64_t value_as_int_arg(Value v) {
+    if (v.type == VT_TEXT || v.type == VT_BLOB) return value_text_int(v.u.s, v.n);
+    return value_as_int(v);
+}
+
 int64_t value_as_int(Value v) {
     v = value_to_numeric(v);
     if (v.type == VT_INT) return v.u.i;

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:04 CET
+Updated: 2026-12-18 22:07 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -23,9 +23,15 @@ still differ). Next: extend difftest (CTEs, NULL-heavy data, more
 functions, ALTER/constraints), fix what it finds; `x IN tablename`.
 Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
 SQLite visits in index order when WHERE uses an index, we in rowid order.
-Reflection 5 is due after 7 more commits (3 since reflection 4).
+Reflection 5 is due after 6 more commits (4 since reflection 4).
 
 ## Done (latest 10, newest first)
+- Integer arguments read like sqlite3_value_int64 (value_as_int_arg:
+  text by its leading integer, '3.5e1' → 3) in substr(), round(), bit
+  operators and the real path of %; substr(X'') = NULL; replace(x, '', z)
+  returns text. 24000 random function calls match Python sqlite3
+  (scratch script: random literal args per function; worth adding to
+  tools/ as a function difftest). unittests/sql/int_args.sql.
 - round(x, n) as SQLite: 26 significant digits of the exact value,
   rounded half away from zero (round(41.55, 1) = 41.5, round(0.125, 2) =
   0.13); 6000 random values match Python sqlite3. `x IN tablename`.
@@ -74,9 +80,6 @@ Reflection 5 is due after 7 more commits (3 since reflection 4).
   db_execute commits after every successful non-SELECT statement outside
   a transaction and at COMMIT; output lines are held until out_flush
   (after the commit). Commit failure → io_error.
-- Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
-  4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
-  the COW B+tree (src/btree.c), both unit-tested, not wired in yet.
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.

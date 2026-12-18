@@ -45,17 +45,19 @@ static Value arith(OpKind op, Value a, Value b) {
 }
 
 static Value modulo(Value a, Value b) {
-    a = value_to_numeric(a);
-    b = value_to_numeric(b);
-    bool real = a.type == VT_REAL || b.type == VT_REAL;
-    int64_t x = value_as_int(a), y = value_as_int(b);
+    Value na = value_to_numeric(a), nb = value_to_numeric(b);
+    bool real = na.type == VT_REAL || nb.type == VT_REAL;
+    /* SQLite's real path takes the operands' integer values again from the
+     * original values: text by its leading integer ('3.5e1' % 3 = 0.0). */
+    int64_t x = real ? value_as_int_arg(a) : value_as_int(na);
+    int64_t y = real ? value_as_int_arg(b) : value_as_int(nb);
     if (y == 0) return v_null();
     int64_t r = (y == -1) ? 0 : x % y;
     return real ? v_real((double)r) : v_int(r);
 }
 
 static Value bitop(OpKind op, Value a, Value b) {
-    int64_t x = value_as_int(a), y = value_as_int(b);
+    int64_t x = value_as_int_arg(a), y = value_as_int_arg(b);
     uint64_t ux = (uint64_t)x;
     switch (op) {
     case OP_BITAND: return v_int(x & y);
@@ -143,7 +145,7 @@ Value op_unary(OpKind op, Value a) {
         }
         return v_real(-n.u.r);
     }
-    case OP_BITNOT: return v_int(~value_as_int(a));
+    case OP_BITNOT: return v_int(~value_as_int_arg(a));
     default: break;
     }
     return v_null();
