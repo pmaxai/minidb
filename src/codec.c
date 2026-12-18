@@ -51,11 +51,15 @@ void enc_value(StrBuf *sb, Value v) {
     case VT_VECTOR:
         enc_u8(sb, TAG_VECTOR);
         enc_u32(sb, v.n);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        sb_append(sb, (const char *)v.u.v, (size_t)v.n * 4); /* already little-endian */
+#else
         for (uint32_t i = 0; i < v.n; i++) {
             uint32_t bits;
             memcpy(&bits, &v.u.v[i], 4);
             enc_u32(sb, bits);
         }
+#endif
         break;
     }
 }
@@ -125,11 +129,15 @@ Value dec_value(Dec *d, Arena *a) {
         const uint8_t *p = take(d, (size_t)n * 4);
         if (!p) break;
         float *f = arena_alloc_raw(a, (size_t)n * 4 + 4);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        memcpy(f, p, (size_t)n * 4); /* the file is little-endian */
+#else
         for (uint32_t i = 0; i < n; i++) {
             uint32_t bits = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16 |
                             (uint32_t)p[4 * i + 3] << 24;
             memcpy(&f[i], &bits, 4);
         }
+#endif
         v.type = VT_VECTOR;
         v.n = n;
         v.u.v = f;

@@ -10,21 +10,24 @@ Last run: finished
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
 numpy references; stage 9 codes/positions/name hints work.)
-Benchmarks (quick, 2026-12-18 23:11 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.10GHz, AVX-512; noisy: the same build gave vec_exact 0.027 s
-and vec_index_query 0.115 s at 22:44): vec_exact 0.042 s (5 q) |
-vec_index_query 0.251 s (30 q, recall 1.0, flat) | vec_filter50 0.078 s |
-vec_filter1 0.015 s | embed_query minilm 6 ms, potion <1 ms | embed_docs
-minilm 10.7 s (full size would exceed 60 s), potion 0.016 s (200 texts) |
-open_query 0.023 s | open_embed 0.089 s | load_rows 0.216 s | pk_lookup
-0.030 s | index_lookup 0.071 s | range 0.040 s | join3 0.022 s | group_by
-0.038 s | single_inserts 0.118 s | keyword/hybrid: stage 8.
+Benchmarks (quick, 2026-12-18 23:45 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
+vec_exact 0.049 s (5 q) | vec_index_query 0.262 s (30 q, recall 1.0,
+flat) | vec_filter50 0.084 s | vec_filter1 0.014 s | embed_query minilm
+5 ms, potion <1 ms | embed_docs minilm 5.73 s, potion 0.009 s (200
+texts) | open_query 0.017 s | open_embed 0.080 s | load_rows 0.155 s |
+pk_lookup 0.028 s | index_lookup 0.035 s | range 0.034 s | join3 0.013 s
+| group_by 0.020 s | single_inserts 0.117 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
 none (just done: minidb_schema, --describe).
 
 ## Done (latest 10, newest first)
+- Speed step: vector values in the file codec are one memcpy on
+  little-endian hosts (open of 20k×384: 28 → 23 ms). Quick bench at
+  23:45 (2 cores, Xeon @ 2.30GHz): vec_exact 0.049, vec_index_query
+  0.262, embed_docs_minilm 5.73 s, others as in Status.
 - Stage 9: ./minidb --describe PATH: one JSON line (branch "main",
   branches, models, tables by name with rows, columns {name, type,
   notnull, default (SQL text), pk, generated, model}, indexes {name,
@@ -58,11 +61,6 @@ none (just done: minidb_schema, --describe).
 - Speed: a constant text vector argument (vec_distance_cosine(emb,
   '[…]') without vector()) was parsed per row; now once per statement
   (20 queries over 20k×384: 19.6 → 0.12 s). unittests/sql/vec_text_arg.sql.
-- WHERE indexed_col = constant: column index (colindex.c) = row positions
-  sorted by the index's columns then rowid, built when wanted twice at
-  one Table.version (table_touch at every row change), SQLite comparison
-  affinity on the constant; quick index_lookup 16.6 s → 0.040 s.
-  unittests/sql/index_lookup.sql.
 
 ## Next (at most 10)
 0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its
