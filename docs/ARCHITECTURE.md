@@ -26,7 +26,7 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
 | `exec` | owns `Db`; runs statements (CREATE/DROP TABLE, INSERT) and dispatches the rest; `exec_int.h` is the executor-internal header |
 | `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
-| `scan` | FROM list: opens sources (tables, table functions, system tables), USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS) |
+| `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); CTE materialization incl. WITH RECURSIVE |
 | `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
@@ -82,6 +82,14 @@ the planner does not use indexes yet). `distance`: only `scalar_f64`
   or the model.
 
 ## Important decisions
+
+- Queries: `parse_query` handles SELECT / VALUES / WITH; a compound is a
+  wrapper Select (ORDER BY/LIMIT) over cores chained by `next`. All query
+  results flow through `RowSink` (output, INSERT, subquery value lists,
+  temp tables). Subqueries run via `EvalCtx.subquery`; outer columns bind
+  with `Expr.depth` and read `ctx->parent` rows; uncorrelated results are
+  cached per statement. CTEs and FROM subqueries are materialized into
+  temp tables (`db->temps`, freed at statement end).
 
 - Statements run as soon as they are read (`read(2)` on stdin, not stdio
   buffering), so crash tests see confirmed lines.

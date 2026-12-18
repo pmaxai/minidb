@@ -21,6 +21,8 @@ Status is one of: default, kept, dropped, in progress.
   instead of a temporary Table (copies every vector twice today).
 - Joins: nested loops today (wide row per combination); hash join on
   equality ON/USING, or index nested loop once stage 5 indexes exist.
+- CTEs/FROM subqueries are materialized; a pull-based (iterator) executor
+  would let an outer LIMIT stop a recursive CTE and avoid copies.
 - Correlated subqueries re-bind and re-allocate per outer row; bind once
   and keep per-run state separate (or decorrelate IN/EXISTS into a hash
   semi-join).
