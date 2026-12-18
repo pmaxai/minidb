@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:45 UTC
+Updated: 2026-12-18 23:13 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -10,18 +10,19 @@ Last run: finished
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
 numpy references; stage 9 codes/positions/name hints work.)
-Benchmarks (quick, 2026-12-18 22:15 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.10GHz, AVX-512 capable): vec_exact 0.026 s (5 q) |
-vec_index_query 0.120 s (30 q, recall 1.0, flat) | vec_filter50 0.039 s |
-vec_filter1 0.011 s | embed_query minilm 4 ms, potion <1 ms | embed_docs
-minilm 7.8 s, potion 0.009 s (200 texts) | open_query 0.019 s | open_embed
-0.077 s | load_rows 0.149 s | pk_lookup 10.2 s (0.014 s after rowid lookups) | index_lookup 9.1 s (0.040 s after column indexes) | range
-0.40 s (0.04 s with index ranges + ORDER BY early stop) | join3 timeout (>60 s) → 0.020 s with index joins | group_by 0.032 s | single_inserts
-0.105 s | keyword/hybrid: stage 8.
+Benchmarks (quick, 2026-12-18 23:11 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.10GHz, AVX-512; noisy: the same build gave vec_exact 0.027 s
+and vec_index_query 0.115 s at 22:44): vec_exact 0.042 s (5 q) |
+vec_index_query 0.251 s (30 q, recall 1.0, flat) | vec_filter50 0.078 s |
+vec_filter1 0.015 s | embed_query minilm 6 ms, potion <1 ms | embed_docs
+minilm 10.7 s (full size would exceed 60 s), potion 0.016 s (200 texts) |
+open_query 0.023 s | open_embed 0.089 s | load_rows 0.216 s | pk_lookup
+0.030 s | index_lookup 0.071 s | range 0.040 s | join3 0.022 s | group_by
+0.038 s | single_inserts 0.118 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (stage 7 complete as far as SPEC goes; see Next).
+none (next: Next 0, embed rows of one INSERT on both cores).
 
 ## Done (latest 10, newest first)
 - t.x with t twice in FROM (no aliases) → ambiguous_column, unless USING

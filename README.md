@@ -25,21 +25,35 @@ fix the problem. Keyword search, hybrid search and branches are planned
 
 The checking build (sanitizers) reports no errors on any test.
 
-Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-18,
-2 cores, Intel Xeon @ 2.10GHz, database file; 20,000 vectors of 384
-dimensions; history in `perf/results.csv`):
+Indexes are used: lookups by rowid / `INTEGER PRIMARY KEY` and by indexed
+columns (`=` and ranges), index nested-loop joins, and `ORDER BY … LIMIT`
+that stops early when an index already gives the order (see
+[docs/USAGE.md](docs/USAGE.md), "Indexes and query plans").
+
+Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-18
+23:11 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, database file;
+20,000 vectors of 384 dimensions; history in `perf/results.csv`). The
+machine was noisy: the same build measured vector searches 1.5–2× faster
+earlier that evening (vec_exact 0.027 s, indexed query 0.115 s).
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.026 s |
-| top-10 search with the (flat) index, 30 queries | 0.120 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 15 queries | 0.039 s / 0.011 s |
-| `embed()` of a short query, minilm / potion | 4 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 7.8 s / 0.009 s |
-| start + first query / start + first `embed()` | 0.019 s / 0.077 s |
-| load 100,000 rows; 1,000 single-row inserts | 0.149 s; 0.105 s |
-| 5,000 lookups by primary key / by indexed column | 0.014 s (rowid binary search, measured after the run above) / 9.1 s (no index access yet) |
-| joins of three tables | timeout (no index joins yet) |
+| exact top-10 search, 5 queries | 0.042 s |
+| top-10 search with the (flat) index, 30 queries | 0.251 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.078 s / 0.015 s |
+| inserting 1,000 vectors into the indexed table | 0.012 s |
+| `embed()` of a short query, minilm / potion | 6 ms / < 1 ms |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 10.7 s / 0.016 s |
+| start + first query / start + first `embed()` | 0.023 s / 0.089 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.216 s; 0.118 s |
+| 5,000 lookups by primary key / by indexed column | 0.030 s / 0.071 s |
+| 100 range and `ORDER BY … LIMIT` queries | 0.040 s |
+| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.022 s; 0.038 s |
+| keyword and hybrid search | not available (stage 8) |
+
+Known gap: the full benchmark stores 2,000 texts with minilm, which at
+about 50 ms per text exceeds its 60 s limit; embedding the rows of one
+`INSERT` on both cores is the next task (`PROGRESS.md`).
 
 ## Build
 
