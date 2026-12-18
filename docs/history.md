@@ -171,3 +171,10 @@ Older reflections from PROGRESS.md, newest first.
   db_execute commits after every successful non-SELECT statement outside
   a transaction and at COMMIT; output lines are held until out_flush
   (after the commit). Commit failure → io_error.
+- Stage 6 change sets (store.c): per committed tree a snapshot of its
+  Row pointers (sorted by rowid, holding refs); commit diffs a dirty table
+  against it → insert/replace/delete changes, applied copy-on-write to the
+  old tree when ≤ n/4+16, else full rebuild. Tables are kept sorted by
+  rowid at commit. 99 single-row statements on 100k rows: 1.98 s → 0.25 s;
+  file 7.3 MB → 3.7 MB. Random file-vs-memory check (150 seeds, checking
+  build): 0 mismatches.

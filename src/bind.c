@@ -1,5 +1,7 @@
 /* Name binding: see exec_int.h. */
 #include "exec_int.h"
+#include "aggregate.h"
+#include "functions.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -145,6 +147,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
     if (e->kind == EX_STAR) return db_error(err, "syntax_error", e->off, "near \"*\": syntax error");
     if (e->kind == EX_LITERAL) return true;
+    if (e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE && !check_function(e, err)) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;
     }

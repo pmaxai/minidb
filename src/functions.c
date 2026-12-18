@@ -520,30 +520,34 @@ const FuncDef *find_function(const char *name) {
     return NULL;
 }
 
+const FuncDef *check_function(const Expr *e, DbError *err) {
+    const FuncDef *f = find_function(e->name);
+    if (!f) {
+        db_error(err, "no_such_function", e->off, "no such function: %s", e->name);
+        return NULL;
+    }
+    if (e->nargs < f->min_args || (f->max_args >= 0 && e->nargs > f->max_args) || e->star_arg) {
+        db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
+        if (f->min_args == f->max_args) {
+            db_error_hint(err, "%s() takes %d argument%s", f->name, f->min_args, f->min_args == 1 ? "" : "s");
+        } else if (f->max_args < 0) {
+            db_error_hint(err, "%s() takes at least %d arguments", f->name, f->min_args);
+        } else {
+            db_error_hint(err, "%s() takes %d to %d arguments", f->name, f->min_args, f->max_args);
+        }
+        return NULL;
+    }
+    return f;
+}
+
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
     if (aggregate_kind(e) != AGG_NONE) {
         db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()", e->name);
         db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
         return false;
     }
-    const FuncDef *f = find_function(e->name);
-    if (!f) {
-        return db_error(ctx->err, "no_such_function", e->off, "no such function: %s", e->name);
-    }
-    if (e->nargs < f->min_args || (f->max_args >= 0 && e->nargs > f->max_args) || e->star_arg) {
-        db_error(ctx->err, "wrong_argument_count", e->off,
-                 "wrong number of arguments to function %s()", e->name);
-        if (f->min_args == f->max_args) {
-            db_error_hint(ctx->err, "%s() takes %d argument%s", f->name, f->min_args,
-                          f->min_args == 1 ? "" : "s");
-        } else if (f->max_args < 0) {
-            db_error_hint(ctx->err, "%s() takes at least %d arguments", f->name, f->min_args);
-        } else {
-            db_error_hint(ctx->err, "%s() takes %d to %d arguments", f->name, f->min_args,
-                          f->max_args);
-        }
-        return false;
-    }
+    const FuncDef *f = check_function(e, ctx->err);
+    if (!f) return false;
     Value stackv[8];
     Value *argv = e->nargs <= 8 ? stackv : arena_alloc(ctx->arena, sizeof(Value) * (size_t)e->nargs);
     for (int i = 0; i < e->nargs; i++) {

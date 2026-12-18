@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 4, "column": 8, "hint": ""}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function round()", "line": 5, "column": 8, "hint": "round() takes 1 to 2 arguments"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function abs()", "line": 6, "column": 8, "hint": "abs() takes 1 argument"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function upper()", "line": 7, "column": 23, "hint": "upper() takes 1 argument"}}
+{"ok": true, "columns": ["count(*)", "sum(a)", "max(a)", "min(a, 1)"], "rows": [[0, null, null, null]]}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 9, "column": 18, "hint": ""}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function length()", "line": 10, "column": 21, "hint": "length() takes 1 argument"}}

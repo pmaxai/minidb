@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:12 CET
+Updated: 2026-12-18 22:13 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -22,9 +22,14 @@ this build session (until 2026-12-19 01:51, then speed): RETURNING for
 INSERT/UPDATE/DELETE (agents use it; output = a rows line), then
 UPDATE … FROM, then Next 1b. Known: UPDATE with UNIQUE clashes depends on
 row visit order (SQLite walks an index when WHERE uses one; we rowid order).
-Reflection 5 is due after 4 more commits (6 since reflection 4).
+Reflection 5 is due after 3 more commits (7 since reflection 4).
 
 ## Done (latest 10, newest first)
+- Function name and argument count checked at bind time (bind.c →
+  check_function), so `nosuch(a)` / `round(1, 2, 3)` fail even over zero
+  rows, as in SQLite. difftest 300 seeds: 7 differences left, all
+  REAL→TEXT digits except one group_concat order through a LEFT JOIN
+  (SQLite's automatic index orders the inner rows by (x, y)).
 - INSERT … DEFAULT VALUES. Still missing (all SQLite, none in SPEC's
   lists): RETURNING, UPDATE … FROM, INSERT INTO t AS alias.
 - Integer arguments read like sqlite3_value_int64 (value_as_int_arg:
@@ -65,13 +70,6 @@ Reflection 5 is due after 4 more commits (6 since reflection 4).
   is dropped with it. 24 statements match Python sqlite3 3.53.1. New SQL
   regression tests: unittests/sql/*.sql + .expected, run by
   tools/sql_regress.sh [BIN].
-- Stage 6 change sets (store.c): per committed tree a snapshot of its
-  Row pointers (sorted by rowid, holding refs); commit diffs a dirty table
-  against it → insert/replace/delete changes, applied copy-on-write to the
-  old tree when ≤ n/4+16, else full rebuild. Tables are kept sorted by
-  rowid at commit. 99 single-row statements on 100k rows: 1.98 s → 0.25 s;
-  file 7.3 MB → 3.7 MB. Random file-vs-memory check (150 seeds, checking
-  build): 0 mismatches.
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.
@@ -81,14 +79,6 @@ Reflection 5 is due after 4 more commits (6 since reflection 4).
    rowid lookups for WHERE id = ….
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
-3. Function name and argument count are checked only when a call is
-   evaluated (functions.c call_function, aggregate.c agg_step), so
-   `SELECT nosuch(a) FROM empty_table` or `round(1, 2, 3)` over zero rows
-   returns [] where SQLite fails at prepare time (no_such_function /
-   wrong_argument_count, stage 9). Move both checks into bind.c (check
-   every function the evaluator resolves elsewhere: vector, embed, …).
-   Found by difftest (300 seeds: 13 differences = 3 of these, 1
-   group_concat order through a join, the rest REAL→TEXT digits).
 4. Stage 6: commit writes the catalog record every time (fine while
    small); a commit that fails leaves tables dirty (retried next commit).
 

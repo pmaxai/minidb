@@ -18,6 +18,9 @@ typedef struct FuncDef {
 
 const FuncDef *find_function(const char *name);
 /* Evaluates the arguments and calls the function. */
+/* The scalar function a call names, or NULL with no_such_function /
+ * wrong_argument_count set; bind runs it so errors come before any row. */
+const FuncDef *check_function(const Expr *e, DbError *err);
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out);
 
 #endif
