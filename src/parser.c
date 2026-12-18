@@ -153,7 +153,8 @@ static bool parse_from(Parser *p, Select *s) {
     return !failed(p);
 }
 
-Select *parse_select(Parser *p) {
+/* One SELECT core: result columns through HAVING. */
+static Select *parse_core(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     if (accept_kw(p, "DISTINCT")) s->distinct = true;
     else accept_kw(p, "ALL");
@@ -217,6 +218,11 @@ Select *parse_select(Parser *p) {
         s->having = parse_expr(p, 0);
         if (!s->having) return NULL;
     }
+    return s;
+}
+
+/* ORDER BY … LIMIT … [OFFSET …] of a SELECT or a compound. */
+static bool parse_order_limit(Parser *p, Select *s) {
     if (accept_kw(p, "ORDER")) {
         if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
         VEC(OrderTerm) terms = {0};
@@ -242,21 +248,48 @@ Select *parse_select(Parser *p) {
         s->order = arena_alloc(p->a, sizeof(OrderTerm) * (terms.len + 1));
         if (terms.len) memcpy(s->order, terms.items, sizeof(OrderTerm) * terms.len);
         vec_free(&terms);
-        if (failed(p)) return NULL;
+        if (failed(p)) return false;
     }
     if (accept_kw(p, "LIMIT")) {
         s->limit = parse_expr(p, 0);
-        if (!s->limit) return NULL;
+        if (!s->limit) return false;
         if (accept_kw(p, "OFFSET")) {
             s->offset = parse_expr(p, 0);
-            if (!s->offset) return NULL;
+            if (!s->offset) return false;
         } else if (accept_op(p, ",")) {
             /* LIMIT offset, count */
             s->offset = s->limit;
             s->limit = parse_expr(p, 0);
-            if (!s->limit) return NULL;
+            if (!s->limit) return false;
         }
     }
+    return true;
+}
+
+Select *parse_select(Parser *p) {
+    Select *s = parse_core(p);
+    if (!s) return NULL;
+    Select *tail = s;
+    for (;;) {
+        CompoundOp op;
+        if (accept_kw(p, "UNION")) op = accept_kw(p, "ALL") ? CO_UNION_ALL : CO_UNION;
+        else if (accept_kw(p, "INTERSECT")) op = CO_INTERSECT;
+        else if (accept_kw(p, "EXCEPT")) op = CO_EXCEPT;
+        else break;
+        if (!accept_kw(p, "SELECT")) return syntax_error(p, "SELECT");
+        Select *n = parse_core(p);
+        if (!n) return NULL;
+        tail->next = n;
+        tail->next_op = op;
+        tail = n;
+    }
+    if (s->next) {
+        /* the compound's ORDER BY and LIMIT apply to the combined rows */
+        Select *w = arena_alloc(p->a, sizeof(Select));
+        w->compound = s;
+        s = w;
+    }
+    if (!parse_order_limit(p, s)) return NULL;
     return s;
 }
 

@@ -95,6 +95,8 @@ typedef struct FromItem {
     int nusing;
 } FromItem;
 
+typedef enum { CO_UNION, CO_UNION_ALL, CO_INTERSECT, CO_EXCEPT } CompoundOp;
+
 typedef struct Select {
     ResultCol *cols;
     int ncols;
@@ -109,6 +111,11 @@ typedef struct Select {
     Expr *having;
     Expr *limit;
     Expr *offset;
+    /* compound: a wrapper Select holds only ORDER BY/LIMIT and points to
+     * the first core; cores are chained by next (left-associative) */
+    struct Select *compound;
+    struct Select *next;
+    CompoundOp next_op;    /* operator between this core and next */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     bool cached;           /* uncorrelated subquery: result kept below */

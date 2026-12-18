@@ -1,0 +1,168 @@
+/* Compound SELECTs: UNION [ALL], INTERSECT, EXCEPT (left-associative),
+ * with ORDER BY / LIMIT on the combined rows. See exec_int.h. */
+#include "exec_int.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Result rows of one core, copied into the statement arena. */
+typedef struct RowBuf {
+    Arena *a;
+    int ncols;                /* -1 until the first core starts */
+    const char *const *names; /* from the first core */
+    const char *op;           /* for the column count error */
+    uint32_t off;
+    VEC(Value *) rows;
+} RowBuf;
+
+static bool buf_begin(RowSink *k, int ncols, const char *const *names) {
+    RowBuf *b = k->ud;
+    if (b->ncols >= 0 && ncols != b->ncols) {
+        return db_error(k->err, "syntax_error", b->off,
+                        "SELECTs to the left and right of %s do not have the same number of result columns",
+                        b->op);
+    }
+    b->ncols = ncols;
+    if (!b->names) b->names = names;
+    return true;
+}
+
+static bool buf_row(RowSink *k, const Value *vals) {
+    RowBuf *b = k->ud;
+    Value *copy = arena_alloc_raw(b->a, sizeof(Value) * (size_t)(b->ncols + 1));
+    memcpy(copy, vals, sizeof(Value) * (size_t)b->ncols);
+    vec_push(&b->rows, copy);
+    return true;
+}
+
+static const char *op_name(CompoundOp op) {
+    switch (op) {
+    case CO_UNION: return "UNION";
+    case CO_UNION_ALL: return "UNION ALL";
+    case CO_INTERSECT: return "INTERSECT";
+    case CO_EXCEPT: return "EXCEPT";
+    }
+    return "UNION";
+}
+
+/* acc = acc op rb. UNION, INTERSECT and EXCEPT give distinct rows. */
+static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op) {
+    if (op == CO_UNION_ALL) {
+        for (size_t i = 0; i < rb->rows.len; i++) vec_push(&acc->rows, rb->rows.items[i]);
+        return;
+    }
+    StrBuf key;
+    sb_init(&key);
+    HashMap right, seen;
+    hm_init(&right, false);
+    hm_init(&seen, false);
+    if (op != CO_UNION) {
+        for (size_t i = 0; i < rb->rows.len; i++) {
+            distinct_key(&key, rb->rows.items[i], acc->ncols);
+            hm_put(&right, key.buf, key.len, NULL);
+        }
+    }
+    size_t out = 0;
+    for (size_t i = 0; i < acc->rows.len; i++) {
+        Value *r = acc->rows.items[i];
+        distinct_key(&key, r, acc->ncols);
+        if (hm_get(&seen, key.buf, key.len, NULL)) continue;
+        if (op == CO_INTERSECT && !hm_get(&right, key.buf, key.len, NULL)) continue;
+        if (op == CO_EXCEPT && hm_get(&right, key.buf, key.len, NULL)) continue;
+        hm_put(&seen, key.buf, key.len, NULL);
+        acc->rows.items[out++] = r;
+    }
+    acc->rows.len = out;
+    if (op == CO_UNION) {
+        for (size_t i = 0; i < rb->rows.len; i++) {
+            Value *r = rb->rows.items[i];
+            distinct_key(&key, r, acc->ncols);
+            if (hm_get(&seen, key.buf, key.len, NULL)) continue;
+            hm_put(&seen, key.buf, key.len, NULL);
+            vec_push(&acc->rows, r);
+        }
+    }
+    hm_free(&right);
+    hm_free(&seen);
+    sb_free(&key);
+}
+
+/* ORDER BY terms of a compound name result columns: a number, or a name
+ * of the first core's result. */
+static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError *err) {
+    for (int i = 0; i < w->norder; i++) {
+        const Expr *e = w->order[i].e;
+        ref[i] = -1;
+        if (e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i >= 1 && e->lit.u.i <= acc->ncols) {
+            ref[i] = (int)e->lit.u.i - 1;
+        } else if (e->kind == EX_COLUMN) {
+            for (int c = 0; c < acc->ncols && ref[i] < 0; c++) {
+                const char *n = acc->names[c];
+                if (ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
+            }
+        }
+        if (ref[i] < 0) {
+            return db_error(err, "syntax_error", e->off,
+                            "%d%s ORDER BY term does not match any column in the result set", i + 1,
+                            i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th");
+        }
+    }
+    return true;
+}
+
+static bool eval_count(EvalCtx *ctx, Expr *e, int64_t *out) {
+    Value v;
+    if (!bind_expr(e, NULL, ctx->err) || !eval_expr(ctx, e, &v)) return false;
+    *out = value_as_int(v);
+    return true;
+}
+
+static bool finish(Db *db, Select *w, RowBuf *acc, RowSink *sink, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    EvalCtx ctx = {.arena = a, .err = err};
+    int64_t limit = -1, offset = 0;
+    if (w->limit && !eval_count(&ctx, w->limit, &limit)) return false;
+    if (w->offset && !eval_count(&ctx, w->offset, &offset)) return false;
+    if (offset < 0) offset = 0;
+    size_t n = acc->rows.len;
+    SortRow *rows = arena_alloc_raw(a, sizeof(SortRow) * (n + 1));
+    for (size_t i = 0; i < n; i++) rows[i].vals = acc->rows.items[i];
+    if (w->norder) {
+        int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
+        if (!resolve_terms(w, acc, ref, err)) return false;
+        for (size_t i = 0; i < n; i++) {
+            rows[i].keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(w->norder + 1));
+            for (int t = 0; t < w->norder; t++) rows[i].keys[t] = rows[i].vals[ref[t]];
+        }
+        sort_rows(rows, n, w->order, w->norder);
+    }
+    if (!sink->begin(sink, acc->ncols, acc->names)) return false;
+    int64_t produced = 0;
+    for (size_t i = (size_t)offset; i < n && limit != 0; i++) {
+        if (!sink->row(sink, rows[i].vals)) return false;
+        if (limit > 0 && ++produced >= limit) break;
+    }
+    return true;
+}
+
+bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
+    Arena *a = &db->stmt_arena;
+    RowBuf acc = {.a = a, .ncols = -1, .op = "UNION"};
+    RowSink ask = {buf_begin, buf_row, &acc, err};
+    Select *core = w->compound;
+    bool ok = run_select(db, core, &ask, err, outer);
+    w->correlated |= core->correlated;
+    for (; ok && core->next; core = core->next) {
+        Select *right = core->next;
+        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(core->next_op)};
+        RowSink rsk = {buf_begin, buf_row, &rb, err};
+        ok = run_select(db, right, &rsk, err, outer);
+        w->correlated |= right->correlated;
+        if (ok) combine(&acc, &rb, core->next_op);
+        vec_free(&rb.rows);
+    }
+    if (ok) ok = finish(db, w, &acc, sink, err);
+    vec_free(&acc.rows);
+    return ok;
+}

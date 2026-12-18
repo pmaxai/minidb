@@ -28,6 +28,7 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
 | `scan` | FROM list: opens sources (tables, table functions, system tables), USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS) |
 | `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
+| `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |

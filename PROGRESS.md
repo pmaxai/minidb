@@ -1,22 +1,25 @@
 # Progress
-Updated: 2026-12-18 19:00 CET
+Updated: 2026-12-18 19:01 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 233/307 | stage5 156/432 | stage6 63/288 | full run 1857/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 295/307 | stage5 156/432 | stage6 63/288 | full run 1919/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 4 rest: UNION [ALL]/INTERSECT/EXCEPT with ORDER BY/LIMIT on the
-combined result (compound_01/02), then VALUES and WITH [RECURSIVE]
-(with_and_values). Stages 1–3 are done, so later sessions
+Stage 4 rest (with_and_values, 12 failures): VALUES as a statement and
+in FROM (columns column1…), WITH [RECURSIVE] (CTE = named FromItem
+source; recursive: iterate the UNION [ALL] part until no new rows). Stages 1–3 are done, so later sessions
 without a named focus may rotate (build → speed → …); this session (build)
 started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
+  left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
+  number or first-core name) for the combined rows.
 - Stage 4 subqueries: scalar, [NOT] IN (SELECT), [NOT] EXISTS, FROM
   (SELECT …) AS x, correlated (Expr.depth; EvalCtx.parent/scope chain;
   binding marks Select.correlated). Uncorrelated results are cached per
@@ -64,7 +67,7 @@ started 2026-12-18 17:51.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 4: UNION/INTERSECT/EXCEPT, VALUES, WITH [RECURSIVE].
+1. Stage 4: VALUES, WITH [RECURSIVE].
 2. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
    ALTER TABLE, statement atomicity.
 3. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first

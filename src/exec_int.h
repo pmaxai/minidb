@@ -88,6 +88,17 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
 bool scan_next(Scan *sc, bool *ok);
 
 /* ---- select.c ---- */
+/* A result row and its ORDER BY keys. */
+typedef struct SortRow {
+    Value *vals;
+    Value *keys;
+} SortRow;
+
+/* Stable sort by keys (NULLS FIRST/LAST, DESC as in terms). */
+void sort_rows(SortRow *rows, size_t n, const OrderTerm *terms, int nterms);
+/* Serializes a row so that rows equal for DISTINCT give equal bytes. */
+void distinct_key(StrBuf *sb, const Value *vals, int n);
+
 /* Receives the result of a SELECT: begin once (column count and names),
  * then row per result row. vals are valid until the statement ends (they
  * live in the statement arena or in table rows). Returning false stops the
@@ -102,6 +113,10 @@ struct RowSink {
 
 /* outer: the enclosing query's context for subqueries, else NULL. */
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
+/* ---- compound.c ---- */
+/* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
+bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
+
 /* SELECT as a statement: rows go to out. */
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 

@@ -14,11 +14,6 @@ static const char *result_name(const ResultCol *rc) {
 
 /* ---- buffered SELECT: DISTINCT and ORDER BY ---- */
 
-typedef struct SortRow {
-    Value *vals;
-    Value *keys;
-} SortRow;
-
 typedef struct SortSpec {
     const OrderTerm *terms;
     int n;
@@ -58,8 +53,16 @@ static void merge_sort(SortRow *v, SortRow *tmp, size_t n, const SortSpec *sp) {
     memcpy(v, tmp, n * sizeof(SortRow));
 }
 
+void sort_rows(SortRow *rows, size_t n, const OrderTerm *terms, int nterms) {
+    if (n < 2) return;
+    SortSpec sp = {terms, nterms};
+    SortRow *tmp = xmalloc(sizeof(SortRow) * n);
+    merge_sort(rows, tmp, n, &sp);
+    free(tmp);
+}
+
 /* Serializes a row so that rows equal for DISTINCT give equal bytes. */
-static void distinct_key(StrBuf *sb, const Value *vals, int n) {
+void distinct_key(StrBuf *sb, const Value *vals, int n) {
     sb_clear(sb);
     for (int i = 0; i < n; i++) {
         Value v = vals[i];
@@ -171,10 +174,7 @@ static bool collect_row(Collector *c) {
 
 static bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
     if (c->s->norder && c->rows.len > 1) {
-        SortSpec sp = {c->s->order, c->s->norder};
-        SortRow *tmp = xmalloc(sizeof(SortRow) * c->rows.len);
-        merge_sort(c->rows.items, tmp, c->rows.len, &sp);
-        free(tmp);
+        sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
     }
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
@@ -412,6 +412,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
 }
 
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    if (s->compound) return run_compound(db, s, sink, err, outer);
     EvalCtx ctx = {.arena = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
                    .parent = outer, .sel = s};
     SourceList sl;
