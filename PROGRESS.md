@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 21:08 CET
+Updated: 2026-12-18 21:09 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -13,25 +13,22 @@ Storage timing (2026-12-18, same machine): 100k-row table create+fill
 ~2.3 ms each with change sets (was ~20 ms with full rebuild).
 
 ## Current task
-Differential testing against SQLite (all test stages pass; AGENTS.md says
-to write extra edge-case checks). `python3 tools/difftest.py --seeds 30
---queries 100` → 7 differences left of 3000 (was 223). Open causes:
-- REAL → TEXT: SQLite prints 17 significant digits when 15 do not round-
-  trip (1/38 → 0.026315789473684209; 1/3 → 0.33333333333333332, its own
-  digit generator, not glibc %.17g = ...331). Ours prints shortest form.
-- x IN (list) with mixed types/affinities (seeds 0, 5, 11, 25): compare
-  per element as SQLite does (affinity of the left operand only when it
-  is a column?) — check against sqlite3 with small cases first.
-- % with a REAL operand inside larger expressions returns INTEGER in
-  some rows (seed 6: (… OR 9) % (… + CAST(c AS NUMERIC))).
-Next steps after that: extend difftest (joins, ORDER BY/LIMIT, subqueries,
-NULL-heavy data), then Next item 1b.
+Differential testing against SQLite. `python3 tools/difftest.py --seeds
+30 --queries 100` → 2 differences of 3000 (60 seeds: 5 of 6000), all
+REAL → TEXT formatting: SQLite prints 17 significant digits when 15 do
+not round-trip (1/38 → 0.026315789473684209, 1/28 → 0.035714285714285712,
+1/3 → 0.33333333333333332 — its own digit generator, not glibc %.17g
+which gives ...331). Ours prints the shortest round-trip form. Look at
+value_to_text for REAL (value.c); compare many values with sqlite3.
+Then extend difftest (joins, ORDER BY/LIMIT, subqueries, NULL-heavy
+data, UPDATE/DELETE), then Next item 1b.
 
 ## Done (latest 10, newest first)
-- tools/difftest.py (random queries vs Python sqlite3 3.53.1): 223 → 7
+- tools/difftest.py (random queries vs Python sqlite3 3.53.1): 223 → 2
   differences of 3000 by adding quote(), abs(text/blob) → REAL, sum()
   REAL when an input is not INTEGER after NUMERIC affinity, CAST(real or
-  int AS NUMERIC) = no-op.
+  int AS NUMERIC) = no-op, and a IN (x, y) giving list values no
+  affinity (only the left side's affinity applies, as in SQLite).
 - Stage 5 UPDATE OR IGNORE/REPLACE (ABORT/FAIL/ROLLBACK = ABORT). UPDATE
   now checks rows one by one like SQLite (Cons.src_rows: row i sees the
   new values of earlier rows and the old values of later ones), so a

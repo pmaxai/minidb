@@ -237,7 +237,10 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
     for (int i = 0; i < e->nargs; i++) {
         Value b;
         if (!eval_expr(ctx, e->args[i], &b)) return false;
-        Value r = compare_exprs(ctx, OP_EQ, e->a, a, e->args[i], b);
+        /* SQLite: a IN (x, y) is a = +x OR a = +y — list values have no
+         * affinity, even columns and CASTs; only the left side's counts */
+        static const Expr no_affinity; /* EX_LITERAL */
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, &no_affinity, b);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {
             *out = v_int(e->negated ? 0 : 1);
