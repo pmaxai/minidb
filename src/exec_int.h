@@ -60,6 +60,11 @@ typedef struct Cons {
     Expr **defaults;  /* per column, NULL = no DEFAULT */
     Expr **checks;    /* t->nchecks */
     EvalCtx ctx;
+    /* UPDATE: the table row each new row replaces. Rows are then checked
+     * one after another as SQLite does (row i sees the new values of the
+     * rows before it and the old values of the rows after it). */
+    const size_t *src_rows;
+    size_t done_rows; /* new rows written (UPDATE's change count) */
 } Cons;
 
 struct SourceList;

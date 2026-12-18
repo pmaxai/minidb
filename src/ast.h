@@ -210,6 +210,7 @@ typedef struct Insert {
 
 /* UPDATE table SET cols[i] = exprs[i], … [WHERE where] */
 typedef struct Update {
+    int conflict;          /* OnConflict: UPDATE OR IGNORE / REPLACE */
     const char *table;
     uint32_t table_off;
     const char **cols;

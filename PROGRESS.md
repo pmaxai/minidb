@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 21:03 CET
+Updated: 2026-12-18 21:05 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -18,6 +18,11 @@ keys and rowid lookups) or stage-7 groundwork; check `date` against the
 session switch (speed session from 2026-12-19 01:51).
 
 ## Done (latest 10, newest first)
+- Stage 5 UPDATE OR IGNORE/REPLACE (ABORT/FAIL/ROLLBACK = ABORT). UPDATE
+  now checks rows one by one like SQLite (Cons.src_rows: row i sees the
+  new values of earlier rows and the old values of later ones), so a
+  UNIQUE swap (SET a = 3 - a) fails as in SQLite. 14 cases match Python
+  sqlite3 (rows, ok, changes); unittests/sql/update_or.sql.
 - Stage 5 ALTER TABLE RENAME [COLUMN] a TO b (CHECK texts rewritten via the
   lexer) and DROP [COLUMN] a (src/alter_col.c): refused like SQLite for
   the only column, PK/UNIQUE columns, indexed columns (plain, unique,
@@ -70,14 +75,9 @@ session switch (speed session from 2026-12-19 01:51).
   Uniqueness = linear scan (skipped when the rowid is above every rowid
   so far and there are no other keys). INSERT … WITH … SELECT parses.
   200k-row INSERT…SELECT into an IPK table: 0.55 s.
-- Stage 5: UPDATE … SET … [WHERE] and DELETE FROM … [WHERE] (exec.c):
-  all new values computed from the old rows, new row blocks built, then
-  swapped (a failure changes nothing); DELETE resets last_rowid to the
-  largest remaining rowid (SQLite reuses it). Fuzzer 150 s: 0 problems.
 
 ## Next (at most 10)
-1. Stage 5 leftovers: UPDATE OR …, partial (WHERE) and expression
-   indexes.
+1. Stage 5 leftovers: partial (WHERE) and expression indexes.
 1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
    tables with UNIQUE columns): a persistent hash index per key, shared
    with CREATE UNIQUE INDEX, would fix it; also rowid lookups for

@@ -94,3 +94,7 @@ Older reflections from PROGRESS.md, newest first.
   = anchor UNION [ALL] step over the last round's rows, honours the CTE's
   LIMIT, stops with too_complex above 1M rows since the outer LIMIT
   cannot end it — rows are materialized, not streamed).
+- Stage 5: UPDATE … SET … [WHERE] and DELETE FROM … [WHERE] (exec.c):
+  all new values computed from the old rows, new row blocks built, then
+  swapped (a failure changes nothing); DELETE resets last_rowid to the
+  largest remaining rowid (SQLite reuses it). Fuzzer 150 s: 0 problems.

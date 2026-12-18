@@ -356,18 +356,48 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     for (size_t r = 0; r < t->rows.len; r++) {
         if (sel[r]) rowids[j++] = t->rows.items[r]->rowid;
     }
-    Cons cs;
-    if (!cons_prepare(db, t, &sl, &cs, err)) return false;
-    if (!cons_check(&cs, vals, rowids, n, sel, NULL, OC_ABORT, false, rowid_set, stmt_off, err)) return false;
-    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
-    for (j = 0; j < n; j++) fresh[j] = row_new(t, vals[j], rowids[j]);
+    /* rows are checked one by one (see Cons.src_rows); gone also collects
+     * the rows an OR REPLACE deletes, skip the new rows not written */
+    size_t *src_rows = arena_alloc(a, sizeof(size_t) * (n + 1));
     j = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
-        if (!sel[r]) continue;
-        row_unref(t->rows.items[r]);
-        t->rows.items[r] = fresh[j++];
+        if (sel[r]) src_rows[j++] = r;
     }
-    if (rowid_set) {
+    bool *gone = arena_alloc(a, t->rows.len + 1);
+    bool *skip = arena_alloc(a, n + 1);
+    OnConflict oc = (OnConflict)u->conflict;
+    Cons cs;
+    if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    cs.src_rows = src_rows;
+    if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) return false;
+    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
+    for (j = 0; j < n; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
+    bool deleted = false;
+    size_t o = 0;
+    j = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        Row *row = t->rows.items[r];
+        if (sel[r]) {
+            Row *nr = fresh[j++];
+            if (nr) {
+                row_unref(row);
+                t->rows.items[o++] = nr;
+            } else if (oc == OC_IGNORE) {
+                t->rows.items[o++] = row; /* left as it was */
+            } else {
+                row_unref(row); /* OR REPLACE: deleted by a later row */
+                deleted = true;
+            }
+        } else if (gone[r]) {
+            row_unref(row); /* OR REPLACE deleted it */
+            deleted = true;
+        } else {
+            t->rows.items[o++] = row;
+        }
+    }
+    t->rows.len = o;
+    n = cs.done_rows;
+    if (rowid_set || deleted) {
         int64_t max_rowid = 0;
         for (size_t r = 0; r < t->rows.len; r++) {
             if (t->rows.items[r]->rowid > max_rowid) max_rowid = t->rows.items[r]->rowid;

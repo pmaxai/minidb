@@ -601,6 +601,13 @@ static DropTable *parse_drop_table(Parser *p) {
 
 static Update *parse_update(Parser *p) {
     Update *u = arena_alloc(p->a, sizeof(Update));
+    if (accept_kw(p, "OR")) {
+        if (accept_kw(p, "IGNORE")) u->conflict = OC_IGNORE;
+        else if (accept_kw(p, "REPLACE")) u->conflict = OC_REPLACE;
+        else if (!accept_kw(p, "ABORT") && !accept_kw(p, "FAIL") && !accept_kw(p, "ROLLBACK")) {
+            return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
+        }
+    }
     if (!parse_name(p, &u->table, &u->table_off, "a table name")) return NULL;
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
     VEC(const char *) cols = {0};

@@ -1,0 +1,40 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 3, "column": 1, "hint": "table t already has a row with t.a = 2"}}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[1, 1], [2, 2], [3, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[1, 2], [3, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[1, 4], [2, 3], [3, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "a", "b"], "rows": [[3, 5, "z"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "a", "b"], "rows": [[1, 7, "x"], [2, 2, "y"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["rowid", "id", "b"], "rows": [[1, 1, "x"], [3, 3, "y"], [6, 6, "z"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "a", "b"], "rows": [[2, 1, 1], [3, 2, 1]]}
+{"ok": true, "changes": 0}

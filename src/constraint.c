@@ -214,8 +214,16 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
                 bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
     int64_t next = t->last_rowid; /* largest rowid in use so far */
+    const size_t *src = cs->src_rows;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
+        if (src) {
+            if (gone[src[i]]) { /* deleted by an earlier OR REPLACE */
+                skip[i] = true;
+                continue;
+            }
+            gone[src[i]] = true; /* its old version is being replaced */
+        }
         if (assign || rowid_set) {
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, off, err)) return false;
         }
@@ -223,17 +231,22 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
         if (ok == 0) return false;
         if (ok < 0) {
             skip[i] = true;
+            if (src) gone[src[i]] = false; /* the old row stays */
             next = max_before;
             continue;
         }
         /* a rowid above every rowid so far is unique without a scan */
         bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before;
-        if (!check_rowid && t->keys.len == 0) continue;
+        if (!check_rowid && t->keys.len == 0) {
+            cs->done_rows++;
+            continue;
+        }
         long r, j;
         const TableKey *key;
         while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, &r, &j, &key)) {
             if (oc == OC_IGNORE) {
                 skip[i] = true;
+                if (src) gone[src[i]] = false; /* the old row stays */
                 next = max_before;
                 break;
             }
@@ -243,6 +256,7 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
             if (r >= 0) gone[r] = true; /* REPLACE deletes the older row */
             else skip[j] = true;
         }
+        if (!skip || !skip[i]) cs->done_rows++;
     }
     return true;
 }
