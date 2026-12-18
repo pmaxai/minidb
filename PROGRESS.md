@@ -6,14 +6,15 @@ Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 318/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1643/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 329/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1654/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 3 remaining 17 failures: read_vectors(), CREATE VECTOR INDEX,
-minidb_methods, INSERT … SELECT.
+Refactor: split parser.c (814 lines) into parse_expr.c + parser.c.
 
 ## Done (latest 10, newest first)
+- Stage 3: read_vectors('file', dims) table function (temporary Table,
+  freed after the statement); FROM accepts an optional table alias.
 - Stage 3 basics (src/vector.c): VECTOR(n) columns (JSON text converted,
   dims checked), vector(), vec_distance_cosine/l2 (scalar f64), vec_dims,
   vec_to_json. Exact search works via ORDER BY + LIMIT (full sort, slow).
@@ -36,8 +37,8 @@ minidb_methods, INSERT … SELECT.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 3: read_vectors() table function, INSERT … SELECT,
-   CREATE/DROP VECTOR INDEX (first method: flat/exact), minidb_methods.
+1. Stage 3 leftovers (6): CREATE/DROP VECTOR INDEX (first method: flat =
+   exact scan), minidb_methods virtual table. Then INSERT … SELECT.
 2. ORDER BY … LIMIT k: top-k heap instead of full sort (big win for search).
 2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).

@@ -50,6 +50,9 @@ Table *catalog_find(Catalog *c, const char *name);
 Table *catalog_create(Catalog *c, const char *name);
 void catalog_drop(Catalog *c, const char *name);
 
+/* A table outside the catalog (e.g. a table function result). */
+Table *table_new(const char *name);
+void table_free(Table *t);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* Copies vals (already converted) into a new row. */

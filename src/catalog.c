@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void table_free(Table *t) {
+void table_free(Table *t) {
     for (size_t i = 0; i < t->rows.len; i++) free(t->rows.items[i]);
     vec_free(&t->rows);
     for (int i = 0; i < t->ncols; i++) {
@@ -14,6 +14,12 @@ static void table_free(Table *t) {
     free(t->cols);
     free(t->name);
     free(t);
+}
+
+Table *table_new(const char *name) {
+    Table *t = xcalloc(1, sizeof(Table));
+    t->name = xstrndup(name, strlen(name));
+    return t;
 }
 
 void catalog_init(Catalog *c) { hm_init(&c->tables, true); }
@@ -31,8 +37,7 @@ Table *catalog_find(Catalog *c, const char *name) {
 }
 
 Table *catalog_create(Catalog *c, const char *name) {
-    Table *t = xcalloc(1, sizeof(Table));
-    t->name = xstrndup(name, strlen(name));
+    Table *t = table_new(name);
     hm_put(&c->tables, name, strlen(name), t);
     return t;
 }

@@ -533,6 +533,31 @@ static Select *parse_select(Parser *p) {
     vec_free(&cols);
     if (accept_kw(p, "FROM")) {
         if (!parse_name(p, &s->from, &s->from_off, "a table name")) return NULL;
+        if (accept_op(p, "(")) {
+            s->from_func = true;
+            VEC(Expr *) args = {0};
+            if (!tok_is_op(&p->tok, ")")) {
+                for (;;) {
+                    Expr *e = parse_expr(p, 0);
+                    if (!e) break;
+                    vec_push(&args, e);
+                    if (!accept_op(p, ",")) break;
+                }
+            }
+            if (!failed(p)) expect_op(p, ")");
+            s->nfrom_args = (int)args.len;
+            s->from_args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+            if (args.len) memcpy(s->from_args, args.items, sizeof(Expr *) * args.len);
+            vec_free(&args);
+            if (failed(p)) return NULL;
+        }
+        /* optional table alias (used from stage 4 on) */
+        if (accept_kw(p, "AS") || (p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) &&
+                                   !tok_is_kw(&p->tok, "JOIN") && !tok_is_kw(&p->tok, "LEFT") &&
+                                   !tok_is_kw(&p->tok, "INNER") && !tok_is_kw(&p->tok, "CROSS"))) {
+            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "an alias");
+            advance(p);
+        }
     }
     if (accept_kw(p, "WHERE")) {
         s->where = parse_expr(p, 0);

@@ -81,6 +81,9 @@ typedef struct Select {
     int norder;
     const char *from;      /* table name or NULL */
     uint32_t from_off;
+    bool from_func;        /* FROM name(args): a table-valued function */
+    Expr **from_args;
+    int nfrom_args;
     Expr *where;
     Expr **group;
     int ngroup;
