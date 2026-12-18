@@ -25,17 +25,21 @@ fix the problem. Keyword search, hybrid search and branches are planned
 
 The checking build (sanitizers) reports no errors on any test.
 
-Latest quick benchmarks (`python3 tests/bench.py --quick`, 2 cores, Intel
-Xeon @ 2.10GHz, database file; 20,000 vectors of 384 dimensions):
+Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-18,
+2 cores, Intel Xeon @ 2.10GHz, database file; 20,000 vectors of 384
+dimensions; history in `perf/results.csv`):
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.027 s |
-| top-10 search with the (flat) index, 30 queries | 0.127 s, recall 1.0 |
-| indexed search with a 50% filter, 15 queries | 0.041 s |
-| `embed()` of a short query, minilm / potion | 5 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 8.0 s / 0.01 s |
-| 100,000 lookups by primary key (5,000 queries) | 11 s (no index access yet) |
+| exact top-10 search, 5 queries | 0.026 s |
+| top-10 search with the (flat) index, 30 queries | 0.120 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.039 s / 0.011 s |
+| `embed()` of a short query, minilm / potion | 4 ms / < 1 ms |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 7.8 s / 0.009 s |
+| start + first query / start + first `embed()` | 0.019 s / 0.077 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.149 s; 0.105 s |
+| 5,000 lookups by primary key / by indexed column | 10.2 s / 9.1 s (no index access yet) |
+| joins of three tables | timeout (no index joins yet) |
 
 ## Build
 

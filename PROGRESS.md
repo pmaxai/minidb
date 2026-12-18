@@ -1,22 +1,23 @@
 # Progress
-Updated: 2026-12-18 22:08 UTC
+Updated: 2026-12-18 22:16 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
 Experiment in progress: none
-Last run: unfinished: run in progress (set at the end of the run)
+Last run: finished
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
 numpy references; stage 9 codes/positions/name hints work.)
-Benchmarks (quick, 2026-12-18 ~22:00 UTC, machine: 2 cores, Intel Xeon @ 2.10GHz,
-AVX-512 capable): vec_exact 0.027 s (5 q) | vec_index_query 0.127 s (30 q,
-recall 1.0, flat) | vec_filter50 0.041 s | vec_filter1 0.013 s |
-embed_query minilm 5 ms, potion <1 ms | embed_docs minilm 8.0 s, potion
-0.01 s (200 texts) | open_embed 0.10 s | load_rows 0.15 s | pk_lookup 11.0 s
-(full scan per query) | index_lookup 11.9 s | range 0.77 s | join3 timeout
-(>60 s) | single_inserts 0.13 s | open_query 0.02 s | keyword/hybrid: stage 8.
+Benchmarks (quick, 2026-12-18 22:15 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.10GHz, AVX-512 capable): vec_exact 0.026 s (5 q) |
+vec_index_query 0.120 s (30 q, recall 1.0, flat) | vec_filter50 0.039 s |
+vec_filter1 0.011 s | embed_query minilm 4 ms, potion <1 ms | embed_docs
+minilm 7.8 s, potion 0.009 s (200 texts) | open_query 0.019 s | open_embed
+0.077 s | load_rows 0.149 s | pk_lookup 10.2 s | index_lookup 9.1 s | range
+0.40 s | join3 timeout (>60 s, so group_by never runs) | single_inserts
+0.105 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task

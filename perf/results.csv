@@ -18,3 +18,24 @@ date,commit,cores,cpu,size,storage,methods,benchmark,seconds,status,detail
 2026-12-18 22:22:25,6918d0a,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,single_inserts,0.1257,ok,1000 inserts
 2026-12-18 22:22:25,6918d0a,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,open_query,0.0226,ok,middle of 3 starts
 2026-12-18 22:22:25,6918d0a,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,open_embed,,skipped,no models (needs stage 7)
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_exact,0.0263,ok,5 queries
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_index_build,0.0007,ok,20000 vectors
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_index_query,0.1204,ok,"30 queries, recall 1.000"
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_filter50,0.0389,ok,"15 queries, recall 1.000"
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_filter1,0.0112,ok,"15 queries, recall 1.000"
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,vec_index_insert,0.0089,ok,1000 vectors; new rows found: 1.00
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,embed_query_minilm,0.0042,ok,"per query, average of 10"
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,embed_docs_minilm,7.8232,ok,200 texts of 100 words
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,embed_query_potion,0.0001,ok,"per query, average of 10"
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,embed_docs_potion,0.0087,ok,200 texts of 100 words
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,keyword,,error,setup (needs stage 8): setup: statement 1 failed: near 'VIRTUAL': syntax error
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,hybrid,,error,setup (needs stage 8): setup: statement 1 failed: near 'VIRTUAL': syntax error
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,load_rows,0.1492,ok,100000 rows
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,pk_lookup,10.1869,ok,5000 queries
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,index_lookup,9.0721,ok,5000 queries
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,range,0.4042,ok,100 queries
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,join3,,error,timeout after 60 s
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,group_by,,error,the program is no longer running
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,single_inserts,0.1052,ok,1000 inserts
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,open_query,0.0186,ok,middle of 3 starts
+2026-12-18 23:14:25,0ec9f42,2,Intel(R) Xeon(R) Processor @ 2.10GHz,quick,file,,open_embed,0.0769,ok,middle of 3 starts
