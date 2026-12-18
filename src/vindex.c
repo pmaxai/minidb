@@ -66,7 +66,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     int col = table_find_column(t, d->column);
     if (col < 0) {
         db_error(err, "no_such_column", d->column_off, "no such column: %s", d->column);
-        column_list_hint(err, t);
+        column_list_hint(err, t, d->column);
         return false;
     }
     if (t->cols[col].vec_dims <= 0) {

@@ -83,7 +83,7 @@ static int find_col(const Table *t, const AlterTable *al, DbError *err) {
     int col = table_find_column(t, al->column);
     if (col < 0) {
         db_error(err, "no_such_column", al->column_off, "no such column: \"%s\"", al->column);
-        column_list_hint(err, t);
+        column_list_hint(err, t, al->column);
     }
     return col;
 }

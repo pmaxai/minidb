@@ -136,7 +136,9 @@ typedef struct BindScope {
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 /* Adds "columns of t: a, b, ..." as the error hint. */
-void column_list_hint(DbError *err, const Table *t);
+void column_list_hint(DbError *err, const Table *t, const char *want);
+/* "did you mean …? tables: …" for an unknown table name. */
+void table_list_hint(Db *db, DbError *err, const char *want);
 
 typedef struct RowSink RowSink;
 

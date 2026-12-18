@@ -244,7 +244,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         if (target[i] < 0) {
             db_error(err, "no_such_column", ins->col_offs[i], "table %s has no column named %s",
                      t->name, ins->cols[i]);
-            column_list_hint(err, t);
+            column_list_hint(err, t, ins->cols[i]);
             return false;
         }
         if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], ins->col_offs[i], err);
@@ -339,7 +339,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         if (target[i] >= 0 && target[i] == t->ipk) rowid_set = true;
         if (target[i] < 0) {
             db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
-            column_list_hint(err, t);
+            column_list_hint(err, t, u->cols[i]);
             return false;
         }
         if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], u->col_offs[i], err);

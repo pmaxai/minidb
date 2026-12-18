@@ -160,8 +160,23 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         t = models_table();
         vec_push(&db->temps, t);
     }
-    if (!t) db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
+    if (!t) {
+        db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
+        table_list_hint(db, ctx->err, it->name);
+    }
     return t;
+}
+
+void table_list_hint(Db *db, DbError *err, const char *want) {
+    NameHint h;
+    name_hint_init(&h, want);
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) name_hint_add(&h, ((const Table *)e->value)->name);
+    for (size_t i = 0; i < db->ctes.len; i++) name_hint_add(&h, ((const Cte *)db->ctes.items[i])->name);
+    name_hint_add(&h, "minidb_methods");
+    name_hint_add(&h, "minidb_models");
+    name_hint_set(&h, err, "tables");
 }
 
 static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t off) {

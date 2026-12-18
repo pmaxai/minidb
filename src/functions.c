@@ -554,6 +554,12 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
     const FuncDef *f = find_function(e->name);
     if (!f) {
         db_error(err, "no_such_function", e->off, "no such function: %s", e->name);
+        NameHint h;
+        name_hint_init(&h, e->name);
+        for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
+        static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat"};
+        for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
+        if (h.best) db_error_hint(err, "did you mean %s()?", h.best);
         return NULL;
     }
     if (e->nargs < f->min_args || (f->max_args >= 0 && e->nargs > f->max_args) || e->star_arg) {

@@ -16,14 +16,29 @@ static bool same_name(const char *a, const char *b) {
     return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0;
 }
 
-void column_list_hint(DbError *err, const Table *t) {
-    char buf[400];
-    size_t o = 0;
-    for (int i = 0; i < t->ncols && i < 20 && o < sizeof buf - 64; i++) {
-        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s", i ? ", " : "", t->cols[i].name);
+void column_list_hint(DbError *err, const Table *t, const char *want) {
+    NameHint h;
+    name_hint_init(&h, want);
+    for (int i = 0; i < t->ncols; i++) name_hint_add(&h, t->cols[i].name);
+    char what[160];
+    snprintf(what, sizeof what, "columns of %s", t->name);
+    name_hint_set(&h, err, what);
+}
+
+/* Every column visible in the FROM list (several tables). */
+static void source_columns_hint(DbError *err, const SourceList *sl, const char *want) {
+    NameHint h;
+    name_hint_init(&h, want);
+    for (int k = 0; k < sl->n; k++) {
+        const Source *s = &sl->src[k];
+        for (int c = 0; c < s->t->ncols; c++) {
+            if (s->hidden && s->hidden[c]) continue;
+            bool dup = false; /* the same name in an earlier table */
+            for (int j = 0; j < k && !dup; j++) dup = table_find_column(sl->src[j].t, s->t->cols[c].name) >= 0;
+            if (!dup) name_hint_add(&h, s->t->cols[c].name);
+        }
     }
-    buf[o < sizeof buf ? o : sizeof buf - 1] = 0;
-    db_error_hint(err, "columns of %s: %s", t->name, buf);
+    name_hint_set(&h, err, "columns available here");
 }
 
 /* A name that is not a column may name a result column alias (SQLite
@@ -79,7 +94,7 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
             int c = table_find_column(s->t, e->name);
             if (c < 0 && !is_rowid_name(e->name)) {
                 db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
-                column_list_hint(err, s->t);
+                column_list_hint(err, s->t, e->name);
                 return -1;
             }
             *kp = k;
@@ -133,7 +148,8 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     }
     if (e->table) return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
     db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
-    if (sc->sl && sc->sl->n == 1) column_list_hint(err, sc->sl->src[0].t);
+    if (sc->sl && sc->sl->n == 1) column_list_hint(err, sc->sl->src[0].t, e->name);
+    else if (sc->sl && sc->sl->n > 1) source_columns_hint(err, sc->sl, e->name);
     return false;
 }
 

@@ -7,6 +7,7 @@
 #define MINIDB_ERROR_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct DbError {
@@ -16,6 +17,21 @@ typedef struct DbError {
     char message[512];
     char hint[512];
 } DbError;
+
+/* Builds a hint "did you mean 'x'? <what>: a, b, c" from candidate names:
+ * the closest name within 2 edits, and up to 20 names listed. */
+typedef struct NameHint {
+    const char *want;
+    const char *best;
+    int best_d;
+    char list[400];
+    size_t len;
+    int count;
+} NameHint;
+void name_hint_init(NameHint *h, const char *want);
+void name_hint_add(NameHint *h, const char *name);
+/* Sets err's hint; `what` names the list, e.g. "tables". */
+void name_hint_set(NameHint *h, DbError *err, const char *what);
 
 /* Sets the error unless one is already set. Returns false (for chaining). */
 bool db_error(DbError *e, const char *code, uint32_t off, const char *fmt, ...)

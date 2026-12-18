@@ -92,7 +92,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         if (k.cols[j] < 0) {
             free(k.cols);
             db_error(err, "no_such_column", d->key.offs[j], "no such column: %s", d->key.cols[j]);
-            column_list_hint(err, t);
+            column_list_hint(err, t, d->key.cols[j]);
             return false;
         }
     }
