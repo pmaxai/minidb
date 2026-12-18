@@ -179,6 +179,124 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     return ok;
 }
 
+/* The one-table SourceList of UPDATE and DELETE. */
+static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src,
+                          DbError *err) {
+    Table *t = catalog_find(&db->catalog, name);
+    if (!t) return db_error(err, "no_such_table", off, "no such table: %s", name);
+    memset(src, 0, sizeof *src);
+    src->t = t;
+    src->name = t->name;
+    sl->src = src;
+    sl->n = 1;
+    sl->width = t->ncols + 1;
+    return true;
+}
+
+/* Evaluates WHERE for every row; marks matches in sel (arena array). */
+static bool match_rows(EvalCtx *ctx, Table *t, Expr *where, bool *sel, size_t *n) {
+    *n = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        ctx->row = t->rows.items[r]->vals;
+        ctx->rowid = t->rows.items[r]->rowid;
+        if (where) {
+            Value w;
+            if (!eval_expr(ctx, where, &w)) return false;
+            if (value_truth(w) != 1) continue;
+        }
+        sel[r] = true;
+        (*n)++;
+    }
+    return true;
+}
+
+static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
+    SourceList sl;
+    Source src;
+    if (!single_source(db, d->table, d->table_off, &sl, &src, err)) return false;
+    Table *t = src.t;
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    if (!bind_expr(d->where, &sl, err)) return false;
+    bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
+    size_t n;
+    if (!match_rows(&ctx, t, d->where, del, &n)) return false;
+    size_t o = 0;
+    int64_t max_rowid = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        Row *row = t->rows.items[r];
+        if (del[r]) {
+            free(row);
+            continue;
+        }
+        if (row->rowid > max_rowid) max_rowid = row->rowid;
+        t->rows.items[o++] = row;
+    }
+    t->rows.len = o;
+    t->last_rowid = max_rowid; /* SQLite: next rowid = largest + 1 */
+    out_changes(out, (long long)n);
+    return true;
+}
+
+static bool exec_update(Db *db, Update *u, Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    SourceList sl;
+    Source src;
+    if (!single_source(db, u->table, u->table_off, &sl, &src, err)) return false;
+    Table *t = src.t;
+    int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
+    for (int i = 0; i < u->n; i++) {
+        target[i] = table_find_column(t, u->cols[i]);
+        if (target[i] < 0) {
+            db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
+            column_list_hint(err, t);
+            return false;
+        }
+        if (!bind_expr(u->exprs[i], &sl, err)) return false;
+    }
+    if (!bind_expr(u->where, &sl, err)) return false;
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    bool *sel = arena_alloc(a, t->rows.len + 1);
+    size_t n;
+    if (!match_rows(&ctx, t, u->where, sel, &n)) return false;
+    /* New values for every matching row first (all read the old rows),
+     * then new row blocks, then swap: a failure changes nothing. */
+    Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
+    size_t j = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (!sel[r]) continue;
+        const Row *row = t->rows.items[r];
+        ctx.row = row->vals;
+        ctx.rowid = row->rowid;
+        Value *nv = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(nv, row->vals, sizeof(Value) * (size_t)t->ncols);
+        for (int i = 0; i < u->n; i++) {
+            Value v;
+            if (!eval_expr(&ctx, u->exprs[i], &v)) return false;
+            if (!convert_for_column(a, &t->cols[target[i]], v, &nv[target[i]], err, u->exprs[i]->off)) {
+                return false;
+            }
+        }
+        vals[j++] = nv;
+    }
+    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
+    j = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (!sel[r]) continue;
+        fresh[j] = row_new(t, vals[j], t->rows.items[r]->rowid);
+        j++;
+    }
+    j = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (!sel[r]) continue;
+        free(t->rows.items[r]);
+        t->rows.items[r] = fresh[j++];
+    }
+    out_changes(out, (long long)n);
+    return true;
+}
+
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     DbError err = {0};
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
@@ -189,6 +307,8 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
         case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
+        case ST_UPDATE: ok = exec_update(db, st->update, out, &err); break;
+        case ST_DELETE: ok = exec_delete(db, st->del, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;
         }

@@ -444,6 +444,56 @@ static DropTable *parse_drop_table(Parser *p) {
     return d;
 }
 
+static Update *parse_update(Parser *p) {
+    Update *u = arena_alloc(p->a, sizeof(Update));
+    if (!parse_name(p, &u->table, &u->table_off, "a table name")) return NULL;
+    if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
+    VEC(const char *) cols = {0};
+    VEC(uint32_t) offs = {0};
+    VEC(Expr *) exprs = {0};
+    for (;;) {
+        const char *n;
+        uint32_t off;
+        if (!parse_name(p, &n, &off, "a column name")) break;
+        if (!expect_op(p, "=")) break;
+        Expr *e = parse_expr(p, 0);
+        if (!e) break;
+        vec_push(&cols, n);
+        vec_push(&offs, off);
+        vec_push(&exprs, e);
+        if (!accept_op(p, ",")) break;
+    }
+    u->n = (int)cols.len;
+    u->cols = arena_alloc(p->a, sizeof(char *) * (cols.len + 1));
+    u->col_offs = arena_alloc(p->a, sizeof(uint32_t) * (cols.len + 1));
+    u->exprs = arena_alloc(p->a, sizeof(Expr *) * (cols.len + 1));
+    if (cols.len) {
+        memcpy(u->cols, cols.items, sizeof(char *) * cols.len);
+        memcpy(u->col_offs, offs.items, sizeof(uint32_t) * cols.len);
+        memcpy(u->exprs, exprs.items, sizeof(Expr *) * cols.len);
+    }
+    vec_free(&cols);
+    vec_free(&offs);
+    vec_free(&exprs);
+    if (failed(p)) return NULL;
+    if (accept_kw(p, "WHERE")) {
+        u->where = parse_expr(p, 0);
+        if (!u->where) return NULL;
+    }
+    return u;
+}
+
+static Delete *parse_delete(Parser *p) {
+    Delete *d = arena_alloc(p->a, sizeof(Delete));
+    if (!accept_kw(p, "FROM")) return syntax_error(p, "FROM");
+    if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
+    if (accept_kw(p, "WHERE")) {
+        d->where = parse_expr(p, 0);
+        if (!d->where) return NULL;
+    }
+    return d;
+}
+
 static Insert *parse_insert(Parser *p) {
     Insert *ins = arena_alloc(p->a, sizeof(Insert));
     if (!accept_kw(p, "INTO")) return syntax_error(p, "INTO");
@@ -587,6 +637,14 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_INSERT;
         st->insert = parse_insert(&p);
         if (!st->insert) return NULL;
+    } else if (accept_kw(&p, "UPDATE")) {
+        st->kind = ST_UPDATE;
+        st->update = parse_update(&p);
+        if (!st->update) return NULL;
+    } else if (accept_kw(&p, "DELETE")) {
+        st->kind = ST_DELETE;
+        st->del = parse_delete(&p);
+        if (!st->del) return NULL;
     } else {
         syntax_error(&p, "a statement such as SELECT");
         return NULL;

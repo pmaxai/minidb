@@ -128,6 +128,9 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
 
+/* A top-level context over sl that can run subqueries. */
+void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err);
+
 /* SELECT as a statement: rows go to out. */
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 

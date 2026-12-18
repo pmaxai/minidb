@@ -55,6 +55,8 @@ Table *table_new(const char *name);
 void table_free(Table *t);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
+/* A new row block holding copies of vals (caller owns it; free()). */
+Row *row_new(const Table *t, const Value *vals, int64_t rowid);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
 

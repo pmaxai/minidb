@@ -411,6 +411,15 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     return true;
 }
 
+void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err) {
+    memset(ctx, 0, sizeof *ctx);
+    ctx->arena = &db->stmt_arena;
+    ctx->err = err;
+    ctx->subquery = subquery_hook;
+    ctx->db = db;
+    ctx->scope = sl;
+}
+
 /* VALUES (…), …: columns column1, column2, … */
 static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;

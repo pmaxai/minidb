@@ -1,22 +1,27 @@
 # Progress
-Updated: 2026-12-18 19:04 CET
+Updated: 2026-12-18 19:11 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 156/432 | stage6 63/288 | full run 1931/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 273/432 | stage6 66/288 | full run 2051/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 5 (lowest stage below 95%): UPDATE/DELETE first, then constraints
-(NOT NULL, UNIQUE, PRIMARY KEY, DEFAULT, CHECK), INTEGER PRIMARY KEY,
-INSERT OR IGNORE/REPLACE, CREATE INDEX, ALTER TABLE. Stages 1–3 are done, so later sessions
+Stage 5 (lowest stage below 95%): constraints (NOT NULL, UNIQUE,
+PRIMARY KEY, DEFAULT, CHECK; parse them instead of skip_constraints in
+parser.c), INTEGER PRIMARY KEY, INSERT OR IGNORE/REPLACE, CREATE INDEX,
+ALTER TABLE. Check which test files fail most first. Stages 1–3 are done, so later sessions
 without a named focus may rotate (build → speed → …); this session (build)
 started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Stage 5: UPDATE … SET … [WHERE] and DELETE FROM … [WHERE] (exec.c):
+  all new values computed from the old rows, new row blocks built, then
+  swapped (a failure changes nothing); DELETE resets last_rowid to the
+  largest remaining rowid (SQLite reuses it). Fuzzer 150 s: 0 problems.
 - Stage 4 at 100%: VALUES (statement, FROM, subquery, compound core;
   columns column1…), WITH [RECURSIVE] (parse_query; db->ctes scope
   stack; CTEs materialized once per statement into temp tables; recursive
@@ -49,28 +54,6 @@ started 2026-12-18 17:51.
   0 problems. Full checking run clean.
 - Refactor: parser.c split into parse_expr.c (expressions) and parser.c
   (statements) with parse_int.h; results identical (1654/2432).
-- Stage 3: read_vectors('file', dims) table function (temporary Table,
-  freed after the statement); FROM accepts an optional table alias.
-- Stage 3 basics (src/vector.c): VECTOR(n) columns (JSON text converted,
-  dims checked), vector(), vec_distance_cosine/l2 (scalar f64), vec_dims,
-  vec_to_json. Exact search works via ORDER BY + LIMIT (full sort, slow).
-- Stage 2 at 100%: comparison affinity (typeless column = BLOB, not "no
-  affinity"), result aliases usable in WHERE/GROUP BY/HAVING, replace() NULL
-  order.
-- Stage 2: GROUP BY/HAVING and aggregates (src/aggregate.c), grouped and
-  buffered SELECT share a Collector (sort/distinct/limit) in exec.c.
-  Fixed UB: memcmp(NULL, ...) for the empty hash key (unit test added).
-- Stage 2: ORDER BY (expr, alias, column number, NULLS FIRST/LAST, stable
-  merge sort) and DISTINCT (hash of serialized row) in exec.c.
-- Stage 2 expressions: IN list, BETWEEN, LIKE/GLOB (+ESCAPE), CASE, CAST,
-  NOT variants; scalar functions (abs … hex, multi-arg min/max) in
-  functions.c; UTF-8 helpers in textutil.c.
-- Stage 1 complete: in-memory catalog/tables (src/catalog.c), CREATE/DROP
-  TABLE, INSERT VALUES (atomic), SELECT FROM/WHERE/LIMIT/OFFSET, affinity on
-  store and in comparisons.
-- Foundations + unit tests (`./build.sh unit`), docs/ARCHITECTURE.md.
-- Skeleton: build.sh (fast/check/unit), statement reader, tokenizer, Pratt
-  expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
 1. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,

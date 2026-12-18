@@ -175,6 +175,24 @@ typedef struct Insert {
     uint32_t select_off;
 } Insert;
 
+/* UPDATE table SET cols[i] = exprs[i], … [WHERE where] */
+typedef struct Update {
+    const char *table;
+    uint32_t table_off;
+    const char **cols;
+    uint32_t *col_offs;
+    Expr **exprs;
+    int n;
+    Expr *where;
+} Update;
+
+/* DELETE FROM table [WHERE where] */
+typedef struct Delete {
+    const char *table;
+    uint32_t table_off;
+    Expr *where;
+} Delete;
+
 typedef struct VecIndexDef {
     const char *name;
     uint32_t name_off;
@@ -201,6 +219,8 @@ typedef enum {
     ST_CREATE_TABLE,
     ST_DROP_TABLE,
     ST_INSERT,
+    ST_UPDATE,
+    ST_DELETE,
 } StmtKind;
 
 typedef struct Stmt {
@@ -210,6 +230,8 @@ typedef struct Stmt {
     CreateTable *create;
     DropTable *drop;
     Insert *insert;
+    struct Update *update;
+    struct Delete *del;
     VecIndexDef *vindex;
     DropIndex *drop_index;
 } Stmt;

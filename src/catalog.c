@@ -76,7 +76,7 @@ static size_t payload_size(Value v) {
     return 0;
 }
 
-void table_insert(Table *t, const Value *vals) {
+Row *row_new(const Table *t, const Value *vals, int64_t rowid) {
     size_t head = sizeof(Row) + sizeof(Value) * (size_t)t->ncols;
     size_t total = head;
     for (int i = 0; i < t->ncols; i++) total += payload_size(vals[i]) + 8;
@@ -95,7 +95,13 @@ void table_insert(Table *t, const Value *vals) {
         }
         r->vals[i] = v;
     }
-    r->rowid = ++t->last_rowid;
+    r->rowid = rowid;
+    return r;
+}
+
+void table_insert(Table *t, const Value *vals) {
+    Row *r = row_new(t, vals, t->last_rowid + 1);
+    t->last_rowid++;
     vec_push(&t->rows, r);
 }
 
