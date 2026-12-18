@@ -106,3 +106,14 @@ Older reflections from PROGRESS.md, newest first.
   Uniqueness = linear scan (skipped when the rowid is above every rowid
   so far and there are no other keys). INSERT … WITH … SELECT parses.
   200k-row INSERT…SELECT into an IPK table: 0.55 s.
+
+## Done items moved from PROGRESS.md (2026-12-18 22:00)
+- Stage 5 CREATE [UNIQUE] INDEX [IF NOT EXISTS] (src/index.c): unique
+  index = named enforced key in Table.keys (existing rows checked by
+  sorting); plain index only recorded in Table.indexes (planner does not
+  use indexes yet). One namespace with vector indexes; DROP INDEX drops
+  either kind.
+- Stage 5 INSERT OR IGNORE/REPLACE, REPLACE INTO (OR ABORT/FAIL/ROLLBACK
+  act as ABORT): cons_check marks dropped new rows (skip) and older rows
+  a REPLACE deletes (gone); REPLACE fills NULL into NOT NULL with the
+  DEFAULT. changes = rows inserted (SQLite counts replaced new rows too).

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 21:12 CET
+Updated: 2026-12-18 21:59 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -13,18 +13,28 @@ Storage timing (2026-12-18, same machine): 100k-row table create+fill
 ~2.3 ms each with change sets (was ~20 ms with full rebuild).
 
 ## Current task
-Differential testing against SQLite. `python3 tools/difftest.py --seeds
-30 --queries 100` → 2 differences of 3000 (60 seeds: 5 of 6000), all
-REAL → TEXT formatting: SQLite prints 17 significant digits when 15 do
-not round-trip (1/38 → 0.026315789473684209, 1/28 → 0.035714285714285712,
-1/3 → 0.33333333333333332 — its own digit generator, not glibc %.17g
-which gives ...331). Ours prints the shortest round-trip form. Look at
-value_to_text for REAL (value.c); compare many values with sqlite3.
-Then extend difftest (joins, ORDER BY/LIMIT, subqueries, NULL-heavy
-data, UPDATE/DELETE), then Next item 1b.
-Reflection 4 is due after 4 more commits (6 since reflection 3, last a4d7b3a).
+Differential testing against SQLite (tools/difftest.py now also covers
+joins, ORDER BY/LIMIT/OFFSET, subqueries, set operations, UPDATE/DELETE/
+INSERT…SELECT). 150 seeds × 120 statements: 6 differences, all REAL→TEXT
+digits (SQLite 3.53 prints 17 digits when 15 do not round-trip; SPEC
+"SQL behaviour" asks for the shortest round-trip digits, so ours is
+right; difftest canonicalises such texts, but length()/substr() of them
+still differ). Next: `WITH … INSERT/UPDATE/DELETE` (syntax error today),
+then extend difftest (CTEs, NULL-heavy data, more functions).
+Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
+SQLite visits in index order when WHERE uses an index, we in rowid order.
+Reflection 4 is due after 1 more commit (9 since reflection 3).
 
 ## Done (latest 10, newest first)
+- UNIQUE/PK checks (constraint.c): a statement-scope hash (KeyHash) of
+  all key values and rowids when a statement has 16+ new rows (40k-row
+  insert into a UNIQUE column 4.47 s → 0.09 s); clashes reported in
+  SQLite's order (rowid, then the newest key first), which fixed wrong
+  constraint names in errors. unittests/sql/unique_order.sql.
+- Bare columns in aggregates take SQLite 3.53's row: the group's first
+  row, or the row where the last min()/max() last changed (NULL rows load
+  until a non-NULL); scalar min() ties take the later argument.
+  unittests/sql/bare_columns.sql.
 - tools/difftest.py (random queries vs Python sqlite3 3.53.1): 223 → 2
   differences of 3000 by adding quote(), abs(text/blob) → REAL, sum()
   REAL when an input is not INTEGER after NUMERIC affinity, CAST(real or
@@ -70,22 +80,14 @@ Reflection 4 is due after 4 more commits (6 since reflection 3, last a4d7b3a).
   DEFAULT only, no PK/UNIQUE, NOT NULL needs a default when rows exist,
   CHECK verified on existing rows, rows rebuilt) and RENAME TO (vector
   indexes follow). RENAME COLUMN / DROP COLUMN not done.
-- Stage 5 CREATE [UNIQUE] INDEX [IF NOT EXISTS] (src/index.c): unique
-  index = named enforced key in Table.keys (existing rows checked by
-  sorting); plain index only recorded in Table.indexes (planner does not
-  use indexes yet). One namespace with vector indexes; DROP INDEX drops
-  either kind.
-- Stage 5 INSERT OR IGNORE/REPLACE, REPLACE INTO (OR ABORT/FAIL/ROLLBACK
-  act as ABORT): cons_check marks dropped new rows (skip) and older rows
-  a REPLACE deletes (gone); REPLACE fills NULL into NOT NULL with the
-  DEFAULT. changes = rows inserted (SQLite counts replaced new rows too).
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.
-1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
-   tables with UNIQUE columns): a persistent hash index per key, shared
-   with CREATE UNIQUE INDEX, would fix it; also rowid lookups for
-   WHERE id = ….
+1b. UNIQUE checks: bulk statements now hash (O(n)), but each small
+   statement still scans the table once (O(rows)); a persistent hash
+   index per key, shared with CREATE UNIQUE INDEX, would fix it; also
+   rowid lookups for WHERE id = ….
+1c. `WITH … INSERT/UPDATE/DELETE` is a syntax error (SQLite allows it).
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
 3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
