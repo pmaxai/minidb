@@ -113,3 +113,38 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
     *n = hi - lo;
     return true;
 }
+
+bool colidx_rowid_ordered(Table *t) {
+    if (t->ord_known && t->ord_version == t->version) return t->ord;
+    bool ord = true;
+    for (size_t i = 1; i < t->rows.len && ord; i++) ord = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
+    t->ord = ord;
+    t->ord_known = true;
+    t->ord_version = t->version;
+    return ord;
+}
+
+/* First position whose rowid compares > key (after) or >= key. */
+static size_t rowid_bound(const Table *t, Value key, bool after) {
+    size_t lo = 0, hi = t->rows.len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = value_compare(v_int(t->rows.items[mid]->rowid), key);
+        if (c < 0 || (after && c == 0)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+bool colidx_rowid_span(Table *t, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict, size_t *from,
+                       size_t *to) {
+    if (!colidx_rowid_ordered(t)) return false;
+    if ((lo && lo->type == VT_NULL) || (hi && hi->type == VT_NULL)) {
+        *from = *to = 0;
+        return true;
+    }
+    *from = lo ? rowid_bound(t, *lo, lo_strict) : 0;
+    *to = hi ? rowid_bound(t, *hi, !hi_strict) : t->rows.len;
+    if (*to < *from) *to = *from;
+    return true;
+}

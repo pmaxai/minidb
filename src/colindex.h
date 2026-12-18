@@ -28,4 +28,14 @@ bool colidx_covers(const Table *t, int col);
  * index is usable now (too few rows, not indexed, or not built yet). */
 bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n);
 
+/* Whether t's rows are in ascending rowid order (cached per version). */
+bool colidx_rowid_ordered(Table *t);
+
+/* Positions [*from, *to) of the rows whose rowid r has lo <= r <= hi
+ * (value_compare; a strict bound excludes equality; a NULL pointer is no
+ * bound). False if the rows are not in rowid order. A bound holding SQL
+ * NULL matches no rows. */
+bool colidx_rowid_span(Table *t, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict, size_t *from,
+                       size_t *to);
+
 #endif

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:37 UTC
+Updated: 2026-12-18 22:45 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -16,7 +16,7 @@ vec_index_query 0.120 s (30 q, recall 1.0, flat) | vec_filter50 0.039 s |
 vec_filter1 0.011 s | embed_query minilm 4 ms, potion <1 ms | embed_docs
 minilm 7.8 s, potion 0.009 s (200 texts) | open_query 0.019 s | open_embed
 0.077 s | load_rows 0.149 s | pk_lookup 10.2 s (0.014 s after rowid lookups) | index_lookup 9.1 s (0.040 s after column indexes) | range
-0.40 s | join3 timeout (>60 s, so group_by never runs) | single_inserts
+0.40 s | join3 timeout (>60 s) → 0.020 s with index joins | group_by 0.032 s | single_inserts
 0.105 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
@@ -24,6 +24,11 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- Index nested-loop joins (access.c): per level a rowid/INTEGER PRIMARY
+  KEY or column-index lookup keyed by an ON term (or WHERE term unless
+  LEFT JOIN) over earlier levels; level 0 narrows by WHERE rowid ranges;
+  rowid order cached per Table.version. join3 >60 s → 0.020 s (quick);
+  randomized probe vs SQLite (294 statements) equal.
 - Speed: a constant text vector argument (vec_distance_cosine(emb,
   '[…]') without vector()) was parsed per row; now once per statement
   (20 queries over 20k×384: 19.6 → 0.12 s). unittests/sql/vec_text_arg.sql.
@@ -50,15 +55,16 @@ none (stage 7 complete as far as SPEC goes; see Next).
   name (default written in) + fingerprint → model_changed on writes.
 - embed() for static models (potion), numpy reference min cosine 1.0.
 - Unicode tables + WordPiece tokenizer (tools/tokdiff.py: 0 diffs).
-- Models folder, JSON + safetensors readers, minidb_models.
 
 ## Next (at most 10)
-1. Lookups: ranges (BETWEEN, <, >, ORDER BY col LIMIT) via colindex;
-   UPDATE/DELETE (match_rows) and joins do not use rowid/column indexes
-   yet; rowid misses still cost an O(n) order check. INSERT OR REPLACE
+1. Lookups: ranges (BETWEEN, <, >, ORDER BY col LIMIT) via colindex
+   (range 0.60 s); UPDATE/DELETE (match_rows) do not use rowid/column
+   indexes yet; single-table rowid misses still do an O(n) order check
+   (use colidx_rowid_ordered). INSERT OR REPLACE
    and explicit smaller rowids leave rows out of rowid order, so scans
    (group_concat without ORDER BY) differ from SQLite.
-2. join3 times out: index nested loop or hash join on equality ON.
+2. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
+   through an index; IN (list) lookups.
 3. Stage 9: minidb_schema, --describe (models, generated columns,
    vector index metric/method).
 4. Stage 8: window functions; FTS5 (unicode61, trigram), MATCH, bm25,

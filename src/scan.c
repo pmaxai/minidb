@@ -307,6 +307,19 @@ static void fill(Scan *sc, int k, const Row *r) {
 /* Nested loops over the sources; level k's ON is checked once levels
  * 0..k are filled. A LEFT JOIN level without any match yields one row of
  * NULLs. */
+static void level_start(Scan *sc, int k) {
+    sc->pos[k] = -1;
+    sc->matched[k] = false;
+    if (sc->paths) access_level_start(sc, k);
+}
+
+static const Row *level_next(Scan *sc, int k) {
+    if (sc->paths) return access_level_next(sc, k);
+    const Table *t = sc->sl->src[k].t;
+    size_t i = (size_t)++sc->pos[k];
+    return i < t->rows.len ? t->rows.items[i] : NULL;
+}
+
 static bool scan_next_join(Scan *sc, bool *ok) {
     const SourceList *sl = sc->sl;
     int n = sl->n;
@@ -314,17 +327,15 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     if (!sc->started) {
         sc->started = true;
         k = 0;
-        sc->pos[0] = -1;
-        sc->matched[0] = false;
+        level_start(sc, 0);
     } else {
         k = n - 1;
     }
     for (;;) {
-        Table *t = sl->src[k].t;
-        sc->pos[k]++;
+        const Row *r = level_next(sc, k);
         bool produced = false;
-        if (sc->pos[k] < (long)t->rows.len) {
-            fill(sc, k, t->rows.items[sc->pos[k]]);
+        if (r) {
+            fill(sc, k, r);
             Expr *on = sc->items[k].on;
             if (on) {
                 Value w;
@@ -344,8 +355,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (produced) {
             if (k == n - 1) return true;
             k++;
-            sc->pos[k] = -1;
-            sc->matched[k] = false;
+            level_start(sc, k);
             continue;
         }
         if (k == 0) return false;
@@ -427,6 +437,7 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
 }
 
 void scan_narrow(Scan *sc, const Expr *where) {
+    if (sc->sl->n > 1) access_plan_join(sc, where);
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;
     int64_t key;

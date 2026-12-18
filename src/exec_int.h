@@ -160,6 +160,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx);
  * with one source). With several sources ctx->row is one shared wide-row
  * buffer that the next call overwrites: copy it to keep it. No FROM gives
  * exactly one row. */
+typedef struct LevelPath LevelPath; /* access.c */
+
 typedef struct Scan {
     const SourceList *sl;
     const FromItem *items;
@@ -172,6 +174,7 @@ typedef struct Scan {
     bool narrowed;
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
+    LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     bool started, done;
 } Scan;
 
@@ -184,6 +187,13 @@ bool scan_next(Scan *sc, bool *ok);
  * it to the rows a column index (colindex.h) finds. WHERE is still applied
  * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
+/* Joins (access.c): plans each level's access path from ON and WHERE
+ * (sets sc->paths, or leaves it NULL when every level scans); starts a
+ * level's round (its keys read the earlier levels' current rows); next
+ * row of the round, NULL at its end. */
+void access_plan_join(Scan *sc, const Expr *where);
+void access_level_start(Scan *sc, int k);
+const Row *access_level_next(Scan *sc, int k);
 
 /* ---- select.c ---- */
 /* A result row and its ORDER BY keys. */

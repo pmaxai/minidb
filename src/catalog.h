@@ -73,6 +73,8 @@ typedef struct Table {
     uint64_t version;   /* bumped by every change of rows (table_touch) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
     int ncolidx;
+    bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
+    uint64_t ord_version;
     int64_t last_rowid; /* largest rowid in use (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
