@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:08 CET
+Updated: 2026-12-18 22:10 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -92,8 +92,8 @@ Reflection 5 is due after 4 more commits (6 since reflection 4).
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-18 22:05 CET, reflection 4 (10 commits after reflection 3).
 - Deep checks: full checking run 2432/2432, 0 sanitizer reports; SQL
-  regression files (5) pass in the checking build; fuzzer 540 s: see
-  "Fuzz" line below.
+  regression files pass in the checking build; fuzzer 540 s (40840 runs
+  × 40 statements): 0 problems.
 - Biggest gains: wiring storage in (stage 6 117 → 288) and change sets
   (commit 8× faster); tools/difftest.py found ~220 SQLite differences in
   one pass and keeps finding real ones (bare columns, min() ties, wrong
