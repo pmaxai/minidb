@@ -2,6 +2,18 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 4
+2026-12-18 22:05 CET, reflection 4 (10 commits after reflection 3).
+- Deep checks: full checking run 2432/2432, 0 sanitizer reports; fuzzer
+  540 s (40840 runs × 40 statements): 0 problems.
+- Biggest gains: storage wired in (stage 6 117 → 288), change sets;
+  tools/difftest.py keeps finding real SQLite differences.
+- Recurring: SQLite behaviours that depend on visit order; probe each
+  against Python sqlite3.
+- Plan: stage 7 (models, tokenizer, embed, generated columns, BERT), then
+  search speed (top-k, contiguous vectors, SIMD), lookups by key.
+- Reflection 5 is due now (10+ commits since reflection 4).
+
 ## Reflection 1
 2026-12-18 18:15, after 10 commits (first session, first run).
 - Deep checks: full checking run clean (0 sanitizer reports); tools/fuzz.sh

@@ -1,0 +1,190 @@
+# Using minidb
+
+All examples below were run against `./minidb` and show its real output.
+
+## Command line
+
+```
+./minidb [--json] [--branch NAME] [PATH]
+```
+
+- `PATH` is the database file; it is created if missing. Without it the
+  database lives in memory and is gone at exit.
+- SQL is read from standard input. Statements end with `;` (a last one
+  without `;` runs too) and run as soon as they are read. A failing
+  statement does not stop the ones after it. The exit code is 0 whenever
+  the input was processed.
+- `--branch` is accepted but branches are not implemented yet (stage 10).
+  `--describe PATH` is planned (stage 9).
+
+Without `--json` the output is for people:
+
+```
+$ printf "CREATE TABLE t (a INTEGER, b TEXT);\nINSERT INTO t VALUES (1, 'x'), (2, NULL);\nSELECT a, b FROM t;\nSELECT nosuch FROM t;\n" | ./minidb
+OK (0 changes)
+OK (2 changes)
+a | b
+1 | x
+2 | NULL
+Error (no_such_column) at line 4, column 8: no such column: nosuch
+  hint: columns of t: a, b
+```
+
+## JSON output (`--json`)
+
+One line per statement, flushed at once (a printed line is committed):
+
+```
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "name"], "rows": [[1, "Anna"], [2, "Ben"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nmae", "line": 4, "column": 8, "hint": "did you mean 'name'? columns of users: id, name, email"}}
+```
+
+(from `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE)`,
+an `INSERT` of two rows, `SELECT id, name FROM users ORDER BY id` and `SELECT nmae FROM users`).
+
+Values: INTEGER → `42`, REAL → `2.0` / `1.0e-07` (shortest form that
+reads back exactly), TEXT → string, NULL → `null`, BLOB →
+`{"blob": "00ff"}`, VECTOR → `{"vector": [0.5, 2]}`. `line` and `column`
+count from 1 over the whole input and point at the token where the
+problem was found (the statement start for errors found while running).
+
+## SQL
+
+minidb follows SQLite's behaviour (types and affinity, NULL rules,
+integer overflow to REAL, comparison and sort order).
+
+- Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
+  PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
+  generated columns; `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
+  RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
+  (unique indexes are enforced; indexes do not speed up queries yet).
+- Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
+  `ON`, `USING`; `NATURAL JOIN` is not supported yet and wrongly acts as a
+  plain join), subqueries (scalar, `IN`, `EXISTS`,
+  correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
+  `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
+  [RECURSIVE]`.
+- Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
+  VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
+- Transactions: `BEGIN`, `COMMIT`, `ROLLBACK`. Every statement outside a
+  transaction is committed to the file before its line is printed.
+- Functions: `typeof abs coalesce ifnull nullif iif length lower upper
+  substr substring trim ltrim rtrim replace instr round hex quote min max`,
+  aggregates `count sum total avg min max group_concat`, vector and model
+  functions below.
+
+```
+SELECT dept, count(*) AS n, avg(salary) AS avg_salary FROM emp GROUP BY dept HAVING n > 1;
+{"ok": true, "columns": ["dept", "n", "avg_salary"], "rows": [["eng", 2, 110.0]]}
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELECT group_concat(i, '-') FROM n;
+{"ok": true, "columns": ["group_concat(i, '-')"], "rows": [["1-2-3"]]}
+UPDATE emp SET salary = -1 WHERE name = 'Bo';
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: salary > 0", "line": 6, "column": 1, "hint": "table emp, constraint CHECK (salary > 0)"}}
+```
+
+## Vectors
+
+`VECTOR(n)` columns hold n 32-bit floats. Write them as JSON text
+(`'[1, 0, 0]'`) or with `vector('[…]')`.
+
+| Function | Result |
+|---|---|
+| `vector(text)` | the vector |
+| `vec_dims(v)` | number of dimensions |
+| `vec_to_json(v)` | `'[0.9,0.1,0]'` |
+| `vec_distance_cosine(a, b)` | 1 − cosine similarity (NULL for a zero vector) |
+| `vec_distance_l2(a, b)` | Euclidean distance |
+| `read_vectors('file.f32', dims)` in `FROM` | rows `(n, v)` from raw little-endian floats |
+
+```
+CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT, emb VECTOR(3));
+INSERT INTO items VALUES (1, 'a', '[1, 0, 0]'), (2, 'b', '[0.9, 0.1, 0]'), (3, 'c', '[0, 0, 1]');
+SELECT id, round(vec_distance_cosine(emb, vector('[1, 0, 0]')), 4) AS d FROM items ORDER BY d LIMIT 2;
+{"ok": true, "columns": ["id", "d"], "rows": [[1, 0.0], [2, 0.0061]]}
+INSERT INTO items VALUES (4, 'd', '[1, 2]');
+{"ok": false, "error": {"code": "vector_dimension_mismatch", "message": "column emb expects 3 dimensions, got 2", "line": 6, "column": 35, "hint": "expected 3 dimensions, got 2"}}
+```
+
+`CREATE VECTOR INDEX name ON table (column) METRIC cosine|l2 [USING
+method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
+removes it. The only method today is `flat`, an
+exact scan; `ORDER BY distance LIMIT k` keeps the best k rows in a heap, so
+search never sorts the whole table. Calls with constant arguments (such as
+`vector('…')` or `embed('…')` in the query) are computed once per statement.
+
+## Text models and `embed()`
+
+Models live in `models/` next to the program, or in the folder named by
+`MINIDB_MODELS`. Each subfolder with a `model.safetensors` is a model named
+after the folder; everything else (kind, size, tokenizer, pooling, token
+limit) is read from its files.
+
+```
+SELECT name, kind, dims, max_tokens, is_default FROM minidb_models;
+{"ok": true, "columns": ["name", "kind", "dims", "max_tokens", "is_default"], "rows": [["minilm", "transformer", 384, 256, 1], ["potion", "static", 256, 512, 0]]}
+```
+
+`minidb_models` also has `fingerprint`, a 64-bit checksum of the weights
+file. `embed(text [, model [, purpose]])` returns the text's vector
+(`embed(NULL)` is NULL). `transformer` models (BERT type: WordPiece
+tokenizer, encoder, mean/CLS/max pooling, normalization) and `static`
+models (model2vec: mean of word-piece vectors) are supported. `purpose`
+(`'query'` or `'document'`) adds the prefix a model defines for it; the
+two models here define none. Weights may be F32, F16 or BF16.
+
+Generated columns make a plain `INSERT` enough:
+
+```
+CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT, body_vec VECTOR(384) GENERATED ALWAYS AS (embed(body)) STORED);
+INSERT INTO docs (body) VALUES ('my parcel never arrived'), ('the weather is sunny today'), ('where is my package?');
+SELECT id, body FROM docs ORDER BY vec_distance_cosine(body_vec, embed('lost parcel')) LIMIT 2;
+{"ok": true, "columns": ["id", "body"], "rows": [[1, "my parcel never arrived"], [3, "where is my package?"]]}
+UPDATE docs SET body_vec = NULL;
+{"ok": false, "error": {"code": "generated_column", "message": "cannot write to generated column \"body_vec\"", "line": 6, "column": 17, "hint": "docs.body_vec is computed from (embed(body, 'minilm')); write the columns it is computed from instead"}}
+```
+
+Generated columns (`[GENERATED ALWAYS] AS (expr) [STORED|VIRTUAL]`, any
+expression) are computed on `INSERT` and recomputed by `UPDATE` when a
+column they read changes. A column that calls `embed()` stores the model
+it uses (the default is written in by name, as the hint above shows) and
+the model's fingerprint. If that model later is missing or its weights
+changed, writing the column gives `model_changed`; reading still works.
+
+## Switchable methods
+
+Some parts have several implementations ("methods"). `MINIDB_<AREA>=name`
+picks one for a run; `minidb_methods` lists them.
+
+```
+SELECT area, name, is_default FROM minidb_methods;
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0]]}
+```
+
+| Variable | Methods |
+|---|---|
+| `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
+| `MINIDB_DISTANCE` | `avx2_f64` (default when the CPU has AVX2+FMA), `scalar_f64` |
+| `MINIDB_EMBED` | `bert_f32` (2 threads for big products), `bert_f32_1thread` |
+| `MINIDB_MODELS` | the models folder (not a method) |
+
+## Error codes
+
+Every error has `code`, `message`, `line`, `column` and `hint`. Unknown
+tables, columns and functions suggest the closest name (2 edits or fewer)
+and list the valid names. Codes in use: `syntax_error`, `no_such_table`,
+`no_such_column`, `no_such_function`, `no_such_index`, `no_such_method`,
+`no_such_model`, `model_changed`, `ambiguous_column`,
+`wrong_argument_count`, `misuse_of_aggregate`, `too_complex`,
+`table_exists`, `index_exists`, `duplicate_column`, `not_null_violation`,
+`unique_violation`, `primary_key_violation`, `check_violation`,
+`constraint_error`, `datatype_mismatch`, `generated_column`,
+`transaction_error`, `vector_dimension_mismatch`, `invalid_vector`,
+`invalid_argument`, `io_error`, `internal_error`.
+
+## Planned (not done yet)
+
+Keyword search (FTS5), hybrid search and window functions (stage 8);
+`minidb_schema` and `--describe` (stage 9); branches (stage 10); query
+plans that use indexes (lookups by key, joins).

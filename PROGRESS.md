@@ -68,13 +68,30 @@ pooling, normalize; max 256 tokens with [CLS]/[SEP]).
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-18 22:05 CET, reflection 4 (10 commits after reflection 3).
-- Deep checks: full checking run 2432/2432, 0 sanitizer reports; fuzzer
-  540 s (40840 runs × 40 statements): 0 problems.
-- Biggest gains: storage wired in (stage 6 117 → 288), change sets;
-  tools/difftest.py keeps finding real SQLite differences.
-- Recurring: SQLite behaviours that depend on visit order; probe each
-  against Python sqlite3.
-- Plan: stage 7 (models, tokenizer, embed, generated columns, BERT), then
-  search speed (top-k, contiguous vectors, SIMD), lookups by key.
-- Reflection 5 is due now (10+ commits since reflection 4).
+2026-12-18 22:02 UTC, reflection 5 (16 commits after reflection 4).
+- Deep checks: full checking run 2432/2432, 0 reports; fuzzer 540 s
+  (result below); SQL regression files and unit tests pass in ASan.
+- Biggest gains: the first benchmark run. It showed vec_exact at 1 s per
+  query because vector('…') was parsed for every row; caching constant
+  calls (5.19 → 0.076 s), AVX2 distances, top-k heap and dropping the
+  per-call aggregate check brought it to 0.027 s. Stage 7 went from
+  nothing to working embed() for both models, checked against numpy
+  references written in tools/. Waste: none notable; measuring with
+  `--only` per group keeps each check under a minute.
+- Recurring: none new. Visit-order SQLite behaviours remain the known
+  class (probe against Python sqlite3).
+- Design vs later stages: stage 8 needs window functions, FTS5 virtual
+  tables and a planner that recognises indexed searches inside CTEs;
+  the Collector/top-k path is the place for "ORDER BY rank LIMIT k".
+  The tokenizer interface (tokenizer.h) is ready for BPE/Unigram kinds.
+  pk_lookup (11 s) and join3 (timeout) show the missing planner: no
+  index or rowid access paths at all yet.
+- perf/results.csv has one full quick run (baseline); no trend yet.
+- Most informative idea next: a real vector index (IVF or HNSW) in an
+  exploration session; for build sessions, rowid/index lookups.
+- Plan for the next 10 iterations:
+  1. Rowid lookups (WHERE ipk = …) and equality lookups via CREATE INDEX.
+  2. Index nested-loop join on equality (join3), then GROUP BY speed.
+  3. Stage 9: minidb_schema, --describe (models, generated columns).
+  4. Stage 8: window functions row_number/rank/dense_rank.
+  5. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
