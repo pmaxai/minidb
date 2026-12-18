@@ -235,6 +235,7 @@ void embed_shutdown(void) {
     loaded = NULL;
     free(fingerprints);
     fingerprints = NULL;
+    bert_shutdown();
     models_free(known);
     known = NULL;
 }

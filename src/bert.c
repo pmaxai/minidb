@@ -4,10 +4,12 @@
 
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "safetensors.h"
 #include "util.h"
@@ -71,12 +73,12 @@ __attribute__((target("avx2,fma"))) static inline float hsum8(__m256 s) {
  * and each chunk of W four, instead of one FMA per two loads. in must be
  * a multiple of 8 (checked by the caller). */
 __attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int T, int in, const float *W,
-                                                           const float *b, int out, float *Y) {
+                                                           const float *b, int out, int o0, int o1, float *Y) {
     int t = 0;
     for (; t + 4 <= T; t += 4) {
         const float *x0 = X + (size_t)t * (size_t)in, *x1 = x0 + in, *x2 = x1 + in, *x3 = x2 + in;
-        int o = 0;
-        for (; o + 2 <= out; o += 2) {
+        int o = o0;
+        for (; o + 2 <= o1; o += 2) {
             const float *w0 = W + (size_t)o * (size_t)in, *w1 = w0 + in;
             __m256 a00 = _mm256_setzero_ps(), a01 = a00, a10 = a00, a11 = a00, a20 = a00, a21 = a00, a30 = a00,
                    a31 = a00;
@@ -105,14 +107,14 @@ __attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int 
             y[3 * out] = b[o] + hsum8(a30);
             y[3 * out + 1] = b[o + 1] + hsum8(a31);
         }
-        for (; o < out; o++) {
+        for (; o < o1; o++) {
             for (int r = 0; r < 4; r++) {
                 Y[(size_t)(t + r) * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)(t + r) * (size_t)in, W + (size_t)o * (size_t)in, in);
             }
         }
     }
     for (; t < T; t++) {
-        for (int o = 0; o < out; o++) {
+        for (int o = o0; o < o1; o++) {
             Y[(size_t)t * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)t * (size_t)in, W + (size_t)o * (size_t)in, in);
         }
     }
@@ -155,18 +157,97 @@ static void pick_dot(void) {
 #endif
 }
 
-/* Y[t][o] = b[o] + X[t]·W[o]  (W is out × in, as in a PyTorch Linear). */
-static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
+/* Y[t][o] = b[o] + X[t]·W[o] for outputs o0 ≤ o < o1 (W is out × in, as
+ * in a PyTorch Linear). */
+static void linear_range(const float *X, int T, int in, const float *W, const float *b, int out, int o0, int o1,
+                         float *Y) {
 #ifdef HAVE_X86
     if (use_avx2 && in % 8 == 0) {
-        linear_avx2(X, T, in, W, b, out, Y);
+        linear_avx2(X, T, in, W, b, out, o0, o1, Y);
         return;
     }
 #endif
-    for (int o = 0; o < out; o++) {
+    for (int o = o0; o < o1; o++) {
         const float *w = W + (size_t)o * (size_t)in;
         for (int t = 0; t < T; t++) Y[(size_t)t * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)t * (size_t)in, w, in);
     }
+}
+
+/* One helper thread takes the upper half of the outputs of big products
+ * (the machine may have only 2 cores). Started on first use, stopped by
+ * bert_shutdown. */
+typedef struct LinJob {
+    const float *X, *W, *b;
+    float *Y;
+    int T, in, out, o0, o1;
+} LinJob;
+
+static struct {
+    pthread_t th;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int state; /* 0 idle, 1 job posted, 2 job done, 3 quit */
+    bool started, failed;
+    LinJob job;
+} pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+
+static void *pool_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&pool.mu);
+    for (;;) {
+        while (pool.state != 1 && pool.state != 3) pthread_cond_wait(&pool.cv, &pool.mu);
+        if (pool.state == 3) break;
+        LinJob j = pool.job;
+        pthread_mutex_unlock(&pool.mu);
+        linear_range(j.X, j.T, j.in, j.W, j.b, j.out, j.o0, j.o1, j.Y);
+        pthread_mutex_lock(&pool.mu);
+        pool.state = 2;
+        pthread_cond_broadcast(&pool.cv);
+    }
+    pthread_mutex_unlock(&pool.mu);
+    return NULL;
+}
+
+static bool pool_ready(void) {
+    if (pool.started) return true;
+    if (pool.failed) return false;
+    pool.failed = true;
+    if (sysconf(_SC_NPROCESSORS_ONLN) < 2) return false;
+    const char *env = getenv("MINIDB_EMBED");
+    if (env && strcmp(env, "bert_f32_1thread") == 0) return false;
+    if (pthread_create(&pool.th, NULL, pool_main, NULL) != 0) return false;
+    pool.started = true;
+    pool.failed = false;
+    return true;
+}
+
+void bert_shutdown(void) {
+    if (!pool.started) return;
+    pthread_mutex_lock(&pool.mu);
+    pool.state = 3;
+    pthread_cond_broadcast(&pool.cv);
+    pthread_mutex_unlock(&pool.mu);
+    pthread_join(pool.th, NULL);
+    pool.started = false;
+    pool.state = 0;
+}
+
+static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
+    if ((size_t)T * (size_t)in * (size_t)out < 200000 || out < 16 || !pool_ready()) {
+        linear_range(X, T, in, W, b, out, 0, out, Y);
+        return;
+    }
+    int half = (out / 2) & ~1;
+    pthread_mutex_lock(&pool.mu);
+    pool.job = (LinJob){X, W, b, Y, T, in, out, half, out};
+    pool.state = 1;
+    pthread_cond_broadcast(&pool.cv);
+    pthread_mutex_unlock(&pool.mu);
+    linear_range(X, T, in, W, b, out, 0, half, Y);
+    pthread_mutex_lock(&pool.mu);
+    while (pool.state != 2) pthread_cond_wait(&pool.cv, &pool.mu);
+    pool.state = 0;
+    pthread_mutex_unlock(&pool.mu);
 }
 
 static void layernorm(float *x, int n, const float *w, const float *b, float eps) {
