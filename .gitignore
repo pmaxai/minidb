@@ -4,3 +4,4 @@ build/
 *.o
 /perf/*.tmp
 fuzz-crashes/
+__pycache__/
