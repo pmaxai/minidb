@@ -1,6 +1,7 @@
 /* FROM lists: building the sources and iterating over joined rows
  * (nested loops). See exec_int.h. */
 #include "exec_int.h"
+#include "model.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     Table *t = catalog_find(&db->catalog, it->name);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
+        vec_push(&db->temps, t);
+    }
+    if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_models", 13) == 0) {
+        t = models_table();
         vec_push(&db->temps, t);
     }
     if (!t) db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
