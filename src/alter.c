@@ -11,6 +11,7 @@ static void undo_add(Table *t, int nchecks_before) {
     free(c->name);
     free(c->decl_type);
     free(c->default_sql);
+    free(c->gen_sql);
     while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks]);
 }
 
@@ -32,7 +33,10 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
         EvalCtx ctx = {.arena = a, .err = err};
         if (!e || !bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &dflt)) return false;
     }
-    if (cd->not_null && dflt.type == VT_NULL && t->rows.len) {
+    if (cd->gen_sql && cd->gen_stored) {
+        return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
+    }
+    if (cd->not_null && dflt.type == VT_NULL && t->rows.len && !cd->gen_sql) {
         return db_error(err, "not_null_violation", cd->off, "cannot add a NOT NULL column with default value NULL");
     }
     /* schema first, so the constraint checks see the new column */
@@ -41,6 +45,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     Column *col = &t->cols[t->ncols - 1];
     col->not_null = cd->not_null;
     if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
+    if (cd->gen_sql) col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
     if (c->nchecks) {
         t->checks = xrealloc(t->checks, sizeof(char *) * (size_t)(t->nchecks + c->nchecks));
         for (int i = 0; i < c->nchecks; i++) {
@@ -66,7 +71,13 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     sl.n = 1;
     sl.width = t->ncols + 1;
     Cons cs;
-    if (!cons_prepare(db, t, &sl, &cs, err) ||
+    bool ok = cons_prepare(db, t, &sl, &cs, err);
+    for (size_t r = 0; ok && cd->gen_sql && r < n; r++) {
+        Value g;
+        ok = cons_generated(&cs, t->ncols - 1, vals[r], rowids[r], &g);
+        if (ok) vals[r][t->ncols - 1] = apply_affinity(a, g, col->aff);
+    }
+    if (!ok ||
         !cons_check(&cs, vals, rowids, n, gone, NULL, OC_ABORT, false, false, c->name_off, err)) {
         undo_add(t, nchecks_before);
         return false;

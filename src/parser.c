@@ -517,8 +517,20 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
             cd->default_sql = parse_default(p);
         } else if (accept_kw(p, "COLLATE")) {
             advance(p);
-        } else if (tok_is_kw(&p->tok, "REFERENCES") || tok_is_kw(&p->tok, "GENERATED") ||
-                   tok_is_kw(&p->tok, "AS")) {
+        } else if (tok_is_kw(&p->tok, "GENERATED") || tok_is_kw(&p->tok, "AS")) {
+            cd->gen_off = p->tok.off;
+            if (accept_kw(p, "GENERATED") && !accept_kw(p, "ALWAYS")) {
+                syntax_error(p, "ALWAYS");
+                return;
+            }
+            if (!accept_kw(p, "AS")) {
+                syntax_error(p, "AS");
+                return;
+            }
+            cd->gen_sql = parse_check(p);
+            cd->gen_stored = accept_kw(p, "STORED");
+            if (!cd->gen_stored) accept_kw(p, "VIRTUAL");
+        } else if (tok_is_kw(&p->tok, "REFERENCES")) {
             skip_constraints(p);
         } else {
             return;

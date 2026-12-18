@@ -59,6 +59,7 @@ typedef struct Cons {
     Table *t;
     Expr **defaults;  /* per column, NULL = no DEFAULT */
     Expr **checks;    /* t->nchecks */
+    Expr **gens;      /* per column: generated column expression, else NULL */
     EvalCtx ctx;
     /* UPDATE: the table row each new row replaces. Rows are then checked
      * one after another as SQLite does (row i sees the new values of the
@@ -73,6 +74,14 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
+/* The value of generated column col for a row (vals, rowid), before
+ * affinity. Columns are computed in table order, so a generated column
+ * may read the generated columns before it. */
+bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
+/* Does generated column col read any column marked in changed[]? */
+bool cons_gen_reads(const Cons *cs, int col, const bool *changed);
+/* generated_column error for writing column col of t directly. */
+bool generated_write_error(const Table *t, int col, uint32_t off, DbError *err);
 /* Checks n new rows (vals[i], rowids[i]) before any is stored. INSERT:
  * assign = true sets rowids (INTEGER PRIMARY KEY value or next free).
  * UPDATE: rowids hold the old rowids, gone marks the rows being

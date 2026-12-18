@@ -34,6 +34,7 @@ static void enc_table(StrBuf *sb, const Table *t, PageNo root) {
         enc_str(sb, c->decl_type);
         enc_u8(sb, c->not_null);
         enc_str(sb, c->default_sql);
+        enc_str(sb, c->gen_sql);
     }
     enc_i64(sb, t->last_rowid);
     enc_i64(sb, t->ipk);
@@ -76,6 +77,7 @@ static Table *dec_table(Dec *d, Arena *a) {
         char *cname = dec_str(d, a), *type = dec_str(d, a);
         bool nn = dec_u8(d) != 0;
         char *dflt = dec_str(d, a);
+        char *gen = dec_str(d, a);
         if (!d->ok || !cname) {
             d->ok = false;
             break;
@@ -83,6 +85,7 @@ static Table *dec_table(Dec *d, Arena *a) {
         table_add_column(t, cname, type ? type : "");
         t->cols[t->ncols - 1].not_null = nn;
         t->cols[t->ncols - 1].default_sql = dup_opt(dflt);
+        t->cols[t->ncols - 1].gen_sql = dup_opt(gen);
     }
     t->last_rowid = dec_i64(d);
     int64_t ipk = dec_i64(d);

@@ -101,6 +101,13 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         free(t->checks[i]);
         t->checks[i] = fresh;
     }
+    for (int i = 0; i < t->ncols; i++) { /* generated column expressions */
+        if (!t->cols[i].gen_sql) continue;
+        int hits, others;
+        char *fresh = scan_check(&db->stmt_arena, t, t->cols[i].gen_sql, col, al->new_name, &hits, &others);
+        free(t->cols[i].gen_sql);
+        t->cols[i].gen_sql = fresh;
+    }
     free(t->cols[col].name);
     t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
     out_changes(out, 0);
@@ -156,6 +163,15 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
                             t->name, name);
         }
     }
+    for (int i = 0; i < t->ncols; i++) {
+        if (i == col || !t->cols[i].gen_sql) continue;
+        int hits, others;
+        scan_check(&db->stmt_arena, t, t->cols[i].gen_sql, col, NULL, &hits, &others);
+        if (hits) {
+            return db_error(err, "constraint_error", off, "error in table %s after drop column: no such column: %s",
+                            t->name, name);
+        }
+    }
     return true;
 }
 
@@ -187,6 +203,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     free(gone.name);
     free(gone.decl_type);
     free(gone.default_sql);
+    free(gone.gen_sql);
     if (t->ipk > col) t->ipk--;
     for (size_t i = 0; i < t->keys.len; i++) key_shift(&t->keys.items[i], col);
     for (size_t i = 0; i < t->indexes.len; i++) key_shift(&t->indexes.items[i], col);

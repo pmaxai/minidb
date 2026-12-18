@@ -156,6 +156,9 @@ typedef struct ColumnDef {
     const char *type;      /* declared type text, "" if none */
     bool not_null;
     const char *default_sql; /* DEFAULT expression source text, NULL = none */
+    const char *gen_sql;     /* GENERATED ALWAYS AS (expr): expr text, NULL = none */
+    uint32_t gen_off;
+    bool gen_stored;         /* STORED (VIRTUAL columns are stored too) */
 } ColumnDef;
 
 /* PRIMARY KEY or UNIQUE over named columns (column or table constraint). */

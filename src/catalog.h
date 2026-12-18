@@ -29,6 +29,7 @@ typedef struct Column {
     int vec_dims;      /* > 0 for VECTOR(n) columns */
     bool not_null;
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
+    char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of

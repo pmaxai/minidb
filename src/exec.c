@@ -112,7 +112,7 @@ static bool count_error(InsertBuf *b, int nvals, DbError *err) {
         return db_error(err, "syntax_error", b->off, "%d values for %d columns", nvals, b->ntarget);
     }
     return db_error(err, "syntax_error", b->off, "table %s has %d columns but %d values were supplied",
-                    b->t->name, b->t->ncols, nvals);
+                    b->t->name, b->ntarget, nvals);
 }
 
 static bool insert_sink_begin(RowSink *k, int ncols, const char *const *names) {
@@ -179,6 +179,15 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
             if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
         }
     }
+    for (int c = 0; c < t->ncols; c++) {
+        if (!cs.gens[c]) continue;
+        for (size_t r = 0; r < b->rows.len; r++) {
+            Value v, *row = b->rows.items[r];
+            int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
+            if (!cons_generated(&cs, c, row, rowid, &v)) return false;
+            if (!convert_for_column(b->a, &t->cols[c], v, &row[c], err, b->off)) return false;
+        }
+    }
     size_t n = b->rows.len;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
@@ -219,11 +228,15 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, ins->table);
     if (!t) return db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
     t = table_for_write(db, t);
-    int ntarget = ins->cols ? ins->ncols : t->ncols;
+    /* without a column list: every column except the generated ones */
+    int ntarget = 0;
+    if (ins->cols) ntarget = ins->ncols;
+    else for (int c = 0; c < t->ncols; c++) ntarget += !t->cols[c].gen_sql;
     int *target = arena_alloc(a, sizeof(int) * (size_t)(ntarget + 1));
-    for (int i = 0; i < ntarget; i++) {
+    for (int i = 0, c = 0; i < ntarget; i++) {
         if (!ins->cols) {
-            target[i] = i;
+            while (t->cols[c].gen_sql) c++;
+            target[i] = c++;
             continue;
         }
         target[i] = table_find_column(t, ins->cols[i]);
@@ -233,6 +246,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             column_list_hint(err, t);
             return false;
         }
+        if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], ins->col_offs[i], err);
     }
     InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .ntarget = ntarget, .off = st->off};
     bool ok;
@@ -327,6 +341,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
             column_list_hint(err, t);
             return false;
         }
+        if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], u->col_offs[i], err);
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
     if (!bind_expr(u->where, &sl, err)) return false;
@@ -372,6 +387,20 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     OnConflict oc = (OnConflict)u->conflict;
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    /* generated columns reading a changed column (in table order, so one
+     * may read another recomputed before it) */
+    bool *changed = arena_alloc(a, (size_t)t->ncols + 1);
+    for (int i = 0; i < u->n; i++) changed[target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) {
+        if (!cs.gens[c] || !cons_gen_reads(&cs, c, changed)) continue;
+        changed[c] = true;
+        for (j = 0; j < n; j++) {
+            Value v;
+            int64_t rowid = t->ipk >= 0 && vals[j][t->ipk].type == VT_INT ? vals[j][t->ipk].u.i : rowids[j];
+            if (!cons_generated(&cs, c, vals[j], rowid, &v)) return false;
+            if (!convert_for_column(a, &t->cols[c], v, &vals[j][c], err, stmt_off)) return false;
+        }
+    }
     cs.src_rows = src_rows;
     if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) return false;
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));

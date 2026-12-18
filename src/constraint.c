@@ -15,6 +15,13 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
         const ColumnDef *cd = &c->cols[i];
         t->cols[i].not_null = cd->not_null;
         if (cd->default_sql) t->cols[i].default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
+        if (cd->gen_sql) {
+            if (cd->default_sql) {
+                return db_error(err, "syntax_error", cd->gen_off, "generated column %s cannot have a default value",
+                                cd->name);
+            }
+            t->cols[i].gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+        }
     }
     bool have_pk = false;
     for (int k = 0; k < c->nkeys; k++) {
@@ -66,8 +73,45 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
         cs->checks[i] = parse_expression(a, t->checks[i], strlen(t->checks[i]), err);
         if (!cs->checks[i] || !bind_expr(cs->checks[i], sl, err)) return false;
     }
+    cs->gens = arena_alloc(a, sizeof(Expr *) * (size_t)(t->ncols + 1));
+    for (int i = 0; i < t->ncols; i++) {
+        const char *g = t->cols[i].gen_sql;
+        if (!g) continue;
+        cs->gens[i] = parse_expression(a, g, strlen(g), err);
+        if (!cs->gens[i] || !bind_expr(cs->gens[i], sl, err)) return false;
+    }
     eval_ctx_for(&cs->ctx, db, sl, err);
     return true;
+}
+
+bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out) {
+    cs->ctx.row = vals;
+    cs->ctx.rowid = rowid;
+    bool ok = eval_expr(&cs->ctx, cs->gens[col], out);
+    cs->ctx.row = NULL;
+    return ok;
+}
+
+static bool reads_changed(const Expr *e, const bool *changed) {
+    if (!e) return false;
+    if (e->kind == EX_COLUMN && e->depth == 0) return e->col < 0 || changed[e->col];
+    if (e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->sub) return true; /* be safe */
+    if (reads_changed(e->a, changed) || reads_changed(e->b, changed) || reads_changed(e->c, changed)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (reads_changed(e->args[i], changed)) return true;
+    }
+    return false;
+}
+
+bool cons_gen_reads(const Cons *cs, int col, const bool *changed) {
+    return reads_changed(cs->gens[col], changed);
+}
+
+bool generated_write_error(const Table *t, int col, uint32_t off, DbError *err) {
+    db_error(err, "generated_column", off, "cannot write to generated column \"%s\"", t->cols[col].name);
+    db_error_hint(err, "%s.%s is computed from (%s); write the columns it is computed from instead", t->name,
+                  t->cols[col].name, t->cols[col].gen_sql);
+    return false;
 }
 
 bool cons_default(Cons *cs, int col, Value *out) {
