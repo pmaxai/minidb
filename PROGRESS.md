@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:16 CET
+Updated: 2026-12-18 20:22 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -81,8 +81,6 @@ Next: src/store.c, first version (plan worked out 2026-12-18):
   statement (Select.cache); correlated ones re-run (and re-bind) per row.
 
 ## Next (at most 10)
-0. Reflection 3 is due after one more commit (this commit is the 10th
-   since reflection 2).
 1. Stage 5 leftovers: UPDATE OR …, ALTER TABLE RENAME COLUMN / DROP
    COLUMN, partial (WHERE) and expression indexes.
 1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
@@ -99,37 +97,35 @@ Next: src/store.c, first version (plan worked out 2026-12-18):
 
 ## Disputed tests
 
-Fuzzer 2026-12-18 20:12 after the stage 5/6 parser changes: 200 s, 8023
-runs × 40 statements, 0 problems.
-
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-18 19:15 CET, reflection 2 (10 commits after reflection 1).
-- Deep checks: full checking run clean (0 sanitizer reports); fuzzer
-  150 s (7549 runs) and 8 min (24545 runs × 40 statements) after the
-  parser grew: 0 problem inputs.
-- Biggest gains: the RowSink interface (a SELECT pushes rows to any
-  consumer) unlocked INSERT … SELECT, subqueries, compounds, FROM
-  subqueries and CTEs; the "wide row" join design left eval/group/sort
-  untouched. Stage 4 went 50 → 307/307 in five commits. Nothing wasted;
-  the exec.c split paid for itself at once.
-- Recurring risk: binding mutates the AST (e->name, alias copies, USING
-  turned into ON) and correlated subqueries re-bind per outer row. It
-  works (bind is idempotent) but is fragile; a bound plan separate from
-  the AST would fix it and also speed up correlated subqueries.
-- Design vs later stages/speed: rows are malloc'd blocks in a Vec, joins
-  are nested loops, CTEs are materialized (outer LIMIT cannot stop a
-  recursion; capped at 1M rows), vector search still sorts every row
-  through the generic evaluator. Stage 6 (page store) must keep the
-  table API (scan/insert/replace/delete by row) so these stay unchanged.
-- perf/results.csv: still empty. bench.py can now load data (INSERT …
-  SELECT from read_vectors works), so the next speed session can start.
-- Most informative idea: contiguous vector block + top-k heap for
-  ORDER BY vec_distance(…) LIMIT k, measured against today's full sort.
+2026-12-18 20:16 CET, reflection 3 (10 commits after reflection 2).
+- Deep checks: full checking run = fast run (2261/2432), 0 sanitizer
+  reports; unit tests (foundations, pager, btree, codec) pass with ASan;
+  fuzzer 200 s (8023 runs × 40 statements) + 380 s (16591 runs): 0
+  problems.
+- Biggest gains: one shared check function (cons_check) for INSERT,
+  UPDATE, ADD COLUMN and OR IGNORE/REPLACE took stage 5 from 273 to 432
+  in four commits; copy-on-first-write tables (Row.refs) gave
+  transactions in ~100 lines. Waste: none big; an ADD COLUMN bug (rows
+  clashing with themselves on UNIQUE keys) was only found by a manual
+  edge-case script — keep writing those for every feature.
+- Recurring risks: uniqueness is a linear scan per new row (O(n²) bulk
+  loads into UNIQUE tables); output.c prints a statement's line before the
+  statement returns, which breaks durability once commits exist (fix in
+  store step); binding still mutates the AST.
+- Design vs later stages/speed: the storage design (COW pages, B+tree,
+  two meta pages, free pages found at load) fits branches (stage 10).
+  Loading every table at open costs time on big databases (benchmarks
+  include open): measure, then consider memory-mapped vector extents.
+  Search is still a full sort through the generic evaluator.
+- perf/results.csv does not exist yet: no benchmark has ever run. The
+  next session (speed, from 2026-12-19 01:51) must start with a baseline.
+- Most informative idea: contiguous vector block + top-k heap; for
+  storage, change sets vs. table rebuild at commit (measure both).
 - Plan for the next 10 iterations:
-  1. Stage 5 constraints: NOT NULL, UNIQUE, PRIMARY KEY, DEFAULT, CHECK,
-     INTEGER PRIMARY KEY (rowid alias), INSERT OR IGNORE/REPLACE.
-  2. Stage 5: CREATE [UNIQUE] INDEX (enforces uniqueness; later used for
-     lookups), ALTER TABLE ADD COLUMN / RENAME TO.
-  3. Top-k heap for ORDER BY … LIMIT k; first bench baseline.
-  4. Stage 6 design in docs/ARCHITECTURE.md, then file + transactions.
-  5. Bound plan separate from the AST (bind once per statement).
+  1. store.c (rebuild dirty tables) + print after commit → persistence
+     and crash tests.
+  2. Change sets per commit; measure single-row INSERT on a 100k table.
+  3. Vector index definitions and plain indexes survive reopen.
+  4. Hash index for UNIQUE keys and rowid lookups.
+  5. Speed session: bench baseline, top-k heap, SIMD distance.

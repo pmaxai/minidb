@@ -49,3 +49,35 @@ Older reflections from PROGRESS.md, newest first.
   0 problems. Full checking run clean.
 - Refactor: parser.c split into parse_expr.c (expressions) and parser.c
   (statements) with parse_int.h; results identical (1654/2432).
+
+## Reflection 2
+2026-12-18 19:15 CET, reflection 2 (10 commits after reflection 1).
+- Deep checks: full checking run clean (0 sanitizer reports); fuzzer
+  150 s (7549 runs) and 8 min (24545 runs × 40 statements) after the
+  parser grew: 0 problem inputs.
+- Biggest gains: the RowSink interface (a SELECT pushes rows to any
+  consumer) unlocked INSERT … SELECT, subqueries, compounds, FROM
+  subqueries and CTEs; the "wide row" join design left eval/group/sort
+  untouched. Stage 4 went 50 → 307/307 in five commits. Nothing wasted;
+  the exec.c split paid for itself at once.
+- Recurring risk: binding mutates the AST (e->name, alias copies, USING
+  turned into ON) and correlated subqueries re-bind per outer row. It
+  works (bind is idempotent) but is fragile; a bound plan separate from
+  the AST would fix it and also speed up correlated subqueries.
+- Design vs later stages/speed: rows are malloc'd blocks in a Vec, joins
+  are nested loops, CTEs are materialized (outer LIMIT cannot stop a
+  recursion; capped at 1M rows), vector search still sorts every row
+  through the generic evaluator. Stage 6 (page store) must keep the
+  table API (scan/insert/replace/delete by row) so these stay unchanged.
+- perf/results.csv: still empty. bench.py can now load data (INSERT …
+  SELECT from read_vectors works), so the next speed session can start.
+- Most informative idea: contiguous vector block + top-k heap for
+  ORDER BY vec_distance(…) LIMIT k, measured against today's full sort.
+- Plan for the next 10 iterations:
+  1. Stage 5 constraints: NOT NULL, UNIQUE, PRIMARY KEY, DEFAULT, CHECK,
+     INTEGER PRIMARY KEY (rowid alias), INSERT OR IGNORE/REPLACE.
+  2. Stage 5: CREATE [UNIQUE] INDEX (enforces uniqueness; later used for
+     lookups), ALTER TABLE ADD COLUMN / RENAME TO.
+  3. Top-k heap for ORDER BY … LIMIT k; first bench baseline.
+  4. Stage 6 design in docs/ARCHITECTURE.md, then file + transactions.
+  5. Bound plan separate from the AST (bind once per statement).

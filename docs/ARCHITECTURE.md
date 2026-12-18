@@ -36,6 +36,7 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `alter` | ALTER TABLE ADD COLUMN / RENAME TO |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
+| `pager`, `btree`, `codec` | file storage (docs/STORAGE.md): COW pages + meta pages, B+tree by rowid, byte encoding; unit-tested, not wired in yet |
 | `output` | builds one JSON line per statement in a buffer; printed and flushed at statement end (errors replace partial results) |
 | `value` | `Value` type, text↔number, comparison order, real formatting (shortest round-trip, SQLite style) |
 | `error` | `DbError {code, message, hint, off}`; `off` → line/column via `text_position` |
