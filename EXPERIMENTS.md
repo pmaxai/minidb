@@ -2,7 +2,8 @@
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
-| distance | scalar | planned | – | – |
+| distance | scalar_f64 (vector.c, no area switch yet) | default | not measured yet | main |
+| vector_index | none (exact: full sort of all rows) | default | not measured yet | main |
 
 Status is one of: default, kept, dropped, in progress.
 
@@ -15,3 +16,6 @@ Status is one of: default, kept, dropped, in progress.
 - Quantized scan (int8 or 1-bit sign codes + popcount) with exact re-ranking.
 - IVF (k-means clusters) and HNSW graph as vector_index methods.
 - Executor: tree-walking evaluator first; later bytecode VM or batch execution.
+- ORDER BY … LIMIT k: bounded top-k heap instead of sorting every row.
+- read_vectors(): stream straight into the target table's vector block
+  instead of a temporary Table (copies every vector twice today).

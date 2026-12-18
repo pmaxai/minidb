@@ -3,3 +3,4 @@ minidb-check
 build/
 *.o
 /perf/*.tmp
+fuzz-crashes/
