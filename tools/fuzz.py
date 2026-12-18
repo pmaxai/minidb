@@ -24,7 +24,9 @@ TOKENS = ["(", ")", "'", '"', ";", ",", "*", "NULL", "SELECT", "FROM", "WHERE",
           "--", "/*", "*/", "x'", "X'0g'", "9223372036854775808", "-9223372036854775808",
           "1e999", "''", "CASE", "WHEN", "END", "IN", "BETWEEN", "AND", "LIKE",
           "GROUP BY", "ORDER BY", "LIMIT", "count(*)", "vector('[", "]')", "é", "\x00",
-          "\\", "%", "_", "ESCAPE", "CAST(", " AS ", "DISTINCT", "HAVING", "VALUES"]
+          "\\", "%", "_", "ESCAPE", "CAST(", " AS ", "DISTINCT", "HAVING", "VALUES",
+          "embed('a b', 'potion')", "embed(NULL)", " GENERATED ALWAYS AS (", ") STORED",
+          "minidb_models", "\u0130\u0301\u4e2d", "ORDER BY 1 LIMIT 3"]
 
 
 def load_statements():

@@ -60,6 +60,20 @@ static void test_minilm(void) {
     tokenizer_encode(t, "a b c d e", 9, &v, 3);
     CHECK(v.len == 3);
     vec_free(&v);
+    /* random bytes (invalid UTF-8, controls, long words): no crash, ids valid */
+    unsigned seed = 12345;
+    char buf[700];
+    for (int round = 0; round < 300; round++) {
+        size_t n = (size_t)(round * 7 % 700);
+        for (size_t i = 0; i < n; i++) {
+            seed = seed * 1103515245u + 12345u;
+            buf[i] = (char)(seed >> 16);
+        }
+        IdVec r = {0};
+        tokenizer_encode(t, buf, n, &r, round % 5 ? 0 : 7);
+        for (size_t i = 0; i < r.len; i++) CHECK(r.items[i] >= 0 && (size_t)r.items[i] < tokenizer_vocab_size(t));
+        vec_free(&r);
+    }
     tokenizer_free(t);
     CHECK(tokenizer_load("/nonexistent", err, sizeof err) == NULL);
 }
