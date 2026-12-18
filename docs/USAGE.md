@@ -59,7 +59,9 @@ integer overflow to REAL, comparison and sort order).
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
   generated columns; `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
   RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
-  (unique indexes are enforced; indexes do not speed up queries yet).
+  (unique indexes are enforced; indexes do not speed up queries yet, but
+  `WHERE rowid = 5` or `WHERE id = 5` on an `INTEGER PRIMARY KEY` finds the
+  row by binary search).
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
   `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,

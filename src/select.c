@@ -264,6 +264,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
+    scan_narrow(&sc, s->where);
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
@@ -352,6 +353,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     bool wide = sl->n > 1;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
+    scan_narrow(&sc, s->where);
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
@@ -636,6 +638,7 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
     int64_t produced = 0;
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
+    scan_narrow(&sc, s->where);
     bool ok = true;
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where) {

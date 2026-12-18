@@ -168,12 +168,18 @@ typedef struct Scan {
     long *pos;
     bool *matched;
     size_t next;      /* one source: next row index */
+    size_t end;       /* one source: stop before this index (narrowed scans) */
+    bool narrowed;
     bool started, done;
 } Scan;
 
 void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *ctx);
 /* Returns false at the end, or on error with *ok = false. */
 bool scan_next(Scan *sc, bool *ok);
+/* One table and WHERE … rowid (or INTEGER PRIMARY KEY) = integer constant
+ * [AND …]: limits the scan to that row by binary search when the rows are
+ * in rowid order. WHERE is still applied to the row. */
+void scan_narrow(Scan *sc, const Expr *where);
 
 /* ---- select.c ---- */
 /* A result row and its ORDER BY keys. */

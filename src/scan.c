@@ -351,6 +351,48 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     }
 }
 
+/* The integer a `rowid = constant` term of an AND chain compares with. */
+static bool rowid_term(const Expr *w, const Table *t, EvalCtx *ctx, int64_t *key) {
+    if (!w || w->kind != EX_BINARY) return false;
+    if (w->op == OP_AND) return rowid_term(w->a, t, ctx, key) || rowid_term(w->b, t, ctx, key);
+    if (w->op != OP_EQ) return false;
+    const Expr *col = w->a, *k = w->b;
+    if (col->kind != EX_COLUMN) {
+        col = w->b;
+        k = w->a;
+    }
+    if (col->kind != EX_COLUMN || col->depth != 0 || !(col->col == -1 || col->col == t->ipk) || !k->konst) {
+        return false;
+    }
+    Value v;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, k, &v);
+    ctx->err = saved;
+    if (!ok || v.type != VT_INT) return false;
+    *key = v.u.i;
+    return true;
+}
+
+void scan_narrow(Scan *sc, const Expr *where) {
+    if (sc->sl->n != 1) return;
+    const Table *t = sc->sl->src[0].t;
+    int64_t key;
+    if (t->rows.len < 64 || !rowid_term(where, t, sc->ctx, &key)) return;
+    for (size_t i = 1; i < t->rows.len; i++) {
+        if (t->rows.items[i - 1]->rowid >= t->rows.items[i]->rowid) return; /* not in order */
+    }
+    size_t lo = 0, hi = t->rows.len;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (t->rows.items[mid]->rowid < key) lo = mid + 1;
+        else hi = mid;
+    }
+    sc->next = lo;
+    sc->end = lo < t->rows.len && t->rows.items[lo]->rowid == key ? lo + 1 : lo;
+    sc->narrowed = true;
+}
+
 bool scan_next(Scan *sc, bool *ok) {
     *ok = true;
     if (sc->done) return false;
@@ -361,7 +403,7 @@ bool scan_next(Scan *sc, bool *ok) {
     }
     if (sl->n == 1) {
         Table *t = sl->src[0].t;
-        if (sc->next >= t->rows.len) {
+        if (sc->next >= t->rows.len || (sc->narrowed && sc->next >= sc->end)) {
             sc->done = true;
             return false;
         }

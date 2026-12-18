@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 200}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "v"], "rows": [[40, "v20"]]}
+{"ok": true, "columns": ["id", "v"], "rows": []}
+{"ok": true, "columns": ["v"], "rows": [["v200"]]}
+{"ok": true, "columns": ["v"], "rows": [["neg"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["v"], "rows": [["v20"]]}
+{"ok": true, "columns": ["v"], "rows": [["v20"], ["v21"]]}
+{"ok": true, "columns": ["v"], "rows": [["v20"]]}
+{"ok": true, "columns": ["max(v)"], "rows": [[null]]}
+{"ok": true, "columns": ["(SELECT v FROM t WHERE id = o.id * 2)"], "rows": [["v20"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": []}

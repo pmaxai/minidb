@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:16 UTC
+Updated: 2026-12-18 22:18 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -15,7 +15,7 @@ Intel Xeon @ 2.10GHz, AVX-512 capable): vec_exact 0.026 s (5 q) |
 vec_index_query 0.120 s (30 q, recall 1.0, flat) | vec_filter50 0.039 s |
 vec_filter1 0.011 s | embed_query minilm 4 ms, potion <1 ms | embed_docs
 minilm 7.8 s, potion 0.009 s (200 texts) | open_query 0.019 s | open_embed
-0.077 s | load_rows 0.149 s | pk_lookup 10.2 s | index_lookup 9.1 s | range
+0.077 s | load_rows 0.149 s | pk_lookup 10.2 s (2.5 s after rowid lookups) | index_lookup 9.1 s | range
 0.40 s | join3 timeout (>60 s, so group_by never runs) | single_inserts
 0.105 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
@@ -24,6 +24,9 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- WHERE rowid/INTEGER PRIMARY KEY = integer constant: binary search
+  when the rows are in rowid order (checked per query, O(n) compares),
+  else full scan; pk_lookup 9.95 → 2.52 s. unittests/sql/rowid_lookup.sql.
 - NATURAL [LEFT] JOIN (USING all common columns; NATURAL no longer read
   as an alias). unittests/sql/natural_join.sql.
 - Stage 9 name hints: unknown table/column/function → "did you mean 'x'?"
@@ -43,9 +46,10 @@ none (stage 7 complete as far as SPEC goes; see Next).
   distance, top-k heap, no per-call aggregate check (→ 0.027 s).
 
 ## Next (at most 10)
-1. pk_lookup/index_lookup: rowid lookup for WHERE ipk = … (rows are in
-   rowid order only after a commit; check or keep an index) and equality
-   lookups through CREATE INDEX (11 s for 5000 lookups today).
+1. Lookups: keep a per-table "rows in rowid order" flag instead of the
+   O(n) check per query (pk_lookup 2.5 s, mostly that check); equality
+   lookups through CREATE INDEX (index_lookup 9.1 s); UPDATE/DELETE
+   (match_rows) do not narrow yet.
 2. join3 times out: index nested loop or hash join on equality ON.
 3. Stage 9: minidb_schema, --describe (models, generated columns,
    vector index metric/method).
