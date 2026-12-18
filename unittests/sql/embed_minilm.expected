@@ -1,0 +1,4 @@
+{"ok": true, "columns": ["vec_dims(embed('lost parcel'))", "embed(NULL)", "vec_dims(embed('x', 'minilm', 'query'))"], "rows": [[384, null, 384]]}
+{"ok": true, "columns": ["round(1 - vec_distance_cosine(embed('A man is eating food.'), embed('A man is eating a piece of bread.')), 2)"], "rows": [[0.76]]}
+{"ok": true, "columns": ["round(vec_distance_l2(embed('lost parcel'), embed('lost parcel', 'minilm', 'document')), 6)"], "rows": [[0.0]]}
+{"ok": true, "columns": ["vec_dims(embed(s))", "round(vec_distance_cosine(embed(s), embed((SELECT s FROM w WHERE i = 300))), 6)"], "rows": [[384, 0.0]]}

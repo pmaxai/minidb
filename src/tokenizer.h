@@ -32,5 +32,8 @@ size_t tokenizer_vocab_size(const Tokenizer *t);
 /* Median length of the vocabulary's tokens in characters, rounded down
  * (as int(numpy.median(...)) in model2vec). */
 size_t tokenizer_median_chars(const Tokenizer *t);
+/* Special tokens the post-processor puts around a single text (e.g.
+ * [CLS] … [SEP]); at most 4 on each side. */
+void tokenizer_specials(const Tokenizer *t, const int32_t **before, int *nb, const int32_t **after, int *na);
 
 #endif

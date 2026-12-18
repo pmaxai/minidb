@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "bert.h"
 #include "json.h"
 #include "safetensors.h"
 #include "strbuf.h"
@@ -21,7 +22,49 @@ struct LoadedModel {
     size_t rows;
     bool normalize;
     size_t cut_chars;    /* static: text cut to this many characters first */
+    Bert *bert;          /* transformer */
 };
+
+static const JNode *read_json_in(Arena *a, const char *dir, const char *sub, const char *name) {
+    char path[PATH_MAX];
+    int pn = sub ? snprintf(path, sizeof path, "%s/%s/%s", dir, sub, name) : snprintf(path, sizeof path, "%s/%s", dir, name);
+    if (pn < 0 || (size_t)pn >= sizeof path) return NULL;
+    size_t n;
+    char *text = read_whole_file(path, &n);
+    if (!text) return NULL;
+    const JNode *r = json_parse(a, text, n, NULL);
+    free(text);
+    return r;
+}
+
+/* sentence-transformers modules.json: pooling folder and Normalize. */
+static bool load_transformer(LoadedModel *m, DbError *err, uint32_t off) {
+    const ModelInfo *info = m->info;
+    Arena a;
+    arena_init(&a, 16 * 1024);
+    const JNode *config = read_json_in(&a, info->dir, NULL, "config.json");
+    const JNode *mods = read_json_in(&a, info->dir, NULL, "modules.json");
+    const char *pool_dir = "1_Pooling";
+    m->normalize = false;
+    for (size_t i = 0; mods && mods->type == J_ARR && i < mods->len; i++) {
+        const char *type = json_str(mods->items[i], "type", "");
+        if (strstr(type, "Pooling")) pool_dir = json_str(mods->items[i], "path", pool_dir);
+        if (strstr(type, "Normalize")) m->normalize = true;
+    }
+    const JNode *pool = read_json_in(&a, info->dir, pool_dir, "config.json");
+    BertPooling pooling = json_bool(pool, "pooling_mode_cls_token", false)   ? POOL_CLS
+                          : json_bool(pool, "pooling_mode_max_tokens", false) ? POOL_MAX
+                                                                               : POOL_MEAN;
+    char msg[256];
+    m->bert = bert_load(info->dir, config, pooling, msg, sizeof msg);
+    arena_free(&a);
+    if (!m->bert) return db_error(err, "internal_error", off, "cannot load model %s: %s", info->name, msg);
+    if (bert_hidden(m->bert) != info->dims) {
+        return db_error(err, "internal_error", off, "model %s: hidden size %d but %d dims", info->name,
+                        bert_hidden(m->bert), info->dims);
+    }
+    return true;
+}
 
 static ModelList *known;
 static LoadedModel **loaded; /* parallel to known->m */
@@ -85,11 +128,6 @@ static bool load_static(LoadedModel *m, DbError *err, uint32_t off) {
 LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     size_t idx = (size_t)(info - known->m);
     if (loaded[idx]) return loaded[idx];
-    if (strcmp(info->kind, "static") != 0) {
-        db_error(err, "internal_error", off, "model %s (%s) can't compute vectors yet", info->name, info->kind);
-        db_error_hint(err, "use a static model, e.g. embed(text, 'potion')");
-        return NULL;
-    }
     LoadedModel *m = xcalloc(1, sizeof *m);
     m->info = info;
     char msg[256];
@@ -99,9 +137,11 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
         free(m);
         return NULL;
     }
-    if (!load_static(m, err, off)) {
+    bool is_static = strcmp(info->kind, "static") == 0;
+    if (!(is_static ? load_static(m, err, off) : load_transformer(m, err, off))) {
         tokenizer_free(m->tok);
         free(m->emb);
+        bert_free(m->bert);
         free(m);
         return NULL;
     }
@@ -136,10 +176,36 @@ static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out)
     return true;
 }
 
+/* [CLS] tokens [SEP], cut so the whole sequence fits max_tokens (and the
+ * position table), then the encoder, pooling and normalization. */
+static void embed_transformer(LoadedModel *m, const char *text, size_t n, float *out) {
+    const int32_t *before, *after;
+    int nb, na;
+    tokenizer_specials(m->tok, &before, &nb, &after, &na);
+    int limit = m->info->max_tokens < bert_max_positions(m->bert) ? m->info->max_tokens : bert_max_positions(m->bert);
+    IdVec ids = {0};
+    for (int i = 0; i < nb; i++) vec_push(&ids, before[i]);
+    size_t room = limit > nb + na ? (size_t)(limit - nb - na) : 0;
+    if (room) tokenizer_encode(m->tok, text, n, &ids, room);
+    for (int i = 0; i < na; i++) vec_push(&ids, after[i]);
+    int dims = m->info->dims;
+    bert_embed(m->bert, ids.items, (int)ids.len, out);
+    vec_free(&ids);
+    if (!m->normalize) return;
+    double norm = 0;
+    for (int d = 0; d < dims; d++) norm += (double)out[d] * out[d];
+    norm = sqrt(norm);
+    if (norm > 0) {
+        for (int d = 0; d < dims; d++) out[d] = (float)(out[d] / norm);
+    }
+}
+
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off) {
     (void)err;
     (void)off;
-    return embed_static(m, text, n, out);
+    if (m->bert) embed_transformer(m, text, n, out);
+    else embed_static(m, text, n, out);
+    return true;
 }
 
 void embed_shutdown(void) {
@@ -148,6 +214,7 @@ void embed_shutdown(void) {
         if (!m) continue;
         tokenizer_free(m->tok);
         free(m->emb);
+        bert_free(m->bert);
         free(m);
     }
     free(loaded);

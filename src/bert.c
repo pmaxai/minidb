@@ -1,0 +1,255 @@
+/* BERT encoder forward pass: see bert.h. One text at a time, f32 math
+ * with an AVX2+FMA dot product when the processor has it. */
+#include "bert.h"
+
+#include <limits.h>
+#include <math.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "safetensors.h"
+#include "util.h"
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#define HAVE_X86 1
+#endif
+
+typedef struct BertLayer {
+    float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
+} BertLayer;
+
+struct Bert {
+    int layers, heads, hidden, inter, maxpos, ntypes, vocab;
+    float eps;
+    BertPooling pooling;
+    float *wemb, *pemb, *temb, *elnw, *elnb;
+    BertLayer *L;
+    VEC(float *) owned;
+};
+
+static float dot_scalar(const float *a, const float *b, int n) {
+    float s = 0;
+    for (int i = 0; i < n; i++) s += a[i] * b[i];
+    return s;
+}
+
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static float dot_avx2(const float *a, const float *b, int n) {
+    __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+    int i = 0;
+    for (; i + 32 <= n; i += 32) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+        s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16), s2);
+        s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24), s3);
+    }
+    for (; i + 8 <= n; i += 8) s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+    __m256 s = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    h = _mm_add_ss(h, _mm_shuffle_ps(h, h, 1));
+    float r = _mm_cvtss_f32(h);
+    for (; i < n; i++) r += a[i] * b[i];
+    return r;
+}
+#endif
+
+static float (*dot)(const float *, const float *, int);
+
+static void pick_dot(void) {
+    dot = dot_scalar;
+#ifdef HAVE_X86
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) dot = dot_avx2;
+#endif
+}
+
+/* Y[t][o] = b[o] + X[t]·W[o]  (W is out × in, as in a PyTorch Linear). */
+static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
+    for (int o = 0; o < out; o++) {
+        const float *w = W + (size_t)o * (size_t)in;
+        for (int t = 0; t < T; t++) Y[(size_t)t * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)t * (size_t)in, w, in);
+    }
+}
+
+static void layernorm(float *x, int n, const float *w, const float *b, float eps) {
+    double mean = 0, var = 0;
+    for (int i = 0; i < n; i++) mean += x[i];
+    mean /= n;
+    for (int i = 0; i < n; i++) var += (x[i] - mean) * (x[i] - mean);
+    var /= n;
+    float inv = (float)(1.0 / sqrt(var + eps));
+    for (int i = 0; i < n; i++) x[i] = (float)((x[i] - mean) * inv) * w[i] + b[i];
+}
+
+static float *tensor(Bert *m, const SafeTensors *st, const char *name, int64_t count, char *err, size_t errlen) {
+    const StTensor *t = st_find(st, name);
+    if (!t || t->count != count) {
+        snprintf(err, errlen, "model.safetensors: tensor %s is missing or has the wrong size", name);
+        return NULL;
+    }
+    float *f = xmalloc((size_t)count * sizeof(float));
+    vec_push(&m->owned, f);
+    if (!st_to_f32(t, f)) {
+        snprintf(err, errlen, "model.safetensors: tensor %s has an unsupported type", name);
+        return NULL;
+    }
+    return f;
+}
+
+static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t errlen) {
+    BertLayer *L = &m->L[l];
+    int64_t H = m->hidden, I = m->inter;
+    char n[128];
+#define T(field, suffix, count) \
+    snprintf(n, sizeof n, "encoder.layer.%d.%s", l, suffix); \
+    if (!(L->field = tensor(m, st, n, count, err, errlen))) return false;
+    T(qw, "attention.self.query.weight", H * H) T(qb, "attention.self.query.bias", H)
+    T(kw, "attention.self.key.weight", H * H) T(kb, "attention.self.key.bias", H)
+    T(vw, "attention.self.value.weight", H * H) T(vb, "attention.self.value.bias", H)
+    T(ow, "attention.output.dense.weight", H * H) T(ob, "attention.output.dense.bias", H)
+    T(ln1w, "attention.output.LayerNorm.weight", H) T(ln1b, "attention.output.LayerNorm.bias", H)
+    T(iw, "intermediate.dense.weight", I * H) T(ib, "intermediate.dense.bias", I)
+    T(o2w, "output.dense.weight", H * I) T(o2b, "output.dense.bias", H)
+    T(ln2w, "output.LayerNorm.weight", H) T(ln2b, "output.LayerNorm.bias", H)
+#undef T
+    return true;
+}
+
+Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char *err, size_t errlen) {
+    if (!dot) pick_dot();
+    Bert *m = xcalloc(1, sizeof *m);
+    m->layers = (int)json_num(config, "num_hidden_layers", 0);
+    m->heads = (int)json_num(config, "num_attention_heads", 0);
+    m->hidden = (int)json_num(config, "hidden_size", 0);
+    m->inter = (int)json_num(config, "intermediate_size", 0);
+    m->maxpos = (int)json_num(config, "max_position_embeddings", 512);
+    m->ntypes = (int)json_num(config, "type_vocab_size", 2);
+    m->vocab = (int)json_num(config, "vocab_size", 0);
+    m->eps = (float)json_num(config, "layer_norm_eps", 1e-12);
+    m->pooling = pooling;
+    const char *act = json_str(config, "hidden_act", "gelu");
+    if (m->layers <= 0 || m->layers > 64 || m->heads <= 0 || m->hidden <= 0 || m->hidden % m->heads ||
+        m->inter <= 0 || m->vocab <= 0 || m->maxpos <= 0 || m->ntypes <= 0 || strcmp(act, "gelu") != 0) {
+        snprintf(err, errlen, "config.json: unsupported BERT configuration");
+        free(m);
+        return NULL;
+    }
+    char path[PATH_MAX];
+    int pn = snprintf(path, sizeof path, "%s/model.safetensors", dir);
+    SafeTensors st;
+    if (pn < 0 || (size_t)pn >= sizeof path || !st_open(&st, path, err, errlen)) {
+        free(m);
+        return NULL;
+    }
+    int64_t H = m->hidden;
+    m->L = xcalloc((size_t)m->layers, sizeof *m->L);
+    bool ok = (m->wemb = tensor(m, &st, "embeddings.word_embeddings.weight", m->vocab * H, err, errlen)) &&
+              (m->pemb = tensor(m, &st, "embeddings.position_embeddings.weight", m->maxpos * H, err, errlen)) &&
+              (m->temb = tensor(m, &st, "embeddings.token_type_embeddings.weight", m->ntypes * H, err, errlen)) &&
+              (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen)) &&
+              (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen));
+    for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
+    st_close(&st);
+    if (!ok) {
+        bert_free(m);
+        return NULL;
+    }
+    return m;
+}
+
+void bert_free(Bert *m) {
+    if (!m) return;
+    for (size_t i = 0; i < m->owned.len; i++) free(m->owned.items[i]);
+    vec_free(&m->owned);
+    free(m->L);
+    free(m);
+}
+
+int bert_hidden(const Bert *m) { return m->hidden; }
+int bert_max_positions(const Bert *m) { return m->maxpos; }
+
+static void attention(const Bert *m, const BertLayer *L, const float *X, int T, float *Q, float *K, float *V,
+                      float *ctx, float *scores) {
+    int H = m->hidden, dh = H / m->heads;
+    linear(X, T, H, L->qw, L->qb, H, Q);
+    linear(X, T, H, L->kw, L->kb, H, K);
+    linear(X, T, H, L->vw, L->vb, H, V);
+    float scale = 1.0f / sqrtf((float)dh);
+    for (int h = 0; h < m->heads; h++) {
+        for (int i = 0; i < T; i++) {
+            const float *q = Q + (size_t)i * (size_t)H + (size_t)h * (size_t)dh;
+            float mx = -INFINITY;
+            for (int j = 0; j < T; j++) {
+                scores[j] = dot(q, K + (size_t)j * (size_t)H + (size_t)h * (size_t)dh, dh) * scale;
+                if (scores[j] > mx) mx = scores[j];
+            }
+            float sum = 0;
+            for (int j = 0; j < T; j++) {
+                scores[j] = expf(scores[j] - mx);
+                sum += scores[j];
+            }
+            float *c = ctx + (size_t)i * (size_t)H + (size_t)h * (size_t)dh;
+            memset(c, 0, sizeof(float) * (size_t)dh);
+            for (int j = 0; j < T; j++) {
+                const float *v = V + (size_t)j * (size_t)H + (size_t)h * (size_t)dh;
+                float p = scores[j] / sum;
+                for (int d = 0; d < dh; d++) c[d] += p * v[d];
+            }
+        }
+    }
+}
+
+void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
+    int H = m->hidden, I = m->inter;
+    size_t th = (size_t)T * (size_t)H;
+    float *X = xmalloc(sizeof(float) * th), *Q = xmalloc(sizeof(float) * th), *K = xmalloc(sizeof(float) * th);
+    float *V = xmalloc(sizeof(float) * th), *C = xmalloc(sizeof(float) * th);
+    float *inter = xmalloc(sizeof(float) * (size_t)T * (size_t)I), *scores = xmalloc(sizeof(float) * (size_t)T);
+    for (int t = 0; t < T; t++) {
+        int id = ids[t] >= 0 && ids[t] < m->vocab ? ids[t] : 0;
+        float *x = X + (size_t)t * (size_t)H;
+        for (int d = 0; d < H; d++) {
+            x[d] = m->wemb[(size_t)id * (size_t)H + (size_t)d] + m->pemb[(size_t)t * (size_t)H + (size_t)d] + m->temb[d];
+        }
+        layernorm(x, H, m->elnw, m->elnb, m->eps);
+    }
+    for (int l = 0; l < m->layers; l++) {
+        const BertLayer *L = &m->L[l];
+        attention(m, L, X, T, Q, K, V, C, scores);
+        linear(C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
+        for (int t = 0; t < T; t++) {
+            float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
+            for (int d = 0; d < H; d++) x[d] += a[d];
+            layernorm(x, H, L->ln1w, L->ln1b, m->eps);
+        }
+        linear(X, T, H, L->iw, L->ib, I, inter);
+        for (size_t k = 0; k < (size_t)T * (size_t)I; k++) {
+            float v = inter[k];
+            inter[k] = 0.5f * v * (1.0f + erff(v * 0.70710678118654752f));
+        }
+        linear(inter, T, I, L->o2w, L->o2b, H, Q);
+        for (int t = 0; t < T; t++) {
+            float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
+            for (int d = 0; d < H; d++) x[d] += a[d];
+            layernorm(x, H, L->ln2w, L->ln2b, m->eps);
+        }
+    }
+    for (int d = 0; d < H; d++) {
+        double acc = m->pooling == POOL_MAX ? -INFINITY : 0;
+        for (int t = 0; t < (m->pooling == POOL_CLS ? 1 : T); t++) {
+            double v = X[(size_t)t * (size_t)H + (size_t)d];
+            acc = m->pooling == POOL_MAX ? (v > acc ? v : acc) : acc + v;
+        }
+        out[d] = (float)(m->pooling == POOL_MEAN ? acc / T : acc);
+    }
+    free(X);
+    free(Q);
+    free(K);
+    free(V);
+    free(C);
+    free(inter);
+    free(scores);
+}

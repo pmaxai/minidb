@@ -27,7 +27,46 @@ struct Tokenizer {
     size_t prefix_len;
     size_t max_chars;
     bool clean_text, chinese, strip_accents, lowercase;
+    int32_t before[4], after[4];  /* post-processor special tokens */
+    int nbefore, nafter;
 };
+
+void tokenizer_specials(const Tokenizer *t, const int32_t **before, int *nb, const int32_t **after, int *na) {
+    *before = t->before;
+    *nb = t->nbefore;
+    *after = t->after;
+    *na = t->nafter;
+}
+
+/* TemplateProcessing "single": [SpecialToken…] Sequence [SpecialToken…];
+ * BertProcessing: cls … sep. */
+static void read_specials(Tokenizer *t, const JNode *pp) {
+    const char *type = json_str(pp, "type", "");
+    if (strcmp(type, "TemplateProcessing") == 0) {
+        const JNode *single = json_get(pp, "single");
+        bool seen_seq = false;
+        for (size_t i = 0; single && single->type == J_ARR && i < single->len; i++) {
+            const JNode *it = single->items[i];
+            if (json_get(it, "Sequence")) {
+                seen_seq = true;
+                continue;
+            }
+            const char *tok = json_str(json_get(it, "SpecialToken"), "id", NULL);
+            int32_t id = tok ? tokenizer_id(t, tok) : -1;
+            if (id < 0) continue;
+            if (!seen_seq && t->nbefore < 4) t->before[t->nbefore++] = id;
+            else if (seen_seq && t->nafter < 4) t->after[t->nafter++] = id;
+        }
+    } else if (strcmp(type, "BertProcessing") == 0) {
+        const JNode *cls = json_get(pp, "cls"), *sep = json_get(pp, "sep");
+        if (cls && cls->type == J_ARR && cls->len == 2 && cls->items[1]->type == J_NUM) {
+            t->before[t->nbefore++] = (int32_t)cls->items[1]->num;
+        }
+        if (sep && sep->type == J_ARR && sep->len == 2 && sep->items[1]->type == J_NUM) {
+            t->after[t->nafter++] = (int32_t)sep->items[1]->num;
+        }
+    }
+}
 
 static uint64_t fnv(uint64_t h, const char *s, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 0x100000001B3ull;
@@ -150,6 +189,7 @@ static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen)
     memcpy(t->prefix, prefix, t->prefix_len);
     t->max_chars = (size_t)json_num(model, "max_input_chars_per_word", 100);
     t->unk = tokenizer_id(t, json_str(model, "unk_token", "[UNK]"));
+    read_specials(t, json_get(root, "post_processor"));
     return true;
 }
 
