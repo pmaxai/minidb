@@ -22,9 +22,13 @@ open_query 0.023 s | open_embed 0.089 s | load_rows 0.216 s | pk_lookup
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (just done: minidb_schema; next: --describe).
+none (just done: minidb_schema, --describe).
 
 ## Done (latest 10, newest first)
+- Stage 9: ./minidb --describe PATH: one JSON line (branch "main",
+  branches, models, tables by name with rows, columns {name, type,
+  notnull, default (SQL text), pk, generated, model}, indexes {name,
+  columns, unique, vector/metric/method}). schema.c.
 - Stage 9: minidb_schema (type, name, table_name, sql; tables by name,
   each followed by its unique/plain/vector indexes; sql rebuilt from the
   catalog so ALTER shows). unittests/sql/minidb_schema.sql.
@@ -59,10 +63,6 @@ none (just done: minidb_schema; next: --describe).
   one Table.version (table_touch at every row change), SQLite comparison
   affinity on the constant; quick index_lookup 16.6 s → 0.040 s.
   unittests/sql/index_lookup.sql.
-- WHERE rowid/INTEGER PRIMARY KEY = integer constant: binary search; a
-  hit is the row (rowids are unique), a miss is trusted only if the rows
-  are in rowid order (O(n) check), else full scan; pk_lookup 9.4 s →
-  0.014 s. unittests/sql/rowid_lookup.sql.
 
 ## Next (at most 10)
 0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its
@@ -76,8 +76,9 @@ none (just done: minidb_schema; next: --describe).
    (group_concat without ORDER BY) differ from SQLite.
 2. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
    through an index; IN (list) lookups.
-3. Stage 9: --describe PATH (models, generated columns, vector index
-   metric/method); minidb_schema lists tables by name, not creation order.
+3. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
+   creation order; UNIQUE constraints are not listed as indexes; no test
+   script for --describe yet.
 4. Stage 8: window functions; FTS5 (unicode61, trigram), MATCH, bm25,
    highlight; planner recognising indexed searches in CTEs.
 5. embed speed: AVX-512 matmul, attention on the helper thread, batch the

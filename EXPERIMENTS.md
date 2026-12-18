@@ -11,6 +11,7 @@
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
 | embed | bert_f32_erff (GELU with libm erff) | kept | see above | main |
+| embed | AVX2 polynomial exp for the attention softmax | dropped (no gain) | 100 texts medians of 3: 3.01 → 2.96 s (noise) | not committed (2026-12-18) |
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | matmul loop interchange (outputs outer, tokens inner) | dropped | quick embed_docs_minilm 9.3 → 9.9 s | not committed (2026-12-18) |
 | embed | AVX-512F 4×2 matmul kernel | dropped (no gain here) | quick embed_docs_minilm medians 9.53 → 9.45 s (noise) | not committed (2026-12-18) |

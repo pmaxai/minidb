@@ -7,6 +7,7 @@
 #define MINIDB_EXEC_H
 
 #include <stddef.h>
+#include <stdio.h>
 
 #include "output.h"
 
@@ -14,6 +15,9 @@ typedef struct Db Db;
 
 Db *db_open(const char *path, char *errbuf, size_t errlen);
 void db_close(Db *db);
+/* --describe: one JSON line describing the database (branch, models,
+ * tables with rows, columns, indexes incl. vector index metric/method). */
+void db_describe(Db *db, FILE *f);
 
 /* Runs one statement. `line`/`col` give the position of text[0] in the
  * whole input (for error positions). Prints exactly one result unless the

@@ -1,6 +1,8 @@
 /* minidb_schema (SPEC stage 9): see exec_int.h. */
 #include "exec_int.h"
+#include "model.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -114,4 +116,108 @@ Table *schema_table(Db *db) {
     sb_free(&sql);
     free(ts);
     return out;
+}
+
+static void json_str(StrBuf *sb, const char *s) {
+    if (s) sb_json_string(sb, s, strlen(s));
+    else sb_puts(sb, "null");
+}
+
+static bool col_in_pk(const Table *t, int c) {
+    if (c == t->ipk) return true;
+    for (size_t k = 0; k < t->keys.len; k++) {
+        const TableKey *key = &t->keys.items[k];
+        for (int i = 0; key->primary && i < key->n; i++) {
+            if (key->cols[i] == c) return true;
+        }
+    }
+    return false;
+}
+
+static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool unique, bool *first) {
+    sb_puts(sb, *first ? "" : ", ");
+    *first = false;
+    sb_puts(sb, "{\"name\": ");
+    json_str(sb, k->name);
+    sb_puts(sb, ", \"columns\": [");
+    for (int i = 0; i < k->n; i++) {
+        if (i) sb_puts(sb, ", ");
+        json_str(sb, t->cols[k->cols[i]].name);
+    }
+    sb_printf(sb, "], \"unique\": %s}", unique ? "true" : "false");
+}
+
+static void describe_table(StrBuf *sb, Db *db, const Table *t) {
+    sb_puts(sb, "{\"name\": ");
+    json_str(sb, t->name);
+    sb_printf(sb, ", \"rows\": %zu, \"columns\": [", t->rows.len);
+    for (int i = 0; i < t->ncols; i++) {
+        const Column *c = &t->cols[i];
+        sb_puts(sb, i ? ", {\"name\": " : "{\"name\": ");
+        json_str(sb, c->name);
+        sb_puts(sb, ", \"type\": ");
+        json_str(sb, c->decl_type ? c->decl_type : "");
+        sb_printf(sb, ", \"notnull\": %s, \"default\": ", c->not_null ? "true" : "false");
+        json_str(sb, c->default_sql);
+        sb_printf(sb, ", \"pk\": %s", col_in_pk(t, i) ? "true" : "false");
+        if (c->gen_sql) {
+            sb_puts(sb, ", \"generated\": ");
+            json_str(sb, c->gen_sql);
+            if (c->gen_model) {
+                sb_puts(sb, ", \"model\": ");
+                json_str(sb, c->gen_model);
+            }
+        }
+        sb_putc(sb, '}');
+    }
+    sb_puts(sb, "], \"indexes\": [");
+    bool first = true;
+    for (size_t j = 0; j < t->keys.len; j++) {
+        if (t->keys.items[j].name) describe_index(sb, t, &t->keys.items[j], true, &first);
+    }
+    for (size_t j = 0; j < t->indexes.len; j++) describe_index(sb, t, &t->indexes.items[j], false, &first);
+    size_t nv = vindex_list(db, t->name, NULL, 0);
+    VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
+    vindex_list(db, t->name, vi, nv);
+    for (size_t j = 0; j < nv; j++) {
+        sb_puts(sb, first ? "{\"name\": " : ", {\"name\": ");
+        first = false;
+        json_str(sb, vi[j].name);
+        sb_puts(sb, ", \"columns\": [");
+        json_str(sb, t->cols[vi[j].col].name);
+        sb_puts(sb, "], \"unique\": false, \"vector\": true, \"metric\": ");
+        json_str(sb, vi[j].metric);
+        sb_puts(sb, ", \"method\": ");
+        json_str(sb, vi[j].method);
+        sb_putc(sb, '}');
+    }
+    free(vi);
+    sb_puts(sb, "]}");
+}
+
+void db_describe(Db *db, FILE *f) {
+    StrBuf sb;
+    sb_init(&sb);
+    sb_puts(&sb, "{\"branch\": \"main\", \"branches\": [\"main\"], \"models\": [");
+    ModelList *ml = models_scan();
+    for (size_t i = 0; i < ml->n; i++) {
+        if (i) sb_puts(&sb, ", ");
+        json_str(&sb, ml->m[i].name);
+    }
+    models_free(ml);
+    sb_puts(&sb, "], \"tables\": [");
+    size_t n = db->catalog.tables.len, it = 0, k = 0;
+    Table **ts = xmalloc(sizeof(Table *) * (n + 1));
+    const HmEntry *e;
+    while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
+    qsort(ts, k, sizeof *ts, by_name);
+    for (size_t i = 0; i < k; i++) {
+        if (i) sb_puts(&sb, ", ");
+        describe_table(&sb, db, ts[i]);
+    }
+    free(ts);
+    sb_puts(&sb, "]}\n");
+    fputs(sb_cstr(&sb), f);
+    fflush(f);
+    sb_free(&sb);
 }

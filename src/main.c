@@ -1,4 +1,5 @@
 /* Command line: ./minidb [--json] [--branch NAME] [PATH]
+ *               ./minidb --describe PATH
  * Reads SQL from standard input and runs each statement as soon as it is
  * complete. Exit code 0 whenever the input was processed. */
 #include <stdbool.h>
@@ -11,7 +12,7 @@
 #include "reader.h"
 
 static int usage(void) {
-    fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n");
+    fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n       minidb --describe PATH\n");
     return 2;
 }
 
@@ -19,9 +20,12 @@ int main(int argc, char **argv) {
     bool json = false;
     const char *path = NULL;
     const char *branch = NULL;
+    bool describe = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) {
             json = true;
+        } else if (strcmp(argv[i], "--describe") == 0) {
+            describe = true;
         } else if (strcmp(argv[i], "--branch") == 0) {
             if (++i >= argc) return usage();
             branch = argv[i];
@@ -34,12 +38,18 @@ int main(int argc, char **argv) {
         }
     }
     (void)branch;
+    if (describe && !path) return usage();
 
     char errbuf[256] = "";
     Db *db = db_open(path, errbuf, sizeof errbuf);
     if (!db) {
         fprintf(stderr, "minidb: cannot open %s: %s\n", path ? path : ":memory:", errbuf);
         return 1;
+    }
+    if (describe) {
+        db_describe(db, stdout);
+        db_close(db);
+        return 0;
     }
     Output out;
     out_init(&out, stdout, json);
