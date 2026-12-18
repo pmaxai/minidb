@@ -5,9 +5,9 @@ tests: docs/DEVELOPMENT.md).
 
 ## Pipeline
 
-`stdin → reader → lexer → parser (AST) → bind → executor → output`, with
-catalog, storage and models below the executor. There is no planner yet:
-the executor binds and runs the AST directly (full scans, nested loops).
+`stdin → reader → lexer → parser (AST) → bind → executor → output` over
+catalog, storage and models. No planner yet: full scans and nested loops;
+only `rowid = constant` narrows a scan (binary search, `scan_narrow`).
 
 | Module | Job |
 |---|---|
