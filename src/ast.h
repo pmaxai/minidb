@@ -122,8 +122,29 @@ typedef struct Insert {
     int row_len;           /* values per row (checked equal for all rows) */
 } Insert;
 
+typedef struct VecIndexDef {
+    const char *name;
+    uint32_t name_off;
+    const char *table;
+    uint32_t table_off;
+    const char *column;
+    uint32_t column_off;
+    const char *metric;
+    uint32_t metric_off;
+    const char *method;    /* NULL = default */
+    uint32_t method_off;
+} VecIndexDef;
+
+typedef struct DropIndex {
+    const char *name;
+    uint32_t name_off;
+    bool if_exists;
+} DropIndex;
+
 typedef enum {
     ST_SELECT,
+    ST_CREATE_VECTOR_INDEX,
+    ST_DROP_INDEX,
     ST_CREATE_TABLE,
     ST_DROP_TABLE,
     ST_INSERT,
@@ -136,6 +157,8 @@ typedef struct Stmt {
     CreateTable *create;
     DropTable *drop;
     Insert *insert;
+    VecIndexDef *vindex;
+    DropIndex *drop_index;
 } Stmt;
 
 #endif

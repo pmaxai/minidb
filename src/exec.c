@@ -7,12 +7,47 @@
 #include "util.h"
 #include "vector.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* A vector index. Only the "flat" method exists so far: it keeps no data
+ * and searches stay exact scans. */
+typedef struct VecIndex {
+    char *name;
+    char *table;
+    int col;
+    bool l2;            /* metric: l2 (true) or cosine (false) */
+    const char *method; /* static name from vector_index_methods */
+} VecIndex;
+
+typedef struct MethodInfo {
+    const char *area;
+    const char *name;
+    const char *note;
+} MethodInfo;
+
+static const MethodInfo methods[] = {
+    {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
+    {"distance", "scalar_f64", "reference loop in 64-bit floats"},
+};
+
+static const char *default_method(const char *area) {
+    char env[64];
+    snprintf(env, sizeof env, "MINIDB_%s", area);
+    for (char *c = env; *c; c++) *c = (char)(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
+    const char *v = getenv(env);
+    if (v && *v) return v;
+    for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
+        if (strcmp(methods[i].area, area) == 0) return methods[i].name;
+    }
+    return "";
+}
 
 struct Db {
     char *path;      /* NULL for an in-memory database */
     Catalog catalog;
+    HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
 };
 
@@ -22,12 +57,22 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     Db *db = xcalloc(1, sizeof(Db));
     db->path = path ? xstrndup(path, strlen(path)) : NULL;
     catalog_init(&db->catalog);
+    hm_init(&db->vindexes, true);
     arena_init(&db->stmt_arena, 64 * 1024);
     return db;
 }
 
 void db_close(Db *db) {
     if (!db) return;
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        VecIndex *vi = he->value;
+        free(vi->name);
+        free(vi->table);
+        free(vi);
+    }
+    hm_free(&db->vindexes);
     catalog_free(&db->catalog);
     arena_free(&db->stmt_arena);
     free(db->path);
@@ -539,6 +584,24 @@ static bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     Table *t = NULL;
     if (s->from) {
         t = catalog_find(&db->catalog, s->from);
+        if (!t && ascii_casecmp_n(s->from, strlen(s->from), "minidb_methods", 14) == 0) {
+            Table *mt = table_new("minidb_methods");
+            table_add_column(mt, "area", "TEXT");
+            table_add_column(mt, "name", "TEXT");
+            table_add_column(mt, "is_default", "INTEGER");
+            table_add_column(mt, "note", "TEXT");
+            for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
+                const MethodInfo *m = &methods[i];
+                Value vals[4] = {v_text(m->area, (uint32_t)strlen(m->area)),
+                                 v_text(m->name, (uint32_t)strlen(m->name)),
+                                 v_int(strcmp(default_method(m->area), m->name) == 0),
+                                 v_text(m->note, (uint32_t)strlen(m->note))};
+                table_insert(mt, vals);
+            }
+            bool ok = exec_select_on(db, s, mt, out, err);
+            table_free(mt);
+            return ok;
+        }
         if (!t) return db_error(err, "no_such_table", s->from_off, "no such table: %s", s->from);
     }
     return exec_select_on(db, s, t, out, err);
@@ -647,6 +710,8 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
     return true;
 }
 
+static void drop_table_indexes(Db *db, const char *table);
+
 static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
     if (!catalog_find(&db->catalog, d->name)) {
         if (d->if_exists) {
@@ -655,6 +720,7 @@ static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
         }
         return db_error(err, "no_such_table", d->name_off, "no such table: %s", d->name);
     }
+    drop_table_indexes(db, d->name);
     catalog_drop(&db->catalog, d->name);
     out_changes(out, 0);
     return true;
@@ -725,6 +791,90 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     return true;
 }
 
+static bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
+    if (hm_get(&db->vindexes, d->name, strlen(d->name), NULL)) {
+        return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
+    }
+    Table *t = catalog_find(&db->catalog, d->table);
+    if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    int col = table_find_column(t, d->column);
+    if (col < 0) {
+        db_error(err, "no_such_column", d->column_off, "no such column: %s", d->column);
+        column_list_hint(err, t);
+        return false;
+    }
+    if (t->cols[col].vec_dims <= 0) {
+        db_error(err, "syntax_error", d->column_off, "column %s is not a VECTOR column", d->column);
+        db_error_hint(err, "vector indexes need a column declared as VECTOR(n)");
+        return false;
+    }
+    bool l2 = ascii_casecmp_n(d->metric, strlen(d->metric), "l2", 2) == 0;
+    bool cos = ascii_casecmp_n(d->metric, strlen(d->metric), "cosine", 6) == 0;
+    if (!l2 && !cos) {
+        db_error(err, "syntax_error", d->metric_off, "unknown metric: %s", d->metric);
+        db_error_hint(err, "expected METRIC cosine or METRIC l2");
+        return false;
+    }
+    const char *want = d->method ? d->method : default_method("vector_index");
+    const char *method = NULL;
+    for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
+        if (strcmp(methods[i].area, "vector_index") == 0 &&
+            ascii_casecmp_n(methods[i].name, strlen(methods[i].name), want, strlen(want)) == 0) {
+            method = methods[i].name;
+        }
+    }
+    if (!method) {
+        db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
+                 "no such vector_index method: %s", want);
+        db_error_hint(err, "methods for vector_index: flat");
+        return false;
+    }
+    VecIndex *vi = xcalloc(1, sizeof(VecIndex));
+    vi->name = xstrndup(d->name, strlen(d->name));
+    vi->table = xstrndup(t->name, strlen(t->name));
+    vi->col = col;
+    vi->l2 = l2;
+    vi->method = method;
+    hm_put(&db->vindexes, d->name, strlen(d->name), vi);
+    out_changes(out, 0);
+    return true;
+}
+
+static bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
+    void *v = NULL;
+    if (!hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
+        if (d->if_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        return db_error(err, "no_such_index", d->name_off, "no such index: %s", d->name);
+    }
+    VecIndex *vi = v;
+    free(vi->name);
+    free(vi->table);
+    free(vi);
+    out_changes(out, 0);
+    return true;
+}
+
+/* Drops the vector indexes of a table that is being dropped. */
+static void drop_table_indexes(Db *db, const char *table) {
+    for (;;) {
+        size_t it = 0;
+        const HmEntry *he;
+        VecIndex *hit = NULL;
+        while (hm_next(&db->vindexes, &it, &he)) {
+            VecIndex *vi = he->value;
+            if (ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) hit = vi;
+        }
+        if (!hit) return;
+        hm_remove(&db->vindexes, hit->name, strlen(hit->name), NULL);
+        free(hit->name);
+        free(hit->table);
+        free(hit);
+    }
+}
+
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     DbError err = {0};
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
@@ -735,6 +885,8 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
         case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
+        case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
+        case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
     }

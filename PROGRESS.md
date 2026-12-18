@@ -1,19 +1,26 @@
 # Progress
-Updated: 2026-12-18 18:18 CET
+Updated: 2026-12-18 18:20 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 329/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1654/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 50/307 | stage5 144/432 | stage6 63/288 | full run 1662/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 3 leftovers (see Next 1). Reflection done at commit 10; next one due
-after 10 more commits.
+Refactor first: exec.c is 901 lines (over the 800 limit). Move SELECT
+(binding, collector, grouping, read_vectors, minidb_methods) to select.c and
+vector index code to vindex.c; results must stay 1662/2432. Then stage 4.
+Stages 1–3 are done, so later sessions without a named focus may rotate
+(build → speed → …); this session (build) started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Stage 3 at 100%: CREATE VECTOR INDEX … METRIC … [USING] [WITH (…)],
+  DROP INDEX, method "flat" (exact scan, keeps no data), minidb_methods,
+  MINIDB_VECTOR_INDEX picks the default. Index is not used by the planner
+  yet (search is still a full scan + sort).
 - Reflection 1: tools/fuzz.sh (mutates public test SQL, runs minidb-check,
   saves problems to fuzz-crashes/): 5 min, 17469 runs × 40 statements,
   0 problems. Full checking run clean.
@@ -43,16 +50,18 @@ after 10 more commits.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 3 leftovers (6): CREATE/DROP VECTOR INDEX (first method: flat =
-   exact scan), minidb_methods virtual table. Then INSERT … SELECT.
-2. ORDER BY … LIMIT k: top-k heap instead of full sort (big win for search).
-2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
+1. Split exec.c into exec.c / select.c / vindex.c (see Current task).
+2. INSERT … SELECT (benchmarks load data with it from read_vectors()).
+3. Stage 4: source list in select.c → table aliases, joins (INNER/LEFT/
+   CROSS/USING/comma), subqueries (scalar, IN, EXISTS, FROM, correlated),
+   UNION/INTERSECT/EXCEPT, VALUES, WITH [RECURSIVE].
+4. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
+   ALTER TABLE, statement atomicity.
+5. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
+   `tests/bench.py` run into perf/results.csv.
+6. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
-3. exec.c is growing: move SELECT into select.c (scan → filter → group →
-   project → distinct → sort → limit) before adding joins (stage 4).
-4. exec.c is ~750 lines: move SELECT (binding, collector, grouping) into
-   select.c before stage 4 joins.
-5. Stage 3 design: vector column storage (see docs/ARCHITECTURE.md).
+7. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
 
 ## Parked (tried 3 times)
 

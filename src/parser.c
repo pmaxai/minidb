@@ -286,6 +286,34 @@ static Insert *parse_insert(Parser *p) {
     return ins;
 }
 
+/* CREATE VECTOR INDEX name ON t (col) METRIC m [USING method] [WITH (k = v, ...)] */
+static VecIndexDef *parse_vector_index(Parser *p) {
+    VecIndexDef *d = arena_alloc(p->a, sizeof(VecIndexDef));
+    if (!parse_name(p, &d->name, &d->name_off, "an index name")) return NULL;
+    if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
+    if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
+    if (!expect_op(p, "(")) return NULL;
+    if (!parse_name(p, &d->column, &d->column_off, "a column name")) return NULL;
+    if (!expect_op(p, ")")) return NULL;
+    if (!accept_kw(p, "METRIC")) return syntax_error(p, "METRIC");
+    if (!parse_name(p, &d->metric, &d->metric_off, "a metric (cosine or l2)")) return NULL;
+    if (accept_kw(p, "USING")) {
+        if (!parse_name(p, &d->method, &d->method_off, "a method name")) return NULL;
+    }
+    if (accept_kw(p, "WITH")) {
+        /* options are accepted here and interpreted by the method */
+        if (!expect_op(p, "(")) return NULL;
+        int depth = 1;
+        while (depth > 0 && p->tok.kind != TK_EOF) {
+            if (tok_is_op(&p->tok, "(")) depth++;
+            if (tok_is_op(&p->tok, ")")) depth--;
+            advance(p);
+        }
+        if (depth) return syntax_error(p, "')'");
+    }
+    return d;
+}
+
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     Parser p = {0};
     p.a = a;
@@ -301,11 +329,30 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->select = parse_select(&p);
         if (!st->select) return NULL;
     } else if (accept_kw(&p, "CREATE")) {
+        if (accept_kw(&p, "VECTOR")) {
+            if (!accept_kw(&p, "INDEX")) return syntax_error(&p, "INDEX");
+            st->kind = ST_CREATE_VECTOR_INDEX;
+            st->vindex = parse_vector_index(&p);
+            if (!st->vindex) return NULL;
+            goto done;
+        }
         if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(&p);
         if (!st->create) return NULL;
     } else if (accept_kw(&p, "DROP")) {
+        if (accept_kw(&p, "INDEX")) {
+            st->kind = ST_DROP_INDEX;
+            st->drop_index = arena_alloc(a, sizeof(DropIndex));
+            if (accept_kw(&p, "IF")) {
+                if (!accept_kw(&p, "EXISTS")) return syntax_error(&p, "EXISTS");
+                st->drop_index->if_exists = true;
+            }
+            if (!parse_name(&p, &st->drop_index->name, &st->drop_index->name_off, "an index name")) {
+                return NULL;
+            }
+            goto done;
+        }
         if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
         st->kind = ST_DROP_TABLE;
         st->drop = parse_drop_table(&p);
@@ -318,6 +365,7 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         syntax_error(&p, "a statement such as SELECT");
         return NULL;
     }
+done:
     while (accept_op(&p, ";")) {}
     if (p.tok.kind != TK_EOF) {
         syntax_error(&p, "end of statement");
