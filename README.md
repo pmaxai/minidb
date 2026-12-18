@@ -38,7 +38,7 @@ dimensions; history in `perf/results.csv`):
 | 200 texts of 100 words into a generated `embed()` column, minilm / potion | 7.8 s / 0.009 s |
 | start + first query / start + first `embed()` | 0.019 s / 0.077 s |
 | load 100,000 rows; 1,000 single-row inserts | 0.149 s; 0.105 s |
-| 5,000 lookups by primary key / by indexed column | 2.5 s (rowid search, measured after this run) / 9.1 s (no index access yet) |
+| 5,000 lookups by primary key / by indexed column | 0.014 s (rowid binary search, measured after the run above) / 9.1 s (no index access yet) |
 | joins of three tables | timeout (no index joins yet) |
 
 ## Build

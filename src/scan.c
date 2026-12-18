@@ -379,17 +379,22 @@ void scan_narrow(Scan *sc, const Expr *where) {
     const Table *t = sc->sl->src[0].t;
     int64_t key;
     if (t->rows.len < 64 || !rowid_term(where, t, sc->ctx, &key)) return;
-    for (size_t i = 1; i < t->rows.len; i++) {
-        if (t->rows.items[i - 1]->rowid >= t->rows.items[i]->rowid) return; /* not in order */
-    }
     size_t lo = 0, hi = t->rows.len;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
         if (t->rows.items[mid]->rowid < key) lo = mid + 1;
         else hi = mid;
     }
+    bool hit = lo < t->rows.len && t->rows.items[lo]->rowid == key;
+    /* a hit is the only row with that rowid even if the rows are not in
+     * order; a miss proves absence only if they are */
+    if (!hit) {
+        for (size_t i = 1; i < t->rows.len; i++) {
+            if (t->rows.items[i - 1]->rowid >= t->rows.items[i]->rowid) return; /* full scan */
+        }
+    }
     sc->next = lo;
-    sc->end = lo < t->rows.len && t->rows.items[lo]->rowid == key ? lo + 1 : lo;
+    sc->end = hit ? lo + 1 : lo;
     sc->narrowed = true;
 }
 
