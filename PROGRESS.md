@@ -30,8 +30,7 @@ Reflection 5 is due after 6 more commits (4 since reflection 4).
   text by its leading integer, '3.5e1' → 3) in substr(), round(), bit
   operators and the real path of %; substr(X'') = NULL; replace(x, '', z)
   returns text. 24000 random function calls match Python sqlite3
-  (scratch script: random literal args per function; worth adding to
-  tools/ as a function difftest). unittests/sql/int_args.sql.
+  (tools/funcdiff.py [SEED]). unittests/sql/int_args.sql.
 - round(x, n) as SQLite: 26 significant digits of the exact value,
   rounded half away from zero (round(41.55, 1) = 41.5, round(0.125, 2) =
   0.13); 6000 random values match Python sqlite3. `x IN tablename`.
