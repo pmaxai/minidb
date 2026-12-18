@@ -190,3 +190,34 @@ Older reflections from PROGRESS.md, newest first.
   rowid at commit. 99 single-row statements on 100k rows: 1.98 s → 0.25 s;
   file 7.3 MB → 3.7 MB. Random file-vs-memory check (150 seeds, checking
   build): 0 mismatches.
+
+## Reflection 5
+2026-12-18 22:02 UTC, reflection 5 (16 commits after reflection 4).
+- Deep checks: full checking run 2432/2432, 0 reports; fuzzer 480 s
+  (31015 runs × 40 statements, now with stage 7 snippets): 0 problems;
+  SQL regression files and unit tests pass in ASan. (A first fuzz run
+  died after 3 min because minidb-check was rebuilt under it.)
+- Biggest gains: the first benchmark run. It showed vec_exact at 1 s per
+  query because vector('…') was parsed for every row; caching constant
+  calls (5.19 → 0.076 s), AVX2 distances, top-k heap and dropping the
+  per-call aggregate check brought it to 0.027 s. Stage 7 went from
+  nothing to working embed() for both models, checked against numpy
+  references written in tools/. Waste: none notable; measuring with
+  `--only` per group keeps each check under a minute.
+- Recurring: none new. Visit-order SQLite behaviours remain the known
+  class (probe against Python sqlite3).
+- Design vs later stages: stage 8 needs window functions, FTS5 virtual
+  tables and a planner that recognises indexed searches inside CTEs;
+  the Collector/top-k path is the place for "ORDER BY rank LIMIT k".
+  The tokenizer interface (tokenizer.h) is ready for BPE/Unigram kinds.
+  pk_lookup (11 s) and join3 (timeout) show the missing planner: no
+  index or rowid access paths at all yet.
+- perf/results.csv has one full quick run (baseline); no trend yet.
+- Most informative idea next: a real vector index (IVF or HNSW) in an
+  exploration session; for build sessions, rowid/index lookups.
+- Plan for the next 10 iterations:
+  1. Rowid lookups (WHERE ipk = …) and equality lookups via CREATE INDEX.
+  2. Index nested-loop join on equality (join3), then GROUP BY speed.
+  3. Stage 9: minidb_schema, --describe (models, generated columns).
+  4. Stage 8: window functions row_number/rank/dense_rank.
+  5. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.

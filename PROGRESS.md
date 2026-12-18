@@ -91,32 +91,37 @@ none (stage 7 complete as far as SPEC goes; see Next).
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-18 22:02 UTC, reflection 5 (16 commits after reflection 4).
-- Deep checks: full checking run 2432/2432, 0 reports; fuzzer 480 s
-  (31015 runs × 40 statements, now with stage 7 snippets): 0 problems;
-  SQL regression files and unit tests pass in ASan. (A first fuzz run
-  died after 3 min because minidb-check was rebuilt under it.)
-- Biggest gains: the first benchmark run. It showed vec_exact at 1 s per
-  query because vector('…') was parsed for every row; caching constant
-  calls (5.19 → 0.076 s), AVX2 distances, top-k heap and dropping the
-  per-call aggregate check brought it to 0.027 s. Stage 7 went from
-  nothing to working embed() for both models, checked against numpy
-  references written in tools/. Waste: none notable; measuring with
-  `--only` per group keeps each check under a minute.
-- Recurring: none new. Visit-order SQLite behaviours remain the known
-  class (probe against Python sqlite3).
-- Design vs later stages: stage 8 needs window functions, FTS5 virtual
-  tables and a planner that recognises indexed searches inside CTEs;
-  the Collector/top-k path is the place for "ORDER BY rank LIMIT k".
-  The tokenizer interface (tokenizer.h) is ready for BPE/Unigram kinds.
-  pk_lookup (11 s) and join3 (timeout) show the missing planner: no
-  index or rowid access paths at all yet.
-- perf/results.csv has one full quick run (baseline); no trend yet.
-- Most informative idea next: a real vector index (IVF or HNSW) in an
-  exploration session; for build sessions, rowid/index lookups.
+2026-12-18 23:00 UTC, reflection 6 (10 commits after reflection 5).
+- Deep checks: full checking run 2432/2432 after every commit, 0 reports;
+  fuzzer 600 s with a new prelude (indexed 300/400-row tables + access
+  path queries, so index/join/range paths are reached): running
+  (result follows in the next commit).
+- Biggest gains: access paths. Rowid lookups (pk_lookup 9.4 → 0.014 s),
+  column indexes (index_lookup 16.6 → 0.04 s), index nested-loop joins
+  (join3 timeout → 0.02 s; group_by now measured), ranges + ORDER BY
+  early stop (range 0.59 → 0.04 s), constant text vector arguments
+  (19.6 → 0.12 s per 20 searches). Randomized probes against Python's
+  sqlite3 (in the run's scratch space; worth a tools/ script) caught the
+  composite-index tie order before commit. Waste: two embed matmul
+  experiments (loop interchange, AVX-512) without first checking that
+  one thread is already near the AVX2 FMA bound.
+- Recurring: order of ties and of rows after INSERT OR REPLACE (table
+  order ≠ rowid order) — only visible through group_concat.
+- Design vs later stages: access paths live in scan.c (one table),
+  access.c (join levels) and colindex.c (sorted positions, in memory,
+  rebuilt after open). The stage 8 hybrid query joins docs to CTE temp
+  tables without indexes: needs a hash join or temp index there, and the
+  planner must see the inner LIMIT queries as indexed searches.
+- perf/results.csv: embed_docs_minilm 7.8 → 9.6 s and load_rows 0.15 →
+  0.20 s between runs 30 min apart, but same-run A/B shows equal builds:
+  machine variance. Only compare within one run.
+- Most informative idea next: int8 weights with AVX-512 VNNI for BERT
+  (fewer, cheaper MACs) — the full embed_docs_minilm is over 60 s.
 - Plan for the next 10 iterations:
-  1. Rowid lookups (WHERE ipk = …) and equality lookups via CREATE INDEX.
-  2. Index nested-loop join on equality (join3), then GROUP BY speed.
-  3. Stage 9: minidb_schema, --describe (models, generated columns).
-  4. Stage 8: window functions row_number/rank/dense_rank.
-  5. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
+  1. embed: the rows of one INSERT on both cores (per-thread scratch, no
+     inner split), fast erf/exp → full embed_docs_minilm under 60 s.
+  2. Stage 9: minidb_schema, --describe.
+  3. Stage 8: window functions row_number/rank/dense_rank.
+  4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
+  5. Hybrid plan: hash join / temp index for CTE results; exploration
+     session (from 2026-12-19 16:51): vector index IVF/HNSW, int8 BERT.

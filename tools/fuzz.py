@@ -29,6 +29,31 @@ TOKENS = ["(", ")", "'", '"', ";", ",", "*", "NULL", "SELECT", "FROM", "WHERE",
           "minidb_models", "\u0130\u0301\u4e2d", "ORDER BY 1 LIMIT 3"]
 
 
+# Tables big enough for the access paths (column indexes need 64 rows,
+# join lookups 16; an index is built when wanted twice), created before
+# every batch, and query shapes that use them.
+PRELUDE = """CREATE TABLE fa (id INTEGER PRIMARY KEY, g INTEGER, v REAL, s TEXT, b);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300)
+INSERT INTO fa SELECT i * 2, i % 17, (i % 40) / 3.0, 'w' || (i % 23),
+  CASE i % 4 WHEN 0 THEN NULL WHEN 1 THEN i WHEN 2 THEN 'x' ELSE x'01' END FROM n;
+CREATE TABLE fb (id INTEGER PRIMARY KEY, aid INTEGER, t TEXT);
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400)
+INSERT INTO fb SELECT i, i % 150, 't' || (i % 9) FROM n;
+CREATE INDEX fa_g ON fa (g); CREATE INDEX fa_vs ON fa (v, s); CREATE INDEX fa_s ON fa (s);
+CREATE INDEX fa_b ON fa (b); CREATE INDEX fb_aid ON fb (aid);
+"""
+ACCESS = ["SELECT id FROM fa WHERE g = 5", "SELECT id, v FROM fa WHERE v > 3 ORDER BY v, id LIMIT 5",
+          "SELECT count(*), sum(g) FROM fa WHERE id BETWEEN 10 AND 90",
+          "SELECT fa.id, fb.id FROM fa JOIN fb ON fb.aid = fa.id WHERE fa.id < 100",
+          "SELECT fa.id FROM fb LEFT JOIN fa ON fa.id = fb.aid AND fa.g > 2",
+          "SELECT * FROM fa, fb WHERE fb.id = fa.g AND fa.s = 'w3'", "SELECT s FROM fa ORDER BY s LIMIT 3 OFFSET 2",
+          "SELECT b FROM fa WHERE b >= 'x' ORDER BY b", "SELECT id FROM fa WHERE 4.5 < v AND s = 'w1' ORDER BY v",
+          "SELECT fa.g, count(*) FROM fa JOIN fb ON fb.id = fa.id JOIN fa AS f2 ON f2.g = fb.aid GROUP BY fa.g",
+          "SELECT id FROM fa WHERE vec_distance_l2(vector('[1,2]'), '[1,2]') = 0 AND id = 4",
+          "DELETE FROM fa WHERE id % 7 = 0", "UPDATE fa SET g = g + 1 WHERE s = 'w2'",
+          "INSERT INTO fa (g, v, s) VALUES (5, 2.5, 'w3')", "INSERT OR REPLACE INTO fa (id, g) VALUES (8, 99)"]
+
+
 def load_statements():
     stmts = []
     for path in glob.glob(os.path.join(REPO, "tests", "stage*", "*.test")):
@@ -93,8 +118,14 @@ def main():
     end = time.time() + seconds
     runs = found = 0
     while time.time() < end:
-        batch = [mutate(rng, rng.choice(stmts)) for _ in range(40)]
-        sql = ";\n".join(batch) + ";\n"
+        batch = []
+        while len(batch) < 40:
+            if rng.random() < 0.5:
+                batch.append(mutate(rng, rng.choice(stmts)))
+            else:
+                q = rng.choice(ACCESS)
+                batch += [q, q] if rng.random() < 0.5 else [mutate(rng, q)]
+        sql = PRELUDE + ";\n".join(batch) + ";\n"
         problem = run_once(sql)
         runs += 1
         if problem:
