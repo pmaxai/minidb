@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:56 CET
+Updated: 2026-12-18 20:59 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -9,22 +9,22 @@ Experiment in progress: none
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 Storage timing (2026-12-18, same machine): 100k-row table create+fill
-0.25 s; reopen + count 13 ms; single-row autocommit INSERT into it ~18 ms
-each (whole tree rebuilt per commit).
+0.25 s; reopen + count 13 ms; single-row autocommit INSERT/UPDATE into it
+~2.3 ms each with change sets (was ~20 ms with full rebuild).
 
 ## Current task
-Stage 6 change sets (all stage-6 tests pass already; this is for speed):
-commit should write only changed rows, not rebuild the table's tree.
-Plan: Table gets a change set since the last commit (VEC of rowids
-inserted/replaced/deleted, or rebuild flag). Set it in exec.c insert /
-update / delete (exec.c ~180-370) and alter.c/index.c (→ rebuild).
-store.c write_table: if rebuild or changes > rows/8 → bulk rebuild (now);
-else bt_apply(old root, sorted changes: del for deleted rowids, rows looked
-up by rowid for the rest). Transaction copies (table_clone) start with an
-empty change set; ROLLBACK frees them anyway. Measure the 100k single-row
-INSERT case above before/after.
+None in progress. Next build step: item 1b of Next (hash index for UNIQUE
+keys and rowid lookups) or stage-7 groundwork; check `date` against the
+session switch (speed session from 2026-12-19 01:51).
 
 ## Done (latest 10, newest first)
+- Stage 6 change sets (store.c): per committed tree a snapshot of its
+  Row pointers (sorted by rowid, holding refs); commit diffs a dirty table
+  against it → insert/replace/delete changes, applied copy-on-write to the
+  old tree when ≤ n/4+16, else full rebuild. Tables are kept sorted by
+  rowid at commit. 99 single-row statements on 100k rows: 1.98 s → 0.25 s;
+  file 7.3 MB → 3.7 MB. Random file-vs-memory check (150 seeds, checking
+  build): 0 mismatches.
 - Stage 6 at 100% (117 -> 288): src/store.c wires pager/btree/codec in.
   Catalog record (rowid 1 of the catalog tree = pager root): tables
   (columns, decl types, NOT NULL, DEFAULT/CHECK texts, ipk, last_rowid,
@@ -73,9 +73,6 @@ INSERT case above before/after.
   = anchor UNION [ALL] step over the last round's rows, honours the CTE's
   LIMIT, stops with too_complex above 1M rows since the outer LIMIT
   cannot end it — rows are materialized, not streamed).
-- Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
-  left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
-  number or first-core name) for the combined rows.
 ## Next (at most 10)
 1. Stage 5 leftovers: UPDATE OR …, ALTER TABLE RENAME COLUMN / DROP
    COLUMN, partial (WHERE) and expression indexes.

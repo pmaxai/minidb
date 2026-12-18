@@ -107,6 +107,44 @@ static Table *dec_table(Dec *d, Arena *a) {
     return t;
 }
 
+/* ---- snapshots ----
+ * Per committed row tree, its rows sorted by rowid, each holding a
+ * reference (so a pointer seen again is the same, unchanged row). A commit
+ * diffs a dirty table against the snapshot of its root: rows that are not
+ * the same pointer are the changes. */
+struct Snap {
+    PageNo root;
+    Row **rows;
+    size_t n;
+    bool used;   /* during commit: a current table still refers to it */
+    bool handed; /* during commit: its refs moved to the table's new snapshot */
+};
+
+static void snap_add(Db *db, PageNo root, Row **rows, size_t n) {
+    struct Snap *s = xcalloc(1, sizeof *s);
+    s->root = root;
+    s->rows = xmalloc(sizeof(Row *) * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        s->rows[i] = rows[i];
+        rows[i]->refs++;
+    }
+    s->n = n;
+    vec_push(&db->snaps, s);
+}
+
+static void snap_free(struct Snap *s, bool unref) {
+    if (unref)
+        for (size_t i = 0; i < s->n; i++) row_unref(s->rows[i]);
+    free(s->rows);
+    free(s);
+}
+
+static struct Snap *snap_find(Db *db, PageNo root) {
+    for (size_t i = 0; i < db->snaps.len; i++)
+        if (db->snaps.items[i]->root == root) return db->snaps.items[i];
+    return NULL;
+}
+
 /* ---- loading ---- */
 
 typedef struct LoadCtx {
@@ -141,7 +179,6 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         Table *t = dec_table(&d, a);
         if (!t) return false;
         catalog_put(&db->catalog, t);
-        vec_push(&db->roots, t->root);
         if (!t->root) continue;
         Arena rowa;
         arena_init(&rowa, 16 * 1024);
@@ -150,6 +187,7 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         free(lc.vals);
         arena_free(&rowa);
         if (!ok) return false;
+        snap_add(db, t->root, t->rows.items, t->rows.len);
     }
     return d.ok && vindex_decode(db, &d, a);
 }
@@ -183,86 +221,185 @@ static int cmp_change(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
-/* Writes all rows of t into a new tree (first version: no change sets). */
-static bool write_table(Pager *p, const Table *t, PageNo *root) {
-    size_t n = t->rows.len;
-    *root = 0;
-    if (!n) return true;
-    BtChange *ch = xmalloc(sizeof(BtChange) * n);
-    size_t *offs = xmalloc(sizeof(size_t) * n);
+static int cmp_row(const void *x, const void *y) {
+    int64_t a = (*(Row *const *)x)->rowid, b = (*(Row *const *)y)->rowid;
+    return (a > b) - (a < b);
+}
+
+/* Keeps t's rows in rowid order (as a table scan in SQLite returns them). */
+static void sort_by_rowid(Table *t) {
+    for (size_t i = 1; i < t->rows.len; i++) {
+        if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
+            qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_row);
+            return;
+        }
+    }
+}
+
+typedef VEC(Row *) RowVec;
+typedef VEC(BtChange) ChangeVec;
+typedef VEC(size_t) OffVec;
+
+/* One table's part of a commit. */
+typedef struct TabPlan {
+    Table *t;
+    struct Snap *old;   /* snapshot of t->root (NULL: none / empty) */
+    PageNo root;        /* row tree in the new image */
+    bool keep_old;      /* old tree changed in place: do not free it */
+    RowVec added, dropped;
+} TabPlan;
+
+static void add_change(ChangeVec *cv, StrBuf *sb, OffVec *offs, const Table *t, const Row *r) {
+    vec_push(offs, sb->len);
+    for (int c = 0; c < t->ncols; c++) enc_value(sb, r->vals[c]);
+    BtChange ch = {r->rowid, false, NULL, (uint32_t)(sb->len - offs->items[offs->len - 1])};
+    vec_push(cv, ch);
+}
+
+/* Writes the changes of a dirty table: in place (copy-on-write) when few
+ * rows changed, else a new tree built from all rows. */
+static bool write_table(Pager *p, TabPlan *tp) {
+    Table *t = tp->t;
+    sort_by_rowid(t);
+    Row **o = tp->old ? tp->old->rows : NULL, **c = t->rows.items;
+    size_t on = tp->old ? tp->old->n : 0, cn = t->rows.len, i = 0, j = 0;
+    ChangeVec cv = {0};
+    OffVec offs = {0};
     StrBuf sb;
     sb_init(&sb);
-    for (size_t i = 0; i < n; i++) {
-        const Row *r = t->rows.items[i];
-        offs[i] = sb.len;
-        for (int c = 0; c < t->ncols; c++) enc_value(&sb, r->vals[c]);
-        ch[i].rowid = r->rowid;
-        ch[i].del = false;
-        ch[i].len = (uint32_t)(sb.len - offs[i]);
+    while (i < on || j < cn) {
+        if (j >= cn || (i < on && o[i]->rowid < c[j]->rowid)) {
+            BtChange ch = {o[i]->rowid, true, NULL, 0};
+            vec_push(&cv, ch);
+            vec_push(&offs, sb.len);
+            vec_push(&tp->dropped, o[i++]);
+        } else if (i >= on || c[j]->rowid < o[i]->rowid) {
+            add_change(&cv, &sb, &offs, t, c[j]);
+            vec_push(&tp->added, c[j++]);
+        } else {
+            if (o[i] != c[j]) {
+                add_change(&cv, &sb, &offs, t, c[j]);
+                vec_push(&tp->dropped, o[i]);
+                vec_push(&tp->added, c[j]);
+            }
+            i++;
+            j++;
+        }
     }
-    for (size_t i = 0; i < n; i++) ch[i].data = (const uint8_t *)sb.buf + offs[i];
-    qsort(ch, n, sizeof *ch, cmp_change);
-    bool ok = bt_apply(p, 0, ch, n, root);
-    free(ch);
-    free(offs);
+    bool ok = true;
+    tp->root = t->root;
+    if (cv.len == 0) {
+        /* nothing changed */
+    } else if (t->root && tp->old && cv.len <= cn / 4 + 16) {
+        for (size_t k = 0; k < cv.len; k++)
+            if (!cv.items[k].del) cv.items[k].data = (const uint8_t *)sb.buf + offs.items[k];
+        ok = bt_apply(p, t->root, cv.items, cv.len, &tp->root);
+        tp->keep_old = true;
+    } else {
+        /* rebuild: all rows, sorted by rowid */
+        cv.len = 0;
+        offs.len = 0;
+        sb_clear(&sb);
+        for (size_t k = 0; k < cn; k++) add_change(&cv, &sb, &offs, t, c[k]);
+        for (size_t k = 0; k < cv.len; k++) cv.items[k].data = (const uint8_t *)sb.buf + offs.items[k];
+        qsort(cv.items, cv.len, sizeof(BtChange), cmp_change);
+        ok = bt_apply(p, 0, cv.items, cv.len, &tp->root);
+    }
+    vec_free(&cv);
+    vec_free(&offs);
     sb_free(&sb);
     return ok;
 }
 
-static bool has_root(const PageNo *r, size_t n, PageNo x) {
+static bool in_plans(const TabPlan *tp, size_t n, PageNo root) {
     for (size_t i = 0; i < n; i++)
-        if (r[i] == x) return true;
+        if (tp[i].root == root || (tp[i].keep_old && tp[i].t->root == root)) return true;
     return false;
+}
+
+/* After a durable commit: tables take their new roots, snapshots follow. */
+static void commit_done(Db *db, TabPlan *tp, size_t k, PageNo cat) {
+    db->cat_root = cat;
+    for (size_t i = 0; i < db->snaps.len; i++) db->snaps.items[i]->used = db->snaps.items[i]->handed = false;
+    VEC(struct Snap *) next = {0};
+    for (size_t i = 0; i < k; i++) {
+        TabPlan *x = &tp[i];
+        if (x->old) x->old->used = true;
+        if (!x->t->dirty) {
+            if (x->old) vec_push(&next, x->old);
+            continue;
+        }
+        /* refs move from the old snapshot to the new one: only the rows
+         * that came or went change counts */
+        for (size_t r = 0; r < x->added.len; r++) x->added.items[r]->refs++;
+        for (size_t r = 0; r < x->dropped.len; r++) row_unref(x->dropped.items[r]);
+        if (x->root) {
+            struct Snap *s = xcalloc(1, sizeof *s);
+            s->root = x->root;
+            s->n = x->t->rows.len;
+            s->rows = xmalloc(sizeof(Row *) * (s->n + 1));
+            if (s->n) memcpy(s->rows, x->t->rows.items, sizeof(Row *) * s->n);
+            vec_push(&next, s);
+        }
+        if (x->old) x->old->handed = true;
+        x->t->root = x->root;
+        x->t->dirty = false;
+    }
+    for (size_t i = 0; i < db->snaps.len; i++) {
+        struct Snap *s = db->snaps.items[i];
+        if (s->handed) snap_free(s, false);
+        else if (!s->used) snap_free(s, true); /* table dropped */
+    }
+    vec_free(&db->snaps);
+    db->snaps.items = next.items;
+    db->snaps.len = next.len;
+    db->snaps.cap = next.cap;
+    db->dirty = false;
 }
 
 bool store_commit(Db *db, DbError *err) {
     if (!db->pager || !db->dirty) return true;
     Pager *p = db->pager;
-    size_t n = db->catalog.tables.len;
-    Table **tabs = xmalloc(sizeof(Table *) * (n + 1));
-    PageNo *roots = xmalloc(sizeof(PageNo) * (n + 1));
-    size_t k = 0, it = 0;
+    size_t n = db->catalog.tables.len, k = 0, it = 0;
+    TabPlan *tp = xcalloc(n + 1, sizeof(TabPlan));
     const HmEntry *he;
     bool ok = true;
-    while (ok && hm_next(&db->catalog.tables, &it, &he)) {
-        Table *t = he->value;
-        tabs[k] = t;
-        roots[k] = t->root;
-        if (t->dirty) ok = write_table(p, t, &roots[k]);
-        k++;
+    while (hm_next(&db->catalog.tables, &it, &he)) {
+        TabPlan *x = &tp[k++];
+        x->t = he->value;
+        x->old = x->t->root ? snap_find(db, x->t->root) : NULL;
+        x->root = x->t->root;
+        if (ok && x->t->dirty) ok = write_table(p, x);
     }
-    StrBuf sb;
-    sb_init(&sb);
     PageNo cat = 0;
     if (ok) {
-        for (size_t i = 0; i < db->roots.len && ok; i++) {
-            PageNo old = db->roots.items[i];
-            if (old && !has_root(roots, k, old)) ok = bt_free(p, old);
+        /* trees no current table uses any more (dropped or rebuilt) */
+        for (size_t i = 0; i < db->snaps.len && ok; i++) {
+            PageNo old = db->snaps.items[i]->root;
+            if (!in_plans(tp, k, old)) ok = bt_free(p, old);
         }
         if (ok && db->cat_root) ok = bt_free(p, db->cat_root);
+        StrBuf sb;
+        sb_init(&sb);
         enc_u32(&sb, CATALOG_FORMAT);
         enc_u32(&sb, (uint32_t)k);
-        for (size_t i = 0; i < k; i++) enc_table(&sb, tabs[i], roots[i]);
+        for (size_t i = 0; i < k; i++) enc_table(&sb, tp[i].t, tp[i].root);
         vindex_encode(db, &sb);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &ch, 1, &cat) && pager_commit(p, cat);
+        sb_free(&sb);
     }
-    sb_free(&sb);
     if (ok) {
-        db->cat_root = cat;
-        db->roots.len = 0;
-        for (size_t i = 0; i < k; i++) {
-            tabs[i]->root = roots[i];
-            tabs[i]->dirty = false;
-            vec_push(&db->roots, roots[i]);
-        }
-        db->dirty = false;
+        commit_done(db, tp, k, cat);
     } else {
         pager_rollback(p);
         db_error(err, "io_error", 0, "cannot write the database file");
     }
-    free(tabs);
-    free(roots);
+    for (size_t i = 0; i < k; i++) {
+        vec_free(&tp[i].added);
+        vec_free(&tp[i].dropped);
+    }
+    free(tp);
     return ok;
 }
 
@@ -271,5 +408,6 @@ void store_forget(Db *db) { db->dirty = false; }
 void store_close(Db *db) {
     if (db->pager) pager_close(db->pager);
     db->pager = NULL;
-    vec_free(&db->roots);
+    for (size_t i = 0; i < db->snaps.len; i++) snap_free(db->snaps.items[i], true);
+    vec_free(&db->snaps);
 }

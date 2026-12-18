@@ -85,3 +85,6 @@ Older reflections from PROGRESS.md, newest first.
   (SELECT …) AS x, correlated (Expr.depth; EvalCtx.parent/scope chain;
   binding marks Select.correlated). Uncorrelated results are cached per
   statement (Select.cache); correlated ones re-run (and re-bind) per row.
+- Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
+  left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
+  number or first-core name) for the combined rows.

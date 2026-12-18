@@ -36,7 +36,7 @@ struct Db {
     /* the file (store.c); pager NULL for an in-memory database */
     struct Pager *pager;
     uint32_t cat_root;            /* committed catalog tree */
-    VEC(uint32_t) roots;          /* committed row-tree roots */
+    VEC(struct Snap *) snaps;     /* committed row trees and their rows */
     bool dirty;                   /* changes since the last commit */
 };
 

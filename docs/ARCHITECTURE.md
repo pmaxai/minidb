@@ -74,8 +74,8 @@ the planner does not use indexes yet). `distance`: only `scalar_f64`
   keep a slot number. Search keeps a top-k heap; threads split the block.
 - **Storage (stage 6)**: see `docs/STORAGE.md` (4096-byte copy-on-write
   pages, two checksummed meta pages, B+trees keyed by rowid, tables loaded
-  into memory at open). Now: a dirty table's whole tree is rebuilt per
-  commit (Table.dirty, set by table_for_write); change sets come next.
+  into memory at open). Commit diffs a dirty table (Table.dirty, set by
+  table_for_write) against a snapshot of its committed Row pointers.
 - **Text models (stage 7)**: model = folder; tokenizer, network and pooling
   are separate parts chosen from the model's files (WordPiece now, BPE and
   SentencePiece later). Weights memory-mapped; loaded on first use. Unicode
