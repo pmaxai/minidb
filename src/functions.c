@@ -270,6 +270,44 @@ static bool fn_instr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
 }
 
 /* Rounds half away from zero. */
+/* round(x, n) for x >= 0 as SQLite does it: its printf("%!.*f") takes
+ * 26 significant decimal digits of the exact binary value and rounds
+ * them half away from zero (round(41.55, 1) = 41.5, since 41.55 is
+ * 41.5499999…; round(0.125, 2) = 0.13, an exact tie). */
+static double round_decimal(double x, int n) {
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.25e", x);
+    char dig[40];
+    int nd = 0;
+    const char *p = buf;
+    for (; *p && *p != 'e'; p++) {
+        if (*p >= '0' && *p <= '9' && nd < (int)sizeof dig - 2) dig[nd++] = *p;
+    }
+    int e10 = *p ? atoi(p + 1) : 0; /* x = d.ddd × 10^e10 */
+    int keep = e10 + 1 + n;         /* digits at or above 10^-n */
+    if (keep >= nd) return x;
+    if (keep < 0) return 0.0;
+    bool up = dig[keep] >= '5';
+    int i = keep - 1;
+    while (up && i >= 0) { /* add one at the last kept digit */
+        if (dig[i] == '9') {
+            dig[i--] = '0';
+        } else {
+            dig[i]++;
+            up = false;
+        }
+    }
+    char res[64];
+    if (up) { /* all nines: 0.999… → 1.000… */
+        snprintf(res, sizeof res, "0.1e%d", e10 + 2);
+    } else if (keep == 0) {
+        return 0.0;
+    } else {
+        snprintf(res, sizeof res, "0.%.*se%d", keep, dig, e10 + 1);
+    }
+    return strtod(res, NULL);
+}
+
 static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
     if (any_null(argc, argv)) {
@@ -289,19 +327,8 @@ static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
         *out = v_real(r);
         return true;
     }
-    char buf[64];
-    snprintf(buf, sizeof buf, "%.17g", r);
-    double v = strtod(buf, NULL);
-    double scale = pow(10.0, (double)n);
-    double x = fabs(v) * scale;
-    double fl = floor(x);
-    /* TODO: ties are decided on the binary value; SQLite decides them on
-     * its decimal digits (check round(2.675, 2) style cases). */
-    double res = fl + ((x - fl) >= 0.5 ? 1 : 0);
-    res /= scale;
-    char out_buf[64];
-    snprintf(out_buf, sizeof out_buf, "%.*f", (int)n, r < 0 ? -res : res);
-    *out = v_real(strtod(out_buf, NULL));
+    double v = round_decimal(fabs(r), (int)n);
+    *out = v_real(r < 0 ? -v : v);
     return true;
 }
 

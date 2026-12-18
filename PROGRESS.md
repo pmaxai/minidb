@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:01 CET
+Updated: 2026-12-18 22:04 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -23,9 +23,13 @@ still differ). Next: extend difftest (CTEs, NULL-heavy data, more
 functions, ALTER/constraints), fix what it finds; `x IN tablename`.
 Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
 SQLite visits in index order when WHERE uses an index, we in rowid order.
-Reflection 5 is due after 10 more commits (0 since reflection 4).
+Reflection 5 is due after 7 more commits (3 since reflection 4).
 
 ## Done (latest 10, newest first)
+- round(x, n) as SQLite: 26 significant digits of the exact value,
+  rounded half away from zero (round(41.55, 1) = 41.5, round(0.125, 2) =
+  0.13); 6000 random values match Python sqlite3. `x IN tablename`.
+  difftest: CTEs, simple CASE, LEFT JOIN + GROUP BY, more functions.
 - `WITH … INSERT/REPLACE/UPDATE/DELETE` (Stmt.ctes pushed on db->ctes
   for the statement); subqueries in INSERT … VALUES (rows all evaluated
   before any is stored, like SQLite). unittests/sql/with_dml.sql.
@@ -73,12 +77,6 @@ Reflection 5 is due after 10 more commits (0 since reflection 4).
 - Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
   4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
   the COW B+tree (src/btree.c), both unit-tested, not wired in yet.
-- Stage 6 BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION], COMMIT/END,
-  ROLLBACK in memory (src/txn.c): catalog map saved at BEGIN; a table is
-  copied before its first change (rows shared via Row.refs, schema deep
-  copied); vector indexes copied at BEGIN; input ending in a transaction
-  rolls it back. Also fixed: ADD COLUMN on a table with UNIQUE keys
-  clashed each row with itself.
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.
@@ -86,12 +84,8 @@ Reflection 5 is due after 10 more commits (0 since reflection 4).
    statement still scans the table once (O(rows)); a persistent hash
    index per key, shared with CREATE UNIQUE INDEX, would fix it; also
    rowid lookups for WHERE id = ….
-1c. `x IN tablename` (SQLite shorthand for IN (SELECT * FROM t)) is a
-   syntax error.
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
-3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
-   functions.c).
 4. Stage 6: commit writes the catalog record every time (fine while
    small); a commit that fails leaves tables dirty (retried next commit).
 

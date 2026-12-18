@@ -154,3 +154,9 @@ Older reflections from PROGRESS.md, newest first.
   DEFAULT only, no PK/UNIQUE, NOT NULL needs a default when rows exist,
   CHECK verified on existing rows, rows rebuilt) and RENAME TO (vector
   indexes follow). RENAME COLUMN / DROP COLUMN not done.
+- Stage 6 BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION], COMMIT/END,
+  ROLLBACK in memory (src/txn.c): catalog map saved at BEGIN; a table is
+  copied before its first change (rows shared via Row.refs, schema deep
+  copied); vector indexes copied at BEGIN; input ending in a transaction
+  rolls it back. Also fixed: ADD COLUMN on a table with UNIQUE keys
+  clashed each row with itself.
