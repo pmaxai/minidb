@@ -131,9 +131,16 @@ typedef struct Collector {
     VEC(SortRow) rows;
     HashMap seen;
     StrBuf key;
+    /* ORDER BY … LIMIT without DISTINCT: keep only the best k rows in a
+     * max-heap (worst on top), ties broken by arrival order (seq), which
+     * gives the same rows and order as a stable sort of all rows */
+    size_t k;              /* 0 = collect everything */
+    VEC(size_t) seqs;      /* parallel to rows when k > 0 */
+    size_t seq;
 } Collector;
 
-static void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx) {
+static void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                           int64_t limit, int64_t offset) {
     memset(c, 0, sizeof *c);
     c->s = s;
     c->rcs = rcs;
@@ -142,12 +149,69 @@ static void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, i
     c->ctx = ctx;
     hm_init(&c->seen, false);
     sb_init(&c->key);
+    if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
+        c->k = (size_t)(limit + offset);
+    }
 }
 
 static void collector_free(Collector *c) {
     vec_free(&c->rows);
+    vec_free(&c->seqs);
     hm_free(&c->seen);
     sb_free(&c->key);
+}
+
+/* Heap order: is row i worse than row j (later in the sorted output)? */
+static bool heap_worse(const Collector *c, const SortSpec *sp, size_t i, size_t j) {
+    int r = compare_keys(sp, c->rows.items[i].keys, c->rows.items[j].keys);
+    return r > 0 || (r == 0 && c->seqs.items[i] > c->seqs.items[j]);
+}
+
+static void heap_swap(Collector *c, size_t i, size_t j) {
+    SortRow t = c->rows.items[i];
+    c->rows.items[i] = c->rows.items[j];
+    c->rows.items[j] = t;
+    size_t q = c->seqs.items[i];
+    c->seqs.items[i] = c->seqs.items[j];
+    c->seqs.items[j] = q;
+}
+
+static void heap_down(Collector *c, const SortSpec *sp, size_t i, size_t n) {
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < n && heap_worse(c, sp, l, m)) m = l;
+        if (r < n && heap_worse(c, sp, r, m)) m = r;
+        if (m == i) return;
+        heap_swap(c, i, m);
+        i = m;
+    }
+}
+
+static void heap_add(Collector *c, SortRow sr) {
+    SortSpec sp = {c->s->order, c->s->norder};
+    size_t seq = c->seq++;
+    if (c->rows.len == c->k) {
+        /* full: the new row (latest seq) must beat the worst on top */
+        if (compare_keys(&sp, sr.keys, c->rows.items[0].keys) >= 0) return;
+        c->rows.items[0] = sr;
+        c->seqs.items[0] = seq;
+        heap_down(c, &sp, 0, c->rows.len);
+        return;
+    }
+    vec_push(&c->rows, sr);
+    vec_push(&c->seqs, seq);
+    for (size_t i = c->rows.len - 1; i > 0 && heap_worse(c, &sp, i, (i - 1) / 2); i = (i - 1) / 2) {
+        heap_swap(c, i, (i - 1) / 2);
+    }
+}
+
+/* Heap → sorted order: repeatedly move the worst row to the end. */
+static void heap_sort_out(Collector *c) {
+    SortSpec sp = {c->s->order, c->s->norder};
+    for (size_t n = c->rows.len; n > 1; n--) {
+        heap_swap(c, 0, n - 1);
+        heap_down(c, &sp, 0, n - 1);
+    }
 }
 
 /* Evaluates the result columns and sort keys for the current row. */
@@ -168,14 +232,14 @@ static bool collect_row(Collector *c) {
         if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
         else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
     }
-    vec_push(&c->rows, sr);
+    if (c->k) heap_add(c, sr);
+    else vec_push(&c->rows, sr);
     return true;
 }
 
 static bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
-    if (c->s->norder && c->rows.len > 1) {
-        sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
-    }
+    if (c->k) heap_sort_out(c);
+    else if (c->s->norder && c->rows.len > 1) sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
         if (!sink->row(sink, c->rows.items[i].vals)) return false;
@@ -196,7 +260,7 @@ static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
-    collector_init(&c, s, rcs, ncols, ref, ctx);
+    collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
@@ -334,7 +398,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         vec_push(&groups, ng);
     }
     Collector c;
-    collector_init(&c, s, rcs, ncols, ref, ctx);
+    collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     Value *agg_vals = arena_alloc(a, sizeof(Value) * (size_t)(nagg + 1));
     for (size_t g = 0; g < groups.len && ok; g++) {
         Group *gr = &groups.items[g];

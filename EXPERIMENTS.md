@@ -5,6 +5,8 @@
 | distance | scalar_f64 (distance.c) | kept | quick vec_exact 0.085 s (5 queries, 20k×384) | main |
 | distance | avx2_f64 (AVX2+FMA, f64 accumulators) | default (if CPU has AVX2) | quick vec_exact 0.062 s, vec_index_query 0.454 → 0.279 s | main |
 | vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
+| sort | top-k heap for ORDER BY … LIMIT (ties by arrival) | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
+| sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |
 | executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
@@ -20,7 +22,6 @@ Status is one of: default, kept, dropped, in progress.
 - Quantized scan (int8 or 1-bit sign codes + popcount) with exact re-ranking.
 - IVF (k-means clusters) and HNSW graph as vector_index methods.
 - Executor: tree-walking evaluator first; later bytecode VM or batch execution.
-- ORDER BY … LIMIT k: bounded top-k heap instead of sorting every row.
 - read_vectors(): stream straight into the target table's vector block
   instead of a temporary Table (copies every vector twice today).
 - Joins: nested loops today (wide row per combination); hash join on
