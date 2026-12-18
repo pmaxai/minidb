@@ -59,15 +59,110 @@ __attribute__((target("avx2,fma"))) static float dot_avx2(const float *a, const 
 
 static float (*dot)(const float *, const float *, int);
 
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static inline float hsum8(__m256 s) {
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    h = _mm_add_ss(h, _mm_shuffle_ps(h, h, 1));
+    return _mm_cvtss_f32(h);
+}
+
+/* 4 tokens × 2 outputs per block: each loaded chunk of X feeds two FMAs
+ * and each chunk of W four, instead of one FMA per two loads. in must be
+ * a multiple of 8 (checked by the caller). */
+__attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int T, int in, const float *W,
+                                                           const float *b, int out, float *Y) {
+    int t = 0;
+    for (; t + 4 <= T; t += 4) {
+        const float *x0 = X + (size_t)t * (size_t)in, *x1 = x0 + in, *x2 = x1 + in, *x3 = x2 + in;
+        int o = 0;
+        for (; o + 2 <= out; o += 2) {
+            const float *w0 = W + (size_t)o * (size_t)in, *w1 = w0 + in;
+            __m256 a00 = _mm256_setzero_ps(), a01 = a00, a10 = a00, a11 = a00, a20 = a00, a21 = a00, a30 = a00,
+                   a31 = a00;
+            for (int k = 0; k < in; k += 8) {
+                __m256 v0 = _mm256_loadu_ps(w0 + k), v1 = _mm256_loadu_ps(w1 + k);
+                __m256 x = _mm256_loadu_ps(x0 + k);
+                a00 = _mm256_fmadd_ps(x, v0, a00);
+                a01 = _mm256_fmadd_ps(x, v1, a01);
+                x = _mm256_loadu_ps(x1 + k);
+                a10 = _mm256_fmadd_ps(x, v0, a10);
+                a11 = _mm256_fmadd_ps(x, v1, a11);
+                x = _mm256_loadu_ps(x2 + k);
+                a20 = _mm256_fmadd_ps(x, v0, a20);
+                a21 = _mm256_fmadd_ps(x, v1, a21);
+                x = _mm256_loadu_ps(x3 + k);
+                a30 = _mm256_fmadd_ps(x, v0, a30);
+                a31 = _mm256_fmadd_ps(x, v1, a31);
+            }
+            float *y = Y + (size_t)t * (size_t)out + (size_t)o;
+            y[0] = b[o] + hsum8(a00);
+            y[1] = b[o + 1] + hsum8(a01);
+            y[out] = b[o] + hsum8(a10);
+            y[out + 1] = b[o + 1] + hsum8(a11);
+            y[2 * out] = b[o] + hsum8(a20);
+            y[2 * out + 1] = b[o + 1] + hsum8(a21);
+            y[3 * out] = b[o] + hsum8(a30);
+            y[3 * out + 1] = b[o + 1] + hsum8(a31);
+        }
+        for (; o < out; o++) {
+            for (int r = 0; r < 4; r++) {
+                Y[(size_t)(t + r) * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)(t + r) * (size_t)in, W + (size_t)o * (size_t)in, in);
+            }
+        }
+    }
+    for (; t < T; t++) {
+        for (int o = 0; o < out; o++) {
+            Y[(size_t)t * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)t * (size_t)in, W + (size_t)o * (size_t)in, in);
+        }
+    }
+}
+#endif
+
+static bool use_avx2;
+
+/* c += p * v over n floats (attention: context += weight × value). */
+static void axpy_scalar(float *restrict c, const float *restrict v, float p, int n) {
+    for (int d = 0; d < n; d++) c[d] += p * v[d];
+}
+
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static void axpy_avx2(float *restrict c, const float *restrict v, float p, int n) {
+    __m256 pp = _mm256_set1_ps(p);
+    int d = 0;
+    for (; d + 8 <= n; d += 8) _mm256_storeu_ps(c + d, _mm256_fmadd_ps(pp, _mm256_loadu_ps(v + d), _mm256_loadu_ps(c + d)));
+    for (; d < n; d++) c[d] += p * v[d];
+}
+#endif
+
+static void axpy(float *restrict c, const float *restrict v, float p, int n) {
+#ifdef HAVE_X86
+    if (use_avx2) {
+        axpy_avx2(c, v, p, n);
+        return;
+    }
+#endif
+    axpy_scalar(c, v, p, n);
+}
+
 static void pick_dot(void) {
     dot = dot_scalar;
 #ifdef HAVE_X86
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) dot = dot_avx2;
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
+        dot = dot_avx2;
+        use_avx2 = true;
+    }
 #endif
 }
 
 /* Y[t][o] = b[o] + X[t]·W[o]  (W is out × in, as in a PyTorch Linear). */
 static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
+#ifdef HAVE_X86
+    if (use_avx2 && in % 8 == 0) {
+        linear_avx2(X, T, in, W, b, out, Y);
+        return;
+    }
+#endif
     for (int o = 0; o < out; o++) {
         const float *w = W + (size_t)o * (size_t)in;
         for (int t = 0; t < T; t++) Y[(size_t)t * (size_t)out + (size_t)o] = b[o] + dot(X + (size_t)t * (size_t)in, w, in);
@@ -193,11 +288,8 @@ static void attention(const Bert *m, const BertLayer *L, const float *X, int T, 
             }
             float *c = ctx + (size_t)i * (size_t)H + (size_t)h * (size_t)dh;
             memset(c, 0, sizeof(float) * (size_t)dh);
-            for (int j = 0; j < T; j++) {
-                const float *v = V + (size_t)j * (size_t)H + (size_t)h * (size_t)dh;
-                float p = scores[j] / sum;
-                for (int d = 0; d < dh; d++) c[d] += p * v[d];
-            }
+            float inv = 1.0f / sum;
+            for (int j = 0; j < T; j++) axpy(c, V + (size_t)j * (size_t)H + (size_t)h * (size_t)dh, scores[j] * inv, dh);
         }
     }
 }

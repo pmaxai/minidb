@@ -7,6 +7,8 @@
 | vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival) | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |
+| embed | bert_f32 (one text at a time, AVX2 4×2-blocked matmul, f32) | default | quick embed_docs_minilm 18.4 → 13.9 s (200 texts), embed_query 7 ms | main |
+| embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
@@ -14,6 +16,9 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- embed (BERT): AVX-512 matmul (the bench CPU has it), 2 threads per text
+  (split outputs), batching several texts of one INSERT, a fast erff/expf,
+  int8 weights; skip the f32 copy of F32 weights (use the mmap directly).
 - Vectors stored in one contiguous, 64-byte aligned block per table column
   (struct-of-arrays), separate from row storage, memory-mapped from the file.
 - Distance: let the compiler vectorize first (-fopt-info-vec), then AVX2/FMA
