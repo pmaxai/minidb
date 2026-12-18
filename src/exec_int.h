@@ -5,7 +5,8 @@
  * Ownership: Db owns the catalog, the vector indexes (VecIndex, malloc'd,
  * freed by vindex_free_all) and the statement arena. Everything built
  * while running one statement lives in db->stmt_arena unless it is stored
- * in a table. */
+ * in a table; temporary tables (table functions, system tables) go to
+ * db->temps and are freed by db_execute when the statement ends. */
 #ifndef MINIDB_EXEC_INT_H
 #define MINIDB_EXEC_INT_H
 
@@ -25,6 +26,8 @@ struct Db {
     Catalog catalog;
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
+    VEC(Table *) temps; /* temporary tables of the running statement,
+                           freed when it ends (rows may point into them) */
 };
 
 /* ---- bind.c ---- */
@@ -41,6 +44,20 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 void column_list_hint(DbError *err, const Table *t);
 
 /* ---- select.c ---- */
+/* Receives the result of a SELECT: begin once (column count and names),
+ * then row per result row. vals are valid until the statement ends (they
+ * live in the statement arena or in table rows). Returning false stops the
+ * query; the callback must have set err. */
+typedef struct RowSink RowSink;
+struct RowSink {
+    bool (*begin)(RowSink *k, int ncols, const char *const *names);
+    bool (*row)(RowSink *k, const Value *vals);
+    void *ud;
+    DbError *err;
+};
+
+bool run_select(Db *db, Select *s, RowSink *sink, DbError *err);
+/* SELECT as a statement: rows go to out. */
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 
 /* ---- tablefunc.c ---- */

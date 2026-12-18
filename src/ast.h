@@ -120,6 +120,8 @@ typedef struct Insert {
     Expr ***rows;          /* rows[i][j] */
     int nrows;
     int row_len;           /* values per row (checked equal for all rows) */
+    struct Select *select; /* INSERT … SELECT (rows == NULL then) */
+    uint32_t select_off;
 } Insert;
 
 typedef struct VecIndexDef {

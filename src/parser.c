@@ -251,7 +251,13 @@ static Insert *parse_insert(Parser *p) {
         vec_free(&offs);
         if (failed(p)) return NULL;
     }
-    if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES");
+    if (tok_is_kw(&p->tok, "SELECT")) {
+        ins->select_off = p->tok.off;
+        advance(p);
+        ins->select = parse_select(p);
+        return ins->select ? ins : NULL;
+    }
+    if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES or SELECT");
     VEC(Expr **) rows = {0};
     for (;;) {
         uint32_t row_off = p->tok.off;

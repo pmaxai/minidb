@@ -173,7 +173,7 @@ static bool collect_row(Collector *c) {
     return true;
 }
 
-static void collector_finish(Collector *c, int64_t limit, int64_t offset, Output *out) {
+static bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
     if (c->s->norder && c->rows.len > 1) {
         SortSpec sp = {c->s->order, c->s->norder};
         SortRow *tmp = xmalloc(sizeof(SortRow) * c->rows.len);
@@ -182,10 +182,10 @@ static void collector_finish(Collector *c, int64_t limit, int64_t offset, Output
     }
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
-        out_row(out, c->rows.items[i].vals);
+        if (!sink->row(sink, c->rows.items[i].vals)) return false;
         if (limit > 0 && ++produced >= limit) break;
     }
-    out_end_rows(out);
+    return true;
 }
 
 static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
@@ -204,7 +204,7 @@ static void set_row(EvalCtx *ctx, Table *t, size_t r) {
 }
 
 static bool select_buffered(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                            int64_t limit, int64_t offset, Output *out) {
+                            int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx);
     bool ok = true;
@@ -215,7 +215,7 @@ static bool select_buffered(Select *s, Table *t, ResultCol *rcs, int ncols, int 
         ok = where_ok(ctx, s->where, &keep);
         if (ok && keep) ok = collect_row(&c);
     }
-    if (ok) collector_finish(&c, limit, offset, out);
+    if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     return ok;
 }
@@ -254,7 +254,7 @@ typedef struct Group {
 } Group;
 
 static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                           int64_t limit, int64_t offset, Output *out) {
+                           int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
     DbError *err = ctx->err;
     ExprList calls = {0};
@@ -339,7 +339,7 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
         if (ok && keep) ok = collect_row(&c);
         ctx->agg_vals = NULL;
     }
-    if (ok) collector_finish(&c, limit, offset, out);
+    if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     for (size_t g = 0; g < groups.len; g++) {
         for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
@@ -356,9 +356,9 @@ static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
-static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *err);
+static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err);
 
-bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
+bool run_select(Db *db, Select *s, RowSink *sink, DbError *err) {
     Table *t = NULL, *tmp = NULL;
     if (s->from && s->from_func) {
         EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
@@ -371,12 +371,28 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
         }
         if (!t) return db_error(err, "no_such_table", s->from_off, "no such table: %s", s->from);
     }
-    bool ok = exec_select_on(db, s, t, out, err);
-    if (tmp) table_free(tmp);
-    return ok;
+    if (tmp) vec_push(&db->temps, tmp);
+    return select_on(db, s, t, sink, err);
 }
 
-static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *err) {
+static bool out_sink_begin(RowSink *k, int ncols, const char *const *names) {
+    out_begin_rows(k->ud, ncols, names);
+    return true;
+}
+
+static bool out_sink_row(RowSink *k, const Value *vals) {
+    out_row(k->ud, vals);
+    return true;
+}
+
+bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
+    RowSink sink = {out_sink_begin, out_sink_row, out, err};
+    if (!run_select(db, s, &sink, err)) return false;
+    out_end_rows(out);
+    return true;
+}
+
+static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = {.arena = a, .err = err};
     /* expand * into one expression per column */
@@ -419,7 +435,7 @@ static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *er
     const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     Value *row = arena_alloc(a, sizeof(Value) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i], t);
-    out_begin_rows(out, ncols, names);
+    if (!sink->begin(sink, ncols, names)) return false;
 
     size_t nsrc = t ? t->rows.len : 1;
     bool grouped = s->ngroup > 0 || s->having;
@@ -428,8 +444,8 @@ static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *er
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, t, rcs, ncols, ref, err)) return false;
-        if (grouped) return select_grouped(s, t, rcs, ncols, ref, &ctx, limit, offset, out);
-        return select_buffered(s, t, rcs, ncols, ref, &ctx, limit, offset, out);
+        if (grouped) return select_grouped(s, t, rcs, ncols, ref, &ctx, limit, offset, sink);
+        return select_buffered(s, t, rcs, ncols, ref, &ctx, limit, offset, sink);
     }
     int64_t produced = 0;
     for (size_t r = 0; r < nsrc && limit != 0; r++) {
@@ -449,10 +465,9 @@ static bool exec_select_on(Db *db, Select *s, Table *t, Output *out, DbError *er
         for (int i = 0; i < ncols; i++) {
             if (!eval_expr(&ctx, rcs[i].e, &row[i])) return false;
         }
-        out_row(out, row);
+        if (!sink->row(sink, row)) return false;
         produced++;
         if (limit > 0 && produced >= limit) break;
     }
-    out_end_rows(out);
     return true;
 }

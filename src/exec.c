@@ -21,6 +21,7 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
 void db_close(Db *db) {
     if (!db) return;
     vindex_free_all(db);
+    vec_free(&db->temps);
     catalog_free(&db->catalog);
     arena_free(&db->stmt_arena);
     free(db->path);
@@ -80,6 +81,66 @@ static bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, D
     return true;
 }
 
+/* Rows to insert, built completely before any is stored, so a failing
+ * row stores nothing. */
+typedef struct InsertBuf {
+    Arena *a;
+    Table *t;
+    const Insert *ins;
+    const int *target; /* value i goes to column target[i] */
+    int ntarget;
+    uint32_t off;      /* error position */
+    VEC(Value *) rows;
+} InsertBuf;
+
+static bool count_error(InsertBuf *b, int nvals, DbError *err) {
+    if (b->ins->cols) {
+        return db_error(err, "syntax_error", b->off, "%d values for %d columns", nvals, b->ntarget);
+    }
+    return db_error(err, "syntax_error", b->off, "table %s has %d columns but %d values were supplied",
+                    b->t->name, b->t->ncols, nvals);
+}
+
+static bool insert_sink_begin(RowSink *k, int ncols, const char *const *names) {
+    (void)names;
+    InsertBuf *b = k->ud;
+    if (ncols != b->ntarget) return count_error(b, ncols, k->err);
+    return true;
+}
+
+static bool insert_sink_row(RowSink *k, const Value *src) {
+    InsertBuf *b = k->ud;
+    Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
+    for (int i = 0; i < b->ntarget; i++) {
+        if (!convert_for_column(b->a, &b->t->cols[b->target[i]], src[i], &vals[b->target[i]], k->err,
+                                b->off)) {
+            return false;
+        }
+    }
+    vec_push(&b->rows, vals);
+    return true;
+}
+
+static bool insert_values(InsertBuf *b, DbError *err) {
+    const Insert *ins = b->ins;
+    if (ins->row_len != b->ntarget) return count_error(b, ins->row_len, err);
+    EvalCtx ctx = {.arena = b->a, .err = err};
+    for (int r = 0; r < ins->nrows; r++) {
+        Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
+        for (int i = 0; i < b->ntarget; i++) {
+            Expr *e = ins->rows[r][i];
+            Value v;
+            if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
+            if (!convert_for_column(b->a, &b->t->cols[b->target[i]], v, &vals[b->target[i]], err,
+                                    e->off)) {
+                return false;
+            }
+        }
+        vec_push(&b->rows, vals);
+    }
+    return true;
+}
+
 static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
@@ -100,32 +161,21 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             return false;
         }
     }
-    if (ins->row_len != ntarget) {
-        if (ins->cols) {
-            return db_error(err, "syntax_error", st->off, "%d values for %d columns", ins->row_len,
-                            ntarget);
-        }
-        return db_error(err, "syntax_error", st->off, "table %s has %d columns but %d values were supplied",
-                        t->name, t->ncols, ins->row_len);
+    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .ntarget = ntarget, .off = st->off};
+    bool ok;
+    if (ins->select) {
+        b.off = ins->select_off;
+        RowSink sink = {insert_sink_begin, insert_sink_row, &b, err};
+        ok = run_select(db, ins->select, &sink, err);
+    } else {
+        ok = insert_values(&b, err);
     }
-    /* Evaluate every row first, so a failing row stores nothing. */
-    EvalCtx ctx = {.arena = a, .err = err};
-    Value **rows = arena_alloc(a, sizeof(Value *) * (size_t)(ins->nrows + 1));
-    for (int r = 0; r < ins->nrows; r++) {
-        Value *vals = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1));
-        for (int i = 0; i < ntarget; i++) {
-            Expr *e = ins->rows[r][i];
-            Value v;
-            if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
-            if (!convert_for_column(a, &t->cols[target[i]], v, &vals[target[i]], err, e->off)) {
-                return false;
-            }
-        }
-        rows[r] = vals;
+    if (ok) {
+        for (size_t r = 0; r < b.rows.len; r++) table_insert(t, b.rows.items[r]);
+        out_changes(out, (long long)b.rows.len);
     }
-    for (int r = 0; r < ins->nrows; r++) table_insert(t, rows[r]);
-    out_changes(out, ins->nrows);
-    return true;
+    vec_free(&b.rows);
+    return ok;
 }
 
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
@@ -150,5 +200,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         text_position(text, off, line, col, &l, &c);
         out_error(out, &err, l, c);
     }
+    for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
+    db->temps.len = 0;
     arena_reset(&db->stmt_arena);
 }
