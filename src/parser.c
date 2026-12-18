@@ -1,0 +1,427 @@
+#include "parser.h"
+#include "lexer.h"
+#include "util.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct Parser {
+    Arena *a;
+    Lexer lx;
+    Token tok;      /* current token */
+    Token prev;     /* last consumed token */
+    DbError *err;
+    int depth;
+} Parser;
+
+static void advance(Parser *p) {
+    p->prev = p->tok;
+    p->tok = lexer_next(&p->lx);
+}
+
+static bool failed(Parser *p) { return p->err->set; }
+
+static void describe_tok(const Token *t, char *buf, size_t n) {
+    if (t->kind == TK_EOF) {
+        snprintf(buf, n, "end of input");
+    } else {
+        int len = t->n > 40 ? 40 : (int)t->n;
+        snprintf(buf, n, "'%.*s'", len, t->p);
+    }
+}
+
+static void *syntax_error(Parser *p, const char *expected) {
+    char found[64];
+    describe_tok(&p->tok, found, sizeof found);
+    if (p->tok.kind == TK_ERROR) {
+        db_error(p->err, "syntax_error", p->tok.off, "unrecognized token: %s", found);
+    } else {
+        db_error(p->err, "syntax_error", p->tok.off, "near %s: syntax error", found);
+    }
+    db_error_hint(p->err, "expected %s, found %s", expected, found);
+    return NULL;
+}
+
+static bool accept_kw(Parser *p, const char *kw) {
+    if (tok_is_kw(&p->tok, kw)) {
+        advance(p);
+        return true;
+    }
+    return false;
+}
+
+static bool accept_op(Parser *p, const char *op) {
+    if (tok_is_op(&p->tok, op)) {
+        advance(p);
+        return true;
+    }
+    return false;
+}
+
+static bool expect_op(Parser *p, const char *op) {
+    if (accept_op(p, op)) return true;
+    char want[16];
+    snprintf(want, sizeof want, "'%s'", op);
+    syntax_error(p, want);
+    return false;
+}
+
+static Expr *new_expr(Parser *p, ExprKind k, uint32_t off) {
+    Expr *e = arena_alloc(p->a, sizeof(Expr));
+    e->kind = k;
+    e->off = off;
+    return e;
+}
+
+/* Name from an identifier token, with quotes removed and "" unescaped. */
+static const char *tok_name(Parser *p, const Token *t) {
+    if (t->kind != TK_QIDENT) return arena_strndup(p->a, t->p, t->n);
+    char q = t->p[0] == '[' ? ']' : t->p[0];
+    char *out = arena_alloc_raw(p->a, t->n);
+    size_t o = 0;
+    for (size_t i = 1; i + 1 < t->n; i++) {
+        out[o++] = t->p[i];
+        if (t->p[i] == q && q != ']' && i + 2 < t->n && t->p[i + 1] == q) i++;
+    }
+    out[o] = 0;
+    return out;
+}
+
+static Value string_literal(Parser *p, const Token *t) {
+    char *out = arena_alloc_raw(p->a, t->n);
+    size_t o = 0;
+    for (size_t i = 1; i + 1 < t->n; i++) {
+        out[o++] = t->p[i];
+        if (t->p[i] == '\'') i++;
+    }
+    out[o] = 0;
+    return v_text(out, (uint32_t)o);
+}
+
+static int hexval(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool blob_literal(Parser *p, const Token *t, Value *out) {
+    /* X'....' : hex digits between the quotes */
+    size_t nhex = t->n - 3;
+    const char *h = t->p + 2;
+    if (nhex % 2) return false;
+    char *b = arena_alloc_raw(p->a, nhex / 2 + 1);
+    for (size_t i = 0; i < nhex; i += 2) {
+        int hi = hexval(h[i]), lo = hexval(h[i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        b[i / 2] = (char)(hi << 4 | lo);
+    }
+    *out = v_blob(b, (uint32_t)(nhex / 2));
+    return true;
+}
+
+static bool integer_literal(const Token *t, Value *out) {
+    if (t->n > 2 && t->p[0] == '0' && (t->p[1] == 'x' || t->p[1] == 'X')) {
+        if (t->n - 2 > 16) return false;
+        uint64_t v = 0;
+        for (size_t i = 2; i < t->n; i++) v = v << 4 | (uint64_t)hexval(t->p[i]);
+        *out = v_int((int64_t)v);
+        return true;
+    }
+    *out = text_to_number(t->p, t->n, NULL);
+    return true;
+}
+
+static Expr *parse_expr(Parser *p, int min_prec);
+
+static Expr *parse_function(Parser *p, const Token *name_tok) {
+    Expr *e = new_expr(p, EX_FUNC, name_tok->off);
+    e->name = tok_name(p, name_tok);
+    advance(p); /* ( */
+    VEC(Expr *) args = {0};
+    if (accept_op(p, "*")) {
+        e->star_arg = true;
+    } else if (!tok_is_op(&p->tok, ")")) {
+        if (accept_kw(p, "DISTINCT")) e->distinct = true;
+        for (;;) {
+            Expr *arg = parse_expr(p, 0);
+            if (!arg) break;
+            vec_push(&args, arg);
+            if (!accept_op(p, ",")) break;
+        }
+    }
+    if (!failed(p)) expect_op(p, ")");
+    if (failed(p)) {
+        vec_free(&args);
+        return NULL;
+    }
+    e->nargs = (int)args.len;
+    e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+    if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
+    vec_free(&args);
+    e->end = p->prev.off + p->prev.n;
+    return e;
+}
+
+static Expr *parse_primary(Parser *p) {
+    Token t = p->tok;
+    Expr *e;
+    switch (t.kind) {
+    case TK_INTEGER:
+    case TK_FLOAT:
+        e = new_expr(p, EX_LITERAL, t.off);
+        if (t.kind == TK_FLOAT) {
+            e->lit = text_to_number(t.p, t.n, NULL);
+            if (e->lit.type == VT_INT) e->lit = v_real((double)e->lit.u.i);
+        } else if (!integer_literal(&t, &e->lit)) {
+            db_error(p->err, "syntax_error", t.off, "hex literal too big: %.*s", (int)t.n, t.p);
+            return NULL;
+        }
+        advance(p);
+        return e;
+    case TK_STRING:
+        e = new_expr(p, EX_LITERAL, t.off);
+        e->lit = string_literal(p, &t);
+        advance(p);
+        return e;
+    case TK_BLOB:
+        e = new_expr(p, EX_LITERAL, t.off);
+        if (!blob_literal(p, &t, &e->lit)) {
+            db_error(p->err, "syntax_error", t.off, "malformed blob literal: %.*s", (int)t.n, t.p);
+            return NULL;
+        }
+        advance(p);
+        return e;
+    case TK_IDENT:
+        if (tok_is_kw(&t, "NULL") || tok_is_kw(&t, "TRUE") || tok_is_kw(&t, "FALSE")) {
+            e = new_expr(p, EX_LITERAL, t.off);
+            if (tok_is_kw(&t, "TRUE")) e->lit = v_int(1);
+            else if (tok_is_kw(&t, "FALSE")) e->lit = v_int(0);
+            else e->lit = v_null();
+            advance(p);
+            return e;
+        }
+        /* fall through */
+    case TK_QIDENT: {
+        advance(p);
+        if (tok_is_op(&p->tok, "(") && t.kind == TK_IDENT) {
+            p->prev = t;
+            return parse_function(p, &t);
+        }
+        e = new_expr(p, EX_COLUMN, t.off);
+        e->name = tok_name(p, &t);
+        if (accept_op(p, ".")) {
+            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) {
+                return syntax_error(p, "a column name");
+            }
+            e->table = e->name;
+            e->name = tok_name(p, &p->tok);
+            advance(p);
+        }
+        return e;
+    }
+    case TK_OP:
+        if (tok_is_op(&t, "(")) {
+            advance(p);
+            e = parse_expr(p, 0);
+            if (!e || !expect_op(p, ")")) return NULL;
+            return e;
+        }
+        break;
+    default: break;
+    }
+    return syntax_error(p, "an expression");
+}
+
+typedef struct BinOp {
+    const char *text;
+    bool kw;
+    OpKind op;
+    int prec;
+} BinOp;
+
+static const BinOp binops[] = {
+    {"OR", true, OP_OR, 1},      {"AND", true, OP_AND, 2},
+    {"=", false, OP_EQ, 4},      {"==", false, OP_EQ, 4},
+    {"!=", false, OP_NE, 4},     {"<>", false, OP_NE, 4},
+    {"<", false, OP_LT, 5},      {"<=", false, OP_LE, 5},
+    {">", false, OP_GT, 5},      {">=", false, OP_GE, 5},
+    {"&", false, OP_BITAND, 6},  {"|", false, OP_BITOR, 6},
+    {"<<", false, OP_SHL, 6},    {">>", false, OP_SHR, 6},
+    {"+", false, OP_ADD, 7},     {"-", false, OP_SUB, 7},
+    {"*", false, OP_MUL, 8},     {"/", false, OP_DIV, 8},
+    {"%", false, OP_MOD, 8},     {"||", false, OP_CONCAT, 9},
+};
+
+#define PREC_NOT 3
+#define PREC_EQ 4
+#define PREC_UNARY 11
+
+static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
+    Expr *e = new_expr(p, EX_BINARY, l->off);
+    e->op = op;
+    e->a = l;
+    e->b = r;
+    e->end = r->end;
+    return e;
+}
+
+static Expr *parse_prefix(Parser *p) {
+    Token t = p->tok;
+    OpKind op = OP_NONE;
+    int prec = PREC_UNARY;
+    if (tok_is_kw(&t, "NOT")) {
+        op = OP_NOT;
+        prec = PREC_NOT;
+    } else if (tok_is_op(&t, "-")) {
+        op = OP_NEG;
+    } else if (tok_is_op(&t, "+")) {
+        op = OP_POS;
+    } else if (tok_is_op(&t, "~")) {
+        op = OP_BITNOT;
+    }
+    if (op == OP_NONE) {
+        Expr *e = parse_primary(p);
+        if (e && !e->end) e->end = p->prev.off + p->prev.n;
+        return e;
+    }
+    advance(p);
+    Expr *a = parse_expr(p, prec);
+    if (!a) return NULL;
+    /* -9223372036854775808 is the smallest integer, not a real */
+    if (op == OP_NEG && a->kind == EX_LITERAL && a->lit.type == VT_REAL &&
+        a->lit.u.r == 9223372036854775808.0 && p->prev.kind == TK_INTEGER) {
+        a->lit = v_int(INT64_MIN);
+        a->off = t.off;
+        return a;
+    }
+    Expr *e = new_expr(p, EX_UNARY, t.off);
+    e->op = op;
+    e->a = a;
+    e->end = a->end;
+    return e;
+}
+
+static Expr *parse_expr(Parser *p, int min_prec) {
+    if (++p->depth > PARSER_MAX_DEPTH) {
+        db_error(p->err, "too_complex", p->tok.off, "expression nested too deeply");
+        db_error_hint(p->err, "the limit is %d nested expressions; split the query", PARSER_MAX_DEPTH);
+        p->depth--;
+        return NULL;
+    }
+    Expr *left = parse_prefix(p);
+    while (left && !failed(p)) {
+        /* IS [NOT], ISNULL, NOTNULL, NOT NULL at equality level */
+        if (min_prec <= PREC_EQ && tok_is_kw(&p->tok, "IS")) {
+            advance(p);
+            OpKind op = accept_kw(p, "NOT") ? OP_ISNOT : OP_IS;
+            Expr *r = parse_expr(p, PREC_EQ + 1);
+            if (!r) return NULL;
+            left = make_binary(p, op, left, r);
+            continue;
+        }
+        if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "ISNULL") || tok_is_kw(&p->tok, "NOTNULL"))) {
+            OpKind op = tok_is_kw(&p->tok, "ISNULL") ? OP_IS : OP_ISNOT;
+            Token t = p->tok;
+            advance(p);
+            Expr *r = new_expr(p, EX_LITERAL, t.off);
+            r->end = t.off + t.n;
+            left = make_binary(p, op, left, r);
+            continue;
+        }
+        const BinOp *found = NULL;
+        for (size_t i = 0; i < sizeof binops / sizeof *binops; i++) {
+            const BinOp *b = &binops[i];
+            if (b->kw ? tok_is_kw(&p->tok, b->text) : tok_is_op(&p->tok, b->text)) {
+                found = b;
+                break;
+            }
+        }
+        if (!found || found->prec < min_prec) break;
+        advance(p);
+        Expr *r = parse_expr(p, found->prec + 1);
+        if (!r) {
+            left = NULL;
+            break;
+        }
+        left = make_binary(p, found->op, left, r);
+    }
+    p->depth--;
+    return failed(p) ? NULL : left;
+}
+
+static bool is_reserved_after_expr(const Token *t) {
+    static const char *kws[] = {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT",
+                                "UNION", "EXCEPT", "INTERSECT", "OFFSET", "WINDOW", NULL};
+    for (int i = 0; kws[i]; i++) {
+        if (tok_is_kw(t, kws[i])) return true;
+    }
+    return false;
+}
+
+static Select *parse_select(Parser *p) {
+    Select *s = arena_alloc(p->a, sizeof(Select));
+    VEC(ResultCol) cols = {0};
+    for (;;) {
+        ResultCol rc = {0};
+        uint32_t start = p->tok.off;
+        if (tok_is_op(&p->tok, "*")) {
+            rc.e = new_expr(p, EX_STAR, start);
+            advance(p);
+        } else {
+            rc.e = parse_expr(p, 0);
+            if (!rc.e) break;
+        }
+        uint32_t end = p->prev.off + p->prev.n;
+        rc.text = arena_strndup(p->a, p->lx.src + start, end - start);
+        if (accept_kw(p, "AS")) {
+            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT && p->tok.kind != TK_STRING) {
+                syntax_error(p, "an alias name");
+                break;
+            }
+            rc.alias = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
+            advance(p);
+        } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok)) ||
+                   p->tok.kind == TK_QIDENT) {
+            rc.alias = tok_name(p, &p->tok);
+            advance(p);
+        }
+        vec_push(&cols, rc);
+        if (!accept_op(p, ",")) break;
+    }
+    if (failed(p)) {
+        vec_free(&cols);
+        return NULL;
+    }
+    s->ncols = (int)cols.len;
+    s->cols = arena_alloc(p->a, sizeof(ResultCol) * (cols.len + 1));
+    memcpy(s->cols, cols.items, sizeof(ResultCol) * cols.len);
+    vec_free(&cols);
+    return s;
+}
+
+Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
+    Parser p = {0};
+    p.a = a;
+    p.err = err;
+    lexer_init(&p.lx, src, len);
+    advance(&p);
+    while (accept_op(&p, ";")) {}
+    if (p.tok.kind == TK_EOF) return NULL;
+    Stmt *st = arena_alloc(a, sizeof(Stmt));
+    if (accept_kw(&p, "SELECT")) {
+        st->kind = ST_SELECT;
+        st->select = parse_select(&p);
+        if (!st->select) return NULL;
+    } else {
+        syntax_error(&p, "a statement such as SELECT");
+        return NULL;
+    }
+    while (accept_op(&p, ";")) {}
+    if (p.tok.kind != TK_EOF) {
+        syntax_error(&p, "end of statement");
+        return NULL;
+    }
+    return st;
+}

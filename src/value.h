@@ -1,0 +1,78 @@
+/* SQL values and the type rules that do not depend on tables:
+ * numeric conversion of text, comparison order, real-to-text formatting.
+ *
+ * Ownership: a Value never owns its bytes. Text, blob and vector payloads
+ * point into an arena (usually the statement arena) or into storage that
+ * outlives the value. Copy with value_copy() to move a value to another
+ * arena. */
+#ifndef MINIDB_VALUE_H
+#define MINIDB_VALUE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "arena.h"
+#include "strbuf.h"
+
+typedef enum {
+    VT_NULL = 0,
+    VT_INT,
+    VT_REAL,
+    VT_TEXT,
+    VT_BLOB,
+    VT_VECTOR,
+} ValueType;
+
+typedef struct Value {
+    ValueType type;
+    uint32_t n;              /* bytes of text/blob, dimensions of a vector */
+    union {
+        int64_t i;
+        double r;
+        const char *s;       /* text (not NUL-terminated) or blob bytes */
+        const float *v;      /* vector elements */
+    } u;
+} Value;
+
+static inline Value v_null(void) { Value v = {0}; return v; }
+static inline Value v_int(int64_t i) { Value v = {.type = VT_INT}; v.u.i = i; return v; }
+static inline Value v_real(double r) { Value v = {.type = VT_REAL}; v.u.r = r; return v; }
+static inline Value v_text(const char *s, uint32_t n) {
+    Value v = {.type = VT_TEXT, .n = n}; v.u.s = s; return v;
+}
+static inline Value v_blob(const char *s, uint32_t n) {
+    Value v = {.type = VT_BLOB, .n = n}; v.u.s = s; return v;
+}
+
+const char *value_type_name(ValueType t);
+
+/* Copies the payload of v into arena a. */
+Value value_copy(Arena *a, Value v);
+
+/* Text → number following SQLite: the longest numeric prefix
+ * (leading/trailing spaces allowed). Returns VT_INT or VT_REAL.
+ * *whole is set to true if the entire text was a well-formed number. */
+Value text_to_number(const char *s, size_t n, bool *whole);
+/* Numeric value for arithmetic: ints and reals as is, text by prefix,
+ * NULL stays NULL, blobs as text. */
+Value value_to_numeric(Value v);
+/* Truth value: -1 for NULL, 0 false, 1 true. */
+int value_truth(Value v);
+double value_as_real(Value v);
+int64_t value_as_int(Value v);
+
+/* SQLite ordering: NULL < numbers < text < blob (< vector). Returns <0,0,>0.
+ * Text compares byte by byte (BINARY collation). */
+int value_compare(Value a, Value b);
+
+/* Shortest digits that read back as the same double, SQLite style:
+ * always with ".0" or an exponent ("1.0e+20"). */
+void format_real(StrBuf *sb, double r);
+/* Converts any value to its text form (as CAST(x AS TEXT) does). */
+Value value_to_text(Arena *a, Value v);
+
+/* Appends v in the JSON encoding of the --json output. */
+void value_to_json(StrBuf *sb, Value v);
+
+#endif

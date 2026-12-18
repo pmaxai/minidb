@@ -1,0 +1,20 @@
+/* Parser: statement text → syntax tree (ast.h).
+ *
+ * Ownership: the tree is allocated in the given arena; the text must
+ * outlive it (names are copied, but literals may point into the text). */
+#ifndef MINIDB_PARSER_H
+#define MINIDB_PARSER_H
+
+#include "arena.h"
+#include "ast.h"
+#include "error.h"
+
+/* Maximum nesting of expressions before `too_complex`. */
+#define PARSER_MAX_DEPTH 1000
+
+/* Parses exactly one statement (a trailing ';' is allowed).
+ * Returns NULL and sets err on failure, or NULL without error if the
+ * text holds no statement at all (only spaces/comments). */
+Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err);
+
+#endif

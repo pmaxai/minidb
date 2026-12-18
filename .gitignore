@@ -1,8 +1,5 @@
-# Built programs (SPEC "Build and checks")
-/minidb
-/minidb-check
+minidb
+minidb-check
+build/
 *.o
-*.gcda
-*.gcno
-gmon.out
-callgrind.out.*
+/perf/*.tmp

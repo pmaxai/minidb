@@ -1,0 +1,58 @@
+/* Command line: ./minidb [--json] [--branch NAME] [PATH]
+ * Reads SQL from standard input and runs each statement as soon as it is
+ * complete. Exit code 0 whenever the input was processed. */
+#include <stdbool.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "exec.h"
+#include "output.h"
+#include "reader.h"
+
+static int usage(void) {
+    fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n");
+    return 2;
+}
+
+int main(int argc, char **argv) {
+    bool json = false;
+    const char *path = NULL;
+    const char *branch = NULL;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--json") == 0) {
+            json = true;
+        } else if (strcmp(argv[i], "--branch") == 0) {
+            if (++i >= argc) return usage();
+            branch = argv[i];
+        } else if (argv[i][0] == '-' && argv[i][1] == '-') {
+            return usage();
+        } else if (!path) {
+            path = argv[i];
+        } else {
+            return usage();
+        }
+    }
+    (void)branch;
+
+    char errbuf[256] = "";
+    Db *db = db_open(path, errbuf, sizeof errbuf);
+    if (!db) {
+        fprintf(stderr, "minidb: cannot open %s: %s\n", path ? path : ":memory:", errbuf);
+        return 1;
+    }
+    Output out;
+    out_init(&out, stdout, json);
+    StmtReader rd;
+    reader_init(&rd, STDIN_FILENO);
+    const char *text;
+    size_t len;
+    int line, col;
+    while (reader_next(&rd, &text, &len, &line, &col)) {
+        db_execute(db, text, len, line, col, &out);
+    }
+    reader_free(&rd);
+    out_free(&out);
+    db_close(db);
+    return 0;
+}

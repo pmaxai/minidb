@@ -1,0 +1,34 @@
+/* Statement reader: reads SQL from a file descriptor and hands out one
+ * complete statement at a time, as soon as its ';' has arrived. A ';'
+ * inside a string, quoted name or comment does not end a statement.
+ *
+ * Ownership: the reader owns its buffer; the text returned by
+ * reader_next() stays valid until the next call. */
+#ifndef MINIDB_READER_H
+#define MINIDB_READER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "strbuf.h"
+
+typedef struct StmtReader {
+    int fd;
+    StrBuf buf;
+    size_t scan;        /* bytes of buf already scanned */
+    size_t taken;       /* bytes handed out by the previous call */
+    int state;          /* lexical state at `scan` */
+    bool eof;
+    int line, col;      /* position of buf[0] in the whole input (1-based) */
+} StmtReader;
+
+void reader_init(StmtReader *r, int fd);
+void reader_free(StmtReader *r);
+/* Returns false at end of input. line and col give the position of text[0]. */
+bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col);
+
+/* Line and column (1-based, column counted in characters) of byte `off`
+ * of text that starts at (line, col). */
+void text_position(const char *text, size_t off, int line, int col, int *out_line, int *out_col);
+
+#endif

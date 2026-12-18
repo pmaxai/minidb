@@ -1,0 +1,103 @@
+#include "arena.h"
+#include "util.h"
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct ArenaBlock {
+    ArenaBlock *next;
+    size_t cap;
+    size_t used;
+    /* data follows, aligned to 16 */
+    _Alignas(16) unsigned char data[];
+};
+
+void arena_init(Arena *a, size_t block_size) {
+    a->head = NULL;
+    a->block_size = block_size ? block_size : 64 * 1024;
+}
+
+static ArenaBlock *new_block(size_t cap) {
+    ArenaBlock *b = xmalloc(sizeof(ArenaBlock) + cap);
+    b->next = NULL;
+    b->cap = cap;
+    b->used = 0;
+    return b;
+}
+
+void *arena_alloc_raw(Arena *a, size_t n) {
+    size_t need = (n + 15) & ~(size_t)15;
+    if (need < n) die("arena: allocation too large");
+    ArenaBlock *b = a->head;
+    if (!b || b->cap - b->used < need) {
+        if (need > a->block_size / 4) {
+            /* Big allocation: own block, linked behind the current one so
+             * the current block keeps serving small allocations. */
+            ArenaBlock *big = new_block(need);
+            big->used = need;
+            if (b) {
+                big->next = b->next;
+                b->next = big;
+            } else {
+                a->head = big;
+            }
+            return big->data;
+        }
+        b = new_block(a->block_size);
+        b->next = a->head;
+        a->head = b;
+    }
+    void *p = b->data + b->used;
+    b->used += need;
+    return p;
+}
+
+void *arena_alloc(Arena *a, size_t n) {
+    void *p = arena_alloc_raw(a, n);
+    memset(p, 0, n);
+    return p;
+}
+
+char *arena_strndup(Arena *a, const char *s, size_t n) {
+    char *p = arena_alloc_raw(a, n + 1);
+    if (n) memcpy(p, s, n);
+    p[n] = 0;
+    return p;
+}
+
+void *arena_realloc(Arena *a, void *old, size_t old_n, size_t new_n) {
+    if (new_n <= old_n) return old;
+    void *p = arena_alloc_raw(a, new_n);
+    if (old_n) memcpy(p, old, old_n);
+    return p;
+}
+
+void arena_reset(Arena *a) {
+    ArenaBlock *keep = NULL;
+    ArenaBlock *b = a->head;
+    while (b) {
+        ArenaBlock *next = b->next;
+        if (!keep && b->cap == a->block_size) {
+            keep = b;
+        } else {
+            free(b);
+        }
+        b = next;
+    }
+    if (keep) {
+        keep->used = 0;
+        keep->next = NULL;
+    }
+    a->head = keep;
+}
+
+void arena_free(Arena *a) {
+    ArenaBlock *b = a->head;
+    while (b) {
+        ArenaBlock *next = b->next;
+        free(b);
+        b = next;
+    }
+    a->head = NULL;
+}

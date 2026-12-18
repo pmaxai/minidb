@@ -1,0 +1,96 @@
+#include "output.h"
+
+#include <string.h>
+
+void out_init(Output *o, FILE *fp, bool json) {
+    memset(o, 0, sizeof *o);
+    o->fp = fp;
+    o->json = json;
+    sb_init(&o->line);
+}
+
+void out_free(Output *o) { sb_free(&o->line); }
+
+void out_discard(Output *o) {
+    sb_clear(&o->line);
+    o->ncols = 0;
+    o->nrows = 0;
+}
+
+static void flush_line(Output *o) {
+    sb_putc(&o->line, '\n');
+    fwrite(o->line.buf, 1, o->line.len, o->fp);
+    fflush(o->fp);
+    sb_clear(&o->line);
+}
+
+void out_begin_rows(Output *o, int ncols, const char *const *names) {
+    sb_clear(&o->line);
+    o->ncols = ncols;
+    o->nrows = 0;
+    if (o->json) {
+        sb_puts(&o->line, "{\"ok\": true, \"columns\": [");
+        for (int i = 0; i < ncols; i++) {
+            if (i) sb_puts(&o->line, ", ");
+            sb_json_string(&o->line, names[i], strlen(names[i]));
+        }
+        sb_puts(&o->line, "], \"rows\": [");
+    } else {
+        for (int i = 0; i < ncols; i++) {
+            if (i) sb_puts(&o->line, " | ");
+            sb_puts(&o->line, names[i]);
+        }
+    }
+}
+
+void out_row(Output *o, const Value *vals) {
+    if (o->json) {
+        if (o->nrows) sb_puts(&o->line, ", ");
+        sb_putc(&o->line, '[');
+        for (int i = 0; i < o->ncols; i++) {
+            if (i) sb_puts(&o->line, ", ");
+            value_to_json(&o->line, vals[i]);
+        }
+        sb_putc(&o->line, ']');
+    } else {
+        sb_putc(&o->line, '\n');
+        for (int i = 0; i < o->ncols; i++) {
+            if (i) sb_puts(&o->line, " | ");
+            Value v = vals[i];
+            if (v.type == VT_NULL) sb_puts(&o->line, "NULL");
+            else if (v.type == VT_TEXT) sb_append(&o->line, v.u.s, v.n);
+            else value_to_json(&o->line, v);
+        }
+    }
+    o->nrows++;
+}
+
+void out_end_rows(Output *o) {
+    if (o->json) sb_puts(&o->line, "]}");
+    flush_line(o);
+}
+
+void out_changes(Output *o, long long changes) {
+    sb_clear(&o->line);
+    if (o->json) sb_printf(&o->line, "{\"ok\": true, \"changes\": %lld}", changes);
+    else sb_printf(&o->line, "OK (%lld changes)", changes);
+    flush_line(o);
+}
+
+void out_error(Output *o, const DbError *e, int line, int col) {
+    sb_clear(&o->line);
+    const char *code = e->code ? e->code : "internal_error";
+    if (o->json) {
+        sb_puts(&o->line, "{\"ok\": false, \"error\": {\"code\": ");
+        sb_json_string(&o->line, code, strlen(code));
+        sb_puts(&o->line, ", \"message\": ");
+        sb_json_string(&o->line, e->message, strlen(e->message));
+        sb_printf(&o->line, ", \"line\": %d, \"column\": %d, \"hint\": ", line, col);
+        sb_json_string(&o->line, e->hint, strlen(e->hint));
+        sb_puts(&o->line, "}}");
+    } else {
+        sb_printf(&o->line, "Error (%s) at line %d, column %d: %s", code, line, col, e->message);
+        if (e->hint[0]) sb_printf(&o->line, "\n  hint: %s", e->hint);
+    }
+    flush_line(o);
+}
