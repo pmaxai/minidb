@@ -707,7 +707,17 @@ static Insert *parse_insert(Parser *p, bool replace) {
         ins->select = parse_query(p);
         return ins->select ? ins : NULL;
     }
-    if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES or SELECT");
+    if (!ins->cols && accept_kw(p, "DEFAULT")) {
+        /* DEFAULT VALUES: one row with no values, every column defaulted */
+        if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES");
+        ins->cols = arena_alloc(p->a, sizeof(char *));
+        ins->col_offs = arena_alloc(p->a, sizeof(uint32_t));
+        ins->nrows = 1;
+        ins->rows = arena_alloc(p->a, sizeof(Expr **));
+        ins->rows[0] = arena_alloc(p->a, sizeof(Expr *));
+        return ins;
+    }
+    if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES, SELECT or DEFAULT VALUES");
     VEC(Expr **) rows = {0};
     for (;;) {
         uint32_t row_off = p->tok.off;

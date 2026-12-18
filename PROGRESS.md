@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:07 CET
+Updated: 2026-12-18 22:08 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -23,9 +23,11 @@ still differ). Next: extend difftest (CTEs, NULL-heavy data, more
 functions, ALTER/constraints), fix what it finds; `x IN tablename`.
 Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
 SQLite visits in index order when WHERE uses an index, we in rowid order.
-Reflection 5 is due after 6 more commits (4 since reflection 4).
+Reflection 5 is due after 4 more commits (6 since reflection 4).
 
 ## Done (latest 10, newest first)
+- INSERT … DEFAULT VALUES. Still missing (all SQLite, none in SPEC's
+  lists): RETURNING, UPDATE … FROM, INSERT INTO t AS alias.
 - Integer arguments read like sqlite3_value_int64 (value_as_int_arg:
   text by its leading integer, '3.5e1' → 3) in substr(), round(), bit
   operators and the real path of %; substr(X'') = NULL; replace(x, '', z)
@@ -71,14 +73,6 @@ Reflection 5 is due after 6 more commits (4 since reflection 4).
   rowid at commit. 99 single-row statements on 100k rows: 1.98 s → 0.25 s;
   file 7.3 MB → 3.7 MB. Random file-vs-memory check (150 seeds, checking
   build): 0 mismatches.
-- Stage 6 at 100% (117 -> 288): src/store.c wires pager/btree/codec in.
-  Catalog record (rowid 1 of the catalog tree = pager root): tables
-  (columns, decl types, NOT NULL, DEFAULT/CHECK texts, ipk, last_rowid,
-  keys, plain indexes, row-tree root) + vector index defs (vindex_encode/
-  decode). Open loads all rows (bt_scan with mark, then pager_load_done).
-  db_execute commits after every successful non-SELECT statement outside
-  a transaction and at COMMIT; output lines are held until out_flush
-  (after the commit). Commit failure → io_error.
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.

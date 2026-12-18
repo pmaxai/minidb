@@ -163,3 +163,11 @@ Older reflections from PROGRESS.md, newest first.
 - Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
   4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
   the COW B+tree (src/btree.c), both unit-tested, not wired in yet.
+- Stage 6 at 100% (117 -> 288): src/store.c wires pager/btree/codec in.
+  Catalog record (rowid 1 of the catalog tree = pager root): tables
+  (columns, decl types, NOT NULL, DEFAULT/CHECK texts, ipk, last_rowid,
+  keys, plain indexes, row-tree root) + vector index defs (vindex_encode/
+  decode). Open loads all rows (bt_scan with mark, then pager_load_done).
+  db_execute commits after every successful non-SELECT statement outside
+  a transaction and at COMMIT; output lines are held until out_flush
+  (after the commit). Commit failure → io_error.
