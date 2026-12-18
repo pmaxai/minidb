@@ -204,6 +204,8 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     free(gone.decl_type);
     free(gone.default_sql);
     free(gone.gen_sql);
+    free(gone.gen_model);
+    free(gone.gen_fp);
     if (t->ipk > col) t->ipk--;
     for (size_t i = 0; i < t->keys.len; i++) key_shift(&t->keys.items[i], col);
     for (size_t i = 0; i < t->indexes.len; i++) key_shift(&t->indexes.items[i], col);

@@ -2,6 +2,7 @@
  * and the INTEGER PRIMARY KEY rowid alias. INSERT and UPDATE build all
  * new rows first and check them here before anything is stored, so a
  * failing statement changes nothing. */
+#include "embed.h"
 #include "exec_int.h"
 #include "parser.h"
 
@@ -21,6 +22,7 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
                                 cd->name);
             }
             t->cols[i].gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+            if (!column_track_model(&t->cols[i], cd->gen_off, err)) return false;
         }
     }
     bool have_pk = false;
@@ -55,6 +57,65 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
         t->nchecks = c->nchecks;
     }
     return true;
+}
+
+static const Expr *find_embed(const Expr *e) {
+    if (!e) return NULL;
+    if (e->kind == EX_FUNC && ascii_casecmp_n(e->name, strlen(e->name), "embed", 5) == 0) return e;
+    const Expr *r;
+    if ((r = find_embed(e->a)) || (r = find_embed(e->b)) || (r = find_embed(e->c))) return r;
+    for (int i = 0; i < e->nargs; i++) {
+        if ((r = find_embed(e->args[i]))) return r;
+    }
+    return NULL;
+}
+
+bool column_track_model(Column *col, uint32_t off, DbError *err) {
+    Arena a;
+    arena_init(&a, 4096);
+    const Expr *e = parse_expression(&a, col->gen_sql, strlen(col->gen_sql), err);
+    const Expr *call = e ? find_embed(e) : NULL;
+    bool ok = e != NULL;
+    const char *name = NULL;
+    bool known_model = call && call->nargs >= 1;
+    if (known_model && call->nargs >= 2) {
+        const Expr *m = call->args[1];
+        known_model = m->kind == EX_LITERAL && m->lit.type == VT_TEXT;
+        if (known_model) name = arena_strndup(&a, m->lit.u.s, m->lit.n);
+    }
+    const ModelInfo *info = known_model ? embed_model_info(name, err, off) : NULL;
+    if (known_model && !info) ok = false;
+    if (info) {
+        const char *fp = embed_fingerprint(info);
+        col->gen_model = xstrndup(info->name, strlen(info->name));
+        col->gen_fp = xstrndup(fp, strlen(fp));
+        if (call->nargs == 1) { /* embed(x) → embed(x, 'name') */
+            StrBuf sb;
+            sb_init(&sb);
+            sb_append(&sb, col->gen_sql, call->end - 1);
+            sb_puts(&sb, ", '");
+            for (const char *c = info->name; *c; c++) {
+                if (*c == '\'') sb_putc(&sb, '\''); /* quote doubled */
+                sb_putc(&sb, *c);
+            }
+            sb_putc(&sb, '\'');
+            sb_puts(&sb, col->gen_sql + call->end - 1);
+            free(col->gen_sql);
+            col->gen_sql = sb_take(&sb);
+        }
+    }
+    arena_free(&a);
+    return ok;
+}
+
+bool cons_model_ok(const Table *t, int col, uint32_t off, DbError *err) {
+    const Column *c = &t->cols[col];
+    if (!c->gen_model || embed_model_matches(c->gen_model, c->gen_fp)) return true;
+    db_error(err, "model_changed", off, "model %s of generated column %s.%s is missing or its weights changed",
+             c->gen_model, t->name, c->name);
+    db_error_hint(err, "column %s.%s was made with model %s (fingerprint %s); rebuild the column (create it "
+                  "again) to use the current models", t->name, c->name, c->gen_model, c->gen_fp);
+    return false;
 }
 
 bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err) {

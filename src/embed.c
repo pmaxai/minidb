@@ -68,6 +68,7 @@ static bool load_transformer(LoadedModel *m, DbError *err, uint32_t off) {
 
 static ModelList *known;
 static LoadedModel **loaded; /* parallel to known->m */
+static char (*fingerprints)[17]; /* parallel to known->m; "" = not computed */
 
 static void model_list_hint(DbError *err) {
     StrBuf sb;
@@ -82,6 +83,7 @@ const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off) 
     if (!known) {
         known = models_scan();
         loaded = xcalloc(known->n ? known->n : 1, sizeof *loaded);
+        fingerprints = xcalloc(known->n ? known->n : 1, sizeof *fingerprints);
     }
     for (size_t i = 0; i < known->n; i++) {
         if (name ? strcmp(known->m[i].name, name) == 0 : known->m[i].is_default) return &known->m[i];
@@ -208,6 +210,18 @@ bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError 
     return true;
 }
 
+const char *embed_fingerprint(const ModelInfo *info) {
+    size_t idx = (size_t)(info - known->m);
+    if (!fingerprints[idx][0] && !model_fingerprint(info, fingerprints[idx])) return "";
+    return fingerprints[idx];
+}
+
+bool embed_model_matches(const char *name, const char *fp) {
+    DbError ignored = {0};
+    const ModelInfo *info = embed_model_info(name, &ignored, 0);
+    return info && strcmp(embed_fingerprint(info), fp) == 0;
+}
+
 void embed_shutdown(void) {
     for (size_t i = 0; known && i < known->n; i++) {
         LoadedModel *m = loaded[i];
@@ -219,6 +233,8 @@ void embed_shutdown(void) {
     }
     free(loaded);
     loaded = NULL;
+    free(fingerprints);
+    fingerprints = NULL;
     models_free(known);
     known = NULL;
 }

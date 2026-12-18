@@ -17,6 +17,8 @@ void table_free(Table *t) {
         free(t->cols[i].decl_type);
         free(t->cols[i].default_sql);
         free(t->cols[i].gen_sql);
+        free(t->cols[i].gen_model);
+        free(t->cols[i].gen_fp);
     }
     free(t->cols);
     for (size_t i = 0; i < t->keys.len; i++) table_key_free(&t->keys.items[i]);
@@ -83,6 +85,8 @@ Table *table_clone(const Table *t) {
         c->cols[i].decl_type = dup_or_null(t->cols[i].decl_type);
         c->cols[i].default_sql = dup_or_null(t->cols[i].default_sql);
         c->cols[i].gen_sql = dup_or_null(t->cols[i].gen_sql);
+        c->cols[i].gen_model = dup_or_null(t->cols[i].gen_model);
+        c->cols[i].gen_fp = dup_or_null(t->cols[i].gen_fp);
     }
     c->rows.items = xmalloc(sizeof(Row *) * (t->rows.len + 1));
     c->rows.len = c->rows.cap = t->rows.len;
@@ -125,6 +129,8 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     c->not_null = false;
     c->default_sql = NULL;
     c->gen_sql = NULL;
+    c->gen_model = NULL;
+    c->gen_fp = NULL;
     if (ascii_casecmp_n(decl_type, strlen(decl_type) < 6 ? strlen(decl_type) : 6, "VECTOR", 6) == 0) {
         const char *p = strchr(decl_type, '(');
         c->vec_dims = p ? atoi(p + 1) : 0;

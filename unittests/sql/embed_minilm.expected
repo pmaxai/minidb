@@ -2,3 +2,7 @@
 {"ok": true, "columns": ["round(1 - vec_distance_cosine(embed('A man is eating food.'), embed('A man is eating a piece of bread.')), 2)"], "rows": [[0.76]]}
 {"ok": true, "columns": ["round(vec_distance_l2(embed('lost parcel'), embed('lost parcel', 'minilm', 'document')), 6)"], "rows": [[0.0]]}
 {"ok": true, "columns": ["vec_dims(embed(s))", "round(vec_distance_cosine(embed(s), embed((SELECT s FROM w WHERE i = 300))), 6)"], "rows": [[384, 0.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id"], "rows": [[1], [3]]}
+{"ok": false, "error": {"code": "generated_column", "message": "cannot write to generated column \"v\"", "line": 14, "column": 25, "hint": "docs.v is computed from (embed(body, 'minilm')); write the columns it is computed from instead"}}

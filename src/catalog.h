@@ -30,6 +30,8 @@ typedef struct Column {
     bool not_null;
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
     char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
+    char *gen_model;   /* generated column calling embed(): the model's name and */
+    char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of

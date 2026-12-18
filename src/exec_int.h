@@ -80,6 +80,12 @@ bool cons_default(Cons *cs, int col, Value *out);
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
 /* Does generated column col read any column marked in changed[]? */
 bool cons_gen_reads(const Cons *cs, int col, const bool *changed);
+/* A generated column calling embed(): writes the default model's name
+ * into the expression and records the model and its fingerprint. */
+bool column_track_model(Column *col, uint32_t off, DbError *err);
+/* model_changed unless generated column col records no model or still
+ * finds its model with the same weights. */
+bool cons_model_ok(const Table *t, int col, uint32_t off, DbError *err);
 /* generated_column error for writing column col of t directly. */
 bool generated_write_error(const Table *t, int col, uint32_t off, DbError *err);
 /* Checks n new rows (vals[i], rowids[i]) before any is stored. INSERT:

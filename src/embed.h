@@ -26,6 +26,10 @@ const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off);
 LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off);
 /* Writes info->dims floats for text into out. */
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off);
+/* The model's weights fingerprint, computed once per process. */
+const char *embed_fingerprint(const ModelInfo *info);
+/* Is the model `name` present with weights fingerprint fp? */
+bool embed_model_matches(const char *name, const char *fp);
 void embed_shutdown(void);
 
 #endif

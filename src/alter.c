@@ -12,6 +12,8 @@ static void undo_add(Table *t, int nchecks_before) {
     free(c->decl_type);
     free(c->default_sql);
     free(c->gen_sql);
+    free(c->gen_model);
+    free(c->gen_fp);
     while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks]);
 }
 
@@ -45,7 +47,13 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     Column *col = &t->cols[t->ncols - 1];
     col->not_null = cd->not_null;
     if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
-    if (cd->gen_sql) col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+    if (cd->gen_sql) {
+        col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+        if (!column_track_model(col, cd->gen_off, err)) {
+            undo_add(t, t->nchecks);
+            return false;
+        }
+    }
     if (c->nchecks) {
         t->checks = xrealloc(t->checks, sizeof(char *) * (size_t)(t->nchecks + c->nchecks));
         for (int i = 0; i < c->nchecks; i++) {
