@@ -1,0 +1,20 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.v", "line": 5, "column": 1, "hint": "table t already has a row with t.v = 1"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 6, "column": 1, "hint": "table t already has a row with t.id = 1"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.v", "line": 7, "column": 1, "hint": "table t already has a row with t.v = 1"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.v", "line": 8, "column": 1, "hint": "table t already has a row with t.v = 5"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 9, "column": 1, "hint": "table t already has a row with t.id = 3"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.v", "line": 10, "column": 1, "hint": "table t already has a row with t.v = 10"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.u", "line": 11, "column": 1, "hint": "table t already has a row with t.u = 11"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 12, "column": 1, "hint": "table t already has a row with t.id = 12"}}
+{"ok": true, "changes": 21}
+{"ok": true, "columns": ["count(*)", "sum(id)", "sum(u)", "sum(v)"], "rows": [[23, 435, 445, 445]]}
+{"ok": true, "changes": 22}
+{"ok": true, "columns": ["id", "u", "v"], "rows": [[2, 60, 60], [10, 10, 10], [12, 12, 12], [13, 13, 13], [14, 14, 14], [15, 15, 15], [16, 16, 16], [17, 17, 17], [18, 18, 18], [19, 19, 19], [20, 20, 20], [21, 21, 21], [22, 22, 22], [23, 23, 23], [24, 24, 24], [25, 25, 25], [26, 26, 26], [27, 27, 27], [28, 28, 28], [29, 29, 29], [42, 52, 52], [43, 11, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: s.b", "line": 19, "column": 1, "hint": "table s already has a row with s.b = 1"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: s.a", "line": 20, "column": 1, "hint": "table s already has a row with s.a = 1"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: s.a", "line": 22, "column": 1, "hint": "table s already has a row with s.a = 1"}}

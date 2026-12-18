@@ -144,36 +144,133 @@ static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err)
     return db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s.rowid", t->name);
 }
 
+/* Does a row with values v and rowid rid clash with new row i on key k
+ * (k < 0: the rowid)? */
+static bool key_match(const Table *t, int k, const Value *v, int64_t rid, const Value *vi, int64_t ridi) {
+    if (k < 0) return rid == ridi;
+    return keys_equal(v, vi, &t->keys.items[k]);
+}
+
+/* Big statements (many new rows) find clashes through a hash of every
+ * key value (and rowid) instead of a scan of all rows per new row.
+ * Entries: positions 0..nrows-1 = table rows, nrows + j = new row j
+ * (added once checked). Chains are filtered by gone/skip when read. */
+typedef struct KeyHash {
+    HashMap map;  /* probe bytes -> 1 + index of the chain's first entry */
+    VEC(size_t) pos;
+    VEC(size_t) next; /* 1 + index of the next entry, 0 = end */
+    size_t nrows;
+    StrBuf sb;
+} KeyHash;
+
+enum { KEYHASH_MIN_ROWS = 16 };
+
+/* Probe bytes for key k (k < 0: the rowid); false if a key part is NULL. */
+static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64_t rowid) {
+    sb_clear(&h->sb);
+    sb_append(&h->sb, (const char *)&k, sizeof k);
+    if (k < 0) {
+        sb_append(&h->sb, (const char *)&rowid, sizeof rowid);
+        return true;
+    }
+    const TableKey *key = &t->keys.items[k];
+    Value parts[key->n > 0 ? key->n : 1];
+    for (int j = 0; j < key->n; j++) {
+        parts[j] = vals[key->cols[j]];
+        if (parts[j].type == VT_NULL) return false; /* NULLs never clash */
+    }
+    StrBuf tmp;
+    sb_init(&tmp);
+    distinct_key(&tmp, parts, key->n);
+    sb_append(&h->sb, tmp.buf, tmp.len);
+    sb_free(&tmp);
+    return true;
+}
+
+static void kh_add(KeyHash *h, const Table *t, const Value *vals, int64_t rowid, size_t pos) {
+    for (int k = -1; k < (int)t->keys.len; k++) {
+        if (!kh_probe(h, t, k, vals, rowid)) continue;
+        void *head = NULL;
+        hm_get(&h->map, h->sb.buf, h->sb.len, &head);
+        vec_push(&h->pos, pos);
+        vec_push(&h->next, (size_t)(uintptr_t)head);
+        hm_put(&h->map, h->sb.buf, h->sb.len, (void *)(uintptr_t)h->pos.len);
+    }
+}
+
+static KeyHash *kh_build(const Table *t) {
+    KeyHash *h = xmalloc(sizeof *h);
+    memset(h, 0, sizeof *h);
+    hm_init(&h->map, false);
+    sb_init(&h->sb);
+    h->nrows = t->rows.len;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        const Row *row = t->rows.items[r];
+        kh_add(h, t, row->vals, row->rowid, r);
+    }
+    return h;
+}
+
+static void kh_free(KeyHash *h) {
+    if (!h) return;
+    hm_free(&h->map);
+    vec_free(&h->pos);
+    vec_free(&h->next);
+    sb_free(&h->sb);
+    free(h);
+}
+
 /* Finds a row that new row i clashes with: a row that stays (*r) or an
  * earlier new row that is kept (*j); *key = the key (NULL = rowid).
- * check_rowid = false when its rowid is known to be unique. */
+ * check_rowid = false when its rowid is known to be unique. Keys are
+ * tried in SQLite's order (the rowid, then the newest key first), so
+ * the error names the same constraint; per key, table rows come first. */
 static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone,
                        const bool *skip, bool check_rowid, long *r_out, long *j_out, const TableKey **key) {
     Table *t = cs->t;
+    KeyHash *h = cs->kh;
+    int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
+    for (int ki = check_rowid ? -1 : 0; ki < nkeys; ki++) {
+        int k = ki < 0 ? -1 : nkeys - 1 - ki;
+        *key = k < 0 ? NULL : &t->keys.items[k];
+        if (h) {
+            if (!kh_probe(h, t, k, vals[i], rowids[i])) continue;
+            void *head = NULL;
+            if (!hm_get(&h->map, h->sb.buf, h->sb.len, &head)) continue;
+            size_t best_r = SIZE_MAX, best_j = SIZE_MAX;
+            for (size_t e = (size_t)(uintptr_t)head; e; e = h->next.items[e - 1]) {
+                size_t p = h->pos.items[e - 1];
+                if (p < h->nrows) {
+                    const Row *row = t->rows.items[p];
+                    if (p < best_r && !(gone && gone[p]) && key_match(t, k, row->vals, row->rowid, vals[i], rowids[i]))
+                        best_r = p;
+                } else {
+                    size_t j = p - h->nrows;
+                    if (j < best_j && !(skip && skip[j]) && key_match(t, k, vals[j], rowids[j], vals[i], rowids[i]))
+                        best_j = j;
+                }
+            }
+            if (best_r != SIZE_MAX) *r_out = (long)best_r;
+            else if (best_j != SIZE_MAX) *j_out = (long)best_j;
+            else continue;
+            return true;
+        }
+        for (size_t r = 0; r < t->rows.len; r++) {
+            const Row *row = t->rows.items[r];
+            if (!(gone && gone[r]) && key_match(t, k, row->vals, row->rowid, vals[i], rowids[i])) {
+                *r_out = (long)r;
+                return true;
+            }
+        }
+        for (size_t j = 0; j < i; j++) {
+            if (!(skip && skip[j]) && key_match(t, k, vals[j], rowids[j], vals[i], rowids[i])) {
+                *j_out = (long)j;
+                return true;
+            }
+        }
+    }
     *key = NULL;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        if (gone && gone[r]) continue;
-        const Row *row = t->rows.items[r];
-        *r_out = (long)r;
-        if (check_rowid && row->rowid == rowids[i]) return true;
-        for (size_t k = 0; k < t->keys.len; k++) {
-            *key = &t->keys.items[k];
-            if (keys_equal(row->vals, vals[i], *key)) return true;
-        }
-    }
-    *r_out = -1;
-    for (size_t j = 0; j < i; j++) {
-        if (skip && skip[j]) continue;
-        *j_out = (long)j;
-        *key = NULL;
-        if (check_rowid && rowids[j] == rowids[i]) return true;
-        for (size_t k = 0; k < t->keys.len; k++) {
-            *key = &t->keys.items[k];
-            if (keys_equal(vals[j], vals[i], *key)) return true;
-        }
-    }
-    *j_out = -1;
     return false;
 }
 
@@ -210,8 +307,8 @@ static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint3
     return 1;
 }
 
-bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
-                bool assign, bool rowid_set, uint32_t off, DbError *err) {
+static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
+                       bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
     int64_t next = t->last_rowid; /* largest rowid in use so far */
     const size_t *src = cs->src_rows;
@@ -256,7 +353,19 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
             if (r >= 0) gone[r] = true; /* REPLACE deletes the older row */
             else skip[j] = true;
         }
-        if (!skip || !skip[i]) cs->done_rows++;
+        if (!skip || !skip[i]) {
+            cs->done_rows++;
+            if (cs->kh) kh_add(cs->kh, t, vals[i], rowids[i], cs->kh->nrows + i);
+        }
     }
     return true;
+}
+
+bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
+                bool assign, bool rowid_set, uint32_t off, DbError *err) {
+    cs->kh = n >= KEYHASH_MIN_ROWS && cs->t->keys.len > 0 ? kh_build(cs->t) : NULL;
+    bool ok = check_rows(cs, vals, rowids, n, gone, skip, oc, assign, rowid_set, off, err);
+    kh_free(cs->kh);
+    cs->kh = NULL;
+    return ok;
 }

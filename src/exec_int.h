@@ -65,6 +65,7 @@ typedef struct Cons {
      * rows before it and the old values of the rows after it). */
     const size_t *src_rows;
     size_t done_rows; /* new rows written (UPDATE's change count) */
+    struct KeyHash *kh; /* cons_check only: key hash for big statements */
 } Cons;
 
 struct SourceList;
