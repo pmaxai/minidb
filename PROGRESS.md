@@ -24,6 +24,9 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (just done: window functions; next: FTS5 in a later run).
 
 ## Done (latest 10, newest first)
+- Speed: BERT F32 weights used in place from the mmap'd safetensors (no
+  copy at load; MINIDB_EMBED_COPY=1 copies); quick open_embed 0.09 →
+  0.033 s, embed_docs not slower.
 - Stage 8: window functions row_number(), rank(), dense_rank() OVER
   ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY, also
   over GROUP BY groups (aggregates inside OVER; select.c window_finish); windows done last to first as stable sorts, output
@@ -57,11 +60,6 @@ none (just done: window functions; next: FTS5 in a later run).
   PRIMARY KEY or an indexed column narrow one-table scans (colidx_range,
   colidx_rowid_span); rowid misses use the cached order check. quick
   range 0.59 → 0.45 s; randomized probe vs SQLite (1002 statements) equal.
-- Index nested-loop joins (access.c): per level a rowid/INTEGER PRIMARY
-  KEY or column-index lookup keyed by an ON term (or WHERE term unless
-  LEFT JOIN) over earlier levels; level 0 narrows by WHERE rowid ranges;
-  rowid order cached per Table.version. join3 >60 s → 0.020 s (quick);
-  randomized probe vs SQLite (294 statements) equal.
 
 ## Next (at most 10)
 0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its

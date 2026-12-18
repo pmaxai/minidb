@@ -21,16 +21,18 @@
 #endif
 
 typedef struct BertLayer {
-    float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
+    const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
 } BertLayer;
 
 struct Bert {
     int layers, heads, hidden, inter, maxpos, ntypes, vocab;
     float eps;
     BertPooling pooling;
-    float *wemb, *pemb, *temb, *elnw, *elnb;
+    const float *wemb, *pemb, *temb, *elnw, *elnb;
     BertLayer *L;
     VEC(float *) owned;
+    SafeTensors st;      /* kept mapped: F32 tensors are used in place */
+    bool mapped;
 };
 
 static float dot_scalar(const float *a, const float *b, int n) {
@@ -347,12 +349,24 @@ static void layernorm(float *x, int n, const float *w, const float *b, float eps
     for (int i = 0; i < n; i++) x[i] = (float)((x[i] - mean) * inv) * w[i] + b[i];
 }
 
-static float *tensor(Bert *m, const SafeTensors *st, const char *name, int64_t count, char *err, size_t errlen) {
+/* F32 tensors are read in place from the mapping (little-endian host,
+ * float-aligned data; MINIDB_EMBED_COPY=1 copies them anyway); other
+ * types are converted into owned f32 copies. */
+static const float *tensor(Bert *m, const SafeTensors *st, const char *name, int64_t count, char *err,
+                           size_t errlen) {
     const StTensor *t = st_find(st, name);
     if (!t || t->count != count) {
         snprintf(err, errlen, "model.safetensors: tensor %s is missing or has the wrong size", name);
         return NULL;
     }
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    static int copy = -1;
+    if (copy < 0) copy = getenv("MINIDB_EMBED_COPY") != NULL;
+    if (!copy && t->dtype == ST_F32 && (uintptr_t)t->data % _Alignof(float) == 0) {
+        m->mapped = true;
+        return (const float *)(const void *)t->data;
+    }
+#endif
     float *f = xmalloc((size_t)count * sizeof(float));
     vec_push(&m->owned, f);
     if (!st_to_f32(t, f)) {
@@ -415,7 +429,8 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen)) &&
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
-    st_close(&st);
+    if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
+    else st_close(&st);
     if (!ok) {
         bert_free(m);
         return NULL;
@@ -425,6 +440,7 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
 
 void bert_free(Bert *m) {
     if (!m) return;
+    if (m->mapped) st_close(&m->st);
     for (size_t i = 0; i < m->owned.len; i++) free(m->owned.items[i]);
     vec_free(&m->owned);
     free(m->L);

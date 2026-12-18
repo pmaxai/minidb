@@ -16,6 +16,7 @@
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | matmul loop interchange (outputs outer, tokens inner) | dropped | quick embed_docs_minilm 9.3 → 9.9 s | not committed (2026-12-18) |
 | embed | AVX-512F 4×2 matmul kernel | dropped (no gain here) | quick embed_docs_minilm medians 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
+| embed | weights: F32 tensors used in place from the mmap'd model.safetensors (MINIDB_EMBED_COPY=1: f32 copies as before) | default | quick open_embed 0.088/0.093 → 0.032/0.033 s; open + first embed 60 → 16 ms; 100 texts 5.65 → 5.15 s (busy machine) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
 | access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |
@@ -34,9 +35,9 @@ Status is one of: default, kept, dropped, in progress.
 ## Ideas
 - Column indexes kept up to date on INSERT (sorted insert / B-tree in memory)
   instead of a rebuild after every change; persist them in the file.
-- embed (BERT): AVX-512 matmul (the bench CPU has it), attention heads on
-  the helper thread too, batching several texts of one INSERT, a fast erff/expf,
-  int8 weights; skip the f32 copy of F32 weights (use the mmap directly).
+- embed (BERT): int8 weights with AVX-512 VNNI; more than one helper thread
+  when nproc > 2 (texts of one INSERT); batch several short texts into one
+  forward pass (bigger matmuls); f32 layernorm.
 - Vectors stored in one contiguous, 64-byte aligned block per table column
   (struct-of-arrays), separate from row storage, memory-mapped from the file.
 - Distance: let the compiler vectorize first (-fopt-info-vec), then AVX2/FMA
