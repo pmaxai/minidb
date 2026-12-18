@@ -1,4 +1,5 @@
 #include "functions.h"
+#include "distance.h"
 #include "aggregate.h"
 #include "textutil.h"
 #include "vector.h"
@@ -480,7 +481,7 @@ static bool fn_vec_distance_l2(EvalCtx *ctx, const Expr *call, int argc, Value *
     Value a, b;
     if (!vec_pair(ctx, call, argv, &a, &b)) return false;
     if (a.type == VT_NULL || b.type == VT_NULL) *out = v_null();
-    else *out = v_real(vec_l2_f64(a.u.v, b.u.v, a.n));
+    else *out = v_real(distance_l2(a.u.v, b.u.v, a.n));
     return true;
 }
 
@@ -489,7 +490,7 @@ static bool fn_vec_distance_cosine(EvalCtx *ctx, const Expr *call, int argc, Val
     Value a, b;
     if (!vec_pair(ctx, call, argv, &a, &b)) return false;
     double d;
-    if (a.type == VT_NULL || b.type == VT_NULL || !vec_cosine_f64(a.u.v, b.u.v, a.n, &d)) *out = v_null();
+    if (a.type == VT_NULL || b.type == VT_NULL || !distance_cosine(a.u.v, b.u.v, a.n, &d)) *out = v_null();
     else *out = v_real(d);
     return true;
 }

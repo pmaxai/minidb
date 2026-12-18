@@ -81,30 +81,3 @@ void vector_to_json(StrBuf *sb, const float *v, uint32_t n) {
     }
     sb_putc(sb, ']');
 }
-
-double vec_dot_f64(const float *a, const float *b, uint32_t n) {
-    double s = 0;
-    for (uint32_t i = 0; i < n; i++) s += (double)a[i] * (double)b[i];
-    return s;
-}
-
-double vec_l2_f64(const float *a, const float *b, uint32_t n) {
-    double s = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        double d = (double)a[i] - (double)b[i];
-        s += d * d;
-    }
-    return sqrt(s);
-}
-
-bool vec_cosine_f64(const float *a, const float *b, uint32_t n, double *out) {
-    double dot = 0, na = 0, nb = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        dot += (double)a[i] * (double)b[i];
-        na += (double)a[i] * (double)a[i];
-        nb += (double)b[i] * (double)b[i];
-    }
-    if (na == 0 || nb == 0) return false;
-    *out = 1.0 - dot / (sqrt(na) * sqrt(nb));
-    return true;
-}

@@ -1,5 +1,6 @@
 /* Method registry: see methods.h. */
 #include "methods.h"
+#include "distance.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@ typedef struct MethodInfo {
 static const MethodInfo methods[] = {
     {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
+    {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register; default when the processor has them"},
 };
 #define NMETHODS (sizeof methods / sizeof *methods)
 
@@ -25,6 +27,7 @@ const char *default_method(const char *area) {
     for (char *c = env; *c; c++) *c = (char)(*c >= 'a' && *c <= 'z' ? *c - 32 : *c);
     const char *v = getenv(env);
     if (v && *v) return v;
+    if (strcmp(area, "distance") == 0) return distance_default_name();
     for (size_t i = 0; i < NMETHODS; i++) {
         if (strcmp(methods[i].area, area) == 0) return methods[i].name;
     }

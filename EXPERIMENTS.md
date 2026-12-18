@@ -2,8 +2,10 @@
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
-| distance | scalar_f64 (vector.c, no area switch yet) | default | not measured yet | main |
-| vector_index | none (exact: full sort of all rows) | default | not measured yet | main |
+| distance | scalar_f64 (distance.c) | kept | quick vec_exact 0.085 s (5 queries, 20k×384) | main |
+| distance | avx2_f64 (AVX2+FMA, f64 accumulators) | default (if CPU has AVX2) | quick vec_exact 0.062 s, vec_index_query 0.454 → 0.279 s | main |
+| vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
+| executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
 
@@ -43,3 +45,20 @@ sequential and still used when more than n/4+16 rows changed.
 Decision and reason: (b) is the default; (a) stays as the bulk path.
 Untested idea: explicit per-statement change lists (O(changes), no O(n)
 walk) if the walk ever shows up in profiles of huge tables.
+
+## distance: scalar_f64 vs avx2_f64
+Idea: the scalar loop (three dependent f64 sums) is latency-bound and the
+compiler can't vectorize it (no reassociation without -ffast-math). AVX2:
+widen 8 floats to two registers of 4 doubles, 6 FMA chains. Products of
+two floats are exact in a double, so only the summation order changes.
+Results (2026-12-18, 2 cores Xeon @ 2.10GHz, quick bench 20k×384, median of
+3 alternating runs): vec_exact 0.085 → 0.062 s, vec_filter50 0.096 →
+0.074 s, vec_index_query 0.454 → 0.279 s. Profile before: vec_cosine_f64
+61% of search instructions, merge sort + value_compare 15%.
+Strengths and weaknesses: same precision as the reference; needs AVX2+FMA
+(chosen at run time, scalar elsewhere). Still converts the query vector
+and recomputes its norm for every row.
+Decision and reason: avx2_f64 is the default when supported; scalar_f64
+kept as the reference and fallback.
+Next ideas: query norm once per query; stored norms per vector; f32
+accumulation for ranking + f64 re-score of the top k; AVX-512 variant.
