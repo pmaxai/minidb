@@ -97,6 +97,7 @@ typedef struct FromItem {
     JoinKind join;         /* first item: JOIN_INNER */
     struct Select *sub;    /* FROM (SELECT …) [AS alias] */
     Expr *on;              /* ON condition or NULL */
+    bool natural;          /* NATURAL JOIN: USING every common column */
     const char **using_cols; /* JOIN … USING (cols) */
     uint32_t *using_offs;
     int nusing;

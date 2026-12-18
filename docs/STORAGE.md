@@ -34,8 +34,11 @@ Status: design written 2026-12-18; `pager` is the first part to build.
 ## Trees
 
 - Catalog tree: one record per table (serialized schema: columns, types,
-  NOT NULL, DEFAULT/CHECK texts, keys, plain and vector index
-  definitions), its row-tree root, last_rowid and row count.
+  NOT NULL, DEFAULT/CHECK texts, generated column expression + embed()
+  model name and fingerprint, keys, plain and vector index definitions),
+  its row-tree root, last_rowid and row count. (Files written before the
+  generated-column fields were added read as corrupt; no compatibility
+  is kept yet.)
 - Row tree per table: B+tree keyed by rowid. Leaf = cells of (rowid,
   payload) where payload = serialized values (type tag + bytes; vectors as
   float32). Rows larger than about a quarter page continue in an overflow

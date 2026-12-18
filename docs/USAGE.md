@@ -61,8 +61,7 @@ integer overflow to REAL, comparison and sort order).
   RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
   (unique indexes are enforced; indexes do not speed up queries yet).
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
-  `ON`, `USING`; `NATURAL JOIN` is not supported yet and wrongly acts as a
-  plain join), subqueries (scalar, `IN`, `EXISTS`,
+  `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`.

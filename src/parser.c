@@ -57,7 +57,7 @@ static bool parse_using(Parser *p, FromItem *it) {
 
 static bool is_join_word(const Token *t) {
     return tok_is_kw(t, "JOIN") || tok_is_kw(t, "LEFT") || tok_is_kw(t, "INNER") ||
-           tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING");
+           tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING") || tok_is_kw(t, "NATURAL");
 }
 
 /* One FROM item: name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
@@ -109,7 +109,8 @@ static bool parse_from(Parser *p, Select *s) {
     for (;;) {
         FromItem it = {0};
         if (items.len) {
-            if (accept_op(p, ",")) {
+            it.natural = accept_kw(p, "NATURAL");
+            if (!it.natural && accept_op(p, ",")) {
                 it.join = JOIN_CROSS;
             } else if (accept_kw(p, "LEFT")) {
                 accept_kw(p, "OUTER");

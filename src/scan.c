@@ -191,6 +191,24 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
 
 /* JOIN … USING (cols) → ON left.col = right.col AND …; the right columns
  * are hidden from * and from unqualified names. */
+/* NATURAL JOIN: the right table's columns that a visible column of an
+ * earlier table also has, as a USING list. */
+static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {
+    const Table *r = sl->src[k].t;
+    it->using_cols = arena_alloc(a, sizeof(char *) * (size_t)(r->ncols + 1));
+    it->using_offs = arena_alloc(a, sizeof(uint32_t) * (size_t)(r->ncols + 1));
+    for (int c = 0; c < r->ncols; c++) {
+        bool common = false;
+        for (int j = 0; j < k && !common; j++) {
+            int lc = table_find_column(sl->src[j].t, r->cols[c].name);
+            common = lc >= 0 && !(sl->src[j].hidden && sl->src[j].hidden[lc]);
+        }
+        if (!common) continue;
+        it->using_cols[it->nusing] = r->cols[c].name;
+        it->using_offs[it->nusing++] = it->off;
+    }
+}
+
 static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbError *err) {
     FromItem *it = &items[k];
     Source *r = &sl->src[k];
@@ -252,6 +270,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     /* USING columns refer to earlier sources, so wide offsets must exist;
      * with one source there is no join to apply. */
     for (int k = 1; k < s->nfrom; k++) {
+        if (s->from[k].natural && !s->from[k].nusing && !s->from[k].on) natural_using(a, sl, &s->from[k], k);
         if (s->from[k].nusing && !apply_using(a, sl, s->from, k, ctx->err)) return false;
         if (s->from[k].nusing) continue; /* ON built from USING is bound */
         if (!bind_expr(s->from[k].on, sl, ctx->err)) return false;
