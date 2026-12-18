@@ -1,4 +1,5 @@
 #include "aggregate.h"
+#include "catalog.h"
 #include "util.h"
 
 #include <math.h>
@@ -66,6 +67,11 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     case AGG_TOTAL:
     case AGG_AVG: {
         Value n = value_to_numeric(v);
+        /* SQLite: an input that is not an INTEGER after NUMERIC affinity
+         * ('a', '7x', 2.0) makes the sum a REAL ('3' still counts as 3). */
+        if ((v.type == VT_TEXT || v.type == VT_BLOB) && apply_affinity(ctx->arena, v, AFF_NUMERIC).type != VT_INT) {
+            st->real = true;
+        }
         if (n.type == VT_INT && !st->real && !st->overflow) {
             if (__builtin_add_overflow(st->isum, n.u.i, &st->isum)) st->overflow = true;
         }

@@ -247,6 +247,9 @@ Value value_cast(Arena *a, Value v, Affinity aff) {
     case AFF_REAL:
         return v_real(value_as_real(v));
     case AFF_NUMERIC: {
+        /* SQLite: casting a REAL or INTEGER to NUMERIC is a no-op (4.0 stays
+         * 4.0); only text and blobs become integers when exact */
+        if (v.type == VT_INT || v.type == VT_REAL) return v;
         Value n = value_to_numeric(v);
         if (n.type == VT_REAL) return real_to_int_if_exact(n);
         return n;

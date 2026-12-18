@@ -35,8 +35,11 @@ static bool fn_abs(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
         *out = v;
         return true;
     }
+    bool textual = v.type == VT_TEXT || v.type == VT_BLOB; /* SQLite: abs('12') = 12.0 */
     v = value_to_numeric(v);
-    if (v.type == VT_INT) {
+    if (textual) {
+        *out = v_real(fabs(v.type == VT_INT ? (double)v.u.i : v.u.r));
+    } else if (v.type == VT_INT) {
         if (v.u.i == INT64_MIN) return db_error(ctx->err, "internal_error", call->off, "integer overflow");
         *out = v_int(v.u.i < 0 ? -v.u.i : v.u.i);
     } else {
@@ -322,6 +325,40 @@ static bool fn_hex(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
     return true;
 }
 
+/* quote(x): x as an SQL literal ('it''s', X'0A', NULL, numbers as text). */
+static bool fn_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    static const char digits[] = "0123456789ABCDEF";
+    Value x = argv[0];
+    StrBuf sb;
+    sb_init(&sb);
+    if (x.type == VT_NULL) {
+        sb_puts(&sb, "NULL");
+    } else if (x.type == VT_BLOB) {
+        sb_puts(&sb, "X'");
+        for (uint32_t i = 0; i < x.n; i++) {
+            unsigned char c = (unsigned char)x.u.s[i];
+            sb_putc(&sb, digits[c >> 4]);
+            sb_putc(&sb, digits[c & 15]);
+        }
+        sb_putc(&sb, '\'');
+    } else if (x.type == VT_TEXT) {
+        sb_putc(&sb, '\'');
+        for (uint32_t i = 0; i < x.n; i++) {
+            if (x.u.s[i] == '\'') sb_putc(&sb, '\'');
+            sb_putc(&sb, x.u.s[i]);
+        }
+        sb_putc(&sb, '\'');
+    } else {
+        Value t = value_to_text(ctx->arena, x);
+        sb_append(&sb, t.u.s, t.n);
+    }
+    char *s = arena_strndup(ctx->arena, sb.buf ? sb.buf : "", sb.len);
+    *out = v_text(s, (uint32_t)sb.len);
+    sb_free(&sb);
+    return true;
+}
+
 static bool minmax(int argc, Value *argv, Value *out, int sign) {
     if (any_null(argc, argv)) {
         *out = v_null();
@@ -434,7 +471,7 @@ static const FuncDef functions[] = {
     {"substring", 2, 3, fn_substr},  {"trim", 1, 2, fn_trim},
     {"ltrim", 1, 2, fn_ltrim},       {"rtrim", 1, 2, fn_rtrim},
     {"replace", 3, 3, fn_replace},   {"instr", 2, 2, fn_instr},
-    {"round", 1, 2, fn_round},       {"hex", 1, 1, fn_hex},
+    {"round", 1, 2, fn_round},       {"hex", 1, 1, fn_hex}, {"quote", 1, 1, fn_quote},
     {"min", 2, -1, fn_min},          {"max", 2, -1, fn_max},
 };
 

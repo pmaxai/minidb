@@ -98,3 +98,11 @@ Older reflections from PROGRESS.md, newest first.
   all new values computed from the old rows, new row blocks built, then
   swapped (a failure changes nothing); DELETE resets last_rowid to the
   largest remaining rowid (SQLite reuses it). Fuzzer 150 s: 0 problems.
+- Stage 5 constraints (src/constraint.c): column/table PRIMARY KEY,
+  UNIQUE, NOT NULL, DEFAULT, CHECK parsed (texts of DEFAULT/CHECK stored
+  in the Table, re-parsed and bound once per statement); INTEGER PRIMARY
+  KEY = rowid alias (Table.ipk; NULL → largest+1; non-integer →
+  datatype_mismatch). INSERT/UPDATE check all new rows before storing.
+  Uniqueness = linear scan (skipped when the rowid is above every rowid
+  so far and there are no other keys). INSERT … WITH … SELECT parses.
+  200k-row INSERT…SELECT into an IPK table: 0.55 s.
