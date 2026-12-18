@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:10 CET
+Updated: 2026-12-18 20:16 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -10,15 +10,26 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 6 (40.6%): the file, following docs/STORAGE.md. Done: design and
-src/pager.c (meta pages, COW commit with two fdatasyncs, free pages found
-by marking at load, unit test unittests/test_pager.c) and src/btree.c
-(COW B+tree by rowid: batch apply = insert/replace/delete/bulk build by
-repacking, overflow chains, scan with page marks, free; unit test
-unittests/test_btree.c) and src/codec.c (values/strings to bytes,
-unittests/test_codec.c). Next: src/store.c (serialize schema/rows, load all tables at open,
-commit change sets after each autocommit statement and at COMMIT), then
-wire db_open(PATH)/db_close.
+Stage 6 (40.6%): the file, following docs/STORAGE.md. Built and
+unit-tested, not wired in: src/pager.c, src/btree.c, src/codec.c.
+Next: src/store.c, first version (plan worked out 2026-12-18):
+- Catalog = one blob at rowid 1 of a catalog B+tree (pager root): per
+  table name, columns (name, decl_type, not_null, default_sql), ipk,
+  last_rowid, row-tree root, keys, indexes, checks; then vector index
+  defs (needs a vindex_add(db, name, table, col, l2, method) helper).
+- Rows: codec values; load = bt_scan(root, mark) → row_new; then
+  pager_load_done.
+- Dirty tracking: Table.dirty set in table_for_write (every change goes
+  through it) and for new tables; db->schema_dirty for DROP TABLE and
+  vector index changes. First version rebuilds a dirty table's tree
+  (bt_apply over all rows into a new tree); old roots not in the new
+  catalog are bt_free'd by set difference (covers DROP and txn copies).
+  Change sets (only changed rowids) come right after.
+- Commit after every successful statement outside a transaction and at
+  COMMIT (skip when nothing is dirty). IMPORTANT: output.c flushes the
+  JSON line inside out_changes/out_end_rows; for durability the line must
+  be printed after the commit → move flush_line into db_execute.
+- Stage-6 failures to watch: persistence_*, many_pages, crash_*.
 
 ## Done (latest 10, newest first)
 - Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
@@ -68,27 +79,10 @@ wire db_open(PATH)/db_close.
   (SELECT …) AS x, correlated (Expr.depth; EvalCtx.parent/scope chain;
   binding marks Select.correlated). Uncorrelated results are cached per
   statement (Select.cache); correlated ones re-run (and re-bind) per row.
-- Stage 4 joins: FROM list (FromItem: alias, INNER/LEFT/CROSS/comma,
-  ON, USING), t.col, t.*, self-joins, ambiguous_column with hint. Joins
-  build a "wide row" (each source's values + rowid) so eval/group/sort
-  code is unchanged; one table still reads rows in place (src/scan.c).
-- INSERT … SELECT via RowSink (select.c streams result rows to a sink:
-  output, or the insert buffer). Temporary tables (read_vectors,
-  minidb_methods) live in db->temps until the statement ends.
-- Refactor: exec.c (901 lines) split into exec.c (statements), bind.c,
-  select.c, tablefunc.c (read_vectors), vindex.c, methods.c (registry);
-  shared executor header exec_int.h. Results identical (1662/2432).
-- Stage 3 at 100%: CREATE VECTOR INDEX … METRIC … [USING] [WITH (…)],
-  DROP INDEX, method "flat" (exact scan, keeps no data), minidb_methods,
-  MINIDB_VECTOR_INDEX picks the default. Index is not used by the planner
-  yet (search is still a full scan + sort).
-- Reflection 1: tools/fuzz.sh (mutates public test SQL, runs minidb-check,
-  saves problems to fuzz-crashes/): 5 min, 17469 runs × 40 statements,
-  0 problems. Full checking run clean.
-- Refactor: parser.c split into parse_expr.c (expressions) and parser.c
-  (statements) with parse_int.h; results identical (1654/2432).
 
 ## Next (at most 10)
+0. Reflection 3 is due after one more commit (this commit is the 10th
+   since reflection 2).
 1. Stage 5 leftovers: UPDATE OR …, ALTER TABLE RENAME COLUMN / DROP
    COLUMN, partial (WHERE) and expression indexes.
 1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
@@ -104,6 +98,9 @@ wire db_open(PATH)/db_close.
 ## Parked (tried 3 times)
 
 ## Disputed tests
+
+Fuzzer 2026-12-18 20:12 after the stage 5/6 parser changes: 200 s, 8023
+runs × 40 statements, 0 problems.
 
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-18 19:15 CET, reflection 2 (10 commits after reflection 1).

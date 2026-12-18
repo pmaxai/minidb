@@ -28,3 +28,24 @@ Older reflections from PROGRESS.md, newest first.
   4. First bench run into perf/results.csv; top-k heap for ORDER BY LIMIT.
   5. Write the stage 6 storage design (pages, COW B-tree, meta pages) in
      docs/ARCHITECTURE.md before coding it.
+
+## Done items moved out of PROGRESS.md (2026-12-18)
+- Stage 4 joins: FROM list (FromItem: alias, INNER/LEFT/CROSS/comma,
+  ON, USING), t.col, t.*, self-joins, ambiguous_column with hint. Joins
+  build a "wide row" (each source's values + rowid) so eval/group/sort
+  code is unchanged; one table still reads rows in place (src/scan.c).
+- INSERT … SELECT via RowSink (select.c streams result rows to a sink:
+  output, or the insert buffer). Temporary tables (read_vectors,
+  minidb_methods) live in db->temps until the statement ends.
+- Refactor: exec.c (901 lines) split into exec.c (statements), bind.c,
+  select.c, tablefunc.c (read_vectors), vindex.c, methods.c (registry);
+  shared executor header exec_int.h. Results identical (1662/2432).
+- Stage 3 at 100%: CREATE VECTOR INDEX … METRIC … [USING] [WITH (…)],
+  DROP INDEX, method "flat" (exact scan, keeps no data), minidb_methods,
+  MINIDB_VECTOR_INDEX picks the default. Index is not used by the planner
+  yet (search is still a full scan + sort).
+- Reflection 1: tools/fuzz.sh (mutates public test SQL, runs minidb-check,
+  saves problems to fuzz-crashes/): 5 min, 17469 runs × 40 statements,
+  0 problems. Full checking run clean.
+- Refactor: parser.c split into parse_expr.c (expressions) and parser.c
+  (statements) with parse_int.h; results identical (1654/2432).
