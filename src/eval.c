@@ -1,4 +1,5 @@
 #include "eval.h"
+#include "catalog.h"
 #include "functions.h"
 #include "util.h"
 
@@ -147,6 +148,30 @@ Value op_unary(OpKind op, Value a) {
     return v_null();
 }
 
+static Affinity expr_affinity(const Expr *e) {
+    return e->kind == EX_COLUMN ? (Affinity)e->aff : AFF_NONE;
+}
+
+static bool is_numeric_aff(Affinity a) {
+    return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
+}
+
+/* SQLite's comparison affinity: a numeric column side converts the other
+ * side to a number; a text column side converts a side without affinity
+ * to text. */
+static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
+    Affinity fa = expr_affinity(e->a), fb = expr_affinity(e->b);
+    if (is_numeric_aff(fa) && !is_numeric_aff(fb)) {
+        *b = apply_affinity(ctx->arena, *b, AFF_NUMERIC);
+    } else if (is_numeric_aff(fb) && !is_numeric_aff(fa)) {
+        *a = apply_affinity(ctx->arena, *a, AFF_NUMERIC);
+    } else if (fa == AFF_TEXT && fb == AFF_NONE) {
+        *b = apply_affinity(ctx->arena, *b, AFF_TEXT);
+    } else if (fb == AFF_TEXT && fa == AFF_NONE) {
+        *a = apply_affinity(ctx->arena, *a, AFF_TEXT);
+    }
+}
+
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     switch (e->kind) {
     case EX_LITERAL:
@@ -171,11 +196,20 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         if (!eval_expr(ctx, e->b, &b)) return false;
+        if (e->op >= OP_EQ && e->op <= OP_GE) compare_affinity(ctx, e, &a, &b);
         *out = op_binary(ctx, e->op, a, b);
         return true;
     }
     case EX_FUNC: return call_function(ctx, e, out);
     case EX_COLUMN:
+        if (ctx->row && e->col >= 0) {
+            *out = ctx->row[e->col];
+            return true;
+        }
+        if (ctx->row && e->col == -1) {
+            *out = v_int(ctx->rowid);
+            return true;
+        }
         if (e->table) {
             return db_error(ctx->err, "no_such_column", e->off, "no such column: %s.%s",
                             e->table, e->name);

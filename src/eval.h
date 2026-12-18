@@ -14,6 +14,8 @@
 typedef struct EvalCtx {
     Arena *arena;
     DbError *err;
+    const Value *row;      /* current row for EX_COLUMN (bound by exec) */
+    int64_t rowid;
 } EvalCtx;
 
 /* Returns false and sets ctx->err on error. */

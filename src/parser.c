@@ -360,6 +360,18 @@ static bool is_reserved_after_expr(const Token *t) {
     return false;
 }
 
+/* A table or column name (bare or quoted). */
+static bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what) {
+    if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT && p->tok.kind != TK_STRING) {
+        syntax_error(p, what);
+        return false;
+    }
+    *off = p->tok.off;
+    *name = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
+    advance(p);
+    return true;
+}
+
 static Select *parse_select(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     VEC(ResultCol) cols = {0};
@@ -398,7 +410,175 @@ static Select *parse_select(Parser *p) {
     s->cols = arena_alloc(p->a, sizeof(ResultCol) * (cols.len + 1));
     memcpy(s->cols, cols.items, sizeof(ResultCol) * cols.len);
     vec_free(&cols);
+    if (accept_kw(p, "FROM")) {
+        if (!parse_name(p, &s->from, &s->from_off, "a table name")) return NULL;
+    }
+    if (accept_kw(p, "WHERE")) {
+        s->where = parse_expr(p, 0);
+        if (!s->where) return NULL;
+    }
+    if (accept_kw(p, "LIMIT")) {
+        s->limit = parse_expr(p, 0);
+        if (!s->limit) return NULL;
+        if (accept_kw(p, "OFFSET")) {
+            s->offset = parse_expr(p, 0);
+            if (!s->offset) return NULL;
+        } else if (accept_op(p, ",")) {
+            /* LIMIT offset, count */
+            s->offset = s->limit;
+            s->limit = parse_expr(p, 0);
+            if (!s->limit) return NULL;
+        }
+    }
     return s;
+}
+
+/* Declared type: any words, plus an optional (n) or (n, m). */
+static const char *parse_type_name(Parser *p) {
+    if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return "";
+    static const char *stop[] = {"PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT",
+                                 "COLLATE", "REFERENCES", "GENERATED", "AS", "CONSTRAINT", NULL};
+    uint32_t start = p->tok.off, end = start;
+    while (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
+        bool is_stop = false;
+        for (int i = 0; stop[i]; i++) is_stop = is_stop || tok_is_kw(&p->tok, stop[i]);
+        if (is_stop) break;
+        end = p->tok.off + p->tok.n;
+        advance(p);
+    }
+    if (tok_is_op(&p->tok, "(")) {
+        int depth = 0;
+        do {
+            if (tok_is_op(&p->tok, "(")) depth++;
+            if (tok_is_op(&p->tok, ")")) depth--;
+            end = p->tok.off + p->tok.n;
+            advance(p);
+        } while (depth > 0 && p->tok.kind != TK_EOF);
+    }
+    return arena_strndup(p->a, p->lx.src + start, end - start);
+}
+
+/* Skips column or table constraints up to the next ',' or ')' at depth 0.
+ * (Constraints are parsed properly in stage 5.) */
+static void skip_constraints(Parser *p) {
+    int depth = 0;
+    while (p->tok.kind != TK_EOF) {
+        if (depth == 0 && (tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")"))) return;
+        if (tok_is_op(&p->tok, "(")) depth++;
+        if (tok_is_op(&p->tok, ")")) depth--;
+        advance(p);
+    }
+}
+
+static bool is_table_constraint(const Token *t) {
+    return tok_is_kw(t, "PRIMARY") || tok_is_kw(t, "UNIQUE") || tok_is_kw(t, "CHECK") ||
+           tok_is_kw(t, "FOREIGN") || tok_is_kw(t, "CONSTRAINT");
+}
+
+static CreateTable *parse_create_table(Parser *p) {
+    CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
+    if (accept_kw(p, "IF")) {
+        if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
+        c->if_not_exists = true;
+    }
+    if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
+    if (!expect_op(p, "(")) return NULL;
+    VEC(ColumnDef) cols = {0};
+    for (;;) {
+        if (is_table_constraint(&p->tok)) {
+            skip_constraints(p);
+        } else {
+            ColumnDef cd = {0};
+            uint32_t off;
+            if (!parse_name(p, &cd.name, &off, "a column name")) break;
+            cd.type = parse_type_name(p);
+            skip_constraints(p);
+            vec_push(&cols, cd);
+        }
+        if (!accept_op(p, ",")) break;
+    }
+    if (!failed(p)) expect_op(p, ")");
+    if (failed(p)) {
+        vec_free(&cols);
+        return NULL;
+    }
+    c->ncols = (int)cols.len;
+    c->cols = arena_alloc(p->a, sizeof(ColumnDef) * (cols.len + 1));
+    if (cols.len) memcpy(c->cols, cols.items, sizeof(ColumnDef) * cols.len);
+    vec_free(&cols);
+    return c;
+}
+
+static DropTable *parse_drop_table(Parser *p) {
+    DropTable *d = arena_alloc(p->a, sizeof(DropTable));
+    if (accept_kw(p, "IF")) {
+        if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
+        d->if_exists = true;
+    }
+    if (!parse_name(p, &d->name, &d->name_off, "a table name")) return NULL;
+    return d;
+}
+
+static Insert *parse_insert(Parser *p) {
+    Insert *ins = arena_alloc(p->a, sizeof(Insert));
+    if (!accept_kw(p, "INTO")) return syntax_error(p, "INTO");
+    if (!parse_name(p, &ins->table, &ins->table_off, "a table name")) return NULL;
+    if (accept_op(p, "(")) {
+        VEC(const char *) names = {0};
+        VEC(uint32_t) offs = {0};
+        for (;;) {
+            const char *n;
+            uint32_t off;
+            if (!parse_name(p, &n, &off, "a column name")) break;
+            vec_push(&names, n);
+            vec_push(&offs, off);
+            if (!accept_op(p, ",")) break;
+        }
+        if (!failed(p)) expect_op(p, ")");
+        ins->ncols = (int)names.len;
+        ins->cols = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
+        ins->col_offs = arena_alloc(p->a, sizeof(uint32_t) * (names.len + 1));
+        if (names.len) {
+            memcpy(ins->cols, names.items, sizeof(char *) * names.len);
+            memcpy(ins->col_offs, offs.items, sizeof(uint32_t) * names.len);
+        }
+        vec_free(&names);
+        vec_free(&offs);
+        if (failed(p)) return NULL;
+    }
+    if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES");
+    VEC(Expr **) rows = {0};
+    for (;;) {
+        uint32_t row_off = p->tok.off;
+        if (!expect_op(p, "(")) break;
+        VEC(Expr *) vals = {0};
+        for (;;) {
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&vals, e);
+            if (!accept_op(p, ",")) break;
+        }
+        if (!failed(p)) expect_op(p, ")");
+        if (!failed(p) && rows.len && (int)vals.len != ins->row_len) {
+            db_error(p->err, "syntax_error", row_off, "all VALUES must have the same number of terms");
+        }
+        ins->row_len = (int)vals.len;
+        Expr **row = arena_alloc(p->a, sizeof(Expr *) * (vals.len + 1));
+        if (vals.len) memcpy(row, vals.items, sizeof(Expr *) * vals.len);
+        vec_free(&vals);
+        if (failed(p)) break;
+        vec_push(&rows, row);
+        if (!accept_op(p, ",")) break;
+    }
+    if (failed(p)) {
+        vec_free(&rows);
+        return NULL;
+    }
+    ins->nrows = (int)rows.len;
+    ins->rows = arena_alloc(p->a, sizeof(Expr **) * (rows.len + 1));
+    memcpy(ins->rows, rows.items, sizeof(Expr **) * rows.len);
+    vec_free(&rows);
+    return ins;
 }
 
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
@@ -410,10 +590,25 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     while (accept_op(&p, ";")) {}
     if (p.tok.kind == TK_EOF) return NULL;
     Stmt *st = arena_alloc(a, sizeof(Stmt));
+    st->off = p.tok.off;
     if (accept_kw(&p, "SELECT")) {
         st->kind = ST_SELECT;
         st->select = parse_select(&p);
         if (!st->select) return NULL;
+    } else if (accept_kw(&p, "CREATE")) {
+        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        st->kind = ST_CREATE_TABLE;
+        st->create = parse_create_table(&p);
+        if (!st->create) return NULL;
+    } else if (accept_kw(&p, "DROP")) {
+        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        st->kind = ST_DROP_TABLE;
+        st->drop = parse_drop_table(&p);
+        if (!st->drop) return NULL;
+    } else if (accept_kw(&p, "INSERT")) {
+        st->kind = ST_INSERT;
+        st->insert = parse_insert(&p);
+        if (!st->insert) return NULL;
     } else {
         syntax_error(&p, "a statement such as SELECT");
         return NULL;

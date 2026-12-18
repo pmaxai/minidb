@@ -47,6 +47,9 @@ struct Expr {
     int nargs;
     bool distinct;         /* f(DISTINCT x) */
     bool star_arg;         /* count(*) */
+    /* filled in by the executor's binding pass */
+    int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
+    int aff;               /* EX_COLUMN: Affinity of the column */
 };
 
 typedef struct ResultCol {
@@ -58,15 +61,57 @@ typedef struct ResultCol {
 typedef struct Select {
     ResultCol *cols;
     int ncols;
+    const char *from;      /* table name or NULL */
+    uint32_t from_off;
+    Expr *where;
+    Expr *limit;
+    Expr *offset;
 } Select;
+
+typedef struct ColumnDef {
+    const char *name;
+    const char *type;      /* declared type text, "" if none */
+} ColumnDef;
+
+typedef struct CreateTable {
+    const char *name;
+    uint32_t name_off;
+    bool if_not_exists;
+    ColumnDef *cols;
+    int ncols;
+} CreateTable;
+
+typedef struct DropTable {
+    const char *name;
+    uint32_t name_off;
+    bool if_exists;
+} DropTable;
+
+typedef struct Insert {
+    const char *table;
+    uint32_t table_off;
+    const char **cols;     /* NULL = all columns in order */
+    uint32_t *col_offs;
+    int ncols;
+    Expr ***rows;          /* rows[i][j] */
+    int nrows;
+    int row_len;           /* values per row (checked equal for all rows) */
+} Insert;
 
 typedef enum {
     ST_SELECT,
+    ST_CREATE_TABLE,
+    ST_DROP_TABLE,
+    ST_INSERT,
 } StmtKind;
 
 typedef struct Stmt {
     StmtKind kind;
+    uint32_t off;          /* offset of the first token */
     Select *select;
+    CreateTable *create;
+    DropTable *drop;
+    Insert *insert;
 } Stmt;
 
 #endif

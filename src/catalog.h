@@ -1,0 +1,61 @@
+/* Catalog and in-memory tables (until the page store of stage 6).
+ *
+ * Ownership: the Catalog owns its Tables (catalog_free / catalog_drop free
+ * them). A Table owns its column names and its rows; each row is one
+ * malloc'd block holding the Value array and all payload bytes. */
+#ifndef MINIDB_CATALOG_H
+#define MINIDB_CATALOG_H
+
+#include <stdbool.h>
+
+#include "hashmap.h"
+#include "util.h"
+#include "value.h"
+
+typedef enum {
+    AFF_NONE = 0,   /* BLOB / no type */
+    AFF_TEXT,
+    AFF_NUMERIC,
+    AFF_INTEGER,
+    AFF_REAL,
+} Affinity;
+
+typedef struct Column {
+    char *name;
+    char *decl_type;   /* as written, may be "" */
+    Affinity aff;
+} Column;
+
+typedef struct Row {
+    int64_t rowid;
+    Value vals[];      /* ncols values; payload bytes follow */
+} Row;
+
+typedef struct Table {
+    char *name;
+    int ncols;
+    Column *cols;
+    VEC(Row *) rows;
+    int64_t last_rowid;
+} Table;
+
+typedef struct Catalog {
+    HashMap tables;    /* name (case-insensitive) → Table* */
+} Catalog;
+
+void catalog_init(Catalog *c);
+void catalog_free(Catalog *c);
+Table *catalog_find(Catalog *c, const char *name);
+Table *catalog_create(Catalog *c, const char *name);
+void catalog_drop(Catalog *c, const char *name);
+
+int table_find_column(const Table *t, const char *name);
+void table_add_column(Table *t, const char *name, const char *decl_type);
+/* Copies vals (already converted) into a new row. */
+void table_insert(Table *t, const Value *vals);
+
+Affinity affinity_of_type(const char *decl_type);
+/* Converts v as storing it in a column of affinity aff would. */
+Value apply_affinity(Arena *a, Value v, Affinity aff);
+
+#endif

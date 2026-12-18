@@ -1,0 +1,138 @@
+#include "catalog.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void table_free(Table *t) {
+    for (size_t i = 0; i < t->rows.len; i++) free(t->rows.items[i]);
+    vec_free(&t->rows);
+    for (int i = 0; i < t->ncols; i++) {
+        free(t->cols[i].name);
+        free(t->cols[i].decl_type);
+    }
+    free(t->cols);
+    free(t->name);
+    free(t);
+}
+
+void catalog_init(Catalog *c) { hm_init(&c->tables, true); }
+
+void catalog_free(Catalog *c) {
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&c->tables, &it, &e)) table_free(e->value);
+    hm_free(&c->tables);
+}
+
+Table *catalog_find(Catalog *c, const char *name) {
+    void *v = NULL;
+    return hm_get(&c->tables, name, strlen(name), &v) ? v : NULL;
+}
+
+Table *catalog_create(Catalog *c, const char *name) {
+    Table *t = xcalloc(1, sizeof(Table));
+    t->name = xstrndup(name, strlen(name));
+    hm_put(&c->tables, name, strlen(name), t);
+    return t;
+}
+
+void catalog_drop(Catalog *c, const char *name) {
+    void *v = NULL;
+    if (hm_remove(&c->tables, name, strlen(name), &v)) table_free(v);
+}
+
+int table_find_column(const Table *t, const char *name) {
+    size_t n = strlen(name);
+    for (int i = 0; i < t->ncols; i++) {
+        const char *cn = t->cols[i].name;
+        if (ascii_casecmp_n(cn, strlen(cn), name, n) == 0) return i;
+    }
+    return -1;
+}
+
+void table_add_column(Table *t, const char *name, const char *decl_type) {
+    t->cols = xrealloc(t->cols, sizeof(Column) * (size_t)(t->ncols + 1));
+    Column *c = &t->cols[t->ncols++];
+    c->name = xstrndup(name, strlen(name));
+    c->decl_type = xstrndup(decl_type, strlen(decl_type));
+    c->aff = affinity_of_type(decl_type);
+}
+
+static size_t payload_size(Value v) {
+    if (v.type == VT_TEXT || v.type == VT_BLOB) return v.n;
+    if (v.type == VT_VECTOR) return (size_t)v.n * sizeof(float);
+    return 0;
+}
+
+void table_insert(Table *t, const Value *vals) {
+    size_t head = sizeof(Row) + sizeof(Value) * (size_t)t->ncols;
+    size_t total = head;
+    for (int i = 0; i < t->ncols; i++) total += payload_size(vals[i]) + 8;
+    Row *r = xmalloc(total);
+    char *p = (char *)r + head;
+    for (int i = 0; i < t->ncols; i++) {
+        Value v = vals[i];
+        size_t n = payload_size(v);
+        if (v.type == VT_TEXT || v.type == VT_BLOB || v.type == VT_VECTOR) {
+            /* keep floats aligned */
+            p = (char *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
+            if (n) memcpy(p, v.type == VT_VECTOR ? (const void *)v.u.v : (const void *)v.u.s, n);
+            if (v.type == VT_VECTOR) v.u.v = (const float *)p;
+            else v.u.s = p;
+            p += n;
+        }
+        r->vals[i] = v;
+    }
+    r->rowid = ++t->last_rowid;
+    vec_push(&t->rows, r);
+}
+
+static bool contains_ci(const char *s, const char *sub) {
+    size_t n = strlen(s), m = strlen(sub);
+    for (size_t i = 0; i + m <= n; i++) {
+        if (ascii_casecmp_n(s + i, m, sub, m) == 0) return true;
+    }
+    return false;
+}
+
+Affinity affinity_of_type(const char *t) {
+    if (contains_ci(t, "INT")) return AFF_INTEGER;
+    if (contains_ci(t, "CHAR") || contains_ci(t, "CLOB") || contains_ci(t, "TEXT")) return AFF_TEXT;
+    if (contains_ci(t, "BLOB") || !*t) return AFF_NONE;
+    if (contains_ci(t, "REAL") || contains_ci(t, "FLOA") || contains_ci(t, "DOUB")) return AFF_REAL;
+    return AFF_NUMERIC;
+}
+
+/* A real with no fractional part that fits in int64 becomes an integer. */
+static Value real_to_int_if_exact(Value v) {
+    double r = v.u.r;
+    if (r >= -9223372036854775808.0 && r < 9223372036854775808.0 && floor(r) == r) {
+        int64_t i = (int64_t)r;
+        if ((double)i == r) return v_int(i);
+    }
+    return v;
+}
+
+Value apply_affinity(Arena *a, Value v, Affinity aff) {
+    switch (aff) {
+    case AFF_NONE: return v;
+    case AFF_TEXT:
+        if (v.type == VT_INT || v.type == VT_REAL) return value_to_text(a, v);
+        return v;
+    case AFF_NUMERIC:
+    case AFF_INTEGER:
+    case AFF_REAL: {
+        if (v.type == VT_TEXT) {
+            bool whole = false;
+            Value n = text_to_number(v.u.s, v.n, &whole);
+            if (!whole) return v;
+            v = n;
+        }
+        if (v.type == VT_REAL && aff != AFF_REAL) return real_to_int_if_exact(v);
+        if (v.type == VT_INT && aff == AFF_REAL) return v_real((double)v.u.i);
+        return v;
+    }
+    }
+    return v;
+}
