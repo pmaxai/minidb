@@ -162,6 +162,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         t = models_table();
         vec_push(&db->temps, t);
     }
+    if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_schema", 13) == 0) {
+        t = schema_table(db);
+        vec_push(&db->temps, t);
+    }
     if (!t) {
         db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
         table_list_hint(db, ctx->err, it->name);
@@ -178,6 +182,7 @@ void table_list_hint(Db *db, DbError *err, const char *want) {
     for (size_t i = 0; i < db->ctes.len; i++) name_hint_add(&h, ((const Cte *)db->ctes.items[i])->name);
     name_hint_add(&h, "minidb_methods");
     name_hint_add(&h, "minidb_models");
+    name_hint_add(&h, "minidb_schema");
     name_hint_set(&h, err, "tables");
 }
 

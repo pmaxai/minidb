@@ -270,5 +270,23 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
 const char *vindex_on_column(Db *db, const char *table, int col);
 void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
+/* minidb_schema / --describe: the vector indexes (of table, or all if
+ * NULL); fills at most max entries, returns how many there are. Strings
+ * belong to the indexes (valid until the next DDL statement). */
+typedef struct VecIndexInfo {
+    const char *name, *table;
+    int col;
+    const char *metric, *method;
+} VecIndexInfo;
+size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
+
+/* ---- schema.c ---- */
+/* minidb_schema: type, name, table_name, sql of every table and named
+ * index (vector indexes included), tables by name, each followed by its
+ * indexes. The sql is rebuilt from the catalog (so ALTER TABLE shows).
+ * Caller frees the table. */
+Table *schema_table(Db *db);
+/* CREATE TABLE text of t (appended to sb). */
+void schema_table_sql(StrBuf *sb, const Table *t);
 
 #endif

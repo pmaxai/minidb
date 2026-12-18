@@ -203,3 +203,15 @@ void vindex_shift_column(Db *db, const char *table, int col) {
         if (vi->col > col && ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) vi->col--;
     }
 }
+
+size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max) {
+    size_t it = 0, n = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (table && ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) != 0) continue;
+        if (n < max) out[n] = (VecIndexInfo){vi->name, vi->table, vi->col, vi->l2 ? "l2" : "cosine", vi->method};
+        n++;
+    }
+    return n;
+}
