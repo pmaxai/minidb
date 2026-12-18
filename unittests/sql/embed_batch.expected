@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "round(vec_distance_cosine(v, embed(body, 'minilm')), 6)"], "rows": [[1, 0.0], [2, 0.0], [3, 0.0], [4, null], [5, 0.0], [6, 0.0], [7, 0.0]]}
+{"ok": true, "columns": ["id", "id", "round(vec_distance_l2(a.v, b.v), 7)"], "rows": [[1, 3, 0.0], [2, 7, 0.0]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "round(vec_distance_cosine(v, embed(body, 'minilm')), 6)"], "rows": [[1, 0.0], [2, 0.0], [3, 0.0], [4, null], [5, 0.0], [6, 0.0], [7, 0.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "round(vec_distance_cosine(v, embed(a || ' ' || b)), 6)"], "rows": [[1, 0.0], [2, 0.0], [3, 0.0]]}
+{"ok": false, "error": {"code": "no_such_model", "message": "no such model: nosuchmodel", "line": 15, "column": 66, "hint": "available models: minilm, potion"}}

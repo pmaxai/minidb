@@ -27,5 +27,8 @@ int bert_hidden(const Bert *b);
 int bert_max_positions(const Bert *b);
 /* Pooled (not normalized) vector of n token ids (specials included). */
 void bert_embed(const Bert *b, const int32_t *ids, int n, float *out);
+/* n texts (ids[i], lens[i]) at once, spread over the main thread and the
+ * helper thread; pooled vector i goes to outs + i × hidden. */
+void bert_embed_many(const Bert *b, const int32_t *const *ids, const int *lens, int n, float *outs);
 
 #endif

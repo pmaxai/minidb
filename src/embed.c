@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "bert.h"
+#include "hashmap.h"
 #include "json.h"
 #include "safetensors.h"
 #include "strbuf.h"
@@ -23,6 +24,7 @@ struct LoadedModel {
     bool normalize;
     size_t cut_chars;    /* static: text cut to this many characters first */
     Bert *bert;          /* transformer */
+    HashMap pre;         /* embed_prefetch: text → malloc'd vector */
 };
 
 static const JNode *read_json_in(Arena *a, const char *dir, const char *sub, const char *name) {
@@ -179,21 +181,21 @@ static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out)
 }
 
 /* [CLS] tokens [SEP], cut so the whole sequence fits max_tokens (and the
- * position table), then the encoder, pooling and normalization. */
-static void embed_transformer(LoadedModel *m, const char *text, size_t n, float *out) {
+ * position table). */
+static void transformer_ids(LoadedModel *m, const char *text, size_t n, IdVec *ids) {
     const int32_t *before, *after;
     int nb, na;
     tokenizer_specials(m->tok, &before, &nb, &after, &na);
     int limit = m->info->max_tokens < bert_max_positions(m->bert) ? m->info->max_tokens : bert_max_positions(m->bert);
-    IdVec ids = {0};
-    for (int i = 0; i < nb; i++) vec_push(&ids, before[i]);
+    for (int i = 0; i < nb; i++) vec_push(ids, before[i]);
     size_t room = limit > nb + na ? (size_t)(limit - nb - na) : 0;
-    if (room) tokenizer_encode(m->tok, text, n, &ids, room);
-    for (int i = 0; i < na; i++) vec_push(&ids, after[i]);
-    int dims = m->info->dims;
-    bert_embed(m->bert, ids.items, (int)ids.len, out);
-    vec_free(&ids);
+    if (room) tokenizer_encode(m->tok, text, n, ids, room);
+    for (int i = 0; i < na; i++) vec_push(ids, after[i]);
+}
+
+static void normalize_out(LoadedModel *m, float *out) {
     if (!m->normalize) return;
+    int dims = m->info->dims;
     double norm = 0;
     for (int d = 0; d < dims; d++) norm += (double)out[d] * out[d];
     norm = sqrt(norm);
@@ -202,12 +204,76 @@ static void embed_transformer(LoadedModel *m, const char *text, size_t n, float 
     }
 }
 
+/* The encoder, pooling and normalization. */
+static void embed_transformer(LoadedModel *m, const char *text, size_t n, float *out) {
+    IdVec ids = {0};
+    transformer_ids(m, text, n, &ids);
+    bert_embed(m->bert, ids.items, (int)ids.len, out);
+    vec_free(&ids);
+    normalize_out(m, out);
+}
+
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off) {
     (void)err;
     (void)off;
+    void *pre;
+    if (m->pre.len && hm_get(&m->pre, text, n, &pre) && pre) {
+        memcpy(out, pre, sizeof(float) * (size_t)m->info->dims);
+        return true;
+    }
     if (m->bert) embed_transformer(m, text, n, out);
     else embed_static(m, text, n, out);
     return true;
+}
+
+void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+    if (!m->bert || n < 2 || n > INT32_MAX) return;
+    if (!m->pre.slots) hm_init(&m->pre, false);
+    IdVec *ids = xcalloc(n, sizeof *ids);
+    const int32_t **idp = xcalloc(n, sizeof *idp);
+    int *lp = xcalloc(n, sizeof *lp);
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        void *seen;
+        if (hm_get(&m->pre, texts[i], lens[i], &seen)) continue;
+        hm_put(&m->pre, texts[i], lens[i], NULL); /* placeholder: no duplicate work */
+        transformer_ids(m, texts[i], lens[i], &ids[k]);
+        idp[k] = ids[k].items;
+        lp[k] = (int)ids[k].len;
+        k++;
+    }
+    size_t dims = (size_t)m->info->dims;
+    float *outs = xmalloc(sizeof(float) * dims * (k ? k : 1));
+    bert_embed_many(m->bert, idp, lp, (int)k, outs);
+    /* store in the same order the texts were taken */
+    size_t j = 0;
+    for (size_t i = 0; i < n && j < k; i++) {
+        void *v;
+        if (!hm_get(&m->pre, texts[i], lens[i], &v) || v) continue;
+        float *copy = xmalloc(sizeof(float) * dims);
+        memcpy(copy, outs + j * dims, sizeof(float) * dims);
+        normalize_out(m, copy);
+        hm_put(&m->pre, texts[i], lens[i], copy);
+        j++;
+    }
+    for (size_t i = 0; i < k; i++) vec_free(&ids[i]);
+    free(ids);
+    free(idp);
+    free(lp);
+    free(outs);
+}
+
+static void prefetch_clear(LoadedModel *m) {
+    const HmEntry *e;
+    for (size_t it = 0; hm_next(&m->pre, &it, &e);) free(e->value);
+    hm_free(&m->pre);
+    memset(&m->pre, 0, sizeof m->pre);
+}
+
+void embed_prefetch_clear(void) {
+    for (size_t i = 0; known && i < known->n; i++) {
+        if (loaded[i] && loaded[i]->pre.slots) prefetch_clear(loaded[i]);
+    }
 }
 
 const char *embed_fingerprint(const ModelInfo *info) {
@@ -226,6 +292,7 @@ void embed_shutdown(void) {
     for (size_t i = 0; known && i < known->n; i++) {
         LoadedModel *m = loaded[i];
         if (!m) continue;
+        if (m->pre.slots) prefetch_clear(m);
         tokenizer_free(m->tok);
         free(m->emb);
         bert_free(m->bert);

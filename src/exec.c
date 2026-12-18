@@ -182,6 +182,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     for (int c = 0; c < t->ncols; c++) {
         if (!cs.gens[c]) continue;
         if (b->rows.len && !cons_model_ok(t, c, b->off, err)) return false;
+        cons_embed_prefetch(&cs, c, b->rows.items, NULL, b->rows.len);
         for (size_t r = 0; r < b->rows.len; r++) {
             Value v, *row = b->rows.items[r];
             int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
@@ -398,6 +399,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         if (!cs.gens[c] || !cons_gen_reads(&cs, c, changed)) continue;
         changed[c] = true;
         if (n && !cons_model_ok(t, c, stmt_off, err)) return false;
+        cons_embed_prefetch(&cs, c, vals, rowids, n);
         for (j = 0; j < n; j++) {
             Value v;
             int64_t rowid = t->ipk >= 0 && vals[j][t->ipk].type == VT_INT ? vals[j][t->ipk].u.i : rowids[j];
@@ -484,5 +486,6 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;
+    embed_prefetch_clear();
     arena_reset(&db->stmt_arena);
 }

@@ -78,6 +78,11 @@ bool cons_default(Cons *cs, int col, Value *out);
  * affinity. Columns are computed in table order, so a generated column
  * may read the generated columns before it. */
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
+/* Before cons_generated over n rows: computes the texts of the embed()
+ * calls of generated column col for all rows at once (embed_prefetch, on
+ * all cores). rowids may be NULL (then the INTEGER PRIMARY KEY or 0). Any
+ * problem just skips the prefetch; cons_generated reports errors. */
+void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n);
 /* Does generated column col read any column marked in changed[]? */
 bool cons_gen_reads(const Cons *cs, int col, const bool *changed);
 /* A generated column calling embed(): writes the default model's name

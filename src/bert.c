@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -173,14 +174,15 @@ static void linear_range(const float *X, int T, int in, const float *W, const fl
     }
 }
 
-/* One helper thread takes the upper half of the outputs of big products
- * (the machine may have only 2 cores). Started on first use, stopped by
- * bert_shutdown. */
-typedef struct LinJob {
-    const float *X, *W, *b;
-    float *Y;
-    int T, in, out, o0, o1;
-} LinJob;
+/* One helper thread (the machine may have only 2 cores), started on first
+ * use and stopped by bert_shutdown. It runs one job at a time: the upper
+ * half of the outputs of a big product (linear), or a share of the texts
+ * of bert_embed_many. Code running on it, or on the main thread during
+ * bert_embed_many, never splits products again (tl_nosplit). */
+typedef struct PoolJob {
+    void (*fn)(void *);
+    void *arg;
+} PoolJob;
 
 static struct {
     pthread_t th;
@@ -188,18 +190,21 @@ static struct {
     pthread_cond_t cv;
     int state; /* 0 idle, 1 job posted, 2 job done, 3 quit */
     bool started, failed;
-    LinJob job;
+    PoolJob job;
 } pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+
+static _Thread_local bool tl_nosplit;
 
 static void *pool_main(void *arg) {
     (void)arg;
+    tl_nosplit = true;
     pthread_mutex_lock(&pool.mu);
     for (;;) {
         while (pool.state != 1 && pool.state != 3) pthread_cond_wait(&pool.cv, &pool.mu);
         if (pool.state == 3) break;
-        LinJob j = pool.job;
+        PoolJob j = pool.job;
         pthread_mutex_unlock(&pool.mu);
-        linear_range(j.X, j.T, j.in, j.W, j.b, j.out, j.o0, j.o1, j.Y);
+        j.fn(j.arg);
         pthread_mutex_lock(&pool.mu);
         pool.state = 2;
         pthread_cond_broadcast(&pool.cv);
@@ -221,6 +226,21 @@ static bool pool_ready(void) {
     return true;
 }
 
+static void pool_post(void (*fn)(void *), void *arg) {
+    pthread_mutex_lock(&pool.mu);
+    pool.job = (PoolJob){fn, arg};
+    pool.state = 1;
+    pthread_cond_broadcast(&pool.cv);
+    pthread_mutex_unlock(&pool.mu);
+}
+
+static void pool_wait(void) {
+    pthread_mutex_lock(&pool.mu);
+    while (pool.state != 2) pthread_cond_wait(&pool.cv, &pool.mu);
+    pool.state = 0;
+    pthread_mutex_unlock(&pool.mu);
+}
+
 void bert_shutdown(void) {
     if (!pool.started) return;
     pthread_mutex_lock(&pool.mu);
@@ -232,22 +252,27 @@ void bert_shutdown(void) {
     pool.state = 0;
 }
 
+typedef struct LinJob {
+    const float *X, *W, *b;
+    float *Y;
+    int T, in, out, o0, o1;
+} LinJob;
+
+static void lin_run(void *arg) {
+    const LinJob *j = arg;
+    linear_range(j->X, j->T, j->in, j->W, j->b, j->out, j->o0, j->o1, j->Y);
+}
+
 static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
-    if ((size_t)T * (size_t)in * (size_t)out < 200000 || out < 16 || !pool_ready()) {
+    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 200000 || out < 16 || !pool_ready()) {
         linear_range(X, T, in, W, b, out, 0, out, Y);
         return;
     }
     int half = (out / 2) & ~1;
-    pthread_mutex_lock(&pool.mu);
-    pool.job = (LinJob){X, W, b, Y, T, in, out, half, out};
-    pool.state = 1;
-    pthread_cond_broadcast(&pool.cv);
-    pthread_mutex_unlock(&pool.mu);
+    LinJob job = {X, W, b, Y, T, in, out, half, out};
+    pool_post(lin_run, &job);
     linear_range(X, T, in, W, b, out, 0, half, Y);
-    pthread_mutex_lock(&pool.mu);
-    while (pool.state != 2) pthread_cond_wait(&pool.cv, &pool.mu);
-    pool.state = 0;
-    pthread_mutex_unlock(&pool.mu);
+    pool_wait();
 }
 
 static void layernorm(float *x, int n, const float *w, const float *b, float eps) {
@@ -425,4 +450,38 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
     free(C);
     free(inter);
     free(scores);
+}
+
+/* Texts are taken one at a time from a shared counter by the main thread
+ * and the helper, each running a whole forward pass without splitting. */
+typedef struct ManyJob {
+    const Bert *m;
+    const int32_t *const *ids;
+    const int *lens;
+    int n;
+    float *outs;
+    atomic_int next;
+} ManyJob;
+
+static void many_run(void *arg) {
+    ManyJob *j = arg;
+    for (;;) {
+        int i = atomic_fetch_add(&j->next, 1);
+        if (i >= j->n) break;
+        bert_embed(j->m, j->ids[i], j->lens[i], j->outs + (size_t)i * (size_t)j->m->hidden);
+    }
+}
+
+void bert_embed_many(const Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
+    ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .outs = outs};
+    atomic_init(&job.next, 0);
+    if (n < 2 || tl_nosplit || !pool_ready()) {
+        many_run(&job);
+        return;
+    }
+    pool_post(many_run, &job);
+    tl_nosplit = true;
+    many_run(&job);
+    tl_nosplit = false;
+    pool_wait();
 }

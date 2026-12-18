@@ -26,6 +26,12 @@ const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off);
 LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off);
 /* Writes info->dims floats for text into out. */
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off);
+/* Computes the vectors of n texts at once (transformer models: spread
+ * over the cores) and keeps them until embed_prefetch_clear, so that
+ * embed_text of the same text copies them. Texts are copied. */
+void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n);
+/* Forgets all prefetched vectors (call at the end of the statement). */
+void embed_prefetch_clear(void);
 /* The model's weights fingerprint, computed once per process. */
 const char *embed_fingerprint(const ModelInfo *info);
 /* Is the model `name` present with weights fingerprint fp? */

@@ -7,6 +7,7 @@
 #include "parser.h"
 
 #include <stdint.h>
+#include <strings.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -151,6 +152,63 @@ bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *
     bool ok = eval_expr(&cs->ctx, cs->gens[col], out);
     cs->ctx.row = NULL;
     return ok;
+}
+
+/* Finds up to max embed() calls with a constant (or no) model argument. */
+static void find_embeds(const Expr *e, const Expr **found, int *nfound, int max) {
+    if (!e || *nfound >= max || e->sub) return;
+    if (e->kind == EX_FUNC && !e->agg && e->nargs >= 1 && strcasecmp(e->name, "embed") == 0 &&
+        (e->nargs < 2 || e->args[1]->konst)) {
+        found[(*nfound)++] = e;
+        return; /* an embed() inside the text argument stays unbatched */
+    }
+    find_embeds(e->a, found, nfound, max);
+    find_embeds(e->b, found, nfound, max);
+    find_embeds(e->c, found, nfound, max);
+    for (int i = 0; i < e->nargs; i++) find_embeds(e->args[i], found, nfound, max);
+}
+
+void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n) {
+    const Expr *calls[4];
+    int ncalls = 0;
+    if (n < 2) return;
+    find_embeds(cs->gens[col], calls, &ncalls, 4);
+    Arena *a = cs->ctx.arena;
+    DbError *keep = cs->ctx.err, scratch = {0};
+    cs->ctx.err = &scratch;
+    for (int k = 0; k < ncalls; k++) {
+        const Expr *e = calls[k];
+        const char *name = NULL;
+        Value mv;
+        if (e->nargs >= 2) {
+            if (!eval_expr(&cs->ctx, e->args[1], &mv)) break;
+            if (mv.type != VT_NULL) {
+                Value t = value_to_text(a, mv);
+                name = arena_strndup(a, t.u.s, t.n);
+            }
+        }
+        const ModelInfo *info = embed_model_info(name, &scratch, e->off);
+        LoadedModel *m = info ? embed_load(info, &scratch, e->off) : NULL;
+        if (!m) break;
+        const char **texts = arena_alloc(a, sizeof(char *) * n);
+        size_t *lens = arena_alloc(a, sizeof(size_t) * n), nt = 0;
+        bool ok = true;
+        for (size_t r = 0; r < n && ok; r++) {
+            const Value *row = rows[r];
+            cs->ctx.row = row;
+            cs->ctx.rowid = rowids ? rowids[r] : cs->t->ipk >= 0 && row[cs->t->ipk].type == VT_INT ? row[cs->t->ipk].u.i : 0;
+            Value v;
+            ok = eval_expr(&cs->ctx, e->args[0], &v);
+            if (!ok || v.type == VT_NULL) continue;
+            Value t = value_to_text(a, v);
+            texts[nt] = t.u.s;
+            lens[nt++] = t.n;
+        }
+        cs->ctx.row = NULL;
+        if (!ok) break;
+        embed_prefetch(m, texts, lens, nt);
+    }
+    cs->ctx.err = keep;
 }
 
 static bool reads_changed(const Expr *e, const bool *changed) {
