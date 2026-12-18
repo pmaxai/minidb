@@ -1,4 +1,5 @@
 /* Vector indexes: see exec_int.h. */
+#include "codec.h"
 #include "exec_int.h"
 
 #include <stdio.h>
@@ -144,4 +145,40 @@ void drop_table_indexes(Db *db, const char *table) {
         hm_remove(&db->vindexes, hit->name, strlen(hit->name), NULL);
         vindex_free(hit);
     }
+}
+
+/* ---- file image (store.c): the vector index definitions ---- */
+void vindex_encode(Db *db, StrBuf *sb) {
+    enc_u32(sb, (uint32_t)db->vindexes.len);
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        enc_str(sb, vi->name);
+        enc_str(sb, vi->table);
+        enc_u32(sb, (uint32_t)vi->col);
+        enc_u8(sb, vi->l2);
+        enc_str(sb, vi->method);
+    }
+}
+
+bool vindex_decode(Db *db, Dec *d, Arena *a) {
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        char *name = dec_str(d, a), *table = dec_str(d, a);
+        uint32_t col = dec_u32(d);
+        bool l2 = dec_u8(d) != 0;
+        char *mname = dec_str(d, a);
+        const char *method = mname ? method_find("vector_index", mname) : NULL;
+        if (!d->ok || !name || !table) return false;
+        if (!method) method = default_method("vector_index");
+        VecIndex *vi = xcalloc(1, sizeof(VecIndex));
+        vi->name = xstrndup(name, strlen(name));
+        vi->table = xstrndup(table, strlen(table));
+        vi->col = (int)col;
+        vi->l2 = l2;
+        vi->method = method;
+        hm_put(&db->vindexes, vi->name, strlen(vi->name), vi);
+    }
+    return d->ok;
 }

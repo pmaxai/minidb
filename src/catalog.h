@@ -61,6 +61,8 @@ typedef struct Table {
     int nchecks;
     bool txn_new;       /* created or copied in the open transaction */
     bool txn_dead;      /* as of BEGIN: copied or dropped since (freed at COMMIT) */
+    uint32_t root;      /* row tree in the file as of the last commit (0 = none) */
+    bool dirty;         /* changed since the last commit (store.c rewrites it) */
 } Table;
 
 typedef struct Catalog {

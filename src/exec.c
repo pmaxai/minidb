@@ -2,25 +2,29 @@
 #include "exec_int.h"
 #include "parser.h"
 #include "reader.h"
+#include "store.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 Db *db_open(const char *path, char *errbuf, size_t errlen) {
-    (void)errbuf;
-    (void)errlen;
     Db *db = xcalloc(1, sizeof(Db));
     db->path = path ? xstrndup(path, strlen(path)) : NULL;
     catalog_init(&db->catalog);
     hm_init(&db->vindexes, true);
     arena_init(&db->stmt_arena, 64 * 1024);
+    if (path && !store_open(db, errbuf, errlen)) {
+        db_close(db);
+        return NULL;
+    }
     return db;
 }
 
 void db_close(Db *db) {
     if (!db) return;
     txn_end(db, false); /* input ended inside a transaction */
+    store_close(db);
     vindex_free_all(db);
     vec_free(&db->temps);
     vec_free(&db->ctes);
@@ -48,6 +52,7 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
     }
     Table *t = catalog_create(&db->catalog, c->name);
     t->txn_new = db->in_txn;
+    t->dirty = true;
     for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
     if (!table_set_constraints(t, c, err)) {
         catalog_drop(&db->catalog, c->name);
@@ -394,6 +399,10 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
+        /* A statement outside a transaction, or COMMIT, is durable before
+         * its line is printed. */
+        if (ok && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK) db->dirty = true;
+        if (ok && !db->in_txn && !store_commit(db, &err)) ok = false;
     }
     if (err.set) {
         out_discard(out);
@@ -402,6 +411,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         text_position(text, off, line, col, &l, &c);
         out_error(out, &err, l, c);
     }
+    out_flush(out);
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;

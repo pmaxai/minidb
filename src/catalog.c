@@ -89,6 +89,7 @@ Table *table_clone(const Table *t) {
         c->rows.items[i]->refs++;
     }
     c->last_rowid = t->last_rowid;
+    c->root = t->root;
     c->ipk = t->ipk;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
     clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);

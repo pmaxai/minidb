@@ -1,11 +1,16 @@
 /* Transactions on the in-memory catalog (see exec_int.h). */
 #include "exec_int.h"
+#include "store.h"
 
 #include <string.h>
 
 Table *table_for_write(Db *db, Table *t) {
-    if (!db->in_txn || t->txn_new) return t;
+    if (!db->in_txn || t->txn_new) {
+        t->dirty = true;
+        return t;
+    }
     Table *c = table_clone(t);
+    c->dirty = true;
     c->txn_new = true;
     t->txn_dead = true; /* still owned by snap_tables */
     catalog_put(&db->catalog, c);
@@ -54,6 +59,7 @@ void txn_end(Db *db, bool commit) {
     }
     vindex_txn_end(db, commit);
     db->in_txn = false;
+    if (!commit) store_forget(db);
 }
 
 bool exec_txn(Db *db, StmtKind kind, uint32_t off, Output *out, DbError *err) {

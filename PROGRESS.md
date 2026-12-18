@@ -1,37 +1,38 @@
 # Progress
-Updated: 2026-12-18 20:22 CET
+Updated: 2026-12-18 20:56 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 117/288 | full run 2261/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
+Storage timing (2026-12-18, same machine): 100k-row table create+fill
+0.25 s; reopen + count 13 ms; single-row autocommit INSERT into it ~18 ms
+each (whole tree rebuilt per commit).
 
 ## Current task
-Stage 6 (40.6%): the file, following docs/STORAGE.md. Built and
-unit-tested, not wired in: src/pager.c, src/btree.c, src/codec.c.
-Next: src/store.c, first version (plan worked out 2026-12-18):
-- Catalog = one blob at rowid 1 of a catalog B+tree (pager root): per
-  table name, columns (name, decl_type, not_null, default_sql), ipk,
-  last_rowid, row-tree root, keys, indexes, checks; then vector index
-  defs (needs a vindex_add(db, name, table, col, l2, method) helper).
-- Rows: codec values; load = bt_scan(root, mark) → row_new; then
-  pager_load_done.
-- Dirty tracking: Table.dirty set in table_for_write (every change goes
-  through it) and for new tables; db->schema_dirty for DROP TABLE and
-  vector index changes. First version rebuilds a dirty table's tree
-  (bt_apply over all rows into a new tree); old roots not in the new
-  catalog are bt_free'd by set difference (covers DROP and txn copies).
-  Change sets (only changed rowids) come right after.
-- Commit after every successful statement outside a transaction and at
-  COMMIT (skip when nothing is dirty). IMPORTANT: output.c flushes the
-  JSON line inside out_changes/out_end_rows; for durability the line must
-  be printed after the commit → move flush_line into db_execute.
-- Stage-6 failures to watch: persistence_*, many_pages, crash_*.
+Stage 6 change sets (all stage-6 tests pass already; this is for speed):
+commit should write only changed rows, not rebuild the table's tree.
+Plan: Table gets a change set since the last commit (VEC of rowids
+inserted/replaced/deleted, or rebuild flag). Set it in exec.c insert /
+update / delete (exec.c ~180-370) and alter.c/index.c (→ rebuild).
+store.c write_table: if rebuild or changes > rows/8 → bulk rebuild (now);
+else bt_apply(old root, sorted changes: del for deleted rowids, rows looked
+up by rowid for the rest). Transaction copies (table_clone) start with an
+empty change set; ROLLBACK frees them anyway. Measure the 100k single-row
+INSERT case above before/after.
 
 ## Done (latest 10, newest first)
+- Stage 6 at 100% (117 -> 288): src/store.c wires pager/btree/codec in.
+  Catalog record (rowid 1 of the catalog tree = pager root): tables
+  (columns, decl types, NOT NULL, DEFAULT/CHECK texts, ipk, last_rowid,
+  keys, plain indexes, row-tree root) + vector index defs (vindex_encode/
+  decode). Open loads all rows (bt_scan with mark, then pager_load_done).
+  db_execute commits after every successful non-SELECT statement outside
+  a transaction and at COMMIT; output lines are held until out_flush
+  (after the commit). Commit failure → io_error.
 - Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
   4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
   the COW B+tree (src/btree.c), both unit-tested, not wired in yet.
@@ -75,11 +76,6 @@ Next: src/store.c, first version (plan worked out 2026-12-18):
 - Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
   left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
   number or first-core name) for the combined rows.
-- Stage 4 subqueries: scalar, [NOT] IN (SELECT), [NOT] EXISTS, FROM
-  (SELECT …) AS x, correlated (Expr.depth; EvalCtx.parent/scope chain;
-  binding marks Select.correlated). Uncorrelated results are cached per
-  statement (Select.cache); correlated ones re-run (and re-bind) per row.
-
 ## Next (at most 10)
 1. Stage 5 leftovers: UPDATE OR …, ALTER TABLE RENAME COLUMN / DROP
    COLUMN, partial (WHERE) and expression indexes.
@@ -91,7 +87,8 @@ Next: src/store.c, first version (plan worked out 2026-12-18):
    `tests/bench.py` run into perf/results.csv.
 3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
-4. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
+4. Stage 6: commit writes the catalog record every time (fine while
+   small); a commit that fails leaves tables dirty (retried next commit).
 
 ## Parked (tried 3 times)
 

@@ -13,15 +13,24 @@ void out_free(Output *o) { sb_free(&o->line); }
 
 void out_discard(Output *o) {
     sb_clear(&o->line);
+    o->pending = false;
     o->ncols = 0;
     o->nrows = 0;
 }
 
+/* The finished line waits in the buffer until out_flush, so the executor
+ * can commit before the line is printed (durability, SPEC stage 6). */
 static void flush_line(Output *o) {
     sb_putc(&o->line, '\n');
+    o->pending = true;
+}
+
+void out_flush(Output *o) {
+    if (!o->pending) return;
     fwrite(o->line.buf, 1, o->line.len, o->fp);
     fflush(o->fp);
     sb_clear(&o->line);
+    o->pending = false;
 }
 
 void out_begin_rows(Output *o, int ncols, const char *const *names) {

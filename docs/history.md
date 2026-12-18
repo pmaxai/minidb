@@ -81,3 +81,7 @@ Older reflections from PROGRESS.md, newest first.
   3. Top-k heap for ORDER BY … LIMIT k; first bench baseline.
   4. Stage 6 design in docs/ARCHITECTURE.md, then file + transactions.
   5. Bound plan separate from the AST (bind once per statement).
+- Stage 4 subqueries: scalar, [NOT] IN (SELECT), [NOT] EXISTS, FROM
+  (SELECT …) AS x, correlated (Expr.depth; EvalCtx.parent/scope chain;
+  binding marks Select.correlated). Uncorrelated results are cached per
+  statement (Select.cache); correlated ones re-run (and re-bind) per row.

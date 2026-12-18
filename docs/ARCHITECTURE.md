@@ -36,8 +36,9 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `alter` | ALTER TABLE ADD COLUMN / RENAME TO |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
-| `pager`, `btree`, `codec` | file storage (docs/STORAGE.md): COW pages + meta pages, B+tree by rowid, byte encoding; unit-tested, not wired in yet |
-| `output` | builds one JSON line per statement in a buffer; printed and flushed at statement end (errors replace partial results) |
+| `pager`, `btree`, `codec` | file storage (docs/STORAGE.md): COW pages + meta pages, B+tree by rowid, byte encoding |
+| `store` | tables ↔ file: loads all tables at open; commit (after each autocommit statement and COMMIT) rewrites dirty tables' trees + the catalog record (rowid 1 of the catalog tree; includes vector index defs) |
+| `output` | builds one JSON line per statement in a buffer; db_execute commits, then prints it with out_flush (durability: a printed line is committed) |
 | `value` | `Value` type, text↔number, comparison order, real formatting (shortest round-trip, SQLite style) |
 | `error` | `DbError {code, message, hint, off}`; `off` → line/column via `text_position` |
 | `arena`, `strbuf`, `hashmap`, `util` (Vec) | foundations, unit-tested in `unittests/` |
@@ -73,7 +74,8 @@ the planner does not use indexes yet). `distance`: only `scalar_f64`
   keep a slot number. Search keeps a top-k heap; threads split the block.
 - **Storage (stage 6)**: see `docs/STORAGE.md` (4096-byte copy-on-write
   pages, two checksummed meta pages, B+trees keyed by rowid, tables loaded
-  into memory at open, commits write only changed pages).
+  into memory at open). Now: a dirty table's whole tree is rebuilt per
+  commit (Table.dirty, set by table_for_write); change sets come next.
 - **Text models (stage 7)**: model = folder; tokenizer, network and pooling
   are separate parts chosen from the model's files (WordPiece now, BPE and
   SentencePiece later). Weights memory-mapped; loaded on first use. Unicode

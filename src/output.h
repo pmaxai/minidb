@@ -1,5 +1,6 @@
 /* Result output: one JSON line per statement (--json) or a readable form.
- * Rows are collected in a buffer and printed when the statement ends, so a
+ * Rows are collected in a buffer and printed by out_flush when the statement
+ * has ended (and was committed), so a
  * statement that fails half-way prints only its error.
  *
  * Ownership: Output owns its line buffer (out_free releases it). */
@@ -19,6 +20,7 @@ typedef struct Output {
     StrBuf line;
     int ncols;
     long nrows;
+    bool pending;     /* a finished line waits for out_flush */
 } Output;
 
 void out_init(Output *o, FILE *fp, bool json);
@@ -28,6 +30,8 @@ void out_row(Output *o, const Value *vals);
 void out_end_rows(Output *o);
 void out_changes(Output *o, long long changes);
 void out_error(Output *o, const DbError *e, int line, int col);
+/* Prints the finished line (after the statement was committed). */
+void out_flush(Output *o);
 /* Forget a partly built result (before printing an error). */
 void out_discard(Output *o);
 

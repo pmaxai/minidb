@@ -1,0 +1,275 @@
+/* Store: see store.h and docs/STORAGE.md. */
+#include "store.h"
+
+#include "btree.h"
+#include "codec.h"
+#include "exec_int.h"
+#include "pager.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define CATALOG_FORMAT 1
+#define CATALOG_ROWID 1
+
+/* ---- catalog record ---- */
+
+static void enc_keys(StrBuf *sb, const TableKey *k, size_t n) {
+    enc_u32(sb, (uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        enc_u32(sb, (uint32_t)k[i].n);
+        for (int j = 0; j < k[i].n; j++) enc_u32(sb, (uint32_t)k[i].cols[j]);
+        enc_u8(sb, k[i].primary);
+        enc_str(sb, k[i].name);
+    }
+}
+
+/* root: the table's row tree in the image being written. */
+static void enc_table(StrBuf *sb, const Table *t, PageNo root) {
+    enc_str(sb, t->name);
+    enc_u32(sb, (uint32_t)t->ncols);
+    for (int i = 0; i < t->ncols; i++) {
+        const Column *c = &t->cols[i];
+        enc_str(sb, c->name);
+        enc_str(sb, c->decl_type);
+        enc_u8(sb, c->not_null);
+        enc_str(sb, c->default_sql);
+    }
+    enc_i64(sb, t->last_rowid);
+    enc_i64(sb, t->ipk);
+    enc_u32(sb, root);
+    enc_keys(sb, t->keys.items, t->keys.len);
+    enc_keys(sb, t->indexes.items, t->indexes.len);
+    enc_u32(sb, (uint32_t)t->nchecks);
+    for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
+}
+
+static char *dup_opt(const char *s) { return s ? xstrndup(s, strlen(s)) : NULL; }
+
+static bool dec_keys(Dec *d, Arena *a, Table *t, bool plain) {
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        uint32_t nc = dec_u32(d);
+        if (!d->ok || nc == 0 || nc > (uint32_t)t->ncols) return false;
+        TableKey k = {0};
+        k.cols = xmalloc(sizeof(int) * nc);
+        k.n = (int)nc;
+        for (uint32_t j = 0; j < nc; j++) {
+            uint32_t c = dec_u32(d);
+            k.cols[j] = c < (uint32_t)t->ncols ? (int)c : 0;
+            if (c >= (uint32_t)t->ncols) d->ok = false;
+        }
+        k.primary = dec_u8(d) != 0;
+        k.name = dup_opt(dec_str(d, a));
+        if (plain) vec_push(&t->indexes, k);
+        else vec_push(&t->keys, k);
+    }
+    return d->ok;
+}
+
+static Table *dec_table(Dec *d, Arena *a) {
+    char *name = dec_str(d, a);
+    if (!name) return NULL;
+    Table *t = table_new(name);
+    uint32_t ncols = dec_u32(d);
+    for (uint32_t i = 0; i < ncols && d->ok; i++) {
+        char *cname = dec_str(d, a), *type = dec_str(d, a);
+        bool nn = dec_u8(d) != 0;
+        char *dflt = dec_str(d, a);
+        if (!d->ok || !cname) {
+            d->ok = false;
+            break;
+        }
+        table_add_column(t, cname, type ? type : "");
+        t->cols[t->ncols - 1].not_null = nn;
+        t->cols[t->ncols - 1].default_sql = dup_opt(dflt);
+    }
+    t->last_rowid = dec_i64(d);
+    int64_t ipk = dec_i64(d);
+    t->ipk = ipk >= 0 && ipk < t->ncols ? (int)ipk : -1;
+    t->root = dec_u32(d);
+    if (d->ok) dec_keys(d, a, t, false);
+    if (d->ok) dec_keys(d, a, t, true);
+    uint32_t nch = dec_u32(d);
+    if (d->ok && nch > 0 && nch <= (uint32_t)(d->end - d->p)) {
+        t->checks = xmalloc(sizeof(char *) * nch);
+        for (uint32_t i = 0; i < nch; i++) {
+            char *s = dec_str(d, a);
+            t->checks[t->nchecks++] = s ? dup_opt(s) : xstrndup("", 0);
+        }
+    } else if (nch > 0) {
+        d->ok = false;
+    }
+    if (!d->ok) {
+        table_free(t);
+        return NULL;
+    }
+    return t;
+}
+
+/* ---- loading ---- */
+
+typedef struct LoadCtx {
+    Table *t;
+    Arena *a;
+    Value *vals;
+} LoadCtx;
+
+static bool load_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    LoadCtx *lc = ud;
+    Dec d = {data, data + len, true};
+    for (int i = 0; i < lc->t->ncols; i++) {
+        if (d.p < d.end) lc->vals[i] = dec_value(&d, lc->a);
+        else memset(&lc->vals[i], 0, sizeof(Value)); /* NULL */
+    }
+    if (!d.ok) return false;
+    vec_push(&lc->t->rows, row_new(lc->t, lc->vals, rowid));
+    arena_reset(lc->a);
+    return true;
+}
+
+static bool grab_record(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    if (rowid == CATALOG_ROWID) sb_append(ud, (const char *)data, len);
+    return true;
+}
+
+static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
+    Dec d = {(const uint8_t *)blob->buf, (const uint8_t *)blob->buf + blob->len, true};
+    if (dec_u32(&d) != CATALOG_FORMAT || !d.ok) return false;
+    uint32_t n = dec_u32(&d);
+    for (uint32_t i = 0; i < n && d.ok; i++) {
+        Table *t = dec_table(&d, a);
+        if (!t) return false;
+        catalog_put(&db->catalog, t);
+        vec_push(&db->roots, t->root);
+        if (!t->root) continue;
+        Arena rowa;
+        arena_init(&rowa, 16 * 1024);
+        LoadCtx lc = {t, &rowa, xcalloc((size_t)t->ncols + 1, sizeof(Value))};
+        bool ok = bt_scan(db->pager, t->root, true, load_row, &lc);
+        free(lc.vals);
+        arena_free(&rowa);
+        if (!ok) return false;
+    }
+    return d.ok && vindex_decode(db, &d, a);
+}
+
+bool store_open(Db *db, char *errbuf, size_t errlen) {
+    db->pager = pager_open(db->path, errbuf, errlen);
+    if (!db->pager) return false;
+    db->cat_root = pager_root(db->pager);
+    bool ok = true;
+    if (db->cat_root) {
+        StrBuf blob;
+        sb_init(&blob);
+        Arena a;
+        arena_init(&a, 16 * 1024);
+        ok = bt_scan(db->pager, db->cat_root, true, grab_record, &blob) && load_all(db, &blob, &a);
+        arena_free(&a);
+        sb_free(&blob);
+    }
+    if (!ok) {
+        snprintf(errbuf, errlen, "database file is corrupt");
+        return false;
+    }
+    pager_load_done(db->pager);
+    return true;
+}
+
+/* ---- commit ---- */
+
+static int cmp_change(const void *x, const void *y) {
+    int64_t a = ((const BtChange *)x)->rowid, b = ((const BtChange *)y)->rowid;
+    return (a > b) - (a < b);
+}
+
+/* Writes all rows of t into a new tree (first version: no change sets). */
+static bool write_table(Pager *p, const Table *t, PageNo *root) {
+    size_t n = t->rows.len;
+    *root = 0;
+    if (!n) return true;
+    BtChange *ch = xmalloc(sizeof(BtChange) * n);
+    size_t *offs = xmalloc(sizeof(size_t) * n);
+    StrBuf sb;
+    sb_init(&sb);
+    for (size_t i = 0; i < n; i++) {
+        const Row *r = t->rows.items[i];
+        offs[i] = sb.len;
+        for (int c = 0; c < t->ncols; c++) enc_value(&sb, r->vals[c]);
+        ch[i].rowid = r->rowid;
+        ch[i].del = false;
+        ch[i].len = (uint32_t)(sb.len - offs[i]);
+    }
+    for (size_t i = 0; i < n; i++) ch[i].data = (const uint8_t *)sb.buf + offs[i];
+    qsort(ch, n, sizeof *ch, cmp_change);
+    bool ok = bt_apply(p, 0, ch, n, root);
+    free(ch);
+    free(offs);
+    sb_free(&sb);
+    return ok;
+}
+
+static bool has_root(const PageNo *r, size_t n, PageNo x) {
+    for (size_t i = 0; i < n; i++)
+        if (r[i] == x) return true;
+    return false;
+}
+
+bool store_commit(Db *db, DbError *err) {
+    if (!db->pager || !db->dirty) return true;
+    Pager *p = db->pager;
+    size_t n = db->catalog.tables.len;
+    Table **tabs = xmalloc(sizeof(Table *) * (n + 1));
+    PageNo *roots = xmalloc(sizeof(PageNo) * (n + 1));
+    size_t k = 0, it = 0;
+    const HmEntry *he;
+    bool ok = true;
+    while (ok && hm_next(&db->catalog.tables, &it, &he)) {
+        Table *t = he->value;
+        tabs[k] = t;
+        roots[k] = t->root;
+        if (t->dirty) ok = write_table(p, t, &roots[k]);
+        k++;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    PageNo cat = 0;
+    if (ok) {
+        for (size_t i = 0; i < db->roots.len && ok; i++) {
+            PageNo old = db->roots.items[i];
+            if (old && !has_root(roots, k, old)) ok = bt_free(p, old);
+        }
+        if (ok && db->cat_root) ok = bt_free(p, db->cat_root);
+        enc_u32(&sb, CATALOG_FORMAT);
+        enc_u32(&sb, (uint32_t)k);
+        for (size_t i = 0; i < k; i++) enc_table(&sb, tabs[i], roots[i]);
+        vindex_encode(db, &sb);
+        BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
+        ok = ok && bt_apply(p, 0, &ch, 1, &cat) && pager_commit(p, cat);
+    }
+    sb_free(&sb);
+    if (ok) {
+        db->cat_root = cat;
+        db->roots.len = 0;
+        for (size_t i = 0; i < k; i++) {
+            tabs[i]->root = roots[i];
+            tabs[i]->dirty = false;
+            vec_push(&db->roots, roots[i]);
+        }
+        db->dirty = false;
+    } else {
+        pager_rollback(p);
+        db_error(err, "io_error", 0, "cannot write the database file");
+    }
+    free(tabs);
+    free(roots);
+    return ok;
+}
+
+void store_forget(Db *db) { db->dirty = false; }
+
+void store_close(Db *db) {
+    if (db->pager) pager_close(db->pager);
+    db->pager = NULL;
+    vec_free(&db->roots);
+}

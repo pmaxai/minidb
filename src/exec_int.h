@@ -33,6 +33,11 @@ struct Db {
     bool in_txn;
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
     HashMap snap_vindexes; /* name → copy of each VecIndex */
+    /* the file (store.c); pager NULL for an in-memory database */
+    struct Pager *pager;
+    uint32_t cat_root;            /* committed catalog tree */
+    VEC(uint32_t) roots;          /* committed row-tree roots */
+    bool dirty;                   /* changes since the last commit */
 };
 
 /* ---- txn.c ---- */
@@ -195,6 +200,10 @@ void drop_table_indexes(Db *db, const char *table);
 void vindex_rename_table(Db *db, const char *old_name, const char *new_name);
 void vindex_txn_begin(Db *db);
 void vindex_txn_end(Db *db, bool commit);
+struct Dec;
+/* The vector index definitions in the catalog record (store.c). */
+void vindex_encode(Db *db, StrBuf *sb);
+bool vindex_decode(Db *db, struct Dec *d, Arena *a);
 
 /* ---- alter.c ---- */
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
