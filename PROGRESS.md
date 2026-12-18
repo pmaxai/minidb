@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 22:10 CET
+Updated: 2026-12-18 22:12 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -81,6 +81,14 @@ Reflection 5 is due after 4 more commits (6 since reflection 4).
    rowid lookups for WHERE id = ….
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
+3. Function name and argument count are checked only when a call is
+   evaluated (functions.c call_function, aggregate.c agg_step), so
+   `SELECT nosuch(a) FROM empty_table` or `round(1, 2, 3)` over zero rows
+   returns [] where SQLite fails at prepare time (no_such_function /
+   wrong_argument_count, stage 9). Move both checks into bind.c (check
+   every function the evaluator resolves elsewhere: vector, embed, …).
+   Found by difftest (300 seeds: 13 differences = 3 of these, 1
+   group_concat order through a join, the rest REAL→TEXT digits).
 4. Stage 6: commit writes the catalog record every time (fine while
    small); a commit that fails leaves tables dirty (retried next commit).
 
