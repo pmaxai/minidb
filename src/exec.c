@@ -22,6 +22,7 @@ void db_close(Db *db) {
     if (!db) return;
     vindex_free_all(db);
     vec_free(&db->temps);
+    vec_free(&db->ctes);
     catalog_free(&db->catalog);
     arena_free(&db->stmt_arena);
     free(db->path);
@@ -202,5 +203,6 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     }
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
+    db->ctes.len = 0;
     arena_reset(&db->stmt_arena);
 }

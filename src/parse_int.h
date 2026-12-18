@@ -34,6 +34,8 @@ Value string_literal(Parser *p, const Token *t);
 Expr *parse_expr(Parser *p, int min_prec);
 /* SELECT body after the SELECT keyword (parser.c). */
 Select *parse_select(Parser *p);
+/* SELECT …, VALUES … or WITH … SELECT, nothing consumed yet. */
+Select *parse_query(Parser *p);
 /* Declared type text such as "VARCHAR(20)" or "" (in parse_expr.c). */
 const char *parse_type_name(Parser *p);
 

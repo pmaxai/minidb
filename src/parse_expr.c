@@ -126,6 +126,10 @@ static bool integer_literal(const Token *t, Value *out) {
     return true;
 }
 
+static bool is_query_start(const Token *t) {
+    return tok_is_kw(t, "SELECT") || tok_is_kw(t, "VALUES") || tok_is_kw(t, "WITH");
+}
+
 static Expr *parse_special(Parser *p, Expr *left, bool neg);
 
 static Expr *parse_function(Parser *p, const Token *name_tok) {
@@ -241,9 +245,9 @@ static Expr *parse_primary(Parser *p) {
         if (tok_is_kw(&t, "EXISTS")) {
             advance(p);
             if (!expect_op(p, "(")) return NULL;
-            if (!accept_kw(p, "SELECT")) return syntax_error(p, "SELECT");
+            if (!is_query_start(&p->tok)) return syntax_error(p, "SELECT");
             e = new_expr(p, EX_EXISTS, t.off);
-            e->sub = parse_select(p);
+            e->sub = parse_query(p);
             if (!e->sub || !expect_op(p, ")")) return NULL;
             return e;
         }
@@ -285,9 +289,9 @@ static Expr *parse_primary(Parser *p) {
     case TK_OP:
         if (tok_is_op(&t, "(")) {
             advance(p);
-            if (accept_kw(p, "SELECT")) {
+            if (is_query_start(&p->tok)) {
                 e = new_expr(p, EX_SUBQUERY, t.off);
-                e->sub = parse_select(p);
+                e->sub = parse_query(p);
                 if (!e->sub || !expect_op(p, ")")) return NULL;
                 return e;
             }
@@ -378,8 +382,8 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         e = new_expr(p, EX_IN, left->off);
         e->a = left;
         if (!expect_op(p, "(")) return NULL;
-        if (accept_kw(p, "SELECT")) {
-            e->sub = parse_select(p);
+        if (is_query_start(&p->tok)) {
+            e->sub = parse_query(p);
             if (!e->sub || !expect_op(p, ")")) return NULL;
             e->negated = neg;
             e->end = p->prev.off + p->prev.n;

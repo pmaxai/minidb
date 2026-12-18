@@ -5,29 +5,135 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* FROM (SELECT …): the result becomes a temporary table. */
-typedef struct TableSink {
-    Db *db;
-    Table *t;
-} TableSink;
-
-static bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
+/* FROM (SELECT …) and WITH tables: the result becomes a temporary table. */
+bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
     TableSink *ts = k->ud;
-    ts->t = table_new("(subquery)");
+    if (ts->cte && ts->cte->cols && ts->cte->ncols != ncols) {
+        return db_error(k->err, "syntax_error", 0, "table %s has %d values for %d columns", ts->cte->name,
+                        ncols, ts->cte->ncols);
+    }
+    ts->t = table_new(ts->cte ? ts->cte->name : "(subquery)");
     vec_push(&ts->db->temps, ts->t);
-    for (int i = 0; i < ncols; i++) table_add_column(ts->t, names[i], "");
+    for (int i = 0; i < ncols; i++) {
+        table_add_column(ts->t, ts->cte && ts->cte->cols ? ts->cte->cols[i] : names[i], "");
+    }
     return true;
 }
 
-static bool table_sink_row(RowSink *k, const Value *vals) {
+bool table_sink_row(RowSink *k, const Value *vals) {
     TableSink *ts = k->ud;
     table_insert(ts->t, vals);
     return true;
 }
 
+/* An empty table with the CTE's columns (for the recursive step). */
+static Table *empty_like(Db *db, const Table *t) {
+    Table *n = table_new(t->name);
+    vec_push(&db->temps, n);
+    for (int i = 0; i < t->ncols; i++) table_add_column(n, t->cols[i].name, "");
+    return n;
+}
+
+/* Rows are materialized before the outer query reads them, so a recursion
+ * that only the outer LIMIT would end must be stopped here. */
+#define CTE_MAX_ROWS 1000000
+
+/* WITH RECURSIVE: anchor UNION [ALL] step; the step reads the rows of the
+ * previous round (c->working) until a round adds nothing or LIMIT is met. */
+static Table *cte_recursive(Db *db, Cte *c, Select *w, EvalCtx *ctx) {
+    Select *anchor = w->compound, *step = anchor->next;
+    bool distinct = anchor->next_op == CO_UNION;
+    int64_t limit = -1;
+    if (w->limit) {
+        Value v;
+        if (!bind_expr(w->limit, NULL, ctx->err) || !eval_expr(ctx, w->limit, &v)) return NULL;
+        limit = value_as_int(v);
+    }
+    TableSink ts = {db, NULL, c};
+    RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+    if (!run_select(db, anchor, &sink, ctx->err, ctx->parent)) return NULL;
+    Table *result = ts.t;
+    StrBuf key;
+    sb_init(&key);
+    HashMap seen;
+    hm_init(&seen, false);
+    Table *round = empty_like(db, result);
+    for (size_t i = 0; i < result->rows.len; i++) {
+        const Row *r = result->rows.items[i];
+        if (distinct) {
+            distinct_key(&key, r->vals, result->ncols);
+            if (hm_get(&seen, key.buf, key.len, NULL)) continue;
+            hm_put(&seen, key.buf, key.len, NULL);
+        }
+        table_insert(round, r->vals);
+    }
+    if (distinct) { /* keep only the distinct anchor rows in the result */
+        Table *d = empty_like(db, result);
+        for (size_t i = 0; i < round->rows.len; i++) table_insert(d, round->rows.items[i]->vals);
+        result = d;
+    }
+    bool ok = true;
+    while (ok && round->rows.len && (limit < 0 || (int64_t)result->rows.len < limit)) {
+        if (result->rows.len > CTE_MAX_ROWS) {
+            ok = db_error(ctx->err, "too_complex", 0, "recursive table %s has more than %d rows", c->name,
+                          CTE_MAX_ROWS);
+            db_error_hint(ctx->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
+            break;
+        }
+        c->working = round;
+        TableSink step_ts = {db, NULL, NULL};
+        RowSink step_sink = {table_sink_begin, table_sink_row, &step_ts, ctx->err};
+        ok = run_select(db, step, &step_sink, ctx->err, ctx->parent);
+        if (!ok) break;
+        if (step_ts.t->ncols != result->ncols) {
+            ok = db_error(ctx->err, "syntax_error", 0, "SELECTs to the left and right of UNION do not have the same number of result columns");
+            break;
+        }
+        round = empty_like(db, result);
+        for (size_t i = 0; i < step_ts.t->rows.len; i++) {
+            const Row *r = step_ts.t->rows.items[i];
+            if (distinct) {
+                distinct_key(&key, r->vals, result->ncols);
+                if (hm_get(&seen, key.buf, key.len, NULL)) continue;
+                hm_put(&seen, key.buf, key.len, NULL);
+            }
+            table_insert(round, r->vals);
+            table_insert(result, r->vals);
+            if (limit >= 0 && (int64_t)result->rows.len >= limit) break;
+        }
+    }
+    c->working = NULL;
+    hm_free(&seen);
+    sb_free(&key);
+    return ok ? result : NULL;
+}
+
+static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
+    if (c->working) return c->working;
+    if (c->table) return c->table;
+    Select *w = c->sel;
+    if (c->busy) {
+        db_error(ctx->err, "syntax_error", 0, "circular reference: %s", c->name);
+        return NULL;
+    }
+    c->busy = true;
+    Table *t;
+    if (c->recursive && w->compound && w->compound->next && !w->compound->next->next &&
+        (w->compound->next_op == CO_UNION || w->compound->next_op == CO_UNION_ALL)) {
+        t = cte_recursive(db, c, w, ctx);
+    } else {
+        TableSink ts = {db, NULL, c};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+        t = run_select(db, w, &sink, ctx->err, ctx->parent) ? ts.t : NULL;
+    }
+    c->busy = false;
+    c->table = t;
+    return t;
+}
+
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
-        TableSink ts = {db, NULL};
+        TableSink ts = {db, NULL, NULL};
         RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         if (!run_select(db, it->sub, &sink, ctx->err, ctx->parent)) return NULL;
@@ -37,6 +143,12 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         Table *t = table_function(it, ctx);
         if (t) vec_push(&db->temps, t);
         return t;
+    }
+    for (size_t i = db->ctes.len; i-- > 0;) {
+        Cte *c = db->ctes.items[i];
+        if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
+            return cte_open(db, c, ctx);
+        }
     }
     Table *t = catalog_find(&db->catalog, it->name);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {

@@ -411,8 +411,45 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     return true;
 }
 
+/* VALUES (…), …: columns column1, column2, … */
+static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    Arena *a = &db->stmt_arena;
+    EvalCtx ctx = {.arena = a, .err = err, .subquery = subquery_hook, .db = db, .parent = outer, .sel = s};
+    int n = s->values_len;
+    const char **names = arena_alloc(a, sizeof(char *) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "column%d", i + 1);
+        names[i] = arena_strndup(a, buf, strlen(buf));
+    }
+    if (!sink->begin(sink, n, names)) return false;
+    Value *row = arena_alloc(a, sizeof(Value) * (size_t)(n + 1));
+    BindScope sc = {NULL, NULL, 0, outer, s};
+    for (int r = 0; r < s->nvalues; r++) {
+        for (int i = 0; i < n; i++) {
+            if (!bind_scoped(s->values[r][i], &sc, err) || !eval_expr(&ctx, s->values[r][i], &row[i])) {
+                return false;
+            }
+        }
+        if (!sink->row(sink, row)) return false;
+    }
+    return true;
+}
+
+static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
+
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    if (!s->nctes) return run_query(db, s, sink, err, outer);
+    size_t depth = db->ctes.len;
+    for (int i = 0; i < s->nctes; i++) vec_push(&db->ctes, &s->ctes[i]);
+    bool ok = run_query(db, s, sink, err, outer);
+    db->ctes.len = depth;
+    return ok;
+}
+
+static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     if (s->compound) return run_compound(db, s, sink, err, outer);
+    if (s->values) return run_values(db, s, sink, err, outer);
     EvalCtx ctx = {.arena = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
                    .parent = outer, .sel = s};
     SourceList sl;

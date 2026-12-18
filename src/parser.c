@@ -65,11 +65,7 @@ static bool parse_from_item(Parser *p, FromItem *it) {
     if (tok_is_op(&p->tok, "(")) {
         it->off = p->tok.off;
         advance(p);
-        if (!accept_kw(p, "SELECT")) {
-            syntax_error(p, "SELECT");
-            return false;
-        }
-        it->sub = parse_select(p);
+        it->sub = parse_query(p);
         if (!it->sub || !expect_op(p, ")")) return false;
         it->name = "(subquery)";
     } else if (!parse_name(p, &it->name, &it->off, "a table name")) {
@@ -266,9 +262,101 @@ static bool parse_order_limit(Parser *p, Select *s) {
     return true;
 }
 
+/* VALUES (…), (…) core (after VALUES). */
+static Select *parse_values_core(Parser *p) {
+    Select *s = arena_alloc(p->a, sizeof(Select));
+    VEC(Expr **) rows = {0};
+    for (;;) {
+        uint32_t row_off = p->tok.off;
+        if (!expect_op(p, "(")) break;
+        VEC(Expr *) vals = {0};
+        for (;;) {
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&vals, e);
+            if (!accept_op(p, ",")) break;
+        }
+        if (!failed(p)) expect_op(p, ")");
+        if (!failed(p) && rows.len && (int)vals.len != s->values_len) {
+            db_error(p->err, "syntax_error", row_off, "all VALUES must have the same number of terms");
+        }
+        s->values_len = (int)vals.len;
+        Expr **row = arena_alloc(p->a, sizeof(Expr *) * (vals.len + 1));
+        if (vals.len) memcpy(row, vals.items, sizeof(Expr *) * vals.len);
+        vec_free(&vals);
+        if (failed(p)) break;
+        vec_push(&rows, row);
+        if (!accept_op(p, ",")) break;
+    }
+    s->nvalues = (int)rows.len;
+    s->values = arena_alloc(p->a, sizeof(Expr **) * (rows.len + 1));
+    if (rows.len) memcpy(s->values, rows.items, sizeof(Expr **) * rows.len);
+    vec_free(&rows);
+    return failed(p) ? NULL : s;
+}
+
+static Select *parse_compound(Parser *p, Select *s);
+
 Select *parse_select(Parser *p) {
     Select *s = parse_core(p);
-    if (!s) return NULL;
+    return s ? parse_compound(p, s) : NULL;
+}
+
+/* A query after its first keyword: SELECT … or VALUES …. */
+static Select *parse_query_after(Parser *p, bool values) {
+    Select *s = values ? parse_values_core(p) : parse_core(p);
+    return s ? parse_compound(p, s) : NULL;
+}
+
+/* SELECT, VALUES or WITH … SELECT (nothing consumed yet). */
+Select *parse_query(Parser *p) {
+    if (accept_kw(p, "SELECT")) return parse_query_after(p, false);
+    if (accept_kw(p, "VALUES")) return parse_query_after(p, true);
+    if (!accept_kw(p, "WITH")) return syntax_error(p, "SELECT");
+    bool recursive = accept_kw(p, "RECURSIVE");
+    VEC(Cte) ctes = {0};
+    for (;;) {
+        Cte c = {0};
+        uint32_t off;
+        if (!parse_name(p, &c.name, &off, "a table name")) break;
+        c.recursive = recursive;
+        if (accept_op(p, "(")) {
+            VEC(const char *) names = {0};
+            for (;;) {
+                const char *n;
+                if (!parse_name(p, &n, &off, "a column name")) break;
+                vec_push(&names, n);
+                if (!accept_op(p, ",")) break;
+            }
+            if (!failed(p)) expect_op(p, ")");
+            c.ncols = (int)names.len;
+            c.cols = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
+            if (names.len) memcpy(c.cols, names.items, sizeof(char *) * names.len);
+            vec_free(&names);
+            if (failed(p)) break;
+        }
+        if (!accept_kw(p, "AS")) {
+            syntax_error(p, "AS");
+            break;
+        }
+        if (!expect_op(p, "(")) break;
+        c.sel = parse_query(p);
+        if (!c.sel || !expect_op(p, ")")) break;
+        vec_push(&ctes, c);
+        if (!accept_op(p, ",")) break;
+    }
+    Select *s = NULL;
+    if (!failed(p)) s = parse_query(p);
+    if (s) {
+        s->nctes = (int)ctes.len;
+        s->ctes = arena_alloc(p->a, sizeof(Cte) * (ctes.len + 1));
+        memcpy(s->ctes, ctes.items, sizeof(Cte) * ctes.len);
+    }
+    vec_free(&ctes);
+    return s;
+}
+
+static Select *parse_compound(Parser *p, Select *s) {
     Select *tail = s;
     for (;;) {
         CompoundOp op;
@@ -276,8 +364,10 @@ Select *parse_select(Parser *p) {
         else if (accept_kw(p, "INTERSECT")) op = CO_INTERSECT;
         else if (accept_kw(p, "EXCEPT")) op = CO_EXCEPT;
         else break;
-        if (!accept_kw(p, "SELECT")) return syntax_error(p, "SELECT");
-        Select *n = parse_core(p);
+        Select *n;
+        if (accept_kw(p, "SELECT")) n = parse_core(p);
+        else if (accept_kw(p, "VALUES")) n = parse_values_core(p);
+        else return syntax_error(p, "SELECT");
         if (!n) return NULL;
         tail->next = n;
         tail->next_op = op;
@@ -460,9 +550,9 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     if (p.tok.kind == TK_EOF) return NULL;
     Stmt *st = arena_alloc(a, sizeof(Stmt));
     st->off = p.tok.off;
-    if (accept_kw(&p, "SELECT")) {
+    if (tok_is_kw(&p.tok, "SELECT") || tok_is_kw(&p.tok, "VALUES") || tok_is_kw(&p.tok, "WITH")) {
         st->kind = ST_SELECT;
-        st->select = parse_select(&p);
+        st->select = parse_query(&p);
         if (!st->select) return NULL;
     } else if (accept_kw(&p, "CREATE")) {
         if (accept_kw(&p, "VECTOR")) {

@@ -1,22 +1,28 @@
 # Progress
-Updated: 2026-12-18 19:01 CET
+Updated: 2026-12-18 19:04 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 295/307 | stage5 156/432 | stage6 63/288 | full run 1919/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 156/432 | stage6 63/288 | full run 1931/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 4 rest (with_and_values, 12 failures): VALUES as a statement and
-in FROM (columns column1…), WITH [RECURSIVE] (CTE = named FromItem
-source; recursive: iterate the UNION [ALL] part until no new rows). Stages 1–3 are done, so later sessions
+Stage 5 (lowest stage below 95%): UPDATE/DELETE first, then constraints
+(NOT NULL, UNIQUE, PRIMARY KEY, DEFAULT, CHECK), INTEGER PRIMARY KEY,
+INSERT OR IGNORE/REPLACE, CREATE INDEX, ALTER TABLE. Stages 1–3 are done, so later sessions
 without a named focus may rotate (build → speed → …); this session (build)
 started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Stage 4 at 100%: VALUES (statement, FROM, subquery, compound core;
+  columns column1…), WITH [RECURSIVE] (parse_query; db->ctes scope
+  stack; CTEs materialized once per statement into temp tables; recursive
+  = anchor UNION [ALL] step over the last round's rows, honours the CTE's
+  LIMIT, stops with too_complex above 1M rows since the outer LIMIT
+  cannot end it — rows are materialized, not streamed).
 - Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
   left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
   number or first-core name) for the combined rows.
@@ -67,14 +73,13 @@ started 2026-12-18 17:51.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 4: VALUES, WITH [RECURSIVE].
-2. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
+1. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
    ALTER TABLE, statement atomicity.
-3. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
+2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
-4. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
+3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
-5. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
+4. Stage 6 design (pages, COW B-tree, meta pages) in docs/ARCHITECTURE.md.
 
 ## Parked (tried 3 times)
 

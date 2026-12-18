@@ -97,6 +97,21 @@ typedef struct FromItem {
 
 typedef enum { CO_UNION, CO_UNION_ALL, CO_INTERSECT, CO_EXCEPT } CompoundOp;
 
+struct Select;
+
+/* WITH name [(cols)] AS (select) */
+typedef struct Cte {
+    const char *name;
+    const char **cols;     /* NULL = the select's result names */
+    int ncols;
+    struct Select *sel;
+    bool recursive;        /* WITH RECURSIVE */
+    /* set while running */
+    struct Table *table;   /* materialized result */
+    struct Table *working; /* recursive step: rows of the last round */
+    bool busy;             /* being materialized */
+} Cte;
+
 typedef struct Select {
     ResultCol *cols;
     int ncols;
@@ -113,6 +128,11 @@ typedef struct Select {
     Expr *offset;
     /* compound: a wrapper Select holds only ORDER BY/LIMIT and points to
      * the first core; cores are chained by next (left-associative) */
+    Expr ***values;        /* VALUES core: rows of expressions */
+    int nvalues;
+    int values_len;
+    Cte *ctes;             /* WITH … in front of this select */
+    int nctes;
     struct Select *compound;
     struct Select *next;
     CompoundOp next_op;    /* operator between this core and next */

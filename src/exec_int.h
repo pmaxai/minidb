@@ -28,6 +28,7 @@ struct Db {
     Arena stmt_arena;
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
+    VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
 };
 
 /* ---- bind.c ---- */
@@ -63,7 +64,18 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t);
 
+typedef struct RowSink RowSink;
+
 /* ---- scan.c ---- */
+/* Collects a query result into a new temporary table (in db->temps). */
+typedef struct TableSink {
+    Db *db;
+    Table *t;
+    const Cte *cte;   /* column names from the CTE, if it lists them */
+} TableSink;
+bool table_sink_begin(RowSink *k, int ncols, const char *const *names);
+bool table_sink_row(RowSink *k, const Value *vals);
+
 /* Opens the FROM tables of s (temporary ones go to db->temps), turns USING
  * into ON conditions and binds the ON conditions. */
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx);
@@ -103,7 +115,6 @@ void distinct_key(StrBuf *sb, const Value *vals, int n);
  * then row per result row. vals are valid until the statement ends (they
  * live in the statement arena or in table rows). Returning false stops the
  * query; the callback must have set err. */
-typedef struct RowSink RowSink;
 struct RowSink {
     bool (*begin)(RowSink *k, int ncols, const char *const *names);
     bool (*row)(RowSink *k, const Value *vals);
