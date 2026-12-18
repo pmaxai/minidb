@@ -1,0 +1,270 @@
+/* WordPiece tokenizer from tokenizer.json: see tokenizer.h. Follows the
+ * Hugging Face `tokenizers` BertNormalizer, BertPreTokenizer and WordPiece
+ * model. Known gaps: no canonical reordering of combining marks after
+ * decomposition (only matters for marks that are not Mn, which stripping
+ * removes anyway); added tokens written literally in the text (e.g.
+ * "[CLS]") are not matched as special tokens. */
+#include "tokenizer.h"
+
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "arena.h"
+#include "json.h"
+#include "textutil.h"
+#include "unicode.h"
+
+struct Tokenizer {
+    char *pool;            /* token bytes, back to back */
+    uint32_t *off, *len;   /* per id; len = UINT32_MAX for unused ids */
+    size_t nids;
+    int32_t *slots;        /* open addressing: id or -1 */
+    size_t mask;
+    int32_t unk;
+    char prefix[16];
+    size_t prefix_len;
+    size_t max_chars;
+    bool clean_text, chinese, strip_accents, lowercase;
+};
+
+static uint64_t fnv(uint64_t h, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 0x100000001B3ull;
+    return h;
+}
+#define FNV0 0xCBF29CE484222325ull
+
+/* Id of prefix (if with_prefix) + s[0..n), or -1. */
+static int32_t lookup(const Tokenizer *t, bool with_prefix, const char *s, size_t n) {
+    size_t pl = with_prefix ? t->prefix_len : 0;
+    uint64_t h = fnv(fnv(FNV0, t->prefix, pl), s, n);
+    for (size_t i = (size_t)h & t->mask;; i = (i + 1) & t->mask) {
+        int32_t id = t->slots[i];
+        if (id < 0) return -1;
+        const char *tok = t->pool + t->off[id];
+        if (t->len[id] == pl + n && memcmp(tok, t->prefix, pl) == 0 && memcmp(tok + pl, s, n) == 0) return id;
+    }
+}
+
+int32_t tokenizer_id(const Tokenizer *t, const char *tok) { return lookup(t, false, tok, strlen(tok)); }
+int32_t tokenizer_unk(const Tokenizer *t) { return t->unk; }
+size_t tokenizer_vocab_size(const Tokenizer *t) { return t->nids; }
+
+void tokenizer_free(Tokenizer *t) {
+    if (!t) return;
+    free(t->pool);
+    free(t->off);
+    free(t->len);
+    free(t->slots);
+    free(t);
+}
+
+static bool load_vocab(Tokenizer *t, const JNode *vocab, char *err, size_t errlen) {
+    if (!vocab || vocab->type != J_OBJ || vocab->len == 0) {
+        snprintf(err, errlen, "tokenizer.json: model.vocab is missing");
+        return false;
+    }
+    size_t bytes = 0, maxid = 0;
+    for (size_t i = 0; i < vocab->len; i++) {
+        const JNode *v = vocab->items[i];
+        if (v->type != J_NUM || v->num < 0 || v->num > 1e8 || v->num != (double)(size_t)v->num) {
+            snprintf(err, errlen, "tokenizer.json: bad id for token %s", vocab->keys[i]);
+            return false;
+        }
+        if ((size_t)v->num > maxid) maxid = (size_t)v->num;
+        bytes += vocab->key_lens[i];
+    }
+    t->nids = maxid + 1;
+    t->pool = xmalloc(bytes + 1);
+    t->off = xcalloc(t->nids, sizeof *t->off);
+    t->len = xmalloc(t->nids * sizeof *t->len);
+    for (size_t i = 0; i < t->nids; i++) t->len[i] = UINT32_MAX;
+    size_t cap = 16;
+    while (cap < vocab->len * 2) cap *= 2;
+    t->slots = xmalloc(cap * sizeof *t->slots);
+    memset(t->slots, 0xFF, cap * sizeof *t->slots);
+    t->mask = cap - 1;
+    size_t at = 0;
+    for (size_t i = 0; i < vocab->len; i++) {
+        size_t id = (size_t)vocab->items[i]->num, n = vocab->key_lens[i];
+        if (t->len[id] != UINT32_MAX || lookup(t, false, vocab->keys[i], n) >= 0) continue; /* duplicate */
+        memcpy(t->pool + at, vocab->keys[i], n);
+        t->off[id] = (uint32_t)at;
+        t->len[id] = (uint32_t)n;
+        at += n;
+        size_t s = (size_t)fnv(FNV0, vocab->keys[i], n) & t->mask;
+        while (t->slots[s] >= 0) s = (s + 1) & t->mask;
+        t->slots[s] = (int32_t)id;
+    }
+    return true;
+}
+
+static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen) {
+    const JNode *model = json_get(root, "model");
+    const char *type = json_str(model, "type", "?");
+    if (strcmp(type, "WordPiece") != 0) {
+        snprintf(err, errlen, "tokenizer model type %s is not supported yet (supported: WordPiece)", type);
+        return false;
+    }
+    const JNode *norm = json_get(root, "normalizer");
+    if (norm && norm->type == J_OBJ) {
+        const char *nt = json_str(norm, "type", "?");
+        if (strcmp(nt, "BertNormalizer") != 0) {
+            snprintf(err, errlen, "normalizer %s is not supported yet (supported: BertNormalizer)", nt);
+            return false;
+        }
+        t->clean_text = json_bool(norm, "clean_text", true);
+        t->chinese = json_bool(norm, "handle_chinese_chars", true);
+        t->lowercase = json_bool(norm, "lowercase", true);
+        t->strip_accents = json_bool(norm, "strip_accents", t->lowercase); /* null: as lowercase */
+    }
+    const JNode *pre = json_get(root, "pre_tokenizer");
+    const char *pt = pre && pre->type == J_OBJ ? json_str(pre, "type", "?") : "?";
+    if (strcmp(pt, "BertPreTokenizer") != 0) {
+        snprintf(err, errlen, "pre-tokenizer %s is not supported yet (supported: BertPreTokenizer)", pt);
+        return false;
+    }
+    if (!load_vocab(t, json_get(model, "vocab"), err, errlen)) return false;
+    const char *prefix = json_str(model, "continuing_subword_prefix", "##");
+    t->prefix_len = strlen(prefix) < sizeof t->prefix ? strlen(prefix) : 0;
+    memcpy(t->prefix, prefix, t->prefix_len);
+    t->max_chars = (size_t)json_num(model, "max_input_chars_per_word", 100);
+    t->unk = tokenizer_id(t, json_str(model, "unk_token", "[UNK]"));
+    return true;
+}
+
+Tokenizer *tokenizer_load(const char *dir, char *err, size_t errlen) {
+    char path[PATH_MAX];
+    int pn = snprintf(path, sizeof path, "%s/tokenizer.json", dir);
+    size_t n;
+    char *text = pn > 0 && (size_t)pn < sizeof path ? read_whole_file(path, &n) : NULL;
+    if (!text) {
+        snprintf(err, errlen, "cannot read tokenizer.json in %s", dir);
+        return NULL;
+    }
+    Arena a;
+    arena_init(&a, 256 * 1024);
+    JNode *root = json_parse(&a, text, n, NULL);
+    free(text);
+    Tokenizer *t = xcalloc(1, sizeof *t);
+    bool ok = root != NULL;
+    if (!ok) snprintf(err, errlen, "tokenizer.json in %s is not valid JSON", dir);
+    ok = ok && configure(t, root, err, errlen);
+    arena_free(&a);
+    if (!ok) {
+        tokenizer_free(t);
+        return NULL;
+    }
+    return t;
+}
+
+static bool is_cjk(uint32_t c) {
+    return (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x20000 && c <= 0x2A6DF) ||
+           (c >= 0x2A700 && c <= 0x2B73F) || (c >= 0x2B740 && c <= 0x2B81F) || (c >= 0x2B820 && c <= 0x2CEAF) ||
+           (c >= 0xF900 && c <= 0xFAFF) || (c >= 0x2F800 && c <= 0x2FA1F);
+}
+
+static bool is_punct(uint32_t c) {
+    if (c < 0x80) return (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126);
+    return uc_class(c) == UC_PUNCT;
+}
+
+typedef struct Enc {
+    const Tokenizer *t;
+    IdVec *ids;
+    size_t limit;          /* stop once ids->len reaches it (SIZE_MAX = none) */
+    char word[512];        /* current word, UTF-8 */
+    size_t wlen, wchars;
+    bool too_long;         /* word longer than the buffer or max_chars */
+} Enc;
+
+static void push(Enc *e, int32_t id) {
+    if (e->ids->len < e->limit && id >= 0) vec_push(e->ids, id);
+}
+
+/* Greedy longest-match-first split of the current word. */
+static void flush_word(Enc *e) {
+    const Tokenizer *t = e->t;
+    if (e->wchars == 0) return;
+    if (e->too_long || e->wchars > t->max_chars) {
+        push(e, t->unk);
+    } else {
+        int32_t sub[512];
+        size_t nsub = 0, start = 0;
+        while (start < e->wlen) {
+            size_t end = e->wlen;
+            int32_t id = -1;
+            while (end > start) {
+                id = lookup(t, start > 0, e->word + start, end - start);
+                if (id >= 0) break;
+                do end--; while (end > start && ((unsigned char)e->word[end] & 0xC0) == 0x80);
+            }
+            if (id < 0) {
+                nsub = 0;
+                sub[nsub++] = t->unk;
+                break;
+            }
+            sub[nsub++] = id;
+            start = end;
+        }
+        for (size_t i = 0; i < nsub; i++) push(e, sub[i]);
+    }
+    e->wlen = e->wchars = 0;
+    e->too_long = false;
+}
+
+static void add_char(Enc *e, uint32_t c) {
+    if (uc_is_white_space(c)) {
+        flush_word(e);
+        return;
+    }
+    if (is_punct(c)) {
+        flush_word(e);
+        e->wlen = (size_t)utf8_put(e->word, c);
+        e->wchars = 1;
+        flush_word(e);
+        return;
+    }
+    if (e->wlen + 4 > sizeof e->word) e->too_long = true;
+    else e->wlen += (size_t)utf8_put(e->word + e->wlen, c);
+    e->wchars++;
+}
+
+/* Accent stripping (decompose, drop Mn) and lowercasing of one char. */
+static void add_normalized(Enc *e, uint32_t c) {
+    const Tokenizer *t = e->t;
+    uint32_t d[4];
+    int nd = 1;
+    d[0] = c;
+    if (t->strip_accents) nd = uc_decompose(c, d);
+    for (int i = 0; i < nd; i++) {
+        if (t->strip_accents && uc_class(d[i]) == UC_MN) continue;
+        if (t->lowercase) {
+            uint32_t lo[2];
+            int nl = uc_lower_full(d[i], lo);
+            for (int k = 0; k < nl; k++) add_char(e, lo[k]);
+        } else {
+            add_char(e, d[i]);
+        }
+    }
+}
+
+void tokenizer_encode(const Tokenizer *t, const char *text, size_t n, IdVec *ids, size_t max) {
+    Enc e = {.t = t, .ids = ids, .limit = max ? ids->len + max : SIZE_MAX};
+    for (size_t i = 0; i < n && ids->len < e.limit;) {
+        uint32_t c = utf8_next(text, n, &i);
+        if (t->clean_text) {
+            if (c == 0 || c == 0xFFFD || (uc_class(c) == UC_OTHER && c != '\t' && c != '\n' && c != '\r')) continue;
+            if (c == '\t' || c == '\n' || c == '\r' || uc_is_white_space(c)) c = ' ';
+        }
+        if (t->chinese && is_cjk(c)) {
+            add_char(&e, ' ');
+            add_normalized(&e, c);
+            add_char(&e, ' ');
+            continue;
+        }
+        add_normalized(&e, c);
+    }
+    flush_word(&e);
+}

@@ -36,27 +36,10 @@ static bool join_path(char *out, size_t cap, const char *a, const char *b) {
     return n >= 0 && (size_t)n < cap;
 }
 
-/* Whole file as a NUL-terminated malloc'd string, or NULL. */
 static char *read_file(const char *dir, const char *name, size_t *len) {
     char path[PATH_MAX];
     if (!join_path(path, sizeof path, dir, name)) return NULL;
-    FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    char *buf = NULL;
-    size_t cap = 0, n = 0;
-    for (;;) {
-        if (cap - n < 4096) {
-            cap = cap ? cap * 2 : 8192;
-            buf = xrealloc(buf, cap);
-        }
-        size_t r = fread(buf + n, 1, cap - n - 1, f);
-        n += r;
-        if (r == 0) break;
-    }
-    fclose(f);
-    buf[n] = 0;
-    if (len) *len = n;
-    return buf;
+    return read_whole_file(path, len);
 }
 
 static const JNode *read_json(Arena *a, const char *dir, const char *name) {

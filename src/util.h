@@ -14,6 +14,9 @@ void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t size);
 void *xrealloc(void *p, size_t n);
 char *xstrndup(const char *s, size_t n);
+/* Whole file as a malloc'd NUL-terminated buffer (length in *len), or
+ * NULL if it can't be read. */
+char *read_whole_file(const char *path, size_t *len);
 
 /* Growable array of any element type:
  *   VEC(int) v = {0}; vec_push(&v, 3); v.items[0]; vec_free(&v); */
