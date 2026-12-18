@@ -36,6 +36,7 @@ typedef struct TableKey {
     int *cols;
     int n;
     bool primary;
+    char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
 } TableKey;
 
 typedef struct Row {
@@ -50,7 +51,8 @@ typedef struct Table {
     VEC(Row *) rows;
     int64_t last_rowid; /* largest rowid in use (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
-    VEC(TableKey) keys;
+    VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
+    VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     char **checks;      /* CHECK expression texts */
     int nchecks;
 } Table;
@@ -68,6 +70,7 @@ void catalog_drop(Catalog *c, const char *name);
 /* A table outside the catalog (e.g. a table function result). */
 Table *table_new(const char *name);
 void table_free(Table *t);
+void table_key_free(TableKey *k);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals (caller owns it; free()). */

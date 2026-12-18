@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+void table_key_free(TableKey *k) {
+    free(k->cols);
+    free(k->name);
+}
+
 void table_free(Table *t) {
     for (size_t i = 0; i < t->rows.len; i++) free(t->rows.items[i]);
     vec_free(&t->rows);
@@ -13,8 +18,10 @@ void table_free(Table *t) {
         free(t->cols[i].default_sql);
     }
     free(t->cols);
-    for (size_t i = 0; i < t->keys.len; i++) free(t->keys.items[i].cols);
+    for (size_t i = 0; i < t->keys.len; i++) table_key_free(&t->keys.items[i]);
     vec_free(&t->keys);
+    for (size_t i = 0; i < t->indexes.len; i++) table_key_free(&t->indexes.items[i]);
+    vec_free(&t->indexes);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
     free(t->checks);
     free(t->name);

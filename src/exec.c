@@ -381,6 +381,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
         case ST_UPDATE: ok = exec_update(db, st->update, st->off, out, &err); break;
         case ST_DELETE: ok = exec_delete(db, st->del, out, &err); break;
+        case ST_CREATE_INDEX: ok = exec_create_index(db, st->index, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;
         }

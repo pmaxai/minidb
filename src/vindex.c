@@ -29,7 +29,7 @@ void vindex_free_all(Db *db) {
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
-    if (hm_get(&db->vindexes, d->name, strlen(d->name), NULL)) {
+    if (index_name_used(db, d->name)) {
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
     Table *t = catalog_find(&db->catalog, d->table);
@@ -74,6 +74,10 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
 bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
     void *v = NULL;
     if (!hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
+        if (drop_plain_index(db, d->name)) {
+            out_changes(out, 0);
+            return true;
+        }
         if (d->if_exists) {
             out_changes(out, 0);
             return true;

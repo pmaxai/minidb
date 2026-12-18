@@ -56,6 +56,13 @@ bool cons_default(Cons *cs, int col, Value *out);
 bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
                 bool assign, bool rowid_set, uint32_t off, DbError *err);
 
+/* ---- index.c ---- */
+bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err);
+/* Any index (vector or plain) with this name? */
+bool index_name_used(Db *db, const char *name);
+/* Drops a plain index; false if there is none with that name. */
+bool drop_plain_index(Db *db, const char *name);
+
 /* ---- bind.c ---- */
 /* One table of a FROM list. With one source, an EX_COLUMN binds to the
  * table's column index (rowid: col -1, read from ctx->rowid). With several,

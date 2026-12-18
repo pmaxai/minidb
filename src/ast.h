@@ -225,6 +225,17 @@ typedef struct VecIndexDef {
     uint32_t method_off;
 } VecIndexDef;
 
+/* CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table (cols) */
+typedef struct IndexDef {
+    const char *name;
+    uint32_t name_off;
+    const char *table;
+    uint32_t table_off;
+    bool unique;
+    bool if_not_exists;
+    KeyDef key;
+} IndexDef;
+
 typedef struct DropIndex {
     const char *name;
     uint32_t name_off;
@@ -234,6 +245,7 @@ typedef struct DropIndex {
 typedef enum {
     ST_SELECT,
     ST_CREATE_VECTOR_INDEX,
+    ST_CREATE_INDEX,
     ST_DROP_INDEX,
     ST_CREATE_TABLE,
     ST_DROP_TABLE,
@@ -252,6 +264,7 @@ typedef struct Stmt {
     struct Update *update;
     struct Delete *del;
     VecIndexDef *vindex;
+    IndexDef *index;
     DropIndex *drop_index;
 } Stmt;
 

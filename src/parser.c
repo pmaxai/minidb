@@ -754,6 +754,21 @@ static VecIndexDef *parse_vector_index(Parser *p) {
     return d;
 }
 
+/* After CREATE [UNIQUE] INDEX. */
+static IndexDef *parse_index(Parser *p, bool unique) {
+    IndexDef *d = arena_alloc(p->a, sizeof(IndexDef));
+    d->unique = unique;
+    if (accept_kw(p, "IF")) {
+        if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
+        d->if_not_exists = true;
+    }
+    if (!parse_name(p, &d->name, &d->name_off, "an index name")) return NULL;
+    if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
+    if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
+    d->key.primary = false;
+    return parse_key_columns(p, &d->key) ? d : NULL;
+}
+
 Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err) {
     Parser p = {0};
     p.a = a;
@@ -787,7 +802,15 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
             if (!st->vindex) return NULL;
             goto done;
         }
-        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        bool unique = accept_kw(&p, "UNIQUE");
+        if (accept_kw(&p, "INDEX")) {
+            st->kind = ST_CREATE_INDEX;
+            st->index = parse_index(&p, unique);
+            if (!st->index) return NULL;
+            goto done;
+        }
+        if (unique) return syntax_error(&p, "INDEX");
+        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE or INDEX");
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(&p);
         if (!st->create) return NULL;

@@ -1,0 +1,125 @@
+/* Plain indexes: CREATE [UNIQUE] INDEX, DROP INDEX. Results never depend
+ * on them; a unique index is an enforced key (Table.keys), a plain one is
+ * only recorded (Table.indexes) until the planner uses indexes. Vector
+ * indexes live in vindex.c; all index names share one namespace. */
+#include "exec_int.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+static bool name_eq(const char *a, const char *b) {
+    return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0;
+}
+
+/* Finds a plain index by name: its table, list and position. */
+static bool find_index(Db *db, const char *name, Table **tab, bool *unique, size_t *pos) {
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        for (size_t i = 0; i < t->keys.len; i++) {
+            if (t->keys.items[i].name && name_eq(t->keys.items[i].name, name)) {
+                *tab = t, *unique = true, *pos = i;
+                return true;
+            }
+        }
+        for (size_t i = 0; i < t->indexes.len; i++) {
+            if (name_eq(t->indexes.items[i].name, name)) {
+                *tab = t, *unique = false, *pos = i;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool index_name_used(Db *db, const char *name) {
+    Table *t;
+    bool u;
+    size_t pos;
+    return hm_get(&db->vindexes, name, strlen(name), NULL) || find_index(db, name, &t, &u, &pos);
+}
+
+static const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
+
+static int cmp_rows(const void *a, const void *b) {
+    const Row *x = *(Row *const *)a, *y = *(Row *const *)b;
+    for (int j = 0; j < sort_key->n; j++) {
+        int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
+        if (c) return c;
+    }
+    return 0;
+}
+
+/* Existing rows must already be unique for a new unique index: sort by
+ * the key, then compare neighbours (NULLs never clash). */
+static bool rows_unique(Db *db, Table *t, const TableKey *k, uint32_t off, DbError *err) {
+    size_t n = t->rows.len;
+    if (n < 2) return true;
+    Row **rows = arena_alloc_raw(&db->stmt_arena, sizeof(Row *) * n);
+    memcpy(rows, t->rows.items, sizeof(Row *) * n);
+    sort_key = k;
+    qsort(rows, n, sizeof(Row *), cmp_rows);
+    for (size_t i = 1; i < n; i++) {
+        if (cmp_rows(&rows[i - 1], &rows[i]) != 0) continue;
+        bool has_null = false;
+        for (int j = 0; j < k->n; j++) has_null |= rows[i]->vals[k->cols[j]].type == VT_NULL;
+        if (has_null) continue;
+        StrBuf cols = {0};
+        for (int j = 0; j < k->n; j++) sb_printf(&cols, "%s%s.%s", j ? ", " : "", t->name, t->cols[k->cols[j]].name);
+        db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s", sb_cstr(&cols));
+        db_error_hint(err, "table %s already has duplicate values in %s", t->name, sb_cstr(&cols));
+        sb_free(&cols);
+        return false;
+    }
+    return true;
+}
+
+bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
+    if (index_name_used(db, d->name)) {
+        if (d->if_not_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
+    }
+    Table *t = catalog_find(&db->catalog, d->table);
+    if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n};
+    for (int j = 0; j < d->key.n; j++) {
+        k.cols[j] = table_find_column(t, d->key.cols[j]);
+        if (k.cols[j] < 0) {
+            free(k.cols);
+            db_error(err, "no_such_column", d->key.offs[j], "no such column: %s", d->key.cols[j]);
+            column_list_hint(err, t);
+            return false;
+        }
+    }
+    if (d->unique && !rows_unique(db, t, &k, d->name_off, err)) {
+        free(k.cols);
+        return false;
+    }
+    k.name = xstrndup(d->name, strlen(d->name));
+    if (d->unique) vec_push(&t->keys, k);
+    else vec_push(&t->indexes, k);
+    out_changes(out, 0);
+    return true;
+}
+
+bool drop_plain_index(Db *db, const char *name) {
+    Table *t;
+    bool unique;
+    size_t pos;
+    if (!find_index(db, name, &t, &unique, &pos)) return false;
+    if (unique) {
+        table_key_free(&t->keys.items[pos]);
+        memmove(&t->keys.items[pos], &t->keys.items[pos + 1], sizeof(TableKey) * (t->keys.len - pos - 1));
+        t->keys.len--;
+    } else {
+        table_key_free(&t->indexes.items[pos]);
+        memmove(&t->indexes.items[pos], &t->indexes.items[pos + 1],
+                sizeof(TableKey) * (t->indexes.len - pos - 1));
+        t->indexes.len--;
+    }
+    return true;
+}
