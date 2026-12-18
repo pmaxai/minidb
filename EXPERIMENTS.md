@@ -4,6 +4,7 @@
 |---|---|---|---|---|
 | distance | scalar_f64 (distance.c) | kept | quick vec_exact 0.085 s (5 queries, 20k×384) | main |
 | distance | avx2_f64 (AVX2+FMA, f64 accumulators) | default (if CPU has AVX2) | quick vec_exact 0.062 s, vec_index_query 0.454 → 0.279 s | main |
+| distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
 | vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival) | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |

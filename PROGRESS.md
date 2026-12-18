@@ -25,8 +25,8 @@ none (just done: window functions; next: FTS5 in a later run).
 
 ## Done (latest 10, newest first)
 - Stage 8: window functions row_number(), rank(), dense_rank() OVER
-  ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY of
-  non-grouped queries; windows done last to first as stable sorts, output
+  ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY, also
+  over GROUP BY groups (aggregates inside OVER; select.c window_finish); windows done last to first as stable sorts, output
   in the first window's order, as SQLite. unittests/sql/window.sql.
 - Speed step: vector values in the file codec are one memcpy on
   little-endian hosts (open of 20k×384: 28 → 23 ms). Quick bench at
@@ -79,8 +79,8 @@ none (just done: window functions; next: FTS5 in a later run).
    creation order; UNIQUE constraints are not listed as indexes; no test
    script for --describe yet.
 4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight; planner
-   recognising indexed searches in CTEs; window functions with GROUP BY /
-   aggregates, WINDOW w AS (…), ntile and frames are not supported.
+   recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
+   window functions and frames are not supported.
 5. embed speed: AVX-512 matmul, attention on the helper thread, batch the
    rows of one INSERT, fast erff/expf, no f32 copy of F32 weights.
 6. Exact search: query norm once, stored norms, contiguous vector block.

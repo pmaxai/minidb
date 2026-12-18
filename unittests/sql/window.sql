@@ -1,7 +1,7 @@
 -- Window functions row_number/rank/dense_rank OVER ([PARTITION BY] [ORDER BY])
 -- (stage 8); results and row order checked against SQLite 3.53 (windows
 -- done last to first, each a stable sort of the previous order).
--- Window functions with aggregates and ntile() are not supported yet.
+-- Also over GROUP BY groups (aggregates in OVER). ntile() is not supported.
 CREATE TABLE t (id INTEGER PRIMARY KEY, g TEXT, x INTEGER);
 INSERT INTO t VALUES (1,'a',10),(2,'a',20),(3,'b',10),(4,'a',10),(5,'b',NULL),(6,'c',5),(7,'b',10);
 SELECT id, row_number() OVER (ORDER BY x), rank() OVER (ORDER BY x), dense_rank() OVER (ORDER BY x) FROM t;
@@ -33,3 +33,12 @@ FROM docs LEFT JOIN kw ON kw.id = docs.id LEFT JOIN mv ON mv.id = docs.id
 WHERE kw.id IS NOT NULL OR mv.id IS NOT NULL ORDER BY score DESC LIMIT 10;
 SELECT id, (SELECT count(*) FROM docs d2 WHERE d2.id <= docs.id), rank() OVER (ORDER BY (SELECT max(id) FROM docs) - id) FROM docs;
 SELECT id, row_number() OVER w FROM docs;
+CREATE TABLE tw (id INTEGER PRIMARY KEY, g TEXT, x INTEGER);
+INSERT INTO tw VALUES (1,'a',10),(2,'a',20),(3,'b',10),(4,'a',10),(5,'b',NULL),(6,'c',5),(7,'b',10),(8,'d',1);
+SELECT count(*), row_number() OVER () FROM tw;
+SELECT g, count(*) AS n, rank() OVER (ORDER BY count(*) DESC) FROM tw GROUP BY g;
+SELECT g, sum(x), dense_rank() OVER (ORDER BY sum(x)) AS dr FROM tw GROUP BY g ORDER BY dr DESC, g;
+SELECT g, count(*), row_number() OVER (ORDER BY g DESC) FROM tw GROUP BY g HAVING count(*) > 1;
+SELECT g, max(x), rank() OVER (PARTITION BY count(*) ORDER BY max(x)) FROM tw GROUP BY g;
+SELECT g, count(*), row_number() OVER (ORDER BY count(*), g) AS r FROM tw GROUP BY g ORDER BY r LIMIT 2 OFFSET 1;
+SELECT g, rank() OVER (ORDER BY g) FROM tw GROUP BY g;

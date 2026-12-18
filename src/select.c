@@ -340,30 +340,27 @@ static int win_cmp(const void *x, const void *y, void *arg) {
     return c ? c : (ws->pos[i] > ws->pos[j]) - (ws->pos[i] < ws->pos[j]);
 }
 
-static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+/* One input row of the window step: a scan row, or a group (agg set). */
+typedef struct WinRow {
+    const Value *row;
+    int64_t rowid;
+    const Value *agg;
+} WinRow;
+typedef VEC(WinRow) WinRows;
+
+static void win_set(EvalCtx *ctx, const WinRow *r) {
+    ctx->row = r->row;
+    ctx->rowid = r->rowid;
+    ctx->agg_vals = r->agg;
+}
+
+/* Computes the window values of n rows and sends the rows through the
+ * collector (ORDER BY, DISTINCT, LIMIT) to sink. */
+static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, ExprList *wins,
+                          const WinRow *rows, size_t n, int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
-    int width = sl->n > 1 ? sl->width : 0;
-    VEC(const Value *) rows = {0};
-    VEC(int64_t) rowids = {0};
     bool ok = true;
-    Scan sc;
-    scan_init(&sc, sl, s->from, ctx);
-    scan_narrow(&sc, s->where);
-    while (ok && scan_next(&sc, &ok)) {
-        bool keep;
-        ok = where_ok(ctx, s->where, &keep);
-        if (!ok || !keep) continue;
-        const Value *r = ctx->row;
-        if (width && r) {
-            Value *copy = arena_alloc_raw(a, sizeof(Value) * (size_t)width);
-            memcpy(copy, r, sizeof(Value) * (size_t)width);
-            r = copy;
-        }
-        vec_push(&rows, r);
-        vec_push(&rowids, ctx->rowid);
-    }
-    size_t n = rows.len, nw = wins->len;
+    size_t nw = wins->len;
     Value *wvals = arena_alloc_raw(a, sizeof(Value) * (n * nw + 1));
     size_t *idx = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
     const Value **keys = arena_alloc_raw(a, sizeof(Value *) * (n + 1));
@@ -376,8 +373,7 @@ static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int
         for (int i = 0; i < win->npart; i++) terms[i].e = win->part[i];
         for (int i = 0; i < win->norder; i++) terms[win->npart + i] = win->order[i];
         for (size_t r = 0; ok && r < n; r++) {
-            ctx->row = rows.items[r];
-            ctx->rowid = rowids.items[r];
+            win_set(ctx, &rows[r]);
             Value *k = arena_alloc_raw(a, sizeof(Value) * (size_t)(nk + 1));
             for (int i = 0; ok && i < nk; i++) ok = eval_expr(ctx, terms[i].e, &k[i]);
             keys[r] = k;
@@ -414,17 +410,41 @@ static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int
         collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
         for (size_t i = 0; ok && i < n; i++) {
             size_t r = ord[i];
-            ctx->row = rows.items[r];
-            ctx->rowid = rowids.items[r];
+            win_set(ctx, &rows[r]);
             ctx->win_vals = wvals + r * nw;
             ok = collect_row(&c);
         }
         ctx->win_vals = NULL;
+        ctx->agg_vals = NULL;
         if (ok) ok = collector_finish(&c, limit, offset, sink);
         collector_free(&c);
     }
+    ctx->agg_vals = NULL;
+    return ok;
+}
+
+static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+    int width = sl->n > 1 ? sl->width : 0;
+    WinRows rows = {0};
+    bool ok = true;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    scan_narrow(&sc, s->where);
+    while (ok && scan_next(&sc, &ok)) {
+        bool keep;
+        ok = where_ok(ctx, s->where, &keep);
+        if (!ok || !keep) continue;
+        const Value *r = ctx->row;
+        if (width && r) {
+            Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)width);
+            memcpy(copy, r, sizeof(Value) * (size_t)width);
+            r = copy;
+        }
+        vec_push(&rows, ((WinRow){r, ctx->rowid, NULL}));
+    }
+    if (ok) ok = window_finish(s, rcs, ncols, ref, ctx, wins, rows.items, rows.len, limit, offset, sink);
     vec_free(&rows);
-    vec_free(&rowids);
     return ok;
 }
 
@@ -432,6 +452,15 @@ static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int
 
 static bool has_aggregate(const Expr *e) {
     if (!e) return false;
+    if (e->kind == EX_FUNC && e->win) {
+        for (int i = 0; i < e->win->npart; i++) {
+            if (has_aggregate(e->win->part[i])) return true;
+        }
+        for (int i = 0; i < e->win->norder; i++) {
+            if (has_aggregate(e->win->order[i].e)) return true;
+        }
+        return false;
+    }
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return true;
     if (has_aggregate(e->a) || has_aggregate(e->b) || has_aggregate(e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
@@ -442,6 +471,11 @@ static bool has_aggregate(const Expr *e) {
 
 static void collect_aggs(Expr *e, ExprList *calls) {
     if (!e) return;
+    if (e->kind == EX_FUNC && e->win) {
+        for (int i = 0; i < e->win->npart; i++) collect_aggs(e->win->part[i], calls);
+        for (int i = 0; i < e->win->norder; i++) collect_aggs(e->win->order[i].e, calls);
+        return;
+    }
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
         vec_push(calls, e);
         e->agg = (int)calls->len;
@@ -461,7 +495,7 @@ typedef struct Group {
 } Group;
 
 static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                           int64_t limit, int64_t offset, RowSink *sink) {
+                           ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
     DbError *err = ctx->err;
     ExprList calls = {0};
@@ -552,6 +586,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
+    WinRows wrows = {0};
     Value *agg_vals = arena_alloc(a, sizeof(Value) * (size_t)(nagg + 1));
     for (size_t g = 0; g < groups.len && ok; g++) {
         Group *gr = &groups.items[g];
@@ -562,11 +597,19 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         ctx->agg_vals = agg_vals;
         bool keep;
         ok = where_ok(ctx, s->having, &keep);
-        if (ok && keep) ok = collect_row(&c);
+        if (ok && keep && wins->len) {
+            Value *copy = arena_alloc_raw(a, sizeof(Value) * (size_t)(nagg + 1));
+            memcpy(copy, agg_vals, sizeof(Value) * (size_t)nagg);
+            vec_push(&wrows, ((WinRow){gr->row, gr->rowid, copy}));
+        } else if (ok && keep) {
+            ok = collect_row(&c);
+        }
         ctx->agg_vals = NULL;
     }
-    if (ok) ok = collector_finish(&c, limit, offset, sink);
+    if (ok && wins->len) ok = window_finish(s, rcs, ncols, ref, ctx, wins, wrows.items, wrows.len, limit, offset, sink);
+    else if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
+    vec_free(&wrows);
     for (size_t g = 0; g < groups.len; g++) {
         for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
     }
@@ -786,19 +829,15 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
     if (wins.len) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         bool ok = resolve_order(s, &base, rcs, ncols, ref, err);
-        if (ok && grouped) {
-            ok = db_error(err, "misuse_of_aggregate", wins.items[0]->off,
-                          "window functions together with GROUP BY or aggregates are not supported yet");
-            db_error_hint(err, "compute the groups in a subquery and use the window function in the outer query");
-        }
-        if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
+        if (ok && grouped) ok = select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
+        else if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         vec_free(&wins);
         return ok;
     }
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
-        if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
+        if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
     }
     int64_t produced = 0;
