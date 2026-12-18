@@ -47,6 +47,7 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     }
     Value v;
     if (!eval_expr(ctx, call->args[0], &v)) return false;
+    if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
     if (call->distinct) {
         if (!st->seen) {
@@ -82,7 +83,10 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     case AGG_MIN:
     case AGG_MAX: {
         int c = st->count == 1 ? 0 : value_compare(v, st->best);
-        if (st->count == 1 || (kind == AGG_MIN ? c < 0 : c > 0)) st->best = v;
+        if (st->count == 1 || (kind == AGG_MIN ? c < 0 : c > 0)) {
+            st->best = v;
+            st->hit = true;
+        }
         break;
     }
     case AGG_GROUP_CONCAT: {

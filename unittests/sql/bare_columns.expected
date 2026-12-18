@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 10}
+{"ok": true, "columns": ["d", "y", "count(*)"], "rows": [[1, "a", 6], [2, "g", 2], [3, "i", 2]]}
+{"ok": true, "columns": ["y", "min(x)", "max(x)"], "rows": [["b", 1, 9]]}
+{"ok": true, "columns": ["y", "max(x)", "min(x)"], "rows": [["j", 9, 1]]}
+{"ok": true, "columns": ["y", "max(x)", "sum(x)"], "rows": [["b", 9, 35]]}
+{"ok": true, "columns": ["y", "max(x)"], "rows": [["a", 5]]}
+{"ok": true, "columns": ["d", "y", "max(x)"], "rows": [[1, "b", 9], [2, "h", null], [3, "i", 7]]}
+{"ok": true, "columns": ["y"], "rows": [["d"], ["j"]]}
+{"ok": true, "columns": ["y", "count(*)"], "rows": [["b", 3]]}
+{"ok": true, "columns": ["min(0.0, 0)", "max(0.0, 0)", "max(0, 0.0)", "min(0, 0.0)", "min(1.0, 1, 1.0)", "max(1, 1.0, 1)"], "rows": [[0, 0.0, 0, 0.0, 1.0, 1]]}

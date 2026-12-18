@@ -364,9 +364,12 @@ static bool minmax(int argc, Value *argv, Value *out, int sign) {
         *out = v_null();
         return true;
     }
+    /* Ties as in SQLite's minmaxFunc: min() takes the later of equal
+     * values, max() keeps the earlier (min(0.0, 0) is 0, max(0.0, 0) 0.0). */
     Value best = argv[0];
     for (int i = 1; i < argc; i++) {
-        if (value_compare(argv[i], best) * sign > 0) best = argv[i];
+        int c = value_compare(argv[i], best) * sign;
+        if (c > 0 || (c == 0 && sign < 0)) best = argv[i];
     }
     *out = best;
     return true;

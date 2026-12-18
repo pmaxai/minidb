@@ -14,6 +14,7 @@ import json
 import math
 import os
 import random
+import re
 import sqlite3
 import subprocess
 import sys
@@ -74,21 +75,73 @@ def expr(rnd, depth=0):
 
 
 def query(rnd):
+    """Returns (sql, ordered): ordered queries are compared row by row."""
     k = rnd.random()
     where = f" WHERE {expr(rnd)}" if rnd.random() < 0.5 else ""
-    if k < 0.6:
+    if k < 0.40:
         cols = ", ".join(expr(rnd) for _ in range(rnd.randint(1, 3)))
-        return f"SELECT {cols} FROM t{where}"
-    if k < 0.85:
+        return f"SELECT {cols} FROM t{where}", False
+    if k < 0.58:
         g = col(rnd)
         agg = rnd.choice(["count(*)", f"count({col(rnd)})", f"sum({col(rnd)})", f"total({col(rnd)})",
                           f"min({expr(rnd)})", f"max({expr(rnd)})", f"avg({col(rnd)})", f"count(DISTINCT {col(rnd)})"])
         having = f" HAVING {agg} > {rnd.randint(0, 3)}" if rnd.random() < 0.3 else ""
-        return f"SELECT {g}, {agg} FROM t{where} GROUP BY {g}{having}"
-    return f"SELECT DISTINCT {expr(rnd)} FROM t{where}"
+        return f"SELECT {g}, {agg} FROM t{where} GROUP BY {g}{having}", False
+    if k < 0.64:
+        return f"SELECT DISTINCT {expr(rnd)} FROM t{where}", False
+    if k < 0.76:
+        # ORDER BY every output column: ties are identical rows, so the
+        # order (and the rows LIMIT keeps) is fully determined.
+        n = rnd.randint(1, 3)
+        cols = ", ".join(expr(rnd) for _ in range(n))
+        order = ", ".join(f"{i + 1}{rnd.choice(['', ' DESC', ' ASC'])}" for i in range(n))
+        lim = f" LIMIT {rnd.randint(0, 6)}" if rnd.random() < 0.6 else ""
+        if lim and rnd.random() < 0.4:
+            lim += f" OFFSET {rnd.randint(0, 4)}"
+        return f"SELECT {cols} FROM t{where} ORDER BY {order}{lim}", True
+    if k < 0.88:
+        jt = rnd.choice(["JOIN", "LEFT JOIN", "JOIN", "CROSS JOIN"])
+        on = "" if jt == "CROSS JOIN" else f" ON {rnd.choice(['t.a = u.x', 't.b = u.y', 't.d = u.x', 't.a < u.x'])}"
+        jw = f" WHERE {expr(rnd).replace('(a', '(t.a')}" if rnd.random() < 0.2 else ""
+        cols = rnd.choice(["t.a, u.y", "t.*, u.*", "u.x, t.c, t.b", "count(*)", "t.d, u.x + t.a"])
+        return f"SELECT {cols} FROM t {jt} u{on}{jw}", False
+    sub = rnd.choice([
+        f"SELECT a, (SELECT count(*) FROM u WHERE u.x = t.a) FROM t{where}",
+        f"SELECT b FROM t WHERE a IN (SELECT x FROM u)",
+        f"SELECT b FROM t WHERE a NOT IN (SELECT x FROM u WHERE x IS NOT NULL)",
+        f"SELECT a, d FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.y = t.b)",
+        f"SELECT (SELECT max(x) FROM u), {expr(rnd)} FROM t{where}",
+        f"SELECT a FROM t UNION SELECT x FROM u",
+        f"SELECT b FROM t EXCEPT SELECT y FROM u",
+        f"SELECT a, b FROM t INTERSECT SELECT x, y FROM u",
+        f"SELECT s FROM (SELECT {expr(rnd)} AS s FROM t) WHERE s IS NOT NULL",
+    ])
+    return sub, False
+
+
+def dml(rnd):
+    k = rnd.random()
+    where = f" WHERE {expr(rnd)}" if rnd.random() < 0.8 else ""
+    if k < 0.45:
+        sets = ", ".join(f"{c} = {expr(rnd)}" for c in rnd.sample(["a", "b", "c", "d"], rnd.randint(1, 2)))
+        return f"UPDATE t SET {sets}{where}"
+    if k < 0.7:
+        return f"DELETE FROM t{where}"
+    if k < 0.85:
+        return f"INSERT INTO t VALUES ({lit(rnd)}, {lit(rnd)}, {lit(rnd)}, {lit(rnd)})"
+    return "INSERT INTO t (a, b) SELECT x, y FROM u"
+
+
+# A REAL printed with 15+ digits after the point, anywhere in a text.
+REALTEXT = re.compile(r"\d+\.\d{15,}(e[+-]\d+)?")
 
 
 def norm(v):
+    if isinstance(v, str):
+        # SPEC: REAL -> TEXT uses the shortest round-trip digits; SQLite
+        # 3.53 prints 17 digits when 15 do not round-trip. Same number,
+        # so compare the canonical (shortest) form.
+        return REALTEXT.sub(lambda m: repr(float(m.group())), v)
     if isinstance(v, float):
         if math.isnan(v):
             return "nan"
@@ -114,26 +167,35 @@ def main():
     diffs = total = 0
     for seed in range(args.seeds):
         rnd = random.Random(seed)
-        setup = ["CREATE TABLE t(a INTEGER, b TEXT, c REAL, d)"]
+        setup = ["CREATE TABLE t(a INTEGER, b TEXT, c REAL, d)", "CREATE TABLE u(x INTEGER, y TEXT)"]
         rows = ", ".join(f"({lit(rnd)}, {lit(rnd)}, {lit(rnd)}, {lit(rnd)})" for _ in range(rnd.randint(0, 12)))
         if rows:
             setup.append(f"INSERT INTO t VALUES {rows}")
+        urows = ", ".join(f"({rnd.choice([lit(rnd), str(rnd.randint(-3, 3))])}, {lit(rnd)})"
+                          for _ in range(rnd.randint(0, 6)))
+        if urows:
+            setup.append(f"INSERT INTO u VALUES {urows}")
         qs = [query(rnd) for _ in range(args.queries)]
-        con = sqlite3.connect(":memory:")
+        # Then changes, each followed by a full snapshot of t.
+        for _ in range(args.queries // 10):
+            qs.append((dml(rnd), None))
+            qs.append(("SELECT * FROM t", False))
+        con = sqlite3.connect(":memory:", isolation_level=None)
         for s in setup:
             con.execute(s)
-        stmts = setup + qs
+        stmts = setup + [q for q, _ in qs]
         r = subprocess.run([args.bin, "--json"], input=";\n".join(stmts) + ";\n", capture_output=True, text=True)
         out = r.stdout.splitlines()
         if len(out) != len(stmts):
             print(f"seed {seed}: {len(out)} lines for {len(stmts)} statements; stderr: {r.stderr[:300]}")
             diffs += 1
             continue
-        for q, line in zip(qs, out[len(setup):]):
+        for (q, ordered), line in zip(qs, out[len(setup):]):
             total += 1
             mine = json.loads(line)
             try:
-                ref = [[norm(v) for v in row] for row in con.execute(q).fetchall()]
+                cur = con.execute(q)
+                ref = [[norm(v) for v in row] for row in cur.fetchall()]
                 ref_ok = True
             except Exception as e:  # noqa: BLE001 - any SQLite error
                 ref, ref_ok = str(e), False
@@ -141,9 +203,14 @@ def main():
                 ok = False
             elif not ref_ok:
                 ok = True
+            elif ordered is None:  # a change: compare the row count
+                ok = mine.get("changes") == con.execute("SELECT changes()").fetchone()[0]
             else:
                 got = [[norm(v) for v in row] for row in mine["rows"]]
-                ok = sorted(map(key, got)) == sorted(map(key, ref))
+                if ordered:
+                    ok = list(map(key, got)) == list(map(key, ref))
+                else:
+                    ok = sorted(map(key, got)) == sorted(map(key, ref))
             if not ok:
                 diffs += 1
                 if diffs <= args.max_print:

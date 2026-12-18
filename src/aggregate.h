@@ -18,6 +18,7 @@ typedef struct AggState {
     bool real;        /* saw a real value */
     bool overflow;    /* integer sum overflowed */
     Value best;       /* min/max */
+    bool hit;         /* min/max: the last step set best, or best is unset */
     char *buf;        /* group_concat */
     size_t len, cap;
     HashMap *seen;    /* DISTINCT */

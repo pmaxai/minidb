@@ -274,6 +274,10 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     AggKind *kinds = arena_alloc(a, sizeof(AggKind) * (size_t)(nagg + 1));
     for (int i = 0; i < nagg; i++) kinds[i] = aggregate_kind(calls.items[i]);
 
+    int bare_agg = -1;
+    for (int i = 0; i < nagg; i++) {
+        if (kinds[i] == AGG_MIN || kinds[i] == AGG_MAX) bare_agg = i;
+    }
     VEC(Group) groups = {0};
     HashMap index;
     hm_init(&index, false);
@@ -293,9 +297,11 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         distinct_key(&key, gvals, s->ngroup);
         void *slot = NULL;
         size_t g;
+        bool fresh = false;
         if (hm_get(&index, key.buf, key.len, &slot)) {
             g = (size_t)(uintptr_t)slot - 1;
         } else {
+            fresh = true;
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
             if (wide) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
@@ -303,15 +309,19 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             g = groups.len - 1;
             hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
         }
-        if (wide) {
-            memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)sl->width);
-            groups.items[g].row = groups.items[g].buf;
-        } else {
-            groups.items[g].row = ctx->row;
-        }
-        groups.items[g].rowid = ctx->rowid;
         for (int i = 0; i < nagg && ok; i++) {
             ok = agg_step(&groups.items[g].states[i], kinds[i], calls.items[i], ctx);
+        }
+        /* Bare columns as in SQLite: the group's first row, or with min()/
+         * max() the row where the last of them last took a new value. */
+        if (fresh || (bare_agg >= 0 && groups.items[g].states[bare_agg].hit)) {
+            if (wide) {
+                memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)sl->width);
+                groups.items[g].row = groups.items[g].buf;
+            } else {
+                groups.items[g].row = ctx->row;
+            }
+            groups.items[g].rowid = ctx->rowid;
         }
     }
     sb_free(&key);
