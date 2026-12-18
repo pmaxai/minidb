@@ -1,5 +1,6 @@
 #include "functions.h"
 #include "distance.h"
+#include "embed.h"
 #include "aggregate.h"
 #include "textutil.h"
 #include "vector.h"
@@ -495,11 +496,39 @@ static bool fn_vec_distance_cosine(EvalCtx *ctx, const Expr *call, int argc, Val
     return true;
 }
 
+/* embed(text [, model [, purpose]]): the text's vector from a built-in
+ * model (default model without one). No model defines purpose prefixes
+ * yet (config_sentence_transformers.json prompts), so purpose changes
+ * nothing for now. */
+static bool fn_embed(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    const char *name = NULL;
+    if (argc >= 2 && argv[1].type != VT_NULL) {
+        Value t = value_to_text(ctx->arena, argv[1]);
+        name = arena_strndup(ctx->arena, t.u.s, t.n);
+    }
+    const ModelInfo *info = embed_model_info(name, ctx->err, argc >= 2 ? call->args[1]->off : call->off);
+    if (!info) return false;
+    if (argv[0].type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    LoadedModel *m = embed_load(info, ctx->err, call->off);
+    if (!m) return false;
+    Value t = value_to_text(ctx->arena, argv[0]);
+    float *v = arena_alloc_raw(ctx->arena, sizeof(float) * (size_t)info->dims);
+    if (!embed_text(m, t.u.s, t.n, v, ctx->err, call->off)) return false;
+    Value r = {.type = VT_VECTOR, .n = (uint32_t)info->dims};
+    r.u.v = v;
+    *out = r;
+    return true;
+}
+
 static const FuncDef functions[] = {
     {"vector", 1, 1, fn_vector},     {"vec_dims", 1, 1, fn_vec_dims},
     {"vec_to_json", 1, 1, fn_vec_to_json},
     {"vec_distance_l2", 2, 2, fn_vec_distance_l2},
     {"vec_distance_cosine", 2, 2, fn_vec_distance_cosine},
+    {"embed", 1, 3, fn_embed},
     {"typeof", 1, 1, fn_typeof},     {"abs", 1, 1, fn_abs},
     {"coalesce", 2, -1, fn_coalesce}, {"ifnull", 2, 2, fn_coalesce},
     {"nullif", 2, 2, fn_nullif},     {"iif", 2, 3, fn_iif},

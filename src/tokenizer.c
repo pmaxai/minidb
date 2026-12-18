@@ -51,6 +51,25 @@ int32_t tokenizer_id(const Tokenizer *t, const char *tok) { return lookup(t, fal
 int32_t tokenizer_unk(const Tokenizer *t) { return t->unk; }
 size_t tokenizer_vocab_size(const Tokenizer *t) { return t->nids; }
 
+size_t tokenizer_median_chars(const Tokenizer *t) {
+    size_t hist[257] = {0}, n = 0;
+    for (size_t id = 0; id < t->nids; id++) {
+        if (t->len[id] == UINT32_MAX) continue;
+        size_t c = utf8_length(t->pool + t->off[id], t->len[id]);
+        hist[c < 256 ? c : 256]++;
+        n++;
+    }
+    if (n == 0) return 1;
+    /* k-th smallest length (0-based) */
+    size_t lo = 0, hi = 0, seen = 0;
+    for (size_t c = 0; c <= 256; c++) {
+        if (seen <= (n - 1) / 2 && (n - 1) / 2 < seen + hist[c]) lo = c;
+        if (seen <= n / 2 && n / 2 < seen + hist[c]) hi = c;
+        seen += hist[c];
+    }
+    return (lo + hi) / 2;
+}
+
 void tokenizer_free(Tokenizer *t) {
     if (!t) return;
     free(t->pool);

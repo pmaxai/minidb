@@ -29,5 +29,8 @@ void tokenizer_encode(const Tokenizer *t, const char *text, size_t n, IdVec *ids
 int32_t tokenizer_id(const Tokenizer *t, const char *tok);
 int32_t tokenizer_unk(const Tokenizer *t);
 size_t tokenizer_vocab_size(const Tokenizer *t);
+/* Median length of the vocabulary's tokens in characters, rounded down
+ * (as int(numpy.median(...)) in model2vec). */
+size_t tokenizer_median_chars(const Tokenizer *t);
 
 #endif

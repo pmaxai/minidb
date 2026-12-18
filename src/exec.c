@@ -1,4 +1,5 @@
 #include "exec.h"
+#include "embed.h"
 #include "exec_int.h"
 #include "parser.h"
 #include "reader.h"
@@ -32,6 +33,7 @@ void db_close(Db *db) {
     arena_free(&db->stmt_arena);
     free(db->path);
     free(db);
+    embed_shutdown();
 }
 
 static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {

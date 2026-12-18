@@ -122,7 +122,7 @@ def main():
     texts = [random_text(rng, toks) for _ in range(count)]
     inp = "".join(t.replace("\n", " ") + "\n" for t in texts)
     res = subprocess.run(["build/test_tokenizer", model], input=inp.encode("utf-8"), capture_output=True, check=True)
-    got = res.stdout.decode().splitlines()
+    got = res.stdout.decode().split("\n")
     bad = 0
     for t, g in zip(texts, got):
         want = reference(t.replace("\n", " "), vocab, unk)
@@ -134,4 +134,5 @@ def main():
     sys.exit(1 if bad else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()
