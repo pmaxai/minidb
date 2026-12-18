@@ -20,15 +20,18 @@ When an idea for another approach comes up during other work, add it under "Idea
 3. Read `PROGRESS.md`. If it doesn't exist, this is the first session: read all of `SPEC.md`, then create `PROGRESS.md` and `EXPERIMENTS.md` from the templates at the end of this file. Otherwise read "Main goals", "Hard rules" and "Build and checks" in `SPEC.md`, plus the part you are working on.
 4. If `PROGRESS.md` says an experiment is in progress on an `exp/…` branch, switch to that branch (`git checkout exp/… && git pull --ff-only origin exp/…`) and continue it.
 5. Read `docs/ARCHITECTURE.md` and the table at the top of `EXPERIMENTS.md`, if they exist.
-6. Work out this session's focus (next section), and update `PROGRESS.md` if it changed.
-7. Run `./build.sh && python3 tests/run.py --quick` to see where things stand.
+6. Read "Last run" in `PROGRESS.md`. If it says the last run left work unfinished, this is a **continuation run**: finish that work first, and make no speed step in this run (see "Speed step").
+7. Work out this session's focus (next section), and update `PROGRESS.md` if it changed.
+8. Run `./build.sh && python3 tests/run.py --quick` to see where things stand.
+
+Before a run ends, set "Last run" in `PROGRESS.md`: `finished`, or `unfinished:` and exactly what is left and where (file, branch, failing test). The start prompt says when each run ends and how its time is split between development and documentation.
 
 ## Session focus
 
-Each session has one focus: **build**, **speed** or **explore**.
+Each session has one focus: **build** or **explore**. Speed work is not a session of its own: it follows every completed feature (see "Speed step").
 
-- If the start prompt names a focus (for example `Session focus: speed`), use it.
-- Otherwise keep the focus written in `PROGRESS.md`. Once it has been active for 8 hours (compare `date` with "since" in `PROGRESS.md`), switch to the next one in this rotation: build → speed → build → explore → build → …
+- If the start prompt names a focus (for example `Session focus: explore`), use it.
+- Otherwise keep the focus written in `PROGRESS.md`, and switch by this rhythm (compare `date` with "since" in `PROGRESS.md`): build for 24 hours, then explore for 8 hours, then build again. A focus of `speed` written under older instructions counts as build.
 - Until stages 1–3 are done, every session without a named focus is a build session.
 - Shortly before a switch, finish or park the current task cleanly, so nothing is left half done.
 
@@ -54,6 +57,9 @@ One iteration is one small, finished change, usually 15–45 minutes.
    - If something got worse, fix it now, or undo your change with `git checkout -- .` and write down what you learned. Never commit a regression in exchange for progress elsewhere.
 6. **Update `PROGRESS.md`** (status, done, next).
 7. **Commit and push**, with the stage, the change and the numbers: `git add -A && git commit -m "stage2: HAVING with aggregates (stage2 130 -> 171)" && git push origin HEAD`. Push after every commit: a run can end at any moment, and unpushed work is lost. If pushing fails, try once more, then note the error in `PROGRESS.md` and push again after the next commit. Never commit the built programs.
+8. **Speed step.** If this commit completes a feature (the task under "Current task" is done), do a speed step (see "Speed step") before you pick the next task, unless this is a continuation run.
+
+Don't start a task that can't be finished within this run's development time. Use the rest of that time for documentation instead (see "Documentation").
 
 ## Crashes and memory errors
 
@@ -63,19 +69,27 @@ One iteration is one small, finished change, usually 15–45 minutes.
 - Never hide a warning or a report: no casts just to silence the compiler, no switching checks off.
 - In each module's header, say in a short comment who owns which memory and who frees it.
 
-## Speed sessions
+## Speed step: after every completed feature
 
-The whole session goes into making things faster, with search first. Benchmarks always use the fast build.
+Once stages 1–3 are done, every completed feature is followed by one speed step: measure what the feature did to speed, then make one thing faster. Search comes first. Benchmarks always use the fast build.
 
-1. **Measure in this run.** The machine can change from one run to the next, so only compare numbers measured in the same run. Start by measuring the current version: `./build.sh && python3 tests/bench.py --csv perf/results.csv > /tmp/bench.log 2>&1; tail -n 30 /tmp/bench.log`. Note the machine (`nproc`, the CPU model from `/proc/cpuinfo`) next to the numbers in `PROGRESS.md`.
-2. **Pick a target:** the benchmark with the most to gain. Search comes first.
+- Start a speed step only if at least 15 minutes of this run's development time are left, and keep it to about 20 minutes. If there isn't enough time, skip it for this feature; the next speed step measures everything anyway.
+- Make no speed step in a continuation run (see "Every start").
+- A speed step is never carried over to the next run. If time runs out, commit only changes you have measured as better, and put the rest under "Ideas" in `EXPERIMENTS.md`.
+
+1. **Measure in this run, before and after.** The machine can change from one run to the next, so only compare numbers measured in the same run. Build the version from before the feature next to the current one, and run the quick benchmarks on both:
+   `git worktree add -f /tmp/before <commit before the feature> && (cd /tmp/before && ./build.sh)`
+   `python3 tests/bench.py --quick --bin /tmp/before/minidb > /tmp/bench-before.log 2>&1`
+   `./build.sh && python3 tests/bench.py --quick --csv perf/results.csv > /tmp/bench-after.log 2>&1`
+   Compare the two with `tail -n 30`. Note the machine (`nproc`, the CPU model from `/proc/cpuinfo`) next to the numbers in `PROGRESS.md`.
+2. **Pick a target.** If the feature made a benchmark more than 10% slower, that is the target. Otherwise take the benchmark with the most to gain; search comes first.
 3. **Find where the time goes** before changing anything. Use `perf` if it is installed. Otherwise use `valgrind --tool=callgrind` with `callgrind_annotate`, or a build with `-pg` and `gprof`. Write the output to a file and read the top 25 lines.
 4. **Check what the compiler already does** before optimizing by hand: `-fopt-info-vec` (gcc) or `-Rpass=loop-vectorize` (clang) shows which loops already use SIMD.
-5. **Change one thing at a time.** All tests that passed before must still pass, in both builds. Then run the old and the new version alternately, three times each, and compare the middle values.
+5. **Change one thing.** All tests that passed before must still pass, in both builds. Then run the old and the new version alternately, three times each, and compare the middle values.
 6. **Keep the change** if the target got at least 5% faster and nothing else got more than 10% slower. Otherwise undo it, and note what you tried with its numbers in `EXPERIMENTS.md`.
-7. **Commit and push** with the numbers: `git commit -m "speed: AVX2 cosine distance (exact-100k-384: 120 ms -> 41 ms)"`.
+7. **Commit and push** with the numbers: `git commit -m "speed: AVX2 cosine distance (exact-100k-384: 120 ms -> 41 ms)"`. Remove the worktree: `git worktree remove --force /tmp/before`.
 
-If an idea means a really different approach (a new index type, a new storage layout), build it as a new method by the exploration rules instead of replacing the current one.
+If an idea means a really different approach (a new index type, a new storage layout), don't build it in a speed step: put it under "Ideas" in `EXPERIMENTS.md` for the next exploration session, where it is built as a new method next to the current one.
 
 ## Exploration sessions
 
@@ -126,6 +140,23 @@ If the code needs restructuring, make the next iteration a refactor: behaviour s
 - Read large files in parts, and never print model files or other binary files. Keep source files under about 800 lines, and split them when they grow.
 - Keep `PROGRESS.md` under 150 lines; move old reflections to `docs/history.md`. Keep the table at the top of `EXPERIMENTS.md` under 40 rows, with the details below it.
 
+## Documentation
+
+The start prompt gives each run time for documentation at its end, and a run whose work is done early uses the rest of its development time for it too. Keep these files correct and complete, for people who use minidb and for people and agents who develop it:
+
+- `README.md`: what minidb is, its current state (which stages pass, the latest benchmark numbers and the machine they come from), how to build it, and a short quick start.
+- `docs/USAGE.md`: how to use it. The command line and the `--json` output, the SQL it supports with short examples, vectors and vector indexes, the text models and `embed()`, keyword and hybrid search, branches, the switchable methods and their `MINIDB_…` variables, and the error codes.
+- `docs/DEVELOPMENT.md`: how to work on it. The source layout, both builds, the tests, benchmarks, fuzzer and other tools, how to add a SQL function, a method for an area or a model kind, and the coding and memory rules.
+- `docs/ARCHITECTURE.md` (see the next section), and any other file in `docs/` that is out of date.
+
+Rules:
+
+- Describe only what works in the current code, and mark what is planned but not done yet.
+- Run every SQL example against `./minidb` before you commit it, and copy its real output.
+- Start with what changed most since the documentation was last updated: `git log` since the last commit starting with `docs:`.
+- Don't change code during documentation time. Put bugs you find under "Next" in `PROGRESS.md`.
+- Commit with a message starting with `docs:`, and push. Documentation is not a feature, so no speed step follows it.
+
 ## Keep the code easy to pick up
 
 Your next run starts with no memory, so:
@@ -148,8 +179,9 @@ Your next run starts with no memory, so:
 Updated: <date and time>
 
 ## Session
-Focus: build | since: <date and time> | next in rotation: speed
+Focus: build | since: <date and time> | next: explore from <date and time>
 Experiment in progress: none (or: exp/<area>-<method>, started <date>)
+Last run: finished (or: unfinished: <exactly what is left, and where>)
 
 ## Status
 stage1 0/0 | stage2 0/0 | … | quick run 0/0 | checking build: no errors
