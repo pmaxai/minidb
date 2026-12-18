@@ -308,11 +308,8 @@ static Select *parse_query_after(Parser *p, bool values) {
     return s ? parse_compound(p, s) : NULL;
 }
 
-/* SELECT, VALUES or WITH … SELECT (nothing consumed yet). */
-Select *parse_query(Parser *p) {
-    if (accept_kw(p, "SELECT")) return parse_query_after(p, false);
-    if (accept_kw(p, "VALUES")) return parse_query_after(p, true);
-    if (!accept_kw(p, "WITH")) return syntax_error(p, "SELECT");
+/* The CTE list after WITH; false (error set) on a syntax error. */
+static bool parse_with_list(Parser *p, Cte **out, int *nout) {
     bool recursive = accept_kw(p, "RECURSIVE");
     VEC(Cte) ctes = {0};
     for (;;) {
@@ -345,14 +342,26 @@ Select *parse_query(Parser *p) {
         vec_push(&ctes, c);
         if (!accept_op(p, ",")) break;
     }
-    Select *s = NULL;
-    if (!failed(p)) s = parse_query(p);
-    if (s) {
-        s->nctes = (int)ctes.len;
-        s->ctes = arena_alloc(p->a, sizeof(Cte) * (ctes.len + 1));
-        memcpy(s->ctes, ctes.items, sizeof(Cte) * ctes.len);
-    }
+    *nout = (int)ctes.len;
+    *out = arena_alloc(p->a, sizeof(Cte) * (ctes.len + 1));
+    if (ctes.len) memcpy(*out, ctes.items, sizeof(Cte) * ctes.len);
     vec_free(&ctes);
+    return !failed(p);
+}
+
+/* SELECT, VALUES or WITH … SELECT (nothing consumed yet). */
+Select *parse_query(Parser *p) {
+    if (accept_kw(p, "SELECT")) return parse_query_after(p, false);
+    if (accept_kw(p, "VALUES")) return parse_query_after(p, true);
+    if (!accept_kw(p, "WITH")) return syntax_error(p, "SELECT");
+    Cte *ctes;
+    int n;
+    if (!parse_with_list(p, &ctes, &n)) return NULL;
+    Select *s = parse_query(p);
+    if (s) {
+        s->nctes = n;
+        s->ctes = ctes;
+    }
     return s;
 }
 
@@ -839,6 +848,26 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     if (p.tok.kind == TK_EOF) return NULL;
     Stmt *st = arena_alloc(a, sizeof(Stmt));
     st->off = p.tok.off;
+    if (accept_kw(&p, "WITH")) {
+        /* WITH … in front of INSERT, UPDATE or DELETE: the CTEs belong to
+         * the statement; in front of a query, to the query. */
+        if (!parse_with_list(&p, &st->ctes, &st->nctes)) return NULL;
+        if (tok_is_kw(&p.tok, "SELECT") || tok_is_kw(&p.tok, "VALUES") || tok_is_kw(&p.tok, "WITH")) {
+            st->kind = ST_SELECT;
+            st->select = parse_query(&p);
+            if (!st->select) return NULL;
+            if (!st->select->nctes) {
+                st->select->ctes = st->ctes;
+                st->select->nctes = st->nctes;
+                st->nctes = 0;
+            }
+            goto done;
+        }
+        if (!tok_is_kw(&p.tok, "INSERT") && !tok_is_kw(&p.tok, "REPLACE") && !tok_is_kw(&p.tok, "UPDATE") &&
+            !tok_is_kw(&p.tok, "DELETE")) {
+            return syntax_error(&p, "SELECT, INSERT, UPDATE or DELETE");
+        }
+    }
     if (tok_is_kw(&p.tok, "SELECT") || tok_is_kw(&p.tok, "VALUES") || tok_is_kw(&p.tok, "WITH")) {
         st->kind = ST_SELECT;
         st->select = parse_query(&p);

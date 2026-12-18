@@ -286,6 +286,8 @@ typedef struct Stmt {
     VecIndexDef *vindex;
     IndexDef *index;
     DropIndex *drop_index;
+    Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */
+    int nctes;
 } Stmt;
 
 #endif

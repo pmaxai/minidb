@@ -133,10 +133,12 @@ static bool insert_sink_row(RowSink *k, const Value *src) {
     return true;
 }
 
-static bool insert_values(InsertBuf *b, DbError *err) {
+static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
     const Insert *ins = b->ins;
     if (ins->row_len != b->ntarget) return count_error(b, ins->row_len, err);
-    EvalCtx ctx = {.arena = b->a, .err = err};
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, NULL, err); /* no columns in scope; subqueries allowed */
+    ctx.arena = b->a;
     for (int r = 0; r < ins->nrows; r++) {
         Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
         for (int i = 0; i < b->ntarget; i++) {
@@ -237,7 +239,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         RowSink sink = {insert_sink_begin, insert_sink_row, &b, err};
         ok = run_select(db, ins->select, &sink, err, NULL);
     } else {
-        ok = insert_values(&b, err);
+        ok = insert_values(db, &b, err);
     }
     if (ok) {
         b.off = st->off;
@@ -413,6 +415,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
     bool ok = false;
     if (st) {
+        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         switch (st->kind) {
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
