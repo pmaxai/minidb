@@ -88,3 +88,9 @@ Older reflections from PROGRESS.md, newest first.
 - Stage 4 compounds (src/compound.c): UNION [ALL]/INTERSECT/EXCEPT,
   left-associative; a wrapper Select holds ORDER BY/LIMIT (by column
   number or first-core name) for the combined rows.
+- Stage 4 at 100%: VALUES (statement, FROM, subquery, compound core;
+  columns column1…), WITH [RECURSIVE] (parse_query; db->ctes scope
+  stack; CTEs materialized once per statement into temp tables; recursive
+  = anchor UNION [ALL] step over the last round's rows, honours the CTE's
+  LIMIT, stops with too_complex above 1M rows since the outer LIMIT
+  cannot end it — rows are materialized, not streamed).

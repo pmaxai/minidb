@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:59 CET
+Updated: 2026-12-18 21:03 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -18,6 +18,13 @@ keys and rowid lookups) or stage-7 groundwork; check `date` against the
 session switch (speed session from 2026-12-19 01:51).
 
 ## Done (latest 10, newest first)
+- Stage 5 ALTER TABLE RENAME [COLUMN] a TO b (CHECK texts rewritten via the
+  lexer) and DROP [COLUMN] a (src/alter_col.c): refused like SQLite for
+  the only column, PK/UNIQUE columns, indexed columns (plain, unique,
+  vector) and CHECKs naming it with other columns; a CHECK naming only it
+  is dropped with it. 24 statements match Python sqlite3 3.53.1. New SQL
+  regression tests: unittests/sql/*.sql + .expected, run by
+  tools/sql_regress.sh [BIN].
 - Stage 6 change sets (store.c): per committed tree a snapshot of its
   Row pointers (sorted by rowid, holding refs); commit diffs a dirty table
   against it → insert/replace/delete changes, applied copy-on-write to the
@@ -67,15 +74,10 @@ session switch (speed session from 2026-12-19 01:51).
   all new values computed from the old rows, new row blocks built, then
   swapped (a failure changes nothing); DELETE resets last_rowid to the
   largest remaining rowid (SQLite reuses it). Fuzzer 150 s: 0 problems.
-- Stage 4 at 100%: VALUES (statement, FROM, subquery, compound core;
-  columns column1…), WITH [RECURSIVE] (parse_query; db->ctes scope
-  stack; CTEs materialized once per statement into temp tables; recursive
-  = anchor UNION [ALL] step over the last round's rows, honours the CTE's
-  LIMIT, stops with too_complex above 1M rows since the outer LIMIT
-  cannot end it — rows are materialized, not streamed).
+
 ## Next (at most 10)
-1. Stage 5 leftovers: UPDATE OR …, ALTER TABLE RENAME COLUMN / DROP
-   COLUMN, partial (WHERE) and expression indexes.
+1. Stage 5 leftovers: UPDATE OR …, partial (WHERE) and expression
+   indexes.
 1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
    tables with UNIQUE columns): a persistent hash index per key, shared
    with CREATE UNIQUE INDEX, would fix it; also rowid lookups for

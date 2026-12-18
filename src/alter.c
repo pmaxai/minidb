@@ -98,6 +98,8 @@ bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, al->table);
     if (!t) return db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
     t = table_for_write(db, t);
+    if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);
+    if (al->drop_column) return alter_drop_column(db, t, al, out, err);
     return add_column(db, t, al->add, out, err);
 }

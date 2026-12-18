@@ -759,11 +759,21 @@ static AlterTable *parse_alter(Parser *p) {
     AlterTable *al = arena_alloc(p->a, sizeof(AlterTable));
     if (!parse_name(p, &al->table, &al->table_off, "a table name")) return NULL;
     if (accept_kw(p, "RENAME")) {
-        if (!accept_kw(p, "TO")) return syntax_error(p, "TO");
         al->rename = true;
-        return parse_name(p, &al->new_name, &al->new_name_off, "a table name") ? al : NULL;
+        if (accept_kw(p, "TO")) {
+            return parse_name(p, &al->new_name, &al->new_name_off, "a table name") ? al : NULL;
+        }
+        accept_kw(p, "COLUMN");
+        if (!parse_name(p, &al->column, &al->column_off, "a column name")) return NULL;
+        if (!accept_kw(p, "TO")) return syntax_error(p, "TO");
+        return parse_name(p, &al->new_name, &al->new_name_off, "a column name") ? al : NULL;
     }
-    if (!accept_kw(p, "ADD")) return syntax_error(p, "ADD or RENAME");
+    if (accept_kw(p, "DROP")) {
+        accept_kw(p, "COLUMN");
+        al->drop_column = true;
+        return parse_name(p, &al->column, &al->column_off, "a column name") ? al : NULL;
+    }
+    if (!accept_kw(p, "ADD")) return syntax_error(p, "ADD, RENAME or DROP");
     accept_kw(p, "COLUMN");
     CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
     c->name = al->table;

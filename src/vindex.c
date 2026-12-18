@@ -182,3 +182,24 @@ bool vindex_decode(Db *db, Dec *d, Arena *a) {
     }
     return d->ok;
 }
+
+/* DROP COLUMN (alter_col.c): the index on column col of table, if any. */
+const char *vindex_on_column(Db *db, const char *table, int col) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (vi->col == col && ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) return vi->name;
+    }
+    return NULL;
+}
+
+/* After column col of table was dropped: later columns move down one. */
+void vindex_shift_column(Db *db, const char *table, int col) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        VecIndex *vi = he->value;
+        if (vi->col > col && ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) vi->col--;
+    }
+}

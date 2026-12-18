@@ -171,11 +171,15 @@ typedef struct CreateTable {
     int nchecks;
 } CreateTable;
 
-/* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name */
+/* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name
+ * | RENAME [COLUMN] column TO new_name | DROP [COLUMN] column */
 typedef struct AlterTable {
     const char *table;
     uint32_t table_off;
-    bool rename;
+    bool rename;           /* RENAME TO, or RENAME COLUMN when column is set */
+    bool drop_column;
+    const char *column;    /* RENAME COLUMN / DROP COLUMN target */
+    uint32_t column_off;
     const char *new_name;
     uint32_t new_name_off;
     CreateTable *add;      /* ADD COLUMN: one column and its constraints */

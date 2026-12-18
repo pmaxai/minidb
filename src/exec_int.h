@@ -207,6 +207,12 @@ bool vindex_decode(Db *db, struct Dec *d, Arena *a);
 
 /* ---- alter.c ---- */
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
+/* ---- alter_col.c ---- */
+bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
+bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
+/* vindex.c helpers for DROP COLUMN */
+const char *vindex_on_column(Db *db, const char *table, int col);
+void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
 
 #endif

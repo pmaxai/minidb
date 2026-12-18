@@ -1,0 +1,196 @@
+/* ALTER TABLE … RENAME [COLUMN] a TO b and DROP [COLUMN] a (see exec_int.h).
+ * CHECK texts name columns, so renames rewrite them token by token; keys,
+ * indexes and vector indexes refer to columns by number. */
+#include "exec_int.h"
+#include "lexer.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The name a TK_IDENT / TK_QIDENT token stands for (quotes removed). */
+static char *tok_name(Arena *a, const Token *tk) {
+    if (tk->kind == TK_IDENT) return arena_strndup(a, tk->p, tk->n);
+    if (tk->n < 2) return arena_strndup(a, "", 0);
+    StrBuf sb;
+    sb_init(&sb);
+    char q = tk->p[0] == '[' ? ']' : tk->p[0];
+    for (uint32_t i = 1; i + 1 < tk->n; i++) {
+        sb_putc(&sb, tk->p[i]);
+        if (tk->p[i] == q && i + 2 < tk->n && tk->p[i + 1] == q) i++;
+    }
+    char *s = arena_strndup(a, sb.buf ? sb.buf : "", sb.len);
+    sb_free(&sb);
+    return s;
+}
+
+static bool plain_ident(const char *s) {
+    if (!*s || (*s >= '0' && *s <= '9')) return false;
+    for (; *s; s++) {
+        char c = *s;
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Walks the names in a CHECK text: counts references to column col of t
+ * (*hits) and to its other columns (*others). With new_name, returns the
+ * text with references to col renamed (malloc'd), else NULL. */
+static char *scan_check(Arena *a, const Table *t, const char *text, int col, const char *new_name, int *hits,
+                        int *others) {
+    Lexer lx;
+    lexer_init(&lx, text, strlen(text));
+    StrBuf sb;
+    sb_init(&sb);
+    size_t done = 0;
+    *hits = *others = 0;
+    for (;;) {
+        Token tk = lexer_next(&lx);
+        if (tk.kind == TK_EOF || tk.kind == TK_ERROR) break;
+        if (tk.kind != TK_IDENT && tk.kind != TK_QIDENT) continue;
+        int c = table_find_column(t, tok_name(a, &tk));
+        if (c < 0) continue;
+        if (c != col) {
+            (*others)++;
+            continue;
+        }
+        (*hits)++;
+        if (!new_name) continue;
+        sb_append(&sb, text + done, tk.off - done);
+        if (plain_ident(new_name)) {
+            sb_puts(&sb, new_name);
+        } else {
+            sb_putc(&sb, '"');
+            for (const char *q = new_name; *q; q++) {
+                if (*q == '"') sb_putc(&sb, '"');
+                sb_putc(&sb, *q);
+            }
+            sb_putc(&sb, '"');
+        }
+        done = tk.off + tk.n;
+    }
+    if (!new_name) {
+        sb_free(&sb);
+        return NULL;
+    }
+    sb_puts(&sb, text + done);
+    return sb_take(&sb);
+}
+
+static int find_col(const Table *t, const AlterTable *al, DbError *err) {
+    int col = table_find_column(t, al->column);
+    if (col < 0) {
+        db_error(err, "no_such_column", al->column_off, "no such column: \"%s\"", al->column);
+        column_list_hint(err, t);
+    }
+    return col;
+}
+
+bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
+    int col = find_col(t, al, err);
+    if (col < 0) return false;
+    int other = table_find_column(t, al->new_name);
+    if (other >= 0 && other != col) {
+        return db_error(err, "duplicate_column", al->new_name_off, "duplicate column name: %s", al->new_name);
+    }
+    for (int i = 0; i < t->nchecks; i++) {
+        int hits, others;
+        char *fresh = scan_check(&db->stmt_arena, t, t->checks[i], col, al->new_name, &hits, &others);
+        free(t->checks[i]);
+        t->checks[i] = fresh;
+    }
+    free(t->cols[col].name);
+    t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
+    out_changes(out, 0);
+    return true;
+}
+
+static bool key_has(const TableKey *k, int col) {
+    for (int j = 0; j < k->n; j++)
+        if (k->cols[j] == col) return true;
+    return false;
+}
+
+static void key_shift(TableKey *k, int col) {
+    for (int j = 0; j < k->n; j++)
+        if (k->cols[j] > col) k->cols[j]--;
+}
+
+/* SQLite refuses to drop a column that the rest of the schema uses. */
+static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, DbError *err) {
+    uint32_t off = al->column_off;
+    const char *name = t->cols[col].name;
+    if (t->ncols == 1) {
+        return db_error(err, "constraint_error", off, "cannot drop column \"%s\": no other columns exist", name);
+    }
+    if (t->ipk == col) return db_error(err, "constraint_error", off, "cannot drop PRIMARY KEY column: \"%s\"", name);
+    for (size_t i = 0; i < t->keys.len; i++) {
+        const TableKey *k = &t->keys.items[i];
+        if (!key_has(k, col)) continue;
+        if (k->name) {
+            return db_error(err, "constraint_error", off, "error in index %s after drop column: no such column: %s",
+                            k->name, name);
+        }
+        return db_error(err, "constraint_error", off, "cannot drop %s column: \"%s\"",
+                        k->primary ? "PRIMARY KEY" : "UNIQUE", name);
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        const TableKey *k = &t->indexes.items[i];
+        if (key_has(k, col)) {
+            return db_error(err, "constraint_error", off, "error in index %s after drop column: no such column: %s",
+                            k->name ? k->name : "?", name);
+        }
+    }
+    const char *vi = vindex_on_column(db, t->name, col);
+    if (vi) {
+        return db_error(err, "constraint_error", off,
+                        "error in index %s after drop column: no such column: %s", vi, name);
+    }
+    for (int i = 0; i < t->nchecks; i++) {
+        int hits, others;
+        scan_check(&db->stmt_arena, t, t->checks[i], col, NULL, &hits, &others);
+        if (hits && others) {
+            return db_error(err, "constraint_error", off, "error in table %s after drop column: no such column: %s",
+                            t->name, name);
+        }
+    }
+    return true;
+}
+
+bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
+    int col = find_col(t, al, err);
+    if (col < 0 || !drop_allowed(db, t, col, al, err)) return false;
+    /* a CHECK that names only this column goes with it (a column CHECK) */
+    int keep = 0;
+    for (int i = 0; i < t->nchecks; i++) {
+        int hits, others;
+        scan_check(&db->stmt_arena, t, t->checks[i], col, NULL, &hits, &others);
+        if (hits) free(t->checks[i]);
+        else t->checks[keep++] = t->checks[i];
+    }
+    t->nchecks = keep;
+    int old_n = t->ncols;
+    Value *vals = arena_alloc(&db->stmt_arena, sizeof(Value) * (size_t)old_n);
+    Column gone = t->cols[col];
+    memmove(&t->cols[col], &t->cols[col + 1], sizeof(Column) * (size_t)(old_n - col - 1));
+    t->ncols = old_n - 1;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        const Row *row = t->rows.items[r];
+        memcpy(vals, row->vals, sizeof(Value) * (size_t)col);
+        memcpy(vals + col, row->vals + col + 1, sizeof(Value) * (size_t)(old_n - col - 1));
+        Row *fresh = row_new(t, vals, row->rowid); /* copies out of the old row first */
+        row_unref(t->rows.items[r]);
+        t->rows.items[r] = fresh;
+    }
+    free(gone.name);
+    free(gone.decl_type);
+    free(gone.default_sql);
+    if (t->ipk > col) t->ipk--;
+    for (size_t i = 0; i < t->keys.len; i++) key_shift(&t->keys.items[i], col);
+    for (size_t i = 0; i < t->indexes.len; i++) key_shift(&t->indexes.items[i], col);
+    vindex_shift_column(db, t->name, col);
+    out_changes(out, 0);
+    return true;
+}
