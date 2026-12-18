@@ -93,6 +93,174 @@ static const char *result_name(const ResultCol *rc, const Table *t) {
     return rc->text;
 }
 
+/* ---- buffered SELECT: DISTINCT and ORDER BY ---- */
+
+typedef struct SortRow {
+    Value *vals;
+    Value *keys;
+} SortRow;
+
+typedef struct SortSpec {
+    const OrderTerm *terms;
+    int n;
+} SortSpec;
+
+static int compare_keys(const SortSpec *sp, const Value *a, const Value *b) {
+    for (int i = 0; i < sp->n; i++) {
+        const OrderTerm *ot = &sp->terms[i];
+        bool an = a[i].type == VT_NULL, bn = b[i].type == VT_NULL;
+        int c;
+        if (an || bn) {
+            if (an && bn) continue;
+            bool nulls_first = ot->nulls ? ot->nulls == 1 : !ot->desc;
+            c = an ? -1 : 1;
+            if (!nulls_first) c = -c;
+            return c;
+        }
+        c = value_compare(a[i], b[i]);
+        if (c) return ot->desc ? -c : c;
+    }
+    return 0;
+}
+
+/* Stable merge sort (keeps insertion order for equal keys). */
+static void merge_sort(SortRow *v, SortRow *tmp, size_t n, const SortSpec *sp) {
+    if (n < 2) return;
+    size_t h = n / 2;
+    merge_sort(v, tmp, h, sp);
+    merge_sort(v + h, tmp, n - h, sp);
+    size_t i = 0, j = h, k = 0;
+    while (i < h && j < n) {
+        if (compare_keys(sp, v[j].keys, v[i].keys) < 0) tmp[k++] = v[j++];
+        else tmp[k++] = v[i++];
+    }
+    while (i < h) tmp[k++] = v[i++];
+    while (j < n) tmp[k++] = v[j++];
+    memcpy(v, tmp, n * sizeof(SortRow));
+}
+
+/* Serializes a row so that rows equal for DISTINCT give equal bytes. */
+static void distinct_key(StrBuf *sb, const Value *vals, int n) {
+    sb_clear(sb);
+    for (int i = 0; i < n; i++) {
+        Value v = vals[i];
+        if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
+            (double)(int64_t)v.u.r == v.u.r) {
+            v = v_int((int64_t)v.u.r);
+        }
+        char tag = "nirtbv"[v.type];
+        sb_putc(sb, tag);
+        switch (v.type) {
+        case VT_NULL: break;
+        case VT_INT: sb_append(sb, (const char *)&v.u.i, 8); break;
+        case VT_REAL: sb_append(sb, (const char *)&v.u.r, 8); break;
+        case VT_TEXT:
+        case VT_BLOB:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, v.u.s, v.n);
+            break;
+        case VT_VECTOR:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, (const char *)v.u.v, (size_t)v.n * sizeof(float));
+            break;
+        }
+    }
+}
+
+/* ORDER BY terms that are a column number or a result alias refer to a
+ * result column (index >= 0); others are evaluated on the source row. */
+static bool resolve_order(const Select *s, const Table *t, const ResultCol *rcs, int ncols,
+                          int *ref, DbError *err) {
+    for (int i = 0; i < s->norder; i++) {
+        Expr *e = s->order[i].e;
+        ref[i] = -1;
+        if (e->kind == EX_LITERAL && e->lit.type == VT_INT) {
+            if (e->lit.u.i < 1 || e->lit.u.i > ncols) {
+                return db_error(err, "syntax_error", e->off,
+                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1,
+                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", ncols);
+            }
+            ref[i] = (int)e->lit.u.i - 1;
+            continue;
+        }
+        if (e->kind == EX_COLUMN && !e->table) {
+            for (int c = 0; c < ncols; c++) {
+                const char *al = rcs[c].alias;
+                if (al && ascii_casecmp_n(al, strlen(al), e->name, strlen(e->name)) == 0) {
+                    ref[i] = c;
+                    break;
+                }
+            }
+            if (ref[i] >= 0) continue;
+        }
+        if (!bind_expr(e, t, err)) return false;
+    }
+    return true;
+}
+
+static bool select_buffered(Select *s, Table *t, ResultCol *rcs, int ncols, EvalCtx *ctx,
+                            int64_t limit, int64_t offset, Output *out) {
+    Arena *a = ctx->arena;
+    DbError *err = ctx->err;
+    int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
+    if (!resolve_order(s, t, rcs, ncols, ref, err)) return false;
+    VEC(SortRow) rows = {0};
+    HashMap seen;
+    hm_init(&seen, false);
+    StrBuf key;
+    sb_init(&key);
+    bool ok = true;
+    size_t nsrc = t ? t->rows.len : 1;
+    for (size_t r = 0; r < nsrc && ok; r++) {
+        if (t) {
+            ctx->row = t->rows.items[r]->vals;
+            ctx->rowid = t->rows.items[r]->rowid;
+        }
+        if (s->where) {
+            Value w;
+            if (!eval_expr(ctx, s->where, &w)) {
+                ok = false;
+                break;
+            }
+            if (value_truth(w) != 1) continue;
+        }
+        SortRow sr;
+        sr.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(ncols + 1));
+        for (int i = 0; i < ncols && ok; i++) ok = eval_expr(ctx, rcs[i].e, &sr.vals[i]);
+        if (!ok) break;
+        if (s->distinct) {
+            distinct_key(&key, sr.vals, ncols);
+            if (hm_get(&seen, key.buf, key.len, NULL)) continue;
+            hm_put(&seen, key.buf, key.len, NULL);
+        }
+        sr.keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(s->norder + 1));
+        for (int i = 0; i < s->norder && ok; i++) {
+            if (ref[i] >= 0) sr.keys[i] = sr.vals[ref[i]];
+            else ok = eval_expr(ctx, s->order[i].e, &sr.keys[i]);
+        }
+        if (!ok) break;
+        vec_push(&rows, sr);
+    }
+    sb_free(&key);
+    hm_free(&seen);
+    if (ok) {
+        if (s->norder && rows.len > 1) {
+            SortSpec sp = {s->order, s->norder};
+            SortRow *tmp = xmalloc(sizeof(SortRow) * rows.len);
+            merge_sort(rows.items, tmp, rows.len, &sp);
+            free(tmp);
+        }
+        int64_t produced = 0;
+        for (size_t i = (size_t)offset; i < rows.len && limit != 0; i++) {
+            out_row(out, rows.items[i].vals);
+            if (limit > 0 && ++produced >= limit) break;
+        }
+        out_end_rows(out);
+    }
+    vec_free(&rows);
+    return ok;
+}
+
 static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
     Value v;
     if (!bind_expr(e, NULL, ctx->err) || !eval_expr(ctx, e, &v)) return false;
@@ -150,6 +318,9 @@ static bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     out_begin_rows(out, ncols, names);
 
     size_t nsrc = t ? t->rows.len : 1;
+    if (s->norder || s->distinct) {
+        return select_buffered(s, t, rcs, ncols, &ctx, limit, offset, out);
+    }
     int64_t produced = 0;
     for (size_t r = 0; r < nsrc && limit != 0; r++) {
         if (t) {

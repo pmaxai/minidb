@@ -6,13 +6,15 @@ Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 276/563 | stage3 20/335 | stage4 50/307 | stage5 108/432 | stage6 63/288 | full run 1024/2432 | checking build: no errors
+stage1 507/507 | stage2 431/563 | stage3 20/335 | stage4 50/307 | stage5 124/432 | stage6 63/288 | full run 1195/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
 Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
 
 ## Done (latest 10, newest first)
+- Stage 2: ORDER BY (expr, alias, column number, NULLS FIRST/LAST, stable
+  merge sort) and DISTINCT (hash of serialized row) in exec.c.
 - Stage 2 expressions: IN list, BETWEEN, LIKE/GLOB (+ESCAPE), CASE, CAST,
   NOT variants; scalar functions (abs … hex, multi-arg min/max) in
   functions.c; UTF-8 helpers in textutil.c.
@@ -24,11 +26,12 @@ Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 2: ORDER BY (expr, alias, column number), DISTINCT.
+1. Stage 2: GROUP BY/HAVING + aggregates (count, sum, total, avg, min,
+   max, group_concat, count(DISTINCT)).
 2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
-3. Stage 2: GROUP BY/HAVING + aggregates (needs a planner step: split select
-   into scan → filter → group → sort → limit).
+3. exec.c is growing: move SELECT into select.c (scan → filter → group →
+   project → distinct → sort → limit) before adding joins (stage 4).
 4. Split parser.c (622 lines) into parse_expr.c and parse_stmt.c before it
    passes 800.
 5. Stage 3 design: vector column storage (see docs/ARCHITECTURE.md).

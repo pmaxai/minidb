@@ -66,9 +66,18 @@ typedef struct ResultCol {
     const char *text;      /* source text of the expression, for naming */
 } ResultCol;
 
+typedef struct OrderTerm {
+    Expr *e;
+    bool desc;
+    int nulls;             /* 0 default, 1 NULLS FIRST, 2 NULLS LAST */
+} OrderTerm;
+
 typedef struct Select {
     ResultCol *cols;
     int ncols;
+    bool distinct;
+    OrderTerm *order;
+    int norder;
     const char *from;      /* table name or NULL */
     uint32_t from_off;
     Expr *where;

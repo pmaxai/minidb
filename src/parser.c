@@ -493,6 +493,8 @@ static bool parse_name(Parser *p, const char **name, uint32_t *off, const char *
 
 static Select *parse_select(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
+    if (accept_kw(p, "DISTINCT")) s->distinct = true;
+    else accept_kw(p, "ALL");
     VEC(ResultCol) cols = {0};
     for (;;) {
         ResultCol rc = {0};
@@ -535,6 +537,33 @@ static Select *parse_select(Parser *p) {
     if (accept_kw(p, "WHERE")) {
         s->where = parse_expr(p, 0);
         if (!s->where) return NULL;
+    }
+    if (accept_kw(p, "ORDER")) {
+        if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
+        VEC(OrderTerm) terms = {0};
+        for (;;) {
+            OrderTerm ot = {0};
+            ot.e = parse_expr(p, 0);
+            if (!ot.e) break;
+            if (accept_kw(p, "COLLATE")) advance(p); /* only BINARY for now */
+            if (accept_kw(p, "DESC")) ot.desc = true;
+            else accept_kw(p, "ASC");
+            if (accept_kw(p, "NULLS")) {
+                if (accept_kw(p, "FIRST")) ot.nulls = 1;
+                else if (accept_kw(p, "LAST")) ot.nulls = 2;
+                else {
+                    syntax_error(p, "FIRST or LAST");
+                    break;
+                }
+            }
+            vec_push(&terms, ot);
+            if (!accept_op(p, ",")) break;
+        }
+        s->norder = (int)terms.len;
+        s->order = arena_alloc(p->a, sizeof(OrderTerm) * (terms.len + 1));
+        if (terms.len) memcpy(s->order, terms.items, sizeof(OrderTerm) * terms.len);
+        vec_free(&terms);
+        if (failed(p)) return NULL;
     }
     if (accept_kw(p, "LIMIT")) {
         s->limit = parse_expr(p, 0);
