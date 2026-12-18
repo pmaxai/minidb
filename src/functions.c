@@ -1,5 +1,10 @@
 #include "functions.h"
+#include "textutil.h"
 #include "util.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include <string.h>
 
@@ -12,8 +17,339 @@ static bool fn_typeof(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     return true;
 }
 
+#define UNUSED_ARGS (void)ctx, (void)call, (void)argc
+
+static bool any_null(int argc, const Value *argv) {
+    for (int i = 0; i < argc; i++) {
+        if (argv[i].type == VT_NULL) return true;
+    }
+    return false;
+}
+
+static bool fn_abs(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value v = argv[0];
+    if (v.type == VT_NULL) {
+        *out = v;
+        return true;
+    }
+    v = value_to_numeric(v);
+    if (v.type == VT_INT) {
+        if (v.u.i == INT64_MIN) return db_error(ctx->err, "internal_error", call->off, "integer overflow");
+        *out = v_int(v.u.i < 0 ? -v.u.i : v.u.i);
+    } else {
+        *out = v_real(fabs(v.u.r));
+    }
+    return true;
+}
+
+static bool fn_coalesce(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    *out = v_null();
+    for (int i = 0; i < argc; i++) {
+        if (argv[i].type != VT_NULL) {
+            *out = argv[i];
+            break;
+        }
+    }
+    return true;
+}
+
+static bool fn_nullif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    bool eq = argv[0].type != VT_NULL && argv[1].type != VT_NULL && value_compare(argv[0], argv[1]) == 0;
+    *out = eq ? v_null() : argv[0];
+    return true;
+}
+
+static bool fn_iif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    *out = value_truth(argv[0]) == 1 ? argv[1] : (argc > 2 ? argv[2] : v_null());
+    return true;
+}
+
+static bool fn_length(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value v = argv[0];
+    switch (v.type) {
+    case VT_NULL: *out = v; break;
+    case VT_BLOB: *out = v_int(v.n); break;
+    case VT_VECTOR: *out = v_int(v.n); break;
+    case VT_TEXT: *out = v_int((int64_t)utf8_length(v.u.s, v.n)); break;
+    default: {
+        Value t = value_to_text(ctx->arena, v);
+        *out = v_int(t.n);
+    }
+    }
+    return true;
+}
+
+static bool change_case(EvalCtx *ctx, Value *argv, Value *out, bool upper) {
+    if (argv[0].type == VT_NULL) {
+        *out = argv[0];
+        return true;
+    }
+    Value t = value_to_text(ctx->arena, argv[0]);
+    char *s = arena_strndup(ctx->arena, t.u.s, t.n);
+    for (uint32_t i = 0; i < t.n; i++) {
+        char c = s[i];
+        if (upper && c >= 'a' && c <= 'z') s[i] = (char)(c - 32);
+        if (!upper && c >= 'A' && c <= 'Z') s[i] = (char)(c + 32);
+    }
+    *out = v_text(s, t.n);
+    return true;
+}
+
+static bool fn_lower(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    return change_case(ctx, argv, out, false);
+}
+
+static bool fn_upper(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    return change_case(ctx, argv, out, true);
+}
+
+static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    Value x = argv[0];
+    bool blob = x.type == VT_BLOB;
+    if (!blob) x = value_to_text(ctx->arena, x);
+    int64_t len = blob ? (int64_t)x.n : (int64_t)utf8_length(x.u.s, x.n);
+    int64_t p1 = value_as_int(argv[1]);
+    int64_t p2 = argc == 3 ? value_as_int(argv[2]) : INT64_MAX / 4;
+    bool neg2 = false;
+    if (p2 < 0) {
+        neg2 = true;
+        p2 = p2 < -(INT64_MAX / 4) ? INT64_MAX / 4 : -p2;
+    }
+    if (p1 < -(INT64_MAX / 4)) p1 = -(INT64_MAX / 4);
+    if (p1 > INT64_MAX / 4) p1 = INT64_MAX / 4;
+    if (p1 < 0) {
+        p1 += len;
+        if (p1 < 0) {
+            p2 += p1;
+            if (p2 < 0) p2 = 0;
+            p1 = 0;
+        }
+    } else if (p1 > 0) {
+        p1--;
+    } else if (p2 > 0) {
+        p2--;
+    }
+    if (neg2) {
+        p1 -= p2;
+        if (p1 < 0) {
+            p2 += p1;
+            p1 = 0;
+        }
+    }
+    if (p1 > len) p1 = len;
+    if (p2 > len - p1) p2 = len - p1;
+    size_t b0, b1;
+    if (blob) {
+        b0 = (size_t)p1;
+        b1 = (size_t)(p1 + p2);
+    } else {
+        b0 = utf8_offset(x.u.s, x.n, (size_t)p1);
+        b1 = b0 + utf8_offset(x.u.s + b0, x.n - b0, (size_t)p2);
+    }
+    *out = blob ? v_blob(x.u.s + b0, (uint32_t)(b1 - b0)) : v_text(x.u.s + b0, (uint32_t)(b1 - b0));
+    return true;
+}
+
+/* mode: 1 = left, 2 = right, 3 = both */
+static bool do_trim(EvalCtx *ctx, int argc, Value *argv, Value *out, int mode) {
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    Value x = value_to_text(ctx->arena, argv[0]);
+    Value set = argc > 1 ? value_to_text(ctx->arena, argv[1]) : v_text(" ", 1);
+    size_t start = 0, end = x.n;
+    for (;;) {
+        if (!(mode & 1) || start >= end) break;
+        size_t j = start;
+        uint32_t c = utf8_next(x.u.s, end, &j);
+        bool in = false;
+        for (size_t k = 0; k < set.n && !in;) in = utf8_next(set.u.s, set.n, &k) == c;
+        if (!in) break;
+        start = j;
+    }
+    while ((mode & 2) && end > start) {
+        size_t cs = end - 1;
+        while (cs > start && ((unsigned char)x.u.s[cs] & 0xC0) == 0x80) cs--;
+        size_t j = cs;
+        uint32_t c = utf8_next(x.u.s, end, &j);
+        bool in = false;
+        for (size_t k = 0; k < set.n && !in;) in = utf8_next(set.u.s, set.n, &k) == c;
+        if (!in) break;
+        end = cs;
+    }
+    *out = v_text(x.u.s + start, (uint32_t)(end - start));
+    return true;
+}
+
+static bool fn_trim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)call;
+    return do_trim(ctx, argc, argv, out, 3);
+}
+
+static bool fn_ltrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)call;
+    return do_trim(ctx, argc, argv, out, 1);
+}
+
+static bool fn_rtrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)call;
+    return do_trim(ctx, argc, argv, out, 2);
+}
+
+static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    Value x = value_to_text(ctx->arena, argv[0]);
+    Value y = value_to_text(ctx->arena, argv[1]);
+    Value z = value_to_text(ctx->arena, argv[2]);
+    if (y.n == 0) {
+        *out = x;
+        return true;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    size_t i = 0;
+    while (i < x.n) {
+        if (i + y.n <= x.n && memcmp(x.u.s + i, y.u.s, y.n) == 0) {
+            sb_append(&sb, z.u.s, z.n);
+            i += y.n;
+        } else {
+            sb_putc(&sb, x.u.s[i++]);
+        }
+    }
+    *out = v_text(arena_strndup(ctx->arena, sb_cstr(&sb), sb.len), (uint32_t)sb.len);
+    sb_free(&sb);
+    return true;
+}
+
+static bool fn_instr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    bool blobs = argv[0].type == VT_BLOB && argv[1].type == VT_BLOB;
+    Value x = blobs ? argv[0] : value_to_text(ctx->arena, argv[0]);
+    Value y = blobs ? argv[1] : value_to_text(ctx->arena, argv[1]);
+    int64_t pos = 0;
+    for (size_t i = 0; i + y.n <= x.n; i++) {
+        if (memcmp(x.u.s + i, y.u.s, y.n) == 0) {
+            pos = blobs ? (int64_t)i + 1 : (int64_t)utf8_length(x.u.s, i) + 1;
+            break;
+        }
+    }
+    *out = v_int(pos);
+    return true;
+}
+
+/* Rounds half away from zero. */
+static bool fn_round(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    double r = value_as_real(argv[0]);
+    int64_t n = argc > 1 ? value_as_int(argv[1]) : 0;
+    if (n < 0) n = 0;
+    if (n > 30) n = 30;
+    if (n == 0 && fabs(r) < 9223372036854775807.0) {
+        double t = (double)(int64_t)(fabs(r) + 0.5);
+        *out = v_real(r < 0 ? -t : t);
+        return true;
+    }
+    if (fabs(r) >= 4503599627370496.0 || isnan(r) || isinf(r)) {
+        *out = v_real(r);
+        return true;
+    }
+    char buf[64];
+    snprintf(buf, sizeof buf, "%.17g", r);
+    double v = strtod(buf, NULL);
+    double scale = pow(10.0, (double)n);
+    double x = fabs(v) * scale;
+    double fl = floor(x);
+    /* TODO: ties are decided on the binary value; SQLite decides them on
+     * its decimal digits (check round(2.675, 2) style cases). */
+    double res = fl + ((x - fl) >= 0.5 ? 1 : 0);
+    res /= scale;
+    char out_buf[64];
+    snprintf(out_buf, sizeof out_buf, "%.*f", (int)n, r < 0 ? -res : res);
+    *out = v_real(strtod(out_buf, NULL));
+    return true;
+}
+
+static bool fn_hex(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    static const char digits[] = "0123456789ABCDEF";
+    Value x = argv[0];
+    if (x.type == VT_NULL) {
+        *out = v_text("", 0);
+        return true;
+    }
+    if (x.type != VT_BLOB) x = value_to_text(ctx->arena, x);
+    char *s = arena_alloc_raw(ctx->arena, (size_t)x.n * 2 + 1);
+    for (uint32_t i = 0; i < x.n; i++) {
+        unsigned char c = (unsigned char)x.u.s[i];
+        s[2 * i] = digits[c >> 4];
+        s[2 * i + 1] = digits[c & 15];
+    }
+    s[2 * (size_t)x.n] = 0;
+    *out = v_text(s, x.n * 2);
+    return true;
+}
+
+static bool minmax(int argc, Value *argv, Value *out, int sign) {
+    if (any_null(argc, argv)) {
+        *out = v_null();
+        return true;
+    }
+    Value best = argv[0];
+    for (int i = 1; i < argc; i++) {
+        if (value_compare(argv[i], best) * sign > 0) best = argv[i];
+    }
+    *out = best;
+    return true;
+}
+
+static bool fn_min(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)ctx;
+    (void)call;
+    return minmax(argc, argv, out, -1);
+}
+
+static bool fn_max(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)ctx;
+    (void)call;
+    return minmax(argc, argv, out, 1);
+}
+
 static const FuncDef functions[] = {
-    {"typeof", 1, 1, fn_typeof},
+    {"typeof", 1, 1, fn_typeof},     {"abs", 1, 1, fn_abs},
+    {"coalesce", 2, -1, fn_coalesce}, {"ifnull", 2, 2, fn_coalesce},
+    {"nullif", 2, 2, fn_nullif},     {"iif", 2, 3, fn_iif},
+    {"length", 1, 1, fn_length},     {"lower", 1, 1, fn_lower},
+    {"upper", 1, 1, fn_upper},       {"substr", 2, 3, fn_substr},
+    {"substring", 2, 3, fn_substr},  {"trim", 1, 2, fn_trim},
+    {"ltrim", 1, 2, fn_ltrim},       {"rtrim", 1, 2, fn_rtrim},
+    {"replace", 3, 3, fn_replace},   {"instr", 2, 2, fn_instr},
+    {"round", 1, 2, fn_round},       {"hex", 1, 1, fn_hex},
+    {"min", 2, -1, fn_min},          {"max", 2, -1, fn_max},
 };
 
 const FuncDef *find_function(const char *name) {

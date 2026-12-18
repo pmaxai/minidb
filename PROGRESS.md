@@ -6,13 +6,16 @@ Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 97/563 | stage3 20/335 | stage4 50/307 | stage5 97/432 | stage6 63/288 | quick run 200/613 | checking build: no errors
+stage1 507/507 | stage2 276/563 | stage3 20/335 | stage4 50/307 | stage5 108/432 | stage6 63/288 | full run 1024/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
 Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
 
 ## Done (latest 10, newest first)
+- Stage 2 expressions: IN list, BETWEEN, LIKE/GLOB (+ESCAPE), CASE, CAST,
+  NOT variants; scalar functions (abs … hex, multi-arg min/max) in
+  functions.c; UTF-8 helpers in textutil.c.
 - Stage 1 complete: in-memory catalog/tables (src/catalog.c), CREATE/DROP
   TABLE, INSERT VALUES (atomic), SELECT FROM/WHERE/LIMIT/OFFSET, affinity on
   store and in comparisons.
@@ -21,8 +24,9 @@ Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 2: IS NULL/IN/BETWEEN/LIKE/CASE/CAST in the parser+eval.
-2. Stage 2: scalar functions (functions.c table), ORDER BY, DISTINCT.
+1. Stage 2: ORDER BY (expr, alias, column number), DISTINCT.
+2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
+   functions.c).
 3. Stage 2: GROUP BY/HAVING + aggregates (needs a planner step: split select
    into scan → filter → group → sort → limit).
 4. Split parser.c (622 lines) into parse_expr.c and parse_stmt.c before it

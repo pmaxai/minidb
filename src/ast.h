@@ -17,6 +17,11 @@ typedef enum {
     EX_BINARY,     /* a op b */
     EX_FUNC,       /* name(args) */
     EX_STAR,       /* * or table.* in a result list */
+    EX_IN,         /* a [NOT] IN (args) */
+    EX_BETWEEN,    /* a [NOT] BETWEEN b AND c */
+    EX_LIKE,       /* a [NOT] LIKE|GLOB b [ESCAPE c] */
+    EX_CASE,       /* CASE [a] WHEN args[2i] THEN args[2i+1] ... [ELSE b] END */
+    EX_CAST,       /* CAST(a AS type): cast_aff */
 } ExprKind;
 
 typedef enum {
@@ -40,7 +45,10 @@ struct Expr {
     uint32_t off;          /* source offset of the first token */
     uint32_t end;          /* source offset just past the last token */
     Value lit;             /* EX_LITERAL */
-    Expr *a, *b;           /* operands */
+    Expr *a, *b, *c;       /* operands */
+    bool negated;          /* NOT IN, NOT BETWEEN, NOT LIKE */
+    bool glob;             /* EX_LIKE: GLOB instead of LIKE */
+    int cast_aff;          /* EX_CAST: target Affinity */
     const char *name;      /* column or function name (NUL-terminated) */
     const char *table;     /* qualifier, or NULL */
     Expr **args;           /* function arguments */

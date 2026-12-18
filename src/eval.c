@@ -1,6 +1,7 @@
 #include "eval.h"
 #include "catalog.h"
 #include "functions.h"
+#include "textutil.h"
 #include "util.h"
 
 #include <math.h>
@@ -149,7 +150,9 @@ Value op_unary(OpKind op, Value a) {
 }
 
 static Affinity expr_affinity(const Expr *e) {
-    return e->kind == EX_COLUMN ? (Affinity)e->aff : AFF_NONE;
+    if (e->kind == EX_COLUMN) return (Affinity)e->aff;
+    if (e->kind == EX_CAST) return (Affinity)e->cast_aff;
+    return AFF_NONE;
 }
 
 static bool is_numeric_aff(Affinity a) {
@@ -170,6 +173,103 @@ static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
     } else if (fb == AFF_TEXT && fa == AFF_NONE) {
         *a = apply_affinity(ctx->arena, *a, AFF_TEXT);
     }
+}
+
+/* Compares a and b (with comparison affinity from their expressions). */
+static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b) {
+    Expr tmp = {0};
+    tmp.a = (Expr *)ea;
+    tmp.b = (Expr *)eb;
+    compare_affinity(ctx, &tmp, &a, &b);
+    return op_binary(ctx, op, a, b);
+}
+
+static Value negate_if(Value v, bool neg) {
+    if (!neg || v.type == VT_NULL) return v;
+    return v_int(!value_truth(v));
+}
+
+static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value a;
+    if (!eval_expr(ctx, e->a, &a)) return false;
+    if (e->nargs == 0) {
+        *out = v_int(e->negated ? 1 : 0);
+        return true;
+    }
+    if (a.type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    bool saw_null = false;
+    for (int i = 0; i < e->nargs; i++) {
+        Value b;
+        if (!eval_expr(ctx, e->args[i], &b)) return false;
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, e->args[i], b);
+        if (r.type == VT_NULL) saw_null = true;
+        else if (r.u.i) {
+            *out = v_int(e->negated ? 0 : 1);
+            return true;
+        }
+    }
+    *out = saw_null ? v_null() : v_int(e->negated ? 1 : 0);
+    return true;
+}
+
+static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value a, lo, hi;
+    if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &lo) || !eval_expr(ctx, e->c, &hi)) {
+        return false;
+    }
+    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo);
+    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi);
+    *out = negate_if(op_binary(ctx, OP_AND, x, y), e->negated);
+    return true;
+}
+
+static bool eval_like(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value a, pat, esc = v_null();
+    if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &pat)) return false;
+    if (e->c && !eval_expr(ctx, e->c, &esc)) return false;
+    if (a.type == VT_NULL || pat.type == VT_NULL || (e->c && esc.type == VT_NULL)) {
+        *out = v_null();
+        return true;
+    }
+    a = value_to_text(ctx->arena, a);
+    pat = value_to_text(ctx->arena, pat);
+    uint32_t esc_cp = 0;
+    if (e->c) {
+        esc = value_to_text(ctx->arena, esc);
+        size_t i = 0;
+        esc_cp = utf8_next(esc.u.s, esc.n, &i);
+        if (esc.n == 0 || i != esc.n) {
+            return db_error(ctx->err, "syntax_error", e->c->off,
+                            "ESCAPE expression must be a single character");
+        }
+    }
+    bool m = e->glob ? glob_match(pat.u.s, pat.n, a.u.s, a.n)
+                     : like_match(pat.u.s, pat.n, a.u.s, a.n, esc_cp);
+    *out = v_int(m != e->negated);
+    return true;
+}
+
+static bool eval_case(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value base = v_null();
+    if (e->a && !eval_expr(ctx, e->a, &base)) return false;
+    for (int i = 0; i + 1 < e->nargs; i += 2) {
+        Value w;
+        if (!eval_expr(ctx, e->args[i], &w)) return false;
+        bool hit;
+        if (e->a) {
+            Value r = compare_exprs(ctx, OP_EQ, e->a, base, e->args[i], w);
+            hit = r.type == VT_INT && r.u.i;
+        } else {
+            hit = value_truth(w) == 1;
+        }
+        if (hit) return eval_expr(ctx, e->args[i + 1], out);
+    }
+    if (e->b) return eval_expr(ctx, e->b, out);
+    *out = v_null();
+    return true;
 }
 
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
@@ -217,6 +317,16 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         return db_error(ctx->err, "no_such_column", e->off, "no such column: %s", e->name);
     case EX_STAR:
         return db_error(ctx->err, "syntax_error", e->off, "no tables specified");
+    case EX_IN: return eval_in(ctx, e, out);
+    case EX_BETWEEN: return eval_between(ctx, e, out);
+    case EX_LIKE: return eval_like(ctx, e, out);
+    case EX_CASE: return eval_case(ctx, e, out);
+    case EX_CAST: {
+        Value a;
+        if (!eval_expr(ctx, e->a, &a)) return false;
+        *out = value_cast(ctx->arena, a, (Affinity)e->cast_aff);
+        return true;
+    }
     }
     return db_error(ctx->err, "internal_error", e->off, "unknown expression kind");
 }

@@ -74,7 +74,9 @@ static bool bind_expr(Expr *e, const Table *t, DbError *err) {
         return true;
     }
     if (e->kind == EX_COLUMN || e->kind == EX_LITERAL) return true;
-    if (!bind_expr(e->a, t, err) || !bind_expr(e->b, t, err)) return false;
+    if (!bind_expr(e->a, t, err) || !bind_expr(e->b, t, err) || !bind_expr(e->c, t, err)) {
+        return false;
+    }
     for (int i = 0; i < e->nargs; i++) {
         if (!bind_expr(e->args[i], t, err)) return false;
     }

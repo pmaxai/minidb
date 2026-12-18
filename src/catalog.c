@@ -136,3 +136,47 @@ Value apply_affinity(Arena *a, Value v, Affinity aff) {
     }
     return v;
 }
+
+/* Leading integer of text for CAST(... AS INTEGER): digits only, clamped. */
+static Value text_to_int_prefix(const char *s, size_t n) {
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) i++;
+    bool neg = false;
+    if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
+    uint64_t acc = 0;
+    bool big = false;
+    for (; i < n && s[i] >= '0' && s[i] <= '9'; i++) {
+        unsigned d = (unsigned)(s[i] - '0');
+        if (acc > (UINT64_MAX - d) / 10) big = true;
+        else acc = acc * 10 + d;
+    }
+    if (neg) {
+        if (big || acc > (uint64_t)INT64_MAX + 1) return v_int(INT64_MIN);
+        return v_int(acc == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)acc);
+    }
+    if (big || acc > (uint64_t)INT64_MAX) return v_int(INT64_MAX);
+    return v_int((int64_t)acc);
+}
+
+Value value_cast(Arena *a, Value v, Affinity aff) {
+    if (v.type == VT_NULL) return v;
+    switch (aff) {
+    case AFF_INTEGER:
+        if (v.type == VT_TEXT || v.type == VT_BLOB) return text_to_int_prefix(v.u.s, v.n);
+        return v_int(value_as_int(v));
+    case AFF_REAL:
+        return v_real(value_as_real(v));
+    case AFF_NUMERIC: {
+        Value n = value_to_numeric(v);
+        if (n.type == VT_REAL) return real_to_int_if_exact(n);
+        return n;
+    }
+    case AFF_TEXT:
+        return value_to_text(a, v);
+    case AFF_NONE: {
+        Value t = value_to_text(a, v);
+        return v_blob(t.u.s, t.n);
+    }
+    }
+    return v;
+}

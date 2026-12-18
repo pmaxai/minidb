@@ -1,4 +1,5 @@
 #include "parser.h"
+#include "catalog.h"
 #include "lexer.h"
 #include "util.h"
 
@@ -134,6 +135,7 @@ static bool integer_literal(const Token *t, Value *out) {
 }
 
 static Expr *parse_expr(Parser *p, int min_prec);
+static Expr *parse_special(Parser *p, Expr *left, bool neg);
 
 static Expr *parse_function(Parser *p, const Token *name_tok) {
     Expr *e = new_expr(p, EX_FUNC, name_tok->off);
@@ -160,6 +162,58 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
+    e->end = p->prev.off + p->prev.n;
+    return e;
+}
+
+static const char *parse_type_name(Parser *p);
+
+static Expr *parse_case(Parser *p) {
+    Expr *e = new_expr(p, EX_CASE, p->tok.off);
+    advance(p);
+    if (!tok_is_kw(&p->tok, "WHEN")) {
+        e->a = parse_expr(p, 0);
+        if (!e->a) return NULL;
+    }
+    VEC(Expr *) args = {0};
+    while (accept_kw(p, "WHEN")) {
+        Expr *w = parse_expr(p, 0);
+        if (!w) break;
+        if (!accept_kw(p, "THEN")) {
+            syntax_error(p, "THEN");
+            break;
+        }
+        Expr *t = parse_expr(p, 0);
+        if (!t) break;
+        vec_push(&args, w);
+        vec_push(&args, t);
+    }
+    if (!failed(p) && !args.len) syntax_error(p, "WHEN");
+    if (!failed(p) && accept_kw(p, "ELSE")) e->b = parse_expr(p, 0);
+    if (!failed(p) && !accept_kw(p, "END")) syntax_error(p, "END");
+    if (failed(p)) {
+        vec_free(&args);
+        return NULL;
+    }
+    e->nargs = (int)args.len;
+    e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+    memcpy(e->args, args.items, sizeof(Expr *) * args.len);
+    vec_free(&args);
+    e->end = p->prev.off + p->prev.n;
+    return e;
+}
+
+static Expr *parse_cast(Parser *p) {
+    Expr *e = new_expr(p, EX_CAST, p->tok.off);
+    advance(p);
+    if (!expect_op(p, "(")) return NULL;
+    e->a = parse_expr(p, 0);
+    if (!e->a) return NULL;
+    if (!accept_kw(p, "AS")) return syntax_error(p, "AS");
+    const char *type = parse_type_name(p);
+    if (!expect_op(p, ")")) return NULL;
+    e->cast_aff = affinity_of_type(type);
+    e->name = type;
     e->end = p->prev.off + p->prev.n;
     return e;
 }
@@ -202,6 +256,8 @@ static Expr *parse_primary(Parser *p) {
             advance(p);
             return e;
         }
+        if (tok_is_kw(&t, "CASE")) return parse_case(p);
+        if (tok_is_kw(&t, "CAST")) return parse_cast(p);
         /* fall through */
     case TK_QIDENT: {
         advance(p);
@@ -303,6 +359,56 @@ static Expr *parse_prefix(Parser *p) {
     return e;
 }
 
+/* IN, LIKE/GLOB, BETWEEN after the left operand (and an optional NOT). */
+static Expr *parse_special(Parser *p, Expr *left, bool neg) {
+    Token t = p->tok;
+    Expr *e;
+    if (accept_kw(p, "IN")) {
+        e = new_expr(p, EX_IN, left->off);
+        e->a = left;
+        if (!expect_op(p, "(")) return NULL;
+        VEC(Expr *) args = {0};
+        if (!tok_is_op(&p->tok, ")")) {
+            for (;;) {
+                Expr *x = parse_expr(p, 0);
+                if (!x) break;
+                vec_push(&args, x);
+                if (!accept_op(p, ",")) break;
+            }
+        }
+        if (!failed(p)) expect_op(p, ")");
+        e->nargs = (int)args.len;
+        e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+        if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
+        vec_free(&args);
+        if (failed(p)) return NULL;
+    } else if (tok_is_kw(&t, "LIKE") || tok_is_kw(&t, "GLOB")) {
+        advance(p);
+        e = new_expr(p, EX_LIKE, left->off);
+        e->glob = tok_is_kw(&t, "GLOB");
+        e->a = left;
+        e->b = parse_expr(p, PREC_EQ + 1);
+        if (!e->b) return NULL;
+        if (accept_kw(p, "ESCAPE")) {
+            e->c = parse_expr(p, PREC_EQ + 1);
+            if (!e->c) return NULL;
+        }
+    } else if (accept_kw(p, "BETWEEN")) {
+        e = new_expr(p, EX_BETWEEN, left->off);
+        e->a = left;
+        e->b = parse_expr(p, PREC_EQ + 1);
+        if (!e->b) return NULL;
+        if (!accept_kw(p, "AND")) return syntax_error(p, "AND");
+        e->c = parse_expr(p, PREC_EQ + 1);
+        if (!e->c) return NULL;
+    } else {
+        return syntax_error(p, "IN, LIKE, GLOB or BETWEEN");
+    }
+    e->negated = neg;
+    e->end = p->prev.off + p->prev.n;
+    return e;
+}
+
 static Expr *parse_expr(Parser *p, int min_prec) {
     if (++p->depth > PARSER_MAX_DEPTH) {
         db_error(p->err, "too_complex", p->tok.off, "expression nested too deeply");
@@ -319,6 +425,19 @@ static Expr *parse_expr(Parser *p, int min_prec) {
             Expr *r = parse_expr(p, PREC_EQ + 1);
             if (!r) return NULL;
             left = make_binary(p, op, left, r);
+            continue;
+        }
+        if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "IN") || tok_is_kw(&p->tok, "LIKE") ||
+                                    tok_is_kw(&p->tok, "GLOB") || tok_is_kw(&p->tok, "BETWEEN") ||
+                                    tok_is_kw(&p->tok, "NOT"))) {
+            bool neg = accept_kw(p, "NOT");
+            if (neg && accept_kw(p, "NULL")) {
+                Expr *r = new_expr(p, EX_LITERAL, p->prev.off);
+                r->end = p->prev.off + p->prev.n;
+                left = make_binary(p, OP_ISNOT, left, r);
+                continue;
+            }
+            left = parse_special(p, left, neg);
             continue;
         }
         if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "ISNULL") || tok_is_kw(&p->tok, "NOTNULL"))) {

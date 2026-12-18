@@ -57,5 +57,7 @@ void table_insert(Table *t, const Value *vals);
 Affinity affinity_of_type(const char *decl_type);
 /* Converts v as storing it in a column of affinity aff would. */
 Value apply_affinity(Arena *a, Value v, Affinity aff);
+/* CAST(v AS type) where the type has affinity aff (BLOB type = AFF_NONE). */
+Value value_cast(Arena *a, Value v, Affinity aff);
 
 #endif
