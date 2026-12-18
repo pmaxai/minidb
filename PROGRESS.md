@@ -10,9 +10,12 @@ stage1 507/507 | stage2 563/563 | stage3 329/335 | stage4 50/307 | stage5 142/43
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Refactor: split parser.c (814 lines) into parse_expr.c + parser.c.
+Reflection is due (10 commits): deep checks, write tools/fuzz.sh, then the
+Reflection section. After that: stage 3 leftovers.
 
 ## Done (latest 10, newest first)
+- Refactor: parser.c split into parse_expr.c (expressions) and parser.c
+  (statements) with parse_int.h; results identical (1654/2432).
 - Stage 3: read_vectors('file', dims) table function (temporary Table,
   freed after the statement); FROM accepts an optional table alias.
 - Stage 3 basics (src/vector.c): VECTOR(n) columns (JSON text converted,
@@ -44,8 +47,8 @@ Refactor: split parser.c (814 lines) into parse_expr.c + parser.c.
    functions.c).
 3. exec.c is growing: move SELECT into select.c (scan → filter → group →
    project → distinct → sort → limit) before adding joins (stage 4).
-4. Split parser.c (622 lines) into parse_expr.c and parse_stmt.c before it
-   passes 800.
+4. exec.c is ~750 lines: move SELECT (binding, collector, grouping) into
+   select.c before stage 4 joins.
 5. Stage 3 design: vector column storage (see docs/ARCHITECTURE.md).
 
 ## Parked (tried 3 times)

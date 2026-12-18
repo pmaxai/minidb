@@ -8,19 +8,23 @@ Build: `./build.sh` (fast), `./build.sh check` (ASan+UBSan), `./build.sh unit`.
 ```
 stdin → reader → lexer → parser (AST) → planner* → executor → output
                                               ↓
-                                   catalog* / storage* / indexes*
+                                   catalog / storage* / indexes*
 ```
-(* = not written yet)
+(* = not written yet; the executor binds and runs the AST directly)
 
 | Module | Job |
 |---|---|
 | `main.c` | command line, loop over statements |
 | `reader` | splits input into statements as soon as a `;` arrives (respects strings, quoted names, comments); tracks line/column of each statement |
 | `lexer` | tokens with byte offsets; keywords are bare identifiers matched case-insensitively by the parser |
-| `parser` | Pratt parser for expressions (SQLite precedence), statements → `ast.h`; depth limit → `too_complex` |
-| `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules |
-| `functions` | scalar function table (name, arg counts, C function) |
-| `exec` | runs statements; owns `Db` |
+| `parser` / `parse_expr` / `parse_int.h` | statements (parser.c) and Pratt expression parser with SQLite precedence (parse_expr.c) → `ast.h`; depth limit → `too_complex` |
+| `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules; comparison affinity |
+| `functions` | scalar function table (name, arg counts, C function), incl. vector functions |
+| `aggregate` | count/sum/total/avg/min/max/group_concat state machines |
+| `catalog` | in-memory tables (rows = one malloc block each), affinity rules, CAST |
+| `vector` | JSON ↔ vector, scalar f64 reference distances |
+| `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
+| `exec` | runs statements; owns `Db`; binding (names → column index, aliases), SELECT pipeline: scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit; `read_vectors()` |
 | `output` | builds one JSON line per statement in a buffer; printed and flushed at statement end (errors replace partial results) |
 | `value` | `Value` type, text↔number, comparison order, real formatting (shortest round-trip, SQLite style) |
 | `error` | `DbError {code, message, hint, off}`; `off` → line/column via `text_position` |
