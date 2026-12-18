@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 21:09 CET
+Updated: 2026-12-18 21:12 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -22,6 +22,7 @@ which gives ...331). Ours prints the shortest round-trip form. Look at
 value_to_text for REAL (value.c); compare many values with sqlite3.
 Then extend difftest (joins, ORDER BY/LIMIT, subqueries, NULL-heavy
 data, UPDATE/DELETE), then Next item 1b.
+Reflection 4 is due after 4 more commits (6 since reflection 3, last a4d7b3a).
 
 ## Done (latest 10, newest first)
 - tools/difftest.py (random queries vs Python sqlite3 3.53.1): 223 → 2
