@@ -70,12 +70,9 @@ the planner does not use indexes yet). `distance`: only `scalar_f64`
   contiguous 64-byte-aligned float32 block (row i → slot), so exact search is
   a tight SIMD loop over memory and can be memory-mapped from the file. Rows
   keep a slot number. Search keeps a top-k heap; threads split the block.
-- **Storage (stage 6)**: page-based file, 4096-byte pages, B-trees keyed by
-  rowid, copy-on-write pages with two checksummed meta pages switched at
-  commit (fsync before and after). Copy-on-write also gives branches
-  (stage 10): a branch is a set of root pointers; pages are shared and
-  reference-counted, freed pages are reused. Until stage 6, tables live in
-  memory behind the same table API (insert/scan/update/delete by rowid).
+- **Storage (stage 6)**: see `docs/STORAGE.md` (4096-byte copy-on-write
+  pages, two checksummed meta pages, B+trees keyed by rowid, tables loaded
+  into memory at open, commits write only changed pages).
 - **Text models (stage 7)**: model = folder; tokenizer, network and pooling
   are separate parts chosen from the model's files (WordPiece now, BPE and
   SentencePiece later). Weights memory-mapped; loaded on first use. Unicode

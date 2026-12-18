@@ -1,0 +1,75 @@
+# Storage design (stage 6, prepares stage 10)
+
+Status: design written 2026-12-18; `pager` is the first part to build.
+
+## Goals and constraints
+
+- One file `PATH` (extra files only as `PATH-…`). Durable once the JSON line
+  of a COMMIT or autocommit statement is printed; opens correctly after
+  `kill -9` at any moment. Page-based, a commit writes only changed pages.
+- Databases larger than memory are not required: the executor keeps
+  working on the in-memory tables (rows as `Row` blocks); the file is the
+  durable image. Opening reads every table into memory once.
+- Branches (stage 10) must be cheap: copy-on-write pages, a branch is a
+  root pointer.
+
+## File layout
+
+- Page size 4096. Page 0 and page 1 are the two meta pages; all other pages
+  are copy-on-write: a page referenced by the current meta is never
+  overwritten.
+- Meta page: magic `minidb\0` + format version, generation (u64),
+  page_count (u32), catalog root (u32), checksum (64-bit FNV-1a of the
+  meta bytes). At open, the valid meta (checksum ok) with the highest
+  generation wins; a torn meta write fails its checksum and the other one
+  is used. Pages past page_count are garbage from an unfinished commit.
+- Commit = write all new pages (to free page numbers or appended),
+  `fdatasync`, write the *other* meta page with generation + 1,
+  `fdatasync`. Two syncs per commit.
+- Free pages are not stored: opening walks every tree anyway (to load the
+  tables), so free = not reached from the current meta. A page that commit
+  K stops using may be reused from commit K + 1 on (commit K + 1's crash
+  falls back to meta K, which no longer references it).
+
+## Trees
+
+- Catalog tree: one record per table (serialized schema: columns, types,
+  NOT NULL, DEFAULT/CHECK texts, keys, plain and vector index
+  definitions), its row-tree root, last_rowid and row count.
+- Row tree per table: B+tree keyed by rowid. Leaf = cells of (rowid,
+  payload) where payload = serialized values (type tag + bytes; vectors as
+  float32). Rows larger than about a quarter page continue in an overflow
+  chain. Interior page = (child page, largest rowid) pairs.
+- A change copies the leaf and the path to the root into new pages
+  (copy-on-write), then the catalog record, then the meta.
+- Bulk changes (more than ~1/8 of a table's rows, ALTER TABLE, a new
+  table) rebuild the table's tree bottom-up from the sorted in-memory rows
+  with full leaves: sequential writes, no per-row tree walks.
+
+## In memory
+
+- Each Table keeps its tree root and a change set since the last commit:
+  rowids inserted/updated/deleted, or "rebuild". Transactions already copy
+  a table on its first change (`Table.txn_new`); autocommit statements set
+  the same change set. Commit applies the change sets, ROLLBACK drops them
+  with the in-memory copies.
+- Vector indexes that keep data (IVF, HNSW, later) store their structure
+  in their own page chains, written when changed, so opening does not
+  rebuild them. The contiguous in-memory vector block is built while the
+  rows are loaded.
+
+## Branches (stage 10)
+
+- A branch = a named catalog root, kept in a branch tree the meta points
+  to. Pages are shared between branches; with free pages found by walking
+  all branch roots at open, no reference counts are needed on disk.
+
+## Modules
+
+- `pager`: file open/create, page read/write, meta pages, commit (sync
+  order above), page allocation (free set + append). Knows nothing about
+  rows.
+- `btree`: row tree and catalog tree on top of the pager (COW insert,
+  delete, bulk build, full scan for loading).
+- `store`: maps tables to trees (serialize schema and rows, load all at
+  open, apply change sets at commit).
