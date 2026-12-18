@@ -177,7 +177,11 @@ typedef struct DropTable {
     bool if_exists;
 } DropTable;
 
+/* INSERT OR …: ROLLBACK and FAIL act as ABORT (one statement = one change). */
+typedef enum { OC_ABORT = 0, OC_IGNORE, OC_REPLACE } OnConflict;
+
 typedef struct Insert {
+    OnConflict conflict;
     const char *table;
     uint32_t table_off;
     const char **cols;     /* NULL = all columns in order */

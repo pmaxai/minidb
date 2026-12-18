@@ -48,10 +48,13 @@ bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbErr
 bool cons_default(Cons *cs, int col, Value *out);
 /* Checks n new rows (vals[i], rowids[i]) before any is stored. INSERT:
  * assign = true sets rowids (INTEGER PRIMARY KEY value or next free).
- * UPDATE: rowids hold the old rowids, replaced marks the rows being
- * rewritten, rowid_set = the INTEGER PRIMARY KEY column is assigned. */
-bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, const bool *replaced, bool assign,
-                bool rowid_set, uint32_t off, DbError *err);
+ * UPDATE: rowids hold the old rowids, gone marks the rows being
+ * rewritten, rowid_set = the INTEGER PRIMARY KEY column is assigned.
+ * OR IGNORE sets skip[i] for dropped new rows; OR REPLACE also marks
+ * clashing older rows in gone (and earlier new rows in skip). gone and
+ * skip may be NULL with OC_ABORT. */
+bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
+                bool assign, bool rowid_set, uint32_t off, DbError *err);
 
 /* ---- bind.c ---- */
 /* One table of a FROM list. With one source, an EX_COLUMN binds to the

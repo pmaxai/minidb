@@ -649,8 +649,18 @@ static Delete *parse_delete(Parser *p) {
     return d;
 }
 
-static Insert *parse_insert(Parser *p) {
+/* After INSERT (replace = false) or REPLACE (replace = true). */
+static Insert *parse_insert(Parser *p, bool replace) {
     Insert *ins = arena_alloc(p->a, sizeof(Insert));
+    if (replace) {
+        ins->conflict = OC_REPLACE;
+    } else if (accept_kw(p, "OR")) {
+        if (accept_kw(p, "IGNORE")) ins->conflict = OC_IGNORE;
+        else if (accept_kw(p, "REPLACE")) ins->conflict = OC_REPLACE;
+        else if (!accept_kw(p, "ABORT") && !accept_kw(p, "FAIL") && !accept_kw(p, "ROLLBACK")) {
+            return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
+        }
+    }
     if (!accept_kw(p, "INTO")) return syntax_error(p, "INTO");
     if (!parse_name(p, &ins->table, &ins->table_off, "a table name")) return NULL;
     if (accept_op(p, "(")) {
@@ -798,9 +808,11 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_DROP_TABLE;
         st->drop = parse_drop_table(&p);
         if (!st->drop) return NULL;
-    } else if (accept_kw(&p, "INSERT")) {
+    } else if (tok_is_kw(&p.tok, "INSERT") || tok_is_kw(&p.tok, "REPLACE")) {
+        bool replace = tok_is_kw(&p.tok, "REPLACE");
+        advance(&p);
         st->kind = ST_INSERT;
-        st->insert = parse_insert(&p);
+        st->insert = parse_insert(&p, replace);
         if (!st->insert) return NULL;
     } else if (accept_kw(&p, "UPDATE")) {
         st->kind = ST_UPDATE;

@@ -168,10 +168,37 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
             if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
         }
     }
-    int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (b->rows.len + 1));
-    if (!cons_check(&cs, b->rows.items, rowids, b->rows.len, NULL, true, false, b->off, err)) return false;
-    for (size_t r = 0; r < b->rows.len; r++) table_insert_rowid(t, b->rows.items[r], rowids[r]);
-    out_changes(out, (long long)b->rows.len);
+    size_t n = b->rows.len;
+    int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
+    bool *skip = arena_alloc(b->a, n + 1);
+    bool *gone = arena_alloc(b->a, t->rows.len + 1);
+    if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
+        return false;
+    }
+    if (b->ins->conflict == OC_REPLACE) {
+        /* rows replaced by OR REPLACE go first */
+        size_t o = 0;
+        int64_t max_rowid = 0;
+        for (size_t r = 0; r < t->rows.len; r++) {
+            Row *row = t->rows.items[r];
+            if (gone[r]) {
+                free(row);
+                continue;
+            }
+            if (row->rowid > max_rowid) max_rowid = row->rowid;
+            t->rows.items[o++] = row;
+        }
+        t->rows.len = o;
+        t->last_rowid = max_rowid;
+    }
+    /* changes = rows inserted, also new rows a later one replaced */
+    long long changes = b->ins->conflict == OC_REPLACE ? (long long)n : 0;
+    for (size_t r = 0; r < n; r++) {
+        if (skip[r]) continue;
+        table_insert_rowid(t, b->rows.items[r], rowids[r]);
+        if (b->ins->conflict != OC_REPLACE) changes++;
+    }
+    out_changes(out, changes);
     return true;
 }
 
@@ -322,7 +349,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     }
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
-    if (!cons_check(&cs, vals, rowids, n, sel, false, rowid_set, stmt_off, err)) return false;
+    if (!cons_check(&cs, vals, rowids, n, sel, NULL, OC_ABORT, false, rowid_set, stmt_off, err)) return false;
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
     for (j = 0; j < n; j++) fresh[j] = row_new(t, vals[j], rowids[j]);
     j = 0;

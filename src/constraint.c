@@ -144,34 +144,74 @@ static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err)
     return db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s.rowid", t->name);
 }
 
-/* Does new row i clash with a row that stays or an earlier new row?
+/* Finds a row that new row i clashes with: a row that stays (*r) or an
+ * earlier new row that is kept (*j); *key = the key (NULL = rowid).
  * check_rowid = false when its rowid is known to be unique. */
-static bool unique_ok(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *replaced,
-                      bool check_rowid, uint32_t off, DbError *err) {
+static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone,
+                       const bool *skip, bool check_rowid, long *r_out, long *j_out, const TableKey **key) {
     Table *t = cs->t;
+    *r_out = *j_out = -1;
+    *key = NULL;
     for (size_t r = 0; r < t->rows.len; r++) {
-        if (replaced && replaced[r]) continue;
+        if (gone && gone[r]) continue;
         const Row *row = t->rows.items[r];
-        if (check_rowid && row->rowid == rowids[i]) return rowid_error(cs, vals[i], off, err);
+        *r_out = (long)r;
+        if (check_rowid && row->rowid == rowids[i]) return true;
         for (size_t k = 0; k < t->keys.len; k++) {
-            if (keys_equal(row->vals, vals[i], &t->keys.items[k])) {
-                return key_error(cs, &t->keys.items[k], vals[i], off, err);
-            }
+            *key = &t->keys.items[k];
+            if (keys_equal(row->vals, vals[i], *key)) return true;
         }
     }
+    *r_out = -1;
     for (size_t j = 0; j < i; j++) {
-        if (check_rowid && rowids[j] == rowids[i]) return rowid_error(cs, vals[i], off, err);
+        if (skip && skip[j]) continue;
+        *j_out = (long)j;
+        *key = NULL;
+        if (check_rowid && rowids[j] == rowids[i]) return true;
         for (size_t k = 0; k < t->keys.len; k++) {
-            if (keys_equal(vals[j], vals[i], &t->keys.items[k])) {
-                return key_error(cs, &t->keys.items[k], vals[i], off, err);
-            }
+            *key = &t->keys.items[k];
+            if (keys_equal(vals[j], vals[i], *key)) return true;
         }
     }
-    return true;
+    *j_out = -1;
+    return false;
 }
 
-bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, const bool *replaced, bool assign,
-                bool rowid_set, uint32_t off, DbError *err) {
+/* NOT NULL and CHECK for new row i. Returns 1 = ok, 0 = error, -1 = the
+ * row is dropped (OR IGNORE). OR REPLACE puts the DEFAULT into a NULL. */
+static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint32_t off, DbError *err) {
+    Table *t = cs->t;
+    for (int c = 0; c < t->ncols; c++) {
+        if (!t->cols[c].not_null || vals[c].type != VT_NULL) continue;
+        if (oc == OC_IGNORE) return -1;
+        if (oc == OC_REPLACE && cs->defaults[c]) {
+            Value d;
+            if (!cons_default(cs, c, &d)) return 0;
+            vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
+            if (vals[c].type != VT_NULL) continue;
+        }
+        db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name,
+                 t->cols[c].name);
+        db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name,
+                      t->cols[c].name, t->name);
+        return 0;
+    }
+    cs->ctx.row = vals;
+    cs->ctx.rowid = rowid;
+    for (int k = 0; k < t->nchecks; k++) {
+        Value r;
+        if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return 0;
+        if (value_truth(r) != 0) continue;
+        if (oc == OC_IGNORE) return -1;
+        db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k]);
+        db_error_hint(err, "table %s, constraint CHECK (%s)", t->name, t->checks[k]);
+        return 0;
+    }
+    return 1;
+}
+
+bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
+                bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
     int64_t next = t->last_rowid; /* largest rowid in use so far */
     for (size_t i = 0; i < n; i++) {
@@ -179,30 +219,30 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, const bool *r
         if (assign || rowid_set) {
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, off, err)) return false;
         }
-        for (int c = 0; c < t->ncols; c++) {
-            if (t->cols[c].not_null && vals[i][c].type == VT_NULL) {
-                db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name,
-                         t->cols[c].name);
-                db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name,
-                              t->cols[c].name, t->name);
-                return false;
-            }
-        }
-        cs->ctx.row = vals[i];
-        cs->ctx.rowid = rowids[i];
-        for (int k = 0; k < t->nchecks; k++) {
-            Value r;
-            if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return false;
-            if (value_truth(r) == 0) {
-                db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k]);
-                db_error_hint(err, "table %s, constraint CHECK (%s)", t->name, t->checks[k]);
-                return false;
-            }
+        int ok = row_checks(cs, vals[i], rowids[i], oc, off, err);
+        if (ok == 0) return false;
+        if (ok < 0) {
+            skip[i] = true;
+            next = max_before;
+            continue;
         }
         /* a rowid above every rowid so far is unique without a scan */
         bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before;
         if (!check_rowid && t->keys.len == 0) continue;
-        if (!unique_ok(cs, vals, rowids, i, replaced, check_rowid, off, err)) return false;
+        long r, j;
+        const TableKey *key;
+        while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, &r, &j, &key)) {
+            if (oc == OC_IGNORE) {
+                skip[i] = true;
+                next = max_before;
+                break;
+            }
+            if (oc != OC_REPLACE) {
+                return key ? key_error(cs, key, vals[i], off, err) : rowid_error(cs, vals[i], off, err);
+            }
+            if (r >= 0) gone[r] = true; /* REPLACE deletes the older row */
+            else skip[j] = true;
+        }
     }
     return true;
 }

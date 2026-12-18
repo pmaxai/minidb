@@ -1,20 +1,23 @@
 # Progress
-Updated: 2026-12-18 19:55 CET
+Updated: 2026-12-18 19:57 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 349/432 | stage6 68/288 | full run 2129/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 411/432 | stage6 68/288 | full run 2191/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 5 (80.8%): INSERT OR IGNORE/REPLACE (changes_01..03), then CREATE
-[UNIQUE] INDEX / DROP INDEX for plain indexes (indexes_01/02), then ALTER
-TABLE ADD COLUMN / RENAME TO (alter.test).
+Stage 5 (95.1%): CREATE [UNIQUE] INDEX / DROP INDEX for plain indexes
+(indexes_01/02), then ALTER TABLE ADD COLUMN / RENAME TO (alter.test).
 
 ## Done (latest 10, newest first)
+- Stage 5 INSERT OR IGNORE/REPLACE, REPLACE INTO (OR ABORT/FAIL/ROLLBACK
+  act as ABORT): cons_check marks dropped new rows (skip) and older rows
+  a REPLACE deletes (gone); REPLACE fills NULL into NOT NULL with the
+  DEFAULT. changes = rows inserted (SQLite counts replaced new rows too).
 - Stage 5 constraints (src/constraint.c): column/table PRIMARY KEY,
   UNIQUE, NOT NULL, DEFAULT, CHECK parsed (texts of DEFAULT/CHECK stored
   in the Table, re-parsed and bound once per statement); INTEGER PRIMARY
@@ -61,7 +64,7 @@ TABLE ADD COLUMN / RENAME TO (alter.test).
   (statements) with parse_int.h; results identical (1654/2432).
 
 ## Next (at most 10)
-1. Stage 5: INSERT OR IGNORE/REPLACE, CREATE [UNIQUE] INDEX, ALTER TABLE.
+1. Stage 5: CREATE [UNIQUE] INDEX, ALTER TABLE; UPDATE OR … not done.
 1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
    tables with UNIQUE columns): a persistent hash index per key, shared
    with CREATE UNIQUE INDEX, would fix it; also rowid lookups for
