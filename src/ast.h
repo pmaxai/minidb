@@ -63,6 +63,13 @@ struct Expr {
     /* filled in by the executor's binding pass */
     int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
     int aff;               /* EX_COLUMN: Affinity of the column */
+    bool konst;            /* bound, and its value depends on no row */
+    const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
+    /* EX_FUNC with constant arguments: points at cache_store, so that the
+     * first call's result is reused for every row of the statement (the
+     * value lives in the statement arena, like the tree). */
+    struct ExprCache *cache;
+    struct ExprCache { bool done; Value v; } cache_store;
 };
 
 typedef struct ResultCol {

@@ -146,13 +146,30 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
     if (e->kind == EX_STAR) return db_error(err, "syntax_error", e->off, "near \"*\": syntax error");
-    if (e->kind == EX_LITERAL) return true;
-    if (e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE && !check_function(e, err)) return false;
+    if (e->kind == EX_LITERAL) {
+        e->konst = true;
+        return true;
+    }
+    bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
+    if (scalar_func && !(e->fdef = check_function(e, err))) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;
     }
+    bool konst = true;
     for (int i = 0; i < e->nargs; i++) {
         if (!bind_scoped(e->args[i], sc, err)) return false;
+        konst = konst && e->args[i]->konst;
     }
+    /* Constant subtrees: literals, operators and casts over constants, and
+     * calls of (all deterministic) scalar functions with constant
+     * arguments, e.g. vector('[…]') or embed('text') in a search. */
+    switch (e->kind) {
+    case EX_UNARY:
+    case EX_CAST: e->konst = e->a && e->a->konst; break;
+    case EX_BINARY: e->konst = e->a && e->a->konst && e->b && e->b->konst; break;
+    case EX_FUNC: e->konst = scalar_func && konst && !e->star_arg; break;
+    default: e->konst = false; break;
+    }
+    if (e->kind == EX_FUNC && e->konst && !e->cache) e->cache = &e->cache_store;
     return true;
 }

@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x", "abs(x)", "abs(-5)", "upper(lower('Ab')) || x"], "rows": [[-3, 3, 5, "AB-3"], [-1, 1, 5, "AB-1"], [2, 2, 5, "AB2"]]}
+{"ok": true, "columns": ["x", "(SELECT abs(t.x) + abs(-1))"], "rows": [[-3, 4], [-1, 2], [2, 3]]}
+{"ok": true, "columns": ["x", "round(vec_distance_l2(v, vector('[1, 0]')), 4)"], "rows": [[-1, 0.0], [-3, 1.0], [2, 1.4142]]}
+{"ok": true, "columns": ["x"], "rows": [[2]]}
+{"ok": false, "error": {"code": "vector_dimension_mismatch", "message": "vec_distance_l2(): vectors have different dimensions (2 and 3)", "line": 10, "column": 11, "hint": "expected 2 dimensions, got 3"}}
+{"ok": true, "columns": ["count(*)", "abs(-2)"], "rows": [[2, 2]]}

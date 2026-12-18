@@ -546,12 +546,21 @@ bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
         db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
         return false;
     }
-    const FuncDef *f = check_function(e, ctx->err);
+    if (e->cache && e->cache->done) {
+        *out = e->cache->v;
+        return true;
+    }
+    const FuncDef *f = e->fdef ? e->fdef : check_function(e, ctx->err);
     if (!f) return false;
     Value stackv[8];
     Value *argv = e->nargs <= 8 ? stackv : arena_alloc(ctx->arena, sizeof(Value) * (size_t)e->nargs);
     for (int i = 0; i < e->nargs; i++) {
         if (!eval_expr(ctx, e->args[i], &argv[i])) return false;
     }
-    return f->fn(ctx, e, e->nargs, argv, out);
+    if (!f->fn(ctx, e, e->nargs, argv, out)) return false;
+    if (e->cache) {
+        e->cache->v = *out;
+        e->cache->done = true;
+    }
+    return true;
 }
