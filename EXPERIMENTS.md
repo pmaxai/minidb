@@ -19,3 +19,8 @@ Status is one of: default, kept, dropped, in progress.
 - ORDER BY … LIMIT k: bounded top-k heap instead of sorting every row.
 - read_vectors(): stream straight into the target table's vector block
   instead of a temporary Table (copies every vector twice today).
+- Joins: nested loops today (wide row per combination); hash join on
+  equality ON/USING, or index nested loop once stage 5 indexes exist.
+- Correlated subqueries re-bind and re-allocate per outer row; bind once
+  and keep per-run state separate (or decorrelate IN/EXISTS into a hash
+  semi-join).

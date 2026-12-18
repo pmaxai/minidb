@@ -193,9 +193,38 @@ static Value negate_if(Value v, bool neg) {
     return v_int(!value_truth(v));
 }
 
+/* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
+static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
+    const Value *vals;
+    size_t n;
+    if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+    if (!ctx->subquery(ctx, e, 0, &vals, &n)) return false;
+    if (n == 0) {
+        *out = v_int(e->negated ? 1 : 0);
+        return true;
+    }
+    if (a.type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    const Expr *col = e->sub->ncols == 1 && e->sub->cols[0].e->kind != EX_STAR ? e->sub->cols[0].e : e->a;
+    bool saw_null = false;
+    for (size_t i = 0; i < n; i++) {
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i]);
+        if (r.type == VT_NULL) saw_null = true;
+        else if (r.u.i) {
+            *out = v_int(e->negated ? 0 : 1);
+            return true;
+        }
+    }
+    *out = saw_null ? v_null() : v_int(e->negated ? 1 : 0);
+    return true;
+}
+
 static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
     Value a;
     if (!eval_expr(ctx, e->a, &a)) return false;
+    if (e->sub) return eval_in_select(ctx, e, a, out);
     if (e->nargs == 0) {
         *out = v_int(e->negated ? 1 : 0);
         return true;
@@ -314,13 +343,15 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         return call_function(ctx, e, out);
-    case EX_COLUMN:
-        if (ctx->row && e->col >= 0) {
-            *out = ctx->row[e->col];
+    case EX_COLUMN: {
+        const EvalCtx *c = ctx;
+        for (int d = 0; d < e->depth && c; d++) c = c->parent;
+        if (c && c->row && e->col >= 0) {
+            *out = c->row[e->col];
             return true;
         }
-        if (ctx->row && e->col == -1) {
-            *out = v_int(ctx->rowid);
+        if (c && c->row && e->col == -1) {
+            *out = v_int(c->rowid);
             return true;
         }
         if (e->table) {
@@ -328,6 +359,17 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
                             e->table, e->name);
         }
         return db_error(ctx->err, "no_such_column", e->off, "no such column: %s", e->name);
+    }
+    case EX_SUBQUERY:
+    case EX_EXISTS: {
+        const Value *vals;
+        size_t n;
+        if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+        if (!ctx->subquery(ctx, e, 1, &vals, &n)) return false;
+        if (e->kind == EX_EXISTS) *out = v_int(n > 0);
+        else *out = n ? vals[0] : v_null();
+        return true;
+    }
     case EX_STAR:
         return db_error(ctx->err, "syntax_error", e->off, "no tables specified");
     case EX_IN: return eval_in(ctx, e, out);

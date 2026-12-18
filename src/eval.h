@@ -11,13 +11,25 @@
 #include "error.h"
 #include "value.h"
 
-typedef struct EvalCtx {
+typedef struct EvalCtx EvalCtx;
+
+/* Runs the subquery e->sub and returns the first-column values of at most
+ * max rows (0 = all), valid until the statement ends. Set by the executor. */
+typedef bool (*SubqueryFn)(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n);
+
+struct EvalCtx {
     Arena *arena;
     DbError *err;
     const Value *row;      /* current row for EX_COLUMN (bound by exec) */
     int64_t rowid;
     const Value *agg_vals; /* finished aggregates of the current group */
-} EvalCtx;
+    /* subqueries (set by the executor; NULL in contexts without them) */
+    SubqueryFn subquery;
+    void *db;
+    EvalCtx *parent;       /* the enclosing query's context */
+    const void *scope;     /* this query's SourceList (for binding) */
+    struct Select *sel;    /* this query */
+};
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);

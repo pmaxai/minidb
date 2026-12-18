@@ -53,6 +53,8 @@ typedef struct BindScope {
     const SourceList *sl;     /* may be NULL: no columns */
     const ResultCol *aliases; /* result columns whose aliases may be used */
     int nalias;
+    const EvalCtx *outer;     /* enclosing queries (ctx->scope), or NULL */
+    Select *sel;              /* marked correlated on outer references */
 } BindScope;
 
 /* Resolves column references against sl (may be NULL). */
@@ -98,7 +100,8 @@ struct RowSink {
     DbError *err;
 };
 
-bool run_select(Db *db, Select *s, RowSink *sink, DbError *err);
+/* outer: the enclosing query's context for subqueries, else NULL. */
+bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 /* SELECT as a statement: rows go to out. */
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 

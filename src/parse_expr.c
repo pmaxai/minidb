@@ -238,6 +238,15 @@ static Expr *parse_primary(Parser *p) {
         advance(p);
         return e;
     case TK_IDENT:
+        if (tok_is_kw(&t, "EXISTS")) {
+            advance(p);
+            if (!expect_op(p, "(")) return NULL;
+            if (!accept_kw(p, "SELECT")) return syntax_error(p, "SELECT");
+            e = new_expr(p, EX_EXISTS, t.off);
+            e->sub = parse_select(p);
+            if (!e->sub || !expect_op(p, ")")) return NULL;
+            return e;
+        }
         if (tok_is_kw(&t, "NULL") || tok_is_kw(&t, "TRUE") || tok_is_kw(&t, "FALSE")) {
             e = new_expr(p, EX_LITERAL, t.off);
             if (tok_is_kw(&t, "TRUE")) e->lit = v_int(1);
@@ -276,6 +285,12 @@ static Expr *parse_primary(Parser *p) {
     case TK_OP:
         if (tok_is_op(&t, "(")) {
             advance(p);
+            if (accept_kw(p, "SELECT")) {
+                e = new_expr(p, EX_SUBQUERY, t.off);
+                e->sub = parse_select(p);
+                if (!e->sub || !expect_op(p, ")")) return NULL;
+                return e;
+            }
             e = parse_expr(p, 0);
             if (!e || !expect_op(p, ")")) return NULL;
             return e;
@@ -363,6 +378,13 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         e = new_expr(p, EX_IN, left->off);
         e->a = left;
         if (!expect_op(p, "(")) return NULL;
+        if (accept_kw(p, "SELECT")) {
+            e->sub = parse_select(p);
+            if (!e->sub || !expect_op(p, ")")) return NULL;
+            e->negated = neg;
+            e->end = p->prev.off + p->prev.n;
+            return e;
+        }
         VEC(Expr *) args = {0};
         if (!tok_is_op(&p->tok, ")")) {
             for (;;) {

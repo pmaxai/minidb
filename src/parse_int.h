@@ -32,6 +32,8 @@ const char *tok_name(Parser *p, const Token *t);
 Value string_literal(Parser *p, const Token *t);
 /* Expression with operators binding at least as tight as min_prec. */
 Expr *parse_expr(Parser *p, int min_prec);
+/* SELECT body after the SELECT keyword (parser.c). */
+Select *parse_select(Parser *p);
 /* Declared type text such as "VARCHAR(20)" or "" (in parse_expr.c). */
 const char *parse_type_name(Parser *p);
 

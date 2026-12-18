@@ -66,8 +66,9 @@ static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
     return false;
 }
 
-static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
-    const SourceList *sl = sc->sl;
+/* Looks e up in sl: 1 = found (*kp, *cp; c = -1 for rowid), 0 = not
+ * there, -1 = error (ambiguous, or t.x with t here but no column x). */
+static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err) {
     int n = sl ? sl->n : 0;
     if (e->table) {
         for (int k = 0; k < n; k++) {
@@ -77,39 +78,65 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
             if (c < 0 && !is_rowid_name(e->name)) {
                 db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
                 column_list_hint(err, s->t);
-                return false;
+                return -1;
             }
-            bind_to(e, sl, k, c);
-            return true;
+            *kp = k;
+            *cp = c;
+            return 1;
         }
-        return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
+        return 0;
     }
     int hit_k = -1, hit_c = -1;
     for (int k = 0; k < n; k++) {
         const Source *s = &sl->src[k];
         int c = table_find_column(s->t, e->name);
         if (c < 0 || (s->hidden && s->hidden[c])) continue;
-        if (hit_k >= 0) return ambiguous(e, sl, err);
+        if (hit_k >= 0) return ambiguous(e, sl, err) ? 1 : -1;
         hit_k = k;
         hit_c = c;
     }
-    if (hit_k >= 0) {
-        bind_to(e, sl, hit_k, hit_c);
-        return true;
+    if (hit_k < 0 && n >= 1 && is_rowid_name(e->name)) {
+        if (n > 1) return ambiguous(e, sl, err) ? 1 : -1;
+        hit_k = 0;
     }
-    if (n >= 1 && is_rowid_name(e->name)) {
-        if (n > 1) return ambiguous(e, sl, err);
-        bind_to(e, sl, 0, -1);
+    if (hit_k < 0) return 0;
+    *kp = hit_k;
+    *cp = hit_c;
+    return 1;
+}
+
+static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
+    int k, c;
+    int r = lookup(sc->sl, e, &k, &c, err);
+    if (r < 0) return false;
+    if (r > 0) {
+        e->depth = 0;
+        bind_to(e, sc->sl, k, c);
         return true;
     }
     if (bind_alias(e, sc)) return true;
+    int depth = 1;
+    for (const EvalCtx *o = sc->outer; o; o = o->parent, depth++) {
+        r = lookup(o->scope, e, &k, &c, err);
+        if (r < 0) return false;
+        if (r == 0) continue;
+        e->depth = depth;
+        bind_to(e, o->scope, k, c);
+        /* this query and the ones between it and o depend on o's row */
+        if (sc->sel) sc->sel->correlated = true;
+        for (const EvalCtx *m = sc->outer; m != o; m = m->parent) {
+            if (m->sel) m->sel->correlated = true;
+        }
+        return true;
+    }
+    if (e->table) return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
     db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
-    if (n == 1) column_list_hint(err, sl->src[0].t);
+    if (sc->sl && sc->sl->n == 1) column_list_hint(err, sc->sl->src[0].t);
     return false;
 }
 
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
-    BindScope sc = {sl, NULL, 0};
+    BindScope sc = {sl, NULL, 0, NULL, NULL};
     return bind_scoped(e, &sc, err);
 }
 

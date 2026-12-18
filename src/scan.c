@@ -5,7 +5,34 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* FROM (SELECT …): the result becomes a temporary table. */
+typedef struct TableSink {
+    Db *db;
+    Table *t;
+} TableSink;
+
+static bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
+    TableSink *ts = k->ud;
+    ts->t = table_new("(subquery)");
+    vec_push(&ts->db->temps, ts->t);
+    for (int i = 0; i < ncols; i++) table_add_column(ts->t, names[i], "");
+    return true;
+}
+
+static bool table_sink_row(RowSink *k, const Value *vals) {
+    TableSink *ts = k->ud;
+    table_insert(ts->t, vals);
+    return true;
+}
+
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
+    if (it->sub) {
+        TableSink ts = {db, NULL};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+        /* a FROM subquery sees the enclosing queries, not its siblings */
+        if (!run_select(db, it->sub, &sink, ctx->err, ctx->parent)) return NULL;
+        return ts.t;
+    }
     if (it->is_func) {
         Table *t = table_function(it, ctx);
         if (t) vec_push(&db->temps, t);
@@ -35,6 +62,7 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
 static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbError *err) {
     FromItem *it = &items[k];
     Source *r = &sl->src[k];
+    bool build = it->on == NULL; /* a re-run subquery keeps its ON from the first run */
     for (int u = 0; u < it->nusing; u++) {
         const char *name = it->using_cols[u];
         int rc = table_find_column(r->t, name);
@@ -52,6 +80,7 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
         }
         if (!r->hidden) r->hidden = arena_alloc(a, sizeof(bool) * (size_t)(r->t->ncols + 1));
         r->hidden[rc] = true;
+        if (!build) continue;
         Expr *eq = arena_alloc(a, sizeof(Expr));
         eq->kind = EX_BINARY;
         eq->op = OP_EQ;
@@ -84,6 +113,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (!t) return false;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
+        if (it->sub && !it->alias) sl->src[k].name = "";
         sl->src[k].base = sl->width;
         sl->width += t->ncols + 1;
     }

@@ -88,7 +88,7 @@ static void distinct_key(StrBuf *sb, const Value *vals, int n) {
 
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */
-static bool resolve_order(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols,
+static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
                           int *ref, DbError *err) {
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
@@ -112,7 +112,7 @@ static bool resolve_order(const Select *s, const SourceList *sl, const ResultCol
             }
             if (ref[i] >= 0) continue;
         }
-        if (!bind_expr(e, sl, err)) return false;
+        if (!bind_scoped(e, base, err)) return false;
     }
     return true;
 }
@@ -254,7 +254,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     for (int i = 0; i < s->norder; i++) {
         if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
     }
-    BindScope scope = {sl, rcs, ncols};
+    BindScope scope = {sl, rcs, ncols, ctx->parent, s};
     for (int i = 0; i < s->ngroup; i++) {
         if (!bind_scoped(s->group[i], &scope, err)) {
             vec_free(&calls);
@@ -355,13 +355,69 @@ static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
-static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, DbError *err);
+static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 
-bool run_select(Db *db, Select *s, RowSink *sink, DbError *err) {
-    EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
+/* ---- subqueries ---- */
+
+/* Collects first-column values; stops (false without an error) at max. */
+typedef struct ListSink {
+    VEC(Value) vals;
+    size_t max;
+    bool one_col;
+    uint32_t off;
+} ListSink;
+
+static bool list_begin(RowSink *k, int ncols, const char *const *names) {
+    (void)names;
+    ListSink *ls = k->ud;
+    if (ls->one_col && ncols != 1) {
+        return db_error(k->err, "syntax_error", ls->off, "sub-select returns %d columns - expected 1", ncols);
+    }
+    return true;
+}
+
+static bool list_row(RowSink *k, const Value *vals) {
+    ListSink *ls = k->ud;
+    vec_push(&ls->vals, vals[0]);
+    return ls->max == 0 || ls->vals.len < ls->max;
+}
+
+/* SubqueryFn for eval: runs e->sub with ctx as the enclosing query.
+ * Uncorrelated results are computed once per statement. */
+static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
+    Select *sub = e->sub;
+    if (sub->cached) {
+        *vals = sub->cache;
+        *n = sub->ncache;
+        return true;
+    }
+    ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS, .off = e->off};
+    RowSink sink = {list_begin, list_row, &ls, ctx->err};
+    bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
+    if (!ok && ctx->err->set) {
+        vec_free(&ls.vals);
+        return false;
+    }
+    Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
+    if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
+    *vals = copy;
+    *n = ls.vals.len;
+    vec_free(&ls.vals);
+    if (!sub->correlated) {
+        sub->cached = true;
+        sub->cache = copy;
+        sub->ncache = *n;
+    }
+    return true;
+}
+
+bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    EvalCtx ctx = {.arena = &db->stmt_arena, .err = err, .subquery = subquery_hook, .db = db,
+                   .parent = outer, .sel = s};
     SourceList sl;
     if (!build_sources(db, s, &sl, &ctx)) return false;
-    return select_on(db, s, &sl, sink, err);
+    ctx.scope = &sl;
+    return select_on(db, s, &sl, sink, &ctx);
 }
 
 /* Appends one result column per column of source k (* or t.*). */
@@ -393,14 +449,16 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     RowSink sink = {out_sink_begin, out_sink_row, out, err};
-    if (!run_select(db, s, &sink, err)) return false;
+    if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
 }
 
-static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, DbError *err) {
+static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     Arena *a = &db->stmt_arena;
-    EvalCtx ctx = {.arena = a, .err = err};
+    EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
+    DbError *err = ctx.err;
+    BindScope base = {sl, NULL, 0, ctx.parent, s};
     /* expand * into one expression per column */
     VEC(ResultCol) cols = {0};
     for (int i = 0; i < s->ncols; i++) {
@@ -431,9 +489,9 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Db
     vec_free(&cols);
 
     for (int i = 0; i < ncols; i++) {
-        if (!bind_expr(rcs[i].e, sl, err)) return false;
+        if (!bind_scoped(rcs[i].e, &base, err)) return false;
     }
-    BindScope where_scope = {sl, rcs, ncols};
+    BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
     if (!bind_scoped(s->where, &where_scope, err)) return false;
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
@@ -450,7 +508,7 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Db
     for (int i = 0; i < s->norder && !grouped; i++) grouped = has_aggregate(s->order[i].e);
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
-        if (!resolve_order(s, sl, rcs, ncols, ref, err)) return false;
+        if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
         if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
         return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
     }

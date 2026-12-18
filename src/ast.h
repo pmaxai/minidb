@@ -22,6 +22,8 @@ typedef enum {
     EX_LIKE,       /* a [NOT] LIKE|GLOB b [ESCAPE c] */
     EX_CASE,       /* CASE [a] WHEN args[2i] THEN args[2i+1] ... [ELSE b] END */
     EX_CAST,       /* CAST(a AS type): cast_aff */
+    EX_SUBQUERY,   /* (SELECT …): sub */
+    EX_EXISTS,     /* EXISTS (SELECT …): sub */
 } ExprKind;
 
 typedef enum {
@@ -56,6 +58,8 @@ struct Expr {
     int nargs;
     bool distinct;         /* f(DISTINCT x) */
     bool star_arg;         /* count(*) */
+    struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
+    int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
     /* filled in by the executor's binding pass */
     int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
     int aff;               /* EX_COLUMN: Affinity of the column */
@@ -84,6 +88,7 @@ typedef struct FromItem {
     Expr **args;
     int nargs;
     JoinKind join;         /* first item: JOIN_INNER */
+    struct Select *sub;    /* FROM (SELECT …) [AS alias] */
     Expr *on;              /* ON condition or NULL */
     const char **using_cols; /* JOIN … USING (cols) */
     uint32_t *using_offs;
@@ -104,6 +109,11 @@ typedef struct Select {
     Expr *having;
     Expr *limit;
     Expr *offset;
+    /* set while running */
+    bool correlated;       /* refers to columns of an enclosing query */
+    bool cached;           /* uncorrelated subquery: result kept below */
+    Value *cache;          /* first-column values */
+    size_t ncache;
 } Select;
 
 typedef struct ColumnDef {

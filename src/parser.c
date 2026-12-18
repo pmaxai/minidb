@@ -60,10 +60,21 @@ static bool is_join_word(const Token *t) {
            tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING");
 }
 
-/* One FROM item: name [(args)] [[AS] alias]. */
+/* One FROM item: name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
 static bool parse_from_item(Parser *p, FromItem *it) {
-    if (!parse_name(p, &it->name, &it->off, "a table name")) return false;
-    if (accept_op(p, "(")) {
+    if (tok_is_op(&p->tok, "(")) {
+        it->off = p->tok.off;
+        advance(p);
+        if (!accept_kw(p, "SELECT")) {
+            syntax_error(p, "SELECT");
+            return false;
+        }
+        it->sub = parse_select(p);
+        if (!it->sub || !expect_op(p, ")")) return false;
+        it->name = "(subquery)";
+    } else if (!parse_name(p, &it->name, &it->off, "a table name")) {
+        return false;
+    } else if (accept_op(p, "(")) {
         it->is_func = true;
         VEC(Expr *) args = {0};
         if (!tok_is_op(&p->tok, ")")) {
@@ -142,7 +153,7 @@ static bool parse_from(Parser *p, Select *s) {
     return !failed(p);
 }
 
-static Select *parse_select(Parser *p) {
+Select *parse_select(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     if (accept_kw(p, "DISTINCT")) s->distinct = true;
     else accept_kw(p, "ALL");
