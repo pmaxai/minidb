@@ -24,6 +24,10 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- Range terms (BETWEEN, <, <=, >, >=, flipped) on the rowid / INTEGER
+  PRIMARY KEY or an indexed column narrow one-table scans (colidx_range,
+  colidx_rowid_span); rowid misses use the cached order check. quick
+  range 0.59 → 0.45 s; randomized probe vs SQLite (1002 statements) equal.
 - Index nested-loop joins (access.c): per level a rowid/INTEGER PRIMARY
   KEY or column-index lookup keyed by an ON term (or WHERE term unless
   LEFT JOIN) over earlier levels; level 0 narrows by WHERE rowid ranges;
@@ -54,17 +58,16 @@ none (stage 7 complete as far as SPEC goes; see Next).
   error, ADD/RENAME/DROP COLUMN as SQLite; embed() columns record model
   name (default written in) + fingerprint → model_changed on writes.
 - embed() for static models (potion), numpy reference min cosine 1.0.
-- Unicode tables + WordPiece tokenizer (tools/tokdiff.py: 0 diffs).
 
 ## Next (at most 10)
 0. URGENT (score): full embed_docs_minilm = 2000 texts × ~46 ms ≈ 92 s >
    bench MEASURE_LIMIT 60 s → scores 0. Embed the rows of one INSERT on
    both cores (one text per thread; bert scratch per thread), fast
    erf/exp (17% of instructions), then int8 weights with AVX-512 VNNI.
-1. Lookups: ranges (BETWEEN, <, >, ORDER BY col LIMIT) via colindex
-   (range 0.60 s); UPDATE/DELETE (match_rows) do not use rowid/column
-   indexes yet; single-table rowid misses still do an O(n) order check
-   (use colidx_rowid_ordered). INSERT OR REPLACE
+1. Lookups: ORDER BY col LIMIT k through the index order (stop after k;
+   range 0.45 s is mostly `val > a ORDER BY val, id LIMIT 10`);
+   UPDATE/DELETE (match_rows) do not use rowid/column indexes yet; IN
+   (list) lookups. INSERT OR REPLACE
    and explicit smaller rowids leave rows out of rowid order, so scans
    (group_concat without ORDER BY) differ from SQLite.
 2. Joins: hash join when the inner level has no index; ORDER BY/LIMIT

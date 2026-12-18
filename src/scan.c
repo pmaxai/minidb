@@ -424,6 +424,81 @@ static bool index_term(const Expr *w, const Table *t, EvalCtx *ctx, int *colno, 
     return true;
 }
 
+/* A range term on the rowid (col -1) or an indexed column: bounds with
+ * the constants converted as the comparisons convert them. */
+typedef struct {
+    int col;
+    const Value *lo, *hi; /* NULL = no bound */
+    bool lo_strict, hi_strict;
+    Value lov, hiv;
+} RangeTerm;
+
+static bool range_col(const Expr *c, const Table *t, int *col) {
+    if (c->kind != EX_COLUMN || c->depth != 0) return false;
+    if (c->col == -1 || c->col == t->ipk) *col = -1;
+    else if (c->col >= 0 && colidx_covers(t, c->col)) *col = c->col;
+    else return false;
+    return true;
+}
+
+static bool range_value(const Expr *c, int col, const Expr *k, EvalCtx *ctx, Value *v) {
+    if (!k->konst) return false;
+    int fa = col < 0 ? AFF_INTEGER : c->aff, kaff = k->kind == EX_CAST ? k->cast_aff : -1;
+    if (numeric_aff(kaff) && !numeric_aff(fa)) return false;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, k, v);
+    ctx->err = saved;
+    if (!ok) return false;
+    if (numeric_aff(fa) && !numeric_aff(kaff)) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
+    else if (fa == AFF_TEXT && kaff == -1) *v = apply_affinity(ctx->arena, *v, AFF_TEXT);
+    return true;
+}
+
+static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return range_term(w->a, t, ctx, r) || range_term(w->b, t, ctx, r);
+    memset(r, 0, sizeof *r);
+    if (w->kind == EX_BETWEEN) {
+        if (w->negated || !range_col(w->a, t, &r->col) || !range_value(w->a, r->col, w->b, ctx, &r->lov) ||
+            !range_value(w->a, r->col, w->c, ctx, &r->hiv)) {
+            return false;
+        }
+        r->lo = &r->lov;
+        r->hi = &r->hiv;
+        return true;
+    }
+    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE) return false;
+    OpKind op = w->op;
+    const Expr *c = w->a, *k = w->b;
+    if (!range_col(c, t, &r->col)) { /* constant op column: flip */
+        c = w->b;
+        k = w->a;
+        op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : OP_LE;
+        if (!range_col(c, t, &r->col)) return false;
+    }
+    bool upper = op == OP_LT || op == OP_LE;
+    if (!range_value(c, r->col, k, ctx, upper ? &r->hiv : &r->lov)) return false;
+    if (upper) r->hi = &r->hiv, r->hi_strict = op == OP_LT;
+    else r->lo = &r->lov, r->lo_strict = op == OP_GT;
+    return true;
+}
+
+static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
+    RangeTerm r;
+    if (!range_term(where, t, sc->ctx, &r)) return false;
+    if (r.col < 0) {
+        size_t from, to;
+        if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
+        sc->next = from;
+        sc->end = to;
+    } else if (!colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
+        return false;
+    }
+    sc->narrowed = true;
+    return true;
+}
+
 static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     int col;
     Value key;
@@ -443,7 +518,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     int64_t key;
     if (t->rows.len < 64) return;
     if (!rowid_term(where, t, sc->ctx, &key)) {
-        narrow_by_index(sc, t, where);
+        if (!narrow_by_index(sc, t, where)) narrow_by_range(sc, t, where);
         return;
     }
     size_t lo = 0, hi = t->rows.len;
@@ -455,11 +530,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     bool hit = lo < t->rows.len && t->rows.items[lo]->rowid == key;
     /* a hit is the only row with that rowid even if the rows are not in
      * order; a miss proves absence only if they are */
-    if (!hit) {
-        for (size_t i = 1; i < t->rows.len; i++) {
-            if (t->rows.items[i - 1]->rowid >= t->rows.items[i]->rowid) return; /* full scan */
-        }
-    }
+    if (!hit && !colidx_rowid_ordered(t)) return; /* full scan */
     sc->next = lo;
     sc->end = hit ? lo + 1 : lo;
     sc->narrowed = true;

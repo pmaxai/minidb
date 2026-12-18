@@ -28,6 +28,12 @@ bool colidx_covers(const Table *t, int col);
  * index is usable now (too few rows, not indexed, or not built yet). */
 bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n);
 
+/* Positions of the rows whose column col lies between lo and hi (bounds as
+ * in colidx_rowid_span), in index order; rows holding NULL may be among
+ * them when there is no lower bound. False as for colidx_equal. */
+bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
+                  const uint32_t **pos, size_t *n);
+
 /* Whether t's rows are in ascending rowid order (cached per version). */
 bool colidx_rowid_ordered(Table *t);
 

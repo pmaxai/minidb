@@ -114,6 +114,21 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
     return true;
 }
 
+bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
+                  const uint32_t **pos, size_t *n) {
+    ColIndex *ci = usable(t, col);
+    if (!ci) return false;
+    *pos = ci->pos;
+    *n = 0;
+    if ((lo && lo->type == VT_NULL) || (hi && hi->type == VT_NULL)) return true;
+    size_t from = lo ? bound(t, ci, *lo, lo_strict) : 0, to = hi ? bound(t, ci, *hi, !hi_strict) : ci->nrows;
+    if (to > from) {
+        *pos = ci->pos + from;
+        *n = to - from;
+    }
+    return true;
+}
+
 bool colidx_rowid_ordered(Table *t) {
     if (t->ord_known && t->ord_version == t->version) return t->ord;
     bool ord = true;
