@@ -57,6 +57,12 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     c->name = xstrndup(name, strlen(name));
     c->decl_type = xstrndup(decl_type, strlen(decl_type));
     c->aff = affinity_of_type(decl_type);
+    c->vec_dims = 0;
+    if (ascii_casecmp_n(decl_type, strlen(decl_type) < 6 ? strlen(decl_type) : 6, "VECTOR", 6) == 0) {
+        const char *p = strchr(decl_type, '(');
+        c->vec_dims = p ? atoi(p + 1) : 0;
+        c->aff = AFF_NONE;
+    }
 }
 
 static size_t payload_size(Value v) {

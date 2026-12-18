@@ -5,6 +5,7 @@
 #include "parser.h"
 #include "reader.h"
 #include "util.h"
+#include "vector.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -586,6 +587,23 @@ static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
     return true;
 }
 
+/* Converts a value for storing in column c: affinity, and JSON text to
+ * vectors (with a dimension check) for VECTOR(n) columns. */
+static bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err,
+                               uint32_t off) {
+    if (c->vec_dims > 0 && v.type == VT_TEXT) {
+        if (!vector_from_json(a, v.u.s, v.n, &v, err, off)) return false;
+    }
+    if (c->vec_dims > 0 && v.type == VT_VECTOR && (int)v.n != c->vec_dims) {
+        db_error(err, "vector_dimension_mismatch", off, "column %s expects %d dimensions, got %u",
+                 c->name, c->vec_dims, v.n);
+        db_error_hint(err, "expected %d dimensions, got %u", c->vec_dims, v.n);
+        return false;
+    }
+    *out = apply_affinity(a, v, c->aff);
+    return true;
+}
+
 static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
@@ -623,7 +641,9 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             Expr *e = ins->rows[r][i];
             Value v;
             if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
-            vals[target[i]] = apply_affinity(a, v, t->cols[target[i]].aff);
+            if (!convert_for_column(a, &t->cols[target[i]], v, &vals[target[i]], err, e->off)) {
+                return false;
+            }
         }
         rows[r] = vals;
     }

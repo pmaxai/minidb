@@ -24,6 +24,7 @@ typedef struct Column {
     char *name;
     char *decl_type;   /* as written, may be "" */
     Affinity aff;
+    int vec_dims;      /* > 0 for VECTOR(n) columns */
 } Column;
 
 typedef struct Row {

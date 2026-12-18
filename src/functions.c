@@ -1,6 +1,7 @@
 #include "functions.h"
 #include "aggregate.h"
 #include "textutil.h"
+#include "vector.h"
 #include "util.h"
 
 #include <math.h>
@@ -346,7 +347,85 @@ static bool fn_max(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
     return minmax(argc, argv, out, 1);
 }
 
+/* Argument i as a vector: vectors as is, JSON text parsed. *out NULL if
+ * the argument is NULL. */
+static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *out) {
+    if (v.type == VT_NULL || v.type == VT_VECTOR) {
+        *out = v;
+        return true;
+    }
+    if (v.type == VT_TEXT) return vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, call->args[i]->off);
+    db_error(ctx->err, "invalid_vector", call->args[i]->off, "%s(): argument %d is not a vector",
+             call->name, i + 1);
+    db_error_hint(ctx->err, "use vector('[...]') or a VECTOR column");
+    return false;
+}
+
+static bool fn_vector(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    return arg_vector(ctx, call, 0, argv[0], out);
+}
+
+static bool fn_vec_dims(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value v;
+    if (!arg_vector(ctx, call, 0, argv[0], &v)) return false;
+    *out = v.type == VT_NULL ? v : v_int(v.n);
+    return true;
+}
+
+static bool fn_vec_to_json(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value v;
+    if (!arg_vector(ctx, call, 0, argv[0], &v)) return false;
+    if (v.type == VT_NULL) {
+        *out = v;
+        return true;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    vector_to_json(&sb, v.u.v, v.n);
+    *out = v_text(arena_strndup(ctx->arena, sb_cstr(&sb), sb.len), (uint32_t)sb.len);
+    sb_free(&sb);
+    return true;
+}
+
+static bool vec_pair(EvalCtx *ctx, const Expr *call, Value *argv, Value *a, Value *b) {
+    if (!arg_vector(ctx, call, 0, argv[0], a) || !arg_vector(ctx, call, 1, argv[1], b)) return false;
+    if (a->type == VT_NULL || b->type == VT_NULL) return true;
+    if (a->n != b->n) {
+        db_error(ctx->err, "vector_dimension_mismatch", call->off,
+                 "%s(): vectors have different dimensions (%u and %u)", call->name, a->n, b->n);
+        db_error_hint(ctx->err, "expected %u dimensions, got %u", a->n, b->n);
+        return false;
+    }
+    return true;
+}
+
+static bool fn_vec_distance_l2(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value a, b;
+    if (!vec_pair(ctx, call, argv, &a, &b)) return false;
+    if (a.type == VT_NULL || b.type == VT_NULL) *out = v_null();
+    else *out = v_real(vec_l2_f64(a.u.v, b.u.v, a.n));
+    return true;
+}
+
+static bool fn_vec_distance_cosine(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    UNUSED_ARGS;
+    Value a, b;
+    if (!vec_pair(ctx, call, argv, &a, &b)) return false;
+    double d;
+    if (a.type == VT_NULL || b.type == VT_NULL || !vec_cosine_f64(a.u.v, b.u.v, a.n, &d)) *out = v_null();
+    else *out = v_real(d);
+    return true;
+}
+
 static const FuncDef functions[] = {
+    {"vector", 1, 1, fn_vector},     {"vec_dims", 1, 1, fn_vec_dims},
+    {"vec_to_json", 1, 1, fn_vec_to_json},
+    {"vec_distance_l2", 2, 2, fn_vec_distance_l2},
+    {"vec_distance_cosine", 2, 2, fn_vec_distance_cosine},
     {"typeof", 1, 1, fn_typeof},     {"abs", 1, 1, fn_abs},
     {"coalesce", 2, -1, fn_coalesce}, {"ifnull", 2, 2, fn_coalesce},
     {"nullif", 2, 2, fn_nullif},     {"iif", 2, 3, fn_iif},

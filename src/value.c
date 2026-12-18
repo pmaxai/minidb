@@ -1,5 +1,6 @@
 #include "value.h"
 #include "util.h"
+#include "vector.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -264,14 +265,7 @@ Value value_to_text(Arena *a, Value v) {
     case VT_BLOB: return v_text(v.u.s, v.n);
     case VT_INT: sb_printf(&sb, "%lld", (long long)v.u.i); break;
     case VT_REAL: format_real(&sb, v.u.r); break;
-    case VT_VECTOR:
-        sb_putc(&sb, '[');
-        for (uint32_t i = 0; i < v.n; i++) {
-            if (i) sb_putc(&sb, ',');
-            sb_printf(&sb, "%.9g", (double)v.u.v[i]);
-        }
-        sb_putc(&sb, ']');
-        break;
+    case VT_VECTOR: vector_to_json(&sb, v.u.v, v.n); break;
     }
     Value t = v_text(arena_strndup(a, sb.buf ? sb.buf : "", sb.len), (uint32_t)sb.len);
     sb_free(&sb);

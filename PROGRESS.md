@@ -6,13 +6,17 @@ Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 20/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1345/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 318/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1643/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 3: VECTOR(n) type, vector(), vec_distance_*, vec_dims, vec_to_json.
+Stage 3 remaining 17 failures: read_vectors(), CREATE VECTOR INDEX,
+minidb_methods, INSERT … SELECT.
 
 ## Done (latest 10, newest first)
+- Stage 3 basics (src/vector.c): VECTOR(n) columns (JSON text converted,
+  dims checked), vector(), vec_distance_cosine/l2 (scalar f64), vec_dims,
+  vec_to_json. Exact search works via ORDER BY + LIMIT (full sort, slow).
 - Stage 2 at 100%: comparison affinity (typeless column = BLOB, not "no
   affinity"), result aliases usable in WHERE/GROUP BY/HAVING, replace() NULL
   order.
@@ -32,9 +36,9 @@ Stage 3: VECTOR(n) type, vector(), vec_distance_*, vec_dims, vec_to_json.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 3 basics: VECTOR(n) column type + affinity conversion of JSON
-   text, vector(), distance functions (64-bit math), vec_dims, vec_to_json,
-   typeof = 'vector', vector_dimension_mismatch.
+1. Stage 3: read_vectors() table function, INSERT … SELECT,
+   CREATE/DROP VECTOR INDEX (first method: flat/exact), minidb_methods.
+2. ORDER BY … LIMIT k: top-k heap instead of full sort (big win for search).
 2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
 3. exec.c is growing: move SELECT into select.c (scan → filter → group →
