@@ -8,6 +8,7 @@
 #define MINIDB_CATALOG_H
 
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include "hashmap.h"
 #include "util.h"
@@ -39,8 +40,11 @@ typedef struct TableKey {
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
 } TableKey;
 
+/* Rows are immutable once built. A transaction's table copy shares rows
+ * with the table as of BEGIN, so rows are reference counted. */
 typedef struct Row {
     int64_t rowid;
+    uint32_t refs;
     Value vals[];      /* ncols values; payload bytes follow */
 } Row;
 
@@ -55,6 +59,8 @@ typedef struct Table {
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     char **checks;      /* CHECK expression texts */
     int nchecks;
+    bool txn_new;       /* created or copied in the open transaction */
+    bool txn_dead;      /* as of BEGIN: copied or dropped since (freed at COMMIT) */
 } Table;
 
 typedef struct Catalog {
@@ -66,6 +72,10 @@ void catalog_free(Catalog *c);
 Table *catalog_find(Catalog *c, const char *name);
 Table *catalog_create(Catalog *c, const char *name);
 void catalog_drop(Catalog *c, const char *name);
+/* Removes the table from the catalog without freeing it. */
+void catalog_detach(Catalog *c, const char *name);
+/* Adds t (or replaces the table of that name, which is not freed). */
+void catalog_put(Catalog *c, Table *t);
 
 /* A table outside the catalog (e.g. a table function result). */
 Table *table_new(const char *name);
@@ -73,8 +83,13 @@ void table_free(Table *t);
 void table_key_free(TableKey *k);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
-/* A new row block holding copies of vals (caller owns it; free()). */
+/* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
+static inline void row_unref(Row *r) {
+    if (--r->refs == 0) free(r);
+}
+/* A copy of t (schema copied, rows shared) for a transaction. */
+Table *table_clone(const Table *t);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */

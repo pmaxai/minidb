@@ -85,6 +85,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     }
     Table *t = catalog_find(&db->catalog, d->table);
     if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    t = table_for_write(db, t);
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n};
     for (int j = 0; j < d->key.n; j++) {
         k.cols[j] = table_find_column(t, d->key.cols[j]);
@@ -111,6 +112,7 @@ bool drop_plain_index(Db *db, const char *name) {
     bool unique;
     size_t pos;
     if (!find_index(db, name, &t, &unique, &pos)) return false;
+    t = table_for_write(db, t); /* a copy keeps the order of keys */
     if (unique) {
         table_key_free(&t->keys.items[pos]);
         memmove(&t->keys.items[pos], &t->keys.items[pos + 1], sizeof(TableKey) * (t->keys.len - pos - 1));

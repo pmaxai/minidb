@@ -20,6 +20,7 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
 
 void db_close(Db *db) {
     if (!db) return;
+    txn_end(db, false); /* input ended inside a transaction */
     vindex_free_all(db);
     vec_free(&db->temps);
     vec_free(&db->ctes);
@@ -46,6 +47,7 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
         }
     }
     Table *t = catalog_create(&db->catalog, c->name);
+    t->txn_new = db->in_txn;
     for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
     if (!table_set_constraints(t, c, err)) {
         catalog_drop(&db->catalog, c->name);
@@ -64,7 +66,7 @@ static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
         return db_error(err, "no_such_table", d->name_off, "no such table: %s", d->name);
     }
     drop_table_indexes(db, d->name);
-    catalog_drop(&db->catalog, d->name);
+    txn_drop_table(db, catalog_find(&db->catalog, d->name));
     out_changes(out, 0);
     return true;
 }
@@ -182,7 +184,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         for (size_t r = 0; r < t->rows.len; r++) {
             Row *row = t->rows.items[r];
             if (gone[r]) {
-                free(row);
+                row_unref(row);
                 continue;
             }
             if (row->rowid > max_rowid) max_rowid = row->rowid;
@@ -207,6 +209,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     Table *t = catalog_find(&db->catalog, ins->table);
     if (!t) return db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
+    t = table_for_write(db, t);
     int ntarget = ins->cols ? ins->ncols : t->ncols;
     int *target = arena_alloc(a, sizeof(int) * (size_t)(ntarget + 1));
     for (int i = 0; i < ntarget; i++) {
@@ -244,6 +247,7 @@ static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl
                           DbError *err) {
     Table *t = catalog_find(&db->catalog, name);
     if (!t) return db_error(err, "no_such_table", off, "no such table: %s", name);
+    t = table_for_write(db, t);
     memset(src, 0, sizeof *src);
     src->t = t;
     src->name = t->name;
@@ -286,7 +290,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (del[r]) {
-            free(row);
+            row_unref(row);
             continue;
         }
         if (row->rowid > max_rowid) max_rowid = row->rowid;
@@ -355,7 +359,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     j = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         if (!sel[r]) continue;
-        free(t->rows.items[r]);
+        row_unref(t->rows.items[r]);
         t->rows.items[r] = fresh[j++];
     }
     if (rowid_set) {
@@ -381,6 +385,9 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
         case ST_UPDATE: ok = exec_update(db, st->update, st->off, out, &err); break;
         case ST_DELETE: ok = exec_delete(db, st->del, out, &err); break;
+        case ST_BEGIN:
+        case ST_COMMIT:
+        case ST_ROLLBACK: ok = exec_txn(db, st->kind, st->off, out, &err); break;
         case ST_ALTER_TABLE: ok = exec_alter_table(db, st->alter, out, &err); break;
         case ST_CREATE_INDEX: ok = exec_create_index(db, st->index, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;

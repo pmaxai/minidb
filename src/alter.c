@@ -58,6 +58,8 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
         vals[r][t->ncols - 1] = v;
         rowids[r] = row->rowid;
     }
+    bool *gone = arena_alloc_raw(a, n + 1); /* every row is rewritten */
+    memset(gone, 1, n + 1);
     SourceList sl = {0};
     Source src = {.t = t, .name = t->name};
     sl.src = &src;
@@ -65,13 +67,13 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     sl.width = t->ncols + 1;
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err) ||
-        !cons_check(&cs, vals, rowids, n, NULL, NULL, OC_ABORT, false, false, c->name_off, err)) {
+        !cons_check(&cs, vals, rowids, n, gone, NULL, OC_ABORT, false, false, c->name_off, err)) {
         undo_add(t, nchecks_before);
         return false;
     }
     for (size_t r = 0; r < n; r++) {
         Row *fresh = row_new(t, vals[r], rowids[r]); /* copies out of the old row first */
-        free(t->rows.items[r]);
+        row_unref(t->rows.items[r]);
         t->rows.items[r] = fresh;
     }
     out_changes(out, 0);
@@ -95,6 +97,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, al->table);
     if (!t) return db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+    t = table_for_write(db, t);
     if (al->rename) return rename_table(db, t, al, out, err);
     return add_column(db, t, al->add, out, err);
 }

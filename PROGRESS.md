@@ -1,20 +1,30 @@
 # Progress
-Updated: 2026-12-18 20:00 CET
+Updated: 2026-12-18 20:03 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 72/288 | full run 2216/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 117/288 | full run 2261/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 6 (25%): files and transactions. First write the design (pages,
-COW B-tree or simpler log, meta pages, BEGIN/COMMIT/ROLLBACK) in
-docs/ARCHITECTURE.md, then look at which stage6 test groups fail most.
+Stage 6 (40.6%): the file. Transactions work in memory (txn.c); what is
+missing is persistence (persistence_*, many_pages, crash_*, the reopen
+parts of transactions.test). Write the file-format design in
+docs/ARCHITECTURE.md first (pages, meta pages, commit with fsync, how
+in-memory tables map to pages, what a commit writes: only changed
+tables/pages), then build it. Transactions already know which tables
+changed (Table.txn_new); autocommit statements need a dirty flag too.
 
 ## Done (latest 10, newest first)
+- Stage 6 BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION], COMMIT/END,
+  ROLLBACK in memory (src/txn.c): catalog map saved at BEGIN; a table is
+  copied before its first change (rows shared via Row.refs, schema deep
+  copied); vector indexes copied at BEGIN; input ending in a transaction
+  rolls it back. Also fixed: ADD COLUMN on a table with UNIQUE keys
+  clashed each row with itself.
 - Stage 5 at 100%: ALTER TABLE ADD [COLUMN] (src/alter.c: constant
   DEFAULT only, no PK/UNIQUE, NOT NULL needs a default when rows exist,
   CHECK verified on existing rows, rows rebuilt) and RENAME TO (vector

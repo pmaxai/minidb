@@ -21,6 +21,34 @@ static void vindex_free(VecIndex *vi) {
     free(vi);
 }
 
+/* BEGIN: keep a copy of every vector index (small objects) for ROLLBACK. */
+void vindex_txn_begin(Db *db) {
+    hm_init(&db->snap_vindexes, true);
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        VecIndex *c = xcalloc(1, sizeof(VecIndex));
+        *c = *vi;
+        c->name = xstrndup(vi->name, strlen(vi->name));
+        c->table = xstrndup(vi->table, strlen(vi->table));
+        hm_put(&db->snap_vindexes, c->name, strlen(c->name), c);
+    }
+}
+
+/* COMMIT drops the copies; ROLLBACK puts them back. */
+void vindex_txn_end(Db *db, bool commit) {
+    if (!commit) {
+        vindex_free_all(db);
+        db->vindexes = db->snap_vindexes;
+        return;
+    }
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->snap_vindexes, &it, &he)) vindex_free(he->value);
+    hm_free(&db->snap_vindexes);
+}
+
 void vindex_free_all(Db *db) {
     size_t it = 0;
     const HmEntry *he;

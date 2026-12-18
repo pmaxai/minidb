@@ -846,6 +846,16 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(&p);
         if (!st->create) return NULL;
+    } else if (accept_kw(&p, "BEGIN")) {
+        st->kind = ST_BEGIN;
+        if (!accept_kw(&p, "DEFERRED") && !accept_kw(&p, "IMMEDIATE")) accept_kw(&p, "EXCLUSIVE");
+        accept_kw(&p, "TRANSACTION");
+    } else if (accept_kw(&p, "COMMIT") || accept_kw(&p, "END")) {
+        st->kind = ST_COMMIT;
+        accept_kw(&p, "TRANSACTION");
+    } else if (accept_kw(&p, "ROLLBACK")) {
+        st->kind = ST_ROLLBACK;
+        accept_kw(&p, "TRANSACTION");
     } else if (accept_kw(&p, "ALTER")) {
         if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
         st->kind = ST_ALTER_TABLE;

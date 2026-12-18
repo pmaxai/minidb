@@ -29,7 +29,23 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
+    /* open transaction (txn.c): the catalog and vector indexes as of BEGIN */
+    bool in_txn;
+    HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
+    HashMap snap_vindexes; /* name → copy of each VecIndex */
 };
+
+/* ---- txn.c ---- */
+/* BEGIN/COMMIT/ROLLBACK. In a transaction a table is copied (rows shared,
+ * see Row.refs) before its first change; ROLLBACK restores the tables as
+ * of BEGIN. Outside transactions statements change tables in place
+ * (each statement is atomic by building everything before storing). */
+bool exec_txn(Db *db, StmtKind kind, uint32_t off, Output *out, DbError *err);
+/* The table to change: t itself, or its transaction copy. */
+Table *table_for_write(Db *db, Table *t);
+/* DROP TABLE: frees t, or keeps it for ROLLBACK. */
+void txn_drop_table(Db *db, Table *t);
+void txn_end(Db *db, bool commit);
 
 /* ---- constraint.c ---- */
 /* Constraint expressions of one table, parsed and bound for one statement
@@ -177,6 +193,8 @@ bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err);
 /* Drops the vector indexes of a table that is being dropped. */
 void drop_table_indexes(Db *db, const char *table);
 void vindex_rename_table(Db *db, const char *old_name, const char *new_name);
+void vindex_txn_begin(Db *db);
+void vindex_txn_end(Db *db, bool commit);
 
 /* ---- alter.c ---- */
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);

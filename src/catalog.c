@@ -10,7 +10,7 @@ void table_key_free(TableKey *k) {
 }
 
 void table_free(Table *t) {
-    for (size_t i = 0; i < t->rows.len; i++) free(t->rows.items[i]);
+    for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
     vec_free(&t->rows);
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
@@ -53,6 +53,49 @@ Table *catalog_create(Catalog *c, const char *name) {
     Table *t = table_new(name);
     hm_put(&c->tables, name, strlen(name), t);
     return t;
+}
+
+void catalog_detach(Catalog *c, const char *name) { hm_remove(&c->tables, name, strlen(name), NULL); }
+
+void catalog_put(Catalog *c, Table *t) { hm_put(&c->tables, t->name, strlen(t->name), t); }
+
+static char *dup_or_null(const char *s) { return s ? xstrndup(s, strlen(s)) : NULL; }
+
+static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKey *src, size_t n) {
+    *dst = n ? xmalloc(sizeof(TableKey) * n) : NULL;
+    *dlen = *dcap = n;
+    for (size_t i = 0; i < n; i++) {
+        (*dst)[i] = src[i];
+        (*dst)[i].cols = xmalloc(sizeof(int) * (size_t)(src[i].n + 1));
+        memcpy((*dst)[i].cols, src[i].cols, sizeof(int) * (size_t)src[i].n);
+        (*dst)[i].name = dup_or_null(src[i].name);
+    }
+}
+
+Table *table_clone(const Table *t) {
+    Table *c = table_new(t->name);
+    c->ncols = t->ncols;
+    c->cols = xmalloc(sizeof(Column) * (size_t)(t->ncols + 1));
+    for (int i = 0; i < t->ncols; i++) {
+        c->cols[i] = t->cols[i];
+        c->cols[i].name = dup_or_null(t->cols[i].name);
+        c->cols[i].decl_type = dup_or_null(t->cols[i].decl_type);
+        c->cols[i].default_sql = dup_or_null(t->cols[i].default_sql);
+    }
+    c->rows.items = xmalloc(sizeof(Row *) * (t->rows.len + 1));
+    c->rows.len = c->rows.cap = t->rows.len;
+    for (size_t i = 0; i < t->rows.len; i++) {
+        c->rows.items[i] = t->rows.items[i];
+        c->rows.items[i]->refs++;
+    }
+    c->last_rowid = t->last_rowid;
+    c->ipk = t->ipk;
+    clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
+    clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);
+    c->nchecks = t->nchecks;
+    c->checks = t->nchecks ? xmalloc(sizeof(char *) * (size_t)t->nchecks) : NULL;
+    for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
+    return c;
 }
 
 void catalog_drop(Catalog *c, const char *name) {
@@ -111,6 +154,7 @@ Row *row_new(const Table *t, const Value *vals, int64_t rowid) {
         r->vals[i] = v;
     }
     r->rowid = rowid;
+    r->refs = 1;
     return r;
 }
 

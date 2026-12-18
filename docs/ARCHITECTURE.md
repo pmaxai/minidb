@@ -34,6 +34,7 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE) |
 | `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index recorded in `Table.indexes` (not used by queries yet) |
 | `alter` | ALTER TABLE ADD COLUMN / RENAME TO |
+| `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
 | `output` | builds one JSON line per statement in a buffer; printed and flushed at statement end (errors replace partial results) |
 | `value` | `Value` type, text↔number, comparison order, real formatting (shortest round-trip, SQLite style) |
@@ -57,9 +58,8 @@ Planned areas: `distance` (scalar, avx2, …), `vector_index` (flat, ivf,
 hnsw, …), `vector_store`, `embed` (model compute), `text_index` (fts),
 `executor`, `storage`.
 
-Now: the registry (`methods[]`, `default_method(area)`, `method_find`)
-lives in methods.c; areas get interface structs as their second method
-arrives.
+Registry (`methods[]`, `default_method`, `method_find`) in methods.c;
+areas get interface structs as their second method arrives.
 `vector_index`: only `flat` (keeps no data; searches are exact scans and
 the planner does not use indexes yet). `distance`: only `scalar_f64`
 (vector.c), not switchable yet.
@@ -93,7 +93,6 @@ the planner does not use indexes yet). `distance`: only `scalar_f64`
   with `Expr.depth` and read `ctx->parent` rows; uncorrelated results are
   cached per statement. CTEs and FROM subqueries are materialized into
   temp tables (`db->temps`, freed at statement end).
-
 - Statements run as soon as they are read (`read(2)` on stdin, not stdio
   buffering), so crash tests see confirmed lines.
 - Errors carry a byte offset into the statement text; the reader knows the
