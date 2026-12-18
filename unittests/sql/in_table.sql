@@ -1,0 +1,12 @@
+CREATE TABLE t(a, b);
+INSERT INTO t VALUES (1, 'x'), (2, 'y'), (3, NULL), (NULL, 'z');
+CREATE TABLE odd(i);
+INSERT INTO odd VALUES (1), (3), (5);
+SELECT a FROM t WHERE a IN odd;
+SELECT a FROM t WHERE a NOT IN odd;
+SELECT a, a IN odd, a NOT IN "odd" FROM t;
+WITH ev(i) AS (VALUES (2)) SELECT a FROM t WHERE a IN ev;
+SELECT a FROM t WHERE a IN t;
+SELECT a FROM t WHERE a IN nosuch;
+DELETE FROM t WHERE a IN odd;
+SELECT * FROM t;

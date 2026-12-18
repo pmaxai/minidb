@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 21:59 CET
+Updated: 2026-12-18 22:01 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -19,13 +19,16 @@ INSERT…SELECT). 150 seeds × 120 statements: 6 differences, all REAL→TEXT
 digits (SQLite 3.53 prints 17 digits when 15 do not round-trip; SPEC
 "SQL behaviour" asks for the shortest round-trip digits, so ours is
 right; difftest canonicalises such texts, but length()/substr() of them
-still differ). Next: `WITH … INSERT/UPDATE/DELETE` (syntax error today),
-then extend difftest (CTEs, NULL-heavy data, more functions).
+still differ). Next: extend difftest (CTEs, NULL-heavy data, more
+functions, ALTER/constraints), fix what it finds; `x IN tablename`.
 Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
 SQLite visits in index order when WHERE uses an index, we in rowid order.
-Reflection 4 is due after 1 more commit (9 since reflection 3).
+Reflection 5 is due after 10 more commits (0 since reflection 4).
 
 ## Done (latest 10, newest first)
+- `WITH … INSERT/REPLACE/UPDATE/DELETE` (Stmt.ctes pushed on db->ctes
+  for the statement); subqueries in INSERT … VALUES (rows all evaluated
+  before any is stored, like SQLite). unittests/sql/with_dml.sql.
 - UNIQUE/PK checks (constraint.c): a statement-scope hash (KeyHash) of
   all key values and rowids when a statement has 16+ new rows (40k-row
   insert into a UNIQUE column 4.47 s → 0.09 s); clashes reported in
@@ -76,10 +79,6 @@ Reflection 4 is due after 1 more commit (9 since reflection 3).
   copied); vector indexes copied at BEGIN; input ending in a transaction
   rolls it back. Also fixed: ADD COLUMN on a table with UNIQUE keys
   clashed each row with itself.
-- Stage 5 at 100%: ALTER TABLE ADD [COLUMN] (src/alter.c: constant
-  DEFAULT only, no PK/UNIQUE, NOT NULL needs a default when rows exist,
-  CHECK verified on existing rows, rows rebuilt) and RENAME TO (vector
-  indexes follow). RENAME COLUMN / DROP COLUMN not done.
 
 ## Next (at most 10)
 1. Stage 5 leftovers: partial (WHERE) and expression indexes.
@@ -87,7 +86,8 @@ Reflection 4 is due after 1 more commit (9 since reflection 3).
    statement still scans the table once (O(rows)); a persistent hash
    index per key, shared with CREATE UNIQUE INDEX, would fix it; also
    rowid lookups for WHERE id = ….
-1c. `WITH … INSERT/UPDATE/DELETE` is a syntax error (SQLite allows it).
+1c. `x IN tablename` (SQLite shorthand for IN (SELECT * FROM t)) is a
+   syntax error.
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
 3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
@@ -100,34 +100,35 @@ Reflection 4 is due after 1 more commit (9 since reflection 3).
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-18 20:16 CET, reflection 3 (10 commits after reflection 2).
-- Deep checks: full checking run = fast run (2261/2432), 0 sanitizer
-  reports; unit tests (foundations, pager, btree, codec) pass with ASan;
-  fuzzer 200 s (8023 runs × 40 statements) + 380 s (16591 runs): 0
-  problems.
-- Biggest gains: one shared check function (cons_check) for INSERT,
-  UPDATE, ADD COLUMN and OR IGNORE/REPLACE took stage 5 from 273 to 432
-  in four commits; copy-on-first-write tables (Row.refs) gave
-  transactions in ~100 lines. Waste: none big; an ADD COLUMN bug (rows
-  clashing with themselves on UNIQUE keys) was only found by a manual
-  edge-case script — keep writing those for every feature.
-- Recurring risks: uniqueness is a linear scan per new row (O(n²) bulk
-  loads into UNIQUE tables); output.c prints a statement's line before the
-  statement returns, which breaks durability once commits exist (fix in
-  store step); binding still mutates the AST.
-- Design vs later stages/speed: the storage design (COW pages, B+tree,
-  two meta pages, free pages found at load) fits branches (stage 10).
-  Loading every table at open costs time on big databases (benchmarks
-  include open): measure, then consider memory-mapped vector extents.
-  Search is still a full sort through the generic evaluator.
-- perf/results.csv does not exist yet: no benchmark has ever run. The
-  next session (speed, from 2026-12-19 01:51) must start with a baseline.
-- Most informative idea: contiguous vector block + top-k heap; for
-  storage, change sets vs. table rebuild at commit (measure both).
+2026-12-18 22:05 CET, reflection 4 (10 commits after reflection 3).
+- Deep checks: full checking run 2432/2432, 0 sanitizer reports; SQL
+  regression files (5) pass in the checking build; fuzzer 540 s: see
+  "Fuzz" line below.
+- Biggest gains: wiring storage in (stage 6 117 → 288) and change sets
+  (commit 8× faster); tools/difftest.py found ~220 SQLite differences in
+  one pass and keeps finding real ones (bare columns, min() ties, wrong
+  constraint named in errors). Waste: time spent on SQLite's 17-digit REAL
+  text, which SPEC overrides (shortest round-trip digits).
+- Recurring: SQLite behaviours that depend on visit order (bare columns,
+  which constraint fails first, UPDATE with UNIQUE clashes — SQLite walks
+  an index when WHERE uses one). Write probes against Python sqlite3 for
+  every such feature; keep adding them to difftest.
+- Design vs later stages/speed: stages 1–6 pass, so the next build
+  session starts stage 7 (text models). tests/stage7/ (reference vectors)
+  is not in the repository yet, and torch is not installed, so minilm can
+  only be checked against the references once they arrive; potion
+  (static averaging) can be built and sanity-checked first. Search is
+  still a full sort through the generic evaluator; perf/results.csv does
+  not exist (no benchmark run yet).
+- Most informative idea: top-k heap + contiguous vector block (search
+  speed), measured in the speed session that starts 2026-12-19 01:51.
 - Plan for the next 10 iterations:
-  1. store.c (rebuild dirty tables) + print after commit → persistence
-     and crash tests.
-  2. Change sets per commit; measure single-row INSERT on a 100k table.
-  3. Vector index definitions and plain indexes survive reopen.
-  4. Hash index for UNIQUE keys and rowid lookups.
-  5. Speed session: bench baseline, top-k heap, SIMD distance.
+  1. Speed session: bench baseline into perf/results.csv, then top-k heap
+     for ORDER BY … LIMIT, contiguous float block, SIMD distances.
+  2. Stage 7: safetensors reader (f32/f16/bf16), models folder discovery
+     (MINIDB_MODELS), minidb_models with fingerprint.
+  3. Stage 7: Unicode tables from tools/ (unicodedata), WordPiece
+     tokenizer driven by tokenizer.json; potion embed().
+  4. Stage 7: BERT encoder (minilm) with mean pooling + normalize;
+     generated columns.
+  5. Persistent hash index for UNIQUE keys and rowid lookups.

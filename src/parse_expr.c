@@ -381,6 +381,23 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
     if (accept_kw(p, "IN")) {
         e = new_expr(p, EX_IN, left->off);
         e->a = left;
+        if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
+            /* x IN table: shorthand for x IN (SELECT * FROM table) */
+            Select *s = arena_alloc(p->a, sizeof(Select));
+            s->ncols = 1;
+            s->cols = arena_alloc(p->a, sizeof(ResultCol));
+            s->cols[0].e = new_expr(p, EX_STAR, p->tok.off);
+            s->cols[0].text = "*";
+            s->nfrom = 1;
+            s->from = arena_alloc(p->a, sizeof(FromItem));
+            s->from[0].off = p->tok.off;
+            s->from[0].name = tok_name(p, &p->tok);
+            advance(p);
+            e->sub = s;
+            e->negated = neg;
+            e->end = p->prev.off + p->prev.n;
+            return e;
+        }
         if (!expect_op(p, "(")) return NULL;
         if (is_query_start(&p->tok)) {
             e->sub = parse_query(p);

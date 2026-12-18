@@ -117,3 +117,40 @@ Older reflections from PROGRESS.md, newest first.
   act as ABORT): cons_check marks dropped new rows (skip) and older rows
   a REPLACE deletes (gone); REPLACE fills NULL into NOT NULL with the
   DEFAULT. changes = rows inserted (SQLite counts replaced new rows too).
+
+## Reflection 3 (moved from PROGRESS.md)
+2026-12-18 20:16 CET, reflection 3 (10 commits after reflection 2).
+- Deep checks: full checking run = fast run (2261/2432), 0 sanitizer
+  reports; unit tests (foundations, pager, btree, codec) pass with ASan;
+  fuzzer 200 s (8023 runs × 40 statements) + 380 s (16591 runs): 0
+  problems.
+- Biggest gains: one shared check function (cons_check) for INSERT,
+  UPDATE, ADD COLUMN and OR IGNORE/REPLACE took stage 5 from 273 to 432
+  in four commits; copy-on-first-write tables (Row.refs) gave
+  transactions in ~100 lines. Waste: none big; an ADD COLUMN bug (rows
+  clashing with themselves on UNIQUE keys) was only found by a manual
+  edge-case script — keep writing those for every feature.
+- Recurring risks: uniqueness is a linear scan per new row (O(n²) bulk
+  loads into UNIQUE tables); output.c prints a statement's line before the
+  statement returns, which breaks durability once commits exist (fix in
+  store step); binding still mutates the AST.
+- Design vs later stages/speed: the storage design (COW pages, B+tree,
+  two meta pages, free pages found at load) fits branches (stage 10).
+  Loading every table at open costs time on big databases (benchmarks
+  include open): measure, then consider memory-mapped vector extents.
+  Search is still a full sort through the generic evaluator.
+- perf/results.csv does not exist yet: no benchmark has ever run. The
+  next session (speed, from 2026-12-19 01:51) must start with a baseline.
+- Most informative idea: contiguous vector block + top-k heap; for
+  storage, change sets vs. table rebuild at commit (measure both).
+- Plan for the next 10 iterations:
+  1. store.c (rebuild dirty tables) + print after commit → persistence
+     and crash tests.
+  2. Change sets per commit; measure single-row INSERT on a 100k table.
+  3. Vector index definitions and plain indexes survive reopen.
+  4. Hash index for UNIQUE keys and rowid lookups.
+  5. Speed session: bench baseline, top-k heap, SIMD distance.
+- Stage 5 at 100%: ALTER TABLE ADD [COLUMN] (src/alter.c: constant
+  DEFAULT only, no PK/UNIQUE, NOT NULL needs a default when rows exist,
+  CHECK verified on existing rows, rows rebuilt) and RENAME TO (vector
+  indexes follow). RENAME COLUMN / DROP COLUMN not done.

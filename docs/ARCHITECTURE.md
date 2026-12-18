@@ -31,7 +31,7 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
-| `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE) |
+| `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE); 16+ new rows → statement-scope key hash instead of a scan per row; keys tried in SQLite's order (rowid, newest key first) |
 | `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index recorded in `Table.indexes` (not used by queries yet) |
 | `alter`, `alter_col` | ALTER TABLE ADD COLUMN / RENAME TO; RENAME COLUMN / DROP COLUMN (CHECK texts rewritten via the lexer) |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |

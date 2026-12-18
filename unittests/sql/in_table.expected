@@ -1,0 +1,12 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a"], "rows": [[1], [3]]}
+{"ok": true, "columns": ["a"], "rows": [[2]]}
+{"ok": true, "columns": ["a", "a IN odd", "a NOT IN \"odd\""], "rows": [[1, 1, 0], [2, 0, 1], [3, 1, 0], [null, null, null]]}
+{"ok": true, "columns": ["a"], "rows": [[2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 9, "column": 23, "hint": ""}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 10, "column": 28, "hint": ""}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[2, "y"], [null, "z"]]}
