@@ -47,6 +47,12 @@ Planned areas: `distance` (scalar, avx2, …), `vector_index` (flat, ivf,
 hnsw, …), `vector_store`, `embed` (model compute), `text_index` (fts),
 `executor`, `storage`.
 
+Now: the method table `methods[]` and `default_method(area)` live in
+exec.c (move to their own module when the first real interface comes).
+`vector_index`: only `flat` (keeps no data; searches are exact scans and
+the planner does not use indexes yet). `distance`: only `scalar_f64`
+(vector.c), not switchable yet.
+
 ## Plans that shape the design now
 
 - **Vectors** are stored outside the row data, per (table, column), in one
