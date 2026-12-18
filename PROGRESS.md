@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 19:11 CET
+Updated: 2026-12-18 19:19 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -71,8 +71,8 @@ started 2026-12-18 17:51.
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-18 19:15 CET, reflection 2 (10 commits after reflection 1).
 - Deep checks: full checking run clean (0 sanitizer reports); fuzzer
-  150 s after the parser grew (0 problems) and 8 min at the end of this
-  run (result below in Done or next run's log: /tmp is not kept).
+  150 s (7549 runs) and 8 min (24545 runs × 40 statements) after the
+  parser grew: 0 problem inputs.
 - Biggest gains: the RowSink interface (a SELECT pushes rows to any
   consumer) unlocked INSERT … SELECT, subqueries, compounds, FROM
   subqueries and CTEs; the "wide row" join design left eval/group/sort
