@@ -29,6 +29,119 @@ static bool parse_name(Parser *p, const char **name, uint32_t *off, const char *
     return true;
 }
 
+/* Name list "(a, b, ...)" after USING. */
+static bool parse_using(Parser *p, FromItem *it) {
+    if (!expect_op(p, "(")) return false;
+    VEC(const char *) names = {0};
+    VEC(uint32_t) offs = {0};
+    for (;;) {
+        const char *n;
+        uint32_t off;
+        if (!parse_name(p, &n, &off, "a column name")) break;
+        vec_push(&names, n);
+        vec_push(&offs, off);
+        if (!accept_op(p, ",")) break;
+    }
+    if (!failed(p)) expect_op(p, ")");
+    it->nusing = (int)names.len;
+    it->using_cols = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
+    it->using_offs = arena_alloc(p->a, sizeof(uint32_t) * (names.len + 1));
+    if (names.len) {
+        memcpy(it->using_cols, names.items, sizeof(char *) * names.len);
+        memcpy(it->using_offs, offs.items, sizeof(uint32_t) * names.len);
+    }
+    vec_free(&names);
+    vec_free(&offs);
+    return !failed(p);
+}
+
+static bool is_join_word(const Token *t) {
+    return tok_is_kw(t, "JOIN") || tok_is_kw(t, "LEFT") || tok_is_kw(t, "INNER") ||
+           tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING");
+}
+
+/* One FROM item: name [(args)] [[AS] alias]. */
+static bool parse_from_item(Parser *p, FromItem *it) {
+    if (!parse_name(p, &it->name, &it->off, "a table name")) return false;
+    if (accept_op(p, "(")) {
+        it->is_func = true;
+        VEC(Expr *) args = {0};
+        if (!tok_is_op(&p->tok, ")")) {
+            for (;;) {
+                Expr *e = parse_expr(p, 0);
+                if (!e) break;
+                vec_push(&args, e);
+                if (!accept_op(p, ",")) break;
+            }
+        }
+        if (!failed(p)) expect_op(p, ")");
+        it->nargs = (int)args.len;
+        it->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
+        if (args.len) memcpy(it->args, args.items, sizeof(Expr *) * args.len);
+        vec_free(&args);
+        if (failed(p)) return false;
+    }
+    if (accept_kw(p, "AS")) {
+        if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) {
+            syntax_error(p, "an alias");
+            return false;
+        }
+        it->alias = tok_name(p, &p->tok);
+        advance(p);
+    } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok)) ||
+               p->tok.kind == TK_QIDENT) {
+        it->alias = tok_name(p, &p->tok);
+        advance(p);
+    }
+    return true;
+}
+
+/* FROM item {(, | [INNER|LEFT [OUTER]|CROSS] JOIN) item [ON expr | USING (cols)]} */
+static bool parse_from(Parser *p, Select *s) {
+    VEC(FromItem) items = {0};
+    for (;;) {
+        FromItem it = {0};
+        if (items.len) {
+            if (accept_op(p, ",")) {
+                it.join = JOIN_CROSS;
+            } else if (accept_kw(p, "LEFT")) {
+                accept_kw(p, "OUTER");
+                if (!accept_kw(p, "JOIN")) {
+                    syntax_error(p, "JOIN");
+                    break;
+                }
+                it.join = JOIN_LEFT;
+            } else if (accept_kw(p, "CROSS")) {
+                if (!accept_kw(p, "JOIN")) {
+                    syntax_error(p, "JOIN");
+                    break;
+                }
+                it.join = JOIN_CROSS;
+            } else if (accept_kw(p, "INNER")) {
+                if (!accept_kw(p, "JOIN")) {
+                    syntax_error(p, "JOIN");
+                    break;
+                }
+            } else if (!accept_kw(p, "JOIN")) {
+                break;
+            }
+        }
+        if (!parse_from_item(p, &it)) break;
+        if (items.len && accept_kw(p, "ON")) {
+            it.on = parse_expr(p, 0);
+            if (!it.on) break;
+        } else if (items.len && accept_kw(p, "USING")) {
+            if (!parse_using(p, &it)) break;
+        }
+        vec_push(&items, it);
+    }
+    s->nfrom = (int)items.len;
+    s->from = arena_alloc(p->a, sizeof(FromItem) * (items.len + 1));
+    if (items.len) memcpy(s->from, items.items, sizeof(FromItem) * items.len);
+    vec_free(&items);
+    return !failed(p);
+}
+
 static Select *parse_select(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     if (accept_kw(p, "DISTINCT")) s->distinct = true;
@@ -69,34 +182,7 @@ static Select *parse_select(Parser *p) {
     s->cols = arena_alloc(p->a, sizeof(ResultCol) * (cols.len + 1));
     memcpy(s->cols, cols.items, sizeof(ResultCol) * cols.len);
     vec_free(&cols);
-    if (accept_kw(p, "FROM")) {
-        if (!parse_name(p, &s->from, &s->from_off, "a table name")) return NULL;
-        if (accept_op(p, "(")) {
-            s->from_func = true;
-            VEC(Expr *) args = {0};
-            if (!tok_is_op(&p->tok, ")")) {
-                for (;;) {
-                    Expr *e = parse_expr(p, 0);
-                    if (!e) break;
-                    vec_push(&args, e);
-                    if (!accept_op(p, ",")) break;
-                }
-            }
-            if (!failed(p)) expect_op(p, ")");
-            s->nfrom_args = (int)args.len;
-            s->from_args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
-            if (args.len) memcpy(s->from_args, args.items, sizeof(Expr *) * args.len);
-            vec_free(&args);
-            if (failed(p)) return NULL;
-        }
-        /* optional table alias (used from stage 4 on) */
-        if (accept_kw(p, "AS") || (p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) &&
-                                   !tok_is_kw(&p->tok, "JOIN") && !tok_is_kw(&p->tok, "LEFT") &&
-                                   !tok_is_kw(&p->tok, "INNER") && !tok_is_kw(&p->tok, "CROSS"))) {
-            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "an alias");
-            advance(p);
-        }
-    }
+    if (accept_kw(p, "FROM") && !parse_from(p, s)) return NULL;
     if (accept_kw(p, "WHERE")) {
         s->where = parse_expr(p, 0);
         if (!s->where) return NULL;

@@ -7,27 +7,27 @@
 
 /* read_vectors('file.f32', dims): rows (n, v) from raw little-endian
  * float32 data. Returns a temporary table the caller frees. */
-static Table *read_vectors(Select *s, EvalCtx *ctx) {
+static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     DbError *err = ctx->err;
-    if (s->nfrom_args != 2) {
-        db_error(err, "wrong_argument_count", s->from_off, "read_vectors() takes 2 arguments");
+    if (s->nargs != 2) {
+        db_error(err, "wrong_argument_count", s->off, "read_vectors() takes 2 arguments");
         db_error_hint(err, "read_vectors('file.f32', dimensions)");
         return NULL;
     }
     Value path, dims;
-    if (!bind_expr(s->from_args[0], NULL, err) || !bind_expr(s->from_args[1], NULL, err) ||
-        !eval_expr(ctx, s->from_args[0], &path) || !eval_expr(ctx, s->from_args[1], &dims)) {
+    if (!bind_expr(s->args[0], NULL, err) || !bind_expr(s->args[1], NULL, err) ||
+        !eval_expr(ctx, s->args[0], &path) || !eval_expr(ctx, s->args[1], &dims)) {
         return NULL;
     }
     int64_t d = value_as_int(dims);
     if (path.type != VT_TEXT || d <= 0 || d > 65536) {
-        db_error(err, "invalid_argument", s->from_off, "read_vectors(): expected a file name and dimensions > 0");
+        db_error(err, "invalid_argument", s->off, "read_vectors(): expected a file name and dimensions > 0");
         return NULL;
     }
     char *fname = arena_strndup(ctx->arena, path.u.s, path.n);
     FILE *f = fopen(fname, "rb");
     if (!f) {
-        db_error(err, "io_error", s->from_args[0]->off, "read_vectors(): cannot open %s", fname);
+        db_error(err, "io_error", s->args[0]->off, "read_vectors(): cannot open %s", fname);
         return NULL;
     }
     fseek(f, 0, SEEK_END);
@@ -36,7 +36,7 @@ static Table *read_vectors(Select *s, EvalCtx *ctx) {
     size_t row_bytes = (size_t)d * sizeof(float);
     if (size < 0 || (size_t)size % row_bytes) {
         fclose(f);
-        db_error(err, "vector_dimension_mismatch", s->from_args[1]->off,
+        db_error(err, "vector_dimension_mismatch", s->args[1]->off,
                  "read_vectors(): file size %ld is not a multiple of %lld floats", size, (long long)d);
         db_error_hint(err, "check the number of dimensions");
         return NULL;
@@ -61,9 +61,9 @@ static Table *read_vectors(Select *s, EvalCtx *ctx) {
     return t;
 }
 
-Table *table_function(Select *s, EvalCtx *ctx) {
-    if (ascii_casecmp_n(s->from, strlen(s->from), "read_vectors", 12) != 0) {
-        db_error(ctx->err, "no_such_table", s->from_off, "no such table-valued function: %s", s->from);
+Table *table_function(FromItem *s, EvalCtx *ctx) {
+    if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) != 0) {
+        db_error(ctx->err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
         return NULL;
     }
     return read_vectors(s, ctx);

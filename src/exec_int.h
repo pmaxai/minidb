@@ -31,17 +31,59 @@ struct Db {
 };
 
 /* ---- bind.c ---- */
+/* One table of a FROM list. With one source, an EX_COLUMN binds to the
+ * table's column index (rowid: col -1, read from ctx->rowid). With several,
+ * the executor builds a "wide row": each source's values followed by its
+ * rowid, starting at `base`; columns bind to base + index. */
+typedef struct Source {
+    Table *t;
+    const char *name; /* alias, else table name (for t.col) */
+    int base;
+    bool *hidden;     /* per column: the right side of USING (not in *,
+                         not for unqualified names); NULL = none */
+} Source;
+
+typedef struct SourceList {
+    Source *src;
+    int n;
+    int width;        /* values in a wide row (n > 1) */
+} SourceList;
+
 typedef struct BindScope {
-    const Table *t;
+    const SourceList *sl;     /* may be NULL: no columns */
     const ResultCol *aliases; /* result columns whose aliases may be used */
     int nalias;
 } BindScope;
 
-/* Resolves column references against t (may be NULL). */
-bool bind_expr(Expr *e, const Table *t, DbError *err);
+/* Resolves column references against sl (may be NULL). */
+bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t);
+
+/* ---- scan.c ---- */
+/* Opens the FROM tables of s (temporary ones go to db->temps), turns USING
+ * into ON conditions and binds the ON conditions. */
+bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx);
+
+/* Iterates over the rows of a FROM list, setting ctx->row (and ctx->rowid
+ * with one source). With several sources ctx->row is one shared wide-row
+ * buffer that the next call overwrites: copy it to keep it. No FROM gives
+ * exactly one row. */
+typedef struct Scan {
+    const SourceList *sl;
+    const FromItem *items;
+    EvalCtx *ctx;
+    Value *wide;
+    long *pos;
+    bool *matched;
+    size_t next;      /* one source: next row index */
+    bool started, done;
+} Scan;
+
+void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *ctx);
+/* Returns false at the end, or on error with *ok = false. */
+bool scan_next(Scan *sc, bool *ok);
 
 /* ---- select.c ---- */
 /* Receives the result of a SELECT: begin once (column count and names),
@@ -61,9 +103,9 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err);
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 
 /* ---- tablefunc.c ---- */
-/* Runs the table function named in s->from; returns a temporary table the
+/* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */
-Table *table_function(Select *s, EvalCtx *ctx);
+Table *table_function(FromItem *it, EvalCtx *ctx);
 
 /* ---- vindex.c ---- */
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err);

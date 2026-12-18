@@ -6,13 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *result_name(const ResultCol *rc, const Table *t) {
+static const char *result_name(const ResultCol *rc) {
     if (rc->alias) return rc->alias;
-    if (rc->e->kind == EX_COLUMN) {
-        /* the table's spelling of the name, as SQLite reports it */
-        if (t && rc->e->col >= 0) return t->cols[rc->e->col].name;
-        return rc->e->name;
-    }
+    if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
     return rc->text;
 }
 
@@ -92,7 +88,7 @@ static void distinct_key(StrBuf *sb, const Value *vals, int n) {
 
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */
-static bool resolve_order(const Select *s, const Table *t, const ResultCol *rcs, int ncols,
+static bool resolve_order(const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols,
                           int *ref, DbError *err) {
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
@@ -116,7 +112,7 @@ static bool resolve_order(const Select *s, const Table *t, const ResultCol *rcs,
             }
             if (ref[i] >= 0) continue;
         }
-        if (!bind_expr(e, t, err)) return false;
+        if (!bind_expr(e, sl, err)) return false;
     }
     return true;
 }
@@ -197,20 +193,14 @@ static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
     return true;
 }
 
-static void set_row(EvalCtx *ctx, Table *t, size_t r) {
-    if (!t) return;
-    ctx->row = t->rows.items[r]->vals;
-    ctx->rowid = t->rows.items[r]->rowid;
-}
-
-static bool select_buffered(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx);
     bool ok = true;
-    size_t nsrc = t ? t->rows.len : 1;
-    for (size_t r = 0; r < nsrc && ok; r++) {
-        set_row(ctx, t, r);
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
         if (ok && keep) ok = collect_row(&c);
@@ -249,11 +239,12 @@ static void collect_aggs(Expr *e, ExprList *calls) {
 
 typedef struct Group {
     const Value *row;
+    Value *buf;   /* copy of the shared wide row (joins) */
     int64_t rowid;
     AggState *states;
 } Group;
 
-static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                            int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
     DbError *err = ctx->err;
@@ -263,7 +254,7 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
     for (int i = 0; i < s->norder; i++) {
         if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
     }
-    BindScope scope = {t, rcs, ncols};
+    BindScope scope = {sl, rcs, ncols};
     for (int i = 0; i < s->ngroup; i++) {
         if (!bind_scoped(s->group[i], &scope, err)) {
             vec_free(&calls);
@@ -290,9 +281,10 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
     sb_init(&key);
     Value *gvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     bool ok = true;
-    size_t nsrc = t ? t->rows.len : 1;
-    for (size_t r = 0; r < nsrc && ok; r++) {
-        set_row(ctx, t, r);
+    bool wide = sl->n > 1;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
         if (!ok || !keep) continue;
@@ -306,11 +298,17 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
         } else {
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+            if (wide) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
             vec_push(&groups, ng);
             g = groups.len - 1;
             hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
         }
-        groups.items[g].row = ctx->row;
+        if (wide) {
+            memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)sl->width);
+            groups.items[g].row = groups.items[g].buf;
+        } else {
+            groups.items[g].row = ctx->row;
+        }
         groups.items[g].rowid = ctx->rowid;
         for (int i = 0; i < nagg && ok; i++) {
             ok = agg_step(&groups.items[g].states[i], kinds[i], calls.items[i], ctx);
@@ -321,7 +319,8 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
     if (ok && s->ngroup == 0 && groups.len == 0) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
-        if (t) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(t->ncols + 1)); /* all NULL */
+        int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
+        if (sl->n) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(width + 1)); /* all NULL */
         vec_push(&groups, ng);
     }
     Collector c;
@@ -356,23 +355,30 @@ static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
     return true;
 }
 
-static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err);
+static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, DbError *err);
 
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err) {
-    Table *t = NULL, *tmp = NULL;
-    if (s->from && s->from_func) {
-        EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
-        t = tmp = table_function(s, &ctx);
-        if (!t) return false;
-    } else if (s->from) {
-        t = catalog_find(&db->catalog, s->from);
-        if (!t && ascii_casecmp_n(s->from, strlen(s->from), "minidb_methods", 14) == 0) {
-            t = tmp = methods_table();
-        }
-        if (!t) return db_error(err, "no_such_table", s->from_off, "no such table: %s", s->from);
+    EvalCtx ctx = {.arena = &db->stmt_arena, .err = err};
+    SourceList sl;
+    if (!build_sources(db, s, &sl, &ctx)) return false;
+    return select_on(db, s, &sl, sink, err);
+}
+
+/* Appends one result column per column of source k (* or t.*). */
+static void expand_source(Arena *a, const SourceList *sl, int k, bool all, uint32_t off, void *vcols) {
+    VEC(ResultCol) *cols = vcols;
+    const Source *src = &sl->src[k];
+    for (int c = 0; c < src->t->ncols; c++) {
+        if (!all && src->hidden && src->hidden[c]) continue;
+        ResultCol x = {0};
+        x.e = arena_alloc(a, sizeof(Expr));
+        x.e->kind = EX_COLUMN;
+        x.e->off = off;
+        x.e->name = src->t->cols[c].name;
+        x.e->table = src->name;
+        x.text = src->t->cols[c].name;
+        vec_push(cols, x);
     }
-    if (tmp) vec_push(&db->temps, tmp);
-    return select_on(db, s, t, sink, err);
 }
 
 static bool out_sink_begin(RowSink *k, int ncols, const char *const *names) {
@@ -392,7 +398,7 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     return true;
 }
 
-static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) {
+static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, DbError *err) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = {.arena = a, .err = err};
     /* expand * into one expression per column */
@@ -403,18 +409,20 @@ static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) 
             vec_push(&cols, rc);
             continue;
         }
-        if (!t) {
+        if (sl->n == 0) {
             vec_free(&cols);
             return db_error(err, "syntax_error", rc.e->off, "no tables specified");
         }
-        for (int c = 0; c < t->ncols; c++) {
-            ResultCol x = {0};
-            x.e = arena_alloc(a, sizeof(Expr));
-            x.e->kind = EX_COLUMN;
-            x.e->off = rc.e->off;
-            x.e->name = t->cols[c].name;
-            x.text = t->cols[c].name;
-            vec_push(&cols, x);
+        bool found = false;
+        for (int k = 0; k < sl->n; k++) {
+            const char *q = rc.e->table;
+            if (q && ascii_casecmp_n(q, strlen(q), sl->src[k].name, strlen(sl->src[k].name))) continue;
+            expand_source(a, sl, k, q != NULL, rc.e->off, &cols);
+            found = true;
+        }
+        if (!found) {
+            vec_free(&cols);
+            return db_error(err, "no_such_table", rc.e->off, "no such table: %s", rc.e->table);
         }
     }
     int ncols = (int)cols.len;
@@ -423,9 +431,9 @@ static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) 
     vec_free(&cols);
 
     for (int i = 0; i < ncols; i++) {
-        if (!bind_expr(rcs[i].e, t, err)) return false;
+        if (!bind_expr(rcs[i].e, sl, err)) return false;
     }
-    BindScope where_scope = {t, rcs, ncols};
+    BindScope where_scope = {sl, rcs, ncols};
     if (!bind_scoped(s->where, &where_scope, err)) return false;
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
@@ -434,25 +442,23 @@ static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) 
 
     const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     Value *row = arena_alloc(a, sizeof(Value) * (size_t)(ncols + 1));
-    for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i], t);
+    for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i]);
     if (!sink->begin(sink, ncols, names)) return false;
 
-    size_t nsrc = t ? t->rows.len : 1;
     bool grouped = s->ngroup > 0 || s->having;
     for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
     for (int i = 0; i < s->norder && !grouped; i++) grouped = has_aggregate(s->order[i].e);
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
-        if (!resolve_order(s, t, rcs, ncols, ref, err)) return false;
-        if (grouped) return select_grouped(s, t, rcs, ncols, ref, &ctx, limit, offset, sink);
-        return select_buffered(s, t, rcs, ncols, ref, &ctx, limit, offset, sink);
+        if (!resolve_order(s, sl, rcs, ncols, ref, err)) return false;
+        if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
+        return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
     }
     int64_t produced = 0;
-    for (size_t r = 0; r < nsrc && limit != 0; r++) {
-        if (t) {
-            ctx.row = t->rows.items[r]->vals;
-            ctx.rowid = t->rows.items[r]->rowid;
-        }
+    Scan sc;
+    scan_init(&sc, sl, s->from, &ctx);
+    bool ok = true;
+    while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where) {
             Value w;
             if (!eval_expr(&ctx, s->where, &w)) return false;
@@ -469,5 +475,5 @@ static bool select_on(Db *db, Select *s, Table *t, RowSink *sink, DbError *err) 
         produced++;
         if (limit > 0 && produced >= limit) break;
     }
-    return true;
+    return ok;
 }

@@ -1,21 +1,26 @@
 # Progress
-Updated: 2026-12-18 18:52 CET
+Updated: 2026-12-18 18:57 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 50/307 | stage5 156/432 | stage6 63/288 | full run 1674/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 173/307 | stage5 156/432 | stage6 63/288 | full run 1797/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 4: a source list in select.c/bind.c (table aliases, t.col, t.*,
-joins); EvalCtx needs one row per source. Stages 1–3 are done, so later sessions
+Stage 4 next part: subqueries (scalar, IN (SELECT), EXISTS, in FROM,
+correlated) via run_select + RowSink; then UNION/INTERSECT/EXCEPT,
+VALUES, WITH [RECURSIVE]. Stages 1–3 are done, so later sessions
 without a named focus may rotate (build → speed → …); this session (build)
 started 2026-12-18 17:51.
 
 ## Done (latest 10, newest first)
+- Stage 4 joins: FROM list (FromItem: alias, INNER/LEFT/CROSS/comma,
+  ON, USING), t.col, t.*, self-joins, ambiguous_column with hint. Joins
+  build a "wide row" (each source's values + rowid) so eval/group/sort
+  code is unchanged; one table still reads rows in place (src/scan.c).
 - INSERT … SELECT via RowSink (select.c streams result rows to a sink:
   output, or the insert buffer). Temporary tables (read_vectors,
   minidb_methods) live in db->temps until the statement ends.
@@ -55,8 +60,7 @@ started 2026-12-18 17:51.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 4: source list in select.c → table aliases, joins (INNER/LEFT/
-   CROSS/USING/comma), subqueries (scalar, IN, EXISTS, FROM, correlated),
+1. Stage 4: subqueries (scalar, IN, EXISTS, FROM, correlated),
    UNION/INTERSECT/EXCEPT, VALUES, WITH [RECURSIVE].
 2. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
    ALTER TABLE, statement atomicity.

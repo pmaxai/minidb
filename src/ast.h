@@ -73,17 +73,31 @@ typedef struct OrderTerm {
     int nulls;             /* 0 default, 1 NULLS FIRST, 2 NULLS LAST */
 } OrderTerm;
 
+typedef enum { JOIN_INNER = 0, JOIN_LEFT, JOIN_CROSS } JoinKind;
+
+/* One table in FROM, and how it joins to the items before it. */
+typedef struct FromItem {
+    const char *name;      /* table or table-function name */
+    uint32_t off;
+    const char *alias;     /* NULL if none */
+    bool is_func;          /* name(args): a table-valued function */
+    Expr **args;
+    int nargs;
+    JoinKind join;         /* first item: JOIN_INNER */
+    Expr *on;              /* ON condition or NULL */
+    const char **using_cols; /* JOIN … USING (cols) */
+    uint32_t *using_offs;
+    int nusing;
+} FromItem;
+
 typedef struct Select {
     ResultCol *cols;
     int ncols;
     bool distinct;
     OrderTerm *order;
     int norder;
-    const char *from;      /* table name or NULL */
-    uint32_t from_off;
-    bool from_func;        /* FROM name(args): a table-valued function */
-    Expr **from_args;
-    int nfrom_args;
+    FromItem *from;        /* FROM list (joins in order), nfrom == 0: none */
+    int nfrom;
     Expr *where;
     Expr **group;
     int ngroup;

@@ -258,6 +258,12 @@ static Expr *parse_primary(Parser *p) {
         e = new_expr(p, EX_COLUMN, t.off);
         e->name = tok_name(p, &t);
         if (accept_op(p, ".")) {
+            if (tok_is_op(&p->tok, "*")) { /* t.* (only valid as a result column) */
+                e->kind = EX_STAR;
+                e->table = e->name;
+                advance(p);
+                return e;
+            }
             if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) {
                 return syntax_error(p, "a column name");
             }

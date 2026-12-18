@@ -25,8 +25,9 @@ stdin → reader → lexer → parser (AST) → planner* → executor → output
 | `vector` | JSON ↔ vector, scalar f64 reference distances |
 | `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
 | `exec` | owns `Db`; runs statements (CREATE/DROP TABLE, INSERT) and dispatches the rest; `exec_int.h` is the executor-internal header |
-| `bind` | name binding: column refs → column index, rowid names, result aliases in WHERE/GROUP BY/HAVING |
-| `select` | SELECT pipeline: scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
+| `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
+| `scan` | FROM list: opens sources (tables, table functions, system tables), USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS) |
+| `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
