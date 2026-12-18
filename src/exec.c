@@ -47,6 +47,10 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
     }
     Table *t = catalog_create(&db->catalog, c->name);
     for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
+    if (!table_set_constraints(t, c, err)) {
+        catalog_drop(&db->catalog, c->name);
+        return false;
+    }
     out_changes(out, 0);
     return true;
 }
@@ -142,6 +146,35 @@ static bool insert_values(InsertBuf *b, DbError *err) {
     return true;
 }
 
+static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src,
+                          DbError *err);
+
+/* DEFAULT values for the columns the INSERT leaves out, then the
+ * constraint checks; stores the rows only if all pass. */
+static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
+    Table *t = b->t;
+    SourceList sl;
+    Source src;
+    Cons cs;
+    if (!single_source(db, t->name, b->off, &sl, &src, err)) return false;
+    if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
+    for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) {
+        if (given[c] || !cs.defaults[c]) continue;
+        for (size_t r = 0; r < b->rows.len; r++) {
+            Value v;
+            if (!cons_default(&cs, c, &v)) return false;
+            if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
+        }
+    }
+    int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (b->rows.len + 1));
+    if (!cons_check(&cs, b->rows.items, rowids, b->rows.len, NULL, true, false, b->off, err)) return false;
+    for (size_t r = 0; r < b->rows.len; r++) table_insert_rowid(t, b->rows.items[r], rowids[r]);
+    out_changes(out, (long long)b->rows.len);
+    return true;
+}
+
 static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
@@ -172,8 +205,8 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         ok = insert_values(&b, err);
     }
     if (ok) {
-        for (size_t r = 0; r < b.rows.len; r++) table_insert(t, b.rows.items[r]);
-        out_changes(out, (long long)b.rows.len);
+        b.off = st->off;
+        ok = insert_store(db, &b, out, err);
     }
     vec_free(&b.rows);
     return ok;
@@ -238,15 +271,17 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     return true;
 }
 
-static bool exec_update(Db *db, Update *u, Output *out, DbError *err) {
+static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
     Source src;
     if (!single_source(db, u->table, u->table_off, &sl, &src, err)) return false;
     Table *t = src.t;
     int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
+    bool rowid_set = false;
     for (int i = 0; i < u->n; i++) {
         target[i] = table_find_column(t, u->cols[i]);
+        if (target[i] >= 0 && target[i] == t->ipk) rowid_set = true;
         if (target[i] < 0) {
             db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
             column_list_hint(err, t);
@@ -280,18 +315,28 @@ static bool exec_update(Db *db, Update *u, Output *out, DbError *err) {
         }
         vals[j++] = nv;
     }
-    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
+    int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
     j = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
-        if (!sel[r]) continue;
-        fresh[j] = row_new(t, vals[j], t->rows.items[r]->rowid);
-        j++;
+        if (sel[r]) rowids[j++] = t->rows.items[r]->rowid;
     }
+    Cons cs;
+    if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    if (!cons_check(&cs, vals, rowids, n, sel, false, rowid_set, stmt_off, err)) return false;
+    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
+    for (j = 0; j < n; j++) fresh[j] = row_new(t, vals[j], rowids[j]);
     j = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         if (!sel[r]) continue;
         free(t->rows.items[r]);
         t->rows.items[r] = fresh[j++];
+    }
+    if (rowid_set) {
+        int64_t max_rowid = 0;
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (t->rows.items[r]->rowid > max_rowid) max_rowid = t->rows.items[r]->rowid;
+        }
+        t->last_rowid = max_rowid;
     }
     out_changes(out, (long long)n);
     return true;
@@ -307,7 +352,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
         case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
-        case ST_UPDATE: ok = exec_update(db, st->update, out, &err); break;
+        case ST_UPDATE: ok = exec_update(db, st->update, st->off, out, &err); break;
         case ST_DELETE: ok = exec_delete(db, st->del, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;

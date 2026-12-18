@@ -383,8 +383,8 @@ static Select *parse_compound(Parser *p, Select *s) {
     return s;
 }
 
-/* Skips column or table constraints up to the next ',' or ')' at depth 0.
- * (Constraints are parsed properly in stage 5.) */
+/* Skips tokens up to the next ',' or ')' at depth 0 (FOREIGN KEY,
+ * REFERENCES, GENERATED: accepted but not enforced). */
 static void skip_constraints(Parser *p) {
     int depth = 0;
     while (p->tok.kind != TK_EOF) {
@@ -392,6 +392,154 @@ static void skip_constraints(Parser *p) {
         if (tok_is_op(&p->tok, "(")) depth++;
         if (tok_is_op(&p->tok, ")")) depth--;
         advance(p);
+    }
+}
+
+/* Source text from offset start to the end of the last consumed token. */
+static const char *span_text(Parser *p, uint32_t start) {
+    uint32_t end = p->prev.off + p->prev.n;
+    return arena_strndup(p->a, p->lx.src + start, end > start ? end - start : 0);
+}
+
+/* [ON CONFLICT action]: accepted, the default ABORT is always used. */
+static void skip_conflict_clause(Parser *p) {
+    if (accept_kw(p, "ON")) {
+        if (accept_kw(p, "CONFLICT")) advance(p);
+        else syntax_error(p, "CONFLICT");
+    }
+}
+
+/* CHECK already consumed: "(expr)" → source text of expr. */
+static const char *parse_check(Parser *p) {
+    if (!expect_op(p, "(")) return NULL;
+    uint32_t start = p->tok.off;
+    if (!parse_expr(p, 0)) return NULL;
+    const char *text = span_text(p, start);
+    return expect_op(p, ")") ? text : NULL;
+}
+
+/* DEFAULT already consumed: a literal, a signed number, a name or "(expr)". */
+static const char *parse_default(Parser *p) {
+    uint32_t start = p->tok.off;
+    if (accept_op(p, "(")) {
+        if (!parse_expr(p, 0) || !expect_op(p, ")")) return NULL;
+        return span_text(p, start);
+    }
+    if (!accept_op(p, "-")) accept_op(p, "+");
+    if (p->tok.kind == TK_EOF || tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")")) {
+        return syntax_error(p, "a default value");
+    }
+    advance(p);
+    return span_text(p, start);
+}
+
+/* "(a [COLLATE x] [ASC|DESC], …)" of a table PRIMARY KEY / UNIQUE. */
+static bool parse_key_columns(Parser *p, KeyDef *k) {
+    if (!expect_op(p, "(")) return false;
+    VEC(const char *) names = {0};
+    VEC(uint32_t) offs = {0};
+    for (;;) {
+        const char *n;
+        uint32_t off;
+        if (!parse_name(p, &n, &off, "a column name")) break;
+        if (accept_kw(p, "COLLATE")) advance(p);
+        if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+        vec_push(&names, n);
+        vec_push(&offs, off);
+        if (!accept_op(p, ",")) break;
+    }
+    if (!failed(p)) expect_op(p, ")");
+    k->n = (int)names.len;
+    k->cols = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
+    k->offs = arena_alloc(p->a, sizeof(uint32_t) * (names.len + 1));
+    if (names.len) {
+        memcpy(k->cols, names.items, sizeof(char *) * names.len);
+        memcpy(k->offs, offs.items, sizeof(uint32_t) * names.len);
+    }
+    vec_free(&names);
+    vec_free(&offs);
+    return !failed(p);
+}
+
+typedef VEC(KeyDef) KeyVec;
+typedef VEC(const char *) TextVec;
+
+static KeyDef single_key(Parser *p, const ColumnDef *cd, bool primary) {
+    KeyDef k = {.n = 1, .primary = primary};
+    k.cols = arena_alloc(p->a, sizeof(char *));
+    k.offs = arena_alloc(p->a, sizeof(uint32_t));
+    k.cols[0] = cd->name;
+    k.offs[0] = cd->off;
+    return k;
+}
+
+/* Column constraints after the type, up to ',' or ')'. */
+static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, TextVec *checks) {
+    while (!failed(p)) {
+        if (accept_kw(p, "CONSTRAINT")) {
+            const char *n;
+            uint32_t off;
+            if (!parse_name(p, &n, &off, "a constraint name")) return;
+        } else if (accept_kw(p, "PRIMARY")) {
+            if (!accept_kw(p, "KEY")) {
+                syntax_error(p, "KEY");
+                return;
+            }
+            if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+            skip_conflict_clause(p);
+            accept_kw(p, "AUTOINCREMENT");
+            vec_push(keys, single_key(p, cd, true));
+        } else if (accept_kw(p, "NOT")) {
+            if (!accept_kw(p, "NULL")) {
+                syntax_error(p, "NULL");
+                return;
+            }
+            skip_conflict_clause(p);
+            cd->not_null = true;
+        } else if (accept_kw(p, "NULL")) {
+            skip_conflict_clause(p);
+        } else if (accept_kw(p, "UNIQUE")) {
+            skip_conflict_clause(p);
+            vec_push(keys, single_key(p, cd, false));
+        } else if (accept_kw(p, "CHECK")) {
+            const char *c = parse_check(p);
+            if (c) vec_push(checks, c);
+        } else if (accept_kw(p, "DEFAULT")) {
+            cd->default_sql = parse_default(p);
+        } else if (accept_kw(p, "COLLATE")) {
+            advance(p);
+        } else if (tok_is_kw(&p->tok, "REFERENCES") || tok_is_kw(&p->tok, "GENERATED") ||
+                   tok_is_kw(&p->tok, "AS")) {
+            skip_constraints(p);
+        } else {
+            return;
+        }
+    }
+}
+
+static void parse_table_constraint(Parser *p, KeyVec *keys, TextVec *checks) {
+    if (accept_kw(p, "CONSTRAINT")) {
+        const char *n;
+        uint32_t off;
+        if (!parse_name(p, &n, &off, "a constraint name")) return;
+    }
+    KeyDef k = {0};
+    if (accept_kw(p, "PRIMARY")) {
+        if (!accept_kw(p, "KEY")) {
+            syntax_error(p, "KEY");
+            return;
+        }
+        k.primary = true;
+        if (parse_key_columns(p, &k)) vec_push(keys, k);
+        skip_conflict_clause(p);
+    } else if (accept_kw(p, "UNIQUE")) {
+        if (parse_key_columns(p, &k)) vec_push(keys, k);
+        skip_conflict_clause(p);
+    } else if (accept_kw(p, "CHECK")) {
+        const char *c = parse_check(p);
+        if (c) vec_push(checks, c);
+    } else {
+        skip_constraints(p); /* FOREIGN KEY … */
     }
 }
 
@@ -409,29 +557,36 @@ static CreateTable *parse_create_table(Parser *p) {
     if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
     if (!expect_op(p, "(")) return NULL;
     VEC(ColumnDef) cols = {0};
+    KeyVec keys = {0};
+    TextVec checks = {0};
     for (;;) {
         if (is_table_constraint(&p->tok)) {
-            skip_constraints(p);
+            parse_table_constraint(p, &keys, &checks);
         } else {
             ColumnDef cd = {0};
-            uint32_t off;
-            if (!parse_name(p, &cd.name, &off, "a column name")) break;
+            if (!parse_name(p, &cd.name, &cd.off, "a column name")) break;
             cd.type = parse_type_name(p);
-            skip_constraints(p);
+            parse_column_constraints(p, &cd, &keys, &checks);
             vec_push(&cols, cd);
         }
-        if (!accept_op(p, ",")) break;
+        if (failed(p) || !accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
-    if (failed(p)) {
-        vec_free(&cols);
-        return NULL;
+    if (!failed(p)) {
+        c->ncols = (int)cols.len;
+        c->cols = arena_alloc(p->a, sizeof(ColumnDef) * (cols.len + 1));
+        if (cols.len) memcpy(c->cols, cols.items, sizeof(ColumnDef) * cols.len);
+        c->nkeys = (int)keys.len;
+        c->keys = arena_alloc(p->a, sizeof(KeyDef) * (keys.len + 1));
+        if (keys.len) memcpy(c->keys, keys.items, sizeof(KeyDef) * keys.len);
+        c->nchecks = (int)checks.len;
+        c->checks = arena_alloc(p->a, sizeof(char *) * (checks.len + 1));
+        if (checks.len) memcpy(c->checks, checks.items, sizeof(char *) * checks.len);
     }
-    c->ncols = (int)cols.len;
-    c->cols = arena_alloc(p->a, sizeof(ColumnDef) * (cols.len + 1));
-    if (cols.len) memcpy(c->cols, cols.items, sizeof(ColumnDef) * cols.len);
     vec_free(&cols);
-    return c;
+    vec_free(&keys);
+    vec_free(&checks);
+    return failed(p) ? NULL : c;
 }
 
 static DropTable *parse_drop_table(Parser *p) {
@@ -521,10 +676,9 @@ static Insert *parse_insert(Parser *p) {
         vec_free(&offs);
         if (failed(p)) return NULL;
     }
-    if (tok_is_kw(&p->tok, "SELECT")) {
+    if (tok_is_kw(&p->tok, "SELECT") || tok_is_kw(&p->tok, "WITH")) {
         ins->select_off = p->tok.off;
-        advance(p);
-        ins->select = parse_select(p);
+        ins->select = parse_query(p);
         return ins->select ? ins : NULL;
     }
     if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES or SELECT");
@@ -588,6 +742,17 @@ static VecIndexDef *parse_vector_index(Parser *p) {
         if (depth) return syntax_error(p, "')'");
     }
     return d;
+}
+
+Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err) {
+    Parser p = {0};
+    p.a = a;
+    p.err = err;
+    lexer_init(&p.lx, src, len);
+    advance(&p);
+    Expr *e = parse_expr(&p, 0);
+    if (e && p.tok.kind != TK_EOF) return syntax_error(&p, "end of expression");
+    return e;
 }
 
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {

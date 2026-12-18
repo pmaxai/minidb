@@ -31,6 +31,28 @@ struct Db {
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
 };
 
+/* ---- constraint.c ---- */
+/* Constraint expressions of one table, parsed and bound for one statement
+ * (they live in the statement arena). */
+typedef struct Cons {
+    Table *t;
+    Expr **defaults;  /* per column, NULL = no DEFAULT */
+    Expr **checks;    /* t->nchecks */
+    EvalCtx ctx;
+} Cons;
+
+struct SourceList;
+bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
+bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
+/* The DEFAULT value of column col (NULL if none), before affinity. */
+bool cons_default(Cons *cs, int col, Value *out);
+/* Checks n new rows (vals[i], rowids[i]) before any is stored. INSERT:
+ * assign = true sets rowids (INTEGER PRIMARY KEY value or next free).
+ * UPDATE: rowids hold the old rowids, replaced marks the rows being
+ * rewritten, rowid_set = the INTEGER PRIMARY KEY column is assigned. */
+bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, const bool *replaced, bool assign,
+                bool rowid_set, uint32_t off, DbError *err);
+
 /* ---- bind.c ---- */
 /* One table of a FROM list. With one source, an EX_COLUMN binds to the
  * table's column index (rowid: col -1, read from ctx->rowid). With several,

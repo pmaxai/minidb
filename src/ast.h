@@ -145,8 +145,19 @@ typedef struct Select {
 
 typedef struct ColumnDef {
     const char *name;
+    uint32_t off;
     const char *type;      /* declared type text, "" if none */
+    bool not_null;
+    const char *default_sql; /* DEFAULT expression source text, NULL = none */
 } ColumnDef;
+
+/* PRIMARY KEY or UNIQUE over named columns (column or table constraint). */
+typedef struct KeyDef {
+    const char **cols;
+    uint32_t *offs;
+    int n;
+    bool primary;
+} KeyDef;
 
 typedef struct CreateTable {
     const char *name;
@@ -154,6 +165,10 @@ typedef struct CreateTable {
     bool if_not_exists;
     ColumnDef *cols;
     int ncols;
+    KeyDef *keys;
+    int nkeys;
+    const char **checks;   /* CHECK expression source texts */
+    int nchecks;
 } CreateTable;
 
 typedef struct DropTable {

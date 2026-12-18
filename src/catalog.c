@@ -10,8 +10,13 @@ void table_free(Table *t) {
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);
+        free(t->cols[i].default_sql);
     }
     free(t->cols);
+    for (size_t i = 0; i < t->keys.len; i++) free(t->keys.items[i].cols);
+    vec_free(&t->keys);
+    for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
+    free(t->checks);
     free(t->name);
     free(t);
 }
@@ -19,6 +24,7 @@ void table_free(Table *t) {
 Table *table_new(const char *name) {
     Table *t = xcalloc(1, sizeof(Table));
     t->name = xstrndup(name, strlen(name));
+    t->ipk = -1;
     return t;
 }
 
@@ -63,6 +69,8 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     c->decl_type = xstrndup(decl_type, strlen(decl_type));
     c->aff = affinity_of_type(decl_type);
     c->vec_dims = 0;
+    c->not_null = false;
+    c->default_sql = NULL;
     if (ascii_casecmp_n(decl_type, strlen(decl_type) < 6 ? strlen(decl_type) : 6, "VECTOR", 6) == 0) {
         const char *p = strchr(decl_type, '(');
         c->vec_dims = p ? atoi(p + 1) : 0;
@@ -100,9 +108,12 @@ Row *row_new(const Table *t, const Value *vals, int64_t rowid) {
 }
 
 void table_insert(Table *t, const Value *vals) {
-    Row *r = row_new(t, vals, t->last_rowid + 1);
-    t->last_rowid++;
-    vec_push(&t->rows, r);
+    table_insert_rowid(t, vals, t->last_rowid + 1);
+}
+
+void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
+    vec_push(&t->rows, row_new(t, vals, rowid));
+    if (rowid > t->last_rowid) t->last_rowid = rowid;
 }
 
 static bool contains_ci(const char *s, const char *sub) {

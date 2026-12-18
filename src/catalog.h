@@ -2,7 +2,8 @@
  *
  * Ownership: the Catalog owns its Tables (catalog_free / catalog_drop free
  * them). A Table owns its column names and its rows; each row is one
- * malloc'd block holding the Value array and all payload bytes. */
+ * malloc'd block holding the Value array and all payload bytes. Constraint
+ * texts and key column arrays are owned by the Table too. */
 #ifndef MINIDB_CATALOG_H
 #define MINIDB_CATALOG_H
 
@@ -25,7 +26,17 @@ typedef struct Column {
     char *decl_type;   /* as written, may be "" */
     Affinity aff;
     int vec_dims;      /* > 0 for VECTOR(n) columns */
+    bool not_null;
+    char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
 } Column;
+
+/* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of
+ * cols. (An INTEGER PRIMARY KEY is the rowid instead: Table.ipk.) */
+typedef struct TableKey {
+    int *cols;
+    int n;
+    bool primary;
+} TableKey;
 
 typedef struct Row {
     int64_t rowid;
@@ -37,7 +48,11 @@ typedef struct Table {
     int ncols;
     Column *cols;
     VEC(Row *) rows;
-    int64_t last_rowid;
+    int64_t last_rowid; /* largest rowid in use (next = +1) */
+    int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
+    VEC(TableKey) keys;
+    char **checks;      /* CHECK expression texts */
+    int nchecks;
 } Table;
 
 typedef struct Catalog {
@@ -59,6 +74,8 @@ void table_add_column(Table *t, const char *name, const char *decl_type);
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
+/* Same with a given rowid (unique: checked by the caller). */
+void table_insert_rowid(Table *t, const Value *vals, int64_t rowid);
 
 Affinity affinity_of_type(const char *decl_type);
 /* Converts v as storing it in a column of affinity aff would. */

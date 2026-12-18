@@ -1,23 +1,28 @@
 # Progress
-Updated: 2026-12-18 19:19 CET
+Updated: 2026-12-18 19:55 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 273/432 | stage6 66/288 | full run 2051/2432 | checking build: no errors
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 349/432 | stage6 68/288 | full run 2129/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 5 (lowest stage below 95%): constraints (NOT NULL, UNIQUE,
-PRIMARY KEY, DEFAULT, CHECK; parse them instead of skip_constraints in
-parser.c), INTEGER PRIMARY KEY, INSERT OR IGNORE/REPLACE, CREATE INDEX,
-ALTER TABLE. Check which test files fail most first. Stages 1–3 are done, so later sessions
-without a named focus may rotate (build → speed → …); this session (build)
-started 2026-12-18 17:51.
+Stage 5 (80.8%): INSERT OR IGNORE/REPLACE (changes_01..03), then CREATE
+[UNIQUE] INDEX / DROP INDEX for plain indexes (indexes_01/02), then ALTER
+TABLE ADD COLUMN / RENAME TO (alter.test).
 
 ## Done (latest 10, newest first)
+- Stage 5 constraints (src/constraint.c): column/table PRIMARY KEY,
+  UNIQUE, NOT NULL, DEFAULT, CHECK parsed (texts of DEFAULT/CHECK stored
+  in the Table, re-parsed and bound once per statement); INTEGER PRIMARY
+  KEY = rowid alias (Table.ipk; NULL → largest+1; non-integer →
+  datatype_mismatch). INSERT/UPDATE check all new rows before storing.
+  Uniqueness = linear scan (skipped when the rowid is above every rowid
+  so far and there are no other keys). INSERT … WITH … SELECT parses.
+  200k-row INSERT…SELECT into an IPK table: 0.55 s.
 - Stage 5: UPDATE … SET … [WHERE] and DELETE FROM … [WHERE] (exec.c):
   all new values computed from the old rows, new row blocks built, then
   swapped (a failure changes nothing); DELETE resets last_rowid to the
@@ -56,8 +61,11 @@ started 2026-12-18 17:51.
   (statements) with parse_int.h; results identical (1654/2432).
 
 ## Next (at most 10)
-1. Stage 5: UPDATE/DELETE, constraints, INTEGER PRIMARY KEY, CREATE INDEX,
-   ALTER TABLE, statement atomicity.
+1. Stage 5: INSERT OR IGNORE/REPLACE, CREATE [UNIQUE] INDEX, ALTER TABLE.
+1b. UNIQUE keys use a linear scan per new row (O(n²) bulk loads into
+   tables with UNIQUE columns): a persistent hash index per key, shared
+   with CREATE UNIQUE INDEX, would fix it; also rowid lookups for
+   WHERE id = ….
 2. Speed groundwork: ORDER BY … LIMIT k with a top-k heap; first
    `tests/bench.py` run into perf/results.csv.
 3. round(): SQLite decides ties on decimal digits; ours on binary (TODO in

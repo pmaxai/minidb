@@ -17,4 +17,7 @@
  * text holds no statement at all (only spaces/comments). */
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err);
 
+/* Parses one whole expression (stored DEFAULT and CHECK texts). */
+Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err);
+
 #endif
