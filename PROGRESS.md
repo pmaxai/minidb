@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:03 CET
+Updated: 2026-12-18 20:06 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -10,15 +10,17 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 6 (40.6%): the file. Transactions work in memory (txn.c); what is
-missing is persistence (persistence_*, many_pages, crash_*, the reopen
-parts of transactions.test). Write the file-format design in
-docs/ARCHITECTURE.md first (pages, meta pages, commit with fsync, how
-in-memory tables map to pages, what a commit writes: only changed
-tables/pages), then build it. Transactions already know which tables
-changed (Table.txn_new); autocommit statements need a dirty flag too.
+Stage 6 (40.6%): the file, following docs/STORAGE.md. Done: design and
+src/pager.c (meta pages, COW commit with two fdatasyncs, free pages found
+by marking at load, unit test unittests/test_pager.c). Next: src/btree.c
+(row tree: COW insert/delete by rowid, bulk build from sorted rows, full
+scan), then src/store.c (serialize schema/rows, load all tables at open,
+commit change sets after each autocommit statement and at COMMIT), then
+wire db_open(PATH)/db_close.
 
 ## Done (latest 10, newest first)
+- Stage 6 storage design (docs/STORAGE.md) and the pager (src/pager.c):
+  4096-byte pages, two FNV-checksummed meta pages, newest valid wins.
 - Stage 6 BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION], COMMIT/END,
   ROLLBACK in memory (src/txn.c): catalog map saved at BEGIN; a table is
   copied before its first change (rows shared via Row.refs, schema deep
