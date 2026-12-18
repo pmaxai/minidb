@@ -18,8 +18,9 @@ static const MethodInfo methods[] = {
     {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register; default when the processor has them"},
-    {"embed", "bert_f32", "transformer models in f32, big matrix products split over 2 threads"},
+    {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
+    {"embed", "bert_f32_erff", "like bert_f32, but GELU with the C library's erff"},
 };
 #define NMETHODS (sizeof methods / sizeof *methods)
 

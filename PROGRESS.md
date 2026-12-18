@@ -22,9 +22,12 @@ open_query 0.023 s | open_embed 0.089 s | load_rows 0.216 s | pk_lookup
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (just done: embed rows of one INSERT on both cores; next: fast GELU erf).
+none (just done: embed rows of one INSERT on both cores + fast GELU speed step).
 
 ## Done (latest 10, newest first)
+- Speed step: fast AVX2 GELU (erf by Abramowitz–Stegun 7.1.26 with a
+  polynomial exp; max |diff| 1.2e-7 vs erff); 100 texts 3.24 → 2.80 s
+  (medians of 3); old one kept as MINIDB_EMBED=bert_f32_erff.
 - embed batch: before the generated-column loop of INSERT/UPDATE, the
   embed() calls (constant model) of all rows are tokenized and run one
   text per thread (bert_embed_many; cons_embed_prefetch → embed_prefetch,
@@ -59,15 +62,13 @@ none (just done: embed rows of one INSERT on both cores; next: fast GELU erf).
   0.014 s. unittests/sql/rowid_lookup.sql.
 - NATURAL [LEFT] JOIN (USING all common columns; NATURAL no longer read
   as an alias). unittests/sql/natural_join.sql.
-- Stage 9 name hints: unknown table/column/function → "did you mean 'x'?"
-  (≤ 2 edits) + valid names (tables incl. CTEs and system tables, join
-  columns deduplicated). unittests/sql/name_hints.sql.
 
 ## Next (at most 10)
 0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its
    limit is 5 × MEASURE_LIMIT = 300 s (bench.py d_part), not 60 s. Rows
-   of one INSERT now run on both cores; next fast erf/exp (17% of
-   instructions), then int8 weights with AVX-512 VNNI.
+   of one INSERT now run on both cores, GELU is vectorized; next a
+   vectorized softmax exp in attention, f32 layernorm, then int8
+   weights with AVX-512 VNNI.
 1. Lookups: UPDATE/DELETE (match_rows) do not use rowid/column indexes yet; IN
    (list) lookups. INSERT OR REPLACE
    and explicit smaller rowids leave rows out of rowid order, so scans

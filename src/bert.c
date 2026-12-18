@@ -123,6 +123,7 @@ __attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int 
 #endif
 
 static bool use_avx2;
+static bool libm_gelu; /* MINIDB_EMBED=bert_f32_erff */
 
 /* c += p * v over n floats (attention: context += weight × value). */
 static void axpy_scalar(float *restrict c, const float *restrict v, float p, int n) {
@@ -149,6 +150,8 @@ static void axpy(float *restrict c, const float *restrict v, float p, int n) {
 }
 
 static void pick_dot(void) {
+    const char *env = getenv("MINIDB_EMBED");
+    libm_gelu = env && strcmp(env, "bert_f32_erff") == 0;
     dot = dot_scalar;
 #ifdef HAVE_X86
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
@@ -273,6 +276,65 @@ static void linear(const float *X, int T, int in, const float *W, const float *b
     pool_post(lin_run, &job);
     linear_range(X, T, in, W, b, out, 0, half, Y);
     pool_wait();
+}
+
+/* GELU (erf form): x/2 · (1 + erf(x/√2)). The AVX2 version uses erf ≈
+ * 1 − (a1·t + … + a5·t⁵)·e^(−z²), t = 1/(1 + p·z) (Abramowitz–Stegun
+ * 7.1.26, |error| ≤ 1.5e-7) with a Cephes-style polynomial e^x; erff
+ * itself was about a sixth of all instructions of a forward pass. */
+static void gelu_scalar(float *v, size_t n) {
+    for (size_t k = 0; k < n; k++) v[k] = 0.5f * v[k] * (1.0f + erff(v[k] * 0.70710678118654752f));
+}
+
+#ifdef HAVE_X86
+/* e^x for x ≤ 0 (clamped at −87). */
+__attribute__((target("avx2,fma"))) static inline __m256 exp_neg_avx2(__m256 x) {
+    x = _mm256_max_ps(x, _mm256_set1_ps(-87.0f));
+    __m256 fx = _mm256_floor_ps(_mm256_fmadd_ps(x, _mm256_set1_ps(1.44269504088896341f), _mm256_set1_ps(0.5f)));
+    x = _mm256_fnmadd_ps(fx, _mm256_set1_ps(0.693359375f), x);
+    x = _mm256_fnmadd_ps(fx, _mm256_set1_ps(-2.12194440e-4f), x);
+    __m256 y = _mm256_set1_ps(1.9875691500e-4f);
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.3981999507e-3f));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(8.3334519073e-3f));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(4.1665795894e-2f));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(1.6666665459e-1f));
+    y = _mm256_fmadd_ps(y, x, _mm256_set1_ps(5.0000001201e-1f));
+    y = _mm256_fmadd_ps(y, _mm256_mul_ps(x, x), _mm256_add_ps(x, _mm256_set1_ps(1.0f)));
+    __m256i e = _mm256_slli_epi32(_mm256_add_epi32(_mm256_cvtps_epi32(fx), _mm256_set1_epi32(127)), 23);
+    return _mm256_mul_ps(y, _mm256_castsi256_ps(e));
+}
+
+__attribute__((target("avx2,fma"))) static void gelu_avx2(float *v, size_t n) {
+    const __m256 sign = _mm256_set1_ps(-0.0f), one = _mm256_set1_ps(1.0f), half = _mm256_set1_ps(0.5f);
+    size_t k = 0;
+    for (; k + 8 <= n; k += 8) {
+        __m256 x = _mm256_loadu_ps(v + k);
+        __m256 z = _mm256_mul_ps(x, _mm256_set1_ps(0.70710678118654752f));
+        __m256 az = _mm256_andnot_ps(sign, z);
+        __m256 t = _mm256_div_ps(one, _mm256_fmadd_ps(az, _mm256_set1_ps(0.3275911f), one));
+        __m256 p = _mm256_set1_ps(1.061405429f);
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-1.453152027f));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(1.421413741f));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(-0.284496736f));
+        p = _mm256_fmadd_ps(p, t, _mm256_set1_ps(0.254829592f));
+        p = _mm256_mul_ps(p, t);
+        __m256 e = exp_neg_avx2(_mm256_xor_ps(_mm256_mul_ps(az, az), sign));
+        __m256 erf_abs = _mm256_fnmadd_ps(p, e, one);
+        __m256 erf = _mm256_or_ps(erf_abs, _mm256_and_ps(z, sign));
+        _mm256_storeu_ps(v + k, _mm256_mul_ps(_mm256_mul_ps(half, x), _mm256_add_ps(one, erf)));
+    }
+    gelu_scalar(v + k, n - k);
+}
+#endif
+
+static void gelu(float *v, size_t n) {
+#ifdef HAVE_X86
+    if (use_avx2 && !libm_gelu) {
+        gelu_avx2(v, n);
+        return;
+    }
+#endif
+    gelu_scalar(v, n);
 }
 
 static void layernorm(float *x, int n, const float *w, const float *b, float eps) {
@@ -424,10 +486,7 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
             layernorm(x, H, L->ln1w, L->ln1b, m->eps);
         }
         linear(X, T, H, L->iw, L->ib, I, inter);
-        for (size_t k = 0; k < (size_t)T * (size_t)I; k++) {
-            float v = inter[k];
-            inter[k] = 0.5f * v * (1.0f + erff(v * 0.70710678118654752f));
-        }
+        gelu(inter, (size_t)T * (size_t)I);
         linear(inter, T, I, L->o2w, L->o2b, H, Q);
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
