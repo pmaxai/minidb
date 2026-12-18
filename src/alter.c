@@ -95,6 +95,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
         row_unref(t->rows.items[r]);
         t->rows.items[r] = fresh;
     }
+    table_touch(t);
     out_changes(out, 0);
     return true;
 }

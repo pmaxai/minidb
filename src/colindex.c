@@ -1,0 +1,115 @@
+#include "colindex.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "util.h"
+
+/* Below this a scan is as fast as a lookup and needs no memory. */
+#define COLIDX_MIN_ROWS 64
+
+/* The index a lookup on col uses: the first key (PRIMARY KEY, UNIQUE,
+ * unique index) starting with col, else the first plain index. */
+static const TableKey *key_for(const Table *t, int col) {
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].n > 0 && t->keys.items[i].cols[0] == col) return &t->keys.items[i];
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        if (t->indexes.items[i].n > 0 && t->indexes.items[i].cols[0] == col) return &t->indexes.items[i];
+    }
+    return NULL;
+}
+
+bool colidx_covers(const Table *t, int col) {
+    return key_for(t, col) != NULL;
+}
+
+typedef struct {
+    const Row *r;
+    uint32_t pos;
+} SortItem;
+
+static const TableKey *sort_key; /* for cmp_item (qsort has no context) */
+
+/* Index order: all index columns, then rowid, as SQLite's index lookups
+ * return rows. */
+static int cmp_item(const void *a, const void *b) {
+    const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
+    for (int j = 0; j < sort_key->n; j++) {
+        int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
+        if (c) return c;
+    }
+    return (x->rowid > y->rowid) - (x->rowid < y->rowid);
+}
+
+static bool same_cols(const ColIndex *ci, const TableKey *k) {
+    return ci->nkey == k->n && memcmp(ci->key, k->cols, sizeof(int) * (size_t)k->n) == 0;
+}
+
+static void build(Table *t, ColIndex *ci, const TableKey *k) {
+    size_t n = t->rows.len;
+    SortItem *items = xmalloc(sizeof(SortItem) * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        items[i].r = t->rows.items[i];
+        items[i].pos = (uint32_t)i;
+    }
+    sort_key = k;
+    qsort(items, n, sizeof(SortItem), cmp_item);
+    free(ci->pos);
+    ci->pos = xmalloc(sizeof(uint32_t) * (n + 1));
+    for (size_t i = 0; i < n; i++) ci->pos[i] = items[i].pos;
+    free(items);
+    free(ci->key);
+    ci->key = xmalloc(sizeof(int) * (size_t)k->n);
+    memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);
+    ci->nkey = k->n;
+    ci->version = t->version;
+    ci->nrows = n;
+}
+
+/* The valid index of col, built now if it was wanted before at this
+ * version; NULL if a scan should be used this time. */
+static ColIndex *usable(Table *t, int col) {
+    if (t->rows.len < COLIDX_MIN_ROWS || t->rows.len > UINT32_MAX || col < 0 || col >= t->ncols) return NULL;
+    const TableKey *k = key_for(t, col);
+    if (!k) return NULL;
+    ColIndex *ci = NULL;
+    for (int i = 0; i < t->ncolidx && !ci; i++) {
+        if (t->colidx[i].col == col) ci = &t->colidx[i];
+    }
+    if (!ci) {
+        t->colidx = xrealloc(t->colidx, sizeof(ColIndex) * (size_t)(t->ncolidx + 1));
+        ci = &t->colidx[t->ncolidx++];
+        memset(ci, 0, sizeof *ci);
+        ci->col = col;
+    }
+    if (ci->pos && ci->version == t->version && ci->nrows == t->rows.len && same_cols(ci, k)) return ci;
+    if (!ci->wanted || ci->wanted_at != t->version) {
+        ci->wanted = true;
+        ci->wanted_at = t->version;
+        return NULL;
+    }
+    build(t, ci, k);
+    return ci;
+}
+
+/* First position whose value is >= key (or > key when after). */
+static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
+    size_t lo = 0, hi = ci->nrows;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        int c = value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
+        if (c < 0 || (after && c == 0)) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n) {
+    ColIndex *ci = usable(t, col);
+    if (!ci) return false;
+    size_t lo = bound(t, ci, key, false), hi = bound(t, ci, key, true);
+    *pos = ci->pos + lo;
+    *n = hi - lo;
+    return true;
+}

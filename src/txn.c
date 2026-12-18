@@ -5,6 +5,7 @@
 #include <string.h>
 
 Table *table_for_write(Db *db, Table *t) {
+    table_touch(t); /* a writer changes rows after this */
     if (!db->in_txn || t->txn_new) {
         t->dirty = true;
         return t;

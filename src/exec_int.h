@@ -170,6 +170,8 @@ typedef struct Scan {
     size_t next;      /* one source: next row index */
     size_t end;       /* one source: stop before this index (narrowed scans) */
     bool narrowed;
+    const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
+    size_t ix_n;
     bool started, done;
 } Scan;
 
@@ -178,7 +180,9 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
 bool scan_next(Scan *sc, bool *ok);
 /* One table and WHERE … rowid (or INTEGER PRIMARY KEY) = integer constant
  * [AND …]: limits the scan to that row by binary search when the rows are
- * in rowid order. WHERE is still applied to the row. */
+ * in rowid order. Else WHERE … indexed_column = constant [AND …]: limits
+ * it to the rows a column index (colindex.h) finds. WHERE is still applied
+ * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
 
 /* ---- select.c ---- */

@@ -210,6 +210,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
             t->rows.items[o++] = row;
         }
         t->rows.len = o;
+        table_touch(t);
         t->last_rowid = max_rowid;
     }
     /* changes = rows inserted, also new rows a later one replaced */
@@ -321,6 +322,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
         t->rows.items[o++] = row;
     }
     t->rows.len = o;
+    table_touch(t);
     t->last_rowid = max_rowid; /* SQLite: next rowid = largest + 1 */
     out_changes(out, (long long)n);
     return true;
@@ -431,6 +433,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         }
     }
     t->rows.len = o;
+    table_touch(t);
     n = cs.done_rows;
     if (rowid_set || deleted) {
         int64_t max_rowid = 0;

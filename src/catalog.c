@@ -12,6 +12,11 @@ void table_key_free(TableKey *k) {
 void table_free(Table *t) {
     for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
     vec_free(&t->rows);
+    for (int i = 0; i < t->ncolidx; i++) {
+        free(t->colidx[i].pos);
+        free(t->colidx[i].key);
+    }
+    free(t->colidx);
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);
@@ -174,6 +179,7 @@ void table_insert(Table *t, const Value *vals) {
 
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
     vec_push(&t->rows, row_new(t, vals, rowid));
+    table_touch(t);
     if (rowid > t->last_rowid) t->last_rowid = rowid;
 }
 

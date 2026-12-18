@@ -1,8 +1,10 @@
 /* FROM lists: building the sources and iterating over joined rows
  * (nested loops). See exec_int.h. */
+#include "colindex.h"
 #include "exec_int.h"
 #include "model.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -374,11 +376,65 @@ static bool rowid_term(const Expr *w, const Table *t, EvalCtx *ctx, int64_t *key
     return true;
 }
 
+static bool numeric_aff(int a) {
+    return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
+}
+
+/* An `indexed column = constant` term of an AND chain: the column, and the
+ * constant converted as SQLite's comparison affinity converts it, so rows
+ * match exactly when their stored value compares equal to *key. A term
+ * whose comparison would convert the column's values is not used. */
+static bool index_term(const Expr *w, const Table *t, EvalCtx *ctx, int *colno, Value *key) {
+    if (!w || w->kind != EX_BINARY) return false;
+    if (w->op == OP_AND) {
+        return index_term(w->a, t, ctx, colno, key) || index_term(w->b, t, ctx, colno, key);
+    }
+    if (w->op != OP_EQ) return false;
+    const Expr *col = w->a, *k = w->b;
+    if (col->kind != EX_COLUMN) {
+        col = w->b;
+        k = w->a;
+    }
+    if (col->kind != EX_COLUMN || col->depth != 0 || col->col < 0 || col->col == t->ipk || !k->konst ||
+        !colidx_covers(t, col->col)) {
+        return false;
+    }
+    int kaff = k->kind == EX_CAST ? k->cast_aff : -1; /* -1: no affinity */
+    if (numeric_aff(kaff) && !numeric_aff(col->aff)) return false;
+    Value v;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, k, &v);
+    ctx->err = saved;
+    if (!ok) return false; /* WHERE reports it */
+    if (numeric_aff(col->aff) && !numeric_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+    else if (col->aff == AFF_TEXT && kaff == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+    *colno = col->col;
+    *key = v;
+    return true;
+}
+
+static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
+    int col;
+    Value key;
+    const uint32_t *pos;
+    size_t n;
+    if (!index_term(where, t, sc->ctx, &col, &key) || !colidx_equal(t, col, key, &pos, &n)) return false;
+    sc->ix = pos;
+    sc->ix_n = n;
+    sc->narrowed = true;
+    return true;
+}
+
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n != 1) return;
-    const Table *t = sc->sl->src[0].t;
+    Table *t = sc->sl->src[0].t;
     int64_t key;
-    if (t->rows.len < 64 || !rowid_term(where, t, sc->ctx, &key)) return;
+    if (t->rows.len < 64) return;
+    if (!rowid_term(where, t, sc->ctx, &key)) {
+        narrow_by_index(sc, t, where);
+        return;
+    }
     size_t lo = 0, hi = t->rows.len;
     while (lo < hi) {
         size_t mid = (lo + hi) / 2;
@@ -408,11 +464,15 @@ bool scan_next(Scan *sc, bool *ok) {
     }
     if (sl->n == 1) {
         Table *t = sl->src[0].t;
-        if (sc->next >= t->rows.len || (sc->narrowed && sc->next >= sc->end)) {
+        size_t i = sc->next;
+        if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->next] : SIZE_MAX;
+        else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;
+        if (i >= t->rows.len) {
             sc->done = true;
             return false;
         }
-        const Row *r = t->rows.items[sc->next++];
+        sc->next++;
+        const Row *r = t->rows.items[i];
         sc->ctx->row = r->vals;
         sc->ctx->rowid = r->rowid;
         return true;

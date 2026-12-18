@@ -169,6 +169,7 @@ static bool load_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len)
     }
     if (!d.ok) return false;
     vec_push(&lc->t->rows, row_new(lc->t, lc->vals, rowid));
+    table_touch(lc->t);
     arena_reset(lc->a);
     return true;
 }
@@ -238,6 +239,7 @@ static void sort_by_rowid(Table *t) {
     for (size_t i = 1; i < t->rows.len; i++) {
         if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
             qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_row);
+            table_touch(t);
             return;
         }
     }

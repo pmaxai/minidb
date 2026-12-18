@@ -11,6 +11,7 @@
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
+| access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |
 | executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
@@ -18,6 +19,8 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Column indexes kept up to date on INSERT (sorted insert / B-tree in memory)
+  instead of a rebuild after every change; persist them in the file.
 - embed (BERT): AVX-512 matmul (the bench CPU has it), attention heads on
   the helper thread too, batching several texts of one INSERT, a fast erff/expf,
   int8 weights; skip the f32 copy of F32 weights (use the mmap directly).

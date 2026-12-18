@@ -51,11 +51,28 @@ typedef struct Row {
     Value vals[];      /* ncols values; payload bytes follow */
 } Row;
 
+/* Row positions of a table sorted by one column (value_compare, then
+ * rowid): the access path of CREATE INDEX / UNIQUE columns. A cache
+ * built from the rows (colindex.c); valid while Table.version and the row
+ * count are what it was built at. */
+typedef struct ColIndex {
+    int col;
+    int *key, nkey;          /* sorted by these columns (the index's), then rowid */
+    uint64_t version;        /* Table.version when built */
+    size_t nrows;
+    uint32_t *pos;           /* nrows positions into Table.rows; NULL = not built */
+    bool wanted;             /* a lookup wanted it at version wanted_at */
+    uint64_t wanted_at;
+} ColIndex;
+
 typedef struct Table {
     char *name;
     int ncols;
     Column *cols;
     VEC(Row *) rows;
+    uint64_t version;   /* bumped by every change of rows (table_touch) */
+    ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
+    int ncolidx;
     int64_t last_rowid; /* largest rowid in use (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
@@ -92,6 +109,11 @@ void table_add_column(Table *t, const char *name, const char *decl_type);
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
 static inline void row_unref(Row *r) {
     if (--r->refs == 0) free(r);
+}
+/* Every change of t->rows (added, removed, replaced or reordered rows, or
+ * changed columns) must call this: it invalidates the column indexes. */
+static inline void table_touch(Table *t) {
+    t->version++;
 }
 /* A copy of t (schema copied, rows shared) for a transaction. */
 Table *table_clone(const Table *t);

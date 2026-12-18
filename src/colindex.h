@@ -1,0 +1,31 @@
+/* Column indexes: equality lookups through CREATE INDEX and UNIQUE /
+ * PRIMARY KEY columns.
+ *
+ * A ColIndex (catalog.h) is a table's row positions sorted by one column,
+ * built from the rows when a lookup wants it and cached in the Table.
+ * table_touch invalidates it; it is rebuilt only when wanted twice
+ * without a change in between, so alternating writes and lookups stay at
+ * scan speed instead of paying a sort per lookup. Results never depend on
+ * it: callers still apply the whole WHERE to every row it yields.
+ *
+ * Ownership: the Table owns its ColIndex array (freed by table_free).
+ * Returned positions point into the cache and stay valid until the table
+ * changes. */
+#ifndef MINIDB_COLINDEX_H
+#define MINIDB_COLINDEX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "catalog.h"
+
+/* Whether col is the first column of an index or key of t. */
+bool colidx_covers(const Table *t, int col);
+
+/* Positions (into t->rows, in index order: index columns, then rowid) of the rows whose
+ * column col compares equal to key under value_compare. False when no
+ * index is usable now (too few rows, not indexed, or not built yet). */
+bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n);
+
+#endif
