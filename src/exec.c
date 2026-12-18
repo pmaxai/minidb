@@ -49,11 +49,41 @@ static void column_list_hint(DbError *err, const Table *t) {
     db_error_hint(err, "columns of %s: %s", t->name, buf);
 }
 
+typedef struct BindScope {
+    const Table *t;
+    const ResultCol *aliases;  /* result columns whose aliases may be used */
+    int nalias;
+} BindScope;
+
+/* A name that is not a column may name a result column alias (SQLite
+ * allows this in WHERE, GROUP BY and HAVING): the node becomes a copy of
+ * the aliased, already bound expression. */
+static bool bind_alias(Expr *e, const BindScope *sc) {
+    if (e->table) return false;
+    for (int i = 0; i < sc->nalias; i++) {
+        const char *al = sc->aliases[i].alias;
+        if (al && ascii_casecmp_n(al, strlen(al), e->name, strlen(e->name)) == 0) {
+            *e = *sc->aliases[i].e;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
+
 /* Resolves column references against table t (may be NULL). */
 static bool bind_expr(Expr *e, const Table *t, DbError *err) {
+    BindScope sc = {t, NULL, 0};
+    return bind_scoped(e, &sc, err);
+}
+
+static bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
+    const Table *t = sc->t;
     if (!e) return true;
     if (e->kind == EX_COLUMN) {
         if (!t || (e->table && ascii_casecmp_n(e->table, strlen(e->table), t->name, strlen(t->name)))) {
+            if (bind_alias(e, sc)) return true;
             if (e->table) {
                 return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
             }
@@ -65,6 +95,7 @@ static bool bind_expr(Expr *e, const Table *t, DbError *err) {
             e->aff = AFF_INTEGER;
             return true;
         }
+        if (c < 0 && bind_alias(e, sc)) return true;
         if (c < 0) {
             db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
             column_list_hint(err, t);
@@ -75,11 +106,11 @@ static bool bind_expr(Expr *e, const Table *t, DbError *err) {
         return true;
     }
     if (e->kind == EX_COLUMN || e->kind == EX_LITERAL) return true;
-    if (!bind_expr(e->a, t, err) || !bind_expr(e->b, t, err) || !bind_expr(e->c, t, err)) {
+    if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;
     }
     for (int i = 0; i < e->nargs; i++) {
-        if (!bind_expr(e->args[i], t, err)) return false;
+        if (!bind_scoped(e->args[i], sc, err)) return false;
     }
     return true;
 }
@@ -341,8 +372,9 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
     for (int i = 0; i < s->norder; i++) {
         if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
     }
+    BindScope scope = {t, rcs, ncols};
     for (int i = 0; i < s->ngroup; i++) {
-        if (!bind_expr(s->group[i], t, err)) {
+        if (!bind_scoped(s->group[i], &scope, err)) {
             vec_free(&calls);
             return false;
         }
@@ -352,7 +384,7 @@ static bool select_grouped(Select *s, Table *t, ResultCol *rcs, int ncols, int *
                             "aggregate functions are not allowed in the GROUP BY clause");
         }
     }
-    if (!bind_expr(s->having, t, err)) {
+    if (!bind_scoped(s->having, &scope, err)) {
         vec_free(&calls);
         return false;
     }
@@ -471,7 +503,8 @@ static bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     for (int i = 0; i < ncols; i++) {
         if (!bind_expr(rcs[i].e, t, err)) return false;
     }
-    if (!bind_expr(s->where, t, err)) return false;
+    BindScope where_scope = {t, rcs, ncols};
+    if (!bind_scoped(s->where, &where_scope, err)) return false;
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
     if (s->offset && !eval_int(&ctx, s->offset, &offset)) return false;

@@ -212,17 +212,23 @@ static bool fn_rtrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
 
 static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    if (any_null(argc, argv)) {
+    /* SQLite's order: NULL X or Y gives NULL; an empty Y returns X as is,
+     * even when Z is NULL. */
+    if (argv[0].type == VT_NULL || argv[1].type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    Value y = value_to_text(ctx->arena, argv[1]);
+    if (y.n == 0) {
+        *out = argv[0];
+        return true;
+    }
+    if (argv[2].type == VT_NULL) {
         *out = v_null();
         return true;
     }
     Value x = value_to_text(ctx->arena, argv[0]);
-    Value y = value_to_text(ctx->arena, argv[1]);
     Value z = value_to_text(ctx->arena, argv[2]);
-    if (y.n == 0) {
-        *out = x;
-        return true;
-    }
     StrBuf sb;
     sb_init(&sb);
     size_t i = 0;

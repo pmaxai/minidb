@@ -149,13 +149,17 @@ Value op_unary(OpKind op, Value a) {
     return v_null();
 }
 
-static Affinity expr_affinity(const Expr *e) {
-    if (e->kind == EX_COLUMN) return (Affinity)e->aff;
-    if (e->kind == EX_CAST) return (Affinity)e->cast_aff;
-    return AFF_NONE;
+#define NO_AFFINITY (-1)
+
+/* Affinity of an expression: a column's affinity (a column without a type
+ * has BLOB affinity, AFF_NONE), CAST's target, else NO_AFFINITY. */
+static int expr_affinity(const Expr *e) {
+    if (e->kind == EX_COLUMN) return e->aff;
+    if (e->kind == EX_CAST) return e->cast_aff;
+    return NO_AFFINITY;
 }
 
-static bool is_numeric_aff(Affinity a) {
+static bool is_numeric_aff(int a) {
     return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
 }
 
@@ -163,14 +167,14 @@ static bool is_numeric_aff(Affinity a) {
  * side to a number; a text column side converts a side without affinity
  * to text. */
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
-    Affinity fa = expr_affinity(e->a), fb = expr_affinity(e->b);
+    int fa = expr_affinity(e->a), fb = expr_affinity(e->b);
     if (is_numeric_aff(fa) && !is_numeric_aff(fb)) {
         *b = apply_affinity(ctx->arena, *b, AFF_NUMERIC);
     } else if (is_numeric_aff(fb) && !is_numeric_aff(fa)) {
         *a = apply_affinity(ctx->arena, *a, AFF_NUMERIC);
-    } else if (fa == AFF_TEXT && fb == AFF_NONE) {
+    } else if (fa == AFF_TEXT && fb == NO_AFFINITY) {
         *b = apply_affinity(ctx->arena, *b, AFF_TEXT);
-    } else if (fb == AFF_TEXT && fa == AFF_NONE) {
+    } else if (fb == AFF_TEXT && fa == NO_AFFINITY) {
         *a = apply_affinity(ctx->arena, *a, AFF_TEXT);
     }
 }
