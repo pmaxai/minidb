@@ -81,6 +81,12 @@ static void test_hashmap(void) {
     CHECK(count == 250);
     hm_free(&m);
 
+    HashMap em; /* empty key given as NULL, as an empty StrBuf does */
+    hm_init(&em, false);
+    hm_put(&em, NULL, 0, (void *)5);
+    CHECK(hm_get(&em, NULL, 0, &v) && (intptr_t)v == 5);
+    hm_free(&em);
+
     HashMap cs;
     hm_init(&cs, false);
     hm_put(&cs, "a", 1, (void *)1);

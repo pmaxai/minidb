@@ -16,6 +16,7 @@ typedef struct EvalCtx {
     DbError *err;
     const Value *row;      /* current row for EX_COLUMN (bound by exec) */
     int64_t rowid;
+    const Value *agg_vals; /* finished aggregates of the current group */
 } EvalCtx;
 
 /* Returns false and sets ctx->err on error. */

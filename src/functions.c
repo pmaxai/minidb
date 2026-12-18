@@ -1,4 +1,5 @@
 #include "functions.h"
+#include "aggregate.h"
 #include "textutil.h"
 #include "util.h"
 
@@ -362,6 +363,11 @@ const FuncDef *find_function(const char *name) {
 }
 
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
+    if (aggregate_kind(e) != AGG_NONE) {
+        db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()", e->name);
+        db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
+        return false;
+    }
     const FuncDef *f = find_function(e->name);
     if (!f) {
         return db_error(ctx->err, "no_such_function", e->off, "no such function: %s", e->name);

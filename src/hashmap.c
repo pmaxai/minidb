@@ -31,6 +31,7 @@ static uint64_t hash_key(const HashMap *m, const char *k, size_t n) {
 static bool key_eq(const HashMap *m, const HmEntry *e, const char *k, size_t n,
                    uint64_t h) {
     if (e->hash != h || e->keylen != n) return false;
+    if (n == 0) return true; /* k may be NULL for the empty key */
     if (m->nocase) return ascii_casecmp_n(e->key, n, k, n) == 0;
     return memcmp(e->key, k, n) == 0;
 }

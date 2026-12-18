@@ -300,7 +300,16 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         *out = op_binary(ctx, e->op, a, b);
         return true;
     }
-    case EX_FUNC: return call_function(ctx, e, out);
+    case EX_FUNC:
+        if (e->agg) {
+            if (!ctx->agg_vals) {
+                return db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()",
+                                e->name);
+            }
+            *out = ctx->agg_vals[e->agg - 1];
+            return true;
+        }
+        return call_function(ctx, e, out);
     case EX_COLUMN:
         if (ctx->row && e->col >= 0) {
             *out = ctx->row[e->col];

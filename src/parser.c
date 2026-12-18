@@ -538,6 +538,25 @@ static Select *parse_select(Parser *p) {
         s->where = parse_expr(p, 0);
         if (!s->where) return NULL;
     }
+    if (accept_kw(p, "GROUP")) {
+        if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
+        VEC(Expr *) g = {0};
+        for (;;) {
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&g, e);
+            if (!accept_op(p, ",")) break;
+        }
+        s->ngroup = (int)g.len;
+        s->group = arena_alloc(p->a, sizeof(Expr *) * (g.len + 1));
+        if (g.len) memcpy(s->group, g.items, sizeof(Expr *) * g.len);
+        vec_free(&g);
+        if (failed(p)) return NULL;
+    }
+    if (accept_kw(p, "HAVING")) {
+        s->having = parse_expr(p, 0);
+        if (!s->having) return NULL;
+    }
     if (accept_kw(p, "ORDER")) {
         if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
         VEC(OrderTerm) terms = {0};

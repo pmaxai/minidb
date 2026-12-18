@@ -49,6 +49,7 @@ struct Expr {
     bool negated;          /* NOT IN, NOT BETWEEN, NOT LIKE */
     bool glob;             /* EX_LIKE: GLOB instead of LIKE */
     int cast_aff;          /* EX_CAST: target Affinity */
+    int agg;               /* EX_FUNC: 1 + aggregate slot, 0 if not one */
     const char *name;      /* column or function name (NUL-terminated) */
     const char *table;     /* qualifier, or NULL */
     Expr **args;           /* function arguments */
@@ -81,6 +82,9 @@ typedef struct Select {
     const char *from;      /* table name or NULL */
     uint32_t from_off;
     Expr *where;
+    Expr **group;
+    int ngroup;
+    Expr *having;
     Expr *limit;
     Expr *offset;
 } Select;

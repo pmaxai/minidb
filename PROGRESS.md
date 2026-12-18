@@ -6,13 +6,16 @@ Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
 Experiment in progress: none
 
 ## Status
-stage1 507/507 | stage2 431/563 | stage3 20/335 | stage4 50/307 | stage5 124/432 | stage6 63/288 | full run 1195/2432 | checking build: no errors
+stage1 507/507 | stage2 560/563 | stage3 20/335 | stage4 50/307 | stage5 142/432 | stage6 63/288 | full run 1342/2432 | checking build: no errors
 Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 
 ## Current task
-Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
+Stage 2 is done (560/563). Next: the 3 leftovers in stage 2, then stage 3.
 
 ## Done (latest 10, newest first)
+- Stage 2: GROUP BY/HAVING and aggregates (src/aggregate.c), grouped and
+  buffered SELECT share a Collector (sort/distinct/limit) in exec.c.
+  Fixed UB: memcmp(NULL, ...) for the empty hash key (unit test added).
 - Stage 2: ORDER BY (expr, alias, column number, NULLS FIRST/LAST, stable
   merge sort) and DISTINCT (hash of serialized row) in exec.c.
 - Stage 2 expressions: IN list, BETWEEN, LIKE/GLOB (+ESCAPE), CASE, CAST,
@@ -26,8 +29,8 @@ Stage 2: ORDER BY, DISTINCT, GROUP BY/aggregates, scalar functions.
   expression parser, evaluator for SELECT without FROM, --json output.
 
 ## Next (at most 10)
-1. Stage 2: GROUP BY/HAVING + aggregates (count, sum, total, avg, min,
-   max, group_concat, count(DISTINCT)).
+1. Stage 2 leftovers: edge_cases.test:133, functions_02.test:356,
+   functions_03.test:398 (run each with -v).
 2. round(): SQLite decides ties on decimal digits; ours on binary (TODO in
    functions.c).
 3. exec.c is growing: move SELECT into select.c (scan → filter → group →
