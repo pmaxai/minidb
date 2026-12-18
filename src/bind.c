@@ -97,6 +97,18 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
                 column_list_hint(err, s->t, e->name);
                 return -1;
             }
+            /* the same name twice in FROM (no aliases): t.x is ambiguous,
+             * unless USING merged x into the first */
+            for (int k2 = k + 1; k2 < n; k2++) {
+                const Source *s2 = &sl->src[k2];
+                if (!same_name(s2->name, e->table)) continue;
+                int c2 = table_find_column(s2->t, e->name);
+                if (c2 >= 0 && s2->hidden && s2->hidden[c2]) continue;
+                db_error(err, "ambiguous_column", e->off, "ambiguous column name: %s.%s", e->table, e->name);
+                db_error_hint(err, "%s appears more than once in FROM; give each an alias (%s AS a, %s AS b)",
+                              e->table, e->table, e->table);
+                return -1;
+            }
             *kp = k;
             *cp = c;
             return 1;

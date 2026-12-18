@@ -6,8 +6,9 @@ tests: docs/DEVELOPMENT.md).
 ## Pipeline
 
 `stdin → reader → lexer → parser (AST) → bind → executor → output` over
-catalog, storage and models. No planner yet: full scans and nested loops;
-only `rowid = constant` narrows a scan (binary search, `scan_narrow`).
+catalog, storage and models. No separate planner: access paths are chosen
+when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
+`access.c`: per join level) and WHERE/ON still run on every row found.
 
 | Module | Job |
 |---|---|
@@ -23,13 +24,15 @@ only `rowid = constant` narrows a scan (binary search, `scan_narrow`).
 | `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
 | `exec` | owns `Db`; runs statements (CREATE/DROP TABLE, INSERT) and dispatches the rest; `exec_int.h` is the executor-internal header |
 | `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
-| `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); CTE materialization incl. WITH RECURSIVE |
+| `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); one-table narrowing (rowid / column index, = and ranges); CTE materialization incl. WITH RECURSIVE |
 | `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY) |
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
 | `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE); 16+ new rows → statement-scope key hash instead of a scan per row; keys tried in SQLite's order (rowid, newest key first) |
-| `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index recorded in `Table.indexes` (not used by queries yet) |
+| `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index in `Table.indexes` |
+| `colindex` | column indexes: row positions sorted by an index's columns then rowid, cached in the Table, rebuilt when wanted twice at one `Table.version`; rowid-order check cached the same way |
+| `access` | join levels: rowid / column-index lookup keyed by an ON (or WHERE, not LEFT) term over earlier levels; level 0 by constant WHERE terms incl. rowid ranges |
 | `alter`, `alter_col` | ALTER TABLE ADD COLUMN / RENAME TO; RENAME COLUMN / DROP COLUMN (CHECK texts rewritten via the lexer) |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
@@ -50,33 +53,32 @@ only `rowid = constant` narrows a scan (binary search, `scan_narrow`).
 - Each statement gets the `Db` statement arena; AST, temporary values and
   strings live there and are dropped by `arena_reset` at statement end.
 - `Value` never owns bytes; values stored in a table are copied out.
+- Every change of `Table.rows` calls `table_touch` (bumps `Table.version`),
+  which invalidates the column indexes and the rowid-order cache.
 - Long-lived objects (Db, catalog, tables, indexes, models) use malloc/free
   with an explicit owner named in each header.
 
 ## Areas and methods (SPEC "Alternatives")
 
 Each area: one small interface, a method registry, `MINIDB_<AREA>`
-selection; `minidb_methods` lists them. Planned further: `vector_store`,
-`text_index` (fts), `executor`, `storage`. Registry (`methods[]`, `default_method`, `method_find`) in methods.c.
-`vector_index`: only `flat` (keeps no data; searches are exact scans and
-the planner does not use indexes yet). `distance`: `DistanceMethod`
-struct in distance.h (f64 accumulators in every method). `embed`:
-`bert_f32` / `bert_f32_1thread` (MINIDB_EMBED read in bert.c).
+selection; registry (`methods[]`, `default_method`, `method_find`) in
+methods.c; `minidb_methods` lists them. Planned: `vector_store`,
+`text_index` (fts), `executor`, `storage`. `vector_index`: only `flat`
+(exact scans). `distance`: `DistanceMethod` struct in distance.h (f64
+accumulators). `embed`: `bert_f32` / `bert_f32_1thread` (bert.c).
 
 ## Plans that shape the design now
 
-- **Vectors (planned)**: one contiguous aligned float32 block per (table,
-  column) outside the rows, for SIMD scans, mmap and thread splits. Today
-  vectors live inside the rows; the top-k heap is done.
-- **Storage (stage 6)**: see `docs/STORAGE.md` (4096-byte copy-on-write
-  pages, two checksummed meta pages, B+trees keyed by rowid, tables loaded
-  into memory at open). Commit diffs a dirty table (Table.dirty, set by
-  table_for_write) against a snapshot of its committed Row pointers.
-- **Text models (stage 7, done)**: model = folder; tokenizer, network and
-  pooling are separate parts chosen from the model's files (WordPiece now,
-  BPE/Unigram later behind tokenizer.h). Loaded on first use, weights
-  copied to f32 (mmap without copy is an idea). Generated columns calling
-  embed() store the model name and weights fingerprint (`model_changed`).
+- **Vectors (planned)**: one aligned float32 block per (table, column)
+  outside the rows (SIMD scans, mmap, threads); today inside the rows.
+- **Storage**: `docs/STORAGE.md` (4096-byte COW pages, two checksummed
+  meta pages, B+trees by rowid, tables loaded into memory at open). Commit
+  diffs a dirty table against a snapshot of its committed Row pointers.
+  Column indexes are not stored: rebuilt in memory after open.
+- **Text models**: model = folder; tokenizer, network and pooling chosen
+  from the model's files (WordPiece now, BPE/Unigram later behind
+  tokenizer.h); loaded on first use, weights copied to f32. embed()
+  generated columns store model name + weights fingerprint.
 - **Nothing assumes ASCII, English or a fixed vector size**: UTF-8
   throughout; dims come from the column type or the model.
 
@@ -92,9 +94,9 @@ struct in distance.h (f64 accumulators in every method). `embed`:
 - Statements run as soon as read (`read(2)`, not stdio buffering). Errors
   carry a byte offset; the reader maps it to line/column of the input.
 - Column names: alias, else column name, else the expression's source text.
-- Bind marks constant subtrees (`Expr.konst`); calls with constant
-  arguments cache their result for the statement (`Expr.cache`), so
-  `vector('…')`/`embed('…')` in a search run once. `ORDER BY … LIMIT k`
-  keeps a k-row heap (ties by arrival = stable sort).
+- Bind marks constant subtrees (`Expr.konst`); constant calls cache their
+  result per statement (`Expr.cache`; text vector arguments in the
+  argument's `cache_store`). `ORDER BY … LIMIT k`: k-row heap (ties by
+  arrival), or an early stop when the scan is already in that order.
 - Generated columns: expression text per column (`Column.gen_sql`),
   re-parsed per statement in `Cons.gens`, computed in table order.

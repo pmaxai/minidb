@@ -24,6 +24,8 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (stage 7 complete as far as SPEC goes; see Next).
 
 ## Done (latest 10, newest first)
+- t.x with t twice in FROM (no aliases) → ambiguous_column, unless USING
+  merged x (fuzzer find). unittests/sql/ambiguous_self_join.sql.
 - ORDER BY … LIMIT on one table stops after offset+limit rows when the
   scan already yields ORDER BY order (index columns then rowid, or rowid
   order; an unnarrowed scan switches to an index on the first term);
@@ -58,9 +60,6 @@ none (stage 7 complete as far as SPEC goes; see Next).
   numpy forward pass (tools/bertref.py, min cosine 1.0000000); speed:
   4×2 blocked AVX2 matmul, AVX2 attention, helper thread for big
   products (embed methods bert_f32 / bert_f32_1thread); 18.4 → 8.0 s.
-- Generated columns (STORED/VIRTUAL, any expression), generated_column
-  error, ADD/RENAME/DROP COLUMN as SQLite; embed() columns record model
-  name (default written in) + fingerprint → model_changed on writes.
 
 ## Next (at most 10)
 0. URGENT (score): full embed_docs_minilm = 2000 texts × ~46 ms ≈ 92 s >
@@ -84,7 +83,8 @@ none (stage 7 complete as far as SPEC goes; see Next).
    matched as specials; no canonical reordering after NFD; model2vec's
    median-length text cut is unverified for very long texts.
 8. Stage 5 leftovers: partial (WHERE) and expression indexes.
-9. RETURNING, UPDATE … FROM (SQLite features agents use; not in SPEC).
+9. RETURNING, UPDATE … FROM (SQLite features agents use; not in SPEC);
+   `SELECT *` over the same table twice without aliases (SQLite errors).
 
 ## Parked (tried 3 times)
 
@@ -94,8 +94,12 @@ none (stage 7 complete as far as SPEC goes; see Next).
 2026-12-18 23:00 UTC, reflection 6 (10 commits after reflection 5).
 - Deep checks: full checking run 2432/2432 after every commit, 0 reports;
   fuzzer 600 s with a new prelude (indexed 300/400-row tables + access
-  path queries, so index/join/range paths are reached): running
-  (result follows in the next commit).
+  path queries, so index/join/range paths are reached): 8377 runs × 40
+  statements, 0 crashes or sanitizer reports; 8 timeouts, all cross
+  joins of 4–144 copies of the 300/400-row tables (mutation repeated
+  "JOIN fa"; fuzzer no longer repeats inside those queries). One showed a
+  real bug: `fa JOIN fa` made `fa.g` silently bind instead of
+  ambiguous_column (fixed).
 - Biggest gains: access paths. Rowid lookups (pk_lookup 9.4 → 0.014 s),
   column indexes (index_lookup 16.6 → 0.04 s), index nested-loop joins
   (join3 timeout → 0.02 s; group_by now measured), ranges + ORDER BY

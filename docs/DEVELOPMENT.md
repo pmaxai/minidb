@@ -52,7 +52,10 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (needs `./build.sh unit`) |
 | `tools/embedref.py [MODEL]` | static-model `embed()` vs numpy |
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |
-| `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check`; crashes saved in `fuzz-crashes/` |
+| `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` (affinity, mixed types) before/after changes vs sqlite3 |
+| `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
+| `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
+| `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables |
 
 Do not rebuild `./minidb-check` while the fuzzer runs (it execs the binary
@@ -90,6 +93,12 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
   `tokenizer.c` behind `tokenizer_load`/`tokenizer_encode`.
 - **A system table:** build a `Table` (see `methods_table`,
   `models_table`) and open it by name in `scan.c` `open_source`.
+- **An access path:** one-table narrowing goes in `scan.c` `scan_narrow`
+  (set `Scan.next/end` for a rowid span or `Scan.ix` positions), join
+  levels in `access.c` (`LevelPath`). A path may only skip rows that can't
+  match: WHERE/ON still run on every row, and the key is converted with
+  SQLite's comparison affinity (or the path is not used). Check with the
+  `tools/probe_*.py` scripts.
 
 ## Coding and memory rules
 
@@ -98,5 +107,7 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
   strings) lives in the statement arena and is freed at statement end;
   long-lived objects use malloc/free with one named owner.
 - Never crash on any input: report an error (`internal_error` at worst).
+- Every change of a table's rows calls `table_touch(t)` (catalog.h): it
+  invalidates the cached column indexes and rowid-order check.
 - Keep files under ~800 lines (generated tables excepted), functions short,
   comments about why.

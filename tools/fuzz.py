@@ -74,9 +74,13 @@ def load_statements():
     return stmts
 
 
-def mutate(rng, s):
+def mutate(rng, s, repeat=True):
+    """repeat=False: no repeated substrings (on the big prelude tables a
+    repeated "JOIN fa" is a cross join that legitimately never ends)."""
     for _ in range(rng.randint(1, 4)):
         op = rng.randrange(6)
+        if op == 2 and not repeat:
+            op = 1
         i = rng.randint(0, len(s))
         if op == 0 and s:
             j = min(len(s), i + rng.randint(1, 8))
@@ -124,7 +128,7 @@ def main():
                 batch.append(mutate(rng, rng.choice(stmts)))
             else:
                 q = rng.choice(ACCESS)
-                batch += [q, q] if rng.random() < 0.5 else [mutate(rng, q)]
+                batch += [q, q] if rng.random() < 0.5 else [mutate(rng, q, repeat=False)]
         sql = PRELUDE + ";\n".join(batch) + ";\n"
         problem = run_once(sql)
         runs += 1

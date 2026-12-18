@@ -59,9 +59,7 @@ integer overflow to REAL, comparison and sort order).
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
   generated columns; `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
   RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
-  (unique indexes are enforced; indexes do not speed up queries yet, but
-  `WHERE rowid = 5` or `WHERE id = 5` on an `INTEGER PRIMARY KEY` finds the
-  row by binary search).
+  (unique indexes are enforced). See "Indexes and query plans" below.
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
   `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
@@ -84,6 +82,33 @@ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELE
 UPDATE emp SET salary = -1 WHERE name = 'Bo';
 {"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: salary > 0", "line": 6, "column": 1, "hint": "table emp, constraint CHECK (salary > 0)"}}
 ```
+
+
+### Indexes and query plans
+
+Indexes never change results; they only decide which rows a query looks
+at. The rest of `WHERE` (and `ON`) is still checked on every row found.
+
+- `WHERE rowid = 5` (or `id = 5` on an `INTEGER PRIMARY KEY`): binary
+  search by rowid. Ranges on it (`BETWEEN`, `<`, `<=`, `>`, `>=`) too.
+- `WHERE col = constant` and ranges on `col`, when `col` is the first
+  column of an index or of a `PRIMARY KEY`/`UNIQUE` key: a column index
+  (the table's rows sorted by the index columns, then rowid). It is built
+  in memory the second time a query wants it after a change, so a query
+  right after a write still scans the table. The constant is converted as
+  SQLite's comparison rules convert it (`name = 5` on a `TEXT` column
+  looks for `'5'`); when the comparison would convert the column's values
+  instead, the table is scanned.
+- Joins: each table after the first finds its rows through an equality
+  term of its `ON` (or of `WHERE`, unless it is a `LEFT JOIN`) whose other
+  side is a constant or a column of an earlier table, using the rowid or
+  a column index; the first table uses `WHERE` terms with constants.
+- `ORDER BY a, b … LIMIT k` on one table stops after `k` (+ `OFFSET`)
+  rows when the rows already come in that order (index columns then
+  rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on
+  `col` in order.
+- Not yet: `UPDATE`/`DELETE` lookups, `IN (…)` lookups, `OR` terms,
+  `DESC` index order, and `EXPLAIN QUERY PLAN`.
 
 ## Vectors
 
@@ -113,7 +138,9 @@ method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
 removes it. The only method today is `flat`, an
 exact scan; `ORDER BY distance LIMIT k` keeps the best k rows in a heap, so
 search never sorts the whole table. Calls with constant arguments (such as
-`vector('…')` or `embed('…')` in the query) are computed once per statement.
+`vector('…')` or `embed('…')` in the query) are computed once per statement,
+and so is a constant text vector written without `vector()`
+(`vec_distance_cosine(emb, '[0.1, 0.2, 0.3]')`).
 
 ## Text models and `embed()`
 
@@ -187,5 +214,5 @@ and list the valid names. Codes in use: `syntax_error`, `no_such_table`,
 ## Planned (not done yet)
 
 Keyword search (FTS5), hybrid search and window functions (stage 8);
-`minidb_schema` and `--describe` (stage 9); branches (stage 10); query
-plans that use indexes (lookups by key, joins).
+`minidb_schema` and `--describe` (stage 9); branches (stage 10);
+`EXPLAIN QUERY PLAN`; index use by `UPDATE`/`DELETE`.
