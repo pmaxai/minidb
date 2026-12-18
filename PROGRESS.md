@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:08 CET
+Updated: 2026-12-18 20:10 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -15,7 +15,8 @@ src/pager.c (meta pages, COW commit with two fdatasyncs, free pages found
 by marking at load, unit test unittests/test_pager.c) and src/btree.c
 (COW B+tree by rowid: batch apply = insert/replace/delete/bulk build by
 repacking, overflow chains, scan with page marks, free; unit test
-unittests/test_btree.c). Next: src/store.c (serialize schema/rows, load all tables at open,
+unittests/test_btree.c) and src/codec.c (values/strings to bytes,
+unittests/test_codec.c). Next: src/store.c (serialize schema/rows, load all tables at open,
 commit change sets after each autocommit statement and at COMMIT), then
 wire db_open(PATH)/db_close.
 

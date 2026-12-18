@@ -1,0 +1,41 @@
+/* Byte encoding for the file (docs/STORAGE.md): little-endian integers,
+ * length-prefixed strings, and rows as tagged values.
+ *
+ * Row format: per value one tag byte, then NULL: nothing; INT: i64;
+ * REAL: f64 bits; TEXT/BLOB: u32 length + bytes; VECTOR: u32 dims +
+ * dims × f32.
+ *
+ * Ownership: encoders append to the caller's StrBuf. Decoded TEXT/BLOB
+ * values point into the input; decoded vectors are copied into the arena
+ * (aligned). */
+#ifndef MINIDB_CODEC_H
+#define MINIDB_CODEC_H
+
+#include "arena.h"
+#include "strbuf.h"
+#include "value.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+void enc_u8(StrBuf *sb, uint8_t v);
+void enc_u32(StrBuf *sb, uint32_t v);
+void enc_i64(StrBuf *sb, int64_t v);
+/* u32 length + bytes; NULL is encoded as length 0xFFFFFFFF. */
+void enc_str(StrBuf *sb, const char *s);
+void enc_value(StrBuf *sb, Value v);
+
+/* Reader over a byte range; any read past the end clears ok. */
+typedef struct Dec {
+    const uint8_t *p, *end;
+    bool ok;
+} Dec;
+
+uint8_t dec_u8(Dec *d);
+uint32_t dec_u32(Dec *d);
+int64_t dec_i64(Dec *d);
+/* A NUL-terminated copy in the arena, or NULL (encoded NULL or error). */
+char *dec_str(Dec *d, Arena *a);
+Value dec_value(Dec *d, Arena *a);
+
+#endif
