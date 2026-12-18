@@ -21,9 +21,13 @@ pk_lookup 0.028 s | index_lookup 0.035 s | range 0.034 s | join3 0.013 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (just done: minidb_schema, --describe).
+none (just done: window functions; next: FTS5 in a later run).
 
 ## Done (latest 10, newest first)
+- Stage 8: window functions row_number(), rank(), dense_rank() OVER
+  ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY of
+  non-grouped queries; windows done last to first as stable sorts, output
+  in the first window's order, as SQLite. unittests/sql/window.sql.
 - Speed step: vector values in the file codec are one memcpy on
   little-endian hosts (open of 20k×384: 28 → 23 ms). Quick bench at
   23:45 (2 cores, Xeon @ 2.30GHz): vec_exact 0.049, vec_index_query
@@ -58,9 +62,6 @@ none (just done: minidb_schema, --describe).
   LEFT JOIN) over earlier levels; level 0 narrows by WHERE rowid ranges;
   rowid order cached per Table.version. join3 >60 s → 0.020 s (quick);
   randomized probe vs SQLite (294 statements) equal.
-- Speed: a constant text vector argument (vec_distance_cosine(emb,
-  '[…]') without vector()) was parsed per row; now once per statement
-  (20 queries over 20k×384: 19.6 → 0.12 s). unittests/sql/vec_text_arg.sql.
 
 ## Next (at most 10)
 0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its
@@ -77,8 +78,9 @@ none (just done: minidb_schema, --describe).
 3. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
    creation order; UNIQUE constraints are not listed as indexes; no test
    script for --describe yet.
-4. Stage 8: window functions; FTS5 (unicode61, trigram), MATCH, bm25,
-   highlight; planner recognising indexed searches in CTEs.
+4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight; planner
+   recognising indexed searches in CTEs; window functions with GROUP BY /
+   aggregates, WINDOW w AS (…), ntile and frames are not supported.
 5. embed speed: AVX-512 matmul, attention on the helper thread, batch the
    rows of one INSERT, fast erff/expf, no f32 copy of F32 weights.
 6. Exact search: query norm once, stored norms, contiguous vector block.

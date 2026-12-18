@@ -132,6 +132,51 @@ static bool is_query_start(const Token *t) {
 
 static Expr *parse_special(Parser *p, Expr *left, bool neg);
 
+/* OVER ([PARTITION BY e, …] [ORDER BY e [ASC|DESC] [NULLS FIRST|LAST], …]) */
+static bool parse_window(Parser *p, Expr *e) {
+    if (!expect_op(p, "(")) return false;
+    WindowSpec *w = arena_alloc(p->a, sizeof *w);
+    e->win = w;
+    VEC(Expr *) part = {0};
+    VEC(OrderTerm) terms = {0};
+    if (accept_kw(p, "PARTITION")) {
+        if (!accept_kw(p, "BY")) syntax_error(p, "BY");
+        while (!failed(p)) {
+            Expr *x = parse_expr(p, 0);
+            if (!x) break;
+            vec_push(&part, x);
+            if (!accept_op(p, ",")) break;
+        }
+    }
+    if (!failed(p) && accept_kw(p, "ORDER")) {
+        if (!accept_kw(p, "BY")) syntax_error(p, "BY");
+        while (!failed(p)) {
+            OrderTerm ot = {0};
+            ot.e = parse_expr(p, 0);
+            if (!ot.e) break;
+            if (accept_kw(p, "DESC")) ot.desc = true;
+            else accept_kw(p, "ASC");
+            if (accept_kw(p, "NULLS")) {
+                if (accept_kw(p, "FIRST")) ot.nulls = 1;
+                else if (accept_kw(p, "LAST")) ot.nulls = 2;
+                else syntax_error(p, "FIRST or LAST");
+            }
+            vec_push(&terms, ot);
+            if (!accept_op(p, ",")) break;
+        }
+    }
+    if (!failed(p)) expect_op(p, ")");
+    w->npart = (int)part.len;
+    w->part = arena_alloc(p->a, sizeof(Expr *) * (part.len + 1));
+    if (part.len) memcpy(w->part, part.items, sizeof(Expr *) * part.len);
+    w->norder = (int)terms.len;
+    w->order = arena_alloc(p->a, sizeof(OrderTerm) * (terms.len + 1));
+    if (terms.len) memcpy(w->order, terms.items, sizeof(OrderTerm) * terms.len);
+    vec_free(&part);
+    vec_free(&terms);
+    return !failed(p);
+}
+
 static Expr *parse_function(Parser *p, const Token *name_tok) {
     Expr *e = new_expr(p, EX_FUNC, name_tok->off);
     e->name = tok_name(p, name_tok);
@@ -157,6 +202,7 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
+    if (accept_kw(p, "OVER") && !parse_window(p, e)) return NULL;
     e->end = p->prev.off + p->prev.n;
     return e;
 }

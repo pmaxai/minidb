@@ -165,6 +165,32 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     return false;
 }
 
+/* row_number() / rank() / dense_rank() OVER (…): no arguments; the
+ * window's terms bind like the query's other expressions. */
+static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
+    static const char *const names[] = {"row_number", "rank", "dense_rank"};
+    bool known = false;
+    for (int i = 0; i < 3; i++) known = known || ascii_casecmp_n(e->name, strlen(e->name), names[i], strlen(names[i])) == 0;
+    if (!known) {
+        db_error(err, "no_such_function", e->off, "no such window function: %s", e->name);
+        db_error_hint(err, "window functions: row_number(), rank(), dense_rank()");
+        return false;
+    }
+    if (e->nargs || e->star_arg) {
+        db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
+        db_error_hint(err, "%s() takes no arguments", e->name);
+        return false;
+    }
+    for (int i = 0; i < e->win->npart; i++) {
+        if (!bind_scoped(e->win->part[i], sc, err)) return false;
+    }
+    for (int i = 0; i < e->win->norder; i++) {
+        if (!bind_scoped(e->win->order[i].e, sc, err)) return false;
+    }
+    e->konst = false;
+    return true;
+}
+
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
     BindScope sc = {sl, NULL, 0, NULL, NULL};
     return bind_scoped(e, &sc, err);
@@ -178,6 +204,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         e->konst = true;
         return true;
     }
+    if (e->kind == EX_FUNC && e->win) return bind_window(e, sc, err);
     bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {

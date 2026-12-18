@@ -304,9 +304,131 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     return ok;
 }
 
-/* ---- GROUP BY and aggregates ---- */
+/* ---- window functions (row_number, rank, dense_rank) ----
+ * All rows passing WHERE are kept (table rows by pointer, join rows
+ * copied). As in SQLite, windows are done from the last to the first,
+ * each a stable sort (PARTITION BY, ORDER BY) of the order the previous
+ * one left (at first arrival order); the numbers are written per row, and
+ * the rows go through the usual collector in the final order (the first
+ * window's) with ctx->win_vals set. */
 
 typedef VEC(Expr *) ExprList;
+
+static void collect_windows(Expr *e, ExprList *out) {
+    if (!e) return;
+    if (e->kind == EX_FUNC && e->win) {
+        e->win_slot = (int)out->len + 1;
+        vec_push(out, e);
+        return;
+    }
+    collect_windows(e->a, out);
+    collect_windows(e->b, out);
+    collect_windows(e->c, out);
+    for (int i = 0; i < e->nargs; i++) collect_windows(e->args[i], out);
+}
+
+typedef struct WinSort {
+    const Value *const *keys; /* per row: partition keys then order keys */
+    SortSpec sp;
+    const size_t *pos;        /* per row: place in the current order (ties) */
+} WinSort;
+
+static int win_cmp(const void *x, const void *y, void *arg) {
+    const WinSort *ws = arg;
+    size_t i = *(const size_t *)x, j = *(const size_t *)y;
+    int c = compare_keys(&ws->sp, ws->keys[i], ws->keys[j]);
+    return c ? c : (ws->pos[i] > ws->pos[j]) - (ws->pos[i] < ws->pos[j]);
+}
+
+static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+    Arena *a = ctx->arena;
+    int width = sl->n > 1 ? sl->width : 0;
+    VEC(const Value *) rows = {0};
+    VEC(int64_t) rowids = {0};
+    bool ok = true;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    scan_narrow(&sc, s->where);
+    while (ok && scan_next(&sc, &ok)) {
+        bool keep;
+        ok = where_ok(ctx, s->where, &keep);
+        if (!ok || !keep) continue;
+        const Value *r = ctx->row;
+        if (width && r) {
+            Value *copy = arena_alloc_raw(a, sizeof(Value) * (size_t)width);
+            memcpy(copy, r, sizeof(Value) * (size_t)width);
+            r = copy;
+        }
+        vec_push(&rows, r);
+        vec_push(&rowids, ctx->rowid);
+    }
+    size_t n = rows.len, nw = wins->len;
+    Value *wvals = arena_alloc_raw(a, sizeof(Value) * (n * nw + 1));
+    size_t *idx = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    const Value **keys = arena_alloc_raw(a, sizeof(Value *) * (n + 1));
+    size_t *ord = arena_alloc_raw(a, sizeof(size_t) * (n + 1)), *pos = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    for (size_t r = 0; r < n; r++) ord[r] = pos[r] = r;
+    for (size_t w = nw; ok && w-- > 0;) {
+        const WindowSpec *win = wins->items[w]->win;
+        int nk = win->npart + win->norder;
+        OrderTerm *terms = arena_alloc(a, sizeof(OrderTerm) * (size_t)(nk + 1));
+        for (int i = 0; i < win->npart; i++) terms[i].e = win->part[i];
+        for (int i = 0; i < win->norder; i++) terms[win->npart + i] = win->order[i];
+        for (size_t r = 0; ok && r < n; r++) {
+            ctx->row = rows.items[r];
+            ctx->rowid = rowids.items[r];
+            Value *k = arena_alloc_raw(a, sizeof(Value) * (size_t)(nk + 1));
+            for (int i = 0; ok && i < nk; i++) ok = eval_expr(ctx, terms[i].e, &k[i]);
+            keys[r] = k;
+            idx[r] = ord[r];
+        }
+        if (!ok) break;
+        WinSort ws = {keys, {terms, nk}, pos};
+        if (n > 1) qsort_r(idx, n, sizeof *idx, win_cmp, &ws);
+        const char *name = wins->items[w]->name;
+        int kind = ascii_casecmp_n(name, strlen(name), "row_number", 10) == 0 ? 0
+                   : ascii_casecmp_n(name, strlen(name), "rank", 4) == 0   ? 1
+                                                                            : 2;
+        SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};
+        int64_t number = 0, rank = 0, dense = 0;
+        for (size_t i = 0; i < n; i++) {
+            const Value *k = keys[idx[i]], *pk = i ? keys[idx[i - 1]] : NULL;
+            bool new_part = !pk || compare_keys(&part, k, pk) != 0;
+            bool peer = !new_part && compare_keys(&peers, k + win->npart, pk + win->npart) == 0;
+            if (new_part) number = rank = dense = 0;
+            number++;
+            if (!peer) {
+                rank = number;
+                dense++;
+            }
+            wvals[idx[i] * nw + w] = v_int(kind == 0 ? number : kind == 1 ? rank : dense);
+        }
+        for (size_t i = 0; i < n; i++) {
+            ord[i] = idx[i];
+            pos[idx[i]] = i;
+        }
+    }
+    if (ok) {
+        Collector c;
+        collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
+        for (size_t i = 0; ok && i < n; i++) {
+            size_t r = ord[i];
+            ctx->row = rows.items[r];
+            ctx->rowid = rowids.items[r];
+            ctx->win_vals = wvals + r * nw;
+            ok = collect_row(&c);
+        }
+        ctx->win_vals = NULL;
+        if (ok) ok = collector_finish(&c, limit, offset, sink);
+        collector_free(&c);
+    }
+    vec_free(&rows);
+    vec_free(&rowids);
+    return ok;
+}
+
+/* ---- GROUP BY and aggregates ---- */
 
 static bool has_aggregate(const Expr *e) {
     if (!e) return false;
@@ -658,6 +780,21 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
     bool grouped = s->ngroup > 0 || s->having;
     for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
     for (int i = 0; i < s->norder && !grouped; i++) grouped = has_aggregate(s->order[i].e);
+    ExprList wins = {0};
+    for (int i = 0; i < ncols; i++) collect_windows(rcs[i].e, &wins);
+    for (int i = 0; i < s->norder; i++) collect_windows(s->order[i].e, &wins);
+    if (wins.len) {
+        int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
+        bool ok = resolve_order(s, &base, rcs, ncols, ref, err);
+        if (ok && grouped) {
+            ok = db_error(err, "misuse_of_aggregate", wins.items[0]->off,
+                          "window functions together with GROUP BY or aggregates are not supported yet");
+            db_error_hint(err, "compute the groups in a subquery and use the window function in the outer query");
+        }
+        if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
+        vec_free(&wins);
+        return ok;
+    }
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;

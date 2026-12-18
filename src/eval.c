@@ -339,6 +339,15 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         return true;
     }
     case EX_FUNC:
+        if (e->win) {
+            if (!ctx->win_vals || e->win_slot <= 0) {
+                db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of window function %s()", e->name);
+                db_error_hint(ctx->err, "window functions are allowed in the result columns and ORDER BY");
+                return false;
+            }
+            *out = ctx->win_vals[e->win_slot - 1];
+            return true;
+        }
         if (e->agg) {
             if (!ctx->agg_vals) {
                 return db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()",

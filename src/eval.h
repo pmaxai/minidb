@@ -29,6 +29,7 @@ struct EvalCtx {
     EvalCtx *parent;       /* the enclosing query's context */
     const void *scope;     /* this query's SourceList (for binding) */
     struct Select *sel;    /* this query */
+    const Value *win_vals; /* window function values of the current row */
 };
 
 /* Returns false and sets ctx->err on error. */

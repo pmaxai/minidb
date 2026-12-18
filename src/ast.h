@@ -70,7 +70,18 @@ struct Expr {
      * value lives in the statement arena, like the tree). */
     struct ExprCache *cache;
     struct ExprCache { bool done; Value v; } cache_store;
+    /* EX_FUNC with OVER (row_number, rank, dense_rank): the window, and
+     * 1 + its slot in EvalCtx.win_vals (set by the executor) */
+    struct WindowSpec *win;
+    int win_slot;
 };
+
+typedef struct WindowSpec {
+    Expr **part;           /* PARTITION BY */
+    int npart;
+    struct OrderTerm *order;
+    int norder;
+} WindowSpec;
 
 typedef struct ResultCol {
     Expr *e;
