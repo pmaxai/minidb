@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 20:06 CET
+Updated: 2026-12-18 20:08 CET
 
 ## Session
 Focus: build | since: 2026-12-18 17:51 CET | next in rotation: speed
@@ -12,15 +12,17 @@ Benchmarks: not run yet (machine: 2 cores, Intel Xeon @ 2.30GHz)
 ## Current task
 Stage 6 (40.6%): the file, following docs/STORAGE.md. Done: design and
 src/pager.c (meta pages, COW commit with two fdatasyncs, free pages found
-by marking at load, unit test unittests/test_pager.c). Next: src/btree.c
-(row tree: COW insert/delete by rowid, bulk build from sorted rows, full
-scan), then src/store.c (serialize schema/rows, load all tables at open,
+by marking at load, unit test unittests/test_pager.c) and src/btree.c
+(COW B+tree by rowid: batch apply = insert/replace/delete/bulk build by
+repacking, overflow chains, scan with page marks, free; unit test
+unittests/test_btree.c). Next: src/store.c (serialize schema/rows, load all tables at open,
 commit change sets after each autocommit statement and at COMMIT), then
 wire db_open(PATH)/db_close.
 
 ## Done (latest 10, newest first)
-- Stage 6 storage design (docs/STORAGE.md) and the pager (src/pager.c):
-  4096-byte pages, two FNV-checksummed meta pages, newest valid wins.
+- Stage 6 storage design (docs/STORAGE.md), the pager (src/pager.c:
+  4096-byte pages, two FNV-checksummed meta pages, newest valid wins) and
+  the COW B+tree (src/btree.c), both unit-tested, not wired in yet.
 - Stage 6 BEGIN [DEFERRED|IMMEDIATE|EXCLUSIVE] [TRANSACTION], COMMIT/END,
   ROLLBACK in memory (src/txn.c): catalog map saved at BEGIN; a table is
   copied before its first change (rows shared via Row.refs, schema deep
