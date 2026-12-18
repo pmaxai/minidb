@@ -754,6 +754,38 @@ static VecIndexDef *parse_vector_index(Parser *p) {
     return d;
 }
 
+/* After ALTER TABLE. */
+static AlterTable *parse_alter(Parser *p) {
+    AlterTable *al = arena_alloc(p->a, sizeof(AlterTable));
+    if (!parse_name(p, &al->table, &al->table_off, "a table name")) return NULL;
+    if (accept_kw(p, "RENAME")) {
+        if (!accept_kw(p, "TO")) return syntax_error(p, "TO");
+        al->rename = true;
+        return parse_name(p, &al->new_name, &al->new_name_off, "a table name") ? al : NULL;
+    }
+    if (!accept_kw(p, "ADD")) return syntax_error(p, "ADD or RENAME");
+    accept_kw(p, "COLUMN");
+    CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
+    c->name = al->table;
+    c->name_off = al->table_off;
+    ColumnDef *cd = arena_alloc(p->a, sizeof(ColumnDef));
+    if (!parse_name(p, &cd->name, &cd->off, "a column name")) return NULL;
+    cd->type = parse_type_name(p);
+    KeyVec keys = {0};
+    TextVec checks = {0};
+    parse_column_constraints(p, cd, &keys, &checks);
+    c->cols = cd;
+    c->ncols = 1;
+    c->nkeys = (int)keys.len;
+    c->nchecks = (int)checks.len;
+    c->checks = arena_alloc(p->a, sizeof(char *) * (checks.len + 1));
+    if (checks.len) memcpy(c->checks, checks.items, sizeof(char *) * checks.len);
+    vec_free(&keys);
+    vec_free(&checks);
+    al->add = c;
+    return failed(p) ? NULL : al;
+}
+
 /* After CREATE [UNIQUE] INDEX. */
 static IndexDef *parse_index(Parser *p, bool unique) {
     IndexDef *d = arena_alloc(p->a, sizeof(IndexDef));
@@ -814,6 +846,11 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(&p);
         if (!st->create) return NULL;
+    } else if (accept_kw(&p, "ALTER")) {
+        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        st->kind = ST_ALTER_TABLE;
+        st->alter = parse_alter(&p);
+        if (!st->alter) return NULL;
     } else if (accept_kw(&p, "DROP")) {
         if (accept_kw(&p, "INDEX")) {
             st->kind = ST_DROP_INDEX;

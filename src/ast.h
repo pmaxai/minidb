@@ -171,6 +171,16 @@ typedef struct CreateTable {
     int nchecks;
 } CreateTable;
 
+/* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name */
+typedef struct AlterTable {
+    const char *table;
+    uint32_t table_off;
+    bool rename;
+    const char *new_name;
+    uint32_t new_name_off;
+    CreateTable *add;      /* ADD COLUMN: one column and its constraints */
+} AlterTable;
+
 typedef struct DropTable {
     const char *name;
     uint32_t name_off;
@@ -249,6 +259,7 @@ typedef enum {
     ST_DROP_INDEX,
     ST_CREATE_TABLE,
     ST_DROP_TABLE,
+    ST_ALTER_TABLE,
     ST_INSERT,
     ST_UPDATE,
     ST_DELETE,
@@ -260,6 +271,7 @@ typedef struct Stmt {
     Select *select;
     CreateTable *create;
     DropTable *drop;
+    AlterTable *alter;
     Insert *insert;
     struct Update *update;
     struct Delete *del;

@@ -176,6 +176,10 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
 bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err);
 /* Drops the vector indexes of a table that is being dropped. */
 void drop_table_indexes(Db *db, const char *table);
+void vindex_rename_table(Db *db, const char *old_name, const char *new_name);
+
+/* ---- alter.c ---- */
+bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
 void vindex_free_all(Db *db);
 
 #endif

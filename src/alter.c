@@ -1,0 +1,100 @@
+/* ALTER TABLE … ADD COLUMN and … RENAME TO. */
+#include "exec_int.h"
+#include "parser.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* Undoes the schema part of a failed ADD COLUMN. */
+static void undo_add(Table *t, int nchecks_before) {
+    Column *c = &t->cols[--t->ncols];
+    free(c->name);
+    free(c->decl_type);
+    free(c->default_sql);
+    while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks]);
+}
+
+static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    const ColumnDef *cd = &c->cols[0];
+    if (table_find_column(t, cd->name) >= 0) {
+        return db_error(err, "syntax_error", cd->off, "duplicate column name: %s", cd->name);
+    }
+    if (c->nkeys) {
+        return db_error(err, "syntax_error", cd->off, "cannot add a PRIMARY KEY or UNIQUE column");
+    }
+    Value dflt = {0};
+    if (cd->default_sql) {
+        if (cd->default_sql[0] == '(') {
+            return db_error(err, "syntax_error", cd->off, "cannot add a column with non-constant default");
+        }
+        Expr *e = parse_expression(a, cd->default_sql, strlen(cd->default_sql), err);
+        EvalCtx ctx = {.arena = a, .err = err};
+        if (!e || !bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &dflt)) return false;
+    }
+    if (cd->not_null && dflt.type == VT_NULL && t->rows.len) {
+        return db_error(err, "not_null_violation", cd->off, "cannot add a NOT NULL column with default value NULL");
+    }
+    /* schema first, so the constraint checks see the new column */
+    int nchecks_before = t->nchecks;
+    table_add_column(t, cd->name, cd->type);
+    Column *col = &t->cols[t->ncols - 1];
+    col->not_null = cd->not_null;
+    if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
+    if (c->nchecks) {
+        t->checks = xrealloc(t->checks, sizeof(char *) * (size_t)(t->nchecks + c->nchecks));
+        for (int i = 0; i < c->nchecks; i++) {
+            t->checks[t->nchecks++] = xstrndup(c->checks[i], strlen(c->checks[i]));
+        }
+    }
+    Value v = apply_affinity(a, dflt, col->aff);
+    size_t n = t->rows.len;
+    Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
+    int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
+    for (size_t r = 0; r < n; r++) {
+        const Row *row = t->rows.items[r];
+        vals[r] = arena_alloc_raw(a, sizeof(Value) * (size_t)t->ncols);
+        memcpy(vals[r], row->vals, sizeof(Value) * (size_t)(t->ncols - 1));
+        vals[r][t->ncols - 1] = v;
+        rowids[r] = row->rowid;
+    }
+    SourceList sl = {0};
+    Source src = {.t = t, .name = t->name};
+    sl.src = &src;
+    sl.n = 1;
+    sl.width = t->ncols + 1;
+    Cons cs;
+    if (!cons_prepare(db, t, &sl, &cs, err) ||
+        !cons_check(&cs, vals, rowids, n, NULL, NULL, OC_ABORT, false, false, c->name_off, err)) {
+        undo_add(t, nchecks_before);
+        return false;
+    }
+    for (size_t r = 0; r < n; r++) {
+        Row *fresh = row_new(t, vals[r], rowids[r]); /* copies out of the old row first */
+        free(t->rows.items[r]);
+        t->rows.items[r] = fresh;
+    }
+    out_changes(out, 0);
+    return true;
+}
+
+static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
+    if (catalog_find(&db->catalog, al->new_name) || index_name_used(db, al->new_name)) {
+        return db_error(err, "table_exists", al->new_name_off,
+                        "there is already another table or index with this name: %s", al->new_name);
+    }
+    hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
+    vindex_rename_table(db, t->name, al->new_name);
+    free(t->name);
+    t->name = xstrndup(al->new_name, strlen(al->new_name));
+    hm_put(&db->catalog.tables, t->name, strlen(t->name), t);
+    out_changes(out, 0);
+    return true;
+}
+
+bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
+    Table *t = catalog_find(&db->catalog, al->table);
+    if (!t) return db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+    if (al->rename) return rename_table(db, t, al, out, err);
+    return add_column(db, t, al->add, out, err);
+}

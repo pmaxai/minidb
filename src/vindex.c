@@ -89,6 +89,19 @@ bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
     return true;
 }
 
+/* ALTER TABLE … RENAME TO: the vector indexes follow their table. */
+void vindex_rename_table(Db *db, const char *old_name, const char *new_name) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        VecIndex *vi = he->value;
+        if (ascii_casecmp_n(vi->table, strlen(vi->table), old_name, strlen(old_name)) == 0) {
+            free(vi->table);
+            vi->table = xstrndup(new_name, strlen(new_name));
+        }
+    }
+}
+
 /* Drops the vector indexes of a table that is being dropped. */
 void drop_table_indexes(Db *db, const char *table) {
     for (;;) {
