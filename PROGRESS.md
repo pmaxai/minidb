@@ -57,6 +57,10 @@ none (stage 7 complete as far as SPEC goes; see Next).
 - Unicode tables + WordPiece tokenizer (tools/tokdiff.py: 0 diffs).
 
 ## Next (at most 10)
+0. URGENT (score): full embed_docs_minilm = 2000 texts × ~46 ms ≈ 92 s >
+   bench MEASURE_LIMIT 60 s → scores 0. Embed the rows of one INSERT on
+   both cores (one text per thread; bert scratch per thread), fast
+   erf/exp (17% of instructions), then int8 weights with AVX-512 VNNI.
 1. Lookups: ranges (BETWEEN, <, >, ORDER BY col LIMIT) via colindex
    (range 0.60 s); UPDATE/DELETE (match_rows) do not use rowid/column
    indexes yet; single-table rowid misses still do an O(n) order check

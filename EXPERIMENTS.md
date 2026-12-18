@@ -9,6 +9,8 @@
 | sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | default | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
+| embed | matmul loop interchange (outputs outer, tokens inner) | dropped | quick embed_docs_minilm 9.3 → 9.9 s | not committed (2026-12-18) |
+| embed | AVX-512F 4×2 matmul kernel | dropped (no gain here) | quick embed_docs_minilm medians 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
 | access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |
@@ -76,3 +78,20 @@ Decision and reason: avx2_f64 is the default when supported; scalar_f64
 kept as the reference and fallback.
 Next ideas: query norm once per query; stored norms per vector; f32
 accumulation for ranking + f64 re-score of the top k; AVX-512 variant.
+
+## embed: matmul loop order and AVX-512 (speed step, 2026-12-18)
+Idea: (1) keep two weight rows in L1 and stream all tokens past them
+instead of streaming the whole weight matrix from L3 per 4 tokens;
+(2) the same 4×2 kernel with 16-float AVX-512 registers.
+Results (2026-12-18, after ab32aee, 2 cores Intel Xeon @ 2.10GHz with
+AVX-512 incl. VNNI/BF16/FP16, quick embed_docs_minilm, 200 texts):
+(1) 9.3 → 9.9 s (slower); (2) medians of 3: 9.53 → 9.45 s (noise), numpy
+reference min cosine 1.0000000. Pure embed() of a 100-word text: 52 ms
+with 2 threads, 72 ms on one; callgrind: matmul 47% of instructions,
+erff 11%, expf 6%, rest of bert_embed 11%.
+Strengths and weaknesses: (2) halves matmul instructions but this CPU
+seems to have one 512-bit FMA unit, so FMA throughput is unchanged.
+Decision and reason: both dropped (rule: ≥5% faster). The one-thread
+time (72 ms) is near the AVX2 FMA bound (~41 ms of FMAs per text), so
+gains must come from fewer MACs or more cores: int8 weights with VNNI,
+both cores on whole texts (rows of one INSERT), fast erf/exp.
