@@ -13,16 +13,15 @@ Storage timing (2026-12-18, same machine): 100k-row table create+fill
 ~2.3 ms each with change sets (was ~20 ms with full rebuild).
 
 ## Current task
-Differential testing against SQLite (tools/difftest.py now also covers
-joins, ORDER BY/LIMIT/OFFSET, subqueries, set operations, UPDATE/DELETE/
-INSERT…SELECT). 150 seeds × 120 statements: 6 differences, all REAL→TEXT
-digits (SQLite 3.53 prints 17 digits when 15 do not round-trip; SPEC
-"SQL behaviour" asks for the shortest round-trip digits, so ours is
-right; difftest canonicalises such texts, but length()/substr() of them
-still differ). Next: extend difftest (CTEs, NULL-heavy data, more
-functions, ALTER/constraints), fix what it finds; `x IN tablename`.
-Known: UPDATE outcome with UNIQUE clashes depends on row visit order;
-SQLite visits in index order when WHERE uses an index, we in rowid order.
+SQLite conformance sweep with tools/difftest.py (queries, joins, CTEs,
+DML) and tools/funcdiff.py (scalar functions): both clean except the
+SPEC-mandated REAL→TEXT digits (SQLite 3.53 prints 17 digits when 15 do
+not round-trip; SPEC "SQL behaviour" wants the shortest round-trip form,
+so length()/substr()/hex() of such texts differ — leave them). Next in
+this build session (until 2026-12-19 01:51, then speed): RETURNING for
+INSERT/UPDATE/DELETE (agents use it; output = a rows line), then
+UPDATE … FROM, then Next 1b. Known: UPDATE with UNIQUE clashes depends on
+row visit order (SQLite walks an index when WHERE uses one; we rowid order).
 Reflection 5 is due after 4 more commits (6 since reflection 4).
 
 ## Done (latest 10, newest first)
