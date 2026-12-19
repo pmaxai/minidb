@@ -1,8 +1,8 @@
 # Progress
-Updated: 2026-12-19 21:05 UTC
+Updated: 2026-12-19 22:12 UTC
 
 ## Session
-Focus: explore (areas vector_index, vector_scan, embed, filter_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Focus: explore (areas vector_scan, text_index, embed, storage_commit) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
 Experiment in progress: none
 Last run: finished
 
@@ -13,24 +13,36 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-19 ~21:00 UTC, two runs, perf/results.csv; machine:
+Benchmarks (full, 2026-12-19 ~22:10 UTC, two runs, perf/results.csv; machine:
 2 cores, Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; slow phase, ±25%):
-vec_exact 0.059 s | vec_index_query 0.041-0.047 s (recall 1.0) | filter50
-0.024 s | filter1 0.032 s | index_build 0.32-0.37 s | index_insert 0.09-0.11
-s | embed_query minilm 2 ms | embed_docs minilm 5.6-5.7 s, potion 0.064-0.092
-s | keyword 0.10-0.13 s | hybrid 0.41-0.48 s | load_rows 0.98-1.23 s |
-pk_lookup 0.21 s | index_lookup 0.58-0.63 s | range 0.16-0.26 s | join3
-0.063-0.069 s | group_by 0.31 s | single_inserts 1.5-1.6 s | open_query
-0.002 s | open_embed 0.022 s.
+vec_exact 0.051-0.055 s | vec_index_query 0.050-0.055 s (recall 1.0) |
+filter50 0.024-0.026 s | filter1 0.027-0.028 s | index_build 0.25-0.28 s |
+index_insert 0.058-0.060 s | embed_query minilm 2 ms | embed_docs minilm
+5.3-5.6 s, potion 0.045 s | keyword 0.026-0.031 s | hybrid 0.39-0.42 s
+(0.30 s at 21:45) | load_rows 1.08-1.10 s | pk_lookup 0.18-0.24 s |
+index_lookup 0.51-0.52 s | range 0.21-0.24 s | join3 0.060-0.065 s |
+group_by 0.22 s | single_inserts 1.35-1.46 s | open_query 0.002 s |
+open_embed 0.022-0.024 s.
 
 ## Current task
-Exploration (until 00:35 UTC). Merged today: ivf (vector_index), sq8
-(vector_scan), bert_amx (embed), columns (filter_scan: numeric column
-copies; filter1 5x, hybrid -30%). Next: bert_amx follow-ups (one QKV
-product, fused GELU), int8 tiles; filter_scan for IN/BETWEEN/text;
-sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
+Exploration (until 00:35 UTC), search speed. This evening: vector_scan
+4-bit first filter + bulk-load coding + selective-WHERE use of the copy,
+keyword pair postings and scoring fast paths, embed alignment, potion
+tokenizer/accumulation, commit pointer skip (EXPERIMENTS has all
+numbers). Then the build session: hidden-test risks (stages 8-10).
 
 ## Done (latest 10, newest first)
+- Exploration evening (2026-12-19 19:50-22:10, full bench before -> after,
+  same machine): vec_exact 0.141 -> 0.051 s (bulk INSERT codes the int8
+  copy; 4-bit first filter on VNNI; VNNI int8 kernel), vec_filter1 0.048
+  -> 0.027 s (selective WHERE reads the existing copy), vec_index_insert
+  0.107 -> 0.058 s (commit compares unchanged rows as pointers), keyword
+  0.092 -> 0.026 s (pair postings for phrases, prefix bitmap, one-term /
+  flat-OR scoring from counts, shared parse), embed_docs minilm 6.4 ->
+  5.3 s (64-byte aligned AMX buffers, ~512-row batches), potion 0.064 ->
+  0.045 s (ASCII tokenizer table, AVX2 row sums). Fixed: `col MATCH 'a
+  NOT b'` dropped rows holding b in another column (fts_col_not.sql);
+  a huge LIMIT overflowed the keyword heap (limit_huge.sql caught it).
 - Exploration filter_scan: method columns (src/colcache.c), contiguous
   numeric column copies for WHERE's leading `col op number` terms (scans,
   vector top-k, semi-join list); new default: full vec_filter1 0.25 ->
@@ -67,44 +79,29 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
   on all cores, only rows that can reach the first k go on; full
   vec_index_query 6.5 -> 2.6 s, vec_exact 0.60 -> 0.27 s, hybrid -> 1.4 s;
   tools/probe_vec_topk.py. sum/total/avg with SQLite's KBN summation.
-- Real -> text as SQLite 3.52+ (format_real: 15 digits if they read back,
-  else 17 rounded 19 -> 18 -> 17; subnormals 17). tools/realtext.py: 93–100%
-  equal to sqlite3 3.53.1 per value class (was 36–90%).
 
 ## Next (at most 10)
-0. Row order vs SQLite's planner, left: automatic covering indexes
-   order ties by their extra columns (tried: worse, EXPERIMENTS Ideas);
-   several covering indexes (SQLite's size estimate decides); IN lists
-   on inner join levels. probe_join_order ~18 of 240 differ in order.
-1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
-   candidate (phrase_at loops; ideas: per-term position bitmasks);
-   aggregates
-   OVER (…) and explicit frames are not supported (not in SPEC).
-   Real -> text: SQLite also uses 17 digits for ~3–7% of values whose 15
-   digits read back (its own check; tools/realtext.py shows examples).
-2. embed speed: bert_amx is the default (AMX tiles); left: one QKV
-   product, fused GELU write-back, int8 tiles; processors without AMX
-   still run bert_f32 (an AVX512-BF16 method would help Zen 4 / Cooper
-   Lake). Lazy tables beyond the first point read (each table on first use).
-3. Lookups: IN (SELECT …) index lookups (subquery may be correlated:
-   needs a bind-time check).
+0. Row order vs SQLite's planner, left: automatic covering indexes order
+   ties by their extra columns; several covering indexes; IN lists on
+   inner join levels (probe_join_order ~18 of 240 differ in order).
+1. Stage 8: FTS5 differences left are `NEAR`/`^` inside NOT/OR (not in
+   SPEC's list; probe_fts_topk shows 0-2 per 600). Aggregates OVER (…) and
+   explicit frames are not supported (not in SPEC).
+2. tools/tokdiff.py runs build/test_tokenizer, which no unittests source
+   builds any more (stale binary): restore a tokenizer driver.
+3. embed: processors without AMX run bert_f32 or the vdpbf16ps kernel;
+   first embed() ~21 ms (tokenizer.json parse, weight packing).
+4. Lookups: IN (SELECT …) index lookups (correlated: bind-time check).
    UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
    in index order and can hit a UNIQUE error midway; minidb succeeds.
-4. Joins: hash join when the inner level has no index (temp tables get
-   automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
-   QUERY PLAN lists one flat list (no subquery tree / parent ids).
-5. Stage 9 leftovers: none known (`x AND 0` folds at parse as SQLite).
-6. Vector search: sq8 codes are rebuilt after reopening (~50 ms per 200k
-   × 384) and ivf lists too (~0.6 s): persist both? sq8 inside ivf lists.
+5. Joins: hash join when the inner level has no index; EXPLAIN QUERY
+   PLAN lists one flat list (no subquery tree / parent ids).
+6. Vector search: int8/4-bit copies and ivf lists are rebuilt after
+   reopening a file (~0.1 s / ~0.3 s per 200k x 384): persist them?
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
-   matched as specials; no canonical reordering after NFD; model2vec's
-   median-length text cut is unverified for very long texts.
-8. Stage 5 leftovers: partial (WHERE) and expression indexes. RETURNING,
-   UPDATE … FROM (not in SPEC).
-9. Compounds: done (equal-row choice and column affinity as SQLite:
-   compound_equal_rows.sql, compound_affinity.sql).
-10. Branches in files: every branch is loaded at open; lazy loading on
-   first USE would cut open time with many changed branches.
+   matched as specials; no canonical reordering after NFD.
+8. Stage 5 leftovers: partial (WHERE) and expression indexes.
+9. Branches in files: every branch is loaded at open (lazy on first USE).
 
 ## Parked (tried 3 times)
 

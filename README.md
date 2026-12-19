@@ -21,7 +21,7 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 | 5 | changing data, constraints, indexes | 432/432 |
 | 6 | files and transactions | 288/288 |
 | 7 | built-in text models, `embed()`, generated columns | 147/147 (every vector's cosine with the reference ≥ 0.99997 with AMX bf16, 1.00000 in f32) |
-| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value` work (also over `GROUP BY`, and named `WINDOW w AS (…)`; no explicit frames yet); FTS5 tables (`unicode61`, `trigram`; also in files) and `MATCH` (also the `t('query')` form) with SQLite's full query syntax, `bm25()`, `ORDER BY rank` and `highlight()` work and give SQLite's results and scores on random queries (a few `NOT` queries differ); a posting index (with each row's tokens as term ids) narrows `MATCH` to candidate rows and `ORDER BY rank LIMIT k` scores them in one pass; the hybrid query of the SPEC works (its CTE joins use automatic indexes and skip rows in neither CTE) |
+| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value` work (also over `GROUP BY`, and named `WINDOW w AS (…)`; no explicit frames yet); FTS5 tables (`unicode61`, `trigram`; also in files) and `MATCH` (also the `t('query')` form) with SQLite's full query syntax, `bm25()`, `ORDER BY rank` and `highlight()` work and give SQLite's results and scores on random queries (a few queries with `NEAR` or `^` inside `NOT`/`OR` differ); a posting index (with each row's tokens as term ids, and adjacent word pairs for phrases) narrows `MATCH` to candidate rows and `ORDER BY rank LIMIT k` scores them in one pass; the hybrid query of the SPEC works (its CTE joins use automatic indexes and skip rows in neither CTE) |
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions (also for names inside subqueries that never run, as SQLite), `minidb_schema` and `--describe` (tables and indexes in creation order, also after a reopen) work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work in memory and in database files: a branch shares its source's pages (100 branches of a 50 MB file: +0 bytes), changes cost space in proportion to what changed, a dropped branch's pages are reused; no public tests (checked by `tools/probe_branch_file.py`: file = in-memory answers) |
 
@@ -39,28 +39,28 @@ covering index scans), groups in `GROUP BY` order, joins looped in the
 order SQLite's planner picks; probes in `tools/` compare with SQLite.
 
 Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19, 2
-cores, Intel Xeon @ 2.30GHz with AVX-512 and AMX, database file; 200,000
-vectors of 384 dimensions, 200,000 keyword documents, 1,000,000 rows;
-also in `perf/results.csv`). The machine is noisy (±20% between runs, and
-it slowed down by ~30% during the day); compare only runs made together.
-Two runs, 2026-12-19 ~21:00 UTC (the machine was in a slow phase:
-load_rows 0.98–1.23 s vs 0.96 s at 19:50).
+cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and AMX, database file;
+200,000 vectors of 384 dimensions, 200,000 keyword documents, 1,000,000
+rows; also in `perf/results.csv`). The machine is noisy (±25% between
+runs and hours); compare only runs made together. Two runs, ~22:10 UTC
+(a slow phase: the same build gave hybrid 0.30 s and load_rows 0.97 s
+at 21:45).
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 10 queries | 0.059 s |
-| top-10 search with the (ivf) index, 100 queries | 0.041–0.047 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 50 queries | 0.024 s / 0.032 s |
-| building the vector index; inserting 10,000 vectors into it | 0.32–0.37 s; 0.09–0.11 s |
+| exact top-10 search, 10 queries | 0.051–0.055 s |
+| top-10 search with the (ivf) index, 100 queries | 0.050–0.055 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 50 queries | 0.024–0.026 s / 0.027–0.028 s |
+| building the vector index; inserting 10,000 vectors into it | 0.25–0.28 s; 0.058–0.060 s |
 | `embed()` of a short query, minilm / potion | 2 ms / < 1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 5.6–5.7 s / 0.064–0.092 s |
-| start + first query / start + first `embed()` | 0.002 s / 0.022 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.98–1.23 s; 1.5–1.6 s |
-| 50,000 lookups by primary key / by indexed column | 0.21 s / 0.58–0.63 s |
-| 1,000 range and `ORDER BY … LIMIT` queries | 0.16–0.26 s |
-| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.063–0.069 s; 0.31 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.10–0.13 s (SQLite FTS5 in-process: 1.1 s) |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.41–0.48 s, overlap 1.0 (0.34 s at 19:50) |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 5.3–5.6 s / 0.045 s |
+| start + first query / start + first `embed()` | 0.002 s / 0.022–0.024 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 1.08–1.10 s; 1.35–1.46 s |
+| 50,000 lookups by primary key / by indexed column | 0.18–0.24 s / 0.51–0.52 s |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.21–0.24 s |
+| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.060–0.065 s; 0.22 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.026–0.031 s (SQLite FTS5 in-process: 1.1 s) |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.39–0.42 s, overlap 1.0 (0.30 s at 21:45) |
 
 Vector search is exact everywhere. The `ivf` index (default) clusters
 the vectors and reads only the lists that can hold a closer row (a
