@@ -407,6 +407,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     for (;;) {
         const Row *r = level_next(sc, k);
         bool produced = false;
+        if (r && k == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             fill(sc, k, r);
             Expr *on = sc->items[k].on;
@@ -776,7 +777,10 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
 
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->done) return;
-    if (sc->sl->n > 1) access_plan_join(sc, where);
+    if (sc->sl->n > 1) {
+        access_plan_join(sc, where);
+        access_plan_semi(sc, where);
+    }
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;
     int64_t key;

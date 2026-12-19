@@ -227,6 +227,7 @@ typedef struct Scan {
     int ix_nkey;
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
+    struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     bool started, done;
 } Scan;
 
@@ -258,6 +259,14 @@ bool scan_index_order(Scan *sc, int col);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
 const Row *access_level_next(Scan *sc, int k);
+/* Joins: a WHERE AND-term `a.x IS NOT NULL OR b.y IS NOT NULL OR …` over
+ * levels whose ON has `level_col = level0_col` lets a level-0 row through
+ * only if one of those levels holds its key (hash sets of their values,
+ * built once per scan; exact only for numeric keys, else not used): the
+ * other level-0 rows can't satisfy WHERE. Sets sc->semi or leaves it NULL. */
+void access_plan_semi(Scan *sc, const Expr *where);
+/* Whether level-0 row r may produce rows (sc->semi set). */
+bool access_semi_pass(const struct SemiFilter *f, const Row *r);
 
 /* ---- select.c ---- */
 /* A result row and its ORDER BY keys. */
