@@ -13,15 +13,14 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (quick, 2026-12-19 11:14 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-19 15:40 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
-vec_exact 0.023 s (5 q) | vec_index_query 0.101 s (30 q, recall 1.0,
-flat) | vec_filter50 0.033 s | vec_filter1 0.011 s | embed_query minilm
-4 ms | embed_docs minilm 5.4 s, potion 0.007 s | keyword 0.034 s | hybrid
-0.173 s | load_rows 0.143 s | pk_lookup 0.014 s | join3 0.016 s.
-Full keyword/hybrid (2026-12-19 12:00): keyword 2.17 -> 0.31 s (200 q,
-200k docs; SQLite in-process 1.12 s), hybrid 4.19 -> 2.75 s (30 q; vector
-top-50 scan ≈ 2.7 s of it before the outer-join fix).
+vec_exact 0.21 s (10 q) | vec_index_query 2.63 s (100 q, recall 1.0,
+flat) | filter50 1.02 s | filter1 0.32 s | index_insert 0.12 s |
+embed_query minilm 6 ms | embed_docs minilm 60.6 s, potion 0.078 s |
+keyword 0.22 s | hybrid 1.43 s | load_rows 1.39 s | pk_lookup 0.21 s |
+index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
+single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
 Build until 16:51 UTC, then explore (vector_index ivf, EXPERIMENTS
