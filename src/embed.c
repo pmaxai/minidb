@@ -1,6 +1,10 @@
 /* Text → vector with the built-in models: see embed.h. */
 #include "embed.h"
 
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
+
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -153,6 +157,37 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     return m;
 }
 
+/* acc[d] += row[d] for d < dims, in doubles (each sum keeps its order:
+ * the AVX2 version gives the same doubles). */
+static void add_row_scalar(double *acc, const float *row, int dims) {
+    for (int d = 0; d < dims; d++) acc[d] += row[d];
+}
+
+#if defined(__x86_64__) || defined(__i386__)
+__attribute__((target("avx2"))) static void add_row_avx2(double *acc, const float *row, int dims) {
+    int d = 0;
+    for (; d + 8 <= dims; d += 8) {
+        __m256 v = _mm256_loadu_ps(row + d);
+        _mm256_storeu_pd(acc + d, _mm256_add_pd(_mm256_loadu_pd(acc + d), _mm256_cvtps_pd(_mm256_castps256_ps128(v))));
+        _mm256_storeu_pd(acc + d + 4,
+                         _mm256_add_pd(_mm256_loadu_pd(acc + d + 4), _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1))));
+    }
+    add_row_scalar(acc + d, row + d, dims - d);
+}
+#endif
+
+static void add_row(double *acc, const float *row, int dims) {
+#if defined(__x86_64__) || defined(__i386__)
+    static int avx2 = -1;
+    if (avx2 < 0) avx2 = __builtin_cpu_supports("avx2");
+    if (avx2) {
+        add_row_avx2(acc, row, dims);
+        return;
+    }
+#endif
+    add_row_scalar(acc, row, dims);
+}
+
 static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out) {
     int dims = m->info->dims;
     size_t cut = utf8_offset(text, n, m->cut_chars);
@@ -164,8 +199,7 @@ static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out)
     for (size_t i = 0; i < ids.len && used < (size_t)m->info->max_tokens; i++) {
         int32_t id = ids.items[i];
         if (id == unk || id < 0 || (size_t)id >= m->rows) continue;
-        const float *row = m->emb + (size_t)id * (size_t)dims;
-        for (int d = 0; d < dims; d++) acc[d] += row[d];
+        add_row(acc, m->emb + (size_t)id * (size_t)dims, dims);
         used++;
     }
     double norm = 0;
