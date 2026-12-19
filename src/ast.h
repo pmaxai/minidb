@@ -113,6 +113,8 @@ struct Expr {
          * them, so bm25/rank/highlight use comb = AND(its query, q) */
         struct FtsMatchCache *and_prev;
         struct FtsComb *comb; /* fts_match.c, statement arena */
+        struct FqNode *qcol;  /* q with only_col baked into its phrases (for comb) */
+        const struct FqNode *qcol_src;
         const char *qtext;
         uint32_t qlen;
         /* per-row token scratch, grown geometrically in the statement

@@ -696,17 +696,46 @@ struct FtsComb {
     FqNode node; /* AND(l, r) */
 };
 
+/* A copy of n whose phrases match only in column col (and in their own
+ * column filter): `col MATCH q` as the tree `col : (q)`. */
+static FqNode *restrict_col(Arena *a, const FqNode *n, int ncols, int col) {
+    if (!n) return NULL;
+    FqNode *c = arena_alloc(a, sizeof *c);
+    *c = *n;
+    if (n->kind == FQ_PHRASE) {
+        c->cols = arena_alloc(a, sizeof(bool) * (size_t)(ncols + 1));
+        for (int i = 0; i < ncols; i++) c->cols[i] = i == col && (!n->cols || n->cols[i]);
+        return c;
+    }
+    c->l = restrict_col(a, n->l, ncols, col);
+    c->r = restrict_col(a, n->r, ncols, col);
+    return c;
+}
+
+/* fc's query with its `col MATCH` column baked in (cached per query). */
+static FqNode *baked(EvalCtx *ctx, FtsMatchCache *fc) {
+    if (fc->only_col < 0 || !fc->q) return fc->q;
+    if (!fc->qcol || fc->qcol_src != fc->q) {
+        fc->qcol = restrict_col(ctx->arena, fc->q, fc->t->fts->ncols, fc->only_col);
+        fc->qcol_src = fc->q;
+    }
+    return fc->qcol;
+}
+
+/* With earlier MATCHes: their AND, column filters baked into each side
+ * (evaluated with only_col = -1). */
 static FqNode *aux_query(EvalCtx *ctx, FtsMatchCache *fc) {
-    if (!fc->q || !fc->and_prev || fc->and_prev->only_col != fc->only_col) return fc->q;
+    FqNode *r = baked(ctx, fc);
+    if (!fc->q || !fc->and_prev) return r;
     FqNode *l = aux_query(ctx, fc->and_prev);
-    if (!l) return fc->q;
+    if (!l) return r;
     /* a new node when either query changed (bm25 caches by node) */
-    if (!fc->comb || fc->comb->node.l != l || fc->comb->node.r != fc->q) {
+    if (!fc->comb || fc->comb->node.l != l || fc->comb->node.r != r) {
         struct FtsComb *c = arena_alloc(ctx->arena, sizeof *c);
         memset(c, 0, sizeof *c);
         c->node.kind = FQ_AND;
         c->node.l = l;
-        c->node.r = fc->q;
+        c->node.r = r;
         c->node.near = -1;
         fc->comb = c;
     }
@@ -723,9 +752,12 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
     FtsMatchCache *fc = *e->fts_slot;
     if (!fc || !fc->and_prev) return aux_eval(ctx, e, fc, out);
     FqNode *own = fc->q;
+    int own_col = fc->only_col;
     fc->q = aux_query(ctx, fc);
+    fc->only_col = -1; /* baked into the combined tree */
     bool ok = aux_eval(ctx, e, fc, out);
     fc->q = own;
+    fc->only_col = own_col;
     return ok;
 }
 

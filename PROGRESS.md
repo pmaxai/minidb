@@ -73,7 +73,7 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
    on inner join levels. probe_join_order ~18 of 240 differ in order.
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
-   `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
+   aggregates
    OVER (…) and explicit frames are not supported (not in SPEC).
    Real -> text: SQLite also uses 17 digits for ~3–7% of values whose 15
    digits read back (its own check; tools/realtext.py shows examples).
