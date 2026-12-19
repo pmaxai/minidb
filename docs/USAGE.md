@@ -192,12 +192,13 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   the rowid order backwards, with or without `LIMIT`, so equal keys come
   last rowid first, as from SQLite; terms on a column that `WHERE col =
   constant` fixes are left out first (they order nothing).
-- A one-table query that reads only columns one index holds (with the
-  rowid), and that nothing else narrows, walks that index as SQLite's
-  covering index scan does (tables up to 4096 rows; only when exactly one
-  index covers them), so its rows, `DISTINCT` values and `group_concat`
-  come in index order as in SQLite (EXPLAIN: `SCAN t USING COVERING
-  INDEX i`).
+- A query that reads only columns one index holds (with the rowid) of
+  its one table, or of a join's outermost table, walks that index when
+  nothing else narrows it, as SQLite's covering index scan does (tables
+  up to 4096 rows; only when exactly one index covers them, or, reading
+  only the rowid, when the table has one index narrower than itself), so
+  rows, `DISTINCT` values and `group_concat` come in index order as in
+  SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.

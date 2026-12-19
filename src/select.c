@@ -305,23 +305,35 @@ static bool key_covers(const TableKey *k, const bool *used, int ncols, int ipk) 
  * Only when exactly one index covers them (SQLite's choice among several
  * depends on its size estimates). */
 void scan_covering(Scan *sc, const Select *s) {
-    if (sc->sl->n != 1 || sc->narrowed || sc->done) return;
-    Table *t = sc->sl->src[0].t;
+    const SourceList *sl = sc->sl;
+    if (sc->done || sl->n == 0 || sl->n > 4) return;
+    int src = sl->n == 1 ? 0 : sc->ord ? sc->ord[0] : 0; /* the outermost table */
+    if (sl->n == 1 ? sc->narrowed : (!access_level_scans(sc, src) || sc->items[0].sub)) return;
+    Table *t = sl->src[src].t;
     if (t->fts || t->auto_index || t->rows.len < 2 || t->rows.len > 4096) return;
-    bool *used = arena_alloc(sc->ctx->arena, (size_t)t->ncols + 1);
+    /* columns of the outermost table the query reads (wide-row offsets in joins) */
+    int width = sl->n == 1 ? t->ncols : sl->width;
+    bool *used = arena_alloc(sc->ctx->arena, (size_t)width + 1);
     for (int i = 0; i < s->ncols; i++) {
-        if (!cols_used(s->cols[i].e, used, t->ncols)) return;
+        if (!cols_used(s->cols[i].e, used, width)) return;
     }
-    if (!cols_used(s->where, used, t->ncols) || !cols_used(s->having, used, t->ncols)) return;
+    if (!cols_used(s->where, used, width) || !cols_used(s->having, used, width)) return;
     for (int i = 0; i < s->ngroup; i++) {
-        if (!cols_used(s->group[i], used, t->ncols)) return;
+        if (!cols_used(s->group[i], used, width)) return;
     }
     for (int i = 0; i < s->norder; i++) {
-        if (!cols_used(s->order[i].e, used, t->ncols)) return;
+        if (!cols_used(s->order[i].e, used, width)) return;
+    }
+    for (int j = 1; j < sl->n; j++) {
+        if (!cols_used(sc->items[j].on, used, width)) return;
+    }
+    if (sl->n > 1) { /* the outermost table's columns only */
+        bool *own = arena_alloc(sc->ctx->arena, (size_t)t->ncols + 1);
+        for (int c = 0; c < t->ncols; c++) own[c] = used[sl->src[src].base + c];
+        used = own;
     }
     bool any = false;
     for (int c = 0; c < t->ncols; c++) any = any || (used[c] && c != t->ipk);
-    if (!any) return;
     const TableKey *hit = NULL;
     int n = 0;
     for (size_t i = 0; i < t->keys.len; i++) {
@@ -330,13 +342,25 @@ void scan_covering(Scan *sc, const Select *s) {
     for (size_t i = 0; i < t->indexes.len; i++) {
         if (key_covers(&t->indexes.items[i], used, t->ncols, t->ipk)) hit = &t->indexes.items[i], n++;
     }
+    /* only the rowid read: SQLite walks an index only when it is the one */
     if (n != 1 || hit->cols[0] == t->ipk) return;
+    if (!any && (t->keys.len + t->indexes.len != 1 || t->ncols <= hit->n + (t->ipk >= 0))) return; /* not narrower */
     int col = hit->cols[0];
     int nkey;
     colidx_build_now(t, col);
     const int *key = colidx_key(t, col, &nkey);
     if (!key || nkey != hit->n || memcmp(key, hit->cols, sizeof(int) * (size_t)nkey) != 0) return; /* another index leads with col */
-    if (scan_index_order(sc, col)) sc->covering = true;
+    if (sl->n == 1) {
+        if (scan_index_order(sc, col)) sc->covering = true;
+        return;
+    }
+    const uint32_t *pos;
+    size_t np;
+    if (!colidx_range(t, col, NULL, false, NULL, false, &pos, &np) || np != t->rows.len) return;
+    sc->cover_ix = pos;
+    sc->cover_n = np;
+    sc->cover_src = src;
+    sc->covering = true;
 }
 
 /* Some ORDER BY term is DESC. */

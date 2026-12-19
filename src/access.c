@@ -380,6 +380,10 @@ static bool range_bound(EvalCtx *ctx, const Expr *e, Value *v) {
     return true;
 }
 
+bool access_level_scans(const Scan *sc, int k) {
+    return !sc->paths || sc->paths[k].kind == LP_SCAN;
+}
+
 void access_level_start(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     Table *t = sc->sl->src[k].t;

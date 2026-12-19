@@ -357,6 +357,7 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
     sc->items = items;
     sc->ctx = ctx;
     sc->order_col = -1;
+    sc->cover_src = -1;
     const Db *db = ctx->db;
     if (db && db->dry) sc->done = true; /* dry run: binding only, no rows */
     if (sl->n > 1) {
@@ -388,8 +389,12 @@ static void level_start(Scan *sc, int k) {
 }
 
 static const Row *level_next(Scan *sc, int k) {
-    if (sc->paths) return access_level_next(sc, k);
     const Table *t = sc->sl->src[k].t;
+    if (k == sc->cover_src) { /* the outermost table in covering index order */
+        size_t i = (size_t)++sc->pos[k];
+        return i < sc->cover_n ? t->rows.items[sc->cover_ix[i]] : NULL;
+    }
+    if (sc->paths) return access_level_next(sc, k);
     size_t i = (size_t)++sc->pos[k];
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }

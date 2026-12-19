@@ -238,7 +238,10 @@ typedef struct Scan {
     int ix_nkey;
     int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
-    bool covering;      /* one source: scanned in a covering index's order (select.c scan_covering) */
+    bool covering;      /* scanned in a covering index's order (select.c scan_covering) */
+    int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none) */
+    const uint32_t *cover_ix;
+    size_t cover_n;
     size_t rev_lo, rev_hi; /* reverse without ix: positions [rev_lo, rev_hi) */
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
@@ -275,6 +278,8 @@ void access_plan_join(Scan *sc, const Expr *where);
 /* Before access_plan_join: a two-table inner join may loop the second
  * table outside (Scan.ord), as SQLite's planner would. */
 void access_plan_order(Scan *sc, const Expr *where);
+/* Whether join level k has no lookup path (it scans its table). */
+bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);
