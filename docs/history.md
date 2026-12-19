@@ -2,6 +2,30 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 16
+2026-12-19 16:30 UTC, reflection 16 (14 commits after reflection 15).
+- Deep checks: full checking run 2579/2579, sql_regress all ok (all new
+  files checked against sqlite3 when written); fuzzer 600 s: 7391 runs,
+  0 problems. A crash on FROM-less queries in my covering-scan code was
+  caught by the tests before commit.
+- Gains: plan-dependent row order now close to SQLite's: join loop order
+  for up to 4 inner tables (cost over permutations), covering index
+  scans (also a join's outer table), IN-list lookups on the outer table;
+  compounds keep SQLite's equal rows and column affinity; `x AND 0`
+  folds at parse; `col MATCH … AND t MATCH …` scores the AND. Waste: an
+  automatic-covering-index emulation that made the order probe worse
+  (dropped, EXPERIMENTS Ideas).
+- Recurring: none. Design: the planner imitation is now a real cost
+  model (access.c perm_cost); keep it the single place for join order.
+- Speed: the build session ends with the flat vector scan still the main
+  search cost (26 ms/query at 200k); the exploration starts now.
+- Plan for the next 10 iterations:
+  1. Exploration vector_index (16:51-00:51): exact IVF with
+     triangle-inequality pruning, then an approximate variant; WHERE per
+     candidate; measured against flat (EXPLAIN shows the method).
+  2. Persist or lazily rebuild the index; INSERT/UPDATE/DELETE upkeep.
+  3. Then embed: cache of recent texts; bf16/int8 weights (exploration).
+
 ## Reflection 15
 2026-12-19 15:57 UTC, reflection 15 (12 commits after reflection 14).
 - Deep checks: full checking run 2579/2579, sql_regress all ok; fuzzer

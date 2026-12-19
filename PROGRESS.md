@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 19:00 UTC
+Updated: 2026-12-19 17:47 UTC
 
 ## Session
 Focus: explore (areas vector_index, vector_scan, embed) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -80,10 +80,10 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
    OVER (…) and explicit frames are not supported (not in SPEC).
    Real -> text: SQLite also uses 17 digits for ~3–7% of values whose 15
    digits read back (its own check; tools/realtext.py shows examples).
-2. embed speed (exploration): embed_docs_minilm 62 s full (compute-bound
-   f32 ~94 GFLOP/s), embed_query 5 ms (weight-bandwidth bound: 90 MB of
-   f32 per pass): bf16 (avx512_bf16) / int8 (VNNI) weights, AMX tiles.
-   Lazy tables beyond the first point read (each table on first use).
+2. embed speed: bert_amx is the default (AMX tiles); left: one QKV
+   product, fused GELU write-back, int8 tiles; processors without AMX
+   still run bert_f32 (an AVX512-BF16 method would help Zen 4 / Cooper
+   Lake). Lazy tables beyond the first point read (each table on first use).
 3. Lookups: IN (SELECT …) index lookups (subquery may be correlated:
    needs a bind-time check).
    UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
@@ -92,8 +92,8 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
    automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
    QUERY PLAN lists one flat list (no subquery tree / parent ids).
 5. Stage 9 leftovers: none known (`x AND 0` folds at parse as SQLite).
-6. Exact search: stored norms, contiguous vector block (query norm once
-   tried: no clear gain).
+6. Vector search: sq8 codes are rebuilt after reopening (~50 ms per 200k
+   × 384) and ivf lists too (~0.6 s): persist both? sq8 inside ivf lists.
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
    matched as specials; no canonical reordering after NFD; model2vec's
    median-length text cut is unverified for very long texts.
@@ -115,25 +115,27 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 16:30 UTC, reflection 16 (14 commits after reflection 15).
-- Deep checks: full checking run 2579/2579, sql_regress all ok (all new
-  files checked against sqlite3 when written); fuzzer 600 s: 7391 runs,
-  0 problems. A crash on FROM-less queries in my covering-scan code was
-  caught by the tests before commit.
-- Gains: plan-dependent row order now close to SQLite's: join loop order
-  for up to 4 inner tables (cost over permutations), covering index
-  scans (also a join's outer table), IN-list lookups on the outer table;
-  compounds keep SQLite's equal rows and column affinity; `x AND 0`
-  folds at parse; `col MATCH … AND t MATCH …` scores the AND. Waste: an
-  automatic-covering-index emulation that made the order probe worse
-  (dropped, EXPERIMENTS Ideas).
-- Recurring: none. Design: the planner imitation is now a real cost
-  model (access.c perm_cost); keep it the single place for join order.
-- Speed: the build session ends with the flat vector scan still the main
-  search cost (26 ms/query at 200k); the exploration starts now.
-- Plan for the next 10 iterations:
-  1. Exploration vector_index (16:51-00:51): exact IVF with
-     triangle-inequality pruning, then an approximate variant; WHERE per
-     candidate; measured against flat (EXPLAIN shows the method).
-  2. Persist or lazily rebuild the index; INSERT/UPDATE/DELETE upkeep.
-  3. Then embed: cache of recent texts; bf16/int8 weights (exploration).
+2026-12-19 18:00 UTC, reflection 17 (14 commits after reflection 16;
+exploration session).
+- Deep checks: full checking run 2579/2579, sql_regress 65/65, every
+  method's quick tests in both builds; fuzzer 600 s: 15236 runs, 0
+  problems.
+- Gains: three new default methods, all measured against the old ones in
+  the same run: ivf (vec_index_query 2.89 -> 0.126 s), sq8 (vec_exact
+  0.26 -> 0.15 s, hybrid -27%), bert_amx (embed_docs 55.9 -> 7.0 s,
+  stage7 cosine >= 0.99997). Waste: little; the sq8 DESC bug and a stale
+  cache were found by the new differential probe before merging.
+- Recurring/design: caches keyed by Row pointers (vcache, ivf entries)
+  must hold Row.refs, or a freed address comes back as another row (now
+  done for both, as the FTS forward index did). Any new row cache must
+  do the same (ARCHITECTURE "Vectors").
+- Speed over time: perf/results.csv from this machine shows only gains;
+  the remaining big costs: hybrid ~30 ms/query (scan of 200k hdocs rows
+  for the semi-join, vector scan for far queries), filter1 6 ms/query
+  (WHERE pass over row headers), embed of long texts (tile products).
+- Plan for the next iterations (exploration until 00:35 UTC):
+  1. Hybrid/filters: a contiguous numeric column cache (columnar shadow,
+     like vcache) for WHERE passes and the semi-join key scan.
+  2. bert_amx: one QKV product, GELU fused into the tile write-back.
+  3. int8 tiles (TDPBSSD) as another embed method, if accuracy allows.
+  4. Docs/README with a fresh full benchmark at the end of the run.
