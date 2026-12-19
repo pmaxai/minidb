@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 06:12 UTC
+Updated: 2026-12-19 06:13 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -32,7 +32,8 @@ beginning of a run.
   the last peer), aggregates inside their arguments (select.c
   window_finish per partition, win_value); tools/probe_window_value.py
   1500 + 400 random queries equal to sqlite3; window_ntile.sql,
-  window_value.sql.
+  window_value.sql. Named windows: `WINDOW w AS (…)` + `OVER w`
+  (copied in at bind); window_named.sql equal to sqlite3.
 - fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
   or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
   = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
@@ -83,8 +84,8 @@ beginning of a run.
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
-   recognising indexed searches in CTEs; WINDOW w AS (…), aggregates
-   OVER (…) and explicit frames (ROWS/RANGE …) are not supported.
+   recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w
+   ORDER BY …)` and explicit frames (ROWS/RANGE …) are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).

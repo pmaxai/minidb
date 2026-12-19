@@ -27,6 +27,8 @@ bool accept_kw(Parser *p, const char *kw);
 bool accept_op(Parser *p, const char *op);
 bool expect_op(Parser *p, const char *op);
 Expr *new_expr(Parser *p, ExprKind k, uint32_t off);
+/* "(" [PARTITION BY …] [ORDER BY …] ")" → spec (statement arena), NULL on error */
+WindowSpec *parse_window_spec(Parser *p);
 /* Name from an identifier token, quotes removed. */
 const char *tok_name(Parser *p, const Token *t);
 Value string_literal(Parser *p, const Token *t);

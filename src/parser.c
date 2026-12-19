@@ -234,6 +234,32 @@ static Select *parse_core(Parser *p) {
         s->having = parse_expr(p, 0);
         if (!s->having) return NULL;
     }
+    if (accept_kw(p, "WINDOW")) {
+        VEC(const char *) names = {0};
+        VEC(WindowSpec *) specs = {0};
+        for (;;) {
+            const char *name;
+            uint32_t off;
+            if (!parse_name(p, &name, &off, "a window name")) break;
+            if (!accept_kw(p, "AS")) {
+                syntax_error(p, "AS");
+                break;
+            }
+            WindowSpec *w = parse_window_spec(p);
+            if (!w) break;
+            vec_push(&names, name);
+            vec_push(&specs, w);
+            if (!accept_op(p, ",")) break;
+        }
+        s->nwin = (int)names.len;
+        s->win_names = arena_alloc(p->a, sizeof(const char *) * (names.len + 1));
+        s->win_specs = arena_alloc(p->a, sizeof(WindowSpec *) * (specs.len + 1));
+        if (names.len) memcpy(s->win_names, names.items, sizeof(const char *) * names.len);
+        if (specs.len) memcpy(s->win_specs, specs.items, sizeof(WindowSpec *) * specs.len);
+        vec_free(&names);
+        vec_free(&specs);
+        if (failed(p)) return NULL;
+    }
     return s;
 }
 

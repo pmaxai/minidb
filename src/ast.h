@@ -120,6 +120,8 @@ typedef struct WindowSpec {
     int npart;
     struct OrderTerm *order;
     int norder;
+    const char *ref;       /* OVER name: a WINDOW clause entry, copied in at bind */
+    uint32_t ref_off;
 } WindowSpec;
 
 typedef struct ResultCol {
@@ -182,6 +184,9 @@ typedef struct Select {
     Expr **group;
     int ngroup;
     Expr *having;
+    const char **win_names; /* WINDOW name AS (…), … */
+    WindowSpec **win_specs;
+    int nwin;
     Expr *limit;
     Expr *offset;
     /* compound: a wrapper Select holds only ORDER BY/LIMIT and points to

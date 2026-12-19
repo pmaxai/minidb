@@ -24,7 +24,7 @@
 {"ok": true, "changes": 5}
 {"ok": true, "columns": ["id", "body", "score"], "rows": [[1, "lost parcel", 0.03252247488101534], [3, "parcel tracking", 0.03252247488101534], [5, "lost key", 0.015873015873015872]]}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM docs d2 WHERE d2.id <= docs.id)", "rank() OVER (ORDER BY (SELECT max(id) FROM docs) - id)"], "rows": [[5, 5, 1], [4, 4, 2], [3, 3, 3], [2, 2, 4], [1, 1, 5]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "near 'w': syntax error", "line": 35, "column": 30, "hint": "expected end of statement, found 'w'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such window: w", "line": 35, "column": 30, "hint": "define it after HAVING: WINDOW w AS (PARTITION BY … ORDER BY …)"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 8}
 {"ok": true, "columns": ["count(*)", "row_number() OVER ()"], "rows": [[8, 1]]}

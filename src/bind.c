@@ -200,6 +200,23 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     for (int i = 0; i < e->nargs; i++) {
         if (!bind_scoped(e->args[i], sc, err)) return false;
     }
+    if (e->win->ref) { /* OVER name: the query's WINDOW clause entry */
+        const Select *q = sc->sel;
+        int found = -1;
+        for (int i = 0; q && i < q->nwin; i++) {
+            if (ascii_casecmp_n(q->win_names[i], strlen(q->win_names[i]), e->win->ref, strlen(e->win->ref)) == 0) found = i;
+        }
+        if (found < 0) {
+            db_error(err, "syntax_error", e->win->ref_off, "no such window: %s", e->win->ref);
+            db_error_hint(err, "define it after HAVING: WINDOW %s AS (PARTITION BY … ORDER BY …)", e->win->ref);
+            return false;
+        }
+        const char *ref = e->win->ref;
+        uint32_t ref_off = e->win->ref_off;
+        *e->win = *q->win_specs[found];
+        e->win->ref = ref; /* stays a reference: a re-bind copies again */
+        e->win->ref_off = ref_off;
+    }
     for (int i = 0; i < e->win->npart; i++) {
         if (!bind_scoped(e->win->part[i], sc, err)) return false;
     }

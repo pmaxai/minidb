@@ -159,10 +159,9 @@ static OrderTerm *parse_order_by(Parser *p, int *n) {
 }
 
 /* OVER ([PARTITION BY e, …] [ORDER BY e [ASC|DESC] [NULLS FIRST|LAST], …]) */
-static bool parse_window(Parser *p, Expr *e) {
-    if (!expect_op(p, "(")) return false;
+WindowSpec *parse_window_spec(Parser *p) {
+    if (!expect_op(p, "(")) return NULL;
     WindowSpec *w = arena_alloc(p->a, sizeof *w);
-    e->win = w;
     VEC(Expr *) part = {0};
     if (accept_kw(p, "PARTITION")) {
         if (!accept_kw(p, "BY")) syntax_error(p, "BY");
@@ -180,7 +179,7 @@ static bool parse_window(Parser *p, Expr *e) {
     if (part.len) memcpy(w->part, part.items, sizeof(Expr *) * part.len);
     if (!w->order) w->order = arena_alloc(p->a, sizeof(OrderTerm));
     vec_free(&part);
-    return !failed(p);
+    return failed(p) ? NULL : w;
 }
 
 static Expr *parse_function(Parser *p, const Token *name_tok) {
@@ -210,13 +209,24 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
-    /* OVER starts a window only before "(": `abs(x) over` is an alias */
+    /* OVER starts a window only before "(" or a window name (not a
+     * clause keyword): `abs(x) over FROM t` has the alias over */
     if (tok_is_kw(&p->tok, "OVER")) {
         Lexer ahead = p->lx;
         Token next = lexer_next(&ahead);
         if (tok_is_op(&next, "(")) {
             advance(p);
-            if (!parse_window(p, e)) return NULL;
+            if (!(e->win = parse_window_spec(p))) return NULL;
+        } else if ((next.kind == TK_IDENT || next.kind == TK_QIDENT) && !tok_is_kw(&next, "FROM") &&
+                   !tok_is_kw(&next, "WHERE") && !tok_is_kw(&next, "GROUP") && !tok_is_kw(&next, "HAVING") &&
+                   !tok_is_kw(&next, "ORDER") && !tok_is_kw(&next, "LIMIT") && !tok_is_kw(&next, "WINDOW") &&
+                   !tok_is_kw(&next, "UNION") && !tok_is_kw(&next, "EXCEPT") && !tok_is_kw(&next, "INTERSECT")) {
+            advance(p);
+            e->win = arena_alloc(p->a, sizeof *e->win);
+            e->win->ref_off = p->tok.off;
+            e->win->ref = tok_name(p, &p->tok);
+            e->win->order = arena_alloc(p->a, sizeof(OrderTerm));
+            advance(p);
         }
     }
     e->end = p->prev.off + p->prev.n;
