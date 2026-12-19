@@ -1134,9 +1134,20 @@ static bool out_sink_begin(RowSink *k, int ncols, const char *const *names) {
     return true;
 }
 
+/* A statement's output is one line built in memory before it is written
+ * (an error replaces it), so its size is capped: past this a query fails
+ * instead of the process running out of memory (fuzzer: a 100 KB text
+ * selected over a 300 x 300 join, 9 GB). */
+enum { OUTPUT_MAX_BYTES = 512 << 20 };
+
 static bool out_sink_row(RowSink *k, const Value *vals) {
-    out_row(k->ud, vals);
-    return true;
+    Output *o = k->ud;
+    out_row(o, vals);
+    if (o->line.len <= OUTPUT_MAX_BYTES) return true;
+    db_error(k->err, "too_complex", 0, "the result is larger than %d MB", OUTPUT_MAX_BYTES >> 20);
+    db_error_hint(k->err, "results are limited to %d MB of output per statement; add a LIMIT or select fewer columns",
+                  OUTPUT_MAX_BYTES >> 20);
+    return false;
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {

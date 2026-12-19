@@ -45,6 +45,15 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Range aggregates (2026-12-19): `count(*), sum(grp) WHERE val BETWEEN a
+  AND a+5` over 1M rows reads ~3500 scattered rows through the index:
+  446 µs per query vs 31 µs for the `ORDER BY val LIMIT 10` half; it is
+  93% of the range benchmark. Aggregates (and the WHERE test) over
+  position lists from the numeric column copies (colcache) instead of
+  the rows would cut most of the row reads (engine exploration).
+- Tried, no measurable gain (22:00): f32 AVX-512 layernorm instead of
+  double sums (embed 604 vs 623 ms, 1201 vs 1186 ms single-thread: noise;
+  cosine 0.99996 vs 0.99997) — not kept.
 - Tried 2026-12-19 21:30–21:55 (no gain, not kept): a 16×64 table of the
   bm25 quotient for small counts and row lengths (NOT 278–326 vs 289–352
   µs: the division is not the cost); the int8 candidate loop with the VNNI

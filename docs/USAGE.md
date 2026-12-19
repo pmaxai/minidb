@@ -316,9 +316,12 @@ answer is exactly the full scan's. On processors with AVX-512 VNNI a
 4-bit copy (another eighth of the vector bytes) is read first, and only
 rows whose 4-bit bound can still make the top k are read in 8 bits (a
 query far from all rows skips that step). At 200,000 × 384 an exact
-top-10 takes about 2.5 ms instead of 25 ms for the full scan. Smaller
-scans, a column holding any NULL, zero (cosine) or wrongly sized vector,
-and `MINIDB_VECTOR_SCAN=f32` compute every distance on all cores.
+top-10 takes about 2.5 ms instead of 25 ms for the full scan. A `WHERE`
+that keeps 512 to 16,383 rows reads the 8-bit copy too when the column
+has one already (so a 1% filter over 200,000 rows reads 2,000 copies of
+384 bytes instead of 2,000 vectors of 1,536). Smaller scans, a column
+holding any NULL, zero (cosine) or wrongly sized vector, and
+`MINIDB_VECTOR_SCAN=f32` compute every distance on all cores.
 `EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
 kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
 distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as
