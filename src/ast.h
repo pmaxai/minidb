@@ -88,6 +88,18 @@ struct Expr {
     int fts_fn;
     struct FtsMatchCache **fts_slot;
     const struct Table *fts_table;
+    /* EX_IN: points at in_store once bound: a hash set of the values of
+     * the subquery (or constant list), built in the statement arena the
+     * second time the same values are tested (eval.c in_set_*) */
+    struct InCache *in;
+    struct InCache {
+        const void *src;   /* the values seen last (identity) */
+        size_t n;
+        bool built, has_null;
+        size_t mask;       /* slots - 1 (a power of two) */
+        int64_t *slots;    /* -1 = empty, else index into keys */
+        Value *keys;       /* converted as the comparison converts them */
+    } in_store;
     /* EX_MATCH: points at fts_store once bound (fts_match.c) */
     struct FtsMatchCache *fts;
     struct FtsMatchCache {

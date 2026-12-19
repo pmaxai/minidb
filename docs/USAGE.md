@@ -204,7 +204,11 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   `a` and `b` joined to the first table by `a.k = t.col` / `b.k = t.col`
   (numeric keys), skips the first table's rows whose key is in neither
   `a` nor `b` (the hybrid search query of stage 8 does this).
-- Not yet: `IN (SELECT …)` lookups, `IN` lists inside joins, `OR` terms,
+- `x IN (SELECT …)` with an uncorrelated subquery, and `x IN (…)` with 8
+  or more constants, test each row against a hash set of the values
+  (built once per statement, converted as the comparison converts them),
+  instead of comparing with every value.
+- Not yet: `IN (SELECT …)` index lookups, `IN` lists inside joins, `OR` terms,
   and `DESC` index order.
 
 `EXPLAIN QUERY PLAN SELECT …` shows which of these paths a query took. The

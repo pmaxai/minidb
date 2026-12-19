@@ -198,6 +198,84 @@ static Value negate_if(Value v, bool neg) {
     return v_int(!value_truth(v));
 }
 
+/* ---- IN sets ----
+ * Testing x IN (SELECT …) against every value is O(n) per row; when the
+ * same values are tested a second time (an uncorrelated subquery), they go
+ * into a hash set. Which side of the comparison converts depends only on
+ * the affinities, so the values are converted once (as compare_affinity
+ * would), and x per probe; equal values under = hash alike (integral reals
+ * as integers, as distinct_key). */
+static uint64_t mix64(uint64_t h) {
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    return h ^ (h >> 33);
+}
+
+static uint64_t value_hash(Value v) {
+    if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
+        (double)(int64_t)v.u.r == v.u.r) {
+        v = v_int((int64_t)v.u.r);
+    }
+    switch (v.type) {
+    case VT_INT: return mix64((uint64_t)v.u.i ^ 0x1234567ULL);
+    case VT_REAL: {
+        uint64_t b;
+        memcpy(&b, &v.u.r, sizeof b);
+        return mix64(b ^ 0x7654321ULL);
+    }
+    case VT_TEXT:
+    case VT_BLOB: {
+        uint64_t h = 1469598103934665603ULL ^ (uint64_t)v.type;
+        for (uint32_t i = 0; i < v.n; i++) h = (h ^ (uint8_t)v.u.s[i]) * 1099511628211ULL;
+        return mix64(h);
+    }
+    default: return 0;
+    }
+}
+
+static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals,
+                         size_t n) {
+    size_t cap = 16;
+    while (cap < n * 2) cap *= 2;
+    c->mask = cap - 1;
+    c->slots = arena_alloc_raw(ctx->arena, sizeof *c->slots * cap);
+    for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
+    c->keys = arena_alloc_raw(ctx->arena, sizeof *c->keys * (n + 1));
+    c->has_null = false;
+    Expr pair = {0};
+    pair.a = (Expr *)left;
+    pair.b = (Expr *)col;
+    for (size_t i = 0; i < n; i++) {
+        Value dummy = v_null(), k = vals[i];
+        compare_affinity(ctx, &pair, &dummy, &k);
+        c->keys[i] = k;
+        if (k.type == VT_NULL) {
+            c->has_null = true;
+            continue;
+        }
+        size_t s = value_hash(k) & c->mask;
+        while (c->slots[s] >= 0) s = (s + 1) & c->mask;
+        c->slots[s] = (int64_t)i;
+    }
+    c->built = true;
+}
+
+/* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
+static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a) {
+    Expr pair = {0};
+    pair.a = (Expr *)left;
+    pair.b = (Expr *)col;
+    Value dummy = v_null();
+    compare_affinity(ctx, &pair, &a, &dummy);
+    for (size_t s = value_hash(a) & c->mask; c->slots[s] >= 0; s = (s + 1) & c->mask) {
+        Value r = op_binary(ctx, OP_EQ, a, c->keys[c->slots[s]]);
+        if (r.type == VT_INT && r.u.i) return v_int(1);
+    }
+    return c->has_null ? v_null() : v_int(0);
+}
+
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
 static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;
@@ -214,6 +292,17 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     }
     /* the first result column as run (through SELECT * and compounds) */
     const Expr *col = e->sub->res0 ? e->sub->res0 : e->a;
+    struct InCache *c = e->in;
+    if (c && n >= 8) {
+        if (!c->built && c->src == vals && c->n == n) in_set_build(ctx, c, e->a, col, vals, n);
+        if (c->built && c->src == vals && c->n == n) {
+            *out = negate_if(in_set_probe(ctx, c, e->a, col, a), e->negated);
+            return true;
+        }
+        c->src = vals;
+        c->n = n;
+        c->built = false;
+    }
     bool saw_null = false;
     for (size_t i = 0; i < n; i++) {
         Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i]);
@@ -224,6 +313,13 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
         }
     }
     *out = saw_null ? v_null() : v_int(e->negated ? 1 : 0);
+    return true;
+}
+
+static bool const_list(const Expr *e) {
+    for (int i = 0; i < e->nargs; i++) {
+        if (!e->args[i]->konst) return false;
+    }
     return true;
 }
 
@@ -239,13 +335,25 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
         *out = v_null();
         return true;
     }
+    /* SQLite: a IN (x, y) is a = +x OR a = +y — list values have no
+     * affinity, even columns and CASTs; only the left side's counts */
+    static const Expr no_affinity; /* EX_LITERAL */
+    struct InCache *c = e->in;
+    if (c && e->nargs >= 8 && (c->built || const_list(e))) {
+        if (!c->built) { /* a long constant list: one set for the statement */
+            Value *vals = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)e->nargs);
+            for (int i = 0; i < e->nargs; i++) {
+                if (!eval_expr(ctx, e->args[i], &vals[i])) return false;
+            }
+            in_set_build(ctx, c, e->a, &no_affinity, vals, (size_t)e->nargs);
+        }
+        *out = negate_if(in_set_probe(ctx, c, e->a, &no_affinity, a), e->negated);
+        return true;
+    }
     bool saw_null = false;
     for (int i = 0; i < e->nargs; i++) {
         Value b;
         if (!eval_expr(ctx, e->args[i], &b)) return false;
-        /* SQLite: a IN (x, y) is a = +x OR a = +y — list values have no
-         * affinity, even columns and CASTs; only the left side's counts */
-        static const Expr no_affinity; /* EX_LITERAL */
         Value r = compare_exprs(ctx, OP_EQ, e->a, a, &no_affinity, b);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {
