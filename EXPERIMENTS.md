@@ -45,6 +45,13 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Query embedding (~1 ms) streams the 22 MB of bf16 weights at ~20 GB/s
+  on both cores: int8 weights (per output row scale) with bf16
+  activations would halve the bytes; AMX has no int8 × bf16 product, so
+  each weight tile would be widened to bf16 in L1 before TDPBF16PS
+  (~0.3 ms of AVX-512 per pass on one core). Unlike the dropped
+  bert_amx_int8, activations stay bf16 (that method lost accuracy on
+  the activations).
 - Warm-up (2026-12-19 23:30): the first ~6 vector queries after a setup
   are 1.5-2x slower (candidate pass 3.1 -> 1.8 ms, same queries
   repeated), in memory and file mode, with or without a 3 s pause; no

@@ -38,29 +38,27 @@ in the order of the index SQLite would walk (also backwards for `DESC`,
 covering index scans), groups in `GROUP BY` order, joins looped in the
 order SQLite's planner picks; probes in `tools/` compare with SQLite.
 
-Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19, 2
-cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and AMX, database file;
-200,000 vectors of 384 dimensions, 200,000 keyword documents, 1,000,000
-rows; also in `perf/results.csv`). The machine is noisy (±25% between
-runs and hours); compare only runs made together. Two runs, ~22:10 UTC
-(a slow phase: the same build gave hybrid 0.30 s and load_rows 0.97 s
-at 21:45).
+Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19
+~23:30 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and AMX,
+database file; 200,000 vectors of 384 dimensions, 200,000 keyword
+documents, 1,000,000 rows; also in `perf/results.csv`). The machine is
+noisy (±25% between runs and hours); compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 10 queries | 0.051–0.055 s |
-| top-10 search with the (ivf) index, 100 queries | 0.050–0.055 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 50 queries | 0.024–0.026 s / 0.027–0.028 s |
-| building the vector index; inserting 10,000 vectors into it | 0.25–0.28 s; 0.058–0.060 s |
-| `embed()` of a short query, minilm / potion | 2 ms / < 1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 5.3–5.6 s / 0.045 s |
-| start + first query / start + first `embed()` | 0.002 s / 0.022–0.024 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 1.08–1.10 s; 1.35–1.46 s |
-| 50,000 lookups by primary key / by indexed column | 0.18–0.24 s / 0.51–0.52 s |
-| 1,000 range and `ORDER BY … LIMIT` queries | 0.21–0.24 s |
-| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.060–0.065 s; 0.22 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.026–0.031 s (SQLite FTS5 in-process: 1.1 s) |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.39–0.42 s, overlap 1.0 (0.30 s at 21:45) |
+| exact top-10 search, 10 queries | 0.053 s |
+| top-10 search with the (ivf) index, 100 queries | 0.048 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 50 queries | 0.027 s / 0.031 s |
+| building the vector index; inserting 10,000 vectors into it | 0.27 s; 0.056 s |
+| `embed()` of a short query, minilm / potion | ~1 ms / < 1 ms |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 5.1 s / 0.038 s |
+| start + first query / start + first `embed()` | 0.002 s / 0.019 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 1.10 s; 1.32 s |
+| 50,000 lookups by primary key / by indexed column | 0.30 s / 0.58 s (0.21–0.24 / 0.45–0.53 in alternated runs) |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.28 s |
+| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.064 s; 0.25 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.035 s (SQLite FTS5 in-process: 1.1 s) |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.28 s, overlap 1.0 |
 
 Vector search is exact everywhere. The `ivf` index (default) clusters
 the vectors and reads only the lists that can hold a closer row (a

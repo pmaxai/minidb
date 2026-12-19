@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 23:30 UTC
+Updated: 2026-12-19 23:35 UTC
 
 ## Session
 Focus: explore (areas vector_scan, text_index, embed, storage_commit) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -13,23 +13,21 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-19 ~22:10 UTC, two runs, perf/results.csv; machine:
-2 cores, Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; slow phase, ±25%):
-vec_exact 0.051-0.055 s | vec_index_query 0.050-0.055 s (recall 1.0) |
-filter50 0.024-0.026 s | filter1 0.027-0.028 s | index_build 0.25-0.28 s |
-index_insert 0.058-0.060 s | embed_query minilm 2 ms | embed_docs minilm
-5.3-5.6 s, potion 0.045 s | keyword 0.026-0.031 s | hybrid 0.39-0.42 s
-(0.30 s at 21:45) | load_rows 1.08-1.10 s | pk_lookup 0.18-0.24 s |
-index_lookup 0.51-0.52 s | range 0.21-0.24 s | join3 0.060-0.065 s |
-group_by 0.22 s | single_inserts 1.35-1.46 s | open_query 0.002 s |
-open_embed 0.022-0.024 s.
+Benchmarks (full, 2026-12-19 ~23:30 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
+0.053 s | vec_index_query 0.048 s (recall 1.0) | filter50 0.027 s |
+filter1 0.031 s | index_build 0.27 s | index_insert 0.056 s | embed_query
+minilm ~1 ms | embed_docs minilm 5.1 s, potion 0.038 s | keyword 0.035 s
+| hybrid 0.28 s | load_rows 1.10 s | pk_lookup 0.30 s (0.21-0.24
+alternated) | index_lookup 0.58 s | range 0.28 s | join3 0.064 s |
+group_by 0.25 s | single_inserts 1.32 s | open_query 0.002 s |
+open_embed 0.019 s.
 
 ## Current task
-Exploration (until 00:35 UTC), search speed. This evening: vector_scan
-4-bit first filter + bulk-load coding + selective-WHERE use of the copy,
-keyword pair postings and scoring fast paths, embed alignment, potion
-tokenizer/accumulation, commit pointer skip (EXPERIMENTS has all
-numbers). Then the build session: hidden-test risks (stages 8-10).
+Exploration (until 00:35 UTC), search speed. Late evening: sq8 kernel
+(stored code sums, whole-row prefetch), query embedding on both cores
+(spinning helpers, small products split), robustness limits. Then the
+build session: hidden-test risks (stages 8-10).
 
 ## Done (latest 10, newest first)
 - Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
