@@ -35,7 +35,24 @@ struct Pager {
     uint64_t seq;
     uint32_t cur_owner;
     uint64_t since;
+    /* write-through page cache, direct-mapped by page number. Pages are
+     * written only when allocated (copy-on-write), and every write goes
+     * through here, so a cached page is always the file's content. */
+    PageNo *cache_no;      /* page in each slot, 0 = empty */
+    uint8_t *cache;        /* CACHE_SLOTS pages */
 };
+
+enum { CACHE_SLOTS = 512 };
+
+static void cache_put(Pager *p, PageNo n, const uint8_t *buf) {
+    if (!p->cache) {
+        p->cache_no = xcalloc(CACHE_SLOTS, sizeof *p->cache_no);
+        p->cache = xmalloc((size_t)CACHE_SLOTS * PAGE_SIZE);
+    }
+    size_t s = n % CACHE_SLOTS;
+    p->cache_no[s] = n;
+    memcpy(p->cache + s * PAGE_SIZE, buf, PAGE_SIZE);
+}
 
 static uint64_t fnv1a(const uint8_t *p, size_t n) {
     uint64_t h = 1469598103934665603ULL;
@@ -169,6 +186,8 @@ void pager_close(Pager *p) {
     free(p->used);
     free(p->owner);
     free(p->birth);
+    free(p->cache_no);
+    free(p->cache);
     free(p);
 }
 
@@ -178,7 +197,14 @@ uint32_t pager_page_count(const Pager *p) { return p->page_count; }
 
 bool pager_read(Pager *p, PageNo n, uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
-    return full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE);
+    size_t s = n % CACHE_SLOTS;
+    if (p->cache && p->cache_no[s] == n) {
+        memcpy(buf, p->cache + s * PAGE_SIZE, PAGE_SIZE);
+        return true;
+    }
+    if (!full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
+    if (!p->used) cache_put(p, n, buf); /* not while loading or sweeping: every page is read once then */
+    return true;
 }
 
 void pager_mark_used(Pager *p, PageNo n) {
@@ -254,7 +280,11 @@ void pager_free(Pager *p, PageNo n) {
 
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
-    return full_pwrite(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE);
+    size_t s = n % CACHE_SLOTS;
+    if (p->cache && p->cache_no[s] == n) p->cache_no[s] = 0; /* unknown until the write succeeds */
+    if (!full_pwrite(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
+    cache_put(p, n, buf);
+    return true;
 }
 
 bool pager_commit(Pager *p, PageNo root) {
