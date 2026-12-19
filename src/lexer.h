@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 typedef enum {
     TK_EOF = 0,
@@ -40,9 +41,26 @@ typedef struct Lexer {
 void lexer_init(Lexer *lx, const char *src, size_t len);
 Token lexer_next(Lexer *lx);
 
-/* True if tok is a bare word equal to kw (ASCII case-insensitive). */
-bool tok_is_kw(const Token *t, const char *kw);
+/* True if tok is a bare word equal to kw (ASCII case-insensitive; kw in
+ * any case). Inline: the parser calls these with literals, so the
+ * lengths fold at compile time. */
+static inline bool tok_is_kw(const Token *t, const char *kw) {
+    if (t->kind != TK_IDENT) return false;
+    size_t n = strlen(kw);
+    if (t->n != n) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char a = (unsigned char)t->p[i], b = (unsigned char)kw[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + 32);
+        if (a != b) return false;
+    }
+    return true;
+}
 /* True if tok is the operator op. */
-bool tok_is_op(const Token *t, const char *op);
+static inline bool tok_is_op(const Token *t, const char *op) {
+    if (t->kind != TK_OP) return false;
+    size_t n = strlen(op);
+    return t->n == n && memcmp(t->p, op, n) == 0;
+}
 
 #endif

@@ -156,14 +156,3 @@ Token lexer_next(Lexer *lx) {
     return make(lx, TK_ERROR, start);
 }
 
-bool tok_is_kw(const Token *t, const char *kw) {
-    if (t->kind != TK_IDENT) return false;
-    size_t n = strlen(kw);
-    return t->n == n && ascii_casecmp_n(t->p, n, kw, n) == 0;
-}
-
-bool tok_is_op(const Token *t, const char *op) {
-    if (t->kind != TK_OP) return false;
-    size_t n = strlen(op);
-    return t->n == n && memcmp(t->p, op, n) == 0;
-}

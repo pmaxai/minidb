@@ -66,11 +66,45 @@ static bool fill(StmtReader *r) {
 
 /* Scans from r->scan; returns the index just past a statement-ending ';',
  * or 0 if more input is needed. */
+/* Bytes that can change the lexical state from S_NORMAL (or end a
+ * statement): everything else is skipped in a tight loop. */
+static const unsigned char special[256] = {
+    [';'] = 1, ['\''] = 1, ['"'] = 1, ['`'] = 1, ['['] = 1, ['-'] = 1, ['/'] = 1,
+};
+
+/* The closing byte of a quoted state (0 for comments). */
+static char closer(int state) {
+    switch (state) {
+    case S_SQUOTE: return '\'';
+    case S_DQUOTE: return '"';
+    case S_BACKTICK: return '`';
+    case S_BRACKET: return ']';
+    case S_LINE_COMMENT: return '\n';
+    default: return 0;
+    }
+}
+
 static size_t scan(StmtReader *r) {
     const char *s = r->buf.buf;
     size_t n = r->buf.len;
     while (r->scan < n) {
         size_t i = r->scan;
+        if (r->state == S_NORMAL) {
+            while (i < n && !special[(unsigned char)s[i]]) i++;
+            if (i == n) {
+                r->scan = n;
+                return 0;
+            }
+        } else if (r->state != S_BLOCK_COMMENT) {
+            /* inside quotes or a line comment: jump to the closing byte */
+            const char *e = memchr(s + i, closer(r->state), n - i);
+            if (!e) {
+                r->scan = n;
+                return 0;
+            }
+            i = (size_t)(e - s);
+        }
+        r->scan = i;
         char c = s[i];
         bool has_next = i + 1 < n;
         char next = has_next ? s[i + 1] : 0;

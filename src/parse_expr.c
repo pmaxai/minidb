@@ -36,22 +36,6 @@ void *syntax_error(Parser *p, const char *expected) {
     return NULL;
 }
 
-bool accept_kw(Parser *p, const char *kw) {
-    if (tok_is_kw(&p->tok, kw)) {
-        advance(p);
-        return true;
-    }
-    return false;
-}
-
-bool accept_op(Parser *p, const char *op) {
-    if (tok_is_op(&p->tok, op)) {
-        advance(p);
-        return true;
-    }
-    return false;
-}
-
 bool expect_op(Parser *p, const char *op) {
     if (accept_op(p, op)) return true;
     char want[16];
@@ -379,23 +363,26 @@ static Expr *parse_primary(Parser *p) {
 
 typedef struct BinOp {
     const char *text;
+    uint32_t n;      /* strlen(text): the table is scanned after every operand */
     bool kw;
     OpKind op;
     int prec;
 } BinOp;
 
+#define BINOP(t, kw, op, prec) {t, sizeof t - 1, kw, op, prec}
 static const BinOp binops[] = {
-    {"OR", true, OP_OR, 1},      {"AND", true, OP_AND, 2},
-    {"=", false, OP_EQ, 4},      {"==", false, OP_EQ, 4},
-    {"!=", false, OP_NE, 4},     {"<>", false, OP_NE, 4},
-    {"<", false, OP_LT, 5},      {"<=", false, OP_LE, 5},
-    {">", false, OP_GT, 5},      {">=", false, OP_GE, 5},
-    {"&", false, OP_BITAND, 6},  {"|", false, OP_BITOR, 6},
-    {"<<", false, OP_SHL, 6},    {">>", false, OP_SHR, 6},
-    {"+", false, OP_ADD, 7},     {"-", false, OP_SUB, 7},
-    {"*", false, OP_MUL, 8},     {"/", false, OP_DIV, 8},
-    {"%", false, OP_MOD, 8},     {"||", false, OP_CONCAT, 9},
+    BINOP("OR", true, OP_OR, 1),      BINOP("AND", true, OP_AND, 2),
+    BINOP("=", false, OP_EQ, 4),      BINOP("==", false, OP_EQ, 4),
+    BINOP("!=", false, OP_NE, 4),     BINOP("<>", false, OP_NE, 4),
+    BINOP("<", false, OP_LT, 5),      BINOP("<=", false, OP_LE, 5),
+    BINOP(">", false, OP_GT, 5),      BINOP(">=", false, OP_GE, 5),
+    BINOP("&", false, OP_BITAND, 6),  BINOP("|", false, OP_BITOR, 6),
+    BINOP("<<", false, OP_SHL, 6),    BINOP(">>", false, OP_SHR, 6),
+    BINOP("+", false, OP_ADD, 7),     BINOP("-", false, OP_SUB, 7),
+    BINOP("*", false, OP_MUL, 8),     BINOP("/", false, OP_DIV, 8),
+    BINOP("%", false, OP_MOD, 8),     BINOP("||", false, OP_CONCAT, 9),
 };
+#undef BINOP
 
 #define PREC_NOT 3
 #define PREC_EQ 4
@@ -567,9 +554,11 @@ Expr *parse_expr(Parser *p, int min_prec) {
             continue;
         }
         const BinOp *found = NULL;
-        for (size_t i = 0; i < sizeof binops / sizeof *binops; i++) {
+        const Token *tk = &p->tok;
+        for (size_t i = 0; i < sizeof binops / sizeof *binops && (tk->kind == TK_OP || tk->kind == TK_IDENT); i++) {
             const BinOp *b = &binops[i];
-            if (b->kw ? tok_is_kw(&p->tok, b->text) : tok_is_op(&p->tok, b->text)) {
+            if (tk->n != b->n || (tk->kind == TK_IDENT) != b->kw) continue;
+            if (b->kw ? ascii_casecmp_n(tk->p, tk->n, b->text, b->n) == 0 : memcmp(tk->p, b->text, b->n) == 0) {
                 found = b;
                 break;
             }

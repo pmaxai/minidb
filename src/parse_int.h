@@ -23,8 +23,18 @@ void advance(Parser *p);
 bool failed(Parser *p);
 /* Sets a syntax_error ("expected X, found Y" hint); returns NULL. */
 void *syntax_error(Parser *p, const char *expected);
-bool accept_kw(Parser *p, const char *kw);
-bool accept_op(Parser *p, const char *op);
+/* Consume the current token if it is kw / op (inline: callers pass
+ * literals, so tok_is_* fold their lengths). */
+static inline bool accept_kw(Parser *p, const char *kw) {
+    if (!tok_is_kw(&p->tok, kw)) return false;
+    advance(p);
+    return true;
+}
+static inline bool accept_op(Parser *p, const char *op) {
+    if (!tok_is_op(&p->tok, op)) return false;
+    advance(p);
+    return true;
+}
 bool expect_op(Parser *p, const char *op);
 Expr *new_expr(Parser *p, ExprKind k, uint32_t off);
 /* "(" [PARTITION BY …] [ORDER BY …] ")" → spec (statement arena), NULL on error */
