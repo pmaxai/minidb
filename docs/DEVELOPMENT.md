@@ -55,6 +55,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` and `IN (list)` on indexed columns and the rowid (affinity, mixed types, NULLs, duplicates) before/after changes vs sqlite3 |
 | `tools/fts_tokdiff.py [N] [SEED]` | the keyword search tokenizers (`unicode61` with its options, `trigram`) vs SQLite FTS5's tokens (from an `fts5vocab` instance table) on N random lines of Latin, Greek, Cyrillic, CJK, combining marks and punctuation (characters assigned in Unicode 3.2) |
+| `tools/fts_matchdiff.py [--bin B] [--seed S] [--queries N] [--tokenize SPEC]` | `t MATCH q` row sets vs SQLite FTS5 on random rows and random queries (phrases, `+`, `*`, `^`, NEAR, column filters, AND/OR/NOT, brackets, empty phrases, some broken queries); exit 1 on a difference |
 | `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |

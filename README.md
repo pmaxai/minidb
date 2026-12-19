@@ -6,7 +6,8 @@ one file and understands SQL the way SQLite does. On top of that it adds
 search by meaning (vectors), built-in text models that turn text into
 vectors without any outside service, and error messages that say how to
 fix the problem, and branches for trying changes safely (in-memory
-databases so far). Keyword search (FTS5) and branches stored in files are
+databases so far). Keyword search (FTS5 tables and `MATCH`) works without
+ranking yet; `bm25`/`rank`, `highlight` and branches stored in files are
 planned (see "State").
 
 ## State (2026-12-19)
@@ -20,7 +21,7 @@ planned (see "State").
 | 5 | changing data, constraints, indexes | 432/432 |
 | 6 | files and transactions | 288/288 |
 | 7 | built-in text models, `embed()`, generated columns | no public tests; works for both models (checked against numpy references in `tools/`) |
-| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 started: the `unicode61` and `trigram` tokenizers exist and match SQLite's; FTS5 tables and `MATCH` not yet |
+| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 tables (`unicode61`, `trigram`; also in files) and `MATCH` with SQLite's full query syntax work and match SQLite on random queries; `bm25`, `ORDER BY rank`, `highlight` and a keyword index not yet |
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions, `minidb_schema` and `--describe` work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work for in-memory databases (rows shared, not copied); not yet stored in database files |
 
@@ -51,7 +52,7 @@ only runs made together.
 | 5,000 lookups by primary key / by indexed column | 0.031 s / 0.036 s |
 | 100 range and `ORDER BY … LIMIT` queries | 0.031 s |
 | 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.014 s; 0.020 s |
-| keyword and hybrid search | not available (stage 8 FTS5) |
+| keyword and hybrid search | not run yet (need `ORDER BY rank`); `MATCH` alone ≈ 55 ms per query over 20,000 documents (no index) |
 
 Cosine and L2 distances sum in 32-bit floats over blocks of 32 values and
 the blocks in 64-bit (method `avx2_f32b`, about 20% faster searches than

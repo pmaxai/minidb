@@ -264,6 +264,58 @@ USE BRANCH trail;
 database files yet"); storing them in the file (copy-on-write pages, one
 catalog root per branch) is the next step.
 
+## Keyword search (FTS5, in progress)
+
+`CREATE VIRTUAL TABLE name USING fts5(col [UNINDEXED], … [, tokenize =
+'…'] [, prefix = '…'])` makes a keyword search table, as in SQLite.
+Columns have no type and keep values as given; `rowid` works as in other
+tables (also in `INSERT … (rowid, …)`), and `INSERT`, `UPDATE`, `DELETE`,
+`DROP TABLE` and `ALTER TABLE … RENAME TO` work. `CREATE INDEX` and other
+`ALTER TABLE` forms are refused. Tokenizers: `unicode61` (default; words,
+case and accents ignored; options `remove_diacritics 0|1|2`,
+`tokenchars`, `separators`) and `trigram` (`case_sensitive`,
+`remove_diacritics`). fts5 tables are stored in database files.
+
+```sql
+CREATE VIRTUAL TABLE notes USING fts5(title, body, tag UNINDEXED);
+INSERT INTO notes(rowid, title, body, tag) VALUES
+  (10, 'Lost parcel', 'The parcel never arrived at the depot', 'support'),
+  (11, 'Invoice', 'Parcels are billed per kilo', 'billing'),
+  (12, 'Café opening', 'The new café opens on Monday', 'news');
+SELECT rowid, title FROM notes WHERE notes MATCH 'parcel';
+-- {"ok": true, "columns": ["rowid", "title"], "rows": [[10, "Lost parcel"]]}
+SELECT rowid, title FROM notes WHERE notes MATCH 'parc* NOT lost';
+-- {"ok": true, "columns": ["rowid", "title"], "rows": [[11, "Invoice"]]}
+SELECT rowid FROM notes WHERE notes MATCH 'title:cafe OR "never arrived"';
+-- {"ok": true, "columns": ["rowid"], "rows": [[10], [12]]}
+SELECT rowid FROM notes WHERE body MATCH 'monday';   -- one column only
+-- {"ok": true, "columns": ["rowid"], "rows": [[12]]}
+SELECT rowid FROM notes WHERE notes MATCH 'support'; -- tag is UNINDEXED
+-- {"ok": true, "columns": ["rowid"], "rows": []}
+```
+
+`MATCH` takes SQLite's full query syntax: words, `"phrases"`, `a + b`,
+prefixes `parc*`, `^first`, `NEAR(a b, 5)`, column filters `col:`,
+`{a b}:`, `-col:`, brackets, and `AND`, `OR`, `NOT` (upper case only;
+neighbours without an operator are joined by AND, which binds tighter
+than `NOT`, then `AND`, then `OR`). `t = 'query'` is the same as
+`t MATCH 'query'`; the left side may be the table's name or alias, or
+one of its columns. A broken query is a `syntax_error` with what was
+expected; an unknown column filter is `no_such_column`, an unknown
+tokenizer `no_such_tokenizer` (each example run as the only line of its
+input, after the `notes` table exists):
+
+```sql
+SELECT rowid FROM notes WHERE notes MATCH 'parcel AND';
+-- {"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 1, "column": 43, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}
+CREATE VIRTUAL TABLE bad USING fts5(x, tokenize = 'porter');
+-- {"ok": false, "error": {"code": "no_such_tokenizer", "message": "no such tokenizer: porter", "line": 1, "column": 40, "hint": "available tokenizers: unicode61, trigram"}}
+```
+
+Not yet: `bm25()`, `ORDER BY rank`, `highlight()`, the table-valued form
+`notes('query')`, and an index (each `MATCH` reads every row; about
+55 ms per query over 20,000 short documents).
+
 ## Switchable methods
 
 Some parts have several implementations ("methods"). `MINIDB_<AREA>=name`
@@ -307,9 +359,8 @@ SELECT * FORM t;
 
 ## Planned (not done yet)
 
-Keyword search (FTS5 tables, `MATCH`, `bm25`, `highlight`; the
-`unicode61` and `trigram` tokenizers are written and match SQLite's on
-random text, but there is no SQL for them yet) and the indexed inner
-searches of hybrid queries (stage 8); named windows and other window
-functions; branches stored in database files (stage 10; in-memory
-databases have them); `EXPLAIN QUERY PLAN`; `IN (SELECT …)` lookups.
+Keyword search ranking (`bm25`, `ORDER BY rank`), `highlight`, a keyword
+index, and the indexed inner searches of hybrid queries (stage 8); named
+windows and other window functions; branches stored in database files
+(stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
+`IN (SELECT …)` lookups.
