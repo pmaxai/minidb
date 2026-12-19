@@ -29,7 +29,13 @@ struct Tokenizer {
     bool clean_text, chinese, strip_accents, lowercase;
     int32_t before[4], after[4];  /* post-processor special tokens */
     int nbefore, nafter;
+    /* per ASCII byte: what the full path does with it (ascii_table) */
+    uint8_t ascii_act[128], ascii_ch[128];
 };
+
+enum { A_SLOW, A_SKIP, A_SPACE, A_PUNCT, A_CHAR };
+
+static void ascii_table(Tokenizer *t);
 
 void tokenizer_specials(const Tokenizer *t, const int32_t **before, int *nb, const int32_t **after, int *na) {
     *before = t->before;
@@ -215,6 +221,7 @@ Tokenizer *tokenizer_load(const char *dir, char *err, size_t errlen) {
         tokenizer_free(t);
         return NULL;
     }
+    ascii_table(t);
     return t;
 }
 
@@ -309,9 +316,65 @@ static void add_normalized(Enc *e, uint32_t c) {
     }
 }
 
+/* The full path's decision for each ASCII byte (clean-up, accents,
+ * lowercase, white space, punctuation), worked out once with the same
+ * functions; A_SLOW where it would not be one plain ASCII char. */
+static void ascii_table(Tokenizer *t) {
+    for (uint32_t c = 0; c < 128; c++) {
+        uint32_t x = c;
+        uint8_t act = A_SLOW;
+        t->ascii_ch[c] = 0;
+        if (t->clean_text) {
+            if (x == 0 || (uc_class(x) == UC_OTHER && x != '\t' && x != '\n' && x != '\r')) {
+                t->ascii_act[c] = A_SKIP;
+                continue;
+            }
+            if (x == '\t' || x == '\n' || x == '\r' || uc_is_white_space(x)) x = ' ';
+        }
+        if (t->chinese && is_cjk(x)) {
+            t->ascii_act[c] = A_SLOW;
+            continue;
+        }
+        uint32_t d[4];
+        int nd = 1;
+        d[0] = x;
+        if (t->strip_accents) nd = uc_decompose(x, d);
+        if (nd == 1 && d[0] < 128 && !(t->strip_accents && uc_class(d[0]) == UC_MN)) {
+            uint32_t lo[2] = {d[0], 0};
+            int nl = 1;
+            if (t->lowercase) nl = uc_lower_full(d[0], lo);
+            if (nl == 1 && lo[0] < 128) {
+                x = lo[0];
+                act = uc_is_white_space(x) ? A_SPACE : is_punct(x) ? A_PUNCT : A_CHAR;
+                t->ascii_ch[c] = (uint8_t)x;
+            }
+        }
+        t->ascii_act[c] = act;
+    }
+}
+
 void tokenizer_encode(const Tokenizer *t, const char *text, size_t n, IdVec *ids, size_t max) {
     Enc e = {.t = t, .ids = ids, .limit = max ? ids->len + max : SIZE_MAX};
     for (size_t i = 0; i < n && ids->len < e.limit;) {
+        unsigned char b = (unsigned char)text[i];
+        if (b < 128 && t->ascii_act[b] != A_SLOW) { /* the same steps as below, from the table */
+            i++;
+            switch (t->ascii_act[b]) {
+            case A_SKIP: continue;
+            case A_SPACE: flush_word(&e); continue;
+            case A_PUNCT:
+                flush_word(&e);
+                e.word[0] = (char)t->ascii_ch[b];
+                e.wlen = e.wchars = 1;
+                flush_word(&e);
+                continue;
+            default:
+                if (e.wlen + 4 > sizeof e.word) e.too_long = true;
+                else e.word[e.wlen++] = (char)t->ascii_ch[b];
+                e.wchars++;
+                continue;
+            }
+        }
         uint32_t c = utf8_next(text, n, &i);
         if (t->clean_text) {
             if (c == 0 || c == 0xFFFD || (uc_class(c) == UC_OTHER && c != '\t' && c != '\n' && c != '\r')) continue;
