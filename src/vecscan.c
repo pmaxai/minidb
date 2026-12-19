@@ -46,6 +46,58 @@ static bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v) {
     return ok;
 }
 
+/* WHERE as an AND chain of `col op number` (op one of = != < <= > >=, the
+ * column of this table without TEXT affinity, the number a constant):
+ * tested per row on the stored value when it is a number (no comparison
+ * converts it then), else the whole WHERE is evaluated for that row. */
+typedef struct NumTerm {
+    int col;
+    OpKind op;
+    Value k;
+} NumTerm;
+
+static bool num_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int *n, int max) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        return num_terms(ctx, w->a, t, out, n, max) && num_terms(ctx, w->b, t, out, n, max);
+    }
+    if (w->kind != EX_BINARY || *n >= max) return false;
+    OpKind op = w->op;
+    if (op != OP_EQ && op != OP_NE && op != OP_LT && op != OP_LE && op != OP_GT && op != OP_GE) return false;
+    const Expr *c = w->a, *k = w->b;
+    if (c->kind != EX_COLUMN) { /* constant op column: flip */
+        c = w->b;
+        k = w->a;
+        op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : op == OP_GE ? OP_LE : op;
+    }
+    if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !k->konst) return false;
+    if (col_cmp_aff(t, c->col) == AFF_TEXT) return false;
+    Value v;
+    if (!eval_silent(ctx, k, &v) || (v.type != VT_INT && v.type != VT_REAL)) return false;
+    out[(*n)++] = (NumTerm){c->col, op, v};
+    return true;
+}
+
+/* 1 kept, 0 not, -1 a stored value is not a number (evaluate WHERE). */
+static int num_test(const NumTerm *nt, int n, const Value *vals) {
+    for (int i = 0; i < n; i++) {
+        Value v = vals[nt[i].col];
+        if (v.type == VT_NULL) return 0;
+        if (v.type != VT_INT && v.type != VT_REAL) return -1;
+        int c = value_compare(v, nt[i].k);
+        bool ok;
+        switch (nt[i].op) {
+        case OP_EQ: ok = c == 0; break;
+        case OP_NE: ok = c != 0; break;
+        case OP_LT: ok = c < 0; break;
+        case OP_LE: ok = c <= 0; break;
+        case OP_GT: ok = c > 0; break;
+        default: ok = c >= 0; break;
+        }
+        if (!ok) return 0;
+    }
+    return 1;
+}
+
 /* The distance call of ORDER BY's first term: metric 0 = cosine, 1 = L2;
  * the table column and the constant argument. */
 static bool distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q) {
@@ -171,12 +223,21 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     const Value *saved_row = ctx->row;
     int64_t saved_rowid = ctx->rowid;
     bool usable = true;
+    NumTerm nt[8];
+    int nnum = 0;
+    if (s->where && !num_terms(ctx, s->where, t, nt, &nnum, 8)) nnum = 0;
     for (size_t i = 0; i < n; i++) {
         size_t r = sc->ix ? sc->ix[i] : first + i;
         if (s->where) {
             /* the header (and values) of a row 16 ahead: WHERE reads them */
             if (i + 16 < n) __builtin_prefetch(t->rows.items[sc->ix ? sc->ix[i + 16] : first + i + 16]);
             const Row *row = t->rows.items[r];
+            int fast = nnum ? num_test(nt, nnum, row->vals) : -1;
+            if (fast == 0) continue;
+            if (fast == 1) {
+                pos[m++] = (uint32_t)r;
+                continue;
+            }
             ctx->row = row->vals;
             ctx->rowid = row->rowid;
             Value w;
