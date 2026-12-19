@@ -1,4 +1,5 @@
-/* Aggregate functions (count, sum, total, avg, min, max, group_concat).
+/* Aggregate functions (count, sum, total, avg, min, max, group_concat,
+ * string_agg), with DISTINCT and ORDER BY inside the call.
  *
  * Ownership: AggState lives in the statement arena; agg_free() releases the
  * heap hash set used by DISTINCT aggregates. Results go to the arena. */
@@ -22,6 +23,11 @@ typedef struct AggState {
     char *buf;        /* group_concat */
     size_t len, cap;
     HashMap *seen;    /* DISTINCT */
+    /* f(x ORDER BY k, …): inputs kept (statement arena) as entries of
+     * 2 + nagg_order values (x, separator, keys) and fed in key order by
+     * agg_final; not for count/min/max, whose result has no order */
+    Value *ord;
+    size_t nord, ord_cap;
 } AggState;
 
 /* Aggregate kind of a call, or AGG_NONE for scalar functions. */

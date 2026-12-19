@@ -132,13 +132,38 @@ static bool is_query_start(const Token *t) {
 
 static Expr *parse_special(Parser *p, Expr *left, bool neg);
 
+/* After ORDER: BY e [ASC|DESC] [NULLS FIRST|LAST], … → terms in the
+ * statement arena (*n of them). */
+static OrderTerm *parse_order_by(Parser *p, int *n) {
+    VEC(OrderTerm) terms = {0};
+    if (!accept_kw(p, "BY")) syntax_error(p, "BY");
+    while (!failed(p)) {
+        OrderTerm ot = {0};
+        ot.e = parse_expr(p, 0);
+        if (!ot.e) break;
+        if (accept_kw(p, "DESC")) ot.desc = true;
+        else accept_kw(p, "ASC");
+        if (accept_kw(p, "NULLS")) {
+            if (accept_kw(p, "FIRST")) ot.nulls = 1;
+            else if (accept_kw(p, "LAST")) ot.nulls = 2;
+            else syntax_error(p, "FIRST or LAST");
+        }
+        vec_push(&terms, ot);
+        if (!accept_op(p, ",")) break;
+    }
+    *n = (int)terms.len;
+    OrderTerm *out = arena_alloc(p->a, sizeof(OrderTerm) * (terms.len + 1));
+    if (terms.len) memcpy(out, terms.items, sizeof(OrderTerm) * terms.len);
+    vec_free(&terms);
+    return out;
+}
+
 /* OVER ([PARTITION BY e, …] [ORDER BY e [ASC|DESC] [NULLS FIRST|LAST], …]) */
 static bool parse_window(Parser *p, Expr *e) {
     if (!expect_op(p, "(")) return false;
     WindowSpec *w = arena_alloc(p->a, sizeof *w);
     e->win = w;
     VEC(Expr *) part = {0};
-    VEC(OrderTerm) terms = {0};
     if (accept_kw(p, "PARTITION")) {
         if (!accept_kw(p, "BY")) syntax_error(p, "BY");
         while (!failed(p)) {
@@ -148,32 +173,13 @@ static bool parse_window(Parser *p, Expr *e) {
             if (!accept_op(p, ",")) break;
         }
     }
-    if (!failed(p) && accept_kw(p, "ORDER")) {
-        if (!accept_kw(p, "BY")) syntax_error(p, "BY");
-        while (!failed(p)) {
-            OrderTerm ot = {0};
-            ot.e = parse_expr(p, 0);
-            if (!ot.e) break;
-            if (accept_kw(p, "DESC")) ot.desc = true;
-            else accept_kw(p, "ASC");
-            if (accept_kw(p, "NULLS")) {
-                if (accept_kw(p, "FIRST")) ot.nulls = 1;
-                else if (accept_kw(p, "LAST")) ot.nulls = 2;
-                else syntax_error(p, "FIRST or LAST");
-            }
-            vec_push(&terms, ot);
-            if (!accept_op(p, ",")) break;
-        }
-    }
+    if (!failed(p) && accept_kw(p, "ORDER")) w->order = parse_order_by(p, &w->norder);
     if (!failed(p)) expect_op(p, ")");
     w->npart = (int)part.len;
     w->part = arena_alloc(p->a, sizeof(Expr *) * (part.len + 1));
     if (part.len) memcpy(w->part, part.items, sizeof(Expr *) * part.len);
-    w->norder = (int)terms.len;
-    w->order = arena_alloc(p->a, sizeof(OrderTerm) * (terms.len + 1));
-    if (terms.len) memcpy(w->order, terms.items, sizeof(OrderTerm) * terms.len);
+    if (!w->order) w->order = arena_alloc(p->a, sizeof(OrderTerm));
     vec_free(&part);
-    vec_free(&terms);
     return !failed(p);
 }
 
@@ -192,6 +198,8 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
             vec_push(&args, arg);
             if (!accept_op(p, ",")) break;
         }
+        /* aggregate ORDER BY (SQLite 3.44+): group_concat(x, ',' ORDER BY y) */
+        if (!failed(p) && accept_kw(p, "ORDER")) e->agg_order = parse_order_by(p, &e->nagg_order);
     }
     if (!failed(p)) expect_op(p, ")");
     if (failed(p)) {

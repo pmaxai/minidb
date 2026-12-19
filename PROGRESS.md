@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-19 05:20 UTC
+Updated: 2026-12-19 05:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
 Experiment in progress: none
-Last run: finished
+Last run: unfinished: run in progress (05:48 UTC)
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
@@ -30,6 +30,12 @@ Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
+- Aggregate ORDER BY (`group_concat(x, sep ORDER BY y DESC, …)`, SQLite
+  3.44+) for sum/total/avg/group_concat (count/min/max ignore it);
+  DISTINCT keeps the first row of a value in input order, then sorts (as
+  SQLite); `string_agg(x, sep)`; scalar/window calls refuse ORDER BY.
+  tools/probe_aggorder.py: 1700 random queries equal to sqlite3;
+  unittests/sql/aggregate_order.sql.
 - UNION/INTERSECT/EXCEPT rows in ascending order of all columns, as
   SQLite's (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
 - Affinity as SQLite for FROM-subquery / CTE / VALUES result columns
@@ -64,16 +70,13 @@ beginning of a run.
   matching rows (scan.c narrow_by_in): 600 IN queries 2.27 → 0.23 s.
 - Stage 8 step (a): fts tokenizers unicode61 and trigram (fts_tokenize.c),
   equal to SQLite FTS5 on 7 specs × 2000 random lines (fts_tokdiff.py).
-- Stage 10 (in memory): CREATE/USE/DROP BRANCH, minidb_branches,
-  --branch (branch.c). On a database file CREATE BRANCH fails.
 
 ## Next (at most 10)
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
    have no affinity here (newer SQLite combines the arms' affinities).
-   Aggregate ORDER BY (`group_concat(x ORDER BY y)`, SQLite 3.44+) is a
-   syntax_error here (found by a GROUP BY-over-subquery probe; the rest
-   of 1200 random queries equal).
+   Aggregate argument counts are checked per row, so `string_agg(a)` over
+   no rows is no error here (SQLite: error at prepare).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch

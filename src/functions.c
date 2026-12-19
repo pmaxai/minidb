@@ -573,7 +573,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         NameHint h;
         name_hint_init(&h, e->name);
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
-        static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat"};
+        static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"};
         for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
         if (h.best) db_error_hint(err, "did you mean %s()?", h.best);
         return NULL;

@@ -305,6 +305,13 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         e->konst = true;
         return true;
     }
+    if (e->kind == EX_FUNC && e->nagg_order && (e->win || aggregate_kind(e) == AGG_NONE)) {
+        db_error(err, "syntax_error", e->agg_order[0].e->off, "ORDER BY may not be used with non-aggregate %s()",
+                 e->name);
+        db_error_hint(err, "expected ')', found ORDER: ORDER BY inside the parentheses works only for aggregates "
+                           "such as group_concat(x ORDER BY y)");
+        return false;
+    }
     if (e->kind == EX_FUNC && e->win) return bind_window(e, sc, err);
     if (e->kind == EX_BINARY && e->op == OP_EQ && e->a && e->a->kind == EX_COLUMN &&
         fts_source(e->a, sc->sl, NULL) >= 0) {
@@ -323,6 +330,9 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     for (int i = 0; i < e->nargs; i++) {
         if (!bind_scoped(e->args[i], sc, err)) return false;
         konst = konst && e->args[i]->konst;
+    }
+    for (int i = 0; i < e->nagg_order; i++) {
+        if (!bind_scoped(e->agg_order[i].e, sc, err)) return false;
     }
     /* Constant subtrees: literals, operators and casts over constants, and
      * calls of (all deterministic) scalar functions with constant

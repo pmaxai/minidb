@@ -1,5 +1,6 @@
 #include "aggregate.h"
 #include "catalog.h"
+#include "exec_int.h"
 #include "util.h"
 
 #include <math.h>
@@ -18,7 +19,7 @@ AggKind aggregate_kind(const Expr *e) {
     if (name_is(e, "avg")) return AGG_AVG;
     if (name_is(e, "min") && e->nargs == 1) return AGG_MIN;
     if (name_is(e, "max") && e->nargs == 1) return AGG_MAX;
-    if (name_is(e, "group_concat")) return AGG_GROUP_CONCAT;
+    if (name_is(e, "group_concat") || name_is(e, "string_agg")) return AGG_GROUP_CONCAT;
     return AGG_NONE;
 }
 
@@ -36,19 +37,54 @@ static void value_key(StrBuf *sb, Value v) {
     else if (v.type == VT_VECTOR) sb_append(sb, (const char *)v.u.v, (size_t)v.n * sizeof(float));
 }
 
+/* The separator of group_concat(x, sep) for this row (',' by default). */
+static bool concat_sep(const Expr *call, EvalCtx *ctx, Value *sep) {
+    *sep = v_text(",", 1);
+    if (call->nargs < 2) return true;
+    if (!eval_expr(ctx, call->args[1], sep)) return false;
+    *sep = sep->type == VT_NULL ? v_text("", 0) : value_to_text(ctx->arena, *sep);
+    return true;
+}
+
+static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx);
+
+/* f(x ORDER BY k…): keeps x, the separator and the keys for agg_final. */
+static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
+    size_t w = 2 + (size_t)call->nagg_order;
+    if (st->nord == st->ord_cap) {
+        size_t nc = st->ord_cap ? st->ord_cap * 2 : 16;
+        st->ord = arena_realloc(ctx->arena, st->ord, st->ord_cap * w * sizeof(Value), nc * w * sizeof(Value));
+        st->ord_cap = nc;
+    }
+    Value *e = st->ord + st->nord * w;
+    e[0] = v;
+    e[1] = v_null();
+    if (kind == AGG_GROUP_CONCAT && !concat_sep(call, ctx, &e[1])) return false;
+    for (int i = 0; i < call->nagg_order; i++) {
+        if (!eval_expr(ctx, call->agg_order[i].e, &e[2 + i])) return false;
+    }
+    st->nord++;
+    return true;
+}
+
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     if (kind == AGG_COUNT_STAR) {
         st->count++;
         return true;
     }
-    if (call->nargs < 1) {
-        return db_error(ctx->err, "wrong_argument_count", call->off,
-                        "wrong number of arguments to function %s()", call->name);
+    bool string_agg = kind == AGG_GROUP_CONCAT && name_is(call, "string_agg");
+    if (call->nargs < 1 || (string_agg && call->nargs != 2)) {
+        db_error(ctx->err, "wrong_argument_count", call->off, "wrong number of arguments to function %s()",
+                 call->name);
+        if (string_agg) db_error_hint(ctx->err, "string_agg() takes 2 arguments: the value and the separator");
+        return false;
     }
     Value v;
     if (!eval_expr(ctx, call->args[0], &v)) return false;
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
+    /* DISTINCT keeps the first row of each value in input order, before
+     * any ORDER BY sorting (as SQLite) */
     if (call->distinct) {
         if (!st->seen) {
             st->seen = xmalloc(sizeof(HashMap));
@@ -62,6 +98,15 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
         sb_free(&k);
         if (dup) return true;
     }
+    bool ordered = call->nagg_order && kind != AGG_COUNT && kind != AGG_MIN && kind != AGG_MAX;
+    if (ordered) return agg_keep(st, kind, call, ctx, v);
+    Value sep = v_null();
+    if (kind == AGG_GROUP_CONCAT && !concat_sep(call, ctx, &sep)) return false;
+    return agg_add(st, kind, v, sep, ctx);
+}
+
+/* One non-NULL, non-duplicate input. */
+static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx) {
     st->count++;
     switch (kind) {
     case AGG_SUM:
@@ -91,11 +136,6 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     }
     case AGG_GROUP_CONCAT: {
         Value t = value_to_text(ctx->arena, v);
-        Value sep = v_text(",", 1);
-        if (call->nargs > 1) {
-            if (!eval_expr(ctx, call->args[1], &sep)) return false;
-            sep = sep.type == VT_NULL ? v_text("", 0) : value_to_text(ctx->arena, sep);
-        }
         size_t need = st->len + (st->count > 1 ? sep.n : 0) + t.n + 1;
         if (need > st->cap) {
             size_t nc = st->cap ? st->cap * 2 : 64;
@@ -117,6 +157,19 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
 }
 
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out) {
+    if (st->nord) {
+        size_t w = 2 + (size_t)call->nagg_order, n = st->nord;
+        SortRow *rows = arena_alloc(ctx->arena, n * sizeof *rows);
+        for (size_t i = 0; i < n; i++) {
+            rows[i].vals = st->ord + i * w;
+            rows[i].keys = rows[i].vals + 2;
+        }
+        sort_rows(rows, n, call->agg_order, call->nagg_order);
+        st->nord = 0; /* fed once, even if agg_final runs again */
+        for (size_t i = 0; i < n; i++) {
+            if (!agg_add(st, kind, rows[i].vals[0], rows[i].vals[1], ctx)) return false;
+        }
+    }
     switch (kind) {
     case AGG_COUNT:
     case AGG_COUNT_STAR: *out = v_int(st->count); return true;

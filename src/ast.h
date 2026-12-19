@@ -63,6 +63,8 @@ struct Expr {
     int nargs;
     bool distinct;         /* f(DISTINCT x) */
     bool star_arg;         /* count(*) */
+    struct OrderTerm *agg_order; /* group_concat(x ORDER BY y, …) */
+    int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
     /* filled in by the executor's binding pass */
