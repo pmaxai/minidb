@@ -124,6 +124,26 @@ AVX2 static void cos3_avx2_f32b(const float *a, const float *b, uint32_t n, doub
     out[2] = nb;
 }
 
+/* Squared differences summed like cos3_avx2_f32b. */
+AVX2 static double l2sq_avx2_f32b(const float *a, const float *b, uint32_t n) {
+    __m256d acc = _mm256_setzero_pd();
+    uint32_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        __m256 s = _mm256_setzero_ps();
+        for (int k = 0; k < 32; k += 8) {
+            __m256 d = _mm256_sub_ps(_mm256_loadu_ps(a + i + k), _mm256_loadu_ps(b + i + k));
+            s = _mm256_fmadd_ps(d, d, s);
+        }
+        add_wide(s, &acc);
+    }
+    double r = hsum256(acc);
+    for (; i < n; i++) {
+        double d = (double)a[i] - (double)b[i];
+        r += d * d;
+    }
+    return r;
+}
+
 /* avx2_f32b with 16 lanes: blocks of 64 floats (4 FMA steps per lane), the
  * rest by cos3_avx2_f32b. */
 #define AVX512 __attribute__((target("avx512f,avx2,fma")))
@@ -162,8 +182,8 @@ static const DistanceMethod methods[] = {
     {"scalar_f64", l2sq_scalar, cos3_scalar},
 #ifdef HAVE_X86
     {"avx2_f64", l2sq_avx2, cos3_avx2},
-    {"avx512_f32b", l2sq_avx2, cos3_avx512_f32b}, /* kept, no gain over avx2_f32b */
-    {"avx2_f32b", l2sq_avx2, cos3_avx2_f32b},
+    {"avx512_f32b", l2sq_avx2_f32b, cos3_avx512_f32b}, /* kept, no gain over avx2_f32b */
+    {"avx2_f32b", l2sq_avx2_f32b, cos3_avx2_f32b},
 #endif
 };
 

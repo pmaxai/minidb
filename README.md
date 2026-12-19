@@ -53,9 +53,9 @@ only runs made together.
 | 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.014 s; 0.020 s |
 | keyword and hybrid search | not available (stage 8 FTS5) |
 
-Cosine distances sum in 32-bit floats over blocks of 32 values and the
-blocks in 64-bit (method `avx2_f32b`, about 20% faster searches than
-64-bit sums; distances agree to ~1e-8). The texts of one `INSERT` are embedded on both cores at once; the full
+Cosine and L2 distances sum in 32-bit floats over blocks of 32 values and
+the blocks in 64-bit (method `avx2_f32b`, about 20% faster searches than
+64-bit sums; distances agree to ~1e-8 relative). The texts of one `INSERT` are embedded on both cores at once; the full
 benchmark (2,000 texts with minilm) takes about a minute, well inside
 its 300 s limit.
 
