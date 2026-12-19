@@ -159,11 +159,8 @@ Value op_unary(OpKind op, Value a) {
 static int expr_affinity(const Expr *e) {
     if (e->kind == EX_COLUMN) return e->aff;
     if (e->kind == EX_CAST) return e->cast_aff;
-    /* (SELECT …): its first result column's (bound when it ran) */
-    if (e->kind == EX_SUBQUERY && e->sub && e->sub->ncols > 0 && e->sub->cols[0].e) {
-        const Expr *c = e->sub->cols[0].e;
-        if (c->kind == EX_COLUMN || c->kind == EX_CAST || c->kind == EX_SUBQUERY) return expr_affinity(c);
-    }
+    /* (SELECT …): its first result column's, known once it ran */
+    if (e->kind == EX_SUBQUERY && e->sub && e->sub->res0) return expr_affinity(e->sub->res0);
     return NO_AFFINITY;
 }
 

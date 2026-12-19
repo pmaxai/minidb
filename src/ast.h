@@ -194,6 +194,8 @@ typedef struct Select {
     CompoundOp next_op;    /* operator between this core and next */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
+    const struct Expr *res0; /* first result column as last run (bound;
+                              its affinity is a scalar subquery's), or NULL */
     bool cached;           /* uncorrelated subquery: result kept below */
     Value *cache;          /* first-column values */
     size_t ncache;

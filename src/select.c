@@ -831,6 +831,7 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
         const Expr *e = rcs[i].e;
         affs[i] = e->kind == EX_COLUMN ? e->aff : e->kind == EX_CAST ? e->cast_aff : -1;
     }
+    s->res0 = ncols > 0 ? rcs[0].e : NULL;
     sink->aff = affs;
     bool begun = sink->begin(sink, ncols, names);
     sink->aff = NULL;
