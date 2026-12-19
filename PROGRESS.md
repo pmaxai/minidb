@@ -118,9 +118,11 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-19 14:20 UTC, reflection 13 (16 commits after reflection 12).
-- Deep checks: full checking run 2579/2579; fuzzer 600 s (see the line
-  below); one deadlock found by tests while generalizing the embed pool
-  (a helper started after its first job): fixed before commit.
+- Deep checks: full checking run 2579/2579; fuzzer 600 s: 7727 runs, 1
+  problem: signed overflow of LIMIT 9223372036854775807 + OFFSET in my new
+  top-k hooks (fixed, limit_huge.sql); 180 s more after the fix: see the
+  run log. A deadlock found by tests while generalizing the embed pool (a
+  helper started after its first job) was fixed before commit.
 - Gains: open_embed 0.22 -> 0.013 s (tables read on first use),
   open_query 0.18 -> 0.12 s (read-ahead, one-load integer decode, no
   teardown in the fast build), load_rows 1.7 -> 1.2 s (parser literals,
