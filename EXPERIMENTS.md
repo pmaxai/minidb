@@ -16,7 +16,7 @@
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | matmul loop interchange (outputs outer, tokens inner) | dropped | quick embed_docs_minilm 9.3 → 9.9 s | not committed (2026-12-18) |
 | embed | AVX-512F 4×2 matmul kernel | dropped (no gain here) | quick embed_docs_minilm medians 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
-| embed | weights: F32 tensors used in place from the mmap'd model.safetensors (MINIDB_EMBED_COPY=1: f32 copies as before) | default | quick open_embed 0.088/0.093 → 0.032/0.033 s; open + first embed 60 → 16 ms; 100 texts 5.65 → 5.15 s (busy machine) | main |
+| embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
 | access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |

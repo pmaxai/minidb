@@ -21,7 +21,7 @@ pk_lookup 0.028 s | index_lookup 0.035 s | range 0.034 s | join3 0.013 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
+none (none; next: stage 10 branches).
 
 ## Done (latest 10, newest first)
 - Stage 9: every error has a hint (db_error_default_hint: generic hint
@@ -34,8 +34,9 @@ none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
   on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
   unittests/sql/dml_access.sql.
 - Speed: BERT F32 weights used in place from the mmap'd safetensors (no
-  copy at load; MINIDB_EMBED_COPY=1 copies); quick open_embed 0.09 →
-  0.033 s, embed_docs not slower.
+  copy at load; copied out before the first batch, as mapped weights
+  made embed_docs slower; MINIDB_EMBED_COPY=1 always copies); quick
+  open_embed 0.085 → 0.03 s.
 - Stage 8: window functions row_number(), rank(), dense_rank() OVER
   ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY, also
   over GROUP BY groups (aggregates inside OVER; select.c window_finish); windows done last to first as stable sorts, output
@@ -86,7 +87,9 @@ none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
    matched as specials; no canonical reordering after NFD; model2vec's
    median-length text cut is unverified for very long texts.
 8. Stage 5 leftovers: partial (WHERE) and expression indexes.
-9. RETURNING, UPDATE … FROM (SQLite features agents use; not in SPEC);
+9. Errors in subqueries that never run (e.g. `… WHERE id IN (SELECT
+   bad_col FROM b)` over an empty table) are not reported: subqueries
+   bind when first run. RETURNING, UPDATE … FROM (not in SPEC);
    `SELECT *` over the same table twice without aliases (SQLite errors).
 
 ## Parked (tried 3 times)

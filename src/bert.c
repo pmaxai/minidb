@@ -33,6 +33,8 @@ struct Bert {
     VEC(float *) owned;
     SafeTensors st;      /* kept mapped: F32 tensors are used in place */
     bool mapped;
+    VEC(const float **) slots; /* fields pointing into the mapping */
+    VEC(size_t) counts;        /* their sizes in floats */
 };
 
 static float dot_scalar(const float *a, const float *b, int n) {
@@ -353,7 +355,7 @@ static void layernorm(float *x, int n, const float *w, const float *b, float eps
  * float-aligned data; MINIDB_EMBED_COPY=1 copies them anyway); other
  * types are converted into owned f32 copies. */
 static const float *tensor(Bert *m, const SafeTensors *st, const char *name, int64_t count, char *err,
-                           size_t errlen) {
+                           size_t errlen, const float **slot) {
     const StTensor *t = st_find(st, name);
     if (!t || t->count != count) {
         snprintf(err, errlen, "model.safetensors: tensor %s is missing or has the wrong size", name);
@@ -364,6 +366,8 @@ static const float *tensor(Bert *m, const SafeTensors *st, const char *name, int
     if (copy < 0) copy = getenv("MINIDB_EMBED_COPY") != NULL;
     if (!copy && t->dtype == ST_F32 && (uintptr_t)t->data % _Alignof(float) == 0) {
         m->mapped = true;
+        vec_push(&m->slots, slot);
+        vec_push(&m->counts, (size_t)count);
         return (const float *)(const void *)t->data;
     }
 #endif
@@ -382,7 +386,7 @@ static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t 
     char n[128];
 #define T(field, suffix, count) \
     snprintf(n, sizeof n, "encoder.layer.%d.%s", l, suffix); \
-    if (!(L->field = tensor(m, st, n, count, err, errlen))) return false;
+    if (!(L->field = tensor(m, st, n, count, err, errlen, &L->field))) return false;
     T(qw, "attention.self.query.weight", H * H) T(qb, "attention.self.query.bias", H)
     T(kw, "attention.self.key.weight", H * H) T(kb, "attention.self.key.bias", H)
     T(vw, "attention.self.value.weight", H * H) T(vb, "attention.self.value.bias", H)
@@ -423,11 +427,11 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
     }
     int64_t H = m->hidden;
     m->L = xcalloc((size_t)m->layers, sizeof *m->L);
-    bool ok = (m->wemb = tensor(m, &st, "embeddings.word_embeddings.weight", m->vocab * H, err, errlen)) &&
-              (m->pemb = tensor(m, &st, "embeddings.position_embeddings.weight", m->maxpos * H, err, errlen)) &&
-              (m->temb = tensor(m, &st, "embeddings.token_type_embeddings.weight", m->ntypes * H, err, errlen)) &&
-              (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen)) &&
-              (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen));
+    bool ok = (m->wemb = tensor(m, &st, "embeddings.word_embeddings.weight", m->vocab * H, err, errlen, &m->wemb)) &&
+              (m->pemb = tensor(m, &st, "embeddings.position_embeddings.weight", m->maxpos * H, err, errlen, &m->pemb)) &&
+              (m->temb = tensor(m, &st, "embeddings.token_type_embeddings.weight", m->ntypes * H, err, errlen, &m->temb)) &&
+              (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen, &m->elnw)) &&
+              (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
     if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
     else st_close(&st);
@@ -438,9 +442,26 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
     return m;
 }
 
+/* Batches copy the weights out of the mapping once: in this run's
+ * benchmark the mapped weights made 200 texts slower (5.5 → 7.0 s, noisy
+ * machine) while a single first embed() is 3× faster without the copy. */
+static void own_weights(Bert *m) {
+    if (!m->mapped) return;
+    for (size_t i = 0; i < m->slots.len; i++) {
+        float *f = xmalloc(m->counts.items[i] * sizeof(float));
+        memcpy(f, *m->slots.items[i], m->counts.items[i] * sizeof(float));
+        *m->slots.items[i] = f;
+        vec_push(&m->owned, f);
+    }
+    st_close(&m->st);
+    m->mapped = false;
+}
+
 void bert_free(Bert *m) {
     if (!m) return;
     if (m->mapped) st_close(&m->st);
+    vec_free(&m->slots);
+    vec_free(&m->counts);
     for (size_t i = 0; i < m->owned.len; i++) free(m->owned.items[i]);
     vec_free(&m->owned);
     free(m->L);
@@ -547,7 +568,8 @@ static void many_run(void *arg) {
     }
 }
 
-void bert_embed_many(const Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
+void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
+    if (n >= 2) own_weights(m);
     ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .outs = outs};
     atomic_init(&job.next, 0);
     if (n < 2 || tl_nosplit || !pool_ready()) {
