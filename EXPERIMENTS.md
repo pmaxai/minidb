@@ -44,6 +44,12 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Planner order (2026-12-19 16:05, dropped attempt): automatic indexes
+  carrying every column the query reads (as SQLite's AUTOMATIC COVERING
+  INDEX, extras in table order) and lookups at any table size made
+  tools/probe_join_order.py worse (12/13/17 -> 18/14/20 order differences
+  of 240); SQLite's extra-column order or its choice to scan small inner
+  tables differs. Not committed.
 - embed: a cache of recent embed(text, model, purpose) results (LRU,
   bounded bytes): a pure function, so repeated query texts (an agent's
   hybrid query embeds its text once per CTE; retries) cost nothing.
