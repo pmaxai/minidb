@@ -29,10 +29,20 @@
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
+| build | -falign-loops=32 -falign-functions=32 on the fast build | dropped (no gain) | quick, 3 alternations, medians: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s | not committed (2026-12-19) |
 
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- First-query warm-up (found 2026-12-19, speed step after branches): right
+  after a 20k×384 INSERT on a file, exact queries take 7–9 ms for the
+  first ~5, then 4.3–4.7 ms, in every build; not malloc thresholds
+  (fixed MALLOC_*_THRESHOLD_ same), not time-based (0.5 s pause same),
+  instructions per run equal (callgrind). quick vec_exact (5 queries)
+  is mostly this warm-up and moves ±20% with code placement alone
+  (branches commit: 0.029 → 0.035 s with 99,742,759 vs 99,744,102
+  instructions). Suspects: TLB misses over 7500 row pages (try the
+  contiguous vector block with madvise(MADV_HUGEPAGE)), CPU clock ramp.
 - Column indexes kept up to date on INSERT (sorted insert / B-tree in memory)
   instead of a rebuild after every change; persist them in the file.
 - embed (BERT): int8 weights with AVX-512 VNNI; more than one helper thread

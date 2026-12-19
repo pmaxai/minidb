@@ -12,14 +12,15 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 numpy references; stage 8: window functions only; stage 9: codes,
 positions, hints, minidb_schema, --describe; stage 10: branches of
 in-memory databases only, not yet stored in files.)
-Benchmarks (quick, 2026-12-19 00:12 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
-vec_exact 0.047 s (5 q) | vec_index_query 0.270 s (30 q, recall 1.0,
-flat) | vec_filter50 0.051 s | vec_filter1 0.014 s | embed_query minilm
-6 ms, potion <1 ms | embed_docs minilm 6.5 s, potion 0.008 s (200
-texts) | open_query 0.017 s | open_embed 0.034 s | load_rows 0.152 s |
-pk_lookup 0.015 s | index_lookup 0.032 s | range 0.029 s | join3 0.014 s
-| group_by 0.021 s | single_inserts 0.114 s | keyword/hybrid: stage 8.
+Benchmarks (quick, 2026-12-19 00:55 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.10GHz, AVX-512; noisy, compare only within one run):
+vec_exact 0.039 s (5 q; mostly first-query warm-up, see EXPERIMENTS
+Ideas) | vec_index_query 0.122 s (30 q, recall 1.0, flat) | vec_filter50
+0.044 s | vec_filter1 0.012 s | embed_query minilm 6 ms, potion <1 ms |
+embed_docs minilm 6.6 s, potion 0.009 s (200 texts) | open_query 0.018 s
+| open_embed 0.031 s | load_rows 0.179 s | pk_lookup 0.020 s |
+index_lookup 0.040 s | range 0.038 s | join3 0.017 s | group_by 0.026 s
+| single_inserts 0.126 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
