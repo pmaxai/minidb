@@ -89,8 +89,7 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 4. Joins: hash join when the inner level has no index (temp tables get
    automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
    QUERY PLAN lists one flat list (no subquery tree / parent ids).
-5. Stage 9 leftovers: `x AND 0`: SQLite skips names below it at prepare; minidb runs the
-   left side first (error if it is bad).
+5. Stage 9 leftovers: none known (`x AND 0` folds at parse as SQLite).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
