@@ -1,0 +1,10 @@
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: x", "line": 3, "column": 12, "hint": "no index has this name; SELECT * FROM minidb_schema lists them"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: t_b", "line": 8, "column": 12, "hint": "did you mean 't_a'? indexes: t_au, t_a, t_v"}}
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: nothing_like_it", "line": 9, "column": 12, "hint": "indexes: t_au, t_a, t_v"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: t_v", "line": 11, "column": 12, "hint": "did you mean 't_a'? indexes: t_au, t_a"}}
+{"ok": true, "changes": 0}

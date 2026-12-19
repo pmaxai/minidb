@@ -26,7 +26,9 @@ none (next: Next 0, stage 10 branches).
 
 ## Done (latest 10, newest first)
 - Stage 9: every error has a hint (db_error_default_hint: generic hint
-  per code when the code path gave none; misuse_of_aggregate hints).
+  per code when the code path gave none; misuse_of_aggregate hints);
+  DROP INDEX of an unknown name suggests the closest index and lists
+  them. unittests/sql/drop_index_hint.sql.
 - Stage 9: `SELECT * FORM t` / `SELECT a FORM t` → syntax_error at FORM,
   hint "expected FROM, found 'FORM'" (SPEC example); `SELECT FROM t` is
   a syntax error. unittests/sql/form_typo.sql; difftest 3600 equal.

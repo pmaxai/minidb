@@ -100,6 +100,24 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     return true;
 }
 
+/* "did you mean …? indexes: …" over named, unique and vector indexes. */
+static void index_list_hint(Db *db, DbError *err, const char *want) {
+    NameHint h;
+    name_hint_init(&h, want);
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        const Table *t = e->value;
+        for (size_t k = 0; k < t->keys.len; k++) {
+            if (t->keys.items[k].name) name_hint_add(&h, t->keys.items[k].name);
+        }
+        for (size_t k = 0; k < t->indexes.len; k++) name_hint_add(&h, t->indexes.items[k].name);
+    }
+    it = 0;
+    while (hm_next(&db->vindexes, &it, &e)) name_hint_add(&h, ((const VecIndex *)e->value)->name);
+    name_hint_set(&h, err, "indexes");
+}
+
 bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
     void *v = NULL;
     if (!hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
@@ -111,7 +129,9 @@ bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
             out_changes(out, 0);
             return true;
         }
-        return db_error(err, "no_such_index", d->name_off, "no such index: %s", d->name);
+        db_error(err, "no_such_index", d->name_off, "no such index: %s", d->name);
+        index_list_hint(db, err, d->name);
+        return false;
     }
     vindex_free(v);
     out_changes(out, 0);
