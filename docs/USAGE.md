@@ -176,7 +176,10 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
 - `ORDER BY a, b … LIMIT k` on one table stops after `k` (+ `OFFSET`)
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on
-  `col` in order.
+  `col` in order. `ORDER BY … DESC` (all terms DESC) reads the index or
+  the rowid order backwards, with or without `LIMIT`, so equal keys come
+  last rowid first, as from SQLite; terms on a column that `WHERE col =
+  constant` fixes are left out first (they order nothing).
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.
@@ -208,8 +211,8 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   or more constants, test each row against a hash set of the values
   (built once per statement, converted as the comparison converts them),
   instead of comparing with every value.
-- Not yet: `IN (SELECT …)` index lookups, `IN` lists inside joins, `OR` terms,
-  and `DESC` index order.
+- Not yet: `IN (SELECT …)` index lookups, `IN` lists inside joins, `OR`
+  terms, mixed ASC/DESC index order.
 
 `EXPLAIN QUERY PLAN SELECT …` shows which of these paths a query took. The
 query runs (its rows are thrown away) and each decision is listed once, in

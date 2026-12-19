@@ -628,6 +628,15 @@ bool scan_index_order(Scan *sc, int col) {
     return true;
 }
 
+void scan_reverse(Scan *sc) {
+    if (!sc->ix) {
+        sc->rev_lo = sc->narrowed ? sc->next : 0;
+        sc->rev_hi = sc->narrowed ? sc->end : sc->sl->src[0].t->rows.len;
+        sc->next = 0;
+    }
+    sc->reverse = true;
+}
+
 bool scan_sorted_by(Scan *sc, const int *cols, int n) {
     if (sc->sl->n != 1 || n < 1) return false;
     Table *t = sc->sl->src[0].t;
@@ -890,7 +899,8 @@ bool scan_next(Scan *sc, bool *ok) {
             if (db && db->plan) plan_scan(sc);
         }
         size_t i = sc->next;
-        if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->next] : SIZE_MAX;
+        if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->reverse ? sc->ix_n - 1 - sc->next : sc->next] : SIZE_MAX;
+        else if (sc->reverse) i = sc->next < sc->rev_hi - sc->rev_lo ? sc->rev_hi - 1 - sc->next : SIZE_MAX;
         else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;
         if (i >= t->rows.len) {
             sc->done = true;

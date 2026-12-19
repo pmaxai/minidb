@@ -1,4 +1,5 @@
 /* SELECT pipeline: see exec_int.h. */
+#include "colindex.h"
 #include "exec_int.h"
 #include "aggregate.h"
 
@@ -258,28 +259,70 @@ static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
     return true;
 }
 
-/* Whether a one-table scan yields its rows in ORDER BY order: ascending
- * terms (NULLs first) on plain columns that match the scan's index order
- * (index columns, then rowid) or rowid order. An unnarrowed scan is
- * switched to the order of an index on the first term when that makes it
- * presorted. Ties then arrive in the order the collector keeps them. */
+/* Some ORDER BY term is DESC. */
+static bool any_desc(const Select *s) {
+    for (int i = 0; i < s->norder; i++) {
+        if (s->order[i].desc) return true;
+    }
+    return false;
+}
+
+/* WHERE (its AND chain) holds `col = constant`: the one table's column col
+ * has one value in every row found, so an ORDER BY term on it orders
+ * nothing (SQLite drops such terms, which also decides which way it walks
+ * an index). */
+static bool fixed_col(const Expr *w, int col) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    const Expr *a = w->a, *b = w->b;
+    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
+           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
+}
+
+/* Whether a one-table scan yields its rows in ORDER BY order (terms on
+ * columns WHERE fixes left out): ascending terms (NULLs first) on plain
+ * columns that match the scan's index order (index columns, then rowid)
+ * or rowid order; or DESC terms only, the scan then running backwards
+ * (Scan.reverse), so ties come last rowid first, as from SQLite walking
+ * an index backwards (with NULLS FIRST the reversed rows are still sorted:
+ * false). An unnarrowed scan is switched to the order of an index on the
+ * first term when that makes it presorted. Ties then arrive in the order
+ * the collector keeps them. */
 static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
                            EvalCtx *ctx) {
     if (s->distinct || s->norder == 0 || sl->n != 1) return false;
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
+    int n = 0, ndesc = 0, nfirst = 0;
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
-        if (s->order[i].desc || s->order[i].nulls == 2 || !e || e->kind != EX_COLUMN || e->depth != 0) return false;
-        cols[i] = e->col;
+        if (!e || e->kind != EX_COLUMN || e->depth != 0) return false;
+        if (fixed_col(s->where, e->col)) continue;
+        if (s->order[i].desc) {
+            ndesc++;
+            nfirst += s->order[i].nulls == 1;
+        } else if (s->order[i].nulls == 2) {
+            return false;
+        }
+        cols[n++] = e->col;
     }
-    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, s->norder)) {
+    if (n == 0) return true; /* every term fixed: any order is sorted */
+    if (ndesc && ndesc != n) return false;
+    Table *t = sl->src[0].t;
+    /* a DESC walk needs the index now (its tie order is SQLite's) */
+    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_covers(t, cols[0])) {
+        colidx_build_now(t, cols[0]);
+    }
+    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, n)) {
         sc->ix = NULL; /* back to a plain scan */
         sc->ix_n = 0;
         sc->ix_key = NULL;
         sc->narrowed = false;
         sc->order_col = -1;
     }
-    return scan_sorted_by(sc, cols, s->norder);
+    if (!scan_sorted_by(sc, cols, n)) return false;
+    if (ndesc) scan_reverse(sc);
+    return nfirst == 0;
 }
 
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
@@ -293,7 +336,8 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     int64_t keep = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, keep)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, keep)) ok = false;
-    bool presorted = ok && limit >= 0 && presorted_scan(s, sl, rcs, ref, &sc, ctx);
+    /* DESC also without LIMIT: ties then come as from SQLite's index walk */
+    bool presorted = ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
     int64_t kept = 0;
@@ -303,7 +347,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         if (ok && keep) {
             ok = collect_row(&c);
             /* rows arrive in ORDER BY order: the first offset + limit are the answer */
-            if (presorted && ++kept - offset >= limit) break;
+            if (presorted && limit >= 0 && ++kept - offset >= limit) break;
         }
     }
     if (ok) ok = collector_finish(&c, limit, offset, sink);
