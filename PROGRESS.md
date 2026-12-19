@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 18:17 UTC
+Updated: 2026-12-19 19:20 UTC
 
 ## Session
 Focus: explore (areas vector_index, vector_scan, embed, filter_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -116,27 +116,28 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 18:00 UTC, reflection 17 (14 commits after reflection 16;
+2026-12-19 19:20 UTC, reflection 18 (16 commits after reflection 17;
 exploration session).
-- Deep checks: full checking run 2579/2579, sql_regress 65/65, every
-  method's quick tests in both builds; fuzzer 600 s: 15236 runs, 0
-  problems.
-- Gains: three new default methods, all measured against the old ones in
-  the same run: ivf (vec_index_query 2.89 -> 0.126 s), sq8 (vec_exact
-  0.26 -> 0.15 s, hybrid -27%), bert_amx (embed_docs 55.9 -> 7.0 s,
-  stage7 cosine >= 0.99997). Waste: little; the sq8 DESC bug and a stale
-  cache were found by the new differential probe before merging.
-- Recurring/design: caches keyed by Row pointers (vcache, ivf entries)
-  must hold Row.refs, or a freed address comes back as another row (now
-  done for both, as the FTS forward index did). Any new row cache must
-  do the same (ARCHITECTURE "Vectors").
-- Speed over time: perf/results.csv from this machine shows only gains;
-  the remaining big costs: hybrid ~30 ms/query (scan of 200k hdocs rows
-  for the semi-join, vector scan for far queries), filter1 6 ms/query
-  (WHERE pass over row headers), embed of long texts (tile products).
-- Plan for the next iterations (exploration until 00:35 UTC):
-  1. Hybrid/filters: a contiguous numeric column cache (columnar shadow,
-     like vcache) for WHERE passes and the semi-join key scan.
-  2. bert_amx: one QKV product, GELU fused into the tile write-back.
-  3. int8 tiles (TDPBSSD) as another embed method, if accuracy allows.
-  4. Docs/README with a fresh full benchmark at the end of the run.
+- Deep checks: full checking run 2579/2579, sql_regress 66/66, probes
+  (vec_index, filter_scan, fts_topk, group/agg/window, index/range/desc)
+  equal; fuzzer 600 s: 14551 runs, 0 problems.
+- Gains: filter_scan columns (filter1 5x, hybrid -30%); ivf far-query
+  check (hybrid vector part 16.6 -> 8.9 ms) and AMX placement (build 0.64
+  -> 0.31 s, better lists); a second CREATE INDEX no longer invalidates
+  the first (index_lookup/range benches scanned and rebuilt); list-scan
+  prefetch (range 3-6x); keyword bags scored from posting counts (2x);
+  AMX kernel chunks + fused GELU (~10%); int GROUP BY keys (-25%).
+  Waste: int8 tiles (accuracy 0.989 < 0.99), direct tile stores, weight
+  prefetch, a prefix bitmap (no measurable gain): all recorded, dropped.
+- Recurring/design: caches must hold Row.refs (done for all); several
+  per-table caches (vcache, colcache, colidx, fts) each sync by Row
+  pointer: one shared row snapshot would cut refcount work (Ideas).
+  Measuring: the machine got ~30% slower during the session; only
+  same-run alternations are trustworthy (used throughout).
+- Next 10 iterations (exploration until 00:35, then build):
+  1. A fresh full benchmark for README/PROGRESS; docs.
+  2. Remaining search costs: hybrid ~13 ms/q (vector scan floor ~7 ms),
+     phrase/prefix keyword queries (1-1.3 ms), embed tile kernel (20-40%
+     of AMX peak).
+  3. Build session: hidden-test risks first (stages 8-10 have no public
+     tests): re-read SPEC 8-10 and probe them against sqlite3 where possible.

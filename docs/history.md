@@ -2,6 +2,32 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 17
+2026-12-19 18:00 UTC, reflection 17 (14 commits after reflection 16;
+exploration session).
+- Deep checks: full checking run 2579/2579, sql_regress 65/65, every
+  method's quick tests in both builds; fuzzer 600 s: 15236 runs, 0
+  problems.
+- Gains: three new default methods, all measured against the old ones in
+  the same run: ivf (vec_index_query 2.89 -> 0.126 s), sq8 (vec_exact
+  0.26 -> 0.15 s, hybrid -27%), bert_amx (embed_docs 55.9 -> 7.0 s,
+  stage7 cosine >= 0.99997). Waste: little; the sq8 DESC bug and a stale
+  cache were found by the new differential probe before merging.
+- Recurring/design: caches keyed by Row pointers (vcache, ivf entries)
+  must hold Row.refs, or a freed address comes back as another row (now
+  done for both, as the FTS forward index did). Any new row cache must
+  do the same (ARCHITECTURE "Vectors").
+- Speed over time: perf/results.csv from this machine shows only gains;
+  the remaining big costs: hybrid ~30 ms/query (scan of 200k hdocs rows
+  for the semi-join, vector scan for far queries), filter1 6 ms/query
+  (WHERE pass over row headers), embed of long texts (tile products).
+- Plan for the next iterations (exploration until 00:35 UTC):
+  1. Hybrid/filters: a contiguous numeric column cache (columnar shadow,
+     like vcache) for WHERE passes and the semi-join key scan.
+  2. bert_amx: one QKV product, GELU fused into the tile write-back.
+  3. int8 tiles (TDPBSSD) as another embed method, if accuracy allows.
+  4. Docs/README with a fresh full benchmark at the end of the run.
+
 ## Reflection 16
 2026-12-19 16:30 UTC, reflection 16 (14 commits after reflection 15).
 - Deep checks: full checking run 2579/2579, sql_regress all ok (all new

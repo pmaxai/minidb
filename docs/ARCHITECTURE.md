@@ -30,12 +30,12 @@ scan to the rows that can reach the first k. Each decision calls
 | `schema` | `minidb_schema` (CREATE texts rebuilt from the catalog) and `--describe` (`db_describe`); tables and indexes in one creation order (`catalog_next_seq`: `Table.seq`, `TableKey.seq`, vector index seq; kept by clones, written after the catalog record's fts5 part) |
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper; equal rows and column affinity chosen as SQLite |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
-| `vindex`, `ivf` | CREATE/DROP VECTOR INDEX, `VecIndex` objects; method ivf's lists (built at CREATE or first use, synced to the table by rowid) |
+| `vindex`, `ivf` | CREATE/DROP VECTOR INDEX, `VecIndex` objects; method ivf's lists (built at CREATE or first use, rows placed on AMX tiles when available, synced to the table by rowid; far queries detected before reading rows go to the scan) |
 | `colcache` | area `filter_scan`: contiguous numeric copies of columns (blocks of 4096 rows, synced by Row pointer, refs held); `colcache_filter` turns leading `col op number` WHERE terms into row positions for scans (scan.c cc_next), the vector top-k and the semi-join list |
 | `vecscan`, `vcache` | vector top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` → WHERE in the main thread, [int8 bounds from the column's vcache: rows that cannot reach the k-th upper bound dropped], exact distances on all cores (pthreads), keeps rows that can reach the first k (ties kept); the executor re-ranks them (identical answers) |
 | `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE); 16+ new rows → statement-scope key hash instead of a scan per row; keys tried in SQLite's order (rowid, newest key first) |
 | `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index in `Table.indexes` |
-| `colindex` | column indexes: row positions sorted by an index's columns then rowid, cached in the Table, rebuilt when wanted twice at one `Table.version`; rowid-order check cached the same way |
+| `colindex` | column indexes: row positions sorted by an index's columns then rowid, with an order-keeping 8-byte prefix of the first key per position (searches read rows only on equal prefixes), cached in the Table, rebuilt when wanted twice at one `Table.version` (CREATE INDEX keeps the others valid); rowid-order check cached the same way |
 | `access` | join levels: rowid / column-index lookup keyed by an ON (or WHERE, not LEFT) term over earlier levels; level 0 by constant WHERE terms incl. rowid ranges; temp tables (`Table.auto_index`: CTE / FROM-subquery results) get automatic plain indexes when the comparison converts none of their values; inner joins of up to 4 tables loop in the cheapest order under SQLite-like estimates (`access_plan_order`, `Scan.ord`; LEFT JOINs that WHERE null-rejects count as inner); IN-list lookups on the outermost table |
 | `alter`, `alter_col` | ALTER TABLE ADD COLUMN / RENAME TO; RENAME COLUMN / DROP COLUMN (CHECK texts rewritten via the lexer) |
 | `branch` | CREATE/USE/DROP BRANCH, `minidb_branches`, `--branch`: main is branch 0; the current branch's tables/vector indexes are `Db.catalog`/`Db.vindexes`, other branches keep theirs in a `Branch`; a new branch = `table_clone` per table (rows shared, `Row.refs`). In a file: the meta root is a branch list (name, parent, catalog root); every branch is loaded at open; pages are shared copy-on-write, freed eagerly only when the current branch wrote them after its last fork, else by a sweep (docs/STORAGE.md "Branches") |
@@ -71,9 +71,9 @@ scan to the rows that can reach the first k. Each decision calls
 Each area: one small interface, a method registry (methods.c),
 `MINIDB_<AREA>` selection, listed by `minidb_methods`. `vector_index`:
 `ivf` (ivf.c: exact clustered search, vindex_topk ← vecscan) / `flat`. `vector_scan`: `sq8` (vcache.c: int8 copy per Table column, rigorous distance bounds, exact re-rank of the survivors) / `f32`. `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
-by default, f64 loops kept). `embed`: `bert_amx` (amx.c tiles, default with AMX) / `bert_f32` / `_1thread` / `_erff`
-(bert.c). `text_index`: `postings` (fts_index.c: term → rows + forward
-index, narrows `t MATCH const` scans; default) / `scan`. Planned: `vector_store`, `storage`.
+by default, f64 loops kept). `embed`: `bert_amx` (amx.c tiles, default with AMX) / `bert_f32` / `_1thread` / `_erff` (bert.c). `text_index`: `postings` (fts_index.c: term → rows with per-row
+counts + forward index; narrows `t MATCH const` scans, bags of words are
+scored from the counts alone; default) / `scan`. Planned: `storage`.
 
 ## Plans that shape the design now
 

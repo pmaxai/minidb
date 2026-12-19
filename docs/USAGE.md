@@ -515,11 +515,15 @@ and table forms mixed) scores only the last one; for a few queries with `NOT`, w
 SQLite's scores depend on its iteration order (the left side of `NOT`
 matching no row at all), scores can differ.
 
-`WHERE t MATCH 'constant'` uses a posting index (word → rows), built in
-memory on the first query after a change: only rows holding the query's
-words are read and tested (under 1 ms per `ORDER BY rank LIMIT 10`
-query over 20,000 short documents, after a one-time build of 10–15 ms). Not yet:
-the table-valued form `notes('query')`, and a top-k that skips rows which
+`WHERE t MATCH 'constant'` uses a posting index (word → rows and how
+often each row holds the word), kept up to date as rows are inserted and
+rebuilt in memory on the first query after other changes: only rows
+holding the query's words are read and tested. Queries made only of
+words and prefixes joined by `AND`, `OR` and `NOT` (no phrases of two or
+more words, `NEAR`, `^` or column filters) are answered and ranked from
+the index alone, without reading the rows' text (200 mixed
+`ORDER BY rank LIMIT 10` queries over 200,000 documents: about 0.13 s;
+single words about 0.07 ms each). Not yet: a top-k that skips rows which
 cannot reach the best k (every candidate row is scored).
 
 ## Switchable methods
