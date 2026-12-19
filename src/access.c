@@ -53,12 +53,21 @@ static int level_col(const SourceList *sl, int k, const Expr *e) {
     return e->col - s->base;
 }
 
-/* A key for level k: fixed while the level runs (a constant, an outer
- * query's column, or a column of an earlier level). */
+/* A key for level k: fixed while the level runs: a constant, an outer
+ * query's column, a column of an earlier level, or an expression of
+ * those (b.k = a.k + 1) without subqueries, aggregates or windows. */
 static bool key_ok(const SourceList *sl, int k, const Expr *e) {
-    if (e->konst) return true;
-    if (e->kind != EX_COLUMN) return false;
-    return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
+    if (!e || e->konst) return true;
+    if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH ||
+        e->kind == EX_FTS_AUX || e->kind == EX_STAR)
+        return false;
+    if (e->kind == EX_FUNC && !e->fdef) return false; /* aggregates and the like */
+    if (!key_ok(sl, k, e->a) || !key_ok(sl, k, e->b) || !key_ok(sl, k, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!key_ok(sl, k, e->args[i])) return false;
+    }
+    return true;
 }
 
 /* An index lookup on col of a statement temp table (SQLite builds such
@@ -94,8 +103,16 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
         bool conv = (num_aff(fb) && !num_aff(fa)) || (fa == -1 && fb == AFF_TEXT);
         if (!rowid && t->auto_index) {
             if (!auto_index_add(t, col, fb, conv)) continue;
-        } else if (conv || (!rowid && !colidx_covers(t, col))) {
+        } else if (conv) {
             continue;
+        } else if (!rowid && !colidx_covers(t, col)) {
+            /* a stored table without an index on col: an automatic one
+             * (SQLite builds a transient automatic index here); it is
+             * sorted the second time a lookup wants it */
+            if (t->rows.len < 256) continue;
+            TableKey ak = {xmalloc(sizeof(int)), 1, false, NULL};
+            ak.cols[0] = col;
+            vec_push(&t->auto_keys, ak);
         }
         memset(p, 0, sizeof *p);
         p->kind = rowid ? LP_ROWID : LP_INDEX;

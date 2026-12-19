@@ -31,6 +31,8 @@ void table_free(Table *t) {
     vec_free(&t->keys);
     for (size_t i = 0; i < t->indexes.len; i++) table_key_free(&t->indexes.items[i]);
     vec_free(&t->indexes);
+    for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
+    vec_free(&t->auto_keys);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
     free(t->checks);
     fts_table_free(t->fts);

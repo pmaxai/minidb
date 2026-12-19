@@ -17,6 +17,9 @@ static const TableKey *key_for(const Table *t, int col) {
     for (size_t i = 0; i < t->indexes.len; i++) {
         if (t->indexes.items[i].n > 0 && t->indexes.items[i].cols[0] == col) return &t->indexes.items[i];
     }
+    for (size_t i = 0; i < t->auto_keys.len; i++) {
+        if (t->auto_keys.items[i].cols[0] == col) return &t->auto_keys.items[i];
+    }
     return NULL;
 }
 

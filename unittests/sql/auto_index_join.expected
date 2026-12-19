@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[602, 181330, 181503]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[515, 185], [515, 601], [515, 602]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[600]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[602]]}

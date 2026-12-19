@@ -210,6 +210,8 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     if (t->ipk > col) t->ipk--;
     for (size_t i = 0; i < t->keys.len; i++) key_shift(&t->keys.items[i], col);
     for (size_t i = 0; i < t->indexes.len; i++) key_shift(&t->indexes.items[i], col);
+    for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
+    t->auto_keys.len = 0; /* automatic indexes are made again when wanted */
     vindex_shift_column(db, t->name, col);
     out_changes(out, 0);
     return true;

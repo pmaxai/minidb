@@ -84,6 +84,10 @@ typedef struct Table {
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
+    /* automatic single-column indexes that joins added (access.c), as
+     * SQLite's transient automatic indexes: never stored, listed or
+     * cloned; dropped when columns change */
+    VEC(TableKey) auto_keys;
     char **checks;      /* CHECK expression texts */
     int nchecks;
     bool txn_new;       /* created or copied in the open transaction */
