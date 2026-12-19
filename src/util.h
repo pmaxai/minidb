@@ -13,6 +13,9 @@ _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t size);
 void *xrealloc(void *p, size_t n);
+/* n bytes starting on a 64-byte boundary (a cache line), zeroed if zero
+ * is set; released with free(). For buffers read in whole cache lines. */
+void *xaligned(size_t n, int zero);
 char *xstrndup(const char *s, size_t n);
 /* Whole file as a malloc'd NUL-terminated buffer (length in *len), or
  * NULL if it can't be read. */

@@ -68,7 +68,7 @@ AmxMat *amx_pack(const float *W, int out, int in) {
     m->in = in;
     m->ob = (out + 15) / 16;
     m->kb = (in + 31) / 32;
-    m->tiles = xcalloc((size_t)m->ob * (size_t)m->kb * TILE, sizeof(uint16_t));
+    m->tiles = xaligned((size_t)m->ob * (size_t)m->kb * TILE * sizeof(uint16_t), 1);
 #ifdef HAVE_AMX
     pack_tiles(m, W);
 #endif
@@ -359,11 +359,11 @@ static void pack_tiles(AmxMat *m, const float *W) {
 AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {
     int dh = H / heads, dkb = (dh + 31) / 32, dhp = dkb * 32;
     int Tp = (T + 15) / 16 * 16, Tk = (T + 31) / 32 * 32, tkb = Tk / 32, tob = Tp / 16, vob = dhp / 16;
-    uint16_t *Qb = xcalloc((size_t)Tp * (size_t)dhp, sizeof(uint16_t));
-    uint16_t *Kt = xcalloc((size_t)tob * (size_t)dkb * TILE, sizeof(uint16_t)); /* "W" = K of the head */
-    uint16_t *Vt = xcalloc((size_t)vob * (size_t)tkb * TILE, sizeof(uint16_t)); /* "W" = its Vᵀ */
-    uint16_t *Pb = xcalloc((size_t)Tp * (size_t)Tk, sizeof(uint16_t));
-    float *S = xmalloc(sizeof(float) * (size_t)Tp * (size_t)Tp);
+    uint16_t *Qb = xaligned((size_t)Tp * (size_t)dhp * sizeof(uint16_t), 1);
+    uint16_t *Kt = xaligned((size_t)tob * (size_t)dkb * TILE * sizeof(uint16_t), 1); /* "W" = K of the head */
+    uint16_t *Vt = xaligned((size_t)vob * (size_t)tkb * TILE * sizeof(uint16_t), 1); /* "W" = its Vᵀ */
+    uint16_t *Pb = xaligned((size_t)Tp * (size_t)Tk * sizeof(uint16_t), 1);
+    float *S = xaligned(sizeof(float) * (size_t)Tp * (size_t)Tp, 0);
     float scale = 1.0f / sqrtf((float)dh);
     cfg_load();
     for (int h = 0; h < heads; h++) {
@@ -412,7 +412,7 @@ AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int
 
 uint16_t *amx_act(const AmxMat *m, const float *X, int T) {
     size_t ld = (size_t)m->kb * 32, rows = (size_t)(T + 15) / 16 * 16;
-    uint16_t *Xb = xcalloc(rows * ld + 1, sizeof(uint16_t));
+    uint16_t *Xb = xaligned((rows * ld + 1) * sizeof(uint16_t), 1);
 #ifdef HAVE_AMX
     act_rows(X, T, m->in, (int)ld, Xb);
 #else
@@ -433,7 +433,7 @@ void amx_attention(const float *Q, const float *K, const float *V, int T, int H,
 
 uint16_t *amx_act_zero(const AmxMat *m, int T) {
     size_t ld = (size_t)m->kb * 32, rows = (size_t)(T + 15) / 16 * 16;
-    return xcalloc(rows * ld + 1, sizeof(uint16_t));
+    return xaligned((rows * ld + 1) * sizeof(uint16_t), 1);
 }
 
 #ifdef HAVE_AMX

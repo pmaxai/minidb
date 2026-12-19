@@ -21,6 +21,14 @@ void *xcalloc(size_t n, size_t size) {
     return p;
 }
 
+void *xaligned(size_t n, int zero) {
+    n = (n ? n : 1) + 63 - ((n ? n : 1) + 63) % 64; /* aligned_alloc wants a multiple of the alignment */
+    void *p = aligned_alloc(64, n);
+    if (!p) die("out of memory");
+    if (zero) memset(p, 0, n);
+    return p;
+}
+
 void *xrealloc(void *p, size_t n) {
     void *q = realloc(p, n ? n : 1);
     if (!q) die("out of memory");

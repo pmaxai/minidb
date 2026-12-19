@@ -1,5 +1,6 @@
-/* BERT encoder forward pass: see bert.h. One text at a time, f32 math
- * with an AVX2+FMA dot product when the processor has it. */
+/* BERT encoder forward pass: see bert.h. One text or a batch of texts
+ * per pass (their rows stacked), products on AMX tiles (bert_amx) or in
+ * f32 with an AVX2+FMA dot product when the processor has it. */
 #include "bert.h"
 
 #include <limits.h>
@@ -649,12 +650,10 @@ void bert_free(Bert *m) {
 int bert_hidden(const Bert *m) { return m->hidden; }
 int bert_max_positions(const Bert *m) { return m->maxpos; }
 
-static void attention(const Bert *m, const BertLayer *L, const float *X, int T, float *Q, float *K, float *V,
+/* Self-attention of one text's T rows (Q, K, V already computed). */
+static void attention(const Bert *m, const BertLayer *L, const float *Q, const float *K, const float *V, int T,
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
-    linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
-    linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
-    linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
     if (L->qa && amx_has_tiles()) {
         amx_attention(Q, K, V, T, H, m->heads, ctx);
         return;
@@ -681,23 +680,46 @@ static void attention(const Bert *m, const BertLayer *L, const float *X, int T, 
     }
 }
 
-void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
-    int H = m->hidden, I = m->inter;
+/* nb texts in one pass: their rows follow each other, so every product
+ * sees one matrix of all rows (bigger products: each weight tile read
+ * once for all texts, row padding once per batch); positions, attention
+ * and pooling stay per text. Rows are independent in every product, so
+ * a text's vector is the same alone or in a batch. */
+static void forward(const Bert *m, const int32_t *const *ids, const int *lens, int nb, float *outs) {
+    int H = m->hidden, I = m->inter, T = 0, maxT = 0;
+    for (int b = 0; b < nb; b++) {
+        T += lens[b];
+        if (lens[b] > maxT) maxT = lens[b];
+    }
+    if (T <= 0) {
+        for (int b = 0; b < nb; b++) memset(outs + (size_t)b * (size_t)H, 0, sizeof(float) * (size_t)H);
+        return;
+    }
     size_t th = (size_t)T * (size_t)H;
-    float *X = xmalloc(sizeof(float) * th), *Q = xmalloc(sizeof(float) * th), *K = xmalloc(sizeof(float) * th);
-    float *V = xmalloc(sizeof(float) * th), *C = xmalloc(sizeof(float) * th);
-    float *inter = xmalloc(sizeof(float) * (size_t)T * (size_t)I), *scores = xmalloc(sizeof(float) * (size_t)T);
-    for (int t = 0; t < T; t++) {
-        int id = ids[t] >= 0 && ids[t] < m->vocab ? ids[t] : 0;
-        float *x = X + (size_t)t * (size_t)H;
-        for (int d = 0; d < H; d++) {
-            x[d] = m->wemb[(size_t)id * (size_t)H + (size_t)d] + m->pemb[(size_t)t * (size_t)H + (size_t)d] + m->temb[d];
+    /* cache-line aligned: the tile write-back stores whole lines of rows */
+    float *X = xaligned(sizeof(float) * th, 0), *Q = xaligned(sizeof(float) * th, 0);
+    float *K = xaligned(sizeof(float) * th, 0), *V = xaligned(sizeof(float) * th, 0);
+    float *C = xaligned(sizeof(float) * th, 0), *inter = NULL, *scores = xmalloc(sizeof(float) * (size_t)maxT);
+    for (int b = 0, r = 0; b < nb; b++) {
+        for (int t = 0; t < lens[b]; t++, r++) {
+            int id = ids[b][t] >= 0 && ids[b][t] < m->vocab ? ids[b][t] : 0;
+            float *x = X + (size_t)r * (size_t)H;
+            for (int d = 0; d < H; d++) {
+                x[d] = m->wemb[(size_t)id * (size_t)H + (size_t)d] + m->pemb[(size_t)t * (size_t)H + (size_t)d] +
+                       m->temb[d];
+            }
+            layernorm(x, H, m->elnw, m->elnb, m->eps);
         }
-        layernorm(x, H, m->elnw, m->elnb, m->eps);
     }
     for (int l = 0; l < m->layers; l++) {
         const BertLayer *L = &m->L[l];
-        attention(m, L, X, T, Q, K, V, C, scores);
+        linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
+        linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
+        linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
+        for (int b = 0, r = 0; b < nb; r += lens[b++]) {
+            size_t off = (size_t)r * (size_t)H;
+            attention(m, L, Q + off, K + off, V + off, lens[b], C + off, scores);
+        }
         linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
@@ -711,6 +733,7 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
             free(Xb);
             free(Gb);
         } else {
+            if (!inter) inter = xaligned(sizeof(float) * (size_t)T * (size_t)I, 0);
             linear_w(L->ia, X, T, H, L->iw, L->ib, I, inter);
             gelu(inter, (size_t)T * (size_t)I);
             linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
@@ -721,13 +744,18 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
             layernorm(x, H, L->ln2w, L->ln2b, m->eps);
         }
     }
-    for (int d = 0; d < H; d++) {
-        double acc = m->pooling == POOL_MAX ? -INFINITY : 0;
-        for (int t = 0; t < (m->pooling == POOL_CLS ? 1 : T); t++) {
-            double v = X[(size_t)t * (size_t)H + (size_t)d];
-            acc = m->pooling == POOL_MAX ? (v > acc ? v : acc) : acc + v;
+    for (int b = 0, r = 0; b < nb; r += lens[b++]) {
+        const float *Xs = X + (size_t)r * (size_t)H;
+        int n = lens[b];
+        float *out = outs + (size_t)b * (size_t)H;
+        for (int d = 0; d < H; d++) {
+            double acc = m->pooling == POOL_MAX ? -INFINITY : 0;
+            for (int t = 0; t < (m->pooling == POOL_CLS ? (n > 0) : n); t++) {
+                double v = Xs[(size_t)t * (size_t)H + (size_t)d];
+                acc = m->pooling == POOL_MAX ? (v > acc ? v : acc) : acc + v;
+            }
+            out[d] = (float)(n == 0 ? 0 : m->pooling == POOL_MEAN ? acc / n : acc);
         }
-        out[d] = (float)(m->pooling == POOL_MEAN ? acc / T : acc);
     }
     free(X);
     free(Q);
@@ -738,34 +766,57 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
     free(scores);
 }
 
-/* Texts are taken one at a time from a shared counter by the main thread
- * and the helper, each running a whole forward pass without splitting. */
+void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) { forward(m, &ids, &T, 1, out); }
+
+/* Rows per batch: texts are added to a batch until it has this many rows
+ * (MINIDB_EMBED_BATCH_ROWS; 0 or 1: one text per pass). */
+static int batch_rows(void) {
+    static int rows = -1;
+    if (rows < 0) {
+        const char *e = getenv("MINIDB_EMBED_BATCH_ROWS");
+        rows = e ? atoi(e) : 512;
+        if (rows < 0) rows = 0;
+    }
+    return rows;
+}
+
+/* Batches of texts are taken from a shared counter by the main thread
+ * and the helper, each running whole forward passes without splitting. */
 typedef struct ManyJob {
     const Bert *m;
     const int32_t *const *ids;
     const int *lens;
-    int n;
+    int n, threads;
     float *outs;
     atomic_int next;
 } ManyJob;
 
 static void many_run(void *arg) {
     ManyJob *j = arg;
+    int budget = batch_rows();
     for (;;) {
-        int i = atomic_fetch_add(&j->next, 1);
-        if (i >= j->n) break;
-        bert_embed(j->m, j->ids[i], j->lens[i], j->outs + (size_t)i * (size_t)j->m->hidden);
+        int i = atomic_load(&j->next), e;
+        do {
+            if (i >= j->n) return;
+            /* at most a 2·threads-th of what is left, so the threads end
+             * together (guided scheduling) */
+            int most = (j->n - i) / (2 * j->threads), rows = 0;
+            e = i;
+            while (e < j->n && (e == i || (e - i < most && rows + j->lens[e] <= budget))) rows += j->lens[e++];
+        } while (!atomic_compare_exchange_weak(&j->next, &i, e));
+        forward(j->m, j->ids + i, j->lens + i, e - i, j->outs + (size_t)i * (size_t)j->m->hidden);
     }
 }
 
 void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
     if (n >= 2 && !(m->layers && m->L[0].qa)) own_weights(m); /* (tiles: the f32 products are not read) */
-    ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .outs = outs};
+    ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .threads = 1, .outs = outs};
     atomic_init(&job.next, 0);
     if (n < 2 || tl_nosplit || !pool_ready()) {
         many_run(&job);
         return;
     }
+    job.threads = pool.n + 1;
     pool_post(many_run, &job);
     tl_nosplit = true;
     many_run(&job);
