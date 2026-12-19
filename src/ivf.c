@@ -1,0 +1,628 @@
+/* Vector index method `ivf`: see ivf.h. */
+#include "ivf.h"
+
+#include <math.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "distance.h"
+#include "util.h"
+
+typedef struct IvfEntry {
+    int64_t rowid;
+    const Row *row;  /* the row seen at the last sync (rows are immutable) */
+    uint32_t pos;    /* its position in t->rows then */
+    uint32_t list;   /* UINT32_MAX: no usable vector */
+    float r;         /* distance to its list's centroid */
+} IvfEntry;
+
+/* Members sorted by their distance to the centroid: a query at distance
+ * D from the centroid can only be within K of members with r in
+ * [D − K, D + K] (triangle inequality), found by binary search. */
+typedef struct IvfList {
+    uint32_t *ent;   /* entry indices */
+    float *r;        /* their distances to the centroid, ascending */
+    uint32_t n, cap;
+    double radius;   /* largest member distance to the centroid */
+} IvfList;
+
+struct Ivf {
+    uint32_t dims;
+    bool l2;
+    int nlist;
+    float *cent;     /* nlist × dims (unit length for cosine) */
+    IvfList *lists;
+    /* coarse groups of centroids, to place rows quickly: a row goes to the
+     * nearest centroid of its PROBE nearest groups (any list is correct:
+     * the radii cover whatever lands in a list) */
+    int ncoarse;
+    float *coarse;   /* ncoarse × dims */
+    uint32_t *gstart; /* group g's centroids: gmem[gstart[g] .. gstart[g + 1]) */
+    uint32_t *gmem;
+    IvfEntry *ent;   /* by rowid */
+    size_t nent;
+    uint64_t version;
+    size_t nrows;
+    size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
+};
+
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#define HAVE_X86 1
+#endif
+
+static float dot_scalar(const float *a, const float *b, uint32_t n) {
+    float s[8] = {0};
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        for (int j = 0; j < 8; j++) s[j] += a[i + j] * b[i + j];
+    }
+    float t = (s[0] + s[1]) + (s[2] + s[3]) + ((s[4] + s[5]) + (s[6] + s[7]));
+    for (; i < n; i++) t += a[i] * b[i];
+    return t;
+}
+
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static float dot_avx2(const float *a, const float *b, uint32_t n) {
+    __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+    uint32_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+        s1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), s1);
+        s2 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 16), _mm256_loadu_ps(b + i + 16), s2);
+        s3 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 24), _mm256_loadu_ps(b + i + 24), s3);
+    }
+    for (; i + 8 <= n; i += 8) s0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), s0);
+    __m256 s = _mm256_add_ps(_mm256_add_ps(s0, s1), _mm256_add_ps(s2, s3));
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    h = _mm_add_ss(h, _mm_shuffle_ps(h, h, 1));
+    float r = _mm_cvtss_f32(h);
+    for (; i < n; i++) r += a[i] * b[i];
+    return r;
+}
+#endif
+
+static float (*dotf)(const float *, const float *, uint32_t) = NULL;
+
+static void pick_dot(void) {
+    if (dotf) return;
+    dotf = dot_scalar;
+#ifdef HAVE_X86
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) dotf = dot_avx2;
+#endif
+}
+
+/* The row's vector as the index sees it (unit length for cosine) in out;
+ * false if it has none usable. */
+static bool row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out) {
+    Value v = r->vals[col];
+    if (v.type != VT_VECTOR || v.n != dims) return false;
+    if (l2) {
+        memcpy(out, v.u.v, sizeof(float) * dims);
+        return true;
+    }
+    double ss = 0;
+    for (uint32_t i = 0; i < dims; i++) ss += (double)v.u.v[i] * v.u.v[i];
+    if (!(ss > 0)) return false;
+    float inv = (float)(1.0 / sqrt(ss));
+    for (uint32_t i = 0; i < dims; i++) out[i] = v.u.v[i] * inv;
+    return true;
+}
+
+/* Nearest centroid: max dot product for unit vectors, else min |c|² − 2x·c. */
+static uint32_t nearest(const Ivf *ix, const float *x, const float *cnorm) {
+    uint32_t best = 0;
+    float bs = -INFINITY;
+    for (int c = 0; c < ix->nlist; c++) {
+        float d = dotf(x, ix->cent + (size_t)c * ix->dims, ix->dims);
+        float s = ix->l2 ? 2 * d - cnorm[c] : d;
+        if (s > bs) bs = s, best = (uint32_t)c;
+    }
+    return best;
+}
+
+enum { PROBE = 3 };
+
+/* The nearest centroid among those of x's PROBE nearest coarse groups. */
+static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, const float *gnorm) {
+    if (!ix->coarse) return nearest(ix, x, cnorm);
+    int top[PROBE];
+    float ts[PROBE];
+    int nt = 0;
+    for (int g = 0; g < ix->ncoarse; g++) {
+        float d = dotf(x, ix->coarse + (size_t)g * ix->dims, ix->dims);
+        float s = ix->l2 ? 2 * d - gnorm[g] : d;
+        if (nt < PROBE) {
+            top[nt] = g, ts[nt++] = s;
+        } else {
+            int w = 0;
+            for (int i = 1; i < PROBE; i++) {
+                if (ts[i] < ts[w]) w = i;
+            }
+            if (s > ts[w]) top[w] = g, ts[w] = s;
+        }
+    }
+    uint32_t best = 0;
+    float bs = -INFINITY;
+    for (int i = 0; i < nt; i++) {
+        for (uint32_t m = ix->gstart[top[i]]; m < ix->gstart[top[i] + 1]; m++) {
+            uint32_t c = ix->gmem[m];
+            float d = dotf(x, ix->cent + (size_t)c * ix->dims, ix->dims);
+            float s = ix->l2 ? 2 * d - cnorm[c] : d;
+            if (s > bs) bs = s, best = c;
+        }
+    }
+    return best;
+}
+
+static double dist_to(const float *x, const float *c, uint32_t n) {
+    double s = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        double d = (double)x[i] - c[i];
+        s += d * d;
+    }
+    return sqrt(s);
+}
+
+static void cent_norms(const Ivf *ix, float *cnorm) {
+    for (int c = 0; c < ix->nlist; c++) {
+        const float *p = ix->cent + (size_t)c * ix->dims;
+        cnorm[c] = dotf(p, p, ix->dims);
+    }
+}
+
+/* ---- assigning many rows on all cores ---- */
+
+typedef struct AssignJob {
+    const Ivf *ix;
+    const Table *t;
+    int col;
+    const float *cnorm, *gnorm;
+    IvfEntry *ent;
+    const uint32_t *todo; /* entry indices to place */
+    size_t lo, hi;
+    double *dist;         /* per todo item: distance to its centroid */
+} AssignJob;
+
+static void *assign_run(void *arg) {
+    AssignJob *j = arg;
+    float *x = xmalloc(sizeof(float) * (j->ix->dims + 1));
+    for (size_t i = j->lo; i < j->hi; i++) {
+        IvfEntry *e = &j->ent[j->todo[i]];
+        if (!row_vec(e->row, j->col, j->ix->dims, j->ix->l2, x)) {
+            e->list = UINT32_MAX;
+            continue;
+        }
+        e->list = nearest_fast(j->ix, x, j->cnorm, j->gnorm);
+        j->dist[i] = dist_to(x, j->ix->cent + (size_t)e->list * j->ix->dims, j->ix->dims);
+        e->r = (float)j->dist[i];
+    }
+    free(x);
+    return NULL;
+}
+
+static int ncpu(void) {
+    long c = sysconf(_SC_NPROCESSORS_ONLN);
+    return c < 1 ? 1 : c > 8 ? 8 : (int)c;
+}
+
+/* Places the entries todo[0..n) in their nearest lists' numbers (e->list)
+ * and widens the radii. */
+static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n) {
+    if (!n) return;
+    float *cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    cent_norms(ix, cnorm);
+    float *gnorm = xmalloc(sizeof(float) * (size_t)(ix->ncoarse + 1));
+    for (int g = 0; g < ix->ncoarse; g++) {
+        const float *p = ix->coarse + (size_t)g * ix->dims;
+        gnorm[g] = dotf(p, p, ix->dims);
+    }
+    double *dist = xmalloc(sizeof(double) * (n + 1));
+    int nt = ncpu();
+    if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
+    if (nt < 1) nt = 1;
+    AssignJob jobs[8];
+    pthread_t tid[8];
+    bool started[8] = {false};
+    for (int k = 0; k < nt; k++) {
+        jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, ix->ent, todo, n * (size_t)k / (size_t)nt,
+                              n * (size_t)(k + 1) / (size_t)nt, dist};
+    }
+    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, assign_run, &jobs[k]) == 0;
+    assign_run(&jobs[0]);
+    for (int k = 1; k < nt; k++) {
+        if (started[k]) pthread_join(tid[k], NULL);
+        else assign_run(&jobs[k]);
+    }
+    for (size_t i = 0; i < n; i++) {
+        const IvfEntry *e = &ix->ent[todo[i]];
+        if (e->list != UINT32_MAX && dist[i] > ix->lists[e->list].radius) ix->lists[e->list].radius = dist[i];
+    }
+    free(dist);
+    free(gnorm);
+    free(cnorm);
+}
+
+/* Groups the centroids under about √nlist coarse centroids (k-means on
+ * the centroids themselves). */
+static void build_coarse(Ivf *ix) {
+    int nl = ix->nlist, ng = (int)sqrt((double)nl);
+    if (ng < 4 || ng * PROBE >= nl) return; /* few lists: place exactly */
+    uint32_t dims = ix->dims;
+    ix->ncoarse = ng;
+    ix->coarse = xmalloc(sizeof(float) * (size_t)ng * dims);
+    for (int g = 0; g < ng; g++) {
+        memcpy(ix->coarse + (size_t)g * dims, ix->cent + (size_t)(g * nl / ng) * dims, sizeof(float) * dims);
+    }
+    uint32_t *lab = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
+    double *acc = xmalloc(sizeof(double) * (size_t)ng * dims);
+    size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(ng + 1));
+    for (int round = 0; round < 8; round++) {
+        for (int c = 0; c < nl; c++) {
+            const float *x = ix->cent + (size_t)c * dims;
+            float bs = INFINITY;
+            for (int g = 0; g < ng; g++) {
+                double d = dist_to(x, ix->coarse + (size_t)g * dims, dims);
+                if (d < bs) bs = (float)d, lab[c] = (uint32_t)g;
+            }
+        }
+        memset(acc, 0, sizeof(double) * (size_t)ng * dims);
+        memset(cnt, 0, sizeof(size_t) * (size_t)ng);
+        for (int c = 0; c < nl; c++) {
+            for (uint32_t d = 0; d < dims; d++) acc[(size_t)lab[c] * dims + d] += ix->cent[(size_t)c * dims + d];
+            cnt[lab[c]]++;
+        }
+        for (int g = 0; g < ng; g++) {
+            if (!cnt[g]) continue;
+            for (uint32_t d = 0; d < dims; d++) ix->coarse[(size_t)g * dims + d] = (float)(acc[(size_t)g * dims + d] / (double)cnt[g]);
+        }
+    }
+    ix->gstart = xcalloc((size_t)ng + 2, sizeof(uint32_t));
+    ix->gmem = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
+    for (int c = 0; c < nl; c++) ix->gstart[lab[c] + 1]++;
+    for (int g = 0; g < ng; g++) ix->gstart[g + 1] += ix->gstart[g];
+    uint32_t *fill = xmalloc(sizeof(uint32_t) * (size_t)(ng + 1));
+    memcpy(fill, ix->gstart, sizeof(uint32_t) * (size_t)ng);
+    for (int c = 0; c < nl; c++) ix->gmem[fill[lab[c]]++] = (uint32_t)c;
+    free(fill);
+    free(cnt);
+    free(acc);
+    free(lab);
+}
+
+typedef struct RSort {
+    float r;
+    uint32_t e;
+} RSort;
+
+static int by_r(const void *a, const void *b) {
+    const RSort *x = a, *y = b;
+    return (x->r > y->r) - (x->r < y->r);
+}
+
+/* Lists rebuilt from the entries' list numbers, members by distance. */
+static void fill_lists(Ivf *ix) {
+    for (int c = 0; c < ix->nlist; c++) ix->lists[c].n = 0;
+    ix->nbad = 0;
+    for (size_t i = 0; i < ix->nent; i++) {
+        uint32_t l = ix->ent[i].list;
+        if (l == UINT32_MAX) {
+            ix->nbad++;
+            continue;
+        }
+        IvfList *L = &ix->lists[l];
+        if (L->n == L->cap) {
+            L->cap = L->cap ? L->cap * 2 : 16;
+            L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
+            L->r = xrealloc(L->r, sizeof(float) * L->cap);
+        }
+        L->ent[L->n++] = (uint32_t)i;
+    }
+    RSort *tmp = NULL;
+    size_t tcap = 0;
+    for (int c = 0; c < ix->nlist; c++) {
+        IvfList *L = &ix->lists[c];
+        if (L->n > tcap) {
+            tcap = L->n;
+            tmp = xrealloc(tmp, sizeof(RSort) * tcap);
+        }
+        for (uint32_t m = 0; m < L->n; m++) tmp[m] = (RSort){ix->ent[L->ent[m]].r, L->ent[m]};
+        qsort(tmp, L->n, sizeof(RSort), by_r);
+        for (uint32_t m = 0; m < L->n; m++) L->ent[m] = tmp[m].e, L->r[m] = tmp[m].r;
+    }
+    free(tmp);
+}
+
+/* ---- build ---- */
+
+static uint64_t mix(uint64_t x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return x;
+}
+
+Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
+    pick_dot();
+    uint32_t dims = (uint32_t)t->cols[col].vec_dims;
+    size_t n = t->rows.len;
+    if (dims == 0 || n == 0 || n > UINT32_MAX) return NULL;
+    Ivf *ix = xcalloc(1, sizeof *ix);
+    ix->dims = dims;
+    ix->l2 = l2;
+    if (nlist <= 0) nlist = (int)(2 * sqrt((double)n));
+    if (nlist < 1) nlist = 1;
+    if (nlist > 4096) nlist = 4096;
+    if ((size_t)nlist > n) nlist = (int)n;
+    ix->nlist = nlist;
+    /* the sample: up to 16 rows per list, spread over the table */
+    size_t ns = (size_t)nlist * 16;
+    if (ns > n) ns = n;
+    float *sample = xmalloc(sizeof(float) * ns * dims + 1);
+    size_t got = 0;
+    for (size_t i = 0; i < ns; i++) {
+        size_t r = (size_t)((double)i * (double)n / (double)ns);
+        if (row_vec(t->rows.items[r], col, dims, l2, sample + got * dims)) got++;
+    }
+    if (got == 0) {
+        free(sample);
+        free(ix);
+        return NULL;
+    }
+    if ((size_t)nlist > got) ix->nlist = nlist = (int)got;
+    ix->cent = xmalloc(sizeof(float) * (size_t)nlist * dims);
+    for (int c = 0; c < nlist; c++) {
+        size_t s = (size_t)((double)c * (double)got / (double)nlist);
+        memcpy(ix->cent + (size_t)c * dims, sample + s * dims, sizeof(float) * dims);
+    }
+    /* Lloyd rounds on the sample (spherical for cosine) */
+    uint32_t *lab = xmalloc(sizeof(uint32_t) * (got + 1));
+    double *acc = xmalloc(sizeof(double) * (size_t)nlist * dims);
+    size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(nlist + 1));
+    float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
+    for (int round = 0; round < 5; round++) {
+        cent_norms(ix, cnorm);
+        for (size_t i = 0; i < got; i++) lab[i] = nearest(ix, sample + i * dims, cnorm);
+        memset(acc, 0, sizeof(double) * (size_t)nlist * dims);
+        memset(cnt, 0, sizeof(size_t) * (size_t)nlist);
+        for (size_t i = 0; i < got; i++) {
+            double *a = acc + (size_t)lab[i] * dims;
+            const float *x = sample + i * dims;
+            for (uint32_t d = 0; d < dims; d++) a[d] += x[d];
+            cnt[lab[i]]++;
+        }
+        for (int c = 0; c < nlist; c++) {
+            float *p = ix->cent + (size_t)c * dims;
+            if (!cnt[c]) { /* empty: reseed from a sample row */
+                memcpy(p, sample + (mix((uint64_t)c * 7919 + (uint64_t)round) % got) * dims, sizeof(float) * dims);
+                continue;
+            }
+            double ss = 0;
+            for (uint32_t d = 0; d < dims; d++) {
+                double m = acc[(size_t)c * dims + d] / (double)cnt[c];
+                p[d] = (float)m;
+                ss += m * m;
+            }
+            if (!l2 && ss > 0) {
+                float inv = (float)(1.0 / sqrt(ss));
+                for (uint32_t d = 0; d < dims; d++) p[d] *= inv;
+            }
+        }
+    }
+    free(cnorm);
+    free(cnt);
+    free(acc);
+    free(lab);
+    free(sample);
+    build_coarse(ix);
+    ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
+    ix->ent = xmalloc(sizeof(IvfEntry) * (n + 1));
+    ix->nent = n;
+    uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        const Row *r = t->rows.items[i];
+        ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
+        todo[i] = (uint32_t)i;
+    }
+    assign(ix, t, col, todo, n);
+    free(todo);
+    fill_lists(ix);
+    ix->version = t->version;
+    ix->nrows = n;
+    return ix;
+}
+
+void ivf_free(Ivf *ix) {
+    if (!ix) return;
+    for (int c = 0; c < ix->nlist; c++) {
+        free(ix->lists[c].ent);
+        free(ix->lists[c].r);
+    }
+    free(ix->lists);
+    free(ix->cent);
+    free(ix->coarse);
+    free(ix->gstart);
+    free(ix->gmem);
+    free(ix->ent);
+    free(ix);
+}
+
+/* ---- upkeep ---- */
+
+void ivf_sync(Ivf *ix, const Table *t, int col) {
+    if (ix->version == t->version && ix->nrows == t->rows.len) return;
+    size_t n = t->rows.len;
+    IvfEntry *ne = xmalloc(sizeof(IvfEntry) * (n + 1));
+    uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
+    size_t ntodo = 0, j = 0;
+    bool ordered = true;
+    for (size_t i = 1; i < n && ordered; i++) ordered = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
+    for (size_t i = 0; i < n; i++) {
+        const Row *r = t->rows.items[i];
+        ne[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
+        if (ordered) {
+            while (j < ix->nent && ix->ent[j].rowid < r->rowid) j++;
+            if (j < ix->nent && ix->ent[j].rowid == r->rowid && ix->ent[j].row == r) {
+                ne[i].list = ix->ent[j].list; /* unchanged row: stays */
+                ne[i].r = ix->ent[j].r;
+                if (ne[i].list != UINT32_MAX) continue;
+            }
+        }
+        todo[ntodo++] = (uint32_t)i;
+    }
+    free(ix->ent);
+    ix->ent = ne;
+    ix->nent = n;
+    assign(ix, t, col, todo, ntodo);
+    free(todo);
+    fill_lists(ix);
+    ix->version = t->version;
+    ix->nrows = n;
+}
+
+/* ---- search ---- */
+
+typedef struct Order {
+    double lb;   /* lower bound of the list's distances, in the metric */
+    double dqc;  /* L2 distance of the query to the centroid */
+    int list;
+} Order;
+
+static int by_lb(const void *a, const void *b) {
+    const Order *x = a, *y = b;
+    return (x->lb > y->lb) - (x->lb < y->lb);
+}
+
+static void heap_down(double *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
+        if (m == i) return;
+        double tmp = h[i];
+        h[i] = h[m];
+        h[m] = tmp;
+        i = m;
+    }
+}
+
+typedef struct Cand {
+    double d;
+    uint32_t pos;
+} Cand;
+
+static int by_pos(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st) {
+    memset(st, 0, sizeof *st);
+    ivf_sync(ix, t, col);
+    if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
+    st->lists = (size_t)ix->nlist;
+    *pos = NULL;
+    *n = 0;
+    if (k == 0) return true;
+    /* the query as the index sees it */
+    float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
+    if (ix->l2) {
+        memcpy(qn, q, sizeof(float) * dims);
+    } else {
+        double ss = 0;
+        for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
+        if (!(ss > 0)) return false; /* every distance NULL */
+        for (uint32_t i = 0; i < dims; i++) qn[i] = (float)(q[i] / sqrt(ss));
+    }
+    Order *ord = arena_alloc_raw(a, sizeof(Order) * (size_t)(ix->nlist + 1));
+    double qq = dotf(qn, qn, dims);
+    for (int c = 0; c < ix->nlist; c++) {
+        const float *cp = ix->cent + (size_t)c * dims;
+        /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below) */
+        double d2 = qq + dotf(cp, cp, dims) - 2.0 * dotf(qn, cp, dims);
+        double dqc = sqrt(d2 > 0 ? d2 : 0);
+        double lb = dqc - ix->lists[c].radius - 1e-4;
+        if (lb < 0) lb = 0;
+        /* as a distance of the metric: cosine = |x̂ − q̂|² / 2 */
+        ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dqc, c};
+    }
+    qsort(ord, (size_t)ix->nlist, sizeof *ord, by_lb);
+    double *h = arena_alloc_raw(a, sizeof(double) * (k + 1));
+    size_t hn = 0;
+    size_t cap = 64, nc = 0;
+    Cand *cand = arena_alloc_raw(a, sizeof(Cand) * cap);
+    size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
+    for (int oi = 0; oi < ix->nlist; oi++) {
+        if (st->rows_tested > cap_rows) return false;
+        double kth = hn == k ? h[0] : INFINITY;
+        /* slack for the float rounding of centroids, radii and copies */
+        if (ord[oi].lb > kth + 1e-6 + 1e-6 * kth) break;
+        const IvfList *L = &ix->lists[ord[oi].list];
+        st->lists_scanned++;
+        /* only members whose distance to the centroid is within the k-th
+         * (as an L2 distance of the index's vectors, with slack) of the
+         * query's can be closer than it */
+        uint32_t m0 = 0, m1 = L->n;
+        if (hn == k) {
+            double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
+            double lo = ord[oi].dqc - kl2, hi = ord[oi].dqc + kl2;
+            uint32_t a0 = 0, b0 = L->n;
+            while (a0 < b0) {
+                uint32_t mid = (a0 + b0) / 2;
+                if (L->r[mid] < lo) a0 = mid + 1;
+                else b0 = mid;
+            }
+            m0 = a0;
+            while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
+        }
+        for (uint32_t m = m0; m < m1; m++) {
+            const IvfEntry *e = &ix->ent[L->ent[m]];
+            if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
+            st->rows_tested++;
+            if (keep) {
+                bool err = false;
+                if (!keep(ud, e->pos, &err)) {
+                    if (err) return false;
+                    continue;
+                }
+            }
+            Value v = e->row->vals[col];
+            double d;
+            if (ix->l2) {
+                d = distance_l2(v.u.v, q, dims);
+            } else if (!distance_cosine(v.u.v, q, dims, &d)) {
+                return false;
+            }
+            if (hn < k) {
+                h[hn++] = d;
+                if (hn == k) {
+                    for (size_t i = k / 2; i-- > 0;) heap_down(h, k, i);
+                }
+            } else if (d < h[0]) {
+                h[0] = d;
+                heap_down(h, k, 0);
+            } else if (d > h[0]) {
+                continue;
+            }
+            if (nc == cap) {
+                cand = arena_realloc(a, cand, sizeof(Cand) * cap, sizeof(Cand) * cap * 2);
+                cap *= 2;
+            }
+            cand[nc++] = (Cand){d, e->pos};
+        }
+    }
+    double kth = hn == k ? h[0] : INFINITY;
+    uint32_t *out = arena_alloc_raw(a, sizeof(uint32_t) * (nc + 1));
+    size_t no = 0;
+    for (size_t i = 0; i < nc; i++) {
+        if (cand[i].d <= kth) out[no++] = cand[i].pos;
+    }
+    qsort(out, no, sizeof *out, by_pos);
+    *pos = out;
+    *n = no;
+    return true;
+}

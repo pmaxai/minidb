@@ -12,6 +12,7 @@
 #include "distance.h"
 #include "exec_int.h"
 #include "functions.h"
+#include "ivf.h"
 #include "vector.h"
 
 #include <pthread.h>
@@ -195,6 +196,47 @@ static bool distances(const Table *t, int col, int metric, bool desc, Value q, c
     return ok;
 }
 
+/* WHERE for one candidate row of an index search. */
+typedef struct KeepCtx {
+    EvalCtx *ctx;
+    const Table *t;
+    const Expr *where;
+} KeepCtx;
+
+static bool keep_row(void *ud, uint32_t pos, bool *err) {
+    KeepCtx *kc = ud;
+    const Row *row = kc->t->rows.items[pos];
+    kc->ctx->row = row->vals;
+    kc->ctx->rowid = row->rowid;
+    Value w;
+    if (!eval_silent(kc->ctx, kc->where, &w)) {
+        *err = true;
+        return false;
+    }
+    return value_truth(w) == 1;
+}
+
+/* With a filter, an index search tests about 1/selectivity times as many
+ * rows to find k that pass; below ~20% kept (estimated on 128 rows
+ * spread over the table) the filter-first scan below is faster. */
+static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where) {
+    if (!where) return true;
+    enum { SAMPLE = 128 };
+    size_t n = t->rows.len, kept = 0;
+    const Value *row0 = ctx->row;
+    int64_t rowid0 = ctx->rowid;
+    KeepCtx kc = {ctx, t, where};
+    bool ok = true;
+    for (size_t i = 0; i < SAMPLE && ok; i++) {
+        bool err = false;
+        kept += keep_row(&kc, (uint32_t)(i * n / SAMPLE), &err);
+        ok = !err;
+    }
+    ctx->row = row0;
+    ctx->rowid = rowid0;
+    return ok && kept * 5 >= SAMPLE; /* ≥ 20% */
+}
+
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || sc->done || s->distinct || s->norder < 1 || k < 0) return true;
@@ -216,6 +258,31 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     }
     if (q.type != VT_VECTOR) return true;
     bool desc = s->order[0].desc;
+    /* through a vector index of this column and metric (exact candidates,
+     * vindex_topk), unless WHERE already narrowed the scan */
+    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, t, s->where)) {
+        KeepCtx kc = {ctx, t, s->where};
+        uint32_t *ipos;
+        size_t in;
+        const char *iname = NULL;
+        IvfStats st;
+        const Value *row0 = ctx->row;
+        int64_t rowid0 = ctx->rowid;
+        bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, s->where ? keep_row : NULL, &kc,
+                               ctx->arena, &ipos, &in, &iname, &st);
+        ctx->row = row0;
+        ctx->rowid = rowid0;
+        if (hit) {
+            sc->ix = ipos;
+            sc->ix_n = in;
+            sc->next = 0;
+            sc->narrowed = true;
+            plan_note(ctx->db, "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (ivf, exact: %zu of %zu lists, %zu rows)",
+                      (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
+                      iname, st.lists_scanned, st.lists, st.rows_tested);
+            return true;
+        }
+    }
     /* 1: the rows WHERE keeps (main thread: the evaluator is not
      * thread-safe) */
     uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));

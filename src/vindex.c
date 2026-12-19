@@ -3,12 +3,15 @@
 #include "codec.h"
 #include "exec_int.h"
 
+#include "ivf.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* A vector index. Only the "flat" method exists so far: it keeps no data
- * and searches stay exact scans. */
+/* A vector index. Method "flat" keeps no data (searches are exact scans);
+ * "ivf" keeps an inverted file (ivf.h), built at CREATE or on first use
+ * (copies for branches and transactions start without one). */
 typedef struct VecIndex {
     char *name;
     char *table;
@@ -16,9 +19,11 @@ typedef struct VecIndex {
     bool l2;            /* metric: l2 (true) or cosine (false) */
     const char *method; /* static name from the method registry */
     uint64_t seq;       /* creation order (catalog_next_seq) */
+    Ivf *ivf;           /* method ivf: the index data (NULL = not built) */
 } VecIndex;
 
 static void vindex_free(VecIndex *vi) {
+    ivf_free(vi->ivf);
     free(vi->name);
     free(vi->table);
     free(vi);
@@ -33,6 +38,7 @@ void vindex_map_copy(HashMap *dst, const HashMap *src) {
         const VecIndex *vi = he->value;
         VecIndex *c = xcalloc(1, sizeof(VecIndex));
         *c = *vi;
+        c->ivf = NULL; /* rebuilt on first use */
         c->name = xstrndup(vi->name, strlen(vi->name));
         c->table = xstrndup(vi->table, strlen(vi->table));
         hm_put(dst, c->name, strlen(c->name), c);
@@ -54,6 +60,21 @@ void vindex_txn_begin(Db *db) {
 /* COMMIT drops the copies; ROLLBACK puts them back. */
 void vindex_txn_end(Db *db, bool commit) {
     if (!commit) {
+        /* the restored definitions take over the built indexes: they sync
+         * to any version of the table's rows */
+        size_t it = 0;
+        const HmEntry *he;
+        while (hm_next(&db->snap_vindexes, &it, &he)) {
+            VecIndex *old = he->value;
+            void *cur = NULL;
+            if (!hm_get(&db->vindexes, old->name, strlen(old->name), &cur)) continue;
+            VecIndex *c = cur;
+            if (c->col == old->col && c->l2 == old->l2 && c->method == old->method &&
+                ascii_casecmp_n(c->table, strlen(c->table), old->table, strlen(old->table)) == 0) {
+                old->ivf = c->ivf;
+                c->ivf = NULL;
+            }
+        }
         vindex_free_all(db);
         db->vindexes = db->snap_vindexes;
         return;
@@ -98,7 +119,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat");
+        db_error_hint(err, "methods for vector_index: flat, ivf");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));
@@ -108,9 +129,28 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
+    if (strcmp(method, "ivf") == 0) vi->ivf = ivf_build(t, col, l2, 0);
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
     return true;
+}
+
+bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
+                 void *ud, Arena *a, uint32_t **pos, size_t *n, const char **name, IvfStats *st) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        VecIndex *vi = he->value;
+        if (vi->col != col || vi->l2 != l2 || strcmp(vi->method, "ivf") != 0 ||
+            ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
+            continue;
+        }
+        if (!vi->ivf) vi->ivf = ivf_build(t, col, l2, 0);
+        if (!vi->ivf) return false;
+        *name = vi->name;
+        return ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st);
+    }
+    return false;
 }
 
 /* "did you mean …? indexes: …" over named, unique and vector indexes. */

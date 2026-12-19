@@ -385,6 +385,13 @@ typedef struct VecIndexInfo {
     const char *metric, *method;
     uint64_t seq; /* creation order */
 } VecIndexInfo;
+/* The candidates of a top-k on t.col through a vector index of method
+ * ivf with this metric (ivf.h ivf_search; *name = the index); false when
+ * there is none or it cannot answer exactly (the caller scans). */
+struct IvfStats;
+bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k,
+                 bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, Arena *a, uint32_t **pos, size_t *n,
+                 const char **name, struct IvfStats *st);
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
 /* Creation order in the file (store.c): written after the fts5 part;
  * vindex_seq_slot finds an index's number to renumber it at load. */
