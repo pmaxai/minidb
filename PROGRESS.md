@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 06:22 UTC
+Updated: 2026-12-19 07:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -23,10 +23,19 @@ flat) | vec_filter50 0.026 s | vec_filter1 0.008 s | embed_query minilm
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
 MATCH, bm25/rank, highlight, posting index). Next: top-k (block-max)
 for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan.
-Branches in files (Next 0) need more than one run; start them at the
-beginning of a run.
+Branches in files are done (2026-12-19 07:03).
 
 ## Done (latest 10, newest first)
+- Stage 10 branches in database files (store.c, branch.c, pager.c): the
+  meta root is a branch list tree (name, parent, catalog root); open loads
+  every branch (rows of a tree shared by root; old single-catalog files
+  still open); CREATE/DROP BRANCH commit the list (a new branch reuses
+  the source's trees); pages a branch wrote after its last fork are freed
+  eagerly (pager_set_owner), others wait for the sweep (open, DROP
+  BRANCH). tools/probe_branch_file.py (file in split sessions = memory,
+  1400 cases). 100 branches of 50 MB: +0 bytes; kill -9 on a branch: all
+  printed commits present. Speed step: quick bench before/after within
+  noise (2 cores Xeon @ 2.10GHz), no change made.
 - Window functions percent_rank(), cume_dist(), ntile(n), lag/lead,
   first_value/last_value/nth_value (default frame: partition start to
   the last peer), aggregates inside their arguments (select.c
@@ -68,20 +77,14 @@ beginning of a run.
 - Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(…)` (fts.c,
   stored in files as the CREATE text); `WHERE t MATCH 'q'` with the full
   query syntax (fts_query.c, fts_match.c); tools/fts_matchdiff.py.
-- Speed step after IN lookups: distance method avx2_f32b (f32 blocks of
-  32 summed in f64) is the default: vec_exact 0.045 → 0.036 s,
-  vec_index_query 0.267 → 0.211 s. avx512_f32b kept, no gain.
-
 ## Next (at most 10)
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
    have no affinity here (newer SQLite combines the arms' affinities).
-0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
-   "Branches" (branch tree under the meta root; no eager page frees
-   while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
-   on first USE, share rows by tree root; snaps/cat_root per branch).
-   Then remove the internal_error in branch_create. Test: 100 branches
-   of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
+0. Branches in files: every branch is loaded at open (memory = one copy
+   of the rows + a pointer array per branch table); lazy loading on first
+   USE would cut open time with many changed branches. The branch list
+   is rewritten (one page) at every commit.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
    recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w

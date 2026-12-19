@@ -33,6 +33,8 @@
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
+| branch_pages | keep all: while 2+ branches exist no committed page is freed; sweep at open and after DROP BRANCH | dropped (superseded the same day) | 2000 single-row UPDATEs on a branch of a 0.5 MB file: file 0.52 → 25.1 MB, 0.50 s | d06643d |
+| branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep | default | same case: 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
 | build | -falign-loops=32 -falign-functions=32 on the fast build | dropped (no gain) | quick, 3 alternations, medians: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s | not committed (2026-12-19) |
 | build | -O3 instead of -O2 on the fast build (-march=native kept) | dropped (no clear gain) | quick, 3 alternations, medians (2 cores Xeon @ 2.30GHz, 2026-12-19): vec_exact 0.026 → 0.031 s, vec_index_query 0.095 → 0.092 s, embed_docs_minilm 5.41 → 5.25 s, hybrid 0.203 → 0.183 s; all within the run-to-run noise (±20%) | not committed (2026-12-19) |
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
@@ -136,3 +138,24 @@ Decision and reason: both dropped (rule: ≥5% faster). The one-thread
 time (72 ms) is near the AVX2 FMA bound (~41 ms of FMAs per text), so
 gains must come from fewer MACs or more cores: int8 weights with VNNI,
 both cores on whole texts (rows of one INSERT), fast erf/exp.
+
+## branch_pages: keep all vs owner + birth (2026-12-19)
+Idea: branches share the catalog and row trees of their source (CREATE
+BRANCH writes only the branch list), so a page freed by one branch's
+copy-on-write commit may still be used by another. Keep all: free nothing
+while 2+ branches exist; the sweep at open (every branch is loaded, so
+every reachable page is marked) and after DROP BRANCH frees the rest.
+Owner + birth: the pager records, for each page allocated in the session,
+the branch that wrote it and a sequence number; a branch remembers the
+sequence of its last fork (CREATE BRANCH from it, or its own creation).
+A page the current branch wrote after that fork cannot be in any other
+branch, so it is freed eagerly as with one branch.
+Results: 2000 single-row UPDATEs on a branch, each its own commit, of a
+2000-row file (0.5 MB): keep all 25.1 MB / 0.50 s, owner + birth 1.0 MB /
+0.27 s. 100 branches of a 50 MB file: +0 bytes either way.
+Strengths and weaknesses: owner + birth needs 12 bytes per page in memory
+and nothing on disk; pages loaded from the file are never freed eagerly
+by a branch while others exist (they wait for the next open's sweep).
+Decision: owner + birth is the default; keep all is not kept as a method
+(same format, strictly more space; it is owner + birth with no owners).
+
