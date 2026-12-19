@@ -34,6 +34,13 @@ POOL = (
     + [chr(c) for c in range(0x400, 0x460)]
     + [chr(c) for c in range(0x1E00, 0x1F00)]
     + list("中文日本語한국어ไทย") + ["\u00a0", "\u3000", "\u2019", "\U0001F600", "\U00010400"]
+    + [chr(c) for c in range(0x590, 0x700)]      # Hebrew, Arabic
+    + [chr(c) for c in range(0x900, 0x980)]      # Devanagari
+    + [chr(c) for c in range(0xE00, 0xE60)]      # Thai
+    + [chr(c) for c in range(0x2000, 0x2070)]    # punctuation, spaces
+    + [chr(c) for c in range(0xFF00, 0xFF60)]    # fullwidth forms
+    + [chr(c) for c in range(0x10400, 0x10450)]  # Deseret
+    + [chr(c) for c in range(0xE000, 0xE010)]    # private use (Co)
 )
 # Only characters assigned in Unicode 3.2: SQLite's tables come from an
 # older Unicode than Python's, and unassigned code points differ.
@@ -58,7 +65,7 @@ def sqlite_tokens(spec, lines):
 def minidb_tokens(exe, spec, lines):
     p = subprocess.run([exe] + spec.split(), input="\n".join(lines) + "\n",
                        capture_output=True, text=True, check=True)
-    return [json.loads(x) for x in p.stdout.splitlines()]
+    return [json.loads(x) for x in p.stdout.split("\n") if x]  # not splitlines: U+2028
 
 
 def main():

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 02:10 UTC
+Updated: 2026-12-19 02:15 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -31,13 +31,11 @@ with an in-memory inverted index; (c) MATCH query parser; (d) bm25/rank;
 more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
-- Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): quick bench
-  before/after equal except noise. Callgrind of index queries: distance
-  ~50%, generic per-row path ~40% (Ideas). New distance method avx2_f32b
-  (cosine in f32 over blocks of 32, blocks in f64; distances within 6e-9
-  of f64) made default: medians of 3, vec_exact 0.045 → 0.036 s,
-  vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s. Negative
-  rounding of cosine distance clamped to 0.
+- Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): distance method
+  avx2_f32b (cosine in f32 blocks of 32, blocks in f64; within 6e-9 of f64)
+  is the default: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 →
+  0.211 s (medians of 3). avx512_f32b kept, no gain. Callgrind: generic
+  per-row path ~40% of search instructions (EXPERIMENTS Ideas).
 - `col IN (constants)` on the rowid or an indexed column reads only the
   matching rows (scan.c narrow_by_in: keys sorted, each once, column
   affinity on the list values as eval_in): 600 IN queries on 100k rows
@@ -46,9 +44,9 @@ more than one run; start them at the beginning of a run.
 - Stage 8 step (a): keyword search tokenizers (fts_tokenize.c/h, kinds
   table: unicode61 with remove_diacritics 0/1/2, tokenchars, separators;
   trigram with case_sensitive, remove_diacritics; byte ranges per token
-  for highlight). Tables from tools/gen_fts_unicode.py. tools/fts_tokdiff.py
-  vs SQLite FTS5 (fts5vocab instance): 7 specs × 1000 random lines equal.
-  Not yet: unicode61 `categories` option. unittests/test_fts_tokenize.c.
+  for highlight). Tables: tools/gen_fts_unicode.py. tools/fts_tokdiff.py vs
+  SQLite FTS5: 7 specs × 2000 random lines (Latin, Greek, Cyrillic, Hebrew,
+  Arabic, Devanagari, Thai, CJK, marks) equal. No `categories` option yet.
 - Stage 10 (in memory): CREATE BRANCH name [FROM other], USE BRANCH,
   DROP BRANCH [IF EXISTS], minidb_branches (name, parent), --branch,
   --describe branch/branches. branch.c: the current branch lives in
