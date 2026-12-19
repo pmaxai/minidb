@@ -1,0 +1,126 @@
+# Stage 7: search by meaning with text queries
+# Generated with the original model implementations (sentence-transformers, model2vec). Do not edit.
+
+# recall=0.9: the first column is compared as a set; at least 90% of the expected ids
+# must be found on average over the file (vectors may differ slightly from the reference).
+
+statement ok
+CREATE TABLE posts (id INTEGER PRIMARY KEY, topic TEXT, body TEXT, emb VECTOR(384) GENERATED ALWAYS AS (embed(body)) STORED);
+
+statement ok changes=20
+INSERT INTO posts (id, topic, body) VALUES (1, 'sports', 'SHE WROTE A SHORT NOTE ABOUT THE GOALKEEPER AND THE STADIUM.'), (2, 'sports', 'I CAN''T DECIDE BETWEEN THE CYCLING RACE AND THE STADIUM.'), (3, 'music', 'Tips for beginners: start with the song lyrics, then look at the vinyl record.'), (4, 'cooking', 'Nobody expected the bread dough to cause so much trouble.'), (5, 'shipping', 'We talked for an hour about the return label and the package.'), (6, 'health', 'Questions about the vaccine are answered within two days.'), (7, 'weather', 'Nobody expected the fog to cause so much trouble.'), (8, 'travel', 'Questions about the rental car are answered within two days.'), (9, 'cooking', 'PLEASE SEND ME THE DETAILS OF THE PASTA SAUCE BEFORE FRIDAY.'), (10, 'music', 'THE GUITAR WAS LATE BECAUSE OF THE ORCHESTRA.'), (11, 'shipping', 'We talked for an hour about the customs form and the tracking number.'), (12, 'music', 'She wrote a short note about the orchestra and the music festival.'), (13, 'gardening', 'Tips for beginners: start with the rose bush, then look at the lawn mower.'), (14, 'travel', 'Nobody expected the train station to cause so much trouble.'), (15, 'shipping', 'i can''t decide between the postage and the tracking number.'), (16, 'travel', 'my passport broke right before the hotel room.'), (17, 'gardening', 'We talked for an hour about the greenhouse and the compost.'), (18, 'finance', 'is there a cheaper way to handle the invoice?'), (19, 'health', 'Nobody expected the pharmacy to cause so much trouble.'), (20, 'software', 'how do i fix a problem with my compiler?');
+
+statement ok changes=20
+INSERT INTO posts (id, topic, body) VALUES (21, 'weather', 'The flood warning was late because of the temperature.'), (22, 'sports', 'IS THERE A CHEAPER WAY TO HANDLE THE SWIMMING POOL?'), (23, 'health', 'Tips for beginners: start with the pharmacy, then look at the dentist.'), (24, 'software', 'THE DEPLOYMENT WAS LATE BECAUSE OF THE BACKUP SCRIPT.'), (25, 'shipping', 'IS THERE A CHEAPER WAY TO HANDLE THE POSTAGE?'), (26, 'weather', 'is there a cheaper way to handle the heat wave?'), (27, 'shipping', 'Tips for beginners: start with the courier, then look at the delivery.'), (28, 'shipping', 'Nobody expected the postage to cause so much trouble.'), (29, 'gardening', 'SHE WROTE A SHORT NOTE ABOUT THE TOMATO PLANTS AND THE ROSE BUSH.'), (30, 'finance', 'Nobody expected the loan to cause so much trouble.'), (31, 'shipping', 'We talked for an hour about the return label and the tracking number.'), (32, 'sports', 'nobody expected the swimming pool to cause so much trouble.'), (33, 'weather', 'She wrote a short note about the fog and the umbrella.'), (34, 'shipping', 'WE TALKED FOR AN HOUR ABOUT THE RETURN LABEL AND THE PARCEL.'), (35, 'software', 'Questions about the API are answered within two days.'), (36, 'gardening', 'She wrote a short note about the compost and the tomato plants.'), (37, 'gardening', 'Is there a cheaper way to handle the seeds?'), (38, 'health', 'Tips for beginners: start with the dentist, then look at the doctor.'), (39, 'gardening', 'How do I fix a problem with my garden hose?'), (40, 'sports', 'She wrote a short note about the training plan and the football match.');
+
+statement ok changes=20
+INSERT INTO posts (id, topic, body) VALUES (41, 'shipping', 'Please send me the details of the customs form before Friday.'), (42, 'travel', 'I can''t decide between the travel insurance and the beach resort.'), (43, 'sports', 'She wrote a short note about the tennis racket and the marathon.'), (44, 'gardening', 'Tips for beginners: start with the lawn mower, then look at the weeds.'), (45, 'health', 'Questions about the knee injury are answered within two days.'), (46, 'sports', 'She wrote a short note about the cycling race and the marathon.'), (47, 'software', 'Questions about the compiler are answered within two days.'), (48, 'weather', 'please send me the details of the thunderstorm before friday.'), (49, 'software', 'Tips for beginners: start with the database, then look at the deployment.'), (50, 'software', 'Questions about the bug report are answered within two days.'), (51, 'travel', 'The beach resort was late because of the boarding pass.'), (52, 'health', 'TIPS FOR BEGINNERS: START WITH THE BLOOD PRESSURE, THEN LOOK AT THE DOCTOR.'), (53, 'gardening', 'My garden hose broke right before the rose bush.'), (54, 'software', 'I can''t decide between the API and the unit test.'), (55, 'cooking', 'TIPS FOR BEGINNERS: START WITH THE KITCHEN KNIFE, THEN LOOK AT THE SOUP.'), (56, 'shipping', 'MY PARCEL BROKE RIGHT BEFORE THE CUSTOMS FORM.'), (57, 'health', 'Please send me the details of the vaccine before Friday.'), (58, 'shipping', 'Is there a cheaper way to handle the postage?'), (59, 'shipping', 'Nobody expected the parcel to cause so much trouble.'), (60, 'finance', 'QUESTIONS ABOUT THE MONTHLY BUDGET ARE ANSWERED WITHIN TWO DAYS.');
+
+statement ok changes=20
+INSERT INTO posts (id, topic, body) VALUES (61, 'software', 'Nobody expected the database to cause so much trouble.'), (62, 'shipping', 'My shipment broke right before the courier.'), (63, 'weather', 'Tips for beginners: start with the snow, then look at the rain.'), (64, 'sports', 'My swimming pool broke right before the stadium.'), (65, 'shipping', 'Yesterday the package finally arrived, but the postage did not.'), (66, 'sports', 'Nobody expected the goalkeeper to cause so much trouble.'), (67, 'music', 'Questions about the concert are answered within two days.'), (68, 'software', 'Nobody expected the unit test to cause so much trouble.'), (69, 'gardening', 'Is there a cheaper way to handle the fruit tree?'), (70, 'cooking', 'She wrote a short note about the spices and the frying pan.'), (71, 'music', 'The song lyrics was late because of the vinyl record.'), (72, 'travel', 'QUESTIONS ABOUT THE PASSPORT ARE ANSWERED WITHIN TWO DAYS.'), (73, 'cooking', 'Nobody expected the oven to cause so much trouble.'), (74, 'shipping', 'The parcel was late because of the tracking number.'), (75, 'travel', 'How do I fix a problem with my itinerary?'), (76, 'sports', 'How do I fix a problem with my stadium?'), (77, 'gardening', 'Questions about the lawn mower are answered within two days.'), (78, 'sports', 'she wrote a short note about the cycling race and the training plan.'), (79, 'software', 'I can''t decide between the API and the compiler.'), (80, 'music', 'Yesterday the concert finally arrived, but the music festival did not.');
+
+query sorted recall=0.9
+SELECT id FROM posts WHERE topic = 'gardening' ORDER BY vec_distance_cosine(emb, embed('best rose bush for beginners')) LIMIT 5;
+----
+[13]
+[29]
+[53]
+[44]
+[69]
+
+query sorted recall=0.9
+SELECT id FROM posts WHERE topic = 'music' ORDER BY vec_distance_cosine(emb, embed('problem with the choir')) LIMIT 5;
+----
+[10]
+[71]
+[12]
+[3]
+[67]
+
+query sorted recall=0.9
+SELECT id FROM posts WHERE topic = 'finance' ORDER BY vec_distance_cosine(emb, embed('tax return and pension plan')) LIMIT 5;
+----
+[60]
+[18]
+[30]
+
+query sorted recall=0.9
+SELECT id FROM posts WHERE topic = 'shipping' ORDER BY vec_distance_cosine(emb, embed('return label')) LIMIT 5;
+----
+[5]
+[31]
+[34]
+[15]
+[28]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('monthly budget and tax return')) LIMIT 5;
+----
+[60]
+[18]
+[5]
+[17]
+[30]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('knee injury and sleep')) LIMIT 5;
+----
+[45]
+[64]
+[16]
+[48]
+[40]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('problem with the kitchen knife')) LIMIT 5;
+----
+[55]
+[73]
+[38]
+[66]
+[75]
+
+query sorted recall=0.9
+SELECT id FROM posts WHERE topic = 'gardening' ORDER BY vec_distance_cosine(emb, embed('flower bed')) LIMIT 5;
+----
+[29]
+[36]
+[53]
+[17]
+[13]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('problem with the delivery')) LIMIT 5;
+----
+[65]
+[62]
+[56]
+[59]
+[27]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('where is my swimming pool')) LIMIT 5;
+----
+[22]
+[64]
+[32]
+[42]
+[53]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('dentist')) LIMIT 5;
+----
+[38]
+[23]
+[46]
+[18]
+[2]
+
+query sorted recall=0.9
+SELECT id FROM posts ORDER BY vec_distance_cosine(emb, embed('best snow for beginners')) LIMIT 5;
+----
+[63]
+[13]
+[55]
+[44]
+[23]
