@@ -645,9 +645,24 @@ static bool semi_list(Scan *sc, const struct SemiFilter *f) {
     }
     size_t n = t->rows.len, m = 0;
     uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
+    /* the parts' integer keys as an 8192-bit filter (1 KB, in L1): most
+     * rows fail it with one bit test, before any hash probe */
+    uint64_t bloom[128] = {0};
+    for (int i = 0; i < f->n; i++) {
+        const SemiPart *p = &f->parts[i];
+        for (size_t j = 0; j <= p->mask; j++) {
+            if (p->tag[j] != 1) continue;
+            uint64_t h = (p->keys[j] * 0x9E3779B97F4A7C15ull) >> 51;
+            bloom[h >> 6] |= 1ull << (h & 63);
+        }
+    }
     for (size_t r = 0; r < n; r++) {
         for (int i = 0; i < f->n; i++) {
             uint8_t k = v[i].kind[r];
+            if (k == 1) {
+                uint64_t h = ((uint64_t)v[i].iv[r] * 0x9E3779B97F4A7C15ull) >> 51;
+                if (!((bloom[h >> 6] >> (h & 63)) & 1)) continue;
+            }
             if (k != 1 && k != 2) continue;
             Value x;
             if (k == 1) {
