@@ -64,6 +64,8 @@ typedef struct ColIndex {
     uint64_t version;        /* Table.version when built */
     size_t nrows;
     uint32_t *pos;           /* nrows positions into Table.rows; NULL = not built */
+    uint64_t *pfx;           /* per position: an order-keeping 8-byte prefix of the
+                                first key column (colindex.c key_prefix) */
     bool wanted;             /* a lookup wanted it at version wanted_at */
     uint64_t wanted_at;
 } ColIndex;

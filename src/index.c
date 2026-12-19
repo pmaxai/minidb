@@ -88,7 +88,14 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, d->table);
     if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
+    Table *t0 = t;
+    uint64_t v0 = t->version;
     t = table_for_write(db, t);
+    if (t == t0) { /* a new index changes no rows: the column indexes built stay valid */
+        for (int i = 0; i < t->ncolidx; i++) {
+            if (t->colidx[i].pos && t->colidx[i].version == v0) t->colidx[i].version = t->version;
+        }
+    }
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n, .seq = catalog_next_seq()};
     for (int j = 0; j < d->key.n; j++) {
         k.cols[j] = table_find_column(t, d->key.cols[j]);

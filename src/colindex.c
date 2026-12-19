@@ -50,13 +50,44 @@ void colidx_describe(const Table *t, int col, char *buf, size_t n) {
 typedef struct {
     const Row *r;
     uint32_t pos;
+    uint64_t p;      /* key_prefix of the first key column */
 } SortItem;
+
+/* An 8-byte prefix that keeps value_compare's order (a < b ⇒ p(a) ≤
+ * p(b), equal values give equal prefixes): type class (NULL, number,
+ * text, blob, vector) in the top 3 bits, then the number as an ordered
+ * double, or the first 7 bytes. Different prefixes decide a comparison
+ * without reading the row; equal ones need the values. */
+static uint64_t key_prefix(Value v) {
+    switch (v.type) {
+    case VT_NULL: return 0;
+    case VT_INT:
+    case VT_REAL: {
+        double d = v.type == VT_INT ? (double)v.u.i : v.u.r; /* (rounding keeps ≤) */
+        if (d == 0) d = 0; /* −0 = 0 */
+        uint64_t u;
+        memcpy(&u, &d, sizeof u);
+        u = (u >> 63) ? ~u : u | (1ull << 63);
+        return (1ull << 61) | (u >> 3);
+    }
+    case VT_TEXT:
+    case VT_BLOB: {
+        uint64_t p = 0;
+        for (uint32_t i = 0; i < 7 && i < v.n; i++) p |= (uint64_t)(uint8_t)v.u.s[i] << (8 * (6 - i));
+        return ((v.type == VT_TEXT ? 2ull : 3ull) << 61) | (p << 5);
+    }
+    case VT_VECTOR: return 4ull << 61;
+    }
+    return 0;
+}
 
 static const TableKey *sort_key; /* for cmp_item (qsort has no context) */
 
 /* Index order: all index columns, then rowid, as SQLite's index lookups
  * return rows. */
 static int cmp_item(const void *a, const void *b) {
+    uint64_t pa = ((const SortItem *)a)->p, pb = ((const SortItem *)b)->p;
+    if (pa != pb) return pa < pb ? -1 : 1;
     const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
     for (int j = 0; j < sort_key->n; j++) {
         int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
@@ -75,12 +106,18 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     for (size_t i = 0; i < n; i++) {
         items[i].r = t->rows.items[i];
         items[i].pos = (uint32_t)i;
+        items[i].p = key_prefix(items[i].r->vals[k->cols[0]]);
     }
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
     free(ci->pos);
+    free(ci->pfx);
     ci->pos = xmalloc(sizeof(uint32_t) * (n + 1));
-    for (size_t i = 0; i < n; i++) ci->pos[i] = items[i].pos;
+    ci->pfx = xmalloc(sizeof(uint64_t) * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        ci->pos[i] = items[i].pos;
+        ci->pfx[i] = items[i].p;
+    }
     free(items);
     free(ci->key);
     ci->key = xmalloc(sizeof(int) * (size_t)k->n);
@@ -124,9 +161,11 @@ void colidx_build_now(Table *t, int col) {
 /* First position whose value is >= key (or > key when after). */
 static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     size_t lo = 0, hi = ci->nrows;
+    uint64_t kp = key_prefix(key);
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        int c = value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
+        uint64_t p = ci->pfx[mid];
+        int c = p != kp ? (p < kp ? -1 : 1) : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
         if (c < 0 || (after && c == 0)) lo = mid + 1;
         else hi = mid;
     }
@@ -140,7 +179,10 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
      * the caller visiting them, and saves a second binary search (each
      * step is several cache misses: position, row, value) */
     size_t lo = bound(t, ci, key, false), hi = lo;
-    while (hi < ci->nrows && value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) hi++;
+    uint64_t kp = key_prefix(key);
+    while (hi < ci->nrows && ci->pfx[hi] == kp && value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) {
+        hi++;
+    }
     *pos = ci->pos + lo;
     *n = hi - lo;
     return true;

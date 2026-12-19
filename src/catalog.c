@@ -17,6 +17,7 @@ void table_free(Table *t) {
     vec_free(&t->rows);
     for (int i = 0; i < t->ncolidx; i++) {
         free(t->colidx[i].pos);
+        free(t->colidx[i].pfx);
         free(t->colidx[i].key);
     }
     free(t->colidx);
