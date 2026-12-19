@@ -7,7 +7,9 @@ scan_rank_topk / fts_match_topk) on random rows and queries:
 - against SQLite's FTS5: queries ordered by (rank, rowid) must give the
   same rows; the others the same sorted list of scores.
 
-usage: tools/probe_fts_topk.py [--bin ./minidb] [--rows 80] [--queries 600] [--seed 1]
+usage: tools/probe_fts_topk.py [--bin ./minidb] [--rows 80] [--queries 600] [--seed 1] [--dml P]
+(--dml P: before each query, with probability P, an INSERT, UPDATE or
+DELETE changes the table, in all three engines)
 Exit 1 if anything differs."""
 import argparse
 import json
@@ -54,11 +56,25 @@ def main():
     ap.add_argument("--rows", type=int, default=80)
     ap.add_argument("--queries", type=int, default=600)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--dml", type=float, default=0.0)
     a = ap.parse_args()
     rng = random.Random(a.seed)
     rows = [(i + 1, md.rand_text(rng), md.rand_text(rng)) for i in range(a.rows)]
     stmts = []
+    next_id = a.rows + 1
     for _ in range(a.queries):
+        if rng.random() < a.dml:
+            op = rng.choice(["ins", "upd", "upd", "del"])
+            rid = rng.randint(1, next_id)
+            if op == "ins":
+                stmts.append(("INSERT INTO t(rowid, x, y) VALUES (%d, %s, %s)" % (next_id, lit(md.rand_text(rng)),
+                                                                              lit(md.rand_text(rng))), "dml"))
+                next_id += 1
+            elif op == "upd":
+                col = rng.choice(["x", "y"])
+                stmts.append(("UPDATE t SET %s = %s WHERE rowid = %d" % (col, lit(md.rand_text(rng)), rid), "dml"))
+            else:
+                stmts.append(("DELETE FROM t WHERE rowid = %d" % rid, "dml"))
         form, kind = rng.choice(FORMS)
         q = md.rand_query(rng)
         stmts.append((form.format(q=lit(q), k=rng.choice([0, 1, 2, 3, 5, 10, 100]), o=rng.choice([0, 0, 1, 3])), kind))
@@ -79,6 +95,9 @@ def main():
             if bad_scan <= 5:
                 print("SCAN DIFF", s, "\n  postings:", g[:300], "\n  scan:    ", r[:300])
         gj = json.loads(g)
+        if kind == "dml":
+            db.execute(s)
+            continue
         try:
             want = [list(x) for x in db.execute(s)]
         except sqlite3.Error:
@@ -103,7 +122,7 @@ def main():
             bad_sqlite += 1
             if bad_sqlite <= 5:
                 print("SQLITE DIFF", s, "\n  minidb:", rows_g, "\n  sqlite:", want)
-    print(f"{len(stmts)} queries ({errors} errors in sqlite): {bad_scan} differ from the scan method, "
+    print(f"{len(stmts)} statements ({errors} errors in sqlite): {bad_scan} differ from the scan method, "
           f"{bad_sqlite} from sqlite")
     sys.exit(1 if bad_scan else 0)
 
