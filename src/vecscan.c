@@ -174,6 +174,8 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     for (size_t i = 0; i < n; i++) {
         size_t r = sc->ix ? sc->ix[i] : first + i;
         if (s->where) {
+            /* the header (and values) of a row 16 ahead: WHERE reads them */
+            if (i + 16 < n) __builtin_prefetch(t->rows.items[sc->ix ? sc->ix[i + 16] : first + i + 16]);
             const Row *row = t->rows.items[r];
             ctx->row = row->vals;
             ctx->rowid = row->rowid;
