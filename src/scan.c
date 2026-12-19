@@ -270,6 +270,59 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
     return true;
 }
 
+static Expr *and_expr(Arena *a, Expr *l, Expr *r) {
+    if (!l) return r;
+    Expr *e = arena_alloc(a, sizeof *e);
+    e->kind = EX_BINARY;
+    e->op = OP_AND;
+    e->a = l;
+    e->b = r;
+    e->off = l->off;
+    e->end = r->end;
+    return e;
+}
+
+/* t('query') on an fts5 table t (no CTE of that name) is t with
+ * `t MATCH 'query'` added to the WHERE, or to the ON of a LEFT JOIN, as
+ * SQLite's table-valued form; t() is t. Rewrites the tree once (is_func
+ * is cleared), so a re-run subquery keeps the condition. */
+static bool fts_table_call(Db *db, Select *s, int k, EvalCtx *ctx) {
+    FromItem *it = &s->from[k];
+    if (!it->is_func) return true;
+    for (size_t i = 0; i < db->ctes.len; i++) {
+        const Cte *c = db->ctes.items[i];
+        if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) return true;
+    }
+    Table *t = catalog_find(&db->catalog, it->name);
+    if (!t || !t->fts) return true;
+    bool left = k > 0 && it->join == JOIN_LEFT;
+    if (it->nargs > 1 || (left && it->nargs && (it->nusing || it->natural))) {
+        db_error(ctx->err, it->nargs > 1 ? "wrong_argument_count" : "syntax_error", it->off,
+                 it->nargs > 1 ? "too many arguments to fts5 table %s()" : "%s('query') in a LEFT JOIN with USING or NATURAL",
+                 it->name);
+        if (it->nargs > 1) db_error_hint(ctx->err, "%s('query') takes one argument, the MATCH query", it->name);
+        else db_error_hint(ctx->err, "write LEFT JOIN %s ON … AND %s MATCH 'query'", it->name, it->name);
+        return false;
+    }
+    it->is_func = false;
+    if (!it->nargs) return true;
+    const char *src = it->alias ? it->alias : t->name;
+    Expr *l = arena_alloc(ctx->arena, sizeof *l);
+    l->kind = EX_COLUMN;
+    l->name = src;
+    l->table = src;
+    l->off = l->end = it->off;
+    Expr *m = arena_alloc(ctx->arena, sizeof *m);
+    m->kind = EX_MATCH;
+    m->a = l;
+    m->b = it->args[0];
+    m->off = it->args[0]->off;
+    m->end = it->args[0]->end;
+    if (left) it->on = and_expr(ctx->arena, it->on, m);
+    else s->where = and_expr(ctx->arena, s->where, m);
+    return true;
+}
+
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
@@ -277,6 +330,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {
         FromItem *it = &s->from[k];
+        if (!fts_table_call(db, s, k, ctx)) return false;
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
         sl->src[k].t = t;

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:55 UTC
+Updated: 2026-12-19 06:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -30,6 +30,10 @@ Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
+- fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
+  or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
+  = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
+  to sqlite3).
 - Aggregate ORDER BY (`group_concat(x, sep ORDER BY y DESC, …)`, SQLite
   3.44+) for sum/total/avg/group_concat (count/min/max ignore it);
   DISTINCT keeps the first row of a value in input order, then sorts (as
@@ -68,8 +72,6 @@ beginning of a run.
   vec_index_query 0.267 → 0.211 s. avx512_f32b kept, no gain.
 - `col IN (constants)` on the rowid or an indexed column reads only the
   matching rows (scan.c narrow_by_in): 600 IN queries 2.27 → 0.23 s.
-- Stage 8 step (a): fts tokenizers unicode61 and trigram (fts_tokenize.c),
-  equal to SQLite FTS5 on 7 specs × 2000 random lines (fts_tokdiff.py).
 
 ## Next (at most 10)
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
@@ -83,7 +85,7 @@ beginning of a run.
    on first USE, share rows by tree root; snaps/cat_root per branch).
    Then remove the internal_error in branch_create. Test: 100 branches
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
-1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task); `t('q')` form;
+1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
    recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
    window functions and frames are not supported.

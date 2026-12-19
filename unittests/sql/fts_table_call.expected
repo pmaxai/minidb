@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"], ["foo bar", "hello"]]}
+{"ok": true, "columns": ["a", "bm25(ft)"], "rows": [["hello world", -9.513513513513513e-07], ["foo bar", -9.513513513513513e-07]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"], ["foo bar", "hello"], ["baz", "qux"]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "too many arguments to fts5 table ft()", "line": 8, "column": 15, "hint": "ft('query') takes one argument, the MATCH query"}}
+{"ok": true, "columns": ["a"], "rows": [["foo bar"]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, "hello world"], [1, "foo bar"], [2, "foo bar"]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, "hello world"], [1, "foo bar"], [2, null], [3, null]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"]]}
+{"ok": true, "columns": ["(SELECT count(*) FROM ft(d.w))"], "rows": [[2], [1], [0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 15, "column": 18, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}
