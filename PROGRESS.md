@@ -3,7 +3,7 @@ Updated: 2026-12-19 16:05 UTC
 
 ## Session
 Focus: explore (area vector_index) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
-Experiment in progress: exp/vector_index-ivf (exact IVF with triangle-inequality pruning), started 2026-12-19 16:35 UTC
+Experiment in progress: none (exp/vector_index-ivf merged 17:00: ivf is the default)
 Last run: finished
 
 ## Status
@@ -23,14 +23,16 @@ index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
 single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
-Exploration vector_index on exp/vector_index-ivf: method `ivf` (src/ivf.c)
-plugged into vecscan.c scan_vec_topk through the vector index; exact by
-construction (lists scanned in lower-bound order until the bound passes
-the k-th distance); WHERE per candidate; flat filter-first path kept for
-selective filters. Measure vec_index_query / filter50 / filter1 / insert
-/ hybrid against flat in the same run; decide per SPEC "Alternatives".
+Exploration vector_index (until 00:35 UTC): ivf merged as default (exact,
+20x on the bench's clustered data). Next in this area: persisted lists
+(no rebuild after reopen), parallel list scan, an approximate nprobe
+variant for far queries (hybrid's real-text queries scan today), then
+the sq8/1-bit compact-copy method (EXPERIMENTS "Plan" 3).
 
 ## Done (latest 10, newest first)
+- Exploration vector_index: method ivf (src/ivf.c), exact clustered
+  search, now the default: full vec_index_query 2.89 -> 0.126 s, filter50
+  0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
 - Join loop order as SQLite's planner (up to 4 inner tables, cost over
   every permutation; LEFT reduced by WHERE), covering index scans.
 - Row order as SQLite: DESC walks indexes backwards, ORDER BY terms fixed
