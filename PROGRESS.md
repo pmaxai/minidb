@@ -1,8 +1,8 @@
 # Progress
-Updated: 2026-12-19 17:47 UTC
+Updated: 2026-12-19 18:50 UTC
 
 ## Session
-Focus: explore (areas vector_index, vector_scan, embed) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Focus: explore (areas vector_index, vector_scan, embed, filter_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
 Experiment in progress: none
 Last run: finished
 
@@ -24,12 +24,16 @@ group_by 0.38 s | single_inserts 1.69 s | open_query 0.002 s | open_embed 0.020 
 
 ## Current task
 Exploration (until 00:35 UTC). Merged today: ivf (vector_index), sq8
-(vector_scan), bert_amx (embed: AMX bf16 tiles, full embed_docs 55 -> 7
-s). Next: bert_amx follow-ups (one QKV product, GELU fused into the tile
-write-back), then int8 tiles or AVX512-BF16 as further embed methods, or
+(vector_scan), bert_amx (embed), columns (filter_scan: numeric column
+copies; filter1 5x, hybrid -30%). Next: bert_amx follow-ups (one QKV
+product, fused GELU), int8 tiles; filter_scan for IN/BETWEEN/text;
 sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
 
 ## Done (latest 10, newest first)
+- Exploration filter_scan: method columns (src/colcache.c), contiguous
+  numeric column copies for WHERE's leading `col op number` terms (scans,
+  vector top-k, semi-join list); new default: full vec_filter1 0.25 ->
+  0.044 s, hybrid 0.98 -> 0.68 s; tools/probe_filter_scan.py.
 - Exploration embed: method bert_amx (src/amx.c): linear layers and
   attention on AMX bf16 tiles, new default where the CPU has AMX; full
   embed_docs_minilm 55.9 -> 7.0 s, embed_query 5 -> 2 ms; stage7 worst
@@ -65,9 +69,6 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
 - Real -> text as SQLite 3.52+ (format_real: 15 digits if they read back,
   else 17 rounded 19 -> 18 -> 17; subnormals 17). tools/realtext.py: 93–100%
   equal to sqlite3 3.53.1 per value class (was 36–90%).
-- Semi-join filter (access.c access_plan_semi): `WHERE a.x IS NOT NULL OR
-  b.y IS NOT NULL` over levels joined by `colk = col0` skips level-0 rows
-  whose key no such level holds (numeric keys only); tools/probe_semi.py.
 
 ## Next (at most 10)
 0. Row order vs SQLite's planner, left: automatic covering indexes
