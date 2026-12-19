@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 14:20 UTC
+Updated: 2026-12-19 15:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -30,6 +30,13 @@ with an ok/error probe vs sqlite3): CREATE TABLE AS, TEMP tables, UPSERT,
 RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 
 ## Done (latest 10, newest first)
+- Scans in rowid order as SQLite (rows that leave it are sorted at the
+  statement's end), GROUP BY output in key order, UPDATE … SET rowid;
+  tools/probe_scan_order.py, probe_group_order.py equal to sqlite3.
+  Stage 9: indexes listed in creation order (kept in the file).
+  EXPLAIN [QUERY PLAN] (access paths, vector/keyword top-k, methods).
+  Speed: prefetch in the vector top-k (exact 200k x 384: 2.9 -> 2.3 s
+  per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
 - Speed, other queries: tables read before the first statement that needs
   them (open_embed 0.22 -> 0.013 s); parser literals inline + operator
   lengths + reader byte skips (load_rows 1.7 -> 1.2 s); pager page cache
@@ -62,9 +69,6 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   bm25/rank/highlight use their AND, as SQLite (FtsMatchCache.and_prev,
   fts_match.c aux_query); 240 random queries equal to sqlite3;
   unittests/sql/fts_two_match.sql.
-- Stage 10 branches in database files (store.c, branch.c, pager.c;
-  docs/STORAGE.md "Branches"); tools/probe_branch_file.py; 100 branches
-  of 50 MB: +0 bytes; kill -9 on a branch: all printed commits present.
 ## Next (at most 10)
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
@@ -78,21 +82,12 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
    open_query 0.18 s: a rowid point lookup still loads the whole table;
    per-table lazy loading + B-tree point reads would make it ~10 ms.
 3. Lookups: IN (SELECT …) lookups; IN lists in join levels (access.c).
-   INSERT OR REPLACE and explicit smaller rowids leave rows out of rowid
-   order, so scans (group_concat without ORDER BY) differ from SQLite.
    UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
    in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
    automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
-   QUERY PLAN is a syntax_error (SPEC "Speed" mentions it for checking
-   plans and methods): rows like SQLite's (SCAN/SEARCH t USING …).
-5. Stage 9 leftovers: --describe and minidb_schema list a table's
-   indexes as unique keys, then plain, then vector indexes (not creation
-   order; tests compare lists in order; USAGE documents it). Plan (~45
-   min): a creation seq on TableKey and on vector indexes (global counter
-   like table_seq, kept by clones), written into the catalog record with
-   old files still readable, and lists merged by seq in schema.c.
-   `x AND 0`: SQLite skips names below it at prepare; minidb runs the
+   QUERY PLAN lists one flat list (no subquery tree / parent ids).
+5. Stage 9 leftovers: `x AND 0`: SQLite skips names below it at prepare; minidb runs the
    left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).
@@ -147,4 +142,5 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   2. Filtered search with ivf: filter-first for selective WHERE.
   3. Later explorations: embed bf16/int8 weights; per-table lazy loading
      with B-tree point reads (open_query).
-  4. EXPLAIN QUERY PLAN rows showing access paths and vector methods.
+  4. EXPLAIN QUERY PLAN rows showing access paths and vector methods
+     (done 14:40).
