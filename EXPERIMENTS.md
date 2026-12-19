@@ -12,12 +12,12 @@
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16 | default (2026-12-19) | full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000) | exp/embed-amx |
+| embed | bert_amx_int8: linear layers on AMX int8 tiles (TDPBSSD; weights per output row, activations per token scaled to ±127), attention bf16 | dropped (accuracy) | products 2.6 vs 4.0 ms per minilm pass (36 products, 130 tokens); stage7 worst cosine 0.989 < 0.99 with all layers int8; V alone 0.995, FFN in 0.9965, FFN out 0.9973, Q/K/O ≥ 0.9999 | exp/embed-amx_int8 |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
-| embed | bert_f32_erff (GELU with libm erff) | kept | see above | main |
 | embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel; AVX-512F 4×4 kernel (16 zmm accumulators, one hadd tree per 4 outputs) | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise); 4×4: quick embed_docs medians of 3 alternated 5.97 → 7.42 s (slower: AVX2 kernel already ~63% of the 2-core AVX2 FMA peak; 512-bit FMAs gain nothing here) | not committed (2026-12-18, 2026-12-19) |
-| embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
+| embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q) | main |
@@ -399,6 +399,17 @@ Next: one product for Q, K and V (X converted once), GELU and bf16
 rounding fused into the tile write-back of the first FFN product (its
 f32 output is the largest), int8 tiles (TDPBSSD) as another method.
 Decision: new default (better overall); bert_f32 kept.
+Int8 (2026-12-19 18:40, branch exp/embed-amx_int8, dropped): the same
+2×2 tile blocking with TDPBSSD (64 int8 per tile row: twice the
+multiply-adds per instruction). Quantizing activations per token
+(AVX-512, 0.4 ms per pass) and weights per output row: products 2.6 ms
+vs 4.0 ms per pass of minilm's 36 products at 130 tokens, but stage7
+worst cosine 0.989 (avg 0.998) with every linear layer in int8 — below
+the 0.99 limit. Per layer: Q 0.99992, K 0.99978, O 0.99990, V 0.99506,
+FFN in 0.99651, FFN out 0.99729; Q+K+FFN in 0.99665 (too little margin,
+and the safe layers are a third of the work). Would need outlier
+handling (per-channel smoothing of activations, or the few outlier
+channels in bf16) to come back.
 
 ## filter_scan: columns (colcache.c)
 Idea: a filtered scan reads every row block (~64 bytes of header and
