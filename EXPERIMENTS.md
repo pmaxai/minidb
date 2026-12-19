@@ -44,6 +44,11 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- embed: a cache of recent embed(text, model, purpose) results (LRU,
+  bounded bytes): a pure function, so repeated query texts (an agent's
+  hybrid query embeds its text once per CTE; retries) cost nothing.
+  Measure on hybrid (each query text is embedded before in the bench's
+  check step, so report it honestly) and on a no-repeat workload.
 - embed: AMX bf16 tiles (this Xeon has amx_bf16/amx_int8; Linux needs
   arch_prctl(ARCH_REQ_XCOMP_PERM)) or AVX512-BF16/VNNI int8 weights: SPEC
   allows cosine ≥ 0.99 per vector (0.995 average), so bf16/int8 products are

@@ -70,6 +70,10 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   fts_match.c aux_query); 240 random queries equal to sqlite3;
   unittests/sql/fts_two_match.sql.
 ## Next (at most 10)
+0. Tie order: SQLite returns ties of `GROUP BY k ORDER BY count(*) DESC`
+   in descending k (one GROUP BY term; two terms: ascending), minidb in
+   ascending key order; rule not understood yet (tools to test: python
+   sqlite3). Plain ORDER BY ties match (stable, index walks).
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
    `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
