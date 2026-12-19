@@ -32,7 +32,9 @@ def main():
         d = rng.randint(2, 6)
         n = rng.randint(70, 400)
         ipk = rng.random() < 0.5
-        setup = [f"CREATE TABLE t (id INTEGER{' PRIMARY KEY' if ipk else ''}, cat INTEGER, e VECTOR({d}));"]
+        cat_type = rng.choice(["INTEGER", "INTEGER", "REAL", "TEXT", "", "NUMERIC"])
+        mixed = rng.random() < 0.4  # cat also holds text, reals and NULLs
+        setup = [f"CREATE TABLE t (id INTEGER{' PRIMARY KEY' if ipk else ''}, cat {cat_type}, e VECTOR({d}));"]
         rows = []
         pool = [vec(rng, d) for _ in range(rng.randint(5, 60))]
         odd = rng.random() < 0.5  # NULL / zero / wrong-sized vectors (the pushdown then steps aside)
@@ -46,7 +48,10 @@ def main():
                 v = "'" + vec(rng, d + 1) + "'"
             else:
                 v = "'" + rng.choice(pool) + "'"
-            rows.append(f"({i + 1}, {rng.randint(0, 9)}, {v})")
+            cat = str(rng.randint(0, 9))
+            if mixed:
+                cat = rng.choice([cat, cat, f"'{cat}'", "'x'", f"{cat}.5", "NULL", f"'{cat}.0'"])
+            rows.append(f"({i + 1}, {cat}, {v})")
         setup.append("INSERT INTO t VALUES " + ", ".join(rows) + ";")
         qs = []
         for _ in range(30):
@@ -57,7 +62,9 @@ def main():
             dist = f"{fn}({args[0]}, {args[1]})"
             where = rng.choice(["", "", " WHERE cat < 5", " WHERE cat = 3", " WHERE id BETWEEN 10 AND 120",
                                 " WHERE id IN (3, 5, 70, 71, 72, 200)", " WHERE id > 50 AND cat <> 2",
-                                " WHERE e IS NOT NULL"])
+                                " WHERE e IS NOT NULL", " WHERE cat = '3'", " WHERE cat >= 4.5",
+                                " WHERE cat < 'x'", " WHERE 3 < cat AND cat <= '7'", " WHERE cat BETWEEN 2 AND 6",
+                                " WHERE rowid < 100 AND cat != 1.0"])
             k = rng.choice([0, 1, 3, 10, 50, 1000])
             off = rng.choice(["", "", " OFFSET 2"])
             desc = rng.choice(["", "", " DESC"])

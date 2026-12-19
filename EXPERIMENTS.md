@@ -89,6 +89,13 @@ Status is one of: default, kept, dropped, in progress.
   (struct-of-arrays), separate from row storage, memory-mapped from the file.
 - Distance: let the compiler vectorize first (-fopt-info-vec), then AVX2/FMA
   intrinsics chosen at run time; float32 dot product on normalized vectors.
+- Filtered vector search (2026-12-19, dropped attempt): evaluating simple
+  WHERE terms (`col op const`, BETWEEN, AND) with value_compare instead of
+  the evaluator in vecscan's phase 1 changed nothing (filter50 1.38/1.46
+  → 1.47/1.47 s, filter1 0.49/0.85 → 0.50/0.61 s): the phase touches one
+  ~1.6 KB row block per row (the vector sits inside the row), so 200k
+  cache misses (~10 ms/query) dominate. Vectors in their own block per
+  column (rows small, ~100 B) would make that phase ~10x cheaper.
 - Short-query embed (2026-12-19 callgrind, 2.30 GHz): ~22M instructions
   per 6-word query, 86% in linear_range, ~2.6 ms of FMAs, but 5–6 ms wall:
   one forward pass streams all ~90 MB of f32 weights once (each used by
