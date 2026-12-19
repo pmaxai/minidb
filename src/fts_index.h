@@ -63,6 +63,11 @@ const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n
  * kept exactly (fts_index_has_tf false). */
 size_t fts_index_term_rows(const FtsIndex *ix, uint32_t id, const uint32_t **pos, const uint16_t **tf);
 bool fts_index_has_tf(const FtsIndex *ix);
+/* Rows (ascending) where term a stands right before term b in one column
+ * (ids; FQ_ID_NONE: no rows), and how often in each: 2-word phrases.
+ * False when not known (a count saturated, or FQ_ID_ANY). */
+bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf,
+                         size_t *n);
 size_t fts_index_nterms(const FtsIndex *ix);
 /* Tokens of row r in all indexed columns (bm25's |D|). */
 size_t fts_index_row_len(const FtsIndex *ix, size_t r);

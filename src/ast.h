@@ -135,8 +135,9 @@ struct Expr {
         /* a query that is one phrase: the rows holding it (ascending), as
          * bm25_stats found them, for query hit_q (else hit_q is NULL) */
         const struct FqNode *hit_q;
-        uint32_t *hit_rows;
+        const uint32_t *hit_rows;
         size_t nhit_rows;
+        const uint16_t *hit_tf; /* how often it occurs in each (pair index), or NULL */
     } fts_store;
 };
 

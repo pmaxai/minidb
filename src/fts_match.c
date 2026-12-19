@@ -283,12 +283,27 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
     /* one word (or prefix: the union of its words' rows) anywhere: the
      * candidates are exactly the rows holding it */
     if (!c.all && ph->nterms == 1 && !n->cols && !n->caret && fc->only_col < 0) return (int64_t)c.n;
+    /* the query is this phrase alone: its rows are the matches, kept for
+     * fts_match_topk (which then reads only them) */
+    bool keep = n == fc->q && n->nphrases == 1 && n->near < 0;
+    /* two words anywhere: the pair index has exactly its rows and counts */
+    const uint32_t *pp;
+    const uint16_t *pt;
+    size_t pn;
+    if (!c.all && ph->nterms == 2 && !ph->terms[0].prefix && !ph->terms[1].prefix && !n->cols && !n->caret &&
+        fc->only_col < 0 && fts_index_pair_rows(ix, ph->terms[0].id, ph->terms[1].id, &pp, &pt, &pn)) {
+        if (keep && pn <= UINT32_MAX) {
+            fc->hit_q = n;
+            fc->hit_rows = pp;
+            fc->nhit_rows = pn;
+            fc->hit_tf = pt;
+        }
+        return (int64_t)pn;
+    }
     const Table *t = fc->t;
     size_t m = c.all ? t->rows.len : c.n;
     int64_t hits = 0;
-    /* the query is this phrase alone: its rows are the matches, kept for
-     * fts_match_topk (which then reads only them) */
-    bool keep = n == fc->q && n->nphrases == 1 && n->near < 0 && m <= UINT32_MAX;
+    keep = keep && m <= UINT32_MAX;
     uint32_t *rows = keep ? arena_alloc_raw(ctx->arena, sizeof(uint32_t) * (m + 1)) : NULL;
     for (size_t k = 0; k < m; k++) {
         size_t r = c.all ? k : c.pos[k];
@@ -306,6 +321,7 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
         fc->hit_q = n;
         fc->hit_rows = rows;
         fc->nhit_rows = (size_t)hits;
+        fc->hit_tf = NULL;
     }
     return hits;
 }
@@ -1017,8 +1033,15 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
             for (size_t i = 0, h = 0; i < n && h < fc->nhit_rows; i++) {
                 while (h < fc->nhit_rows && fc->hit_rows[h] < pos[i]) h++;
                 if (h == fc->nhit_rows || fc->hit_rows[h] != pos[i]) continue;
-                ColToks *cols = forward_row(ctx, fc, ix, pos[i]);
-                double sc = bm25_row(fc, cols, w, true);
+                double sc;
+                if (fc->hit_tf) { /* bm25_row's arithmetic with the pair's count */
+                    const double k1 = 1.2, b = 0.75;
+                    double fr = fc->hit_tf[h], D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
+                    score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+                    sc = -1.0 * score;
+                } else {
+                    sc = bm25_row(fc, forward_row(ctx, fc, ix, pos[i]), w, true);
+                }
                 all[m++] = (Scored){desc ? -sc : sc, pos[i]};
             }
             n = 0; /* (scored: skip the row loop) */

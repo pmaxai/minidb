@@ -18,6 +18,17 @@ typedef struct Posting {
     char key[];     /* the term (not terminated) */
 } Posting;
 
+/* Rows holding term a right before term b (in one column), with how
+ * often: 2-word phrases read these instead of testing every row with
+ * both words. Most pairs occur in one or two rows: those stay inline. */
+typedef struct PairPost {
+    uint32_t n, cap;     /* cap 0: rows in r/t (n ≤ 2) */
+    uint32_t r[2];
+    uint16_t t[2];
+    uint32_t *pos;
+    uint16_t *tf;
+} PairPost;
+
 struct FtsIndex {
     uint64_t ver;
     size_t nrows;
@@ -39,6 +50,11 @@ struct FtsIndex {
     uintptr_t *mkey;
     uint32_t *mval;
     size_t mcap;
+    /* adjacent pairs: (a << 32 | b) + 1 → pairs[] index (0 = empty) */
+    uint64_t *pkey;
+    uint32_t *pval;
+    size_t pcap, pn;
+    VEC(PairPost) pairs;
 };
 
 static uint64_t next_serial;
@@ -139,6 +155,16 @@ static void clear(FtsIndex *ix) {
     ix->mkey = NULL;
     ix->mval = NULL;
     ix->mcap = 0;
+    for (size_t i = 0; i < ix->pairs.len; i++) {
+        free(ix->pairs.items[i].pos);
+        free(ix->pairs.items[i].tf);
+    }
+    vec_free(&ix->pairs);
+    free(ix->pkey);
+    free(ix->pval);
+    ix->pkey = NULL;
+    ix->pval = NULL;
+    ix->pcap = ix->pn = 0;
     ix->nrows = 0;
 }
 
@@ -154,6 +180,105 @@ static bool enabled(void) {
     static int on = -1;
     if (on < 0) on = strcmp(default_method("text_index"), "scan") != 0;
     return on;
+}
+
+/* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
+static bool pairs_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("MINIDB_FTS_PAIRS");
+        on = !(e && strcmp(e, "0") == 0);
+    }
+    return on;
+}
+
+static size_t pair_slot(const FtsIndex *ix, uint64_t key) {
+    uint64_t h = key * 0x9E3779B97F4A7C15ull;
+    return (size_t)(h >> 23) & (ix->pcap - 1);
+}
+
+static void pair_grow(FtsIndex *ix) {
+    size_t ocap = ix->pcap, cap = ocap ? ocap * 2 : 1024;
+    uint64_t *ok = ix->pkey;
+    uint32_t *ov = ix->pval;
+    ix->pkey = xcalloc(cap, sizeof *ix->pkey);
+    ix->pval = xcalloc(cap, sizeof *ix->pval);
+    ix->pcap = cap;
+    for (size_t i = 0; i < ocap; i++) {
+        if (!ok[i]) continue;
+        size_t j = pair_slot(ix, ok[i]);
+        while (ix->pkey[j]) j = (j + 1) & (cap - 1);
+        ix->pkey[j] = ok[i];
+        ix->pval[j] = ov[i];
+    }
+    free(ok);
+    free(ov);
+}
+
+/* One more occurrence of a right before b in row r (rows come in
+ * ascending order). */
+static void pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t r) {
+    if ((ix->pn + 1) * 2 > ix->pcap) pair_grow(ix);
+    uint64_t key = ((uint64_t)a << 32 | b) + 1;
+    size_t i = pair_slot(ix, key);
+    while (ix->pkey[i] && ix->pkey[i] != key) i = (i + 1) & (ix->pcap - 1);
+    if (!ix->pkey[i]) {
+        ix->pkey[i] = key;
+        ix->pval[i] = (uint32_t)ix->pairs.len;
+        ix->pn++;
+        vec_push(&ix->pairs, ((PairPost){0}));
+    }
+    PairPost *p = &ix->pairs.items[ix->pval[i]];
+    uint32_t *pos = p->cap ? p->pos : p->r;
+    uint16_t *tf = p->cap ? p->tf : p->t;
+    if (p->n && pos[p->n - 1] == r) {
+        if (tf[p->n - 1] == UINT16_MAX) ix->tf_full = true;
+        else tf[p->n - 1]++;
+        return;
+    }
+    if (!p->cap && p->n == 2) { /* inline → arrays */
+        p->cap = 8;
+        p->pos = xmalloc(sizeof *p->pos * p->cap);
+        p->tf = xmalloc(sizeof *p->tf * p->cap);
+        memcpy(p->pos, p->r, sizeof p->r);
+        memcpy(p->tf, p->t, sizeof p->t);
+    } else if (p->cap && p->n == p->cap) {
+        p->cap *= 2;
+        p->pos = xrealloc(p->pos, sizeof *p->pos * p->cap);
+        p->tf = xrealloc(p->tf, sizeof *p->tf * p->cap);
+    }
+    pos = p->cap ? p->pos : p->r;
+    tf = p->cap ? p->tf : p->t;
+    pos[p->n] = r;
+    tf[p->n++] = 1;
+}
+
+bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf,
+                         size_t *n) {
+    static const uint32_t no_rows[1] = {0};
+    static const uint16_t no_tf[1] = {0};
+    *pos = no_rows;
+    *tf = no_tf;
+    *n = 0;
+    if (ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !pairs_on()) return false;
+    if (a == FQ_ID_NONE || b == FQ_ID_NONE || !ix->pcap) return true; /* (a word no row holds) */
+    uint64_t key = ((uint64_t)a << 32 | b) + 1;
+    for (size_t i = pair_slot(ix, key); ix->pkey[i]; i = (i + 1) & (ix->pcap - 1)) {
+        if (ix->pkey[i] != key) continue;
+        const PairPost *p = &ix->pairs.items[ix->pval[i]];
+        *pos = p->cap ? p->pos : p->r;
+        *tf = p->cap ? p->tf : p->t;
+        *n = p->n;
+        break;
+    }
+    return true;
+}
+
+/* The id of a plain (not prefix) term, FQ_ID_NONE if no row holds it. */
+static uint32_t plain_id(const FtsIndex *ix, const FqTerm *t) {
+    void *v;
+    if (!hm_get(&ix->terms, t->text, t->len, &v)) return FQ_ID_NONE;
+    return ((const Posting *)v)->id;
 }
 
 /* Indexes rows ix->nrows .. t->rows.len (the new rows at the end). */
@@ -176,7 +301,10 @@ static void add_rows(FtsIndex *ix, const Table *t, Arena *a) {
             if (f->unindexed[c] || v.type == VT_NULL) continue;
             /* as fts_match.c's tokenize_row: numbers as their text */
             if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(a, v);
+            size_t first = ix->ids.len;
             fts_tokenize(f->tok, v.u.s, v.n, &b, add_token);
+            if (!pairs_on()) continue;
+            for (size_t k = first + 1; k < ix->ids.len; k++) pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], b.row);
         }
         row->refs++;
         ix->rows[r] = row;
@@ -420,7 +548,21 @@ FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
     /* the scan's narrowing and bm25's phrase count ask for the same rows */
     if (ph->cix == ix && ph->cserial == ix->serial) return (FtsCand){ph->cpos, ph->cn, ph->call};
     FtsCand r = {NULL, 0, true};
-    for (int j = 0; j < ph->nterms && (r.all || r.n); j++) r = intersect(r, term_rows(ix, &ph->terms[j], a), a);
+    bool plain = ph->nterms >= 2 && !ix->tf_full && pairs_on();
+    for (int j = 0; j < ph->nterms && plain; j++) plain = !ph->terms[j].prefix;
+    if (plain) {
+        /* rows where each word stands right before the next: a superset
+         * of the phrase's rows (exact for two words in any column) */
+        for (int j = 0; j + 1 < ph->nterms && (r.all || r.n); j++) {
+            const uint32_t *pos;
+            const uint16_t *tf;
+            size_t n;
+            fts_index_pair_rows(ix, plain_id(ix, &ph->terms[j]), plain_id(ix, &ph->terms[j + 1]), &pos, &tf, &n);
+            r = intersect(r, (FtsCand){pos, n, false}, a);
+        }
+    } else {
+        for (int j = 0; j < ph->nterms && (r.all || r.n); j++) r = intersect(r, term_rows(ix, &ph->terms[j], a), a);
+    }
     ph->cix = ix;
     ph->cserial = ix->serial;
     ph->cpos = r.pos;
