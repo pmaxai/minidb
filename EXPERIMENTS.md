@@ -10,6 +10,7 @@
 | vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival) | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |
+| sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | default | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
@@ -49,6 +50,11 @@ Status is one of: default, kept, dropped, in progress.
   collect_row, arena allocs, heap compares) ~40%. A scan that recognises
   `ORDER BY vec_distance_*(col, const) LIMIT k` and loops over the vectors
   directly (with the contiguous block) should remove most of the 40%.
+  2026-12-19 (2.30 GHz machine): skipping losing rows before their
+  result columns did not change wall time (see table): instructions are
+  not the limit, bytes are (30 MB of f32 per query). So for the flat scan:
+  a half-size (f16) or int8 copy scanned first + exact re-rank of the
+  best ~4k candidates, or stored norms; for real gains IVF/HNSW.
 - First-query warm-up (found 2026-12-19, speed step after branches): right
   after a 20k×384 INSERT on a file, exact queries take 7–9 ms for the
   first ~5, then 4.3–4.7 ms, in every build; not malloc thresholds
