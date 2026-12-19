@@ -24,7 +24,10 @@ All examples below were run against `./minidb` and show its real output.
   row count, columns (`name`, `type`, `notnull`, `default` as SQL text,
   `pk`, and for generated columns `generated` with the expression and
   `model` when it calls `embed()`) and indexes (`name`, `columns`,
-  `unique`; vector indexes also `"vector": true`, `metric`, `method`):
+  `unique`; vector indexes also `"vector": true`, `metric`, `method`).
+  A table's indexes are listed unique ones first, then plain ones, then
+  vector indexes, each group in creation order (one list in creation
+  order across the groups is planned, not done yet):
 
 ```
 $ ./minidb --describe shop.db
@@ -96,8 +99,9 @@ integer overflow to REAL, comparison and sort order).
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
-  tables in creation order, each followed by its indexes; a table dropped
-  and created again moves to the end). Also `minidb_methods`
+  tables in creation order, each followed by its indexes in the same
+  order as `--describe`; a table dropped and created again moves to the
+  end). Also `minidb_methods`
   and `minidb_models` (below).
 - Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
   VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.

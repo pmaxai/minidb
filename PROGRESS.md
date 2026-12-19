@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 11:11 UTC
+Updated: 2026-12-19 11:17 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -12,12 +12,12 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 numpy references; stage 8: window functions (ranking + value), fts5
 tables, MATCH, t('q'), bm25/rank, highlight, posting index; stage 9:
 codes, positions, hints, schema, --describe; stage 10: in-memory branches.)
-Benchmarks (quick, 2026-12-19 07:00 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.10GHz, AVX-512; ±20% noise, compare only within one run):
-vec_exact 0.037 s (5 q) | vec_index_query 0.120 s (30 q, recall 1.0,
-flat) | vec_filter50 0.040 s | vec_filter1 0.013 s | embed_query minilm
-4 ms | embed_docs minilm 5.8 s, potion 0.013 s | keyword 0.044 s | hybrid
-0.270 s | load_rows 0.244 s | pk_lookup 0.035 s | join3 0.019 s.
+Benchmarks (quick, 2026-12-19 11:14 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
+vec_exact 0.023 s (5 q) | vec_index_query 0.101 s (30 q, recall 1.0,
+flat) | vec_filter50 0.033 s | vec_filter1 0.011 s | embed_query minilm
+4 ms | embed_docs minilm 5.4 s, potion 0.007 s | keyword 0.034 s | hybrid
+0.173 s | load_rows 0.143 s | pk_lookup 0.014 s | join3 0.016 s.
 
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
@@ -94,9 +94,12 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
    automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
    QUERY PLAN is a syntax_error (SPEC "Speed" mentions it for checking
    plans and methods): rows like SQLite's (SCAN/SEARCH t USING …).
-5. Stage 9 leftovers: --describe lists a table's indexes as unique keys,
-   then plain, then vector indexes (not creation order; tests compare
-   lists in order); UNIQUE constraints are not listed as indexes; an
+5. Stage 9 leftovers: --describe and minidb_schema list a table's
+   indexes as unique keys, then plain, then vector indexes (not creation
+   order; tests compare lists in order; USAGE documents it). Plan (~45
+   min): a creation seq on TableKey and on vector indexes (global counter
+   like table_seq, kept by clones), written into the catalog record with
+   old files still readable, and both lists merged by seq in schema.c; UNIQUE constraints are not listed as indexes; an
    index row follows its table in minidb_schema; no --describe test script. `x AND 0`: SQLite skips names below it at
    prepare; minidb runs the left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once

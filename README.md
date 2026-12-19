@@ -33,28 +33,28 @@ that stops early when an index already gives the order (see
 [docs/USAGE.md](docs/USAGE.md), "Indexes and query plans").
 
 Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-19
-07:00 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, database file;
+11:14 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, database file;
 20,000 vectors of 384 dimensions; history in `perf/results.csv`). The
-machine is noisy (±20% between runs; the 2.10 GHz machine is slower than
-the 2.30 GHz one of earlier runs), and the first queries after a bulk
+machine is noisy (±20% between runs; runs alternate between a 2.10 GHz
+and a 2.30 GHz machine), and the first queries after a bulk
 insert are slower than later ones (the 5 exact queries are mostly that
 warm-up); compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.037 s |
-| top-10 search with the (flat) index, 30 queries | 0.120 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 15 queries | 0.040 s / 0.013 s |
-| inserting 1,000 vectors into the indexed table | 0.007 s |
+| exact top-10 search, 5 queries | 0.023 s |
+| top-10 search with the (flat) index, 30 queries | 0.101 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.033 s / 0.011 s |
+| inserting 1,000 vectors into the indexed table | 0.006 s |
 | `embed()` of a short query, minilm / potion | 4 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 5.8 s / 0.013 s |
-| start + first query / start + first `embed()` | 0.025 s / 0.044 s |
-| load 100,000 rows; 1,000 single-row inserts | 0.244 s; 0.148 s |
-| 5,000 lookups by primary key / by indexed column | 0.035 s / 0.057 s |
-| 100 range and `ORDER BY … LIMIT` queries | 0.035 s |
-| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.019 s; 0.032 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 50 queries over 20,000 documents | 0.044 s |
-| hybrid search (keyword + vector, rank fusion), 10 queries | 0.270 s, overlap 1.0 |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 5.4 s / 0.007 s |
+| start + first query / start + first `embed()` | 0.016 s / 0.027 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.143 s; 0.114 s |
+| 5,000 lookups by primary key / by indexed column | 0.014 s / 0.044 s |
+| 100 range and `ORDER BY … LIMIT` queries | 0.027 s |
+| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.016 s; 0.023 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 50 queries over 20,000 documents | 0.034 s |
+| hybrid search (keyword + vector, rank fusion), 10 queries | 0.173 s, overlap 1.0 |
 
 Cosine and L2 distances sum in 32-bit floats over blocks of 32 values and
 the blocks in 64-bit (method `avx2_f32b`, about 20% faster searches than
