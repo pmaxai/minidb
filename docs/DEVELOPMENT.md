@@ -61,6 +61,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |
 | `tools/probe_autoindex.py [--bin B] [--seed S] [--n N]` | joins against `FROM (SELECT …)` and `WITH` tables (automatic indexes, temp-column affinity) with mixed-type values vs sqlite3 |
 | `tools/probe_compound.py [--bin B] [--seed S] [--n N]` | random `UNION [ALL]` / `INTERSECT` / `EXCEPT` chains with `ORDER BY`, `LIMIT`/`OFFSET` and as scalar subqueries vs sqlite3, row order included |
+| `tools/probe_window.py [--bin B] [--seed S] [--n N]` | `row_number` / `rank` / `dense_rank` with PARTITION BY / ORDER BY (NULLS, DESC), in FROM subqueries and over GROUP BY vs sqlite3 |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
