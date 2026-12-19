@@ -3,7 +3,7 @@ Updated: 2026-12-19 18:05 UTC
 
 ## Session
 Focus: explore (areas vector_index, vector_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
-Experiment in progress: none
+Experiment in progress: exp/embed-amx (minilm linear layers on AMX bf16 tiles, weights packed at load), started 2026-12-19 17:35 UTC
 Last run: finished
 
 ## Status
@@ -23,11 +23,12 @@ index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
 single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
-Exploration vector search (until 00:35 UTC): ivf (vector_index) and sq8
-(vector_scan) merged as defaults, both exact. Next candidates: sq8 codes
-inside ivf lists, persisted ivf lists / codes (no rebuild after reopen),
-parallel list scan, an approximate nprobe variant for far queries
-(EXPERIMENTS "Ideas").
+Exploration (until 00:35 UTC), now area embed: full embed_docs minilm is
+60 s per 2000 texts, the slowest benchmark. Approaches (EXPERIMENTS
+"Ideas"): 1 AMX bf16 tiles for the linear layers (this Xeon has AMX;
+unusual, biggest gain), 2 AVX512-BF16 dot products (portable fallback),
+3 int8 weights + dynamic int8 activations (VNNI/AMX int8). Building 1 on
+exp/embed-amx; then 2 if time. Earlier today: ivf and sq8 merged.
 
 ## Done (latest 10, newest first)
 - Exploration vector_scan: method sq8 (src/vcache.c), int8 copies with

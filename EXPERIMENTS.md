@@ -44,6 +44,19 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **Plan for the embed exploration (2026-12-19 17:35 UTC)**: full
+  embed_docs minilm 60 s / 2000 texts (~1.45 G multiply-adds per 100-word
+  text; the AVX2 f32 kernel runs ~24 G/s per core). SPEC allows cosine
+  ≥ 0.99 per vector (0.995 average). (1) `bert_amx`: linear layers on AMX
+  tiles (TDPBF16PS, 16×16 f32 += 16×32 bf16 · 32×16 bf16; weights packed
+  to bf16 tile layout at load, activations rounded to bf16 per product,
+  everything else f32): ~0.5 T multiply-adds/s per core in theory; only
+  on CPUs with AMX (Sapphire Rapids+), needs the Linux XTILEDATA
+  permission. (2) AVX512-BF16 `vdpbf16ps` with the same bf16 weights: ~2x
+  f32 FMA, more CPUs. (3) int8 weights (per-row scale) × int8 activations
+  (per-token scale) with VNNI or AMX int8: 4x fewer weight bytes, risk of
+  activation outliers. Expected order: 1 > 3 > 2 in speed, 2 > 1 > 3 in
+  accuracy.
 - vector_scan sq8 next steps: (a) a 4-bit first pass (high nibbles as a
   separate plane, 192 bytes per row at 384 dims): bounds ~16x wider, so
   it only pays when most rows are far from the k-th distance — measure
