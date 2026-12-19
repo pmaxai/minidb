@@ -2,8 +2,8 @@
 Updated: 2026-12-19 16:05 UTC
 
 ## Session
-Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
-Experiment in progress: none
+Focus: explore (area vector_index) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Experiment in progress: exp/vector_index-ivf (exact IVF with triangle-inequality pruning), started 2026-12-19 16:35 UTC
 Last run: finished
 
 ## Status
@@ -23,10 +23,12 @@ index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
 single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
-Build until 16:51 UTC, then explore (vector_index ivf, EXPERIMENTS
-"Plan"). Reflection 13 done 14:20 UTC. Not in SPEC and not done (seen
-with an ok/error probe vs sqlite3): CREATE TABLE AS, TEMP tables, UPSERT,
-RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
+Exploration vector_index on exp/vector_index-ivf: method `ivf` (src/ivf.c)
+plugged into vecscan.c scan_vec_topk through the vector index; exact by
+construction (lists scanned in lower-bound order until the bound passes
+the k-th distance); WHERE per candidate; flat filter-first path kept for
+selective filters. Measure vec_index_query / filter50 / filter1 / insert
+/ hybrid against flat in the same run; decide per SPEC "Alternatives".
 
 ## Done (latest 10, newest first)
 - Join loop order as SQLite's planner (up to 4 inner tables, cost over
