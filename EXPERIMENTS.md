@@ -37,7 +37,7 @@
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
 | text_index | postings: term → ascending row positions (any column) + forward index (each row's tokens as term ids; rows pinned by refs; new rows appended at INSERT) (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
-| text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read | default | full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
+| text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read; pair postings for phrases (21:20) | default | 21:30: pair postings + prefix bitmap + one-term scoring: full keyword 0.103 → 0.032 s (phrase 1.27 ms → 50 µs); full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
@@ -294,6 +294,34 @@ queries, medians of 3): 2.17 s → 0.85 s (forward index) → 0.31 s
 (top-k); SQLite's FTS5 in-process on the same queries: 1.12 s.
 tools/probe_fts_topk.py: identical to MINIDB_TEXT_INDEX=scan.
 Decision and reason: default.
+Second round (2026-12-19 21:00–21:30, exploration; per kind, 99 queries
+over 200k docs, µs each: term 70, AND 80, OR 196, NOT 710, prefix 533,
+phrase 1269 before):
+- One-phrase queries: bm25's phrase count already tests every candidate
+  row; it now keeps the rows that hold the phrase and the top-k scores
+  only those (phrase 1.29 → 0.9 ms); phrase candidates memoized per index
+  state (FqPhrase), forward rows prefetched 16/32 ahead.
+- Pair postings (new): rows where term a stands right before term b in
+  one column, with counts (pairs in 1–2 rows inline; 392k distinct pairs,
+  2.0M postings for 200k docs), built with the index at insert time. A
+  2-word phrase gets its rows, IDF count and frequencies from one lookup
+  (bm25 arithmetic unchanged, bit-identical); longer phrases intersect
+  pairs. Phrase 0.9 ms → 50 µs; setup +0.24 s and +44 MB per 200k docs
+  (MINIDB_FTS_PAIRS=0 switches it off).
+- One word / a NOT b: scored straight from the posting counts without the
+  bag tree walk; running k-th score instead of storing every score (NOT
+  0.71 → 0.29–0.34 ms).
+- Prefixes: the words' rows united through a bitmap of the table's rows
+  (many rows) or pairwise in a balanced tree, counts through a row →
+  candidate map instead of one merge per word (prefix 0.53 → 0.26–0.37
+  ms; an earlier bitmap-only attempt had shown no gain while the per-word
+  count merges dominated).
+- Bug found by probe_fts_topk (seed 3, 400 rows): `x MATCH 'a NOT b'`
+  dropped rows holding b in another column (the narrowing subtracted b's
+  rows of every column); the tree is restricted to the column first now
+  (unittests/sql/fts_col_not.sql, equal to sqlite3).
+Full keyword medians of 3: 0.103 → 0.067 → 0.032 s; hybrid unchanged
+(its vector part dominates). Kept: all on by default.
 
 ## join: semi-join filter (access.c access_plan_semi)
 Idea: in a join, a WHERE AND-term `l1.x IS NOT NULL OR l2.y IS NOT NULL`
