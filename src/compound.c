@@ -46,7 +46,20 @@ static const char *op_name(CompoundOp op) {
     return "UNION";
 }
 
-/* acc = acc op rb. UNION, INTERSECT and EXCEPT give distinct rows. */
+static int sort_ncols; /* for cmp_rows (qsort has no context) */
+
+static int cmp_rows(const void *x, const void *y) {
+    const Value *a = *(Value *const *)x, *b = *(Value *const *)y;
+    for (int i = 0; i < sort_ncols; i++) {
+        int c = value_compare(a[i], b[i]);
+        if (c) return c;
+    }
+    return 0;
+}
+
+/* acc = acc op rb. UNION, INTERSECT and EXCEPT give distinct rows, in
+ * ascending order of all columns as SQLite's (it collects them in an
+ * index); UNION ALL appends. */
 static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op) {
     if (op == CO_UNION_ALL) {
         for (size_t i = 0; i < rb->rows.len; i++) vec_push(&acc->rows, rb->rows.items[i]);
@@ -86,6 +99,8 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op) {
     hm_free(&right);
     hm_free(&seen);
     sb_free(&key);
+    sort_ncols = acc->ncols;
+    if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
 }
 
 /* ORDER BY terms of a compound name result columns: a number, or a name

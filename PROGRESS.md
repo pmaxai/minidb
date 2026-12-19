@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:05 UTC
+Updated: 2026-12-19 05:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -42,6 +42,8 @@ beginning of a run.
   expression's affinity as SQLite (Column.no_aff, RowSink.aff); probe
   was ~25% wrong on TEXT joins, now 0; unittests/sql/subquery_affinity.sql.
   Scalar `(SELECT col …)` compares with col's affinity (eval.c).
+  UNION/INTERSECT/EXCEPT rows sorted by all columns as SQLite's
+  (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
 - Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
   (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
   scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
@@ -89,11 +91,9 @@ beginning of a run.
   unittests/sql/dml_access.sql.
 
 ## Next (at most 10)
-00. UNION/INTERSECT/EXCEPT come out in first-seen order; SQLite's are
-   sorted (ephemeral index): `(SELECT i FROM a UNION SELECT 9)` is NULL
-   there (NULL sorts first), 5 here; also LIMIT without ORDER BY. And a
-   scalar subquery over `SELECT *` has no affinity here (SQLite: the
-   column's).
+00. A scalar subquery over `SELECT *` has no affinity here (SQLite: the
+   column's). Which of two equal values (1 vs 1.0) a UNION keeps is not
+   SQLite's in all cases (it keeps the first; SQLite varies).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
