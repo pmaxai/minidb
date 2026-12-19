@@ -61,18 +61,20 @@ static bool key_ok(const SourceList *sl, int k, const Expr *e) {
     return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
 }
 
-/* An automatic index on col of a statement temp table (SQLite builds
- * these for joins on views and subqueries). Its columns have no affinity,
- * so the comparison converts the column side when the key has one: only
- * when no stored value would change (no TEXT under a numeric key, no
- * numbers under a TEXT key) does a raw-value lookup find the same rows. */
-static bool auto_index_add(Table *t, int col, int key_aff) {
-    if (!t->auto_index || t->cols[col].aff != AFF_NONE) return false;
-    for (size_t i = 0; i < t->rows.len; i++) {
+/* An index lookup on col of a statement temp table (SQLite builds such
+ * automatic indexes for joins on views and subqueries); the plain index
+ * is added on first use. When the comparison would convert the column
+ * side (conv, under key affinity key_aff), raw-value lookups find the same
+ * rows only if no stored value changes: no TEXT under a numeric key, no
+ * numbers under a TEXT key. */
+static bool auto_index_add(Table *t, int col, int key_aff, bool conv) {
+    if (!t->auto_index) return false;
+    for (size_t i = 0; conv && i < t->rows.len; i++) {
         ValueType ty = t->rows.items[i]->vals[col].type;
         if (num_aff(key_aff) && ty == VT_TEXT) return false;
         if (key_aff == AFF_TEXT && (ty == VT_INT || ty == VT_REAL)) return false;
     }
+    if (colidx_covers(t, col)) return true;
     TableKey k = {xmalloc(sizeof(int)), 1, false, NULL};
     k.cols[0] = col;
     vec_push(&t->indexes, k);
@@ -86,14 +88,15 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
         int col = level_col(sl, k, c);
         if (col < 0 || !key_ok(sl, k, key)) continue;
-        bool rowid = col == t->ncols || col == t->ipk, autoix = false;
-        if (!rowid && !colidx_covers(t, col)) {
-            if (!auto_index_add(t, col, expr_aff(key))) continue;
-            autoix = true;
-        }
+        bool rowid = col == t->ncols || col == t->ipk;
         int fa = rowid ? AFF_INTEGER : c->aff, fb = expr_aff(key);
-        /* the column side would be converted (checked for automatic ones) */
-        if (!autoix && num_aff(fb) && !num_aff(fa)) continue;
+        /* the comparison would convert the column side */
+        bool conv = (num_aff(fb) && !num_aff(fa)) || (fa == -1 && fb == AFF_TEXT);
+        if (!rowid && t->auto_index) {
+            if (!auto_index_add(t, col, fb, conv)) continue;
+        } else if (conv || (!rowid && !colidx_covers(t, col))) {
+            continue;
+        }
         memset(p, 0, sizeof *p);
         p->kind = rowid ? LP_ROWID : LP_INDEX;
         p->col = col;

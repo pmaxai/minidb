@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:00 UTC
+Updated: 2026-12-19 05:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -38,6 +38,9 @@ beginning of a run.
   identical to scan; unittests/sql/fts_index.sql. Speed step: automatic
   index for joins on CTE/subquery temp tables (access.c): quick hybrid
   0.72 → 0.23 s (2 cores Xeon @ 2.10GHz); tools/probe_autoindex.py.
+  Then: FROM-subquery / CTE / VALUES result columns compare with their
+  expression's affinity as SQLite (Column.no_aff, RowSink.aff); probe
+  was ~25% wrong on TEXT joins, now 0; unittests/sql/subquery_affinity.sql.
 - Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
   (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
   scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
@@ -85,12 +88,8 @@ beginning of a run.
   unittests/sql/dml_access.sql.
 
 ## Next (at most 10)
-00. Affinity of CTE / FROM-subquery columns: SQLite gives a result column
-   the affinity of its expression (a column ref keeps its column's, other
-   expressions have none, so a TEXT column compared with them converts
-   them); minidb declares temp columns "" (BLOB, no conversion).
-   tools/probe_autoindex.py: ~25% of random temp-table joins on TEXT
-   columns differ from SQLite (same before the automatic index).
+00. Scalar subquery affinity: `(SELECT coalesce(x,x) FROM a) = (SELECT t
+   FROM b)` is 1 in SQLite (the subquery has its column's affinity), 0 here.
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch

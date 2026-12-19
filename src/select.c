@@ -665,7 +665,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         return true;
     }
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS, .off = e->off};
-    RowSink sink = {list_begin, list_row, &ls, ctx->err};
+    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -704,7 +704,12 @@ static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *
         snprintf(buf, sizeof buf, "column%d", i + 1);
         names[i] = arena_strndup(a, buf, strlen(buf));
     }
-    if (!sink->begin(sink, n, names)) return false;
+    int *affs = arena_alloc(a, sizeof(int) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) affs[i] = -1; /* SQLite: VALUES columns have none */
+    sink->aff = affs;
+    bool begun = sink->begin(sink, n, names);
+    sink->aff = NULL;
+    if (!begun) return false;
     Value *row = arena_alloc(a, sizeof(Value) * (size_t)(n + 1));
     BindScope sc = {NULL, NULL, 0, outer, s};
     for (int r = 0; r < s->nvalues; r++) {
@@ -768,7 +773,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
-    RowSink sink = {out_sink_begin, out_sink_row, out, err};
+    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL};
     if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
@@ -821,7 +826,15 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
     const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     Value *row = arena_alloc(a, sizeof(Value) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) names[i] = result_name(&rcs[i]);
-    if (!sink->begin(sink, ncols, names)) return false;
+    int *affs = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) {
+        const Expr *e = rcs[i].e;
+        affs[i] = e->kind == EX_COLUMN ? e->aff : e->kind == EX_CAST ? e->cast_aff : -1;
+    }
+    sink->aff = affs;
+    bool begun = sink->begin(sink, ncols, names);
+    sink->aff = NULL;
+    if (!begun) return false;
 
     bool grouped = s->ngroup > 0 || s->having;
     for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);

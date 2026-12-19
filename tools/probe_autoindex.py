@@ -2,8 +2,9 @@
 """Randomized joins against FROM subqueries and CTEs (statement temp
 tables, which get automatic indexes in access.c) compared with SQLite.
 Values mix integers, reals, numeric and other texts and NULLs; the temp
-columns are function results (no affinity in SQLite either), joined to
-INTEGER / TEXT / REAL / untyped columns.
+columns are function results (no affinity), column references (their
+column's affinity) and CASTs, joined to INTEGER / TEXT / REAL / untyped
+columns.
 
 usage: tools/probe_autoindex.py [--bin ./minidb] [--seed 1] [--n 300]
 Prints mismatches and a summary; exit 1 if any differ."""
@@ -44,7 +45,8 @@ def main():
     queries = []
     for _ in range(args.n):
         col = rng.choice(["b.i", "b.t", "b.r", "b.z"])
-        expr = rng.choice(["coalesce(x, x)", "coalesce(x, x) + 0", "coalesce(id, 0) % 13", "coalesce(x, '1')"])
+        expr = rng.choice(["coalesce(x, x)", "coalesce(x, x) + 0", "coalesce(id, 0) % 13", "coalesce(x, '1')",
+                           "x", "id", "CAST(x AS TEXT)", "CAST(x AS INTEGER)", "CAST(x AS REAL)", "(x)"])
         lim = rng.randint(10, 120)
         sub = f"SELECT {expr} AS k, id FROM a WHERE id <= {lim}"
         join = rng.choice(["JOIN", "LEFT JOIN"])

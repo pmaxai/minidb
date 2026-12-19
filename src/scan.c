@@ -22,6 +22,9 @@ bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
     vec_push(&ts->db->temps, ts->t);
     for (int i = 0; i < ncols; i++) {
         table_add_column(ts->t, ts->cte && ts->cte->cols ? ts->cte->cols[i] : names[i], "");
+        /* SQLite: a result column compares with its expression's affinity */
+        if (k->aff && k->aff[i] < 0) ts->t->cols[i].no_aff = true;
+        else if (k->aff) ts->t->cols[i].aff = (Affinity)k->aff[i];
     }
     return true;
 }
@@ -56,7 +59,7 @@ static Table *cte_recursive(Db *db, Cte *c, Select *w, EvalCtx *ctx) {
         limit = value_as_int(v);
     }
     TableSink ts = {db, NULL, c};
-    RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+    RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL};
     if (!run_select(db, anchor, &sink, ctx->err, ctx->parent)) return NULL;
     Table *result = ts.t;
     StrBuf key;
@@ -88,7 +91,7 @@ static Table *cte_recursive(Db *db, Cte *c, Select *w, EvalCtx *ctx) {
         }
         c->working = round;
         TableSink step_ts = {db, NULL, NULL};
-        RowSink step_sink = {table_sink_begin, table_sink_row, &step_ts, ctx->err};
+        RowSink step_sink = {table_sink_begin, table_sink_row, &step_ts, ctx->err, NULL};
         ok = run_select(db, step, &step_sink, ctx->err, ctx->parent);
         if (!ok) break;
         if (step_ts.t->ncols != result->ncols) {
@@ -129,7 +132,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
         t = cte_recursive(db, c, w, ctx);
     } else {
         TableSink ts = {db, NULL, c};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL};
         t = run_select(db, w, &sink, ctx->err, ctx->parent) ? ts.t : NULL;
     }
     c->busy = false;
@@ -140,7 +143,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         TableSink ts = {db, NULL, NULL};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         if (!run_select(db, it->sub, &sink, ctx->err, ctx->parent)) return NULL;
         return ts.t;
@@ -200,7 +203,7 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
     e->off = off;
     e->name = sl->src[k].t->cols[c].name;
     e->col = sl->src[k].base + c;
-    e->aff = sl->src[k].t->cols[c].aff;
+    e->aff = col_cmp_aff(sl->src[k].t, c);
     return e;
 }
 
@@ -424,6 +427,7 @@ static bool index_term(const Expr *w, const Table *t, EvalCtx *ctx, int *colno, 
     }
     int kaff = k->kind == EX_CAST ? k->cast_aff : -1; /* -1: no affinity */
     if (numeric_aff(kaff) && !numeric_aff(col->aff)) return false;
+    if (col->aff == -1 && kaff == AFF_TEXT) return false; /* the column side would become text */
     Value v;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
@@ -458,6 +462,7 @@ static bool range_value(const Expr *c, int col, const Expr *k, EvalCtx *ctx, Val
     if (!k->konst) return false;
     int fa = col < 0 ? AFF_INTEGER : c->aff, kaff = k->kind == EX_CAST ? k->cast_aff : -1;
     if (numeric_aff(kaff) && !numeric_aff(fa)) return false;
+    if (fa == -1 && kaff == AFF_TEXT) return false;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     bool ok = eval_expr(ctx, k, v);

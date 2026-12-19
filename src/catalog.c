@@ -130,6 +130,7 @@ int table_find_column(const Table *t, const char *name) {
 void table_add_column(Table *t, const char *name, const char *decl_type) {
     t->cols = xrealloc(t->cols, sizeof(Column) * (size_t)(t->ncols + 1));
     Column *c = &t->cols[t->ncols++];
+    memset(c, 0, sizeof *c);
     c->name = xstrndup(name, strlen(name));
     c->decl_type = xstrndup(decl_type, strlen(decl_type));
     c->aff = affinity_of_type(decl_type);

@@ -65,7 +65,7 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
         return;
     }
     e->col = sl->n == 1 ? c : s->base + c;
-    e->aff = s->t->cols[c].aff;
+    e->aff = col_cmp_aff(s->t, c);
     e->name = s->t->cols[c].name; /* the table's spelling, as SQLite reports it */
 }
 

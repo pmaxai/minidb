@@ -26,6 +26,8 @@ typedef struct Column {
     char *name;
     char *decl_type;   /* as written, may be "" */
     Affinity aff;
+    bool no_aff;       /* temp table column from an expression: no affinity in
+                          comparisons (SQLite's "none", unlike a BLOB column) */
     int vec_dims;      /* > 0 for VECTOR(n) columns */
     bool not_null;
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
@@ -114,6 +116,10 @@ void table_add_column(Table *t, const char *name, const char *decl_type);
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
 static inline void row_unref(Row *r) {
     if (--r->refs == 0) free(r);
+}
+/* Comparison affinity of column c: its Affinity, or -1 for none. */
+static inline int col_cmp_aff(const Table *t, int c) {
+    return t->cols[c].no_aff ? -1 : (int)t->cols[c].aff;
 }
 /* Every change of t->rows (added, removed, replaced or reordered rows, or
  * changed columns) must call this: it invalidates the column indexes. */

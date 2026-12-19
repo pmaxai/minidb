@@ -260,6 +260,9 @@ struct RowSink {
     bool (*row)(RowSink *k, const Value *vals);
     void *ud;
     DbError *err;
+    /* set by the query for begin(): per result column its comparison
+     * affinity (-1 = none); NULL = unknown (compounds) */
+    const int *aff;
 };
 
 /* outer: the enclosing query's context for subqueries, else NULL. */

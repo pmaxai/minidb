@@ -276,7 +276,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     bool ok;
     if (ins->select) {
         b.off = ins->select_off;
-        RowSink sink = {insert_sink_begin, insert_sink_row, &b, err};
+        RowSink sink = {insert_sink_begin, insert_sink_row, &b, err, NULL};
         ok = run_select(db, ins->select, &sink, err, NULL);
     } else {
         ok = insert_values(db, &b, err);
