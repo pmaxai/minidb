@@ -381,9 +381,17 @@ SELECT highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'parcel O
 ```
 
 (Words in more than half of the rows get the tiny weight 1e-6, as in
-SQLite, hence the small scores of this 3-row table.) Known differences
-from SQLite: two `MATCH` terms on one table are not combined for
-`bm25`/`rank` (the last one counts); for a few queries with `NOT`, where
+SQLite, hence the small scores of this 3-row table.) Several `MATCH`
+terms on one table count as one query joined by `AND` for `bm25`, `rank`
+and `highlight`, as in SQLite:
+
+```sql
+SELECT rowid, highlight(notes, 1, '[', ']') FROM notes WHERE notes MATCH 'parcel' AND notes MATCH 'depot';
+-- {"ok": true, "columns": ["rowid", "highlight(notes, 1, '[', ']')"], "rows": [[10, "The [parcel] never arrived at the [depot]"]]}
+```
+
+Known differences from SQLite: `col MATCH 'a' AND t MATCH 'b'` (column
+and table forms mixed) scores only the last one; for a few queries with `NOT`, where
 SQLite's scores depend on its iteration order (the left side of `NOT`
 matching no row at all), scores can differ.
 

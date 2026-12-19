@@ -22,8 +22,10 @@ are trimmed as fts5ExprNearIsMatch. Known differences (≈1 in 1000 random
 queries): (1) a NOT whose left side matches no row at all is EOF from the
 start, so SQLite never zeroes its right side, which then counts in the
 right side's first row; (2) NEAR phrases after the failing one keep
-positions from an earlier row in SQLite (we count none); (3) two MATCH
-terms on one table are ANDed by SQLite for bm25, we use the last one.
+positions from an earlier row in SQLite (we count none); (3) several
+MATCH terms on one table are ANDed for bm25/rank/highlight as SQLite does
+(`FtsMatchCache.and_prev`, `aux_query` in fts_match.c), except when
+column (`col MATCH`) and table forms are mixed: then the last one counts.
 Each later step should fit one run; check every step against Python's
 `sqlite3` (it has FTS5) with a probe script in `tools/`.
 
