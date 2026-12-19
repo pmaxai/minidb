@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 19:52 UTC
+Updated: 2026-12-19 21:05 UTC
 
 ## Session
 Focus: explore (areas vector_index, vector_scan, embed, filter_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -13,14 +13,15 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-19 19:50 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.30GHz, AVX-512 + AMX; ±20% noise):
-vec_exact 0.141 s | vec_index_query 0.053 s (recall 1.0) | filter50 0.026 s |
-filter1 0.048 s | index_build 0.32 s | index_insert 0.11 s | embed_query
-minilm 2 ms | embed_docs minilm 6.4 s, potion 0.064 s | keyword 0.092 s |
-hybrid 0.34 s | load_rows 0.96 s | pk_lookup 0.18 s | index_lookup 0.54 s |
-range 0.15-0.25 s | join3 0.069 s | group_by 0.23-0.28 s | single_inserts
-1.66 s | open_query 0.002 s | open_embed 0.020 s.
+Benchmarks (full, 2026-12-19 ~21:00 UTC, two runs, perf/results.csv; machine:
+2 cores, Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; slow phase, ±25%):
+vec_exact 0.059 s | vec_index_query 0.041-0.047 s (recall 1.0) | filter50
+0.024 s | filter1 0.032 s | index_build 0.32-0.37 s | index_insert 0.09-0.11
+s | embed_query minilm 2 ms | embed_docs minilm 5.6-5.7 s, potion 0.064-0.092
+s | keyword 0.10-0.13 s | hybrid 0.41-0.48 s | load_rows 0.98-1.23 s |
+pk_lookup 0.21 s | index_lookup 0.58-0.63 s | range 0.16-0.26 s | join3
+0.063-0.069 s | group_by 0.31 s | single_inserts 1.5-1.6 s | open_query
+0.002 s | open_embed 0.022 s.
 
 ## Current task
 Exploration (until 00:35 UTC). Merged today: ivf (vector_index), sq8

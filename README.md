@@ -43,30 +43,32 @@ cores, Intel Xeon @ 2.30GHz with AVX-512 and AMX, database file; 200,000
 vectors of 384 dimensions, 200,000 keyword documents, 1,000,000 rows;
 also in `perf/results.csv`). The machine is noisy (±20% between runs, and
 it slowed down by ~30% during the day); compare only runs made together.
-One run, 2026-12-19 19:50 UTC.
+Two runs, 2026-12-19 ~21:00 UTC (the machine was in a slow phase:
+load_rows 0.98–1.23 s vs 0.96 s at 19:50).
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 10 queries | 0.14 s |
-| top-10 search with the (ivf) index, 100 queries | 0.053 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 50 queries | 0.026 s / 0.048 s |
-| building the vector index; inserting 10,000 vectors into it | 0.32 s; 0.11 s |
+| exact top-10 search, 10 queries | 0.059 s |
+| top-10 search with the (ivf) index, 100 queries | 0.041–0.047 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 50 queries | 0.024 s / 0.032 s |
+| building the vector index; inserting 10,000 vectors into it | 0.32–0.37 s; 0.09–0.11 s |
 | `embed()` of a short query, minilm / potion | 2 ms / < 1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 6.4 s / 0.064 s |
-| start + first query / start + first `embed()` | 0.002 s / 0.020 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.96 s; 1.7 s |
-| 50,000 lookups by primary key / by indexed column | 0.18 s / 0.54 s |
-| 1,000 range and `ORDER BY … LIMIT` queries | 0.15–0.25 s |
-| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.069 s; 0.23–0.28 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.092 s (SQLite FTS5 in-process: 1.1 s) |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.34 s, overlap 1.0 |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 5.6–5.7 s / 0.064–0.092 s |
+| start + first query / start + first `embed()` | 0.002 s / 0.022 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.98–1.23 s; 1.5–1.6 s |
+| 50,000 lookups by primary key / by indexed column | 0.21 s / 0.58–0.63 s |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.16–0.26 s |
+| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.063–0.069 s; 0.31 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.10–0.13 s (SQLite FTS5 in-process: 1.1 s) |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.41–0.48 s, overlap 1.0 (0.34 s at 19:50) |
 
 Vector search is exact everywhere. The `ivf` index (default) clusters
 the vectors and reads only the lists that can hold a closer row (a
 triangle-inequality bound), so its answers are the full scan's. Scans
-without an index read an 8-bit copy of the vectors first: every row gets
-a rigorous distance interval, and only rows that can still make the top
-k get their exact distance (method `sq8`); `WHERE` terms like `cat = 7`
+without an index read compact copies of the vectors first (4-bit, then
+8-bit for the rows still in the race): every row gets a rigorous
+distance interval, and only rows that can still make the top k get
+their exact distance (method `sq8`); `WHERE` terms like `cat = 7`
 read contiguous copies of the numeric columns instead of every row
 (method `columns`). Distances sum in 32-bit floats
 over blocks of 32 values and the blocks in 64-bit (`avx2_f32b`). The
