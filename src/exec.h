@@ -16,6 +16,9 @@ typedef struct Db Db;
 
 Db *db_open(const char *path, char *errbuf, size_t errlen);
 void db_close(Db *db);
+/* Reads the database file's tables now (they are read lazily, before the
+ * first statement that may use them). False with a message if corrupt. */
+bool db_load(Db *db, char *errbuf, size_t errlen);
 /* --branch NAME: makes NAME the current branch; false with a message in
  * errbuf if there is no such branch. */
 bool db_use_branch(Db *db, const char *name, char *errbuf, size_t errlen);

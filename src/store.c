@@ -284,9 +284,17 @@ static bool load_branches(Db *db, Dec *d, Arena *a) {
 bool store_open(Db *db, char *errbuf, size_t errlen) {
     db->pager = pager_open(db->path, errbuf, errlen);
     if (!db->pager) return false;
-    PageNo root = pager_root(db->pager);
     db->cat_root = 0;
     db->root_tree = 0;
+    db->load_pending = true;
+    if (pager_root(db->pager) == 0) return store_load(db, errbuf, errlen); /* empty: nothing to defer */
+    return true;
+}
+
+bool store_load(Db *db, char *errbuf, size_t errlen) {
+    if (!db->load_pending || !db->pager) return true;
+    db->load_pending = false;
+    PageNo root = pager_root(db->pager);
     bool ok = true;
     if (root) {
         StrBuf blob;

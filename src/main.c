@@ -45,6 +45,11 @@ int main(int argc, char **argv) {
         fprintf(stderr, "minidb: cannot open %s: %s\n", path ? path : ":memory:", errbuf);
         return 1;
     }
+    if ((branch || describe) && path && !db_load(db, errbuf, sizeof errbuf)) {
+        fprintf(stderr, "minidb: cannot open %s: %s\n", path, errbuf);
+        db_close(db);
+        return 1;
+    }
     if (branch && !db_use_branch(db, branch, errbuf, sizeof errbuf)) {
         fprintf(stderr, "minidb: --branch %s: %s\n", branch, errbuf);
         db_close(db);

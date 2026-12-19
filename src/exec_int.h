@@ -44,6 +44,11 @@ struct Db {
                                      branches, whose root is main's catalog) */
     VEC(struct Snap *) snaps;     /* committed row trees and their rows */
     bool dirty;                   /* changes since the last commit */
+    /* the file's tables are read on the first statement that may need
+     * them (store_load): a session that only runs SELECTs without tables
+     * (SELECT embed('…')) never reads them */
+    bool load_pending;
+    bool load_failed;
     /* branches (branch.c): branches.items[0] is main; the current one's
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;

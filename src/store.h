@@ -19,6 +19,9 @@ typedef struct Db Db;
 
 /* Opens db->path and loads everything. false with a message in errbuf. */
 bool store_open(Db *db, char *errbuf, size_t errlen);
+/* Reads the tables of the file opened by store_open (once; a no-op when
+ * done or the file is empty). False with a message if it is corrupt. */
+bool store_load(Db *db, char *errbuf, size_t errlen);
 /* Makes the current in-memory state durable (no-op without a file or
  * when nothing changed). false with err set if writing failed. */
 bool store_commit(Db *db, DbError *err);

@@ -25,6 +25,42 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     return db;
 }
 
+bool db_load(Db *db, char *errbuf, size_t errlen) {
+    return store_load(db, errbuf, errlen);
+}
+
+/* Does the expression tree read no table (no subquery)? */
+static bool expr_table_free(const Expr *e) {
+    if (!e) return true;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS) return false;
+    if (!expr_table_free(e->a) || !expr_table_free(e->b) || !expr_table_free(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!expr_table_free(e->args[i])) return false;
+    }
+    return !e->win; /* (a window needs rows anyway) */
+}
+
+/* A SELECT that reads no table at all (no FROM, CTE or subquery anywhere,
+ * e.g. SELECT embed('…')): it can run before the file's tables are read. */
+static bool select_table_free(const Select *s) {
+    for (; s; s = s->next) {
+        if (s->nfrom || s->nctes || s->compound || s->ngroup || s->having || s->nwin) return false;
+        for (int i = 0; i < s->ncols; i++) {
+            if (!expr_table_free(s->cols[i].e)) return false;
+        }
+        for (int i = 0; i < s->norder; i++) {
+            if (!expr_table_free(s->order[i].e)) return false;
+        }
+        for (int r = 0; r < s->nvalues; r++) {
+            for (int c = 0; c < s->values_len; c++) {
+                if (!expr_table_free(s->values[r][c])) return false;
+            }
+        }
+        if (!expr_table_free(s->where) || !expr_table_free(s->limit) || !expr_table_free(s->offset)) return false;
+    }
+    return true;
+}
+
 void db_close(Db *db) {
     if (!db) return;
     txn_end(db, false); /* input ended inside a transaction */
@@ -483,6 +519,14 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     DbError err = {0};
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
     bool ok = false;
+    if (st && db->load_pending && !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
+        char msg[256] = "";
+        if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
+    }
+    if (st && db->load_failed) {
+        db_error(&err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
+        st = NULL;
+    }
     if (st) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         switch (st->kind) {
