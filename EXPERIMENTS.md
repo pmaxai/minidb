@@ -11,7 +11,8 @@
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
-| embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | default | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
+| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16 | default (2026-12-19) | full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000) | exp/embed-amx |
+| embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
 | embed | bert_f32_erff (GELU with libm erff) | kept | see above | main |
@@ -44,7 +45,7 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
-- **Plan for the embed exploration (2026-12-19 17:35 UTC)**: full
+- **Plan for the embed exploration (2026-12-19 17:35 UTC; (1) done: bert_amx)**: full
   embed_docs minilm 60 s / 2000 texts (~1.45 G multiply-adds per 100-word
   text; the AVX2 f32 kernel runs ~24 G/s per core). SPEC allows cosine
   ≥ 0.99 per vector (0.995 average). (1) `bert_amx`: linear layers on AMX
@@ -345,4 +346,33 @@ re-codes only changed rows. Weaknesses: +25% memory of the vector bytes
 (cosine) or wrong-sized vector in the column disables it (as f32's fast
 path); only from 16384 kept rows.
 Decision: new default (better overall, no slower anywhere); f32 kept.
+
+## embed: bert_amx (amx.c)
+Idea: the processor (Xeon @ 2.30GHz, Sapphire Rapids class) has AMX:
+TDPBF16PS multiplies a 16×32 bf16 tile by a 32×16 bf16 tile into 16×16
+f32 sums, 8192 multiply-adds per instruction. Weights are packed once at
+load into tiles (W row n = tile column n, input pairs interleaved: the
+layout the instruction reads), activations are rounded to bf16 per
+product, sums stay f32; layernorm, GELU, softmax and pooling stay f32.
+Linux must grant the tile state first (arch_prctl ARCH_REQ_XCOMP_PERM).
+Results (2026-12-19, 2 cores): kernel alone 250–280 multiply-adds per
+cycle for 384×384 and 384×1536 (~140–230 for 1536×384: the f32 outputs
+are 4x larger), vs ~10 for the AVX2 f32 kernel. Steps, quick
+embed_docs_minilm (200 texts): f32 5.6–6.5 s; linear layers on tiles
+1.5–1.7 s; + attention on tiles (per head: Q rows, K and V packed as
+tiles, scores and probabilities in bf16) 0.86–1.03 s; + AVX2 layernorm
+(it summed serially in doubles: 17% of the time) and weights outside
+the row loop 0.75–0.85 s; + vectorized Q/K/V packing 0.73–0.81 s. Full:
+embed_docs 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms. The first
+embed() after opening pays the packing: scalar 26 ms, AVX-512 + scatter
+11 ms, on both cores ~5 ms (open_embed 15 → ~20 ms).
+Accuracy: stage7 worst cosine 0.99997, average 0.99999 (limits 0.99 and
+0.995); a pair's similarity moves by ~0.001 (0.7553 → 0.7541).
+Strengths: ~8x faster bulk embedding, 2.5x faster query embedding.
+Weaknesses: only on AMX processors (others run bert_f32), bf16 weights
+take 44 MB more memory for minilm, 5 ms more for the first embed().
+Next: one product for Q, K and V (X converted once), GELU and bf16
+rounding fused into the tile write-back of the first FFN product (its
+f32 output is the largest), int8 tiles (TDPBSSD) as another method.
+Decision: new default (better overall); bert_f32 kept.
 

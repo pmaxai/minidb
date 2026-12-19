@@ -529,7 +529,7 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf", 1], ["vector_index", "flat", 0], ["vector_scan", "sq8", 1], ["vector_scan", "f32", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf", 1], ["vector_index", "flat", 0], ["vector_scan", "sq8", 1], ["vector_scan", "f32", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx", 1], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
@@ -537,7 +537,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_VECTOR_INDEX` | `ivf` (default: clustered lists searched exactly with distance bounds), `flat` (exact scan) |
 | `MINIDB_VECTOR_SCAN` | `sq8` (default: scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
-| `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (up to 8 threads), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
+| `MINIDB_EMBED` | `bert_amx` (default: on processors with AMX-BF16 the matrix products, attention included, run on AMX tiles in bf16 with f32 sums, the weights converted once when the model loads; ~8x faster than `bert_f32`, vectors within cosine 0.99997 of the reference; elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (up to 8 threads), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
