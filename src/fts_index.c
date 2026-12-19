@@ -514,7 +514,7 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     if (hi - lo <= 1) return hi > lo ? (FtsCand){ix->sorted[lo]->pos, ix->sorted[lo]->n, false} : none();
     size_t w = hi - lo, total = 0;
     for (size_t i = lo; i < hi; i++) total += ix->sorted[i]->n;
-    if (total * 16 >= ix->nrows) {
+    if (total * 64 >= ix->nrows) {
         /* many rows: a bitmap of the table's rows, read back in order */
         size_t nw = (ix->nrows + 63) / 64, k = 0;
         uint64_t *bm = arena_alloc(a, sizeof *bm * (nw + 1));

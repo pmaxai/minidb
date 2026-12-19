@@ -159,6 +159,10 @@ static bool ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
     return true;
 }
 
+FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
+    return ensure_query(ctx, fc, q) ? fc->q : NULL;
+}
+
 /* Tokenizes the row's indexed columns into fc's scratch; fc->cols[c]
  * then holds column c's tokens and fc->ntok their total. */
 static ColToks *tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) {

@@ -829,12 +829,7 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     bool ok = eval_expr(ctx, w->b, &q);
-    FqNode *tree = NULL;
-    if (ok) {
-        if (q.type == VT_NULL) q = v_text("", 0);
-        if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
-        tree = fts_query_parse(ctx->arena, q.u.s, q.n, t, w->fts->off, ctx->err);
-    }
+    FqNode *tree = ok ? fts_match_query(ctx, w->fts, q) : NULL;
     ctx->err = saved;
     if (!tree) return false; /* WHERE reports it */
     /* `col MATCH q`: q's NOT must not drop rows whose other columns hold

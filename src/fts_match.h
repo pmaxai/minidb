@@ -12,6 +12,11 @@
 
 typedef struct FtsMatchCache FtsMatchCache; /* in ast.h (Expr.fts_store) */
 
+/* The parsed query q of fc (parsed once per text and kept in fc, so the
+ * scan's narrowing and the scoring share its remembered phrase rows);
+ * NULL with ctx->err set if q does not parse. */
+struct FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q);
+
 /* row: the table's column values; q: the query. out = 1 / 0. */
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out);
 
