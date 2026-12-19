@@ -382,8 +382,30 @@ void access_plan_semi(Scan *sc, const Expr *where) {
         f->parts = arena_alloc(sc->ctx->arena, sizeof(SemiPart) * parts.len);
         memcpy(f->parts, parts.items, sizeof(SemiPart) * parts.len);
         sc->semi = f;
+        plan_note(sc->ctx->db, "SEMI-JOIN FILTER ON %s (rows of the other tables' join keys)", sl->src[0].name);
     }
     vec_free(&parts);
+}
+
+void access_plan_note(Scan *sc) {
+    const SourceList *sl = sc->sl;
+    for (int k = 0; k < sl->n; k++) {
+        const Source *src = &sl->src[k];
+        const LevelPath *p = sc->paths ? &sc->paths[k] : NULL;
+        const char *outer = sc->items[k].join == JOIN_LEFT ? "LEFT-JOIN " : "";
+        if (!p || p->kind == LP_SCAN) {
+            plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
+        } else if (p->kind == LP_ROWID) {
+            plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
+        } else if (p->kind == LP_RANGE) {
+            plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", outer, src->name,
+                      p->lo && p->hi ? ">? AND rowid<?" : p->lo ? ">?" : "<?");
+        } else {
+            char ix[160];
+            colidx_describe(src->t, p->col, ix, sizeof ix);
+            plan_note(sc->ctx->db, "%sSEARCH %s USING %s (%s=?)", outer, src->name, ix, src->t->cols[p->col].name);
+        }
+    }
 }
 
 bool access_semi_pass(const struct SemiFilter *f, const Row *r) {

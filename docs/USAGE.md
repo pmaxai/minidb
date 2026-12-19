@@ -205,7 +205,32 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   (numeric keys), skips the first table's rows whose key is in neither
   `a` nor `b` (the hybrid search query of stage 8 does this).
 - Not yet: `IN (SELECT …)` lookups, `IN` lists inside joins, `OR` terms,
-  `DESC` index order, and `EXPLAIN QUERY PLAN`.
+  and `DESC` index order.
+
+`EXPLAIN QUERY PLAN SELECT …` shows which of these paths a query took. The
+query runs (its rows are thrown away) and each decision is listed once, in
+SQLite's columns `id, parent, notused, detail`; subqueries add their lines
+to the same flat list. Statements other than `SELECT` are not run, and
+plain `EXPLAIN` answers the same way.
+
+```
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, v VECTOR(3));
+-- (500 rows inserted)
+CREATE INDEX ta ON t(a);
+EXPLAIN QUERY PLAN SELECT * FROM t WHERE a = 5;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX ta (a=?)"]]}
+EXPLAIN QUERY PLAN SELECT id FROM t ORDER BY vec_distance_cosine(v, vector('[1,2,3]')) LIMIT 5;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 5 BY vec_distance_cosine ON t.v: exact distances (distance method avx2_f32b), no vector index"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+```
+
+Lines you may see: `SCAN t`, `SCAN t USING INDEX i (in ORDER BY order)`,
+`SEARCH t USING INTEGER PRIMARY KEY (rowid=?)` (or `rowid>?`, `rowid<?`),
+`SEARCH t USING INDEX i (col=?)` (`AUTOMATIC INDEX` for automatic ones,
+`sqlite_autoindex_t_N` for `PRIMARY KEY`/`UNIQUE` keys, `FOR IN-LIST`
+for `IN` lists), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS
+(MATCH)`, `TOP k BY rank FROM THE POSTINGS`, `VECTOR TOP k BY …`,
+`SEMI-JOIN FILTER ON t`, `USE TEMP B-TREE FOR ORDER BY` / `DISTINCT` and
+`USE HASH TABLE FOR GROUP BY`. Queries without a table list nothing.
 
 ## Vectors
 
@@ -498,5 +523,4 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
 ## Planned (not done yet)
 
 A keyword top-k that skips hopeless rows (stage 8); window frames
-and aggregates as window functions; `EXPLAIN QUERY PLAN`;
-`IN (SELECT …)` lookups.
+and aggregates as window functions; `IN (SELECT …)` lookups.

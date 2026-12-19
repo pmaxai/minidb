@@ -277,6 +277,7 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
         sc->ix_n = 0;
         sc->ix_key = NULL;
         sc->narrowed = false;
+        sc->order_col = -1;
     }
     return scan_sorted_by(sc, cols, s->norder);
 }
@@ -293,6 +294,8 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, keep)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, keep)) ok = false;
     bool presorted = ok && limit >= 0 && presorted_scan(s, sl, rcs, ref, &sc, ctx);
+    if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
+    if (s->norder && !presorted) plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
     int64_t kept = 0;
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
@@ -688,6 +691,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     sb_free(&key);
     hm_free(&index);
+    if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY");
     if (ok && s->ngroup == 0 && groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));

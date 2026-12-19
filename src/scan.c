@@ -356,6 +356,7 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
     sc->sl = sl;
     sc->items = items;
     sc->ctx = ctx;
+    sc->order_col = -1;
     const Db *db = ctx->db;
     if (db && db->dry) sc->done = true; /* dry run: binding only, no rows */
     if (sl->n > 1) {
@@ -399,6 +400,8 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     int k;
     if (!sc->started) {
         sc->started = true;
+        const Db *db = sc->ctx->db;
+        if (db && db->plan) access_plan_note(sc);
         k = 0;
         level_start(sc, 0);
     } else {
@@ -586,6 +589,12 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
     return true;
 }
 
+/* EXPLAIN QUERY PLAN text of a range's bounds, as SQLite writes them. */
+static const char *range_text(const RangeTerm *r) {
+    if (r->lo && r->hi) return ">? AND <?";
+    return r->lo ? ">?" : "<?";
+}
+
 static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
     RangeTerm r;
     if (!range_term(where, t, sc->ctx, &r)) return false;
@@ -594,8 +603,14 @@ static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
         if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
         sc->next = from;
         sc->end = to;
+        plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", sc->sl->src[0].name,
+                  range_text(&r));
     } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
         sc->ix_key = colidx_key(t, r.col, &sc->ix_nkey);
+        char ix[160];
+        colidx_describe(t, r.col, ix, sizeof ix);
+        plan_note(sc->ctx->db, "SEARCH %s USING %s (%s%s)", sc->sl->src[0].name, ix, t->cols[r.col].name,
+                  range_text(&r));
     } else {
         return false;
     }
@@ -609,6 +624,7 @@ bool scan_index_order(Scan *sc, int col) {
     if (col == t->ipk || !colidx_range(t, col, NULL, false, NULL, false, &sc->ix, &sc->ix_n)) return false;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->narrowed = true;
+    sc->order_col = col;
     return true;
 }
 
@@ -641,6 +657,9 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     sc->ix_n = n;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->narrowed = true;
+    char ix[160];
+    colidx_describe(t, col, ix, sizeof ix);
+    plan_note(sc->ctx->db, "SEARCH %s USING %s (%s=?)", sc->sl->src[0].name, ix, t->cols[col].name);
     return true;
 }
 
@@ -731,6 +750,14 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
         }
         sc->ix_key = colidx_key(t, w->a->col, &sc->ix_nkey);
     }
+    if (rowid) {
+        plan_note(ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid=?) FOR IN-LIST", sc->sl->src[0].name);
+    } else {
+        char ix[160];
+        colidx_describe(t, w->a->col, ix, sizeof ix);
+        plan_note(ctx->db, "SEARCH %s USING %s (%s=?) FOR IN-LIST", sc->sl->src[0].name, ix,
+                  t->cols[w->a->col].name);
+    }
     static const uint32_t none = 0;
     sc->ix = pos ? pos : &none;
     sc->ix_n = len;
@@ -778,6 +805,7 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     sc->ix_n = c.n;
     sc->narrowed = true;
     sc->match = w;
+    plan_note(ctx->db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[0].name);
     return true;
 }
 
@@ -798,6 +826,7 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     }
     sc->ix = pos;
     sc->ix_n = n;
+    plan_note(ctx->db, "TOP %lld BY %s FROM THE POSTINGS", (long long)k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
     return true;
 }
 
@@ -829,6 +858,20 @@ void scan_narrow(Scan *sc, const Expr *where) {
     sc->next = lo;
     sc->end = hit ? lo + 1 : lo;
     sc->narrowed = true;
+    plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", sc->sl->src[0].name);
+}
+
+/* EXPLAIN QUERY PLAN: the path a one-table scan ends up with, if no
+ * narrowing step noted one. */
+static void plan_scan(Scan *sc) {
+    const Source *src = &sc->sl->src[0];
+    if (!sc->narrowed) {
+        plan_note(sc->ctx->db, "SCAN %s", src->name);
+    } else if (sc->order_col >= 0) {
+        char ix[160];
+        colidx_describe(src->t, sc->order_col, ix, sizeof ix);
+        plan_note(sc->ctx->db, "SCAN %s USING %s (in ORDER BY order)", src->name, ix);
+    }
 }
 
 bool scan_next(Scan *sc, bool *ok) {
@@ -841,6 +884,11 @@ bool scan_next(Scan *sc, bool *ok) {
     }
     if (sl->n == 1) {
         Table *t = sl->src[0].t;
+        if (!sc->started) {
+            sc->started = true;
+            const Db *db = sc->ctx->db;
+            if (db && db->plan) plan_scan(sc);
+        }
         size_t i = sc->next;
         if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->next] : SIZE_MAX;
         else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;

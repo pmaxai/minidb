@@ -8,6 +8,7 @@
 #include "reader.h"
 #include "store.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,49 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
         return NULL;
     }
     return db;
+}
+
+void plan_note(Db *db, const char *fmt, ...) {
+    if (!db || !db->plan) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    for (size_t i = 0; i < db->plan->len; i++) {
+        if (strcmp(db->plan->items[i], buf) == 0) return; /* a subquery run again */
+    }
+    vec_push(db->plan, arena_strndup(&db->stmt_arena, buf, strlen(buf)));
+}
+
+/* EXPLAIN QUERY PLAN: a SELECT runs with its rows thrown away while the
+ * access paths it takes are noted; the answer is SQLite's shape (id,
+ * parent, notused, detail). Other statements are not run. */
+static bool exec_explain(Db *db, Stmt *st, Output *out, DbError *err) {
+    VEC(const char *) plan = {0};
+    bool ok = true;
+    if (st->kind == ST_SELECT) {
+        Output scratch;
+        out_init(&scratch, NULL, true);
+        db->plan = (void *)&plan;
+        ok = exec_select(db, st->select, &scratch, err);
+        db->plan = NULL;
+        out_free(&scratch);
+    } else {
+        vec_push(&plan, "only SELECT statements are planned; this one was not run");
+    }
+    if (ok) {
+        static const char *const names[] = {"id", "parent", "notused", "detail"};
+        out_begin_rows(out, 4, names);
+        for (size_t i = 0; i < plan.len; i++) {
+            Value row[4] = {v_int((int64_t)i + 2), v_int(0), v_int(0),
+                            v_text(plan.items[i], (uint32_t)strlen(plan.items[i]))};
+            out_row(out, row);
+        }
+        out_end_rows(out);
+    }
+    vec_free(&plan);
+    return ok;
 }
 
 bool db_load(Db *db, char *errbuf, size_t errlen) {
@@ -554,6 +598,12 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     if (st && db->load_failed) {
         db_error(&err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
         st = NULL;
+    }
+    if (st && st->explain) {
+        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ok = exec_explain(db, st, out, &err);
+        if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
+        st = NULL; /* nothing to commit */
     }
     if (st) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);

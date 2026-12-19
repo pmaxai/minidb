@@ -387,6 +387,7 @@ typedef struct Stmt {
     BranchStmt *branch;
     Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */
     int nctes;
+    bool explain;          /* EXPLAIN [QUERY PLAN] in front */
 } Stmt;
 
 #endif

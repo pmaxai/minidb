@@ -42,6 +42,10 @@ bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Valu
  * until the table changes; NULL if none is built. */
 const int *colidx_key(const Table *t, int col, int *n);
 
+/* For EXPLAIN QUERY PLAN: the index a lookup on col uses, as SQLite names
+ * it ("INDEX name", "INDEX sqlite_autoindex_t_N", "AUTOMATIC INDEX"). */
+void colidx_describe(const Table *t, int col, char *buf, size_t n);
+
 /* Whether t's rows are in ascending rowid order (cached per version). */
 bool colidx_rowid_ordered(Table *t);
 

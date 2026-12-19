@@ -1005,6 +1005,10 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     if (p.tok.kind == TK_EOF) return NULL;
     Stmt *st = arena_alloc(a, sizeof(Stmt));
     st->off = p.tok.off;
+    if (accept_kw(&p, "EXPLAIN")) {
+        st->explain = true;
+        if (accept_kw(&p, "QUERY") && !accept_kw(&p, "PLAN")) return syntax_error(&p, "PLAN");
+    }
     if (accept_kw(&p, "WITH")) {
         /* WITH … in front of INSERT, UPDATE or DELETE: the CTEs belong to
          * the statement; in front of a query, to the query. */

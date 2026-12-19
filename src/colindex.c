@@ -1,5 +1,6 @@
 #include "colindex.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,6 +26,21 @@ static const TableKey *key_for(const Table *t, int col) {
 
 bool colidx_covers(const Table *t, int col) {
     return key_for(t, col) != NULL;
+}
+
+void colidx_describe(const Table *t, int col, char *buf, size_t n) {
+    const TableKey *k = key_for(t, col);
+    if (k && k->name) {
+        snprintf(buf, n, "INDEX %s", k->name);
+        return;
+    }
+    for (size_t i = 0; k && i < t->keys.len; i++) {
+        if (&t->keys.items[i] == k) {
+            snprintf(buf, n, "INDEX sqlite_autoindex_%s_%zu", t->name, i + 1);
+            return;
+        }
+    }
+    snprintf(buf, n, "AUTOMATIC INDEX");
 }
 
 typedef struct {

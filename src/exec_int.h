@@ -49,12 +49,18 @@ struct Db {
      * (SELECT embed('…')) never reads them */
     bool load_pending;
     bool load_failed;
+    /* EXPLAIN QUERY PLAN: while set, access-path decisions are noted here
+     * (strings in the statement arena; plan_note) */
+    VEC(const char *) *plan;
     /* branches (branch.c): branches.items[0] is main; the current one's
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;
     size_t cur_branch;
     uint32_t branch_ids; /* last Branch.id given */
 };
+
+/* EXPLAIN QUERY PLAN (exec.c): one line per decision, each text once. */
+void plan_note(Db *db, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 
 /* ---- txn.c ---- */
 /* BEGIN/COMMIT/ROLLBACK. In a transaction a table is copied (rows shared,
@@ -230,6 +236,7 @@ typedef struct Scan {
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
     int ix_nkey;
+    int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
@@ -277,6 +284,8 @@ const Row *access_level_next(Scan *sc, int k);
 void access_plan_semi(Scan *sc, const Expr *where);
 /* Whether level-0 row r may produce rows (sc->semi set). */
 bool access_semi_pass(const struct SemiFilter *f, const Row *r);
+/* EXPLAIN QUERY PLAN: one line per join level, outermost first. */
+void access_plan_note(Scan *sc);
 
 /* ---- select.c ---- */
 /* A result row and its ORDER BY keys. */

@@ -204,5 +204,8 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     sc->ix_n = no;
     sc->next = 0;
     sc->narrowed = true;
+    plan_note(ctx->db, "VECTOR TOP %lld BY %s ON %s.%s: exact distances (distance method %s), no vector index",
+              (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
+              distance_method()->name);
     return true;
 }
