@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["typeof(k)"], "rows": [["integer"], ["null"]]}
+{"ok": true, "columns": ["max(k)", "min(k)"], "rows": [["7", "2"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["5 IN (SELECT t FROM c UNION SELECT coalesce('x','x'))"], "rows": [[0]]}
+{"ok": true, "columns": ["5 IN (SELECT coalesce('x','x') UNION SELECT t FROM c)"], "rows": [[1]]}
+{"ok": true, "columns": ["5 = (SELECT t FROM c UNION ALL SELECT 'zz' FROM c)"], "rows": [[0]]}
+{"ok": true, "columns": ["5 = (SELECT coalesce('x','x') WHERE 0 UNION ALL SELECT t FROM c)"], "rows": [[1]]}

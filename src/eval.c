@@ -212,7 +212,8 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
         *out = v_null();
         return true;
     }
-    const Expr *col = e->sub->ncols == 1 && e->sub->cols[0].e->kind != EX_STAR ? e->sub->cols[0].e : e->a;
+    /* the first result column as run (through SELECT * and compounds) */
+    const Expr *col = e->sub->res0 ? e->sub->res0 : e->a;
     bool saw_null = false;
     for (size_t i = 0; i < n; i++) {
         Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i]);

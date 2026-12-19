@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:12 UTC
+Updated: 2026-12-19 05:13 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -37,6 +37,9 @@ beginning of a run.
   Column.no_aff, RowSink.aff) and scalar `(SELECT col …)` (eval.c);
   tools/probe_autoindex.py was ~25% wrong on TEXT joins, now 0;
   unittests/sql/subquery_affinity.sql, scalar_subquery_affinity.sql.
+  Scalar and `IN (SELECT …)` subqueries take the affinity of the first
+  result column as run (SELECT *, nested, rightmost compound core: SQLite
+  3.53 checked); unittests/sql/in_subquery_affinity.sql.
 - Speed step: automatic index for joins on CTE/subquery temp tables
   (access.c auto_index_add, from 16 rows; only when the comparison
   converts no stored value): quick hybrid 0.72 → 0.23 s.
@@ -65,9 +68,9 @@ beginning of a run.
   --branch (branch.c). On a database file CREATE BRANCH fails.
 
 ## Next (at most 10)
-00. A scalar subquery over `SELECT *` has no affinity here (SQLite: the
-   column's). Which of two equal values (1 vs 1.0) a UNION keeps is not
-   SQLite's in all cases (it keeps the first; SQLite varies).
+00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
+   SQLite's (minidb keeps the first). FROM-subquery columns of a compound
+   have no affinity here (newer SQLite combines the arms' affinities).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
