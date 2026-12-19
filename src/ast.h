@@ -24,6 +24,7 @@ typedef enum {
     EX_CAST,       /* CAST(a AS type): cast_aff */
     EX_SUBQUERY,   /* (SELECT …): sub */
     EX_EXISTS,     /* EXISTS (SELECT …): sub */
+    EX_MATCH,      /* a MATCH b: a = an fts5 table's name (bound to its row) */
 } ExprKind;
 
 typedef enum {
@@ -74,6 +75,15 @@ struct Expr {
      * 1 + its slot in EvalCtx.win_vals (set by the executor) */
     struct WindowSpec *win;
     int win_slot;
+    /* EX_MATCH: points at fts_store once bound (fts_match.c) */
+    struct FtsMatchCache *fts;
+    struct FtsMatchCache {
+        const struct Table *t; /* the fts5 table */
+        uint32_t off;          /* error position */
+        struct FqNode *q;      /* parsed query (statement arena) for qtext */
+        const char *qtext;
+        uint32_t qlen;
+    } fts_store;
 };
 
 typedef struct WindowSpec {

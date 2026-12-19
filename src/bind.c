@@ -191,6 +191,28 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     return true;
 }
 
+/* t MATCH q: t names an fts5 table of this query (its name or alias);
+ * the left side then reads that table's columns of the current row. */
+static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
+    const Expr *l = e->a;
+    const SourceList *sl = sc->sl;
+    for (int k = 0; sl && l->kind == EX_COLUMN && !l->table && k < sl->n; k++) {
+        const Source *s = &sl->src[k];
+        if (!s->t->fts || ascii_casecmp_n(s->name, strlen(s->name), l->name, strlen(l->name)) != 0) continue;
+        e->a->col = sl->n == 1 ? 0 : s->base;
+        e->a->depth = 0;
+        e->fts = &e->fts_store;
+        e->fts->t = s->t;
+        e->fts->off = e->b->off;
+        e->konst = false;
+        return bind_scoped(e->b, sc, err);
+    }
+    db_error(err, "syntax_error", e->off, "unable to use function MATCH in the requested context");
+    db_error_hint(err, "MATCH needs the name of an fts5 table of the FROM list on its left, e.g. "
+                       "SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'");
+    return false;
+}
+
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
     BindScope sc = {sl, NULL, 0, NULL, NULL};
     return bind_scoped(e, &sc, err);
@@ -205,6 +227,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         return true;
     }
     if (e->kind == EX_FUNC && e->win) return bind_window(e, sc, err);
+    if (e->kind == EX_MATCH) return bind_match(e, sc, err);
     bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {

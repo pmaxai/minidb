@@ -58,6 +58,11 @@ int main(void) {
     check(t, "\"\"", "\"\"");
     check(t, "Hello \"Wörld \"\"Wide\"\"\"*", "(AND \"hello\" \"world wide*\")");
     check(t, "(a OR b) AND c", "(AND (OR \"a\" \"b\") \"c\")");
+    check(t, "\"\" a", "\"a\"");
+    check(t, "a \"\" b", "(AND \"a\" \"b\")");
+    check(t, "\"\" \"\"", "\"\"");
+    check(t, "a OR \"\"", "(OR \"a\" \"\")");
+    check(t, "NEAR(\"\" a \"\")", "NEAR(\"a\", 10)");
     check(t, "(a) b", "ERR syntax_error");
     check(t, "a (b OR c)", "ERR syntax_error");
     check(t, "a OR (b) c", "ERR syntax_error");

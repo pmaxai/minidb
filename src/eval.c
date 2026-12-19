@@ -1,4 +1,5 @@
 #include "eval.h"
+#include "fts_match.h"
 #include "catalog.h"
 #include "functions.h"
 #include "textutil.h"
@@ -390,6 +391,16 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     case EX_IN: return eval_in(ctx, e, out);
     case EX_BETWEEN: return eval_between(ctx, e, out);
     case EX_LIKE: return eval_like(ctx, e, out);
+    case EX_MATCH: {
+        Value q;
+        if (!e->fts || !ctx->row) {
+            return db_error(ctx->err, "syntax_error", e->off, "unable to use function MATCH in the requested context");
+        }
+        if (!eval_expr(ctx, e->b, &q)) return false;
+        if (!fts_match_row(ctx, e->fts, ctx->row + e->a->col, q, out)) return false;
+        if (e->negated) *out = v_int(!out->u.i);
+        return true;
+    }
     case EX_CASE: return eval_case(ctx, e, out);
     case EX_CAST: {
         Value a;

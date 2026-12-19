@@ -486,6 +486,11 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             e->c = parse_expr(p, PREC_EQ + 1);
             if (!e->c) return NULL;
         }
+    } else if (accept_kw(p, "MATCH")) {
+        e = new_expr(p, EX_MATCH, left->off);
+        e->a = left;
+        e->b = parse_expr(p, PREC_EQ + 1);
+        if (!e->b) return NULL;
     } else if (accept_kw(p, "BETWEEN")) {
         e = new_expr(p, EX_BETWEEN, left->off);
         e->a = left;
@@ -495,7 +500,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         e->c = parse_expr(p, PREC_EQ + 1);
         if (!e->c) return NULL;
     } else {
-        return syntax_error(p, "IN, LIKE, GLOB or BETWEEN");
+        return syntax_error(p, "IN, LIKE, GLOB, MATCH or BETWEEN");
     }
     e->negated = neg;
     e->end = p->prev.off + p->prev.n;
@@ -522,6 +527,7 @@ Expr *parse_expr(Parser *p, int min_prec) {
         }
         if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "IN") || tok_is_kw(&p->tok, "LIKE") ||
                                     tok_is_kw(&p->tok, "GLOB") || tok_is_kw(&p->tok, "BETWEEN") ||
+                                    tok_is_kw(&p->tok, "MATCH") ||
                                     tok_is_kw(&p->tok, "NOT"))) {
             bool neg = accept_kw(p, "NOT");
             if (neg && accept_kw(p, "NULL")) {

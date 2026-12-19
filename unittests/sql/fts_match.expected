@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["rowid"], "rows": [[3]]}
+{"ok": true, "columns": ["rowid", "x"], "rows": [[4, "near a"]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: z", "line": 9, "column": 35, "hint": "did you mean 'x'? columns of the fts5 table: x, y"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 10, "column": 35, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "unable to use function MATCH in the requested context", "line": 11, "column": 27, "hint": "MATCH needs the name of an fts5 table of the FROM list on its left, e.g. SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'"}}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": [[2], [3]]}

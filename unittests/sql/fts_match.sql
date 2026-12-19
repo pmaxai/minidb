@@ -1,0 +1,17 @@
+create virtual table t using fts5(x, y);
+insert into t(rowid,x,y) values (1,'a b','c'),(2,'c','a b'),(3,'b','a'),(4,'near a','');
+select rowid from t where t match 'a OR b c' order by rowid;
+select rowid from t where t match 'x:(a OR y:b)' order by rowid;
+select rowid from t where t match 'NEAR(a b)' order by rowid;
+select rowid from t where t match '^b' order by rowid;
+select rowid, x from t where t match 'ne*';
+select rowid from t f where f match 'b' order by rowid;
+select rowid from t where t match 'z:b';
+select rowid from t where t match 'a OR';
+select rowid from t where x match 'a';
+select rowid from t where t match '"" a' order by rowid;
+select rowid from t where t match '"" NOT a' order by rowid;
+select rowid from t where t match 'a AND ("" OR "")' order by rowid;
+select rowid from t where t not match 'a' order by rowid;
+select rowid from t where t match NULL;
+select rowid from t where t match 'b' and rowid > 1 order by rowid;

@@ -279,6 +279,9 @@ static FqNode *parse_near(QP *p) {
                 vec_free(&v);
                 return NULL;
             }
+            /* as SQLite: empty phrases drop out unless all are empty */
+            if (v.len && ph.nterms == 0) continue;
+            if (v.len && v.items[v.len - 1].nterms == 0) v.len--;
             vec_push(&v, ph);
         }
         if (v.len == 0) return qerror(p, "a phrase inside NEAR(…)");
@@ -332,6 +335,15 @@ static FqNode *parse_cnear(QP *p) {
 
 static FqNode *parse_or(QP *p);
 
+/* A phrase node with an empty phrase: matches nothing (SQLite's EOF). */
+static bool is_empty(const FqNode *n) {
+    if (n->kind != FQ_PHRASE) return false;
+    for (int i = 0; i < n->nphrases; i++) {
+        if (n->phrases[i].nterms == 0) return true;
+    }
+    return false;
+}
+
 static FqNode *parse_prim(QP *p) {
     if (++p->depth > MAX_DEPTH) {
         p->failed = true;
@@ -352,15 +364,27 @@ static FqNode *parse_prim(QP *p) {
         if (cols) apply_cols(p, n, cols);
     } else {
         if (!cnear_starts(p)) return qerror(p, "a word, \"phrase\", column filter or '('");
-        n = parse_cnear(p);
-        while (n && cnear_starts(p)) {
+        /* implicit AND: as SQLite, an operand that can match nothing (an
+         * empty phrase) drops out, unless every operand is one */
+        VEC(FqNode *) list = {0};
+        while (cnear_starts(p) || list.len == 0) {
             FqNode *r = parse_cnear(p);
-            if (!r) return NULL;
+            if (!r) {
+                vec_free(&list);
+                return NULL;
+            }
+            if (list.len && is_empty(r)) continue;
+            if (list.len && is_empty(list.items[list.len - 1])) list.len--;
+            vec_push(&list, r);
+        }
+        n = list.items[0];
+        for (size_t i = 1; i < list.len; i++) {
             FqNode *and = new_node(p, FQ_AND);
             and->l = n;
-            and->r = r;
+            and->r = list.items[i];
             n = and;
         }
+        vec_free(&list);
     }
     p->depth--;
     return n;
