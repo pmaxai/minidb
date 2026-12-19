@@ -2,6 +2,7 @@
  * (nested loops). See exec_int.h. */
 #include "colindex.h"
 #include "fts_index.h"
+#include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
 #include "model.h"
@@ -749,6 +750,27 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     sc->ix = pos;
     sc->ix_n = c.n;
     sc->narrowed = true;
+    sc->match = w;
+    return true;
+}
+
+bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
+    const Expr *w = sc->match;
+    if (!w || !sc->ix || w != s->where || s->distinct || s->norder < 1 || k < 0) return true;
+    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    FtsMatchCache *fc = w->fts;
+    if (e->kind != EX_FTS_AUX || !e->fts_slot || *e->fts_slot != fc || fc->and_prev) return true;
+    if (e->fts_fn != FTS_FN_RANK && !(e->fts_fn == FTS_FN_BM25 && e->nargs == 1)) return true;
+    EvalCtx *ctx = sc->ctx;
+    Value q;
+    if (!eval_expr(ctx, w->b, &q)) return false;
+    const uint32_t *pos;
+    size_t n;
+    if (!fts_match_topk(ctx, fc, q, sc->ix, sc->ix_n, (size_t)k, s->order[0].desc, &pos, &n)) {
+        return ctx->err->code == NULL; /* unusable without an error: scan all candidates */
+    }
+    sc->ix = pos;
+    sc->ix_n = n;
     return true;
 }
 

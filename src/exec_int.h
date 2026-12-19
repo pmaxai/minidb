@@ -226,6 +226,7 @@ typedef struct Scan {
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
     int ix_nkey;
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
+    const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
     bool started, done;
 } Scan;
 
@@ -238,6 +239,12 @@ bool scan_next(Scan *sc, bool *ok);
  * it to the rows a column index (colindex.h) finds. WHERE is still applied
  * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
+/* After scan_narrow, for SELECT … FROM t WHERE t MATCH const ORDER BY
+ * rank [, …] LIMIT k (no other WHERE terms, no DISTINCT; rank or bm25(t)
+ * without weights, also through a result alias): the scan visits only the
+ * rows whose rank can be among the first k (fts_match_topk). False on an
+ * error (ctx->err set). */
+bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
 /* Joins (access.c): plans each level's access path from ON and WHERE
  * (sets sc->paths, or leaves it NULL when every level scans); starts a
  * level's round (its keys read the earlier levels' current rows); next

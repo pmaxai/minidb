@@ -515,6 +515,24 @@ static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
     *next += n->nphrases;
 }
 
+/* SQLite's fts5Bm25Function for a row whose tokens are cols (fc->ntok
+ * of them), with column weights w; matched: the row matches fc->q. The
+ * same operations in the same order, so scores are bit-equal. */
+static double bm25_row(FtsMatchCache *fc, const ColToks *cols, const double *w, bool matched) {
+    double D = (double)fc->ntok;
+    for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
+    HitCtx h = {cols, fc->t->fts, fc->only_col, w, fc->freq, -1, NULL};
+    int next = 0;
+    tree_hits(fc->q, matched, &h, &next);
+    const double k1 = 1.2, b = 0.75;
+    double score = 0.0;
+    for (int i = 0; i < fc->nphr; i++) {
+        double fr = fc->freq[i];
+        score += fc->idf[i] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    }
+    return -1.0 * score;
+}
+
 /* A weight argument as sqlite3_value_double. */
 static double weight_value(Value v) {
     if (v.type == VT_TEXT || v.type == VT_BLOB) {
@@ -696,18 +714,66 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
     }
     if (!bm25_stats(ctx, fc)) return false;
     ColToks *cols = row_toks(ctx, fc, fc->q, ctx->row + e->col);
-    double D = (double)fc->ntok;
-    for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
-    HitCtx h = {cols, f, fc->only_col, w, fc->freq, -1, NULL};
-    int next = 0;
-    tree_hits(fc->q, node_match(fc->q, cols, f, fc->only_col), &h, &next);
-    /* fts5Bm25Function, the same operations in the same order */
-    const double k1 = 1.2, b = 0.75;
-    double score = 0.0;
-    for (int i = 0; i < fc->nphr; i++) {
-        double fr = fc->freq[i];
-        score += fc->idf[i] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    *out = v_real(bm25_row(fc, cols, w, node_match(fc->q, cols, f, fc->only_col)));
+    return true;
+}
+
+typedef struct Scored {
+    double s;
+    uint32_t r;
+} Scored;
+
+/* Max-heap of the k smallest scores seen: h[0] is the k-th smallest. */
+static void heap_down(double *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
+        if (m == i) return;
+        double t = h[i];
+        h[i] = h[m];
+        h[m] = t;
+        i = m;
     }
-    *out = v_real(-1.0 * score);
+}
+
+bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
+                    const uint32_t **out, size_t *nout) {
+    if (!ensure_query(ctx, fc, q)) return false;
+    const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
+    if (!ix || !bm25_stats(ctx, fc)) return false;
+    resolve_tree(fc->q, ix, ctx->arena);
+    const FtsTable *f = fc->t->fts;
+    double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
+    for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
+    Scored *all = arena_alloc_raw(ctx->arena, sizeof *all * (n + 1));
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        ColToks *cols = forward_row(ctx, fc, ix, pos[i]);
+        if (!node_match(fc->q, cols, f, fc->only_col)) continue;
+        double sc = bm25_row(fc, cols, w, true);
+        all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+    }
+    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (m + 1));
+    size_t no = 0;
+    if (m <= k) {
+        for (size_t i = 0; i < m; i++) o[no++] = all[i].r;
+    } else if (k > 0) {
+        double *h = arena_alloc_raw(ctx->arena, sizeof *h * k);
+        for (size_t i = 0; i < k; i++) h[i] = all[i].s;
+        for (size_t i = k / 2; i-- > 0;) heap_down(h, k, i);
+        for (size_t i = k; i < m; i++) {
+            if (all[i].s < h[0]) {
+                h[0] = all[i].s;
+                heap_down(h, k, 0);
+            }
+        }
+        /* ties with the k-th stay: later ORDER BY terms decide them */
+        for (size_t i = 0; i < m; i++) {
+            if (all[i].s <= h[0]) o[no++] = all[i].r;
+        }
+    }
+    *out = o;
+    *nout = no;
     return true;
 }
