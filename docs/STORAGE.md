@@ -1,4 +1,4 @@
-# Storage design (stage 6, prepares stage 10)
+# Storage design (stages 6 and 10)
 
 Status: design written 2026-12-18; `pager` is the first part to build.
 
@@ -19,7 +19,7 @@ Status: design written 2026-12-18; `pager` is the first part to build.
   are copy-on-write: a page referenced by the current meta is never
   overwritten.
 - Meta page: magic `minidb\0` + format version, generation (u64),
-  page_count (u32), catalog root (u32), checksum (64-bit FNV-1a of the
+  page_count (u32), root (u32: the branch list tree, see "Branches"), checksum (64-bit FNV-1a of the
   meta bytes). At open, the valid meta (checksum ok) with the highest
   generation wins; a torn meta write fails its checksum and the other one
   is used. Pages past page_count are garbage from an unfinished commit.
@@ -63,32 +63,39 @@ Status: design written 2026-12-18; `pager` is the first part to build.
 
 ## Branches (stage 10)
 
-Built so far: branches of in-memory databases (`branch.c`; a file refuses
-CREATE BRANCH). Plan for files, written 2026-12-19 after reading store.c:
+Built (2026-12-19; `branch.c`, `store.c`, `pager.c`):
 
-- **Format:** the meta root points to a branch tree (rowid 1 = list of
-  (name, parent, catalog root)) instead of the catalog root. A commit
-  rewrites the current branch's catalog, then the branch record, then the
-  meta: one extra small page per commit. CREATE/DROP BRANCH are commits
-  of the branch record only (CREATE reuses the source's catalog root:
-  nothing else is written, so 100 branches cost ~100 small pages).
-- **Freeing (the trap):** commit frees old pages eagerly (COW `pager_free`
-  in bt_apply, `bt_free` of dropped/rebuilt trees and of the old catalog).
-  A page shared with another branch must not be freed. Rule: while more
-  than one branch exists, skip these frees (pages leak until the next
-  sweep); a sweep = mark every page reachable from every branch's catalog
-  and table roots, the rest is free. Sweep at open (already done by
-  loading, extend it to all branches without loading rows: walk pages
-  only) and after DROP BRANCH. With one branch left, eager freeing is
-  safe again.
-- **Memory:** load only the session's branch at open; USE BRANCH loads the
-  target's tables on first use. Rows of a table whose tree root equals a
-  loaded snapshot's root are shared (look up `db->snaps` by root) instead
-  of read again. `Db.snaps` and `Db.cat_root` become per branch (swap them
-  in `branch_use` like the catalog); commit_done may only free snapshots
-  of the current branch.
+- **Format:** the meta root is the branch list tree: its record (rowid
+  1) = `ROOT_FORMAT` (2), count, then per branch (name, parent or NULL,
+  catalog root), main first. A file written before branches has main's
+  catalog tree as its root (first u32 of its record = `CATALOG_FORMAT`,
+  1) and still opens; the next commit writes the new form. A commit
+  writes the current branch's catalog tree, then a new branch list, then
+  the meta. CREATE / DROP BRANCH are commits of the branch list only:
+  CREATE reuses the source's committed catalog root, so nothing else is
+  written.
+- **Loading:** open loads every branch (`load_branches`: `branch_add` +
+  `branch_use`, then back to main). A table whose tree root an earlier
+  branch already loaded shares that snapshot's rows (`Snap.ncols` must
+  match), so rows shared on disk are shared in memory. Marking during the
+  load is the sweep at open: pages no branch reaches become free.
+- **Freeing:** with one branch commit frees eagerly as before. With 2+
+  branches a page may be shared, so `pager_keep_pages` makes `pager_free`
+  ignore committed pages except those the current branch wrote after its
+  last fork: the pager records owner (`Branch.id`) and a sequence number
+  for each page allocated in the session (`pager_set_owner`), and a
+  branch's `fork_seq` is the sequence when it was created or last
+  branched from. Everything else waits for the next sweep: at open, and
+  after DROP BRANCH (`store_sweep`: drop snapshots no table of any branch
+  (or the BEGIN state) uses, mark the branch list, every catalog tree and
+  every snapshot tree, free the rest). The branch list tree is only in
+  the meta, so it is always freed. Snapshots another branch's table still
+  has stay in `db->snaps` (`root_in_other_branch`).
 - **Crash safety:** unchanged: the meta is written last, and pages the
   last committed meta can reach (through any branch) are never written.
+- **Not done:** loading a branch only when it is first used (open time
+  with many changed branches); per-page reference counts (pages loaded
+  from the file are never freed eagerly while 2+ branches exist).
 
 ## Modules
 

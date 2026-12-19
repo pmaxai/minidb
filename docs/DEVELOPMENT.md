@@ -63,6 +63,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/probe_compound.py [--bin B] [--seed S] [--n N]` | random `UNION [ALL]` / `INTERSECT` / `EXCEPT` chains with `ORDER BY`, `LIMIT`/`OFFSET` and as scalar subqueries vs sqlite3, row order included |
 | `tools/probe_window.py [--bin B] [--seed S] [--n N]` | `row_number` / `rank` / `dense_rank` with PARTITION BY / ORDER BY (NULLS, DESC), in FROM subqueries and over GROUP BY vs sqlite3 |
 | `tools/probe_window_value.py [SEED]` | `lag` / `lead` / `first_value` / `last_value` / `nth_value` (odd offsets, wrong argument counts) over random rows vs sqlite3 (exit 1 on a difference) |
+| `tools/probe_branch_file.py [N] [BIN] [SEED]` | random tables, rows, `CREATE`/`USE`/`DROP BRANCH` and transactions run once in memory and once against a database file split into several sessions (restarted with `--branch`); every answer must be equal (exit 1 on a difference); run with `./minidb-check` after storage or branch changes |
 | `tools/probe_aggorder.py [--bin B] [--seed S] [--n N]` | aggregates with `ORDER BY` inside the call (`group_concat`, `string_agg`, `sum`, …, DISTINCT, GROUP BY) vs sqlite3 |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
@@ -118,7 +119,9 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
   `Db.catalog` (tables) or `Db.vindexes`; `branch.c` swaps both on `USE
   BRANCH` and copies them on `CREATE BRANCH` (`table_clone`,
   `vindex_map_copy`). New per-database state that should differ per
-  branch needs the same treatment there. Rows are immutable and shared
+  branch needs the same treatment there, and if it is stored, a place in
+  that branch's catalog record (store.c; each branch has its own
+  catalog tree, `Branch.cat_root`). Rows are immutable and shared
   (`Row.refs`): replace a row, never write into one.
 - **An access path:** one-table narrowing goes in `scan.c` `scan_narrow`
   (set `Scan.next/end` for a rowid span or `Scan.ix` positions), join

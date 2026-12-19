@@ -1,8 +1,10 @@
-/* Store: maps the in-memory catalog to the page file (docs/STORAGE.md).
- * The catalog is one record (rowid 1) of a catalog B+tree whose root is
- * the pager root; each table's rows live in their own B+tree keyed by
- * rowid. Opening loads every table into memory; a commit rewrites the
- * trees of tables marked dirty (Table.dirty) and the catalog record.
+/* Store: maps the in-memory catalogs to the page file (docs/STORAGE.md).
+ * The pager root is the branch list tree (name, parent, catalog root per
+ * branch); a branch's catalog is one record (rowid 1) of its catalog
+ * B+tree; each table's rows live in their own B+tree keyed by rowid.
+ * Opening loads every branch into memory; a commit rewrites the trees of
+ * the current branch's tables marked dirty (Table.dirty), its catalog
+ * record and the branch list.
  *
  * Ownership: the Db owns its Pager (db->pager, closed by store_close). */
 #ifndef MINIDB_STORE_H

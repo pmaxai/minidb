@@ -12,12 +12,12 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 numpy references; stage 8: window functions (ranking + value), fts5
 tables, MATCH, t('q'), bm25/rank, highlight, posting index; stage 9:
 codes, positions, hints, schema, --describe; stage 10: in-memory branches.)
-Benchmarks (quick, 2026-12-19 05:54 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
-vec_exact 0.026 s (5 q) | vec_index_query 0.079 s (30 q, recall 1.0,
-flat) | vec_filter50 0.026 s | vec_filter1 0.008 s | embed_query minilm
-4 ms | embed_docs minilm 4.7 s, potion 0.007 s | keyword 0.034 s | hybrid
-0.175 s | load_rows 0.143 s | pk_lookup 0.024 s | join3 0.013 s.
+Benchmarks (quick, 2026-12-19 07:00 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.10GHz, AVX-512; ±20% noise, compare only within one run):
+vec_exact 0.037 s (5 q) | vec_index_query 0.120 s (30 q, recall 1.0,
+flat) | vec_filter50 0.040 s | vec_filter1 0.013 s | embed_query minilm
+4 ms | embed_docs minilm 5.8 s, potion 0.013 s | keyword 0.044 s | hybrid
+0.270 s | load_rows 0.244 s | pk_lookup 0.035 s | join3 0.019 s.
 
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,

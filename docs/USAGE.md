@@ -19,8 +19,7 @@ All examples below were run against `./minidb` and show its real output.
   An unknown name prints `minidb: --branch NAME: no such branch: …` to
   standard error and exits with code 1.
 - `--describe PATH` prints one JSON line describing the database: the
-  current branch and the list of branches (for a file always `main`
-  for now), the models, and per table (by name) its
+  current branch and the list of branches, the models, and per table (by name) its
   row count, columns (`name`, `type`, `notnull`, `default` as SQL text,
   `pk`, and for generated columns `generated` with the expression and
   `model` when it calls `embed()`) and indexes (`name`, `columns`,
@@ -284,10 +283,33 @@ USE BRANCH trail;
 {"ok": false, "error": {"code": "no_such_branch", "message": "no such branch: trail", "line": 10, "column": 12, "hint": "did you mean 'trial'? branches: main, trial"}}
 ```
 
-**Not done yet:** branches are kept in memory only. On a database file
-`CREATE BRANCH` fails with `internal_error` ("branches are not stored in
-database files yet"); storing them in the file (copy-on-write pages, one
-catalog root per branch) is the next step.
+In a database file every branch is stored with its tables, rows and
+indexes; each statement on a branch is committed as on `main` (the
+stage 6 rules on durability apply to every branch). A later session
+starts on `main`, or on another branch with `--branch`:
+
+```
+$ printf "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);\nINSERT INTO notes(body) VALUES ('keep'), ('also keep');\nCREATE BRANCH trial;\nUSE BRANCH trial;\nDELETE FROM notes WHERE id = 2;\n" | ./minidb --json notes.db
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+$ printf "SELECT * FROM notes;\nSELECT * FROM minidb_branches;\n" | ./minidb --json --branch trial notes.db
+{"ok": true, "columns": ["id", "body"], "rows": [[1, "keep"]]}
+{"ok": true, "columns": ["name", "parent"], "rows": [["main", null], ["trial", "main"]]}
+$ printf "SELECT * FROM notes;\nDROP BRANCH trial;\n" | ./minidb --json notes.db
+{"ok": true, "columns": ["id", "body"], "rows": [[1, "keep"], [2, "also keep"]]}
+{"ok": true, "changes": 0}
+```
+
+Space: `CREATE BRANCH` writes only the list of branches (one page); the
+new branch shares every page of its source. A change on a branch writes
+new copies of the pages it touches, so it costs space in proportion to
+what changed (100 branches of a 50 MB file: the file did not grow; 2000
+single-row updates on a branch of a 0.5 MB file: +0.5 MB). The pages of a
+dropped branch are reused. Opening a file loads every branch; rows that
+branches share are loaded once.
 
 ## Keyword search (FTS5)
 
@@ -417,6 +439,5 @@ SELECT * FORM t;
 ## Planned (not done yet)
 
 A keyword top-k that skips hopeless rows (stage 8); window frames
-and aggregates as window functions; branches stored in database files
-(stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
+and aggregates as window functions; `EXPLAIN QUERY PLAN`;
 `IN (SELECT …)` lookups.
