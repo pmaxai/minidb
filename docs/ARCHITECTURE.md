@@ -15,14 +15,14 @@ when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 | `parser` / `parse_expr` / `parse_int.h` | statements (parser.c) and Pratt expression parser with SQLite precedence (parse_expr.c) → `ast.h`; depth limit → `too_complex` |
 | `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules; comparison affinity |
 | `functions` | scalar function table (name, arg counts, C function), incl. vector functions |
-| `aggregate` | count/sum/total/avg/min/max/group_concat state machines |
+| `aggregate` | count/sum/total/avg/min/max/group_concat/string_agg state machines; argument counts checked at bind; `f(x ORDER BY k)` keeps inputs + keys, sorts and feeds them in `agg_final` (DISTINCT first, in input order, as SQLite) |
 | `catalog` | in-memory tables (rows = one malloc block each), affinity rules, CAST |
 | `vector`, `distance` | JSON ↔ vector; area `distance` (scalar_f64, avx2_f64, avx2_f32b = default with AVX2, avx512_f32b) |
 | `textutil` | UTF-8 decode/length/offset, LIKE and GLOB matchers |
 | `exec` | owns `Db`; runs statements (CREATE/DROP TABLE, INSERT) and dispatches the rest; `exec_int.h` is the executor-internal header |
 | `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
-| `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); one-table narrowing (rowid / column index: =, IN lists, ranges); CTE materialization incl. WITH RECURSIVE |
-| `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → [windows] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY; window step `window_finish`: rows or groups kept, windows done last to first as stable sorts, values in `EvalCtx.win_vals`) |
+| `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, fts5 `t('q')` → `t MATCH 'q'` (`fts_table_call`), nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); one-table narrowing (rowid / column index: =, IN lists, ranges); CTE materialization incl. WITH RECURSIVE |
+| `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → [windows] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY; window step `window_finish`: rows or groups kept, windows done last to first as stable sorts, then per partition: ranking functions and lag/lead/first/last/nth_value over the default frame (`win_value`), values in `EvalCtx.win_vals`) |
 | `schema` | `minidb_schema` (CREATE texts rebuilt from the catalog) and `--describe` (`db_describe`) |
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |

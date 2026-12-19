@@ -41,7 +41,8 @@ Each later step should fit one run; check every step against Python's
   gets the fts words; until then refuse on files like branches did).
   `CREATE INDEX` on it and `ALTER TABLE … ADD COLUMN` → errors (as SQLite).
 - (c) `WHERE name MATCH 'query'` (also `name = 'query'` and the
-  table-valued form `name('query')` if cheap): the table name binds as a
+  table-valued form `name('query')`, done 2026-12-19 as a rewrite to
+  `name MATCH 'query'` in scan.c): the table name binds as a
   hidden column. Query grammar (fts5.html "Full-text Query Syntax"):
   barewords / `"phrases"` (`""` escapes), `+` joins phrase parts, `*`
   prefix, `^` first token of a column, `NEAR(p1 p2, N)`, column filters

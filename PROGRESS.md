@@ -1,26 +1,23 @@
 # Progress
-Updated: 2026-12-19 06:09 UTC
+Updated: 2026-12-19 06:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
 Experiment in progress: none
-Last run: unfinished: run in progress (05:48 UTC)
+Last run: finished
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
-numpy references; stage 8: window functions, fts5 tables, MATCH,
-bm25/rank, highlight, posting index; stage 9: codes,
-positions, hints, schema, --describe; stage 10: in-memory branches.)
-Benchmarks (quick, 2026-12-19 04:59 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.10GHz, AVX-512; noisy, compare only within one run):
-vec_exact 0.030 s (5 q; mostly first-query warm-up) | vec_index_query
-0.116 s (30 q, recall 1.0, flat) | vec_filter50 0.040 s | vec_filter1
-0.013 s | embed_query minilm 5 ms, potion <1 ms | embed_docs minilm
-5.4 s, potion 0.010 s (200 texts) | keyword 0.046 s | hybrid 0.224 s |
-open_query 0.020 s | open_embed 0.035 s | load_rows 0.195 s | pk_lookup
-0.019 s | index_lookup 0.043 s | range 0.033 s | join3 0.020 s |
-group_by 0.027 s | single_inserts 0.093 s.
+numpy references; stage 8: window functions (ranking + value), fts5
+tables, MATCH, t('q'), bm25/rank, highlight, posting index; stage 9:
+codes, positions, hints, schema, --describe; stage 10: in-memory branches.)
+Benchmarks (quick, 2026-12-19 05:54 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
+vec_exact 0.026 s (5 q) | vec_index_query 0.079 s (30 q, recall 1.0,
+flat) | vec_filter50 0.026 s | vec_filter1 0.008 s | embed_query minilm
+4 ms | embed_docs minilm 4.7 s, potion 0.007 s | keyword 0.034 s | hybrid
+0.175 s | load_rows 0.143 s | pk_lookup 0.024 s | join3 0.013 s.
 
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
@@ -51,13 +48,8 @@ beginning of a run.
 - UNION/INTERSECT/EXCEPT rows in ascending order of all columns, as
   SQLite's (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
 - Affinity as SQLite for FROM-subquery / CTE / VALUES result columns
-  (column refs keep theirs, CASTs theirs, other expressions none:
-  Column.no_aff, RowSink.aff) and scalar `(SELECT col …)` (eval.c);
-  tools/probe_autoindex.py was ~25% wrong on TEXT joins, now 0;
-  unittests/sql/subquery_affinity.sql, scalar_subquery_affinity.sql.
-  Scalar and `IN (SELECT …)` subqueries take the affinity of the first
-  result column as run (SELECT *, nested, rightmost compound core: SQLite
-  3.53 checked); unittests/sql/in_subquery_affinity.sql.
+  and scalar / `IN (SELECT …)` subqueries (Column.no_aff, RowSink.aff);
+  probe_autoindex.py ~25% wrong on TEXT joins, now 0.
 - Speed step: automatic index for joins on CTE/subquery temp tables
   (access.c auto_index_add, from 16 rows; only when the comparison
   converts no stored value): quick hybrid 0.72 → 0.23 s.

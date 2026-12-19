@@ -83,10 +83,15 @@ integer overflow to REAL, comparison and sort order).
   columns of a `WITH` table or `FROM (SELECT …)` compare with the
   affinity of their expression (a column keeps its column's, a `CAST`
   its type's, anything else has none), and so does a scalar subquery.
-- Window functions: `row_number()`, `rank()`, `dense_rank()` with `OVER
-  ([PARTITION BY …] [ORDER BY …])`, in the result columns and `ORDER BY`,
-  also over `GROUP BY` groups (aggregates inside `OVER`). Not yet: named
-  windows (`WINDOW w AS …`), frames, other window functions.
+- Window functions with `OVER ([PARTITION BY …] [ORDER BY …])`, in the
+  result columns and `ORDER BY`, also over `GROUP BY` groups (aggregates
+  inside `OVER` and in the arguments): `row_number()`, `rank()`,
+  `dense_rank()`, `percent_rank()`, `cume_dist()`, `ntile(n)`, `lag(x [,
+  offset [, default]])`, `lead(…)`, `first_value(x)`, `last_value(x)`,
+  `nth_value(x, n)`. The value functions use SQLite's default frame (from
+  the partition's first row to the current row's last peer). Not yet:
+  named windows (`WINDOW w AS …`), explicit frames (`ROWS`/`RANGE …`),
+  aggregates as window functions (`sum(x) OVER …`).
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
@@ -98,8 +103,10 @@ integer overflow to REAL, comparison and sort order).
   transaction is committed to the file before its line is printed.
 - Functions: `typeof abs coalesce ifnull nullif iif length lower upper
   substr substring trim ltrim rtrim replace instr round hex quote min max`,
-  aggregates `count sum total avg min max group_concat`, vector and model
-  functions below.
+  aggregates `count sum total avg min max group_concat string_agg` (with
+  `DISTINCT`, and `ORDER BY` inside the call as in SQLite 3.44+:
+  `group_concat(x, ', ' ORDER BY y DESC)`; argument counts are checked
+  before the statement runs), vector and model functions below.
 
 ```
 SELECT dept, count(*) AS n, avg(salary) AS avg_salary FROM emp GROUP BY dept HAVING n > 1;
@@ -118,6 +125,12 @@ SELECT name, dept, rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS r FRO
 {"ok": true, "columns": ["name", "dept", "r"], "rows": [["Ann", "eng", 1], ["Bo", "eng", 2], ["Di", "eng", 2], ["Cy", "ops", 1]]}
 SELECT dept, count(*) AS n, dense_rank() OVER (ORDER BY count(*) DESC) AS place FROM emp GROUP BY dept ORDER BY place;
 {"ok": true, "columns": ["dept", "n", "place"], "rows": [["eng", 3, 1], ["ops", 1, 2]]}
+SELECT name, salary, lag(salary) OVER (ORDER BY salary) AS prev, ntile(2) OVER (ORDER BY salary) AS half, cume_dist() OVER (ORDER BY salary) AS cd FROM emp ORDER BY salary, name;
+{"ok": true, "columns": ["name", "salary", "prev", "half", "cd"], "rows": [["Cy", 90, null, 1, 0.25], ["Bo", 100, 90, 1, 0.75], ["Di", 100, 100, 2, 0.75], ["Ann", 120, 100, 2, 1.0]]}
+SELECT name, first_value(name) OVER (PARTITION BY dept ORDER BY salary DESC) AS top FROM emp ORDER BY name;
+{"ok": true, "columns": ["name", "top"], "rows": [["Ann", "Ann"], ["Bo", "Ann"], ["Cy", "Cy"], ["Di", "Ann"]]}
+SELECT dept, group_concat(name, ', ' ORDER BY salary DESC, name) AS staff FROM emp GROUP BY dept;
+{"ok": true, "columns": ["dept", "staff"], "rows": [["eng", "Ann, Bo, Di"], ["ops", "Cy"]]}
 CREATE INDEX emp_dept ON emp (dept);
 SELECT type, name, table_name, sql FROM minidb_schema;
 {"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "emp", "emp", "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept TEXT, salary INTEGER)"], ["index", "emp_dept", "emp", "CREATE INDEX emp_dept ON emp (dept)"]]}
@@ -309,7 +322,10 @@ prefixes `parc*`, `^first`, `NEAR(a b, 5)`, column filters `col:`,
 neighbours without an operator are joined by AND, which binds tighter
 than `NOT`, then `AND`, then `OR`). `t = 'query'` is the same as
 `t MATCH 'query'`; the left side may be the table's name or alias, or
-one of its columns. A broken query is a `syntax_error` with what was
+one of its columns. As in SQLite, `FROM t('query')` is the same as `FROM t
+WHERE t MATCH 'query'` (in a `LEFT JOIN` the condition joins its `ON`):
+`SELECT rowid, title FROM notes('parc*') ORDER BY rank;` gives
+`{"ok": true, "columns": ["rowid", "title"], "rows": [[10, "Lost parcel"], [11, "Invoice"]]}`. A broken query is a `syntax_error` with what was
 expected; an unknown column filter is `no_such_column`, an unknown
 tokenizer `no_such_tokenizer` (each example run as the only line of its
 input, after the `notes` table exists):
@@ -398,6 +414,6 @@ SELECT * FORM t;
 ## Planned (not done yet)
 
 A keyword top-k that skips hopeless rows (stage 8); named
-windows and other window functions; branches stored in database files
+windows, frames and aggregates as window functions; branches stored in database files
 (stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
 `IN (SELECT …)` lookups.
