@@ -352,3 +352,27 @@ of them docs/progress).
   4. Exploration session: vector_index ivf (then hnsw), int8 BERT.
   5. Aggregate ORDER BY (`group_concat(x ORDER BY y)`); more sqlite3
      probes (window and GROUP BY probes: equal).
+
+## Reflection 10 (moved from PROGRESS.md 2026-12-19)
+2026-12-19 06:22 UTC, reflection 10 (11 commits after reflection 9).
+- Deep checks: full checking run 2432/2432; fuzzer 540 s: 15475 runs × 40
+  statements, 0 problem inputs.
+- Gains: SQL breadth checked by a sqlite3 probe per feature (aggregate
+  ORDER BY, string_agg, argument counts, t('q'), 8 window functions,
+  named windows: ~4000 random queries, 0 differences). Waste: two speed
+  steps without gains (keys-first top-k, -O3): timing noise (±20%) hides
+  changes under ~10%, and the flat scan is bound by bytes, not
+  instructions.
+- Recurring: none failing. Probes keep finding real gaps (sum(a, b) was
+  accepted silently): every new function gets a bind-time argument check.
+- Design vs speed goals: vector search is still a flat scan over row
+  blocks; quick numbers cannot show small wins. Next speed work must cut
+  bytes (contiguous f32/f16 block, IVF) and be measured with many queries
+  (200-query script, medians of 5), not the 30-query quick bench.
+- perf/results.csv: no drift (2.10 and 2.30 GHz machines alternate).
+- Plan for the next 10 iterations:
+  1. Branches in files (STORAGE.md plan), started at the start of a run.
+  2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
+  3. Exploration session (16:51): vector_index ivf, contiguous vector block.
+  4. Aggregates OVER (…) and explicit frames; `OVER (w ORDER BY …)`.
+  5. Stage 9: minidb_schema in creation order (needs a stored sequence).

@@ -335,7 +335,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     if (!bind_expr(d->where, &sl, err)) return false;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, &sl, d->where, del, &n)) return false;
+    if (!match_rows(&ctx, &sl, d->where, del, &n) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
     int64_t max_rowid = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
@@ -378,7 +378,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     eval_ctx_for(&ctx, db, &sl, err);
     bool *sel = arena_alloc(a, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, &sl, u->where, sel, &n)) return false;
+    if (!match_rows(&ctx, &sl, u->where, sel, &n) || !check_unrun(&ctx, u->where)) return false;
     /* New values for every matching row first (all read the old rows),
      * then new row blocks, then swap: a failure changes nothing. */
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
@@ -398,6 +398,9 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
             }
         }
         vals[j++] = nv;
+    }
+    for (int i = 0; i < u->n; i++) {
+        if (!check_unrun(&ctx, u->exprs[i])) return false;
     }
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
     j = 0;

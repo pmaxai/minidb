@@ -207,6 +207,8 @@ typedef struct Select {
     bool correlated;       /* refers to columns of an enclosing query */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
+    bool ran;              /* run (so bound) at least once in this statement, or
+                              checked by a dry run (select.c check_unrun) */
     bool cached;           /* uncorrelated subquery: result kept below */
     Value *cache;          /* first-column values */
     size_t ncache;

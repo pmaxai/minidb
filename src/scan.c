@@ -136,7 +136,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
         t = run_select(db, w, &sink, ctx->err, ctx->parent) ? ts.t : NULL;
     }
     c->busy = false;
-    c->table = t;
+    if (!db->dry) c->table = t; /* a dry run's empty result is not the CTE's */
     return t;
 }
 
@@ -355,6 +355,8 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
     sc->sl = sl;
     sc->items = items;
     sc->ctx = ctx;
+    const Db *db = ctx->db;
+    if (db && db->dry) sc->done = true; /* dry run: binding only, no rows */
     if (sl->n > 1) {
         sc->wide = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(sl->width + 1));
         sc->pos = arena_alloc(ctx->arena, sizeof(long) * (size_t)sl->n);
@@ -751,6 +753,7 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
 }
 
 void scan_narrow(Scan *sc, const Expr *where) {
+    if (sc->done) return;
     if (sc->sl->n > 1) access_plan_join(sc, where);
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;

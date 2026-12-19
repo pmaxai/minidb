@@ -1,0 +1,26 @@
+-- Subqueries that never run still report binding errors (as SQLite at prepare).
+CREATE TABLE a(id INTEGER PRIMARY KEY, x);
+CREATE TABLE b(id INTEGER PRIMARY KEY, y);
+SELECT * FROM a WHERE id IN (SELECT bad_col FROM b);
+SELECT (SELECT nosuch FROM b) FROM a;
+SELECT * FROM a WHERE EXISTS (SELECT 1 FROM nosuchtable);
+SELECT * FROM a WHERE x = (SELECT y, id FROM b);
+SELECT * FROM a WHERE x > (SELECT max(y) FROM b WHERE b.y = a.nosuch);
+SELECT * FROM a WHERE x > (SELECT max(y) FROM b WHERE b.y = a.x);
+UPDATE a SET x = (SELECT nosuch FROM b);
+DELETE FROM a WHERE x IN (SELECT nosuch FROM b);
+SELECT CASE WHEN 0 THEN (SELECT nosuch FROM b) END;
+SELECT 1 WHERE 1 AND EXISTS (SELECT 1 FROM nosuchtable);
+SELECT 1 WHERE 0 AND EXISTS (SELECT 1 FROM nosuchtable);
+SELECT id, (SELECT nosuch FROM b) FROM a LIMIT 0;
+INSERT INTO a VALUES (1, 2);
+SELECT (SELECT count(y) FROM b WHERE id IN (SELECT bad_n FROM b));
+SELECT (SELECT count(y) FROM b WHERE id IN (SELECT id FROM b WHERE y = a.x)) FROM a;
+VALUES (1), ((SELECT nosuch FROM b));
+SELECT * FROM (VALUES (1), (2)) LIMIT 1;
+WITH c AS (SELECT * FROM b) SELECT (SELECT count(*) FROM c WHERE c.y = a.x) FROM a WHERE x > 5;
+WITH c AS (SELECT id AS k FROM a) SELECT x, (SELECT count(*) FROM c WHERE k = a.id) FROM a;
+INSERT INTO a VALUES (5, 7);
+INSERT INTO b VALUES (5, 1);
+WITH c AS (SELECT id AS k FROM a) SELECT o.id, (SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM c WHERE k = b.id)) FROM a AS o ORDER BY o.id;
+SELECT o.id, (SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM (SELECT id AS k FROM a) WHERE k = b.id)) FROM a AS o ORDER BY o.id;

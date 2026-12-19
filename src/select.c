@@ -685,7 +685,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     sb_free(&key);
     hm_free(&index);
-    if (ok && s->ngroup == 0 && groups.len == 0) {
+    if (ok && s->ngroup == 0 && groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
@@ -781,7 +781,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     *vals = copy;
     *n = ls.vals.len;
     vec_free(&ls.vals);
-    if (!sub->correlated) {
+    if (!sub->correlated && !((Db *)ctx->db)->dry) {
         sub->cached = true;
         sub->cache = copy;
         sub->ncache = *n;
@@ -817,20 +817,26 @@ static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *
     if (!begun) return false;
     Value *row = arena_alloc(a, sizeof(Value) * (size_t)(n + 1));
     BindScope sc = {NULL, NULL, 0, outer, s};
+    bool more = !db->dry; /* a dry run only binds */
     for (int r = 0; r < s->nvalues; r++) {
         for (int i = 0; i < n; i++) {
-            if (!bind_scoped(s->values[r][i], &sc, err) || !eval_expr(&ctx, s->values[r][i], &row[i])) {
-                return false;
-            }
+            if (!bind_scoped(s->values[r][i], &sc, err)) return false;
+            if (more && !eval_expr(&ctx, s->values[r][i], &row[i])) return false;
         }
-        if (!sink->row(sink, row)) return false;
+        if (more) more = sink->row(sink, row); /* false: the sink stopped */
     }
-    return true;
+    for (int r = 0; r < s->nvalues; r++) {
+        for (int i = 0; i < n; i++) {
+            if (!check_unrun(&ctx, s->values[r][i])) return false;
+        }
+    }
+    return db->dry || more;
 }
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    s->ran = true;
     if (!s->nctes) return run_query(db, s, sink, err, outer);
     size_t depth = db->ctes.len;
     for (int i = 0; i < s->nctes; i++) vec_push(&db->ctes, &s->ctes[i]);
@@ -884,7 +890,77 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
     return true;
 }
 
+/* ---- subqueries that never ran ---- */
+
+static bool is_false_literal(const Expr *e) {
+    return e && e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i == 0;
+}
+
+/* SQLite binds every subquery when the statement is prepared, so an
+ * unknown name in one is an error even if no row ever needs its value.
+ * Here subqueries bind when they first run; the ones that did not run are
+ * run dry afterwards (Db.dry: no rows, nothing cached) to bind them. */
+bool check_unrun(EvalCtx *ctx, Expr *e) {
+    if (!e) return true;
+    /* SQLite's parser folds `x AND 0` (integer 0 or FALSE) to 0 before
+     * binding, so names below it are never checked */
+    if (e->kind == EX_BINARY && e->op == OP_AND && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
+    if (e->sub && !e->sub->ran) {
+        Db *db = ctx->db;
+        ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS, .off = e->off};
+        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL};
+        db->dry++;
+        bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
+        db->dry--;
+        vec_free(&ls.vals);
+        if (!ok && ctx->err->set) return false;
+    }
+    if (!check_unrun(ctx, e->a) || !check_unrun(ctx, e->b) || !check_unrun(ctx, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!check_unrun(ctx, e->args[i])) return false;
+    }
+    for (int i = 0; i < e->nagg_order; i++) {
+        if (!check_unrun(ctx, e->agg_order[i].e)) return false;
+    }
+    if (e->win) {
+        for (int i = 0; i < e->win->npart; i++) {
+            if (!check_unrun(ctx, e->win->part[i])) return false;
+        }
+        for (int i = 0; i < e->win->norder; i++) {
+            if (!check_unrun(ctx, e->win->order[i].e)) return false;
+        }
+    }
+    return true;
+}
+
+/* check_unrun over every expression of one query (ctx: its context). */
+static bool check_unrun_select(EvalCtx *ctx, Select *s) {
+    for (int i = 0; i < s->ncols; i++) {
+        if (s->cols[i].e->kind != EX_STAR && !check_unrun(ctx, s->cols[i].e)) return false;
+    }
+    if (!check_unrun(ctx, s->where) || !check_unrun(ctx, s->having)) return false;
+    for (int i = 0; i < s->ngroup; i++) {
+        if (!check_unrun(ctx, s->group[i])) return false;
+    }
+    for (int i = 0; i < s->norder; i++) {
+        if (!check_unrun(ctx, s->order[i].e)) return false;
+    }
+    for (int i = 0; i < s->nfrom; i++) {
+        if (!check_unrun(ctx, s->from[i].on)) return false;
+    }
+    return true;
+}
+
+static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
+
 static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
+    bool ok = select_on_rows(db, s, sl, sink, ctxp);
+    if (!ok && ctxp->err->set) return false;
+    /* also when the sink stopped early (false without an error) */
+    return check_unrun_select(ctxp, s) && ok;
+}
+
+static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
     DbError *err = ctx.err;

@@ -29,6 +29,9 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
+    int dry;            /* > 0: dry run of a subquery that never ran, to report
+                           its binding errors as SQLite does at prepare: scans
+                           yield no rows, nothing is cached (select.c) */
     /* open transaction (txn.c): the catalog and vector indexes as of BEGIN */
     bool in_txn;
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
@@ -277,6 +280,10 @@ struct RowSink {
 
 /* outer: the enclosing query's context for subqueries, else NULL. */
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
+/* Dry-runs every subquery in e (and below) that has not run in this
+ * statement, so that its errors (unknown names, column counts) are
+ * reported even when no row ever needed it. ctx: the query e belongs to. */
+bool check_unrun(EvalCtx *ctx, Expr *e);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);

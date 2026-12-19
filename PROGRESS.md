@@ -27,6 +27,14 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
 (11 commits since reflection 10 at 398e11b; the fuzzer now also runs files): do it first in the next run.
 
 ## Done (latest 10, newest first)
+- Subqueries that never run (empty tables, LIMIT 0, CASE not taken,
+  UPDATE/DELETE matching nothing, sink stopped early) report their
+  binding errors as SQLite does at prepare: after a query runs,
+  check_unrun (select.c) dry-runs each subquery not yet run (Db.dry:
+  scans yield no rows, no implicit aggregate row, CTE results and
+  subquery caches not kept); `x AND 0` skipped (SQLite folds it).
+  tools/probe_unrun.py: 4800 random statements equal to sqlite3 (was ~4%
+  wrong); unittests/sql/subquery_unrun.sql.
 - Two MATCH terms on one fts5 table (`t MATCH 'a' AND t MATCH 'b'`):
   bm25/rank/highlight use their AND, as SQLite (FtsMatchCache.and_prev,
   fts_match.c aux_query); 240 random queries equal to sqlite3;
@@ -74,71 +82,63 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
   test still runs); bm25 statistics from the postings. `scan` kept.
   Quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s. fts_matchdiff
   identical to scan; unittests/sql/fts_index.sql.
-- Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
-  (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
-  scores/texts (fts_match.c). fts_matchdiff --bm25: 3000 queries × 3
-  tokenizer specs, 4 differ (NOT quirks, docs/FTS.md). Speed step:
-  unicode61 ASCII fast path, keyword 1.50 → 1.08 s.
 ## Next (at most 10)
-00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
-   SQLite's (minidb keeps the first). FROM-subquery columns of a compound
-   have no affinity here (newer SQLite combines the arms' affinities).
-0. Branches in files: every branch is loaded at open (memory = one copy
-   of the rows + a pointer array per branch table); lazy loading on first
-   USE would cut open time with many changed branches. The branch list
-   is rewritten (one page) at every commit.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    `col MATCH 'x' AND t MATCH 'y'` (different column filters) still
-   scores only the last MATCH; planner recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w
-   ORDER BY …)` and explicit frames (ROWS/RANGE …) are not supported.
+   scores only the last MATCH; aggregates OVER (…), `OVER (w ORDER BY …)`
+   and explicit frames (ROWS/RANGE …) are not supported (not in SPEC).
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
 3. Lookups: IN (SELECT …) lookups; IN lists in join levels (access.c).
-   INSERT OR REPLACE and explicit smaller
-   rowids leave rows out of rowid order, so scans (group_concat without
-   ORDER BY) differ from SQLite. UPDATE … SET id = id + 1000 WHERE a > 0
-   (index on a): SQLite updates in index order and can hit a UNIQUE
-   error midway; minidb checks rows in table order and succeeds.
+   INSERT OR REPLACE and explicit smaller rowids leave rows out of rowid
+   order, so scans (group_concat without ORDER BY) differ from SQLite.
+   UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
+   in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
    automatic indexes now); ORDER BY/LIMIT through an index.
 5. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
    creation order; UNIQUE constraints are not listed as indexes; no test
-   script for --describe yet.
+   script for --describe yet. `x AND 0`: SQLite skips names below it at
+   prepare; minidb runs the left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
    matched as specials; no canonical reordering after NFD; model2vec's
    median-length text cut is unverified for very long texts.
-8. Stage 5 leftovers: partial (WHERE) and expression indexes.
-9. Errors in subqueries that never run (e.g. `… WHERE id IN (SELECT
-   bad_col FROM b)` over an empty table) are not reported: subqueries
-   bind when first run. RETURNING, UPDATE … FROM (not in SPEC).
+8. Stage 5 leftovers: partial (WHERE) and expression indexes. RETURNING,
+   UPDATE … FROM (not in SPEC).
+9. Compounds: which of two equal values (1 vs 1.0) a UNION keeps is not
+   always SQLite's; FROM-subquery columns of a compound have no affinity.
+10. Branches in files: every branch is loaded at open; lazy loading on
+   first USE would cut open time with many changed branches.
 
 ## Parked (tried 3 times)
 
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 06:22 UTC, reflection 10 (11 commits after reflection 9).
-- Deep checks: full checking run 2432/2432; fuzzer 540 s: 15475 runs × 40
-  statements, 0 problem inputs.
-- Gains: SQL breadth checked by a sqlite3 probe per feature (aggregate
-  ORDER BY, string_agg, argument counts, t('q'), 8 window functions,
-  named windows: ~4000 random queries, 0 differences). Waste: two speed
-  steps without gains (keys-first top-k, -O3): timing noise (±20%) hides
-  changes under ~10%, and the flat scan is bound by bytes, not
-  instructions.
-- Recurring: none failing. Probes keep finding real gaps (sum(a, b) was
-  accepted silently): every new function gets a bind-time argument check.
+2026-12-19 10:58 UTC, reflection 11 (11 commits after reflection 10).
+- Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40 statements, 0 problem inputs.
+- Gains: stage 10 finished (branches in files; eager page freeing: 2000
+  commits on a branch 25.1 → 1.0 MB); two-MATCH bm25 as SQLite. The
+  sqlite3 probe written in this reflection (probe_unrun.py) found that
+  subqueries that never ran skipped their binding errors (~4% of random
+  statements): fixed. Waste: the Expr-layout speed step (noise only).
+- Recurring: none failing. Design gap behind the last find: binding is
+  lazy (first run) instead of a prepare pass; the dry run patches it. A
+  real prepare/plan pass would also be where IVF and top-k get chosen.
 - Design vs speed goals: vector search is still a flat scan over row
-  blocks; quick numbers cannot show small wins. Next speed work must cut
-  bytes (contiguous f32/f16 block, IVF) and be measured with many queries
-  (200-query script, medians of 5), not the 30-query quick bench.
-- perf/results.csv: no drift (2.10 and 2.30 GHz machines alternate).
+  blocks (full bench: 200k × 384 f32 = 300 MB per query); hybrid's
+  vector half is the same scan. Keyword top-k still scores every hit.
+- perf/results.csv: no drift on either machine (2.30 GHz: vec_exact
+  0.026–0.049 s, load_rows 0.143–0.155 s; 2.10 GHz similar).
+- Most informative idea next: IVF + contiguous vector block (explore).
 - Plan for the next 10 iterations:
-  1. Branches in files (STORAGE.md plan), started at the start of a run.
-  2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
-  3. Exploration session (16:51): vector_index ivf, contiguous vector block.
-  4. Aggregates OVER (…) and explicit frames; `OVER (w ORDER BY …)`.
-  5. Stage 9: minidb_schema in creation order (needs a stored sequence).
+  1. Keyword top-k (block-max over postings) for ORDER BY rank LIMIT k.
+  2. Exploration from 16:51: vector_index ivf, contiguous f32 block,
+     f16/int8 scan + exact re-rank; measure with 200-query scripts.
+  3. Stage 9/10 probes: error positions and hints inside subqueries,
+     CTEs and triggers of errors in branches (USE in a transaction …).
+  4. --describe test script; minidb_schema in creation order.
+  5. Hash join for unindexed inner levels; IN (SELECT …) lookups.
