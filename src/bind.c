@@ -267,6 +267,7 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
     e->fts->off = e->b->off;
     e->fts->only_col = col;
     e->konst = false;
+    if (s->match && s->match != e->fts && s->match->t == s->t) e->fts->and_prev = s->match;
     s->match = e->fts; /* for bm25(t) and rank (Source.match) */
     return bind_scoped(e->b, sc, err);
 }

@@ -95,6 +95,11 @@ struct Expr {
         uint32_t off;          /* error position */
         int only_col;          /* col MATCH q: that column only; -1 = all */
         struct FqNode *q;      /* parsed query (statement arena) for qtext */
+        /* an earlier MATCH on the same table in this query: SQLite ANDs
+         * them, so bm25/rank/highlight use comb = AND(its query, q) */
+        struct FtsMatchCache *and_prev;
+        struct FqNode *comb;
+        const struct FqNode *comb_l, *comb_r;
         const char *qtext;
         uint32_t qlen;
         /* per-row token scratch, grown geometrically in the statement

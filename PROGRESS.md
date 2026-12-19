@@ -26,6 +26,10 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan.
 Branches in files are done (2026-12-19 07:03).
 
 ## Done (latest 10, newest first)
+- Two MATCH terms on one fts5 table (`t MATCH 'a' AND t MATCH 'b'`):
+  bm25/rank/highlight use their AND, as SQLite (FtsMatchCache.and_prev,
+  fts_match.c aux_query); 240 random queries equal to sqlite3;
+  unittests/sql/fts_two_match.sql.
 - Stage 10 branches in database files (store.c, branch.c, pager.c): the
   meta root is a branch list tree (name, parent, catalog root); open loads
   every branch (rows of a tree shared by root; old single-catalog files
@@ -74,9 +78,6 @@ Branches in files are done (2026-12-19 07:03).
   scores/texts (fts_match.c). fts_matchdiff --bm25: 3000 queries × 3
   tokenizer specs, 4 differ (NOT quirks, docs/FTS.md). Speed step:
   unicode61 ASCII fast path, keyword 1.50 → 1.08 s.
-- Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(…)` (fts.c,
-  stored in files as the CREATE text); `WHERE t MATCH 'q'` with the full
-  query syntax (fts_query.c, fts_match.c); tools/fts_matchdiff.py.
 ## Next (at most 10)
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
@@ -86,11 +87,8 @@ Branches in files are done (2026-12-19 07:03).
    USE would cut open time with many changed branches. The branch list
    is rewritten (one page) at every commit.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
-   two MATCH terms on one table (`WHERE t MATCH 'lost' AND t MATCH
-   'parcel'`): SQLite ANDs them into one query for bm25/rank/highlight
-   (bm25 -2e-06 per row, highlight marks both words); minidb scores only
-   the last bound MATCH (Source.match; bind.c bind_match) — chain them; planner
-   recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w
+   `col MATCH 'x' AND t MATCH 'y'` (different column filters) still
+   scores only the last MATCH; planner recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w
    ORDER BY …)` and explicit frames (ROWS/RANGE …) are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper

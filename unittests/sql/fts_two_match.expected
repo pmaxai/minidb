@@ -1,0 +1,6 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["rowid", "round(bm25(t), 6)"], "rows": [[1, -2.0e-06], [3, -2.0e-06], [5, -2.0e-06]]}
+{"ok": true, "columns": ["rowid", "round(bm25(t), 6)"], "rows": [[1, -2.0e-06], [3, -2.0e-06], [5, -2.0e-06]]}
+{"ok": true, "columns": ["rowid"], "rows": [[5], [3], [1]]}
+{"ok": true, "columns": ["rowid", "highlight(t, 0, '[', ']')"], "rows": [[3, "[lost] [box] parcel parcel"]]}

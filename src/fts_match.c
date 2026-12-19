@@ -592,12 +592,43 @@ static bool highlight_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value
     return true;
 }
 
+/* The query of fc's MATCH ANDed with those of earlier MATCHes on the
+ * same table (as SQLite combines them), or fc->q alone. */
+static FqNode *aux_query(EvalCtx *ctx, FtsMatchCache *fc) {
+    if (!fc->q || !fc->and_prev || fc->and_prev->only_col != fc->only_col) return fc->q;
+    FqNode *l = aux_query(ctx, fc->and_prev);
+    if (!l) return fc->q;
+    if (!fc->comb || fc->comb_l != l || fc->comb_r != fc->q) {
+        FqNode *n = arena_alloc(ctx->arena, sizeof *n);
+        memset(n, 0, sizeof *n);
+        n->kind = FQ_AND;
+        n->l = l;
+        n->r = fc->q;
+        n->near = -1;
+        fc->comb = n;
+        fc->comb_l = l;
+        fc->comb_r = fc->q;
+    }
+    return fc->comb;
+}
+
+static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out);
+
 bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
     const char *fname = e->fts_fn == FTS_FN_RANK ? "rank" : e->name;
     if (!ctx->row || !e->fts_slot) {
         return db_error(ctx->err, "syntax_error", e->off, "unable to use function %s in the requested context", fname);
     }
     FtsMatchCache *fc = *e->fts_slot;
+    if (!fc || !fc->and_prev) return aux_eval(ctx, e, fc, out);
+    FqNode *own = fc->q;
+    fc->q = aux_query(ctx, fc);
+    bool ok = aux_eval(ctx, e, fc, out);
+    fc->q = own;
+    return ok;
+}
+
+static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out) {
     if (e->fts_fn == FTS_FN_HIGHLIGHT) return highlight_eval(ctx, e, fc, out);
     if (!fc || !fc->q) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
         *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
