@@ -45,6 +45,25 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Tried 2026-12-19 21:30–21:55 (no gain, not kept): a 16×64 table of the
+  bm25 quotient for small counts and row lengths (NOT 278–326 vs 289–352
+  µs: the division is not the cost); the int8 candidate loop with the VNNI
+  kernel inlined (far queries 9103 vs 8990 µs, 5 alternations); prefetch
+  distance 0 or 32 instead of 8 rows in the int8 scan (8.5–11.8 vs
+  7.1–8.9 ms per hybrid vector query: 8 stays).
+- Kept the same evening: WordPiece ASCII table (per byte, what the full
+  normalizer/pre-tokenizer does, computed once with the same functions;
+  2000 potion texts 43 → 34 ms), potion rows summed with AVX2 into the
+  double accumulators (same order, bit-identical; 34 → 25 ms; full
+  embed_docs_potion 0.072–0.087 → 0.042–0.046 s), JSON integers without
+  strtod (tokenizer.json 3.9–5.4 → 2.8–3.5 ms of the ~21 ms first
+  embed()), keyword ORs/ANDs over words scored from the posting counts
+  (OR 132–221 → 77–107 µs).
+- First embed() after start (~21 ms here): tokenizer.json parse ~3 ms +
+  vocab hash ~1 ms, weights paged in and packed to bf16 tiles ~10 ms
+  (page faults on the 88 MB mapping; MAP_POPULATE no gain), forward ~2
+  ms. A binary vocab cache or packing only the layers in use first would
+  be next.
 - GROUP BY (2026-12-19): one integer group term now uses an int64 open-
   addressing map (1M-row group_by 81 → 60 ms per query); the rest is the
   tree-walking evaluator (grp % m, agg args per row): batch evaluation or
