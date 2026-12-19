@@ -7,6 +7,8 @@
 #include "parser.h"
 #include "reader.h"
 #include "store.h"
+#include "methods.h"
+#include "vcache.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -414,6 +416,19 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     return true;
 }
 
+/* A bulk load (16384+ rows, or an eighth of a table that big) also
+ * codes the int8 copy of its vector columns (vector_scan sq8, cosine)
+ * right away, as part of storing the vectors: exact searches then start
+ * from it instead of the first one coding every row (vcache.h). */
+static void bulk_code(Table *t, size_t added) {
+    size_t n = t->rows.len;
+    if (n < 16384 || (added < 16384 && added * 8 < n)) return;
+    if (strcmp(default_method("vector_scan"), "sq8") != 0) return;
+    for (int c = 0; c < t->ncols; c++) {
+        if (t->cols[c].vec_dims > 0) vcache_get(t, c, false);
+    }
+}
+
 static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
@@ -457,6 +472,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         b.off = st->off;
         ok = insert_store(db, &b, out, err);
     }
+    if (ok) bulk_code(t, b.rows.len);
     vec_free(&b.rows);
     return ok;
 }
