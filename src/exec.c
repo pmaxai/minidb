@@ -480,6 +480,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         if (ok && !db->in_txn && !store_commit(db, &err)) ok = false;
     }
     if (err.set) {
+        db_error_default_hint(&err);
         out_discard(out);
         int l, c;
         size_t off = err.off <= len ? err.off : len;

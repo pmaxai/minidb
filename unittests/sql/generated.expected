@@ -1,7 +1,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 1}
-{"ok": false, "error": {"code": "syntax_error", "message": "table t has 3 columns but 4 values were supplied", "line": 8, "column": 1, "hint": ""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table t has 3 columns but 4 values were supplied", "line": 8, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": false, "error": {"code": "generated_column", "message": "cannot write to generated column \"c\"", "line": 9, "column": 19, "hint": "t.c is computed from (a * 2); write the columns it is computed from instead"}}
 {"ok": true, "columns": ["id", "a", "b", "c", "d"], "rows": [[1, 1, "x", 2, "X2"], [2, 2, "y", 4, "Y4"], [3, 3, "z", 6, "Z6"]]}
 {"ok": true, "changes": 1}
@@ -11,16 +11,16 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["x", "y", "z"], "rows": [[1, 2, 20], [null, null, null]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "generated column y cannot have a default value", "line": 18, "column": 24, "hint": ""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated column y cannot have a default value", "line": 18, "column": 24, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 22, "column": 29, "hint": ""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 22, "column": 29, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[1, 2, "p", 10], [5, 6, "q", 50]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["z", "b", "c", "d"], "rows": [[1, 2, "p", 10], [5, 6, "q", 50], [7, 8, "r", 70]]}
-{"ok": false, "error": {"code": "constraint_error", "message": "error in table t2 after drop column: no such column: z", "line": 27, "column": 28, "hint": ""}}
+{"ok": false, "error": {"code": "constraint_error", "message": "error in table t2 after drop column: no such column: z", "line": 27, "column": 28, "hint": "the change would break the table's constraints or indexes"}}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["z", "b", "d"], "rows": [[1, 2, 10], [5, 6, 50], [7, 8, 70]]}
 {"ok": true, "changes": 0}

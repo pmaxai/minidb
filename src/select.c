@@ -512,8 +512,10 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         }
         if (has_aggregate(s->group[i])) {
             vec_free(&calls);
-            return db_error(err, "misuse_of_aggregate", s->group[i]->off,
-                            "aggregate functions are not allowed in the GROUP BY clause");
+            db_error(err, "misuse_of_aggregate", s->group[i]->off,
+                     "aggregate functions are not allowed in the GROUP BY clause");
+            db_error_hint(err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
+            return false;
         }
     }
     if (!bind_scoped(s->having, &scope, err)) {

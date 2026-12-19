@@ -26,6 +26,33 @@ void db_error_hint(DbError *e, const char *fmt, ...) {
     va_end(ap);
 }
 
+/* SPEC stage 9: every error has a hint. Errors whose code path gave none
+ * get a short generic one for their code. */
+void db_error_default_hint(DbError *e) {
+    if (!e->set || e->hint[0]) return;
+    static const struct {
+        const char *code, *hint;
+    } hints[] = {
+        {"syntax_error", "check the statement at this position against the SQL syntax"},
+        {"no_such_function", "no function with a similar name exists; check the name"},
+        {"no_such_table", "create the table first, or check its name"},
+        {"no_such_column", "check the column name and the tables in FROM"},
+        {"table_exists", "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"},
+        {"index_exists", "use CREATE INDEX IF NOT EXISTS, or DROP INDEX first"},
+        {"constraint_error", "the change would break the table's constraints or indexes"},
+        {"duplicate_column", "column names must be unique within a table"},
+        {"misuse_of_aggregate", "aggregates are allowed in the SELECT list, HAVING and ORDER BY"},
+        {"transaction_error", "BEGIN starts a transaction, COMMIT or ROLLBACK ends it"},
+    };
+    for (size_t i = 0; i < sizeof hints / sizeof *hints; i++) {
+        if (e->code && strcmp(e->code, hints[i].code) == 0) {
+            db_error_hint(e, "%s", hints[i].hint);
+            return;
+        }
+    }
+    db_error_hint(e, "see the message; error codes are listed in docs/USAGE.md");
+}
+
 void name_hint_init(NameHint *h, const char *want) {
     memset(h, 0, sizeof *h);
     h->want = want;

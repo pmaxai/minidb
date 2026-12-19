@@ -24,6 +24,8 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
 
 ## Done (latest 10, newest first)
+- Stage 9: every error has a hint (db_error_default_hint: generic hint
+  per code when the code path gave none; misuse_of_aggregate hints).
 - Stage 9: `SELECT * FORM t` / `SELECT a FORM t` → syntax_error at FORM,
   hint "expected FROM, found 'FORM'" (SPEC example); `SELECT FROM t` is
   a syntax error. unittests/sql/form_typo.sql; difftest 3600 equal.
@@ -57,8 +59,6 @@ none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
   text per thread (bert_embed_many; cons_embed_prefetch → embed_prefetch,
   cache cleared at statement end). quick embed_docs_minilm medians 7.15
   → 6.60 s. unittests/sql/embed_batch.sql.
-- t.x with t twice in FROM (no aliases) → ambiguous_column, unless USING
-  merged x (fuzzer find). unittests/sql/ambiguous_self_join.sql.
 
 ## Next (at most 10)
 0. Stage 10 branches (not started): CREATE BRANCH [FROM], USE BRANCH,

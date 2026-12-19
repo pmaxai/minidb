@@ -350,8 +350,9 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         }
         if (e->agg) {
             if (!ctx->agg_vals) {
-                return db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()",
-                                e->name);
+                db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()", e->name);
+                db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
+                return false;
             }
             *out = ctx->agg_vals[e->agg - 1];
             return true;

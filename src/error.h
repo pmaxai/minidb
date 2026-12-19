@@ -36,6 +36,8 @@ void name_hint_set(NameHint *h, DbError *err, const char *what);
 /* Sets the error unless one is already set. Returns false (for chaining). */
 bool db_error(DbError *e, const char *code, uint32_t off, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
+/* Gives an error without a hint the generic hint of its code. */
+void db_error_default_hint(DbError *e);
 void db_error_hint(DbError *e, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 
