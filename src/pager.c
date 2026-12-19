@@ -40,7 +40,14 @@ struct Pager {
      * through here, so a cached page is always the file's content. */
     PageNo *cache_no;      /* page in each slot, 0 = empty */
     uint8_t *cache;        /* CACHE_SLOTS pages */
+    /* read-ahead while loading (every page is read once, mostly in file
+     * order): pages [ra_first, ra_first + ra_n) of the file */
+    uint8_t *ra;
+    PageNo ra_first;
+    uint32_t ra_n;
 };
+
+enum { RA_PAGES = 64 };
 
 enum { CACHE_SLOTS = 512 };
 
@@ -188,6 +195,7 @@ void pager_close(Pager *p) {
     free(p->birth);
     free(p->cache_no);
     free(p->cache);
+    free(p->ra);
     free(p);
 }
 
@@ -202,8 +210,25 @@ bool pager_read(Pager *p, PageNo n, uint8_t *buf) {
         memcpy(buf, p->cache + s * PAGE_SIZE, PAGE_SIZE);
         return true;
     }
+    if (p->used) { /* loading or sweeping: read ahead, do not cache */
+        if (!p->ra || n < p->ra_first || n >= p->ra_first + p->ra_n) {
+            if (!p->ra) p->ra = xmalloc((size_t)RA_PAGES * PAGE_SIZE);
+            uint32_t want = p->next_count - n < RA_PAGES ? p->next_count - n : RA_PAGES;
+            ssize_t got;
+            do got = pread(p->fd, p->ra, (size_t)want * PAGE_SIZE, (off_t)n * PAGE_SIZE);
+            while (got < 0 && errno == EINTR);
+            if (got < PAGE_SIZE) {
+                p->ra_n = 0;
+                return full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE);
+            }
+            p->ra_first = n;
+            p->ra_n = (uint32_t)(got / PAGE_SIZE);
+        }
+        memcpy(buf, p->ra + (size_t)(n - p->ra_first) * PAGE_SIZE, PAGE_SIZE);
+        return true;
+    }
     if (!full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
-    if (!p->used) cache_put(p, n, buf); /* not while loading or sweeping: every page is read once then */
+    cache_put(p, n, buf);
     return true;
 }
 
@@ -212,6 +237,7 @@ void pager_mark_used(Pager *p, PageNo n) {
 }
 
 void pager_sweep_begin(Pager *p) {
+    p->ra_n = 0;
     free(p->used);
     p->used = xcalloc(p->page_count + 1, 1);
     p->used[0] = p->used[1] = 1;
@@ -246,6 +272,9 @@ void pager_load_done(Pager *p) {
     }
     free(p->used);
     p->used = NULL;
+    free(p->ra); /* commits may rewrite pages from now on */
+    p->ra = NULL;
+    p->ra_n = 0;
 }
 
 PageNo pager_alloc(Pager *p) {
@@ -282,6 +311,7 @@ bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
     size_t s = n % CACHE_SLOTS;
     if (p->cache && p->cache_no[s] == n) p->cache_no[s] = 0; /* unknown until the write succeeds */
+    if (n >= p->ra_first && n < p->ra_first + p->ra_n) p->ra_n = 0;
     if (!full_pwrite(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
     cache_put(p, n, buf);
     return true;

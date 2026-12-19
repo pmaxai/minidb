@@ -82,14 +82,24 @@ uint8_t dec_u8(Dec *d) {
 uint32_t dec_u32(Dec *d) {
     const uint8_t *p = take(d, 4);
     uint32_t v = 0;
-    if (p) for (int i = 0; i < 4; i++) v |= (uint32_t)p[i] << (8 * i);
+    if (!p) return 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(&v, p, 4); /* the format is little-endian: one load */
+#else
+    for (int i = 0; i < 4; i++) v |= (uint32_t)p[i] << (8 * i);
+#endif
     return v;
 }
 
 int64_t dec_i64(Dec *d) {
     const uint8_t *p = take(d, 8);
     uint64_t v = 0;
-    if (p) for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
+    if (!p) return 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(&v, p, 8);
+#else
+    for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
+#endif
     return (int64_t)v;
 }
 

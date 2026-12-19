@@ -11,6 +11,18 @@
 #include "output.h"
 #include "reader.h"
 
+/* The checking build (sanitizers) frees everything before exiting. */
+#if defined(__SANITIZE_ADDRESS__)
+#define FREE_AT_EXIT 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FREE_AT_EXIT 1
+#endif
+#endif
+#ifndef FREE_AT_EXIT
+#define FREE_AT_EXIT 0
+#endif
+
 static int usage(void) {
     fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n       minidb --describe PATH\n");
     return 2;
@@ -72,6 +84,15 @@ int main(int argc, char **argv) {
     }
     reader_free(&rd);
     out_free(&out);
+#if FREE_AT_EXIT
     db_close(db);
+#else
+    /* Every statement is committed (or, in an unfinished transaction,
+     * dropped) and every line flushed already: freeing each row of a big
+     * database only delays the exit. The checking build frees everything
+     * so that its leak report stays meaningful. */
+    (void)db;
+    fflush(stdout);
+#endif
     return 0;
 }
