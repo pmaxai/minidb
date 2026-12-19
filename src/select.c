@@ -360,6 +360,7 @@ void scan_covering(Scan *sc, const Select *s) {
     sc->cover_ix = pos;
     sc->cover_n = np;
     sc->cover_src = src;
+    sc->order_col = col; /* (for EXPLAIN) */
     sc->covering = true;
 }
 

@@ -660,7 +660,11 @@ void access_plan_note(Scan *sc) {
         const Source *src = &sl->src[k];
         const LevelPath *p = sc->paths ? &sc->paths[k] : NULL;
         const char *outer = sc->items[k].join == JOIN_LEFT ? "LEFT-JOIN " : "";
-        if (!p || p->kind == LP_SCAN) {
+        if (k == sc->cover_src) {
+            char ix[160];
+            colidx_describe(src->t, sc->order_col, ix, sizeof ix);
+            plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
+        } else if (!p || p->kind == LP_SCAN) {
             plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
         } else if (p->kind == LP_ROWID) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
