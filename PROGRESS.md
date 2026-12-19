@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 07:12 UTC
+Updated: 2026-12-19 07:16 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -23,7 +23,8 @@ flat) | vec_filter50 0.040 s | vec_filter1 0.013 s | embed_query minilm
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
 MATCH, bm25/rank, highlight, posting index). Next: top-k (block-max)
 for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan.
-Branches in files are done (2026-12-19 07:03).
+Branches in files are done (2026-12-19 07:03). Next reflection is due
+(11 commits since reflection 10 at 398e11b; the fuzzer now also runs files): do it first in the next run.
 
 ## Done (latest 10, newest first)
 - Two MATCH terms on one fts5 table (`t MATCH 'a' AND t MATCH 'b'`):
