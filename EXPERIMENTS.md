@@ -47,10 +47,16 @@ Status is one of: default, kept, dropped, in progress.
 ## Ideas
 - Range aggregates (2026-12-19): `count(*), sum(grp) WHERE val BETWEEN a
   AND a+5` over 1M rows reads ~3500 scattered rows through the index:
-  446 µs per query vs 31 µs for the `ORDER BY val LIMIT 10` half; it is
-  93% of the range benchmark. Aggregates (and the WHERE test) over
-  position lists from the numeric column copies (colcache) instead of
-  the rows would cut most of the row reads (engine exploration).
+  250–446 µs per query vs 31 µs for the `ORDER BY val LIMIT 10` half; it
+  is 93% of the range benchmark. Tried (22:45, dropped): rows' values
+  taken from the numeric column copies (kind + number arrays) instead of
+  the rows, with the positions' copies prefetched 8 ahead: 860–1270 µs vs
+  250–330 µs — scattered positions make 4 misses per row in the copies
+  (2 columns × kind and number) against 2 prefetched ones in the row
+  path; copies only pay for dense scans. Answers were equal
+  (tools/probe_colagg.py, kept: aggregates vs sqlite3). Next idea: a
+  covering index (val, grp) answering from the index entries, or a
+  per-index copy of the needed columns in index order.
 - Tried, no measurable gain (22:00): f32 AVX-512 layernorm instead of
   double sums (embed 604 vs 623 ms, 1201 vs 1186 ms single-thread: noise;
   cosine 0.99996 vs 0.99997) — not kept.
