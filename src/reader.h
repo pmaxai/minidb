@@ -15,11 +15,12 @@
 typedef struct StmtReader {
     int fd;
     StrBuf buf;
+    size_t start;       /* buf[start..] is not handed out yet (compacted on refill) */
     size_t scan;        /* bytes of buf already scanned */
-    size_t taken;       /* bytes handed out by the previous call */
+    size_t taken;       /* bytes handed out by the previous call, from start */
     int state;          /* lexical state at `scan` */
     bool eof;
-    int line, col;      /* position of buf[0] in the whole input (1-based) */
+    int line, col;      /* position of buf[start] in the whole input (1-based) */
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);

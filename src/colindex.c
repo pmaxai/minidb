@@ -94,6 +94,10 @@ static ColIndex *usable(Table *t, int col) {
     return ci;
 }
 
+void colidx_build_now(Table *t, int col) {
+    if (!usable(t, col)) usable(t, col); /* the second want builds it */
+}
+
 /* First position whose value is >= key (or > key when after). */
 static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     size_t lo = 0, hi = ci->nrows;

@@ -3,6 +3,7 @@
  * only recorded (Table.indexes) until the planner uses indexes. Vector
  * indexes live in vindex.c; all index names share one namespace. */
 #include "fts.h"
+#include "colindex.h"
 #include "exec_int.h"
 
 #include <stdlib.h>
@@ -103,8 +104,10 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         return false;
     }
     k.name = xstrndup(d->name, strlen(d->name));
+    int first = k.cols[0];
     if (d->unique) vec_push(&t->keys, k);
     else vec_push(&t->indexes, k);
+    colidx_build_now(t, first);
     out_changes(out, 0);
     return true;
 }

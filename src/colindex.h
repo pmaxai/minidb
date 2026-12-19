@@ -20,6 +20,10 @@
 
 #include "catalog.h"
 
+/* Builds the index of col now (CREATE INDEX sorts at once, as SQLite
+ * does, instead of on the second lookup that wants it). */
+void colidx_build_now(Table *t, int col);
+
 /* Whether col is the first column of an index or key of t. */
 bool colidx_covers(const Table *t, int col);
 

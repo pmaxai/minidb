@@ -31,19 +31,25 @@ void text_position(const char *text, size_t off, int line, int col, int *out_lin
     *out_col = col;
 }
 
-/* Drops the statement handed out last time from the buffer. */
+/* Skips the statement handed out last time (the bytes stay until the
+ * next refill moves the rest to the front: moving them after every
+ * statement cost O(buffer) per statement). */
 static void drop_taken(StmtReader *r) {
     if (!r->taken) return;
-    text_position(r->buf.buf, r->taken, r->line, r->col, &r->line, &r->col);
-    memmove(r->buf.buf, r->buf.buf + r->taken, r->buf.len - r->taken);
-    r->buf.len -= r->taken;
-    r->buf.buf[r->buf.len] = 0;
-    r->scan -= r->taken;
+    text_position(r->buf.buf + r->start, r->taken, r->line, r->col, &r->line, &r->col);
+    r->start += r->taken;
     r->taken = 0;
 }
 
 static bool fill(StmtReader *r) {
     if (r->eof) return false;
+    if (r->start) {
+        memmove(r->buf.buf, r->buf.buf + r->start, r->buf.len - r->start);
+        r->buf.len -= r->start;
+        r->buf.buf[r->buf.len] = 0;
+        r->scan -= r->start;
+        r->start = 0;
+    }
     sb_reserve(&r->buf, 65536);
     for (;;) {
         ssize_t n = read(r->fd, r->buf.buf + r->buf.len, 65536);
@@ -118,18 +124,18 @@ bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *
     for (;;) {
         size_t end = scan(r);
         if (end) {
-            r->taken = end;
+            r->taken = end - r->start;
             break;
         }
         if (!fill(r)) {
             /* end of input: whatever is left is the last statement */
             if (r->scan < r->buf.len) continue; /* finish scanning with eof lookahead */
-            if (r->buf.len == 0) return false;
-            r->taken = r->buf.len;
+            if (r->buf.len == r->start) return false;
+            r->taken = r->buf.len - r->start;
             break;
         }
     }
-    *text = r->buf.buf;
+    *text = r->buf.buf + r->start;
     *len = r->taken;
     *line = r->line;
     *col = r->col;

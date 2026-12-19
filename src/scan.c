@@ -700,7 +700,7 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
                 pos = arena_realloc(ctx->arena, pos, cap * sizeof *pos, nc * sizeof *pos);
                 cap = nc;
             }
-            memcpy(pos + len, run, m * sizeof *pos);
+            if (m) memcpy(pos + len, run, m * sizeof *pos); /* pos is NULL until a key matches */
             len += m;
         }
         sc->ix_key = colidx_key(t, w->a->col, &sc->ix_nkey);
