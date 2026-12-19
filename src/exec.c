@@ -141,7 +141,9 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
         return false;
     }
     const FromItem *f = &s->from[0];
-    if (f->is_func || f->sub || !f->name || ascii_casecmp_n(f->name, 7, "minidb_", 7) == 0) return false;
+    if (f->is_func || f->sub || !f->name || (strlen(f->name) >= 7 && ascii_casecmp_n(f->name, 7, "minidb_", 7) == 0)) {
+        return false;
+    }
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
