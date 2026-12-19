@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 13:40 UTC
+Updated: 2026-12-19 14:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -24,11 +24,10 @@ Full keyword/hybrid (2026-12-19 12:00): keyword 2.17 -> 0.31 s (200 q,
 top-50 scan ≈ 2.7 s of it before the outer-join fix).
 
 ## Current task
-Build until 16:51 UTC, then explore (vector_index ivf). Done this run
-(besides the morning's keyword/vector work): lazy table loading (open_embed
-0.22 -> 0.013 s), parser/reader speed (load_rows 1.7 -> 1.2 s), page
-cache (single_inserts 1.9 -> 1.5 s), CREATE INDEX builds at once (range
--30%), embed purpose prompts, bert. tensor prefix, keyword phrase scan.
+Build until 16:51 UTC, then explore (vector_index ivf, EXPERIMENTS
+"Plan"). Reflection 13 done 14:20 UTC. Not in SPEC and not done (seen
+with an ok/error probe vs sqlite3): CREATE TABLE AS, TEMP tables, UPSERT,
+RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 
 ## Done (latest 10, newest first)
 - Speed, other queries: tables read before the first statement that needs
@@ -118,31 +117,32 @@ cache (single_inserts 1.9 -> 1.5 s), CREATE INDEX builds at once (range
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 12:45 UTC, reflection 12 (10 commits after reflection 11).
-- Deep checks: full checking run 2579/2579 (stage 7 included); fuzzer
-  600 s + 420 s (5280 runs × 40 statements): 0 problem inputs.
-- Gains: speed by top-k pushdowns: keyword 2.17 → 0.31 s (forward index +
-  scoring loop), hybrid 4.19 → 1.4 s (semi-join filter + vector top-k),
-  vec_index_query 6.5 → 2.6 s, vec_exact 0.60 → 0.27 s (one loop, all
-  cores). Correctness vs real SQLite 3.52+: real → text (93–100% equal per
-  value class, was 36–90%), compensated sum/avg. Waste: chasing SQLite's
-  exact 15-digit round-trip check (no rule found), and the two-dot cosine
-  (memory-bound: no gain).
-- Recurring: none failing. Design: the executor had no planner; two
-  pushdowns now sit in select_buffered (rank, vector). A small plan step
-  (choose the access path once, incl. vector index methods) is where
-  IVF goes, and EXPLAIN QUERY PLAN could print it.
-- Design vs speed goals: vectors live inside Row blocks; the scan reads
-  300 MB per query at ~18 GB/s (two threads): IVF or f16/int8 copies with
-  exact re-rank are the only big wins left. Embed: f32 at ~94 GFLOP/s;
-  this CPU has bf16 dot products and AMX tiles.
-- perf/results.csv: quick runs this afternoon are noisier (vec_index_query
-  0.09–0.20 s on the same binary); no drift beyond that.
-- Most informative idea next: IVF as vector_index method (exploration).
+2026-12-19 14:20 UTC, reflection 13 (16 commits after reflection 12).
+- Deep checks: full checking run 2579/2579; fuzzer 600 s (see the line
+  below); one deadlock found by tests while generalizing the embed pool
+  (a helper started after its first job): fixed before commit.
+- Gains: open_embed 0.22 -> 0.013 s (tables read on first use),
+  open_query 0.18 -> 0.12 s (read-ahead, one-load integer decode, no
+  teardown in the fast build), load_rows 1.7 -> 1.2 s (parser literals,
+  reader skips), single_inserts -20% (page cache), range -30% (CREATE
+  INDEX sorts at once). Correctness: embed purpose prompts (SPEC item
+  that was silently ignored), misuse_of_aggregate at prepare, CREATE
+  TABLE checks CHECK/generated expressions, CHECK hints with values.
+  Waste: two speed attempts that measured worse or flat (fast WHERE
+  predicates in the vector scan: row blocks are the cost; short-input
+  matmul kernel: slower).
+- Recurring: none failing. Design: rows embed their vectors, so every
+  per-row phase of a vector query touches 1.6 KB per row; contiguous
+  per-column vector storage (or IVF lists with their own copies) is the
+  structural fix, now planned for the exploration.
+- Design vs speed goals: search speed is bound by memory traffic (scan)
+  and by f32 weight math (embed); both need the exploration methods
+  (ivf / f16-int8 copies; bf16-int8 weights).
+- perf/results.csv: quick runs noisier this afternoon; no drift.
 - Plan for the next 10 iterations:
-  1. Exploration from 16:51: vector_index ivf (k-means, nprobe by recall),
-     plugged into scan_vec_topk; f16 scan with a rigorous bound as second.
-  2. Keyword per-row bitmasks if keyword is still far from the best.
-  3. embed: bf16 weights (avx512_bf16) as a method; then AMX.
-  4. printf()/format() (SQLite core functions agents use).
-  5. EXPLAIN QUERY PLAN rows (SCAN / SEARCH / vector method).
+  1. 16:51 UTC: exploration vector_index ivf (EXPERIMENTS "Plan"), then
+     the sq8/1-bit full scan as second method; persist or lazily rebuild.
+  2. Filtered search with ivf: filter-first for selective WHERE.
+  3. Later explorations: embed bf16/int8 weights; per-table lazy loading
+     with B-tree point reads (open_query).
+  4. EXPLAIN QUERY PLAN rows showing access paths and vector methods.

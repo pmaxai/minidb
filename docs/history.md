@@ -2,6 +2,36 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 12
+2026-12-19 12:45 UTC, reflection 12 (10 commits after reflection 11).
+- Deep checks: full checking run 2579/2579 (stage 7 included); fuzzer
+  600 s + 420 s (5280 runs × 40 statements): 0 problem inputs.
+- Gains: speed by top-k pushdowns: keyword 2.17 → 0.31 s (forward index +
+  scoring loop), hybrid 4.19 → 1.4 s (semi-join filter + vector top-k),
+  vec_index_query 6.5 → 2.6 s, vec_exact 0.60 → 0.27 s (one loop, all
+  cores). Correctness vs real SQLite 3.52+: real → text (93–100% equal per
+  value class, was 36–90%), compensated sum/avg. Waste: chasing SQLite's
+  exact 15-digit round-trip check (no rule found), and the two-dot cosine
+  (memory-bound: no gain).
+- Recurring: none failing. Design: the executor had no planner; two
+  pushdowns now sit in select_buffered (rank, vector). A small plan step
+  (choose the access path once, incl. vector index methods) is where
+  IVF goes, and EXPLAIN QUERY PLAN could print it.
+- Design vs speed goals: vectors live inside Row blocks; the scan reads
+  300 MB per query at ~18 GB/s (two threads): IVF or f16/int8 copies with
+  exact re-rank are the only big wins left. Embed: f32 at ~94 GFLOP/s;
+  this CPU has bf16 dot products and AMX tiles.
+- perf/results.csv: quick runs this afternoon are noisier (vec_index_query
+  0.09–0.20 s on the same binary); no drift beyond that.
+- Most informative idea next: IVF as vector_index method (exploration).
+- Plan for the next 10 iterations:
+  1. Exploration from 16:51: vector_index ivf (k-means, nprobe by recall),
+     plugged into scan_vec_topk; f16 scan with a rigorous bound as second.
+  2. Keyword per-row bitmasks if keyword is still far from the best.
+  3. embed: bf16 weights (avx512_bf16) as a method; then AMX.
+  4. printf()/format() (SQLite core functions agents use).
+  5. EXPLAIN QUERY PLAN rows (SCAN / SEARCH / vector method).
+
 ## Reflection 11
 2026-12-19 10:58 UTC, reflection 11 (11 commits after reflection 10).
 - Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40

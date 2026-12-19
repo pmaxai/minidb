@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id"], "rows": [[5], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [4], [5]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid"], "rows": [[3], [1]]}

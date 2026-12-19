@@ -36,8 +36,9 @@ Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19, 2
 cores, Intel Xeon @ 2.30GHz with AVX-512, database file; 200,000 vectors
 of 384 dimensions, 200,000 keyword documents, 1,000,000 rows; quick runs
 in `perf/results.csv`). The machine is noisy (±20% between runs); compare
-only runs made together. Vector, keyword and hybrid rows are from after
-the top-k pushdowns of 2026-12-19 (two runs).
+only runs made together. Rows are from the afternoon of 2026-12-19,
+after the top-k pushdowns, lazy table loading and parser work (two runs
+each where a range is shown).
 
 | Benchmark | Time |
 |---|---|
@@ -47,12 +48,12 @@ the top-k pushdowns of 2026-12-19 (two runs).
 | inserting 10,000 vectors into the indexed table | 0.135 s |
 | `embed()` of a short query, minilm / potion | 5 ms / < 1 ms |
 | 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 62 s / 0.066 s |
-| start + first query / start + first `embed()` | 0.20 s / 0.22 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 1.6 s; 1.6 s |
+| start + first query / start + first `embed()` | 0.12 s / 0.013 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 1.2 s; 1.5 s |
 | 50,000 lookups by primary key / by indexed column | 0.28 s / 1.0 s |
-| 1,000 range and `ORDER BY … LIMIT` queries | 1.3 s |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.8–1.0 s |
 | 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.085 s; 0.37 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.31 s (SQLite FTS5 in-process: 1.1 s) |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | ~0.25 s (SQLite FTS5 in-process: 1.1 s) |
 | hybrid search (keyword + vector, rank fusion), 30 queries | 1.3–1.4 s, overlap 1.0 |
 
 Vector search computes the distances of all rows on every core in one

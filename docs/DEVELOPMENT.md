@@ -144,6 +144,11 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
 - Each header says who owns what. Statement data (AST, values, temporary
   strings) lives in the statement arena and is freed at statement end;
   long-lived objects use malloc/free with one named owner.
+- Free everything you allocate: the checking build frees the whole
+  database at exit (`db_close`) and reports leaks. The fast build skips
+  that teardown (main.c `FREE_AT_EXIT`, set under AddressSanitizer):
+  every statement is already committed and every line flushed, and
+  freeing millions of rows only delayed the exit.
 - Never crash on any input: report an error (`internal_error` at worst).
 - Every change of a table's rows calls `table_touch(t)` (catalog.h): it
   invalidates the cached column indexes and rowid-order check.

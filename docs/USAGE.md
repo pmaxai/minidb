@@ -339,8 +339,10 @@ new branch shares every page of its source. A change on a branch writes
 new copies of the pages it touches, so it costs space in proportion to
 what changed (100 branches of a 50 MB file: the file did not grow; 2000
 single-row updates on a branch of a 0.5 MB file: +0.5 MB). The pages of a
-dropped branch are reused. Opening a file loads every branch; rows that
-branches share are loaded once.
+dropped branch are reused. A file's branches are read into memory before
+the first statement that may use a table (a `SELECT` without `FROM`, CTE
+or subquery, such as `SELECT embed('…')`, runs without reading them);
+rows that branches share are read once.
 
 ## Keyword search (FTS5)
 
