@@ -225,6 +225,63 @@ bool bt_apply(Pager *p, PageNo root, const BtChange *ch, size_t n, PageNo *new_r
     return ok;
 }
 
+/* Calls fn with the cell's whole value (overflow pages joined). */
+static bool visit_cell(Pager *p, const uint8_t *c, bool mark, BtVisit fn, void *ud) {
+    uint32_t total = get_u32(c + 8);
+    uint16_t local = get_u16(c + 12);
+    if (total == local) return fn(ud, get_i64(c), c + CELL_HDR, total);
+    uint8_t *data = xmalloc(total + 1), ovf[PAGE_SIZE];
+    PageNo next = get_u32(c + CELL_HDR + local);
+    memcpy(data, c + CELL_HDR, local);
+    size_t have = local;
+    bool ok = true;
+    while (ok && have < total) {
+        if (!next || !pager_read(p, next, ovf)) {
+            ok = false;
+        } else {
+            if (mark) pager_mark_used(p, next);
+            size_t take = total - have < OVF_DATA ? total - have : OVF_DATA;
+            memcpy(data + have, ovf + 4, take);
+            have += take;
+            next = get_u32(ovf);
+        }
+    }
+    if (ok) ok = fn(ud, get_i64(c), data, total);
+    free(data);
+    return ok;
+}
+
+bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) {
+    PageNo pg = root;
+    for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
+        uint8_t buf[PAGE_SIZE];
+        if (!pager_read(p, pg, buf)) return false;
+        size_t cnt = get_u16(buf + 2);
+        if (buf[0] == INTERIOR) {
+            PageNo next = 0;
+            for (size_t i = 0; i < cnt && !next; i++) {
+                if (HDR + (i + 1) * ENTRY > PAGE_SIZE) return false;
+                if (get_i64(buf + HDR + i * ENTRY + 4) >= rowid) next = get_u32(buf + HDR + i * ENTRY);
+            }
+            if (!next) return true; /* above every rowid */
+            pg = next;
+            continue;
+        }
+        if (buf[0] != LEAF) return false;
+        size_t off = HDR;
+        for (size_t i = 0; i < cnt; i++) {
+            if (off + CELL_HDR > PAGE_SIZE) return false;
+            const uint8_t *c = buf + off;
+            size_t size = cell_size(c);
+            if (off + size > PAGE_SIZE || get_u16(c + 12) > get_u32(c + 8)) return false;
+            if (get_i64(c) == rowid) return visit_cell(p, c, false, fn, ud);
+            off += size;
+        }
+        return true;
+    }
+    return pg == 0;
+}
+
 static bool scan_node(Pager *p, PageNo pg, bool mark, BtVisit fn, void *ud, int depth) {
     if (depth > MAX_DEPTH) return false;
     uint8_t buf[PAGE_SIZE];
@@ -247,29 +304,7 @@ static bool scan_node(Pager *p, PageNo pg, bool mark, BtVisit fn, void *ud, int 
         uint16_t local = get_u16(c + 12);
         size_t size = cell_size(c);
         if (off + size > PAGE_SIZE || local > total) return false;
-        bool ok;
-        if (total == local) {
-            ok = fn(ud, get_i64(c), c + CELL_HDR, total);
-        } else {
-            uint8_t *data = xmalloc(total + 1), ovf[PAGE_SIZE];
-            PageNo next = get_u32(c + CELL_HDR + local);
-            memcpy(data, c + CELL_HDR, local);
-            size_t have = local;
-            ok = true;
-            while (ok && have < total) {
-                if (!next || !pager_read(p, next, ovf)) ok = false;
-                else {
-                    if (mark) pager_mark_used(p, next);
-                    size_t take = total - have < OVF_DATA ? total - have : OVF_DATA;
-                    memcpy(data + have, ovf + 4, take);
-                    have += take;
-                    next = get_u32(ovf);
-                }
-            }
-            if (ok) ok = fn(ud, get_i64(c), data, total);
-            free(data);
-        }
-        if (!ok) return false;
+        if (!visit_cell(p, c, mark, fn, ud)) return false;
         off += size;
     }
     return true;

@@ -244,7 +244,7 @@ static bool dec_order(Db *db, Dec *d, Table **ts, size_t nt, Arena *a) {
         if (s.slot) vec_push(&v, s);
     }
     ok = ok && d->ok;
-    if (ok) {
+    if (ok && v.len) { /* (an empty catalog: v.items is NULL) */
         qsort(v.items, v.len, sizeof *v.items, by_file_seq);
         for (size_t i = 0; i < v.len; i++) *v.items[i].slot = catalog_next_seq();
     }
@@ -341,6 +341,82 @@ static bool load_branches(Db *db, Dec *d, Arena *a) {
     }
     DbError err = {0};
     return branch_use(db, "main", 0, &err);
+}
+
+/* store_point: the record of a tree's rowid 1 (catalog or branch list). */
+static bool read_record(Db *db, PageNo root, StrBuf *blob) {
+    return bt_get(db->pager, root, CATALOG_ROWID, grab_record, blob);
+}
+
+bool store_point(Db *db, const char *name, int64_t rowid, Table **out) {
+    *out = NULL;
+    PageNo root = pager_root(db->pager), cat = root;
+    StrBuf blob;
+    sb_init(&blob);
+    Arena a;
+    arena_init(&a, 4096);
+    bool ok = read_record(db, root, &blob);
+    Dec d = {(const uint8_t *)blob.buf, (const uint8_t *)blob.buf + blob.len, true};
+    if (ok && dec_u32(&d) == ROOT_FORMAT && d.ok) { /* branch list: main first */
+        uint32_t n = dec_u32(&d);
+        (void)dec_str(&d, &a);
+        (void)dec_str(&d, &a);
+        cat = dec_u32(&d);
+        ok = d.ok && n > 0;
+        sb_clear(&blob);
+        ok = ok && read_record(db, cat, &blob);
+    }
+    d = (Dec){(const uint8_t *)blob.buf, (const uint8_t *)blob.buf + blob.len, true};
+    ok = ok && dec_u32(&d) == CATALOG_FORMAT && d.ok;
+    uint32_t n = ok ? dec_u32(&d) : 0;
+    for (uint32_t i = 0; i < n && ok && d.ok; i++) {
+        Table *t = dec_table(&d, &a);
+        if (!t) {
+            ok = false;
+        } else if (!*out && ascii_casecmp_n(t->name, strlen(t->name), name, strlen(name)) == 0) {
+            *out = t;
+        } else {
+            table_free(t);
+        }
+    }
+    /* skip the vector index definitions (vindex_encode); an fts5 table
+     * (listed after them) is not answered here */
+    uint32_t nv = ok && *out ? dec_u32(&d) : 0;
+    for (uint32_t i = 0; i < nv && d.ok; i++) {
+        (void)dec_str(&d, &a);
+        (void)dec_str(&d, &a);
+        (void)dec_u32(&d);
+        (void)dec_u8(&d);
+        (void)dec_str(&d, &a);
+    }
+    if (ok && *out && d.p < d.end) {
+        uint32_t nf = dec_u32(&d);
+        for (uint32_t i = 0; i < nf && d.ok; i++) {
+            const char *fname = dec_str(&d, &a);
+            (void)dec_str(&d, &a);
+            if (fname && ascii_casecmp_n(fname, strlen(fname), name, strlen(name)) == 0) {
+                table_free(*out);
+                *out = NULL;
+                break;
+            }
+        }
+    }
+    ok = ok && d.ok;
+    if (ok && *out && (*out)->root) {
+        Arena rowa;
+        arena_init(&rowa, 4096);
+        LoadCtx lc = {*out, &rowa, xcalloc((size_t)(*out)->ncols + 1, sizeof(Value))};
+        ok = bt_get(db->pager, (*out)->root, rowid, load_row, &lc);
+        free(lc.vals);
+        arena_free(&rowa);
+    }
+    if (!ok && *out) {
+        table_free(*out);
+        *out = NULL;
+    }
+    arena_free(&a);
+    sb_free(&blob);
+    return ok;
 }
 
 bool store_open(Db *db, char *errbuf, size_t errlen) {

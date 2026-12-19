@@ -12,16 +12,23 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #include "error.h"
 
 typedef struct Db Db;
+struct Table;
 
 /* Opens db->path and loads everything. false with a message in errbuf. */
 bool store_open(Db *db, char *errbuf, size_t errlen);
 /* Reads the tables of the file opened by store_open (once; a no-op when
  * done or the file is empty). False with a message if it is corrupt. */
 bool store_load(Db *db, char *errbuf, size_t errlen);
+/* Before store_load: main's table `name` (schema only, not in the
+ * catalog; the caller frees it) holding just its row with this rowid, read
+ * by one B-tree descent. *out = NULL if there is no such table. False if
+ * the file is corrupt. */
+bool store_point(Db *db, const char *name, int64_t rowid, struct Table **out);
 /* Makes the current in-memory state durable (no-op without a file or
  * when nothing changed). false with err set if writing failed. */
 bool store_commit(Db *db, DbError *err);

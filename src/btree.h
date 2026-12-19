@@ -32,6 +32,9 @@ bool bt_apply(Pager *p, PageNo root, const BtChange *ch, size_t n, PageNo *new_r
  * is marked used in the pager (loading). fn returning false stops. */
 typedef bool (*BtVisit)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);
 bool bt_scan(Pager *p, PageNo root, bool mark, BtVisit fn, void *ud);
+/* Calls fn for the row with this rowid, if the tree has one (a descent
+ * through the interior pages; nothing marked). False if corrupt. */
+bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud);
 
 /* Frees every page of the tree (the next commit no longer uses them). */
 bool bt_free(Pager *p, PageNo root);

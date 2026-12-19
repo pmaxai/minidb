@@ -113,6 +113,58 @@ static bool select_table_free(const Select *s) {
     return true;
 }
 
+/* In the AND chain w: `col = integer` (either side) on the FROM table. */
+static bool point_key(const Expr *w, const FromItem *f, const char **col, int64_t *key) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return point_key(w->a, f, col, key) || point_key(w->b, f, col, key);
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *c = side ? w->b : w->a, *k = side ? w->a : w->b;
+        if (c->kind != EX_COLUMN || k->kind != EX_LITERAL || k->lit.type != VT_INT) continue;
+        const char *q = c->table, *as = f->alias ? f->alias : f->name;
+        if (q && ascii_casecmp_n(q, strlen(q), as, strlen(as)) != 0) continue;
+        *col = c->name;
+        *key = k->lit.u.i;
+        return true;
+    }
+    return false;
+}
+
+/* SELECT … FROM t WHERE <rowid or INTEGER PRIMARY KEY> = integer [AND …]
+ * as the first statement on a file: answered from that one row
+ * (store_point: one B-tree descent) instead of reading every table first,
+ * as SQLite reads only the pages it needs. WHERE still runs on the row. */
+static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) {
+    if (st->kind != ST_SELECT || st->explain || st->nctes || !db->pager) return false;
+    Select *s = st->select;
+    if (s->next || s->compound || s->nctes || s->nfrom != 1 || s->ngroup || s->having || s->nwin || s->nvalues) {
+        return false;
+    }
+    const FromItem *f = &s->from[0];
+    if (f->is_func || f->sub || !f->name || ascii_casecmp_n(f->name, 7, "minidb_", 7) == 0) return false;
+    for (int i = 0; i < s->ncols; i++) {
+        if (!expr_table_free(s->cols[i].e)) return false;
+    }
+    for (int i = 0; i < s->norder; i++) {
+        if (!expr_table_free(s->order[i].e)) return false;
+    }
+    if (!expr_table_free(s->where) || !expr_table_free(s->limit) || !expr_table_free(s->offset)) return false;
+    const char *col;
+    int64_t key;
+    Table *t;
+    if (!point_key(s->where, f, &col, &key) || !store_point(db, f->name, key, &t) || !t) return false;
+    int c = table_find_column(t, col);
+    if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) {
+        table_free(t);
+        return false;
+    }
+    catalog_put(&db->catalog, t);
+    *ok = exec_select(db, s, out, err);
+    catalog_drop(&db->catalog, t->name);
+    if (!*ok && !err->set) db_error(err, "internal_error", st->off, "statement failed");
+    return true;
+}
+
 void db_close(Db *db) {
     if (!db) return;
     txn_end(db, false); /* input ended inside a transaction */
@@ -610,6 +662,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     DbError err = {0};
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
     bool ok = false;
+    if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
     if (st && db->load_pending && !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
         char msg[256] = "";
         if (!store_load(db, msg, sizeof msg)) db->load_failed = true;

@@ -376,7 +376,9 @@ what changed (100 branches of a 50 MB file: the file did not grow; 2000
 single-row updates on a branch of a 0.5 MB file: +0.5 MB). The pages of a
 dropped branch are reused. A file's branches are read into memory before
 the first statement that may use a table (a `SELECT` without `FROM`, CTE
-or subquery, such as `SELECT embed('…')`, runs without reading them);
+or subquery, such as `SELECT embed('…')`, runs without reading them; so
+does a first `SELECT … FROM t WHERE id = 5` on one table by its rowid or
+`INTEGER PRIMARY KEY` on main, which reads just that row from the file);
 rows that branches share are read once.
 
 ## Keyword search (FTS5)
