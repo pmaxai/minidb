@@ -3,6 +3,7 @@
 #include "exec_int.h"
 
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -76,6 +77,9 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op) {
             hm_put(&right, key.buf, key.len, NULL);
         }
     }
+    /* Equal rows (1 and 1.0), as SQLite keeps them: within one input the
+     * first; a row of UNION's right input replaces an equal one of the
+     * left (each input deduplicated first). */
     size_t out = 0;
     for (size_t i = 0; i < acc->rows.len; i++) {
         Value *r = acc->rows.items[i];
@@ -83,18 +87,26 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op) {
         if (hm_get(&seen, key.buf, key.len, NULL)) continue;
         if (op == CO_INTERSECT && !hm_get(&right, key.buf, key.len, NULL)) continue;
         if (op == CO_EXCEPT && hm_get(&right, key.buf, key.len, NULL)) continue;
-        hm_put(&seen, key.buf, key.len, NULL);
+        hm_put(&seen, key.buf, key.len, (void *)(uintptr_t)(out + 1));
         acc->rows.items[out++] = r;
     }
     acc->rows.len = out;
     if (op == CO_UNION) {
+        HashMap taken; /* keys already given by the right input */
+        hm_init(&taken, false);
         for (size_t i = 0; i < rb->rows.len; i++) {
             Value *r = rb->rows.items[i];
             distinct_key(&key, r, acc->ncols);
-            if (hm_get(&seen, key.buf, key.len, NULL)) continue;
-            hm_put(&seen, key.buf, key.len, NULL);
+            if (hm_get(&taken, key.buf, key.len, NULL)) continue;
+            hm_put(&taken, key.buf, key.len, NULL);
+            void *slot = NULL;
+            if (hm_get(&seen, key.buf, key.len, &slot)) {
+                acc->rows.items[(size_t)(uintptr_t)slot - 1] = r;
+                continue;
+            }
             vec_push(&acc->rows, r);
         }
+        hm_free(&taken);
     }
     hm_free(&right);
     hm_free(&seen);

@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x"], "rows": [[1.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2.0], [5]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [9]]}
+{"ok": true, "columns": ["x"], "rows": [[1]]}
+{"ok": true, "columns": ["9"], "rows": [[1], [2.0], [9]]}
+{"ok": true, "columns": ["1"], "rows": [[1.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1.0]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2.0]]}
+{"ok": true, "columns": ["1"], "rows": [[1.0]]}
+{"ok": true, "columns": ["1.0"], "rows": [[1]]}
