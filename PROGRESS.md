@@ -67,11 +67,10 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   prepare (select.c check_unrun dry runs, Db.dry); tools/probe_unrun.py
   4800 random statements equal to sqlite3; subquery_unrun.sql.
 ## Next (at most 10)
-0. Row order vs SQLite's planner, left: covering index scans of a join's
-   outer table; automatic covering indexes order ties by their extra
-   columns (SQLite builds them with every needed column); several
-   covering indexes (SQLite's size estimate decides). probe_join_order
-   ~20 of 240 still differ in order (rows equal).
+0. Row order vs SQLite's planner, left: automatic covering indexes
+   order ties by their extra columns (tried: worse, EXPERIMENTS Ideas);
+   several covering indexes (SQLite's size estimate decides); IN lists
+   on inner join levels. probe_join_order ~18 of 240 differ in order.
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
    `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
@@ -81,9 +80,9 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 2. embed speed (exploration): embed_docs_minilm 62 s full (compute-bound
    f32 ~94 GFLOP/s), embed_query 5 ms (weight-bandwidth bound: 90 MB of
    f32 per pass): bf16 (avx512_bf16) / int8 (VNNI) weights, AMX tiles.
-   open_query 0.18 s: a rowid point lookup still loads the whole table;
-   per-table lazy loading + B-tree point reads would make it ~10 ms.
-3. Lookups: IN (SELECT …) lookups; IN lists in join levels (access.c).
+   Lazy tables beyond the first point read (each table on first use).
+3. Lookups: IN (SELECT …) index lookups (subquery may be correlated:
+   needs a bind-time check).
    UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
    in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
