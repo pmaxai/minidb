@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 01:18 UTC
+Updated: 2026-12-19 01:59 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -24,9 +24,19 @@ index_lookup 0.040 s | range 0.038 s | join3 0.017 s | group_by 0.026 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (next: Next 0, branches in database files).
+Stage 8 FTS5, in steps that fit one run: (a) tokenizers — done;
+(b) CREATE VIRTUAL TABLE … USING fts5 + INSERT/UPDATE/DELETE/SELECT
+with an in-memory inverted index; (c) MATCH query parser; (d) bm25/rank;
+(e) highlight; (f) storing it in files. Branches in files (Next 0) need
+more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
+- Stage 8 step (a): keyword search tokenizers (fts_tokenize.c/h, kinds
+  table: unicode61 with remove_diacritics 0/1/2, tokenchars, separators;
+  trigram with case_sensitive, remove_diacritics; byte ranges per token
+  for highlight). Tables from tools/gen_fts_unicode.py. tools/fts_tokdiff.py
+  vs SQLite FTS5 (fts5vocab instance): 7 specs × 1000 random lines equal.
+  Not yet: unicode61 `categories` option. unittests/test_fts_tokenize.c.
 - Stage 10 (in memory): CREATE BRANCH name [FROM other], USE BRANCH,
   DROP BRANCH [IF EXISTS], minidb_branches (name, parent), --branch,
   --describe branch/branches. branch.c: the current branch lives in
@@ -66,9 +76,6 @@ none (next: Next 0, branches in database files).
 - Stage 9: minidb_schema (type, name, table_name, sql; tables by name,
   each followed by its unique/plain/vector indexes; sql rebuilt from the
   catalog so ALTER shows). unittests/sql/minidb_schema.sql.
-- Speed step: fast AVX2 GELU (erf by Abramowitz–Stegun 7.1.26 with a
-  polynomial exp; max |diff| 1.2e-7 vs erff); 100 texts 3.24 → 2.80 s
-  (medians of 3); old one kept as MINIDB_EMBED=bert_f32_erff.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
