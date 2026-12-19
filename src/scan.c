@@ -552,6 +552,100 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     return true;
 }
 
+/* A `col IN (constants)` term of an AND chain on the rowid or an indexed
+ * column. */
+static const Expr *in_term(const Expr *w, const Table *t) {
+    if (!w) return NULL;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = in_term(w->a, t);
+        return e ? e : in_term(w->b, t);
+    }
+    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return NULL;
+    const Expr *c = w->a;
+    if (c->kind != EX_COLUMN || c->depth != 0) return NULL;
+    if (!(c->col == -1 || c->col == t->ipk || (c->col >= 0 && colidx_covers(t, c->col)))) return NULL;
+    for (int i = 0; i < w->nargs; i++)
+        if (!w->args[i]->konst) return NULL;
+    return w;
+}
+
+static int cmp_i64(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int cmp_value(const void *a, const void *b) { return value_compare(*(const Value *)a, *(const Value *)b); }
+
+/* `col IN (list)`: the positions of the rows whose key is in the list, in
+ * key order with each key once (as SQLite walks a sorted IN list). List
+ * values have no affinity of their own; the column's converts them, as in
+ * eval_in. The WHERE still runs on every row found. */
+static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
+    const Expr *w = in_term(where, t);
+    if (!w) return false;
+    EvalCtx *ctx = sc->ctx;
+    bool rowid = w->a->col == -1 || w->a->col == t->ipk;
+    if (rowid && !colidx_rowid_ordered(t)) return false;
+    int n = 0;
+    int64_t *ik = rowid ? arena_alloc(ctx->arena, (size_t)w->nargs * sizeof *ik) : NULL;
+    Value *vk = rowid ? NULL : arena_alloc(ctx->arena, (size_t)w->nargs * sizeof *vk);
+    for (int i = 0; i < w->nargs; i++) {
+        Value v;
+        DbError *saved = ctx->err, scratch = {0};
+        ctx->err = &scratch;
+        bool ok = eval_expr(ctx, w->args[i], &v);
+        ctx->err = saved;
+        if (!ok) return false; /* WHERE reports it */
+        if (v.type == VT_NULL) continue; /* matches nothing */
+        int aff = rowid ? AFF_INTEGER : w->a->aff;
+        if (numeric_aff(aff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+        else if (aff == AFF_TEXT) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+        if (rowid) {
+            if (v.type != VT_INT) return false;
+            ik[n++] = v.u.i;
+        } else {
+            vk[n++] = v;
+        }
+    }
+    size_t cap = 0, len = 0;
+    uint32_t *pos = NULL;
+    if (rowid) {
+        qsort(ik, (size_t)n, sizeof *ik, cmp_i64);
+        pos = arena_alloc(ctx->arena, ((size_t)n + 1) * sizeof *pos);
+        for (int i = 0; i < n; i++) {
+            if (i && ik[i] == ik[i - 1]) continue;
+            size_t lo = 0, hi = t->rows.len;
+            while (lo < hi) {
+                size_t mid = (lo + hi) / 2;
+                if (t->rows.items[mid]->rowid < ik[i]) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < t->rows.len && t->rows.items[lo]->rowid == ik[i]) pos[len++] = (uint32_t)lo;
+        }
+    } else {
+        qsort(vk, (size_t)n, sizeof *vk, cmp_value);
+        for (int i = 0; i < n; i++) {
+            if (i && value_compare(vk[i], vk[i - 1]) == 0) continue;
+            const uint32_t *run;
+            size_t m;
+            if (!colidx_equal(t, w->a->col, vk[i], &run, &m)) return false;
+            if (len + m > cap) {
+                size_t nc = (len + m) * 2 + 16;
+                pos = arena_realloc(ctx->arena, pos, cap * sizeof *pos, nc * sizeof *pos);
+                cap = nc;
+            }
+            memcpy(pos + len, run, m * sizeof *pos);
+            len += m;
+        }
+        sc->ix_key = colidx_key(t, w->a->col, &sc->ix_nkey);
+    }
+    static const uint32_t none = 0;
+    sc->ix = pos ? pos : &none;
+    sc->ix_n = len;
+    sc->narrowed = true;
+    return true;
+}
+
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) access_plan_join(sc, where);
     if (sc->sl->n != 1) return;
@@ -559,7 +653,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     int64_t key;
     if (t->rows.len < 64) return;
     if (!rowid_term(where, t, sc->ctx, &key)) {
-        if (!narrow_by_index(sc, t, where)) narrow_by_range(sc, t, where);
+        if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
         return;
     }
     size_t lo = 0, hi = t->rows.len;

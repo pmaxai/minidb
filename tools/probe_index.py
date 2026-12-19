@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Randomized probe against Python's sqlite3 (SPEC hard rule 2): WHERE indexed_column = constant (column indexes, comparison affinity,
+"""Randomized probe against Python's sqlite3 (SPEC hard rule 2): WHERE indexed_column = constant and IN (list) (column indexes, comparison affinity,
 mixed types, NULLs) before and after UPDATE/DELETE/INSERT/OR REPLACE/ADD COLUMN.
 Each query runs twice so column indexes get built (they are built when
 wanted twice). Prints the differing statements and a summary line.
@@ -22,7 +22,12 @@ qs = ["SELECT id FROM t WHERE name = 'n3';", "SELECT id FROM t WHERE name = 5;",
       "SELECT id FROM t WHERE b = 1;", "SELECT id FROM t WHERE b = '1';", "SELECT id FROM t WHERE b = 1.0;", "SELECT id FROM t WHERE b = x'01';",
       "SELECT id FROM t WHERE name = CAST(5 AS INTEGER);", "SELECT id FROM t WHERE n = CAST('7' AS TEXT);", "SELECT id FROM t WHERE u = 'u77';",
       "SELECT count(*), group_concat(id) FROM t WHERE name = 'n3';", "SELECT id FROM t WHERE name = 'n3' ORDER BY id DESC LIMIT 3;",
-      "SELECT id FROM t WHERE val = 1+2;", "SELECT id FROM t WHERE name = 'n' || 3;", "SELECT id FROM t WHERE name = 'nope';"]
+      "SELECT id FROM t WHERE val = 1+2;", "SELECT id FROM t WHERE name = 'n' || 3;", "SELECT id FROM t WHERE name = 'nope';",
+      "SELECT id FROM t WHERE name IN ('n3', 5, '5');", "SELECT id FROM t WHERE val IN (3, '3', 'abc', NULL);",
+      "SELECT id FROM t WHERE b IN (1, '1', 1.0, x'01');", "SELECT id FROM t WHERE n IN ('7', 8) AND val > 2;",
+      "SELECT id FROM t WHERE id IN (3, '4', 5.0, 300, 301, 3);", "SELECT id FROM t WHERE name IN (CAST(5 AS INTEGER), 'n4');",
+      "SELECT group_concat(id) FROM t WHERE name IN ('n4', 'n3', 'n4');", "SELECT group_concat(id) FROM t WHERE id IN (9, 2, 7);",
+      "SELECT id FROM t WHERE u IN ('u77', 'u5', NULL);", "SELECT id FROM t WHERE n IN (NULL);"]
 changes = ["UPDATE t SET name = 'n3' WHERE id % 10 = 1;", "DELETE FROM t WHERE id % 4 = 0;", "INSERT INTO t(name, val, n) VALUES ('n3', 3, 7);",
            "ALTER TABLE t ADD COLUMN z;", "INSERT OR REPLACE INTO t(id, name, u) VALUES (5, 'n3', 'u5');"]
 script = setup[:]

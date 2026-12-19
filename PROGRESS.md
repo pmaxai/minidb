@@ -31,6 +31,11 @@ with an in-memory inverted index; (c) MATCH query parser; (d) bm25/rank;
 more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
+- `col IN (constants)` on the rowid or an indexed column reads only the
+  matching rows (scan.c narrow_by_in: keys sorted, each once, column
+  affinity on the list values as eval_in): 600 IN queries on 100k rows
+  2.27 → 0.23 s. tools/probe_index.py has IN queries (572 equal);
+  unittests/sql/in_list_lookup.sql.
 - Stage 8 step (a): keyword search tokenizers (fts_tokenize.c/h, kinds
   table: unicode61 with remove_diacritics 0/1/2, tokenchars, separators;
   trigram with case_sensitive, remove_diacritics; byte ranges per token
@@ -73,9 +78,6 @@ more than one run; start them at the beginning of a run.
   branches, models, tables by name with rows, columns {name, type,
   notnull, default (SQL text), pk, generated, model}, indexes {name,
   columns, unique, vector/metric/method}). schema.c.
-- Stage 9: minidb_schema (type, name, table_name, sql; tables by name,
-  each followed by its unique/plain/vector indexes; sql rebuilt from the
-  catalog so ALTER shows). unittests/sql/minidb_schema.sql.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
@@ -90,7 +92,8 @@ more than one run; start them at the beginning of a run.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
-3. Lookups: IN (list) lookups. INSERT OR REPLACE and explicit smaller
+3. Lookups: IN (SELECT …) lookups; IN lists in join levels (access.c).
+   INSERT OR REPLACE and explicit smaller
    rowids leave rows out of rowid order, so scans (group_concat without
    ORDER BY) differ from SQLite. UPDATE … SET id = id + 1000 WHERE a > 0
    (index on a): SQLite updates in index order and can hit a UNIQUE

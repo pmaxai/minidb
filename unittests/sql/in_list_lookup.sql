@@ -1,0 +1,14 @@
+CREATE TABLE t(id INTEGER PRIMARY KEY, a INTEGER, b TEXT);
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 200) INSERT INTO t SELECT x, x % 17, 'v' || (x % 13) FROM c;
+CREATE INDEX t_a ON t(a);
+CREATE INDEX t_b ON t(b);
+SELECT id FROM t WHERE id IN (5, 3, 3, NULL, 999, '7');
+SELECT count(*), sum(id) FROM t WHERE a IN (3, '4', 4.0, NULL);
+SELECT id, a FROM t WHERE a IN (16, 2) AND id < 40;
+SELECT count(*) FROM t WHERE b IN ('v1', 'v2', 3);
+SELECT id FROM t WHERE id IN (150, 10) ORDER BY id DESC;
+SELECT a, id FROM t WHERE a IN (5, 1) ORDER BY a, id LIMIT 4;
+DELETE FROM t WHERE id IN (1, 2, 3);
+UPDATE t SET b = 'x' WHERE a IN (0);
+SELECT count(*) FROM t WHERE b = 'x';
+SELECT count(*) FROM t WHERE id IN (1,2,3,4);
