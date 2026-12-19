@@ -1,0 +1,4 @@
+{"ok": false, "error": {"code": "too_complex", "message": "subqueries nested too deeply", "line": 4, "column": 3001, "hint": "the limit is 200 queries inside each other; split the query"}}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": false, "error": {"code": "too_complex", "message": "queries nested too deeply (CTEs reading CTEs, subqueries)", "line": 5, "column": 2426, "hint": "the limit is 400 queries running inside each other; split the query"}}
+{"ok": true, "columns": ["x"], "rows": [[300]]}

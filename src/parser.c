@@ -396,8 +396,22 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
     return !failed(p);
 }
 
+static Select *parse_query_in(Parser *p);
+
 /* SELECT, VALUES or WITH … SELECT (nothing consumed yet). */
 Select *parse_query(Parser *p) {
+    if (p->qdepth >= PARSER_MAX_QUERY_DEPTH) {
+        db_error(p->err, "too_complex", p->tok.off, "subqueries nested too deeply");
+        db_error_hint(p->err, "the limit is %d queries inside each other; split the query", PARSER_MAX_QUERY_DEPTH);
+        return NULL;
+    }
+    p->qdepth++;
+    Select *s = parse_query_in(p);
+    p->qdepth--;
+    return s;
+}
+
+static Select *parse_query_in(Parser *p) {
     if (accept_kw(p, "SELECT")) return parse_query_after(p, false);
     if (accept_kw(p, "VALUES")) return parse_query_after(p, true);
     if (!accept_kw(p, "WITH")) return syntax_error(p, "SELECT");

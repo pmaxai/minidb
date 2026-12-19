@@ -17,6 +17,7 @@ typedef struct Parser {
     Token prev;     /* last consumed token */
     DbError *err;
     int depth;
+    int qdepth;     /* queries open inside each other (parse_query) */
 } Parser;
 
 void advance(Parser *p);

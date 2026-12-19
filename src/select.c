@@ -1091,13 +1091,32 @@ static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *
 
 static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
 
-bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+/* Queries running inside each other (subqueries, CTEs materialized for
+ * other CTEs): each level is several large executor frames, so a chain
+ * of thousands of CTEs each reading the one before would overflow the
+ * stack. */
+enum { RUN_MAX_DEPTH = 400 };
+static int run_depth;
+
+static bool run_select_in(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     s->ran = true;
     if (!s->nctes) return run_query(db, s, sink, err, outer);
     size_t depth = db->ctes.len;
     for (int i = 0; i < s->nctes; i++) vec_push(&db->ctes, &s->ctes[i]);
     bool ok = run_query(db, s, sink, err, outer);
     db->ctes.len = depth;
+    return ok;
+}
+
+bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
+    if (run_depth >= RUN_MAX_DEPTH) {
+        db_error(err, "too_complex", 0, "queries nested too deeply (CTEs reading CTEs, subqueries)");
+        db_error_hint(err, "the limit is %d queries running inside each other; split the query", RUN_MAX_DEPTH);
+        return false;
+    }
+    run_depth++;
+    bool ok = run_select_in(db, s, sink, err, outer);
+    run_depth--;
     return ok;
 }
 

@@ -11,6 +11,10 @@
 
 /* Maximum nesting of expressions before `too_complex`. */
 #define PARSER_MAX_DEPTH 1000
+/* Queries nested in queries (FROM / IN / scalar subqueries, CTE bodies):
+ * every level costs several parser and executor frames (SQLite's own
+ * parser stops at about 100). */
+#define PARSER_MAX_QUERY_DEPTH 200
 
 /* Parses exactly one statement (a trailing ';' is allowed).
  * Returns NULL and sets err on failure, or NULL without error if the
