@@ -45,8 +45,16 @@ def case(rng):
             stmts.append("DROP BRANCH %s;" % b)
             if b not in ("main", cur):
                 branches.remove(b)
-        elif r < 0.27:
+        elif r < 0.245:
             stmts.append("CREATE TABLE %s(a INTEGER PRIMARY KEY, b TEXT, c);" % t)
+        elif r < 0.255:
+            stmts.append(rng.choice(["ALTER TABLE %s ADD COLUMN d%d DEFAULT %d;" % (t, rng.randint(0, 3), rng.randint(0, 9)),
+                                     "ALTER TABLE %s DROP COLUMN d%d;" % (t, rng.randint(0, 3)),
+                                     "ALTER TABLE %s RENAME COLUMN c TO c2;" % t,
+                                     "ALTER TABLE %s RENAME COLUMN c2 TO c;" % t]))
+        elif r < 0.27:
+            stmts.append(rng.choice(["CREATE INDEX ix_%s ON %s(c);" % (t, t), "DROP INDEX ix_%s;" % t,
+                                     "CREATE UNIQUE INDEX ux_%s ON %s(b);" % (t, t)]))
         elif r < 0.29:
             stmts.append("DROP TABLE %s;" % t)
         elif r < 0.50:
@@ -56,6 +64,8 @@ def case(rng):
             stmts.append("INSERT OR REPLACE INTO %s VALUES %s;" % (t, vals))
         elif r < 0.58:
             stmts.append("UPDATE %s SET c = coalesce(c, 0) + 1 WHERE a %% %d = 0;" % (t, rng.randint(1, 5)))
+            if rng.random() < 0.3:
+                stmts.append("SELECT * FROM %s WHERE c = %d ORDER BY a;" % (t, rng.randint(0, 3)))
         elif r < 0.64:
             stmts.append("DELETE FROM %s WHERE a > %d;" % (t, rng.randint(1, 120)))
         elif r < 0.68 and not intxn:
@@ -72,7 +82,8 @@ def case(rng):
     for b in branches:
         stmts.append("USE BRANCH %s;" % b)
         for t in tables:
-            stmts.append("SELECT a, length(b), c FROM %s ORDER BY a;" % t)
+            stmts.append("SELECT * FROM %s ORDER BY a;" % t)
+        stmts.append("SELECT type, name, table_name, sql FROM minidb_schema ORDER BY name;")
     return stmts
 
 

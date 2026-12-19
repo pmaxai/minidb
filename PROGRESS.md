@@ -86,7 +86,10 @@ Branches in files are done (2026-12-19 07:03).
    USE would cut open time with many changed branches. The branch list
    is rewritten (one page) at every commit.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
-   bm25 with two MATCH terms on one table (SQLite ANDs them); planner
+   two MATCH terms on one table (`WHERE t MATCH 'lost' AND t MATCH
+   'parcel'`): SQLite ANDs them into one query for bm25/rank/highlight
+   (bm25 -2e-06 per row, highlight marks both words); minidb scores only
+   the last bound MATCH (Source.match; bind.c bind_match) — chain them; planner
    recognising indexed searches in CTEs; aggregates OVER (…), `OVER (w
    ORDER BY …)` and explicit frames (ROWS/RANGE …) are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
