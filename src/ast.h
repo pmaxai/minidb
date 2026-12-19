@@ -83,6 +83,13 @@ struct Expr {
         struct FqNode *q;      /* parsed query (statement arena) for qtext */
         const char *qtext;
         uint32_t qlen;
+        /* per-row token scratch, grown geometrically in the statement
+         * arena (so rows do not each allocate) */
+        char *buf;
+        size_t buf_cap, buf_len;
+        size_t *toff, *tlen;
+        size_t tok_cap, ntok;
+        struct ColToks *cols;
     } fts_store;
 };
 
