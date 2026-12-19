@@ -26,6 +26,11 @@ const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off);
 LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off);
 /* Writes info->dims floats for text into out. */
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off);
+/* text with the model's prompt for purpose (NULL: its default prompt) in
+ * front, as sentence-transformers does (config_sentence_transformers.json
+ * "prompts"); text itself if there is none. The copy lives in a. */
+const char *embed_with_prompt(const ModelInfo *info, const char *purpose, size_t purpose_len, const char *text,
+                              size_t n, Arena *a, size_t *out_n);
 /* Computes the vectors of n texts at once (transformer models: spread
  * over the cores) and keeps them until embed_prefetch_clear, so that
  * embed_text of the same text copies them. Texts are copied. */

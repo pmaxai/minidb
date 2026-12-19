@@ -107,6 +107,44 @@ static bool describe(ModelInfo *m) {
     return ok;
 }
 
+/* "prompts" and "default_prompt_name" of config_sentence_transformers.json. */
+static void read_prompts(ModelInfo *m) {
+    Arena a;
+    arena_init(&a, 4096);
+    m->default_prompt = -1;
+    const JNode *cfg = read_json(&a, m->dir, "config_sentence_transformers.json");
+    const JNode *pr = cfg ? json_get(cfg, "prompts") : NULL;
+    if (pr && pr->type == J_OBJ && pr->len) {
+        m->prompt_names = xcalloc(pr->len, sizeof(char *));
+        m->prompt_texts = xcalloc(pr->len, sizeof(char *));
+        m->prompt_lens = xcalloc(pr->len, sizeof(size_t));
+        const char *def = json_str(cfg, "default_prompt_name", NULL);
+        for (size_t i = 0; i < pr->len; i++) {
+            if (pr->items[i]->type != J_STR) continue;
+            int k = m->nprompts++;
+            m->prompt_names[k] = xstrndup(pr->keys[i], pr->key_lens[i]);
+            m->prompt_texts[k] = xstrndup(pr->items[i]->str, pr->items[i]->len);
+            m->prompt_lens[k] = pr->items[i]->len;
+            if (def && strcmp(def, m->prompt_names[k]) == 0) m->default_prompt = k;
+        }
+    }
+    arena_free(&a);
+}
+
+const char *model_prompt(const ModelInfo *m, const char *purpose, size_t purpose_len, size_t *len) {
+    int k = -1;
+    if (!purpose) {
+        k = m->default_prompt;
+    } else {
+        for (int i = 0; i < m->nprompts && k < 0; i++) {
+            if (strlen(m->prompt_names[i]) == purpose_len && memcmp(m->prompt_names[i], purpose, purpose_len) == 0) k = i;
+        }
+    }
+    if (k < 0) return NULL;
+    *len = m->prompt_lens[k];
+    return m->prompt_texts[k];
+}
+
 static int by_name(const void *x, const void *y) {
     return strcmp(((const ModelInfo *)x)->name, ((const ModelInfo *)y)->name);
 }
@@ -131,6 +169,7 @@ ModelList *models_scan(void) {
             free(m.dir);
             continue;
         }
+        read_prompts(&m);
         if (l->n == cap) {
             cap = cap ? cap * 2 : 4;
             l->m = xrealloc(l->m, cap * sizeof *l->m);
@@ -155,6 +194,13 @@ void models_free(ModelList *l) {
     for (size_t i = 0; i < l->n; i++) {
         free(l->m[i].name);
         free(l->m[i].dir);
+        for (int k = 0; k < l->m[i].nprompts; k++) {
+            free(l->m[i].prompt_names[k]);
+            free(l->m[i].prompt_texts[k]);
+        }
+        free(l->m[i].prompt_names);
+        free(l->m[i].prompt_texts);
+        free(l->m[i].prompt_lens);
     }
     free(l->m);
     free(l);

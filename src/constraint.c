@@ -190,6 +190,11 @@ void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *r
         const ModelInfo *info = embed_model_info(name, &scratch, e->off);
         LoadedModel *m = info ? embed_load(info, &scratch, e->off) : NULL;
         if (!m) break;
+        Value purpose = v_null();
+        if (e->nargs >= 3) {
+            if (!eval_expr(&cs->ctx, e->args[2], &purpose)) break; /* (row-dependent: embed() reports it) */
+            if (purpose.type != VT_NULL) purpose = value_to_text(a, purpose);
+        }
         const char **texts = arena_alloc(a, sizeof(char *) * n);
         size_t *lens = arena_alloc(a, sizeof(size_t) * n), nt = 0;
         bool ok = true;
@@ -201,8 +206,9 @@ void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *r
             ok = eval_expr(&cs->ctx, e->args[0], &v);
             if (!ok || v.type == VT_NULL) continue;
             Value t = value_to_text(a, v);
-            texts[nt] = t.u.s;
-            lens[nt++] = t.n;
+            texts[nt] = embed_with_prompt(info, purpose.type == VT_NULL ? NULL : purpose.u.s,
+                                          purpose.type == VT_NULL ? 0 : purpose.n, t.u.s, t.n, a, &lens[nt]);
+            nt++;
         }
         cs->ctx.row = NULL;
         if (!ok) break;

@@ -513,9 +513,9 @@ static bool fn_vec_distance_cosine(EvalCtx *ctx, const Expr *call, int argc, Val
 }
 
 /* embed(text [, model [, purpose]]): the text's vector from a built-in
- * model (default model without one). No model defines purpose prefixes
- * yet (config_sentence_transformers.json prompts), so purpose changes
- * nothing for now. */
+ * model (default model without one). purpose ('query', 'document', …)
+ * puts the model's prompt for it before the text when its files define
+ * one (embed_with_prompt); without purpose the default prompt, if any. */
 static bool fn_embed(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     const char *name = NULL;
     if (argc >= 2 && argv[1].type != VT_NULL) {
@@ -531,8 +531,13 @@ static bool fn_embed(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     LoadedModel *m = embed_load(info, ctx->err, call->off);
     if (!m) return false;
     Value t = value_to_text(ctx->arena, argv[0]);
+    Value purpose = argc >= 3 ? argv[2] : v_null();
+    if (purpose.type != VT_NULL) purpose = value_to_text(ctx->arena, purpose);
+    size_t n;
+    const char *text = embed_with_prompt(info, purpose.type == VT_NULL ? NULL : purpose.u.s,
+                                         purpose.type == VT_NULL ? 0 : purpose.n, t.u.s, t.n, ctx->arena, &n);
     float *v = arena_alloc_raw(ctx->arena, sizeof(float) * (size_t)info->dims);
-    if (!embed_text(m, t.u.s, t.n, v, ctx->err, call->off)) return false;
+    if (!embed_text(m, text, n, v, ctx->err, call->off)) return false;
     Value r = {.type = VT_VECTOR, .n = (uint32_t)info->dims};
     r.u.v = v;
     *out = r;

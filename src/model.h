@@ -22,7 +22,19 @@ typedef struct ModelInfo {
     int dims;
     int max_tokens;
     bool is_default;
+    /* config_sentence_transformers.json "prompts": text put before the
+     * input for a purpose (embed(text, model, purpose)); default_prompt =
+     * the one of "default_prompt_name", used without a purpose. All
+     * malloc'd, owned by the ModelList; NULL = none. */
+    char **prompt_names, **prompt_texts;
+    size_t *prompt_lens;
+    int nprompts;
+    int default_prompt; /* index into the prompts, -1 = none */
 } ModelInfo;
+
+/* The prompt for purpose (NULL purpose: the default prompt), *len bytes;
+ * NULL if the model defines none. */
+const char *model_prompt(const ModelInfo *m, const char *purpose, size_t purpose_len, size_t *len);
 
 typedef struct ModelList {
     ModelInfo *m;

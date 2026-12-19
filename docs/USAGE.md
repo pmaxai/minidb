@@ -250,8 +250,13 @@ file. `embed(text [, model [, purpose]])` returns the text's vector
 (`embed(NULL)` is NULL). `transformer` models (BERT type: WordPiece
 tokenizer, encoder, mean/CLS/max pooling, normalization) and `static`
 models (model2vec: mean of word-piece vectors) are supported. `purpose`
-(`'query'` or `'document'`) adds the prefix a model defines for it; the
-two models here define none. Weights may be F32, F16 or BF16.
+(`'query'` or `'document'`) puts the prompt a model defines for it in
+`config_sentence_transformers.json` (`"prompts"`) before the text;
+without `purpose` the `"default_prompt_name"` prompt is used if set; a
+purpose without a prompt changes nothing (the two models here define
+none; `tools/probe_prompts.py` checks it with a copy that does). Pooling's
+`include_prompt: false` is not supported yet. Weights may be F32, F16 or
+BF16.
 
 Generated columns make a plain `INSERT` enough:
 

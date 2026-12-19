@@ -276,6 +276,20 @@ void embed_prefetch_clear(void) {
     }
 }
 
+const char *embed_with_prompt(const ModelInfo *info, const char *purpose, size_t purpose_len, const char *text,
+                              size_t n, Arena *a, size_t *out_n) {
+    size_t pl;
+    const char *p = model_prompt(info, purpose, purpose_len, &pl);
+    *out_n = n;
+    if (!p || !pl) return text;
+    char *s = arena_alloc_raw(a, pl + n + 1);
+    memcpy(s, p, pl);
+    if (n) memcpy(s + pl, text, n);
+    s[pl + n] = 0;
+    *out_n = pl + n;
+    return s;
+}
+
 const char *embed_fingerprint(const ModelInfo *info) {
     size_t idx = (size_t)(info - known->m);
     if (!fingerprints[idx][0] && !model_fingerprint(info, fingerprints[idx])) return "";
