@@ -184,7 +184,10 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   `SELECT` (rowid, column index, `IN` lists, ranges).
 - Joins on a `WITH` table or a `FROM (SELECT …)` result (16 rows or more)
   get an automatic index on the joined column, as in SQLite, unless the
-  comparison would convert some of its values.
+  comparison would convert some of its values. So do stored tables of 256
+  rows or more whose joined column has no index (kept in memory until the
+  table changes; never written to the file or listed). The other side of
+  the `=` may be any expression of the earlier tables (`b.k = a.k + 1`).
 - `t MATCH 'constant'` on an fts5 table reads only the rows the posting
   index finds (see "Keyword search"); with `ORDER BY rank LIMIT k` (or
   `bm25(t)` without weights) the candidates are scored in one pass and
