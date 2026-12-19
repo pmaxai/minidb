@@ -1,0 +1,3 @@
+{"ok": false, "error": {"code": "too_complex", "message": "string or blob too big", "line": 3, "column": 15, "hint": "texts and blobs are limited to 268435456 bytes"}}
+{"ok": false, "error": {"code": "too_complex", "message": "string or blob too big", "line": 4, "column": 66, "hint": "texts and blobs are limited to 268435456 bytes"}}
+{"ok": true, "columns": ["'a' || 'b'", "hex('ab')", "quote('it''s')", "replace('abc', 'b', 'xx')", "length(group_concat('ab'))"], "rows": [["ab", "6162", "'it''s'", "axxc", 5]]}

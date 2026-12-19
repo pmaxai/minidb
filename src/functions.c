@@ -248,6 +248,10 @@ static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Va
         if (i + y.n <= x.n && memcmp(x.u.s + i, y.u.s, y.n) == 0) {
             sb_append(&sb, z.u.s, z.n);
             i += y.n;
+            if (sb.len > MAX_TEXT_BYTES) {
+                sb_free(&sb);
+                return text_too_big(ctx, call->off);
+            }
         } else {
             sb_putc(&sb, x.u.s[i++]);
         }
@@ -349,6 +353,7 @@ static bool fn_hex(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
         return true;
     }
     if (x.type != VT_BLOB) x = value_to_text(ctx->arena, x);
+    if ((size_t)x.n * 2 > MAX_TEXT_BYTES) return text_too_big(ctx, call->off);
     char *s = arena_alloc_raw(ctx->arena, (size_t)x.n * 2 + 1);
     for (uint32_t i = 0; i < x.n; i++) {
         unsigned char c = (unsigned char)x.u.s[i];
@@ -365,6 +370,9 @@ static bool fn_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     UNUSED_ARGS;
     static const char digits[] = "0123456789ABCDEF";
     Value x = argv[0];
+    if ((x.type == VT_BLOB || x.type == VT_TEXT) && (size_t)x.n * 2 + 3 > MAX_TEXT_BYTES) {
+        return text_too_big(ctx, call->off);
+    }
     StrBuf sb;
     sb_init(&sb);
     if (x.type == VT_NULL) {

@@ -15,6 +15,13 @@
 #include "arena.h"
 #include "strbuf.h"
 
+/* The longest text or blob a statement may build: ||, replace(), hex(),
+ * quote() and group_concat() fail with too_complex past it instead of
+ * exhausting memory. SQLite's default is 1e9 bytes; 256 MiB keeps a
+ * doubling recursive CTE (every row kept, plus the statement arena)
+ * under ~1 GB. */
+#define MAX_TEXT_BYTES 268435456u
+
 typedef enum {
     VT_NULL = 0,
     VT_INT,

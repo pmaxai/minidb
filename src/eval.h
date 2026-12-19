@@ -37,6 +37,9 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
 
 /* Binary/unary operators on values (shared with the executor). */
 Value op_binary(EvalCtx *ctx, OpKind op, Value a, Value b);
+/* Sets the too_complex error of a text or blob past MAX_TEXT_BYTES at
+ * off; returns false. */
+bool text_too_big(EvalCtx *ctx, uint32_t off);
 Value op_unary(OpKind op, Value a);
 
 #endif

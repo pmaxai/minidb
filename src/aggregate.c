@@ -235,6 +235,7 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
     case AGG_GROUP_CONCAT: {
         Value t = value_to_text(ctx->arena, v);
         size_t need = st->len + (st->count > 1 ? sep.n : 0) + t.n + 1;
+        if (need > (size_t)MAX_TEXT_BYTES + 1) return text_too_big(ctx, 0);
         if (need > st->cap) {
             size_t nc = st->cap ? st->cap * 2 : 64;
             while (nc < need) nc *= 2;

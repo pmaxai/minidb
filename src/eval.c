@@ -81,6 +81,12 @@ static Value bitop(OpKind op, Value a, Value b) {
     return v_null();
 }
 
+bool text_too_big(EvalCtx *ctx, uint32_t off) {
+    db_error(ctx->err, "too_complex", off, "string or blob too big");
+    db_error_hint(ctx->err, "texts and blobs are limited to %u bytes", MAX_TEXT_BYTES);
+    return false;
+}
+
 static Value concat(EvalCtx *ctx, Value a, Value b) {
     Value ta = value_to_text(ctx->arena, a);
     Value tb = value_to_text(ctx->arena, b);
@@ -447,6 +453,11 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         }
         if (!eval_expr(ctx, e->b, &b)) return false;
         if (e->op >= OP_EQ && e->op <= OP_GE) compare_affinity(ctx, e, &a, &b);
+        if (e->op == OP_CONCAT && a.type != VT_NULL && b.type != VT_NULL) {
+            a = value_to_text(ctx->arena, a);
+            b = value_to_text(ctx->arena, b);
+            if ((size_t)a.n + b.n > MAX_TEXT_BYTES) return text_too_big(ctx, e->off);
+        }
         *out = op_binary(ctx, e->op, a, b);
         return true;
     }
