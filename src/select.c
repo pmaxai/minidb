@@ -290,6 +290,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, limit + offset)) ok = false;
+    if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, limit + offset)) ok = false;
     bool presorted = ok && limit >= 0 && presorted_scan(s, sl, rcs, ref, &sc, ctx);
     int64_t kept = 0;
     while (ok && scan_next(&sc, &ok)) {

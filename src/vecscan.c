@@ -1,0 +1,208 @@
+/* Vector top-k pushdown (see exec_int.h scan_vec_topk): for
+ *   SELECT … FROM t [WHERE …] ORDER BY vec_distance_*(col, q) [, …] LIMIT k
+ * the distances of the candidate rows are computed in one tight loop (the
+ * same distance functions as the SQL calls, so the values are bit-equal),
+ * and the scan then visits only the rows that can be among the first k,
+ * plus every row tied with the k-th, in the scan's own order (ties are
+ * broken by arrival). The executor re-evaluates WHERE and
+ * ORDER BY for those rows and sorts them as usual, so the answer is the
+ * one a full scan gives. Anything unusual (a NULL, non-vector or
+ * wrong-sized value in col, an error in WHERE or in q) leaves the scan as
+ * it was: the normal path then reports errors and orders NULLs. */
+#include "distance.h"
+#include "exec_int.h"
+#include "functions.h"
+#include "vector.h"
+
+#include <pthread.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef struct VScored {
+    double d;
+    uint32_t r;
+} VScored;
+
+/* Max-heap of the k smallest keys: h[0] is the k-th smallest. */
+static void vheap_down(double *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
+        if (m == i) return;
+        double t = h[i];
+        h[i] = h[m];
+        h[m] = t;
+        i = m;
+    }
+}
+
+/* Evaluates e without reporting an error (false then). */
+static bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v) {
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, e, v);
+    ctx->err = saved;
+    return ok;
+}
+
+/* The distance call of ORDER BY's first term: metric 0 = cosine, 1 = L2;
+ * the table column and the constant argument. */
+static bool distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q) {
+    if (e->kind != EX_FUNC || e->nargs != 2 || e->win || !e->fdef) return false;
+    if (strcmp(e->fdef->name, "vec_distance_cosine") == 0) *metric = 0;
+    else if (strcmp(e->fdef->name, "vec_distance_l2") == 0) *metric = 1;
+    else return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *c = e->args[side], *k = e->args[1 - side];
+        if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= src->t->ncols || !k->konst) continue;
+        *col = c->col;
+        *q = k;
+        return true;
+    }
+    return false;
+}
+
+typedef struct DistJob {
+    const Table *t;
+    int col, metric;
+    bool desc, ok;
+    Value q;
+    const uint32_t *pos;
+    VScored *out;
+    size_t lo, hi;
+} DistJob;
+
+static void *dist_run(void *arg) {
+    DistJob *j = arg;
+    const Value q = j->q;
+    for (size_t i = j->lo; i < j->hi; i++) {
+        Value v = j->t->rows.items[j->pos[i]]->vals[j->col];
+        if (v.type != VT_VECTOR || v.n != q.n) {
+            j->ok = false; /* the normal path reports or orders it */
+            return NULL;
+        }
+        double d;
+        if (j->metric == 1) {
+            d = distance_l2(v.u.v, q.u.v, q.n);
+        } else if (!distance_cosine(v.u.v, q.u.v, q.n, &d)) {
+            j->ok = false; /* NULL distance */
+            return NULL;
+        }
+        j->out[i] = (VScored){j->desc ? -d : d, j->pos[i]};
+    }
+    return NULL;
+}
+
+static int ncpu(void) {
+    static int n;
+    if (!n) {
+        long c = sysconf(_SC_NPROCESSORS_ONLN);
+        n = c < 1 ? 1 : c > 8 ? 8 : (int)c;
+    }
+    return n;
+}
+
+/* out[i] = distance of row pos[i] (negated for DESC); false if a row has
+ * no usable distance. Large inputs are split over threads. */
+static bool distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m,
+                      VScored *out) {
+    enum { MAX_THREADS = 8, MIN_PER_THREAD = 16384 };
+    int nt = ncpu();
+    if ((size_t)nt > m / MIN_PER_THREAD) nt = (int)(m / MIN_PER_THREAD);
+    if (nt < 1) nt = 1;
+    (void)distance_method(); /* resolved before the threads read it */
+    DistJob jobs[MAX_THREADS];
+    pthread_t tid[MAX_THREADS];
+    bool started[MAX_THREADS] = {false};
+    for (int k = 0; k < nt; k++) {
+        jobs[k] = (DistJob){t, col, metric, desc, true, q, pos, out, m * (size_t)k / (size_t)nt,
+                            m * (size_t)(k + 1) / (size_t)nt};
+    }
+    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, dist_run, &jobs[k]) == 0;
+    dist_run(&jobs[0]);
+    bool ok = jobs[0].ok;
+    for (int k = 1; k < nt; k++) {
+        if (started[k]) pthread_join(tid[k], NULL);
+        else dist_run(&jobs[k]); /* no thread: do it here */
+        ok = ok && jobs[k].ok;
+    }
+    return ok;
+}
+
+bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
+    const SourceList *sl = sc->sl;
+    if (sl->n != 1 || sc->done || s->distinct || s->norder < 1 || k < 0) return true;
+    const Source *src = &sl->src[0];
+    const Table *t = src->t;
+    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    int metric, col;
+    const Expr *qe;
+    if (!distance_term(e, src, &metric, &col, &qe)) return true;
+    size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
+    size_t first = sc->ix ? 0 : sc->next;
+    if (n <= (size_t)k || n < 64) return true; /* nothing to skip */
+    EvalCtx *ctx = sc->ctx;
+    Value q;
+    if (!eval_silent(ctx, qe, &q)) return true;
+    if (q.type == VT_TEXT) {
+        DbError scratch = {0};
+        if (!vector_from_json(ctx->arena, q.u.s, q.n, &q, &scratch, qe->off)) return true;
+    }
+    if (q.type != VT_VECTOR) return true;
+    bool desc = s->order[0].desc;
+    /* 1: the rows WHERE keeps (main thread: the evaluator is not
+     * thread-safe) */
+    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
+    size_t m = 0;
+    const Value *saved_row = ctx->row;
+    int64_t saved_rowid = ctx->rowid;
+    bool usable = true;
+    for (size_t i = 0; i < n; i++) {
+        size_t r = sc->ix ? sc->ix[i] : first + i;
+        if (s->where) {
+            const Row *row = t->rows.items[r];
+            ctx->row = row->vals;
+            ctx->rowid = row->rowid;
+            Value w;
+            if (!eval_silent(ctx, s->where, &w)) {
+                usable = false;
+                break;
+            }
+            if (value_truth(w) != 1) continue;
+        }
+        pos[m++] = (uint32_t)r;
+    }
+    ctx->row = saved_row;
+    ctx->rowid = saved_rowid;
+    if (!usable) return true;
+    /* 2: their distances, on every core (memory-bound: 2 threads read
+     * ~1.7x the bytes per second of one) */
+    VScored *all = arena_alloc_raw(ctx->arena, sizeof *all * (m + 1));
+    if (!distances(t, col, metric, desc, q, pos, m, all)) return true;
+    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (m + 1));
+    size_t no = 0;
+    if (m <= (size_t)k) {
+        for (size_t i = 0; i < m; i++) o[no++] = all[i].r;
+    } else if (k > 0) {
+        size_t kk = (size_t)k;
+        double *h = arena_alloc_raw(ctx->arena, sizeof *h * kk);
+        for (size_t i = 0; i < kk; i++) h[i] = all[i].d;
+        for (size_t i = kk / 2; i-- > 0;) vheap_down(h, kk, i);
+        for (size_t i = kk; i < m; i++) {
+            if (all[i].d < h[0]) {
+                h[0] = all[i].d;
+                vheap_down(h, kk, 0);
+            }
+        }
+        /* ties with the k-th stay: later ORDER BY terms decide them */
+        for (size_t i = 0; i < m; i++) {
+            if (all[i].d <= h[0]) o[no++] = all[i].r;
+        }
+    }
+    sc->ix = o;
+    sc->ix_n = no;
+    sc->next = 0;
+    sc->narrowed = true;
+    return true;
+}

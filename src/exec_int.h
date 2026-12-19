@@ -246,6 +246,11 @@ void scan_narrow(Scan *sc, const Expr *where);
  * rows whose rank can be among the first k (fts_match_topk). False on an
  * error (ctx->err set). */
 bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* After scan_narrow, for SELECT … FROM t [WHERE …] ORDER BY
+ * vec_distance_cosine|l2(col, constant) [, …] LIMIT k (one table, no
+ * DISTINCT): the scan visits only the rows whose distance can be among the
+ * first k (vecscan.c). Leaves the scan alone when it can't tell. */
+bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
 /* Joins (access.c): plans each level's access path from ON and WHERE
  * (sets sc->paths, or leaves it NULL when every level scans); starts a
  * level's round (its keys read the earlier levels' current rows); next
