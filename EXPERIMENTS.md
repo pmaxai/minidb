@@ -45,6 +45,14 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Warm-up (2026-12-19 23:30): the first ~6 vector queries after a setup
+  are 1.5-2x slower (candidate pass 3.1 -> 1.8 ms, same queries
+  repeated), in memory and file mode, with or without a 3 s pause; no
+  page faults in the pass; not THP (madvise mode, none in use). The full
+  vec_exact runs only 10 queries, so half of them pay it. Cause unknown
+  (VM frequency? prefetcher state?): measure with perf when available.
+  Hybrid per query (memory mode, medians of 5): 11.5 ms = vector part
+  8.3 + embed 1.7 + keyword 0.25 + rest (CTEs, semi-join, joins) 1.3.
 - Range aggregates (2026-12-19): `count(*), sum(grp) WHERE val BETWEEN a
   AND a+5` over 1M rows reads ~3500 scattered rows through the index:
   250–446 µs per query vs 31 µs for the `ORDER BY val LIMIT 10` half; it
