@@ -24,6 +24,7 @@
 | access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | plain nested loops | kept (levels without a usable term) | join3 > 60 s | main |
+| join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | access path | range terms on rowid / indexed column (BETWEEN, <, >, …) narrow one-table scans | default | quick range 0.59 → 0.45 s | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows | default | quick range 0.45 → 0.04 s | main |
 | executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |

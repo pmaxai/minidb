@@ -70,7 +70,8 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
 /* The valid index of col, built now if it was wanted before at this
  * version; NULL if a scan should be used this time. */
 static ColIndex *usable(Table *t, int col) {
-    if (t->rows.len < COLIDX_MIN_ROWS || t->rows.len > UINT32_MAX || col < 0 || col >= t->ncols) return NULL;
+    size_t min = t->auto_index ? 16 : COLIDX_MIN_ROWS;
+    if (t->rows.len < min || t->rows.len > UINT32_MAX || col < 0 || col >= t->ncols) return NULL;
     const TableKey *k = key_for(t, col);
     if (!k) return NULL;
     ColIndex *ci = NULL;

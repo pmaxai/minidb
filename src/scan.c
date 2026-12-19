@@ -18,6 +18,7 @@ bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
                         ncols, ts->cte->ncols);
     }
     ts->t = table_new(ts->cte ? ts->cte->name : "(subquery)");
+    ts->t->auto_index = true;
     vec_push(&ts->db->temps, ts->t);
     for (int i = 0; i < ncols; i++) {
         table_add_column(ts->t, ts->cte && ts->cte->cols ? ts->cte->cols[i] : names[i], "");

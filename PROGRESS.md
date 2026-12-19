@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 04:56 UTC
+Updated: 2026-12-19 05:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -20,7 +20,7 @@ Ideas) | vec_index_query 0.118 s (30 q, recall 1.0, flat) | vec_filter50
 embed_docs minilm 5.7 s, potion 0.009 s (200 texts) | open_query 0.016 s
 | open_embed 0.027 s | load_rows 0.146 s | pk_lookup 0.031 s |
 index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
-| single_inserts 0.122 s | keyword 0.045 s, hybrid 0.72 s (04:53 UTC, 2.10 GHz).
+| single_inserts 0.122 s | keyword 0.046 s, hybrid 0.22 s (04:59 UTC, 2.10 GHz).
 
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
@@ -35,7 +35,9 @@ beginning of a run.
   Table.version; `t MATCH const` narrows the scan to candidates (exact
   test still runs); bm25 statistics from the postings. `scan` kept.
   Quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s. fts_matchdiff
-  identical to scan; unittests/sql/fts_index.sql.
+  identical to scan; unittests/sql/fts_index.sql. Speed step: automatic
+  index for joins on CTE/subquery temp tables (access.c): quick hybrid
+  0.72 → 0.23 s (2 cores Xeon @ 2.10GHz); tools/probe_autoindex.py.
 - Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
   (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
   scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
@@ -83,6 +85,12 @@ beginning of a run.
   unittests/sql/dml_access.sql.
 
 ## Next (at most 10)
+00. Affinity of CTE / FROM-subquery columns: SQLite gives a result column
+   the affinity of its expression (a column ref keeps its column's, other
+   expressions have none, so a TEXT column compared with them converts
+   them); minidb declares temp columns "" (BLOB, no conversion).
+   tools/probe_autoindex.py: ~25% of random temp-table joins on TEXT
+   columns differ from SQLite (same before the automatic index).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch

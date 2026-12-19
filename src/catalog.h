@@ -85,6 +85,8 @@ typedef struct Table {
     bool txn_dead;      /* as of BEGIN: copied or dropped since (freed at COMMIT) */
     uint32_t root;      /* row tree in the file as of the last commit (0 = none) */
     bool dirty;         /* changed since the last commit (store.c rewrites it) */
+    bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
+                           plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
 } Table;
 
