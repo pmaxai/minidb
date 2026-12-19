@@ -15,7 +15,10 @@ typedef struct RowBuf {
     const char *op;           /* for the column count error */
     uint32_t off;
     VEC(Value *) rows;
+    int *aff;                 /* the compound's column affinities so far (-1 none) */
 } RowBuf;
+
+static bool num_aff(int a) { return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL; }
 
 static bool buf_begin(RowSink *k, int ncols, const char *const *names) {
     RowBuf *b = k->ud;
@@ -26,6 +29,17 @@ static bool buf_begin(RowSink *k, int ncols, const char *const *names) {
     }
     b->ncols = ncols;
     if (!b->names) b->names = names;
+    /* SQLite: a compound's column has the affinity all its cores share
+     * (numeric ones of different kinds: NUMERIC), else none */
+    if (!b->aff) {
+        b->aff = arena_alloc(b->a, sizeof(int) * (size_t)(ncols + 1));
+        for (int i = 0; i < ncols; i++) b->aff[i] = k->aff ? k->aff[i] : -1;
+    } else {
+        for (int i = 0; i < ncols; i++) {
+            int x = b->aff[i], y = k->aff ? k->aff[i] : -1;
+            b->aff[i] = x == y ? x : num_aff(x) && num_aff(y) ? AFF_NUMERIC : -1;
+        }
+    }
     return true;
 }
 
@@ -164,7 +178,10 @@ static bool finish(Db *db, Select *w, RowBuf *acc, RowSink *sink, DbError *err) 
         }
         sort_rows(rows, n, w->order, w->norder);
     }
-    if (!sink->begin(sink, acc->ncols, acc->names)) return false;
+    sink->aff = acc->aff;
+    bool begun = sink->begin(sink, acc->ncols, acc->names);
+    sink->aff = NULL;
+    if (!begun) return false;
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < n && limit != 0; i++) {
         if (!sink->row(sink, rows[i].vals)) return false;
@@ -182,7 +199,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     w->correlated |= core->correlated;
     for (; ok && core->next; core = core->next) {
         Select *right = core->next;
-        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(core->next_op)};
+        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(core->next_op), .aff = acc.aff};
         RowSink rsk = {buf_begin, buf_row, &rb, err, NULL};
         ok = run_select(db, right, &rsk, err, outer);
         w->correlated |= right->correlated;

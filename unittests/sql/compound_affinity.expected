@@ -1,0 +1,12 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x"], "rows": [["1"]]}
+{"ok": true, "columns": ["x"], "rows": [[1]]}
+{"ok": true, "columns": ["x"], "rows": []}
+{"ok": true, "columns": ["x"], "rows": [[2.5]]}
+{"ok": true, "columns": ["x"], "rows": [["1"], ["1"]]}
+{"ok": true, "columns": ["x"], "rows": [[2], [2]]}
+{"ok": true, "columns": ["x"], "rows": [["1"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[1, "integer"], [2, "integer"], [1.0, "real"], [2.5, "real"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [["1", "text"], ["2", "text"], ["1", "text"], ["2", "text"]]}
+{"ok": true, "columns": ["x", "typeof(x)"], "rows": [[2, "integer"], [2.5, "real"]]}

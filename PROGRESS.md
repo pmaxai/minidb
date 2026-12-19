@@ -96,8 +96,8 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
    median-length text cut is unverified for very long texts.
 8. Stage 5 leftovers: partial (WHERE) and expression indexes. RETURNING,
    UPDATE … FROM (not in SPEC).
-9. Compounds: FROM-subquery columns of a compound have no affinity
-   (equal-row choice 1 vs 1.0 now as SQLite: compound_equal_rows.sql).
+9. Compounds: done (equal-row choice and column affinity as SQLite:
+   compound_equal_rows.sql, compound_affinity.sql).
 10. Branches in files: every branch is loaded at open; lazy loading on
    first USE would cut open time with many changed branches.
 
