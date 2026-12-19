@@ -126,6 +126,12 @@ Status is one of: default, kept, dropped, in progress.
   ~1.6 KB row block per row (the vector sits inside the row), so 200k
   cache misses (~10 ms/query) dominate. Vectors in their own block per
   column (rows small, ~100 B) would make that phase ~10x cheaper.
+- Short-query embed kernel (2026-12-19, dropped): for T <= 8 tokens one
+  output at a time with T accumulators (each weight row read once instead
+  of ~3 times for a 9-token query): 4.2–4.5 → 6.5–6.7 ms per query
+  (worse; the accumulator array likely stays in memory without full
+  unrolling, and the 4×2 kernel's load reuse matters more than weight
+  passes, which come from L3 at this size).
 - Short-query embed (2026-12-19 callgrind, 2.30 GHz): ~22M instructions
   per 6-word query, 86% in linear_range, ~2.6 ms of FMAs, but 5–6 ms wall:
   one forward pass streams all ~90 MB of f32 weights once (each used by
