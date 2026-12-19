@@ -85,13 +85,47 @@ __attribute__((target("avx2,fma"))) static float dot_avx2(const float *a, const 
 }
 #endif
 
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static inline float hsum8(__m256 s) {
+    __m128 h = _mm_add_ps(_mm256_castps256_ps128(s), _mm256_extractf128_ps(s, 1));
+    h = _mm_add_ps(h, _mm_movehl_ps(h, h));
+    h = _mm_add_ss(h, _mm_shuffle_ps(h, h, 1));
+    return _mm_cvtss_f32(h);
+}
+
+/* x·c0 … x·c3 with one load of x per chunk (n a multiple of 8). */
+__attribute__((target("avx2,fma"))) static void dot4_avx2(const float *x, const float *const c[4], uint32_t n,
+                                                         float out[4]) {
+    __m256 s0 = _mm256_setzero_ps(), s1 = s0, s2 = s0, s3 = s0;
+    for (uint32_t i = 0; i < n; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        s0 = _mm256_fmadd_ps(v, _mm256_loadu_ps(c[0] + i), s0);
+        s1 = _mm256_fmadd_ps(v, _mm256_loadu_ps(c[1] + i), s1);
+        s2 = _mm256_fmadd_ps(v, _mm256_loadu_ps(c[2] + i), s2);
+        s3 = _mm256_fmadd_ps(v, _mm256_loadu_ps(c[3] + i), s3);
+    }
+    out[0] = hsum8(s0), out[1] = hsum8(s1), out[2] = hsum8(s2), out[3] = hsum8(s3);
+}
+#endif
+
 static float (*dotf)(const float *, const float *, uint32_t) = NULL;
+static bool use_dot4;
+
+static void dot4(const float *x, const float *const c[4], uint32_t n, float out[4]) {
+#ifdef HAVE_X86
+    if (use_dot4 && n % 8 == 0) {
+        dot4_avx2(x, c, n, out);
+        return;
+    }
+#endif
+    for (int i = 0; i < 4; i++) out[i] = dotf(x, c[i], n);
+}
 
 static void pick_dot(void) {
     if (dotf) return;
     dotf = dot_scalar;
 #ifdef HAVE_X86
-    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) dotf = dot_avx2;
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) dotf = dot_avx2, use_dot4 = true;
 #endif
 }
 
@@ -104,10 +138,9 @@ static bool row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out) {
         memcpy(out, v.u.v, sizeof(float) * dims);
         return true;
     }
-    double ss = 0;
-    for (uint32_t i = 0; i < dims; i++) ss += (double)v.u.v[i] * v.u.v[i];
-    if (!(ss > 0)) return false;
-    float inv = (float)(1.0 / sqrt(ss));
+    float ss = dotf(v.u.v, v.u.v, dims);
+    if (!(ss > 0) || !isfinite(ss)) return false;
+    float inv = (float)(1.0 / sqrt((double)ss));
     for (uint32_t i = 0; i < dims; i++) out[i] = v.u.v[i] * inv;
     return true;
 }
@@ -148,7 +181,19 @@ static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, 
     uint32_t best = 0;
     float bs = -INFINITY;
     for (int i = 0; i < nt; i++) {
-        for (uint32_t m = ix->gstart[top[i]]; m < ix->gstart[top[i] + 1]; m++) {
+        uint32_t m = ix->gstart[top[i]], end = ix->gstart[top[i] + 1];
+        for (; m + 4 <= end; m += 4) {
+            const float *c4[4];
+            float d4[4];
+            for (int j = 0; j < 4; j++) c4[j] = ix->cent + (size_t)ix->gmem[m + j] * ix->dims;
+            dot4(x, c4, ix->dims, d4);
+            for (int j = 0; j < 4; j++) {
+                uint32_t c = ix->gmem[m + j];
+                float s = ix->l2 ? 2 * d4[j] - cnorm[c] : d4[j];
+                if (s > bs) bs = s, best = c;
+            }
+        }
+        for (; m < end; m++) {
             uint32_t c = ix->gmem[m];
             float d = dotf(x, ix->cent + (size_t)c * ix->dims, ix->dims);
             float s = ix->l2 ? 2 * d - cnorm[c] : d;
@@ -158,14 +203,6 @@ static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, 
     return best;
 }
 
-static double dist_to(const float *x, const float *c, uint32_t n) {
-    double s = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        double d = (double)x[i] - c[i];
-        s += d * d;
-    }
-    return sqrt(s);
-}
 
 static void cent_norms(const Ivf *ix, float *cnorm) {
     for (int c = 0; c < ix->nlist; c++) {
@@ -197,7 +234,10 @@ static void *assign_run(void *arg) {
             continue;
         }
         e->list = nearest_fast(j->ix, x, j->cnorm, j->gnorm);
-        j->dist[i] = dist_to(x, j->ix->cent + (size_t)e->list * j->ix->dims, j->ix->dims);
+        const float *c = j->ix->cent + (size_t)e->list * j->ix->dims;
+        /* |x − c|² = |x|² + |c|² − 2 x·c */
+        double d2 = (double)dotf(x, x, j->ix->dims) + j->cnorm[e->list] - 2.0 * dotf(x, c, j->ix->dims);
+        j->dist[i] = sqrt(d2 > 0 ? d2 : 0);
         e->r = (float)j->dist[i];
     }
     free(x);
@@ -248,7 +288,17 @@ static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_
 
 /* Groups the centroids under about √nlist coarse centroids (k-means on
  * the centroids themselves). */
+static void free_coarse(Ivf *ix) {
+    free(ix->coarse);
+    free(ix->gstart);
+    free(ix->gmem);
+    ix->coarse = NULL;
+    ix->gstart = ix->gmem = NULL;
+    ix->ncoarse = 0;
+}
+
 static void build_coarse(Ivf *ix) {
+    free_coarse(ix);
     int nl = ix->nlist, ng = (int)sqrt((double)nl);
     if (ng < 4 || ng * PROBE >= nl) return; /* few lists: place exactly */
     uint32_t dims = ix->dims;
@@ -260,13 +310,18 @@ static void build_coarse(Ivf *ix) {
     uint32_t *lab = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
     double *acc = xmalloc(sizeof(double) * (size_t)ng * dims);
     size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(ng + 1));
-    for (int round = 0; round < 8; round++) {
+    float *gn = xmalloc(sizeof(float) * (size_t)(ng + 1));
+    for (int round = 0; round < 4; round++) {
+        for (int g = 0; g < ng; g++) {
+            const float *p = ix->coarse + (size_t)g * dims;
+            gn[g] = dotf(p, p, dims);
+        }
         for (int c = 0; c < nl; c++) {
             const float *x = ix->cent + (size_t)c * dims;
             float bs = INFINITY;
             for (int g = 0; g < ng; g++) {
-                double d = dist_to(x, ix->coarse + (size_t)g * dims, dims);
-                if (d < bs) bs = (float)d, lab[c] = (uint32_t)g;
+                float d = gn[g] - 2 * dotf(x, ix->coarse + (size_t)g * dims, dims); /* |x − g|² − |x|² */
+                if (d < bs) bs = d, lab[c] = (uint32_t)g;
             }
         }
         memset(acc, 0, sizeof(double) * (size_t)ng * dims);
@@ -280,6 +335,7 @@ static void build_coarse(Ivf *ix) {
             for (uint32_t d = 0; d < dims; d++) ix->coarse[(size_t)g * dims + d] = (float)(acc[(size_t)g * dims + d] / (double)cnt[g]);
         }
     }
+    free(gn);
     ix->gstart = xcalloc((size_t)ng + 2, sizeof(uint32_t));
     ix->gmem = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
     for (int c = 0; c < nl; c++) ix->gstart[lab[c] + 1]++;
@@ -383,9 +439,15 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     double *acc = xmalloc(sizeof(double) * (size_t)nlist * dims);
     size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(nlist + 1));
     float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
+    float *gnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     for (int round = 0; round < 5; round++) {
         cent_norms(ix, cnorm);
-        for (size_t i = 0; i < got; i++) lab[i] = nearest(ix, sample + i * dims, cnorm);
+        build_coarse(ix); /* (the same quick placement as for rows) */
+        for (int g = 0; g < ix->ncoarse; g++) {
+            const float *p = ix->coarse + (size_t)g * dims;
+            gnorm[g] = dotf(p, p, dims);
+        }
+        for (size_t i = 0; i < got; i++) lab[i] = nearest_fast(ix, sample + i * dims, cnorm, gnorm);
         memset(acc, 0, sizeof(double) * (size_t)nlist * dims);
         memset(cnt, 0, sizeof(size_t) * (size_t)nlist);
         for (size_t i = 0; i < got; i++) {
@@ -412,6 +474,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
             }
         }
     }
+    free(gnorm);
     free(cnorm);
     free(cnt);
     free(acc);
@@ -443,9 +506,7 @@ void ivf_free(Ivf *ix) {
     }
     free(ix->lists);
     free(ix->cent);
-    free(ix->coarse);
-    free(ix->gstart);
-    free(ix->gmem);
+    free_coarse(ix);
     free(ix->ent);
     free(ix);
 }
@@ -519,6 +580,32 @@ static int by_pos(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* Members of the lists ord[0..n) that the k-th distance kth does not
+ * exclude (list bound and annulus). */
+static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
+    double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
+    size_t total = 0;
+    for (int i = 0; i < n; i++) {
+        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) break;
+        const IvfList *L = &ix->lists[ord[i].list];
+        double lo = ord[i].dqc - kl2, hi = ord[i].dqc + kl2;
+        uint32_t a0 = 0, b0 = L->n;
+        while (a0 < b0) {
+            uint32_t mid = (a0 + b0) / 2;
+            if (L->r[mid] < lo) a0 = mid + 1;
+            else b0 = mid;
+        }
+        uint32_t a1 = a0, b1 = L->n;
+        while (a1 < b1) {
+            uint32_t mid = (a1 + b1) / 2;
+            if (L->r[mid] <= hi) a1 = mid + 1;
+            else b1 = mid;
+        }
+        total += a1 - a0;
+    }
+    return total;
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st) {
     memset(st, 0, sizeof *st);
@@ -556,9 +643,17 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     size_t cap = 64, nc = 0;
     Cand *cand = arena_alloc_raw(a, sizeof(Cand) * cap);
     size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
+    bool estimated = false;
     for (int oi = 0; oi < ix->nlist; oi++) {
         if (st->rows_tested > cap_rows) return false;
         double kth = hn == k ? h[0] : INFINITY;
+        if (!estimated && hn == k && st->rows_tested > ix->nent / 16) {
+            /* many rows tested already: how many could still be closer?
+             * A query far from every cluster (the bounds prune little) is
+             * left to the parallel scan */
+            estimated = true;
+            if (st->rows_tested + annulus_rows(ix, ord + oi, ix->nlist - oi, kth) > ix->nent / 4) return false;
+        }
         /* slack for the float rounding of centroids, radii and copies */
         if (ord[oi].lb > kth + 1e-6 + 1e-6 * kth) break;
         const IvfList *L = &ix->lists[ord[oi].list];
