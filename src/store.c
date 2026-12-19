@@ -463,11 +463,6 @@ bool store_load(Db *db, char *errbuf, size_t errlen) {
 
 /* ---- commit ---- */
 
-static int cmp_change(const void *x, const void *y) {
-    int64_t a = ((const BtChange *)x)->rowid, b = ((const BtChange *)y)->rowid;
-    return (a > b) - (a < b);
-}
-
 static int cmp_row(const void *x, const void *y) {
     int64_t a = (*(Row *const *)x)->rowid, b = (*(Row *const *)y)->rowid;
     return (a > b) - (a < b);
@@ -510,28 +505,26 @@ static void add_change(ChangeVec *cv, StrBuf *sb, OffVec *offs, const Table *t, 
 }
 
 /* Writes the changes of a dirty table: in place (copy-on-write) when few
- * rows changed, else a new tree built from all rows. */
+ * rows changed, else a new tree built from all rows. The diff is counted
+ * first, so each row is encoded once, for the path taken. */
 static bool write_table(Pager *p, TabPlan *tp) {
     Table *t = tp->t;
     sort_by_rowid(t);
     Row **o = tp->old ? tp->old->rows : NULL, **c = t->rows.items;
     size_t on = tp->old ? tp->old->n : 0, cn = t->rows.len, i = 0, j = 0;
-    ChangeVec cv = {0};
-    OffVec offs = {0};
-    StrBuf sb;
-    sb_init(&sb);
+    VEC(const Row *) chg = {0}; /* per change: the new row, NULL = deleted */
+    VEC(int64_t) delid = {0};    /* rowids of the deletes, in order */
     while (i < on || j < cn) {
         if (j >= cn || (i < on && o[i]->rowid < c[j]->rowid)) {
-            BtChange ch = {o[i]->rowid, true, NULL, 0};
-            vec_push(&cv, ch);
-            vec_push(&offs, sb.len);
+            vec_push(&chg, NULL);
+            vec_push(&delid, o[i]->rowid);
             vec_push(&tp->dropped, o[i++]);
         } else if (i >= on || c[j]->rowid < o[i]->rowid) {
-            add_change(&cv, &sb, &offs, t, c[j]);
+            vec_push(&chg, c[j]);
             vec_push(&tp->added, c[j++]);
         } else {
             if (o[i] != c[j]) {
-                add_change(&cv, &sb, &offs, t, c[j]);
+                vec_push(&chg, c[j]);
                 vec_push(&tp->dropped, o[i]);
                 vec_push(&tp->added, c[j]);
             }
@@ -539,25 +532,37 @@ static bool write_table(Pager *p, TabPlan *tp) {
             j++;
         }
     }
+    ChangeVec cv = {0};
+    OffVec offs = {0};
+    StrBuf sb;
+    sb_init(&sb);
     bool ok = true;
     tp->root = t->root;
-    if (cv.len == 0) {
+    if (chg.len == 0) {
         /* nothing changed */
-    } else if (t->root && tp->old && cv.len <= cn / 4 + 16) {
+    } else if (t->root && tp->old && chg.len <= cn / 4 + 16) {
+        size_t d = 0;
+        for (size_t k = 0; k < chg.len; k++) {
+            if (chg.items[k]) {
+                add_change(&cv, &sb, &offs, t, chg.items[k]);
+            } else {
+                BtChange ch = {delid.items[d++], true, NULL, 0};
+                vec_push(&cv, ch);
+                vec_push(&offs, sb.len);
+            }
+        }
         for (size_t k = 0; k < cv.len; k++)
             if (!cv.items[k].del) cv.items[k].data = (const uint8_t *)sb.buf + offs.items[k];
         ok = bt_apply(p, t->root, cv.items, cv.len, &tp->root);
         tp->keep_old = true;
     } else {
-        /* rebuild: all rows, sorted by rowid */
-        cv.len = 0;
-        offs.len = 0;
-        sb_clear(&sb);
+        /* rebuild: all rows, already in rowid order (sort_by_rowid) */
         for (size_t k = 0; k < cn; k++) add_change(&cv, &sb, &offs, t, c[k]);
         for (size_t k = 0; k < cv.len; k++) cv.items[k].data = (const uint8_t *)sb.buf + offs.items[k];
-        qsort(cv.items, cv.len, sizeof(BtChange), cmp_change);
         ok = bt_apply(p, 0, cv.items, cv.len, &tp->root);
     }
+    vec_free(&chg);
+    vec_free(&delid);
     vec_free(&cv);
     vec_free(&offs);
     sb_free(&sb);
