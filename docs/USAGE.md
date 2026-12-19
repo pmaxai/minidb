@@ -89,9 +89,10 @@ integer overflow to REAL, comparison and sort order).
   `dense_rank()`, `percent_rank()`, `cume_dist()`, `ntile(n)`, `lag(x [,
   offset [, default]])`, `lead(…)`, `first_value(x)`, `last_value(x)`,
   `nth_value(x, n)`. The value functions use SQLite's default frame (from
-  the partition's first row to the current row's last peer). Not yet:
-  named windows (`WINDOW w AS …`), explicit frames (`ROWS`/`RANGE …`),
-  aggregates as window functions (`sum(x) OVER …`).
+  the partition's first row to the current row's last peer). Named
+  windows: `WINDOW w AS (…)` after `HAVING`, then `OVER w`. Not yet:
+  `OVER (w ORDER BY …)`, explicit frames (`ROWS`/`RANGE …`), aggregates
+  as window functions (`sum(x) OVER …`).
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
@@ -129,6 +130,8 @@ SELECT name, salary, lag(salary) OVER (ORDER BY salary) AS prev, ntile(2) OVER (
 {"ok": true, "columns": ["name", "salary", "prev", "half", "cd"], "rows": [["Cy", 90, null, 1, 0.25], ["Bo", 100, 90, 1, 0.75], ["Di", 100, 100, 2, 0.75], ["Ann", 120, 100, 2, 1.0]]}
 SELECT name, first_value(name) OVER (PARTITION BY dept ORDER BY salary DESC) AS top FROM emp ORDER BY name;
 {"ok": true, "columns": ["name", "top"], "rows": [["Ann", "Ann"], ["Bo", "Ann"], ["Cy", "Cy"], ["Di", "Ann"]]}
+SELECT name, rank() OVER w AS r, lead(name) OVER w AS next FROM emp WINDOW w AS (PARTITION BY dept ORDER BY salary DESC, name) ORDER BY dept, r;
+{"ok": true, "columns": ["name", "r", "next"], "rows": [["Ann", 1, "Bo"], ["Bo", 2, "Di"], ["Di", 3, null], ["Cy", 1, null]]}
 SELECT dept, group_concat(name, ', ' ORDER BY salary DESC, name) AS staff FROM emp GROUP BY dept;
 {"ok": true, "columns": ["dept", "staff"], "rows": [["eng", "Ann, Bo, Di"], ["ops", "Cy"]]}
 CREATE INDEX emp_dept ON emp (dept);
@@ -413,7 +416,7 @@ SELECT * FORM t;
 
 ## Planned (not done yet)
 
-A keyword top-k that skips hopeless rows (stage 8); named
-windows, frames and aggregates as window functions; branches stored in database files
+A keyword top-k that skips hopeless rows (stage 8); window frames
+and aggregates as window functions; branches stored in database files
 (stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
 `IN (SELECT …)` lookups.
