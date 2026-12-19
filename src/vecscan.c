@@ -76,8 +76,21 @@ typedef struct DistJob {
 static void *dist_run(void *arg) {
     DistJob *j = arg;
     const Value q = j->q;
+    Row *const *rows = j->t->rows.items;
+    /* Rows are separate blocks: their headers are fetched PF_ROW rows
+     * ahead and their vectors PF_VEC rows ahead (the header is cached by
+     * then), so the loop does not wait on memory per row. */
+    enum { PF_ROW = 32, PF_VEC = 8 };
     for (size_t i = j->lo; i < j->hi; i++) {
-        Value v = j->t->rows.items[j->pos[i]]->vals[j->col];
+        if (i + PF_ROW < j->hi) __builtin_prefetch(rows[j->pos[i + PF_ROW]]);
+        if (i + PF_VEC < j->hi) {
+            Value pv = rows[j->pos[i + PF_VEC]]->vals[j->col];
+            if (pv.type == VT_VECTOR) {
+                const char *p = (const char *)pv.u.v;
+                for (size_t off = 0; off < (size_t)pv.n * sizeof(float); off += 64) __builtin_prefetch(p + off);
+            }
+        }
+        Value v = rows[j->pos[i]]->vals[j->col];
         if (v.type != VT_VECTOR || v.n != q.n) {
             j->ok = false; /* the normal path reports or orders it */
             return NULL;
