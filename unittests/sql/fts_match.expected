@@ -20,3 +20,8 @@
 {"ok": true, "columns": ["rowid"], "rows": [[1], [2]]}
 {"ok": true, "columns": ["rowid"], "rows": [[2]]}
 {"ok": true, "columns": ["rowid"], "rows": [[1], [2], [4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "cat"], "rows": [[1, "x"], [2, "y"], [3, "x"], [4, "z"]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}

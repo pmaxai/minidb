@@ -20,3 +20,8 @@ select rowid from t where x match 'c';
 select rowid from t where t.t match 'c' order by rowid;
 select rowid from t where y match 'a b' order by rowid;
 select rowid from t where x match 'x:c OR a' order by rowid;
+create table docs(id integer primary key, cat text);
+insert into docs values (1,'x'),(2,'y'),(3,'x'),(4,'z');
+select docs.id, docs.cat from docs join t on t.rowid = docs.id where t match 'a' order by docs.id;
+select d.id from t, docs d where d.id = t.rowid and t match 'c' and d.cat = 'y';
+select count(*) from docs where id in (select rowid from t where t match 'b');
