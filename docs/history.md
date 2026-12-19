@@ -2,6 +2,40 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 13
+2026-12-19 14:20 UTC, reflection 13 (16 commits after reflection 12).
+- Deep checks: full checking run 2579/2579; fuzzer 600 s: 7727 runs, 1
+  problem: signed overflow of LIMIT 9223372036854775807 + OFFSET in my new
+  top-k hooks (fixed, limit_huge.sql); 180 s more after the fix: see the
+  run log. A deadlock found by tests while generalizing the embed pool (a
+  helper started after its first job) was fixed before commit.
+- Gains: open_embed 0.22 -> 0.013 s (tables read on first use),
+  open_query 0.18 -> 0.12 s (read-ahead, one-load integer decode, no
+  teardown in the fast build), load_rows 1.7 -> 1.2 s (parser literals,
+  reader skips), single_inserts -20% (page cache), range -30% (CREATE
+  INDEX sorts at once). Correctness: embed purpose prompts (SPEC item
+  that was silently ignored), misuse_of_aggregate at prepare, CREATE
+  TABLE checks CHECK/generated expressions, CHECK hints with values.
+  Waste: two speed attempts that measured worse or flat (fast WHERE
+  predicates in the vector scan: row blocks are the cost; short-input
+  matmul kernel: slower).
+- Recurring: none failing. Design: rows embed their vectors, so every
+  per-row phase of a vector query touches 1.6 KB per row; contiguous
+  per-column vector storage (or IVF lists with their own copies) is the
+  structural fix, now planned for the exploration.
+- Design vs speed goals: search speed is bound by memory traffic (scan)
+  and by f32 weight math (embed); both need the exploration methods
+  (ivf / f16-int8 copies; bf16-int8 weights).
+- perf/results.csv: quick runs noisier this afternoon; no drift.
+- Plan for the next 10 iterations:
+  1. 16:51 UTC: exploration vector_index ivf (EXPERIMENTS "Plan"), then
+     the sq8/1-bit full scan as second method; persist or lazily rebuild.
+  2. Filtered search with ivf: filter-first for selective WHERE.
+  3. Later explorations: embed bf16/int8 weights; per-table lazy loading
+     with B-tree point reads (open_query).
+  4. EXPLAIN QUERY PLAN rows showing access paths and vector methods
+     (done 14:40).
+
 ## Reflection 12
 2026-12-19 12:45 UTC, reflection 12 (10 commits after reflection 11).
 - Deep checks: full checking run 2579/2579 (stage 7 included); fuzzer

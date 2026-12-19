@@ -9,7 +9,8 @@ when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 for `a.x IS NOT NULL OR b.y IS NOT NULL`) and WHERE/ON still run on every
 row found. Top-k pushdowns in `select_buffered`: `scan_rank_topk` (fts5
 `ORDER BY rank LIMIT k`) and `scan_vec_topk` (vecscan.c) shrink the
-scan to the rows that can reach the first k.
+scan to the rows that can reach the first k. Each decision calls
+`plan_note` (exec.c), which EXPLAIN QUERY PLAN collects (`Db.plan`).
 
 | Module | Job |
 |---|---|
@@ -17,7 +18,7 @@ scan to the rows that can reach the first k.
 | `reader` | splits input into statements as soon as a `;` arrives (respects strings, quoted names, comments); tracks line/column of each statement |
 | `lexer` | tokens with byte offsets; keywords are bare identifiers matched case-insensitively by the parser |
 | `parser` / `parse_expr` / `parse_int.h` | statements (parser.c) and Pratt expression parser with SQLite precedence (parse_expr.c) → `ast.h`; depth limit → `too_complex` |
-| `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules; comparison affinity |
+| `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules; comparison affinity; `x IN (SELECT …)` / 8+ constant IN lists → per-statement hash set (`Expr.in`) |
 | `functions` | scalar function table (name, arg counts, C function), incl. vector functions |
 | `aggregate` | count/sum/total/avg/min/max/group_concat/string_agg state machines; argument counts checked at bind; `f(x ORDER BY k)` keeps inputs + keys, sorts and feeds them in `agg_final` (DISTINCT first, in input order, as SQLite) |
 | `catalog` | in-memory tables (rows = one malloc block each), affinity rules, CAST |
@@ -27,7 +28,7 @@ scan to the rows that can reach the first k.
 | `bind` | name binding against a `SourceList`: column refs → column index (one table) or wide-row offset (joins), `t.col`, rowid names, ambiguity, result aliases in WHERE/GROUP BY/HAVING |
 | `scan` | FROM list: opens sources (tables, CTEs, FROM subqueries, table functions, system tables) as tables, USING → ON, fts5 `t('q')` → `t MATCH 'q'` (`fts_table_call`), nested-loop join iterator (`Scan`, INNER/LEFT/CROSS); one-table narrowing (rowid / column index: =, IN lists, ranges); CTE materialization incl. WITH RECURSIVE |
 | `select` | SELECT pipeline (results go to a `RowSink`: output, INSERT buffer, later subqueries): scan → WHERE → [group] → [windows] → project → [distinct] → [sort] → offset/limit (Collector, merge sort, GROUP BY; window step `window_finish`: rows or groups kept, windows done last to first as stable sorts, then per partition: ranking functions and lag/lead/first/last/nth_value over the default frame (`win_value`), values in `EvalCtx.win_vals`); subqueries bind when first run, and after a query the ones that never ran are dry-run (`check_unrun`, `Db.dry`: no rows, nothing cached) so their name errors are reported as SQLite's prepare does |
-| `schema` | `minidb_schema` (CREATE texts rebuilt from the catalog) and `--describe` (`db_describe`); tables in creation order (`Table.seq`, kept by clones; the catalog record is written by seq) |
+| `schema` | `minidb_schema` (CREATE texts rebuilt from the catalog) and `--describe` (`db_describe`); tables and indexes in one creation order (`catalog_next_seq`: `Table.seq`, `TableKey.seq`, vector index seq; kept by clones, written after the catalog record's fts5 part) |
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex` | CREATE/DROP VECTOR INDEX, `VecIndex` objects |
@@ -59,7 +60,9 @@ scan to the rows that can reach the first k.
 - Statement arena (`Db`): AST, temporary values and strings, dropped by
   `arena_reset` at statement end. `Value` never owns bytes. Every change
   of `Table.rows` calls `table_touch` (bumps `Table.version`: column
-  indexes and the rowid-order cache become stale).
+  indexes and the rowid-order cache become stale). Rows stay in rowid
+  order between statements (`table_mark_unsorted` → sorted at statement
+  end), as SQLite scans; GROUP BY groups are emitted in key order.
 - Long-lived objects (Db, catalog, tables, indexes, models): malloc/free,
   owner named in each header; the fts index holds Row.refs on its rows.
 
@@ -74,14 +77,12 @@ index, narrows `t MATCH const` scans; default) / `scan`. Planned: `vector_store`
 
 ## Plans that shape the design now
 
-- **Vectors**: f32 inside each Row block; vecscan.c streams them on all
-  cores near memory bandwidth (300 MB/query at 200k × 384). Next: IVF and
-  f16/int8 copies with exact re-rank, plugged into scan_vec_topk.
+- **Vectors**: f32 inside each Row block, streamed by vecscan.c on all
+  cores (prefetched); next: IVF, f16/int8 copies with exact re-rank.
 - **Storage**: `docs/STORAGE.md` (4 KB COW pages, checksummed meta pages,
   B+trees by rowid, loaded at open; commit diffs a dirty table's rows).
-- **Text models**: model = folder; tokenizer, network, pooling from its
-  files (WordPiece now, more behind tokenizer.h); loaded on first use;
-  embed() generated columns store model name + fingerprint.
+- **Text models**: model = folder (tokenizer, network, pooling from its
+  files); loaded on first use; generated columns keep model + fingerprint.
 
 ## Important decisions
 
