@@ -2,6 +2,32 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 15
+2026-12-19 15:57 UTC, reflection 15 (12 commits after reflection 14).
+- Deep checks: full checking run 2579/2579, sql_regress all ok; fuzzer
+  600 s: 7856 runs, 0 problems. probe_branch_file under ./minidb-check
+  found qsort(NULL, 0) in my creation-order decoder (fixed same hour).
+- Gains: row order now follows SQLite's planner where it shows without
+  ORDER BY: DESC walks indexes backwards (probe_desc 129 -> 0 diffs),
+  ORDER BY terms fixed by WHERE dropped, indexes used at any table size,
+  GROUP BY tie order, two-table join loop order (probe_join_order ~90 ->
+  ~18 of 240), covering index scans. Speed: first-statement point reads
+  (open_query 0.12 -> 0.002 s full), IN sets (O(n·m) -> O(n)), vector
+  WHERE numeric fast path (-13..-24%). Waste: an Expr-shrink "speed"
+  measurement that was only bench order effects (alternate the order!).
+- Recurring: none failing. Design: planner emulation lives in four spots
+  (select.c presorted_scan/scan_covering/group order, access.c
+  access_plan_order); USAGE "Indexes and query plans" lists them.
+- Speed goals: search is still the flat scan (26 ms/query at 200k);
+  the exploration (16:51) is exactly that.
+- perf/results.csv: full run 15:40 UTC; no drift vs the earlier full run.
+- Plan for the next 10 iterations:
+  1. Exploration vector_index: exact IVF with triangle-inequality pruning
+     (recall 1.0 by construction), then an approximate nprobe variant.
+  2. Filtered vector search through the index (WHERE tested per list).
+  3. Later explorations: embed cache + bf16 weights; lazy tables.
+  4. Planner gaps: 3+ table join order, several covering indexes.
+
 ## Reflection 14
 2026-12-19 15:15 UTC, reflection 14 (10 commits after reflection 13).
 - Deep checks: full checking run 2579/2579, sql_regress all ok; fuzzer
