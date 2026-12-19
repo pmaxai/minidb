@@ -31,6 +31,13 @@ with an in-memory inverted index; (c) MATCH query parser; (d) bm25/rank;
 more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
+- Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): quick bench
+  before/after equal except noise. Callgrind of index queries: distance
+  ~50%, generic per-row path ~40% (Ideas). New distance method avx2_f32b
+  (cosine in f32 over blocks of 32, blocks in f64; distances within 6e-9
+  of f64) made default: medians of 3, vec_exact 0.045 → 0.036 s,
+  vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s. Negative
+  rounding of cosine distance clamped to 0.
 - `col IN (constants)` on the rowid or an indexed column reads only the
   matching rows (scan.c narrow_by_in: keys sorted, each once, column
   affinity on the list values as eval_in): 600 IN queries on 100k rows
@@ -74,10 +81,6 @@ more than one run; start them at the beginning of a run.
   little-endian hosts (open of 20k×384: 28 → 23 ms). Quick bench at
   23:45 (2 cores, Xeon @ 2.30GHz): vec_exact 0.049, vec_index_query
   0.262, embed_docs_minilm 5.73 s, others as in Status.
-- Stage 9: ./minidb --describe PATH: one JSON line (branch "main",
-  branches, models, tables by name with rows, columns {name, type,
-  notnull, default (SQL text), pk, generated, model}, indexes {name,
-  columns, unique, vector/metric/method}). schema.c.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md

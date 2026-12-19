@@ -17,7 +17,8 @@ typedef struct MethodInfo {
 static const MethodInfo methods[] = {
     {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
-    {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register; default when the processor has them"},
+    {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
+    {"distance", "avx2_f32b", "AVX2 + FMA; cosine products summed in floats over blocks of 32, blocks in doubles; default when the processor has AVX2"},
     {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
     {"embed", "bert_f32_erff", "like bert_f32, but GELU with the C library's erff"},

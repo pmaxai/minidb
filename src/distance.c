@@ -89,18 +89,53 @@ AVX2 static void cos3_avx2(const float *a, const float *b, uint32_t n, double ou
     out[1] = na;
     out[2] = nb;
 }
+
+/* Products summed in 32-bit floats over blocks of 32 floats (4 FMA steps
+ * per lane), each block's partial sums widened and added in doubles: half
+ * the instructions of cos3_avx2, error ~1e-7 relative. */
+AVX2 static inline void add_wide(__m256 v, __m256d *acc) {
+    *acc = _mm256_add_pd(*acc, _mm256_cvtps_pd(_mm256_castps256_ps128(v)));
+    *acc = _mm256_add_pd(*acc, _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1)));
+}
+
+AVX2 static void cos3_avx2_f32b(const float *a, const float *b, uint32_t n, double out[3]) {
+    __m256d dd = _mm256_setzero_pd(), da = dd, db = dd;
+    uint32_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        __m256 d = _mm256_setzero_ps(), sa = d, sb = d;
+        for (int k = 0; k < 32; k += 8) {
+            __m256 va = _mm256_loadu_ps(a + i + k), vb = _mm256_loadu_ps(b + i + k);
+            d = _mm256_fmadd_ps(va, vb, d);
+            sa = _mm256_fmadd_ps(va, va, sa);
+            sb = _mm256_fmadd_ps(vb, vb, sb);
+        }
+        add_wide(d, &dd);
+        add_wide(sa, &da);
+        add_wide(sb, &db);
+    }
+    double dot = hsum256(dd), na = hsum256(da), nb = hsum256(db);
+    for (; i < n; i++) {
+        dot += (double)a[i] * (double)b[i];
+        na += (double)a[i] * (double)a[i];
+        nb += (double)b[i] * (double)b[i];
+    }
+    out[0] = dot;
+    out[1] = na;
+    out[2] = nb;
+}
 #endif
 
 static const DistanceMethod methods[] = {
     {"scalar_f64", l2sq_scalar, cos3_scalar},
 #ifdef HAVE_X86
     {"avx2_f64", l2sq_avx2, cos3_avx2},
+    {"avx2_f32b", l2sq_avx2, cos3_avx2_f32b},
 #endif
 };
 
 static bool supported(const DistanceMethod *m) {
 #ifdef HAVE_X86
-    if (strcmp(m->name, "avx2_f64") == 0) {
+    if (strncmp(m->name, "avx2_", 5) == 0) {
         return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
     }
 #endif
@@ -141,6 +176,7 @@ bool distance_cosine(const float *a, const float *b, uint32_t n, double *out) {
     double r[3];
     distance_method()->cos3(a, b, n, r);
     if (r[1] == 0 || r[2] == 0) return false;
-    *out = 1.0 - r[0] / (sqrt(r[1]) * sqrt(r[2]));
+    double d = 1.0 - r[0] / (sqrt(r[1]) * sqrt(r[2]));
+    *out = d < 0 ? 0 : d; /* rounding can give -2e-16 for equal vectors */
     return true;
 }
