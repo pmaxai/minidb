@@ -204,14 +204,25 @@ static JNode *parse_value(JP *p) {
         nd->str = parse_string(p, &nd->len);
         return nd->str ? nd : fail(p);
     }
-    if (word(p, "true") || word(p, "false")) {
+    if ((c == 't' || c == 'f') && (word(p, "true") || word(p, "false"))) {
         JNode *nd = new_node(p, J_BOOL);
         nd->b = p->s[p->i - 1] == 'e' && p->s[p->i - 2] == 'u';
         return nd;
     }
-    if (word(p, "null")) return new_node(p, J_NULL);
+    if (c == 'n' && word(p, "null")) return new_node(p, J_NULL);
     if (c == '-' || (c >= '0' && c <= '9')) {
-        size_t j = p->i;
+        /* a plain integer of up to 15 digits is exact as a double: no
+         * strtod (vocabularies are tens of thousands of these) */
+        size_t d0 = p->i + (c == '-'), j = d0;
+        uint64_t v = 0;
+        while (j < p->n && j - d0 < 15 && p->s[j] >= '0' && p->s[j] <= '9') v = v * 10 + (uint64_t)(p->s[j++] - '0');
+        if (j > d0 && (j >= p->n || !strchr("+-0123456789.eE", p->s[j]) || !p->s[j])) {
+            JNode *nd = new_node(p, J_NUM);
+            nd->num = c == '-' ? -(double)v : (double)v;
+            p->i = j;
+            return nd;
+        }
+        j = p->i;
         while (j < p->n && strchr("+-0123456789.eE", p->s[j])) j++;
         char buf[64];
         if (j - p->i >= sizeof buf) return fail(p);
