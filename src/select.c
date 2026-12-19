@@ -305,7 +305,8 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     return ok;
 }
 
-/* ---- window functions (row_number, rank, dense_rank) ----
+/* ---- window functions (row_number, rank, dense_rank, percent_rank,
+ * cume_dist, ntile) ----
  * All rows passing WHERE are kept (table rows by pointer, join rows
  * copied). As in SQLite, windows are done from the last to the first,
  * each a stable sort (PARTITION BY, ORDER BY) of the order the previous
@@ -339,6 +340,16 @@ static int win_cmp(const void *x, const void *y, void *arg) {
     size_t i = *(const size_t *)x, j = *(const size_t *)y;
     int c = compare_keys(&ws->sp, ws->keys[i], ws->keys[j]);
     return c ? c : (ws->pos[i] > ws->pos[j]) - (ws->pos[i] < ws->pos[j]);
+}
+
+enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE };
+
+static int window_kind(const char *name) {
+    static const char *const names[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile"};
+    for (int i = 0; i < 6; i++) {
+        if (ascii_casecmp_n(name, strlen(name), names[i], strlen(names[i])) == 0) return i;
+    }
+    return WK_ROW_NUMBER;
 }
 
 /* One input row of the window step: a scan row, or a group (agg set). */
@@ -383,24 +394,57 @@ static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCt
         if (!ok) break;
         WinSort ws = {keys, {terms, nk}, pos};
         if (n > 1) qsort_r(idx, n, sizeof *idx, win_cmp, &ws);
-        const char *name = wins->items[w]->name;
-        int kind = ascii_casecmp_n(name, strlen(name), "row_number", 10) == 0 ? 0
-                   : ascii_casecmp_n(name, strlen(name), "rank", 4) == 0   ? 1
-                                                                            : 2;
+        const Expr *call = wins->items[w];
+        int kind = window_kind(call->name);
         SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};
-        int64_t number = 0, rank = 0, dense = 0;
-        for (size_t i = 0; i < n; i++) {
-            const Value *k = keys[idx[i]], *pk = i ? keys[idx[i - 1]] : NULL;
-            bool new_part = !pk || compare_keys(&part, k, pk) != 0;
-            bool peer = !new_part && compare_keys(&peers, k + win->npart, pk + win->npart) == 0;
-            if (new_part) number = rank = dense = 0;
-            number++;
-            if (!peer) {
-                rank = number;
-                dense++;
+        for (size_t ps = 0, pe; ok && ps < n; ps = pe) {
+            /* one partition: idx[ps..pe) */
+            for (pe = ps + 1; pe < n && compare_keys(&part, keys[idx[pe]], keys[idx[ps]]) == 0; pe++) {}
+            int64_t total = (int64_t)(pe - ps), rank = 0, dense = 0, tiles = 0;
+            size_t peer_end = ps;
+            if (kind == WK_NTILE) {
+                Value t;
+                win_set(ctx, &rows[idx[ps]]);
+                if (!(ok = eval_expr(ctx, call->args[0], &t))) break;
+                Value ti = value_to_numeric(t);
+                tiles = ti.type == VT_INT ? ti.u.i : ti.type == VT_REAL ? (int64_t)ti.u.r : 0;
+                if (tiles <= 0) {
+                    ok = db_error(ctx->err, "syntax_error", call->off, "argument of ntile must be a positive integer");
+                    db_error_hint(ctx->err, "ntile(n) splits each partition into n groups; n must be 1 or more");
+                    break;
+                }
             }
-            wvals[idx[i] * nw + w] = v_int(kind == 0 ? number : kind == 1 ? rank : dense);
+            for (size_t j = ps; j < pe; j++) {
+                const Value *k = keys[idx[j]] + win->npart;
+                int64_t number = (int64_t)(j - ps) + 1;
+                if (j == ps || compare_keys(&peers, k, keys[idx[j - 1]] + win->npart) != 0) {
+                    rank = number;
+                    dense++;
+                    for (peer_end = j + 1; peer_end < pe && compare_keys(&peers, keys[idx[peer_end]] + win->npart, k) == 0;
+                         peer_end++) {}
+                }
+                Value v;
+                switch (kind) {
+                case WK_ROW_NUMBER: v = v_int(number); break;
+                case WK_RANK: v = v_int(rank); break;
+                case WK_DENSE_RANK: v = v_int(dense); break;
+                case WK_PERCENT_RANK: v = v_real(total > 1 ? (double)(rank - 1) / (double)(total - 1) : 0.0); break;
+                case WK_CUME_DIST: v = v_real((double)(peer_end - ps) / (double)total); break;
+                default: { /* ntile, as SQLite's: the first total % tiles groups get one row more */
+                    int64_t size = total / tiles, row = number - 1;
+                    if (size == 0) {
+                        v = v_int(number);
+                    } else {
+                        int64_t large = total - tiles * size, small_from = large * (size + 1);
+                        v = v_int(row < small_from ? 1 + row / (size + 1) : 1 + large + (row - small_from) / size);
+                    }
+                    break;
+                }
+                }
+                wvals[idx[j] * nw + w] = v;
+            }
         }
+        if (!ok) break;
         for (size_t i = 0; i < n; i++) {
             ord[i] = idx[i];
             pos[idx[i]] = i;

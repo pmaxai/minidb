@@ -169,21 +169,28 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     return false;
 }
 
-/* row_number() / rank() / dense_rank() OVER (…): no arguments; the
- * window's terms bind like the query's other expressions. */
+/* row_number() / rank() / dense_rank() / percent_rank() / cume_dist() /
+ * ntile(n) OVER (…); the window's terms bind like the query's other
+ * expressions. */
 static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
-    static const char *const names[] = {"row_number", "rank", "dense_rank"};
-    bool known = false;
-    for (int i = 0; i < 3; i++) known = known || ascii_casecmp_n(e->name, strlen(e->name), names[i], strlen(names[i])) == 0;
-    if (!known) {
+    static const char *const names[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile"};
+    int known = -1;
+    for (int i = 0; i < 6; i++) {
+        if (ascii_casecmp_n(e->name, strlen(e->name), names[i], strlen(names[i])) == 0) known = i;
+    }
+    if (known < 0) {
         db_error(err, "no_such_function", e->off, "no such window function: %s", e->name);
-        db_error_hint(err, "window functions: row_number(), rank(), dense_rank()");
+        db_error_hint(err, "window functions: row_number(), rank(), dense_rank(), percent_rank(), cume_dist(), ntile(n)");
         return false;
     }
-    if (e->nargs || e->star_arg) {
+    int want = known == 5 ? 1 : 0;
+    if (e->nargs != want || e->star_arg) {
         db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
-        db_error_hint(err, "%s() takes no arguments", e->name);
+        db_error_hint(err, want ? "%s() takes 1 argument" : "%s() takes no arguments", e->name);
         return false;
+    }
+    for (int i = 0; i < e->nargs; i++) {
+        if (!bind_scoped(e->args[i], sc, err)) return false;
     }
     for (int i = 0; i < e->win->npart; i++) {
         if (!bind_scoped(e->win->part[i], sc, err)) return false;

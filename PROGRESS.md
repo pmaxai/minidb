@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 06:00 UTC
+Updated: 2026-12-19 06:06 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -30,6 +30,10 @@ Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
+- Window functions percent_rank(), cume_dist(), ntile(n) (select.c
+  window_finish per partition; ntile as SQLite's group sizes, n from the
+  partition's first row); 400 random queries equal to sqlite3;
+  unittests/sql/window_ntile.sql.
 - fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
   or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
   = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
@@ -72,15 +76,11 @@ beginning of a run.
 - Speed step after IN lookups: distance method avx2_f32b (f32 blocks of
   32 summed in f64) is the default: vec_exact 0.045 → 0.036 s,
   vec_index_query 0.267 → 0.211 s. avx512_f32b kept, no gain.
-- `col IN (constants)` on the rowid or an indexed column reads only the
-  matching rows (scan.c narrow_by_in): 600 IN queries 2.27 → 0.23 s.
 
 ## Next (at most 10)
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
    have no affinity here (newer SQLite combines the arms' affinities).
-   Aggregate argument counts are now checked at bind (sum(a, b) used to
-   ignore b; sum() over no rows gave NULL).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
@@ -89,8 +89,8 @@ beginning of a run.
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
-   recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
-   window functions and frames are not supported.
+   recognising indexed searches in CTEs; WINDOW w AS (…), lag/lead/
+   first_value/…, aggregates OVER and frames are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
@@ -113,8 +113,7 @@ beginning of a run.
 8. Stage 5 leftovers: partial (WHERE) and expression indexes.
 9. Errors in subqueries that never run (e.g. `… WHERE id IN (SELECT
    bad_col FROM b)` over an empty table) are not reported: subqueries
-   bind when first run. RETURNING, UPDATE … FROM (not in SPEC);
-   `SELECT *` over the same table twice without aliases (SQLite errors).
+   bind when first run. RETURNING, UPDATE … FROM (not in SPEC).
 
 ## Parked (tried 3 times)
 

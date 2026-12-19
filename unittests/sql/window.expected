@@ -10,7 +10,7 @@
 {"ok": true, "columns": ["id", "r"], "rows": [[2, 1], [1, 2], [3, 3]]}
 {"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of window function row_number()", "line": 15, "column": 24, "hint": "window functions are allowed in the result columns and ORDER BY"}}
 {"ok": true, "columns": ["count(*)", "row_number() OVER ()"], "rows": [[7, 1]]}
-{"ok": false, "error": {"code": "no_such_function", "message": "no such window function: ntile", "line": 17, "column": 8, "hint": "window functions: row_number(), rank(), dense_rank()"}}
+{"ok": true, "columns": ["ntile(2) OVER ()"], "rows": [[1], [1], [1], [1], [2], [2], [2]]}
 {"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function row_number()", "line": 18, "column": 8, "hint": "row_number() takes no arguments"}}
 {"ok": true, "columns": ["id", "z"], "rows": [[7, 5], [4, 4]]}
 {"ok": true, "columns": ["g", "dense_rank() OVER (ORDER BY g)"], "rows": [["a", 1], ["b", 2], ["c", 3]]}
