@@ -395,6 +395,14 @@ Accuracy: stage7 worst cosine 0.99997, average 0.99999 (limits 0.99 and
 Strengths: ~8x faster bulk embedding, 2.5x faster query embedding.
 Weaknesses: only on AMX processors (others run bert_f32), bf16 weights
 take 44 MB more memory for minilm, 5 ms more for the first embed().
+Kept (2026-12-19 19:00): rows in chunks of 64 (4 row blocks) outside the
+output-block loop, so a chunk's bf16 rows stay in L1 while the weight
+tiles pass: 36-product minilm pass (130 tokens) 7.0/7.2 → 6.1/6.2 ms
+(chunks of 32: 6.2, 96: 6.4, all rows: 7.0); 200 texts on one thread,
+8 alternations: median 1.545 → 1.506 s, best 1.442 → 1.358 s (noisy
+machine). Software prefetch of the next weight tiles: no gain (dropped).
+AMX peak here: 11.5 cycles per TDPBF16PS (~710 multiply-adds per cycle
+at 2.3 GHz), loads from L1 included; the kernel reaches 20–40% of it.
 Dropped (2026-12-19 18:30): storing the tile sums straight into the
 (row-padded) outputs, starting from bias tiles, instead of a 4 KB buffer
 + AVX-512 bias add: TILESTORED to rows 1.5–6 KB apart is slow (384×384,

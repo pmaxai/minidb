@@ -127,13 +127,17 @@ AMX_FN static void mm_tiles(const uint16_t *Xb, size_t ldx, int T, const uint16_
                             int out, const float *b, float *Y, size_t ldy) {
     int nrb = (T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16;
     float buf[4][256];
-    /* weights outside: a pair of output blocks (kb KB each) stays in the
-     * cache while every row block passes; X is the smaller operand */
+    /* rows in chunks of 64 (their bf16 rows stay in L1), inside them a
+     * pair of output blocks (kb KB each) stays cached while the chunk's
+     * row blocks pass (64-row chunks: 7.0 → 6.1 ms per minilm pass) */
+    enum { CHUNK = 4 }; /* row blocks */
+    for (int rc = 0; rc < nrb; rc += CHUNK)
     for (int cb = cb0; cb < cb1; cb += 2) {
         bool two_c = cb + 1 < cb1;
         const uint16_t *w0 = tiles + (size_t)cb * (size_t)kb * TILE, *w1 = w0 + (size_t)kb * TILE;
-        for (int rb = 0; rb < nrb; rb += 2) {
-            bool two_r = rb + 1 < nrb;
+        int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb;
+        for (int rb = rc; rb < rend; rb += 2) {
+            bool two_r = rb + 1 < rend;
             const uint16_t *x0 = Xb + (size_t)rb * 16 * ldx, *x1 = x0 + 16 * ldx;
             _tile_zero(0);
             _tile_zero(1);
