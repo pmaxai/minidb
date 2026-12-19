@@ -2,14 +2,17 @@
 # Makes sure only one scheduled run works on this repository at a time.
 #
 #   ops/run-lock.sh take      exit 0: you hold the lock; exit 1: another run holds it
+#   ops/run-lock.sh refresh   renews your lock; run it after every push.
+#                             exit 1: another run has taken it over, so stop at once
 #   ops/run-lock.sh release   marks the lock free (only if you still hold it)
-#   ops/run-lock.sh status    shows who holds it and since when
+#   ops/run-lock.sh status    shows whether it is held and when it was last renewed
 #
 # The lock is the branch claude/run-lock: a chain of empty commits whose newest
-# commit says "held ..." or "free ...". Taking and releasing push a new commit on
-# top. A push only succeeds if nobody else pushed first, so two runs can never
-# both win. Nothing is force-pushed or deleted. A lock held longer than
-# MAX_AGE seconds (default 2 hours) belongs to a run that died and is taken over.
+# commit says "held ..." or "free ...". Taking, renewing and releasing push a new
+# commit on top. A push only succeeds if nobody else pushed first, so two runs can
+# never both win. Nothing is force-pushed or deleted. Runs have no time limit; a
+# lock not renewed for MAX_AGE seconds (default 2 hours) belongs to a run that
+# stopped, and the next run takes it over.
 # Copy this script to /tmp before using it, so it works from any branch.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -42,7 +45,7 @@ case "${1:-}" in
       state=$(git log -1 --format=%s "$tip" | cut -d' ' -f1)
       age=$(( $(date +%s) - $(git log -1 --format=%ct "$tip") ))
       if [[ $state == held ]] && (( age <= max_age )); then
-        echo "Another run holds the lock since $((age / 60)) minutes. End now without changes."
+        echo "Another run holds the lock (last renewed $((age / 60)) minutes ago). End now without changes."
         exit 1
       fi
     fi
@@ -55,6 +58,20 @@ case "${1:-}" in
     fi
     echo "Another run took the lock just now. End now without changes."
     exit 1 ;;
+  refresh)
+    taken_over="Another run has taken over the lock. Stop this run now and push nothing more."
+    [[ -f $mine ]] || { echo "You do not hold the lock. Stop this run now."; exit 1; }
+    held=$(cat "$mine")
+    tip=$(fetch_tip)
+    [[ $tip == "$held" ]] || { rm -f "$mine"; echo "$taken_over"; exit 1; }
+    new=$(commit held "$held")
+    if git push -q origin "$new:$ref" 2>/dev/null; then
+      echo "$new" > "$mine"; echo "Lock renewed."; exit 0
+    fi
+    tip=$(fetch_tip)
+    [[ $tip == "$held" ]] || { rm -f "$mine"; echo "$taken_over"; exit 1; }
+    echo "Could not renew the lock (push failed). Carry on and renew after the next push."
+    exit 0 ;;
   release)
     [[ -f $mine ]] || { echo "You do not hold the lock."; exit 0; }
     held=$(cat "$mine")
@@ -69,6 +86,8 @@ case "${1:-}" in
     tip=$(fetch_tip)
     [[ -z $tip ]] && { echo "Lock never used."; exit 0; }
     age=$(( $(date +%s) - $(git log -1 --format=%ct "$tip") ))
-    echo "$(git log -1 --format=%s "$tip" | cut -d' ' -f1-2) ($((age / 60)) minutes ago)" ;;
-  *) echo "Usage: $0 take|release|status"; exit 2 ;;
+    state=$(git log -1 --format=%s "$tip" | cut -d' ' -f1)
+    [[ $state == held ]] && echo "held, last renewed $((age / 60)) minutes ago" \
+                         || echo "free since $((age / 60)) minutes" ;;
+  *) echo "Usage: $0 take|refresh|release|status"; exit 2 ;;
 esac

@@ -24,7 +24,7 @@ When an idea for another approach comes up during other work, add it under "Idea
 7. Work out this session's focus (next section), and update `PROGRESS.md` if it changed.
 8. Run `./build.sh && python3 tests/run.py --quick` to see where things stand.
 
-Before a run ends, set "Last run" in `PROGRESS.md`: `finished`, or `unfinished:` and exactly what is left and where (file, branch, failing test). The start prompt says when each run ends and how its time is split between development and documentation.
+Runs have no time limit: keep working as long as there is useful work. Before you end a run, bring the documentation up to date (see "Documentation"), set "Last run" in `PROGRESS.md` (`finished`, or `unfinished:` and exactly what is left and where: file, branch, failing test), and commit and push.
 
 ## Session focus
 
@@ -56,10 +56,8 @@ One iteration is one small, finished change, usually 15–45 minutes.
    - If nothing got worse (no stage lost passing tests, no crash, no memory error in the checking build), commit.
    - If something got worse, fix it now, or undo your change with `git checkout -- .` and write down what you learned. Never commit a regression in exchange for progress elsewhere.
 6. **Update `PROGRESS.md`** (status, done, next).
-7. **Commit and push**, with the stage, the change and the numbers: `git add -A && git commit -m "stage2: HAVING with aggregates (stage2 130 -> 171)" && git push origin HEAD`. Push after every commit: a run can end at any moment, and unpushed work is lost. If pushing fails, try once more, then note the error in `PROGRESS.md` and push again after the next commit. Never commit the built programs.
+7. **Commit and push**, with the stage, the change and the numbers: `git add -A && git commit -m "stage2: HAVING with aggregates (stage2 130 -> 171)" && git push origin HEAD`. Push after every commit: a run can end at any moment, and unpushed work is lost. If pushing fails, try once more, then note the error in `PROGRESS.md` and push again after the next commit. Never commit the built programs. After every push, renew the run lock with `/tmp/run-lock.sh refresh` (the start prompt sets the lock up). If it exits with 1, another run has taken over: stop this run at once and push nothing more.
 8. **Speed step.** If this commit completes a feature (the task under "Current task" is done), do a speed step (see "Speed step") before you pick the next task, unless this is a continuation run.
-
-Don't start a task that can't be finished within this run's development time. Use the rest of that time for documentation instead (see "Documentation").
 
 ## Crashes and memory errors
 
@@ -73,9 +71,8 @@ Don't start a task that can't be finished within this run's development time. Us
 
 Once stages 1–3 are done, every completed feature is followed by one speed step: measure what the feature did to speed, then make one thing faster. Search comes first. Benchmarks always use the fast build.
 
-- Start a speed step only if at least 15 minutes of this run's development time are left, and keep it to about 20 minutes. If there isn't enough time, skip it for this feature; the next speed step measures everything anyway.
 - Make no speed step in a continuation run (see "Every start").
-- A speed step is never carried over to the next run. If time runs out, commit only changes you have measured as better, and put the rest under "Ideas" in `EXPERIMENTS.md`.
+- Finish a speed step in the run that started it; it is never carried over to the next run. If the run has to end first, commit only changes you have measured as better, and put the rest under "Ideas" in `EXPERIMENTS.md`.
 
 1. **Measure in this run, before and after.** The machine can change from one run to the next, so only compare numbers measured in the same run. Build the version from before the feature next to the current one, and run the quick benchmarks on both:
    `git worktree add -f /tmp/before <commit before the feature> && (cd /tmp/before && ./build.sh)`
@@ -125,6 +122,7 @@ Spend one iteration only checking, thinking and tidying, with no new features.
    - Do the numbers in `perf/results.csv` show anything getting slower over time? (Compare only numbers from the same machine.)
    - Which entry under "Ideas" in `EXPERIMENTS.md` would teach the most next?
    - The plan for the next 10 iterations, in at most 5 points.
+3. **Bring the documentation up to date** (see "Documentation").
 
 If the code needs restructuring, make the next iteration a refactor: behaviour stays the same, and the test results are identical before and after.
 
@@ -142,7 +140,7 @@ If the code needs restructuring, make the next iteration a refactor: behaviour s
 
 ## Documentation
 
-The start prompt gives each run time for documentation at its end, and a run whose work is done early uses the rest of its development time for it too. Keep these files correct and complete, for people who use minidb and for people and agents who develop it:
+Update the documentation at the end of every run and in every reflection, so it stays current during long runs too. Keep these files correct and complete, for people who use minidb and for people and agents who develop it:
 
 - `README.md`: what minidb is, its current state (which stages pass, the latest benchmark numbers and the machine they come from), how to build it, and a short quick start.
 - `docs/USAGE.md`: how to use it. The command line and the `--json` output, the SQL it supports with short examples, vectors and vector indexes, the text models and `embed()`, keyword and hybrid search, branches, the switchable methods and their `MINIDB_…` variables, and the error codes.
@@ -154,7 +152,7 @@ Rules:
 - Describe only what works in the current code, and mark what is planned but not done yet.
 - Run every SQL example against `./minidb` before you commit it, and copy its real output.
 - Start with what changed most since the documentation was last updated: `git log` since the last commit starting with `docs:`.
-- Don't change code during documentation time. Put bugs you find under "Next" in `PROGRESS.md`.
+- Don't change code while you update the documentation. Put bugs you find under "Next" in `PROGRESS.md`.
 - Commit with a message starting with `docs:`, and push. Documentation is not a feature, so no speed step follows it.
 
 ## Keep the code easy to pick up
