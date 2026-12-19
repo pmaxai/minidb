@@ -20,7 +20,7 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 | 4 | joins and subqueries | 307/307 |
 | 5 | changing data, constraints, indexes | 432/432 |
 | 6 | files and transactions | 288/288 |
-| 7 | built-in text models, `embed()`, generated columns | 147/147 (every vector's cosine with the reference: 1.00000) |
+| 7 | built-in text models, `embed()`, generated columns | 147/147 (every vector's cosine with the reference ≥ 0.99997 with AMX bf16, 1.00000 in f32) |
 | 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value` work (also over `GROUP BY`, and named `WINDOW w AS (…)`; no explicit frames yet); FTS5 tables (`unicode61`, `trigram`; also in files) and `MATCH` (also the `t('query')` form) with SQLite's full query syntax, `bm25()`, `ORDER BY rank` and `highlight()` work and give SQLite's results and scores on random queries (a few `NOT` queries differ); a posting index (with each row's tokens as term ids) narrows `MATCH` to candidate rows and `ORDER BY rank LIMIT k` scores them in one pass; the hybrid query of the SPEC works (its CTE joins use automatic indexes and skip rows in neither CTE) |
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions (also for names inside subqueries that never run, as SQLite), `minidb_schema` and `--describe` (tables and indexes in creation order, also after a reopen) work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work in memory and in database files: a branch shares its source's pages (100 branches of a 50 MB file: +0 bytes), changes cost space in proportion to what changed, a dropped branch's pages are reused; no public tests (checked by `tools/probe_branch_file.py`: file = in-memory answers) |
@@ -39,35 +39,39 @@ covering index scans), groups in `GROUP BY` order, joins looped in the
 order SQLite's planner picks; probes in `tools/` compare with SQLite.
 
 Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19, 2
-cores, Intel Xeon @ 2.30GHz with AVX-512, database file; 200,000 vectors
-of 384 dimensions, 200,000 keyword documents, 1,000,000 rows; quick runs
-also in `perf/results.csv`). The machine is noisy (±20% between runs); compare
-only runs made together. One run, 2026-12-19 15:40 UTC (after the vector
-scan prefetch, point reads at open and the row-order work).
+cores, Intel Xeon @ 2.30GHz with AVX-512 and AMX, database file; 200,000
+vectors of 384 dimensions, 200,000 keyword documents, 1,000,000 rows;
+also in `perf/results.csv`). The machine is noisy (±20% between runs);
+compare only runs made together. One run, 2026-12-19 18:05 UTC (after
+the ivf index, the int8 scan copy and AMX embedding).
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 10 queries | 0.21 s |
-| top-10 search with the (flat) index, 100 queries | 2.6 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 50 queries | 1.0 s / 0.32 s |
-| inserting 10,000 vectors into the indexed table | 0.12 s |
-| `embed()` of a short query, minilm / potion | 6 ms / < 1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 61 s / 0.078 s |
-| start + first query / start + first `embed()` | 0.002 s / 0.015 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 1.4 s; 1.5 s |
-| 50,000 lookups by primary key / by indexed column | 0.21 s / 1.0 s |
-| 1,000 range and `ORDER BY … LIMIT` queries | 0.77 s |
-| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.065 s; 0.34 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.22 s (SQLite FTS5 in-process: 1.1 s) |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 1.4 s, overlap 1.0 |
+| exact top-10 search, 10 queries | 0.14 s |
+| top-10 search with the (ivf) index, 100 queries | 0.11 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 50 queries | 0.049 s / 0.19 s |
+| building the vector index; inserting 10,000 vectors into it | 0.61 s; 0.073 s |
+| `embed()` of a short query, minilm / potion | 2 ms / < 1 ms |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 6.1 s / 0.067 s |
+| start + first query / start + first `embed()` | 0.002 s / 0.020 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 1.2 s; 1.7 s |
+| 50,000 lookups by primary key / by indexed column | 0.17 s / 0.99 s |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.84 s |
+| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.070 s; 0.38 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.24 s (SQLite FTS5 in-process: 1.1 s) |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 1.0 s, overlap 1.0 |
 
-Vector search computes the distances of all rows on every core in one
-loop and sorts only the best few; at this size it reads 300 MB per query
-and runs near the machine's memory bandwidth, so a vector index method
-(IVF) is the next step. Distances sum in 32-bit floats over blocks of 32
-values and the blocks in 64-bit (method `avx2_f32b`; distances agree to
-~1e-8 relative). The texts of one `INSERT` are embedded on both cores at
-once.
+Vector search is exact everywhere. The `ivf` index (default) clusters
+the vectors and reads only the lists that can hold a closer row (a
+triangle-inequality bound), so its answers are the full scan's. Scans
+without an index read an 8-bit copy of the vectors first: every row gets
+a rigorous distance interval, and only rows that can still make the top
+k get their exact distance (method `sq8`). Distances sum in 32-bit floats
+over blocks of 32 values and the blocks in 64-bit (`avx2_f32b`). The
+minilm model runs its matrix products on AMX tiles in bf16 where the
+processor has them (`bert_amx`; vectors within cosine 0.99997 of the
+reference), else in f32 with AVX2; the texts of one `INSERT` are
+embedded on both cores at once.
 
 ## Build
 

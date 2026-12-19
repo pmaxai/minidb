@@ -13,14 +13,14 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-19 15:40 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
-vec_exact 0.21 s (10 q) | vec_index_query 2.63 s (100 q, recall 1.0,
-flat) | filter50 1.02 s | filter1 0.32 s | index_insert 0.12 s |
-embed_query minilm 6 ms | embed_docs minilm 60.6 s, potion 0.078 s |
-keyword 0.22 s | hybrid 1.43 s | load_rows 1.39 s | pk_lookup 0.21 s |
-index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
-single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
+Benchmarks (full, 2026-12-19 18:05 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512 + AMX; ±20% noise, compare only within one run):
+vec_exact 0.136 s (10 q, sq8) | vec_index_query 0.112 s (100 q, recall 1.0,
+ivf) | filter50 0.049 s | filter1 0.187 s | index_build 0.61 s |
+index_insert 0.073 s | embed_query minilm 2 ms | embed_docs minilm 6.1 s,
+potion 0.067 s | keyword 0.24 s | hybrid 1.02 s | load_rows 1.2 s |
+pk_lookup 0.17 s | index_lookup 0.99 s | range 0.84 s | join3 0.070 s |
+group_by 0.38 s | single_inserts 1.69 s | open_query 0.002 s | open_embed 0.020 s.
 
 ## Current task
 Exploration (until 00:35 UTC). Merged today: ivf (vector_index), sq8
