@@ -94,5 +94,6 @@ database lives in memory.
   benchmarks, tools, how to extend it.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, areas and methods,
   memory rules, decisions. [docs/STORAGE.md](docs/STORAGE.md): file format.
+  [docs/FTS.md](docs/FTS.md): keyword search plan (stage 8, in progress).
 - `SPEC.md` is the specification; `PROGRESS.md` and `EXPERIMENTS.md` are
   the working notes.

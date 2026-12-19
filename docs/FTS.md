@@ -1,0 +1,60 @@
+# Keyword search design (stage 8, FTS5-compatible)
+
+Status: plan written 2026-12-19. Built: step (a), the tokenizers
+(`src/fts_tokenize.c`, checked against SQLite by `tools/fts_tokdiff.py`).
+Each later step should fit one run; check every step against Python's
+`sqlite3` (it has FTS5) with a probe script in `tools/`.
+
+## Steps
+
+- (b) `CREATE VIRTUAL TABLE name USING fts5(col [UNINDEXED], …
+  [, tokenize = '…'] [, prefix = '…'])`: a normal `Table` plus
+  `Table.fts` (FtsInfo: tokenizer words, `FtsTokenizer *`, UNINDEXED
+  flags, index). Columns have no type and no affinity (values kept as
+  given). `SELECT *` shows only the declared columns; `rowid` works.
+  Unknown tokenizer → `no_such_tokenizer`, hint = `fts_tokenizer_names()`.
+  Touch: parser (CREATE VIRTUAL TABLE), exec_create_table, table
+  free/clone (txn.c, branch.c), schema.c (`sql` = the original
+  `CREATE VIRTUAL TABLE …` text), `--describe`, store.c (catalog record
+  gets the fts words; until then refuse on files like branches did).
+  `CREATE INDEX` on it and `ALTER TABLE … ADD COLUMN` → errors (as SQLite).
+- (c) `WHERE name MATCH 'query'` (also `name = 'query'` and the
+  table-valued form `name('query')` if cheap): the table name binds as a
+  hidden column. Query grammar (fts5.html "Full-text Query Syntax"):
+  barewords / `"phrases"` (`""` escapes), `+` joins phrase parts, `*`
+  prefix, `^` first token of a column, `NEAR(p1 p2, N)`, column filters
+  `col:`, `{a b}:`, `-col:`, brackets; AND binds tighter than OR and
+  NOT tighter than OR (checked with sqlite3; NOT vs AND unchecked), implicit
+  AND between neighbours. Barewords `AND`, `OR`, `NOT`, `NEAR` are
+  operators only in upper case. Errors → `syntax_error` with
+  "expected …, found …" hints (SPEC: also for MATCH queries).
+- Index: built lazily per `Table.version` (like column indexes) from the
+  rows: term → postings (row position, column, token positions), plus
+  per-row per-column token counts. Prefix queries scan a sorted term
+  array. Later: incremental updates, compression, WAND (EXPERIMENTS).
+- (d) `bm25(name [, w1, w2, …])` and the hidden `rank` column (= bm25
+  with default weights; `ORDER BY rank` = best first). SQLite's formula
+  (fts5_aux.c): for each phrase p, IDF = ln((N − n_p + 0.5) / (n_p + 0.5)),
+  set to 1e-6 when ≤ 0 (N rows, n_p rows matching p); f = Σ over p's hits
+  of the column weight; D = tokens in the row (all columns), avgdl =
+  tokens / N; score = −Σ IDF·f·(k1+1) / (f + k1·(1 − b + b·D/avgdl)),
+  k1 = 1.2, b = 0.75. Checked against sqlite3 on a 4-row table
+  (2026-12-19, equal to all digits); verify more cases to 1e-9.
+- (e) `highlight(name, col, open, close)`: the column text with each
+  phrase hit wrapped, from the tokens' byte ranges; overlapping or
+  adjacent hits merge into one span. `snippet` is not in SPEC.
+- (f) Planner: `… WHERE name MATCH q ORDER BY rank LIMIT k` reads the
+  postings, scores the matching rows only and keeps a top-k heap; this is
+  what the hybrid query's inner `kw` CTE must hit (SPEC stage 8).
+- (g) Files: the fts words in the catalog record; the index rebuilt at
+  open (lazily) until it is worth storing.
+
+## Notes
+
+- Tokens: `fts_tokenize(t, text, len, ctx, fn)` calls `fn` with the
+  folded token and its byte range; query phrases use the same tokenizer.
+  A query token that tokenizes to nothing drops out of its phrase.
+- trigram: a phrase of fewer than 3 characters matches nothing (SQLite
+  then also allows LIKE/GLOB through the index; not in SPEC).
+- Keep the area switchable: `text_index` methods (in-memory postings
+  first), so compressed or block-max indexes can be added later.

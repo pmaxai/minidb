@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 02:15 UTC
+Updated: 2026-12-19 02:17 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -24,10 +24,10 @@ index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-Stage 8 FTS5, in steps that fit one run: (a) tokenizers — done;
-(b) CREATE VIRTUAL TABLE … USING fts5 + INSERT/UPDATE/DELETE/SELECT
-with an in-memory inverted index; (c) MATCH query parser; (d) bm25/rank;
-(e) highlight; (f) storing it in files. Branches in files (Next 0) need
+Stage 8 FTS5 in steps that fit one run, planned in docs/FTS.md:
+(a) tokenizers — done; next (b) CREATE VIRTUAL TABLE … USING fts5 as a
+table with Table.fts; then (c) MATCH + lazy index, (d) bm25/rank,
+(e) highlight, (f) planner top-k, (g) files. Branches in files (Next 0) need
 more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
