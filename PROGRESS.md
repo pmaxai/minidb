@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:13 UTC
+Updated: 2026-12-19 05:18 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -71,6 +71,9 @@ beginning of a run.
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
    have no affinity here (newer SQLite combines the arms' affinities).
+   Aggregate ORDER BY (`group_concat(x ORDER BY y)`, SQLite 3.44+) is a
+   syntax_error here (found by a GROUP BY-over-subquery probe; the rest
+   of 1200 random queries equal).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
@@ -114,7 +117,8 @@ beginning of a run.
 2026-12-19 05:10 UTC, reflection 9 (28 commits after reflection 8, many
 of them docs/progress).
 - Deep checks: full checking run 2432/2432; fuzzer 540 s (corpus incl.
-  the new fts_index / affinity SQL files): FUZZ_RESULT.
+  the new fts_index / affinity SQL files): 13192 runs × 40 statements,
+  0 crashes, sanitizer reports or timeouts.
 - Biggest gains: FTS5 complete for SPEC (tables, MATCH, bm25/rank,
   highlight) with random diffs against SQLite at every step; the posting
   index (keyword 1.0 → 0.045 s) and automatic indexes on temp tables
@@ -136,4 +140,5 @@ of them docs/progress).
   2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
   3. Hybrid: check the full-size hybrid bench (200k docs) for hot spots.
   4. Exploration session: vector_index ivf (then hnsw), int8 BERT.
-  5. More sqlite3 probes: window functions, GROUP BY over subqueries.
+  5. Aggregate ORDER BY (`group_concat(x ORDER BY y)`); more sqlite3
+     probes (window and GROUP BY probes: equal).
