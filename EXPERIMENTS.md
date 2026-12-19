@@ -11,7 +11,7 @@
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
-| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16 | default (2026-12-19) | full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000) | exp/embed-amx |
+| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | default (2026-12-19) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000) | exp/embed-amx |
 | embed | bert_amx_int8: linear layers on AMX int8 tiles (TDPBSSD; weights per output row, activations per token scaled to ±127), attention bf16 | dropped (accuracy) | products 2.6 vs 4.0 ms per minilm pass (36 products, 130 tokens); stage7 worst cosine 0.989 < 0.99 with all layers int8; V alone 0.995, FFN in 0.9965, FFN out 0.9973, Q/K/O ≥ 0.9999 | exp/embed-amx_int8 |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
@@ -39,7 +39,7 @@
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
 | text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read | default | full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
-| vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512 int8×int16 dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c) | default (2026-12-19) | full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) | exp/vector_scan-sq8 |
+| vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
 
 Status is one of: default, kept, dropped, in progress.
@@ -398,6 +398,41 @@ Decision: new default (better overall, no slower anywhere); f32 kept.
 Coding prefetch (2026-12-19 19:50): the coding pass prefetches row
 headers 32 and vectors 8 rows ahead, as the f32 scan does: first query
 (coding 200k × 384 + the query) 57–67 → 48–50 ms, 4 alternations.
+Bulk loads code at once (2026-12-19 20:10): an INSERT of 16384+ rows
+(or of an eighth of a table that big) codes the cosine copy of its
+vector columns before returning, as part of storing them, so the first
+exact search no longer pays ~50 ms: full vec_exact medians of 3
+0.123 → 0.081 s, setup +0.05 s. Not done for single-row inserts (the
+sync walks all rows) or at file open (open_* benchmarks).
+Where the time goes (20:20): bounds were ~5–7 ms of a ~7 ms query;
+in-place, the bare int8 dot loop alone took 4.0 ms on 2 threads and
+7.5 ms on 1, near the machine's read bandwidth (bw test 14 GB/s per
+thread, 18–28 GB/s on 2, varying by hour): the scan is memory-bound,
+so a faster kernel alone (VNNI, below) gave only 5–10%.
+VNNI int8 kernel: vpdpbusd takes unsigned × signed bytes, so the int16
+query is split as q = 256·(h − 128) + l: three vpdpbusd per 64 dims
+(h, l, Σc) instead of widening the codes (MINIDB_SQ8_NO_VNNI=1: the
+AVX-512BW kernel). Lane sums wrap mod 2³², exact while a lane's true
+sum fits in int32 (blocks of 4096 dims).
+4-bit first filter (20:30, default on VNNI processors): each row also
+gets 4-bit codes (−7…7 for the best of three clip scales, error measured
+on the stored codes, nibbles: byte j of a 128-dim chunk = dims j and
+j + 64) and its own error; the query is split into two signed bytes
+(±32639 so the high byte fits). The scan goes in blocks of 1024 rows:
+4-bit bounds for all, int8 bounds only for rows whose 4-bit lower bound
+reaches the running k-th int8 upper bound (rigorous: that running cut is
+≥ the final k-th distance). A block keeping more than a quarter of its
+rows (a query far from everything, e.g. hybrid's embedded queries over
+the synthetic vectors) pauses the 4-bit pass for 1, 2, 4 … 64 blocks;
+without that pause hybrid was 25% slower (35% of rows went on to int8).
+Results: 200k × 384, 100 queries 5.0 → 2.4 ms each (4-bit keeps ~3500
+rows, int8 ~200); full bench 3 alternations, medians: vec_exact 0.069 →
+0.030 s, hybrid 0.381 → 0.386 s, other vector benchmarks within noise;
+setup +0.05 s (4-bit coding), +50% memory for the copies (192 + 8 bytes
+per 384-dim row). Bench data: each query has ~600 rows within cosine
+0.2 and all others beyond 0.7, so 4-bit bounds (±~0.1) cut well; real
+embeddings are less separated (more rows go on to int8, never wrong).
+Probe equal for dims 8–1000 (probe_vec_index --dims), both builds.
 
 ## embed: bert_amx (amx.c)
 Idea: the processor (Xeon @ 2.30GHz, Sapphire Rapids class) has AMX:
@@ -451,6 +486,27 @@ Next: one product for Q, K and V (X converted once), GELU and bf16
 rounding fused into the tile write-back of the first FFN product (its
 f32 output is the largest), int8 tiles (TDPBSSD) as another method.
 Decision: new default (better overall); bert_f32 kept.
+Alignment (2026-12-19 20:00): malloc gave the bf16 activations a 16-byte
+start, so every 64-byte tile row load straddled two cache lines; with
+64-byte aligned activations, weight tiles and forward buffers (xaligned)
+the 36-product pass (T = 130) went 5.0–5.1 → 4.5–4.7 ms (hot weights
+4.3 → 3.3–4.1 ms). Bench, 200 texts on 2 threads, 7 alternations:
+median 655 → 575 ms; quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s.
+Batches (same commit): the texts of one INSERT go through a pass ~512
+rows at a time (rows stacked; positions, attention and pooling per text;
+MINIDB_EMBED_BATCH_ROWS, 0 = one text per pass; guided scheduling so the
+threads end together). One thread: 1080 → 1018 ms per 200 texts
+(medians of 5); 2 threads: equal (575 vs 573 ms). Kept as the default:
+weights are read from L3 once per batch, which should matter more with
+more cores; vectors bit-identical either way. In the same measurements
+weights coming from L3 cost only ~10% (36 matrices vs 6 hot ones), and
+the products reach ~15–25% of the AMX peak.
+bf16 and ranking (20:00): f32 reproduces the stage7 reference orders
+exactly; bf16 swaps neighbours whose distances differ by < 0.001 (2 of
+~12 search.test queries, 5th place). The tests compare with recall and
+SPEC allows "less precise numbers, such as 8-bit weights" (≥ 0.99 per
+vector), so bf16 stays; idea: hi+lo split bf16 (3 tile products) if an
+exact-order case ever matters.
 Int8 (2026-12-19 18:40, branch exp/embed-amx_int8, dropped): the same
 2×2 tile blocking with TDPBSSD (64 int8 per tile row: twice the
 multiply-adds per instruction). Quantizing activations per token
