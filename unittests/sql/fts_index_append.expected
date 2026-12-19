@@ -1,0 +1,27 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -1.0e-06], [2, -1.0e-06]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[3, -1.6351351351351353e-06], [1, -9.641434262948206e-07], [2, -9.641434262948206e-07]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -9.641434262948206e-07], [2, -9.641434262948206e-07]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[3, -1.080357142857143e-06], [1, -9.641434262948206e-07]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.5414012738853502e-06], [1, -9.641434262948206e-07]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[4, -0.8998898241353751], [2, -1.524752475247525e-06], [1, -9.447852760736198e-07]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.5414012738853502e-06], [1, -9.641434262948206e-07]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[4, -1.2976908644670293], [2, -1.4915254237288137e-06], [1, -9.072164948453609e-07]]}
+{"ok": true, "columns": ["rowid"], "rows": [[5]]}
+{"ok": true, "columns": ["rowid"], "rows": [[4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2]]}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -1.375e-06]]}

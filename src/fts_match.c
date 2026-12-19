@@ -14,10 +14,13 @@
 #include "strbuf.h"
 #include "util.h"
 
-/* One column's tokens: token i is buf + off[i], len[i] bytes. */
+/* One column's tokens: token i is id[i] (term ids of the posting index's
+ * forward index) or, when id is NULL, the text buf + off[i], len[i]
+ * bytes (tokenized for this row). */
 typedef struct ColToks {
     const char *buf;
     const size_t *off, *len;
+    const uint32_t *id;
     size_t n;
 } ColToks;
 
@@ -54,6 +57,7 @@ static int collect(void *ctx, const char *tok, size_t len, size_t start, size_t 
 }
 
 static bool term_at(const FqTerm *t, const ColToks *ct, size_t i) {
+    if (ct->id) return fq_term_has(t, ct->id[i]);
     if (t->prefix) return ct->len[i] >= t->len && memcmp(ct->buf + ct->off[i], t->text, t->len) == 0;
     return ct->len[i] == t->len && memcmp(ct->buf + ct->off[i], t->text, t->len) == 0;
 }
@@ -141,14 +145,57 @@ static ColToks *tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) 
         cols[c].buf = fc->buf;
         cols[c].off = fc->toff + lo;
         cols[c].len = fc->tlen + lo;
+        cols[c].id = NULL;
         cols[c].n = hi - lo;
     }
     return cols;
 }
 
+/* The query's terms as ids of index ix (once per index state). */
+static void resolve_tree(FqNode *n, const FtsIndex *ix, Arena *a) {
+    if (n->kind != FQ_PHRASE) {
+        resolve_tree(n->l, ix, a);
+        resolve_tree(n->r, ix, a);
+        return;
+    }
+    for (int i = 0; i < n->nphrases; i++) {
+        for (int j = 0; j < n->phrases[i].nterms; j++) fts_index_resolve(ix, &n->phrases[i].terms[j], a);
+    }
+}
+
+/* Row r of the index's table from the forward index into fc->cols (no
+ * tokenizing); fc->ntok = its tokens. The query must be resolved. */
+static ColToks *forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
+    const FtsTable *f = fc->t->fts;
+    if (!fc->cols) fc->cols = arena_alloc(ctx->arena, sizeof(ColToks) * ((size_t)f->ncols + 1));
+    ColToks *cols = fc->cols;
+    fc->ntok = 0;
+    for (int c = 0; c < f->ncols; c++) {
+        cols[c].id = fts_index_row_col(ix, r, c, &cols[c].n);
+        cols[c].buf = NULL;
+        fc->ntok += cols[c].n;
+    }
+    return cols;
+}
+
+/* The row's tokens for testing query q: from the forward index when the
+ * row is one of the table's stored rows (not a copy, e.g. in a join),
+ * else tokenized. */
+static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value *row) {
+    const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
+    if (ix) {
+        long r = fts_index_row_of(ix, row);
+        if (r >= 0) {
+            resolve_tree(q, ix, ctx->arena);
+            return forward_row(ctx, fc, ix, (size_t)r);
+        }
+    }
+    return tokenize_row(ctx, fc, row);
+}
+
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
     if (!ensure_query(ctx, fc, q)) return false;
-    ColToks *cols = tokenize_row(ctx, fc, row);
+    ColToks *cols = row_toks(ctx, fc, fc->q, row);
     *out = v_int(node_match(fc->q, cols, fc->t->fts, fc->only_col));
     return true;
 }
@@ -209,7 +256,7 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
     int64_t hits = 0;
     for (size_t k = 0; k < m; k++) {
         size_t r = c.all ? k : c.pos[k];
-        ColToks *cols = tokenize_row(ctx, fc, t->rows.items[r]->vals);
+        ColToks *cols = forward_row(ctx, fc, ix, r);
         hits += phrase_in_row(n, p->i, cols, t->fts, fc->only_col);
     }
     return hits;
@@ -232,6 +279,7 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     FtsIndex *ix = fts_index_get(t, ctx->arena);
     if (ix) {
         ntok = fts_index_tokens(ix);
+        resolve_tree(fc->q, ix, ctx->arena);
         for (int j = 0; j < np; j++) nhit[j] = phrase_rows(ctx, fc, ix, &fc->phr[j]);
     } else {
         for (size_t r = 0; r < t->rows.len; r++) {
@@ -647,7 +695,7 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
         w[c] = weight_value(v);
     }
     if (!bm25_stats(ctx, fc)) return false;
-    ColToks *cols = tokenize_row(ctx, fc, ctx->row + e->col);
+    ColToks *cols = row_toks(ctx, fc, fc->q, ctx->row + e->col);
     double D = (double)fc->ntok;
     for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
     HitCtx h = {cols, f, fc->only_col, w, fc->freq, -1, NULL};

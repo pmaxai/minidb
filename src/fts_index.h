@@ -1,13 +1,19 @@
 /* Posting index of an fts5 table (stage 8 step f, text_index method
  * "postings"): term → ascending row positions of the rows whose indexed
- * columns contain the term (any column). Built lazily from Table.rows and
- * rebuilt when Table.version or the row count changes. It only narrows:
- * MATCH and bm25 still test the candidate rows exactly (fts_match.c), so
- * a candidate set is always a superset of the matching rows.
+ * columns contain the term (any column), plus a forward index: every
+ * row's tokens as term ids, column by column, so MATCH and bm25 test a
+ * row without tokenizing it again (fts_match.c). Built lazily from
+ * Table.rows; when the table only gained rows at the end since the last
+ * build, only the new rows are added (exec.c also calls fts_index_get
+ * after INSERT, so the work happens at insert time); any other change
+ * rebuilds it. Candidate sets only narrow: MATCH still tests each row
+ * exactly, so a candidate set is a superset of the matching rows.
  *
  * Ownership: the FtsIndex belongs to its FtsTable (fts_table_free frees
- * it; clones start without one). Candidate arrays returned by
- * fts_index_candidates live in the given arena. */
+ * it; clones start without one). It holds a reference (Row.refs) on every
+ * row it indexed, so a row it knows can never be freed and its address
+ * reused while the index exists. Candidate arrays returned by
+ * fts_index_candidates and term id sets live in the given arena. */
 #ifndef MINIDB_FTS_INDEX_H
 #define MINIDB_FTS_INDEX_H
 
@@ -17,13 +23,13 @@
 
 #include "arena.h"
 #include "catalog.h"
+#include "fts_query.h"
 
-struct FqNode;
-struct FqPhrase;
 typedef struct FtsIndex FtsIndex;
 
-/* The table's index, built or rebuilt if stale; NULL if the method is
- * switched off (MINIDB_TEXT_INDEX=scan) or t is not an fts5 table. */
+/* The table's index, built, extended or rebuilt if stale; NULL if the
+ * method is switched off (MINIDB_TEXT_INDEX=scan) or t is not an fts5
+ * table. */
 FtsIndex *fts_index_get(const Table *t, Arena *a);
 void fts_index_free(FtsIndex *ix);
 /* Tokens in all indexed columns of all rows (bm25's avgdl). */
@@ -37,7 +43,16 @@ typedef struct FtsCand {
     bool all;
 } FtsCand;
 
-FtsCand fts_index_candidates(const FtsIndex *ix, const struct FqNode *q, Arena *a);
-FtsCand fts_index_phrase(const FtsIndex *ix, const struct FqPhrase *ph, Arena *a);
+FtsCand fts_index_candidates(const FtsIndex *ix, const FqNode *q, Arena *a);
+FtsCand fts_index_phrase(const FtsIndex *ix, const FqPhrase *ph, Arena *a);
+
+/* Forward index. The position of the row whose values array is vals (a
+ * row of the indexed table, not a copy), or -1. */
+long fts_index_row_of(const FtsIndex *ix, const Value *vals);
+/* Column c of row r as term ids: *n ids. */
+const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n);
+/* Sets the term's id / id set for this index (fq_term_has), once per
+ * index state (FqTerm.serial). */
+void fts_index_resolve(const FtsIndex *ix, FqTerm *t, Arena *a);
 
 #endif

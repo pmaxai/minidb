@@ -2,6 +2,7 @@
 #include "fts.h"
 #include "embed.h"
 #include "exec_int.h"
+#include "fts_index.h"
 #include "parser.h"
 #include "reader.h"
 #include "store.h"
@@ -238,6 +239,8 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         table_insert_rowid(t, b->rows.items[r], rowids[r]);
         if (b->ins->conflict != OC_REPLACE) changes++;
     }
+    /* keyword index: new rows are indexed now, not at the next query */
+    if (t->fts) fts_index_get(t, &db->stmt_arena);
     out_changes(out, changes);
     return true;
 }

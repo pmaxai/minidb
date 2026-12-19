@@ -5,7 +5,6 @@
 #include <string.h>
 
 #include "fts.h"
-#include "fts_query.h"
 #include "hashmap.h"
 #include "methods.h"
 #include "util.h"
@@ -13,18 +12,34 @@
 typedef struct Posting {
     uint32_t *pos;
     uint32_t n, cap;
-    uint32_t len;   /* term bytes (the key lives in the hash map) */
-    const char *key;
+    uint32_t id;
+    uint32_t len;   /* term bytes */
+    char key[];     /* the term (not terminated) */
 } Posting;
 
 struct FtsIndex {
     uint64_t ver;
     size_t nrows;
-    HashMap terms;      /* term → Posting* */
-    Posting **sorted;   /* by term bytes, for prefix queries (lazy) */
+    uint64_t serial;   /* changes whenever terms or rows change */
+    int ncols;
+    HashMap terms;     /* term → Posting* */
+    VEC(Posting *) byid;
+    Posting **sorted;  /* by term bytes, for prefix queries (lazy) */
     size_t nsorted;
     int64_t ntok;
+    /* forward index: column c of row r is ids[cs[r * ncols + c] ..
+     * cs[r * ncols + c + 1]); cs has nrows * ncols + 1 entries */
+    VEC(uint32_t) ids;
+    VEC(size_t) cs;
+    Row **rows;        /* the indexed rows, each with a reference held */
+    size_t rows_cap;
+    /* row values pointer → row position (open addressing, 0 = empty) */
+    uintptr_t *mkey;
+    uint32_t *mval;
+    size_t mcap;
 };
+
+static uint64_t next_serial;
 
 typedef struct Builder {
     FtsIndex *ix;
@@ -35,17 +50,25 @@ static int add_token(void *ctx, const char *tok, size_t len, size_t start, size_
     (void)start;
     (void)end;
     Builder *b = ctx;
+    FtsIndex *ix = b->ix;
     void *v;
     Posting *p;
-    b->ix->ntok++;
-    if (hm_get(&b->ix->terms, tok, len, &v)) {
+    ix->ntok++;
+    if (hm_get(&ix->terms, tok, len, &v)) {
         p = v;
-        if (p->n && p->pos[p->n - 1] == b->row) return 0;
     } else {
-        p = xcalloc(1, sizeof *p);
+        p = xcalloc(1, sizeof *p + len + 1);
         p->len = (uint32_t)len;
-        hm_put(&b->ix->terms, tok, len, p);
+        p->id = (uint32_t)ix->byid.len;
+        memcpy(p->key, tok, len);
+        hm_put(&ix->terms, tok, len, p);
+        vec_push(&ix->byid, p);
+        free(ix->sorted); /* a new term: the prefix order is rebuilt */
+        ix->sorted = NULL;
+        ix->nsorted = 0;
     }
+    vec_push(&ix->ids, p->id);
+    if (p->n && p->pos[p->n - 1] == b->row) return 0;
     if (p->n == p->cap) {
         p->cap = p->cap ? p->cap * 2 : 4;
         p->pos = xrealloc(p->pos, sizeof *p->pos * p->cap);
@@ -54,18 +77,59 @@ static int add_token(void *ctx, const char *tok, size_t len, size_t start, size_
     return 0;
 }
 
-static void clear(FtsIndex *ix) {
-    const HmEntry *e;
-    for (size_t i = 0; hm_next(&ix->terms, &i, &e);) {
-        Posting *p = e->value;
-        free(p->pos);
-        free(p);
+static size_t map_slot(const FtsIndex *ix, uintptr_t key) {
+    uint64_t h = (uint64_t)key * 0x9E3779B97F4A7C15ull;
+    return (size_t)(h >> 20) & (ix->mcap - 1);
+}
+
+static void map_put(FtsIndex *ix, uintptr_t key, uint32_t val) {
+    size_t i = map_slot(ix, key);
+    while (ix->mkey[i]) i = (i + 1) & (ix->mcap - 1);
+    ix->mkey[i] = key;
+    ix->mval[i] = val;
+}
+
+/* Room for n rows in the pointer map (load at most 1/2). */
+static void map_reserve(FtsIndex *ix, size_t n) {
+    if (n * 2 <= ix->mcap) return;
+    size_t cap = ix->mcap ? ix->mcap : 64;
+    while (n * 2 > cap) cap *= 2;
+    uintptr_t *ok = ix->mkey;
+    uint32_t *ov = ix->mval;
+    size_t ocap = ix->mcap;
+    ix->mkey = xcalloc(cap, sizeof *ix->mkey);
+    ix->mval = xcalloc(cap, sizeof *ix->mval);
+    ix->mcap = cap;
+    for (size_t i = 0; i < ocap; i++) {
+        if (ok[i]) map_put(ix, ok[i], ov[i]);
     }
+    free(ok);
+    free(ov);
+}
+
+static void clear(FtsIndex *ix) {
+    for (size_t i = 0; i < ix->byid.len; i++) {
+        free(ix->byid.items[i]->pos);
+        free(ix->byid.items[i]);
+    }
+    vec_free(&ix->byid);
     hm_free(&ix->terms);
     free(ix->sorted);
     ix->sorted = NULL;
     ix->nsorted = 0;
     ix->ntok = 0;
+    vec_free(&ix->ids);
+    vec_free(&ix->cs);
+    for (size_t r = 0; r < ix->nrows; r++) row_unref(ix->rows[r]);
+    free(ix->rows);
+    ix->rows = NULL;
+    ix->rows_cap = 0;
+    free(ix->mkey);
+    free(ix->mval);
+    ix->mkey = NULL;
+    ix->mval = NULL;
+    ix->mcap = 0;
+    ix->nrows = 0;
 }
 
 void fts_index_free(FtsIndex *ix) {
@@ -82,29 +146,76 @@ static bool enabled(void) {
     return on;
 }
 
+/* Indexes rows ix->nrows .. t->rows.len (the new rows at the end). */
+static void add_rows(FtsIndex *ix, const Table *t, Arena *a) {
+    const FtsTable *f = t->fts;
+    size_t n = t->rows.len;
+    if (n > ix->rows_cap) {
+        ix->rows_cap = n + n / 2 + 16;
+        ix->rows = xrealloc(ix->rows, sizeof *ix->rows * ix->rows_cap);
+    }
+    map_reserve(ix, n);
+    if (ix->cs.len) ix->cs.len--; /* the end mark is the next row's start */
+    Builder b = {ix, 0};
+    for (size_t r = ix->nrows; r < n; r++) {
+        Row *row = t->rows.items[r];
+        b.row = (uint32_t)r;
+        for (int c = 0; c < f->ncols; c++) {
+            vec_push(&ix->cs, ix->ids.len);
+            Value v = row->vals[c];
+            if (f->unindexed[c] || v.type == VT_NULL) continue;
+            /* as fts_match.c's tokenize_row: numbers as their text */
+            if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(a, v);
+            fts_tokenize(f->tok, v.u.s, v.n, &b, add_token);
+        }
+        row->refs++;
+        ix->rows[r] = row;
+        map_put(ix, (uintptr_t)row->vals, (uint32_t)r);
+    }
+    vec_push(&ix->cs, ix->ids.len);
+    ix->nrows = n;
+}
+
+/* Did t only gain rows at the end since the index was built? The rows
+ * the index holds cannot have been freed, so equal pointers are the same
+ * (immutable) rows. */
+static bool only_appended(const FtsIndex *ix, const Table *t) {
+    if (t->rows.len < ix->nrows) return false;
+    return ix->nrows == 0 || memcmp(t->rows.items, ix->rows, sizeof *ix->rows * ix->nrows) == 0;
+}
+
 FtsIndex *fts_index_get(const Table *t, Arena *a) {
     FtsTable *f = t->fts;
     if (!f || !enabled()) return NULL;
     FtsIndex *ix = f->index;
     if (ix && ix->ver == t->version && ix->nrows == t->rows.len) return ix;
-    if (!ix) ix = f->index = xcalloc(1, sizeof *ix);
-    else clear(ix);
-    hm_init(&ix->terms, false);
-    Builder b = {ix, 0};
-    for (size_t r = 0; r < t->rows.len; r++) {
-        const Value *row = t->rows.items[r]->vals;
-        b.row = (uint32_t)r;
-        for (int c = 0; c < f->ncols; c++) {
-            if (f->unindexed[c] || row[c].type == VT_NULL) continue;
-            Value v = row[c];
-            /* as fts_match.c's tokenize_row: numbers as their text */
-            if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(a, v);
-            fts_tokenize(f->tok, v.u.s, v.n, &b, add_token);
-        }
+    if (!ix) {
+        ix = f->index = xcalloc(1, sizeof *ix);
+        hm_init(&ix->terms, false);
+    } else if (!only_appended(ix, t)) {
+        clear(ix);
+        hm_init(&ix->terms, false);
     }
+    ix->ncols = f->ncols;
+    if (t->rows.len > ix->nrows || !ix->cs.len) add_rows(ix, t, a);
     ix->ver = t->version;
-    ix->nrows = t->rows.len;
+    ix->serial = ++next_serial;
     return ix;
+}
+
+long fts_index_row_of(const FtsIndex *ix, const Value *vals) {
+    if (!ix->mcap) return -1;
+    uintptr_t key = (uintptr_t)vals;
+    for (size_t i = map_slot(ix, key); ix->mkey[i]; i = (i + 1) & (ix->mcap - 1)) {
+        if (ix->mkey[i] == key) return (long)ix->mval[i];
+    }
+    return -1;
+}
+
+const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n) {
+    size_t k = r * (size_t)ix->ncols + (size_t)c;
+    *n = ix->cs.items[k + 1] - ix->cs.items[k];
+    return ix->ids.items + ix->cs.items[k];
 }
 
 static int cmp_post(const void *x, const void *y) {
@@ -116,14 +227,55 @@ static int cmp_post(const void *x, const void *y) {
 
 static void ensure_sorted(FtsIndex *ix) {
     if (ix->sorted) return;
-    ix->sorted = xcalloc(ix->terms.len + 1, sizeof *ix->sorted);
-    const HmEntry *e;
-    for (size_t i = 0; hm_next(&ix->terms, &i, &e);) {
-        Posting *p = e->value;
-        p->key = e->key;
-        ix->sorted[ix->nsorted++] = p;
-    }
+    ix->sorted = xcalloc(ix->byid.len + 1, sizeof *ix->sorted);
+    if (ix->byid.len) memcpy(ix->sorted, ix->byid.items, sizeof *ix->sorted * ix->byid.len);
+    ix->nsorted = ix->byid.len;
     qsort(ix->sorted, ix->nsorted, sizeof *ix->sorted, cmp_post);
+}
+
+/* The terms starting with t->text: sorted[*lo .. return). */
+static size_t prefix_range(FtsIndex *ix, const FqTerm *t, size_t *lo_out) {
+    ensure_sorted(ix);
+    size_t lo = 0, hi = ix->nsorted;
+    while (lo < hi) { /* first term >= prefix */
+        size_t mid = (lo + hi) / 2;
+        const Posting *p = ix->sorted[mid];
+        size_t n = p->len < t->len ? p->len : t->len;
+        int c = memcmp(p->key, t->text, n);
+        if (c < 0 || (c == 0 && p->len < t->len)) lo = mid + 1;
+        else hi = mid;
+    }
+    *lo_out = lo;
+    size_t i = lo;
+    while (i < ix->nsorted && ix->sorted[i]->len >= t->len && memcmp(ix->sorted[i]->key, t->text, t->len) == 0) i++;
+    return i;
+}
+
+void fts_index_resolve(const FtsIndex *cix, FqTerm *t, Arena *a) {
+    FtsIndex *ix = (FtsIndex *)cix; /* the prefix order is built lazily */
+    if (t->serial == ix->serial) return;
+    t->serial = ix->serial;
+    t->bits = NULL;
+    t->nbits = 0;
+    if (t->prefix && t->len == 0) {
+        t->id = FQ_ID_ANY;
+        return;
+    }
+    if (!t->prefix) {
+        void *v;
+        t->id = hm_get(&ix->terms, t->text, t->len, &v) ? ((Posting *)v)->id : FQ_ID_NONE;
+        return;
+    }
+    t->id = FQ_ID_NONE;
+    size_t lo, hi = prefix_range(ix, t, &lo);
+    uint32_t nb = (uint32_t)ix->byid.len;
+    uint64_t *bits = arena_alloc(a, sizeof(uint64_t) * ((size_t)nb / 64 + 1));
+    for (size_t i = lo; i < hi; i++) {
+        uint32_t id = ix->sorted[i]->id;
+        bits[id >> 6] |= 1ull << (id & 63);
+    }
+    t->bits = bits;
+    t->nbits = nb;
 }
 
 static FtsCand none(void) {
@@ -174,22 +326,9 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
         return (FtsCand){p->pos, p->n, false};
     }
     if (t->len == 0) return (FtsCand){NULL, 0, true};
-    ensure_sorted(ix);
-    size_t lo = 0, hi = ix->nsorted;
-    while (lo < hi) { /* first term >= prefix */
-        size_t mid = (lo + hi) / 2;
-        const Posting *p = ix->sorted[mid];
-        size_t n = p->len < t->len ? p->len : t->len;
-        int c = memcmp(p->key, t->text, n);
-        if (c < 0 || (c == 0 && p->len < t->len)) lo = mid + 1;
-        else hi = mid;
-    }
+    size_t lo, hi = prefix_range(ix, t, &lo);
     FtsCand r = none();
-    for (size_t i = lo; i < ix->nsorted; i++) {
-        const Posting *p = ix->sorted[i];
-        if (p->len < t->len || memcmp(p->key, t->text, t->len) != 0) break;
-        r = unite(r, (FtsCand){p->pos, p->n, false}, a);
-    }
+    for (size_t i = lo; i < hi; i++) r = unite(r, (FtsCand){ix->sorted[i]->pos, ix->sorted[i]->n, false}, a);
     return r;
 }
 

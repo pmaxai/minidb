@@ -32,7 +32,22 @@ typedef struct FqTerm {
     const char *text;  /* folded token */
     size_t len;
     bool prefix;       /* matches every token starting with text */
+    /* the term as ids of a posting index (fts_index_resolve), valid while
+     * serial is the index's: one id (FQ_ID_ANY: every token), or for a
+     * prefix the set bits[0..nbits) */
+    uint64_t serial;
+    uint32_t id, nbits;
+    const uint64_t *bits;
 } FqTerm;
+
+#define FQ_ID_NONE UINT32_MAX
+#define FQ_ID_ANY (UINT32_MAX - 1)
+
+/* Does the resolved term match the token with this id? */
+static inline bool fq_term_has(const FqTerm *t, uint32_t id) {
+    if (t->bits) return id < t->nbits && (t->bits[id >> 6] >> (id & 63)) & 1;
+    return id == t->id || t->id == FQ_ID_ANY;
+}
 
 typedef struct FqPhrase {
     FqTerm *terms;

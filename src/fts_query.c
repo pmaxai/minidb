@@ -228,7 +228,7 @@ static int add_term(void *ctx, const char *tok, size_t len, size_t start, size_t
     (void)start;
     (void)end;
     TermVec *tv = ctx;
-    FqTerm t = {arena_strndup(tv->a, tok, len), len, false};
+    FqTerm t = {.text = arena_strndup(tv->a, tok, len), .len = len};
     vec_push(&tv->v, t);
     return 0;
 }
