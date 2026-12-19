@@ -123,12 +123,46 @@ AVX2 static void cos3_avx2_f32b(const float *a, const float *b, uint32_t n, doub
     out[1] = na;
     out[2] = nb;
 }
+
+/* avx2_f32b with 16 lanes: blocks of 64 floats (4 FMA steps per lane), the
+ * rest by cos3_avx2_f32b. */
+#define AVX512 __attribute__((target("avx512f,avx2,fma")))
+
+AVX512 static inline void add_wide512(__m512 v, __m512d *acc) {
+    __m256 lo = _mm512_castps512_ps256(v);
+    __m256 hi = _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(v), 1));
+    *acc = _mm512_add_pd(*acc, _mm512_cvtps_pd(lo));
+    *acc = _mm512_add_pd(*acc, _mm512_cvtps_pd(hi));
+}
+
+AVX512 static void cos3_avx512_f32b(const float *a, const float *b, uint32_t n, double out[3]) {
+    __m512d dd = _mm512_setzero_pd(), da = dd, db = dd;
+    uint32_t i = 0;
+    for (; i + 64 <= n; i += 64) {
+        __m512 d = _mm512_setzero_ps(), sa = d, sb = d;
+        for (int k = 0; k < 64; k += 16) {
+            __m512 va = _mm512_loadu_ps(a + i + k), vb = _mm512_loadu_ps(b + i + k);
+            d = _mm512_fmadd_ps(va, vb, d);
+            sa = _mm512_fmadd_ps(va, va, sa);
+            sb = _mm512_fmadd_ps(vb, vb, sb);
+        }
+        add_wide512(d, &dd);
+        add_wide512(sa, &da);
+        add_wide512(sb, &db);
+    }
+    double tail[3] = {0, 0, 0};
+    if (i < n) cos3_avx2_f32b(a + i, b + i, n - i, tail);
+    out[0] = _mm512_reduce_add_pd(dd) + tail[0];
+    out[1] = _mm512_reduce_add_pd(da) + tail[1];
+    out[2] = _mm512_reduce_add_pd(db) + tail[2];
+}
 #endif
 
 static const DistanceMethod methods[] = {
     {"scalar_f64", l2sq_scalar, cos3_scalar},
 #ifdef HAVE_X86
     {"avx2_f64", l2sq_avx2, cos3_avx2},
+    {"avx512_f32b", l2sq_avx2, cos3_avx512_f32b}, /* kept, no gain over avx2_f32b */
     {"avx2_f32b", l2sq_avx2, cos3_avx2_f32b},
 #endif
 };
@@ -137,6 +171,9 @@ static bool supported(const DistanceMethod *m) {
 #ifdef HAVE_X86
     if (strncmp(m->name, "avx2_", 5) == 0) {
         return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    }
+    if (strncmp(m->name, "avx512_", 7) == 0) {
+        return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
     }
 #endif
     (void)m;

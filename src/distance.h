@@ -7,7 +7,8 @@
  * stays in doubles.
  *
  * Methods: scalar_f64 (reference loop), avx2_f64 (AVX2 + FMA, 4 doubles
- * per register), avx2_f32b (see above). MINIDB_DISTANCE picks
+ * per register), avx2_f32b (see above), avx512_f32b (the same with 16
+ * lanes; no gain measured, so not the default). MINIDB_DISTANCE picks
  * one for the run; an unknown or unsupported name falls back to the
  * default.
  *

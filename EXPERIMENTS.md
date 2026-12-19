@@ -4,6 +4,7 @@
 |---|---|---|---|---|
 | distance | scalar_f64 (distance.c) | kept | quick vec_exact 0.085 s (5 queries, 20k×384) | main |
 | distance | avx2_f64 (AVX2+FMA, f64 accumulators) | kept | quick vec_exact 0.062 s, vec_index_query 0.454 → 0.279 s | main |
+| distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine: f32 FMAs over blocks of 32, blocks summed in f64; L2 as avx2_f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; distances within 6e-9 | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
 | vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
@@ -41,8 +42,7 @@ Status is one of: default, kept, dropped, in progress.
   collect_row, arena allocs, heap compares) ~40%. A scan that recognises
   `ORDER BY vec_distance_*(col, const) LIMIT k` and loops over the vectors
   directly (with the contiguous block) should remove most of the 40%.
-- distance: AVX-512 version of avx2_f32b (16 lanes), and an L2 with f32
-  blocks the same way.
+- distance: an L2 with f32 blocks like avx2_f32b.
 - First-query warm-up (found 2026-12-19, speed step after branches): right
   after a 20k×384 INSERT on a file, exact queries take 7–9 ms for the
   first ~5, then 4.3–4.7 ms, in every build; not malloc thresholds
