@@ -496,6 +496,26 @@ per 384-dim row). Bench data: each query has ~600 rows within cosine
 embeddings are less separated (more rows go on to int8, never wrong).
 Probe equal for dims 8–1000 (probe_vec_index --dims), both builds.
 
+Kernel and survivor reads (2026-12-19 23:50, kept): per row Σ codes
+stored (dims ≤ 512 on VNNI), so the int8 dot needs two vpdpbusd per 64
+dims instead of three and sums in int32 (the true q·c fits: 512 × 32767
+× 127 < 2³¹; wrapped lane sums still give it); the 4-bit pass's
+survivors prefetch every line of their int8 row (scattered rows: the
+hardware prefetcher does not stream them; one line was prefetched
+before). Measured as the candidate pass alone (clock around
+cand_pass, 30 hybrid vector queries × 6 = far queries, 4-bit keeping
+17–60%; 200 vec_exact-like near queries keeping ~2%), 5 alternations,
+median of medians: far 8.81 → 6.89 ms, near 3.11 → 2.38 ms (the machine
+was in a slow phase; 4 of 5 and 3 of 5 rounds better). Full benches
+vec_exact/index_build/index_query/filter1 within noise. Microbenchmark
+(200k × 384, 2 threads, with the bound math): 3 dots + int64 2.61 ms,
+3 dots + int32 2.46, 2 dots + Σc 2.47 — the kernel is near the memory
+bandwidth (31 GB/s) in isolation; minidb's pass is ~2x that (heap,
+candidates, 4-bit blocks). Tried in the same series, not better within
+noise: pausing 4-bit when a block keeps 1/8 instead of 1/4 (far 6.77 →
+7.31 ms), and both together (6.57). MINIDB_SQ8_NO_4BIT=1 on the far
+queries: 6.6 vs 6.9 ms (4-bit costs little there now).
+
 ## embed: bert_amx (amx.c)
 Idea: the processor (Xeon @ 2.30GHz, Sapphire Rapids class) has AMX:
 TDPBF16PS multiplies a 16×32 bf16 tile by a 32×16 bf16 tile into 16×16

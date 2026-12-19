@@ -30,6 +30,7 @@ struct VCache {
     uint8_t *codes4;   /* n × pad4/2: codes −7…7 + 8 as nibbles (code4_row) */
     float *inv4, *err4;
     double *norm2;     /* l2: |x|² */
+    int32_t *csum;     /* VNNI and dims ≤ 512: per row Σ codes (dot_vnni_cs) */
     Row **rows;        /* the row each position held when coded; a reference
                           is held, so its address cannot come back as a
                           different row (rows are immutable) */
@@ -116,6 +117,27 @@ VNNI_FN static inline int64_t dot_vnni(const uint8_t *qh, const uint8_t *ql,
     __m512i lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(v));
     __m512i hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(v, 1));
     return _mm512_reduce_add_epi64(_mm512_add_epi64(lo, hi));
+}
+
+/* dot_vnni for n ≤ 512 with the row's Σc stored (cs): two vpdpbusd per
+ * 64 dims, and int32 sums: the true q·c fits in int32 (512 × 32767 × 127
+ * < 2³¹), so lane and total sums that wrap modulo 2³² still give it. */
+VNNI_FN static inline int64_t dot_vnni_cs(const uint8_t *qh, const uint8_t *ql, const int8_t *c, uint32_t n,
+                                          int32_t cs) {
+    __m512i h = _mm512_setzero_si512(), l = h;
+    uint32_t i = 0;
+    for (; i + 64 <= n; i += 64) {
+        __m512i cv = _mm512_loadu_si512((const void *)(c + i));
+        h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+        l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+    }
+    if (i < n) { /* (qh, ql padded with zeros to 64) */
+        __m512i cv = _mm512_maskz_loadu_epi8((__mmask64)((1ULL << (n - i)) - 1), (const void *)(c + i));
+        h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+        l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+    }
+    uint32_t r = (uint32_t)_mm512_reduce_add_epi32(_mm512_add_epi32(_mm512_slli_epi32(h, 8), l));
+    return (int32_t)(r - ((uint32_t)cs << 15));
 }
 
 /* Σ q_j·u_j over one row's 4-bit codes u (0…15, as code4_row stores
@@ -249,6 +271,12 @@ static bool code_row(VCache *vc, size_t i, Row *r) {
     vc->inv[i] = inv;
     vc->err[i] = (float)(sqrt(e2) * (1 + 1e-5) + 1e-6);
     if (vc->norm2) vc->norm2[i] = ss;
+    if (vc->csum) {
+        const int8_t *c = vc->codes + i * d;
+        int32_t cs = 0;
+        for (uint32_t j = 0; j < d; j++) cs += c[j];
+        vc->csum[i] = cs;
+    }
     if (vc->pad4) code4_row(vc, i, v.u.v, rn, mxn);
     return true;
 }
@@ -294,6 +322,7 @@ static void resize(VCache *vc, size_t n) {
     vc->inv = xrealloc(vc->inv, sizeof(float) * cap);
     vc->err = xrealloc(vc->err, sizeof(float) * cap);
     if (vc->l2) vc->norm2 = xrealloc(vc->norm2, sizeof(double) * cap);
+    if (use_vnni && vc->dims <= 512) vc->csum = xrealloc(vc->csum, sizeof(int32_t) * cap);
     if (vc->pad4) {
         vc->codes4 = xrealloc(vc->codes4, cap * (vc->pad4 / 2));
         vc->inv4 = xrealloc(vc->inv4, sizeof(float) * cap);
@@ -374,6 +403,7 @@ void vcache_free_all(Table *t) {
         free(vc->inv);
         free(vc->err);
         free(vc->norm2);
+        free(vc->csum);
         free(vc->codes4);
         free(vc->inv4);
         free(vc->err4);
@@ -422,6 +452,15 @@ static inline void bound_ax(const VcQuery *vq, uint32_t p, double a, double ex, 
 static inline void bound1(const VcQuery *vq, uint32_t p, float *lb, float *ub) {
     const VCache *vc = vq->vc;
     uint32_t d = vc->dims;
+#ifdef HAVE_X86
+    if (vq->qb && vc->csum) {
+        size_t pad = (d + 63) / 64 * 64;
+        double a = (double)dot_vnni_cs(vq->qb, vq->qb + pad, vc->codes + (size_t)p * d, d, vc->csum[p]) *
+                   vq->qinv * vc->inv[p];
+        bound_ax(vq, p, a, vc->err[p], lb, ub);
+        return;
+    }
+#endif
     double a = (double)dot_q(vq->q, vq->qb, vc->codes + (size_t)p * d, d) * vq->qinv * vc->inv[p];
     bound_ax(vq, p, a, vc->err[p], lb, ub);
 }
@@ -440,7 +479,8 @@ VNNI_FN static void bounds_vnni_cos(const BoundJob *j) {
         uint32_t p = j->pos[i];
         if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);
         double xinv = vc->inv[p], ex = vc->err[p];
-        double a = (double)dot_vnni(qh, ql, vc->codes + (size_t)p * d, d) * qinv * xinv;
+        const int8_t *c = vc->codes + (size_t)p * d;
+        double a = (double)(vc->csum ? dot_vnni_cs(qh, ql, c, d, vc->csum[p]) : dot_vnni(qh, ql, c, d)) * qinv * xinv;
         double delta = ex + eq * (1 + ex) + 1e-6; /* as bound1 */
         j->lb[i] = (float)(1 - a - delta - 1e-6);
         j->ub[i] = (float)(1 - a + delta + 1e-6);
@@ -670,7 +710,11 @@ static void *cand_run(void *arg) {
             }
             for (size_t s = 0; s < ns; s++) {
                 uint32_t p = j->pos[surv[s]];
-                if (s + 4 < ns) __builtin_prefetch(vc->codes + (size_t)j->pos[surv[s + 4]] * d);
+                if (s + 4 < ns) { /* every line of the row: survivors are scattered, so the
+                                   * hardware prefetcher does not stream them */
+                    const char *pc = (const char *)(vc->codes + (size_t)j->pos[surv[s + 4]] * d);
+                    for (uint32_t o = 0; o < d; o += 64) __builtin_prefetch(pc + o);
+                }
                 float lb, ub;
                 bound1(j->vq, p, &lb, &ub);
                 cand_add(j, surv[s], lb, ub);
