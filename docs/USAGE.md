@@ -524,15 +524,21 @@ SQLite's scores depend on its iteration order (the left side of `NOT`
 matching no row at all), scores can differ.
 
 `WHERE t MATCH 'constant'` uses a posting index (word → rows and how
-often each row holds the word), kept up to date as rows are inserted and
-rebuilt in memory on the first query after other changes: only rows
-holding the query's words are read and tested. Queries made only of
-words and prefixes joined by `AND`, `OR` and `NOT` (no phrases of two or
-more words, `NEAR`, `^` or column filters) are answered and ranked from
-the index alone, without reading the rows' text (200 mixed
-`ORDER BY rank LIMIT 10` queries over 200,000 documents: about 0.13 s;
-single words about 0.07 ms each). Not yet: a top-k that skips rows which
-cannot reach the best k (every candidate row is scored).
+often each row holds the word, plus word pair → rows where the first
+word stands right before the second, and how often), kept up to date as
+rows are inserted and rebuilt in memory on the first query after other
+changes: only rows holding the query's words are read and tested.
+Queries made only of words and prefixes joined by `AND`, `OR` and `NOT`
+(no `NEAR`, `^` or column filters), and a query that is one two-word
+phrase, are answered and ranked from the index alone, without reading
+the rows' text; longer phrases read only the rows where each word pair
+occurs. 200 mixed `ORDER BY rank LIMIT 10` queries over 200,000 short
+documents take about 0.03–0.04 s (single words and two-word phrases
+about 0.05 ms each, prefixes and `a NOT b` with a very common `a` about
+0.3 ms). The pair index costs about 0.25 s and 45 MB per 200,000
+documents when they are inserted (`MINIDB_FTS_PAIRS=0` leaves it out).
+Not yet: a top-k that skips rows which cannot reach the best k (every
+candidate row is scored).
 
 ## Switchable methods
 
