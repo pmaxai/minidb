@@ -45,13 +45,18 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
-- Far queries (hybrid's embedded texts over the synthetic vectors) read
-  all int8 codes: the 4-bit pass keeps 17-60% because its error bound
-  (|q||e|, e ~ 0.1) is wide next to the spread of distances. Coding each
-  row as residual from its ivf centroid (x = c + r, r coded in 4 bits)
-  would shrink e with |r|: the 4-bit pass might then cut far queries too
-  (bandwidth is the limit: 192 vs 384 bytes per row). Needs the copy in
-  list order; an exploration item (vector_scan or vector_index).
+- **Residual 4-bit codes (next vector_scan exploration)**: far queries
+  (hybrid's embedded texts over the synthetic vectors) read all int8
+  codes because the 4-bit pass keeps 17-60% (error bound |q||e|, e ~
+  0.13, wide next to the spread of distances). Coding r = x - c (c = the
+  row's k-means centroid; q·x = q·c[list] + q·r, one table lookup per
+  row, rows stay in place) shrinks e to ~0.05-0.07. Simulation
+  (tools/sim_resid4.py, 100k base vectors, 30 hybrid query embeddings,
+  cut = 50th exact distance + 0.01): kept median 0.38 (absolute codes)
+  -> 0.073 with 300 lists, 0.035 with 600 lists. Would read ~205 instead
+  of 384 bytes per row on far queries (~2x); near queries keep fewer.
+  Clustering cost: ivf's AMX assignment (~0.25 s per 200k) or reuse the
+  ivf lists when an index exists.
 - Query embedding (~1 ms) streams the 22 MB of bf16 weights at ~20 GB/s
   on both cores: int8 weights (per output row scale) with bf16
   activations would halve the bytes; AMX has no int8 × bf16 product, so
