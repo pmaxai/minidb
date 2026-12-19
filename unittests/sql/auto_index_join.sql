@@ -12,3 +12,6 @@ SELECT a.id, b.id FROM a JOIN b ON b.k = a.k WHERE a.k = 5 ORDER BY b.id;
 SELECT count(*) FROM a JOIN b ON b.w = 'w' || a.id;
 ALTER TABLE b DROP COLUMN w;
 SELECT count(*) FROM a JOIN b ON b.k = a.k;
+SELECT count(*) FROM a WHERE a.id < (SELECT max(b.id) FROM b WHERE b.k = a.k);
+SELECT count(*) FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.k = a.k + 1);
+SELECT a.id, (SELECT count(*) FROM b WHERE b.k = a.k) FROM a WHERE a.id IN (5, 7, 600);

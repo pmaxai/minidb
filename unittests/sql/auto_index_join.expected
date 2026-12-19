@@ -9,3 +9,6 @@
 {"ok": true, "columns": ["count(*)"], "rows": [[600]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["count(*)"], "rows": [[602]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[298]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[599]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.k = a.k)"], "rows": [[5, 1], [7, 1], [600, 1]]}

@@ -188,6 +188,9 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   rows or more whose joined column has no index (kept in memory until the
   table changes; never written to the file or listed). The other side of
   the `=` may be any expression of the earlier tables (`b.k = a.k + 1`).
+- A correlated subquery's `WHERE col = <outer expression>` reads `col`'s
+  index (or an automatic one on a stored table of 256+ rows) each time it
+  runs, instead of scanning the table once per outer row.
 - `t MATCH 'constant'` on an fts5 table reads only the rows the posting
   index finds (see "Keyword search"); with `ORDER BY rank LIMIT k` (or
   `bm25(t)` without weights) the candidates are scored in one pass and

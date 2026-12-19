@@ -468,24 +468,50 @@ static bool numeric_aff(int a) {
  * constant converted as SQLite's comparison affinity converts it, so rows
  * match exactly when their stored value compares equal to *key. A term
  * whose comparison would convert the column's values is not used. */
-static bool index_term(const Expr *w, const Table *t, EvalCtx *ctx, int *colno, Value *key) {
+/* Fixed while this query runs once: constants and the enclosing queries'
+ * columns, or expressions of them (a correlated subquery's key). */
+static bool outer_fixed(const Expr *e) {
+    if (!e || e->konst) return true;
+    if (e->kind == EX_COLUMN) return e->depth > 0;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_STAR) return false;
+    if (e->kind == EX_FUNC && !e->fdef) return false;
+    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
+    if (!outer_fixed(e->a) || !outer_fixed(e->b) || !outer_fixed(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!outer_fixed(e->args[i])) return false;
+    }
+    return true;
+}
+
+static bool no_aff(int a) {
+    return a == -1 || a == AFF_NONE; /* BLOB affinity compares as none */
+}
+
+static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value *key) {
     if (!w || w->kind != EX_BINARY) return false;
     if (w->op == OP_AND) {
         return index_term(w->a, t, ctx, colno, key) || index_term(w->b, t, ctx, colno, key);
     }
     if (w->op != OP_EQ) return false;
     const Expr *col = w->a, *k = w->b;
-    if (col->kind != EX_COLUMN) {
+    if (col->kind != EX_COLUMN || col->depth != 0) {
         col = w->b;
         k = w->a;
     }
-    if (col->kind != EX_COLUMN || col->depth != 0 || col->col < 0 || col->col == t->ipk || !k->konst ||
-        !colidx_covers(t, col->col)) {
+    if (col->kind != EX_COLUMN || col->depth != 0 || col->col < 0 || col->col == t->ipk || !outer_fixed(k)) {
         return false;
     }
-    int kaff = k->kind == EX_CAST ? k->cast_aff : -1; /* -1: no affinity */
+    int kaff = k->kind == EX_COLUMN ? k->aff : k->kind == EX_CAST ? k->cast_aff : -1;
     if (numeric_aff(kaff) && !numeric_aff(col->aff)) return false;
-    if (col->aff == -1 && kaff == AFF_TEXT) return false; /* the column side would become text */
+    if (no_aff(col->aff) && kaff == AFF_TEXT) return false; /* the column side would become text */
+    if (!colidx_covers(t, col->col)) {
+        /* a correlated subquery runs once per outer row: an automatic
+         * index (sorted the second time it is wanted) beats a scan each */
+        if (k->konst || t->auto_index || t->rows.len < 256) return false;
+        TableKey ak = {xmalloc(sizeof(int)), 1, false, NULL};
+        ak.cols[0] = col->col;
+        vec_push(&t->auto_keys, ak);
+    }
     Value v;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
@@ -493,7 +519,7 @@ static bool index_term(const Expr *w, const Table *t, EvalCtx *ctx, int *colno, 
     ctx->err = saved;
     if (!ok) return false; /* WHERE reports it */
     if (numeric_aff(col->aff) && !numeric_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-    else if (col->aff == AFF_TEXT && kaff == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+    else if (col->aff == AFF_TEXT && no_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_TEXT);
     *colno = col->col;
     *key = v;
     return true;
