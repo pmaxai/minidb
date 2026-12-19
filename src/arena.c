@@ -16,6 +16,7 @@ struct ArenaBlock {
 void arena_init(Arena *a, size_t block_size) {
     a->head = NULL;
     a->block_size = block_size ? block_size : 64 * 1024;
+    a->total = 0;
 }
 
 static ArenaBlock *new_block(size_t cap) {
@@ -35,6 +36,7 @@ void *arena_alloc_raw(Arena *a, size_t n) {
             /* Big allocation: own block, linked behind the current one so
              * the current block keeps serving small allocations. */
             ArenaBlock *big = new_block(need);
+            a->total += need;
             big->used = need;
             if (b) {
                 big->next = b->next;
@@ -45,6 +47,7 @@ void *arena_alloc_raw(Arena *a, size_t n) {
             return big->data;
         }
         b = new_block(a->block_size);
+        a->total += a->block_size;
         b->next = a->head;
         a->head = b;
     }
@@ -90,6 +93,7 @@ void arena_reset(Arena *a) {
         keep->next = NULL;
     }
     a->head = keep;
+    a->total = keep ? keep->cap : 0;
 }
 
 void arena_free(Arena *a) {
@@ -100,4 +104,5 @@ void arena_free(Arena *a) {
         b = next;
     }
     a->head = NULL;
+    a->total = 0;
 }

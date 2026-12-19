@@ -14,6 +14,7 @@ typedef struct ArenaBlock ArenaBlock;
 typedef struct Arena {
     ArenaBlock *head;     /* current block, newest first */
     size_t block_size;    /* size of new regular blocks */
+    size_t total;         /* bytes of all its blocks (statement memory checks) */
 } Arena;
 
 void arena_init(Arena *a, size_t block_size);

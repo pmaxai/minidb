@@ -967,9 +967,28 @@ static void plan_scan(Scan *sc) {
     }
 }
 
+/* A statement's working memory (its arena: sort buffers, temporary
+ * tables, intermediate values) is capped, so a query over a huge join
+ * fails with too_complex instead of the process running out of memory
+ * (a sorted 300 x 300 x 300 self-join without LIMIT). Checked per row. */
+#define STMT_MEMORY_MAX ((size_t)1536 << 20)
+
+static bool memory_left(Scan *sc) {
+    if (sc->ctx->arena->total <= STMT_MEMORY_MAX) return true;
+    db_error(sc->ctx->err, "too_complex", 0, "the statement needs more than %zu MB of memory", STMT_MEMORY_MAX >> 20);
+    db_error_hint(sc->ctx->err, "statements are limited to %zu MB of working memory; add a LIMIT or a narrower WHERE",
+                  STMT_MEMORY_MAX >> 20);
+    return false;
+}
+
 bool scan_next(Scan *sc, bool *ok) {
     *ok = true;
     if (sc->done) return false;
+    if (sc->ctx->arena->total > STMT_MEMORY_MAX && !memory_left(sc)) {
+        *ok = false;
+        sc->done = true;
+        return false;
+    }
     const SourceList *sl = sc->sl;
     if (sl->n == 0) {
         sc->done = true;

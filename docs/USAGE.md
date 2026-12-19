@@ -601,9 +601,10 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
 `invalid_argument`, `io_error`, `internal_error`. `too_complex` covers
 expressions or fts5 queries nested too deeply, recursive CTEs past their
 row limit, a text or blob past 256 MiB (`||`, `replace`, `hex`, `quote`,
-`group_concat`; SQLite's limit is 1e9 bytes), and a statement whose
-output would pass 512 MB (each output line is built in memory first; add
-a `LIMIT`).
+`group_concat`; SQLite's limit is 1e9 bytes), a statement whose working
+memory (sort buffers, temporary tables, intermediate values) passes 1.5
+GB, and a statement whose output would pass 512 MB (each output line is
+built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
