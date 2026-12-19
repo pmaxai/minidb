@@ -2,6 +2,34 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 11
+2026-12-19 10:58 UTC, reflection 11 (11 commits after reflection 10).
+- Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40
+  statements, 0 problem inputs (150 s more after the fixes: 3727, 0).
+- Gains: stage 10 finished (branches in files; eager page freeing: 2000
+  commits on a branch 25.1 → 1.0 MB); two-MATCH bm25 as SQLite. The
+  sqlite3 probe written in this reflection (probe_unrun.py) found that
+  subqueries that never ran skipped their binding errors (~4% of random
+  statements): fixed. Waste: the Expr-layout speed step (noise only).
+- Recurring: none failing. Design gap behind the last find: binding is
+  lazy (first run) instead of a prepare pass; the dry run patches it. A
+  real prepare/plan pass would also be where IVF and top-k get chosen.
+- Design vs speed goals: vector search is still a flat scan over row
+  blocks (full bench: 200k × 384 f32 = 300 MB per query); hybrid's
+  vector half is the same scan. Keyword top-k still scores every hit.
+- perf/results.csv: no drift on either machine (2.30 GHz: vec_exact
+  0.026–0.049 s, load_rows 0.143–0.155 s; 2.10 GHz similar).
+- Most informative idea next: IVF + contiguous vector block (explore).
+- Plan for the next 10 iterations:
+  1. Keyword top-k (block-max over postings) for ORDER BY rank LIMIT k.
+  2. Exploration from 16:51: vector_index ivf, contiguous f32 block,
+     f16/int8 scan + exact re-rank; measure with 200-query scripts.
+  3. Stage 9/10 probes: error positions and hints inside subqueries,
+     CTEs and triggers of errors in branches (USE in a transaction …).
+  4. --describe test script; minidb_schema in creation order.
+  5. Hash join for unindexed inner levels; IN (SELECT …) lookups.
+
+
 ## Reflection 7
 
 2026-12-19 00:00 UTC, reflection 7 (10 commits after reflection 6).

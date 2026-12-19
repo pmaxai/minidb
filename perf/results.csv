@@ -312,3 +312,24 @@ date,commit,cores,cpu,size,storage,methods,benchmark,seconds,status,detail
 2026-12-19 12:03:00,9b71a45,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,single_inserts,0.1426,ok,1000 inserts
 2026-12-19 12:03:00,9b71a45,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_query,0.0154,ok,middle of 3 starts
 2026-12-19 12:03:00,9b71a45,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_embed,0.0262,ok,middle of 3 starts
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_exact,0.0242,ok,5 queries
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_index_build,0.0007,ok,20000 vectors
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_index_query,0.1511,ok,"30 queries, recall 1.000"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_filter50,0.0341,ok,"15 queries, recall 1.000"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_filter1,0.0105,ok,"15 queries, recall 1.000"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,vec_index_insert,0.0062,ok,1000 vectors; new rows found: 1.00
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,embed_query_minilm,0.0060,ok,"per query, average of 10"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,embed_docs_minilm,6.7077,ok,200 texts of 100 words
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,embed_query_potion,0.0001,ok,"per query, average of 10"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,embed_docs_potion,0.0084,ok,200 texts of 100 words
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,keyword,0.0058,ok,50 queries over 20000 documents
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,hybrid,0.1292,ok,"10 queries, overlap with the exact result 1.00"
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,load_rows,0.1525,ok,100000 rows
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,pk_lookup,0.0159,ok,5000 queries
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,index_lookup,0.0415,ok,5000 queries
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,range,0.0298,ok,100 queries
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,join3,0.0139,ok,20 queries
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,group_by,0.0210,ok,3 queries over 100000 rows
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,single_inserts,0.1393,ok,1000 inserts
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_query,0.0178,ok,middle of 3 starts
+2026-12-19 13:41:31,f1014da,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_embed,0.0333,ok,middle of 3 starts

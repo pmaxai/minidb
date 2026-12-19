@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 12:05 UTC
+Updated: 2026-12-19 12:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -24,13 +24,16 @@ Full keyword/hybrid (2026-12-19 12:00): keyword 2.17 -> 0.31 s (200 q,
 top-50 scan ≈ 2.7 s of it before the outer-join fix).
 
 ## Current task
-Stage 8 speed: done this run: forward index (row tokens as term ids),
-index kept up to date at INSERT, top-k for `MATCH … ORDER BY rank LIMIT k`,
-semi-join filter for the hybrid outer join. Next: hybrid's vector half
-is the flat scan (exploration from 16:51 UTC: vector_index ivf).
-Reflection 12 is due after 5 more commits (5 since reflection 11).
+Build until 16:51 UTC. Done this run: keyword forward index + top-k,
+semi-join filter, vector top-k pushdown on all cores, real -> text and
+sums as SQLite 3.52+. Next build item: printf()/format() (SQLite core
+functions), then EXPLAIN QUERY PLAN. Reflection 12 done (12:45 UTC).
 
 ## Done (latest 10, newest first)
+- Vector top-k pushdown (vecscan.c scan_vec_topk): distances in one loop
+  on all cores, only rows that can reach the first k go on; full
+  vec_index_query 6.5 -> 2.6 s, vec_exact 0.60 -> 0.27 s, hybrid -> 1.4 s;
+  tools/probe_vec_topk.py. sum/total/avg with SQLite's KBN summation.
 - Real -> text as SQLite 3.52+ (format_real: 15 digits if they read back,
   else 17 rounded 19 -> 18 -> 17; subnormals 17). tools/realtext.py: 93–100%
   equal to sqlite3 3.53.1 per value class (was 36–90%).
@@ -62,14 +65,6 @@ Reflection 12 is due after 5 more commits (5 since reflection 11).
   or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
   = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
   to sqlite3).
-- Aggregate ORDER BY (`group_concat(x, sep ORDER BY y DESC, …)`, SQLite
-  3.44+) for sum/total/avg/group_concat (count/min/max ignore it);
-  DISTINCT keeps the first row of a value in input order, then sorts (as
-  SQLite); `string_agg(x, sep)`; scalar/window calls refuse ORDER BY.
-  Aggregate argument counts checked at bind as SQLite (`sum(a, b)`,
-  `count(a, b)`, DISTINCT with 2 args were accepted); aggregate_args.sql.
-  tools/probe_aggorder.py: 1700 random queries equal to sqlite3;
-  unittests/sql/aggregate_order.sql.
 ## Next (at most 10)
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
@@ -112,30 +107,39 @@ Reflection 12 is due after 5 more commits (5 since reflection 11).
 ## Parked (tried 3 times)
 
 ## Disputed tests
+- Not a test: SPEC "SQL behaviour" says a REAL turned into text uses the
+  shortest digits that read back; the tests are "generated from real
+  SQLite" 3.52+ (they expect (0.1 + 0.2) || '' = 0.30000000000000004,
+  which older SQLite prints as 0.3), and 3.52+ prints 15 digits if they
+  read back, else 17 (1/3.0 -> 0.33333333333333332). minidb follows real
+  SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 10:58 UTC, reflection 11 (11 commits after reflection 10).
-- Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40
-  statements, 0 problem inputs (150 s more after the fixes: 3727, 0).
-- Gains: stage 10 finished (branches in files; eager page freeing: 2000
-  commits on a branch 25.1 → 1.0 MB); two-MATCH bm25 as SQLite. The
-  sqlite3 probe written in this reflection (probe_unrun.py) found that
-  subqueries that never ran skipped their binding errors (~4% of random
-  statements): fixed. Waste: the Expr-layout speed step (noise only).
-- Recurring: none failing. Design gap behind the last find: binding is
-  lazy (first run) instead of a prepare pass; the dry run patches it. A
-  real prepare/plan pass would also be where IVF and top-k get chosen.
-- Design vs speed goals: vector search is still a flat scan over row
-  blocks (full bench: 200k × 384 f32 = 300 MB per query); hybrid's
-  vector half is the same scan. Keyword top-k still scores every hit.
-- perf/results.csv: no drift on either machine (2.30 GHz: vec_exact
-  0.026–0.049 s, load_rows 0.143–0.155 s; 2.10 GHz similar).
-- Most informative idea next: IVF + contiguous vector block (explore).
+2026-12-19 12:45 UTC, reflection 12 (10 commits after reflection 11).
+- Deep checks: full checking run 2579/2579 (stage 7 included); fuzzer
+  600 s + 420 s (5280 runs × 40 statements): 0 problem inputs.
+- Gains: speed by top-k pushdowns: keyword 2.17 → 0.31 s (forward index +
+  scoring loop), hybrid 4.19 → 1.4 s (semi-join filter + vector top-k),
+  vec_index_query 6.5 → 2.6 s, vec_exact 0.60 → 0.27 s (one loop, all
+  cores). Correctness vs real SQLite 3.52+: real → text (93–100% equal per
+  value class, was 36–90%), compensated sum/avg. Waste: chasing SQLite's
+  exact 15-digit round-trip check (no rule found), and the two-dot cosine
+  (memory-bound: no gain).
+- Recurring: none failing. Design: the executor had no planner; two
+  pushdowns now sit in select_buffered (rank, vector). A small plan step
+  (choose the access path once, incl. vector index methods) is where
+  IVF goes, and EXPLAIN QUERY PLAN could print it.
+- Design vs speed goals: vectors live inside Row blocks; the scan reads
+  300 MB per query at ~18 GB/s (two threads): IVF or f16/int8 copies with
+  exact re-rank are the only big wins left. Embed: f32 at ~94 GFLOP/s;
+  this CPU has bf16 dot products and AMX tiles.
+- perf/results.csv: quick runs this afternoon are noisier (vec_index_query
+  0.09–0.20 s on the same binary); no drift beyond that.
+- Most informative idea next: IVF as vector_index method (exploration).
 - Plan for the next 10 iterations:
-  1. Keyword top-k (block-max over postings) for ORDER BY rank LIMIT k.
-  2. Exploration from 16:51: vector_index ivf, contiguous f32 block,
-     f16/int8 scan + exact re-rank; measure with 200-query scripts.
-  3. Stage 9/10 probes: error positions and hints inside subqueries,
-     CTEs and triggers of errors in branches (USE in a transaction …).
-  4. --describe test script; minidb_schema in creation order.
-  5. Hash join for unindexed inner levels; IN (SELECT …) lookups.
+  1. Exploration from 16:51: vector_index ivf (k-means, nprobe by recall),
+     plugged into scan_vec_topk; f16 scan with a rigorous bound as second.
+  2. Keyword per-row bitmasks if keyword is still far from the best.
+  3. embed: bf16 weights (avx512_bf16) as a method; then AMX.
+  4. printf()/format() (SQLite core functions agents use).
+  5. EXPLAIN QUERY PLAN rows (SCAN / SEARCH / vector method).

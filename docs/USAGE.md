@@ -70,7 +70,16 @@ problem was found (the statement start for errors found while running).
 ## SQL
 
 minidb follows SQLite's behaviour (types and affinity, NULL rules,
-integer overflow to REAL, comparison and sort order).
+integer overflow to REAL, comparison and sort order). Two number rules
+follow SQLite 3.52+ (the version the tests come from): a REAL turned into
+text has 15 significant digits when they read back as the same number,
+else 17, rounded as SQLite rounds them; and `sum`/`total`/`avg` add with
+error compensation, so ten times `0.1` sums to exactly `1.0`.
+
+```
+SELECT CAST(1.0 / 3 AS TEXT), CAST(0.1 AS TEXT);
+{"ok": true, "columns": ["CAST(1.0 / 3 AS TEXT)", "CAST(0.1 AS TEXT)"], "rows": [["0.33333333333333332", "0.1"]]}
+```
 
 - Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
@@ -177,7 +186,18 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   get an automatic index on the joined column, as in SQLite, unless the
   comparison would convert some of its values.
 - `t MATCH 'constant'` on an fts5 table reads only the rows the posting
-  index finds (see "Keyword search").
+  index finds (see "Keyword search"); with `ORDER BY rank LIMIT k` (or
+  `bm25(t)` without weights) the candidates are scored in one pass and
+  only those that can be among the first `k` go on through the query.
+- `ORDER BY vec_distance_cosine(col, constant) LIMIT k` (also
+  `vec_distance_l2`, either argument order, `DESC`, with any `WHERE`):
+  the distances of all rows `WHERE` keeps are computed in one loop on all
+  processor cores, and only the rows that can be among the first `k`
+  (ties included) are sorted. The answer is the one a full sort gives.
+- A join whose `WHERE` requires `a.x IS NOT NULL OR b.y IS NOT NULL`, with
+  `a` and `b` joined to the first table by `a.k = t.col` / `b.k = t.col`
+  (numeric keys), skips the first table's rows whose key is in neither
+  `a` nor `b` (the hybrid search query of stage 8 does this).
 - Not yet: `IN (SELECT …)` lookups, `IN` lists inside joins, `OR` terms,
   `DESC` index order, and `EXPLAIN QUERY PLAN`.
 
