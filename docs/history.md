@@ -2,6 +2,46 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 6
+2026-12-18 23:00 UTC, reflection 6 (10 commits after reflection 5).
+- Deep checks: full checking run 2432/2432 after every commit, 0 reports;
+  fuzzer 600 s with a new prelude (indexed 300/400-row tables + access
+  path queries, so index/join/range paths are reached): 8377 runs × 40
+  statements, 0 crashes or sanitizer reports; 8 timeouts, all cross
+  joins of 4–144 copies of the 300/400-row tables (mutation repeated
+  "JOIN fa"; fuzzer no longer repeats inside those queries). One showed a
+  real bug: `fa JOIN fa` made `fa.g` silently bind instead of
+  ambiguous_column (fixed).
+- Biggest gains: access paths. Rowid lookups (pk_lookup 9.4 → 0.014 s),
+  column indexes (index_lookup 16.6 → 0.04 s), index nested-loop joins
+  (join3 timeout → 0.02 s; group_by now measured), ranges + ORDER BY
+  early stop (range 0.59 → 0.04 s), constant text vector arguments
+  (19.6 → 0.12 s per 20 searches). Randomized probes against Python's
+  sqlite3 (in the run's scratch space; worth a tools/ script) caught the
+  composite-index tie order before commit. Waste: two embed matmul
+  experiments (loop interchange, AVX-512) without first checking that
+  one thread is already near the AVX2 FMA bound.
+- Recurring: order of ties and of rows after INSERT OR REPLACE (table
+  order ≠ rowid order) — only visible through group_concat.
+- Design vs later stages: access paths live in scan.c (one table),
+  access.c (join levels) and colindex.c (sorted positions, in memory,
+  rebuilt after open). The stage 8 hybrid query joins docs to CTE temp
+  tables without indexes: needs a hash join or temp index there, and the
+  planner must see the inner LIMIT queries as indexed searches.
+- perf/results.csv: embed_docs_minilm 7.8 → 9.6 s and load_rows 0.15 →
+  0.20 s between runs 30 min apart, but same-run A/B shows equal builds:
+  machine variance. Only compare within one run.
+- Most informative idea next: int8 weights with AVX-512 VNNI for BERT
+  (fewer, cheaper MACs) — the full embed_docs_minilm is over 60 s.
+- Plan for the next 10 iterations:
+  1. embed: the rows of one INSERT on both cores (per-thread scratch, no
+     inner split), fast erf/exp → full embed_docs_minilm under 60 s.
+  2. Stage 9: minidb_schema, --describe.
+  3. Stage 8: window functions row_number/rank/dense_rank.
+  4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
+  5. Hybrid plan: hash join / temp index for CTE results; exploration
+     session (from 2026-12-19 16:51): vector index IVF/HNSW, int8 BERT.
+
 ## Reflection 4
 2026-12-18 22:05 CET, reflection 4 (10 commits after reflection 3).
 - Deep checks: full checking run 2432/2432, 0 sanitizer reports; fuzzer

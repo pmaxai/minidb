@@ -4,7 +4,7 @@
  *
  * Kinds: "static" (model2vec: mean of the stored vectors of the text's
  * word pieces, then normalized if config.json says so). "transformer"
- * (BERT encoder) is not computed yet and gives an error.
+ * (BERT encoder, bert.c; F32 weights used in place from the mmap).
  *
  * Ownership: loaded models belong to this module; embed_shutdown frees
  * them (called by db_close). Vectors are written into caller memory. */

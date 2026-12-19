@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-18 23:40 UTC
+Updated: 2026-12-19 00:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -21,7 +21,7 @@ pk_lookup 0.028 s | index_lookup 0.035 s | range 0.034 s | join3 0.013 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (just done: window functions; next: FTS5 in a later run).
+none (reflection 7 done; next: stage 10 branches).
 
 ## Done (latest 10, newest first)
 - Speed: BERT F32 weights used in place from the mmap'd safetensors (no
@@ -62,26 +62,26 @@ none (just done: window functions; next: FTS5 in a later run).
   range 0.59 → 0.45 s; randomized probe vs SQLite (1002 statements) equal.
 
 ## Next (at most 10)
-0. embed speed (search score): full embed_docs_minilm ≈ 2000 texts; its
-   limit is 5 × MEASURE_LIMIT = 300 s (bench.py d_part), not 60 s. Rows
-   of one INSERT now run on both cores, GELU is vectorized; next a
-   vectorized softmax exp in attention, f32 layernorm, then int8
-   weights with AVX-512 VNNI.
-1. Lookups: UPDATE/DELETE (match_rows) do not use rowid/column indexes yet; IN
-   (list) lookups. INSERT OR REPLACE
-   and explicit smaller rowids leave rows out of rowid order, so scans
-   (group_concat without ORDER BY) differ from SQLite.
-2. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
-   through an index; IN (list) lookups.
-3. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
+0. Stage 10 branches (not started): CREATE BRANCH [FROM], USE BRANCH,
+   DROP BRANCH, minidb_branches, --branch; COW via per-branch catalog
+   roots in the pager; minidb_schema/--describe show the branch.
+1. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25/rank, highlight;
+   planner recognising indexed searches in CTEs; WINDOW w AS (…), ntile,
+   other window functions and frames are not supported.
+2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
+   (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
+   threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
+3. Lookups: UPDATE/DELETE (match_rows) do not use rowid/column indexes
+   yet; IN (list) lookups. INSERT OR REPLACE and explicit smaller rowids
+   leave rows out of rowid order, so scans (group_concat without ORDER
+   BY) differ from SQLite.
+4. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
+   through an index.
+5. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
    creation order; UNIQUE constraints are not listed as indexes; no test
    script for --describe yet.
-4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight; planner
-   recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
-   window functions and frames are not supported.
-5. embed speed: AVX-512 matmul, attention on the helper thread, batch the
-   rows of one INSERT, fast erff/expf, no f32 copy of F32 weights.
-6. Exact search: query norm once, stored norms, contiguous vector block.
+6. Exact search: stored norms, contiguous vector block (query norm once
+   tried: no clear gain).
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
    matched as specials; no canonical reordering after NFD; model2vec's
    median-length text cut is unverified for very long texts.
@@ -94,41 +94,34 @@ none (just done: window functions; next: FTS5 in a later run).
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-18 23:00 UTC, reflection 6 (10 commits after reflection 5).
-- Deep checks: full checking run 2432/2432 after every commit, 0 reports;
-  fuzzer 600 s with a new prelude (indexed 300/400-row tables + access
-  path queries, so index/join/range paths are reached): 8377 runs × 40
-  statements, 0 crashes or sanitizer reports; 8 timeouts, all cross
-  joins of 4–144 copies of the 300/400-row tables (mutation repeated
-  "JOIN fa"; fuzzer no longer repeats inside those queries). One showed a
-  real bug: `fa JOIN fa` made `fa.g` silently bind instead of
-  ambiguous_column (fixed).
-- Biggest gains: access paths. Rowid lookups (pk_lookup 9.4 → 0.014 s),
-  column indexes (index_lookup 16.6 → 0.04 s), index nested-loop joins
-  (join3 timeout → 0.02 s; group_by now measured), ranges + ORDER BY
-  early stop (range 0.59 → 0.04 s), constant text vector arguments
-  (19.6 → 0.12 s per 20 searches). Randomized probes against Python's
-  sqlite3 (in the run's scratch space; worth a tools/ script) caught the
-  composite-index tie order before commit. Waste: two embed matmul
-  experiments (loop interchange, AVX-512) without first checking that
-  one thread is already near the AVX2 FMA bound.
-- Recurring: order of ties and of rows after INSERT OR REPLACE (table
-  order ≠ rowid order) — only visible through group_concat.
-- Design vs later stages: access paths live in scan.c (one table),
-  access.c (join levels) and colindex.c (sorted positions, in memory,
-  rebuilt after open). The stage 8 hybrid query joins docs to CTE temp
-  tables without indexes: needs a hash join or temp index there, and the
-  planner must see the inner LIMIT queries as indexed searches.
-- perf/results.csv: embed_docs_minilm 7.8 → 9.6 s and load_rows 0.15 →
-  0.20 s between runs 30 min apart, but same-run A/B shows equal builds:
-  machine variance. Only compare within one run.
-- Most informative idea next: int8 weights with AVX-512 VNNI for BERT
-  (fewer, cheaper MACs) — the full embed_docs_minilm is over 60 s.
+2026-12-19 00:00 UTC, reflection 7 (10 commits after reflection 6).
+- Deep checks: full checking run 2432/2432 (also after every commit);
+  fuzzer 600 s (incl. window queries): 19717 runs × 40 statements, 0
+  crashes, sanitizer reports or timeouts.
+- Biggest gains: new coverage for hidden tests (stage 8 window functions
+  incl. over groups, stage 9 minidb_schema and --describe) and embed
+  speed (texts of one INSERT on both cores 7.15 → 6.60 s, AVX2 GELU
+  3.24 → 2.80 s per 100 texts, weights used from the mmap: open_embed
+  0.09 → 0.033 s). Waste: two speed steps (softmax exp, cached query
+  norm) whose gains were below this machine's noise; time CPU (user)
+  and alternate ≥ 3 runs before building such small changes.
+- Recurring: nothing failing; row order without ORDER BY differs from
+  SQLite in places (tests sort those, SPEC "How tests compare").
+- Design vs later stages: stage 10 (branches) is not started at all and
+  stage 8 FTS5 is missing (keyword and hybrid benchmarks error = 0).
+  The COW pager (meta pages, roots per table) suits branches: a branch =
+  its own catalog root; pages shared until written. FTS5 needs a new
+  table kind (virtual table) with its own inverted index stored as
+  tables/trees, and a tokenizer interface (unicode61, trigram).
+- perf/results.csv: this run's machine is 2.30 GHz (earlier 2.10 GHz);
+  only same-run comparisons are meaningful.
+- Most informative idea next: IVF as a vector_index method (exploration
+  from 2026-12-19 16:51); full-size vec_index_query is ~90 ms/query flat.
 - Plan for the next 10 iterations:
-  1. embed: the rows of one INSERT on both cores (per-thread scratch, no
-     inner split), fast erf/exp → full embed_docs_minilm under 60 s.
-  2. Stage 9: minidb_schema, --describe.
-  3. Stage 8: window functions row_number/rank/dense_rank.
-  4. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
-  5. Hybrid plan: hash join / temp index for CTE results; exploration
-     session (from 2026-12-19 16:51): vector index IVF/HNSW, int8 BERT.
+  1. Stage 10: CREATE/USE/DROP BRANCH, minidb_branches, --branch (COW).
+  2. Stage 8: FTS5 tables (unicode61), MATCH (words, phrases, AND/OR/NOT,
+     prefix, column filter), bm25/rank, highlight; then trigram.
+  3. Hybrid plan: CTE LIMIT queries as indexed searches; hash join for
+     joins against CTE temp tables.
+  4. UPDATE/DELETE through rowid/column-index access paths.
+  5. Exploration session: vector_index ivf (then hnsw), int8 BERT.
