@@ -12,6 +12,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "amx.h"
+#include "methods.h"
 #include "safetensors.h"
 #include "util.h"
 
@@ -22,6 +24,7 @@
 
 typedef struct BertLayer {
     const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
+    AmxMat *qa, *ka, *va, *oa, *ia, *o2a; /* method bert_amx: the weights as bf16 tiles (owned) */
 } BertLayer;
 
 struct Bert {
@@ -309,6 +312,48 @@ static void linear(const float *X, int T, int in, const float *W, const float *b
     pool_wait();
 }
 
+/* method bert_amx: the same product on AMX tiles, the outputs split in
+ * blocks of 32 between the caller and the helpers when it is big. */
+typedef struct AmxJob {
+    const AmxMat *A;
+    const uint16_t *Xb;
+    const float *b;
+    float *Y;
+    int T, out, parts;
+    atomic_int next;
+} AmxJob;
+
+static void amx_run(void *arg) {
+    AmxJob *j = arg;
+    for (;;) {
+        int k = atomic_fetch_add(&j->next, 1);
+        if (k >= j->parts) break;
+        int o0 = (int)(((long long)j->out * k / j->parts) & ~31LL);
+        int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~31LL);
+        amx_linear(j->A, j->Xb, j->T, j->b, o0, o1, j->Y);
+    }
+}
+
+/* Y = X·Wᵀ + b on tiles when the layer has them (A), else in f32. */
+static void linear_w(const AmxMat *A, const float *X, int T, int in, const float *W, const float *b, int out,
+                     float *Y) {
+    if (!A) {
+        linear(X, T, in, W, b, out, Y);
+        return;
+    }
+    uint16_t *Xb = amx_act(A, X, T);
+    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 4000000 || out < 64 || !pool_ready()) {
+        amx_linear(A, Xb, T, b, 0, out, Y);
+    } else {
+        AmxJob job = {A, Xb, b, Y, T, out, pool.n + 1, 0};
+        atomic_init(&job.next, 0);
+        pool_post(amx_run, &job);
+        amx_run(&job);
+        pool_wait();
+    }
+    free(Xb);
+}
+
 /* GELU (erf form): x/2 · (1 + erf(x/√2)). The AVX2 version uses erf ≈
  * 1 − (a1·t + … + a5·t⁵)·e^(−z²), t = 1/(1 + p·z) (Abramowitz–Stegun
  * 7.1.26, |error| ≤ 1.5e-7) with a Cephes-style polynomial e^x; erff
@@ -465,6 +510,18 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen, &m->elnw)) &&
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
+    if (ok && strcmp(default_method("embed"), "bert_amx") == 0 && amx_ready()) {
+        int64_t I = m->inter;
+        for (int l = 0; l < m->layers; l++) {
+            BertLayer *L = &m->L[l];
+            L->qa = amx_pack(L->qw, (int)H, (int)H);
+            L->ka = amx_pack(L->kw, (int)H, (int)H);
+            L->va = amx_pack(L->vw, (int)H, (int)H);
+            L->oa = amx_pack(L->ow, (int)H, (int)H);
+            L->ia = amx_pack(L->iw, (int)I, (int)H);
+            L->o2a = amx_pack(L->o2w, (int)H, (int)I);
+        }
+    }
     if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
     else st_close(&st);
     if (!ok) {
@@ -496,6 +553,15 @@ void bert_free(Bert *m) {
     vec_free(&m->counts);
     for (size_t i = 0; i < m->owned.len; i++) free(m->owned.items[i]);
     vec_free(&m->owned);
+    for (int l = 0; m->L && l < m->layers; l++) {
+        BertLayer *L = &m->L[l];
+        amx_free(L->qa);
+        amx_free(L->ka);
+        amx_free(L->va);
+        amx_free(L->oa);
+        amx_free(L->ia);
+        amx_free(L->o2a);
+    }
     free(m->L);
     free(m);
 }
@@ -506,9 +572,9 @@ int bert_max_positions(const Bert *m) { return m->maxpos; }
 static void attention(const Bert *m, const BertLayer *L, const float *X, int T, float *Q, float *K, float *V,
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
-    linear(X, T, H, L->qw, L->qb, H, Q);
-    linear(X, T, H, L->kw, L->kb, H, K);
-    linear(X, T, H, L->vw, L->vb, H, V);
+    linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
+    linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
+    linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
     float scale = 1.0f / sqrtf((float)dh);
     for (int h = 0; h < m->heads; h++) {
         for (int i = 0; i < T; i++) {
@@ -548,15 +614,15 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
     for (int l = 0; l < m->layers; l++) {
         const BertLayer *L = &m->L[l];
         attention(m, L, X, T, Q, K, V, C, scores);
-        linear(C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
+        linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
             for (int d = 0; d < H; d++) x[d] += a[d];
             layernorm(x, H, L->ln1w, L->ln1b, m->eps);
         }
-        linear(X, T, H, L->iw, L->ib, I, inter);
+        linear_w(L->ia, X, T, H, L->iw, L->ib, I, inter);
         gelu(inter, (size_t)T * (size_t)I);
-        linear(inter, T, I, L->o2w, L->o2b, H, Q);
+        linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
             for (int d = 0; d < H; d++) x[d] += a[d];

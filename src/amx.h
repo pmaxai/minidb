@@ -1,0 +1,33 @@
+/* Matrix products on Intel AMX tiles in bf16 (embed method bert_amx):
+ * Y = X·Wᵀ + b with W packed once into 16×32 bf16 tiles (pairs of inputs
+ * interleaved, the layout TDPBF16PS reads), X rounded to bf16 per product,
+ * sums in f32. Only on processors with AMX-BF16 (and AVX-512 BF16 for the
+ * conversions) once Linux granted the tile state (amx_ready).
+ *
+ * Ownership: amx_pack returns a malloc'd AmxMat freed by amx_free;
+ * amx_act returns a malloc'd buffer the caller frees. */
+#ifndef MINIDB_AMX_H
+#define MINIDB_AMX_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct AmxMat AmxMat;
+
+/* True when this process can use AMX bf16 tiles (checked once). */
+bool amx_ready(void);
+
+/* W is out × in (a PyTorch Linear weight). NULL when !amx_ready(). */
+AmxMat *amx_pack(const float *W, int out, int in);
+void amx_free(AmxMat *m);
+int amx_out(const AmxMat *m);
+
+/* X (T × in, f32) as the padded bf16 rows a product reads: T rounded up
+ * to 16 rows, in to the matrix's 32-wide blocks, zeros in the padding. */
+uint16_t *amx_act(const AmxMat *m, const float *X, int T);
+
+/* Y[t][o] = b[o] + X[t]·W[o] for t < T and o0 ≤ o < o1 (o0 a multiple of
+ * 16; Y rows are `out` floats apart). Xb from amx_act. */
+void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y);
+
+#endif

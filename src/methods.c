@@ -26,6 +26,7 @@ static const MethodInfo methods[] = {
     {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
     {"embed", "bert_f32_erff", "like bert_f32, but GELU with the C library's erff"},
+    {"embed", "bert_amx", "like bert_f32, but the matrix products on AMX tiles in bf16 (sums in f32) when the processor has AMX-BF16, else bert_f32"},
     {"text_index", "postings", "fts5 tables: term -> rows posting lists built on first use per table version; MATCH reads only candidate rows, bm25 statistics from the postings"},
     {"text_index", "scan", "fts5 tables: MATCH and bm25 tokenize every row per query"},
 };
