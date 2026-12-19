@@ -238,6 +238,7 @@ typedef struct Scan {
     int ix_nkey;
     int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
+    bool covering;      /* one source: scanned in a covering index's order (select.c scan_covering) */
     size_t rev_lo, rev_hi; /* reverse without ix: positions [rev_lo, rev_hi) */
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
@@ -279,6 +280,10 @@ void access_plan_order(Scan *sc, const Expr *where);
 bool scan_index_order(Scan *sc, int col);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
+/* select.c: a one-table scan in the order of the one index that holds
+ * every column the query reads, as SQLite's covering index scans. */
+struct Select;
+void scan_covering(Scan *sc, const struct Select *s);
 /* After scan_sorted_by: yield the rows in the opposite order. */
 void scan_reverse(Scan *sc);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);

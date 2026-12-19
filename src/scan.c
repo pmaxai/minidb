@@ -902,7 +902,8 @@ static void plan_scan(Scan *sc) {
     } else if (sc->order_col >= 0) {
         char ix[160];
         colidx_describe(src->t, sc->order_col, ix, sizeof ix);
-        plan_note(sc->ctx->db, "SCAN %s USING %s (in ORDER BY order)", src->name, ix);
+        if (sc->covering) plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
+        else plan_note(sc->ctx->db, "SCAN %s USING %s (in ORDER BY order)", src->name, ix);
     }
 }
 

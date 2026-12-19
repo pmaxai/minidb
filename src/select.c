@@ -259,6 +259,86 @@ static bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
     return true;
 }
 
+/* Marks in used the columns of the one table that e reads; false if e
+ * reads something an index cannot give (*, subqueries, MATCH). */
+static bool cols_used(const Expr *e, bool *used, int ncols) {
+    if (!e) return true;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_STAR || e->kind == EX_MATCH ||
+        e->kind == EX_FTS_AUX) {
+        return false;
+    }
+    if (e->kind == EX_COLUMN) {
+        if (e->depth == 0 && e->col >= 0 && e->col < ncols) used[e->col] = true;
+        return true;
+    }
+    if (!cols_used(e->a, used, ncols) || !cols_used(e->b, used, ncols) || !cols_used(e->c, used, ncols)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!cols_used(e->args[i], used, ncols)) return false;
+    }
+    for (int i = 0; i < e->nagg_order; i++) {
+        if (!cols_used(e->agg_order[i].e, used, ncols)) return false;
+    }
+    if (e->win) {
+        for (int i = 0; i < e->win->npart; i++) {
+            if (!cols_used(e->win->part[i], used, ncols)) return false;
+        }
+        for (int i = 0; i < e->win->norder; i++) {
+            if (!cols_used(e->win->order[i].e, used, ncols)) return false;
+        }
+    }
+    return true;
+}
+
+static bool key_covers(const TableKey *k, const bool *used, int ncols, int ipk) {
+    for (int c = 0; c < ncols; c++) {
+        if (!used[c] || c == ipk) continue;
+        bool in = false;
+        for (int j = 0; j < k->n && !in; j++) in = k->cols[j] == c;
+        if (!in) return false;
+    }
+    return true;
+}
+
+/* A one-table scan that nothing narrowed, reading only columns that one
+ * index holds (with the rowid): SQLite scans that index instead of the
+ * table ("USING COVERING INDEX"), so rows come in its order; so do we.
+ * Only when exactly one index covers them (SQLite's choice among several
+ * depends on its size estimates). */
+void scan_covering(Scan *sc, const Select *s) {
+    if (sc->sl->n != 1 || sc->narrowed || sc->done) return;
+    Table *t = sc->sl->src[0].t;
+    if (t->fts || t->auto_index || t->rows.len < 2 || t->rows.len > 4096) return;
+    bool *used = arena_alloc(sc->ctx->arena, (size_t)t->ncols + 1);
+    for (int i = 0; i < s->ncols; i++) {
+        if (!cols_used(s->cols[i].e, used, t->ncols)) return;
+    }
+    if (!cols_used(s->where, used, t->ncols) || !cols_used(s->having, used, t->ncols)) return;
+    for (int i = 0; i < s->ngroup; i++) {
+        if (!cols_used(s->group[i], used, t->ncols)) return;
+    }
+    for (int i = 0; i < s->norder; i++) {
+        if (!cols_used(s->order[i].e, used, t->ncols)) return;
+    }
+    bool any = false;
+    for (int c = 0; c < t->ncols; c++) any = any || (used[c] && c != t->ipk);
+    if (!any) return;
+    const TableKey *hit = NULL;
+    int n = 0;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (key_covers(&t->keys.items[i], used, t->ncols, t->ipk)) hit = &t->keys.items[i], n++;
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        if (key_covers(&t->indexes.items[i], used, t->ncols, t->ipk)) hit = &t->indexes.items[i], n++;
+    }
+    if (n != 1 || hit->cols[0] == t->ipk) return;
+    int col = hit->cols[0];
+    int nkey;
+    colidx_build_now(t, col);
+    const int *key = colidx_key(t, col, &nkey);
+    if (!key || nkey != hit->n || memcmp(key, hit->cols, sizeof(int) * (size_t)nkey) != 0) return; /* another index leads with col */
+    if (scan_index_order(sc, col)) sc->covering = true;
+}
+
 /* Some ORDER BY term is DESC. */
 static bool any_desc(const Select *s) {
     for (int i = 0; i < s->norder; i++) {
@@ -333,6 +413,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
+    scan_covering(&sc, s);
     int64_t keep = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, keep)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, keep)) ok = false;
@@ -583,6 +664,7 @@ static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
+    scan_covering(&sc, s);
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
@@ -737,6 +819,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
+    scan_covering(&sc, s);
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
@@ -1155,6 +1238,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
     scan_narrow(&sc, s->where);
+    scan_covering(&sc, s);
     bool ok = true;
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where) {

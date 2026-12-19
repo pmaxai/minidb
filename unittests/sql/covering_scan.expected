@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["ann"], ["bob"], ["cy"], ["dee"]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[2, "ann"], [3, "bob"], [1, "cy"], [4, "dee"]]}
+{"ok": true, "columns": ["name", "age"], "rows": [["cy", 30], ["ann", 25], ["bob", 30], ["dee", 20]]}
+{"ok": true, "columns": ["age"], "rows": [[20], [25], [30]]}
+{"ok": true, "columns": ["city"], "rows": [["z"], ["y"], ["x"], ["x"]]}
+{"ok": true, "columns": ["age", "city"], "rows": [[20, "z"], [25, "y"], [30, "x"], [30, "x"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": true, "columns": ["name"], "rows": [["ann"], ["bob"]]}
+{"ok": true, "columns": ["id", "name", "age", "city"], "rows": [[1, "cy", 30, "x"], [2, "ann", 25, "y"], [3, "bob", 30, "x"], [4, "dee", 20, "z"]]}
+{"ok": true, "columns": ["name"], "rows": [["ann"], ["bob"], ["dee"]]}
+{"ok": true, "columns": ["group_concat(name)"], "rows": [["ann,bob,cy,dee"]]}
+{"ok": true, "columns": ["age", "group_concat(city)"], "rows": [[20, "z"], [25, "y"], [30, "x,x"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN u USING COVERING INDEX un"]]}
