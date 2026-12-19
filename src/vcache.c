@@ -746,7 +746,8 @@ size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const 
     *n4 = *kept4 = 0;
     if (k == 0 || k >= m || !prep_query(vc, q, dims, &vq)) return (size_t)-1;
     uint32_t *idx = xmalloc(sizeof(uint32_t) * (m + 1));
-    size_t n = cand_pass(&vq, pos, m, k, vq.q4 != NULL, idx, n4, kept4);
+    /* (a few thousand rows: the 4-bit pass cannot cut deep before its cut is set) */
+    size_t n = cand_pass(&vq, pos, m, k, vq.q4 != NULL && m >= 8192, idx, n4, kept4);
     for (size_t i = 0; i < n; i++) out[i] = pos[idx[i]];
     free(idx);
     vcache_query_free(&vq);

@@ -350,10 +350,16 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (!usable) return true;
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
-    if (m >= 16384 && (size_t)k < m && k > 0 && !desc && strcmp(default_method("vector_scan"), "sq8") == 0) {
+    bool sq8 = strcmp(default_method("vector_scan"), "sq8") == 0;
+    /* fewer rows (a selective WHERE): only when the column's copy exists
+     * already (reading 384 int8 bytes per row instead of 1536 f32 ones) */
+    VCache *have = sq8 && m >= 512 && m < 16384 && (size_t)k < m && k > 0 && !desc
+                       ? vcache_peek(src->t, col, metric == 1)
+                       : NULL;
+    if ((m >= 16384 || have) && (size_t)k < m && k > 0 && !desc && sq8) {
         /* the k nearest: candidates straight from the cache (a 4-bit pass
          * first where the processor has VNNI, then int8 bounds) */
-        VCache *vc = vcache_get(src->t, col, metric == 1);
+        VCache *vc = have ? have : vcache_get(src->t, col, metric == 1);
         size_t n4, kept4, nc = vc ? vcache_candidates(vc, q.u.v, q.n, pos, m, (size_t)k, pos, &n4, &kept4) : (size_t)-1;
         if (nc != (size_t)-1) {
             if (n4) {
