@@ -14,10 +14,13 @@ typedef enum { AGG_NONE = 0, AGG_COUNT, AGG_COUNT_STAR, AGG_SUM, AGG_TOTAL, AGG_
 
 typedef struct AggState {
     int64_t count;
+    /* sum/total/avg as SQLite's SumCtx: an integer sum until a
+     * non-integer input or an overflow (approx), then a Kahan-Babuska-
+     * Neumaier sum rsum + rerr */
     int64_t isum;
-    double rsum;
-    bool real;        /* saw a real value */
-    bool overflow;    /* integer sum overflowed */
+    double rsum, rerr;
+    bool approx;
+    bool overflow;    /* integer overflow seen and no real input after it */
     Value best;       /* min/max */
     bool hit;         /* min/max: the last step set best, or best is unset */
     char *buf;        /* group_concat */

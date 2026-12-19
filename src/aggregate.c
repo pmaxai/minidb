@@ -126,6 +126,69 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     return agg_add(st, kind, v, sep, ctx);
 }
 
+/* SQLite's kahanBabuskaNeumaierStep / …StepInt64 / …Init (func.c). */
+static void kbn_step(AggState *st, double r) {
+    double s = st->rsum, t = s + r;
+    if (fabs(s) > fabs(r)) st->rerr += (s - t) + r;
+    else st->rerr += (r - t) + s;
+    st->rsum = t;
+}
+
+static void kbn_step_int(AggState *st, int64_t i) {
+    if (i <= -4503599627370496LL || i >= 4503599627370496LL) {
+        int64_t sm = i % 16384;
+        kbn_step(st, (double)(i - sm));
+        kbn_step(st, (double)sm);
+    } else {
+        kbn_step(st, (double)i);
+    }
+}
+
+static void kbn_init(AggState *st, int64_t i) {
+    if (i <= -4503599627370496LL || i >= 4503599627370496LL) {
+        int64_t sm = i % 16384;
+        st->rsum = (double)(i - sm);
+        st->rerr = (double)sm;
+    } else {
+        st->rsum = (double)i;
+        st->rerr = 0.0;
+    }
+}
+
+/* SQLite's sumStep for one input: n is its numeric value, is_int whether
+ * SQLite sees an INTEGER. */
+static void sum_step(AggState *st, bool is_int, Value n) {
+    double r = n.type == VT_INT ? (double)n.u.i : n.type == VT_REAL ? n.u.r : 0.0;
+    if (!st->approx) {
+        if (!is_int) {
+            kbn_init(st, st->isum);
+            st->approx = true;
+            kbn_step(st, r);
+        } else {
+            int64_t x;
+            if (!__builtin_add_overflow(st->isum, n.u.i, &x)) {
+                st->isum = x;
+                return;
+            }
+            st->overflow = true;
+            kbn_init(st, st->isum);
+            st->approx = true;
+            kbn_step_int(st, n.u.i);
+        }
+    } else if (is_int) {
+        kbn_step_int(st, n.u.i);
+    } else {
+        st->overflow = false;
+        kbn_step(st, r);
+    }
+}
+
+/* The KBN sum (SQLite leaves out an error term that overflowed). */
+static double sum_value(const AggState *st) {
+    if (!st->approx) return (double)st->isum;
+    return isfinite(st->rerr) ? st->rsum + st->rerr : st->rsum;
+}
+
 /* One non-NULL, non-duplicate input. */
 static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx) {
     st->count++;
@@ -135,15 +198,12 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
     case AGG_AVG: {
         Value n = value_to_numeric(v);
         /* SQLite: an input that is not an INTEGER after NUMERIC affinity
-         * ('a', '7x', 2.0) makes the sum a REAL ('3' still counts as 3). */
+         * ('a', '7x', 2.0) is summed as a REAL ('3' still counts as 3). */
+        bool is_int = n.type == VT_INT;
         if ((v.type == VT_TEXT || v.type == VT_BLOB) && apply_affinity(ctx->arena, v, AFF_NUMERIC).type != VT_INT) {
-            st->real = true;
+            is_int = false;
         }
-        if (n.type == VT_INT && !st->real && !st->overflow) {
-            if (__builtin_add_overflow(st->isum, n.u.i, &st->isum)) st->overflow = true;
-        }
-        if (n.type == VT_REAL) st->real = true;
-        st->rsum += n.type == VT_INT ? (double)n.u.i : n.u.r;
+        sum_step(st, is_int, n);
         break;
     }
     case AGG_MIN:
@@ -196,13 +256,13 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
     case AGG_COUNT_STAR: *out = v_int(st->count); return true;
     case AGG_SUM:
         if (!st->count) *out = v_null();
-        else if (st->real) *out = v_real(st->rsum);
-        else if (st->overflow) return db_error(ctx->err, "internal_error", call->off, "integer overflow");
+        else if (st->approx && st->overflow) return db_error(ctx->err, "internal_error", call->off, "integer overflow");
+        else if (st->approx) *out = v_real(sum_value(st));
         else *out = v_int(st->isum);
         return true;
-    case AGG_TOTAL: *out = v_real(st->rsum); return true;
+    case AGG_TOTAL: *out = v_real(sum_value(st)); return true;
     case AGG_AVG:
-        *out = st->count ? v_real(st->rsum / (double)st->count) : v_null();
+        *out = st->count ? v_real(sum_value(st) / (double)st->count) : v_null();
         return true;
     case AGG_MIN:
     case AGG_MAX: *out = st->count ? st->best : v_null(); return true;
