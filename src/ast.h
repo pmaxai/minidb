@@ -77,6 +77,7 @@ struct Expr {
     int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
+    int height;            /* parser: 1 + the tallest operand (parse_expr.c fin) */
     /* filled in by the executor's binding pass */
     int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
     int aff;               /* EX_COLUMN: Affinity of the column */
@@ -226,6 +227,7 @@ typedef struct Select {
     struct Select *compound;
     struct Select *next;
     CompoundOp next_op;    /* operator between this core and next */
+    int height;            /* parser: tallest expression inside, nested queries included */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     const struct Expr *res0; /* first result column as last run (bound;

@@ -1,0 +1,5 @@
+{"ok": false, "error": {"code": "too_complex", "message": "expression nested too deeply", "line": 4, "column": 2009, "hint": "the limit is 1000 nested expressions; split the query"}}
+{"ok": true, "columns": ["s"], "rows": [[1000]]}
+{"ok": false, "error": {"code": "too_complex", "message": "expression nested too deeply", "line": 6, "column": 2012, "hint": "the limit is 1000 nested expressions; split the query"}}
+{"ok": false, "error": {"code": "too_complex", "message": "expression nested too deeply", "line": 7, "column": 2037, "hint": "the limit is 1000 nested expressions; split the query"}}
+{"ok": true, "columns": ["o"], "rows": [[0]]}

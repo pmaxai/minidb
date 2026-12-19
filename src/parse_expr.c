@@ -51,6 +51,35 @@ Expr *new_expr(Parser *p, ExprKind k, uint32_t off) {
     return e;
 }
 
+static void too_deep(Parser *p) {
+    db_error(p->err, "too_complex", p->tok.off, "expression nested too deeply");
+    db_error_hint(p->err, "the limit is %d nested expressions; split the query", PARSER_MAX_DEPTH);
+}
+
+static int taller(int h, const Expr *e) {
+    return e && e->height > h ? e->height : h;
+}
+
+/* Sets e->height from its finished operands. Operator chains (1+1+…+1)
+ * nest to the left without recursing in the parser, but binding and
+ * evaluation recurse once per level, so the height is what is limited;
+ * a subquery counts as tall as the tallest expression inside it. */
+static Expr *fin(Parser *p, Expr *e) {
+    if (!e) return NULL;
+    int h = taller(taller(taller(0, e->a), e->b), e->c);
+    for (int i = 0; i < e->nargs; i++) h = taller(h, e->args[i]);
+    for (int i = 0; i < e->nagg_order; i++) h = taller(h, e->agg_order[i].e);
+    if (e->win) {
+        for (int i = 0; i < e->win->npart; i++) h = taller(h, e->win->part[i]);
+        for (int i = 0; i < e->win->norder; i++) h = taller(h, e->win->order[i].e);
+    }
+    if (e->sub && e->sub->height > h) h = e->sub->height;
+    e->height = h + 1;
+    if (e->height > p->qheight) p->qheight = e->height;
+    if (e->height > PARSER_MAX_DEPTH && !failed(p)) too_deep(p);
+    return e;
+}
+
 /* Name from an identifier token, with quotes removed and "" unescaped. */
 const char *tok_name(Parser *p, const Token *t) {
     if (t->kind != TK_QIDENT) return arena_strndup(p->a, t->p, t->n);
@@ -401,17 +430,23 @@ static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
         Expr *z = new_expr(p, EX_LITERAL, l->off);
         z->lit = v_int(0);
         z->end = r->end;
-        return z;
+        return fin(p, z);
     }
     Expr *e = new_expr(p, EX_BINARY, l->off);
     e->op = op;
     e->a = l;
     e->b = r;
     e->end = r->end;
-    return e;
+    return fin(p, e);
 }
 
+static Expr *parse_prefix_in(Parser *p);
+
 static Expr *parse_prefix(Parser *p) {
+    return fin(p, parse_prefix_in(p));
+}
+
+static Expr *parse_prefix_in(Parser *p) {
     Token t = p->tok;
     OpKind op = OP_NONE;
     int prec = PREC_UNARY;
@@ -529,8 +564,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
 
 Expr *parse_expr(Parser *p, int min_prec) {
     if (++p->depth > PARSER_MAX_DEPTH) {
-        db_error(p->err, "too_complex", p->tok.off, "expression nested too deeply");
-        db_error_hint(p->err, "the limit is %d nested expressions; split the query", PARSER_MAX_DEPTH);
+        too_deep(p);
         p->depth--;
         return NULL;
     }
@@ -558,7 +592,7 @@ Expr *parse_expr(Parser *p, int min_prec) {
                 left = make_binary(p, OP_ISNOT, left, r);
                 continue;
             }
-            left = parse_special(p, left, neg);
+            left = fin(p, parse_special(p, left, neg));
             continue;
         }
         if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "ISNULL") || tok_is_kw(&p->tok, "NOTNULL"))) {

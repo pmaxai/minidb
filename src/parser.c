@@ -406,7 +406,13 @@ Select *parse_query(Parser *p) {
         return NULL;
     }
     p->qdepth++;
+    int outer = p->qheight;
+    p->qheight = 0;
     Select *s = parse_query_in(p);
+    /* FROM subqueries and CTEs bind inside the query too: their height
+     * counts for it (expression subqueries count again through their node) */
+    if (s) s->height = p->qheight;
+    if (outer > p->qheight) p->qheight = outer;
     p->qdepth--;
     return s;
 }

@@ -18,6 +18,7 @@ typedef struct Parser {
     DbError *err;
     int depth;
     int qdepth;     /* queries open inside each other (parse_query) */
+    int qheight;    /* tallest expression so far in the query being parsed */
 } Parser;
 
 void advance(Parser *p);
