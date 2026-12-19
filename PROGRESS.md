@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 12:50 UTC
+Updated: 2026-12-19 13:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -24,12 +24,20 @@ Full keyword/hybrid (2026-12-19 12:00): keyword 2.17 -> 0.31 s (200 q,
 top-50 scan ≈ 2.7 s of it before the outer-join fix).
 
 ## Current task
-Build until 16:51 UTC. Done this run: keyword forward index + top-k,
-semi-join filter, vector top-k pushdown on all cores, real -> text and
-sums as SQLite 3.52+. Next build item: printf()/format() (SQLite core
-functions), then EXPLAIN QUERY PLAN. Reflection 12 done (12:45 UTC).
+Build until 16:51 UTC, then explore (vector_index ivf). Done this run
+(besides the morning's keyword/vector work): lazy table loading (open_embed
+0.22 -> 0.013 s), parser/reader speed (load_rows 1.7 -> 1.2 s), page
+cache (single_inserts 1.9 -> 1.5 s), CREATE INDEX builds at once (range
+-30%), embed purpose prompts, bert. tensor prefix, keyword phrase scan.
 
 ## Done (latest 10, newest first)
+- Speed, other queries: tables read before the first statement that needs
+  them (open_embed 0.22 -> 0.013 s); parser literals inline + operator
+  lengths + reader byte skips (load_rows 1.7 -> 1.2 s); pager page cache
+  (single_inserts -20%); CREATE INDEX sorts at once (range -30%); reader
+  no longer moves the buffer per statement.
+- Stage 7: embed() purpose prompts from config_sentence_transformers.json
+  (tools/probe_prompts.py); tensors under a `bert.` prefix accepted.
 - Vector top-k pushdown (vecscan.c scan_vec_topk): distances in one loop
   on all cores, only rows that can reach the first k go on; full
   vec_index_query 6.5 -> 2.6 s, vec_exact 0.60 -> 0.27 s, hybrid -> 1.4 s;
@@ -58,13 +66,6 @@ functions), then EXPLAIN QUERY PLAN. Reflection 12 done (12:45 UTC).
 - Stage 10 branches in database files (store.c, branch.c, pager.c;
   docs/STORAGE.md "Branches"); tools/probe_branch_file.py; 100 branches
   of 50 MB: +0 bytes; kill -9 on a branch: all printed commits present.
-- Window functions percent_rank, cume_dist, ntile, lag/lead,
-  first/last/nth_value, named windows (select.c window_finish);
-  tools/probe_window_value.py equal to sqlite3.
-- fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
-  or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
-  = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
-  to sqlite3).
 ## Next (at most 10)
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
@@ -72,9 +73,11 @@ functions), then EXPLAIN QUERY PLAN. Reflection 12 done (12:45 UTC).
    OVER (…) and explicit frames are not supported (not in SPEC).
    Real -> text: SQLite also uses 17 digits for ~3–7% of values whose 15
    digits read back (its own check; tools/realtext.py shows examples).
-2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
-   (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
-   threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
+2. embed speed (exploration): embed_docs_minilm 62 s full (compute-bound
+   f32 ~94 GFLOP/s), embed_query 5 ms (weight-bandwidth bound: 90 MB of
+   f32 per pass): bf16 (avx512_bf16) / int8 (VNNI) weights, AMX tiles.
+   open_query 0.18 s: a rowid point lookup still loads the whole table;
+   per-table lazy loading + B-tree point reads would make it ~10 ms.
 3. Lookups: IN (SELECT …) lookups; IN lists in join levels (access.c).
    INSERT OR REPLACE and explicit smaller rowids leave rows out of rowid
    order, so scans (group_concat without ORDER BY) differ from SQLite.
