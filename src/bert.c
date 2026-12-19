@@ -655,7 +655,7 @@ static void attention(const Bert *m, const BertLayer *L, const float *X, int T, 
     linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
     linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
     linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
-    if (L->qa) {
+    if (L->qa && amx_has_tiles()) {
         amx_attention(Q, K, V, T, H, m->heads, ctx);
         return;
     }

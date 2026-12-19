@@ -35,17 +35,26 @@ static uint16_t bf16(float f) {
 #define ARCH_REQ_XCOMP_PERM 0x1023
 #define XFEATURE_XTILEDATA 18
 
+/* bf16 products need AVX-512 BF16 (the conversions, and the dot-product
+ * kernel without tiles); tiles need AMX and Linux's permission.
+ * MINIDB_AMX_NO_TILES=1 uses the AVX-512 kernel (for measurements). */
+static int tiles_ok = -1;
+
 bool amx_ready(void) {
     static int ready = -1;
     if (ready < 0) {
-        ready = __builtin_cpu_supports("amx-tile") && __builtin_cpu_supports("amx-bf16") &&
-                __builtin_cpu_supports("avx512bf16") && __builtin_cpu_supports("avx512bw") &&
-                syscall(SYS_arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA) == 0;
+        ready = __builtin_cpu_supports("avx512bf16") && __builtin_cpu_supports("avx512bw") &&
+                __builtin_cpu_supports("avx512vl");
+        tiles_ok = ready && __builtin_cpu_supports("amx-tile") && __builtin_cpu_supports("amx-bf16") &&
+                   !getenv("MINIDB_AMX_NO_TILES") && syscall(SYS_arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA) == 0;
     }
     return ready == 1;
 }
+
+bool amx_has_tiles(void) { return amx_ready() && tiles_ok == 1; }
 #else
 bool amx_ready(void) { return false; }
+bool amx_has_tiles(void) { return false; }
 #endif
 
 #ifdef HAVE_AMX
@@ -228,6 +237,67 @@ AMX_FN static void mm_tiles(const uint16_t *Xb, size_t ldx, int T, const uint16_
     }
 }
 
+/* Without tiles (AVX-512 BF16): the same product, the same layouts and
+ * write-back. A tile's row r of W is 16 outputs × an input pair, so one
+ * vdpbf16ps with that pair of x broadcast adds 32 products into 16
+ * output lanes; 4 rows × 2 output blocks per step, no horizontal sums. */
+#define DP_FN __attribute__((target("avx512f,avx512bw,avx512vl,avx512bf16")))
+
+DP_FN static void mm_dp(const uint16_t *Xb, size_t ldx, int T, const uint16_t *tiles, int kb, int o0, int o1, int out,
+                        const float *b, float *Y, size_t ldy, uint16_t *Yb, size_t ldyb) {
+    int nrb = (T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16;
+    float buf[2][256];
+    for (int cb = cb0; cb < cb1; cb += 2) {
+        bool two_c = cb + 1 < cb1;
+        const uint16_t *w0 = tiles + (size_t)cb * (size_t)kb * TILE, *w1 = two_c ? w0 + (size_t)kb * TILE : w0;
+        for (int rb = 0; rb < nrb; rb++) {
+            for (int r4 = 0; r4 < 16; r4 += 4) {
+                const uint16_t *x = Xb + (size_t)(rb * 16 + r4) * ldx;
+                __m512 a00 = _mm512_setzero_ps(), a01 = a00, a10 = a00, a11 = a00, a20 = a00, a21 = a00, a30 = a00,
+                       a31 = a00;
+                for (int k = 0; k < kb; k++) {
+                    const uint16_t *p0 = w0 + (size_t)k * TILE, *p1 = w1 + (size_t)k * TILE, *xk = x + (size_t)k * 32;
+                    for (int r = 0; r < 16; r++) {
+                        __m512bh v0 = (__m512bh)_mm512_loadu_si512((const void *)(p0 + r * 32));
+                        __m512bh v1 = (__m512bh)_mm512_loadu_si512((const void *)(p1 + r * 32));
+                        int32_t q0, q1, q2, q3;
+                        memcpy(&q0, xk + 2 * r, 4);
+                        memcpy(&q1, xk + ldx + 2 * r, 4);
+                        memcpy(&q2, xk + 2 * ldx + 2 * r, 4);
+                        memcpy(&q3, xk + 3 * ldx + 2 * r, 4);
+                        __m512bh b0 = (__m512bh)_mm512_set1_epi32(q0), b1 = (__m512bh)_mm512_set1_epi32(q1);
+                        __m512bh b2 = (__m512bh)_mm512_set1_epi32(q2), b3 = (__m512bh)_mm512_set1_epi32(q3);
+                        a00 = _mm512_dpbf16_ps(a00, b0, v0);
+                        a01 = _mm512_dpbf16_ps(a01, b0, v1);
+                        a10 = _mm512_dpbf16_ps(a10, b1, v0);
+                        a11 = _mm512_dpbf16_ps(a11, b1, v1);
+                        a20 = _mm512_dpbf16_ps(a20, b2, v0);
+                        a21 = _mm512_dpbf16_ps(a21, b2, v1);
+                        a30 = _mm512_dpbf16_ps(a30, b3, v0);
+                        a31 = _mm512_dpbf16_ps(a31, b3, v1);
+                    }
+                }
+                _mm512_storeu_ps(buf[0] + (r4 + 0) * 16, a00);
+                _mm512_storeu_ps(buf[0] + (r4 + 1) * 16, a10);
+                _mm512_storeu_ps(buf[0] + (r4 + 2) * 16, a20);
+                _mm512_storeu_ps(buf[0] + (r4 + 3) * 16, a30);
+                _mm512_storeu_ps(buf[1] + (r4 + 0) * 16, a01);
+                _mm512_storeu_ps(buf[1] + (r4 + 1) * 16, a11);
+                _mm512_storeu_ps(buf[1] + (r4 + 2) * 16, a21);
+                _mm512_storeu_ps(buf[1] + (r4 + 3) * 16, a31);
+            }
+            int c0 = cb * 16, c1 = c0 + 16, n0 = out - c0 < 16 ? out - c0 : 16, n1 = out - c1 < 16 ? out - c1 : 16;
+            if (Yb) {
+                put_gelu(buf[0], rb * 16, T, c0, n0, b, Yb, ldyb);
+                if (two_c && n1 > 0) put_gelu(buf[1], rb * 16, T, c1, n1, b, Yb, ldyb);
+            } else {
+                put(buf[0], rb * 16, T, c0, n0, b, Y, ldy);
+                if (two_c && n1 > 0) put(buf[1], rb * 16, T, c1, n1, b, Y, ldy);
+            }
+        }
+    }
+}
+
 AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
                                 float *Y) {
     cfg_load();
@@ -378,7 +448,12 @@ AMX_FN static void gelu_tiles(const AmxMat *m, const uint16_t *Xb, int T, const 
 void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, const AmxMat *next,
                      uint16_t *Yb) {
 #ifdef HAVE_AMX
-    if (o0 < o1 && T > 0) gelu_tiles(m, Xb, T, b, o0, o1, next, Yb);
+    if (o0 >= o1 || T <= 0) return;
+    if (!amx_has_tiles()) {
+        mm_dp(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, NULL, 0, Yb, (size_t)next->kb * 32);
+        return;
+    }
+    gelu_tiles(m, Xb, T, b, o0, o1, next, Yb);
 #else
     (void)m, (void)Xb, (void)T, (void)b, (void)o0, (void)o1, (void)next, (void)Yb;
 #endif
@@ -386,7 +461,12 @@ void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b,
 
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y) {
 #ifdef HAVE_AMX
-    if (o0 < o1 && T > 0) linear_tiles(m, Xb, T, b, o0, o1, Y);
+    if (o0 >= o1 || T <= 0) return;
+    if (!amx_has_tiles()) {
+        mm_dp(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, Y, (size_t)m->out, NULL, 0);
+        return;
+    }
+    linear_tiles(m, Xb, T, b, o0, o1, Y);
 #else
     (void)m, (void)Xb, (void)T, (void)b, (void)o0, (void)o1, (void)Y;
 #endif

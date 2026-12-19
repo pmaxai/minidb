@@ -14,8 +14,11 @@
 
 typedef struct AmxMat AmxMat;
 
-/* True when this process can use AMX bf16 tiles (checked once). */
+/* True when bf16 products can run here: AVX-512 BF16 at least (checked
+ * once); amx_has_tiles: on AMX tiles (else a vdpbf16ps kernel, and
+ * amx_attention must not be used). */
 bool amx_ready(void);
+bool amx_has_tiles(void);
 
 /* W is out × in (a PyTorch Linear weight). NULL when !amx_ready(). */
 AmxMat *amx_pack(const float *W, int out, int in);

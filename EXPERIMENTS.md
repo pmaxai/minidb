@@ -419,6 +419,13 @@ straight into the second product's input (AVX-512 GELU in the tile
 write-back; no f32 intermediate, no GELU or conversion pass): 200 texts
 on one thread, 8 alternations: median 1.60 → 1.49 s, best 1.39 → 1.31 s;
 stage7 cosine unchanged (worst 0.99997).
+Without tiles (19:40): processors with AVX-512 BF16 but no AMX (or
+MINIDB_AMX_NO_TILES=1) run the same bf16 products with vdpbf16ps on the
+packed tiles (a tile row = 16 outputs × an input pair; 4 rows × 32
+outputs per step, no horizontal sums), attention in f32: 200 texts on one
+thread 6.7–6.8 s vs bert_f32 10.0–12.1 s (tiles: 1.3 s); stage7 worst
+cosine 0.99998. ivf keeps its coarse-group placement there (the
+dot-product kernel made the build 1.1 s instead of 0.64 s).
 AMX peak here: 11.5 cycles per TDPBF16PS (~710 multiply-adds per cycle
 at 2.3 GHz), loads from L1 included; the kernel reaches 20–40% of it.
 Dropped (2026-12-19 18:30): storing the tile sums straight into the

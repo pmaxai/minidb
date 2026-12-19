@@ -301,7 +301,7 @@ static void labels_amx(const AmxMat *C, const float *bias, const float *x, size_
 /* The centroids as tiles (NULL without AMX) and, for L2, −|c|²/2. */
 static AmxMat *cent_tiles(const Ivf *ix, const float *cnorm, float **bias) {
     *bias = NULL;
-    if (!amx_ready() || getenv("MINIDB_IVF_NO_AMX")) return NULL;
+    if (!amx_has_tiles() || getenv("MINIDB_IVF_NO_AMX")) return NULL; /* (the dot-product kernel is slower than coarse groups here) */
     AmxMat *C = amx_pack(ix->cent, ix->nlist, (int)ix->dims);
     if (C && ix->l2) {
         *bias = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
@@ -587,7 +587,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(nlist + 1));
     float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     float *gnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
-    bool tiles = amx_ready() && !getenv("MINIDB_IVF_NO_AMX");
+    bool tiles = amx_has_tiles() && !getenv("MINIDB_IVF_NO_AMX");
     float *Y = tiles ? xmalloc(sizeof(float) * AMX_ROWS * (size_t)nlist + 1) : NULL;
     for (int round = 0; round < 5; round++) {
         cent_norms(ix, cnorm);

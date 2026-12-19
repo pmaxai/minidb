@@ -106,7 +106,9 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
 Kernel switches for measurements (not methods): `MINIDB_SQ8_AVX2=1` (the
 sq8 scan's int8 dot product in AVX2 instead of AVX-512),
 `MINIDB_IVF_NO_AMX=1` (ivf places rows through coarse centroid groups in
-f32 instead of on AMX tiles).
+f32 instead of on AMX tiles), `MINIDB_AMX_NO_TILES=1` (bf16 products
+with the AVX-512 BF16 kernel instead of AMX tiles, as on processors
+without AMX).
 
 ## How to extend
 
