@@ -32,8 +32,11 @@ columns (`=`, `IN (…)` lists and ranges), index nested-loop joins, and `ORDER 
 that stops early when an index already gives the order; `IN (SELECT …)`
 tests a hash set. `EXPLAIN QUERY PLAN` shows the path each query took,
 including the vector and keyword top-k (see [docs/USAGE.md](docs/USAGE.md),
-"Indexes and query plans"). Rows come back in rowid order and groups in
-`GROUP BY` order when nothing else orders them, as in SQLite.
+"Indexes and query plans"). Where SQLite's answer depends on its plan
+(no `ORDER BY`, ties), minidb imitates the plan: rows in rowid order or
+in the order of the index SQLite would walk (also backwards for `DESC`,
+covering index scans), groups in `GROUP BY` order, joins looped in the
+order SQLite's planner picks; probes in `tools/` compare with SQLite.
 
 Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-19, 2
 cores, Intel Xeon @ 2.30GHz with AVX-512, database file; 200,000 vectors
