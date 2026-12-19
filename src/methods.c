@@ -17,6 +17,8 @@ typedef struct MethodInfo {
 static const MethodInfo methods[] = {
     {"vector_index", "ivf", "inverted file: about sqrt(n) k-means lists searched nearest first with a triangle-inequality bound, so answers stay exact; much faster on clustered data, as slow as flat when the query is far from every cluster"},
     {"vector_index", "flat", "exact scan of every vector on all cores; no build time; best for small tables and for queries far from every cluster"},
+    {"vector_scan", "sq8", "scans read int8 copies of the vectors (built on first use) with exact error bounds, then exact distances only for rows that can reach the top k: a quarter of the bytes per row"},
+    {"vector_scan", "f32", "scans compute every exact distance from the stored 32-bit vectors"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},

@@ -12,7 +12,9 @@
 
 typedef struct IvfEntry {
     int64_t rowid;
-    const Row *row;  /* the row seen at the last sync (rows are immutable) */
+    Row *row;        /* the row seen at the last sync (rows are immutable; a
+                        reference is held, so its address cannot come back
+                        as another row) */
     uint32_t pos;    /* its position in t->rows then */
     uint32_t list;   /* UINT32_MAX: no usable vector */
     float r;         /* distance to its list's centroid */
@@ -489,7 +491,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     ix->nent = n;
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
     for (size_t i = 0; i < n; i++) {
-        const Row *r = t->rows.items[i];
+        Row *r = t->rows.items[i];
+        r->refs++;
         ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         todo[i] = (uint32_t)i;
     }
@@ -511,6 +514,7 @@ void ivf_free(Ivf *ix) {
     free(ix->cent);
     free(ix->cnorm);
     free_coarse(ix);
+    for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
     free(ix->ent);
     free(ix);
 }
@@ -549,18 +553,19 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
     for (size_t e = 0; e < ix->nent; e++) map[e] = UINT32_MAX;
     size_t ntodo = 0, j = 0;
     for (size_t i = 0; i < n; i++) {
-        const Row *r = t->rows.items[i];
+        Row *r = t->rows.items[i];
         ne[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         if (ordered) {
             while (j < ix->nent && ix->ent[j].rowid < r->rowid) j++;
             if (j < ix->nent && ix->ent[j].rowid == r->rowid && ix->ent[j].row == r &&
                 ix->ent[j].list != UINT32_MAX) {
-                ne[i].list = ix->ent[j].list; /* unchanged row: stays */
+                ne[i].list = ix->ent[j].list; /* unchanged row: stays (its reference too) */
                 ne[i].r = ix->ent[j].r;
                 map[j] = (uint32_t)i;
                 continue;
             }
         }
+        r->refs++;
         todo[ntodo++] = (uint32_t)i;
     }
     /* the lists keep their order: members renumbered, the gone dropped */
@@ -574,6 +579,9 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
             L->r[o++] = L->r[m];
         }
         L->n = o;
+    }
+    for (size_t e = 0; e < ix->nent; e++) {
+        if (map[e] == UINT32_MAX) row_unref(ix->ent[e].row);
     }
     free(map);
     free(ix->ent);

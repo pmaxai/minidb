@@ -78,6 +78,7 @@ typedef struct Table {
                            table_new, kept by table_clone; files keep the
                            order (catalog record written by seq) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
+    struct VCache *vcache; /* compact vector copies for scans (owned; vcache.c) */
     int ncolidx;
     bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
     uint64_t ord_version;

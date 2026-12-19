@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 20000}
+{"ok": true, "columns": ["count(*)"], "rows": [[20000]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[19298, 0.002458557], [4729, 0.002911801], [12250, 0.005682165], [10572, 0.006187976]]}
+{"ok": true, "columns": ["id"], "rows": [[2319], [9367], [7258]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[12931, 0.43462621], [18301, 0.451884872], [2215, 0.660227119]]}
+{"ok": true, "columns": ["id"], "rows": [[16937], [15851], [6221]]}
+{"ok": true, "columns": ["id"], "rows": [[12250], [10572]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "d"], "rows": [[500, 0.0], [19298, 0.002458557], [4729, 0.002911801]]}
+{"ok": true, "changes": 2857}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[500], [30000], [19298]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[3], [500]]}

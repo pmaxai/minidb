@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "vcache.h"
 #include "fts.h"
 
 #include <math.h>
@@ -18,6 +19,7 @@ void table_free(Table *t) {
         free(t->colidx[i].key);
     }
     free(t->colidx);
+    vcache_free_all(t);
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);

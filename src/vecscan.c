@@ -13,6 +13,8 @@
 #include "exec_int.h"
 #include "functions.h"
 #include "ivf.h"
+#include "methods.h"
+#include "vcache.h"
 #include "vector.h"
 
 #include <pthread.h>
@@ -32,6 +34,19 @@ static void vheap_down(double *h, size_t n, size_t i) {
         if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
         if (m == i) return;
         double t = h[i];
+        h[i] = h[m];
+        h[m] = t;
+        i = m;
+    }
+}
+
+static void fheap_down(float *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
+        if (m == i) return;
+        float t = h[i];
         h[i] = h[m];
         h[m] = t;
         i = m;
@@ -319,6 +334,38 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     ctx->row = saved_row;
     ctx->rowid = saved_rowid;
     if (!usable) return true;
+    /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
+     * lower bound reaches the k-th upper bound go on (vcache.h) */
+    if (m >= 16384 && (size_t)k < m && k > 0 && strcmp(default_method("vector_scan"), "sq8") == 0) {
+        VCache *vc = vcache_get(src->t, col, metric == 1);
+        float *lb = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
+        float *ub = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
+        if (vc && vcache_bounds(vc, q.u.v, q.n, pos, m, lb, ub)) {
+            if (desc) { /* the k smallest of -distance, bounded by [-ub, -lb] */
+                for (size_t i = 0; i < m; i++) {
+                    float l = lb[i];
+                    lb[i] = -ub[i];
+                    ub[i] = -l;
+                }
+            }
+            size_t kk = (size_t)k;
+            float *h = arena_alloc_raw(ctx->arena, sizeof(float) * (kk + 1)); /* max-heap of the k smallest ub */
+            for (size_t i = 0; i < kk; i++) h[i] = ub[i];
+            for (size_t i = kk / 2; i-- > 0;) fheap_down(h, kk, i);
+            for (size_t i = kk; i < m; i++) {
+                if (ub[i] < h[0]) {
+                    h[0] = ub[i];
+                    fheap_down(h, kk, 0);
+                }
+            }
+            size_t o = 0;
+            for (size_t i = 0; i < m; i++) {
+                if (lb[i] <= h[0]) pos[o++] = pos[i];
+            }
+            plan_note(ctx->db, "VECTOR TOP %lld: int8 bounds kept %zu of %zu rows for exact distances", (long long)k, o, m);
+            m = o;
+        }
+    }
     /* 2: their distances, on every core (memory-bound: 2 threads read
      * ~1.7x the bytes per second of one) */
     VScored *all = arena_alloc_raw(ctx->arena, sizeof *all * (m + 1));

@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Vector index methods must give the flat scan's answers: the same random
-script (clustered and uniform vectors, cosine and l2 indexes, filters,
-LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE between queries, NULL and zero
-vectors, rollback) runs once with MINIDB_VECTOR_INDEX=flat and once with
-the method under test; every output line must be equal (exit 1 if not).
-Usage: tools/probe_vec_index.py [--method ivf] [--bin ./minidb] [--seed S]
-       [--rows N] [--rounds R]"""
+"""Vector index (or vector scan) methods must give the reference method's
+answers: the same random script (clustered and uniform vectors, cosine and
+l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE between
+queries, NULL and zero vectors, rollback) runs once with the reference
+(MINIDB_VECTOR_INDEX=flat, or MINIDB_VECTOR_SCAN=f32 for --area
+vector_scan) and once with the method under test; every output line must
+be equal (exit 1 if not). For vector_scan, tables get 20000 rows by
+default (scans use the int8 copy from 16384 rows) and only some get a
+vector index.
+Usage: tools/probe_vec_index.py [--area vector_index|vector_scan]
+       [--method ivf|sq8] [--bin ./minidb] [--seed S] [--rows N] [--rounds R]"""
 import argparse
 import math
 import os
@@ -14,12 +18,17 @@ import subprocess
 import sys
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--method", default="ivf")
+ap.add_argument("--area", default="vector_index", choices=["vector_index", "vector_scan"])
+ap.add_argument("--method", default=None)
 ap.add_argument("--bin", default="./minidb")
 ap.add_argument("--seed", type=int, default=1)
-ap.add_argument("--rows", type=int, default=3000)
+ap.add_argument("--rows", type=int, default=None)
 ap.add_argument("--rounds", type=int, default=3)
 args = ap.parse_args()
+SCAN = args.area == "vector_scan"
+ENV, BASE = ("MINIDB_VECTOR_SCAN", "f32") if SCAN else ("MINIDB_VECTOR_INDEX", "flat")
+args.method = args.method or ("sq8" if SCAN else "ivf")
+args.rows = args.rows or (20000 if SCAN else 3000)
 rng = random.Random(args.seed)
 
 
@@ -52,7 +61,8 @@ for r in range(args.rounds):
             rows = []
     if rows:
         stmts.append(f"INSERT INTO {t} VALUES " + ",".join(rows) + ";")
-    stmts.append(f"CREATE VECTOR INDEX {t}_e ON {t} (e) METRIC {metric};")
+    if not SCAN or rng.random() < 0.3:
+        stmts.append(f"CREATE VECTOR INDEX {t}_e ON {t} (e) METRIC {metric};")
     for _ in range(40):
         k = rng.choice([1, 5, 10, 50])
         where = rng.choice(["", "", " WHERE cat < 5", " WHERE cat = 3", " WHERE cat <> 2", " WHERE id % 3 = 0"])
@@ -84,21 +94,21 @@ sql = "\n".join(stmts) + "\n"
 
 
 def run(method):
-    env = dict(os.environ, MINIDB_VECTOR_INDEX=method)
+    env = dict(os.environ, **{ENV: method})
     return subprocess.run([args.bin, "--json"], input=sql, capture_output=True, text=True, env=env).stdout.split("\n")
 
 
-flat, other = run("flat"), run(args.method)
+flat, other = run(BASE), run(args.method)
 # how many queries the method answered (EXPLAIN of every query)
 plan_sql = "\n".join(("EXPLAIN QUERY PLAN " + s) if s.startswith("SELECT") else s for s in stmts) + "\n"
-env = dict(os.environ, MINIDB_VECTOR_INDEX=args.method)
+env = dict(os.environ, **{ENV: args.method})
 plans = subprocess.run([args.bin, "--json"], input=plan_sql, capture_output=True, text=True, env=env).stdout
-used = plans.count("USING VECTOR INDEX")
+used = plans.count("int8 bounds" if SCAN else "USING VECTOR INDEX")
 bad = sum(1 for a, b in zip(flat, other) if a != b) + abs(len(flat) - len(other))
 for i, (a, b) in enumerate(zip(flat, other)):
     if a != b:
-        print("DIFF", stmts[i][:150] if i < len(stmts) else "?", "\n flat:", a[:200], "\n", args.method + ":", b[:200])
+        print("DIFF", stmts[i][:150] if i < len(stmts) else "?", "\n " + BASE + ":", a[:200], "\n", args.method + ":", b[:200])
         break
 print(f"{len(stmts)} statements, {sum(1 for s in stmts if s.startswith('SELECT'))} queries "
-      f"({used} through the index), {bad} differ")
+      f"({used} through the {'int8 copy' if SCAN else 'index'}), {bad} differ")
 sys.exit(1 if bad else 0)
