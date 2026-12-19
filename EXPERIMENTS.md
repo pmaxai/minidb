@@ -348,6 +348,14 @@ rows, ~6.7 ms of CPU per far query). Hybrid's real-text queries against
 the clustered bench vectors: vector part 16.6 → 8.9 ms per query, full
 bench hybrid 0.62/0.74 → 0.40/0.38 s; in-distribution queries keep the
 index (2 of 894 lists, 614 rows tested).
+int8 bounds in the list walk (2026-12-19 20:00): when the column's sq8
+copy exists already (a scan built it; ivf never builds one), each member
+first gets its int8 lower bound; one above the current k-th distance is
+skipped without reading its row (or testing WHERE). Full bench, 5
+alternations: vec_index_query 0.082/0.094/0.075/0.091/0.090 →
+0.051/0.043/0.046/0.056/0.076 s, filter50 0.042/0.044/0.035/0.041/0.040
+→ 0.026/0.023/0.025/0.025/0.041 s (the bench's vec_exact builds the copy
+first); probe_vec_index (20000 rows) equal to flat.
 Build (2026-12-19 18:50): the argmax over 894 scores per row in AVX-512
 (was a scalar loop: 0.26 s of CPU) and the k-means rounds' labels on all
 cores: CREATE VECTOR INDEX on 200k × 384 0.46 → 0.23 s alone; full bench

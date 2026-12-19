@@ -52,7 +52,11 @@ typedef struct IvfStats {
  * most the k-th smallest among kept rows (ties included). False when the
  * index cannot answer exactly (rows with NULL, zero or wrong-sized
  * vectors exist, a filter error): the caller scans instead. */
+/* vq (may be NULL): int8 bounds of the table's rows (vcache.h); a member
+ * whose lower bound exceeds the current k-th distance is skipped without
+ * reading its row. */
+struct VcQuery;
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st);
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq);
 
 #endif

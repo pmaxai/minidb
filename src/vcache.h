@@ -27,6 +27,23 @@ typedef struct VCache VCache;
  * for cosine, wrong size) or the column is not a vector column. */
 VCache *vcache_get(Table *t, int col, bool l2);
 void vcache_free_all(Table *t);
+/* The cache of t.col if one was built before (brought up to date now),
+ * else NULL: nothing is built. */
+VCache *vcache_peek(Table *t, int col, bool l2);
+
+/* A query prepared for per-row bounds (vcache_bound); free with
+ * vcache_query_free. False if q is unusable. */
+typedef struct VcQuery {
+    const VCache *vc;
+    int16_t *q;
+    double qinv, eq, qn2;
+} VcQuery;
+bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out);
+void vcache_query_free(VcQuery *vq);
+/* lb ≤ distance(row pos, q) ≤ ub (the same bounds as vcache_bounds). */
+void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub);
+/* Row pos's codes (for prefetching). */
+const void *vcache_codes(const VCache *vc, uint32_t pos);
 
 /* lb[i] ≤ distance(row pos[i], q) ≤ ub[i] for i < m (q as given, dims
  * long), on all cores. False if q is unusable (zero for cosine). */

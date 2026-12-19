@@ -301,6 +301,15 @@ static void vc_sync(VCache *vc, const Table *t) {
     vc->version = t->version;
 }
 
+VCache *vcache_peek(Table *t, int col, bool l2) {
+    if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0) return NULL;
+    uint32_t dims = (uint32_t)t->cols[col].vec_dims;
+    for (VCache *vc = t->vcache; vc; vc = vc->next) {
+        if (vc->col == col && vc->l2 == l2 && vc->dims == dims) return vcache_get(t, col, l2);
+    }
+    return NULL;
+}
+
 VCache *vcache_get(Table *t, int col, bool l2) {
     if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || t->rows.len > UINT32_MAX) return NULL;
     pick();
@@ -349,6 +358,28 @@ typedef struct BoundJob {
     float *lb, *ub;
 } BoundJob;
 
+/* lb ≤ distance(row p, query) ≤ ub from the codes (see vcache.h). */
+static inline void bound1(const VCache *vc, const int16_t *q, double qinv, double eq, double qn2, uint32_t p, float *lb,
+                          float *ub) {
+    uint32_t d = vc->dims;
+    double xinv = vc->inv[p], ex = vc->err[p];
+    double a = (double)dot_long(q, vc->codes + (size_t)p * d, d) * qinv * xinv;
+    if (!vc->l2) {
+        /* q̂·x̂ = a ± (|x̂ − x̃| + |q̂ − q̃||x̃|), |x̃| ≤ 1 + ex */
+        double delta = ex + eq * (1 + ex) + 1e-6;
+        *lb = (float)(1 - a - delta - 1e-6);
+        *ub = (float)(1 - a + delta + 1e-6);
+    } else {
+        double xn = sqrt(vc->norm2[p]);
+        double delta = sqrt(qn2) * ex + eq * (xn + ex);
+        double base = qn2 + vc->norm2[p];
+        double lo2 = base - 2 * (a + delta), hi2 = base - 2 * (a - delta);
+        double lo = sqrt(lo2 > 0 ? lo2 : 0), hi = sqrt(hi2 > 0 ? hi2 : 0);
+        *lb = (float)(lo * (1 - 1e-6) - 1e-6);
+        *ub = (float)(hi * (1 + 1e-6) + 1e-6);
+    }
+}
+
 static void *bound_run(void *arg) {
     BoundJob *j = arg;
     const VCache *vc = j->vc;
@@ -356,28 +387,14 @@ static void *bound_run(void *arg) {
     for (size_t i = j->lo; i < j->hi; i++) {
         uint32_t p = j->pos[i];
         if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);
-        double xinv = vc->inv[p], ex = vc->err[p];
-        double a = (double)dot_long(j->q, vc->codes + (size_t)p * d, d) * j->qinv * xinv;
-        if (!vc->l2) {
-            /* q̂·x̂ = a ± (|x̂ − x̃| + |q̂ − q̃||x̃|), |x̃| ≤ 1 + ex */
-            double delta = ex + j->eq * (1 + ex) + 1e-6;
-            j->lb[i] = (float)(1 - a - delta - 1e-6);
-            j->ub[i] = (float)(1 - a + delta + 1e-6);
-        } else {
-            double xn = sqrt(vc->norm2[p]);
-            double delta = sqrt(j->qn2) * ex + j->eq * (xn + ex);
-            double base = j->qn2 + vc->norm2[p];
-            double lo2 = base - 2 * (a + delta), hi2 = base - 2 * (a - delta);
-            double lo = sqrt(lo2 > 0 ? lo2 : 0), hi = sqrt(hi2 > 0 ? hi2 : 0);
-            j->lb[i] = (float)(lo * (1 - 1e-6) - 1e-6);
-            j->ub[i] = (float)(hi * (1 + 1e-6) + 1e-6);
-        }
+        bound1(vc, j->q, j->qinv, j->eq, j->qn2, p, &j->lb[i], &j->ub[i]);
     }
     return NULL;
 }
 
-bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
-                   float *ub) {
+/* The query as int16 codes with their scale and error (NULL if unusable:
+ * zero for cosine, wrong size, not finite). Caller frees q->q. */
+static bool prep_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out) {
     if (dims != vc->dims) return false;
     double ss = 0, mx = 0;
     for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
@@ -399,7 +416,29 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
         double e = y - (double)v / s;
         e2 += e * e;
     }
-    double eq = sqrt(e2) * (1 + 1e-6) + 1e-9;
+    *out = (VcQuery){vc, qi, 1.0 / s, sqrt(e2) * (1 + 1e-6) + 1e-9, ss};
+    return true;
+}
+
+bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out) {
+    return prep_query(vc, q, dims, out);
+}
+
+void vcache_query_free(VcQuery *vq) {
+    free(vq->q);
+    vq->q = NULL;
+}
+
+void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) {
+    bound1(vq->vc, vq->q, vq->qinv, vq->eq, vq->qn2, pos, lb, ub);
+}
+
+const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
+
+bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
+                   float *ub) {
+    VcQuery vq;
+    if (!prep_query(vc, q, dims, &vq)) return false;
     int nt = ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
     if (nt < 1) nt = 1;
@@ -407,8 +446,8 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
     pthread_t tid[8];
     bool started[8] = {false};
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (BoundJob){vc, qi, 1.0 / s, eq, ss, pos, m * (size_t)k / (size_t)nt, m * (size_t)(k + 1) / (size_t)nt,
-                             lb, ub};
+        jobs[k] = (BoundJob){vc, vq.q, vq.qinv, vq.eq, vq.qn2, pos, m * (size_t)k / (size_t)nt,
+                             m * (size_t)(k + 1) / (size_t)nt, lb, ub};
     }
     for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, bound_run, &jobs[k]) == 0;
     bound_run(&jobs[0]);
@@ -416,6 +455,6 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
         if (started[k]) pthread_join(tid[k], NULL);
         else bound_run(&jobs[k]);
     }
-    free(qi);
+    vcache_query_free(&vq);
     return true;
 }

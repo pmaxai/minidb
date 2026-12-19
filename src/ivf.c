@@ -2,6 +2,7 @@
 #include "ivf.h"
 
 #include "amx.h"
+#include "vcache.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -817,7 +818,7 @@ static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
 }
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st) {
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq) {
     memset(st, 0, sizeof *st);
     ivf_sync(ix, t, col);
     if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
@@ -907,8 +908,17 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         }
         for (uint32_t m = m0; m < m1; m++) {
             const IvfEntry *e = &ix->ent[L->ent[m]];
-            if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
             st->rows_tested++;
+            if (vq) { /* the int8 bound first: most members never touch their row */
+                if (m + 4 < m1) __builtin_prefetch(vcache_codes(vq->vc, ix->ent[L->ent[m + 4]].pos));
+                if (hn == k) {
+                    float lb, ub;
+                    vcache_bound(vq, e->pos, &lb, &ub);
+                    if ((double)lb > h[0]) continue; /* farther than the k-th, not even tied */
+                }
+            } else if (m + 4 < m1) {
+                __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
+            }
             if (keep) {
                 bool err = false;
                 if (!keep(ud, e->pos, &err)) {

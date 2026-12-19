@@ -4,6 +4,7 @@
 #include "exec_int.h"
 
 #include "ivf.h"
+#include "vcache.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -148,7 +149,13 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         if (!vi->ivf) vi->ivf = ivf_build(t, col, l2, 0);
         if (!vi->ivf) return false;
         *name = vi->name;
-        return ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st);
+        /* the column's int8 copy, if scans built one (none is built here) */
+        VCache *vc = vcache_peek((Table *)t, col, l2);
+        VcQuery vq;
+        bool have = vc && vcache_query(vc, q, dims, &vq);
+        bool ok = ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL);
+        if (have) vcache_query_free(&vq);
+        return ok;
     }
     return false;
 }
