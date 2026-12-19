@@ -2,6 +2,7 @@
 #include "util.h"
 #include "vector.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -237,16 +238,18 @@ void format_real(StrBuf *sb, double r) {
         sb_puts(sb, "0.0");
         return;
     }
+    /* SQLite 3.52+: 15 significant digits if they read back as r, else
+     * 17. Its 17 digits come from rounding the first 19 digits of the
+     * exact value one place at a time (19 -> 18 -> 17), which differs from
+     * one correct rounding when the 18th digit is a 4 that the 19th rounds
+     * up (1/3.0 -> 0.33333333333333332); checked with tools/realtext.py. */
     char buf[64];
-    int prec;
-    for (prec = 1; prec <= 17; prec++) {
-        snprintf(buf, sizeof buf, "%.*e", prec - 1, r);
-        if (strtod(buf, NULL) == r) break;
-    }
-    if (prec > 17) prec = 17;
-    snprintf(buf, sizeof buf, "%.*e", prec - 1, r);
+    snprintf(buf, sizeof buf, "%.14e", r);
+    /* subnormals: SQLite's check rejects 15 digits (~98% of them) */
+    bool use15 = strtod(buf, NULL) == r && fabs(r) >= DBL_MIN;
+    if (!use15) snprintf(buf, sizeof buf, "%.24e", r); /* glibc: exact digits */
     /* buf = [-]d[.ddd]e[+-]xx; collect the digits and the exponent */
-    char digits[24];
+    char digits[32];
     int nd = 0;
     const char *p = buf;
     bool neg = false;
@@ -255,10 +258,25 @@ void format_real(StrBuf *sb, double r) {
         p++;
     }
     while (*p && *p != 'e') {
-        if (*p >= '0' && *p <= '9') digits[nd++] = *p;
+        if (*p >= '0' && *p <= '9' && nd < 30) digits[nd++] = *p;
         p++;
     }
     int exp10 = atoi(p + 1);
+    if (!use15) {
+        if (nd > 19) nd = 19;
+        for (; nd > 17; nd--) {
+            if (digits[nd - 1] < '5') continue;
+            int j = nd - 2;
+            while (j >= 0 && digits[j] == '9') digits[j--] = '0';
+            if (j >= 0) {
+                digits[j]++;
+            } else { /* 99…9 rounds up to 100…0 */
+                memmove(digits + 1, digits, (size_t)nd - 1);
+                digits[0] = '1';
+                exp10++;
+            }
+        }
+    }
     while (nd > 1 && digits[nd - 1] == '0') nd--;
     if (neg) sb_putc(sb, '-');
     if (exp10 < -4 || exp10 >= 17) {
