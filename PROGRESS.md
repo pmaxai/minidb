@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 04:22 UTC
+Updated: 2026-12-19 04:21 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -37,7 +37,7 @@ beginning of a run.
   node poslists incl. NEAR trimming and partial NEAR poslists; Source.match
   links them to the MATCH). fts_matchdiff --bm25: 3000 queries × 3
   tokenizer specs, 4 differ (NOT quirks, docs/FTS.md). Speed step:
-  unicode61 ASCII fast path, keyword 1.50 → 1.08 s (quick).
+  unicode61 ASCII fast path, keyword 1.50 → 1.08 s. Fuzzer 200 s: 0.
 - Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(cols
   [UNINDEXED], tokenize/prefix/detail=full/columnsize)` (fts.c; SQLite's
   argument words and messages; stored in files as the CREATE text after
