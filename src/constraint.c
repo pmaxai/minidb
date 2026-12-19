@@ -36,7 +36,8 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             }
             have_pk = true;
         }
-        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .n = kd->n, .primary = kd->primary};
+        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .n = kd->n, .primary = kd->primary,
+                        .seq = catalog_next_seq()};
         for (int j = 0; j < kd->n; j++) {
             key.cols[j] = table_find_column(t, kd->cols[j]);
             if (key.cols[j] < 0) {

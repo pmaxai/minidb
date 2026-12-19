@@ -57,7 +57,7 @@ static bool dec_keys(Dec *d, Arena *a, Table *t, bool plain) {
     for (uint32_t i = 0; i < n && d->ok; i++) {
         uint32_t nc = dec_u32(d);
         if (!d->ok || nc == 0 || nc > (uint32_t)t->ncols) return false;
-        TableKey k = {0};
+        TableKey k = {.seq = catalog_next_seq()}; /* load order; dec_order may renumber */
         k.cols = xmalloc(sizeof(int) * nc);
         k.n = (int)nc;
         for (uint32_t j = 0; j < nc; j++) {
@@ -202,14 +202,70 @@ static bool dec_fts(Db *db, Dec *d, Arena *a) {
     return d->ok;
 }
 
+/* After the fts5 part: the creation order of the tables and indexes
+ * (their seq numbers, enc_order), so minidb_schema and --describe list
+ * them as created after a reopen too. Files without it keep the load
+ * order. The numbers are renumbered in their order from the counter. */
+typedef struct SeqSlot {
+    int64_t file;
+    uint64_t *slot;
+} SeqSlot;
+
+typedef VEC(SeqSlot) SeqSlots;
+
+static int by_file_seq(const void *a, const void *b) {
+    const SeqSlot *x = a, *y = b;
+    return (x->file > y->file) - (x->file < y->file);
+}
+
+static bool dec_seqs(Dec *d, TableKey *keys, size_t n, SeqSlots *v) {
+    if (dec_u32(d) != n || !d->ok) return false;
+    for (size_t j = 0; j < n; j++) {
+        SeqSlot s = {dec_i64(d), &keys[j].seq};
+        vec_push(v, s);
+    }
+    return d->ok;
+}
+
+static bool dec_order(Db *db, Dec *d, Table **ts, size_t nt, Arena *a) {
+    if (d->p >= d->end) return true;
+    SeqSlots v = {0};
+    bool ok = dec_u32(d) == nt && d->ok;
+    for (size_t i = 0; i < nt && ok; i++) {
+        SeqSlot s = {dec_i64(d), &ts[i]->seq};
+        vec_push(&v, s);
+        ok = dec_seqs(d, ts[i]->keys.items, ts[i]->keys.len, &v) &&
+             dec_seqs(d, ts[i]->indexes.items, ts[i]->indexes.len, &v);
+    }
+    uint32_t nv = ok ? dec_u32(d) : 0;
+    for (uint32_t i = 0; i < nv && ok && d->ok; i++) {
+        char *name = dec_str(d, a);
+        SeqSlot s = {dec_i64(d), name ? vindex_seq_slot(db, name) : NULL};
+        if (s.slot) vec_push(&v, s);
+    }
+    ok = ok && d->ok;
+    if (ok) {
+        qsort(v.items, v.len, sizeof *v.items, by_file_seq);
+        for (size_t i = 0; i < v.len; i++) *v.items[i].slot = catalog_next_seq();
+    }
+    vec_free(&v);
+    return ok;
+}
+
 static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
     Dec d = {(const uint8_t *)blob->buf, (const uint8_t *)blob->buf + blob->len, true};
     if (dec_u32(&d) != CATALOG_FORMAT || !d.ok) return false;
     uint32_t n = dec_u32(&d);
-    for (uint32_t i = 0; i < n && d.ok; i++) {
+    VEC(Table *) loaded = {0};
+    bool all = true;
+    for (uint32_t i = 0; i < n && d.ok && all; i++) {
         Table *t = dec_table(&d, a);
-        if (!t) return false;
+        if (!t) {
+            all = false;
+            break;
+        }
         catalog_put(&db->catalog, t);
+        vec_push(&loaded, t);
         if (!t->root) continue;
         /* a tree another branch already loaded: share its rows */
         struct Snap *s = snap_find(db, t->root);
@@ -227,10 +283,16 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         bool ok = bt_scan(db->pager, t->root, true, load_row, &lc);
         free(lc.vals);
         arena_free(&rowa);
-        if (!ok) return false;
+        if (!ok) {
+            all = false;
+            break;
+        }
         if (!s) snap_add(db, t->root, t->ncols, t->rows.items, t->rows.len);
     }
-    return d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a);
+    all = all && d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a) &&
+          dec_order(db, &d, loaded.items, loaded.len, a);
+    vec_free(&loaded);
+    return all;
 }
 
 /* The branch list (the record of the root tree, docs/STORAGE.md
@@ -510,6 +572,20 @@ static bool free_root_tree(Db *db) {
     return ok;
 }
 
+/* The creation order after the fts5 part (see dec_order). */
+static void enc_order(Db *db, StrBuf *sb, const TabPlan *tp, size_t k) {
+    enc_u32(sb, (uint32_t)k);
+    for (size_t i = 0; i < k; i++) {
+        const Table *t = tp[i].t;
+        enc_i64(sb, (int64_t)t->seq);
+        enc_u32(sb, (uint32_t)t->keys.len);
+        for (size_t j = 0; j < t->keys.len; j++) enc_i64(sb, (int64_t)t->keys.items[j].seq);
+        enc_u32(sb, (uint32_t)t->indexes.len);
+        for (size_t j = 0; j < t->indexes.len; j++) enc_i64(sb, (int64_t)t->indexes.items[j].seq);
+    }
+    vindex_encode_order(db, sb);
+}
+
 /* After the vector indexes: (name, CREATE VIRTUAL TABLE text) per fts5 table. */
 static void enc_fts(StrBuf *sb, const TabPlan *tp, size_t k) {
     uint32_t n = 0;
@@ -557,6 +633,7 @@ bool store_commit(Db *db, DbError *err) {
         for (size_t i = 0; i < k; i++) enc_table(&sb, tp[i].t, tp[i].root);
         vindex_encode(db, &sb);
         enc_fts(&sb, tp, k);
+        enc_order(db, &sb, tp, k);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &ch, 1, &cat);
         /* then the branch list naming the new catalog: the meta's root */

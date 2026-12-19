@@ -365,8 +365,13 @@ typedef struct VecIndexInfo {
     const char *name, *table;
     int col;
     const char *metric, *method;
+    uint64_t seq; /* creation order */
 } VecIndexInfo;
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
+/* Creation order in the file (store.c): written after the fts5 part;
+ * vindex_seq_slot finds an index's number to renumber it at load. */
+void vindex_encode_order(Db *db, StrBuf *sb);
+uint64_t *vindex_seq_slot(Db *db, const char *name);
 
 /* ---- schema.c ---- */
 /* minidb_schema: type, name, table_name, sql of every table and named

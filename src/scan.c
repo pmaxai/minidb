@@ -511,7 +511,7 @@ static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value 
         /* a correlated subquery runs once per outer row: an automatic
          * index (sorted the second time it is wanted) beats a scan each */
         if (k->konst || t->auto_index || t->rows.len < 256) return false;
-        TableKey ak = {xmalloc(sizeof(int)), 1, false, NULL};
+        TableKey ak = {.cols = xmalloc(sizeof(int)), .n = 1}; /* automatic: never listed */
         ak.cols[0] = col->col;
         vec_push(&t->auto_keys, ak);
     }

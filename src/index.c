@@ -89,7 +89,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     t = table_for_write(db, t);
-    TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n};
+    TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n, .seq = catalog_next_seq()};
     for (int j = 0; j < d->key.n; j++) {
         k.cols[j] = table_find_column(t, d->key.cols[j]);
         if (k.cols[j] < 0) {

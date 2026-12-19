@@ -84,7 +84,7 @@ static bool auto_index_add(Table *t, int col, int key_aff, bool conv) {
         if (key_aff == AFF_TEXT && (ty == VT_INT || ty == VT_REAL)) return false;
     }
     if (colidx_covers(t, col)) return true;
-    TableKey k = {xmalloc(sizeof(int)), 1, false, NULL};
+    TableKey k = {.cols = xmalloc(sizeof(int)), .n = 1}; /* automatic: never listed */
     k.cols[0] = col;
     vec_push(&t->indexes, k);
     return true;
@@ -110,7 +110,7 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
              * (SQLite builds a transient automatic index here); it is
              * sorted the second time a lookup wants it */
             if (t->rows.len < 256) continue;
-            TableKey ak = {xmalloc(sizeof(int)), 1, false, NULL};
+            TableKey ak = {.cols = xmalloc(sizeof(int)), .n = 1}; /* automatic: never listed */
             ak.cols[0] = col;
             vec_push(&t->auto_keys, ak);
         }

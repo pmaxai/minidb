@@ -25,9 +25,8 @@ All examples below were run against `./minidb` and show its real output.
   `pk`, and for generated columns `generated` with the expression and
   `model` when it calls `embed()`) and indexes (`name`, `columns`,
   `unique`; vector indexes also `"vector": true`, `metric`, `method`).
-  A table's indexes are listed unique ones first, then plain ones, then
-  vector indexes, each group in creation order (one list in creation
-  order across the groups is planned, not done yet):
+  A table's indexes (unique, plain and vector ones together) are listed
+  in creation order, also after a reopen:
 
 ```
 $ ./minidb --describe shop.db
@@ -108,9 +107,10 @@ SELECT CAST(1.0 / 3 AS TEXT), CAST(0.1 AS TEXT);
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
-  tables in creation order, each followed by its indexes in the same
-  order as `--describe`; a table dropped and created again moves to the
-  end). Also `minidb_methods`
+  tables and indexes together in creation order, as SQLite's
+  `sqlite_schema`: an index created after a later table comes after that
+  table; a table dropped and created again moves to the end). Also
+  `minidb_methods`
   and `minidb_models` (below).
 - Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
   VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.

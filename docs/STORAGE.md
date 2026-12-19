@@ -38,7 +38,12 @@ Status: design written 2026-12-18; `pager` is the first part to build.
   model name and fingerprint, keys, plain and vector index definitions),
   its row-tree root, last_rowid and row count. (Files written before the
   generated-column fields were added read as corrupt; no compatibility
-  is kept yet.)
+  is kept yet.) The record is: `CATALOG_FORMAT`, the tables (in creation
+  order), the vector index definitions, the fts5 tables (name, CREATE
+  text), then the creation order (each table's and index's creation
+  number, store.c `enc_order`; renumbered from the counter at load).
+  Each trailing part is optional: files that end before it load with
+  the default (no fts5 tables; load order).
 - Row tree per table: B+tree keyed by rowid. Leaf = cells of (rowid,
   payload) where payload = serialized values (type tag + bytes; vectors as
   float32). Rows larger than about a quarter page continue in an overflow

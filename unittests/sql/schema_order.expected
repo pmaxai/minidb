@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["type", "name", "table_name"], "rows": [["table", "a", "a"], ["index", "a_x", "a"], ["table", "b", "b"], ["index", "a_v", "a"], ["index", "a_y", "a"], ["index", "b_w", "b"], ["index", "a_xy", "a"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["type", "name", "table_name"], "rows": [["table", "a", "a"], ["index", "a_x", "a"], ["table", "bb", "bb"], ["index", "a_v", "a"], ["index", "a_y", "a"], ["index", "b_w", "bb"], ["index", "a_xy", "a"]]}

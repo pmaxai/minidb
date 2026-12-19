@@ -83,6 +83,56 @@ static int by_seq(const void *a, const void *b) {
     return (x->seq > y->seq) - (x->seq < y->seq);
 }
 
+/* One listed index of a table: a named key (UNIQUE index), a plain index
+ * or a vector index (vi). */
+typedef struct Listed {
+    uint64_t seq;
+    const TableKey *k;
+    bool unique;
+    VecIndexInfo vi;
+} Listed;
+
+static int listed_by_seq(const void *a, const void *b) {
+    const Listed *x = a, *y = b;
+    return (x->seq > y->seq) - (x->seq < y->seq);
+}
+
+/* The listed indexes of t in creation order (malloc'd; *n of them). */
+static Listed *table_indexes(Db *db, const Table *t, size_t *n) {
+    size_t nv = vindex_list(db, t->name, NULL, 0);
+    Listed *l = xmalloc(sizeof *l * (t->keys.len + t->indexes.len + nv + 1));
+    size_t k = 0;
+    for (size_t j = 0; j < t->keys.len; j++) {
+        if (t->keys.items[j].name) l[k++] = (Listed){t->keys.items[j].seq, &t->keys.items[j], true, {0}};
+    }
+    for (size_t j = 0; j < t->indexes.len; j++) l[k++] = (Listed){t->indexes.items[j].seq, &t->indexes.items[j], false, {0}};
+    VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
+    vindex_list(db, t->name, vi, nv);
+    for (size_t j = 0; j < nv; j++) l[k++] = (Listed){vi[j].seq, NULL, false, vi[j]};
+    free(vi);
+    qsort(l, k, sizeof *l, listed_by_seq);
+    *n = k;
+    return l;
+}
+
+static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql) {
+    if (x->k) {
+        add_index(out, t, x->k, x->unique, sql);
+        return;
+    }
+    sb_puts(sql, "CREATE VECTOR INDEX ");
+    put_name(sql, x->vi.name);
+    sb_puts(sql, " ON ");
+    put_name(sql, t->name);
+    sb_puts(sql, " (");
+    put_name(sql, t->cols[x->vi.col].name);
+    sb_printf(sql, ") METRIC %s USING %s", x->vi.metric, x->vi.method);
+    add_row(out, "index", x->vi.name, t->name, sql);
+}
+
+/* Rows in creation order of tables and indexes together, as
+ * sqlite_schema's rowids: an index created after a later table comes
+ * after that table. */
 Table *schema_table(Db *db) {
     Table *out = table_new("minidb_schema");
     table_add_column(out, "type", "TEXT");
@@ -94,32 +144,34 @@ Table *schema_table(Db *db) {
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
     qsort(ts, k, sizeof *ts, by_seq);
+    /* every table's index list, merged by seq with the tables */
+    Listed **lists = xmalloc(sizeof *lists * (k + 1));
+    size_t *nl = xcalloc(k + 1, sizeof *nl), *at = xcalloc(k + 1, sizeof *at);
+    for (size_t i = 0; i < k; i++) lists[i] = table_indexes(db, ts[i], &nl[i]);
     StrBuf sql;
     sb_init(&sql);
-    for (size_t i = 0; i < k; i++) {
-        const Table *t = ts[i];
-        schema_table_sql(&sql, t);
-        add_row(out, "table", t->name, t->name, &sql);
-        for (size_t j = 0; j < t->keys.len; j++) {
-            if (t->keys.items[j].name) add_index(out, t, &t->keys.items[j], true, &sql);
+    size_t next_table = 0;
+    for (;;) {
+        /* the smallest seq among the next table and every list head */
+        size_t best = SIZE_MAX;
+        uint64_t bs = UINT64_MAX;
+        for (size_t i = 0; i < next_table; i++) {
+            if (at[i] < nl[i] && lists[i][at[i]].seq < bs) bs = lists[i][at[i]].seq, best = i;
         }
-        for (size_t j = 0; j < t->indexes.len; j++) add_index(out, t, &t->indexes.items[j], false, &sql);
-        size_t nv = vindex_list(db, t->name, NULL, 0);
-        VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
-        vindex_list(db, t->name, vi, nv);
-        for (size_t j = 0; j < nv; j++) {
-            sb_puts(&sql, "CREATE VECTOR INDEX ");
-            put_name(&sql, vi[j].name);
-            sb_puts(&sql, " ON ");
-            put_name(&sql, t->name);
-            sb_puts(&sql, " (");
-            put_name(&sql, t->cols[vi[j].col].name);
-            sb_printf(&sql, ") METRIC %s USING %s", vi[j].metric, vi[j].method);
-            add_row(out, "index", vi[j].name, t->name, &sql);
+        if (next_table < k && ts[next_table]->seq < bs) {
+            schema_table_sql(&sql, ts[next_table]);
+            add_row(out, "table", ts[next_table]->name, ts[next_table]->name, &sql);
+            next_table++;
+            continue;
         }
-        free(vi);
+        if (best == SIZE_MAX) break;
+        add_listed(out, ts[best], &lists[best][at[best]++], &sql);
     }
     sb_free(&sql);
+    for (size_t i = 0; i < k; i++) free(lists[i]);
+    free(lists);
+    free(nl);
+    free(at);
     free(ts);
     return out;
 }
@@ -140,9 +192,7 @@ static bool col_in_pk(const Table *t, int c) {
     return false;
 }
 
-static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool unique, bool *first) {
-    sb_puts(sb, *first ? "" : ", ");
-    *first = false;
+static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool unique) {
     sb_puts(sb, "{\"name\": ");
     json_str(sb, k->name);
     sb_puts(sb, ", \"columns\": [");
@@ -177,27 +227,25 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
         sb_putc(sb, '}');
     }
     sb_puts(sb, "], \"indexes\": [");
-    bool first = true;
-    for (size_t j = 0; j < t->keys.len; j++) {
-        if (t->keys.items[j].name) describe_index(sb, t, &t->keys.items[j], true, &first);
-    }
-    for (size_t j = 0; j < t->indexes.len; j++) describe_index(sb, t, &t->indexes.items[j], false, &first);
-    size_t nv = vindex_list(db, t->name, NULL, 0);
-    VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
-    vindex_list(db, t->name, vi, nv);
-    for (size_t j = 0; j < nv; j++) {
-        sb_puts(sb, first ? "{\"name\": " : ", {\"name\": ");
-        first = false;
-        json_str(sb, vi[j].name);
+    size_t nl;
+    Listed *l = table_indexes(db, t, &nl);
+    for (size_t j = 0; j < nl; j++) {
+        if (j) sb_puts(sb, ", ");
+        if (l[j].k) {
+            describe_index(sb, t, l[j].k, l[j].unique);
+            continue;
+        }
+        sb_puts(sb, "{\"name\": ");
+        json_str(sb, l[j].vi.name);
         sb_puts(sb, ", \"columns\": [");
-        json_str(sb, t->cols[vi[j].col].name);
+        json_str(sb, t->cols[l[j].vi.col].name);
         sb_puts(sb, "], \"unique\": false, \"vector\": true, \"metric\": ");
-        json_str(sb, vi[j].metric);
+        json_str(sb, l[j].vi.metric);
         sb_puts(sb, ", \"method\": ");
-        json_str(sb, vi[j].method);
+        json_str(sb, l[j].vi.method);
         sb_putc(sb, '}');
     }
-    free(vi);
+    free(l);
     sb_puts(sb, "]}");
 }
 

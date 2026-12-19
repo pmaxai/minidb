@@ -43,6 +43,7 @@ typedef struct TableKey {
     int n;
     bool primary;
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
+    uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
 
 /* Rows are immutable once built. A transaction's table copy shares rows
@@ -114,6 +115,9 @@ void catalog_detach(Catalog *c, const char *name);
 void catalog_put(Catalog *c, Table *t);
 
 /* A table outside the catalog (e.g. a table function result). */
+/* The next number of the creation order shared by tables and indexes
+ * (statements run on one thread; only compared, rebuilt at load). */
+uint64_t catalog_next_seq(void);
 Table *table_new(const char *name);
 void table_free(Table *t);
 void table_key_free(TableKey *k);

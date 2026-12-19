@@ -42,11 +42,13 @@ void table_free(Table *t) {
 
 /* Creation order of tables; only compared, never stored as a number
  * (statements run on one thread). */
-static uint64_t table_seq;
+static uint64_t object_seq;
+
+uint64_t catalog_next_seq(void) { return ++object_seq; }
 
 Table *table_new(const char *name) {
     Table *t = xcalloc(1, sizeof(Table));
-    t->seq = ++table_seq;
+    t->seq = ++object_seq;
     t->name = xstrndup(name, strlen(name));
     t->ipk = -1;
     return t;
