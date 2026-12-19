@@ -15,8 +15,8 @@ typedef struct MethodInfo {
 } MethodInfo;
 
 static const MethodInfo methods[] = {
-    {"vector_index", "flat", "exact scan of every vector; 100% recall, best for small tables"},
     {"vector_index", "ivf", "inverted file: about sqrt(n) k-means lists searched nearest first with a triangle-inequality bound, so answers stay exact; much faster on clustered data, as slow as flat when the query is far from every cluster"},
+    {"vector_index", "flat", "exact scan of every vector on all cores; no build time; best for small tables and for queries far from every cluster"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},

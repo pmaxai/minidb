@@ -251,6 +251,8 @@ EXPLAIN QUERY PLAN SELECT id FROM t ORDER BY vec_distance_cosine(v, vector('[1,2
 ```
 
 Lines you may see: `SCAN t`, `SCAN t USING INDEX i (in ORDER BY order)`,
+`VECTOR TOP k BY … USING VECTOR INDEX i (ivf, exact: lists scanned of
+all, rows tested)`,
 `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)` (or `rowid>?`, `rowid<?`),
 `SEARCH t USING INDEX i (col=?)` (`AUTOMATIC INDEX` for automatic ones,
 `sqlite_autoindex_t_N` for `PRIMARY KEY`/`UNIQUE` keys, `FOR IN-LIST`
@@ -284,9 +286,24 @@ INSERT INTO items VALUES (4, 'd', '[1, 2]');
 
 `CREATE VECTOR INDEX name ON table (column) METRIC cosine|l2 [USING
 method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
-removes it. The only method today is `flat`, an
-exact scan; `ORDER BY distance LIMIT k` keeps the best k rows in a heap, so
-search never sorts the whole table. Calls with constant arguments (such as
+removes it. Methods:
+
+- `ivf` (default): the vectors are clustered (k-means, about 2·√n lists)
+  when the index is created (200,000 × 384: about 0.6 s; after reopening
+  a file, on the first query that uses it). A query `ORDER BY
+  vec_distance_cosine|l2(col, constant) LIMIT k` (the index's column and
+  metric, ascending) reads the lists nearest the query first and stops
+  when no list can hold a closer row (a triangle-inequality bound per
+  list and per member), so the answer is exactly the flat scan's. `WHERE`
+  is tested on each candidate; a filter keeping under ~20% of the rows
+  (estimated on 128 rows) uses the scan below instead, and so does a
+  query far from every cluster (the bounds prune little). Inserts,
+  updates and deletes are picked up on the next query.
+- `flat`: no index data; every query scans.
+
+Without an index (or when the index is not used), `ORDER BY distance
+LIMIT k` computes every distance on all cores and keeps the best k rows,
+so search never sorts the whole table. Calls with constant arguments (such as
 `vector('…')` or `embed('…')` in the query) are computed once per statement,
 and so is a constant text vector written without `vector()`
 (`vec_distance_cosine(emb, '[0.1, 0.2, 0.3]')`).
@@ -502,12 +519,12 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf", 1], ["vector_index", "flat", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
-| `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
+| `MINIDB_VECTOR_INDEX` | `ivf` (default: clustered lists searched exactly with distance bounds), `flat` (exact scan) |
 | `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (up to 8 threads), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |

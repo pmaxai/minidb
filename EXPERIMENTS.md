@@ -7,9 +7,9 @@
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
-| vector_index | flat (exact: full sort of all rows) | default | quick vec_index_query 0.28 s (30 queries) | main |
-| sort | top-k heap for ORDER BY … LIMIT (ties by arrival) | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
-| sort | stable merge sort of all rows | kept (no LIMIT, DISTINCT) | — | main |
+| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000 | exp/vector_index-ivf |
+| vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
+| sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | default | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
@@ -305,4 +305,31 @@ Results: outer hybrid join (200k rows, two 50-row CTEs) 48 → 9.5 ms per
 query; full hybrid 4.19 → 2.75 s (medians of 3). tools/probe_semi.py:
 equal to sqlite3.
 Decision and reason: default.
+
+## vector_index: ivf
+Idea: an inverted file over unit-normalized vectors (cosine is monotone in
+their L2 distance) searched exactly: lists in order of d(q, c) − radius,
+members sorted by their distance r to the centroid so only those with r in
+[d(q, c) − K, d(q, c) + K] (K = current k-th distance as L2) are tested;
+stop when the next list's bound exceeds the k-th distance. Answers are
+the flat scan's by construction (tools/probe_vec_index.py compares).
+Results (2026-12-19, 2 cores Xeon @ 2.30GHz, 200k × 384 clustered bench
+data, full bench, same run): build 0.64 s; 100 queries 0.126 s (flat
+2.89 s); filter50 0.051 s (flat 0.98 s); filter1 → scan; hybrid → scan.
+Steps that mattered: nlist √n → 2√n (20k rows: every query fell back to
+the scan with √n, as 300 true clusters > 141 lists); exact placement of
+200k rows made the build 4.5 s, coarse groups (√nlist, 3 probed) 1.8 s,
+but mis-placed rows inflated list radii (313 lists, 64k rows tested per
+query) until the per-member annulus test (5k rows), then k-means rounds
+through the same coarse placement + dot4 batching: build 0.6 s, ~1.8k
+rows tested per query. Early fallback: estimating the remaining rows at
+the first k found sent in-distribution queries to the scan (2 s); the
+estimate now runs only after n/16 rows were tested.
+Strengths: exact, 20x faster on clustered data, cheap incremental upkeep
+(merge walk by rowid, sorted inserts into lists). Weaknesses: build time
+(0.6 s), no gain for queries far from all clusters or selective filters
+(both fall back to the parallel scan), memory 8 bytes per row + lists.
+Not yet: persisted lists (rebuilt on first use after reopen), DESC
+orders, parallel list scanning, an approximate (nprobe) variant.
+Decision: new default (better than flat overall; flat kept).
 

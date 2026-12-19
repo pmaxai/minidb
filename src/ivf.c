@@ -33,6 +33,7 @@ struct Ivf {
     bool l2;
     int nlist;
     float *cent;     /* nlist × dims (unit length for cosine) */
+    float *cnorm;    /* |c|² per centroid */
     IvfList *lists;
     /* coarse groups of centroids, to place rows quickly: a row goes to the
      * nearest centroid of its PROBE nearest groups (any list is correct:
@@ -481,6 +482,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     free(lab);
     free(sample);
     build_coarse(ix);
+    ix->cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
+    cent_norms(ix, ix->cnorm);
     ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
     ix->ent = xmalloc(sizeof(IvfEntry) * (n + 1));
     ix->nent = n;
@@ -506,6 +509,7 @@ void ivf_free(Ivf *ix) {
     }
     free(ix->lists);
     free(ix->cent);
+    free(ix->cnorm);
     free_coarse(ix);
     free(ix->ent);
     free(ix);
@@ -513,33 +517,76 @@ void ivf_free(Ivf *ix) {
 
 /* ---- upkeep ---- */
 
+/* Member e (with distance r) into list L, keeping it sorted by r. */
+static void list_insert(IvfList *L, uint32_t e, float r) {
+    if (L->n == L->cap) {
+        L->cap = L->cap ? L->cap * 2 : 16;
+        L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
+        L->r = xrealloc(L->r, sizeof(float) * L->cap);
+    }
+    uint32_t lo = 0, hi = L->n;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (L->r[mid] <= r) lo = mid + 1;
+        else hi = mid;
+    }
+    memmove(L->ent + lo + 1, L->ent + lo, sizeof(uint32_t) * (L->n - lo));
+    memmove(L->r + lo + 1, L->r + lo, sizeof(float) * (L->n - lo));
+    L->ent[lo] = e;
+    L->r[lo] = r;
+    L->n++;
+}
+
 void ivf_sync(Ivf *ix, const Table *t, int col) {
     if (ix->version == t->version && ix->nrows == t->rows.len) return;
     size_t n = t->rows.len;
-    IvfEntry *ne = xmalloc(sizeof(IvfEntry) * (n + 1));
-    uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
-    size_t ntodo = 0, j = 0;
     bool ordered = true;
     for (size_t i = 1; i < n && ordered; i++) ordered = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
+    IvfEntry *ne = xmalloc(sizeof(IvfEntry) * (n + 1));
+    uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
+    /* old entry → its new index (UINT32_MAX: gone or changed) */
+    uint32_t *map = xmalloc(sizeof(uint32_t) * (ix->nent + 1));
+    for (size_t e = 0; e < ix->nent; e++) map[e] = UINT32_MAX;
+    size_t ntodo = 0, j = 0;
     for (size_t i = 0; i < n; i++) {
         const Row *r = t->rows.items[i];
         ne[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         if (ordered) {
             while (j < ix->nent && ix->ent[j].rowid < r->rowid) j++;
-            if (j < ix->nent && ix->ent[j].rowid == r->rowid && ix->ent[j].row == r) {
+            if (j < ix->nent && ix->ent[j].rowid == r->rowid && ix->ent[j].row == r &&
+                ix->ent[j].list != UINT32_MAX) {
                 ne[i].list = ix->ent[j].list; /* unchanged row: stays */
                 ne[i].r = ix->ent[j].r;
-                if (ne[i].list != UINT32_MAX) continue;
+                map[j] = (uint32_t)i;
+                continue;
             }
         }
         todo[ntodo++] = (uint32_t)i;
     }
+    /* the lists keep their order: members renumbered, the gone dropped */
+    for (int c = 0; c < ix->nlist; c++) {
+        IvfList *L = &ix->lists[c];
+        uint32_t o = 0;
+        for (uint32_t m = 0; m < L->n; m++) {
+            uint32_t e = map[L->ent[m]];
+            if (e == UINT32_MAX) continue;
+            L->ent[o] = e;
+            L->r[o++] = L->r[m];
+        }
+        L->n = o;
+    }
+    free(map);
     free(ix->ent);
     ix->ent = ne;
     ix->nent = n;
     assign(ix, t, col, todo, ntodo);
+    ix->nbad = 0;
+    for (size_t i = 0; i < ntodo; i++) {
+        const IvfEntry *e = &ix->ent[todo[i]];
+        if (e->list == UINT32_MAX) ix->nbad++;
+        else list_insert(&ix->lists[e->list], todo[i], e->r);
+    }
     free(todo);
-    fill_lists(ix);
     ix->version = t->version;
     ix->nrows = n;
 }
@@ -627,10 +674,17 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     }
     Order *ord = arena_alloc_raw(a, sizeof(Order) * (size_t)(ix->nlist + 1));
     double qq = dotf(qn, qn, dims);
+    float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
+    int c4 = 0;
+    for (; c4 + 4 <= ix->nlist; c4 += 4) {
+        const float *cs[4];
+        for (int j = 0; j < 4; j++) cs[j] = ix->cent + (size_t)(c4 + j) * dims;
+        dot4(qn, cs, dims, qc + c4);
+    }
+    for (; c4 < ix->nlist; c4++) qc[c4] = dotf(qn, ix->cent + (size_t)c4 * dims, dims);
     for (int c = 0; c < ix->nlist; c++) {
-        const float *cp = ix->cent + (size_t)c * dims;
         /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below) */
-        double d2 = qq + dotf(cp, cp, dims) - 2.0 * dotf(qn, cp, dims);
+        double d2 = qq + ix->cnorm[c] - 2.0 * qc[c];
         double dqc = sqrt(d2 > 0 ? d2 : 0);
         double lb = dqc - ix->lists[c].radius - 1e-4;
         if (lb < 0) lb = 0;
