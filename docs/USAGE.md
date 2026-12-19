@@ -6,6 +6,7 @@ All examples below were run against `./minidb` and show its real output.
 
 ```
 ./minidb [--json] [--branch NAME] [PATH]
+./minidb --describe PATH
 ```
 
 - `PATH` is the database file; it is created if missing. Without it the
@@ -15,7 +16,17 @@ All examples below were run against `./minidb` and show its real output.
   statement does not stop the ones after it. The exit code is 0 whenever
   the input was processed.
 - `--branch` is accepted but branches are not implemented yet (stage 10).
-  `--describe PATH` is planned (stage 9).
+- `--describe PATH` prints one JSON line describing the database: the
+  branch (always `main` for now), the models, and per table (by name) its
+  row count, columns (`name`, `type`, `notnull`, `default` as SQL text,
+  `pk`, and for generated columns `generated` with the expression and
+  `model` when it calls `embed()`) and indexes (`name`, `columns`,
+  `unique`; vector indexes also `"vector": true`, `metric`, `method`):
+
+```
+$ ./minidb --describe shop.db
+{"branch": "main", "branches": ["main"], "models": ["minilm", "potion"], "tables": [{"name": "emp", "rows": 4, "columns": [{"name": "id", "type": "INTEGER", "notnull": false, "default": null, "pk": true}, {"name": "name", "type": "TEXT", "notnull": true, "default": null, "pk": false}, {"name": "dept", "type": "TEXT", "notnull": false, "default": null, "pk": false}, {"name": "salary", "type": "INTEGER", "notnull": false, "default": null, "pk": false}], "indexes": [{"name": "emp_dept", "columns": ["dept"], "unique": false}]}]}
+```
 
 Without `--json` the output is for people:
 
@@ -65,6 +76,15 @@ integer overflow to REAL, comparison and sort order).
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`.
+- Window functions: `row_number()`, `rank()`, `dense_rank()` with `OVER
+  ([PARTITION BY …] [ORDER BY …])`, in the result columns and `ORDER BY`,
+  also over `GROUP BY` groups (aggregates inside `OVER`). Not yet: named
+  windows (`WINDOW w AS …`), frames, other window functions.
+- Self-description: `SELECT * FROM minidb_schema;` lists tables and named
+  indexes (vector indexes too) with `type`, `name`, `table_name` and
+  `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
+  tables by name, each followed by its indexes). Also `minidb_methods`
+  and `minidb_models` (below).
 - Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
   VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
 - Transactions: `BEGIN`, `COMMIT`, `ROLLBACK`. Every statement outside a
@@ -81,6 +101,19 @@ WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3) SELE
 {"ok": true, "columns": ["group_concat(i, '-')"], "rows": [["1-2-3"]]}
 UPDATE emp SET salary = -1 WHERE name = 'Bo';
 {"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: salary > 0", "line": 6, "column": 1, "hint": "table emp, constraint CHECK (salary > 0)"}}
+```
+
+Window functions and `minidb_schema` (another `emp` table, without the
+CHECK):
+
+```
+SELECT name, dept, rank() OVER (PARTITION BY dept ORDER BY salary DESC) AS r FROM emp ORDER BY dept, r, name;
+{"ok": true, "columns": ["name", "dept", "r"], "rows": [["Ann", "eng", 1], ["Bo", "eng", 2], ["Di", "eng", 2], ["Cy", "ops", 1]]}
+SELECT dept, count(*) AS n, dense_rank() OVER (ORDER BY count(*) DESC) AS place FROM emp GROUP BY dept ORDER BY place;
+{"ok": true, "columns": ["dept", "n", "place"], "rows": [["eng", 3, 1], ["ops", 1, 2]]}
+CREATE INDEX emp_dept ON emp (dept);
+SELECT type, name, table_name, sql FROM minidb_schema;
+{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "emp", "emp", "CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept TEXT, salary INTEGER)"], ["index", "emp_dept", "emp", "CREATE INDEX emp_dept ON emp (dept)"]]}
 ```
 
 
@@ -107,8 +140,10 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on
   `col` in order.
-- Not yet: `UPDATE`/`DELETE` lookups, `IN (…)` lookups, `OR` terms,
-  `DESC` index order, and `EXPLAIN QUERY PLAN`.
+- `UPDATE` and `DELETE` find their rows the same way as a one-table
+  `SELECT` (rowid, column index, ranges).
+- Not yet: `IN (…)` lookups, `OR` terms, `DESC` index order, and
+  `EXPLAIN QUERY PLAN`.
 
 ## Vectors
 
@@ -187,21 +222,30 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
 | `MINIDB_DISTANCE` | `avx2_f64` (default when the CPU has AVX2+FMA), `scalar_f64` |
-| `MINIDB_EMBED` | `bert_f32` (2 threads for big products), `bert_f32_1thread` |
+| `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on 2 threads, one text per thread; a single text splits its big products over 2 threads; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`) |
 | `MINIDB_MODELS` | the models folder (not a method) |
+| `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 
 ## Error codes
 
-Every error has `code`, `message`, `line`, `column` and `hint`. Unknown
+Every error has `code`, `message`, `line`, `column` and `hint` (a
+generic one for its code when nothing more specific is known). Unknown
 tables, columns and functions suggest the closest name (2 edits or fewer)
-and list the valid names. Codes in use: `syntax_error`, `no_such_table`,
+and list the valid names. A misspelled `FROM` is reported where it is:
+
+```
+SELECT * FORM t;
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 1, "column": 10, "hint": "expected FROM, found 'FORM'"}}
+```
+
+ Codes in use: `syntax_error`, `no_such_table`,
 `no_such_column`, `no_such_function`, `no_such_index`, `no_such_method`,
 `no_such_model`, `model_changed`, `ambiguous_column`,
 `wrong_argument_count`, `misuse_of_aggregate`, `too_complex`,
@@ -213,6 +257,7 @@ and list the valid names. Codes in use: `syntax_error`, `no_such_table`,
 
 ## Planned (not done yet)
 
-Keyword search (FTS5), hybrid search and window functions (stage 8);
-`minidb_schema` and `--describe` (stage 9); branches (stage 10);
-`EXPLAIN QUERY PLAN`; index use by `UPDATE`/`DELETE`.
+Keyword search (FTS5, `MATCH`, `bm25`, `highlight`) and the indexed
+inner searches of hybrid queries (stage 8); named windows and other
+window functions; branches (stage 10); `EXPLAIN QUERY PLAN`; `IN (…)`
+index lookups.

@@ -55,6 +55,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` (affinity, mixed types) before/after changes vs sqlite3 |
 | `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
+| `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables |
 
@@ -92,7 +93,16 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
   files; `embed.c` loads and runs it; new tokenizer types go into
   `tokenizer.c` behind `tokenizer_load`/`tokenizer_encode`.
 - **A system table:** build a `Table` (see `methods_table`,
-  `models_table`) and open it by name in `scan.c` `open_source`.
+  `models_table`, `schema_table` in `schema.c`), open it by name in
+  `scan.c` `open_source` and add the name to `table_list_hint`.
+- **A window function:** `bind.c` `bind_window` accepts its name; the
+  numbering loop in `select.c` `window_finish` computes it per row from
+  the window's sorted rows (partition and peer boundaries are known there).
+- **Batch work in `embed()`:** INSERT/UPDATE call `cons_embed_prefetch`
+  before computing a generated column for all rows; it evaluates the text
+  argument of each `embed()` call per row and hands the texts to
+  `embed_prefetch`, whose results `embed_text` finds by text. Anything
+  that goes wrong there is ignored: the normal per-row path reports it.
 - **An access path:** one-table narrowing goes in `scan.c` `scan_narrow`
   (set `Scan.next/end` for a rowid span or `Scan.ix` positions), join
   levels in `access.c` (`LevelPath`). A path may only skip rows that can't

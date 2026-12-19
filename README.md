@@ -5,10 +5,10 @@ no libraries beyond libc and POSIX. One program keeps a whole database in
 one file and understands SQL the way SQLite does. On top of that it adds
 search by meaning (vectors), built-in text models that turn text into
 vectors without any outside service, and error messages that say how to
-fix the problem. Keyword search, hybrid search and branches are planned
-(see "State").
+fix the problem. Keyword search (FTS5) and branches are planned (see
+"State").
 
-## State (2026-12-18)
+## State (2026-12-19)
 
 | Stage | What | Public tests |
 |---|---|---|
@@ -19,8 +19,8 @@ fix the problem. Keyword search, hybrid search and branches are planned
 | 5 | changing data, constraints, indexes | 432/432 |
 | 6 | files and transactions | 288/288 |
 | 7 | built-in text models, `embed()`, generated columns | no public tests; works for both models (checked against numpy references in `tools/`) |
-| 8 | keyword (FTS5) and hybrid search, window functions | not started |
-| 9 | errors agents can act on | codes, positions and name suggestions work; `minidb_schema` and `--describe` not done |
+| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 and `MATCH` not started |
+| 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions, `minidb_schema` and `--describe` work |
 | 10 | branches | not started |
 
 The checking build (sanitizers) reports no errors on any test.
@@ -30,30 +30,30 @@ columns (`=` and ranges), index nested-loop joins, and `ORDER BY … LIMIT`
 that stops early when an index already gives the order (see
 [docs/USAGE.md](docs/USAGE.md), "Indexes and query plans").
 
-Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-18
-23:11 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, database file;
+Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-19
+00:12 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, database file;
 20,000 vectors of 384 dimensions; history in `perf/results.csv`). The
-machine was noisy: the same build measured vector searches 1.5–2× faster
-earlier that evening (vec_exact 0.027 s, indexed query 0.115 s).
+machine is noisy: the same build measured the indexed query between
+0.14 and 0.27 s within this hour; compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.042 s |
-| top-10 search with the (flat) index, 30 queries | 0.251 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 15 queries | 0.078 s / 0.015 s |
-| inserting 1,000 vectors into the indexed table | 0.012 s |
+| exact top-10 search, 5 queries | 0.047 s |
+| top-10 search with the (flat) index, 30 queries | 0.270 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.051 s / 0.014 s |
+| inserting 1,000 vectors into the indexed table | 0.007 s |
 | `embed()` of a short query, minilm / potion | 6 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 10.7 s / 0.016 s |
-| start + first query / start + first `embed()` | 0.023 s / 0.089 s |
-| load 100,000 rows; 1,000 single-row inserts | 0.216 s; 0.118 s |
-| 5,000 lookups by primary key / by indexed column | 0.030 s / 0.071 s |
-| 100 range and `ORDER BY … LIMIT` queries | 0.040 s |
-| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.022 s; 0.038 s |
-| keyword and hybrid search | not available (stage 8) |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 6.5 s / 0.008 s |
+| start + first query / start + first `embed()` | 0.017 s / 0.034 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.152 s; 0.114 s |
+| 5,000 lookups by primary key / by indexed column | 0.015 s / 0.032 s |
+| 100 range and `ORDER BY … LIMIT` queries | 0.029 s |
+| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.014 s; 0.021 s |
+| keyword and hybrid search | not available (stage 8 FTS5) |
 
-Known gap: the full benchmark stores 2,000 texts with minilm, which at
-about 50 ms per text exceeds its 60 s limit; embedding the rows of one
-`INSERT` on both cores is the next task (`PROGRESS.md`).
+The texts of one `INSERT` are embedded on both cores at once; the full
+benchmark (2,000 texts with minilm) takes about a minute, well inside
+its 300 s limit.
 
 ## Build
 
