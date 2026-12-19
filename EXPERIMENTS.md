@@ -72,6 +72,11 @@ Status is one of: default, kept, dropped, in progress.
   (tools/probe_colagg.py, kept: aggregates vs sqlite3). Next idea: a
   covering index (val, grp) answering from the index entries, or a
   per-index copy of the needed columns in index order.
+- Tried, no gain (2026-12-20 00:05): whole-row prefetch in the int8
+  bound loop for WHERE-scattered rows (vec_filter1-like, 50 queries, 5
+  alternations: 543-675 vs 548-685 µs per query); the bounds are ~0.17
+  ms of ~0.6 ms there (gprof), the rest is statement work (the 384-number
+  literal, WHERE copy scan, exact re-rank).
 - Tried, no measurable gain (22:00): f32 AVX-512 layernorm instead of
   double sums (embed 604 vs 623 ms, 1201 vs 1186 ms single-thread: noise;
   cosine 0.99996 vs 0.99997) — not kept.
