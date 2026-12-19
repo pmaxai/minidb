@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <math.h>
 #include <pthread.h>
+#include <time.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -69,23 +70,69 @@ static struct {
 
 static _Thread_local bool tl_nosplit;
 
+/* Waiting spins this long before sleeping on the condition variable: the
+ * products of one forward pass come every few to some tens of
+ * microseconds, and waking a sleeping thread costs about as much, so a
+ * split product would gain nothing (2026-12-19). pool.gen, pool.busy and
+ * pool.quit are written under pool.mu and read with atomic loads. */
+enum { SPIN_NS = 100000 };
+
+static long long now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static inline void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#endif
+}
+
+/* Spins until done() or SPIN_NS pass; true if done. */
+static bool spin_until(bool (*done)(unsigned), unsigned arg) {
+    long long end = 0;
+    for (unsigned i = 0;; i++) {
+        if (done(arg)) return true;
+        if ((i & 255) == 0) {
+            long long t = now_ns();
+            if (!end) end = t + SPIN_NS;
+            else if (t > end) return false;
+        }
+        cpu_relax();
+    }
+}
+
+static bool new_job(unsigned seen) {
+    return __atomic_load_n(&pool.gen, __ATOMIC_ACQUIRE) != seen || __atomic_load_n(&pool.quit, __ATOMIC_ACQUIRE);
+}
+
+static bool all_done(unsigned unused) {
+    (void)unused;
+    return __atomic_load_n(&pool.busy, __ATOMIC_ACQUIRE) == 0;
+}
+
 static void *pool_main(void *arg) {
     /* the job number when the helper was created: a job posted before it
      * got here is still new to it */
     unsigned seen = (unsigned)(uintptr_t)arg;
     tl_nosplit = true;
-    pthread_mutex_lock(&pool.mu);
     for (;;) {
-        while (pool.gen == seen && !pool.quit) pthread_cond_wait(&pool.cv, &pool.mu);
-        if (pool.quit) break;
+        spin_until(new_job, seen);
+        pthread_mutex_lock(&pool.mu);
+        while (!new_job(seen)) pthread_cond_wait(&pool.cv, &pool.mu);
+        if (pool.quit) {
+            pthread_mutex_unlock(&pool.mu);
+            break;
+        }
         seen = pool.gen;
         PoolJob j = pool.job;
         pthread_mutex_unlock(&pool.mu);
         j.fn(j.arg);
         pthread_mutex_lock(&pool.mu);
-        if (--pool.busy == 0) pthread_cond_signal(&pool.done);
+        if (__atomic_sub_fetch(&pool.busy, 1, __ATOMIC_ACQ_REL) == 0) pthread_cond_signal(&pool.done);
+        pthread_mutex_unlock(&pool.mu);
     }
-    pthread_mutex_unlock(&pool.mu);
     return NULL;
 }
 
@@ -114,28 +161,29 @@ static bool pool_ready(void) {
 static void pool_post(void (*fn)(void *), void *arg) {
     pthread_mutex_lock(&pool.mu);
     pool.job = (PoolJob){fn, arg};
-    pool.busy = pool.n;
-    pool.gen++;
+    __atomic_store_n(&pool.busy, pool.n, __ATOMIC_RELEASE);
+    __atomic_store_n(&pool.gen, pool.gen + 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
 }
 
 static void pool_wait(void) {
+    if (spin_until(all_done, 0)) return;
     pthread_mutex_lock(&pool.mu);
-    while (pool.busy > 0) pthread_cond_wait(&pool.done, &pool.mu);
+    while (!all_done(0)) pthread_cond_wait(&pool.done, &pool.mu);
     pthread_mutex_unlock(&pool.mu);
 }
 
 void bert_shutdown(void) {
     if (!pool.started) return;
     pthread_mutex_lock(&pool.mu);
-    pool.quit = true;
+    __atomic_store_n(&pool.quit, true, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
     for (int i = 0; i < pool.n; i++) pthread_join(pool.th[i], NULL);
     pool.n = 0;
     pool.started = false;
-    pool.quit = false;
+    __atomic_store_n(&pool.quit, false, __ATOMIC_RELEASE);
 }
 
 /* The outputs of a product in parts (even boundaries: the kernel takes
@@ -200,7 +248,7 @@ static void amx_run(void *arg) {
 static void tiles_run(const AmxMat *A, const uint16_t *Xb, int T, int in, const float *b, int out, float *Y,
                       const AmxMat *gnext, uint16_t *Yb) {
     AmxJob job = {A, Xb, b, Y, T, out, 1, 0, gnext, Yb};
-    if (!(tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 4000000 || out < 64 || !pool_ready())) {
+    if (!(tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 500000 || out < 64 || !pool_ready())) {
         job.parts = pool.n + 1;
     }
     atomic_init(&job.next, 0);

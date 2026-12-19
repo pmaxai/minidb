@@ -568,6 +568,17 @@ cosine 0.99998. ivf keeps its coarse-group placement there (the
 dot-product kernel made the build 1.1 s instead of 0.64 s).
 AMX peak here: 11.5 cycles per TDPBF16PS (~710 multiply-adds per cycle
 at 2.3 GHz), loads from L1 included; the kernel reaches 20–40% of it.
+Query embedding (2026-12-19 23:45, kept): a short query (~10 tokens)
+streams the 22 MB of bf16 weights once (gprof: 83% in mm_tiles), so it
+is bound by one core's bandwidth; only FFN products were split (split
+when T·in·out ≥ 4M), and the helper slept on a condition variable
+between products (waking it costs about what a 384×384 product does).
+Now helpers spin up to 100 µs for the next job before sleeping
+(pool_wait spins too), and products of ≥ 500k multiply-adds are split
+(Q, K, V, O as well): 30 short texts × 7 rounds, three processes
+alternating, medians: 1.74 → 1.46 (spin only) → 1.10 ms per embed; in
+a faster phase 1.25 → 0.82 ms (split from 100k: 0.86). Embeddings
+bit-identical (column blocks of 32 as before); embed_docs within noise.
 Dropped (2026-12-19 18:30): storing the tile sums straight into the
 (row-padded) outputs, starting from bias tiles, instead of a 4 KB buffer
 + AVX-512 bias add: TILESTORED to rows 1.5–6 KB apart is slow (384×384,
