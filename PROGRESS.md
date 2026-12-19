@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-19 18:05 UTC
+Updated: 2026-12-19 19:00 UTC
 
 ## Session
-Focus: explore (areas vector_index, vector_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
-Experiment in progress: exp/embed-amx (minilm linear layers on AMX bf16 tiles, weights packed at load), started 2026-12-19 17:35 UTC
+Focus: explore (areas vector_index, vector_scan, embed) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Experiment in progress: none
 Last run: finished
 
 ## Status
@@ -23,14 +23,17 @@ index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
 single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
-Exploration (until 00:35 UTC), now area embed: full embed_docs minilm is
-60 s per 2000 texts, the slowest benchmark. Approaches (EXPERIMENTS
-"Ideas"): 1 AMX bf16 tiles for the linear layers (this Xeon has AMX;
-unusual, biggest gain), 2 AVX512-BF16 dot products (portable fallback),
-3 int8 weights + dynamic int8 activations (VNNI/AMX int8). Building 1 on
-exp/embed-amx; then 2 if time. Earlier today: ivf and sq8 merged.
+Exploration (until 00:35 UTC). Merged today: ivf (vector_index), sq8
+(vector_scan), bert_amx (embed: AMX bf16 tiles, full embed_docs 55 -> 7
+s). Next: bert_amx follow-ups (one QKV product, GELU fused into the tile
+write-back), then int8 tiles or AVX512-BF16 as further embed methods, or
+sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
 
 ## Done (latest 10, newest first)
+- Exploration embed: method bert_amx (src/amx.c): linear layers and
+  attention on AMX bf16 tiles, new default where the CPU has AMX; full
+  embed_docs_minilm 55.9 -> 7.0 s, embed_query 5 -> 2 ms; stage7 worst
+  cosine 0.99997. Also AVX2 layernorm (17% of the AMX path).
 - Exploration vector_scan: method sq8 (src/vcache.c), int8 copies with
   rigorous distance bounds, exact re-rank; new default: full vec_exact
   0.264 -> 0.148 s, hybrid 1.83 -> 1.33 s; probe_vec_index --area
@@ -65,17 +68,7 @@ exp/embed-amx; then 2 if time. Earlier today: ivf and sq8 merged.
 - Semi-join filter (access.c access_plan_semi): `WHERE a.x IS NOT NULL OR
   b.y IS NOT NULL` over levels joined by `colk = col0` skips level-0 rows
   whose key no such level holds (numeric keys only); tools/probe_semi.py.
-- Keyword top-k (scan_rank_topk, fts_match_topk) and forward index
-  (fts_index.c: row tokens as term ids, rows pinned by refs, append-only
-  updates at INSERT); tools/probe_fts_topk.py (identical to the scan
-  method), unittests/sql/fts_index_append.sql.
-- minidb_schema and --describe list tables in creation order (Table.seq,
-  kept by clones/branches/renames; the catalog record is written by seq
-  so files keep it). --describe compares lists in order (tests/run.py
-  subset), so a two-table describe test depended on it.
-- Subqueries that never run report their binding errors as SQLite's
-  prepare (select.c check_unrun dry runs, Db.dry); tools/probe_unrun.py
-  4800 random statements equal to sqlite3; subquery_unrun.sql.
+
 ## Next (at most 10)
 0. Row order vs SQLite's planner, left: automatic covering indexes
    order ties by their extra columns (tried: worse, EXPERIMENTS Ideas);
