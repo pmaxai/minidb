@@ -26,8 +26,7 @@
 | join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | access path | range terms on rowid / indexed column (BETWEEN, <, >, …) narrow one-table scans | default | quick range 0.59 → 0.45 s | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows | default | quick range 0.45 → 0.04 s | main |
-| executor | constant calls cached per statement | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row) | c98b407 |
-| executor | constant text vector arguments ('[…]' without vector()) parsed once, cached on the argument | default | 20 exact queries over 20k×384: 19.6 → 0.12 s | main |
+| executor | constant calls cached per statement; constant text vector arguments ('[…]' without vector()) parsed once, cached on the argument | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row); 20 exact queries over 20k×384: 19.6 → 0.12 s | c98b407, main |
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
@@ -39,11 +38,20 @@
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
 | text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k | default | full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
-| vector_scan | top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s. Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
+| vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512 int8×int16 dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c) | default (2026-12-19) | full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) | exp/vector_scan-sq8 |
+| vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
 
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- vector_scan sq8 next steps: (a) a 4-bit first pass (high nibbles as a
+  separate plane, 192 bytes per row at 384 dims): bounds ~16x wider, so
+  it only pays when most rows are far from the k-th distance — measure
+  how many rows the nibble bound keeps on the bench data first; (b) the
+  int8 codes inside ivf lists (a list scan reads codes, exact re-rank of
+  the survivors); (c) keep the codes in the file so reopening skips the
+  ~0.25 µs/row coding; (d) the scan is memory-bound at ~11 GB/s on codes:
+  codes contiguous in rowid order already, so only fewer bytes help.
 - Planner order (2026-12-19 16:05, dropped attempt): automatic indexes
   carrying every column the query reads (as SQLite's AUTOMATIC COVERING
   INDEX, extras in table order) and lookups at any table size made
@@ -61,52 +69,13 @@ Status is one of: default, kept, dropped, in progress.
   admissible; the f32 AVX2 kernel is already ~63% of its FMA peak, so only
   narrower numbers can make minilm much faster. An exploration item.
 
-- **Plan for the exploration from 2026-12-19 16:51 UTC: area vector_index**
-  (full bench now: vec_index_query 2.4–2.9 s / 100 q, filter50 1.1–1.3 s,
-  filter1 0.42–0.52 s, hybrid 1.3–1.4 s; the flat scan reads 300 MB per
-  query at ~18 GB/s). Methods plug into vecscan.c scan_vec_topk, which
-  then gets candidate rows from the index instead of scanning; the
-  executor re-ranks exactly as now. Approaches:
-  1. `ivf`: k-means (√n ≈ 450 lists, a few Lloyd rounds on a sample) at
-     CREATE VECTOR INDEX; each list keeps its row positions AND a
-     contiguous copy of its vectors (f32, maybe f16); a query scores the
-     centroids, scans the nprobe best lists (nprobe chosen for ≥ 0.95
-     recall, adaptively: stop when the next centroid is farther than the
-     current k-th distance allows), re-ranks exactly. Inserts go to the
-     nearest list. Strength: simple, cache-friendly, cheap inserts and
-     filters (scan lists, test WHERE on the candidate rows; fall back to
-     the flat path when the filter keeps few rows). Weakness: recall
-     depends on nprobe; build is k-means time (must stay ≲ 2 s for 200k).
-  2. `hnsw` graph (M = 16, ef ~ 64): best recall/latency for unfiltered
-     queries; slow to build (200k × 384 ~ tens of seconds on 2 cores),
-     memory heavy, filtered search is awkward. Likely second.
-  3. Unusual: `sq8` / `bin`: no clustering, but a compact contiguous copy
-     (int8 per dimension with a per-vector scale, or 1 bit per dimension)
-     scanned in full with SIMD, the best few hundred re-ranked exactly
-     with a rigorous bound (exact results possible: see the f16 note
-     below). 1-bit: 48 bytes per vector = 9.6 MB per scan (~1 ms) +
-     re-rank; recall is the risk without the bound, exactness with it.
-  4. IVF + 1-bit codes inside lists (IVF-RaBitQ-like) as a later combo.
-  5. (refined 2026-12-19 16:00) `ivf` made exact: unit-normalized copies
-     (cosine = monotone in L2 of unit vectors), per-list radius r_j (max
-     member distance to the centroid); scan lists in order of the lower
-     bound d(q, c_j) − r_j and stop once that bound exceeds the current
-     k-th distance (+ a float slack): results identical to flat (recall
-     1.0 by construction, also for out-of-distribution queries such as
-     the hybrid's real embed() queries against the bench's clustered
-     vectors: those just scan more lists). WHERE is tested per candidate
-     row before it enters the heap, so filters need no separate path;
-     a 1% filter scans lists until k matches are found — compare with
-     the flat filter-first path and switch by measured cost. The bench
-     data is 300 clusters (tests/bench.py helper `gen`), so √n ≈ 450
-     lists should prune well; real data decides nothing here.
-     Index upkeep: entries keyed by rowid (rows are in rowid order now),
-     synced by a merge walk when Table.version changes (new rows go to the
-     nearest list, changed Row pointers are re-placed, missing rowids are
-     removed).
-  Build 1 first (≈2 h to a measured version), then 3; persist the index
-  in the file (or rebuild lazily on first use, which the open benchmarks
-  do not touch: they use the SQL database).
+- vector_index approaches not built yet (from the 2026-12-19 plan; ivf
+  and sq8 are done, see their sections): `hnsw` graph (M = 16, ef ~ 64):
+  best latency for unfiltered approximate queries, but slow to build
+  (200k × 384 ~ tens of seconds on 2 cores), memory heavy, awkward with
+  filters, not exact; 1-bit sign codes (48 bytes per vector) need an
+  error term too large for rigorous bounds, so only as an approximate
+  method or a pre-filter before sq8; IVF + codes in lists (IVF-RaBitQ-like).
 - Hybrid at full size (2026-12-19 12:00, 200k docs, 30 queries,
   tools/hybrid_parts.py --n 200000): vector top-50 2.7 s, keyword 0.13 s,
   embed 0.16 s, outer join loop ~1.1 s before the semi-join filter
@@ -332,4 +301,35 @@ Strengths: exact, 20x faster on clustered data, cheap incremental upkeep
 Not yet: persisted lists (rebuilt on first use after reopen), DESC
 orders, parallel list scanning, an approximate (nprobe) variant.
 Decision: new default (better than flat overall; flat kept).
+
+## vector_scan: sq8 (vcache.c)
+Idea: keep a compact copy of a VECTOR column for the no-index top-k
+scan: per row int8 codes of the unit vector (cosine) or the vector (l2),
+the scale, and the exact norm of what the codes miss (measured in doubles
+on the stored codes, rounded up). The query becomes int16 codes with its
+own error. One pass over the codes gives every row a rigorous distance
+interval [lb, ub]; the k-th smallest ub caps the answer, so only rows with
+lb ≤ that cap get exact f32 distances (the f32 path, unchanged). Answers
+are the f32 method's by construction; the slack (1e-6 plus relative
+terms) covers the float rounding of the distance kernels.
+Results (2026-12-19, 2 cores Xeon @ 2.30GHz, 200k × 384 bench data):
+100 queries 2.5–2.8 s (f32) → 0.90–0.98 s, out-of-distribution queries
+2.8 → 0.90 s; ~200 rows (in-distribution) or 40–60 (random) re-ranked.
+Full bench, 3 alternations, medians: vec_exact 0.264 → 0.148 s,
+hybrid 1.83 → 1.33 s; vec_index_* and filter1 (2000 rows: below the
+16384-row threshold) unchanged within noise. The first query codes the
+table: 120 ms with scalar double sums, 50 ms with AVX2 kernels (stat:
+|x|² in f64 lanes + max; code: codes and error in one pass). AVX-512
+dot no faster than AVX2 (memory-bound: ~11 GB/s over the codes).
+Found on the way: a row updated twice between two queries can get its
+old address back from malloc, so "same Row pointer" looked unchanged and
+the cache went stale (vector_scan_sq8.sql); the cache and ivf entries now
+hold a reference on their rows (as the FTS forward index does).
+Strengths: exact, ~3x faster scans at a quarter of the bytes; works for
+filters (on the kept rows), DESC (bounds negated) and l2; upkeep
+re-codes only changed rows. Weaknesses: +25% memory of the vector bytes
+(+12–20 bytes per row); the first query pays the coding; any NULL, zero
+(cosine) or wrong-sized vector in the column disables it (as f32's fast
+path); only from 16384 kept rows.
+Decision: new default (better overall, no slower anywhere); f32 kept.
 

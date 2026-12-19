@@ -32,7 +32,7 @@ scan to the rows that can reach the first k. Each decision calls
 | `compound` | UNION [ALL]/INTERSECT/EXCEPT over cores chained by `Select.next`; ORDER BY/LIMIT on the wrapper; equal rows and column affinity chosen as SQLite |
 | `tablefunc` | table functions in FROM (`read_vectors`) → temporary Table |
 | `vindex`, `ivf` | CREATE/DROP VECTOR INDEX, `VecIndex` objects; method ivf's lists (built at CREATE or first use, synced to the table by rowid) |
-| `vecscan` | vector top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` → WHERE in the main thread, distances on all cores (pthreads), the scan keeps only rows that can reach the first k (ties kept); the executor re-ranks them (identical answers) |
+| `vecscan`, `vcache` | vector top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` → WHERE in the main thread, [int8 bounds from the column's vcache: rows that cannot reach the k-th upper bound dropped], exact distances on all cores (pthreads), keeps rows that can reach the first k (ties kept); the executor re-ranks them (identical answers) |
 | `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE); 16+ new rows → statement-scope key hash instead of a scan per row; keys tried in SQLite's order (rowid, newest key first) |
 | `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index in `Table.indexes` |
 | `colindex` | column indexes: row positions sorted by an index's columns then rowid, cached in the Table, rebuilt when wanted twice at one `Table.version`; rowid-order check cached the same way |
@@ -70,15 +70,16 @@ scan to the rows that can reach the first k. Each decision calls
 
 Each area: one small interface, a method registry (methods.c),
 `MINIDB_<AREA>` selection, listed by `minidb_methods`. `vector_index`:
-`ivf` (ivf.c: exact clustered search, vindex_topk ← vecscan) / `flat`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
+`ivf` (ivf.c: exact clustered search, vindex_topk ← vecscan) / `flat`. `vector_scan`: `sq8` (vcache.c: int8 copy per Table column, rigorous distance bounds, exact re-rank of the survivors) / `f32`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
 by default, f64 loops kept). `embed`: `bert_f32` / `_1thread` / `_erff`
 (bert.c). `text_index`: `postings` (fts_index.c: term → rows + forward
 index, narrows `t MATCH const` scans; default) / `scan`. Planned: `vector_store`, `storage`.
 
 ## Plans that shape the design now
 
-- **Vectors**: f32 inside each Row block, streamed by vecscan.c on all
-  cores (prefetched); next: IVF, f16/int8 copies with exact re-rank.
+- **Vectors**: f32 inside each Row block; scans read the int8 copy
+  (vcache.c) and re-rank exactly; caches of rows (vcache, ivf entries, FTS
+  forward index) hold `Row.refs`, since a freed address can come back.
 - **Storage**: `docs/STORAGE.md` (4 KB COW pages, checksummed meta pages,
   B+trees by rowid, loaded at open; commit diffs a dirty table's rows).
 - **Text models**: model = folder (tokenizer, network, pooling from its
@@ -92,8 +93,7 @@ index, narrows `t MATCH const` scans; default) / `scan`. Planned: `vector_store`
   outer columns bind with `Expr.depth`; uncorrelated results are cached
   per statement. CTEs / FROM subqueries become temp tables (`db->temps`)
   with SQLite's expression affinity (`RowSink.aff`).
-- Statements run as soon as read; errors carry a byte offset and a hint.
-- Bind marks constant subtrees (`Expr.konst`); constant calls cache their
+- Statements run as soon as read; errors carry a byte offset and a hint. Bind marks constant subtrees (`Expr.konst`); constant calls cache their
   result per statement (`Expr.cache`; text vector arguments in the
   argument's `cache_store`). `ORDER BY … LIMIT k`: k-row heap (ties by
   arrival), or an early stop when the scan is already in that order.
