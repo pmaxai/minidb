@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 15:35 UTC
+Updated: 2026-12-19 16:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -29,6 +29,8 @@ with an ok/error probe vs sqlite3): CREATE TABLE AS, TEMP tables, UPSERT,
 RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 
 ## Done (latest 10, newest first)
+- Join loop order as SQLite's planner (up to 4 inner tables, cost over
+  every permutation; LEFT reduced by WHERE), covering index scans.
 - Row order as SQLite: DESC walks indexes backwards, ORDER BY terms fixed
   by WHERE dropped, indexes used at any table size, GROUP BY tie order
   (probe_desc, probe_group_order). IN (SELECT …) hash sets (56 s -> 0.6
@@ -41,11 +43,6 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   EXPLAIN [QUERY PLAN] (access paths, vector/keyword top-k, methods).
   Speed: prefetch in the vector top-k (exact 200k x 384: 2.9 -> 2.3 s
   per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
-- Speed, other queries: tables read before the first statement that needs
-  them (open_embed 0.22 -> 0.013 s); parser literals inline + operator
-  lengths + reader byte skips (load_rows 1.7 -> 1.2 s); pager page cache
-  (single_inserts -20%); CREATE INDEX sorts at once (range -30%); reader
-  no longer moves the buffer per statement.
 - Stage 7: embed() purpose prompts from config_sentence_transformers.json
   (tools/probe_prompts.py); tensors under a `bert.` prefix accepted.
 - Vector top-k pushdown (vecscan.c scan_vec_topk): distances in one loop
@@ -70,9 +67,11 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   prepare (select.c check_unrun dry runs, Db.dry); tools/probe_unrun.py
   4800 random statements equal to sqlite3; subquery_unrun.sql.
 ## Next (at most 10)
-0. Row order vs SQLite's planner: join loop order is FROM order; SQLite
-   may put a table it can look up by rowid/index inside (e.g. `a JOIN b
-   ON a.id = b.x`, b scanned outside) → different order without ORDER BY.
+0. Row order vs SQLite's planner, left: covering index scans of a join's
+   outer table; automatic covering indexes order ties by their extra
+   columns (SQLite builds them with every needed column); several
+   covering indexes (SQLite's size estimate decides). probe_join_order
+   ~20 of 240 still differ in order (rows equal).
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
    `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
