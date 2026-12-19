@@ -862,7 +862,8 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     if (!eval_expr(ctx, w->b, &q)) return false;
     const uint32_t *pos;
     size_t n;
-    if (!fts_match_topk(ctx, fc, q, sc->ix, sc->ix_n, (size_t)k, s->order[0].desc, &pos, &n)) {
+    /* sc->ix: the candidates of this very MATCH (narrow_by_match) */
+    if (!fts_match_topk(ctx, fc, q, sc->ix, sc->ix_n, (size_t)k, s->order[0].desc, true, &pos, &n)) {
         return ctx->err->code == NULL; /* unusable without an error: scan all candidates */
     }
     sc->ix = pos;

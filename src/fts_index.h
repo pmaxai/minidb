@@ -44,6 +44,10 @@ typedef struct FtsCand {
 } FtsCand;
 
 FtsCand fts_index_candidates(const FtsIndex *ix, const FqNode *q, Arena *a);
+/* Whether q's candidates are exactly its matching rows: single-word
+ * terms (prefixes too) under AND / OR / NOT, without column filters,
+ * NEAR or ^ (else they are a superset that MATCH must test). */
+bool fts_cands_exact(const FqNode *q);
 FtsCand fts_index_phrase(const FtsIndex *ix, const FqPhrase *ph, Arena *a);
 
 /* Forward index. The position of the row whose values array is vals (a
@@ -51,6 +55,14 @@ FtsCand fts_index_phrase(const FtsIndex *ix, const FqPhrase *ph, Arena *a);
 long fts_index_row_of(const FtsIndex *ix, const Value *vals);
 /* Column c of row r as term ids: *n ids. */
 const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n);
+/* Postings with counts: the rows (ascending) holding term id and how
+ * often each holds it (indexed columns); 0 rows when counts are not
+ * kept exactly (fts_index_has_tf false). */
+size_t fts_index_term_rows(const FtsIndex *ix, uint32_t id, const uint32_t **pos, const uint16_t **tf);
+bool fts_index_has_tf(const FtsIndex *ix);
+size_t fts_index_nterms(const FtsIndex *ix);
+/* Tokens of row r in all indexed columns (bm25's |D|). */
+size_t fts_index_row_len(const FtsIndex *ix, size_t r);
 /* Sets the term's id / id set for this index (fq_term_has), once per
  * index state (FqTerm.serial). */
 void fts_index_resolve(const FtsIndex *ix, FqTerm *t, Arena *a);

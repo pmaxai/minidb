@@ -27,6 +27,6 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out);
  * rows. *out: ascending positions (statement arena). False with ctx->err
  * set on an error, or without it when the index is unusable. */
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    const uint32_t **out, size_t *nout);
+                    bool cands_exact, const uint32_t **out, size_t *nout);
 
 #endif

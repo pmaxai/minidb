@@ -11,6 +11,7 @@
 
 typedef struct Posting {
     uint32_t *pos;
+    uint16_t *tf;   /* per row: the term's count (saturates: FtsIndex.tf_full) */
     uint32_t n, cap;
     uint32_t id;
     uint32_t len;   /* term bytes */
@@ -27,6 +28,7 @@ struct FtsIndex {
     Posting **sorted;  /* by term bytes, for prefix queries (lazy) */
     size_t nsorted;
     int64_t ntok;
+    bool tf_full;      /* some count reached UINT16_MAX */
     /* forward index: column c of row r is ids[cs[r * ncols + c] ..
      * cs[r * ncols + c + 1]); cs has nrows * ncols + 1 entries */
     VEC(uint32_t) ids;
@@ -68,11 +70,17 @@ static int add_token(void *ctx, const char *tok, size_t len, size_t start, size_
         ix->nsorted = 0;
     }
     vec_push(&ix->ids, p->id);
-    if (p->n && p->pos[p->n - 1] == b->row) return 0;
+    if (p->n && p->pos[p->n - 1] == b->row) {
+        if (p->tf[p->n - 1] == UINT16_MAX) ix->tf_full = true;
+        else p->tf[p->n - 1]++;
+        return 0;
+    }
     if (p->n == p->cap) {
         p->cap = p->cap ? p->cap * 2 : 4;
         p->pos = xrealloc(p->pos, sizeof *p->pos * p->cap);
+        p->tf = xrealloc(p->tf, sizeof *p->tf * p->cap);
     }
+    p->tf[p->n] = 1;
     p->pos[p->n++] = b->row;
     return 0;
 }
@@ -110,8 +118,10 @@ static void map_reserve(FtsIndex *ix, size_t n) {
 static void clear(FtsIndex *ix) {
     for (size_t i = 0; i < ix->byid.len; i++) {
         free(ix->byid.items[i]->pos);
+        free(ix->byid.items[i]->tf);
         free(ix->byid.items[i]);
     }
+    ix->tf_full = false;
     vec_free(&ix->byid);
     hm_free(&ix->terms);
     free(ix->sorted);
@@ -218,6 +228,22 @@ const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n
     return ix->ids.items + ix->cs.items[k];
 }
 
+size_t fts_index_term_rows(const FtsIndex *ix, uint32_t id, const uint32_t **pos, const uint16_t **tf) {
+    if (id >= ix->byid.len || ix->tf_full) return 0;
+    const Posting *p = ix->byid.items[id];
+    *pos = p->pos;
+    *tf = p->tf;
+    return p->n;
+}
+
+bool fts_index_has_tf(const FtsIndex *ix) { return !ix->tf_full; }
+
+size_t fts_index_nterms(const FtsIndex *ix) { return ix->byid.len; }
+
+size_t fts_index_row_len(const FtsIndex *ix, size_t r) {
+    return ix->cs.items[(r + 1) * (size_t)ix->ncols] - ix->cs.items[r * (size_t)ix->ncols];
+}
+
 static int cmp_post(const void *x, const void *y) {
     const Posting *a = *(Posting *const *)x, *b = *(Posting *const *)y;
     size_t n = a->len < b->len ? a->len : b->len;
@@ -317,6 +343,30 @@ static FtsCand unite(FtsCand x, FtsCand y, Arena *a) {
     return (FtsCand){o, k, false};
 }
 
+/* x without the rows of y (x all: kept as is, a superset). */
+static FtsCand subtract(FtsCand x, FtsCand y, Arena *a) {
+    if (y.all) return none();
+    if (x.all || !y.n) return x;
+    uint32_t *o = arena_alloc_raw(a, sizeof *o * (x.n + 1));
+    size_t i = 0, j = 0, k = 0;
+    while (i < x.n) {
+        while (j < y.n && y.pos[j] < x.pos[i]) j++;
+        if (j < y.n && y.pos[j] == x.pos[i]) i++;
+        else o[k++] = x.pos[i++];
+    }
+    return (FtsCand){o, k, false};
+}
+
+bool fts_cands_exact(const FqNode *q) {
+    switch (q->kind) {
+    case FQ_AND:
+    case FQ_OR:
+    case FQ_NOT: return fts_cands_exact(q->l) && fts_cands_exact(q->r);
+    case FQ_PHRASE: return q->nphrases == 1 && q->near < 0 && !q->caret && !q->cols && q->phrases[0].nterms == 1;
+    }
+    return false;
+}
+
 /* Rows containing the term (for a prefix: any term starting with it). */
 static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     if (!t->prefix) {
@@ -344,7 +394,9 @@ FtsCand fts_index_candidates(const FtsIndex *ix, const FqNode *q, Arena *a) {
     switch (q->kind) {
     case FQ_AND: return intersect(fts_index_candidates(ix, q->l, a), fts_index_candidates(ix, q->r, a), a);
     case FQ_OR: return unite(fts_index_candidates(ix, q->l, a), fts_index_candidates(ix, q->r, a), a);
-    case FQ_NOT: return fts_index_candidates(ix, q->l, a);
+    case FQ_NOT: /* l's rows without r's, when r's rows are exactly its matches */
+        if (!fts_cands_exact(q->r)) return fts_index_candidates(ix, q->l, a);
+        return subtract(fts_index_candidates(ix, q->l, a), fts_index_candidates(ix, q->r, a), a);
     case FQ_PHRASE: break;
     }
     /* a NEAR group needs every phrase; column filters and ^ only narrow

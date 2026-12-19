@@ -801,8 +801,125 @@ static void heap_down(double *h, size_t n, size_t i) {
     }
 }
 
+/* A bag of terms (fts_cands_exact) on a row whose term counts are tf
+ * (phrases in tree order): tree_hits' rule of which phrases count, with
+ * "matches" and "stops" both meaning "its terms are there". */
+static bool bag_match(const FqNode *n, const double *tf, int *next) {
+    switch (n->kind) {
+    case FQ_AND: {
+        bool l = bag_match(n->l, tf, next);
+        return bag_match(n->r, tf, next) && l;
+    }
+    case FQ_OR: {
+        bool l = bag_match(n->l, tf, next);
+        return bag_match(n->r, tf, next) || l;
+    }
+    case FQ_NOT: {
+        bool l = bag_match(n->l, tf, next);
+        return !bag_match(n->r, tf, next) && l;
+    }
+    case FQ_PHRASE: break;
+    }
+    return tf[(*next)++] > 0;
+}
+
+static void bag_hits(const FqNode *n, bool at, const double *tf, double *freq, int *next) {
+    int k = *next;
+    switch (n->kind) {
+    case FQ_AND: {
+        bool live = at && bag_match(n, tf, &k);
+        bag_hits(n->l, live, tf, freq, next);
+        bag_hits(n->r, live, tf, freq, next);
+        return;
+    }
+    case FQ_OR:
+    case FQ_NOT: {
+        bool lm = bag_match(n->l, tf, &k), rm = bag_match(n->r, tf, &k);
+        bag_hits(n->l, n->kind == FQ_OR ? at && lm : at, tf, freq, next);
+        bag_hits(n->r, at && rm, tf, freq, next);
+        return;
+    }
+    case FQ_PHRASE: break;
+    }
+    if (at && tf[*next] > 0) freq[*next] = tf[*next];
+    (*next)++;
+}
+
+/* bm25_row for a bag of terms: the terms counted in one pass over the
+ * row's token ids (instead of one search per phrase and column); the same
+ * frequencies (each instance adds weight 1), the same arithmetic. */
+static double bm25_bag(FtsMatchCache *fc, const ColToks *cols, const FqTerm *const *terms, double *tf) {
+    const FtsTable *f = fc->t->fts;
+    int np = fc->nphr;
+    for (int j = 0; j < np; j++) tf[j] = 0.0;
+    for (int c = 0; c < f->ncols; c++) {
+        if (f->unindexed[c]) continue;
+        for (size_t s = 0; s < cols[c].n; s++) {
+            uint32_t id = cols[c].id[s];
+            for (int j = 0; j < np; j++) tf[j] += fq_term_has(terms[j], id);
+        }
+    }
+    for (int j = 0; j < np; j++) fc->freq[j] = 0.0;
+    int next = 0;
+    bag_hits(fc->q, true, tf, fc->freq, &next);
+    double D = (double)fc->ntok;
+    const double k1 = 1.2, b = 0.75;
+    double score = 0.0;
+    for (int i = 0; i < np; i++) {
+        double fr = fc->freq[i];
+        score += fc->idf[i] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    }
+    return -1.0 * score;
+}
+
+/* tfm[j·n + i]: how often phrase j's term occurs in candidate i, from
+ * the postings' counts (a prefix: all its terms), without reading rows.
+ * False when the counts are not usable. */
+static bool bag_counts(const FtsIndex *ix, const FqTerm *const *terms, int np, const uint32_t *cand, size_t n,
+                       double *tfm) {
+    if (!fts_index_has_tf(ix)) return false;
+    memset(tfm, 0, sizeof(double) * (size_t)np * n);
+    size_t lg = 1;
+    while (lg < 63 && ((size_t)1 << lg) < n) lg++;
+    for (int j = 0; j < np; j++) {
+        const FqTerm *t = terms[j];
+        double *row = tfm + (size_t)j * n;
+        if (t->id == FQ_ID_ANY) return false;
+        uint32_t nb = t->bits ? t->nbits : 1;
+        for (uint32_t w = 0; w < (nb + 63) / 64; w++) {
+            uint64_t bits = t->bits ? t->bits[w] : 1;
+            while (bits) {
+                uint32_t id = t->bits ? w * 64 + (uint32_t)__builtin_ctzll(bits) : t->id;
+                bits &= bits - 1;
+                if (id == FQ_ID_NONE) continue;
+                const uint32_t *pos;
+                const uint16_t *tf;
+                size_t m = fts_index_term_rows(ix, id, &pos, &tf);
+                if (m * lg < m + n) { /* few rows: find each among the candidates */
+                    for (size_t e = 0; e < m; e++) {
+                        size_t lo = 0, hi = n;
+                        while (lo < hi) {
+                            size_t mid = (lo + hi) / 2;
+                            if (cand[mid] < pos[e]) lo = mid + 1;
+                            else hi = mid;
+                        }
+                        if (lo < n && cand[lo] == pos[e]) row[lo] += tf[e];
+                    }
+                } else { /* merge */
+                    size_t e = 0;
+                    for (size_t i = 0; i < n && e < m; i++) {
+                        while (e < m && pos[e] < cand[i]) e++;
+                        if (e < m && pos[e] == cand[i]) row[i] += tf[e];
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    const uint32_t **out, size_t *nout) {
+                    bool cands_exact, const uint32_t **out, size_t *nout) {
     if (!ensure_query(ctx, fc, q)) return false;
     const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
     if (!ix || !bm25_stats(ctx, fc)) return false;
@@ -812,8 +929,45 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
     Scored *all = arena_alloc_raw(ctx->arena, sizeof *all * (n + 1));
     size_t m = 0;
+    /* pos are this query's candidates: for a bag of terms every one
+     * matches, so only its score is needed */
+    bool exact = cands_exact && fc->only_col < 0 && fts_cands_exact(fc->q);
+    const FqTerm **terms = NULL;
+    double *tf = NULL;
+    if (exact) { /* every candidate matches: scored by bm25_bag */
+        terms = arena_alloc(ctx->arena, sizeof *terms * ((size_t)fc->nphr + 1));
+        tf = arena_alloc(ctx->arena, sizeof *tf * ((size_t)fc->nphr + 1));
+        for (int j = 0; j < fc->nphr; j++) terms[j] = &fc->phr[j].node->phrases[fc->phr[j].i].terms[0];
+    }
+    double *tfm = exact ? arena_alloc_raw(ctx->arena, sizeof(double) * ((size_t)fc->nphr * n + 1)) : NULL;
+    if (exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm)) {
+        /* counts from the postings, row lengths from the forward index:
+         * bm25_bag's arithmetic without reading the rows' tokens */
+        const double k1 = 1.2, b = 0.75;
+        for (size_t i = 0; i < n; i++) {
+            for (int j = 0; j < fc->nphr; j++) {
+                tf[j] = tfm[(size_t)j * n + i];
+                fc->freq[j] = 0.0;
+            }
+            int next = 0;
+            bag_hits(fc->q, true, tf, fc->freq, &next);
+            double D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
+            for (int j = 0; j < fc->nphr; j++) {
+                double fr = fc->freq[j];
+                score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+            }
+            double sc = -1.0 * score;
+            all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+        }
+        n = 0; /* (scored: skip the row loop) */
+    }
     for (size_t i = 0; i < n; i++) {
         ColToks *cols = forward_row(ctx, fc, ix, pos[i]);
+        if (exact) {
+            double sc = bm25_bag(fc, cols, terms, tf);
+            all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+            continue;
+        }
         if (!node_match(fc->q, cols, f, fc->only_col)) continue;
         double sc = bm25_row(fc, cols, w, true);
         all[m++] = (Scored){desc ? -sc : sc, pos[i]};
