@@ -342,11 +342,13 @@ static int win_cmp(const void *x, const void *y, void *arg) {
     return c ? c : (ws->pos[i] > ws->pos[j]) - (ws->pos[i] < ws->pos[j]);
 }
 
-enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE };
+enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
+       WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE };
 
 static int window_kind(const char *name) {
-    static const char *const names[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile"};
-    for (int i = 0; i < 6; i++) {
+    static const char *const names[] = {"row_number", "rank",  "dense_rank",  "percent_rank", "cume_dist", "ntile",
+                                        "lag",        "lead",  "first_value", "last_value",   "nth_value"};
+    for (int i = 0; i < 11; i++) {
         if (ascii_casecmp_n(name, strlen(name), names[i], strlen(names[i])) == 0) return i;
     }
     return WK_ROW_NUMBER;
@@ -364,6 +366,56 @@ static void win_set(EvalCtx *ctx, const WinRow *r) {
     ctx->row = r->row;
     ctx->rowid = r->rowid;
     ctx->agg_vals = r->agg;
+}
+
+/* lag/lead offset (2nd argument, default 1) of the current row: false
+ * when it is NULL or not a whole number (the result is then NULL). */
+static bool win_offset(EvalCtx *ctx, const Expr *call, int64_t *off, bool *ok) {
+    *off = 1;
+    if (call->nargs < 2) return true;
+    Value v;
+    if (!(*ok = eval_expr(ctx, call->args[1], &v))) return false;
+    v = value_to_numeric(v);
+    if (v.type == VT_INT) *off = v.u.i;
+    else if (v.type == VT_REAL && v.u.r == (double)(int64_t)v.u.r) *off = (int64_t)v.u.r;
+    else return false;
+    return true;
+}
+
+/* The value of a value function (lag, lead, first/last/nth_value) for the
+ * j-th row of the partition idx[ps..pe), whose peers end at peer_end
+ * (frame: partition start to the last peer, as SQLite's default). */
+static bool win_value(EvalCtx *ctx, const Expr *call, int kind, const WinRow *rows, const size_t *idx, size_t ps,
+                      size_t pe, size_t j, size_t peer_end, Value *out) {
+    bool ok = true;
+    *out = v_null();
+    int64_t at = -1; /* position in idx of the row to read, -1 = none */
+    win_set(ctx, &rows[idx[j]]);
+    if (kind == WK_LAG || kind == WK_LEAD) {
+        int64_t off;
+        if (!win_offset(ctx, call, &off, &ok)) return ok;
+        int64_t t = (int64_t)j + (kind == WK_LAG ? -off : off);
+        if (t >= (int64_t)ps && t < (int64_t)pe) at = t;
+        else if (call->nargs > 2) return eval_expr(ctx, call->args[2], out);
+    } else if (kind == WK_FIRST_VALUE) {
+        at = (int64_t)ps;
+    } else if (kind == WK_LAST_VALUE) {
+        at = (int64_t)peer_end - 1;
+    } else {
+        Value n;
+        if (!eval_expr(ctx, call->args[1], &n)) return false;
+        n = value_to_numeric(n);
+        int64_t k = n.type == VT_INT ? n.u.i : n.type == VT_REAL && n.u.r == (double)(int64_t)n.u.r ? (int64_t)n.u.r : 0;
+        if (k <= 0) {
+            db_error(ctx->err, "syntax_error", call->off, "second argument to nth_value must be a positive integer");
+            db_error_hint(ctx->err, "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more");
+            return false;
+        }
+        if (k <= (int64_t)(peer_end - ps)) at = (int64_t)ps + k - 1;
+    }
+    if (at < 0) return true;
+    win_set(ctx, &rows[idx[at]]);
+    return eval_expr(ctx, call->args[0], out);
 }
 
 /* Computes the window values of n rows and sends the rows through the
@@ -424,6 +476,11 @@ static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCt
                          peer_end++) {}
                 }
                 Value v;
+                if (kind >= WK_LAG) {
+                    if (!(ok = win_value(ctx, call, kind, rows, idx, ps, pe, j, peer_end, &v))) break;
+                    wvals[idx[j] * nw + w] = v;
+                    continue;
+                }
                 switch (kind) {
                 case WK_ROW_NUMBER: v = v_int(number); break;
                 case WK_RANK: v = v_int(rank); break;
@@ -504,6 +561,9 @@ static bool has_aggregate(const Expr *e) {
         for (int i = 0; i < e->win->norder; i++) {
             if (has_aggregate(e->win->order[i].e)) return true;
         }
+        for (int i = 0; i < e->nargs; i++) {
+            if (has_aggregate(e->args[i])) return true;
+        }
         return false;
     }
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return true;
@@ -519,6 +579,7 @@ static void collect_aggs(Expr *e, ExprList *calls) {
     if (e->kind == EX_FUNC && e->win) {
         for (int i = 0; i < e->win->npart; i++) collect_aggs(e->win->part[i], calls);
         for (int i = 0; i < e->win->norder; i++) collect_aggs(e->win->order[i].e, calls);
+        for (int i = 0; i < e->nargs; i++) collect_aggs(e->args[i], calls);
         return;
     }
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 06:06 UTC
+Updated: 2026-12-19 06:09 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -30,10 +30,12 @@ Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
-- Window functions percent_rank(), cume_dist(), ntile(n) (select.c
-  window_finish per partition; ntile as SQLite's group sizes, n from the
-  partition's first row); 400 random queries equal to sqlite3;
-  unittests/sql/window_ntile.sql.
+- Window functions percent_rank(), cume_dist(), ntile(n), lag/lead,
+  first_value/last_value/nth_value (default frame: partition start to
+  the last peer), aggregates inside their arguments (select.c
+  window_finish per partition, win_value); tools/probe_window_value.py
+  1500 + 400 random queries equal to sqlite3; window_ntile.sql,
+  window_value.sql.
 - fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
   or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
   = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
@@ -89,8 +91,8 @@ beginning of a run.
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
-   recognising indexed searches in CTEs; WINDOW w AS (…), lag/lead/
-   first_value/…, aggregates OVER and frames are not supported.
+   recognising indexed searches in CTEs; WINDOW w AS (…), aggregates
+   OVER (…) and explicit frames (ROWS/RANGE …) are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).

@@ -169,24 +169,32 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     return false;
 }
 
-/* row_number() / rank() / dense_rank() / percent_rank() / cume_dist() /
- * ntile(n) OVER (…); the window's terms bind like the query's other
+/* Window functions OVER (…) (names[]: ranking and value functions); the
+ * window's terms and the arguments bind like the query's other
  * expressions. */
 static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
-    static const char *const names[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile"};
+    static const char *const names[] = {"row_number", "rank",  "dense_rank",  "percent_rank", "cume_dist", "ntile",
+                                        "lag",        "lead",  "first_value", "last_value",   "nth_value"};
+    static const int lo[] = {0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2}, hi[] = {0, 0, 0, 0, 0, 1, 3, 3, 1, 1, 2};
     int known = -1;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 11; i++) {
         if (ascii_casecmp_n(e->name, strlen(e->name), names[i], strlen(names[i])) == 0) known = i;
     }
     if (known < 0) {
         db_error(err, "no_such_function", e->off, "no such window function: %s", e->name);
-        db_error_hint(err, "window functions: row_number(), rank(), dense_rank(), percent_rank(), cume_dist(), ntile(n)");
+        db_error_hint(err, "window functions: row_number(), rank(), dense_rank(), percent_rank(), cume_dist(), "
+                           "ntile(n), lag(x[, n[, default]]), lead(…), first_value(x), last_value(x), nth_value(x, n)");
         return false;
     }
-    int want = known == 5 ? 1 : 0;
-    if (e->nargs != want || e->star_arg) {
+    if (e->nargs < lo[known] || e->nargs > hi[known] || e->star_arg) {
         db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
-        db_error_hint(err, want ? "%s() takes 1 argument" : "%s() takes no arguments", e->name);
+        if (hi[known] == 0) {
+            db_error_hint(err, "%s() takes no arguments", e->name);
+        } else if (lo[known] == hi[known]) {
+            db_error_hint(err, "%s() takes %d argument%s", e->name, lo[known], lo[known] == 1 ? "" : "s");
+        } else {
+            db_error_hint(err, "%s() takes %d to %d arguments", e->name, lo[known], hi[known]);
+        }
         return false;
     }
     for (int i = 0; i < e->nargs; i++) {
