@@ -98,6 +98,10 @@ static void tb_init(TokBuf *b) {
 }
 
 static bool tb_put(TokBuf *b, uint32_t cp) {
+    if (cp < 128 && b->len < b->cap) { /* ASCII fast path */
+        b->p[b->len++] = (char)cp;
+        return true;
+    }
     if (b->len + 4 > b->cap) {
         size_t cap = b->cap * 2;
         char *np = b->p == b->stack ? malloc(cap) : realloc(b->p, cap);
@@ -181,18 +185,28 @@ static bool u61_configure(FtsTokenizer *t, const char *const *opts, int n, char 
     return true;
 }
 
+/* utf8_next with ASCII bytes decoded inline (most text is ASCII). */
+static inline uint32_t next_cp(const char *s, size_t len, size_t *i) {
+    unsigned char b = (unsigned char)s[*i];
+    if (b < 128) {
+        (*i)++;
+        return b;
+    }
+    return utf8_next(s, len, i);
+}
+
 static int u61_tokenize(const FtsTokenizer *t, const char *text, size_t len, void *ctx, FtsTokenFn fn) {
     TokBuf b;
     tb_init(&b);
     int rc = 0;
     for (size_t i = 0; i < len && rc == 0;) {
         size_t start = i;
-        uint32_t c = utf8_next(text, len, &i);
+        uint32_t c = next_cp(text, len, &i);
         if (!u61_is_token(t, c)) continue;
         b.len = 0;
         size_t end = i;
         for (;;) {
-            uint32_t f = fts_fold(c, t->remove_diacritics);
+            uint32_t f = c < 128 ? ((c >= 'A' && c <= 'Z') ? c + 32 : c) : fts_fold(c, t->remove_diacritics);
             if (f && !tb_put(&b, f)) {
                 tb_free(&b);
                 return -1;
@@ -200,7 +214,7 @@ static int u61_tokenize(const FtsTokenizer *t, const char *text, size_t len, voi
             end = i;
             if (i >= len) break;
             size_t j = i;
-            c = utf8_next(text, len, &j);
+            c = next_cp(text, len, &j);
             if (!(u61_is_token(t, c) || (c >= 128 && is_diacritic(c)))) break;
             i = j;
         }
