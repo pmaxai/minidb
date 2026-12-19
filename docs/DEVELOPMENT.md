@@ -80,7 +80,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/probe_desc.py [SEED] [BIN]` | `ORDER BY … DESC` with indexes, rowid, WHERE equality / range / IN, NULLS FIRST/LAST, LIMIT/OFFSET vs sqlite3, in order (tie order of SQLite's backward index walk) |
 | `tools/probe_join_order.py [SEED] [BIN]` | two-table joins without ORDER BY (ON, comma, LEFT reduced by WHERE, indexes, local WHERE terms) vs sqlite3: rows must be equal (exit 1 otherwise); the count of queries whose row order differs shows how close the loop order is to SQLite's planner |
 | `tools/probe_filter_scan.py [--bin B] [--seed S] [--rows N] [--queries Q] [--sqlite]` | a random script over 2048+-row tables (mixed numbers, NULLs and text in numeric columns), WHERE chains of numeric and other terms, ORDER BY/LIMIT, aggregates, DML, rollback, semi-join LEFT JOINs, run with `MINIDB_FILTER_SCAN=rows` and `=columns`: every line must be equal; `--sqlite` also compares SELECT results with sqlite3 as row sets |
-| `tools/probe_vec_index.py [--area vector_index\|vector_scan] [--method ivf\|sq8] [--bin B] [--seed S] [--rows N] [--rounds R]` | a random vector script (clustered/uniform data, cosine and l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE, NULL and zero vectors, rollback) run with the reference (`MINIDB_VECTOR_INDEX=flat`, or `MINIDB_VECTOR_SCAN=f32` with `--area vector_scan`: 20000-row tables, some without an index) and with the method: every line must be equal (exit 1 otherwise); prints how many queries the index or the int8 copy answered |
+| `tools/probe_vec_index.py [--area vector_index\|vector_scan] [--method ivf\|sq8] [--bin B] [--seed S] [--rows N] [--rounds R] [--dims D …]` | a random vector script (clustered/uniform data, cosine and l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE, NULL and zero vectors, rollback) run with the reference (`MINIDB_VECTOR_INDEX=flat`, or `MINIDB_VECTOR_SCAN=f32` with `--area vector_scan`: 20000-row tables, some without an index) and with the method: every line must be equal (exit 1 otherwise); prints how many queries the index or the int8 copy answered |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; one run in five uses a database file in two sessions (the second reopens it, branches included); crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
@@ -105,6 +105,8 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
 
 Kernel switches for measurements (not methods): `MINIDB_SQ8_AVX2=1` (the
 sq8 scan's int8 dot product in AVX2 instead of AVX-512),
+`MINIDB_SQ8_NO_VNNI=1` (AVX-512BW instead of the VNNI int8 kernel, and
+no 4-bit copy), `MINIDB_SQ8_NO_4BIT=1` (no 4-bit first filter),
 `MINIDB_IVF_NO_AMX=1` (ivf places rows through coarse centroid groups in
 f32 instead of on AMX tiles), `MINIDB_AMX_NO_TILES=1` (bf16 products
 with the AVX-512 BF16 kernel instead of AMX tiles, as on processors
@@ -166,6 +168,10 @@ without AMX).
   that teardown (main.c `FREE_AT_EXIT`, set under AddressSanitizer):
   every statement is already committed and every line flushed, and
   freeing millions of rows only delayed the exit.
+- Buffers read in whole 64-byte lines by SIMD or AMX code (tiles, bf16
+  activations, int8 codes) come from `xaligned(n, zero)` (util.h, freed
+  with free()): a 16-byte malloc start made every AMX tile row straddle
+  two cache lines (embed 12% slower).
 - Never crash on any input: report an error (`internal_error` at worst).
 - Every change of a table's rows calls `table_touch(t)` (catalog.h): it
   invalidates the cached column indexes and rowid-order check.

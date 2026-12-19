@@ -307,15 +307,21 @@ removes it. Methods:
 Without an index (or when the index is not used), `ORDER BY distance
 LIMIT k` keeps the best k rows without sorting the whole table. With
 16,384 or more candidate rows it first reads an 8-bit copy of the column
-(method `sq8`, built on the first such query: about 50 ms for 200,000 ×
-384, a quarter of the vector bytes in memory, kept up to date row by
-row): each row gets a lower and an upper bound of its distance, and only
-the rows whose lower bound can still reach the k-th best upper bound get
-their exact distance, so the answer is exactly the full scan's (about 3x
-faster at 200,000 × 384). Smaller scans, a column holding any NULL, zero
-(cosine) or wrongly sized vector, and `MINIDB_VECTOR_SCAN=f32` compute
-every distance on all cores. `EXPLAIN QUERY PLAN` shows `VECTOR TOP k:
-int8 bounds kept m of n rows for exact distances`. Calls with constant arguments (such as
+(method `sq8`: a quarter of the vector bytes in memory, kept up to date
+row by row; built by an `INSERT` of 16,384+ rows, or else on the first
+such query: about 50 ms for 200,000 × 384): each row gets a lower and an
+upper bound of its distance, and only the rows whose lower bound can
+still reach the k-th best upper bound get their exact distance, so the
+answer is exactly the full scan's. On processors with AVX-512 VNNI a
+4-bit copy (another eighth of the vector bytes) is read first, and only
+rows whose 4-bit bound can still make the top k are read in 8 bits (a
+query far from all rows skips that step). At 200,000 × 384 an exact
+top-10 takes about 2.5 ms instead of 25 ms for the full scan. Smaller
+scans, a column holding any NULL, zero (cosine) or wrongly sized vector,
+and `MINIDB_VECTOR_SCAN=f32` compute every distance on all cores.
+`EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
+kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
+distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as
 `vector('…')` or `embed('…')` in the query) are computed once per statement,
 and so is a constant text vector written without `vector()`
 (`vec_distance_cosine(emb, '[0.1, 0.2, 0.3]')`).
@@ -548,6 +554,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
+| `MINIDB_EMBED_BATCH_ROWS` | rows per forward pass when an `INSERT`/`UPDATE` embeds several texts (default 512: texts are stacked until a pass has that many tokens; `0`: one text per pass); the vectors are the same either way (not a method) |
 
 ## Error codes
 

@@ -70,7 +70,7 @@ scan to the rows that can reach the first k. Each decision calls
 
 Each area: one small interface, a method registry (methods.c),
 `MINIDB_<AREA>` selection, listed by `minidb_methods`. `vector_index`:
-`ivf` (ivf.c: exact clustered search, vindex_topk ← vecscan) / `flat`. `vector_scan`: `sq8` (vcache.c: int8 copy per Table column, rigorous distance bounds, exact re-rank of the survivors) / `f32`. `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
+`ivf` (ivf.c: exact clustered search, vindex_topk ← vecscan) / `flat`. `vector_scan`: `sq8` (vcache.c: int8 copy per Table column, + a 4-bit copy read first on VNNI processors, rigorous distance bounds, exact re-rank of the survivors; coded by bulk INSERTs or the first scan) / `f32`. `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
 by default, f64 loops kept). `embed`: `bert_amx` (amx.c tiles, default with AMX) / `bert_f32` / `_1thread` / `_erff` (bert.c). `text_index`: `postings` (fts_index.c: term → rows with per-row
 counts + forward index; narrows `t MATCH const` scans, bags of words are
 scored from the counts alone; default) / `scan`. Planned: `storage`.
