@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["rank"], "rows": [[null], [null], [null], [null], [null]]}
+{"ok": true, "columns": ["bm25(t)"], "rows": [[0.0], [0.0], [0.0], [0.0], [0.0]]}
+{"ok": true, "columns": ["rowid", "rank", "bm25(t)", "bm25(t, 2.0, 0.5)"], "rows": [[2, -1.4220532319391636e-06, -1.4220532319391636e-06, -1.7274826789838339e-06], [4, -1.4220532319391636e-06, -1.4220532319391636e-06, -1.530278232405892e-06], [1, -8.385650224215247e-07, -8.385650224215247e-07, -1.2142857142857144e-06]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -0.28215384864648796], [5, -0.5525383819817065]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -8.385650224215247e-07], [2, -1.4220532319391636e-06], [4, -1.0505617977528092e-06]]}
+{"ok": true, "columns": ["bm25(t, 'abc')"], "rows": [[0.0], [0.0], [-1.0505617977528092e-06]]}
+{"ok": true, "columns": ["bm25(t, NULL, 3)"], "rows": [[0.0], [0.0], [-1.6120689655172415e-06]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function bm25()", "line": 10, "column": 8, "hint": "bm25(t [, w1, w2, …]) takes an fts5 table's name, then optional column weights"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "unable to use function bm25 in the requested context", "line": 11, "column": 8, "hint": "the first argument of bm25() is the name of an fts5 table of the FROM list, e.g. SELECT bm25(docs_fts) FROM docs_fts WHERE docs_fts MATCH 'word'"}}
+{"ok": true, "columns": ["rank"], "rows": [[-8.385650224215247e-07], [-1.4220532319391636e-06], [-1.4220532319391636e-06]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -8.385650224215247e-07], [2, -1.4220532319391636e-06], [4, -1.4220532319391636e-06]]}
+{"ok": true, "columns": ["max(rank)"], "rows": [[-8.385650224215247e-07]]}
+{"ok": true, "columns": ["rank", "a", "b"], "rows": [[-8.385650224215247e-07, "x y z", "a b"], [-1.4220532319391636e-06, "x x", "y"], [-1.4220532319391636e-06, "x y", "x"]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -8.385650224215247e-07], [2, -1.4220532319391636e-06], [4, -1.4220532319391636e-06]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -4.096974898090539e-06], [2, -0.9810875225536044]]}
+{"ok": true, "columns": ["rowid", "bm25(d, 1, 2, 5)"], "rows": [[1, -7.457627118644067e-07], [2, -2.3157894736842105e-06], [3, -4.5148755312689745e-06]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.1578947368421053e-06], [4, -1.1578947368421053e-06], [3, -1.0731707317073174e-06]]}
+{"ok": true, "columns": ["id", "s"], "rows": [[2, -2.3157894736842105e-06], [3, -2.1463414634146348e-06]]}
+{"ok": true, "columns": ["rowid", "round(rank, 6)"], "rows": [[3, -0.909295], [4, -1.962163]]}

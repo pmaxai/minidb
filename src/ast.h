@@ -25,7 +25,11 @@ typedef enum {
     EX_SUBQUERY,   /* (SELECT …): sub */
     EX_EXISTS,     /* EXISTS (SELECT …): sub */
     EX_MATCH,      /* a MATCH b: a = an fts5 table's name (bound to its row) */
+    EX_FTS_AUX,    /* bm25(t, weights…) or t's hidden rank column (bind.c) */
 } ExprKind;
+
+/* EX_FTS_AUX functions */
+enum { FTS_FN_BM25 = 1, FTS_FN_RANK };
 
 typedef enum {
     OP_NONE = 0,
@@ -75,6 +79,11 @@ struct Expr {
      * 1 + its slot in EvalCtx.win_vals (set by the executor) */
     struct WindowSpec *win;
     int win_slot;
+    /* EX_FTS_AUX: FTS_FN_*; fts_slot = the source's MATCH (Source.match,
+     * set when that MATCH binds; NULL there = no MATCH); col = where the
+     * source's columns start in the row; args[1..] = bm25 weights */
+    int fts_fn;
+    struct FtsMatchCache **fts_slot;
     /* EX_MATCH: points at fts_store once bound (fts_match.c) */
     struct FtsMatchCache *fts;
     struct FtsMatchCache {
@@ -91,6 +100,14 @@ struct Expr {
         size_t *toff, *tlen;
         size_t tok_cap, ntok;
         struct ColToks *cols;
+        /* bm25 (fts_match.c): the query's phrases in order, rows that
+         * contain each (IDF), for query st_q at table version st_ver */
+        const struct FqNode *st_q;
+        uint64_t st_ver;
+        size_t st_rows;
+        int nphr;
+        struct FqRef *phr;
+        double *idf, *freq, avgdl;
     } fts_store;
 };
 

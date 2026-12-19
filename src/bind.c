@@ -134,8 +134,11 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
     return 1;
 }
 
+static bool bind_rank(Expr *e, const BindScope *sc);
+
 static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int k, c;
+    if (e->table && bind_rank(e, sc)) return true;
     int r = lookup(sc->sl, e, &k, &c, err);
     if (r < 0) return false;
     if (r > 0) {
@@ -143,6 +146,7 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
         bind_to(e, sc->sl, k, c);
         return true;
     }
+    if (bind_rank(e, sc)) return true;
     if (bind_alias(e, sc)) return true;
     int depth = 1;
     for (const EvalCtx *o = sc->outer; o; o = o->parent, depth++) {
@@ -223,7 +227,7 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
                            "e.g. SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'");
         return false;
     }
-    const Source *s = &sl->src[k];
+    Source *s = &sl->src[k];
     e->a->col = sl->n == 1 ? 0 : s->base;
     e->a->depth = 0;
     e->fts = &e->fts_store;
@@ -231,7 +235,57 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
     e->fts->off = e->b->off;
     e->fts->only_col = col;
     e->konst = false;
+    s->match = e->fts; /* for bm25(t) and rank (Source.match) */
     return bind_scoped(e->b, sc, err);
+}
+
+/* rank / t.rank where the fts5 source has no real column of that name:
+ * its hidden rank column, bm25 with default weights (NULL without a
+ * MATCH, as SQLite). */
+static bool bind_rank(Expr *e, const BindScope *sc) {
+    const SourceList *sl = sc->sl;
+    if (!sl || !same_name(e->name, "rank")) return false;
+    for (int k = 0; k < sl->n; k++) {
+        Source *s = &sl->src[k];
+        if (!s->t->fts || table_find_column(s->t, e->name) >= 0) continue;
+        if (e->table && !same_name(s->name, e->table)) continue;
+        e->kind = EX_FTS_AUX;
+        e->fts_fn = FTS_FN_RANK;
+        e->fts_slot = &s->match;
+        e->col = sl->n == 1 ? 0 : s->base;
+        e->depth = 0;
+        e->konst = false;
+        return true;
+    }
+    return false;
+}
+
+/* bm25(t [, weight per column…]): t names an fts5 source of this query. */
+static bool bind_fts_func(Expr *e, const BindScope *sc, DbError *err) {
+    if (e->nargs < 1 || e->star_arg) {
+        db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
+        db_error_hint(err, "%s(t [, w1, w2, …]) takes an fts5 table's name, then optional column weights",
+                      e->name);
+        return false;
+    }
+    int k = sc->sl ? fts_source(e->args[0], sc->sl, NULL) : -1;
+    if (k < 0) {
+        db_error(err, "syntax_error", e->off, "unable to use function %s in the requested context", e->name);
+        db_error_hint(err, "the first argument of %s() is the name of an fts5 table of the FROM list, "
+                           "e.g. SELECT %s(docs_fts) FROM docs_fts WHERE docs_fts MATCH 'word'",
+                      e->name, e->name);
+        return false;
+    }
+    Source *s = &sc->sl->src[k];
+    for (int i = 1; i < e->nargs; i++) {
+        if (!bind_scoped(e->args[i], sc, err)) return false;
+    }
+    e->kind = EX_FTS_AUX;
+    e->fts_fn = FTS_FN_BM25;
+    e->fts_slot = &s->match;
+    e->col = sc->sl->n == 1 ? 0 : s->base;
+    e->konst = false;
+    return true;
 }
 
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
@@ -253,6 +307,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         e->kind = EX_MATCH; /* t = 'query' is t MATCH 'query' */
     }
     if (e->kind == EX_MATCH) return bind_match(e, sc, err);
+    if (e->kind == EX_FUNC && !e->win && same_name(e->name, "bm25")) return bind_fts_func(e, sc, err);
     bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {

@@ -4,6 +4,8 @@
  * (docs/FTS.md step c/f). */
 #include "fts_match.h"
 
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "fts_query.h"
@@ -102,17 +104,23 @@ static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, 
     return false;
 }
 
-bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
-    const Table *t = fc->t;
-    const FtsTable *f = t->fts;
+/* The query text q parsed into fc->q (re-parsed when the text changes). */
+static bool ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
     if (q.type == VT_NULL) q = v_text("", 0); /* SQLite: a syntax error */
     if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
     if (!fc->q || fc->qlen != q.n || memcmp(fc->qtext, q.u.s, q.n) != 0) {
-        fc->q = fts_query_parse(ctx->arena, q.u.s, q.n, t, fc->off, ctx->err);
+        fc->q = fts_query_parse(ctx->arena, q.u.s, q.n, fc->t, fc->off, ctx->err);
         if (!fc->q) return false;
         fc->qtext = arena_strndup(ctx->arena, q.u.s, q.n);
         fc->qlen = q.n;
     }
+    return true;
+}
+
+/* Tokenizes the row's indexed columns into fc's scratch; fc->cols[c]
+ * then holds column c's tokens and fc->ntok their total. */
+static ColToks *tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) {
+    const FtsTable *f = fc->t->fts;
     if (!fc->cols) fc->cols = arena_alloc(ctx->arena, sizeof(ColToks) * ((size_t)f->ncols + 1));
     ColToks *cols = fc->cols;
     fc->buf_len = fc->ntok = 0;
@@ -132,6 +140,335 @@ bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, V
         cols[c].len = fc->tlen + lo;
         cols[c].n = hi - lo;
     }
-    *out = v_int(node_match(fc->q, cols, f, fc->only_col));
+    return cols;
+}
+
+bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
+    if (!ensure_query(ctx, fc, q)) return false;
+    ColToks *cols = tokenize_row(ctx, fc, row);
+    *out = v_int(node_match(fc->q, cols, fc->t->fts, fc->only_col));
+    return true;
+}
+
+/* bm25(t) and rank (docs/FTS.md step d), as SQLite's fts5Bm25Function:
+ * phrases are numbered in query order; a phrase's hits in a row count
+ * only where its node takes part in the row's match (AND: both sides,
+ * OR: the sides that match, NOT: the left side), like the poslists of
+ * SQLite's expression nodes; a NEAR group's hits are those its window
+ * test keeps (fts5ExprNearIsMatch). */
+struct FqRef {
+    const FqNode *node;
+    int i; /* phrase i of node */
+};
+
+static bool col_allowed(const FqNode *n, const FtsTable *f, int only, int c) {
+    return !f->unindexed[c] && (!n->cols || n->cols[c]) && (only < 0 || c == only);
+}
+
+/* Does phrase i of n occur in the row (on its own, without NEAR)? */
+static bool phrase_in_row(const FqNode *n, int i, const ColToks *cols, const FtsTable *f, int only) {
+    for (int c = 0; c < f->ncols; c++) {
+        if (!col_allowed(n, f, only, c)) continue;
+        size_t last = n->caret ? (cols[c].n ? 1 : 0) : cols[c].n;
+        for (size_t s = 0; s < last; s++) {
+            if (phrase_at(&n->phrases[i], &cols[c], s)) return true;
+        }
+    }
+    return false;
+}
+
+static int count_phrases(const FqNode *n) {
+    if (n->kind != FQ_PHRASE) return count_phrases(n->l) + count_phrases(n->r);
+    return n->nphrases;
+}
+
+static void list_phrases(const FqNode *n, struct FqRef *out, int *k) {
+    if (n->kind != FQ_PHRASE) {
+        list_phrases(n->l, out, k);
+        list_phrases(n->r, out, k);
+        return;
+    }
+    for (int i = 0; i < n->nphrases; i++) out[(*k)++] = (struct FqRef){n, i};
+}
+
+/* Phrase list, rows containing each phrase (IDF) and the average row
+ * size in tokens, once per query and table version. */
+static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
+    const Table *t = fc->t;
+    const FtsTable *f = t->fts;
+    if (fc->st_q == fc->q && fc->st_ver == t->version && fc->st_rows == t->rows.len) return true;
+    int np = count_phrases(fc->q), k = 0;
+    fc->phr = arena_alloc(ctx->arena, sizeof(struct FqRef) * ((size_t)np + 1));
+    list_phrases(fc->q, fc->phr, &k);
+    fc->nphr = np;
+    fc->idf = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
+    fc->freq = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
+    int64_t *nhit = xcalloc((size_t)np + 1, sizeof(int64_t));
+    int64_t ntok = 0, nrow = (int64_t)t->rows.len;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        ColToks *cols = tokenize_row(ctx, fc, t->rows.items[r]->vals);
+        ntok += (int64_t)fc->ntok;
+        for (int j = 0; j < np; j++) {
+            nhit[j] += phrase_in_row(fc->phr[j].node, fc->phr[j].i, cols, f, fc->only_col);
+        }
+    }
+    fc->avgdl = (double)ntok / (double)nrow;
+    for (int j = 0; j < np; j++) {
+        /* SQLite: IDF <= 0 (a phrase in more than half the rows) is 1e-6 */
+        double idf = log((nrow - nhit[j] + 0.5) / (nhit[j] + 0.5));
+        fc->idf[j] = idf <= 0.0 ? 1e-6 : idf;
+    }
+    free(nhit);
+    fc->st_q = fc->q;
+    fc->st_ver = t->version;
+    fc->st_rows = t->rows.len;
+    return true;
+}
+
+/* A growable list of positions (column << 32 | token offset). */
+typedef struct PosList {
+    int64_t *p;
+    size_t n, cap;
+} PosList;
+
+static void pos_push(PosList *l, int64_t v) {
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 16;
+        l->p = xrealloc(l->p, l->cap * sizeof(int64_t));
+    }
+    l->p[l->n++] = v;
+}
+
+#define POS_EOF INT64_MAX
+
+/* SQLite's lookahead reader over one sorted position list. */
+typedef struct Reader {
+    const PosList *l;
+    size_t k;
+} Reader;
+
+static int64_t rd_pos(const Reader *r) { return r->k < r->l->n ? r->l->p[r->k] : POS_EOF; }
+static int64_t rd_ahead(const Reader *r) { return r->k + 1 < r->l->n ? r->l->p[r->k + 1] : POS_EOF; }
+static bool rd_next(Reader *r) {
+    r->k++;
+    return r->k >= r->l->n;
+}
+
+/* fts5ExprNearIsMatch: out[i] = phrase i's positions that are part of a
+ * NEAR match, in SQLite's order. */
+static void near_trim(const FqNode *n, const PosList *in, PosList *out) {
+    int np = n->nphrases;
+    Reader *a = xcalloc((size_t)np, sizeof(Reader));
+    int64_t *prev = xcalloc((size_t)np, sizeof(int64_t));
+    for (int i = 0; i < np; i++) a[i].l = &in[i];
+    for (;;) {
+        int64_t imax = rd_pos(&a[0]), imin;
+        bool match;
+        do {
+            match = true;
+            for (int i = 0; i < np; i++) {
+                imin = imax - n->phrases[i].nterms - n->near;
+                if (rd_pos(&a[i]) < imin || rd_pos(&a[i]) > imax) {
+                    match = false;
+                    while (rd_pos(&a[i]) < imin) {
+                        if (rd_next(&a[i])) goto done;
+                    }
+                    if (rd_pos(&a[i]) > imax) imax = rd_pos(&a[i]);
+                }
+            }
+        } while (!match);
+        for (int i = 0; i < np; i++) {
+            int64_t p = rd_pos(&a[i]);
+            if (out[i].n == 0 || p != prev[i]) {
+                pos_push(&out[i], p);
+                prev[i] = p;
+            }
+        }
+        int adv = 0;
+        imin = rd_ahead(&a[0]);
+        for (int i = 0; i < np; i++) {
+            if (rd_ahead(&a[i]) < imin) {
+                imin = rd_ahead(&a[i]);
+                adv = i;
+            }
+        }
+        if (rd_next(&a[adv])) break;
+    }
+done:
+    free(a);
+    free(prev);
+}
+
+typedef struct HitCtx {
+    const ColToks *cols;
+    const FtsTable *f;
+    int only;
+    const double *w; /* weight per column */
+    double *freq;    /* per phrase */
+} HitCtx;
+
+/* Adds the hits of a matching phrase node (phrases first..). */
+static void node_hits(const FqNode *n, const HitCtx *h, int first) {
+    const FtsTable *f = h->f;
+    if (n->nphrases == 1) {
+        for (int c = 0; c < f->ncols; c++) {
+            if (!col_allowed(n, f, h->only, c)) continue;
+            const ColToks *ct = &h->cols[c];
+            size_t last = n->caret ? (ct->n ? 1 : 0) : ct->n;
+            for (size_t s = 0; s < last; s++) {
+                if (phrase_at(&n->phrases[0], ct, s)) h->freq[first] += h->w[c];
+            }
+        }
+        return;
+    }
+    int np = n->nphrases;
+    PosList *in = xcalloc((size_t)np * 2, sizeof(PosList)), *out = in + np;
+    bool all = true;
+    for (int i = 0; i < np; i++) {
+        for (int c = 0; c < f->ncols; c++) {
+            if (!col_allowed(n, f, h->only, c)) continue;
+            for (size_t s = 0; s < h->cols[c].n; s++) {
+                if (phrase_at(&n->phrases[i], &h->cols[c], s)) pos_push(&in[i], (int64_t)c << 32 | (int64_t)s);
+            }
+        }
+        all = all && in[i].n > 0;
+    }
+    if (all) near_trim(n, in, out);
+    for (int i = 0; i < np; i++) {
+        for (size_t j = 0; j < out[i].n; j++) h->freq[first + i] += h->w[out[i].p[j] >> 32];
+        free(in[i].p);
+        free(out[i].p);
+    }
+    free(in);
+}
+
+/* Is node n positioned on the row in SQLite's iteration ("stops" there,
+ * matching or not)? A phrase node stops where all its terms occur in
+ * some indexed column (column filters and NEAR are tested afterwards). */
+static bool node_stops(const FqNode *n, const HitCtx *h) {
+    switch (n->kind) {
+    case FQ_AND: return node_stops(n->l, h) && node_stops(n->r, h);
+    case FQ_OR: return node_stops(n->l, h) || node_stops(n->r, h);
+    case FQ_NOT: return node_stops(n->l, h) && !node_match(n->r, h->cols, h->f, h->only);
+    case FQ_PHRASE: break;
+    }
+    const FtsTable *f = h->f;
+    for (int i = 0; i < n->nphrases; i++) {
+        const FqPhrase *ph = &n->phrases[i];
+        if (ph->nterms == 0) return false;
+        for (int j = 0; j < ph->nterms; j++) {
+            bool found = false;
+            for (int c = 0; c < f->ncols && !found; c++) {
+                if (f->unindexed[c]) continue;
+                for (size_t s = 0; s < h->cols[c].n && !found; s++) found = term_at(&ph->terms[j], &h->cols[c], s);
+            }
+            if (!found) return false;
+        }
+    }
+    return true;
+}
+
+/* A NEAR group positioned on the row without matching: as SQLite's
+ * fts5ExprNearTest, phrases are tested in order (with a column filter or
+ * several terms: their positions in the allowed columns; else all their
+ * positions) up to the first that fails; the ones before it keep their
+ * positions, which bm25 counts. (Phrases after it keep positions from an
+ * earlier row in SQLite; they count nothing here.) */
+static void node_partial(const FqNode *n, const HitCtx *h, int first) {
+    const FtsTable *f = h->f;
+    if (n->nphrases < 2) return;
+    bool colset = n->cols || h->only >= 0;
+    int fail = -1;
+    for (int i = 0; i < n->nphrases && fail < 0; i++) {
+        bool any = false;
+        for (int c = 0; c < f->ncols && !any; c++) {
+            if (colset ? !col_allowed(n, f, h->only, c) : f->unindexed[c]) continue;
+            for (size_t s = 0; s < h->cols[c].n && !any; s++) any = phrase_at(&n->phrases[i], &h->cols[c], s);
+        }
+        if (!any) fail = i;
+    }
+    for (int i = 0; i < fail; i++) {
+        for (int c = 0; c < f->ncols; c++) {
+            if (colset ? !col_allowed(n, f, h->only, c) : f->unindexed[c]) continue;
+            for (size_t s = 0; s < h->cols[c].n; s++) {
+                if (phrase_at(&n->phrases[i], &h->cols[c], s)) h->freq[first + i] += h->w[c];
+            }
+        }
+    }
+}
+
+/* Walks the whole tree (to number the phrases); at = n is positioned on
+ * the row and its positions are not cleared (SQLite reads a phrase's
+ * positions whenever its node sits on the current row): an AND that
+ * does not match clears its subtree; an OR's sides and a NOT's right
+ * side sit on the row when they stop there. */
+static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
+    switch (n->kind) {
+    case FQ_AND: {
+        bool live = at && node_match(n, h->cols, h->f, h->only);
+        tree_hits(n->l, live, h, next);
+        tree_hits(n->r, live, h, next);
+        return;
+    }
+    case FQ_OR:
+        tree_hits(n->l, at && node_stops(n->l, h), h, next);
+        tree_hits(n->r, at && node_stops(n->r, h), h, next);
+        return;
+    case FQ_NOT:
+        tree_hits(n->l, at, h, next);
+        tree_hits(n->r, at && node_stops(n->r, h), h, next);
+        return;
+    case FQ_PHRASE: break;
+    }
+    if (at) {
+        if (node_match(n, h->cols, h->f, h->only)) node_hits(n, h, *next);
+        else node_partial(n, h, *next);
+    }
+    *next += n->nphrases;
+}
+
+/* A weight argument as sqlite3_value_double. */
+static double weight_value(Value v) {
+    if (v.type == VT_TEXT || v.type == VT_BLOB) {
+        bool whole;
+        v = text_to_number(v.u.s, v.n, &whole);
+    }
+    return value_as_real(v);
+}
+
+bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
+    const char *fname = e->fts_fn == FTS_FN_RANK ? "rank" : e->name;
+    if (!ctx->row || !e->fts_slot) {
+        return db_error(ctx->err, "syntax_error", e->off, "unable to use function %s in the requested context", fname);
+    }
+    FtsMatchCache *fc = *e->fts_slot;
+    if (!fc || !fc->q) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
+        *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
+        return true;
+    }
+    const FtsTable *f = fc->t->fts;
+    double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
+    for (int c = 0; c < f->ncols; c++) {
+        w[c] = 1.0;
+        if (e->fts_fn != FTS_FN_BM25 || c + 1 >= e->nargs) continue;
+        Value v;
+        if (!eval_expr(ctx, e->args[c + 1], &v)) return false;
+        w[c] = weight_value(v);
+    }
+    if (!bm25_stats(ctx, fc)) return false;
+    ColToks *cols = tokenize_row(ctx, fc, ctx->row + e->col);
+    double D = (double)fc->ntok;
+    for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
+    HitCtx h = {cols, f, fc->only_col, w, fc->freq};
+    int next = 0;
+    tree_hits(fc->q, node_match(fc->q, cols, f, fc->only_col), &h, &next);
+    /* fts5Bm25Function, the same operations in the same order */
+    const double k1 = 1.2, b = 0.75;
+    double score = 0.0;
+    for (int i = 0; i < fc->nphr; i++) {
+        double fr = fc->freq[i];
+        score += fc->idf[i] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    }
+    *out = v_real(-1.0 * score);
     return true;
 }

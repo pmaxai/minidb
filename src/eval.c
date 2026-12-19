@@ -399,6 +399,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         if (!eval_expr(ctx, e->b, &q)) return false;
         return fts_match_row(ctx, e->fts, ctx->row + e->a->col, q, out);
     }
+    case EX_FTS_AUX: return fts_aux_eval(ctx, e, out);
     case EX_CASE: return eval_case(ctx, e, out);
     case EX_CAST: {
         Value a;

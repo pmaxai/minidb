@@ -9,6 +9,7 @@
 static const char *result_name(const ResultCol *rc) {
     if (rc->alias) return rc->alias;
     if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
+    if (rc->e->kind == EX_FTS_AUX && rc->e->fts_fn == FTS_FN_RANK) return "rank"; /* hidden column */
     return rc->text;
 }
 

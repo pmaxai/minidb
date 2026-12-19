@@ -150,6 +150,7 @@ typedef struct Source {
     int base;
     bool *hidden;     /* per column: the right side of USING (not in *,
                          not for unqualified names); NULL = none */
+    struct FtsMatchCache *match; /* fts5 source: its `t MATCH q` (bm25/rank) */
 } Source;
 
 typedef struct SourceList {
