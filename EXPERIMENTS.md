@@ -89,6 +89,13 @@ Status is one of: default, kept, dropped, in progress.
   strtod (tokenizer.json 3.9–5.4 → 2.8–3.5 ms of the ~21 ms first
   embed()), keyword ORs/ANDs over words scored from the posting counts
   (OR 132–221 → 77–107 µs).
+- First embed() (2026-12-19 23:55, wall 16.5 ms from exec): before
+  main ~3.7 ms (exec, loader, exit), tokenizer 3.9 ms cold (2.6 warm:
+  JSON parse 1.5 + vocabulary 1.0), weights mapped + packed on both
+  cores 7.5 ms (touching the 88 MB mapping alone: 2 ms; file THP:
+  MADV_COLLAPSE gives EINVAL here), forward 0.9 ms. Tried: tokenizer
+  loaded on its own thread during packing: 17.3 vs 17.6 ms median of 15
+  (no gain: packing already uses both cores). Not kept.
 - First embed() after start (~21 ms here): tokenizer.json parse ~3 ms +
   vocab hash ~1 ms, weights paged in and packed to bf16 tiles ~10 ms
   (page faults on the 88 MB mapping; MAP_POPULATE no gain), forward ~2
