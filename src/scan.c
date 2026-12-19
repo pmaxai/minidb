@@ -997,7 +997,14 @@ bool scan_next(Scan *sc, bool *ok) {
             sc->ctx->rowid = r->rowid;
             return true;
         }
-        if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->reverse ? sc->ix_n - 1 - sc->next : sc->next] : SIZE_MAX;
+        if (sc->ix && !sc->reverse) {
+            /* listed rows are spread over memory: fetch the list entry's
+             * row pointer 16 ahead and the row block 8 ahead */
+            size_t nx = sc->next;
+            if (nx + 16 < sc->ix_n) __builtin_prefetch(&t->rows.items[sc->ix[nx + 16]]);
+            if (nx + 8 < sc->ix_n && sc->ix[nx + 8] < t->rows.len) __builtin_prefetch(t->rows.items[sc->ix[nx + 8]]);
+            i = nx < sc->ix_n ? sc->ix[nx] : SIZE_MAX;
+        } else if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->ix_n - 1 - sc->next] : SIZE_MAX;
         else if (sc->reverse) i = sc->next < sc->rev_hi - sc->rev_lo ? sc->rev_hi - 1 - sc->next : SIZE_MAX;
         else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;
         if (i >= t->rows.len) {
