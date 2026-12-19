@@ -1,6 +1,7 @@
 /* bf16 products on AMX tiles: see amx.h. */
 #include "amx.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,6 +48,10 @@ bool amx_ready(void) {
 bool amx_ready(void) { return false; }
 #endif
 
+#ifdef HAVE_AMX
+static void pack_tiles(AmxMat *m, const float *W);
+#endif
+
 AmxMat *amx_pack(const float *W, int out, int in) {
     if (!amx_ready() || out <= 0 || in <= 0) return NULL;
     AmxMat *m = xcalloc(1, sizeof *m);
@@ -55,20 +60,9 @@ AmxMat *amx_pack(const float *W, int out, int in) {
     m->ob = (out + 15) / 16;
     m->kb = (in + 31) / 32;
     m->tiles = xcalloc((size_t)m->ob * (size_t)m->kb * TILE, sizeof(uint16_t));
-    for (int o = 0; o < m->ob; o++) {
-        for (int k = 0; k < m->kb; k++) {
-            uint16_t *t = m->tiles + ((size_t)o * (size_t)m->kb + (size_t)k) * TILE;
-            for (int n = 0; n < 16 && 16 * o + n < out; n++) {
-                const float *w = W + (size_t)(16 * o + n) * (size_t)in;
-                for (int r = 0; r < 16; r++) {
-                    for (int j = 0; j < 2; j++) {
-                        int c = 32 * k + 2 * r + j;
-                        if (c < in) t[r * 32 + n * 2 + j] = bf16(w[c]);
-                    }
-                }
-            }
-        }
-    }
+#ifdef HAVE_AMX
+    pack_tiles(m, W);
+#endif
     return m;
 }
 
@@ -115,27 +109,32 @@ AMX_FN static void cfg_load(void) {
     _tile_loadconfig(&c);
 }
 
-/* Sums of the 16-row block of tile (i) go to Y rows r0 … (bias added). */
-static void put(const float *buf, int r0, int T, int c0, int out, const float *b, float *Y) {
-    int nc = out - c0 < 16 ? out - c0 : 16;
+/* Rows r0 … r0+15 (< T) of a 16 × 16 block of sums go to Y (ldy floats
+ * per row) at column c0, nc ≤ 16 columns, plus b (if any). */
+AMX_FN static void put(const float *buf, int r0, int T, int c0, int nc, const float *b, float *Y, size_t ldy) {
+    __mmask16 mk = (__mmask16)((1u << nc) - 1u);
+    __m512 bias = b ? _mm512_maskz_loadu_ps(mk, b + c0) : _mm512_setzero_ps();
     for (int i = 0; i < 16 && r0 + i < T; i++) {
-        float *y = Y + (size_t)(r0 + i) * (size_t)out + (size_t)c0;
-        for (int n = 0; n < nc; n++) y[n] = buf[i * 16 + n] + b[c0 + n];
+        float *y = Y + (size_t)(r0 + i) * ldy + (size_t)c0;
+        _mm512_mask_storeu_ps(y, mk, _mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias));
     }
 }
 
-AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
-                                float *Y) {
-    cfg_load();
-    int nrb = (T + 15) / 16, kb = m->kb, cb0 = o0 / 16, cb1 = (o1 + 15) / 16;
-    size_t ldx = (size_t)kb * 32; /* bf16 per X row */
+/* Y[t][o] = b[o] + Xb[t]·W[o] for t < T, o0 ≤ o < o1 (o0 a multiple of
+ * 16, columns ≥ out never written): Xb rows ldx bf16 apart (≥ kb·32,
+ * padded to 16-row blocks), W as kb-long rows of packed tiles. */
+AMX_FN static void mm_tiles(const uint16_t *Xb, size_t ldx, int T, const uint16_t *tiles, int kb, int o0, int o1,
+                            int out, const float *b, float *Y, size_t ldy) {
+    int nrb = (T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16;
     float buf[4][256];
-    for (int rb = 0; rb < nrb; rb += 2) {
-        bool two_r = rb + 1 < nrb;
-        const uint16_t *x0 = Xb + (size_t)rb * 16 * ldx, *x1 = x0 + 16 * ldx;
-        for (int cb = cb0; cb < cb1; cb += 2) {
-            bool two_c = cb + 1 < cb1;
-            const uint16_t *w0 = m->tiles + (size_t)cb * (size_t)kb * TILE, *w1 = w0 + (size_t)kb * TILE;
+    /* weights outside: a pair of output blocks (kb KB each) stays in the
+     * cache while every row block passes; X is the smaller operand */
+    for (int cb = cb0; cb < cb1; cb += 2) {
+        bool two_c = cb + 1 < cb1;
+        const uint16_t *w0 = tiles + (size_t)cb * (size_t)kb * TILE, *w1 = w0 + (size_t)kb * TILE;
+        for (int rb = 0; rb < nrb; rb += 2) {
+            bool two_r = rb + 1 < nrb;
+            const uint16_t *x0 = Xb + (size_t)rb * 16 * ldx, *x1 = x0 + 16 * ldx;
             _tile_zero(0);
             _tile_zero(1);
             _tile_zero(2);
@@ -158,13 +157,143 @@ AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
             _tile_stored(1, buf[1], 64);
             _tile_stored(2, buf[2], 64);
             _tile_stored(3, buf[3], 64);
-            put(buf[0], rb * 16, T, cb * 16, m->out, b, Y);
-            if (two_c) put(buf[1], rb * 16, T, (cb + 1) * 16, m->out, b, Y);
-            if (two_r) put(buf[2], (rb + 1) * 16, T, cb * 16, m->out, b, Y);
-            if (two_r && two_c) put(buf[3], (rb + 1) * 16, T, (cb + 1) * 16, m->out, b, Y);
+            int c0 = cb * 16, c1 = c0 + 16, n0 = out - c0 < 16 ? out - c0 : 16, n1 = out - c1 < 16 ? out - c1 : 16;
+            put(buf[0], rb * 16, T, c0, n0, b, Y, ldy);
+            if (two_c && n1 > 0) put(buf[1], rb * 16, T, c1, n1, b, Y, ldy);
+            if (two_r) put(buf[2], (rb + 1) * 16, T, c0, n0, b, Y, ldy);
+            if (two_r && two_c && n1 > 0) put(buf[3], (rb + 1) * 16, T, c1, n1, b, Y, ldy);
         }
     }
+}
+
+AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
+                                float *Y) {
+    cfg_load();
+    mm_tiles(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, Y, (size_t)m->out);
     _tile_release();
+}
+
+/* e^x for x ≤ 0 (Cephes expf: 2^n · polynomial; |error| ~1e-7 relative;
+ * below −87 the result is ~0). */
+AMX_FN static __m512 exp512(__m512 x) {
+    x = _mm512_max_ps(x, _mm512_set1_ps(-87.0f));
+    __m512 n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504088896341f)),
+                                    _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m512 r = _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693359375f), x);
+    r = _mm512_fnmadd_ps(n, _mm512_set1_ps(-2.12194440e-4f), r);
+    __m512 p = _mm512_set1_ps(1.9875691500e-4f);
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.3981999507e-3f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.3334519073e-3f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.1665795894e-2f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.6666665459e-1f));
+    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.0000001201e-1f));
+    p = _mm512_fmadd_ps(p, _mm512_mul_ps(r, r), _mm512_add_ps(r, _mm512_set1_ps(1.0f)));
+    __m512i e = _mm512_slli_epi32(_mm512_add_epi32(_mm512_cvtps_epi32(n), _mm512_set1_epi32(127)), 23);
+    return _mm512_mul_ps(p, _mm512_castsi512_ps(e));
+}
+
+/* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T. */
+AMX_FN static void softmax_row(float *s, int T, float scale, uint16_t *p, int Tk) {
+    __m512 vs = _mm512_set1_ps(scale), mx = _mm512_set1_ps(-INFINITY);
+    for (int j = 0; j < T; j += 16) {
+        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
+        __m512 v = _mm512_mul_ps(_mm512_maskz_loadu_ps(mk, s + j), vs);
+        _mm512_mask_storeu_ps(s + j, mk, v);
+        mx = _mm512_mask_max_ps(mx, mk, mx, v);
+    }
+    __m512 m = _mm512_set1_ps(_mm512_reduce_max_ps(mx)), sum = _mm512_setzero_ps();
+    for (int j = 0; j < T; j += 16) {
+        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
+        __m512 e = _mm512_maskz_mov_ps(mk, exp512(_mm512_sub_ps(_mm512_maskz_loadu_ps(mk, s + j), m)));
+        _mm512_mask_storeu_ps(s + j, mk, e);
+        sum = _mm512_add_ps(sum, e);
+    }
+    __m512 inv = _mm512_set1_ps(1.0f / _mm512_reduce_add_ps(sum));
+    for (int j = 0; j < Tk; j += 16) {
+        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : T > j ? (__mmask16)((1u << (T - j)) - 1u) : 0;
+        __m256bh h = _mm512_cvtneps_pbh(_mm512_mul_ps(_mm512_maskz_loadu_ps(mk, s + j), inv));
+        _mm256_storeu_si256((__m256i *)(void *)(p + j), (__m256i)h);
+    }
+}
+
+/* 32 floats from x (n of them valid, the rest zero) as 32 bf16 in order:
+ * 16 units of 32 bits holding dims (2r, 2r + 1). */
+AMX_FN static __m512i pair32(const float *x, int n) {
+    __mmask16 m0 = n >= 16 ? (__mmask16)0xffff : n > 0 ? (__mmask16)((1u << n) - 1u) : 0;
+    __mmask16 m1 = n >= 32 ? (__mmask16)0xffff : n > 16 ? (__mmask16)((1u << (n - 16)) - 1u) : 0;
+    __m512 lo = _mm512_maskz_loadu_ps(m0, x), hi = _mm512_maskz_loadu_ps(m1, x + 16);
+    return (__m512i)_mm512_cvtne2ps_pbh(hi, lo);
+}
+
+AMX_FN static void pack_rows(AmxMat *m, const float *W) {
+    const __m512i idx = _mm512_mullo_epi32(_mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
+                                           _mm512_set1_epi32(16));
+    for (int n = 0; n < m->out; n++) {
+        const float *w = W + (size_t)n * (size_t)m->in;
+        uint16_t *col = m->tiles + (size_t)(n / 16) * (size_t)m->kb * TILE + (size_t)(n % 16) * 2;
+        for (int c = 0; c < m->kb; c++) {
+            _mm512_i32scatter_epi32((void *)(col + (size_t)c * TILE), idx, pair32(w + 32 * c, m->in - 32 * c), 4);
+        }
+    }
+}
+
+/* Row n of W, 32 inputs at a time, goes to column n of its tiles: input
+ * pair r to tile row r (16 units of 32 bits, 64 bytes apart). */
+static void pack_tiles(AmxMat *m, const float *W) {
+    pack_rows(m, W);
+}
+
+AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {
+    int dh = H / heads, dkb = (dh + 31) / 32, dhp = dkb * 32;
+    int Tp = (T + 15) / 16 * 16, Tk = (T + 31) / 32 * 32, tkb = Tk / 32, tob = Tp / 16, vob = dhp / 16;
+    uint16_t *Qb = xcalloc((size_t)Tp * (size_t)dhp, sizeof(uint16_t));
+    uint16_t *Kt = xcalloc((size_t)tob * (size_t)dkb * TILE, sizeof(uint16_t)); /* "W" = K of the head */
+    uint16_t *Vt = xcalloc((size_t)vob * (size_t)tkb * TILE, sizeof(uint16_t)); /* "W" = its Vᵀ */
+    uint16_t *Pb = xcalloc((size_t)Tp * (size_t)Tk, sizeof(uint16_t));
+    float *S = xmalloc(sizeof(float) * (size_t)Tp * (size_t)Tp);
+    float scale = 1.0f / sqrtf((float)dh);
+    cfg_load();
+    for (int h = 0; h < heads; h++) {
+        size_t off = (size_t)h * (size_t)dh;
+        for (int t = 0; t < T; t++) {
+            const float *q = Q + (size_t)t * (size_t)H + off, *k = K + (size_t)t * (size_t)H + off;
+            uint16_t *qb = Qb + (size_t)t * (size_t)dhp;
+            /* token t is output column t of the K tiles: tile t/16, column t%16 */
+            uint16_t *kb = Kt + (size_t)(t / 16) * (size_t)dkb * TILE + (size_t)(t % 16) * 2;
+            for (int c = 0; c < dkb; c++) {
+                __m512i pr = pair32(q + 32 * c, dh - 32 * c);
+                _mm512_storeu_si512((void *)(qb + 32 * c), pr);
+                /* pair r of the dims goes to row r of the tile */
+                pr = pair32(k + 32 * c, dh - 32 * c);
+                _mm512_i32scatter_epi32((void *)(kb + (size_t)c * TILE), _mm512_mullo_epi32(_mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi32(16)), pr, 4);
+            }
+        }
+        for (int t = 0; t < T; t += 2) { /* tokens t, t+1 are input pair t/2 of the V tiles: one tile row */
+            const float *v0 = V + (size_t)t * (size_t)H + off, *v1 = t + 1 < T ? v0 + H : NULL;
+            uint16_t *row = Vt + (size_t)(t / 32) * TILE + (size_t)(t % 32 / 2) * 32;
+            for (int o = 0; o < vob; o++) {
+                int left = dh - 16 * o;
+                __mmask16 mk = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1u);
+                __m512 a = _mm512_maskz_loadu_ps(mk, v0 + 16 * o);
+                __m512 b = v1 ? _mm512_maskz_loadu_ps(mk, v1 + 16 * o) : _mm512_setzero_ps();
+                __m512i both = (__m512i)_mm512_cvtne2ps_pbh(b, a); /* a's 16, then b's 16 */
+                __m512i mix = _mm512_permutexvar_epi16(
+                    _mm512_set_epi16(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8, 23, 7, 22, 6, 21, 5, 20, 4,
+                                     19, 3, 18, 2, 17, 1, 16, 0),
+                    both);
+                _mm512_storeu_si512((void *)(row + (size_t)o * (size_t)tkb * TILE), mix);
+            }
+        }
+        mm_tiles(Qb, (size_t)dhp, T, Kt, dkb, 0, T, T, NULL, S, (size_t)Tp);
+        for (int i = 0; i < T; i++) softmax_row(S + (size_t)i * (size_t)Tp, T, scale, Pb + (size_t)i * (size_t)Tk, Tk);
+        mm_tiles(Pb, (size_t)Tk, T, Vt, tkb, 0, dh, dh, NULL, ctx + off, (size_t)H);
+    }
+    _tile_release();
+    free(Qb);
+    free(Kt);
+    free(Vt);
+    free(Pb);
+    free(S);
 }
 #endif
 
@@ -179,6 +308,14 @@ uint16_t *amx_act(const AmxMat *m, const float *X, int T) {
     }
 #endif
     return Xb;
+}
+
+void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {
+#ifdef HAVE_AMX
+    if (T > 0) att_tiles(Q, K, V, T, H, heads, ctx);
+#else
+    (void)Q, (void)K, (void)V, (void)T, (void)H, (void)heads, (void)ctx;
+#endif
 }
 
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y) {

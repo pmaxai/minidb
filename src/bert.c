@@ -413,7 +413,53 @@ static void gelu(float *v, size_t n) {
     gelu_scalar(v, n);
 }
 
+#ifdef HAVE_X86
+/* The same sums in 8 double lanes (the scalar loop waits on each add). */
+__attribute__((target("avx2,fma"))) static void layernorm_avx2(float *x, int n, const float *w, const float *b,
+                                                              float eps) {
+    __m256d s0 = _mm256_setzero_pd(), s1 = s0;
+    int i = 0;
+    for (; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        s0 = _mm256_add_pd(s0, _mm256_cvtps_pd(_mm256_castps256_ps128(v)));
+        s1 = _mm256_add_pd(s1, _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1)));
+    }
+    double t[4];
+    _mm256_storeu_pd(t, _mm256_add_pd(s0, s1));
+    double mean = t[0] + t[1] + t[2] + t[3];
+    for (int j = i; j < n; j++) mean += x[j];
+    mean /= n;
+    __m256d m = _mm256_set1_pd(mean);
+    s0 = _mm256_setzero_pd();
+    s1 = s0;
+    for (i = 0; i + 8 <= n; i += 8) {
+        __m256 v = _mm256_loadu_ps(x + i);
+        __m256d d0 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(v)), m);
+        __m256d d1 = _mm256_sub_pd(_mm256_cvtps_pd(_mm256_extractf128_ps(v, 1)), m);
+        s0 = _mm256_fmadd_pd(d0, d0, s0);
+        s1 = _mm256_fmadd_pd(d1, d1, s1);
+    }
+    _mm256_storeu_pd(t, _mm256_add_pd(s0, s1));
+    double var = t[0] + t[1] + t[2] + t[3];
+    for (int j = i; j < n; j++) var += (x[j] - mean) * (x[j] - mean);
+    var /= n;
+    float inv = (float)(1.0 / sqrt(var + eps)), fm = (float)mean;
+    __m256 vi = _mm256_set1_ps(inv), vm = _mm256_set1_ps(fm);
+    for (i = 0; i + 8 <= n; i += 8) {
+        __m256 y = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(x + i), vm), vi);
+        _mm256_storeu_ps(x + i, _mm256_fmadd_ps(y, _mm256_loadu_ps(w + i), _mm256_loadu_ps(b + i)));
+    }
+    for (; i < n; i++) x[i] = (float)((x[i] - mean) * inv) * w[i] + b[i];
+}
+#endif
+
 static void layernorm(float *x, int n, const float *w, const float *b, float eps) {
+#ifdef HAVE_X86
+    if (use_avx2) {
+        layernorm_avx2(x, n, w, b, eps);
+        return;
+    }
+#endif
     double mean = 0, var = 0;
     for (int i = 0; i < n; i++) mean += x[i];
     mean /= n;
@@ -476,6 +522,28 @@ static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t 
     return true;
 }
 
+/* method bert_amx: the layers' weights as tiles, packed on all cores. */
+typedef struct PackJob {
+    Bert *m;
+    atomic_int next;
+} PackJob;
+
+static void pack_run(void *arg) {
+    PackJob *j = arg;
+    int H = j->m->hidden, I = j->m->inter;
+    for (;;) {
+        int l = atomic_fetch_add(&j->next, 1);
+        if (l >= j->m->layers) break;
+        BertLayer *L = &j->m->L[l];
+        L->qa = amx_pack(L->qw, H, H);
+        L->ka = amx_pack(L->kw, H, H);
+        L->va = amx_pack(L->vw, H, H);
+        L->oa = amx_pack(L->ow, H, H);
+        L->ia = amx_pack(L->iw, I, H);
+        L->o2a = amx_pack(L->o2w, H, I);
+    }
+}
+
 Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char *err, size_t errlen) {
     if (!dot) pick_dot();
     Bert *m = xcalloc(1, sizeof *m);
@@ -511,15 +579,14 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
     if (ok && strcmp(default_method("embed"), "bert_amx") == 0 && amx_ready()) {
-        int64_t I = m->inter;
-        for (int l = 0; l < m->layers; l++) {
-            BertLayer *L = &m->L[l];
-            L->qa = amx_pack(L->qw, (int)H, (int)H);
-            L->ka = amx_pack(L->kw, (int)H, (int)H);
-            L->va = amx_pack(L->vw, (int)H, (int)H);
-            L->oa = amx_pack(L->ow, (int)H, (int)H);
-            L->ia = amx_pack(L->iw, (int)I, (int)H);
-            L->o2a = amx_pack(L->o2w, (int)H, (int)I);
+        PackJob job = {.m = m};
+        atomic_init(&job.next, 0);
+        if (!tl_nosplit && pool_ready()) {
+            pool_post(pack_run, &job);
+            pack_run(&job);
+            pool_wait();
+        } else {
+            pack_run(&job);
         }
     }
     if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
@@ -575,6 +642,10 @@ static void attention(const Bert *m, const BertLayer *L, const float *X, int T, 
     linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
     linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
     linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
+    if (L->qa) {
+        amx_attention(Q, K, V, T, H, m->heads, ctx);
+        return;
+    }
     float scale = 1.0f / sqrtf((float)dh);
     for (int h = 0; h < m->heads; h++) {
         for (int i = 0; i < T; i++) {
@@ -667,7 +738,7 @@ static void many_run(void *arg) {
 }
 
 void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
-    if (n >= 2) own_weights(m);
+    if (n >= 2 && !(m->layers && m->L[0].qa)) own_weights(m); /* (tiles: the f32 products are not read) */
     ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .outs = outs};
     atomic_init(&job.next, 0);
     if (n < 2 || tl_nosplit || !pool_ready()) {

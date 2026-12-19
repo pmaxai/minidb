@@ -30,4 +30,9 @@ uint16_t *amx_act(const AmxMat *m, const float *X, int T);
  * 16; Y rows are `out` floats apart). Xb from amx_act. */
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y);
 
+/* Multi-head self-attention on tiles: ctx = softmax(Q·Kᵀ/√dh)·V per head
+ * (Q, K, V, ctx: T × H floats, heads of H/heads columns), scores and
+ * probabilities rounded to bf16 for the products, softmax in f32. */
+void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx);
+
 #endif
