@@ -117,31 +117,27 @@ build session: hidden-test risks (stages 8-10).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 22:25 UTC, reflection 20 (21 commits after reflection 19;
+2026-12-19 23:45 UTC, reflection 21 (13 commits after reflection 20;
 exploration session).
-- Deep checks: full checking run 2579/2579, sql_regress 68/68, probes
-  (vec_index, vector_scan, filter_scan, semi, fts_topk with DML in both
-  builds, index, range, dml, branch_file, point; tokdiff 12000 texts)
-  equal. Fuzzer 600 s: 13036 runs, 1 problem: a 100 KB text over a 300 x
-  300 join made a 9 GB output line (OOM abort); now too_complex past 512
-  MB (output_limit.sql).
-- Gains: keyword 3.5x (pair postings, prefix bitmap, scoring from counts,
-  one parse per statement), vec_filter1 -30% (selective WHERE reads the
-  int8 copy), vec_index_insert -45% (commit skips unchanged rows as
-  pointers), potion -40% (ASCII tokenizer table, AVX2 sums), a real FTS
-  bug (`col MATCH 'a NOT b'`). Waste: bm25 quotient table, f32 layernorm,
-  inlined int8 loop, prefetch distances (measured, dropped). Mistake: the
-  running top-k pushed with a heap sized by LIMIT (near INT64_MAX):
-  sql_regress caught it one commit later -> run sql_regress before every
-  commit, not only tests/run.py.
-- Recurring/design: scans of copies are memory-bound (fewer bytes beat
-  faster kernels); per-statement work (~12k instructions per point
-  lookup, ~45% lexer + parser) bounds the lookup benchmarks; range
-  aggregates read scattered rows (446 us each, Ideas). Statement output
-  is buffered whole by design (errors replace it): hence the cap.
-- Trend: nothing slower (same-machine runs); the machine's speed varies
-  by ~30% across hours.
+- Deep checks: full checking run 2579/2579, sql_regress 72/72, fuzzer
+  600 s twice (14774 and 12621 runs, 0 problems), tools/fuzz_file.py
+  (damaged files, 560 runs, 0), 20 extra kill-crash configs (240
+  rounds), ~60 pathological inputs: found and fixed stack overflows
+  (100000-term `+` chain, 50000-OR MATCH, 20000 nested subqueries, 3000
+  CTE chain) and memory exhaustion (doubling texts, sorted 3-way joins).
+- Gains: query embedding -35% (helpers spin instead of sleeping, small
+  products split), sq8 far/near candidate pass -20% (code sums, 2 dots,
+  whole-row prefetch); hybrid full 0.39-0.42 -> 0.28 s. Waste: fused
+  Q/K/V (-2%), 4-bit pause threshold 1/8 (noise). Measuring 10% effects
+  needs 5+ alternations of a clocked inner loop: the machine drifts 20%
+  within minutes.
+- Recurring/design: recursion over trees is the crash source; every
+  tree the parser builds is now bounded (height, query depth, balanced
+  fts chains). The candidate pass runs at ~half the kernel's
+  microbenchmark speed (heap/candidate bookkeeping, 4-bit blocks).
+- Trend (perf/results.csv, same machine): nothing slower; pk_lookup
+  0.17-0.30 s across runs is noise (alternated: equal).
 - Next 10 iterations: 1. build session from 00:35: hidden-test risks of
-  stages 8-10 (SPEC lists, probes vs sqlite3); 2. range aggregates from
-  column copies; 3. first embed() (~21 ms); 4. persist vector copies;
+  stages 8-10 (SPEC lists, probes vs sqlite3); 2. first embed() (~19 ms);
+  3. int8 weights with bf16 activations (Ideas); 4. range aggregates;
   5. per-statement overhead (lexer/parser).
