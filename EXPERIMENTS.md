@@ -355,7 +355,11 @@ skipped without reading its row (or testing WHERE). Full bench, 5
 alternations: vec_index_query 0.082/0.094/0.075/0.091/0.090 →
 0.051/0.043/0.046/0.056/0.076 s, filter50 0.042/0.044/0.035/0.041/0.040
 → 0.026/0.023/0.025/0.025/0.041 s (the bench's vec_exact builds the copy
-first); probe_vec_index (20000 rows) equal to flat.
+first); probe_vec_index (20000 rows) equal to flat. Then CREATE VECTOR
+INDEX … USING ivf builds the copy too (IVF-SQ8; tables of 16384+ rows):
+alone, the build takes ~0.05 s more (0.31–0.35 → 0.39–0.42 s) and the
+queries are faster without an exact search first; hybrid's first query no
+longer codes the table (30 queries 12.6–13.1 → 11.6 ms each).
 Build (2026-12-19 18:50): the argmax over 894 scores per row in AVX-512
 (was a scalar loop: 0.26 s of CPU) and the k-means rounds' labels on all
 cores: CREATE VECTOR INDEX on 200k × 384 0.46 → 0.23 s alone; full bench

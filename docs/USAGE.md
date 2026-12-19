@@ -289,7 +289,9 @@ INSERT INTO items VALUES (4, 'd', '[1, 2]');
 method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
 removes it. Methods:
 
-- `ivf` (default): the vectors are clustered (k-means, about 2·√n lists)
+- `ivf` (default): the vectors are clustered (k-means, about 2·√n lists;
+  from 16,384 rows an 8-bit copy of the column is kept with it, whose
+  distance bounds let a query skip most rows of the lists it reads)
   when the index is created (200,000 × 384: about 0.6 s; after reopening
   a file, on the first query that uses it). A query `ORDER BY
   vec_distance_cosine|l2(col, constant) LIMIT k` (the index's column and

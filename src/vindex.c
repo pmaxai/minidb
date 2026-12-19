@@ -130,7 +130,12 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
-    if (strcmp(method, "ivf") == 0) vi->ivf = ivf_build(t, col, l2, 0);
+    if (strcmp(method, "ivf") == 0) {
+        vi->ivf = ivf_build(t, col, l2, 0);
+        /* the int8 copy too (IVF-SQ8): list walks skip rows by its bounds,
+         * and queries far from every cluster scan it (vcache.h) */
+        if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
+    }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
     return true;
