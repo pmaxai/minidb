@@ -98,8 +98,15 @@ Compare a change against the commit before it in the same run:
 `git worktree add -f /tmp/before <commit> && (cd /tmp/before && ./build.sh)`,
 then run both binaries alternately three times and compare medians. For
 profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
-(valgrind cannot run the AVX-512 code `-march=native` emits here); set
+(valgrind cannot run the AVX-512 code `-march=native` emits here), or
+`gprof` on a `-pg` build (it sees the AMX code too; use
+`MINIDB_EMBED_THREADS=1` to keep the work on the main thread); set
 `MINIDB_MODELS` when the binary is not next to `models/`.
+
+Kernel switches for measurements (not methods): `MINIDB_SQ8_AVX2=1` (the
+sq8 scan's int8 dot product in AVX2 instead of AVX-512),
+`MINIDB_IVF_NO_AMX=1` (ivf places rows through coarse centroid groups in
+f32 instead of on AMX tiles).
 
 ## How to extend
 

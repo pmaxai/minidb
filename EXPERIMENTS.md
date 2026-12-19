@@ -7,7 +7,7 @@
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
-| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000 | exp/vector_index-ivf |
+| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000 | exp/vector_index-ivf |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
@@ -319,6 +319,14 @@ Strengths: exact, 20x faster on clustered data, cheap incremental upkeep
 Not yet: persisted lists (rebuilt on first use after reopen), DESC
 orders, parallel list scanning, an approximate (nprobe) variant.
 Decision: new default (better than flat overall; flat kept).
+AMX placement (2026-12-19 18:45): with AMX, the k-means rounds and the
+row placement score every centroid at once on bf16 tiles (64 rows per
+product, argmax in f32; exact r computed after), instead of the coarse
+groups. Full bench, 3 alternations vs MINIDB_IVF_NO_AMX=1: build
+0.49/0.50/0.63 → 0.45/0.45/0.44 s, and the better placement (nearest of
+all centroids, not of 3 groups) makes queries faster: vec_index_query
+0.075/0.075/0.093 → 0.049/0.047/0.060 s, filter50 0.035/0.034/0.041 →
+0.022/0.021/0.028 s; probe_vec_index equal to flat.
 
 ## vector_scan: sq8 (vcache.c)
 Idea: keep a compact copy of a VECTOR column for the no-index top-k

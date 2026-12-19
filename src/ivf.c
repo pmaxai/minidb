@@ -1,6 +1,8 @@
 /* Vector index method `ivf`: see ivf.h. */
 #include "ivf.h"
 
+#include "amx.h"
+
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -207,6 +209,44 @@ static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, 
 }
 
 
+/* With AMX: the nearest centroids of n vectors (x, n × dims) from all
+ * the centroids at once, 64 vectors per product on bf16 tiles (scores
+ * x·c, minus |c|²/2 for L2: the bias). Rounding may pick a centroid a
+ * little farther than the nearest; any list is correct (its radius
+ * covers what lands in it), only pruning gets a little weaker. */
+enum { AMX_ROWS = 64 };
+
+static void nearest_amx(const AmxMat *C, const float *bias, const float *x, size_t n, uint32_t dims, int nlist,
+                        uint32_t *lab, float *Y) {
+    for (size_t i = 0; i < n; i += AMX_ROWS) {
+        int T = n - i < AMX_ROWS ? (int)(n - i) : AMX_ROWS;
+        uint16_t *Xb = amx_act(C, x + i * dims, T);
+        amx_linear(C, Xb, T, bias, 0, nlist, Y);
+        free(Xb);
+        for (int t = 0; t < T; t++) {
+            const float *y = Y + (size_t)t * (size_t)nlist;
+            uint32_t best = 0;
+            float bs = y[0];
+            for (int c = 1; c < nlist; c++) {
+                if (y[c] > bs) bs = y[c], best = (uint32_t)c;
+            }
+            lab[i + (size_t)t] = best;
+        }
+    }
+}
+
+/* The centroids as tiles (NULL without AMX) and, for L2, −|c|²/2. */
+static AmxMat *cent_tiles(const Ivf *ix, const float *cnorm, float **bias) {
+    *bias = NULL;
+    if (!amx_ready() || getenv("MINIDB_IVF_NO_AMX")) return NULL;
+    AmxMat *C = amx_pack(ix->cent, ix->nlist, (int)ix->dims);
+    if (C && ix->l2) {
+        *bias = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+        for (int c = 0; c < ix->nlist; c++) (*bias)[c] = -0.5f * cnorm[c];
+    }
+    return C;
+}
+
 static void cent_norms(const Ivf *ix, float *cnorm) {
     for (int c = 0; c < ix->nlist; c++) {
         const float *p = ix->cent + (size_t)c * ix->dims;
@@ -221,14 +261,51 @@ typedef struct AssignJob {
     const Table *t;
     int col;
     const float *cnorm, *gnorm;
+    const AmxMat *C;      /* centroids as tiles (AMX), else NULL */
+    const float *bias;
     IvfEntry *ent;
     const uint32_t *todo; /* entry indices to place */
     size_t lo, hi;
     double *dist;         /* per todo item: distance to its centroid */
 } AssignJob;
 
+/* AMX: blocks of AMX_ROWS entries, their vectors gathered first. */
+static void assign_block_amx(AssignJob *j) {
+    uint32_t dims = j->ix->dims;
+    float *xs = xmalloc(sizeof(float) * AMX_ROWS * dims + 1);
+    float *Y = xmalloc(sizeof(float) * AMX_ROWS * (size_t)j->ix->nlist + 1);
+    size_t at[AMX_ROWS];
+    uint32_t lab[AMX_ROWS];
+    for (size_t i = j->lo; i < j->hi;) {
+        int g = 0;
+        for (; i < j->hi && g < AMX_ROWS; i++) {
+            IvfEntry *e = &j->ent[j->todo[i]];
+            if (!row_vec(e->row, j->col, dims, j->ix->l2, xs + (size_t)g * dims)) {
+                e->list = UINT32_MAX;
+                continue;
+            }
+            at[g++] = i;
+        }
+        nearest_amx(j->C, j->bias, xs, (size_t)g, dims, j->ix->nlist, lab, Y);
+        for (int k = 0; k < g; k++) {
+            const float *x = xs + (size_t)k * dims, *c = j->ix->cent + (size_t)lab[k] * dims;
+            IvfEntry *e = &j->ent[j->todo[at[k]]];
+            e->list = lab[k];
+            double d2 = (double)dotf(x, x, dims) + j->cnorm[lab[k]] - 2.0 * dotf(x, c, dims);
+            j->dist[at[k]] = sqrt(d2 > 0 ? d2 : 0);
+            e->r = (float)j->dist[at[k]];
+        }
+    }
+    free(Y);
+    free(xs);
+}
+
 static void *assign_run(void *arg) {
     AssignJob *j = arg;
+    if (j->C) {
+        assign_block_amx(j);
+        return NULL;
+    }
     float *x = xmalloc(sizeof(float) * (j->ix->dims + 1));
     for (size_t i = j->lo; i < j->hi; i++) {
         IvfEntry *e = &j->ent[j->todo[i]];
@@ -264,6 +341,8 @@ static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_
         gnorm[g] = dotf(p, p, ix->dims);
     }
     double *dist = xmalloc(sizeof(double) * (n + 1));
+    float *bias;
+    AmxMat *C = cent_tiles(ix, cnorm, &bias);
     int nt = ncpu();
     if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
     if (nt < 1) nt = 1;
@@ -271,7 +350,7 @@ static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_
     pthread_t tid[8];
     bool started[8] = {false};
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, ix->ent, todo, n * (size_t)k / (size_t)nt,
+        jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, C, bias, ix->ent, todo, n * (size_t)k / (size_t)nt,
                               n * (size_t)(k + 1) / (size_t)nt, dist};
     }
     for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, assign_run, &jobs[k]) == 0;
@@ -285,6 +364,8 @@ static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_
         if (e->list != UINT32_MAX && dist[i] > ix->lists[e->list].radius) ix->lists[e->list].radius = dist[i];
     }
     free(dist);
+    amx_free(C);
+    free(bias);
     free(gnorm);
     free(cnorm);
 }
@@ -443,14 +524,24 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     size_t *cnt = xmalloc(sizeof(size_t) * (size_t)(nlist + 1));
     float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     float *gnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
+    bool tiles = amx_ready() && !getenv("MINIDB_IVF_NO_AMX");
+    float *Y = tiles ? xmalloc(sizeof(float) * AMX_ROWS * (size_t)nlist + 1) : NULL;
     for (int round = 0; round < 5; round++) {
         cent_norms(ix, cnorm);
-        build_coarse(ix); /* (the same quick placement as for rows) */
-        for (int g = 0; g < ix->ncoarse; g++) {
-            const float *p = ix->coarse + (size_t)g * dims;
-            gnorm[g] = dotf(p, p, dims);
+        if (tiles) { /* every centroid at once on tiles */
+            float *bias;
+            AmxMat *C = cent_tiles(ix, cnorm, &bias);
+            nearest_amx(C, bias, sample, got, dims, nlist, lab, Y);
+            amx_free(C);
+            free(bias);
+        } else {
+            build_coarse(ix); /* (the same quick placement as for rows) */
+            for (int g = 0; g < ix->ncoarse; g++) {
+                const float *p = ix->coarse + (size_t)g * dims;
+                gnorm[g] = dotf(p, p, dims);
+            }
+            for (size_t i = 0; i < got; i++) lab[i] = nearest_fast(ix, sample + i * dims, cnorm, gnorm);
         }
-        for (size_t i = 0; i < got; i++) lab[i] = nearest_fast(ix, sample + i * dims, cnorm, gnorm);
         memset(acc, 0, sizeof(double) * (size_t)nlist * dims);
         memset(cnt, 0, sizeof(size_t) * (size_t)nlist);
         for (size_t i = 0; i < got; i++) {
@@ -477,13 +568,14 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
             }
         }
     }
+    free(Y);
     free(gnorm);
     free(cnorm);
     free(cnt);
     free(acc);
     free(lab);
     free(sample);
-    build_coarse(ix);
+    if (!tiles) build_coarse(ix); /* (tiles place rows against every centroid) */
     ix->cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     cent_norms(ix, ix->cnorm);
     ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
