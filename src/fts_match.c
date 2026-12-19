@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "fts_query.h"
+#include "strbuf.h"
 #include "util.h"
 
 /* One column's tokens: token i is buf + off[i], len[i] bytes. */
@@ -305,7 +306,17 @@ typedef struct HitCtx {
     int only;
     const double *w; /* weight per column */
     double *freq;    /* per phrase */
+    /* highlight: instances in column inst_col as (offset << 16 | phrase),
+     * sorted later; NULL = not wanted */
+    int inst_col;
+    PosList *inst;
 } HitCtx;
+
+/* One instance of a phrase: phrase i starts at token s of column c. */
+static void hit(const HitCtx *h, int i, int c, size_t s) {
+    if (h->freq) h->freq[i] += h->w[c];
+    if (h->inst && c == h->inst_col) pos_push(h->inst, (int64_t)s << 16 | i);
+}
 
 /* Adds the hits of a matching phrase node (phrases first..). */
 static void node_hits(const FqNode *n, const HitCtx *h, int first) {
@@ -316,7 +327,7 @@ static void node_hits(const FqNode *n, const HitCtx *h, int first) {
             const ColToks *ct = &h->cols[c];
             size_t last = n->caret ? (ct->n ? 1 : 0) : ct->n;
             for (size_t s = 0; s < last; s++) {
-                if (phrase_at(&n->phrases[0], ct, s)) h->freq[first] += h->w[c];
+                if (phrase_at(&n->phrases[0], ct, s)) hit(h, first, c, s);
             }
         }
         return;
@@ -335,7 +346,7 @@ static void node_hits(const FqNode *n, const HitCtx *h, int first) {
     }
     if (all) near_trim(n, in, out);
     for (int i = 0; i < np; i++) {
-        for (size_t j = 0; j < out[i].n; j++) h->freq[first + i] += h->w[out[i].p[j] >> 32];
+        for (size_t j = 0; j < out[i].n; j++) hit(h, first + i, (int)(out[i].p[j] >> 32), (size_t)(out[i].p[j] & 0xffffffff));
         free(in[i].p);
         free(out[i].p);
     }
@@ -391,7 +402,7 @@ static void node_partial(const FqNode *n, const HitCtx *h, int first) {
         for (int c = 0; c < f->ncols; c++) {
             if (colset ? !col_allowed(n, f, h->only, c) : f->unindexed[c]) continue;
             for (size_t s = 0; s < h->cols[c].n; s++) {
-                if (phrase_at(&n->phrases[i], &h->cols[c], s)) h->freq[first + i] += h->w[c];
+                if (phrase_at(&n->phrases[i], &h->cols[c], s)) hit(h, first + i, c, s);
             }
         }
     }
@@ -436,12 +447,129 @@ static double weight_value(Value v) {
     return value_as_real(v);
 }
 
+/* highlight(): SQLite's fts5CInstIter (overlapping instances of the
+ * column merge into one range) and fts5HighlightCb. */
+typedef struct HlCtx {
+    const char *in;
+    size_t nin;
+    Value open, close;
+    StrBuf out;
+    long ipos, off;
+    bool is_open;
+    const int64_t *inst; /* offset << 16 | phrase, sorted */
+    size_t ninst, k;
+    const int *psize;    /* tokens per phrase */
+    long start, end;     /* current range, -1 = none */
+} HlCtx;
+
+static void hl_next(HlCtx *p) {
+    p->start = p->end = -1;
+    for (; p->k < p->ninst; p->k++) {
+        long io = (long)(p->inst[p->k] >> 16);
+        long iend = io - 1 + p->psize[p->inst[p->k] & 0xffff];
+        if (p->start < 0) {
+            p->start = io;
+            p->end = iend;
+        } else if (io <= p->end) {
+            if (iend > p->end) p->end = iend;
+        } else {
+            break;
+        }
+    }
+}
+
+static void hl_put(HlCtx *p, Value v) {
+    if (v.type != VT_NULL) sb_append(&p->out, v.u.s, v.n);
+}
+
+static int hl_token(void *ctx, const char *tok, size_t len, size_t s, size_t e) {
+    (void)tok;
+    (void)len;
+    HlCtx *p = ctx;
+    long ipos = p->ipos++, start = (long)s, end = (long)e;
+    if (p->is_open && (ipos <= p->start || p->start < 0) && start > p->off) {
+        hl_put(p, p->close);
+        p->is_open = false;
+    }
+    if (ipos == p->start && !p->is_open) {
+        sb_append(&p->out, p->in + p->off, (size_t)(start - p->off));
+        hl_put(p, p->open);
+        p->off = start;
+        p->is_open = true;
+    }
+    if (ipos == p->end) {
+        if (!p->is_open) {
+            hl_put(p, p->open);
+            p->is_open = true;
+        }
+        sb_append(&p->out, p->in + p->off, (size_t)(end - p->off));
+        p->off = end;
+        hl_next(p);
+    }
+    return 0;
+}
+
+static int cmp_i64(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static bool highlight_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out) {
+    const Value *row = ctx->row + e->col;
+    Value a[3];
+    for (int i = 0; i < 3; i++) {
+        if (!eval_expr(ctx, e->args[i + 1], &a[i])) return false;
+        if (i && a[i].type != VT_NULL && a[i].type != VT_TEXT) a[i] = value_to_text(ctx->arena, a[i]);
+    }
+    int64_t icol = value_as_int(a[0]);
+    const FtsTable *ft = e->fts_table->fts;
+    int ncols = ft->ncols;
+    if (icol < 0 || icol >= ncols) {
+        *out = v_text("", 0);
+        return true;
+    }
+    Value v = row[icol];
+    if (v.type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(ctx->arena, v);
+    PosList inst = {0};
+    int *psize = NULL;
+    if (fc && fc->q) {
+        const FtsTable *f = fc->t->fts;
+        ColToks *cols = tokenize_row(ctx, fc, row);
+        HitCtx h = {cols, f, fc->only_col, NULL, NULL, (int)icol, &inst};
+        int next = 0;
+        tree_hits(fc->q, node_match(fc->q, cols, f, fc->only_col), &h, &next);
+        int np = count_phrases(fc->q), k = 0;
+        struct FqRef *refs = xcalloc((size_t)np + 1, sizeof *refs);
+        psize = xcalloc((size_t)np + 1, sizeof(int));
+        list_phrases(fc->q, refs, &k);
+        for (int j = 0; j < np; j++) psize[j] = refs[j].node->phrases[refs[j].i].nterms;
+        free(refs);
+        if (inst.n) qsort(inst.p, inst.n, sizeof(int64_t), cmp_i64);
+    }
+    HlCtx p = {.in = v.u.s, .nin = v.n, .open = a[1], .close = a[2], .inst = inst.p, .ninst = inst.n, .psize = psize};
+    sb_init(&p.out);
+    hl_next(&p);
+    fts_tokenize(ft->tok, v.u.s, v.n, &p, hl_token);
+    if (p.is_open) hl_put(&p, p.close);
+    sb_append(&p.out, p.in + p.off, p.nin - (size_t)p.off);
+    *out = value_copy(ctx->arena, v_text(p.out.buf ? p.out.buf : "", (uint32_t)p.out.len));
+    sb_free(&p.out);
+    free(inst.p);
+    free(psize);
+    return true;
+}
+
 bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
     const char *fname = e->fts_fn == FTS_FN_RANK ? "rank" : e->name;
     if (!ctx->row || !e->fts_slot) {
         return db_error(ctx->err, "syntax_error", e->off, "unable to use function %s in the requested context", fname);
     }
     FtsMatchCache *fc = *e->fts_slot;
+    if (e->fts_fn == FTS_FN_HIGHLIGHT) return highlight_eval(ctx, e, fc, out);
     if (!fc || !fc->q) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
         *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
         return true;
@@ -459,7 +587,7 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
     ColToks *cols = tokenize_row(ctx, fc, ctx->row + e->col);
     double D = (double)fc->ntok;
     for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
-    HitCtx h = {cols, f, fc->only_col, w, fc->freq};
+    HitCtx h = {cols, f, fc->only_col, w, fc->freq, -1, NULL};
     int next = 0;
     tree_hits(fc->q, node_match(fc->q, cols, f, fc->only_col), &h, &next);
     /* fts5Bm25Function, the same operations in the same order */

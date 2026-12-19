@@ -29,7 +29,7 @@ typedef enum {
 } ExprKind;
 
 /* EX_FTS_AUX functions */
-enum { FTS_FN_BM25 = 1, FTS_FN_RANK };
+enum { FTS_FN_BM25 = 1, FTS_FN_RANK, FTS_FN_HIGHLIGHT };
 
 typedef enum {
     OP_NONE = 0,
@@ -81,9 +81,11 @@ struct Expr {
     int win_slot;
     /* EX_FTS_AUX: FTS_FN_*; fts_slot = the source's MATCH (Source.match,
      * set when that MATCH binds; NULL there = no MATCH); col = where the
-     * source's columns start in the row; args[1..] = bm25 weights */
+     * source's columns start in the row; args[1..] = bm25 weights or
+     * highlight's column, open and close texts */
     int fts_fn;
     struct FtsMatchCache **fts_slot;
+    const struct Table *fts_table;
     /* EX_MATCH: points at fts_store once bound (fts_match.c) */
     struct FtsMatchCache *fts;
     struct FtsMatchCache {

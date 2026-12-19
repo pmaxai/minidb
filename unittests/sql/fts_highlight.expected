@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "highlight(h, 0, '<b>', '</b>')"], "rows": [[1, "The quick brown <b>fox</b>, the lazy dog."], [3, "<b>fox</b>-<b>fox</b> <b>fox</b>"]]}
+{"ok": true, "columns": ["highlight(h, 0, '[', ']')"], "rows": [["The [quick brown] fox, [the] [lazy] dog."]]}
+{"ok": true, "columns": ["highlight(h, 1, '*', '*')"], "rows": [["*Été* à Paris: *été* chaud"], ["*42*"], ["*3*.5"]]}
+{"ok": true, "columns": ["highlight(h, 2, '[', ']')", "highlight(h, 5, '[', ']')", "highlight(h, -1, '[', ']')"], "rows": [["fox fox", "", ""], [null, "", ""]]}
+{"ok": true, "columns": ["highlight(h, 0, '[', ']')"], "rows": [["The quick brown fox, the lazy dog."], [null], ["fox-fox fox"]]}
+{"ok": true, "columns": ["highlight(h, 0, NULL, 7)"], "rows": [["The quick brown fox7, the lazy dog7."], ["fox7-fox7 fox7"]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function highlight()", "line": 9, "column": 8, "hint": "highlight(t, column_number, open_text, close_text) takes 4 arguments"}}
+{"ok": true, "columns": ["highlight(h, '0', '(', ')')"], "rows": [["(The) quick brown fox, (the) lazy dog."]]}

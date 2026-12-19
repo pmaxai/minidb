@@ -1,0 +1,10 @@
+create virtual table h using fts5(a, b, c unindexed);
+insert into h values ('The quick brown fox, the lazy dog.', 'Été à Paris: été chaud', 'fox fox'), (NULL, 42, 'x'), ('fox-fox fox', 3.5, NULL);
+select rowid, highlight(h, 0, '<b>', '</b>') from h where h match 'fox' order by rowid;
+select highlight(h, 0, '[', ']') from h where h match '"quick brown" OR NEAR(the lazy, 2)';
+select highlight(h, 1, '*', '*') from h where h match 'ete OR 42 OR 3';
+select highlight(h, 2, '[', ']'), highlight(h, 5, '[', ']'), highlight(h, -1, '[', ']') from h where h match 'fox';
+select highlight(h, 0, '[', ']') from h;
+select highlight(h, 0, NULL, 7) from h where h match 'fox OR dog';
+select highlight(h, 0, '[') from h where h match 'fox';
+select highlight(h, '0', '(', ')') from h where a match 'the*';

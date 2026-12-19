@@ -5,8 +5,8 @@ filters, AND/OR/NOT, brackets, some broken queries).
 
 usage: tools/fts_matchdiff.py [--bin ./minidb] [--rows 60] [--queries 400]
        [--seed 1] [--tokenize 'unicode61'] [--bm25]
---bm25 also compares bm25(t), bm25(t, w1, w2) with random weights and
-rank per row (and uses `x MATCH q` for some queries); scores must agree
+--bm25 also compares bm25(t), bm25(t, w1, w2) with random weights,
+rank and highlight() of both columns per row (and uses `x MATCH q` for some queries); scores must agree
 to 1e-12 relative, and the number of bit-equal scores is printed.
 Prints mismatches and a summary; exit 1 if any differ."""
 import argparse
@@ -92,8 +92,8 @@ def main():
             continue
         w = [rng.choice(["1", "0.5", "2.25", "3", "0", "-1", "NULL", "'2x'"]) for _ in range(2)]
         lhs = "x" if rng.random() < 0.2 else "t"
-        selects.append("SELECT rowid, bm25(t), bm25(t, %s, %s), rank FROM t WHERE %s MATCH ? ORDER BY rowid"
-                       % (w[0], w[1], lhs))
+        selects.append("SELECT rowid, bm25(t), bm25(t, %s, %s), rank, highlight(t, 0, '[', ']'), "
+                       "highlight(t, 1, '<b>', NULL) FROM t WHERE %s MATCH ? ORDER BY rowid" % (w[0], w[1], lhs))
     create = "CREATE VIRTUAL TABLE t USING fts5(x, y, tokenize = '%s')" % a.tokenize.replace("'", "''")
     db = sqlite3.connect(":memory:")
     db.execute(create)
@@ -126,6 +126,10 @@ def main():
             if gr[0] != wr[0]:
                 return False
             for gv, wv in zip(gr[1:], wr[1:]):
+                if isinstance(gv, str) or isinstance(wv, str):
+                    if gv != wv:
+                        return False
+                    continue
                 scores += 1
                 if gv == wv:
                     exact += 1
