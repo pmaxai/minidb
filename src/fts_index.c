@@ -383,9 +383,34 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     }
     if (t->len == 0) return (FtsCand){NULL, 0, true};
     size_t lo, hi = prefix_range(ix, t, &lo);
-    FtsCand r = none();
-    for (size_t i = lo; i < hi; i++) r = unite(r, (FtsCand){ix->sorted[i]->pos, ix->sorted[i]->n, false}, a);
-    return r;
+    if (hi - lo <= 1) return hi > lo ? (FtsCand){ix->sorted[lo]->pos, ix->sorted[lo]->n, false} : none();
+    size_t w = hi - lo, total = 0;
+    for (size_t i = lo; i < hi; i++) total += ix->sorted[i]->n;
+    if (total * 16 >= ix->nrows) {
+        /* many rows: a bitmap of the table's rows, read back in order */
+        size_t nw = (ix->nrows + 63) / 64, k = 0;
+        uint64_t *bm = arena_alloc(a, sizeof *bm * (nw + 1));
+        for (size_t i = lo; i < hi; i++) {
+            const Posting *p = ix->sorted[i];
+            for (uint32_t e = 0; e < p->n; e++) bm[p->pos[e] >> 6] |= 1ull << (p->pos[e] & 63);
+        }
+        uint32_t *o = arena_alloc_raw(a, sizeof *o * (total + 1));
+        for (size_t x = 0; x < nw; x++) {
+            for (uint64_t v = bm[x]; v; v &= v - 1) o[k++] = (uint32_t)(x * 64 + (size_t)__builtin_ctzll(v));
+        }
+        return (FtsCand){o, k, false};
+    }
+    /* else the words' rows merged pairwise, level by level: each row is
+     * copied log(words) times instead of once per word after it */
+    FtsCand *l = arena_alloc_raw(a, sizeof *l * w);
+    for (size_t i = 0; i < w; i++) l[i] = (FtsCand){ix->sorted[lo + i]->pos, ix->sorted[lo + i]->n, false};
+    while (w > 1) {
+        size_t o = 0;
+        for (size_t i = 0; i + 1 < w; i += 2) l[o++] = unite(l[i], l[i + 1], a);
+        if (w % 2) l[o++] = l[w - 1];
+        w = o;
+    }
+    return l[0];
 }
 
 FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
