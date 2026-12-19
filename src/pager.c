@@ -27,6 +27,14 @@ struct Pager {
     VEC(PageNo) allocated; /* allocated by the running commit */
     uint8_t *used;         /* while loading: page marks */
     bool keep;             /* pager_keep_pages: committed pages are not freed */
+    /* page ownership (pager_set_owner): who allocated each page in this
+     * session and when; pages of the opened image have owner 0 */
+    uint32_t *owner;
+    uint64_t *birth;
+    size_t ocap;
+    uint64_t seq;
+    uint32_t cur_owner;
+    uint64_t since;
 };
 
 static uint64_t fnv1a(const uint8_t *p, size_t n) {
@@ -159,6 +167,8 @@ void pager_close(Pager *p) {
     vec_free(&p->freed);
     vec_free(&p->allocated);
     free(p->used);
+    free(p->owner);
+    free(p->birth);
     free(p);
 }
 
@@ -188,6 +198,20 @@ void pager_sweep_abort(Pager *p) {
 
 void pager_keep_pages(Pager *p, bool keep) { p->keep = keep; }
 
+void pager_set_owner(Pager *p, uint32_t owner, uint64_t since) {
+    p->cur_owner = owner;
+    p->since = since;
+}
+
+uint64_t pager_seq(const Pager *p) { return p->seq; }
+
+/* While pages are kept: only a page the current owner allocated after
+ * since may be freed (no other branch can refer to it). */
+static bool may_free(const Pager *p, PageNo n) {
+    if (!p->keep) return true;
+    return n < p->ocap && p->owner[n] != 0 && p->owner[n] == p->cur_owner && p->birth[n] > p->since;
+}
+
 void pager_load_done(Pager *p) {
     if (!p->used) return;
     p->free_now.len = 0;
@@ -200,6 +224,17 @@ void pager_load_done(Pager *p) {
 
 PageNo pager_alloc(Pager *p) {
     PageNo n = p->free_now.len ? p->free_now.items[--p->free_now.len] : p->next_count++;
+    if (n >= p->ocap) {
+        size_t cap = p->ocap ? p->ocap : 1024;
+        while (cap <= n) cap *= 2;
+        p->owner = xrealloc(p->owner, cap * sizeof *p->owner);
+        p->birth = xrealloc(p->birth, cap * sizeof *p->birth);
+        memset(p->owner + p->ocap, 0, (cap - p->ocap) * sizeof *p->owner);
+        memset(p->birth + p->ocap, 0, (cap - p->ocap) * sizeof *p->birth);
+        p->ocap = cap;
+    }
+    p->owner[n] = p->cur_owner;
+    p->birth[n] = ++p->seq;
     vec_push(&p->allocated, n);
     return n;
 }
@@ -214,7 +249,7 @@ void pager_free(Pager *p, PageNo n) {
             return;
         }
     }
-    if (!p->keep) vec_push(&p->freed, n);
+    if (may_free(p, n)) vec_push(&p->freed, n);
 }
 
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {

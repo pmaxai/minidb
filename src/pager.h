@@ -40,9 +40,16 @@ void pager_load_done(Pager *p);
 void pager_sweep_begin(Pager *p);
 void pager_sweep_abort(Pager *p); /* keeps the free pages as they were */
 /* While keep is set (several branches share pages), pager_free ignores
- * pages of the committed image: they leak until the next sweep. Pages
- * allocated by the running commit are still freed. */
+ * pages of the committed image (except as pager_set_owner allows): they
+ * leak until the next sweep. Pages allocated by the running commit are
+ * still freed. */
 void pager_keep_pages(Pager *p, bool keep);
+/* Pages allocated from now on belong to owner (a branch id, not 0). While
+ * pages are kept, pager_free still frees a page that owner allocated
+ * after sequence number since (the branch's last fork): no other branch
+ * can refer to it. */
+void pager_set_owner(Pager *p, uint32_t owner, uint64_t since);
+uint64_t pager_seq(const Pager *p); /* allocations so far in this session */
 
 /* A page number for a new page of the running commit. */
 PageNo pager_alloc(Pager *p);

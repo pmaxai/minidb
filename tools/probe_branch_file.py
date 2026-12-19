@@ -50,14 +50,14 @@ def case(rng):
         elif r < 0.29:
             stmts.append("DROP TABLE %s;" % t)
         elif r < 0.50:
-            vals = ",".join("(%d,'%s',%s)" % (rng.randint(1, 40), rng.choice("xyzw") * rng.randint(1, 300),
+            vals = ",".join("(%d,'%s',%s)" % (rng.randint(1, 120), rng.choice("xyzw") * rng.randint(1, 900),
                                               rng.choice(["NULL", str(rng.randint(-5, 5)), "1.5"]))
                             for _ in range(rng.randint(1, 30)))
             stmts.append("INSERT OR REPLACE INTO %s VALUES %s;" % (t, vals))
         elif r < 0.58:
             stmts.append("UPDATE %s SET c = coalesce(c, 0) + 1 WHERE a %% %d = 0;" % (t, rng.randint(1, 5)))
         elif r < 0.64:
-            stmts.append("DELETE FROM %s WHERE a > %d;" % (t, rng.randint(1, 40)))
+            stmts.append("DELETE FROM %s WHERE a > %d;" % (t, rng.randint(1, 120)))
         elif r < 0.68 and not intxn:
             stmts.append("BEGIN;")
             intxn = True

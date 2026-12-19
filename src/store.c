@@ -512,6 +512,9 @@ static void enc_fts(StrBuf *sb, const TabPlan *tp, size_t k) {
 bool store_commit(Db *db, DbError *err) {
     if (!db->pager || !db->dirty) return true;
     Pager *p = db->pager;
+    const Branch *cb = db->branches.items[db->cur_branch];
+    pager_set_owner(p, cb->id, cb->fork_seq);
+    bool many = db->branches.len > 1;
     size_t n = db->catalog.tables.len, k = 0, it = 0;
     TabPlan *tp = xcalloc(n + 1, sizeof(TabPlan));
     const HmEntry *he;
@@ -526,13 +529,13 @@ bool store_commit(Db *db, DbError *err) {
     PageNo cat = 0, root = 0;
     if (ok) {
         /* trees no current table uses any more (dropped or rebuilt); with
-         * several branches pages may be shared: nothing is freed (sweep) */
-        bool keep = db->branches.len > 1;
-        for (size_t i = 0; i < db->snaps.len && ok && !keep; i++) {
+         * several branches the pager frees only pages of this branch
+         * written since its last fork (others may be shared) */
+        for (size_t i = 0; i < db->snaps.len && ok; i++) {
             PageNo old = db->snaps.items[i]->root;
-            if (!in_plans(tp, k, old)) ok = bt_free(p, old);
+            if (!in_plans(tp, k, old) && !(many && root_in_other_branch(db, old))) ok = bt_free(p, old);
         }
-        if (ok && db->cat_root && !keep) ok = bt_free(p, db->cat_root);
+        if (ok && db->cat_root) ok = bt_free(p, db->cat_root);
         StrBuf sb;
         sb_init(&sb);
         enc_u32(&sb, CATALOG_FORMAT);

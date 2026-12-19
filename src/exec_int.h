@@ -45,6 +45,7 @@ struct Db {
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;
     size_t cur_branch;
+    uint32_t branch_ids; /* last Branch.id given */
 };
 
 /* ---- txn.c ---- */
@@ -70,6 +71,9 @@ typedef struct Branch {
     Catalog cat;
     HashMap vindexes;
     uint32_t cat_root; /* committed catalog tree (current branch: Db.cat_root) */
+    uint32_t id;       /* page owner id (pager_set_owner), unique per Db */
+    uint64_t fork_seq; /* pager_seq when a branch was last made from it
+                          (or it was made): older pages may be shared */
 } Branch;
 void branch_init(Db *db);      /* creates main (current) */
 /* An empty branch (loading a file); -1 if the name is taken. */

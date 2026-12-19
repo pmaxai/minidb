@@ -15,6 +15,7 @@
  * write it as a commit of its own. A new branch reuses the source's
  * committed catalog tree and row trees: nothing else is written. */
 #include "exec_int.h"
+#include "pager.h"
 #include "store.h"
 #include "strbuf.h"
 
@@ -33,6 +34,7 @@ static Branch *branch_new(const char *name, const char *parent) {
 
 void branch_init(Db *db) {
     vec_push(&db->branches, branch_new("main", NULL));
+    db->branches.items[0]->id = ++db->branch_ids;
     db->cur_branch = 0;
 }
 
@@ -66,6 +68,7 @@ static long branch_find(const Db *db, const char *name);
 long branch_add(Db *db, const char *name, const char *parent) {
     if (branch_find(db, name) >= 0) return -1;
     vec_push(&db->branches, branch_new(name, parent));
+    db->branches.items[db->branches.len - 1]->id = ++db->branch_ids;
     return (long)db->branches.len - 1;
 }
 
@@ -155,9 +158,15 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
     hm_free(&b->vindexes);
     vindex_map_copy(&b->vindexes, vindexes);
     b->cat_root = from == db->cur_branch ? db->cat_root : db->branches.items[from]->cat_root;
+    b->id = ++db->branch_ids;
+    /* pages of the source written before now are shared from here on */
+    b->fork_seq = db->pager ? pager_seq(db->pager) : 0;
+    uint64_t old_fork = db->branches.items[from]->fork_seq;
+    db->branches.items[from]->fork_seq = b->fork_seq;
     vec_push(&db->branches, b);
     if (!store_write_branches(db, err)) {
         db->branches.len--;
+        db->branches.items[from]->fork_seq = old_fork;
         branch_free(b);
         return false;
     }
