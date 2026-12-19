@@ -268,6 +268,36 @@ static FqNode *new_node(QP *p, FqKind k) {
     return n;
 }
 
+static FqNode *join2(QP *p, FqKind k, FqNode *l, FqNode *r) {
+    FqNode *b = new_node(p, k);
+    b->l = l;
+    b->r = r;
+    return b;
+}
+
+/* Up to this many operands of one operator nest to the left as written
+ * ((a OR b) OR c); longer chains are built as balanced trees, so the
+ * matching code, which recurses over the tree, stays shallow (a query of
+ * 50000 ORs overflowed the stack). */
+#define CHAIN_FLAT 64
+
+static FqNode *chain_and_or(QP *p, FqKind k, FqNode **items, size_t n) {
+    if (n <= CHAIN_FLAT) {
+        FqNode *t = items[0];
+        for (size_t i = 1; i < n; i++) t = join2(p, k, t, items[i]);
+        return t;
+    }
+    return join2(p, k, chain_and_or(p, k, items, n / 2), chain_and_or(p, k, items + n / 2, n - n / 2));
+}
+
+/* items[0] op items[1] op …, left-associative. AND and OR are
+ * associative; a NOT b NOT c NOT … is a NOT (b OR c OR …). Phrases keep
+ * their order from left to right either way. */
+static FqNode *chain(QP *p, FqKind k, FqNode **items, size_t n) {
+    if (k != FQ_NOT || n <= CHAIN_FLAT) return chain_and_or(p, k, items, n);
+    return join2(p, FQ_NOT, items[0], chain_and_or(p, FQ_OR, items + 1, n - 1));
+}
+
 /* [^] phrase | NEAR ( phrase+ [, N] ) */
 static FqNode *parse_near(QP *p) {
     FqNode *n = new_node(p, FQ_PHRASE);
@@ -378,13 +408,7 @@ static FqNode *parse_prim(QP *p) {
             if (list.len && is_empty(list.items[list.len - 1])) list.len--;
             vec_push(&list, r);
         }
-        n = list.items[0];
-        for (size_t i = 1; i < list.len; i++) {
-            FqNode *and = new_node(p, FQ_AND);
-            and->l = n;
-            and->r = list.items[i];
-            n = and;
-        }
+        n = chain(p, FQ_AND, list.items, list.len);
         vec_free(&list);
     }
     p->depth--;
@@ -395,15 +419,20 @@ static FqNode *parse_bin(QP *p, int level) {
     static const QKind ops[] = {QT_OR, QT_AND, QT_NOT};
     static const FqKind kinds[] = {FQ_OR, FQ_AND, FQ_NOT};
     FqNode *n = level == 2 ? parse_prim(p) : parse_bin(p, level + 1);
-    while (n && peek(p, 0) == ops[level]) {
+    if (!n || peek(p, 0) != ops[level]) return n;
+    VEC(FqNode *) list = {0};
+    vec_push(&list, n);
+    while (peek(p, 0) == ops[level]) {
         p->pos++;
         FqNode *r = level == 2 ? parse_prim(p) : parse_bin(p, level + 1);
-        if (!r) return NULL;
-        FqNode *b = new_node(p, kinds[level]);
-        b->l = n;
-        b->r = r;
-        n = b;
+        if (!r) {
+            vec_free(&list);
+            return NULL;
+        }
+        vec_push(&list, r);
     }
+    n = chain(p, kinds[level], list.items, list.len);
+    vec_free(&list);
     return n;
 }
 

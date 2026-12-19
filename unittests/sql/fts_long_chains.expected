@@ -1,0 +1,6 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "highlight(d, 0, '[', ']')", "round(bm25(d), 4)"], "rows": [[3, "zz", -0.0598], [1, "[a] b c", -0.0377]]}
+{"ok": true, "columns": ["rowid", "highlight(d, 0, '[', ']')", "round(bm25(d), 4)"], "rows": [[3, "zz", -0.0239], [1, "[a] b c", -0.0151]]}
+{"ok": true, "columns": ["rowid", "highlight(d, 0, '[', ']')", "round(bm25(d), 4)"], "rows": [[3, "zz", 0.0], [1, "[a] b c", 0.0]]}
+{"ok": true, "columns": ["rowid", "highlight(d, 0, '[', ']')", "round(bm25(d), 4)"], "rows": [[2, "aa [bb]", -0.6108]]}
