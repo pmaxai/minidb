@@ -222,6 +222,7 @@ typedef struct ColumnDef {
     const char *default_sql; /* DEFAULT expression source text, NULL = none */
     const char *gen_sql;     /* GENERATED ALWAYS AS (expr): expr text, NULL = none */
     uint32_t gen_off;
+    uint32_t gen_expr_off;   /* where gen_sql starts in the statement */
     bool gen_stored;         /* STORED (VIRTUAL columns are stored too) */
 } ColumnDef;
 
@@ -242,6 +243,7 @@ typedef struct CreateTable {
     KeyDef *keys;
     int nkeys;
     const char **checks;   /* CHECK expression source texts */
+    uint32_t *check_offs;  /* where each starts in the statement */
     int nchecks;
     /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
      * arguments as raw source texts (split at top-level commas), and the

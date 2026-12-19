@@ -77,6 +77,33 @@ void db_close(Db *db) {
     embed_shutdown();
 }
 
+static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err);
+
+/* SQLite checks CHECK and generated-column expressions when the table is
+ * created (unknown columns and functions; DEFAULTs only when used): parse
+ * and bind each against the new table, errors at their place in the
+ * statement. */
+static bool expr_text_ok(Db *db, const SourceList *sl, const char *text, uint32_t at, DbError *err) {
+    Expr *e = parse_expression(&db->stmt_arena, text, strlen(text), err);
+    if (e && bind_expr(e, sl, err) && agg_check_where(e, err)) return true;
+    err->off += at;
+    return false;
+}
+
+static bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
+    SourceList sl;
+    Source src;
+    if (!single_source(db, t->name, c->name_off, &sl, &src, err)) return false;
+    for (int i = 0; i < c->nchecks; i++) {
+        if (!expr_text_ok(db, &sl, c->checks[i], c->check_offs[i], err)) return false;
+    }
+    for (int i = 0; i < c->ncols; i++) {
+        const ColumnDef *cd = &c->cols[i];
+        if (cd->gen_sql && !expr_text_ok(db, &sl, cd->gen_sql, cd->gen_expr_off, err)) return false;
+    }
+    return true;
+}
+
 static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
     if (catalog_find(&db->catalog, c->name)) {
         if (c->if_not_exists) {
@@ -105,7 +132,7 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
         return true;
     }
     for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
-    if (!table_set_constraints(t, c, err)) {
+    if (!table_set_constraints(t, c, err) || !create_exprs_ok(db, t, c, err)) {
         catalog_drop(&db->catalog, c->name);
         return false;
     }

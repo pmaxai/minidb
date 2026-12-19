@@ -9,3 +9,11 @@
 {"ok": true, "columns": ["a"], "rows": []}
 {"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: b >= 0", "line": 12, "column": 1, "hint": "table t, constraint CHECK (b >= 0); values: b = -1"}}
 {"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: lo < hi", "line": 13, "column": 1, "hint": "table t, constraint CHECK (lo < hi); values: lo = 3, hi = 2"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuchfn", "line": 14, "column": 45, "hint": "no function with a similar name exists; check the name"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuchfn", "line": 15, "column": 31, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuchcol", "line": 17, "column": 46, "hint": "columns of w4: a, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuchcol", "line": 19, "column": 22, "hint": "columns of w5: a, b"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function count()", "line": 20, "column": 31, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["t"], ["w3"], ["w7"]]}
