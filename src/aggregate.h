@@ -32,6 +32,9 @@ typedef struct AggState {
 
 /* Aggregate kind of a call, or AGG_NONE for scalar functions. */
 AggKind aggregate_kind(const Expr *call);
+/* Argument counts as SQLite (count 0–1 or *, group_concat 1–2,
+ * string_agg 2, others 1; DISTINCT exactly 1); false + err otherwise. */
+bool agg_check_args(const Expr *call, AggKind kind, DbError *err);
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out);
 void agg_free(AggState *st);

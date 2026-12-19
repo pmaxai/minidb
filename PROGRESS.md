@@ -38,6 +38,8 @@ beginning of a run.
   3.44+) for sum/total/avg/group_concat (count/min/max ignore it);
   DISTINCT keeps the first row of a value in input order, then sorts (as
   SQLite); `string_agg(x, sep)`; scalar/window calls refuse ORDER BY.
+  Aggregate argument counts checked at bind as SQLite (`sum(a, b)`,
+  `count(a, b)`, DISTINCT with 2 args were accepted); aggregate_args.sql.
   tools/probe_aggorder.py: 1700 random queries equal to sqlite3;
   unittests/sql/aggregate_order.sql.
 - UNION/INTERSECT/EXCEPT rows in ascending order of all columns, as
@@ -77,8 +79,8 @@ beginning of a run.
 00. Which of two equal values (1 vs 1.0) a UNION keeps is not always
    SQLite's (minidb keeps the first). FROM-subquery columns of a compound
    have no affinity here (newer SQLite combines the arms' affinities).
-   Aggregate argument counts are checked per row, so `string_agg(a)` over
-   no rows is no error here (SQLite: error at prepare).
+   Aggregate argument counts are now checked at bind (sum(a, b) used to
+   ignore b; sum() over no rows gave NULL).
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
    "Branches" (branch tree under the meta root; no eager page frees
    while 2+ branches exist, sweep at open and DROP BRANCH; load a branch

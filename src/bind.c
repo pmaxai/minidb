@@ -321,8 +321,10 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (e->kind == EX_FUNC && !e->win && (same_name(e->name, "bm25") || same_name(e->name, "highlight"))) {
         return bind_fts_func(e, sc, err);
     }
-    bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
+    AggKind akind = e->kind == EX_FUNC ? aggregate_kind(e) : AGG_NONE;
+    bool scalar_func = e->kind == EX_FUNC && akind == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
+    if (akind != AGG_NONE && !agg_check_args(e, akind, err)) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;
     }

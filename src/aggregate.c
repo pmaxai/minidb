@@ -23,6 +23,33 @@ AggKind aggregate_kind(const Expr *e) {
     return AGG_NONE;
 }
 
+bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
+    int lo = 1, hi = 1;
+    const char *takes = "1 argument";
+    if (kind == AGG_COUNT || kind == AGG_COUNT_STAR) {
+        lo = 0;
+        takes = "one argument or *";
+    } else if (kind == AGG_GROUP_CONCAT && name_is(e, "string_agg")) {
+        lo = hi = 2;
+        takes = "2 arguments: the value and the separator";
+    } else if (kind == AGG_GROUP_CONCAT) {
+        hi = 2;
+        takes = "1 or 2 arguments: the value and an optional separator";
+    }
+    bool star_ok = kind == AGG_COUNT_STAR;
+    if (e->nargs < lo || e->nargs > hi || (e->star_arg && !star_ok)) {
+        db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
+        db_error_hint(err, "%s() takes %s", e->name, takes);
+        return false;
+    }
+    if (e->distinct && e->nargs != 1) {
+        db_error(err, "wrong_argument_count", e->off, "DISTINCT aggregates must have exactly one argument");
+        db_error_hint(err, "%s(DISTINCT x) takes one argument; drop DISTINCT to pass a separator", e->name);
+        return false;
+    }
+    return true;
+}
+
 /* Same bytes for values DISTINCT treats as equal (1 and 1.0). */
 static void value_key(StrBuf *sb, Value v) {
     sb_clear(sb);
@@ -72,13 +99,7 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
         st->count++;
         return true;
     }
-    bool string_agg = kind == AGG_GROUP_CONCAT && name_is(call, "string_agg");
-    if (call->nargs < 1 || (string_agg && call->nargs != 2)) {
-        db_error(ctx->err, "wrong_argument_count", call->off, "wrong number of arguments to function %s()",
-                 call->name);
-        if (string_agg) db_error_hint(ctx->err, "string_agg() takes 2 arguments: the value and the separator");
-        return false;
-    }
+    if (call->nargs < 1 && !agg_check_args(call, kind, ctx->err)) return false; /* bind checked the rest */
     Value v;
     if (!eval_expr(ctx, call->args[0], &v)) return false;
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
