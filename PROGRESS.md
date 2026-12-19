@@ -3,7 +3,7 @@ Updated: 2026-12-19 16:05 UTC
 
 ## Session
 Focus: explore (area vector_index) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
-Experiment in progress: none (exp/vector_index-ivf merged 17:00: ivf is the default)
+Experiment in progress: exp/vector_scan-sq8 (int8 copies of a vector column with exact error bounds, scanned instead of the f32 vectors, exact re-rank), started 2026-12-19 17:05 UTC
 Last run: finished
 
 ## Status
