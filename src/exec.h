@@ -6,6 +6,7 @@
 #ifndef MINIDB_EXEC_H
 #define MINIDB_EXEC_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -15,6 +16,9 @@ typedef struct Db Db;
 
 Db *db_open(const char *path, char *errbuf, size_t errlen);
 void db_close(Db *db);
+/* --branch NAME: makes NAME the current branch; false with a message in
+ * errbuf if there is no such branch. */
+bool db_use_branch(Db *db, const char *name, char *errbuf, size_t errlen);
 /* --describe: one JSON line describing the database (branch, models,
  * tables with rows, columns, indexes incl. vector index metric/method). */
 void db_describe(Db *db, FILE *f);

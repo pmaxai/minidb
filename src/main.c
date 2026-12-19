@@ -37,13 +37,17 @@ int main(int argc, char **argv) {
             return usage();
         }
     }
-    (void)branch;
     if (describe && !path) return usage();
 
     char errbuf[256] = "";
     Db *db = db_open(path, errbuf, sizeof errbuf);
     if (!db) {
         fprintf(stderr, "minidb: cannot open %s: %s\n", path ? path : ":memory:", errbuf);
+        return 1;
+    }
+    if (branch && !db_use_branch(db, branch, errbuf, sizeof errbuf)) {
+        fprintf(stderr, "minidb: --branch %s: %s\n", branch, errbuf);
+        db_close(db);
         return 1;
     }
     if (describe) {

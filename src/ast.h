@@ -293,7 +293,19 @@ typedef enum {
     ST_INSERT,
     ST_UPDATE,
     ST_DELETE,
+    ST_CREATE_BRANCH,
+    ST_USE_BRANCH,
+    ST_DROP_BRANCH,
 } StmtKind;
+
+/* CREATE BRANCH name [FROM other] / USE BRANCH name / DROP BRANCH [IF EXISTS] name */
+typedef struct BranchStmt {
+    const char *name;
+    uint32_t name_off;
+    const char *from;      /* NULL = the current branch */
+    uint32_t from_off;
+    bool if_exists;
+} BranchStmt;
 
 typedef struct Stmt {
     StmtKind kind;
@@ -308,6 +320,7 @@ typedef struct Stmt {
     VecIndexDef *vindex;
     IndexDef *index;
     DropIndex *drop_index;
+    BranchStmt *branch;
     Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */
     int nctes;
 } Stmt;

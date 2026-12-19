@@ -915,6 +915,16 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->select = parse_query(&p);
         if (!st->select) return NULL;
     } else if (accept_kw(&p, "CREATE")) {
+        if (accept_kw(&p, "BRANCH")) {
+            st->kind = ST_CREATE_BRANCH;
+            st->branch = arena_alloc(a, sizeof(BranchStmt));
+            if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
+            if (accept_kw(&p, "FROM") &&
+                !parse_name(&p, &st->branch->from, &st->branch->from_off, "a branch name")) {
+                return NULL;
+            }
+            goto done;
+        }
         if (accept_kw(&p, "VECTOR")) {
             if (!accept_kw(&p, "INDEX")) return syntax_error(&p, "INDEX");
             st->kind = ST_CREATE_VECTOR_INDEX;
@@ -949,7 +959,22 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_ALTER_TABLE;
         st->alter = parse_alter(&p);
         if (!st->alter) return NULL;
+    } else if (accept_kw(&p, "USE")) {
+        if (!accept_kw(&p, "BRANCH")) return syntax_error(&p, "BRANCH");
+        st->kind = ST_USE_BRANCH;
+        st->branch = arena_alloc(a, sizeof(BranchStmt));
+        if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
     } else if (accept_kw(&p, "DROP")) {
+        if (accept_kw(&p, "BRANCH")) {
+            st->kind = ST_DROP_BRANCH;
+            st->branch = arena_alloc(a, sizeof(BranchStmt));
+            if (accept_kw(&p, "IF")) {
+                if (!accept_kw(&p, "EXISTS")) return syntax_error(&p, "EXISTS");
+                st->branch->if_exists = true;
+            }
+            if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
+            goto done;
+        }
         if (accept_kw(&p, "INDEX")) {
             st->kind = ST_DROP_INDEX;
             st->drop_index = arena_alloc(a, sizeof(DropIndex));

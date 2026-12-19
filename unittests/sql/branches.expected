@@ -1,0 +1,41 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "parent"], "rows": [["main", null], ["dev", "main"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, "X"], [2, "y"], [3, "z"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, "x"], [2, "y"]]}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: only_dev", "line": 13, "column": 15, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "branch_exists", "message": "branch dev already exists", "line": 15, "column": 15, "hint": "choose another name; branches: main, dev, exp"}}
+{"ok": false, "error": {"code": "no_such_branch", "message": "no such branch: dve", "line": 16, "column": 12, "hint": "did you mean 'dev'? branches: main, dev, exp"}}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot drop branch main: it is the main branch", "line": 17, "column": 13, "hint": "main cannot be dropped; drop another branch"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot change branches within a transaction", "line": 19, "column": 1, "hint": "COMMIT or ROLLBACK the open transaction before USE BRANCH"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[1], [2]]}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot drop branch intx: it is the current branch", "line": 25, "column": 13, "hint": "USE BRANCH main (or another branch) first, then DROP BRANCH intx"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, "X"], [2, "y"], [3, "z"]]}
+{"ok": true, "columns": ["name"], "rows": [["only_dev"], ["t"], ["vi"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "parent"], "rows": [["main", null], ["exp", "dev"], ["intx", "main"]]}
+{"ok": false, "error": {"code": "no_such_branch", "message": "no such branch: nope", "line": 31, "column": 13, "hint": "branches: main, exp, intx"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot drop branch exp: it is the current branch", "line": 33, "column": 13, "hint": "USE BRANCH main (or another branch) first, then DROP BRANCH exp"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "sql"], "rows": [["vi", "CREATE VECTOR INDEX vi ON t (v) METRIC cosine USING flat"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["vi"]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}

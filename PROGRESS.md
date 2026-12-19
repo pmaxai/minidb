@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 00:17 UTC
+Updated: 2026-12-19 00:56 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -10,7 +10,8 @@ Last run: finished
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
 numpy references; stage 8: window functions only; stage 9: codes,
-positions, hints, minidb_schema, --describe; stage 10 not started.)
+positions, hints, minidb_schema, --describe; stage 10: branches of
+in-memory databases only, not yet stored in files.)
 Benchmarks (quick, 2026-12-19 00:12 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
 vec_exact 0.047 s (5 q) | vec_index_query 0.270 s (30 q, recall 1.0,
@@ -22,9 +23,18 @@ pk_lookup 0.015 s | index_lookup 0.032 s | range 0.029 s | join3 0.014 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (next: Next 0, stage 10 branches).
+none (next: Next 0, branches in database files).
 
 ## Done (latest 10, newest first)
+- Stage 10 (in memory): CREATE BRANCH name [FROM other], USE BRANCH,
+  DROP BRANCH [IF EXISTS], minidb_branches (name, parent), --branch,
+  --describe branch/branches. branch.c: the current branch lives in
+  db->catalog/vindexes, others in Branch structs; a new branch =
+  table_clone per table (rows shared via Row.refs). Copies the committed
+  state (BEGIN snapshot inside a transaction); USE in a transaction and
+  DROP of main/current → transaction_error (code is a guess: SPEC lists
+  none for DROP). On a database file CREATE BRANCH fails (internal_error) until
+  branches are stored. unittests/sql/branches.sql.
 - Stage 9: every error has a hint (db_error_default_hint: generic hint
   per code when the code path gave none; misuse_of_aggregate hints);
   DROP INDEX of an unknown name suggests the closest index and lists
@@ -58,16 +68,15 @@ none (next: Next 0, stage 10 branches).
 - Speed step: fast AVX2 GELU (erf by Abramowitz–Stegun 7.1.26 with a
   polynomial exp; max |diff| 1.2e-7 vs erff); 100 texts 3.24 → 2.80 s
   (medians of 3); old one kept as MINIDB_EMBED=bert_f32_erff.
-- embed batch: before the generated-column loop of INSERT/UPDATE, the
-  embed() calls (constant model) of all rows are tokenized and run one
-  text per thread (bert_embed_many; cons_embed_prefetch → embed_prefetch,
-  cache cleared at statement end). quick embed_docs_minilm medians 7.15
-  → 6.60 s. unittests/sql/embed_batch.sql.
 
 ## Next (at most 10)
-0. Stage 10 branches (not started): CREATE BRANCH [FROM], USE BRANCH,
-   DROP BRANCH, minidb_branches, --branch; COW via per-branch catalog
-   roots in the pager; minidb_schema/--describe show the branch.
+0. Stage 10 branches in files: a branch tree (name, parent, catalog
+   root) that the meta page points to; store_open loads the --branch
+   branch (others lazily on USE), commit writes the current branch's
+   catalog root; free pages = unreachable from every branch root;
+   Table.root/Snap per branch (table_clone keeps root, so pages are
+   shared). Then remove the internal_error in branch_create. Test: 100
+   branches of 50 MB grow the file < 5 MB; kill -9 on a branch.
 1. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25/rank, highlight;
    planner recognising indexed searches in CTEs; WINDOW w AS (…), ntile,
    other window functions and frames are not supported.

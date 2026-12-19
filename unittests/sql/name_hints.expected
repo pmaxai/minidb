@@ -1,10 +1,10 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nmae", "line": 5, "column": 8, "hint": "did you mean 'name'? columns of users: id, name"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: user", "line": 6, "column": 15, "hint": "did you mean 'users'? tables: users, orders, minidb_methods, minidb_models, minidb_schema"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: user", "line": 6, "column": 15, "hint": "did you mean 'users'? tables: users, orders, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "no_such_function", "message": "no such function: uper", "line": 7, "column": 8, "hint": "did you mean upper()?"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nme", "line": 8, "column": 8, "hint": "did you mean 'name'? columns available here: id, name, user_id"}}
 {"ok": false, "error": {"code": "no_such_function", "message": "no such function: cont", "line": 9, "column": 8, "hint": "did you mean count()?"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "table users has no column named nam", "line": 10, "column": 20, "hint": "did you mean 'name'? columns of users: id, name"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nme", "line": 11, "column": 18, "hint": "did you mean 'name'? columns of users: id, name"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: recnt", "line": 12, "column": 41, "hint": "did you mean 'recent'? tables: users, orders, recent, minidb_methods, minidb_models, minidb_schema"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: recnt", "line": 12, "column": 41, "hint": "did you mean 'recent'? tables: users, orders, recent, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}

@@ -15,6 +15,7 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     catalog_init(&db->catalog);
     hm_init(&db->vindexes, true);
     arena_init(&db->stmt_arena, 64 * 1024);
+    branch_init(db);
     if (path && !store_open(db, errbuf, errlen)) {
         db_close(db);
         return NULL;
@@ -30,6 +31,7 @@ void db_close(Db *db) {
     vec_free(&db->temps);
     vec_free(&db->ctes);
     catalog_free(&db->catalog);
+    branch_free_all(db);
     arena_free(&db->stmt_arena);
     free(db->path);
     free(db);
@@ -472,11 +474,17 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_CREATE_INDEX: ok = exec_create_index(db, st->index, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;
+        case ST_CREATE_BRANCH:
+        case ST_USE_BRANCH:
+        case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
-        if (ok && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK) db->dirty = true;
+        bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH;
+        if (ok && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
+            db->dirty = true;
+        }
         if (ok && !db->in_txn && !store_commit(db, &err)) ok = false;
     }
     if (err.set) {

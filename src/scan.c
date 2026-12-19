@@ -162,6 +162,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         t = models_table();
         vec_push(&db->temps, t);
     }
+    if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_branches", 15) == 0) {
+        t = branches_table(db);
+        vec_push(&db->temps, t);
+    }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_schema", 13) == 0) {
         t = schema_table(db);
         vec_push(&db->temps, t);
@@ -183,6 +187,7 @@ void table_list_hint(Db *db, DbError *err, const char *want) {
     name_hint_add(&h, "minidb_methods");
     name_hint_add(&h, "minidb_models");
     name_hint_add(&h, "minidb_schema");
+    name_hint_add(&h, "minidb_branches");
     name_hint_set(&h, err, "tables");
 }
 

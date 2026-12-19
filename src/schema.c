@@ -198,7 +198,14 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
 void db_describe(Db *db, FILE *f) {
     StrBuf sb;
     sb_init(&sb);
-    sb_puts(&sb, "{\"branch\": \"main\", \"branches\": [\"main\"], \"models\": [");
+    sb_puts(&sb, "{\"branch\": ");
+    json_str(&sb, branch_current(db));
+    sb_puts(&sb, ", \"branches\": [");
+    for (size_t i = 0; i < db->branches.len; i++) {
+        if (i) sb_puts(&sb, ", ");
+        json_str(&sb, db->branches.items[i]->name);
+    }
+    sb_puts(&sb, "], \"models\": [");
     ModelList *ml = models_scan();
     for (size_t i = 0; i < ml->n; i++) {
         if (i) sb_puts(&sb, ", ");

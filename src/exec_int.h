@@ -38,6 +38,10 @@ struct Db {
     uint32_t cat_root;            /* committed catalog tree */
     VEC(struct Snap *) snaps;     /* committed row trees and their rows */
     bool dirty;                   /* changes since the last commit */
+    /* branches (branch.c): branches.items[0] is main; the current one's
+     * tables and vector indexes are catalog and vindexes above */
+    VEC(struct Branch *) branches;
+    size_t cur_branch;
 };
 
 /* ---- txn.c ---- */
@@ -51,6 +55,25 @@ Table *table_for_write(Db *db, Table *t);
 /* DROP TABLE: frees t, or keeps it for ROLLBACK. */
 void txn_drop_table(Db *db, Table *t);
 void txn_end(Db *db, bool commit);
+
+/* ---- branch.c ---- */
+/* A branch other than the current one keeps its tables (Table.rows shared
+ * with other branches through Row.refs; rows are immutable) and vector
+ * indexes here, owned by the Branch. The current branch's live in
+ * Db.catalog / Db.vindexes, and its tables/vindexes fields are empty. */
+typedef struct Branch {
+    char *name;
+    char *parent;     /* NULL for main */
+    Catalog cat;
+    HashMap vindexes;
+} Branch;
+void branch_init(Db *db);      /* creates main (current) */
+void branch_free_all(Db *db);  /* frees every branch but the current one's tables */
+bool exec_branch(Db *db, const Stmt *st, Output *out, DbError *err);
+/* USE BRANCH name (also --branch). false with err set if unknown. */
+bool branch_use(Db *db, const char *name, uint32_t off, DbError *err);
+const char *branch_current(const Db *db);
+Table *branches_table(Db *db); /* minidb_branches (name, parent) */
 
 /* ---- constraint.c ---- */
 /* Constraint expressions of one table, parsed and bound for one statement
@@ -271,6 +294,8 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
 const char *vindex_on_column(Db *db, const char *table, int col);
 void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
+void vindex_map_copy(HashMap *dst, const HashMap *src);
+void vindex_map_free(HashMap *m);
 /* minidb_schema / --describe: the vector indexes (of table, or all if
  * NULL); fills at most max entries, returns how many there are. Strings
  * belong to the indexes (valid until the next DDL statement). */

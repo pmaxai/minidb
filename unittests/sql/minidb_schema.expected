@@ -13,4 +13,4 @@
 {"ok": true, "columns": ["type", "name"], "rows": [["table", "users"], ["index", "odd name"], ["index", "users_v"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["type", "name"], "rows": [["table", "a"], ["table", "users"], ["index", "odd name"], ["index", "users_v"]]}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: minidb_schem", "line": 18, "column": 15, "hint": "did you mean 'minidb_schema'? tables: users, a, minidb_methods, minidb_models, minidb_schema"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: minidb_schem", "line": 18, "column": 15, "hint": "did you mean 'minidb_schema'? tables: users, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
