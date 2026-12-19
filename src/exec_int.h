@@ -242,6 +242,7 @@ typedef struct Scan {
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
+    int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     bool started, done;
 } Scan;
 
@@ -270,6 +271,9 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
  * level's round (its keys read the earlier levels' current rows); next
  * row of the round, NULL at its end. */
 void access_plan_join(Scan *sc, const Expr *where);
+/* Before access_plan_join: a two-table inner join may loop the second
+ * table outside (Scan.ord), as SQLite's planner would. */
+void access_plan_order(Scan *sc, const Expr *where);
 /* One table, not narrowed: visit the rows in the order of the index on
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);

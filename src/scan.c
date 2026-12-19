@@ -394,29 +394,51 @@ static const Row *level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
+/* The ON of every item, once all levels are filled (a reordered inner
+ * join: ONs are plain conditions then). */
+static int ons_pass(Scan *sc) {
+    for (int j = 1; j < sc->sl->n; j++) {
+        Expr *on = sc->items[j].on;
+        if (!on) continue;
+        Value w;
+        if (!eval_expr(sc->ctx, on, &w)) return -1;
+        if (value_truth(w) != 1) return 0;
+    }
+    return 1;
+}
+
 static bool scan_next_join(Scan *sc, bool *ok) {
     const SourceList *sl = sc->sl;
     int n = sl->n;
-    int k;
+    int L; /* loop level; its source is k */
     if (!sc->started) {
         sc->started = true;
         const Db *db = sc->ctx->db;
         if (db && db->plan) access_plan_note(sc);
-        k = 0;
-        level_start(sc, 0);
+        L = 0;
+        level_start(sc, sc->ord ? sc->ord[0] : 0);
     } else {
-        k = n - 1;
+        L = n - 1;
     }
     for (;;) {
+        int k = sc->ord ? sc->ord[L] : L;
         const Row *r = level_next(sc, k);
         bool produced = false;
-        if (r && k == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
+        if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             fill(sc, k, r);
-            Expr *on = sc->items[k].on;
-            if (on) {
+            if (sc->ord) {
+                if (L == n - 1) {
+                    int pass = ons_pass(sc);
+                    if (pass < 0) {
+                        *ok = false;
+                        return false;
+                    }
+                    if (!pass) continue;
+                }
+            } else if (sc->items[k].on) {
                 Value w;
-                if (!eval_expr(sc->ctx, on, &w)) {
+                if (!eval_expr(sc->ctx, sc->items[k].on, &w)) {
                     *ok = false;
                     return false;
                 }
@@ -424,19 +446,19 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             sc->matched[k] = true;
             produced = true;
-        } else if (sc->items[k].join == JOIN_LEFT && !sc->matched[k]) {
+        } else if (sc->items[k].join == JOIN_LEFT && !sc->matched[k] && !sc->ord) {
             sc->matched[k] = true;
             fill(sc, k, NULL);
             produced = true;
         }
         if (produced) {
-            if (k == n - 1) return true;
-            k++;
-            level_start(sc, k);
+            if (L == n - 1) return true;
+            L++;
+            level_start(sc, sc->ord ? sc->ord[L] : L);
             continue;
         }
-        if (k == 0) return false;
-        k--;
+        if (L == 0) return false;
+        L--;
     }
 }
 
@@ -842,6 +864,7 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->done) return;
     if (sc->sl->n > 1) {
+        access_plan_order(sc, where);
         access_plan_join(sc, where);
         access_plan_semi(sc, where);
     }

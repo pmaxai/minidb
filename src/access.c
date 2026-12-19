@@ -53,11 +53,27 @@ static int level_col(const SourceList *sl, int k, const Expr *e) {
     return e->col - s->base;
 }
 
+/* Loop level of each source while a join is planned (NULL: FROM order;
+ * see access_plan_order). Planning runs on one thread. */
+static const int *plan_lvl;
+
+/* The source a wide-row column belongs to (its rowid slot included). */
+static int src_of_col(const SourceList *sl, int col) {
+    for (int s = 0; s < sl->n; s++) {
+        if (col >= sl->src[s].base && col <= sl->src[s].base + sl->src[s].t->ncols) return s;
+    }
+    return -1;
+}
+
 /* A key for level k: fixed while the level runs: a constant, an outer
  * query's column, a column of an earlier level, or an expression of
  * those (b.k = a.k + 1) without subqueries, aggregates or windows. */
 static bool key_ok(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
+    if (e->kind == EX_COLUMN && plan_lvl && e->depth == 0) {
+        int s = src_of_col(sl, e->col);
+        return s >= 0 && plan_lvl[s] < plan_lvl[k];
+    }
     if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH ||
         e->kind == EX_FTS_AUX || e->kind == EX_STAR)
@@ -162,22 +178,141 @@ static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *be
         return;
     }
     LevelPath p;
-    if ((eq_term(sl, k, w, &p) || (k == 0 && range_term(sl, w, &p))) && p.kind > best->kind) *best = p;
+    bool first = plan_lvl ? plan_lvl[k] == 0 : k == 0;
+    if (eq_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
+    else if (first && k == 0 && range_term(sl, w, &p) && p.kind > best->kind) *best = p;
 }
 
 void access_plan_join(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     LevelPath *paths = arena_alloc(sc->ctx->arena, sizeof(LevelPath) * (size_t)sl->n);
     bool any = false;
+    plan_lvl = sc->lvl;
     for (int k = 0; k < sl->n; k++) {
         LevelPath *p = &paths[k];
         p->kind = LP_SCAN;
         if (sl->src[k].t->rows.len < 16) continue; /* a scan is as fast */
-        if (k > 0) find_terms(sl, k, sc->items[k].on, p);
-        if (sc->items[k].join != JOIN_LEFT) find_terms(sl, k, where, p);
+        if (sc->lvl) { /* reordered inner join: every ON is a WHERE term */
+            for (int j = 1; j < sl->n; j++) find_terms(sl, k, sc->items[j].on, p);
+        } else if (k > 0) {
+            find_terms(sl, k, sc->items[k].on, p);
+        }
+        if (sc->items[k].join != JOIN_LEFT || sc->lvl) find_terms(sl, k, where, p);
         any = any || p->kind != LP_SCAN;
     }
+    plan_lvl = NULL;
     sc->paths = any ? paths : NULL;
+}
+
+/* ---- loop order of a two-table inner join ----
+ * SQLite's planner (no statistics: every table ~2^20 rows) puts inside
+ * the table the other can look up best; a local WHERE term on a table
+ * makes it a cheaper outer loop. Scored the same way, so that rows come
+ * out in SQLite's order when nothing else orders them. */
+enum { EST_N = 1 << 20, EST_LOG = 20 };
+
+/* How well level k (inner) can be looked up through w's `col = key`
+ * terms with the other table outer: 3 rowid, 2 unique key, 1 index. */
+static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
+    if (!w) return 0;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        int a = lookup_quality(sl, k, w->a), b = lookup_quality(sl, k, w->b);
+        return a > b ? a : b;
+    }
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return 0;
+    const Table *t = sl->src[k].t;
+    for (int side = 0; side < 2; side++) {
+        const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
+        int col = level_col(sl, k, c);
+        if (col < 0 || !key_ok(sl, k, key)) continue;
+        if (col == t->ncols || col == t->ipk) return 3;
+        for (size_t i = 0; i < t->keys.len; i++) {
+            if (t->keys.items[i].cols[0] == col) return t->keys.items[i].n == 1 ? 2 : 1;
+        }
+        for (size_t i = 0; i < t->indexes.len; i++) {
+            if (t->indexes.items[i].cols[0] == col) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Only columns of source k and constants. */
+static bool local_to(const SourceList *sl, int k, const Expr *e) {
+    if (!e || e->konst) return true;
+    if (e->kind == EX_COLUMN) return e->depth == 0 && src_of_col(sl, e->col) == k;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
+    if (!local_to(sl, k, e->a) || !local_to(sl, k, e->b) || !local_to(sl, k, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!local_to(sl, k, e->args[i])) return false;
+    }
+    return true;
+}
+
+/* Estimated rows of source k as the outer loop: its local WHERE terms. */
+static double outer_rows(const SourceList *sl, int k, const Expr *w) {
+    if (!w) return EST_N;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        double a = outer_rows(sl, k, w->a), b = outer_rows(sl, k, w->b);
+        return a < b ? a : b;
+    }
+    if (!local_to(sl, k, w) || w->konst) return EST_N;
+    if (w->kind == EX_BINARY && w->op == OP_EQ) {
+        int q = 0;
+        const int lvl0[2] = {0, 0};
+        const int *saved = plan_lvl;
+        plan_lvl = lvl0; /* constants only */
+        q = lookup_quality(sl, k, w);
+        plan_lvl = saved;
+        if (q >= 2) return 1;
+        if (q == 1) return 10;
+    }
+    return EST_N / 4.0;
+}
+
+static double plan_cost(const SourceList *sl, int outer, int inner, const Expr *on, const Expr *where) {
+    int lvl[2];
+    lvl[outer] = 0;
+    lvl[inner] = 1;
+    const int *saved = plan_lvl;
+    plan_lvl = lvl;
+    int q = lookup_quality(sl, inner, on);
+    int qw = lookup_quality(sl, inner, where);
+    plan_lvl = saved;
+    if (qw > q) q = qw;
+    double rows = outer_rows(sl, outer, where);
+    double per = q >= 2 ? EST_LOG : q == 1 ? EST_LOG + 10 : EST_LOG;
+    return rows * (1 + per) + (q == 0 ? (double)EST_N * EST_LOG : 0);
+}
+
+/* WHERE (its AND chain) compares a column of source k with = <> < <= > >=:
+ * a row of NULLs for k fails it, so a LEFT JOIN of k is an inner join
+ * (SQLite reduces it the same way, and may then reorder it). */
+static bool null_rejecting(const SourceList *sl, int k, const Expr *w) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return null_rejecting(sl, k, w->a) || null_rejecting(sl, k, w->b);
+    if (w->kind != EX_BINARY) return false;
+    OpKind op = w->op;
+    if (op != OP_EQ && op != OP_NE && op != OP_LT && op != OP_LE && op != OP_GT && op != OP_GE) return false;
+    return level_col(sl, k, w->a) >= 0 || level_col(sl, k, w->b) >= 0;
+}
+
+void access_plan_order(Scan *sc, const Expr *where) {
+    const SourceList *sl = sc->sl;
+    sc->lvl = NULL;
+    if (sl->n != 2) return;
+    const FromItem *it = &sc->items[1];
+    bool inner = it->join == JOIN_INNER || (it->join == JOIN_CROSS && it->comma) ||
+                 (it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
+    if (!inner || it->natural) return;
+    const Expr *on = sc->items[1].on;
+    if (plan_cost(sl, 1, 0, on, where) < plan_cost(sl, 0, 1, on, where)) {
+        int *lvl = arena_alloc(sc->ctx->arena, sizeof(int) * 2);
+        int *ord = arena_alloc(sc->ctx->arena, sizeof(int) * 2);
+        lvl[0] = 1, lvl[1] = 0;
+        ord[0] = 1, ord[1] = 0;
+        sc->lvl = lvl;
+        sc->ord = ord;
+    }
 }
 
 /* Evaluates e; false (and no error reported) if it fails. */
@@ -370,6 +505,7 @@ static bool semi_terms(Scan *sc, const Expr *w, SemiParts *parts) {
 void access_plan_semi(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     sc->semi = NULL;
+    if (sc->ord) return; /* level 0 is not the first table */
     if (sl->n < 2 || sl->src[0].t->rows.len < 256) return;
     if (!where) return;
     size_t others = 0;
@@ -389,7 +525,8 @@ void access_plan_semi(Scan *sc, const Expr *where) {
 
 void access_plan_note(Scan *sc) {
     const SourceList *sl = sc->sl;
-    for (int k = 0; k < sl->n; k++) {
+    for (int level = 0; level < sl->n; level++) {
+        int k = sc->ord ? sc->ord[level] : level;
         const Source *src = &sl->src[k];
         const LevelPath *p = sc->paths ? &sc->paths[k] : NULL;
         const char *outer = sc->items[k].join == JOIN_LEFT ? "LEFT-JOIN " : "";

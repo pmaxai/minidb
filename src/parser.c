@@ -112,6 +112,7 @@ static bool parse_from(Parser *p, Select *s) {
             it.natural = accept_kw(p, "NATURAL");
             if (!it.natural && accept_op(p, ",")) {
                 it.join = JOIN_CROSS;
+                it.comma = true;
             } else if (accept_kw(p, "LEFT")) {
                 accept_kw(p, "OUTER");
                 if (!accept_kw(p, "JOIN")) {

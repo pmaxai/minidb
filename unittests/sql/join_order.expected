@@ -1,0 +1,9 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["cy", 5.0], ["ann", 7.0]]}
+{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["cy", 5.0], ["ann", 7.0]]}
+{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0]]}
+{"ok": true, "columns": ["name", "group_concat(o.amount)"], "rows": [["ann", "20.0,7.0"], ["bob", "10.0,30.0"], ["cy", "5.0"]]}
+{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["ann", 7.0]]}

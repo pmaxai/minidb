@@ -165,6 +165,7 @@ typedef struct FromItem {
     Expr **args;
     int nargs;
     JoinKind join;         /* first item: JOIN_INNER */
+    bool comma;            /* `, item` (JOIN_CROSS, but reorderable: only CROSS JOIN fixes the order) */
     struct Select *sub;    /* FROM (SELECT …) [AS alias] */
     Expr *on;              /* ON condition or NULL */
     bool natural;          /* NATURAL JOIN: USING every common column */
