@@ -357,6 +357,11 @@ static void layernorm(float *x, int n, const float *w, const float *b, float eps
 static const float *tensor(Bert *m, const SafeTensors *st, const char *name, int64_t count, char *err,
                            size_t errlen, const float **slot) {
     const StTensor *t = st_find(st, name);
+    if (!t) { /* weights saved from a BertModel inside another model */
+        char full[256];
+        snprintf(full, sizeof full, "bert.%s", name);
+        t = st_find(st, full);
+    }
     if (!t || t->count != count) {
         snprintf(err, errlen, "model.safetensors: tensor %s is missing or has the wrong size", name);
         return NULL;
