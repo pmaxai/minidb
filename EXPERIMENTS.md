@@ -375,6 +375,10 @@ Accuracy: stage7 worst cosine 0.99997, average 0.99999 (limits 0.99 and
 Strengths: ~8x faster bulk embedding, 2.5x faster query embedding.
 Weaknesses: only on AMX processors (others run bert_f32), bf16 weights
 take 44 MB more memory for minilm, 5 ms more for the first embed().
+Dropped (2026-12-19 18:30): storing the tile sums straight into the
+(row-padded) outputs, starting from bias tiles, instead of a 4 KB buffer
++ AVX-512 bias add: TILESTORED to rows 1.5–6 KB apart is slow (384×384,
+T = 128: 28 → 49 µs; 1536×384: 133 → 213 µs). Not committed.
 Next: one product for Q, K and V (X converted once), GELU and bf16
 rounding fused into the tile write-back of the first FFN product (its
 f32 output is the largest), int8 tiles (TDPBSSD) as another method.
