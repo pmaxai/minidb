@@ -72,6 +72,8 @@ typedef struct Branch {
     uint32_t cat_root; /* committed catalog tree (current branch: Db.cat_root) */
 } Branch;
 void branch_init(Db *db);      /* creates main (current) */
+/* An empty branch (loading a file); -1 if the name is taken. */
+long branch_add(Db *db, const char *name, const char *parent);
 void branch_free_all(Db *db);  /* frees every branch but the current one's tables */
 bool exec_branch(Db *db, const Stmt *st, Output *out, DbError *err);
 /* USE BRANCH name (also --branch). false with err set if unknown. */

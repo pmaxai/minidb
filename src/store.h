@@ -23,5 +23,11 @@ bool store_commit(Db *db, DbError *err);
 /* Forgets changes since the last commit (ROLLBACK): clears dirty flags. */
 void store_forget(Db *db);
 void store_close(Db *db);
+/* Writes the branch list (after CREATE / DROP BRANCH) as a commit of its
+ * own. No-op without a file. false with err set if writing failed. */
+bool store_write_branches(Db *db, DbError *err);
+/* After DROP BRANCH: frees the pages and snapshots no branch reaches any
+ * more (pages shared by several branches are never freed eagerly). */
+void store_sweep(Db *db);
 
 #endif

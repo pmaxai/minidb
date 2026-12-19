@@ -10,10 +10,12 @@
  * the committed state (the BEGIN snapshot inside a transaction), and
  * ROLLBACK does not undo CREATE or DROP BRANCH.
  *
- * Not done yet: branches of a database file (stored as a branch tree of
- * catalog roots, docs/STORAGE.md); until then CREATE BRANCH on a file
- * fails. */
+ * In a database file the branch list (name, parent, catalog root) is the
+ * root tree (store.c, docs/STORAGE.md "Branches"); CREATE / DROP BRANCH
+ * write it as a commit of its own. A new branch reuses the source's
+ * committed catalog tree and row trees: nothing else is written. */
 #include "exec_int.h"
+#include "store.h"
 #include "strbuf.h"
 
 #include <stdio.h>
@@ -34,15 +36,16 @@ void branch_init(Db *db) {
     db->cur_branch = 0;
 }
 
+static void branch_free(Branch *b) {
+    catalog_free(&b->cat); /* empty for the current branch */
+    vindex_map_free(&b->vindexes);
+    free(b->name);
+    free(b->parent);
+    free(b);
+}
+
 void branch_free_all(Db *db) {
-    for (size_t i = 0; i < db->branches.len; i++) {
-        Branch *b = db->branches.items[i];
-        catalog_free(&b->cat); /* empty for the current branch */
-        vindex_map_free(&b->vindexes);
-        free(b->name);
-        free(b->parent);
-        free(b);
-    }
+    for (size_t i = 0; i < db->branches.len; i++) branch_free(db->branches.items[i]);
     vec_free(&db->branches);
 }
 
@@ -56,6 +59,14 @@ bool db_use_branch(Db *db, const char *name, char *errbuf, size_t errlen) {
 
 const char *branch_current(const Db *db) {
     return db->branches.items[db->cur_branch]->name;
+}
+
+static long branch_find(const Db *db, const char *name);
+
+long branch_add(Db *db, const char *name, const char *parent) {
+    if (branch_find(db, name) >= 0) return -1;
+    vec_push(&db->branches, branch_new(name, parent));
+    return (long)db->branches.len - 1;
 }
 
 static long branch_find(const Db *db, const char *name) {
@@ -131,11 +142,6 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
         if (k < 0) return no_such_branch(db, err, s->from, s->from_off);
         from = (size_t)k;
     }
-    if (db->pager) {
-        db_error(err, "internal_error", s->name_off, "branches are not stored in database files yet");
-        db_error_hint(err, "use branches with an in-memory database (no PATH) for now");
-        return false;
-    }
     const HashMap *tables, *vindexes;
     branch_state(db, from, &tables, &vindexes);
     Branch *b = branch_new(s->name, db->branches.items[from]->name);
@@ -148,7 +154,13 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
     }
     hm_free(&b->vindexes);
     vindex_map_copy(&b->vindexes, vindexes);
+    b->cat_root = from == db->cur_branch ? db->cat_root : db->branches.items[from]->cat_root;
     vec_push(&db->branches, b);
+    if (!store_write_branches(db, err)) {
+        db->branches.len--;
+        branch_free(b);
+        return false;
+    }
     return true;
 }
 
@@ -167,14 +179,19 @@ static bool branch_drop(Db *db, const BranchStmt *s, DbError *err) {
         return false;
     }
     Branch *b = db->branches.items[k];
-    catalog_free(&b->cat);
-    vindex_map_free(&b->vindexes);
-    free(b->name);
-    free(b->parent);
-    free(b);
     for (size_t i = (size_t)k; i + 1 < db->branches.len; i++) db->branches.items[i] = db->branches.items[i + 1];
     db->branches.len--;
     if (db->cur_branch > (size_t)k) db->cur_branch--;
+    if (!store_write_branches(db, err)) {
+        /* still in the file: put it back */
+        vec_push(&db->branches, b);
+        for (size_t i = db->branches.len - 1; i > (size_t)k; i--) db->branches.items[i] = db->branches.items[i - 1];
+        db->branches.items[k] = b;
+        if (db->cur_branch >= (size_t)k) db->cur_branch++;
+        return false;
+    }
+    branch_free(b);
+    store_sweep(db);
     return true;
 }
 

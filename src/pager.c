@@ -26,6 +26,7 @@ struct Pager {
     VEC(PageNo) freed;     /* freed by the running commit */
     VEC(PageNo) allocated; /* allocated by the running commit */
     uint8_t *used;         /* while loading: page marks */
+    bool keep;             /* pager_keep_pages: committed pages are not freed */
 };
 
 static uint64_t fnv1a(const uint8_t *p, size_t n) {
@@ -174,6 +175,19 @@ void pager_mark_used(Pager *p, PageNo n) {
     if (p->used && n < p->page_count) p->used[n] = 1;
 }
 
+void pager_sweep_begin(Pager *p) {
+    free(p->used);
+    p->used = xcalloc(p->page_count + 1, 1);
+    p->used[0] = p->used[1] = 1;
+}
+
+void pager_sweep_abort(Pager *p) {
+    free(p->used);
+    p->used = NULL;
+}
+
+void pager_keep_pages(Pager *p, bool keep) { p->keep = keep; }
+
 void pager_load_done(Pager *p) {
     if (!p->used) return;
     p->free_now.len = 0;
@@ -200,7 +214,7 @@ void pager_free(Pager *p, PageNo n) {
             return;
         }
     }
-    vec_push(&p->freed, n);
+    if (!p->keep) vec_push(&p->freed, n);
 }
 
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {

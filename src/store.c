@@ -124,15 +124,17 @@ static Table *dec_table(Dec *d, Arena *a) {
  * the same pointer are the changes. */
 struct Snap {
     PageNo root;
+    int ncols;   /* row width (rows are shared only with tables this wide) */
     Row **rows;
     size_t n;
     bool used;   /* during commit: a current table still refers to it */
     bool handed; /* during commit: its refs moved to the table's new snapshot */
 };
 
-static void snap_add(Db *db, PageNo root, Row **rows, size_t n) {
+static void snap_add(Db *db, PageNo root, int ncols, Row **rows, size_t n) {
     struct Snap *s = xcalloc(1, sizeof *s);
     s->root = root;
+    s->ncols = ncols;
     s->rows = xmalloc(sizeof(Row *) * (n + 1));
     for (size_t i = 0; i < n; i++) {
         s->rows[i] = rows[i];
@@ -209,6 +211,16 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         if (!t) return false;
         catalog_put(&db->catalog, t);
         if (!t->root) continue;
+        /* a tree another branch already loaded: share its rows */
+        struct Snap *s = snap_find(db, t->root);
+        if (s && s->ncols == t->ncols) {
+            for (size_t r = 0; r < s->n; r++) {
+                s->rows[r]->refs++;
+                vec_push(&t->rows, s->rows[r]);
+            }
+            table_touch(t);
+            continue;
+        }
         Arena rowa;
         arena_init(&rowa, 16 * 1024);
         LoadCtx lc = {t, &rowa, xcalloc((size_t)t->ncols + 1, sizeof(Value))};
@@ -216,7 +228,7 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         free(lc.vals);
         arena_free(&rowa);
         if (!ok) return false;
-        snap_add(db, t->root, t->rows.items, t->rows.len);
+        if (!s) snap_add(db, t->root, t->ncols, t->rows.items, t->rows.len);
     }
     return d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a);
 }
@@ -235,22 +247,45 @@ static void enc_branches(const Db *db, StrBuf *sb, PageNo cat) {
     }
 }
 
-/* d is past ROOT_FORMAT. Sets db->cat_root to main's catalog. */
-static bool dec_branches(Db *db, Dec *d, Arena *a) {
+/* Loads the tables and vector indexes of the catalog tree cat into the
+ * current branch. */
+static bool load_catalog(Db *db, PageNo cat, Arena *a) {
+    if (!cat) return true;
+    StrBuf blob;
+    sb_init(&blob);
+    bool ok = bt_scan(db->pager, cat, true, grab_record, &blob) && load_all(db, &blob, a);
+    sb_free(&blob);
+    return ok;
+}
+
+/* d is past ROOT_FORMAT: loads every branch (main first, into the
+ * current catalog; the others through branch_add + branch_use). */
+static bool load_branches(Db *db, Dec *d, Arena *a) {
     uint32_t n = dec_u32(d);
-    char *name = dec_str(d, a), *parent = dec_str(d, a);
-    PageNo cat = dec_u32(d);
-    if (!d->ok || n != 1 || !name || strcmp(name, "main") != 0 || parent) return false;
-    db->cat_root = cat;
-    return true;
+    if (!d->ok || n == 0 || n > (uint32_t)(d->end - d->p)) return false;
+    for (uint32_t i = 0; i < n; i++) {
+        char *name = dec_str(d, a), *parent = dec_str(d, a);
+        PageNo cat = dec_u32(d);
+        if (!d->ok || !name) return false;
+        if (i == 0) {
+            if (strcmp(name, "main") != 0 || parent) return false;
+        } else {
+            if (!parent || branch_add(db, name, parent) < 0) return false;
+            DbError err = {0};
+            if (!branch_use(db, name, 0, &err)) return false;
+        }
+        db->cat_root = cat;
+        if (!load_catalog(db, cat, a)) return false;
+    }
+    DbError err = {0};
+    return branch_use(db, "main", 0, &err);
 }
 
 bool store_open(Db *db, char *errbuf, size_t errlen) {
     db->pager = pager_open(db->path, errbuf, errlen);
     if (!db->pager) return false;
     PageNo root = pager_root(db->pager);
-    /* files written before branches: the root is main's catalog tree */
-    db->cat_root = root;
+    db->cat_root = 0;
     db->root_tree = 0;
     bool ok = true;
     if (root) {
@@ -262,11 +297,12 @@ bool store_open(Db *db, char *errbuf, size_t errlen) {
         Dec d = {(const uint8_t *)blob.buf, (const uint8_t *)blob.buf + blob.len, true};
         if (ok && dec_u32(&d) == ROOT_FORMAT && d.ok) {
             db->root_tree = root;
-            ok = dec_branches(db, &d, &a);
-            sb_clear(&blob);
-            if (ok && db->cat_root) ok = bt_scan(db->pager, db->cat_root, true, grab_record, &blob);
+            ok = load_branches(db, &d, &a);
+        } else if (ok) {
+            /* written before branches: the root is main's catalog tree */
+            db->cat_root = root;
+            ok = load_all(db, &blob, &a);
         }
-        if (ok && db->cat_root) ok = load_all(db, &blob, &a);
         arena_free(&a);
         sb_free(&blob);
     }
@@ -275,6 +311,7 @@ bool store_open(Db *db, char *errbuf, size_t errlen) {
         return false;
     }
     pager_load_done(db->pager);
+    pager_keep_pages(db->pager, db->branches.len > 1);
     return true;
 }
 
@@ -382,45 +419,82 @@ static bool in_plans(const TabPlan *tp, size_t n, PageNo root) {
     return false;
 }
 
-/* After a durable commit: tables take their new roots, snapshots follow. */
+/* Some table of a branch other than the current one has tree root. */
+static bool root_in_other_branch(Db *db, PageNo root) {
+    for (size_t b = 0; b < db->branches.len; b++) {
+        if (b == db->cur_branch) continue;
+        size_t it = 0;
+        const HmEntry *e;
+        while (hm_next(&db->branches.items[b]->cat.tables, &it, &e))
+            if (((Table *)e->value)->root == root) return true;
+    }
+    return false;
+}
+
+/* After a durable commit: tables take their new roots, snapshots follow.
+ * A snapshot another branch's table still has stays as it is. */
 static void commit_done(Db *db, TabPlan *tp, size_t k, PageNo cat, PageNo root) {
     db->cat_root = cat;
     db->root_tree = root;
+    bool many = db->branches.len > 1;
     for (size_t i = 0; i < db->snaps.len; i++) db->snaps.items[i]->used = db->snaps.items[i]->handed = false;
     VEC(struct Snap *) next = {0};
     for (size_t i = 0; i < k; i++) {
         TabPlan *x = &tp[i];
         if (x->old) x->old->used = true;
-        if (!x->t->dirty) {
+        if (!x->t->dirty || (x->old && x->root == x->old->root)) {
             if (x->old) vec_push(&next, x->old);
+            x->t->dirty = false;
             continue;
         }
-        /* refs move from the old snapshot to the new one: only the rows
-         * that came or went change counts */
-        for (size_t r = 0; r < x->added.len; r++) x->added.items[r]->refs++;
-        for (size_t r = 0; r < x->dropped.len; r++) row_unref(x->dropped.items[r]);
+        bool shared = x->old && many && root_in_other_branch(db, x->old->root);
+        if (shared) {
+            /* the old snapshot keeps its refs; the new one takes its own */
+            for (size_t r = 0; r < x->t->rows.len; r++) x->t->rows.items[r]->refs++;
+            vec_push(&next, x->old);
+        } else {
+            /* refs move from the old snapshot to the new one: only the
+             * rows that came or went change counts */
+            for (size_t r = 0; r < x->added.len; r++) x->added.items[r]->refs++;
+            for (size_t r = 0; r < x->dropped.len; r++) row_unref(x->dropped.items[r]);
+        }
         if (x->root) {
             struct Snap *s = xcalloc(1, sizeof *s);
             s->root = x->root;
+            s->ncols = x->t->ncols;
             s->n = x->t->rows.len;
             s->rows = xmalloc(sizeof(Row *) * (s->n + 1));
             if (s->n) memcpy(s->rows, x->t->rows.items, sizeof(Row *) * s->n);
             vec_push(&next, s);
+        } else if (shared) {
+            /* no new tree: drop the refs taken above */
+            for (size_t r = 0; r < x->t->rows.len; r++) row_unref(x->t->rows.items[r]);
         }
-        if (x->old) x->old->handed = true;
+        if (x->old && !shared) x->old->handed = true;
         x->t->root = x->root;
         x->t->dirty = false;
     }
     for (size_t i = 0; i < db->snaps.len; i++) {
         struct Snap *s = db->snaps.items[i];
         if (s->handed) snap_free(s, false);
-        else if (!s->used) snap_free(s, true); /* table dropped */
+        else if (s->used) continue; /* in next */
+        else if (many && root_in_other_branch(db, s->root)) vec_push(&next, s);
+        else snap_free(s, true); /* table dropped */
     }
     vec_free(&db->snaps);
     db->snaps.items = next.items;
     db->snaps.len = next.len;
     db->snaps.cap = next.cap;
     db->dirty = false;
+}
+
+/* Only the meta refers to the branch list tree: freed even while pages
+ * are kept for several branches. */
+static bool free_root_tree(Db *db) {
+    pager_keep_pages(db->pager, false);
+    bool ok = bt_free(db->pager, db->root_tree);
+    pager_keep_pages(db->pager, db->branches.len > 1);
+    return ok;
 }
 
 /* After the vector indexes: (name, CREATE VIRTUAL TABLE text) per fts5 table. */
@@ -451,12 +525,14 @@ bool store_commit(Db *db, DbError *err) {
     }
     PageNo cat = 0, root = 0;
     if (ok) {
-        /* trees no current table uses any more (dropped or rebuilt) */
-        for (size_t i = 0; i < db->snaps.len && ok; i++) {
+        /* trees no current table uses any more (dropped or rebuilt); with
+         * several branches pages may be shared: nothing is freed (sweep) */
+        bool keep = db->branches.len > 1;
+        for (size_t i = 0; i < db->snaps.len && ok && !keep; i++) {
             PageNo old = db->snaps.items[i]->root;
             if (!in_plans(tp, k, old)) ok = bt_free(p, old);
         }
-        if (ok && db->cat_root) ok = bt_free(p, db->cat_root);
+        if (ok && db->cat_root && !keep) ok = bt_free(p, db->cat_root);
         StrBuf sb;
         sb_init(&sb);
         enc_u32(&sb, CATALOG_FORMAT);
@@ -469,7 +545,7 @@ bool store_commit(Db *db, DbError *err) {
         /* then the branch list naming the new catalog: the meta's root */
         sb_clear(&sb);
         enc_branches(db, &sb, cat);
-        if (ok && db->root_tree) ok = bt_free(p, db->root_tree);
+        if (ok && db->root_tree) ok = free_root_tree(db);
         BtChange rc = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &rc, 1, &root) && pager_commit(p, root);
         sb_free(&sb);
@@ -489,6 +565,73 @@ bool store_commit(Db *db, DbError *err) {
 }
 
 void store_forget(Db *db) { db->dirty = false; }
+
+bool store_write_branches(Db *db, DbError *err) {
+    if (!db->pager) return true;
+    Pager *p = db->pager;
+    StrBuf sb;
+    sb_init(&sb);
+    enc_branches(db, &sb, db->cat_root);
+    PageNo root = 0;
+    bool ok = !db->root_tree || free_root_tree(db);
+    BtChange rc = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
+    ok = ok && bt_apply(p, 0, &rc, 1, &root) && pager_commit(p, root);
+    sb_free(&sb);
+    if (!ok) {
+        pager_rollback(p);
+        db_error(err, "io_error", 0, "cannot write the database file");
+        return false;
+    }
+    db->root_tree = root;
+    pager_keep_pages(p, db->branches.len > 1);
+    return true;
+}
+
+static bool visit_none(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)ud, (void)rowid, (void)data, (void)len;
+    return true;
+}
+
+static bool root_live(Db *db, PageNo root) {
+    for (size_t b = 0; b < db->branches.len; b++) {
+        HashMap *tables = b == db->cur_branch ? &db->catalog.tables : &db->branches.items[b]->cat.tables;
+        size_t it = 0;
+        const HmEntry *e;
+        while (hm_next(tables, &it, &e))
+            if (((Table *)e->value)->root == root) return true;
+    }
+    if (db->in_txn) { /* tables as of BEGIN (a DROP TABLE may roll back) */
+        size_t it = 0;
+        const HmEntry *e;
+        while (hm_next(&db->snap_tables, &it, &e))
+            if (((Table *)e->value)->root == root) return true;
+    }
+    return false;
+}
+
+void store_sweep(Db *db) {
+    if (!db->pager) return;
+    Pager *p = db->pager;
+    /* snapshots of trees no table has any more (a dropped branch's) */
+    size_t o = 0;
+    for (size_t i = 0; i < db->snaps.len; i++) {
+        struct Snap *s = db->snaps.items[i];
+        if (root_live(db, s->root)) db->snaps.items[o++] = s;
+        else snap_free(s, true);
+    }
+    db->snaps.len = o;
+    pager_sweep_begin(p);
+    bool ok = !db->root_tree || bt_scan(p, db->root_tree, true, visit_none, NULL);
+    for (size_t b = 0; b < db->branches.len && ok; b++) {
+        PageNo cat = b == db->cur_branch ? db->cat_root : db->branches.items[b]->cat_root;
+        if (cat) ok = bt_scan(p, cat, true, visit_none, NULL);
+    }
+    /* every committed table tree has a snapshot (or shares one's root) */
+    for (size_t i = 0; i < db->snaps.len && ok; i++) ok = bt_scan(p, db->snaps.items[i]->root, true, visit_none, NULL);
+    if (ok) pager_load_done(p);
+    else pager_sweep_abort(p); /* unreadable page: free nothing */
+    pager_keep_pages(p, db->branches.len > 1);
+}
 
 void store_close(Db *db) {
     if (db->pager) pager_close(db->pager);

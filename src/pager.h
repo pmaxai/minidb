@@ -34,6 +34,15 @@ bool pager_read(Pager *p, PageNo n, uint8_t *buf);
  * then frees every page that was not marked. */
 void pager_mark_used(Pager *p, PageNo n);
 void pager_load_done(Pager *p);
+/* Sweep (between commits): forget which pages are used; mark every page
+ * still reachable with pager_mark_used, then pager_load_done frees the
+ * rest. */
+void pager_sweep_begin(Pager *p);
+void pager_sweep_abort(Pager *p); /* keeps the free pages as they were */
+/* While keep is set (several branches share pages), pager_free ignores
+ * pages of the committed image: they leak until the next sweep. Pages
+ * allocated by the running commit are still freed. */
+void pager_keep_pages(Pager *p, bool keep);
 
 /* A page number for a new page of the running commit. */
 PageNo pager_alloc(Pager *p);
