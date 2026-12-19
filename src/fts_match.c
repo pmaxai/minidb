@@ -820,6 +820,37 @@ static void heap_down(double *h, size_t n, size_t i) {
     }
 }
 
+/* The k smallest scores so far (h[0] the k-th once full) and, in
+ * candidate order, every row whose score was at most the k-th smallest
+ * when it came: a superset of what the final cut keeps (ties with the
+ * k-th included), without storing every score. */
+typedef struct TopK {
+    double *h;
+    size_t k, nh;
+    Scored *all;
+    size_t m;
+} TopK;
+
+static inline void topk_add(TopK *t, double s, uint32_t r) {
+    if (t->k == 0) return;
+    if (t->nh < t->k) {
+        size_t i = t->nh++;
+        t->h[i] = s;
+        while (i > 0 && t->h[(i - 1) / 2] < t->h[i]) {
+            double x = t->h[i];
+            t->h[i] = t->h[(i - 1) / 2];
+            t->h[(i - 1) / 2] = x;
+            i = (i - 1) / 2;
+        }
+    } else if (s > t->h[0]) {
+        return;
+    } else if (s < t->h[0]) {
+        t->h[0] = s;
+        heap_down(t->h, t->k, 0);
+    }
+    t->all[t->m++] = (Scored){s, r};
+}
+
 /* A bag of terms (fts_cands_exact) on a row whose term counts are tf
  * (phrases in tree order): tree_hits' rule of which phrases count, with
  * "matches" and "stops" both meaning "its terms are there". */
@@ -975,8 +1006,8 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     const FtsTable *f = fc->t->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
-    Scored *all = arena_alloc_raw(ctx->arena, sizeof *all * (n + 1));
-    size_t m = 0;
+    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (k + 1)), k, 0,
+               arena_alloc_raw(ctx->arena, sizeof(Scored) * (n + 1)), 0};
     /* pos are this query's candidates: for a bag of terms every one
      * matches, so only its score is needed */
     bool exact = cands_exact && fc->only_col < 0 && fts_cands_exact(fc->q);
@@ -1004,7 +1035,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
             double fr = tfm[i], D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
             score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
             double sc = -1.0 * score;
-            all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+            topk_add(&tk, desc ? -sc : sc, pos[i]);
         }
         if (one) n = 0;
         for (size_t i = 0; i < n; i++) {
@@ -1020,7 +1051,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
                 score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
             }
             double sc = -1.0 * score;
-            all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+            topk_add(&tk, desc ? -sc : sc, pos[i]);
         }
         n = 0; /* (scored: skip the row loop) */
     }
@@ -1042,7 +1073,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
                 } else {
                     sc = bm25_row(fc, forward_row(ctx, fc, ix, pos[i]), w, true);
                 }
-                all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+                topk_add(&tk, desc ? -sc : sc, pos[i]);
             }
             n = 0; /* (scored: skip the row loop) */
         }
@@ -1051,31 +1082,18 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
         ColToks *cols = forward_row(ctx, fc, ix, pos[i]);
         if (exact) {
             double sc = bm25_bag(fc, cols, terms, tf);
-            all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+            topk_add(&tk, desc ? -sc : sc, pos[i]);
             continue;
         }
         if (!node_match(fc->q, cols, f, fc->only_col)) continue;
         double sc = bm25_row(fc, cols, w, true);
-        all[m++] = (Scored){desc ? -sc : sc, pos[i]};
+        topk_add(&tk, desc ? -sc : sc, pos[i]);
     }
-    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (m + 1));
+    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (tk.m + 1));
     size_t no = 0;
-    if (m <= k) {
-        for (size_t i = 0; i < m; i++) o[no++] = all[i].r;
-    } else if (k > 0) {
-        double *h = arena_alloc_raw(ctx->arena, sizeof *h * k);
-        for (size_t i = 0; i < k; i++) h[i] = all[i].s;
-        for (size_t i = k / 2; i-- > 0;) heap_down(h, k, i);
-        for (size_t i = k; i < m; i++) {
-            if (all[i].s < h[0]) {
-                h[0] = all[i].s;
-                heap_down(h, k, 0);
-            }
-        }
-        /* ties with the k-th stay: later ORDER BY terms decide them */
-        for (size_t i = 0; i < m; i++) {
-            if (all[i].s <= h[0]) o[no++] = all[i].r;
-        }
+    /* ties with the k-th stay: later ORDER BY terms decide them */
+    for (size_t i = 0; i < tk.m; i++) {
+        if (tk.nh < tk.k || tk.all[i].s <= tk.h[0]) o[no++] = tk.all[i].r;
     }
     *out = o;
     *nout = no;
