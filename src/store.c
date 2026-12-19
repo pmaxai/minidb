@@ -13,6 +13,7 @@
 
 #define CATALOG_FORMAT 1
 #define CATALOG_ROWID 1
+#define ROOT_FORMAT 2 /* first u32 of the branch list record */
 
 /* ---- catalog record ---- */
 
@@ -220,17 +221,52 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
     return d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a);
 }
 
+/* The branch list (the record of the root tree, docs/STORAGE.md
+ * "Branches"): ROOT_FORMAT, count, then per branch (name, parent or NULL,
+ * catalog root), main first. Files of this version hold main only. */
+static void enc_branches(const Db *db, StrBuf *sb, PageNo cat) {
+    enc_u32(sb, ROOT_FORMAT);
+    enc_u32(sb, (uint32_t)db->branches.len);
+    for (size_t i = 0; i < db->branches.len; i++) {
+        const Branch *b = db->branches.items[i];
+        enc_str(sb, b->name);
+        enc_str(sb, b->parent);
+        enc_u32(sb, i == db->cur_branch ? cat : b->cat_root);
+    }
+}
+
+/* d is past ROOT_FORMAT. Sets db->cat_root to main's catalog. */
+static bool dec_branches(Db *db, Dec *d, Arena *a) {
+    uint32_t n = dec_u32(d);
+    char *name = dec_str(d, a), *parent = dec_str(d, a);
+    PageNo cat = dec_u32(d);
+    if (!d->ok || n != 1 || !name || strcmp(name, "main") != 0 || parent) return false;
+    db->cat_root = cat;
+    return true;
+}
+
 bool store_open(Db *db, char *errbuf, size_t errlen) {
     db->pager = pager_open(db->path, errbuf, errlen);
     if (!db->pager) return false;
-    db->cat_root = pager_root(db->pager);
+    PageNo root = pager_root(db->pager);
+    /* files written before branches: the root is main's catalog tree */
+    db->cat_root = root;
+    db->root_tree = 0;
     bool ok = true;
-    if (db->cat_root) {
+    if (root) {
         StrBuf blob;
         sb_init(&blob);
         Arena a;
         arena_init(&a, 16 * 1024);
-        ok = bt_scan(db->pager, db->cat_root, true, grab_record, &blob) && load_all(db, &blob, &a);
+        ok = bt_scan(db->pager, root, true, grab_record, &blob);
+        Dec d = {(const uint8_t *)blob.buf, (const uint8_t *)blob.buf + blob.len, true};
+        if (ok && dec_u32(&d) == ROOT_FORMAT && d.ok) {
+            db->root_tree = root;
+            ok = dec_branches(db, &d, &a);
+            sb_clear(&blob);
+            if (ok && db->cat_root) ok = bt_scan(db->pager, db->cat_root, true, grab_record, &blob);
+        }
+        if (ok && db->cat_root) ok = load_all(db, &blob, &a);
         arena_free(&a);
         sb_free(&blob);
     }
@@ -347,8 +383,9 @@ static bool in_plans(const TabPlan *tp, size_t n, PageNo root) {
 }
 
 /* After a durable commit: tables take their new roots, snapshots follow. */
-static void commit_done(Db *db, TabPlan *tp, size_t k, PageNo cat) {
+static void commit_done(Db *db, TabPlan *tp, size_t k, PageNo cat, PageNo root) {
     db->cat_root = cat;
+    db->root_tree = root;
     for (size_t i = 0; i < db->snaps.len; i++) db->snaps.items[i]->used = db->snaps.items[i]->handed = false;
     VEC(struct Snap *) next = {0};
     for (size_t i = 0; i < k; i++) {
@@ -412,7 +449,7 @@ bool store_commit(Db *db, DbError *err) {
         x->root = x->t->root;
         if (ok && x->t->dirty) ok = write_table(p, x);
     }
-    PageNo cat = 0;
+    PageNo cat = 0, root = 0;
     if (ok) {
         /* trees no current table uses any more (dropped or rebuilt) */
         for (size_t i = 0; i < db->snaps.len && ok; i++) {
@@ -428,11 +465,17 @@ bool store_commit(Db *db, DbError *err) {
         vindex_encode(db, &sb);
         enc_fts(&sb, tp, k);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
-        ok = ok && bt_apply(p, 0, &ch, 1, &cat) && pager_commit(p, cat);
+        ok = ok && bt_apply(p, 0, &ch, 1, &cat);
+        /* then the branch list naming the new catalog: the meta's root */
+        sb_clear(&sb);
+        enc_branches(db, &sb, cat);
+        if (ok && db->root_tree) ok = bt_free(p, db->root_tree);
+        BtChange rc = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
+        ok = ok && bt_apply(p, 0, &rc, 1, &root) && pager_commit(p, root);
         sb_free(&sb);
     }
     if (ok) {
-        commit_done(db, tp, k, cat);
+        commit_done(db, tp, k, cat, root);
     } else {
         pager_rollback(p);
         db_error(err, "io_error", 0, "cannot write the database file");

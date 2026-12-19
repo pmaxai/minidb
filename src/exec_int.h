@@ -35,7 +35,10 @@ struct Db {
     HashMap snap_vindexes; /* name → copy of each VecIndex */
     /* the file (store.c); pager NULL for an in-memory database */
     struct Pager *pager;
-    uint32_t cat_root;            /* committed catalog tree */
+    uint32_t cat_root;            /* committed catalog tree of the current branch */
+    uint32_t root_tree;           /* committed branch list tree (the meta root;
+                                     0 for a new file or one written before
+                                     branches, whose root is main's catalog) */
     VEC(struct Snap *) snaps;     /* committed row trees and their rows */
     bool dirty;                   /* changes since the last commit */
     /* branches (branch.c): branches.items[0] is main; the current one's
@@ -66,6 +69,7 @@ typedef struct Branch {
     char *parent;     /* NULL for main */
     Catalog cat;
     HashMap vindexes;
+    uint32_t cat_root; /* committed catalog tree (current branch: Db.cat_root) */
 } Branch;
 void branch_init(Db *db);      /* creates main (current) */
 void branch_free_all(Db *db);  /* frees every branch but the current one's tables */

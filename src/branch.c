@@ -88,6 +88,8 @@ bool branch_use(Db *db, const char *name, uint32_t off, DbError *err) {
     Branch *to = db->branches.items[k];
     cur->cat = db->catalog;
     cur->vindexes = db->vindexes;
+    cur->cat_root = db->cat_root;
+    db->cat_root = to->cat_root;
     db->catalog = to->cat;
     db->vindexes = to->vindexes;
     catalog_init(&to->cat);
