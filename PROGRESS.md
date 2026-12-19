@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 03:21 UTC
+Updated: 2026-12-19 04:22 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -9,10 +9,9 @@ Last run: finished
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
-numpy references; stage 8: window functions, fts5 tables + MATCH (no
-bm25/rank/highlight yet); stage 9: codes,
-positions, hints, minidb_schema, --describe; stage 10: branches of
-in-memory databases only, not yet stored in files.)
+numpy references; stage 8: window functions, fts5 tables, MATCH,
+bm25/rank, highlight (no keyword index yet); stage 9: codes,
+positions, hints, schema, --describe; stage 10: in-memory branches.)
 Benchmarks (quick, 2026-12-19 02:09 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
 vec_exact 0.030 s (5 q; mostly first-query warm-up, see EXPERIMENTS
@@ -21,19 +20,24 @@ Ideas) | vec_index_query 0.118 s (30 q, recall 1.0, flat) | vec_filter50
 embed_docs minilm 5.7 s, potion 0.009 s (200 texts) | open_query 0.016 s
 | open_embed 0.027 s | load_rows 0.146 s | pk_lookup 0.031 s |
 index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
-| single_inserts 0.122 s | keyword/hybrid: stage 8.
-First baseline (perf/results.csv): vec_exact 5.04 s.
+| single_inserts 0.122 s | keyword 1.08 s, hybrid 0.93 s (04:10 UTC, 2.10 GHz).
 
 ## Current task
-Stage 8 FTS5 in steps that fit one run, planned in docs/FTS.md:
-(a) tokenizers, (b) CREATE VIRTUAL TABLE … USING fts5 (Table.fts, files),
-(c) MATCH (query parser fts_query.c; per-row evaluation fts_match.c, no
-index yet) — done. Next (d) bm25(t) and the hidden `rank` column (keyword
-bench needs `ORDER BY rank LIMIT 10`), then (e) highlight, (f) posting
-index + top-k plan, (g) hybrid CTE plan. Branches in files (Next 0) need
-more than one run; start them at the beginning of a run.
+Stage 8 FTS5 in steps (docs/FTS.md): (a)–(e) done (tokenizers, tables,
+MATCH, bm25/rank, highlight). Next (f) posting index + top-k plan for
+`MATCH … ORDER BY rank LIMIT k` (keyword bench: ~70% of the time is
+tokenizing every row twice per query), then (g) hybrid CTE plan.
+Branches in files (Next 0) need more than one run; start them at the
+beginning of a run.
 
 ## Done (latest 10, newest first)
+- Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
+  (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
+  scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
+  node poslists incl. NEAR trimming and partial NEAR poslists; Source.match
+  links them to the MATCH). fts_matchdiff --bm25: 3000 queries × 3
+  tokenizer specs, 4 differ (NOT quirks, docs/FTS.md). Speed step:
+  unicode61 ASCII fast path, keyword 1.50 → 1.08 s (quick).
 - Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(cols
   [UNINDEXED], tokenize/prefix/detail=full/columnsize)` (fts.c; SQLite's
   argument words and messages; stored in files as the CREATE text after
@@ -76,10 +80,6 @@ more than one run; start them at the beginning of a run.
   copy at load; copied out before the first batch, as mapped weights
   made embed_docs slower; MINIDB_EMBED_COPY=1 always copies); quick
   open_embed 0.085 → 0.03 s.
-- Stage 8: window functions row_number(), rank(), dense_rank() OVER
-  ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY, also
-  over GROUP BY groups (aggregates inside OVER; select.c window_finish); windows done last to first as stable sorts, output
-  in the first window's order, as SQLite. unittests/sql/window.sql.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
@@ -88,10 +88,10 @@ more than one run; start them at the beginning of a run.
    on first USE, share rows by tree root; snaps/cat_root per branch).
    Then remove the internal_error in branch_create. Test: 100 branches
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
-1. Stage 8: FTS5 step (d) bm25/rank next (see Current task), then
-   highlight; `t = 'q'`, `t('q')`, NOT MATCH and MATCH NULL unchecked vs
-   SQLite; planner recognising indexed searches in CTEs; WINDOW w AS (…),
-   ntile, other window functions and frames are not supported.
+1. Stage 8: FTS5 step (f) index (see Current task); `t('q')` form;
+   bm25 with two MATCH terms on one table (SQLite ANDs them); planner
+   recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
+   window functions and frames are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).

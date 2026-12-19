@@ -32,7 +32,7 @@
 | storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
 | build | -falign-loops=32 -falign-functions=32 on the fast build | dropped (no gain) | quick, 3 alternations, medians: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s | not committed (2026-12-19) |
-| text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row) | default (only method; index next) | 20 two-word queries over 20k docs × 20–60 words incl. load: 1.5 s (arena strings per token) → 1.3 s (one scratch buffer) ≈ 55 ms/query | main |
+| text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | default (only method; index next) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
 
 Status is one of: default, kept, dropped, in progress.
 

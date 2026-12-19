@@ -1,10 +1,25 @@
 # Keyword search design (stage 8, FTS5-compatible)
 
-Status (2026-12-19 03:11 UTC): built (a) tokenizers (`src/fts_tokenize.c`,
+Status (2026-12-19 04:20 UTC): built (a) tokenizers (`src/fts_tokenize.c`,
 `tools/fts_tokdiff.py`), (b) fts5 tables (`src/fts.c`, also in files), (c)
 MATCH: query parser `src/fts_query.c` (unittests/test_fts_query.c) and a
-per-row evaluator `src/fts_match.c` without an index, checked by
-`tools/fts_matchdiff.py` against SQLite. Next: (d) bm25/rank.
+per-row evaluator `src/fts_match.c` without an index, (d) bm25/rank and
+(e) highlight (fts_match.c), all checked by `tools/fts_matchdiff.py
+[--bm25]` against SQLite. Next: (f) posting index + top-k plan.
+
+bm25/highlight hits follow SQLite's expression nodes: a phrase counts in a
+row when its node sits on that row — AND that matches: both sides; AND
+that does not match: nothing (poslists zeroed); OR: each side that
+"stops" there (all its terms occur in the row); NOT: left side, and the
+right side if it stops there (then it does not match). A phrase node
+that stops without matching keeps, as fts5ExprNearTest leaves them, the
+positions of the NEAR phrases before the first failing one; NEAR hits
+are trimmed as fts5ExprNearIsMatch. Known differences (≈1 in 1000 random
+queries): (1) a NOT whose left side matches no row at all is EOF from the
+start, so SQLite never zeroes its right side, which then counts in the
+right side's first row; (2) NEAR phrases after the failing one keep
+positions from an earlier row in SQLite (we count none); (3) two MATCH
+terms on one table are ANDed by SQLite for bm25, we use the last one.
 Each later step should fit one run; check every step against Python's
 `sqlite3` (it has FTS5) with a probe script in `tools/`.
 

@@ -264,7 +264,7 @@ USE BRANCH trail;
 database files yet"); storing them in the file (copy-on-write pages, one
 catalog root per branch) is the next step.
 
-## Keyword search (FTS5, in progress)
+## Keyword search (FTS5)
 
 `CREATE VIRTUAL TABLE name USING fts5(col [UNINDEXED], … [, tokenize =
 '…'] [, prefix = '…'])` makes a keyword search table, as in SQLite.
@@ -312,9 +312,35 @@ CREATE VIRTUAL TABLE bad USING fts5(x, tokenize = 'porter');
 -- {"ok": false, "error": {"code": "no_such_tokenizer", "message": "no such tokenizer: porter", "line": 1, "column": 40, "hint": "available tokenizers: unicode61, trigram"}}
 ```
 
-Not yet: `bm25()`, `ORDER BY rank`, `highlight()`, the table-valued form
-`notes('query')`, and an index (each `MATCH` reads every row; about
-55 ms per query over 20,000 short documents).
+Ranking and highlighting work as in SQLite, with the same scores (checked
+on thousands of random queries; `tools/fts_matchdiff.py --bm25`):
+`bm25(t [, w1, w2, …])` is the BM25 score of the row for the query
+(lower = better; optional weights per column, default 1.0), the hidden
+column `rank` is `bm25(t)` (NULL without a `MATCH`), so `ORDER BY rank`
+lists the best rows first; `highlight(t, column_number, open, close)`
+returns the column's text with each hit wrapped (neighbouring and
+overlapping hits share one wrapping):
+
+```sql
+SELECT rowid, rank FROM notes WHERE notes MATCH 'parc*' ORDER BY rank;
+-- {"ok": true, "columns": ["rowid", "rank"], "rows": [[10, -1.310880829015544e-06], [11, -1.0976138828633407e-06]]}
+SELECT rowid, bm25(notes, 10.0, 1.0) AS score FROM notes WHERE notes MATCH 'parc* OR cafe' ORDER BY score;
+-- {"ok": true, "columns": ["rowid", "score"], "rows": [[12, -1.0100374500467157], [10, -1.9584799437016187e-06], [11, -1.0976138828633407e-06]]}
+SELECT highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'parcel OR "new cafe"';
+-- {"ok": true, "columns": ["highlight(notes, 1, '<b>', '</b>')"], "rows": [["The <b>parcel</b> never arrived at the depot"], ["The <b>new café</b> opens on Monday"]]}
+```
+
+(Words in more than half of the rows get the tiny weight 1e-6, as in
+SQLite, hence the small scores of this 3-row table.) Known differences
+from SQLite: two `MATCH` terms on one table are not combined for
+`bm25`/`rank` (the last one counts); for a few queries with `NOT`, where
+SQLite's scores depend on its iteration order (the left side of `NOT`
+matching no row at all), scores can differ.
+
+Not yet: the table-valued form `notes('query')`, and an index (each
+`MATCH` reads every row; with `ORDER BY rank LIMIT 10` about 22 ms per
+query over 20,000 short documents, as each query also reads every row
+once more for the word statistics).
 
 ## Switchable methods
 
@@ -359,8 +385,7 @@ SELECT * FORM t;
 
 ## Planned (not done yet)
 
-Keyword search ranking (`bm25`, `ORDER BY rank`), `highlight`, a keyword
-index, and the indexed inner searches of hybrid queries (stage 8); named
+A keyword index, and the indexed inner searches of hybrid queries (stage 8); named
 windows and other window functions; branches stored in database files
 (stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
 `IN (SELECT …)` lookups.
