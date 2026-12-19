@@ -383,6 +383,9 @@ re-codes only changed rows. Weaknesses: +25% memory of the vector bytes
 (cosine) or wrong-sized vector in the column disables it (as f32's fast
 path); only from 16384 kept rows.
 Decision: new default (better overall, no slower anywhere); f32 kept.
+Coding prefetch (2026-12-19 19:50): the coding pass prefetches row
+headers 32 and vectors 8 rows ahead, as the f32 scan does: first query
+(coding 200k × 384 + the query) 57–67 → 48–50 ms, 4 alternations.
 
 ## embed: bert_amx (amx.c)
 Idea: the processor (Xeon @ 2.30GHz, Sapphire Rapids class) has AMX:

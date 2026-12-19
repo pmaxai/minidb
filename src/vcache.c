@@ -232,8 +232,20 @@ typedef struct CodeJob {
 
 static void *code_run(void *arg) {
     CodeJob *j = arg;
+    Row *const *items = j->t->rows.items;
+    int col = j->vc->col;
+    /* as the f32 scan: row headers 32 rows ahead, vectors 8 ahead */
+    enum { PF_ROW = 32, PF_VEC = 8 };
     for (size_t i = j->lo; i < j->hi; i++) {
-        Row *r = j->t->rows.items[i];
+        if (i + PF_ROW < j->hi) __builtin_prefetch(items[i + PF_ROW]);
+        if (i + PF_VEC < j->hi && j->vc->rows[i + PF_VEC] != items[i + PF_VEC]) {
+            Value pv = items[i + PF_VEC]->vals[col];
+            if (pv.type == VT_VECTOR) {
+                const char *pp = (const char *)pv.u.v;
+                for (size_t off = 0; off < (size_t)pv.n * sizeof(float); off += 64) __builtin_prefetch(pp + off);
+            }
+        }
+        Row *r = items[i];
         if (j->vc->rows[i] == r) continue; /* coded already */
         if (!code_row(j->vc, i, r)) j->bad++;
     }
