@@ -49,6 +49,12 @@ Status is one of: default, kept, dropped, in progress.
   addressing map (1M-row group_by 81 → 60 ms per query); the rest is the
   tree-walking evaluator (grp % m, agg args per row): batch evaluation or
   bytecode would be the next step (engine exploration).
+- Tried and dropped (2026-12-19 19:30, no gain within noise): sq8 coding
+  kernels in AVX-512 (first query 54 → 51 ms, memory-bound); exact
+  7-byte text prefixes in the column index (lookups 13 → 16 µs: the walk
+  over the matches had been loading the rows the scan reads next);
+  tile-major activation layout for AMX (products −3%); a bitmap union of
+  prefix postings.
 - single_inserts: two fdatasyncs per commit (data, then meta) are ~85% of
   each insert (177 µs); a checksummed log (one sync per commit) would be
   a storage method of its own.
