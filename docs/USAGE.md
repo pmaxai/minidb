@@ -447,7 +447,7 @@ SELECT area, name, is_default FROM minidb_methods;
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
 | `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
-| `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on 2 threads, one text per thread; a single text splits its big products over 2 threads; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`) |
+| `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (up to 8 threads), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |

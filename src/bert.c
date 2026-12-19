@@ -181,40 +181,48 @@ static void linear_range(const float *X, int T, int in, const float *W, const fl
     }
 }
 
-/* One helper thread (the machine may have only 2 cores), started on first
- * use and stopped by bert_shutdown. It runs one job at a time: the upper
- * half of the outputs of a big product (linear), or a share of the texts
- * of bert_embed_many. Code running on it, or on the main thread during
- * bert_embed_many, never splits products again (tl_nosplit). */
+/* Helper threads (one per further core, at most 7; the machine may have
+ * only 2 cores), started on first use and stopped by bert_shutdown. A job
+ * runs on every helper and on the caller at once; the work inside it is
+ * shared through an atomic counter: chunks of the outputs of a big
+ * product (linear), or whole texts of bert_embed_many. Code running on a
+ * helper, or on the caller during bert_embed_many, never splits products
+ * again (tl_nosplit). */
 typedef struct PoolJob {
     void (*fn)(void *);
     void *arg;
 } PoolJob;
 
+enum { HELPERS_MAX = 7 };
+
 static struct {
-    pthread_t th;
+    pthread_t th[HELPERS_MAX];
+    int n;                 /* helpers running */
     pthread_mutex_t mu;
-    pthread_cond_t cv;
-    int state; /* 0 idle, 1 job posted, 2 job done, 3 quit */
-    bool started, failed;
+    pthread_cond_t cv, done;
+    unsigned gen;          /* job number: helpers run each new one once */
+    int busy;              /* helpers still running the current job */
+    bool quit, started, failed;
     PoolJob job;
-} pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
+} pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER};
 
 static _Thread_local bool tl_nosplit;
 
 static void *pool_main(void *arg) {
-    (void)arg;
+    /* the job number when the helper was created: a job posted before it
+     * got here is still new to it */
+    unsigned seen = (unsigned)(uintptr_t)arg;
     tl_nosplit = true;
     pthread_mutex_lock(&pool.mu);
     for (;;) {
-        while (pool.state != 1 && pool.state != 3) pthread_cond_wait(&pool.cv, &pool.mu);
-        if (pool.state == 3) break;
+        while (pool.gen == seen && !pool.quit) pthread_cond_wait(&pool.cv, &pool.mu);
+        if (pool.quit) break;
+        seen = pool.gen;
         PoolJob j = pool.job;
         pthread_mutex_unlock(&pool.mu);
         j.fn(j.arg);
         pthread_mutex_lock(&pool.mu);
-        pool.state = 2;
-        pthread_cond_broadcast(&pool.cv);
+        if (--pool.busy == 0) pthread_cond_signal(&pool.done);
     }
     pthread_mutex_unlock(&pool.mu);
     return NULL;
@@ -224,50 +232,69 @@ static bool pool_ready(void) {
     if (pool.started) return true;
     if (pool.failed) return false;
     pool.failed = true;
-    if (sysconf(_SC_NPROCESSORS_ONLN) < 2) return false;
+    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    const char *nt = getenv("MINIDB_EMBED_THREADS"); /* threads in all, for tests */
+    if (nt && atoi(nt) > 0) cores = atoi(nt);
+    if (cores < 2) return false;
     const char *env = getenv("MINIDB_EMBED");
     if (env && strcmp(env, "bert_f32_1thread") == 0) return false;
-    if (pthread_create(&pool.th, NULL, pool_main, NULL) != 0) return false;
+    int want = cores - 1 > HELPERS_MAX ? HELPERS_MAX : (int)cores - 1;
+    for (int i = 0; i < want; i++) {
+        if (pthread_create(&pool.th[pool.n], NULL, pool_main, (void *)(uintptr_t)pool.gen) != 0) break;
+        pool.n++;
+    }
+    if (pool.n == 0) return false;
     pool.started = true;
     pool.failed = false;
     return true;
 }
 
+/* Every helper starts fn(arg); the caller runs its own share, then waits. */
 static void pool_post(void (*fn)(void *), void *arg) {
     pthread_mutex_lock(&pool.mu);
     pool.job = (PoolJob){fn, arg};
-    pool.state = 1;
+    pool.busy = pool.n;
+    pool.gen++;
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
 }
 
 static void pool_wait(void) {
     pthread_mutex_lock(&pool.mu);
-    while (pool.state != 2) pthread_cond_wait(&pool.cv, &pool.mu);
-    pool.state = 0;
+    while (pool.busy > 0) pthread_cond_wait(&pool.done, &pool.mu);
     pthread_mutex_unlock(&pool.mu);
 }
 
 void bert_shutdown(void) {
     if (!pool.started) return;
     pthread_mutex_lock(&pool.mu);
-    pool.state = 3;
+    pool.quit = true;
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
-    pthread_join(pool.th, NULL);
+    for (int i = 0; i < pool.n; i++) pthread_join(pool.th[i], NULL);
+    pool.n = 0;
     pool.started = false;
-    pool.state = 0;
+    pool.quit = false;
 }
 
+/* The outputs of a product in parts (even boundaries: the kernel takes
+ * output pairs), taken by the caller and the helpers in turn. */
 typedef struct LinJob {
     const float *X, *W, *b;
     float *Y;
-    int T, in, out, o0, o1;
+    int T, in, out, parts;
+    atomic_int next;
 } LinJob;
 
 static void lin_run(void *arg) {
-    const LinJob *j = arg;
-    linear_range(j->X, j->T, j->in, j->W, j->b, j->out, j->o0, j->o1, j->Y);
+    LinJob *j = arg;
+    for (;;) {
+        int k = atomic_fetch_add(&j->next, 1);
+        if (k >= j->parts) break;
+        int o0 = (int)(((long long)j->out * k / j->parts) & ~1LL);
+        int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~1LL);
+        linear_range(j->X, j->T, j->in, j->W, j->b, j->out, o0, o1, j->Y);
+    }
 }
 
 static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
@@ -275,10 +302,10 @@ static void linear(const float *X, int T, int in, const float *W, const float *b
         linear_range(X, T, in, W, b, out, 0, out, Y);
         return;
     }
-    int half = (out / 2) & ~1;
-    LinJob job = {X, W, b, Y, T, in, out, half, out};
+    LinJob job = {X, W, b, Y, T, in, out, pool.n + 1, 0};
+    atomic_init(&job.next, 0);
     pool_post(lin_run, &job);
-    linear_range(X, T, in, W, b, out, 0, half, Y);
+    lin_run(&job);
     pool_wait();
 }
 
