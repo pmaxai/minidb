@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["(SELECT coalesce(x,x) FROM a) = (SELECT t FROM b)"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT x FROM a) = (SELECT t FROM b)"], "rows": [[0]]}
+{"ok": true, "columns": ["(SELECT i FROM a) = (SELECT t FROM b)"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT t FROM a LIMIT 1) = (SELECT i FROM b LIMIT 1)"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT t FROM a LIMIT 1) = 5"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT i FROM a LIMIT 1) = '5'"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT CAST(x AS TEXT) FROM a LIMIT 1) = 5"], "rows": [[1]]}
+{"ok": true, "columns": ["t", "(SELECT i FROM a WHERE a.i = b.i) = t"], "rows": [["5", 1], ["7", 1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["(SELECT (SELECT i FROM a LIMIT 1)) = '5'"], "rows": [[1]]}
