@@ -52,6 +52,13 @@ static inline bool fq_term_has(const FqTerm *t, uint32_t id) {
 typedef struct FqPhrase {
     FqTerm *terms;
     int nterms;        /* 0: the phrase matches nothing */
+    /* fts_index_phrase's last answer (rows in the statement arena) and
+     * the index state it was for (FtsIndex serial; 0 = none) */
+    uint64_t cserial;
+    const void *cix;
+    const uint32_t *cpos;
+    size_t cn;
+    bool call;
 } FqPhrase;
 
 typedef enum { FQ_PHRASE, FQ_AND, FQ_OR, FQ_NOT } FqKind;
@@ -75,5 +82,9 @@ FqNode *fts_query_parse(Arena *a, const char *q, size_t len, const Table *t, uin
 
 /* The tree as text, e.g. (AND "a" (OR "b c*" {x}"d")), for tests. */
 void fts_query_dump(const FqNode *n, const Table *t, char *buf, size_t cap);
+
+/* A copy of q whose phrases match in column col only (`col MATCH q`),
+ * in a (the copy shares the phrases' terms). */
+FqNode *fts_query_restrict(Arena *a, const FqNode *q, int ncols, int col);
 
 #endif

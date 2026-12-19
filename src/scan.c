@@ -837,6 +837,9 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     }
     ctx->err = saved;
     if (!tree) return false; /* WHERE reports it */
+    /* `col MATCH q`: q's NOT must not drop rows whose other columns hold
+     * its right side (the restricted tree is not exact: no subtraction) */
+    if (w->fts->only_col >= 0) tree = fts_query_restrict(ctx->arena, tree, t->fts->ncols, w->fts->only_col);
     FtsCand c = fts_index_candidates(ix, tree, ctx->arena);
     if (c.all) return false;
     /* copied: a later statement step may rebuild the index */

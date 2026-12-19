@@ -1,0 +1,6 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [5]]}
+{"ok": true, "columns": ["rowid", "round(rank, 6)"], "rows": [[2, -1.0e-06], [1, -1.0e-06]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2], [4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2], [1], [5]]}

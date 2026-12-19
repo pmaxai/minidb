@@ -132,6 +132,11 @@ struct Expr {
         int nphr;
         struct FqRef *phr;
         double *idf, *freq, avgdl;
+        /* a query that is one phrase: the rows holding it (ascending), as
+         * bm25_stats found them, for query hit_q (else hit_q is NULL) */
+        const struct FqNode *hit_q;
+        uint32_t *hit_rows;
+        size_t nhit_rows;
     } fts_store;
 };
 

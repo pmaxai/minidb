@@ -53,6 +53,9 @@ FtsCand fts_index_phrase(const FtsIndex *ix, const FqPhrase *ph, Arena *a);
 /* Forward index. The position of the row whose values array is vals (a
  * row of the indexed table, not a copy), or -1. */
 long fts_index_row_of(const FtsIndex *ix, const Value *vals);
+/* Prefetch of row r's forward data: its column offsets (ids false), or
+ * its term ids (ids true: the offsets should be in cache by then). */
+void fts_index_prefetch(const FtsIndex *ix, size_t r, bool ids);
 /* Column c of row r as term ids: *n ids. */
 const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n);
 /* Postings with counts: the rows (ascending) holding term id and how

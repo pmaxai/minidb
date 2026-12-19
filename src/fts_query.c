@@ -235,6 +235,7 @@ static int add_term(void *ctx, const char *tok, size_t len, size_t start, size_t
 
 /* word [*] (+ word [*])* */
 static bool parse_phrase(QP *p, FqPhrase *ph) {
+    memset(ph, 0, sizeof *ph);
     TermVec tv = {.a = p->a};
     for (;;) {
         const QTok *w = &p->toks[p->pos];
@@ -460,4 +461,18 @@ void fts_query_dump(const FqNode *n, const Table *t, char *buf, size_t cap) {
         buf[k] = 0;
     }
     sb_free(&o);
+}
+
+FqNode *fts_query_restrict(Arena *a, const FqNode *n, int ncols, int col) {
+    if (!n) return NULL;
+    FqNode *c = arena_alloc(a, sizeof *c);
+    *c = *n;
+    if (n->kind == FQ_PHRASE) {
+        c->cols = arena_alloc(a, sizeof(bool) * (size_t)(ncols + 1));
+        for (int i = 0; i < ncols; i++) c->cols[i] = i == col && (!n->cols || n->cols[i]);
+        return c;
+    }
+    c->l = fts_query_restrict(a, n->l, ncols, col);
+    c->r = fts_query_restrict(a, n->r, ncols, col);
+    return c;
 }

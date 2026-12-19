@@ -222,6 +222,12 @@ long fts_index_row_of(const FtsIndex *ix, const Value *vals) {
     return -1;
 }
 
+void fts_index_prefetch(const FtsIndex *ix, size_t r, bool ids) {
+    const size_t *k = ix->cs.items + r * (size_t)ix->ncols;
+    if (ids) __builtin_prefetch(ix->ids.items + *k);
+    else __builtin_prefetch(k);
+}
+
 const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n) {
     size_t k = r * (size_t)ix->ncols + (size_t)c;
     *n = ix->cs.items[k + 1] - ix->cs.items[k];
@@ -382,11 +388,19 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     return r;
 }
 
-FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *ph, Arena *a) {
+FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
     FtsIndex *ix = (FtsIndex *)cix; /* the prefix order is built lazily */
+    FqPhrase *ph = (FqPhrase *)cph;  /* (its answer is remembered in it) */
     if (ph->nterms == 0) return none();
+    /* the scan's narrowing and bm25's phrase count ask for the same rows */
+    if (ph->cix == ix && ph->cserial == ix->serial) return (FtsCand){ph->cpos, ph->cn, ph->call};
     FtsCand r = {NULL, 0, true};
     for (int j = 0; j < ph->nterms && (r.all || r.n); j++) r = intersect(r, term_rows(ix, &ph->terms[j], a), a);
+    ph->cix = ix;
+    ph->cserial = ix->serial;
+    ph->cpos = r.pos;
+    ph->cn = r.n;
+    ph->call = r.all;
     return r;
 }
 
