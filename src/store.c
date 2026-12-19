@@ -469,14 +469,17 @@ static int cmp_row(const void *x, const void *y) {
 }
 
 /* Keeps t's rows in rowid order (as a table scan in SQLite returns them). */
-static void sort_by_rowid(Table *t) {
-    for (size_t i = 1; i < t->rows.len; i++) {
+/* Sorts t's rows by rowid unless they are; rows before `from` are known
+ * to be in order (true if it sorted). */
+static bool sort_by_rowid(Table *t, size_t from) {
+    for (size_t i = from > 1 ? from : 1; i < t->rows.len; i++) {
         if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
             qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_row);
             table_touch(t);
-            return;
+            return true;
         }
     }
+    return false;
 }
 
 typedef VEC(Row *) RowVec;
@@ -509,12 +512,23 @@ static void add_change(ChangeVec *cv, StrBuf *sb, OffVec *offs, const Table *t, 
  * first, so each row is encoded once, for the path taken. */
 static bool write_table(Pager *p, TabPlan *tp) {
     Table *t = tp->t;
-    sort_by_rowid(t);
     Row **o = tp->old ? tp->old->rows : NULL, **c = t->rows.items;
     size_t on = tp->old ? tp->old->n : 0, cn = t->rows.len, i = 0, j = 0;
+    /* the rows the last commit wrote (in rowid order) and still holds at
+     * the same places: compared as pointers, without reading the rows
+     * (each read was a cache miss: ~2 ms per commit at 200k rows) */
+    size_t same = 0;
+    while (same < on && same < cn && o[same] == c[same]) same++;
+    if (sort_by_rowid(t, same)) same = 0;
+    i = j = same;
     VEC(const Row *) chg = {0}; /* per change: the new row, NULL = deleted */
     VEC(int64_t) delid = {0};    /* rowids of the deletes, in order */
     while (i < on || j < cn) {
+        if (i < on && j < cn && o[i] == c[j]) { /* the same row: unchanged */
+            i++;
+            j++;
+            continue;
+        }
         if (j >= cn || (i < on && o[i]->rowid < c[j]->rowid)) {
             vec_push(&chg, NULL);
             vec_push(&delid, o[i]->rowid);

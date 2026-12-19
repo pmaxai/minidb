@@ -1006,7 +1006,8 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     const FtsTable *f = fc->t->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
-    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (k + 1)), k, 0,
+    size_t kk = k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */
+    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (kk + 1)), kk, 0,
                arena_alloc_raw(ctx->arena, sizeof(Scored) * (n + 1)), 0};
     /* pos are this query's candidates: for a bag of terms every one
      * matches, so only its score is needed */
