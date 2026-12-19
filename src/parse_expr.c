@@ -536,6 +536,8 @@ Expr *parse_expr(Parser *p, int min_prec) {
     }
     Expr *left = parse_prefix(p);
     while (left && !failed(p)) {
+        /* `,` and `)` (the end of most VALUES terms) continue nothing */
+        if (p->tok.kind == TK_OP && p->tok.n == 1 && (p->tok.p[0] == ',' || p->tok.p[0] == ')')) break;
         /* IS [NOT], ISNULL, NOTNULL, NOT NULL at equality level */
         if (min_prec <= PREC_EQ && tok_is_kw(&p->tok, "IS")) {
             advance(p);
