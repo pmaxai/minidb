@@ -19,7 +19,8 @@ All examples below were run against `./minidb` and show its real output.
   An unknown name prints `minidb: --branch NAME: no such branch: …` to
   standard error and exits with code 1.
 - `--describe PATH` prints one JSON line describing the database: the
-  current branch and the list of branches, the models, and per table (by name) its
+  current branch and the list of branches, the models, and per table (in
+  creation order) its
   row count, columns (`name`, `type`, `notnull`, `default` as SQL text,
   `pk`, and for generated columns `generated` with the expression and
   `model` when it calls `embed()`) and indexes (`name`, `columns`,
@@ -95,7 +96,8 @@ integer overflow to REAL, comparison and sort order).
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
-  tables by name, each followed by its indexes). Also `minidb_methods`
+  tables in creation order, each followed by its indexes; a table dropped
+  and created again moves to the end). Also `minidb_methods`
   and `minidb_models` (below).
 - Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
   VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
@@ -431,6 +433,18 @@ and list the valid names. A misspelled `FROM` is reported where it is:
 ```
 SELECT * FORM t;
 {"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 1, "column": 10, "hint": "expected FROM, found 'FORM'"}}
+```
+
+As in SQLite, names are checked for the whole statement, also inside
+subqueries that never run (here `t` is empty, so the `IN` list is never
+needed). The one exception is SQLite's own: below `… AND 0` (a literal
+integer 0), names are not checked.
+
+```
+CREATE TABLE t (id INTEGER PRIMARY KEY, x);
+CREATE TABLE u (id INTEGER PRIMARY KEY, y);
+SELECT id FROM t WHERE x IN (SELECT yy FROM u);
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: yy", "line": 3, "column": 37, "hint": "did you mean 'y'? columns of u: id, y"}}
 ```
 
  Codes in use: `syntax_error`, `no_such_table`,

@@ -22,7 +22,7 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 | 6 | files and transactions | 288/288 |
 | 7 | built-in text models, `embed()`, generated columns | no public tests; works for both models (checked against numpy references in `tools/`) |
 | 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank`, `percent_rank`, `cume_dist`, `ntile`, `lag`, `lead`, `first_value`, `last_value`, `nth_value` work (also over `GROUP BY`, and named `WINDOW w AS (…)`; no explicit frames yet); FTS5 tables (`unicode61`, `trigram`; also in files) and `MATCH` (also the `t('query')` form) with SQLite's full query syntax, `bm25()`, `ORDER BY rank` and `highlight()` work and give SQLite's results and scores on random queries (a few `NOT` queries differ); a posting index narrows `MATCH` to candidate rows; the hybrid query of the SPEC works (its CTE joins use automatic indexes) |
-| 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions, `minidb_schema` and `--describe` work |
+| 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions (also for names inside subqueries that never run, as SQLite), `minidb_schema` and `--describe` (tables in creation order) work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work in memory and in database files: a branch shares its source's pages (100 branches of a 50 MB file: +0 bytes), changes cost space in proportion to what changed, a dropped branch's pages are reused; no public tests (checked by `tools/probe_branch_file.py`: file = in-memory answers) |
 
 The checking build (sanitizers) reports no errors on any test.

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 07:16 UTC
+Updated: 2026-12-19 11:09 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -22,9 +22,9 @@ flat) | vec_filter50 0.040 s | vec_filter1 0.013 s | embed_query minilm
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
 MATCH, bm25/rank, highlight, posting index). Next: top-k (block-max)
-for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan.
-Branches in files are done (2026-12-19 07:03). Next reflection is due
-(11 commits since reflection 10 at 398e11b; the fuzzer now also runs files): do it first in the next run.
+for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
+(tools/hybrid_parts.py shows where hybrid time goes). Reflection 11 done
+(2026-12-19 11:00); the next one is due after 10 more commits.
 
 ## Done (latest 10, newest first)
 - minidb_schema and --describe list tables in creation order (Table.seq,
@@ -92,9 +92,10 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
    in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
    automatic indexes now); ORDER BY/LIMIT through an index.
-5. Stage 9 leftovers: UNIQUE constraints are not listed as indexes; an
-   index row follows its table in minidb_schema (SQLite: creation order of
-   all objects); no test script for --describe yet. `x AND 0`: SQLite skips names below it at
+5. Stage 9 leftovers: --describe lists a table's indexes as unique keys,
+   then plain, then vector indexes (not creation order; tests compare
+   lists in order); UNIQUE constraints are not listed as indexes; an
+   index row follows its table in minidb_schema; no --describe test script. `x AND 0`: SQLite skips names below it at
    prepare; minidb runs the left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).
