@@ -594,22 +594,25 @@ static bool highlight_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value
 
 /* The query of fc's MATCH ANDed with those of earlier MATCHes on the
  * same table (as SQLite combines them), or fc->q alone. */
+struct FtsComb {
+    FqNode node; /* AND(l, r) */
+};
+
 static FqNode *aux_query(EvalCtx *ctx, FtsMatchCache *fc) {
     if (!fc->q || !fc->and_prev || fc->and_prev->only_col != fc->only_col) return fc->q;
     FqNode *l = aux_query(ctx, fc->and_prev);
     if (!l) return fc->q;
-    if (!fc->comb || fc->comb_l != l || fc->comb_r != fc->q) {
-        FqNode *n = arena_alloc(ctx->arena, sizeof *n);
-        memset(n, 0, sizeof *n);
-        n->kind = FQ_AND;
-        n->l = l;
-        n->r = fc->q;
-        n->near = -1;
-        fc->comb = n;
-        fc->comb_l = l;
-        fc->comb_r = fc->q;
+    /* a new node when either query changed (bm25 caches by node) */
+    if (!fc->comb || fc->comb->node.l != l || fc->comb->node.r != fc->q) {
+        struct FtsComb *c = arena_alloc(ctx->arena, sizeof *c);
+        memset(c, 0, sizeof *c);
+        c->node.kind = FQ_AND;
+        c->node.l = l;
+        c->node.r = fc->q;
+        c->node.near = -1;
+        fc->comb = c;
     }
-    return fc->comb;
+    return &fc->comb->node;
 }
 
 static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out);

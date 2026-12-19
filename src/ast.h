@@ -98,8 +98,7 @@ struct Expr {
         /* an earlier MATCH on the same table in this query: SQLite ANDs
          * them, so bm25/rank/highlight use comb = AND(its query, q) */
         struct FtsMatchCache *and_prev;
-        struct FqNode *comb;
-        const struct FqNode *comb_l, *comb_r;
+        struct FtsComb *comb; /* fts_match.c, statement arena */
         const char *qtext;
         uint32_t qlen;
         /* per-row token scratch, grown geometrically in the statement

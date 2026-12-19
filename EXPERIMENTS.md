@@ -43,6 +43,13 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Expr is 408 bytes, 184 of them the embedded FtsMatchCache (Expr.fts_store)
+  that only EX_MATCH nodes use: allocate it in the statement arena at bind
+  (bind has no arena today: give BindScope one, or let the parser allocate
+  it for MATCH and `t = q` nodes) → Expr ~224 bytes, a smaller AST for
+  every query. Speed step 2026-12-19 after two-MATCH AND: Expr 392 → 408
+  bytes, quick hybrid medians of 6 before/after 0.212 → 0.224 s, then with
+  the comb fields moved behind one pointer 0.203 → 0.214 s (noise ±10%).
 - Keyword index (stage 8 step f): term → postings (row, column, positions)
   built lazily per Table.version, MATCH reading only posting lists; then
   compressed postings and block-max WAND for `ORDER BY rank LIMIT k`.
