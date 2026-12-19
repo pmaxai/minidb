@@ -45,6 +45,13 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- GROUP BY (2026-12-19): one integer group term now uses an int64 open-
+  addressing map (1M-row group_by 81 → 60 ms per query); the rest is the
+  tree-walking evaluator (grp % m, agg args per row): batch evaluation or
+  bytecode would be the next step (engine exploration).
+- single_inserts: two fdatasyncs per commit (data, then meta) are ~85% of
+  each insert (177 µs); a checksummed log (one sync per commit) would be
+  a storage method of its own.
 - filter_scan next: columns for `col IN (…)`, `BETWEEN`, `IS NULL` and
   text equality (dictionary codes); SIMD for the integer compare (gcc
   does not vectorize the compaction loop); one shared row snapshot for

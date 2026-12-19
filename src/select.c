@@ -838,6 +838,12 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     hm_init(&index, false);
     StrBuf key;
     sb_init(&key);
+    /* one group term with an integer value (or an integral real, as
+     * distinct_key folds it): an open-addressing map of the number
+     * instead of a byte key */
+    size_t icap = 0, iused = 0;
+    int64_t *ikeys = NULL;
+    uint32_t *igrp = NULL; /* group + 1, 0 = empty */
     Value *gvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     bool ok = true;
     bool wide = sl->n > 1;
@@ -851,13 +857,44 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         if (!ok || !keep) continue;
         for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &gvals[i]);
         if (!ok) break;
-        distinct_key(&key, gvals, s->ngroup);
         void *slot = NULL;
-        size_t g;
-        bool fresh = false;
-        if (hm_get(&index, key.buf, key.len, &slot)) {
-            g = (size_t)(uintptr_t)slot - 1;
+        size_t g = 0, islot = 0;
+        bool fresh = false, found = false, as_int = false;
+        int64_t iv = 0;
+        if (s->ngroup == 1) {
+            Value v = gvals[0];
+            if (v.type == VT_INT) as_int = true, iv = v.u.i;
+            else if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
+                     (double)(int64_t)v.u.r == v.u.r) {
+                as_int = true, iv = (int64_t)v.u.r;
+            }
+        }
+        if (as_int) {
+            if (iused * 2 >= icap) { /* grow (load ≤ 1/2) */
+                size_t ncap = icap ? icap * 2 : 64;
+                int64_t *nk = xmalloc(sizeof(int64_t) * ncap);
+                uint32_t *ng = xcalloc(ncap, sizeof(uint32_t));
+                for (size_t i = 0; i < icap; i++) {
+                    if (!igrp[i]) continue;
+                    size_t j = (size_t)(((uint64_t)ikeys[i] * 0x9E3779B97F4A7C15ull) >> 32) & (ncap - 1);
+                    while (ng[j]) j = (j + 1) & (ncap - 1);
+                    nk[j] = ikeys[i];
+                    ng[j] = igrp[i];
+                }
+                free(ikeys);
+                free(igrp);
+                ikeys = nk;
+                igrp = ng;
+                icap = ncap;
+            }
+            islot = (size_t)(((uint64_t)iv * 0x9E3779B97F4A7C15ull) >> 32) & (icap - 1);
+            while (igrp[islot] && ikeys[islot] != iv) islot = (islot + 1) & (icap - 1);
+            if (igrp[islot]) found = true, g = igrp[islot] - 1;
         } else {
+            distinct_key(&key, gvals, s->ngroup);
+            if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
+        }
+        if (!found) {
             fresh = true;
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
@@ -866,7 +903,13 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             memcpy(ng.key, gvals, sizeof(Value) * (size_t)s->ngroup);
             vec_push(&groups, ng);
             g = groups.len - 1;
-            hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
+            if (as_int) {
+                ikeys[islot] = iv;
+                igrp[islot] = (uint32_t)(g + 1);
+                iused++;
+            } else {
+                hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
+            }
         }
         for (int i = 0; i < nagg && ok; i++) {
             ok = agg_step(&groups.items[g].states[i], kinds[i], calls.items[i], ctx);
@@ -885,6 +928,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     sb_free(&key);
     hm_free(&index);
+    free(ikeys);
+    free(igrp);
     if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
         qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
