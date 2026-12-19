@@ -335,6 +335,10 @@ rows, ~6.7 ms of CPU per far query). Hybrid's real-text queries against
 the clustered bench vectors: vector part 16.6 → 8.9 ms per query, full
 bench hybrid 0.62/0.74 → 0.40/0.38 s; in-distribution queries keep the
 index (2 of 894 lists, 614 rows tested).
+Build (2026-12-19 18:50): the argmax over 894 scores per row in AVX-512
+(was a scalar loop: 0.26 s of CPU) and the k-means rounds' labels on all
+cores: CREATE VECTOR INDEX on 200k × 384 0.46 → 0.23 s alone; full bench
+build, 3 alternations: 0.59/0.59/0.51 → 0.31/0.37/0.31 s.
 
 ## vector_scan: sq8 (vcache.c)
 Idea: keep a compact copy of a VECTOR column for the no-index top-k
