@@ -820,6 +820,12 @@ static void heap_down(double *h, size_t n, size_t i) {
     }
 }
 
+/* A tree whose inner nodes are all of kind k, over single phrases. */
+static bool flat_tree(const FqNode *n, FqKind k) {
+    if (n->kind == FQ_PHRASE) return n->nphrases == 1 && n->near < 0;
+    return n->kind == k && flat_tree(n->l, k) && flat_tree(n->r, k);
+}
+
 /* The k smallest scores so far (h[0] the k-th once full) and, in
  * candidate order, every row whose score was at most the k-th smallest
  * when it came: a superset of what the final cut keeps (ties with the
@@ -1039,6 +1045,19 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
             topk_add(&tk, desc ? -sc : sc, pos[i]);
         }
         if (one) n = 0;
+        /* only ORs (or only ANDs) over words: every phrase's hits in a
+         * matching row are its counts (bag_hits gives the same) */
+        bool flat = n && qr->kind != FQ_PHRASE && (flat_tree(qr, FQ_OR) || flat_tree(qr, FQ_AND));
+        for (size_t i = 0; flat && i < n; i++) {
+            double D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
+            for (int j = 0; j < fc->nphr; j++) {
+                double fr = tfm[(size_t)j * n + i];
+                score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+            }
+            double sc = -1.0 * score;
+            topk_add(&tk, desc ? -sc : sc, pos[i]);
+        }
+        if (flat) n = 0;
         for (size_t i = 0; i < n; i++) {
             for (int j = 0; j < fc->nphr; j++) {
                 tf[j] = tfm[(size_t)j * n + i];
