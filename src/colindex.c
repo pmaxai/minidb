@@ -113,7 +113,11 @@ static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
 bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n) {
     ColIndex *ci = usable(t, col);
     if (!ci) return false;
-    size_t lo = bound(t, ci, key, false), hi = bound(t, ci, key, true);
+    /* the matches follow the lower bound: walking them costs no more than
+     * the caller visiting them, and saves a second binary search (each
+     * step is several cache misses: position, row, value) */
+    size_t lo = bound(t, ci, key, false), hi = lo;
+    while (hi < ci->nrows && value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) hi++;
     *pos = ci->pos + lo;
     *n = hi - lo;
     return true;
