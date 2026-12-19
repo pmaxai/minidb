@@ -5,8 +5,9 @@ no libraries beyond libc and POSIX. One program keeps a whole database in
 one file and understands SQL the way SQLite does. On top of that it adds
 search by meaning (vectors), built-in text models that turn text into
 vectors without any outside service, and error messages that say how to
-fix the problem. Keyword search (FTS5) and branches are planned (see
-"State").
+fix the problem, and branches for trying changes safely (in-memory
+databases so far). Keyword search (FTS5) and branches stored in files are
+planned (see "State").
 
 ## State (2026-12-19)
 
@@ -21,7 +22,7 @@ fix the problem. Keyword search (FTS5) and branches are planned (see
 | 7 | built-in text models, `embed()`, generated columns | no public tests; works for both models (checked against numpy references in `tools/`) |
 | 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 and `MATCH` not started |
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions, `minidb_schema` and `--describe` work |
-| 10 | branches | not started |
+| 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work for in-memory databases (rows shared, not copied); not yet stored in database files |
 
 The checking build (sanitizers) reports no errors on any test.
 
@@ -31,24 +32,25 @@ that stops early when an index already gives the order (see
 [docs/USAGE.md](docs/USAGE.md), "Indexes and query plans").
 
 Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-19
-00:12 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, database file;
+00:55 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, database file;
 20,000 vectors of 384 dimensions; history in `perf/results.csv`). The
-machine is noisy: the same build measured the indexed query between
-0.14 and 0.27 s within this hour; compare only runs made together.
+machine is noisy, and the first queries after a bulk insert are slower
+than later ones (the 5 exact queries are mostly that warm-up); compare
+only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.047 s |
-| top-10 search with the (flat) index, 30 queries | 0.270 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 15 queries | 0.051 s / 0.014 s |
-| inserting 1,000 vectors into the indexed table | 0.007 s |
+| exact top-10 search, 5 queries | 0.039 s |
+| top-10 search with the (flat) index, 30 queries | 0.122 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.044 s / 0.012 s |
+| inserting 1,000 vectors into the indexed table | 0.011 s |
 | `embed()` of a short query, minilm / potion | 6 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 6.5 s / 0.008 s |
-| start + first query / start + first `embed()` | 0.017 s / 0.034 s |
-| load 100,000 rows; 1,000 single-row inserts | 0.152 s; 0.114 s |
-| 5,000 lookups by primary key / by indexed column | 0.015 s / 0.032 s |
-| 100 range and `ORDER BY … LIMIT` queries | 0.029 s |
-| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.014 s; 0.021 s |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 6.6 s / 0.009 s |
+| start + first query / start + first `embed()` | 0.018 s / 0.031 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.179 s; 0.126 s |
+| 5,000 lookups by primary key / by indexed column | 0.020 s / 0.040 s |
+| 100 range and `ORDER BY … LIMIT` queries | 0.038 s |
+| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.017 s; 0.026 s |
 | keyword and hybrid search | not available (stage 8 FTS5) |
 
 The texts of one `INSERT` are embedded on both cores at once; the full
@@ -85,7 +87,7 @@ database lives in memory.
 ## Documentation
 
 - [docs/USAGE.md](docs/USAGE.md): command line, JSON output, SQL, vectors,
-  text models, switchable methods, error codes.
+  text models, branches, switchable methods, error codes.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): source layout, builds, tests,
   benchmarks, tools, how to extend it.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): modules, areas and methods,

@@ -15,9 +15,12 @@ All examples below were run against `./minidb` and show its real output.
   without `;` runs too) and run as soon as they are read. A failing
   statement does not stop the ones after it. The exit code is 0 whenever
   the input was processed.
-- `--branch` is accepted but branches are not implemented yet (stage 10).
+- `--branch NAME` starts the session on branch `NAME` (see "Branches").
+  An unknown name prints `minidb: --branch NAME: no such branch: …` to
+  standard error and exits with code 1.
 - `--describe PATH` prints one JSON line describing the database: the
-  branch (always `main` for now), the models, and per table (by name) its
+  current branch and the list of branches (for a file always `main`
+  for now), the models, and per table (by name) its
   row count, columns (`name`, `type`, `notnull`, `default` as SQL text,
   `pk`, and for generated columns `generated` with the expression and
   `model` when it calls `embed()`) and indexes (`name`, `columns`,
@@ -215,6 +218,49 @@ it uses (the default is written in by name, as the hint above shows) and
 the model's fingerprint. If that model later is missing or its weights
 changed, writing the column gives `model_changed`; reading still works.
 
+## Branches
+
+Branches let you try changes and throw them away. Every database starts
+with the branch `main`, and a session starts on `main` (or on the branch
+given with `--branch`).
+
+| Statement | Effect |
+|---|---|
+| `CREATE BRANCH name;` | new branch from the committed state of the current branch (inside a transaction: the state as of `BEGIN`) |
+| `CREATE BRANCH name FROM other;` | new branch from branch `other` |
+| `USE BRANCH name;` | the following statements use that branch; not allowed in a transaction (`transaction_error`) |
+| `DROP BRANCH [IF EXISTS] name;` | deletes the branch; `main` and the current branch cannot be dropped (`transaction_error`) |
+| `SELECT * FROM minidb_branches;` | one row per branch: `name`, `parent` (`NULL` for `main`) |
+
+Changes on one branch never show on another (tables, rows, indexes and
+vector indexes). `minidb_schema` and `--describe` show the current
+branch. Creating a branch copies no rows: the tables of both branches
+share them until one side changes. Branch statements are not part of a
+transaction (`ROLLBACK` does not undo `CREATE BRANCH`). Names are
+compared without regard to case.
+
+```
+CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT);
+INSERT INTO notes(body) VALUES ('keep'), ('also keep');
+CREATE BRANCH trial;
+USE BRANCH trial;
+DELETE FROM notes WHERE id = 2;
+SELECT * FROM notes;
+{"ok": true, "columns": ["id", "body"], "rows": [[1, "keep"]]}
+USE BRANCH main;
+SELECT * FROM notes;
+{"ok": true, "columns": ["id", "body"], "rows": [[1, "keep"], [2, "also keep"]]}
+SELECT * FROM minidb_branches;
+{"ok": true, "columns": ["name", "parent"], "rows": [["main", null], ["trial", "main"]]}
+USE BRANCH trail;
+{"ok": false, "error": {"code": "no_such_branch", "message": "no such branch: trail", "line": 10, "column": 12, "hint": "did you mean 'trial'? branches: main, trial"}}
+```
+
+**Not done yet:** branches are kept in memory only. On a database file
+`CREATE BRANCH` fails with `internal_error` ("branches are not stored in
+database files yet"); storing them in the file (copy-on-write pages, one
+catalog root per branch) is the next step.
+
 ## Switchable methods
 
 Some parts have several implementations ("methods"). `MINIDB_<AREA>=name`
@@ -237,7 +283,7 @@ SELECT area, name, is_default FROM minidb_methods;
 
 Every error has `code`, `message`, `line`, `column` and `hint` (a
 generic one for its code when nothing more specific is known). Unknown
-tables, columns and functions suggest the closest name (2 edits or fewer)
+tables, columns, functions, indexes and branches suggest the closest name (2 edits or fewer)
 and list the valid names. A misspelled `FROM` is reported where it is:
 
 ```
@@ -252,12 +298,14 @@ SELECT * FORM t;
 `table_exists`, `index_exists`, `duplicate_column`, `not_null_violation`,
 `unique_violation`, `primary_key_violation`, `check_violation`,
 `constraint_error`, `datatype_mismatch`, `generated_column`,
-`transaction_error`, `vector_dimension_mismatch`, `invalid_vector`,
+`transaction_error`, `no_such_branch`, `branch_exists`,
+`vector_dimension_mismatch`, `invalid_vector`,
 `invalid_argument`, `io_error`, `internal_error`.
 
 ## Planned (not done yet)
 
 Keyword search (FTS5, `MATCH`, `bm25`, `highlight`) and the indexed
 inner searches of hybrid queries (stage 8); named windows and other
-window functions; branches (stage 10); `EXPLAIN QUERY PLAN`; `IN (…)`
+window functions; branches stored in database files (stage 10; in-memory
+databases have them); `EXPLAIN QUERY PLAN`; `IN (…)`
 index lookups.

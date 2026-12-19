@@ -34,6 +34,7 @@ when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 | `colindex` | column indexes: row positions sorted by an index's columns then rowid, cached in the Table, rebuilt when wanted twice at one `Table.version`; rowid-order check cached the same way |
 | `access` | join levels: rowid / column-index lookup keyed by an ON (or WHERE, not LEFT) term over earlier levels; level 0 by constant WHERE terms incl. rowid ranges |
 | `alter`, `alter_col` | ALTER TABLE ADD COLUMN / RENAME TO; RENAME COLUMN / DROP COLUMN (CHECK texts rewritten via the lexer) |
+| `branch` | CREATE/USE/DROP BRANCH, `minidb_branches`, `--branch`: main is branch 0; the current branch's tables/vector indexes are `Db.catalog`/`Db.vindexes`, other branches keep theirs in a `Branch`; a new branch = `table_clone` per table (rows shared, `Row.refs`). In memory only: a file refuses CREATE BRANCH until the branch tree is stored (docs/STORAGE.md) |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
 | `methods` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods` rows |
 | `json`, `safetensors` | JSON tree reader (arena); safetensors header + mmap'd tensors, F32/F16/BF16 → f32 |
@@ -70,10 +71,9 @@ Planned: `vector_store`, `text_index` (fts), `executor`, `storage`.
 - **Vectors (planned)**: one aligned f32 block per (table, column) outside
   the rows (SIMD, mmap, threads); today inside the rows. Nothing assumes
   ASCII, English or a fixed vector size.
-- **Storage**: `docs/STORAGE.md` (4096-byte COW pages, two checksummed
-  meta pages, B+trees by rowid, tables loaded into memory at open). Commit
-  diffs a dirty table against a snapshot of its committed Row pointers.
-  Column indexes are not stored: rebuilt in memory after open.
+- **Storage**: `docs/STORAGE.md` (4 KB COW pages, two checksummed meta
+  pages, B+trees by rowid, all loaded at open). Commit diffs a dirty table
+  against its committed Row pointers; column indexes are rebuilt, not stored.
 - **Text models**: model = folder; tokenizer, network, pooling from its
   files (WordPiece now, more behind tokenizer.h); loaded on first use; F32
   weights read in place from the mapping (fast first embed), copied out
