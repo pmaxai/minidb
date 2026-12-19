@@ -579,6 +579,8 @@ Now helpers spin up to 100 µs for the next job before sleeping
 alternating, medians: 1.74 → 1.46 (spin only) → 1.10 ms per embed; in
 a faster phase 1.25 → 0.82 ms (split from 100k: 0.86). Embeddings
 bit-identical (column blocks of 32 as before); embed_docs within noise.
+Tried after it (not kept, below 5%): Q, K and V as one job on one bf16
+input (amx_act once, 6 parts): 1.37 → 1.32 and 1.13 → 1.11 ms per embed.
 Dropped (2026-12-19 18:30): storing the tile sums straight into the
 (row-padded) outputs, starting from bias tiles, instead of a 4 KB buffer
 + AVX-512 bias add: TILESTORED to rows 1.5–6 KB apart is slow (384×384,
