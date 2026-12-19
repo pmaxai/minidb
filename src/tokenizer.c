@@ -1,9 +1,12 @@
 /* WordPiece tokenizer from tokenizer.json: see tokenizer.h. Follows the
  * Hugging Face `tokenizers` BertNormalizer, BertPreTokenizer and WordPiece
- * model. Known gaps: no canonical reordering of combining marks after
- * decomposition (only matters for marks that are not Mn, which stripping
- * removes anyway); added tokens written literally in the text (e.g.
- * "[CLS]") are not matched as special tokens. */
+ * model. Added tokens ("added_tokens" with normalized false, e.g. "[MASK]"
+ * or "[CLS]" written in the text) are split off the raw text first and
+ * keep their ids, as tokenizers' AddedVocabulary does (case-sensitive,
+ * leftmost-longest). Known gaps: no canonical reordering of combining
+ * marks after decomposition (only matters for marks that are not Mn,
+ * which stripping removes anyway); added tokens with normalized true or
+ * with lstrip/rstrip/single_word are not matched. */
 #include "tokenizer.h"
 
 #include <limits.h>
@@ -31,6 +34,12 @@ struct Tokenizer {
     int nbefore, nafter;
     /* per ASCII byte: what the full path does with it (ascii_table) */
     uint8_t ascii_act[128], ascii_ch[128];
+    /* added tokens matched in the raw text (read_added) */
+    char **added;
+    uint32_t *added_len;
+    int32_t *added_id;
+    int nadded;
+    uint8_t added_first[32]; /* bit per first byte */
 };
 
 enum { A_SLOW, A_SKIP, A_SPACE, A_PUNCT, A_CHAR };
@@ -121,6 +130,10 @@ void tokenizer_free(Tokenizer *t) {
     free(t->off);
     free(t->len);
     free(t->slots);
+    for (int i = 0; i < t->nadded; i++) free(t->added[i]);
+    free(t->added);
+    free(t->added_len);
+    free(t->added_id);
     free(t);
 }
 
@@ -164,6 +177,41 @@ static bool load_vocab(Tokenizer *t, const JNode *vocab, char *err, size_t errle
     return true;
 }
 
+/* "added_tokens": the ones matched on the raw text (see the top). */
+static void read_added(Tokenizer *t, const JNode *arr) {
+    if (!arr || arr->type != J_ARR || arr->len == 0) return;
+    t->added = xcalloc(arr->len, sizeof *t->added);
+    t->added_len = xcalloc(arr->len, sizeof *t->added_len);
+    t->added_id = xcalloc(arr->len, sizeof *t->added_id);
+    for (size_t i = 0; i < arr->len; i++) {
+        const JNode *a = arr->items[i];
+        const char *content = json_str(a, "content", "");
+        double id = json_num(a, "id", -1);
+        bool normalized = json_bool(a, "normalized", !json_bool(a, "special", false));
+        if (normalized || json_bool(a, "lstrip", false) || json_bool(a, "rstrip", false) ||
+            json_bool(a, "single_word", false) || !content[0] || id < 0 || id >= (double)t->nids) {
+            continue;
+        }
+        size_t len = strlen(content);
+        t->added[t->nadded] = xmalloc(len + 1);
+        memcpy(t->added[t->nadded], content, len + 1);
+        t->added_len[t->nadded] = (uint32_t)len;
+        t->added_id[t->nadded++] = (int32_t)id;
+        unsigned char b = (unsigned char)content[0];
+        t->added_first[b >> 3] |= (uint8_t)(1u << (b & 7));
+    }
+}
+
+/* The longest added token starting at text[i] (its index), or -1. */
+static int added_at(const Tokenizer *t, const char *text, size_t n, size_t i) {
+    int best = -1;
+    for (int k = 0; k < t->nadded; k++) {
+        uint32_t l = t->added_len[k];
+        if (l <= n - i && (best < 0 || l > t->added_len[best]) && memcmp(text + i, t->added[k], l) == 0) best = k;
+    }
+    return best;
+}
+
 static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen) {
     const JNode *model = json_get(root, "model");
     const char *type = json_str(model, "type", "?");
@@ -196,6 +244,7 @@ static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen)
     t->max_chars = (size_t)json_num(model, "max_input_chars_per_word", 100);
     t->unk = tokenizer_id(t, json_str(model, "unk_token", "[UNK]"));
     read_specials(t, json_get(root, "post_processor"));
+    read_added(t, json_get(root, "added_tokens"));
     return true;
 }
 
@@ -357,6 +406,15 @@ void tokenizer_encode(const Tokenizer *t, const char *text, size_t n, IdVec *ids
     Enc e = {.t = t, .ids = ids, .limit = max ? ids->len + max : SIZE_MAX};
     for (size_t i = 0; i < n && ids->len < e.limit;) {
         unsigned char b = (unsigned char)text[i];
+        if ((t->added_first[b >> 3] >> (b & 7)) & 1) {
+            int k = added_at(t, text, n, i);
+            if (k >= 0) { /* its own piece: ends the word before it */
+                flush_word(&e);
+                push(&e, t->added_id[k]);
+                i += t->added_len[k];
+                continue;
+            }
+        }
         if (b < 128 && t->ascii_act[b] != A_SLOW) { /* the same steps as below, from the table */
             i++;
             switch (t->ascii_act[b]) {

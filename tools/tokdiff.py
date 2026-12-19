@@ -83,10 +83,30 @@ def wordpiece(word, vocab, unk, maxc=100):
     return out
 
 
-def reference(text, vocab, unk):
+def reference(text, vocab, unk, added=None):
+    """added: {content: id} of the added tokens matched on the raw text
+    (normalized false): split off first, leftmost-longest, as tokenizers'
+    AddedVocabulary."""
     ids = []
-    for w in words(normalize(text)):
-        ids.extend(wordpiece(w, vocab, unk))
+    added = added or {}
+    seg_start, i = 0, 0
+    pieces = []
+    while i < len(text):
+        hit = max((c for c in added if text.startswith(c, i)), key=len, default=None)
+        if hit:
+            pieces.append(text[seg_start:i])
+            pieces.append(added[hit])
+            i += len(hit)
+            seg_start = i
+        else:
+            i += 1
+    pieces.append(text[seg_start:])
+    for p in pieces:
+        if isinstance(p, int):
+            ids.append(p)
+            continue
+        for w in words(normalize(p)):
+            ids.extend(wordpiece(w, vocab, unk))
     return ids
 
 
@@ -104,6 +124,7 @@ def random_text(rng, toks):
                             "\t", "\u00ad", "\ufeff", "\U0001F600", "\u2019", "\u3001", "\uff01", "\u0130",
                             "\u1e9e", "\ufb01", "\u2160", "\u00bd", "\u0085", "\u000b", "\uf900", "\x7f"]),
         lambda: "".join(rng.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(rng.randint(1, 120))),
+        lambda: rng.choice(["[CLS]", "[SEP]", "[MASK]", "[UNK]", "[PAD]", "[mask]", "[CLS", "[[SEP]]", "x[MASK]y"]),
     ]
     for _ in range(rng.randint(1, 30)):
         parts.append(rng.choice(pools)())
@@ -119,6 +140,9 @@ def main():
     tj = json.load(open(model + "/tokenizer.json", encoding="utf-8"))
     vocab = tj["model"]["vocab"]
     unk = vocab[tj["model"]["unk_token"]]
+    added = {a["content"]: a["id"] for a in tj.get("added_tokens", [])
+             if not a.get("normalized", not a.get("special", False)) and not a.get("lstrip") and not a.get("rstrip")
+             and not a.get("single_word") and a["content"]}
     toks = [t for t in vocab if t.isalpha() and t.isascii()]
     rng = random.Random(seed)
     texts = [random_text(rng, toks) for _ in range(count)]
@@ -131,7 +155,7 @@ def main():
     got = res.stdout.decode().split("\n")
     bad = 0
     for t, g in zip(texts, got):
-        want = reference(t.replace("\n", " "), vocab, unk)
+        want = reference(t.replace("\n", " "), vocab, unk, added)
         if json.loads(g) != want:
             bad += 1
             if bad <= 5:
