@@ -42,3 +42,5 @@ SELECT g, count(*), row_number() OVER (ORDER BY g DESC) FROM tw GROUP BY g HAVIN
 SELECT g, max(x), rank() OVER (PARTITION BY count(*) ORDER BY max(x)) FROM tw GROUP BY g;
 SELECT g, count(*), row_number() OVER (ORDER BY count(*), g) AS r FROM tw GROUP BY g ORDER BY r LIMIT 2 OFFSET 1;
 SELECT g, rank() OVER (ORDER BY g) FROM tw GROUP BY g;
+SELECT abs(1) over;
+SELECT abs(-2) AS over, abs(3) over FROM (SELECT 1);

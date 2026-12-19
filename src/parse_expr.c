@@ -202,7 +202,15 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
-    if (accept_kw(p, "OVER") && !parse_window(p, e)) return NULL;
+    /* OVER starts a window only before "(": `abs(x) over` is an alias */
+    if (tok_is_kw(&p->tok, "OVER")) {
+        Lexer ahead = p->lx;
+        Token next = lexer_next(&ahead);
+        if (tok_is_op(&next, "(")) {
+            advance(p);
+            if (!parse_window(p, e)) return NULL;
+        }
+    }
     e->end = p->prev.off + p->prev.n;
     return e;
 }
