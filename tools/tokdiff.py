@@ -4,11 +4,13 @@
 The reference follows the Hugging Face `tokenizers` BertNormalizer (clean
 text, CJK spacing, NFD + drop Mn, per-character lowercase), the
 BertPreTokenizer (split on White_Space, isolate ASCII punctuation and P*)
-and WordPiece, using Python's unicodedata. It needs the unit test binary:
-    ./build.sh unit && python3 tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]
+and WordPiece, using Python's unicodedata. It builds tools/tok_driver.c (with src/, no sanitizers) into
+build/tok_driver first:
+    python3 tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]
 """
 import json
 import random
+import os
 import subprocess
 import sys
 import unicodedata
@@ -121,7 +123,11 @@ def main():
     rng = random.Random(seed)
     texts = [random_text(rng, toks) for _ in range(count)]
     inp = "".join(t.replace("\n", " ") + "\n" for t in texts)
-    res = subprocess.run(["build/test_tokenizer", model], input=inp.encode("utf-8"), capture_output=True, check=True)
+    srcs = [os.path.join("src", f) for f in sorted(os.listdir("src")) if f.endswith(".c") and f != "main.c"]
+    os.makedirs("build", exist_ok=True)
+    subprocess.run(["gcc", "-std=c17", "-D_GNU_SOURCE", "-O2", "-Isrc", "-o", "build/tok_driver", "tools/tok_driver.c"]
+                   + srcs + ["-lm", "-lpthread"], check=True)
+    res = subprocess.run(["build/tok_driver", model], input=inp.encode("utf-8"), capture_output=True, check=True)
     got = res.stdout.decode().split("\n")
     bad = 0
     for t, g in zip(texts, got):

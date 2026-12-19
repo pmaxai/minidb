@@ -50,7 +50,7 @@ its expected output, checked against SQLite when it is SQL behaviour.
 |---|---|
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
 | `tools/funcdiff.py [SEED]` | random scalar function calls vs sqlite3 |
-| `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (needs `./build.sh unit`) |
+| `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (builds `tools/tok_driver.c` into `build/tok_driver`) |
 | `tools/embedref.py [MODEL]` | static-model `embed()` vs numpy |
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` and `IN (list)` on indexed columns and the rowid (affinity, mixed types, NULLs, duplicates) before/after changes vs sqlite3 |

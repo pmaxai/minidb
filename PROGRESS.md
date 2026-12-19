@@ -87,8 +87,8 @@ numbers). Then the build session: hidden-test risks (stages 8-10).
 1. Stage 8: FTS5 differences left are `NEAR`/`^` inside NOT/OR (not in
    SPEC's list; probe_fts_topk shows 0-2 per 600). Aggregates OVER (…) and
    explicit frames are not supported (not in SPEC).
-2. tools/tokdiff.py runs build/test_tokenizer, which no unittests source
-   builds any more (stale binary): restore a tokenizer driver.
+2. (Done 22:15: tools/tokdiff.py builds tools/tok_driver.c itself; the
+   stale build/test_tokenizer had no source. 0 of 12000 texts differ.)
 3. embed: processors without AMX run bert_f32 or the vdpbf16ps kernel;
    first embed() ~21 ms (tokenizer.json parse, weight packing).
 4. Lookups: IN (SELECT …) index lookups (correlated: bind-time check).
