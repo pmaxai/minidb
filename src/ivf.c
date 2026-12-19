@@ -792,6 +792,20 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dqc, c};
     }
     qsort(ord, (size_t)ix->nlist, sizeof *ord, by_lb);
+    /* Before reading any row: each list's k members nearest its centroid
+     * are within dqc + r[k−1] of the query, so the k-th distance is at
+     * most the smallest such sum; if even the rows that bound leaves
+     * (annuli) are many, the query is far from every cluster: scan. */
+    if (!keep) {
+        double u = INFINITY;
+        for (int c = 0; c < ix->nlist; c++) {
+            const IvfList *L = &ix->lists[ord[c].list];
+            if (L->n >= k && ord[c].dqc + L->r[k - 1] < u) u = ord[c].dqc + L->r[k - 1];
+        }
+        if (u < INFINITY && annulus_rows(ix, ord, ix->nlist, ix->l2 ? u : u * u / 2) > ix->nent / 4) {
+            return false;
+        }
+    }
     double *h = arena_alloc_raw(a, sizeof(double) * (k + 1));
     size_t hn = 0;
     size_t cap = 64, nc = 0;
