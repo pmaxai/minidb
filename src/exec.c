@@ -1,4 +1,5 @@
 #include "exec.h"
+#include "aggregate.h"
 #include "fts.h"
 #include "embed.h"
 #include "exec_int.h"
@@ -371,7 +372,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
-    if (!bind_expr(d->where, &sl, err)) return false;
+    if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n) || !check_unrun(&ctx, d->where)) return false;
@@ -412,7 +413,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], u->col_offs[i], err);
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
-    if (!bind_expr(u->where, &sl, err)) return false;
+    if (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err)) return false;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
     bool *sel = arena_alloc(a, t->rows.len + 1);

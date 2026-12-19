@@ -1000,7 +1000,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         if (!bind_scoped(rcs[i].e, &base, err)) return false;
     }
     BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
-    if (!bind_scoped(s->where, &where_scope, err)) return false;
+    if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
     if (s->offset && !eval_int(&ctx, s->offset, &offset)) return false;
@@ -1020,9 +1020,19 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     sink->aff = NULL;
     if (!begun) return false;
 
+    /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the
+     * query aggregate; an aggregate in ORDER BY alone is a misuse */
     bool grouped = s->ngroup > 0 || s->having;
     for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
-    for (int i = 0; i < s->norder && !grouped; i++) grouped = has_aggregate(s->order[i].e);
+    for (int i = 0; i < s->norder && !grouped; i++) {
+        const Expr *ag = agg_find(s->order[i].e);
+        if (ag) {
+            db_error(err, "misuse_of_aggregate", ag->off, "misuse of aggregate: %s()", ag->name);
+            db_error_hint(err, "an aggregate in ORDER BY needs an aggregate query: GROUP BY, or an aggregate in the "
+                               "SELECT list");
+            return false;
+        }
+    }
     ExprList wins = {0};
     for (int i = 0; i < ncols; i++) collect_windows(rcs[i].e, &wins);
     for (int i = 0; i < s->norder; i++) collect_windows(s->order[i].e, &wins);

@@ -126,6 +126,23 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     return agg_add(st, kind, v, sep, ctx);
 }
 
+const Expr *agg_find(const Expr *e) {
+    if (!e) return NULL;
+    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) return e;
+    if (e->kind == EX_FUNC && e->win) return NULL;
+    const Expr *f = agg_find(e->a);
+    if (!f) f = agg_find(e->b);
+    if (!f) f = agg_find(e->c);
+    for (int i = 0; !f && i < e->nargs; i++) f = agg_find(e->args[i]);
+    return f;
+}
+
+bool agg_check_where(const Expr *where, DbError *err) {
+    const Expr *a = agg_find(where);
+    if (!a) return true;
+    return db_error(err, "misuse_of_aggregate", a->off, "misuse of aggregate function %s()", a->name);
+}
+
 /* SQLite's kahanBabuskaNeumaierStep / …StepInt64 / …Init (func.c). */
 static void kbn_step(AggState *st, double r) {
     double s = st->rsum, t = s + r;

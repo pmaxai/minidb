@@ -247,6 +247,16 @@ bool cons_default(Cons *cs, int col, Value *out) {
     return eval_expr(&cs->ctx, cs->defaults[col], out);
 }
 
+/* Marks the table columns e reads (this row's, not subqueries'). */
+static void mark_columns(const Expr *e, bool *used, int n) {
+    if (!e) return;
+    if (e->kind == EX_COLUMN && e->depth == 0 && e->col >= 0 && e->col < n) used[e->col] = true;
+    mark_columns(e->a, used, n);
+    mark_columns(e->b, used, n);
+    mark_columns(e->c, used, n);
+    for (int i = 0; i < e->nargs; i++) mark_columns(e->args[i], used, n);
+}
+
 static bool keys_equal(const Value *a, const Value *b, const TableKey *k) {
     for (int j = 0; j < k->n; j++) {
         Value x = a[k->cols[j]], y = b[k->cols[j]];
@@ -485,7 +495,18 @@ static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint3
         if (value_truth(r) != 0) continue;
         if (oc == OC_IGNORE) return -1;
         db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k]);
-        db_error_hint(err, "table %s, constraint CHECK (%s)", t->name, t->checks[k]);
+        /* the values of the columns the constraint reads */
+        bool used[256] = {false};
+        StrBuf shown = {0};
+        mark_columns(cs->checks[k], used, t->ncols < 256 ? t->ncols : 256);
+        for (int c = 0; c < t->ncols && c < 256; c++) {
+            if (!used[c]) continue;
+            sb_printf(&shown, "%s%s = ", shown.len ? ", " : "", t->cols[c].name);
+            value_to_json(&shown, vals[c]);
+        }
+        db_error_hint(err, "table %s, constraint CHECK (%s)%s%s", t->name, t->checks[k], shown.len ? "; values: " : "",
+                      sb_cstr(&shown));
+        sb_free(&shown);
         return 0;
     }
     return 1;

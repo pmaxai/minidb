@@ -38,6 +38,12 @@ AggKind aggregate_kind(const Expr *call);
 /* Argument counts as SQLite (count 0–1 or *, group_concat 1–2,
  * string_agg 2, others 1; DISTINCT exactly 1); false + err otherwise. */
 bool agg_check_args(const Expr *call, AggKind kind, DbError *err);
+/* The first aggregate call in e (not inside a subquery or a window), or
+ * NULL: WHERE may hold none, ORDER BY none unless the query aggregates. */
+const Expr *agg_find(const Expr *e);
+/* misuse_of_aggregate for an aggregate in WHERE (as SQLite at prepare,
+ * even when no row is read); true if there is none. */
+bool agg_check_where(const Expr *where, DbError *err);
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out);
 void agg_free(AggState *st);
