@@ -159,9 +159,18 @@ static Select *parse_core(Parser *p) {
     for (;;) {
         ResultCol rc = {0};
         uint32_t start = p->tok.off;
+        if (tok_is_kw(&p->tok, "FROM")) {
+            syntax_error(p, "a result column");
+            break;
+        }
         if (tok_is_op(&p->tok, "*")) {
             rc.e = new_expr(p, EX_STAR, start);
             advance(p);
+            /* `SELECT * FORM t`: a star takes no alias */
+            if (p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok)) {
+                syntax_error(p, "FROM");
+                break;
+            }
         } else {
             rc.e = parse_expr(p, 0);
             if (!rc.e) break;
@@ -177,8 +186,18 @@ static Select *parse_core(Parser *p) {
             advance(p);
         } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok)) ||
                    p->tok.kind == TK_QIDENT) {
+            /* `SELECT a FORM t`: an alias that looks like a misspelled FROM
+             * and is followed by a name is reported as that typo */
+            Token alias = p->tok;
             rc.alias = tok_name(p, &p->tok);
             advance(p);
+            if (alias.kind == TK_IDENT && (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) &&
+                !is_reserved_after_expr(&p->tok) && name_distance(rc.alias, "FROM", 2) <= 2 &&
+                ascii_casecmp_n(rc.alias, strlen(rc.alias), "FROM", 4) != 0) {
+                p->tok = alias;
+                syntax_error(p, "FROM");
+                break;
+            }
         }
         vec_push(&cols, rc);
         if (!accept_op(p, ",")) break;

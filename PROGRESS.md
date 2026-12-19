@@ -24,6 +24,9 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
 
 ## Done (latest 10, newest first)
+- Stage 9: `SELECT * FORM t` / `SELECT a FORM t` → syntax_error at FORM,
+  hint "expected FROM, found 'FORM'" (SPEC example); `SELECT FROM t` is
+  a syntax error. unittests/sql/form_typo.sql; difftest 3600 equal.
 - UPDATE/DELETE find rows through the scan's access path (match_rows →
   scan_narrow; Scan.cur = row position): 1000 UPDATE + 200 DELETE by pk
   on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
@@ -56,10 +59,6 @@ none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
   → 6.60 s. unittests/sql/embed_batch.sql.
 - t.x with t twice in FROM (no aliases) → ambiguous_column, unless USING
   merged x (fuzzer find). unittests/sql/ambiguous_self_join.sql.
-- ORDER BY … LIMIT on one table stops after offset+limit rows when the
-  scan already yields ORDER BY order (index columns then rowid, or rowid
-  order; an unnarrowed scan switches to an index on the first term);
-  quick range 0.45 → 0.04 s; ORDER BY probe (2203 statements) keys equal.
 
 ## Next (at most 10)
 0. Stage 10 branches (not started): CREATE BRANCH [FROM], USE BRANCH,

@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 5, "column": 10, "hint": "expected FROM, found 'FORM'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 6, "column": 10, "hint": "expected FROM, found 'FORM'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FRM': syntax error", "line": 7, "column": 10, "hint": "expected FROM, found 'FRM'"}}
+{"ok": true, "columns": ["x"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FROM': syntax error", "line": 9, "column": 8, "hint": "expected a result column, found 'FROM'"}}
+{"ok": true, "columns": ["form"], "rows": []}
+{"ok": true, "columns": ["fro"], "rows": []}
+{"ok": true, "columns": ["frog", "1"], "rows": []}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 13, "column": 12, "hint": "expected FROM, found 'FORM'"}}
