@@ -44,6 +44,36 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+
+- **Plan for the exploration from 2026-12-19 16:51 UTC: area vector_index**
+  (full bench now: vec_index_query 2.4–2.9 s / 100 q, filter50 1.1–1.3 s,
+  filter1 0.42–0.52 s, hybrid 1.3–1.4 s; the flat scan reads 300 MB per
+  query at ~18 GB/s). Methods plug into vecscan.c scan_vec_topk, which
+  then gets candidate rows from the index instead of scanning; the
+  executor re-ranks exactly as now. Approaches:
+  1. `ivf`: k-means (√n ≈ 450 lists, a few Lloyd rounds on a sample) at
+     CREATE VECTOR INDEX; each list keeps its row positions AND a
+     contiguous copy of its vectors (f32, maybe f16); a query scores the
+     centroids, scans the nprobe best lists (nprobe chosen for ≥ 0.95
+     recall, adaptively: stop when the next centroid is farther than the
+     current k-th distance allows), re-ranks exactly. Inserts go to the
+     nearest list. Strength: simple, cache-friendly, cheap inserts and
+     filters (scan lists, test WHERE on the candidate rows; fall back to
+     the flat path when the filter keeps few rows). Weakness: recall
+     depends on nprobe; build is k-means time (must stay ≲ 2 s for 200k).
+  2. `hnsw` graph (M = 16, ef ~ 64): best recall/latency for unfiltered
+     queries; slow to build (200k × 384 ~ tens of seconds on 2 cores),
+     memory heavy, filtered search is awkward. Likely second.
+  3. Unusual: `sq8` / `bin`: no clustering, but a compact contiguous copy
+     (int8 per dimension with a per-vector scale, or 1 bit per dimension)
+     scanned in full with SIMD, the best few hundred re-ranked exactly
+     with a rigorous bound (exact results possible: see the f16 note
+     below). 1-bit: 48 bytes per vector = 9.6 MB per scan (~1 ms) +
+     re-rank; recall is the risk without the bound, exactness with it.
+  4. IVF + 1-bit codes inside lists (IVF-RaBitQ-like) as a later combo.
+  Build 1 first (≈2 h to a measured version), then 3; persist the index
+  in the file (or rebuild lazily on first use, which the open benchmarks
+  do not touch: they use the SQL database).
 - Hybrid at full size (2026-12-19 12:00, 200k docs, 30 queries,
   tools/hybrid_parts.py --n 200000): vector top-50 2.7 s, keyword 0.13 s,
   embed 0.16 s, outer join loop ~1.1 s before the semi-join filter
