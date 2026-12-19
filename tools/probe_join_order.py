@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Two-table join row order probe against Python's sqlite3: without
+"""Join row order probe (two and three tables) against Python's sqlite3: without
 ORDER BY, rows come in the order of the loops SQLite's planner picks (it
 puts inside the table the other can look up by rowid or an index; a local
 WHERE term makes a table a cheaper outer loop). minidb's access_plan_order
-imitates that for two-table inner joins (and LEFT JOINs that WHERE
-reduces to inner joins); outputs compared in order (a
+imitates that for inner joins of up to four tables (and two-table LEFT
+JOINs that WHERE reduces to inner joins); outputs compared in order (a
 difference is a different loop order or tie order, not wrong rows: the
 summary also counts queries whose sorted rows differ, which must be 0).
 Usage: tools/probe_join_order.py [SEED] [BIN]"""
@@ -27,6 +27,12 @@ for case in range(40):
         f"({i}, {random.randint(0, 5)}, 's{random.randint(0, 3)}')" for i in range(1, na + 1)) + ";")
     stmts.append(f"INSERT INTO {b} VALUES " + ",".join(
         f"({i}, {random.randint(1, na)}, {random.randint(0, 9)})" for i in range(1, nb + 1)) + ";")
+    c = f"c{case}"
+    ipk_c = random.random() < 0.6
+    stmts.append(f"CREATE TABLE {c} (id INTEGER{' PRIMARY KEY' if ipk_c else ''}, bid INTEGER, z INTEGER);")
+    nc = random.randint(3, 30)
+    stmts.append(f"INSERT INTO {c} VALUES " + ",".join(
+        f"({i}, {random.randint(1, nb)}, {random.randint(0, 4)})" for i in range(1, nc + 1)) + ";")
     if random.random() < 0.4:
         stmts.append(f"CREATE INDEX {b}_aid ON {b}(aid);")
     if random.random() < 0.3:
@@ -42,6 +48,9 @@ for case in range(40):
             f"SELECT {a}.id, {b}.y FROM {a} JOIN {b} ON {b}.aid = {a}.id{where} LIMIT 3;",
             f"SELECT {a}.id, {b}.id FROM {a} LEFT JOIN {b} ON {b}.aid = {a}.id{where};",
             f"SELECT {a}.id, {b}.id FROM {a} LEFT JOIN {b} ON {b}.aid = {a}.id WHERE {b}.y <> 3;",
+            f"SELECT {a}.id, {b}.id, {c}.id FROM {a} JOIN {b} ON {b}.aid = {a}.id JOIN {c} ON {c}.bid = {b}.id{where};",
+            f"SELECT {a}.id, {b}.id, {c}.id FROM {c} JOIN {b} ON {c}.bid = {b}.id JOIN {a} ON {b}.aid = {a}.id{where};",
+            f"SELECT {a}.s, count(*) FROM {a}, {b}, {c} WHERE {b}.aid = {a}.id AND {c}.bid = {b}.id GROUP BY {a}.s;",
         ])
         stmts.append(q)
 out = subprocess.run([binary, "--json"], input="\n".join(stmts), capture_output=True, text=True).stdout.strip().split("\n")

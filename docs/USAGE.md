@@ -177,13 +177,14 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
 - Joins: each table after the first finds its rows through an equality
   term of its `ON` (or of `WHERE`, unless it is a `LEFT JOIN`) whose other
   side is a constant or a column of an earlier table, using the rowid or
-  a column index; the first table uses `WHERE` terms with constants. A
-  two-table inner join (also a comma join, or a `LEFT JOIN` whose right
-  table `WHERE` compares, which makes it an inner join) loops the second
-  table outside when SQLite's planner would (the first table can then be
-  looked up by rowid or index; a local `WHERE` term keeps a table
-  outside), so rows come in SQLite's order without `ORDER BY`. `CROSS
-  JOIN` keeps the written order.
+  a column index; the outermost table uses `WHERE` terms with constants
+  (rowid ranges too). Inner joins of up to four tables (comma joins too,
+  and a two-table `LEFT JOIN` whose right table `WHERE` compares, which
+  makes it an inner join) loop in the order SQLite's planner picks
+  without statistics (tables that can be looked up by rowid or index go
+  inside; local `WHERE` terms, ranges most, keep a table outside), so
+  rows come in SQLite's order without `ORDER BY`. `CROSS JOIN` and
+  `LEFT JOIN` keep the written order.
 - `ORDER BY a, b … LIMIT k` on one table stops after `k` (+ `OFFSET`)
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on

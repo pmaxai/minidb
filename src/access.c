@@ -141,24 +141,24 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
     return false;
 }
 
-/* Level 0: rowid BETWEEN c1 AND c2, rowid < c, c < rowid, … */
-static bool range_term(const SourceList *sl, const Expr *w, LevelPath *p) {
-    const Table *t = sl->src[0].t;
+/* The outermost level (source k0): rowid BETWEEN c1 AND c2, rowid < c, … */
+static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p) {
+    const Table *t = sl->src[k0].t;
     memset(p, 0, sizeof *p);
     if (w->kind == EX_BETWEEN) {
-        int col = level_col(sl, 0, w->a);
+        int col = level_col(sl, k0, w->a);
         if (w->negated || !(col == t->ncols || col == t->ipk) || !w->b->konst || !w->c->konst) return false;
         p->lo = w->b;
         p->hi = w->c;
     } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
         OpKind op = w->op;
-        const Expr *c = w->a, *k = w->b;
-        if (level_col(sl, 0, c) < 0) { /* c op k with the column on the right: flip */
+        const Expr *c = w->a, *k = w->b; /* (k: the constant side) */
+        if (level_col(sl, k0, c) < 0) { /* c op k with the column on the right: flip */
             c = w->b;
             k = w->a;
             op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : OP_LE;
         }
-        int col = level_col(sl, 0, c);
+        int col = level_col(sl, k0, c);
         if (!(col == t->ncols || col == t->ipk) || !k->konst) return false;
         if (op == OP_LT || op == OP_LE) p->hi = k, p->hi_strict = op == OP_LT;
         else p->lo = k, p->lo_strict = op == OP_GT;
@@ -180,7 +180,7 @@ static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *be
     LevelPath p;
     bool first = plan_lvl ? plan_lvl[k] == 0 : k == 0;
     if (eq_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
-    else if (first && k == 0 && range_term(sl, w, &p) && p.kind > best->kind) *best = p;
+    else if (first && range_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
 }
 
 void access_plan_join(Scan *sc, const Expr *where) {
@@ -248,7 +248,9 @@ static bool local_to(const SourceList *sl, int k, const Expr *e) {
     return true;
 }
 
-/* Estimated rows of source k as the outer loop: its local WHERE terms. */
+/* Estimated rows of source k as the outermost loop, from its local WHERE
+ * terms: rowid / unique key = constant 1, index = constant 10, a rowid
+ * range N/64, any other local term N/4, none N. */
 static double outer_rows(const SourceList *sl, int k, const Expr *w) {
     if (!w) return EST_N;
     if (w->kind == EX_BINARY && w->op == OP_AND) {
@@ -257,31 +259,52 @@ static double outer_rows(const SourceList *sl, int k, const Expr *w) {
     }
     if (!local_to(sl, k, w) || w->konst) return EST_N;
     if (w->kind == EX_BINARY && w->op == OP_EQ) {
-        int q = 0;
-        const int lvl0[2] = {0, 0};
+        int lvl[4] = {1, 1, 1, 1};
+        lvl[k] = 1;
         const int *saved = plan_lvl;
-        plan_lvl = lvl0; /* constants only */
-        q = lookup_quality(sl, k, w);
+        plan_lvl = lvl; /* constants only (no other source is placed) */
+        int q = lookup_quality(sl, k, w);
         plan_lvl = saved;
         if (q >= 2) return 1;
         if (q == 1) return 10;
     }
+    LevelPath p;
+    if (range_term(sl, k, w, &p)) return EST_N / 64.0;
     return EST_N / 4.0;
 }
 
-static double plan_cost(const SourceList *sl, int outer, int inner, const Expr *on, const Expr *where) {
-    int lvl[2];
-    lvl[outer] = 0;
-    lvl[inner] = 1;
+/* Cost of looping the sources in order perm (SQLite-like estimates): per
+ * level, the rows so far times its lookup cost; a level without a
+ * usable lookup is a scan (or, with an equality to placed tables, an
+ * automatic index: built once). */
+static double perm_cost(Scan *sc, const int *perm, int n, const Expr *where) {
+    const SourceList *sl = sc->sl;
+    int lvl[4];
+    for (int i = 0; i < n; i++) lvl[perm[i]] = n; /* not placed yet */
+    double rows = 1, cost = 0;
     const int *saved = plan_lvl;
-    plan_lvl = lvl;
-    int q = lookup_quality(sl, inner, on);
-    int qw = lookup_quality(sl, inner, where);
-    plan_lvl = saved;
-    if (qw > q) q = qw;
-    double rows = outer_rows(sl, outer, where);
-    double per = q >= 2 ? EST_LOG : q == 1 ? EST_LOG + 10 : EST_LOG;
-    return rows * (1 + per) + (q == 0 ? (double)EST_N * EST_LOG : 0);
+    for (int L = 0; L < n; L++) {
+        int s = perm[L];
+        lvl[s] = L;
+        plan_lvl = lvl;
+        int q = lookup_quality(sl, s, where);
+        for (int j = 1; j < n; j++) {
+            int qj = lookup_quality(sl, s, sc->items[j].on);
+            if (qj > q) q = qj;
+        }
+        plan_lvl = saved;
+        if (L == 0) {
+            cost += EST_N;
+            rows = outer_rows(sl, s, where);
+        } else if (q >= 2) {
+            cost += rows * EST_LOG;
+        } else {
+            cost += rows * (EST_LOG + 10);
+            if (q == 0) cost += (double)EST_N * EST_LOG; /* automatic index */
+            rows *= 10;
+        }
+    }
+    return cost;
 }
 
 /* WHERE (its AND chain) compares a column of source k with = <> < <= > >=:
@@ -296,23 +319,50 @@ static bool null_rejecting(const SourceList *sl, int k, const Expr *w) {
     return level_col(sl, k, w->a) >= 0 || level_col(sl, k, w->b) >= 0;
 }
 
+/* Every source order of n ≤ 4 (identity first) into out; returns count. */
+static int perms(int n, int out[][4]) {
+    int c = 0, p[4] = {0, 1, 2, 3};
+    for (;;) {
+        memcpy(out[c++], p, sizeof p);
+        int i = n - 2;
+        while (i >= 0 && p[i] > p[i + 1]) i--;
+        if (i < 0) return c;
+        int j = n - 1;
+        while (p[j] < p[i]) j--;
+        int t = p[i];
+        p[i] = p[j];
+        p[j] = t;
+        for (int a = i + 1, b = n - 1; a < b; a++, b--) t = p[a], p[a] = p[b], p[b] = t;
+    }
+}
+
 void access_plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     sc->lvl = NULL;
-    if (sl->n != 2) return;
-    const FromItem *it = &sc->items[1];
-    bool inner = it->join == JOIN_INNER || (it->join == JOIN_CROSS && it->comma) ||
-                 (it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
-    if (!inner || it->natural) return;
-    const Expr *on = sc->items[1].on;
-    if (plan_cost(sl, 1, 0, on, where) < plan_cost(sl, 0, 1, on, where)) {
-        int *lvl = arena_alloc(sc->ctx->arena, sizeof(int) * 2);
-        int *ord = arena_alloc(sc->ctx->arena, sizeof(int) * 2);
-        lvl[0] = 1, lvl[1] = 0;
-        ord[0] = 1, ord[1] = 0;
-        sc->lvl = lvl;
-        sc->ord = ord;
+    int n = sl->n;
+    if (n < 2 || n > 4) return;
+    for (int j = 1; j < n; j++) {
+        const FromItem *it = &sc->items[j];
+        bool inner = it->join == JOIN_INNER || (it->join == JOIN_CROSS && it->comma) ||
+                     (n == 2 && it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
+        if (!inner || it->natural) return;
     }
+    int all[24][4];
+    int np = perms(n, all), best = 0;
+    double best_cost = perm_cost(sc, all[0], n, where);
+    for (int i = 1; i < np; i++) {
+        double c = perm_cost(sc, all[i], n, where);
+        if (c < best_cost) best_cost = c, best = i;
+    }
+    if (best == 0) return;
+    int *lvl = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    int *ord = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    for (int L = 0; L < n; L++) {
+        ord[L] = all[best][L];
+        lvl[all[best][L]] = L;
+    }
+    sc->lvl = lvl;
+    sc->ord = ord;
 }
 
 /* Evaluates e; false (and no error reported) if it fails. */
