@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "fts.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -32,6 +33,7 @@ void table_free(Table *t) {
     vec_free(&t->indexes);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
     free(t->checks);
+    fts_table_free(t->fts);
     free(t->name);
     free(t);
 }
@@ -107,6 +109,7 @@ Table *table_clone(const Table *t) {
     c->nchecks = t->nchecks;
     c->checks = t->nchecks ? xmalloc(sizeof(char *) * (size_t)t->nchecks) : NULL;
     for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
+    c->fts = fts_table_clone(t->fts);
     return c;
 }
 

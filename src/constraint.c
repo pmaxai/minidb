@@ -290,6 +290,15 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
         }
     } else if (!assign) {
         return true; /* UPDATE keeps the rowid */
+    } else if (cs->rowid_given && vals[t->ncols].type != VT_NULL) {
+        if (vals[t->ncols].type != VT_INT) {
+            db_error(err, "datatype_mismatch", off, "datatype mismatch");
+            db_error_hint(err, "the rowid of %s must be an integer", t->name);
+            return false;
+        }
+        *rowid = vals[t->ncols].u.i;
+        if (*rowid > *next) *next = *rowid;
+        return true;
     }
     if (*next == INT64_MAX) return db_error(err, "full", off, "database or disk is full: no free rowid");
     *rowid = ++*next;
@@ -304,7 +313,13 @@ static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err)
         TableKey rk = {.cols = &col, .n = 1, .primary = true};
         return key_error(cs, &rk, vals, off, err);
     }
-    return db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s.rowid", t->name);
+    db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s.rowid", t->name);
+    if (cs->rowid_given && vals[t->ncols].type == VT_INT) {
+        db_error_hint(err, "table %s already has a row with rowid %lld; use another rowid, NULL for the "
+                           "next free one, or INSERT OR REPLACE",
+                      t->name, (long long)vals[t->ncols].u.i);
+    }
+    return false;
 }
 
 /* Does a row with values v and rowid rid clash with new row i on key k

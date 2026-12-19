@@ -90,7 +90,13 @@ typedef struct Cons {
     const size_t *src_rows;
     size_t done_rows; /* new rows written (UPDATE's change count) */
     struct KeyHash *kh; /* cons_check only: key hash for big statements */
+    /* INSERT naming rowid (no INTEGER PRIMARY KEY): each new row's rowid is
+     * vals[t->ncols]; NULL = the next free number */
+    bool rowid_given;
 } Cons;
+
+/* rowid, oid or _rowid_ (any case). */
+bool is_rowid_name(const char *n);
 
 struct SourceList;
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);

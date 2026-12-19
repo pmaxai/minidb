@@ -1,4 +1,5 @@
 /* minidb_schema (SPEC stage 9): see exec_int.h. */
+#include "fts.h"
 #include "exec_int.h"
 #include "model.h"
 
@@ -33,6 +34,10 @@ static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n) {
 }
 
 void schema_table_sql(StrBuf *sb, const Table *t) {
+    if (t->fts) {
+        sb_puts(sb, t->fts->sql);
+        return;
+    }
     sb_puts(sb, "CREATE TABLE ");
     put_name(sb, t->name);
     sb_puts(sb, " (");

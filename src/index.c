@@ -2,6 +2,7 @@
  * on them; a unique index is an enforced key (Table.keys), a plain one is
  * only recorded (Table.indexes) until the planner uses indexes. Vector
  * indexes live in vindex.c; all index names share one namespace. */
+#include "fts.h"
 #include "exec_int.h"
 
 #include <stdlib.h>
@@ -85,6 +86,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     }
     Table *t = catalog_find(&db->catalog, d->table);
     if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     t = table_for_write(db, t);
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n};
     for (int j = 0; j < d->key.n; j++) {

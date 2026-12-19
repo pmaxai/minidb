@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool is_rowid_name(const char *n) {
+bool is_rowid_name(const char *n) {
     size_t len = strlen(n);
     return ascii_casecmp_n(n, len, "rowid", 5) == 0 || ascii_casecmp_n(n, len, "oid", 3) == 0 ||
            ascii_casecmp_n(n, len, "_rowid_", 7) == 0;

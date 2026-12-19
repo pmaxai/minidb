@@ -1,4 +1,5 @@
 /* Vector indexes: see exec_int.h. */
+#include "fts.h"
 #include "codec.h"
 #include "exec_int.h"
 
@@ -72,6 +73,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     }
     Table *t = catalog_find(&db->catalog, d->table);
     if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     int col = table_find_column(t, d->column);
     if (col < 0) {
         db_error(err, "no_such_column", d->column_off, "no such column: %s", d->column);

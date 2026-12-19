@@ -589,6 +589,75 @@ static bool is_table_constraint(const Token *t) {
            tok_is_kw(t, "FOREIGN") || tok_is_kw(t, "CONSTRAINT");
 }
 
+/* CREATE VIRTUAL TABLE [IF NOT EXISTS] name USING module [(args)]: the
+ * module checks its own arguments (fts.c), so they are kept as text. */
+static CreateTable *parse_create_virtual(Parser *p) {
+    CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
+    if (accept_kw(p, "IF")) {
+        if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
+        c->if_not_exists = true;
+    }
+    uint32_t start = p->tok.off;
+    if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
+    c->vsql_name_len = p->prev.off + p->prev.n - start;
+    if (!accept_kw(p, "USING")) return syntax_error(p, "USING");
+    if (!parse_name(p, &c->module, &c->module_off, "a module name, e.g. fts5")) return NULL;
+    TextVec args = {0};
+    VEC(uint32_t) offs = {0};
+    if (accept_op(p, "(")) {
+        int depth = 0;
+        bool have = false;
+        uint32_t a0 = 0;
+        for (;;) {
+            if (p->tok.kind == TK_EOF || p->tok.kind == TK_ERROR) {
+                vec_free(&args);
+                vec_free(&offs);
+                return syntax_error(p, "')'");
+            }
+            bool end = depth == 0 && (tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")"));
+            if (end) {
+                bool close = tok_is_op(&p->tok, ")");
+                if (!have && !(close && args.len == 0)) {
+                    vec_free(&args);
+                    vec_free(&offs);
+                    return syntax_error(p, "a module argument");
+                }
+                if (have) {
+                    vec_push(&args, arena_strndup(p->a, p->lx.src + a0, p->prev.off + p->prev.n - a0));
+                    vec_push(&offs, a0);
+                }
+                have = false;
+                advance(p);
+                if (close) break;
+                continue;
+            }
+            if (tok_is_op(&p->tok, "(")) depth++;
+            if (tok_is_op(&p->tok, ")")) depth--;
+            if (!have) a0 = p->tok.off;
+            have = true;
+            advance(p);
+        }
+    }
+    uint32_t stop = p->prev.off + p->prev.n;
+    c->nvargs = (int)args.len;
+    c->vargs = arena_alloc(p->a, sizeof(char *) * (args.len + 1));
+    c->varg_offs = arena_alloc(p->a, sizeof(uint32_t) * (args.len + 1));
+    if (args.len) {
+        memcpy(c->vargs, args.items, sizeof(char *) * args.len);
+        memcpy(c->varg_offs, offs.items, sizeof(uint32_t) * args.len);
+    }
+    vec_free(&args);
+    vec_free(&offs);
+    const char *pre = "CREATE VIRTUAL TABLE ";
+    size_t np = strlen(pre), nb = stop - start;
+    char *sql = arena_alloc(p->a, np + nb + 1);
+    memcpy(sql, pre, np);
+    memcpy(sql + np, p->lx.src + start, nb);
+    sql[np + nb] = 0;
+    c->vsql = sql;
+    return c;
+}
+
 static CreateTable *parse_create_table(Parser *p) {
     CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
     if (accept_kw(p, "IF")) {
@@ -930,6 +999,13 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
             st->kind = ST_CREATE_VECTOR_INDEX;
             st->vindex = parse_vector_index(&p);
             if (!st->vindex) return NULL;
+            goto done;
+        }
+        if (accept_kw(&p, "VIRTUAL")) {
+            if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+            st->kind = ST_CREATE_TABLE;
+            st->create = parse_create_virtual(&p);
+            if (!st->create) return NULL;
             goto done;
         }
         bool unique = accept_kw(&p, "UNIQUE");

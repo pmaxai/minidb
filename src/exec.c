@@ -1,4 +1,5 @@
 #include "exec.h"
+#include "fts.h"
 #include "embed.h"
 #include "exec_int.h"
 #include "parser.h"
@@ -57,6 +58,14 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
     Table *t = catalog_create(&db->catalog, c->name);
     t->txn_new = db->in_txn;
     t->dirty = true;
+    if (c->module) {
+        if (!fts_table_create(t, c, false, err)) {
+            catalog_drop(&db->catalog, c->name);
+            return false;
+        }
+        out_changes(out, 0);
+        return true;
+    }
     for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
     if (!table_set_constraints(t, c, err)) {
         catalog_drop(&db->catalog, c->name);
@@ -124,14 +133,22 @@ static bool insert_sink_begin(RowSink *k, int ncols, const char *const *names) {
     return true;
 }
 
+/* Value v for target i of the INSERT into vals: target t->ncols is the
+ * rowid (integer affinity; checked in cons_check). */
+static bool convert_target(InsertBuf *b, int i, Value v, Value *vals, DbError *err, uint32_t off) {
+    int c = b->target[i];
+    if (c == b->t->ncols) {
+        vals[c] = apply_affinity(b->a, v, AFF_INTEGER);
+        return true;
+    }
+    return convert_for_column(b->a, &b->t->cols[c], v, &vals[c], err, off);
+}
+
 static bool insert_sink_row(RowSink *k, const Value *src) {
     InsertBuf *b = k->ud;
     Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
     for (int i = 0; i < b->ntarget; i++) {
-        if (!convert_for_column(b->a, &b->t->cols[b->target[i]], src[i], &vals[b->target[i]], k->err,
-                                b->off)) {
-            return false;
-        }
+        if (!convert_target(b, i, src[i], vals, k->err, b->off)) return false;
     }
     vec_push(&b->rows, vals);
     return true;
@@ -149,10 +166,7 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
             Expr *e = ins->rows[r][i];
             Value v;
             if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
-            if (!convert_for_column(b->a, &b->t->cols[b->target[i]], v, &vals[b->target[i]], err,
-                                    e->off)) {
-                return false;
-            }
+            if (!convert_target(b, i, v, vals, err, e->off)) return false;
         }
         vec_push(&b->rows, vals);
     }
@@ -171,6 +185,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Cons cs;
     if (!single_source(db, t->name, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    for (int i = 0; i < b->ntarget; i++) cs.rowid_given |= b->target[i] == t->ncols;
     bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
     for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
     for (int c = 0; c < t->ncols; c++) {
@@ -245,6 +260,10 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             continue;
         }
         target[i] = table_find_column(t, ins->cols[i]);
+        if (target[i] < 0 && is_rowid_name(ins->cols[i])) {
+            target[i] = t->ipk >= 0 ? t->ipk : t->ncols; /* named twice: the last value wins */
+            if (target[i] == t->ncols) continue;
+        }
         if (target[i] < 0) {
             db_error(err, "no_such_column", ins->col_offs[i], "table %s has no column named %s",
                      t->name, ins->cols[i]);

@@ -191,6 +191,16 @@ typedef struct CreateTable {
     int nkeys;
     const char **checks;   /* CHECK expression source texts */
     int nchecks;
+    /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
+     * arguments as raw source texts (split at top-level commas), and the
+     * text SQLite stores: "CREATE VIRTUAL TABLE " + source from the name. */
+    const char *module;
+    uint32_t module_off;
+    const char **vargs;
+    uint32_t *varg_offs;
+    int nvargs;
+    const char *vsql;
+    uint32_t vsql_name_len; /* bytes of the name as written in vsql */
 } CreateTable;
 
 /* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name

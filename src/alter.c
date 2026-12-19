@@ -1,4 +1,5 @@
 /* ALTER TABLE … ADD COLUMN and … RENAME TO. */
+#include "fts.h"
 #include "exec_int.h"
 #include "parser.h"
 
@@ -109,6 +110,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);
     t->name = xstrndup(al->new_name, strlen(al->new_name));
+    if (t->fts) fts_table_rename(t->fts, t->name);
     hm_put(&db->catalog.tables, t->name, strlen(t->name), t);
     out_changes(out, 0);
     return true;
@@ -117,6 +119,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, al->table);
     if (!t) return db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+    if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);

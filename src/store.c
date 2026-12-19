@@ -1,5 +1,7 @@
 /* Store: see store.h and docs/STORAGE.md. */
 #include "store.h"
+#include "fts.h"
+#include "parser.h"
 
 #include "btree.h"
 #include "codec.h"
@@ -179,6 +181,24 @@ static bool grab_record(void *ud, int64_t rowid, const uint8_t *data, uint32_t l
     return true;
 }
 
+/* fts5 tables: (name, CREATE VIRTUAL TABLE text) pairs after the vector
+ * indexes (enc_fts); files written before fts5 end before them. */
+static bool dec_fts(Db *db, Dec *d, Arena *a) {
+    if (d->p >= d->end) return true;
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        char *name = dec_str(d, a), *sql = dec_str(d, a);
+        Table *t = name ? catalog_find(&db->catalog, name) : NULL;
+        if (!d->ok || !t || !sql) return false;
+        DbError err = {0};
+        Stmt *st = parse_statement(a, sql, strlen(sql), &err);
+        bool ok = st && st->kind == ST_CREATE_TABLE && st->create->module &&
+                  fts_table_create(t, st->create, true, &err);
+        if (!ok) return false;
+    }
+    return d->ok;
+}
+
 static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
     Dec d = {(const uint8_t *)blob->buf, (const uint8_t *)blob->buf + blob->len, true};
     if (dec_u32(&d) != CATALOG_FORMAT || !d.ok) return false;
@@ -197,7 +217,7 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         if (!ok) return false;
         snap_add(db, t->root, t->rows.items, t->rows.len);
     }
-    return d.ok && vindex_decode(db, &d, a);
+    return d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a);
 }
 
 bool store_open(Db *db, char *errbuf, size_t errlen) {
@@ -366,6 +386,18 @@ static void commit_done(Db *db, TabPlan *tp, size_t k, PageNo cat) {
     db->dirty = false;
 }
 
+/* After the vector indexes: (name, CREATE VIRTUAL TABLE text) per fts5 table. */
+static void enc_fts(StrBuf *sb, const TabPlan *tp, size_t k) {
+    uint32_t n = 0;
+    for (size_t i = 0; i < k; i++) n += tp[i].t->fts != NULL;
+    enc_u32(sb, n);
+    for (size_t i = 0; i < k; i++) {
+        if (!tp[i].t->fts) continue;
+        enc_str(sb, tp[i].t->name);
+        enc_str(sb, tp[i].t->fts->sql);
+    }
+}
+
 bool store_commit(Db *db, DbError *err) {
     if (!db->pager || !db->dirty) return true;
     Pager *p = db->pager;
@@ -394,6 +426,7 @@ bool store_commit(Db *db, DbError *err) {
         enc_u32(&sb, (uint32_t)k);
         for (size_t i = 0; i < k; i++) enc_table(&sb, tp[i].t, tp[i].root);
         vindex_encode(db, &sb);
+        enc_fts(&sb, tp, k);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &ch, 1, &cat) && pager_commit(p, cat);
         sb_free(&sb);
