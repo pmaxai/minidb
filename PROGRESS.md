@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 22:25 UTC
+Updated: 2026-12-19 23:30 UTC
 
 ## Session
 Focus: explore (areas vector_scan, text_index, embed, storage_commit) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -32,6 +32,17 @@ tokenizer/accumulation, commit pointer skip (EXPERIMENTS has all
 numbers). Then the build session: hidden-test risks (stages 8-10).
 
 ## Done (latest 10, newest first)
+- Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
+  instead of crashing or exhausting memory: output 512 MB, text/blob 256
+  MiB, statement memory 1.5 GB, queries nested 200 (parser) / 400
+  (running), expression height 1000 incl. operator chains (100000 `+`
+  overflowed the stack); MATCH chains past 64 operands built balanced
+  (50000 ORs overflowed; results and bm25 = SQLite). New checks:
+  tools/fuzz_file.py (damaged files: 560 runs, 0 problems), 20 extra
+  kill-crash configs (240 rounds ok), ~60 pathological inputs in both
+  builds. Speed: sq8 int8 dots with stored code sums (2 vpdpbusd per 64
+  dims) + whole-row prefetch of 4-bit survivors (candidate pass far
+  8.8 -> 6.9 ms, near 3.1 -> 2.4 ms).
 - Exploration evening (2026-12-19 19:50-22:10, full bench before -> after,
   same machine): vec_exact 0.141 -> 0.051 s (bulk INSERT codes the int8
   copy; 4-bit first filter on VNNI; VNNI int8 kernel), vec_filter1 0.048
@@ -73,12 +84,6 @@ numbers). Then the build session: hidden-test risks (stages 8-10).
   EXPLAIN [QUERY PLAN] (access paths, vector/keyword top-k, methods).
   Speed: prefetch in the vector top-k (exact 200k x 384: 2.9 -> 2.3 s
   per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
-- Stage 7: embed() purpose prompts from config_sentence_transformers.json
-  (tools/probe_prompts.py); tensors under a `bert.` prefix accepted.
-- Vector top-k pushdown (vecscan.c scan_vec_topk): distances in one loop
-  on all cores, only rows that can reach the first k go on; full
-  vec_index_query 6.5 -> 2.6 s, vec_exact 0.60 -> 0.27 s, hybrid -> 1.4 s;
-  tools/probe_vec_topk.py. sum/total/avg with SQLite's KBN summation.
 
 ## Next (at most 10)
 0. Row order vs SQLite's planner, left: automatic covering indexes order

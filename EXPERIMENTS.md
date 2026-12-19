@@ -496,7 +496,7 @@ per 384-dim row). Bench data: each query has ~600 rows within cosine
 embeddings are less separated (more rows go on to int8, never wrong).
 Probe equal for dims 8–1000 (probe_vec_index --dims), both builds.
 
-Kernel and survivor reads (2026-12-19 23:50, kept): per row Σ codes
+Kernel and survivor reads (2026-12-19 23:15, kept): per row Σ codes
 stored (dims ≤ 512 on VNNI), so the int8 dot needs two vpdpbusd per 64
 dims instead of three and sums in int32 (the true q·c fits: 512 × 32767
 × 127 < 2³¹; wrapped lane sums still give it); the 4-bit pass's

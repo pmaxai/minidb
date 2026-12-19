@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Damaged database files must give errors, never crashes.
+
+Builds a small database (tables, a column index, an fts5 table, a
+vector index, a branch), then for N rounds damages a copy (flipped bits,
+zeroed / random / swapped 4 KB pages, a cut-off end, a damaged header)
+and runs a few queries and writes on it. A run counts as a problem when
+the program dies from a signal, reports a sanitizer error or hangs.
+Problem files are kept as fuzz-crashes/file_<round>_<kind>.db.
+
+usage: tools/fuzz_file.py [--bin ./minidb-check] [--rounds 200] [--seed 1]
+"""
+import argparse
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SETUP = """
+CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b REAL, e VECTOR(8));
+CREATE INDEX ta ON t(a);
+CREATE VIRTUAL TABLE d USING fts5(body);
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000) INSERT INTO t SELECT x, 'name' || (x % 97), x * 0.5, vector('[' || x || ',1,2,3,4,5,6,' || (x%7) || ']') FROM c;
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<2000) INSERT INTO d(rowid, body) SELECT x, 'word' || (x % 13) || ' other text ' || x FROM c;
+CREATE VECTOR INDEX te ON t(e) METRIC l2;
+CREATE BRANCH b1;
+USE BRANCH b1;
+DELETE FROM t WHERE id % 3 = 0;
+"""
+
+QUERIES = """
+SELECT count(*), sum(b) FROM t;
+SELECT id FROM t WHERE a = 'name5' LIMIT 3;
+SELECT rowid FROM d WHERE d MATCH 'word3' ORDER BY rank LIMIT 3;
+SELECT id FROM t ORDER BY vec_distance_l2(e, '[5,1,2,3,4,5,6,1]') LIMIT 3;
+USE BRANCH b1;
+SELECT count(*) FROM t;
+INSERT INTO t(a) VALUES ('new');
+SELECT * FROM minidb_branches;
+"""
+
+KINDS = ["flip", "flip_many", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
+
+
+def damage(base, kind, rng, ps=4096):
+    b = bytearray(base)
+    npages = max(1, len(b) // ps)
+    if kind == "flip":
+        for _ in range(rng.randint(1, 4)):
+            j = rng.randrange(len(b))
+            b[j] ^= 1 << rng.randrange(8)
+    elif kind == "flip_many":
+        for _ in range(rng.randint(10, 200)):
+            b[rng.randrange(len(b))] = rng.randrange(256)
+    elif kind == "zero_page":
+        p = rng.randrange(npages)
+        b[p * ps:(p + 1) * ps] = bytes(len(b[p * ps:(p + 1) * ps]))
+    elif kind == "rand_page":
+        p = rng.randrange(npages)
+        n = len(b[p * ps:(p + 1) * ps])
+        b[p * ps:(p + 1) * ps] = bytes(rng.randrange(256) for _ in range(n))
+    elif kind == "trunc":
+        b = b[:rng.randrange(len(b))]
+    elif kind == "header":
+        for _ in range(rng.randint(1, 3)):
+            b[rng.randrange(min(256, len(b)))] = rng.randrange(256)
+    elif kind == "swap_pages":
+        p1, p2 = rng.randrange(npages), rng.randrange(npages)
+        a1 = bytes(b[p1 * ps:(p1 + 1) * ps])
+        b[p1 * ps:(p1 + 1) * ps] = b[p2 * ps:(p2 + 1) * ps]
+        b[p2 * ps:(p2 + 1) * ps] = a1
+    return bytes(b)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default="./minidb-check")
+    ap.add_argument("--rounds", type=int, default=200)
+    ap.add_argument("--seed", type=int, default=1)
+    args = ap.parse_args()
+    binp = os.path.abspath(args.bin)
+    rng = random.Random(args.seed)
+    work = tempfile.mkdtemp(prefix="minidb-fuzzfile-")
+    out_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "fuzz-crashes")
+    try:
+        base_path = os.path.join(work, "base.db")
+        r = subprocess.run([binp, "--json", base_path], input=SETUP, capture_output=True, text=True, timeout=300)
+        if r.returncode != 0:
+            print("setup failed:", r.stderr[-500:])
+            return 1
+        base = open(base_path, "rb").read()
+        problems = 0
+        for i in range(args.rounds):
+            kind = rng.choice(KINDS)
+            db = os.path.join(work, "c.db")
+            for f in os.listdir(work):
+                if f.startswith("c.db"):
+                    os.remove(os.path.join(work, f))
+            with open(db, "wb") as f:
+                f.write(damage(base, kind, rng))
+            try:
+                r = subprocess.run([binp, "--json", db], input=QUERIES, capture_output=True, text=True,
+                                   timeout=60, errors="replace")
+                bad = r.returncode not in (0, 1) or "Sanitizer" in r.stderr or "runtime error" in r.stderr
+                why = f"exit {r.returncode}: " + r.stderr[-400:].replace("\n", " | ")
+            except subprocess.TimeoutExpired:
+                bad, why = True, "timeout"
+            if bad:
+                problems += 1
+                os.makedirs(out_dir, exist_ok=True)
+                with open(db, "rb") as src, open(os.path.join(out_dir, f"file_{i}_{kind}.db"), "wb") as dst:
+                    dst.write(src.read())
+                print("PROBLEM", i, kind, why[:500])
+        print(f"{args.rounds} damaged files, {problems} problems")
+        return 1 if problems else 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

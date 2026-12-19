@@ -599,8 +599,12 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
 `transaction_error`, `no_such_branch`, `branch_exists`,
 `vector_dimension_mismatch`, `invalid_vector`,
 `invalid_argument`, `io_error`, `internal_error`. `too_complex` covers
-expressions or fts5 queries nested too deeply, recursive CTEs past their
-row limit, a text or blob past 256 MiB (`||`, `replace`, `hex`, `quote`,
+expressions taller than 1000 levels (as SQLite: nesting and operator
+chains both count, `1+1+…+1` with 1001 terms fails; a subquery counts as
+tall as its tallest expression), queries nested more than 200 deep in
+the text or 400 deep while running (CTEs reading CTEs), fts5 queries
+with more than 500 nested brackets (long `OR`/`AND`/`NOT` chains in a
+`MATCH` query are fine), recursive CTEs past their row limit, a text or blob past 256 MiB (`||`, `replace`, `hex`, `quote`,
 `group_concat`; SQLite's limit is 1e9 bytes), a statement whose working
 memory (sort buffers, temporary tables, intermediate values) passes 1.5
 GB, and a statement whose output would pass 512 MB (each output line is

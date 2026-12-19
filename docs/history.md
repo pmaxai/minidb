@@ -635,3 +635,11 @@ of them docs/progress).
   3. Exploration session (16:51): vector_index ivf, contiguous vector block.
   4. Aggregates OVER (…) and explicit frames; `OVER (w ORDER BY …)`.
   5. Stage 9: minidb_schema in creation order (needs a stored sequence).
+
+## Done entries moved from PROGRESS.md (2026-12-19 23:30 UTC)
+- Stage 7: embed() purpose prompts from config_sentence_transformers.json
+  (tools/probe_prompts.py); tensors under a `bert.` prefix accepted.
+- Vector top-k pushdown (vecscan.c scan_vec_topk): distances in one loop
+  on all cores, only rows that can reach the first k go on; full
+  vec_index_query 6.5 -> 2.6 s, vec_exact 0.60 -> 0.27 s, hybrid -> 1.4 s;
+  tools/probe_vec_topk.py. sum/total/avg with SQLite's KBN summation.
