@@ -115,32 +115,27 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 15:15 UTC, reflection 14 (10 commits after reflection 13).
+2026-12-19 15:57 UTC, reflection 15 (12 commits after reflection 14).
 - Deep checks: full checking run 2579/2579, sql_regress all ok; fuzzer
-  600 s: 7772 runs, 0 problems. New differential probes all equal to
-  sqlite3: probe_scan_order, probe_group_order, probe_in_set.
-- Gains: x IN (SELECT …) was O(rows × values) (56 s for 200k × 20k) ->
-  hash set (0.58 s); scans in rowid order and GROUP BY in key order
-  (LIMIT without ORDER BY, group_concat now pick SQLite's rows; probes
-  showed 60–150 differences per 400 statements before); UPDATE SET rowid;
-  stage 9 index lists in creation order; EXPLAIN QUERY PLAN; vector scan
-  prefetch -20% (exact) / -16% (filtered). Waste: AVX-512 4x4 matmul
-  (slower; the AVX2 kernel is already ~63% of peak).
-- Recurring: none. Design: behaviour that depends on row order (scans,
-  groups) was decided by data structure accidents; now explicit (sorted
-  at statement end, groups sorted). Other order-dependent spots to check:
-  DISTINCT output order (first seen, as SQLite without an index), compound
-  SELECT order (UNION sorts in SQLite), window partitions.
-- Design vs speed: vector search is memory-bound (prefetch got the scan
-  to ~13 GB/s of ~18); only fewer bytes per query (IVF, quantized copies)
-  can go further: the exploration at 16:51.
-- perf/results.csv: no drift (same machine type, ±20%).
+  600 s: 7856 runs, 0 problems. probe_branch_file under ./minidb-check
+  found qsort(NULL, 0) in my creation-order decoder (fixed same hour).
+- Gains: row order now follows SQLite's planner where it shows without
+  ORDER BY: DESC walks indexes backwards (probe_desc 129 -> 0 diffs),
+  ORDER BY terms fixed by WHERE dropped, indexes used at any table size,
+  GROUP BY tie order, two-table join loop order (probe_join_order ~90 ->
+  ~18 of 240), covering index scans. Speed: first-statement point reads
+  (open_query 0.12 -> 0.002 s full), IN sets (O(n·m) -> O(n)), vector
+  WHERE numeric fast path (-13..-24%). Waste: an Expr-shrink "speed"
+  measurement that was only bench order effects (alternate the order!).
+- Recurring: none failing. Design: planner emulation lives in four spots
+  (select.c presorted_scan/scan_covering/group order, access.c
+  access_plan_order); USAGE "Indexes and query plans" lists them.
+- Speed goals: search is still the flat scan (26 ms/query at 200k);
+  the exploration (16:51) is exactly that.
+- perf/results.csv: full run 15:40 UTC; no drift vs the earlier full run.
 - Plan for the next 10 iterations:
-  1. 16:51 UTC: exploration vector_index ivf (EXPERIMENTS "Plan"),
-     measured against flat with EXPLAIN showing the method.
-  2. Second method: sq8 quantized copy + exact re-rank (exact results).
-  3. Check UNION/DISTINCT output order against sqlite3 (probe_compound
-     compares sorted?).
-  4. Later explorations: embed bf16/int8 weights (AMX); lazy tables with
-     B-tree point reads (open_query).
-  5. IN (SELECT …) index lookups when the subquery is small.
+  1. Exploration vector_index: exact IVF with triangle-inequality pruning
+     (recall 1.0 by construction), then an approximate nprobe variant.
+  2. Filtered vector search through the index (WHERE tested per list).
+  3. Later explorations: embed cache + bf16 weights; lazy tables.
+  4. Planner gaps: 3+ table join order, several covering indexes.

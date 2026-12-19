@@ -2,6 +2,37 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 14
+2026-12-19 15:15 UTC, reflection 14 (10 commits after reflection 13).
+- Deep checks: full checking run 2579/2579, sql_regress all ok; fuzzer
+  600 s: 7772 runs, 0 problems. New differential probes all equal to
+  sqlite3: probe_scan_order, probe_group_order, probe_in_set.
+- Gains: x IN (SELECT …) was O(rows × values) (56 s for 200k × 20k) ->
+  hash set (0.58 s); scans in rowid order and GROUP BY in key order
+  (LIMIT without ORDER BY, group_concat now pick SQLite's rows; probes
+  showed 60–150 differences per 400 statements before); UPDATE SET rowid;
+  stage 9 index lists in creation order; EXPLAIN QUERY PLAN; vector scan
+  prefetch -20% (exact) / -16% (filtered). Waste: AVX-512 4x4 matmul
+  (slower; the AVX2 kernel is already ~63% of peak).
+- Recurring: none. Design: behaviour that depends on row order (scans,
+  groups) was decided by data structure accidents; now explicit (sorted
+  at statement end, groups sorted). Other order-dependent spots to check:
+  DISTINCT output order (first seen, as SQLite without an index), compound
+  SELECT order (UNION sorts in SQLite), window partitions.
+- Design vs speed: vector search is memory-bound (prefetch got the scan
+  to ~13 GB/s of ~18); only fewer bytes per query (IVF, quantized copies)
+  can go further: the exploration at 16:51.
+- perf/results.csv: no drift (same machine type, ±20%).
+- Plan for the next 10 iterations:
+  1. 16:51 UTC: exploration vector_index ivf (EXPERIMENTS "Plan"),
+     measured against flat with EXPLAIN showing the method.
+  2. Second method: sq8 quantized copy + exact re-rank (exact results).
+  3. Check UNION/DISTINCT output order against sqlite3 (probe_compound
+     compares sorted?).
+  4. Later explorations: embed bf16/int8 weights (AMX); lazy tables with
+     B-tree point reads (open_query).
+  5. IN (SELECT …) index lookups when the subquery is small.
+
 ## Reflection 13
 2026-12-19 14:20 UTC, reflection 13 (16 commits after reflection 12).
 - Deep checks: full checking run 2579/2579; fuzzer 600 s: 7727 runs, 1
