@@ -32,10 +32,10 @@ more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
 - Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): distance method
-  avx2_f32b (cosine in f32 blocks of 32, blocks in f64; within 6e-9 of f64)
-  is the default: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 →
-  0.211 s (medians of 3). avx512_f32b kept, no gain. Callgrind: generic
-  per-row path ~40% of search instructions (EXPERIMENTS Ideas).
+  avx2_f32b (cosine and L2 in f32 blocks of 32, blocks in f64; within
+  8e-9 relative of f64) is the default: vec_exact 0.045 → 0.036 s,
+  vec_index_query 0.267 → 0.211 s (medians of 3). avx512_f32b kept, no
+  gain. Callgrind: generic per-row path ~40% of search (EXPERIMENTS Ideas).
 - `col IN (constants)` on the rowid or an indexed column reads only the
   matching rows (scan.c narrow_by_in: keys sorted, each once, column
   affinity on the list values as eval_in): 600 IN queries on 100k rows
