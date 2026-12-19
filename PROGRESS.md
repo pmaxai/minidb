@@ -115,7 +115,8 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
 
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-19 10:58 UTC, reflection 11 (11 commits after reflection 10).
-- Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40 statements, 0 problem inputs.
+- Deep checks: full checking run 2432/2432; fuzzer 600 s: 16113 runs × 40
+  statements, 0 problem inputs (150 s more after the fixes: 3727, 0).
 - Gains: stage 10 finished (branches in files; eager page freeing: 2000
   commits on a branch 25.1 → 1.0 MB); two-MATCH bm25 as SQLite. The
   sqlite3 probe written in this reflection (probe_unrun.py) found that

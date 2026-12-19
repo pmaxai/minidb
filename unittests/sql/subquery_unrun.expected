@@ -23,3 +23,6 @@
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM c WHERE k = b.id))"], "rows": [[1, 0], [5, 1]]}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM (SELECT id AS k FROM a) WHERE k = b.id))"], "rows": [[1, 0], [5, 1]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM c WHERE k = b.id))"], "rows": [[1, 0], [3, 1], [5, 1]]}
