@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 06:13 UTC
+Updated: 2026-12-19 06:22 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -115,31 +115,25 @@ beginning of a run.
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 05:10 UTC, reflection 9 (28 commits after reflection 8, many
-of them docs/progress).
-- Deep checks: full checking run 2432/2432; fuzzer 540 s (corpus incl.
-  the new fts_index / affinity SQL files): 13192 runs × 40 statements,
-  0 crashes, sanitizer reports or timeouts.
-- Biggest gains: FTS5 complete for SPEC (tables, MATCH, bm25/rank,
-  highlight) with random diffs against SQLite at every step; the posting
-  index (keyword 1.0 → 0.045 s) and automatic indexes on temp tables
-  (hybrid 0.9 → 0.23 s). Random probes against sqlite3 keep finding real
-  gaps outside the public tests (temp-column affinity, UNION order):
-  write a probe for every area touched. Waste: little; one false start
-  measuring hybrid with a binary that could not find the models.
-- Recurring: none failing. Design gap found: temp tables had no SQLite
-  column affinity; now carried by RowSink.aff (compounds still none).
-- Design vs later stages: keyword search now scans candidates per query;
-  `ORDER BY rank LIMIT k` still scores every candidate (fine at 20k docs,
-  the full bench has 200k). Branches in files are the largest open SPEC
-  item (stage 10); vector search is still a flat scan (no IVF/HNSW).
-- perf/results.csv: no drift on the 2.10 GHz machine; vec_* within noise.
-- Most informative idea next: IVF in the exploration session (16:51), and
-  a contiguous vector block per column.
+2026-12-19 06:22 UTC, reflection 10 (11 commits after reflection 9).
+- Deep checks: full checking run 2432/2432; fuzzer 540 s: 15475 runs × 40
+  statements, 0 problem inputs.
+- Gains: SQL breadth checked by a sqlite3 probe per feature (aggregate
+  ORDER BY, string_agg, argument counts, t('q'), 8 window functions,
+  named windows: ~4000 random queries, 0 differences). Waste: two speed
+  steps without gains (keys-first top-k, -O3): timing noise (±20%) hides
+  changes under ~10%, and the flat scan is bound by bytes, not
+  instructions.
+- Recurring: none failing. Probes keep finding real gaps (sum(a, b) was
+  accepted silently): every new function gets a bind-time argument check.
+- Design vs speed goals: vector search is still a flat scan over row
+  blocks; quick numbers cannot show small wins. Next speed work must cut
+  bytes (contiguous f32/f16 block, IVF) and be measured with many queries
+  (200-query script, medians of 5), not the 30-query quick bench.
+- perf/results.csv: no drift (2.10 and 2.30 GHz machines alternate).
 - Plan for the next 10 iterations:
   1. Branches in files (STORAGE.md plan), started at the start of a run.
   2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
-  3. Hybrid: check the full-size hybrid bench (200k docs) for hot spots.
-  4. Exploration session: vector_index ivf (then hnsw), int8 BERT.
-  5. Aggregate ORDER BY (`group_concat(x ORDER BY y)`); more sqlite3
-     probes (window and GROUP BY probes: equal).
+  3. Exploration session (16:51): vector_index ivf, contiguous vector block.
+  4. Aggregates OVER (…) and explicit frames; `OVER (w ORDER BY …)`.
+  5. Stage 9: minidb_schema in creation order (needs a stored sequence).

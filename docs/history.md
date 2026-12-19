@@ -322,3 +322,33 @@ Older reflections from PROGRESS.md, newest first.
   3. Hybrid plan: CTE LIMIT queries as indexed searches.
   4. Contiguous vector block per column, measured on all vec_* benches.
   5. Exploration session: vector_index ivf (then hnsw), int8 BERT.
+
+## Reflection 9 (moved from PROGRESS.md 2026-12-19)
+2026-12-19 05:10 UTC, reflection 9 (28 commits after reflection 8, many
+of them docs/progress).
+- Deep checks: full checking run 2432/2432; fuzzer 540 s (corpus incl.
+  the new fts_index / affinity SQL files): 13192 runs × 40 statements,
+  0 crashes, sanitizer reports or timeouts.
+- Biggest gains: FTS5 complete for SPEC (tables, MATCH, bm25/rank,
+  highlight) with random diffs against SQLite at every step; the posting
+  index (keyword 1.0 → 0.045 s) and automatic indexes on temp tables
+  (hybrid 0.9 → 0.23 s). Random probes against sqlite3 keep finding real
+  gaps outside the public tests (temp-column affinity, UNION order):
+  write a probe for every area touched. Waste: little; one false start
+  measuring hybrid with a binary that could not find the models.
+- Recurring: none failing. Design gap found: temp tables had no SQLite
+  column affinity; now carried by RowSink.aff (compounds still none).
+- Design vs later stages: keyword search now scans candidates per query;
+  `ORDER BY rank LIMIT k` still scores every candidate (fine at 20k docs,
+  the full bench has 200k). Branches in files are the largest open SPEC
+  item (stage 10); vector search is still a flat scan (no IVF/HNSW).
+- perf/results.csv: no drift on the 2.10 GHz machine; vec_* within noise.
+- Most informative idea next: IVF in the exploration session (16:51), and
+  a contiguous vector block per column.
+- Plan for the next 10 iterations:
+  1. Branches in files (STORAGE.md plan), started at the start of a run.
+  2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
+  3. Hybrid: check the full-size hybrid bench (200k docs) for hot spots.
+  4. Exploration session: vector_index ivf (then hnsw), int8 BERT.
+  5. Aggregate ORDER BY (`group_concat(x ORDER BY y)`); more sqlite3
+     probes (window and GROUP BY probes: equal).
