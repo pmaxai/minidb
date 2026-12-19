@@ -440,6 +440,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
     if (accept_kw(p, "IN")) {
         e = new_expr(p, EX_IN, left->off);
         e->a = left;
+        e->in = arena_alloc(p->a, sizeof *e->in); /* (kept out of every other Expr) */
         if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
             /* x IN table: shorthand for x IN (SELECT * FROM table) */
             Select *s = arena_alloc(p->a, sizeof(Select));

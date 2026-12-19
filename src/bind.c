@@ -380,6 +380,5 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     default: e->konst = false; break;
     }
     if (e->kind == EX_FUNC && e->konst && !e->cache) e->cache = &e->cache_store;
-    if (e->kind == EX_IN && !e->in) e->in = &e->in_store;
     return true;
 }
