@@ -31,6 +31,7 @@ size_t utf8_length(const char *s, size_t n) {
 }
 
 size_t utf8_offset(const char *s, size_t n, size_t cp) {
+    if (n <= cp) return n; /* (every character takes at least one byte) */
     size_t i = 0;
     while (cp > 0 && i < n) {
         utf8_next(s, n, &i);
