@@ -43,6 +43,18 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Hybrid breakdown (2026-12-19 11:05, 2 cores Xeon @ 2.30GHz, file db,
+  20k docs × 384 dims, 10 queries, open 0.025 s subtracted): embed (incl.
+  model load) 0.040 s, vector top-50 scan 0.07 s (7 ms/query for 30 MB:
+  ~4 GB/s, rows scattered in malloc blocks), keyword top-50 0.015 s,
+  outer `hdocs LEFT JOIN kw LEFT JOIN mv WHERE kw.id IS NOT NULL OR
+  mv.id IS NOT NULL` 0.023 s (115 ns per hdocs row, 2 auto-index
+  lookups each); full query 0.158 s. At 200k docs the scan and the outer
+  loop grow 10×: IVF / contiguous block first; then a planner rewrite of
+  `WHERE l1.k IS NOT NULL OR l2.k IS NOT NULL` over LEFT JOIN lookups
+  into driving from l1 ∪ l2 (lookups into the big table by key) would
+  remove the outer scan. Measure with tools/hybrid_parts.py (--n 200000
+  for the full size).
 - Expr is 408 bytes, 184 of them the embedded FtsMatchCache (Expr.fts_store)
   that only EX_MATCH nodes use: allocate it in the statement arena at bind
   (bind has no arena today: give BindScope one, or let the parser allocate
