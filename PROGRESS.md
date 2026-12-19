@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 15:00 UTC
+Updated: 2026-12-19 15:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -30,6 +30,11 @@ with an ok/error probe vs sqlite3): CREATE TABLE AS, TEMP tables, UPSERT,
 RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 
 ## Done (latest 10, newest first)
+- Row order as SQLite: DESC walks indexes backwards, ORDER BY terms fixed
+  by WHERE dropped, indexes used at any table size, GROUP BY tie order
+  (probe_desc, probe_group_order). IN (SELECT …) hash sets (56 s -> 0.6
+  s), first-statement point reads on files (open_query 0.013 -> 0.002 s),
+  numeric WHERE fast path in the vector top-k (filtered -13..-24%).
 - Scans in rowid order as SQLite (rows that leave it are sorted at the
   statement's end), GROUP BY output in key order, UPDATE … SET rowid;
   tools/probe_scan_order.py, probe_group_order.py equal to sqlite3.
@@ -70,10 +75,9 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
   fts_match.c aux_query); 240 random queries equal to sqlite3;
   unittests/sql/fts_two_match.sql.
 ## Next (at most 10)
-0. Tie order: SQLite returns ties of `GROUP BY k ORDER BY count(*) DESC`
-   in descending k (one GROUP BY term; two terms: ascending), minidb in
-   ascending key order; rule not understood yet (tools to test: python
-   sqlite3). Plain ORDER BY ties match (stable, index walks).
+0. Row order vs SQLite's planner: join loop order is FROM order; SQLite
+   may put a table it can look up by rowid/index inside (e.g. `a JOIN b
+   ON a.id = b.x`, b scanned outside) → different order without ORDER BY.
 1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
    candidate (phrase_at loops; ideas: per-term position bitmasks);
    `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
