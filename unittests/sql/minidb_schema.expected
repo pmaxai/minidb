@@ -3,7 +3,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "a", "a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y) STORED, PRIMARY KEY (x, y))"], ["table", "users", "users", "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT DEFAULT 'x', v VECTOR(3), UNIQUE (email), CHECK (length(name) > 0))"], ["index", "odd name", "users", "CREATE UNIQUE INDEX \"odd name\" ON users (name, email)"], ["index", "users_name", "users", "CREATE INDEX users_name ON users (name)"], ["index", "users_v", "users", "CREATE VECTOR INDEX users_v ON users (v) METRIC cosine USING flat"]]}
+{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "users", "users", "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT DEFAULT 'x', v VECTOR(3), UNIQUE (email), CHECK (length(name) > 0))"], ["index", "odd name", "users", "CREATE UNIQUE INDEX \"odd name\" ON users (name, email)"], ["index", "users_name", "users", "CREATE INDEX users_name ON users (name)"], ["index", "users_v", "users", "CREATE VECTOR INDEX users_v ON users (v) METRIC cosine USING flat"], ["table", "a", "a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y) STORED, PRIMARY KEY (x, y))"]]}
 {"ok": true, "columns": ["type", "name", "table_name"], "rows": [["index", "odd name", "users"], ["index", "users_name", "users"], ["index", "users_v", "users"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
@@ -12,5 +12,5 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["type", "name"], "rows": [["table", "users"], ["index", "odd name"], ["index", "users_v"]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["type", "name"], "rows": [["table", "a"], ["table", "users"], ["index", "odd name"], ["index", "users_v"]]}
+{"ok": true, "columns": ["type", "name"], "rows": [["table", "users"], ["index", "odd name"], ["index", "users_v"], ["table", "a"]]}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: minidb_schem", "line": 18, "column": 15, "hint": "did you mean 'minidb_schema'? tables: users, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}

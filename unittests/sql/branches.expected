@@ -25,7 +25,7 @@
 {"ok": false, "error": {"code": "transaction_error", "message": "cannot drop branch intx: it is the current branch", "line": 25, "column": 13, "hint": "USE BRANCH main (or another branch) first, then DROP BRANCH intx"}}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["id", "a"], "rows": [[1, "X"], [2, "y"], [3, "z"]]}
-{"ok": true, "columns": ["name"], "rows": [["only_dev"], ["t"], ["vi"]]}
+{"ok": true, "columns": ["name"], "rows": [["t"], ["vi"], ["only_dev"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name", "parent"], "rows": [["main", null], ["exp", "dev"], ["intx", "main"]]}
 {"ok": false, "error": {"code": "no_such_branch", "message": "no such branch: nope", "line": 31, "column": 13, "hint": "branches: main, exp, intx"}}

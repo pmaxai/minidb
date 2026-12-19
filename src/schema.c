@@ -77,9 +77,10 @@ static void add_index(Table *out, const Table *t, const TableKey *k, bool unique
     add_row(out, "index", k->name, t->name, sql);
 }
 
-static int by_name(const void *a, const void *b) {
+/* creation order, as sqlite_schema */
+static int by_seq(const void *a, const void *b) {
     const Table *x = *(Table *const *)a, *y = *(Table *const *)b;
-    return ascii_casecmp_n(x->name, strlen(x->name), y->name, strlen(y->name));
+    return (x->seq > y->seq) - (x->seq < y->seq);
 }
 
 Table *schema_table(Db *db) {
@@ -92,7 +93,7 @@ Table *schema_table(Db *db) {
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
-    qsort(ts, k, sizeof *ts, by_name);
+    qsort(ts, k, sizeof *ts, by_seq);
     StrBuf sql;
     sb_init(&sql);
     for (size_t i = 0; i < k; i++) {
@@ -222,7 +223,7 @@ void db_describe(Db *db, FILE *f) {
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
-    qsort(ts, k, sizeof *ts, by_name);
+    qsort(ts, k, sizeof *ts, by_seq);
     for (size_t i = 0; i < k; i++) {
         if (i) sb_puts(&sb, ", ");
         describe_table(&sb, db, ts[i]);

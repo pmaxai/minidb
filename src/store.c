@@ -351,6 +351,11 @@ typedef struct TabPlan {
     RowVec added, dropped;
 } TabPlan;
 
+static int plan_by_seq(const void *a, const void *b) {
+    const TabPlan *x = a, *y = b;
+    return (x->t->seq > y->t->seq) - (x->t->seq < y->t->seq);
+}
+
 static void add_change(ChangeVec *cv, StrBuf *sb, OffVec *offs, const Table *t, const Row *r) {
     vec_push(offs, sb->len);
     for (int c = 0; c < t->ncols; c++) enc_value(sb, r->vals[c]);
@@ -540,6 +545,7 @@ bool store_commit(Db *db, DbError *err) {
         sb_init(&sb);
         enc_u32(&sb, CATALOG_FORMAT);
         enc_u32(&sb, (uint32_t)k);
+        qsort(tp, k, sizeof *tp, plan_by_seq); /* load order = creation order */
         for (size_t i = 0; i < k; i++) enc_table(&sb, tp[i].t, tp[i].root);
         vindex_encode(db, &sb);
         enc_fts(&sb, tp, k);

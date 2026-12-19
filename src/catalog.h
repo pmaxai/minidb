@@ -73,6 +73,9 @@ typedef struct Table {
     Column *cols;
     VEC(Row *) rows;
     uint64_t version;   /* bumped by every change of rows (table_touch) */
+    uint64_t seq;       /* creation order (minidb_schema, --describe): new at
+                           table_new, kept by table_clone; files keep the
+                           order (catalog record written by seq) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
     int ncolidx;
     bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */

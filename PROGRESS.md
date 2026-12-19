@@ -27,6 +27,10 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
 (11 commits since reflection 10 at 398e11b; the fuzzer now also runs files): do it first in the next run.
 
 ## Done (latest 10, newest first)
+- minidb_schema and --describe list tables in creation order (Table.seq,
+  kept by clones/branches/renames; the catalog record is written by seq
+  so files keep it). --describe compares lists in order (tests/run.py
+  subset), so a two-table describe test depended on it.
 - Subqueries that never run (empty tables, LIMIT 0, CASE not taken,
   UPDATE/DELETE matching nothing, sink stopped early) report their
   binding errors as SQLite does at prepare: after a query runs,
@@ -73,15 +77,6 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
 - Affinity as SQLite for FROM-subquery / CTE / VALUES result columns
   and scalar / `IN (SELECT …)` subqueries (Column.no_aff, RowSink.aff);
   probe_autoindex.py ~25% wrong on TEXT joins, now 0.
-- Speed step: automatic index for joins on CTE/subquery temp tables
-  (access.c auto_index_add, from 16 rows; only when the comparison
-  converts no stored value): quick hybrid 0.72 → 0.23 s.
-- Stage 8 step (f): area `text_index`, method `postings` (default;
-  fts_index.c): term → ascending row positions built on first use per
-  Table.version; `t MATCH const` narrows the scan to candidates (exact
-  test still runs); bm25 statistics from the postings. `scan` kept.
-  Quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s. fts_matchdiff
-  identical to scan; unittests/sql/fts_index.sql.
 ## Next (at most 10)
 1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
    `col MATCH 'x' AND t MATCH 'y'` (different column filters) still
@@ -97,9 +92,9 @@ Branches in files are done (2026-12-19 07:03). Next reflection is due
    in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
    automatic indexes now); ORDER BY/LIMIT through an index.
-5. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
-   creation order; UNIQUE constraints are not listed as indexes; no test
-   script for --describe yet. `x AND 0`: SQLite skips names below it at
+5. Stage 9 leftovers: UNIQUE constraints are not listed as indexes; an
+   index row follows its table in minidb_schema (SQLite: creation order of
+   all objects); no test script for --describe yet. `x AND 0`: SQLite skips names below it at
    prepare; minidb runs the left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).

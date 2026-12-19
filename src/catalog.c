@@ -38,8 +38,13 @@ void table_free(Table *t) {
     free(t);
 }
 
+/* Creation order of tables; only compared, never stored as a number
+ * (statements run on one thread). */
+static uint64_t table_seq;
+
 Table *table_new(const char *name) {
     Table *t = xcalloc(1, sizeof(Table));
+    t->seq = ++table_seq;
     t->name = xstrndup(name, strlen(name));
     t->ipk = -1;
     return t;
@@ -102,6 +107,7 @@ Table *table_clone(const Table *t) {
         c->rows.items[i]->refs++;
     }
     c->last_rowid = t->last_rowid;
+    c->seq = t->seq;
     c->root = t->root;
     c->ipk = t->ipk;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
