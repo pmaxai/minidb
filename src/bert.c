@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "amx.h"
+#include "amx8.h"
 #include "methods.h"
 #include "safetensors.h"
 #include "util.h"
@@ -25,6 +26,7 @@
 typedef struct BertLayer {
     const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
     AmxMat *qa, *ka, *va, *oa, *ia, *o2a; /* method bert_amx: the weights as bf16 tiles (owned) */
+    Amx8Mat *q8, *k8, *v8, *o8, *i8, *o28; /* method bert_amx_int8: as int8 tiles (owned) */
 } BertLayer;
 
 struct Bert {
@@ -335,8 +337,47 @@ static void amx_run(void *arg) {
 }
 
 /* Y = X·Wᵀ + b on tiles when the layer has them (A), else in f32. */
-static void linear_w(const AmxMat *A, const float *X, int T, int in, const float *W, const float *b, int out,
-                     float *Y) {
+/* method bert_amx_int8: the same with int8 tiles. */
+typedef struct Amx8Job {
+    const Amx8Mat *A;
+    const Amx8Act *Xq;
+    const float *b;
+    float *Y;
+    int out, parts;
+    atomic_int next;
+} Amx8Job;
+
+static void amx8_run(void *arg) {
+    Amx8Job *j = arg;
+    for (;;) {
+        int k = atomic_fetch_add(&j->next, 1);
+        if (k >= j->parts) break;
+        int o0 = (int)(((long long)j->out * k / j->parts) & ~31LL);
+        int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~31LL);
+        amx8_linear(j->A, j->Xq, j->b, o0, o1, j->Y);
+    }
+}
+
+static void linear_8(const Amx8Mat *A, const float *X, int T, int in, const float *b, int out, float *Y) {
+    Amx8Act *Xq = amx8_act(A, X, T);
+    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 4000000 || out < 64 || !pool_ready()) {
+        amx8_linear(A, Xq, b, 0, out, Y);
+    } else {
+        Amx8Job job = {A, Xq, b, Y, out, pool.n + 1, 0};
+        atomic_init(&job.next, 0);
+        pool_post(amx8_run, &job);
+        amx8_run(&job);
+        pool_wait();
+    }
+    amx8_act_free(Xq);
+}
+
+static void linear_w(const Amx8Mat *A8, const AmxMat *A, const float *X, int T, int in, const float *W,
+                     const float *b, int out, float *Y) {
+    if (A8) {
+        linear_8(A8, X, T, in, b, out, Y);
+        return;
+    }
     if (!A) {
         linear(X, T, in, W, b, out, Y);
         return;
@@ -525,6 +566,7 @@ static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t 
 /* method bert_amx: the layers' weights as tiles, packed on all cores. */
 typedef struct PackJob {
     Bert *m;
+    bool int8;
     atomic_int next;
 } PackJob;
 
@@ -535,6 +577,17 @@ static void pack_run(void *arg) {
         int l = atomic_fetch_add(&j->next, 1);
         if (l >= j->m->layers) break;
         BertLayer *L = &j->m->L[l];
+        if (j->int8) {
+            const char *mk = getenv("MINIDB_INT8_MASK");
+            int mask = mk ? atoi(mk) : 63;
+            if (mask & 1) L->q8 = amx8_pack(L->qw, H, H); else L->qa = amx_pack(L->qw, H, H);
+            if (mask & 2) L->k8 = amx8_pack(L->kw, H, H); else L->ka = amx_pack(L->kw, H, H);
+            if (mask & 4) L->v8 = amx8_pack(L->vw, H, H); else L->va = amx_pack(L->vw, H, H);
+            if (mask & 8) L->o8 = amx8_pack(L->ow, H, H); else L->oa = amx_pack(L->ow, H, H);
+            if (mask & 16) L->i8 = amx8_pack(L->iw, I, H); else L->ia = amx_pack(L->iw, I, H);
+            if (mask & 32) L->o28 = amx8_pack(L->o2w, H, I); else L->o2a = amx_pack(L->o2w, H, I);
+            continue;
+        }
         L->qa = amx_pack(L->qw, H, H);
         L->ka = amx_pack(L->kw, H, H);
         L->va = amx_pack(L->vw, H, H);
@@ -578,8 +631,10 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen, &m->elnw)) &&
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
-    if (ok && strcmp(default_method("embed"), "bert_amx") == 0 && amx_ready()) {
-        PackJob job = {.m = m};
+    const char *em = default_method("embed");
+    bool int8 = strcmp(em, "bert_amx_int8") == 0 && amx8_ready();
+    if (ok && ((strcmp(em, "bert_amx") == 0 && amx_ready()) || int8)) {
+        PackJob job = {.m = m, .int8 = int8};
         atomic_init(&job.next, 0);
         if (!tl_nosplit && pool_ready()) {
             pool_post(pack_run, &job);
@@ -628,6 +683,12 @@ void bert_free(Bert *m) {
         amx_free(L->oa);
         amx_free(L->ia);
         amx_free(L->o2a);
+        amx8_free(L->q8);
+        amx8_free(L->k8);
+        amx8_free(L->v8);
+        amx8_free(L->o8);
+        amx8_free(L->i8);
+        amx8_free(L->o28);
     }
     free(m->L);
     free(m);
@@ -639,10 +700,10 @@ int bert_max_positions(const Bert *m) { return m->maxpos; }
 static void attention(const Bert *m, const BertLayer *L, const float *X, int T, float *Q, float *K, float *V,
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
-    linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
-    linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
-    linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
-    if (L->qa) {
+    linear_w(L->q8, L->qa, X, T, H, L->qw, L->qb, H, Q);
+    linear_w(L->k8, L->ka, X, T, H, L->kw, L->kb, H, K);
+    linear_w(L->v8, L->va, X, T, H, L->vw, L->vb, H, V);
+    if (L->qa || L->q8) {
         amx_attention(Q, K, V, T, H, m->heads, ctx);
         return;
     }
@@ -685,15 +746,15 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
     for (int l = 0; l < m->layers; l++) {
         const BertLayer *L = &m->L[l];
         attention(m, L, X, T, Q, K, V, C, scores);
-        linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
+        linear_w(L->o8, L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
             for (int d = 0; d < H; d++) x[d] += a[d];
             layernorm(x, H, L->ln1w, L->ln1b, m->eps);
         }
-        linear_w(L->ia, X, T, H, L->iw, L->ib, I, inter);
+        linear_w(L->i8, L->ia, X, T, H, L->iw, L->ib, I, inter);
         gelu(inter, (size_t)T * (size_t)I);
-        linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
+        linear_w(L->o28, L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
             for (int d = 0; d < H; d++) x[d] += a[d];
@@ -738,7 +799,7 @@ static void many_run(void *arg) {
 }
 
 void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
-    if (n >= 2 && !(m->layers && m->L[0].qa)) own_weights(m); /* (tiles: the f32 products are not read) */
+    if (n >= 2 && !(m->layers && (m->L[0].qa || m->L[0].q8))) own_weights(m); /* (tiles: the f32 products are not read) */
     ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .outs = outs};
     atomic_init(&job.next, 0);
     if (n < 2 || tl_nosplit || !pool_ready()) {

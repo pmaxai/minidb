@@ -26,6 +26,7 @@ static const MethodInfo methods[] = {
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},
     {"distance", "avx2_f32b", "AVX2 + FMA; products (cosine) and squared differences (L2) summed in floats over blocks of 32, blocks in doubles; default when the processor has AVX2"},
     {"embed", "bert_amx", "like bert_f32, but the matrix products on AMX tiles in bf16 (sums in f32) when the processor has AMX-BF16, else bert_f32"},
+    {"embed", "bert_amx_int8", "like bert_amx, but the linear layers' products in int8 (weights per output row, activations per token scaled to 127) when the processor has AMX-INT8, else bert_f32"},
     {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
     {"embed", "bert_f32_erff", "like bert_f32, but GELU with the C library's erff"},
