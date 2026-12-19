@@ -350,7 +350,22 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (!usable) return true;
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
-    if (m >= 16384 && (size_t)k < m && k > 0 && strcmp(default_method("vector_scan"), "sq8") == 0) {
+    if (m >= 16384 && (size_t)k < m && k > 0 && !desc && strcmp(default_method("vector_scan"), "sq8") == 0) {
+        /* the k nearest: candidates straight from the cache (a 4-bit pass
+         * first where the processor has VNNI, then int8 bounds) */
+        VCache *vc = vcache_get(src->t, col, metric == 1);
+        size_t n4, kept4, nc = vc ? vcache_candidates(vc, q.u.v, q.n, pos, m, (size_t)k, pos, &n4, &kept4) : (size_t)-1;
+        if (nc != (size_t)-1) {
+            if (n4) {
+                plan_note(ctx->db, "VECTOR TOP %lld: 4-bit bounds kept %zu of %zu rows, int8 bounds kept %zu of %zu for exact distances",
+                          (long long)k, kept4, n4, nc, m);
+            } else {
+                plan_note(ctx->db, "VECTOR TOP %lld: int8 bounds kept %zu of %zu rows for exact distances", (long long)k,
+                          nc, m);
+            }
+            m = nc;
+        }
+    } else if (m >= 16384 && (size_t)k < m && k > 0 && strcmp(default_method("vector_scan"), "sq8") == 0) {
         VCache *vc = vcache_get(src->t, col, metric == 1);
         float *lb = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
         float *ub = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;

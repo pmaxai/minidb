@@ -9,7 +9,8 @@ be equal (exit 1 if not). For vector_scan, tables get 20000 rows by
 default (scans use the int8 copy from 16384 rows) and only some get a
 vector index.
 Usage: tools/probe_vec_index.py [--area vector_index|vector_scan]
-       [--method ivf|sq8] [--bin ./minidb] [--seed S] [--rows N] [--rounds R]"""
+       [--method ivf|sq8] [--bin ./minidb] [--seed S] [--rows N] [--rounds R]
+       [--dims D …] (sizes to pick from; default 8 16 33)"""
 import argparse
 import math
 import os
@@ -24,6 +25,7 @@ ap.add_argument("--bin", default="./minidb")
 ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--rows", type=int, default=None)
 ap.add_argument("--rounds", type=int, default=3)
+ap.add_argument("--dims", type=int, nargs="+", default=[8, 16, 33], help="vector sizes to pick from")
 args = ap.parse_args()
 SCAN = args.area == "vector_scan"
 ENV, BASE = ("MINIDB_VECTOR_SCAN", "f32") if SCAN else ("MINIDB_VECTOR_INDEX", "flat")
@@ -47,7 +49,7 @@ def lit(v):
 
 stmts = []
 for r in range(args.rounds):
-    d = rng.choice([8, 16, 33])
+    d = rng.choice(args.dims)
     metric = rng.choice(["cosine", "l2"])
     dist = "vec_distance_cosine" if metric == "cosine" else "vec_distance_l2"
     centres = [[rng.gauss(0, 2) for _ in range(d)] for _ in range(rng.choice([0, 5, 40]))]

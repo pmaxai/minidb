@@ -25,6 +25,9 @@ struct VCache {
     int8_t *codes;     /* n × dims */
     float *inv;        /* per row: the codes times inv give the vector */
     float *err;        /* per row: |x − codes·inv| (rounded up) */
+    uint32_t pad4;     /* 4-bit copy (VNNI only, else 0): dims rounded up to 128 */
+    uint8_t *codes4;   /* n × pad4/2: codes −7…7 + 8 as nibbles (code4_row) */
+    float *inv4, *err4;
     double *norm2;     /* l2: |x|² */
     Row **rows;        /* the row each position held when coded; a reference
                           is held, so its address cannot come back as a
@@ -84,9 +87,60 @@ __attribute__((target("avx512f,avx512bw"))) static int64_t dot_avx512(const int1
     for (; i < n; i++) s += (int32_t)q[i] * c[i];
     return s;
 }
+/* AVX-512 VNNI: vpdpbusd multiplies unsigned by signed bytes, so the
+ * int16 query is split as q = 256·(h − 128) + l with h, l in 0…255:
+ * q·c = 256·Σh·c + Σl·c − 32768·Σc, three vpdpbusd per 64 dims instead
+ * of widening the codes to 16 bits (sign-extend + vpmaddwd + add per 32).
+ * Lane sums wrap modulo 2³², which is exact while each lane's true sum
+ * fits in int32 (up to 4096 dims: 256 terms × 32767 × 127 per lane). */
+#define VNNI_FN __attribute__((target("avx512f,avx512bw,avx512vnni")))
+VNNI_FN static inline int64_t dot_vnni(const uint8_t *qh, const uint8_t *ql,
+                                                                            const int8_t *c, uint32_t n) {
+    __m512i h = _mm512_setzero_si512(), l = h, s = h;
+    const __m512i ones = _mm512_set1_epi8(1);
+    uint32_t i = 0;
+    for (; i + 64 <= n; i += 64) {
+        __m512i cv = _mm512_loadu_si512((const void *)(c + i));
+        h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+        l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+        s = _mm512_dpbusd_epi32(s, ones, cv);
+    }
+    if (i < n) { /* (qh, ql padded with zeros to 64) */
+        __m512i cv = _mm512_maskz_loadu_epi8((__mmask64)((1ULL << (n - i)) - 1), (const void *)(c + i));
+        h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+        l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+        s = _mm512_dpbusd_epi32(s, ones, cv);
+    }
+    __m512i v = _mm512_sub_epi32(_mm512_add_epi32(_mm512_slli_epi32(h, 8), l), _mm512_slli_epi32(s, 15));
+    __m512i lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(v));
+    __m512i hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(v, 1));
+    return _mm512_reduce_add_epi64(_mm512_add_epi64(lo, hi));
+}
+
+/* Σ q_j·u_j over one row's 4-bit codes u (0…15, as code4_row stores
+ * them; nb chunks of 128 dims), the query as signed bytes q = 256·h + l
+ * (h, l: pad4 bytes each). Lanes as dot_vnni: at most 256 terms of
+ * 32639 × 15 each (4096 dims). */
+VNNI_FN static inline int64_t dot4_vnni(const int8_t *qh, const int8_t *ql, const uint8_t *c, uint32_t nb) {
+    __m512i h = _mm512_setzero_si512(), l = h;
+    const __m512i m4 = _mm512_set1_epi8(0x0F);
+    for (uint32_t b = 0; b < nb; b++) {
+        __m512i v = _mm512_loadu_si512((const void *)(c + (size_t)b * 64));
+        __m512i lo = _mm512_and_si512(v, m4), hi = _mm512_and_si512(_mm512_srli_epi16(v, 4), m4);
+        h = _mm512_dpbusd_epi32(h, lo, _mm512_loadu_si512((const void *)(qh + (size_t)b * 128)));
+        l = _mm512_dpbusd_epi32(l, lo, _mm512_loadu_si512((const void *)(ql + (size_t)b * 128)));
+        h = _mm512_dpbusd_epi32(h, hi, _mm512_loadu_si512((const void *)(qh + (size_t)b * 128 + 64)));
+        l = _mm512_dpbusd_epi32(l, hi, _mm512_loadu_si512((const void *)(ql + (size_t)b * 128 + 64)));
+    }
+    __m512i v = _mm512_add_epi32(_mm512_slli_epi32(h, 8), l);
+    __m512i lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(v));
+    __m512i hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(v, 1));
+    return _mm512_reduce_add_epi64(_mm512_add_epi64(lo, hi));
+}
 #endif
 
 static int64_t (*dot)(const int16_t *, const int8_t *, uint32_t) = NULL;
+static bool use_vnni;
 
 /* The kernels sum int32 lanes; more than DOT_BLOCK dims could overflow
  * them (2·32767·127 per step), so long vectors go in blocks. */
@@ -97,6 +151,23 @@ static int64_t dot_long(const int16_t *q, const int8_t *c, uint32_t n) {
     int64_t s = 0;
     for (uint32_t o = 0; o < n; o += DOT_BLOCK) s += dot(q + o, c + o, n - o < DOT_BLOCK ? n - o : DOT_BLOCK);
     return s;
+}
+
+/* q·c for a prepared query (VNNI when qb is set). */
+static int64_t dot_q(const int16_t *q, const uint8_t *qb, const int8_t *c, uint32_t n) {
+#ifdef HAVE_X86
+    if (qb) {
+        size_t pad = (n + 63) / 64 * 64;
+        int64_t s = 0;
+        for (uint32_t o = 0; o < n; o += DOT_BLOCK) {
+            s += dot_vnni(qb + o, qb + pad + o, c + o, n - o < DOT_BLOCK ? n - o : DOT_BLOCK);
+        }
+        return s;
+    }
+#else
+    (void)qb;
+#endif
+    return dot_long(q, c, n);
 }
 
 /* ---- coding rows ---- */
@@ -118,12 +189,13 @@ static void stat_scalar(const float *x, uint32_t d, double *ss, float *mx) {
     *mx = m;
 }
 
-static double code_scalar(const float *x, uint32_t d, float f, double rn, double inv, int8_t *c) {
+static double code_scalar(const float *x, uint32_t d, float f, double rn, double inv, int8_t *c, int lim) {
     double e2 = 0;
     for (uint32_t j = 0; j < d; j++) {
         float t = x[j] * f;
+        t = t > (float)lim ? (float)lim : t < (float)-lim ? (float)-lim : t;
         int q = (int)(t + (t >= 0 ? 0.5f : -0.5f));
-        q = q > 127 ? 127 : q < -127 ? -127 : q;
+        q = q > lim ? lim : q < -lim ? -lim : q;
         c[j] = (int8_t)q;
         double e = (double)x[j] * rn - (double)q * inv;
         e2 += e * e;
@@ -157,8 +229,8 @@ __attribute__((target("avx2,fma"))) static void stat_avx2(const float *x, uint32
 }
 
 __attribute__((target("avx2,fma"))) static double code_avx2(const float *x, uint32_t d, float f, double rn, double inv,
-                                                           int8_t *c) {
-    const __m256 vf = _mm256_set1_ps(f), hi = _mm256_set1_ps(127.0f), lo = _mm256_set1_ps(-127.0f);
+                                                           int8_t *c, int lim) {
+    const __m256 vf = _mm256_set1_ps(f), hi = _mm256_set1_ps((float)lim), lo = _mm256_set1_ps((float)-lim);
     const __m256d vrn = _mm256_set1_pd(rn), vinv = _mm256_set1_pd(inv);
     __m256d e0 = _mm256_setzero_pd(), e1 = e0;
     uint32_t j = 0;
@@ -176,12 +248,12 @@ __attribute__((target("avx2,fma"))) static double code_avx2(const float *x, uint
     }
     double t[4];
     _mm256_storeu_pd(t, _mm256_add_pd(e0, e1));
-    return t[0] + t[1] + t[2] + t[3] + code_scalar(x + j, d - j, f, rn, inv, c + j);
+    return t[0] + t[1] + t[2] + t[3] + code_scalar(x + j, d - j, f, rn, inv, c + j, lim);
 }
 #endif
 
 static void (*stat_k)(const float *, uint32_t, double *, float *) = NULL;
-static double (*code_k)(const float *, uint32_t, float, double, double, int8_t *) = NULL;
+static double (*code_k)(const float *, uint32_t, float, double, double, int8_t *, int) = NULL;
 
 /* Codes row r's vector at position i; false if it has none usable. */
 static void pick(void) {
@@ -195,8 +267,44 @@ static void pick(void) {
         stat_k = stat_avx2;
         code_k = code_avx2;
     }
-    if (__builtin_cpu_supports("avx512bw") && !getenv("MINIDB_SQ8_AVX2")) dot = dot_avx512;
+    if (__builtin_cpu_supports("avx512bw") && !getenv("MINIDB_SQ8_AVX2")) {
+        dot = dot_avx512;
+        use_vnni = __builtin_cpu_supports("avx512vnni") && !getenv("MINIDB_SQ8_NO_VNNI");
+    }
 #endif
+}
+
+/* The 4-bit copy of row i (x·rn): codes −7…7 for the best of three
+ * scales (clipping the largest values can lower the error; the error is
+ * measured on the codes kept, so the bounds stay rigorous), stored as
+ * nibbles code + 8: in each chunk of 128 dims, byte j holds dim j (low
+ * nibble) and dim j + 64 (high); dims past the end hold 8 (their query
+ * part is 0). */
+static void code4_row(VCache *vc, size_t i, const float *x, double rn, double mxn) {
+    uint32_t d = vc->dims; /* ≤ 4096 (vcache_get) */
+    int8_t tmp[4096], best[4096];
+    double be = INFINITY;
+    float binv = 1.0f;
+    static const double clip[3] = {1.0, 0.8, 0.62};
+    for (int t = 0; t < 3; t++) {
+        float s = mxn > 0 ? (float)(7.0 / (mxn * clip[t])) : 1.0f, inv = 1.0f / s;
+        double e2 = code_k(x, d, (float)(rn * s), rn, inv, tmp, 7);
+        if (e2 < be) {
+            be = e2;
+            binv = inv;
+            memcpy(best, tmp, d);
+        }
+    }
+    uint8_t *o = vc->codes4 + i * (vc->pad4 / 2);
+    for (uint32_t b = 0; b < vc->pad4; b += 128) {
+        for (uint32_t j = 0; j < 64; j++) {
+            uint32_t a = b + j, c = b + 64 + j;
+            int lo = a < d ? best[a] + 8 : 8, hi = c < d ? best[c] + 8 : 8;
+            o[b / 2 + j] = (uint8_t)(lo | hi << 4);
+        }
+    }
+    vc->inv4[i] = binv;
+    vc->err4[i] = (float)(sqrt(be) * (1 + 1e-5) + 1e-6);
 }
 
 static bool code_row(VCache *vc, size_t i, Row *r) {
@@ -216,10 +324,11 @@ static bool code_row(VCache *vc, size_t i, Row *r) {
     double rn = vc->l2 ? 1.0 : 1.0 / sqrt(ss); /* x·rn is the unit vector */
     double mxn = mx * rn;
     float s = mxn > 0 ? (float)(127.0 / mxn) : 1.0f, inv = 1.0f / s;
-    double e2 = code_k(v.u.v, d, (float)(rn * s), rn, inv, vc->codes + i * d);
+    double e2 = code_k(v.u.v, d, (float)(rn * s), rn, inv, vc->codes + i * d, 127);
     vc->inv[i] = inv;
     vc->err[i] = (float)(sqrt(e2) * (1 + 1e-5) + 1e-6);
     if (vc->norm2) vc->norm2[i] = ss;
+    if (vc->pad4) code4_row(vc, i, v.u.v, rn, mxn);
     return true;
 }
 
@@ -264,6 +373,11 @@ static void resize(VCache *vc, size_t n) {
     vc->inv = xrealloc(vc->inv, sizeof(float) * cap);
     vc->err = xrealloc(vc->err, sizeof(float) * cap);
     if (vc->l2) vc->norm2 = xrealloc(vc->norm2, sizeof(double) * cap);
+    if (vc->pad4) {
+        vc->codes4 = xrealloc(vc->codes4, cap * (vc->pad4 / 2));
+        vc->inv4 = xrealloc(vc->inv4, sizeof(float) * cap);
+        vc->err4 = xrealloc(vc->err4, sizeof(float) * cap);
+    }
     vc->rows = xrealloc(vc->rows, sizeof(Row *) * cap);
     for (size_t i = vc->cap; i < cap; i++) vc->rows[i] = NULL;
     vc->cap = cap;
@@ -321,6 +435,9 @@ VCache *vcache_get(Table *t, int col, bool l2) {
         vc->col = col;
         vc->l2 = l2;
         vc->dims = dims;
+        /* the 4-bit copy: a first pass that reads half the bytes (VNNI
+         * kernel; lanes stay exact up to 4096 dims) */
+        if (use_vnni && dims <= 4096 && !getenv("MINIDB_SQ8_NO_4BIT")) vc->pad4 = (dims + 127) / 128 * 128;
         vc->version = UINT64_MAX;
         vc->next = t->vcache;
         t->vcache = vc;
@@ -336,6 +453,9 @@ void vcache_free_all(Table *t) {
         free(vc->inv);
         free(vc->err);
         free(vc->norm2);
+        free(vc->codes4);
+        free(vc->inv4);
+        free(vc->err4);
         for (size_t i = 0; i < vc->cap; i++) {
             if (vc->rows[i]) row_unref(vc->rows[i]);
         }
@@ -348,22 +468,18 @@ void vcache_free_all(Table *t) {
 /* ---- bounds ---- */
 
 typedef struct BoundJob {
-    const VCache *vc;
-    const int16_t *q;   /* the query in int16 */
-    double qinv;        /* … times qinv */
-    double eq;          /* |query − q·qinv| */
-    double qn2;         /* l2: |query|² */
+    const VcQuery *vq;
     const uint32_t *pos;
     size_t lo, hi;
     float *lb, *ub;
 } BoundJob;
 
 /* lb ≤ distance(row p, query) ≤ ub from the codes (see vcache.h). */
-static inline void bound1(const VCache *vc, const int16_t *q, double qinv, double eq, double qn2, uint32_t p, float *lb,
-                          float *ub) {
-    uint32_t d = vc->dims;
-    double xinv = vc->inv[p], ex = vc->err[p];
-    double a = (double)dot_long(q, vc->codes + (size_t)p * d, d) * qinv * xinv;
+/* vq: the query in int16 (q, qb), times qinv; eq = |query − q·qinv|;
+ * qn2 (l2) = |query|². */
+static inline void bound_ax(const VcQuery *vq, uint32_t p, double a, double ex, float *lb, float *ub) {
+    const VCache *vc = vq->vc;
+    double eq = vq->eq, qn2 = vq->qn2;
     if (!vc->l2) {
         /* q̂·x̂ = a ± (|x̂ − x̃| + |q̂ − q̃||x̃|), |x̃| ≤ 1 + ex */
         double delta = ex + eq * (1 + ex) + 1e-6;
@@ -380,14 +496,51 @@ static inline void bound1(const VCache *vc, const int16_t *q, double qinv, doubl
     }
 }
 
-static void *bound_run(void *arg) {
-    BoundJob *j = arg;
-    const VCache *vc = j->vc;
+/* a = the codes' dot product with the query (≈ query·x), ex = the row's
+ * code error: bounds as above for the int8 codes. */
+static inline void bound1(const VcQuery *vq, uint32_t p, float *lb, float *ub) {
+    const VCache *vc = vq->vc;
     uint32_t d = vc->dims;
+    double a = (double)dot_q(vq->q, vq->qb, vc->codes + (size_t)p * d, d) * vq->qinv * vc->inv[p];
+    bound_ax(vq, p, a, vc->err[p], lb, ub);
+}
+
+#ifdef HAVE_X86
+/* bound_run for cosine with the VNNI kernel inlined (the scan reads the
+ * codes near the memory bandwidth; this trims the work per row). */
+VNNI_FN static void bounds_vnni_cos(const BoundJob *j) {
+    const VcQuery *vq = j->vq;
+    const VCache *vc = vq->vc;
+    uint32_t d = vc->dims;
+    size_t pad = (d + 63) / 64 * 64;
+    const uint8_t *qh = vq->qb, *ql = vq->qb + pad;
+    double qinv = vq->qinv, eq = vq->eq;
     for (size_t i = j->lo; i < j->hi; i++) {
         uint32_t p = j->pos[i];
         if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);
-        bound1(vc, j->q, j->qinv, j->eq, j->qn2, p, &j->lb[i], &j->ub[i]);
+        double xinv = vc->inv[p], ex = vc->err[p];
+        double a = (double)dot_vnni(qh, ql, vc->codes + (size_t)p * d, d) * qinv * xinv;
+        double delta = ex + eq * (1 + ex) + 1e-6; /* as bound1 */
+        j->lb[i] = (float)(1 - a - delta - 1e-6);
+        j->ub[i] = (float)(1 - a + delta + 1e-6);
+    }
+}
+#endif
+
+static void *bound_run(void *arg) {
+    BoundJob *j = arg;
+    const VCache *vc = j->vq->vc;
+    uint32_t d = vc->dims;
+#ifdef HAVE_X86
+    if (j->vq->qb && !vc->l2 && d <= DOT_BLOCK) {
+        bounds_vnni_cos(j);
+        return NULL;
+    }
+#endif
+    for (size_t i = j->lo; i < j->hi; i++) {
+        uint32_t p = j->pos[i];
+        if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);
+        bound1(j->vq, p, &j->lb[i], &j->ub[i]);
     }
     return NULL;
 }
@@ -405,18 +558,41 @@ static bool prep_query(const VCache *vc, const float *q, uint32_t dims, VcQuery 
         if (a > mx) mx = a;
     }
     if (!isfinite(mx)) return false;
-    double s = mx > 0 ? 32767.0 / mx : 1.0, e2 = 0;
+    /* ±32639 = 256·127 + 127: the 4-bit kernel's split into two signed
+     * bytes keeps the high one ≤ 127 */
+    double s = mx > 0 ? 32639.0 / mx : 1.0, e2 = 0;
     int16_t *qi = xmalloc(sizeof(int16_t) * (dims + 16));
     for (uint32_t i = 0; i < dims; i++) {
         double y = q[i] / norm;
         long v = lrint(y * s);
-        if (v > 32767) v = 32767;
-        if (v < -32767) v = -32767;
+        if (v > 32639) v = 32639;
+        if (v < -32639) v = -32639;
         qi[i] = (int16_t)v;
         double e = y - (double)v / s;
         e2 += e * e;
     }
-    *out = (VcQuery){vc, qi, 1.0 / s, sqrt(e2) * (1 + 1e-6) + 1e-9, ss};
+    uint8_t *qb = NULL;
+    if (use_vnni) {
+        size_t pad = (dims + 63) / 64 * 64;
+        qb = xcalloc(2 * pad, 1);
+        for (uint32_t i = 0; i < dims; i++) {
+            int v = qi[i] + 32768; /* 256·hi + lo, hi = (q >> 8) + 128 */
+            qb[i] = (uint8_t)(v >> 8);
+            qb[pad + i] = (uint8_t)(v & 255);
+        }
+    }
+    int8_t *q4 = NULL;
+    int64_t qsum = 0;
+    if (vc->pad4) {
+        q4 = xcalloc(2 * (size_t)vc->pad4, 1);
+        for (uint32_t i = 0; i < dims; i++) {
+            int l = (int8_t)(uint8_t)(qi[i] & 255); /* the low byte as signed: q − l is a multiple of 256 */
+            q4[i] = (int8_t)((qi[i] - l) / 256);
+            q4[vc->pad4 + i] = (int8_t)l;
+            qsum += qi[i];
+        }
+    }
+    *out = (VcQuery){vc, qi, qb, q4, qsum, 1.0 / s, sqrt(e2) * (1 + 1e-6) + 1e-9, ss};
     return true;
 }
 
@@ -426,12 +602,14 @@ bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out)
 
 void vcache_query_free(VcQuery *vq) {
     free(vq->q);
+    free(vq->qb);
+    free(vq->q4);
     vq->q = NULL;
+    vq->qb = NULL;
+    vq->q4 = NULL;
 }
 
-void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) {
-    bound1(vq->vc, vq->q, vq->qinv, vq->eq, vq->qn2, pos, lb, ub);
-}
+void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) { bound1(vq, pos, lb, ub); }
 
 const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
 
@@ -446,8 +624,7 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
     pthread_t tid[8];
     bool started[8] = {false};
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (BoundJob){vc, vq.q, vq.qinv, vq.eq, vq.qn2, pos, m * (size_t)k / (size_t)nt,
-                             m * (size_t)(k + 1) / (size_t)nt, lb, ub};
+        jobs[k] = (BoundJob){&vq, pos, m * (size_t)k / (size_t)nt, m * (size_t)(k + 1) / (size_t)nt, lb, ub};
     }
     for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, bound_run, &jobs[k]) == 0;
     bound_run(&jobs[0]);
@@ -457,4 +634,200 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
     }
     vcache_query_free(&vq);
     return true;
+}
+
+/* ---- top-k candidates ---- */
+
+/* Max-heap of the k smallest upper bounds seen. */
+static void fheap_down(float *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (r < n && h[r] > h[m]) m = r;
+        if (m == i) return;
+        float t = h[i];
+        h[i] = h[m];
+        h[m] = t;
+        i = m;
+    }
+}
+
+static void fheap_up(float *h, size_t i) {
+    while (i > 0 && h[(i - 1) / 2] < h[i]) {
+        float t = h[i];
+        h[i] = h[(i - 1) / 2];
+        h[(i - 1) / 2] = t;
+        i = (i - 1) / 2;
+    }
+}
+
+/* One thread's share: int8 bounds of pos[lo … hi), the k smallest upper
+ * bounds in heap, and every index whose lower bound reaches the running
+ * k-th upper bound (a superset of the final cut). With the 4-bit copy
+ * (four), rows go in blocks: a row whose 4-bit lower bound is above the
+ * running k-th int8 upper bound cannot be among the k nearest and is
+ * skipped; only the others are read in int8. When a block keeps more
+ * than a quarter of its rows (a query about as far from all rows: the
+ * 4-bit pass then costs more than it saves), the next blocks go
+ * straight to int8: 1, 2, 4 … 64 blocks while that repeats. */
+typedef struct CandJob {
+    const VcQuery *vq;
+    const uint32_t *pos;
+    size_t lo, hi, k;
+    bool four;
+    float *heap;
+    size_t nh;
+    uint32_t *ci; /* candidates: indexes into pos, with their lower bounds */
+    float *cl;
+    size_t nc, cc;
+    size_t n4, kept4; /* rows tested in 4-bit, and how many of them went on */
+} CandJob;
+
+static inline void cand_add(CandJob *j, size_t i, float lb, float ub) {
+    if (j->nh < j->k) {
+        j->heap[j->nh] = ub;
+        fheap_up(j->heap, j->nh++);
+    } else if (ub < j->heap[0]) {
+        j->heap[0] = ub;
+        fheap_down(j->heap, j->k, 0);
+    }
+    if (j->nh == j->k && lb > j->heap[0]) return;
+    if (j->nc == j->cc) {
+        j->cc = j->cc ? 2 * j->cc : 1024;
+        j->ci = xrealloc(j->ci, sizeof(uint32_t) * j->cc);
+        j->cl = xrealloc(j->cl, sizeof(float) * j->cc);
+    }
+    j->ci[j->nc] = (uint32_t)i;
+    j->cl[j->nc++] = lb;
+}
+
+enum { CAND_BLOCK = 1024, CAND_REST = 64 };
+
+#ifdef HAVE_X86
+/* Indexes i in [b, e) whose 4-bit lower bound reaches the running cut,
+ * into surv; returns how many. */
+VNNI_FN static size_t four_block(CandJob *j, size_t b, size_t e, uint32_t *surv) {
+    const VcQuery *vq = j->vq;
+    const VCache *vc = vq->vc;
+    size_t row = vc->pad4 / 2, ns = 0;
+    uint32_t nb = vc->pad4 / 128;
+    const int8_t *qh = vq->q4, *ql = vq->q4 + vc->pad4;
+    double qinv = vq->qinv, corr = 8.0 * (double)vq->qsum;
+    bool full = j->nh == j->k;
+    float cut = full ? j->heap[0] : INFINITY;
+    for (size_t i = b; i < e; i++) {
+        uint32_t p = j->pos[i];
+        if (i + 8 < j->hi) __builtin_prefetch(vc->codes4 + (size_t)j->pos[i + 8] * row);
+        double a = ((double)dot4_vnni(qh, ql, vc->codes4 + (size_t)p * row, nb) - corr) * qinv * vc->inv4[p];
+        float lb, ub;
+        bound_ax(vq, p, a, vc->err4[p], &lb, &ub);
+        if (lb <= cut) surv[ns++] = (uint32_t)i;
+    }
+    return ns;
+}
+#endif
+
+static void *cand_run(void *arg) {
+    CandJob *j = arg;
+    const VCache *vc = j->vq->vc;
+    uint32_t d = vc->dims;
+    uint32_t surv[CAND_BLOCK];
+    int rest = 0, wait = 1; /* blocks left without 4-bit; the next such pause */
+    for (size_t b = j->lo; b < j->hi; b += CAND_BLOCK) {
+        size_t e = b + CAND_BLOCK < j->hi ? b + CAND_BLOCK : j->hi;
+#ifdef HAVE_X86
+        if (j->four && rest == 0) {
+            bool full = j->nh == j->k; /* (before: no cut yet, nothing to judge by) */
+            size_t ns = four_block(j, b, e, surv);
+            j->n4 += e - b;
+            j->kept4 += ns;
+            if (full && ns * 4 > e - b) { /* pauses double while it keeps failing */
+                rest = wait;
+                wait = wait < CAND_REST ? 2 * wait : CAND_REST;
+            } else if (full) {
+                wait = 1;
+            }
+            for (size_t s = 0; s < ns; s++) {
+                uint32_t p = j->pos[surv[s]];
+                if (s + 4 < ns) __builtin_prefetch(vc->codes + (size_t)j->pos[surv[s + 4]] * d);
+                float lb, ub;
+                bound1(j->vq, p, &lb, &ub);
+                cand_add(j, surv[s], lb, ub);
+            }
+            continue;
+        }
+#endif
+        if (rest > 0) rest--;
+        for (size_t i = b; i < e; i++) {
+            uint32_t p = j->pos[i];
+            if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);
+            float lb, ub;
+            bound1(j->vq, p, &lb, &ub);
+            cand_add(j, i, lb, ub);
+        }
+    }
+    return NULL;
+}
+
+static int cmp_float(const void *a, const void *b) {
+    float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* The pass over pos[0 … m): the indexes i whose lower bound is at most
+ * the k-th smallest upper bound, in order, into out (returns how many). */
+static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t k, bool four, uint32_t *out,
+                        size_t *n4, size_t *kept4) {
+    int nt = ncpu();
+    if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
+    if (nt < 1) nt = 1;
+    CandJob jobs[8];
+    pthread_t tid[8];
+    bool started[8] = {false};
+    float *heaps = xmalloc(sizeof(float) * k * (size_t)nt);
+    for (int t = 0; t < nt; t++) {
+        jobs[t] = (CandJob){vq, pos, m * (size_t)t / (size_t)nt, m * (size_t)(t + 1) / (size_t)nt, k, four,
+                            heaps + k * (size_t)t, 0, NULL, NULL, 0, 0, 0, 0};
+    }
+    for (int t = 1; t < nt; t++) started[t] = pthread_create(&tid[t], NULL, cand_run, &jobs[t]) == 0;
+    cand_run(&jobs[0]);
+    for (int t = 1; t < nt; t++) {
+        if (started[t]) pthread_join(tid[t], NULL);
+        else cand_run(&jobs[t]);
+    }
+    /* the k-th smallest upper bound of all: the k smallest of each share
+     * hold it */
+    size_t nall = 0;
+    for (int t = 0; t < nt; t++) {
+        memmove(heaps + nall, jobs[t].heap, sizeof(float) * jobs[t].nh);
+        nall += jobs[t].nh;
+    }
+    qsort(heaps, nall, sizeof(float), cmp_float);
+    float cut = nall >= k ? heaps[k - 1] : INFINITY;
+    size_t n = 0;
+    *n4 = *kept4 = 0;
+    for (int t = 0; t < nt; t++) {
+        *n4 += jobs[t].n4;
+        *kept4 += jobs[t].kept4;
+        for (size_t c = 0; c < jobs[t].nc; c++) {
+            if (jobs[t].cl[c] <= cut) out[n++] = jobs[t].ci[c];
+        }
+        free(jobs[t].ci);
+        free(jobs[t].cl);
+    }
+    free(heaps);
+    return n;
+}
+
+size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, size_t k,
+                         uint32_t *out, size_t *n4, size_t *kept4) {
+    VcQuery vq;
+    *n4 = *kept4 = 0;
+    if (k == 0 || k >= m || !prep_query(vc, q, dims, &vq)) return (size_t)-1;
+    uint32_t *idx = xmalloc(sizeof(uint32_t) * (m + 1));
+    size_t n = cand_pass(&vq, pos, m, k, vq.q4 != NULL, idx, n4, kept4);
+    for (size_t i = 0; i < n; i++) out[i] = pos[idx[i]];
+    free(idx);
+    vcache_query_free(&vq);
+    return n;
 }

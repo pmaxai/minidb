@@ -36,6 +36,9 @@ VCache *vcache_peek(Table *t, int col, bool l2);
 typedef struct VcQuery {
     const VCache *vc;
     int16_t *q;
+    uint8_t *qb; /* VNNI: q's high bytes + 128, then its low bytes (each padded to 64) */
+    int8_t *q4;  /* 4-bit copy: q = 256·h + l as signed bytes, h then l (pad4 each) */
+    int64_t qsum;
     double qinv, eq, qn2;
 } VcQuery;
 bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out);
@@ -49,5 +52,14 @@ const void *vcache_codes(const VCache *vc, uint32_t pos);
  * long), on all cores. False if q is unusable (zero for cosine). */
 bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
                    float *ub);
+
+/* The rows among pos[0 … m) that can be among the k nearest to q
+ * (0 < k < m): those whose lower bound reaches the k-th smallest upper
+ * bound, in their order in pos, into out (m entries of room); returns
+ * how many, or (size_t)-1 if q is unusable. With the 4-bit copy (VNNI
+ * processors), *n4 rows were first tested by their 4-bit bounds and
+ * *kept4 of them went on to the int8 bounds. */
+size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, size_t k,
+                         uint32_t *out, size_t *n4, size_t *kept4);
 
 #endif
