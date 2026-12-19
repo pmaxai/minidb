@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 22:12 UTC
+Updated: 2026-12-19 22:25 UTC
 
 ## Session
 Focus: explore (areas vector_scan, text_index, embed, storage_commit) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
@@ -114,34 +114,31 @@ numbers). Then the build session: hidden-test risks (stages 8-10).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 20:55 UTC, reflection 19 (15 commits after reflection 18;
+2026-12-19 22:25 UTC, reflection 20 (21 commits after reflection 19;
 exploration session).
-- Deep checks: full checking run 2579/2579, sql_regress 66/66, probes
-  (vector_scan incl. dims 130–1000 and the check build) equal; fuzzer
-  600 s: 14942 runs, 0 problems.
-- Gains: exact vector search 3-4x in two steps: a bulk INSERT codes the
-  int8 copy (no 50 ms first-query coding) and a 4-bit copy filters first
-  (the scan is memory-bound: fewer bytes, not faster kernels: the VNNI
-  kernel alone gave 5-10%); ivf skips list members by int8 bounds
-  (vec_index_query ~0.085 -> 0.05 s); embed buffers 64-byte aligned
-  (-12%); parser exits early on , and ) (load_rows -15%).
-  Waste: embed batching (neutral on 2 cores, kept), aligned int8 codes
-  (no gain, not kept), the fuzzer run I broke by rebuilding minidb-check
-  under it (rule: no builds while tools/fuzz.sh runs).
-- Recurring/design: scans of copies hit memory bandwidth (14 GB/s per
-  core, 18-28 GB/s on 2, varying by hour); next gains come from reading
-  less. The int8/4-bit copies are rebuilt after reopening a file (not
-  persisted). bert.c and vcache.c crossed 800 lines: split (bert_ops.c,
-  vcache_kern.c).
-- Trend (perf/results.csv, same machine): nothing slower over the day;
-  single_inserts flat at ~1.6-1.7 s (166 us per commit) is the one
-  benchmark not touched for a while.
-- Next 10 iterations (exploration until 00:35, then build):
-  1. A fresh full benchmark for README/PROGRESS; docs.
-  2. single_inserts: 166 us per one-row transaction, of which two
-     fdatasync ~50 us each (data, then meta): one sync with per-commit
-     page checksums in the meta is possible but risky (Ideas).
-  3. (Checked: file mode is not slower for indexed queries; an earlier
-     gap was the machine's noise.)
-  4. Build session: hidden-test risks first (stages 8-10 have no public
-     tests): re-read SPEC 8-10 and probe them against sqlite3.
+- Deep checks: full checking run 2579/2579, sql_regress 68/68, probes
+  (vec_index, vector_scan, filter_scan, semi, fts_topk with DML in both
+  builds, index, range, dml, branch_file, point; tokdiff 12000 texts)
+  equal. Fuzzer 600 s: 13036 runs, 1 problem: a 100 KB text over a 300 x
+  300 join made a 9 GB output line (OOM abort); now too_complex past 512
+  MB (output_limit.sql).
+- Gains: keyword 3.5x (pair postings, prefix bitmap, scoring from counts,
+  one parse per statement), vec_filter1 -30% (selective WHERE reads the
+  int8 copy), vec_index_insert -45% (commit skips unchanged rows as
+  pointers), potion -40% (ASCII tokenizer table, AVX2 sums), a real FTS
+  bug (`col MATCH 'a NOT b'`). Waste: bm25 quotient table, f32 layernorm,
+  inlined int8 loop, prefetch distances (measured, dropped). Mistake: the
+  running top-k pushed with a heap sized by LIMIT (near INT64_MAX):
+  sql_regress caught it one commit later -> run sql_regress before every
+  commit, not only tests/run.py.
+- Recurring/design: scans of copies are memory-bound (fewer bytes beat
+  faster kernels); per-statement work (~12k instructions per point
+  lookup, ~45% lexer + parser) bounds the lookup benchmarks; range
+  aggregates read scattered rows (446 us each, Ideas). Statement output
+  is buffered whole by design (errors replace it): hence the cap.
+- Trend: nothing slower (same-machine runs); the machine's speed varies
+  by ~30% across hours.
+- Next 10 iterations: 1. build session from 00:35: hidden-test risks of
+  stages 8-10 (SPEC lists, probes vs sqlite3); 2. range aggregates from
+  column copies; 3. first embed() (~21 ms); 4. persist vector copies;
+  5. per-statement overhead (lexer/parser).

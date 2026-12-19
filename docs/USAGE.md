@@ -598,7 +598,10 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
 `constraint_error`, `datatype_mismatch`, `generated_column`,
 `transaction_error`, `no_such_branch`, `branch_exists`,
 `vector_dimension_mismatch`, `invalid_vector`,
-`invalid_argument`, `io_error`, `internal_error`.
+`invalid_argument`, `io_error`, `internal_error`. `too_complex` covers
+expressions or fts5 queries nested too deeply, recursive CTEs past their
+row limit, and a statement whose output would pass 512 MB (each output
+line is built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
