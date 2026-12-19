@@ -280,9 +280,9 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
     const FqNode *n = p->node;
     const FqPhrase *ph = &n->phrases[p->i];
     FtsCand c = fts_index_phrase(ix, ph, ctx->arena);
-    if (!c.all && ph->nterms == 1 && !ph->terms[0].prefix && !n->cols && !n->caret && fc->only_col < 0) {
-        return (int64_t)c.n;
-    }
+    /* one word (or prefix: the union of its words' rows) anywhere: the
+     * candidates are exactly the rows holding it */
+    if (!c.all && ph->nterms == 1 && !n->cols && !n->caret && fc->only_col < 0) return (int64_t)c.n;
     const Table *t = fc->t;
     size_t m = c.all ? t->rows.len : c.n;
     int64_t hits = 0;
