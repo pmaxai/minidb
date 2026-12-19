@@ -70,10 +70,6 @@ RETURNING, expression/partial indexes, views, triggers, PRAGMA, VACUUM.
 - Subqueries that never run report their binding errors as SQLite's
   prepare (select.c check_unrun dry runs, Db.dry); tools/probe_unrun.py
   4800 random statements equal to sqlite3; subquery_unrun.sql.
-- Two MATCH terms on one fts5 table (`t MATCH 'a' AND t MATCH 'b'`):
-  bm25/rank/highlight use their AND, as SQLite (FtsMatchCache.and_prev,
-  fts_match.c aux_query); 240 random queries equal to sqlite3;
-  unittests/sql/fts_two_match.sql.
 ## Next (at most 10)
 0. Row order vs SQLite's planner: join loop order is FROM order; SQLite
    may put a table it can look up by rowid/index inside (e.g. `a JOIN b
