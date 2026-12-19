@@ -345,7 +345,9 @@ SELECT name, kind, dims, max_tokens, is_default FROM minidb_models;
 file. `embed(text [, model [, purpose]])` returns the text's vector
 (`embed(NULL)` is NULL). `transformer` models (BERT type: WordPiece
 tokenizer, encoder, mean/CLS/max pooling, normalization) and `static`
-models (model2vec: mean of word-piece vectors) are supported. `purpose`
+models (model2vec: mean of word-piece vectors) are supported; as in
+Hugging Face tokenizers, special tokens written in the text (`[MASK]`,
+`[CLS]`, …, case-sensitive) count as those tokens. `purpose`
 (`'query'` or `'document'`) puts the prompt a model defines for it in
 `config_sentence_transformers.json` (`"prompts"`) before the text;
 without `purpose` the `"default_prompt_name"` prompt is used if set; a

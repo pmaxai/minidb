@@ -101,8 +101,8 @@ build session: hidden-test risks (stages 8-10).
    PLAN lists one flat list (no subquery tree / parent ids).
 6. Vector search: int8/4-bit copies and ivf lists are rebuilt after
    reopening a file (~0.1 s / ~0.3 s per 200k x 384): persist them?
-7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
-   matched as specials; no canonical reordering after NFD.
+7. Tokenizer gap left: no canonical reordering after NFD (added tokens
+   written in the text are split off since 2026-12-19 23:50).
 8. Stage 5 leftovers: partial (WHERE) and expression indexes.
 9. Branches in files: every branch is loaded at open (lazy on first USE).
 
