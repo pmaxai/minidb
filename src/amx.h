@@ -30,6 +30,15 @@ uint16_t *amx_act(const AmxMat *m, const float *X, int T);
  * 16; Y rows are `out` floats apart). Xb from amx_act. */
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y);
 
+/* An all-zero input buffer for m (T rows), for amx_linear_gelu. */
+uint16_t *amx_act_zero(const AmxMat *m, int T);
+
+/* GELU(X·Wᵀ + b) for outputs o0 ≤ o < o1, rounded to bf16 straight into
+ * Yb: the input of the product with next (from amx_act_zero; next's
+ * inputs are m's outputs). */
+void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, const AmxMat *next,
+                     uint16_t *Yb);
+
 /* Multi-head self-attention on tiles: ctx = softmax(Q·Kᵀ/√dh)·V per head
  * (Q, K, V, ctx: T × H floats, heads of H/heads columns), scores and
  * probabilities rounded to bf16 for the products, softmax in f32. */

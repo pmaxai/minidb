@@ -321,6 +321,8 @@ typedef struct AmxJob {
     float *Y;
     int T, out, parts;
     atomic_int next;
+    const AmxMat *gnext; /* set: GELU'd bf16 into Yb, the input of gnext */
+    uint16_t *Yb;
 } AmxJob;
 
 static void amx_run(void *arg) {
@@ -330,8 +332,27 @@ static void amx_run(void *arg) {
         if (k >= j->parts) break;
         int o0 = (int)(((long long)j->out * k / j->parts) & ~31LL);
         int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~31LL);
-        amx_linear(j->A, j->Xb, j->T, j->b, o0, o1, j->Y);
+        if (j->Yb) amx_linear_gelu(j->A, j->Xb, j->T, j->b, o0, o1, j->gnext, j->Yb);
+        else amx_linear(j->A, j->Xb, j->T, j->b, o0, o1, j->Y);
     }
+}
+
+/* The product of a prepared bf16 input Xb (amx_act / amx_linear_gelu),
+ * split over the helpers when big; with gnext, GELU'd bf16 into Yb. */
+static void tiles_run(const AmxMat *A, const uint16_t *Xb, int T, int in, const float *b, int out, float *Y,
+                      const AmxMat *gnext, uint16_t *Yb) {
+    AmxJob job = {A, Xb, b, Y, T, out, 1, 0, gnext, Yb};
+    if (!(tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 4000000 || out < 64 || !pool_ready())) {
+        job.parts = pool.n + 1;
+    }
+    atomic_init(&job.next, 0);
+    if (job.parts == 1) {
+        amx_run(&job);
+        return;
+    }
+    pool_post(amx_run, &job);
+    amx_run(&job);
+    pool_wait();
 }
 
 /* Y = X·Wᵀ + b on tiles when the layer has them (A), else in f32. */
@@ -342,15 +363,7 @@ static void linear_w(const AmxMat *A, const float *X, int T, int in, const float
         return;
     }
     uint16_t *Xb = amx_act(A, X, T);
-    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 4000000 || out < 64 || !pool_ready()) {
-        amx_linear(A, Xb, T, b, 0, out, Y);
-    } else {
-        AmxJob job = {A, Xb, b, Y, T, out, pool.n + 1, 0};
-        atomic_init(&job.next, 0);
-        pool_post(amx_run, &job);
-        amx_run(&job);
-        pool_wait();
-    }
+    tiles_run(A, Xb, T, in, b, out, Y, NULL, NULL);
     free(Xb);
 }
 
@@ -691,9 +704,17 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) {
             for (int d = 0; d < H; d++) x[d] += a[d];
             layernorm(x, H, L->ln1w, L->ln1b, m->eps);
         }
-        linear_w(L->ia, X, T, H, L->iw, L->ib, I, inter);
-        gelu(inter, (size_t)T * (size_t)I);
-        linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
+        if (L->ia && L->o2a && !libm_gelu) { /* tiles: GELU and bf16 in the first product's write-back */
+            uint16_t *Xb = amx_act(L->ia, X, T), *Gb = amx_act_zero(L->o2a, T);
+            tiles_run(L->ia, Xb, T, H, L->ib, I, NULL, L->o2a, Gb);
+            tiles_run(L->o2a, Gb, T, I, L->o2b, H, Q, NULL, NULL);
+            free(Xb);
+            free(Gb);
+        } else {
+            linear_w(L->ia, X, T, H, L->iw, L->ib, I, inter);
+            gelu(inter, (size_t)T * (size_t)I);
+            linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
+        }
         for (int t = 0; t < T; t++) {
             float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
             for (int d = 0; d < H; d++) x[d] += a[d];

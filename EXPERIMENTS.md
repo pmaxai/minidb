@@ -401,6 +401,11 @@ tiles pass: 36-product minilm pass (130 tokens) 7.0/7.2 → 6.1/6.2 ms
 (chunks of 32: 6.2, 96: 6.4, all rows: 7.0); 200 texts on one thread,
 8 alternations: median 1.545 → 1.506 s, best 1.442 → 1.358 s (noisy
 machine). Software prefetch of the next weight tiles: no gain (dropped).
+Fused GELU (19:05): the first FFN product writes GELU(sum + b) as bf16
+straight into the second product's input (AVX-512 GELU in the tile
+write-back; no f32 intermediate, no GELU or conversion pass): 200 texts
+on one thread, 8 alternations: median 1.60 → 1.49 s, best 1.39 → 1.31 s;
+stage7 cosine unchanged (worst 0.99997).
 AMX peak here: 11.5 cycles per TDPBF16PS (~710 multiply-adds per cycle
 at 2.3 GHz), loads from L1 included; the kernel reaches 20–40% of it.
 Dropped (2026-12-19 18:30): storing the tile sums straight into the
