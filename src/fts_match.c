@@ -6,6 +6,7 @@
 #include "fts_match.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -70,6 +71,43 @@ static bool phrase_at(const FqPhrase *ph, const ColToks *ct, size_t s) {
     return true;
 }
 
+/* The first s in [s, last) where the phrase starts (SIZE_MAX if none).
+ * From the forward index with an exact first term: a scan for its id. */
+static inline size_t phrase_find(const FqPhrase *ph, const ColToks *ct, size_t s, size_t last) {
+    size_t nt = (size_t)ph->nterms;
+    if (nt == 0 || ct->n < nt) return SIZE_MAX;
+    if (last > ct->n - nt + 1) last = ct->n - nt + 1;
+    const FqTerm *t0 = &ph->terms[0];
+    if (ct->id && !t0->bits && t0->id != FQ_ID_ANY) {
+        const uint32_t *id = ct->id, id0 = t0->id;
+        for (; s < last; s++) {
+            if (id[s] != id0) continue;
+            size_t j = 1;
+            while (j < nt && fq_term_has(&ph->terms[j], id[s + j])) j++;
+            if (j == nt) return s;
+        }
+        return SIZE_MAX;
+    }
+    for (; s < last; s++) {
+        if (phrase_at(ph, ct, s)) return s;
+    }
+    return SIZE_MAX;
+}
+
+/* Does the column hold the term anywhere? */
+static inline bool term_in_col(const FqTerm *t, const ColToks *ct) {
+    if (ct->id && !t->bits && t->id != FQ_ID_ANY) {
+        for (size_t s = 0; s < ct->n; s++) {
+            if (ct->id[s] == t->id) return true;
+        }
+        return false;
+    }
+    for (size_t s = 0; s < ct->n; s++) {
+        if (term_at(t, ct, s)) return true;
+    }
+    return false;
+}
+
 /* NEAR: with M the start of the last phrase hit, every phrase i has a hit
  * starting in [M - nterms_i - near, M] (SQLite's fts5ExprNearIsMatch). */
 static bool near_in(const FqNode *n, const ColToks *ct) {
@@ -103,10 +141,7 @@ static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, 
             if (near_in(n, ct)) return true;
             continue;
         }
-        size_t last = n->caret ? 1 : ct->n;
-        for (size_t s = 0; s < last; s++) {
-            if (phrase_at(&n->phrases[0], ct, s)) return true;
-        }
+        if (phrase_find(&n->phrases[0], ct, 0, n->caret ? 1 : ct->n) != SIZE_MAX) return true;
     }
     return false;
 }
@@ -219,10 +254,7 @@ static bool col_allowed(const FqNode *n, const FtsTable *f, int only, int c) {
 static bool phrase_in_row(const FqNode *n, int i, const ColToks *cols, const FtsTable *f, int only) {
     for (int c = 0; c < f->ncols; c++) {
         if (!col_allowed(n, f, only, c)) continue;
-        size_t last = n->caret ? (cols[c].n ? 1 : 0) : cols[c].n;
-        for (size_t s = 0; s < last; s++) {
-            if (phrase_at(&n->phrases[i], &cols[c], s)) return true;
-        }
+        if (phrase_find(&n->phrases[i], &cols[c], 0, n->caret ? 1 : cols[c].n) != SIZE_MAX) return true;
     }
     return false;
 }
@@ -402,9 +434,10 @@ static void node_hits(const FqNode *n, const HitCtx *h, int first) {
         for (int c = 0; c < f->ncols; c++) {
             if (!col_allowed(n, f, h->only, c)) continue;
             const ColToks *ct = &h->cols[c];
-            size_t last = n->caret ? (ct->n ? 1 : 0) : ct->n;
-            for (size_t s = 0; s < last; s++) {
-                if (phrase_at(&n->phrases[0], ct, s)) hit(h, first, c, s);
+            size_t last = n->caret ? 1 : ct->n;
+            for (size_t s = phrase_find(&n->phrases[0], ct, 0, last); s != SIZE_MAX;
+                 s = phrase_find(&n->phrases[0], ct, s + 1, last)) {
+                hit(h, first, c, s);
             }
         }
         return;
@@ -447,8 +480,7 @@ static bool node_stops(const FqNode *n, const HitCtx *h) {
         for (int j = 0; j < ph->nterms; j++) {
             bool found = false;
             for (int c = 0; c < f->ncols && !found; c++) {
-                if (f->unindexed[c]) continue;
-                for (size_t s = 0; s < h->cols[c].n && !found; s++) found = term_at(&ph->terms[j], &h->cols[c], s);
+                if (!f->unindexed[c]) found = term_in_col(&ph->terms[j], &h->cols[c]);
             }
             if (!found) return false;
         }

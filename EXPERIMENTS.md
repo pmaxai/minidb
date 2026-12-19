@@ -89,6 +89,11 @@ Status is one of: default, kept, dropped, in progress.
   (struct-of-arrays), separate from row storage, memory-mapped from the file.
 - Distance: let the compiler vectorize first (-fopt-info-vec), then AVX2/FMA
   intrinsics chosen at run time; float32 dot product on normalized vectors.
+- Short-query embed (2026-12-19 callgrind, 2.30 GHz): ~22M instructions
+  per 6-word query, 86% in linear_range, ~2.6 ms of FMAs, but 5–6 ms wall:
+  one forward pass streams all ~90 MB of f32 weights once (each used by
+  only ~9 tokens), so embed_query is weight-bandwidth bound. bf16 weights
+  halve that, int8 quarter it (embed_query and open_embed both gain).
 - Embed on this CPU (Sapphire Rapids: avx512_bf16, avx512_vnni, AMX bf16
   and int8 tiles): f32 matmuls run at ~94 GFLOP/s (62 s for the full
   2000 texts of ~130 tokens, ~2.9 GFLOP each); bf16 weights with
