@@ -2,6 +2,33 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 18
+2026-12-19 19:20 UTC, reflection 18 (16 commits after reflection 17;
+exploration session).
+- Deep checks: full checking run 2579/2579, sql_regress 66/66, probes
+  (vec_index, filter_scan, fts_topk, group/agg/window, index/range/desc)
+  equal; fuzzer 600 s: 14551 runs, 0 problems.
+- Gains: filter_scan columns (filter1 5x, hybrid -30%); ivf far-query
+  check (hybrid vector part 16.6 -> 8.9 ms) and AMX placement (build 0.64
+  -> 0.31 s, better lists); a second CREATE INDEX no longer invalidates
+  the first (index_lookup/range benches scanned and rebuilt); list-scan
+  prefetch (range 3-6x); keyword bags scored from posting counts (2x);
+  AMX kernel chunks + fused GELU (~10%); int GROUP BY keys (-25%).
+  Waste: int8 tiles (accuracy 0.989 < 0.99), direct tile stores, weight
+  prefetch, a prefix bitmap (no measurable gain): all recorded, dropped.
+- Recurring/design: caches must hold Row.refs (done for all); several
+  per-table caches (vcache, colcache, colidx, fts) each sync by Row
+  pointer: one shared row snapshot would cut refcount work (Ideas).
+  Measuring: the machine got ~30% slower during the session; only
+  same-run alternations are trustworthy (used throughout).
+- Next 10 iterations (exploration until 00:35, then build):
+  1. A fresh full benchmark for README/PROGRESS; docs.
+  2. Remaining search costs: hybrid ~13 ms/q (vector scan floor ~7 ms),
+     phrase/prefix keyword queries (1-1.3 ms), embed tile kernel (20-40%
+     of AMX peak).
+  3. Build session: hidden-test risks first (stages 8-10 have no public
+     tests): re-read SPEC 8-10 and probe them against sqlite3 where possible.
+
 ## Reflection 17
 2026-12-19 18:00 UTC, reflection 17 (14 commits after reflection 16;
 exploration session).

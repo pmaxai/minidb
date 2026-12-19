@@ -116,28 +116,34 @@ sq8 codes inside ivf lists (EXPERIMENTS "Ideas").
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 19:20 UTC, reflection 18 (16 commits after reflection 17;
+2026-12-19 20:55 UTC, reflection 19 (15 commits after reflection 18;
 exploration session).
 - Deep checks: full checking run 2579/2579, sql_regress 66/66, probes
-  (vec_index, filter_scan, fts_topk, group/agg/window, index/range/desc)
-  equal; fuzzer 600 s: 14551 runs, 0 problems.
-- Gains: filter_scan columns (filter1 5x, hybrid -30%); ivf far-query
-  check (hybrid vector part 16.6 -> 8.9 ms) and AMX placement (build 0.64
-  -> 0.31 s, better lists); a second CREATE INDEX no longer invalidates
-  the first (index_lookup/range benches scanned and rebuilt); list-scan
-  prefetch (range 3-6x); keyword bags scored from posting counts (2x);
-  AMX kernel chunks + fused GELU (~10%); int GROUP BY keys (-25%).
-  Waste: int8 tiles (accuracy 0.989 < 0.99), direct tile stores, weight
-  prefetch, a prefix bitmap (no measurable gain): all recorded, dropped.
-- Recurring/design: caches must hold Row.refs (done for all); several
-  per-table caches (vcache, colcache, colidx, fts) each sync by Row
-  pointer: one shared row snapshot would cut refcount work (Ideas).
-  Measuring: the machine got ~30% slower during the session; only
-  same-run alternations are trustworthy (used throughout).
+  (vector_scan incl. dims 130–1000 and the check build) equal; fuzzer
+  600 s: 14942 runs, 0 problems.
+- Gains: exact vector search 3-4x in two steps: a bulk INSERT codes the
+  int8 copy (no 50 ms first-query coding) and a 4-bit copy filters first
+  (the scan is memory-bound: fewer bytes, not faster kernels: the VNNI
+  kernel alone gave 5-10%); ivf skips list members by int8 bounds
+  (vec_index_query ~0.085 -> 0.05 s); embed buffers 64-byte aligned
+  (-12%); parser exits early on , and ) (load_rows -15%).
+  Waste: embed batching (neutral on 2 cores, kept), aligned int8 codes
+  (no gain, not kept), the fuzzer run I broke by rebuilding minidb-check
+  under it (rule: no builds while tools/fuzz.sh runs).
+- Recurring/design: scans of copies hit memory bandwidth (14 GB/s per
+  core, 18-28 GB/s on 2, varying by hour); next gains come from reading
+  less. The int8/4-bit copies are rebuilt after reopening a file (not
+  persisted). bert.c and vcache.c crossed 800 lines: split (bert_ops.c,
+  vcache_kern.c).
+- Trend (perf/results.csv, same machine): nothing slower over the day;
+  single_inserts flat at ~1.6-1.7 s (166 us per commit) is the one
+  benchmark not touched for a while.
 - Next 10 iterations (exploration until 00:35, then build):
   1. A fresh full benchmark for README/PROGRESS; docs.
-  2. Remaining search costs: hybrid ~13 ms/q (vector scan floor ~7 ms),
-     phrase/prefix keyword queries (1-1.3 ms), embed tile kernel (20-40%
-     of AMX peak).
-  3. Build session: hidden-test risks first (stages 8-10 have no public
-     tests): re-read SPEC 8-10 and probe them against sqlite3 where possible.
+  2. single_inserts: 166 us per one-row transaction, of which two
+     fdatasync ~50 us each (data, then meta): one sync with per-commit
+     page checksums in the meta is possible but risky (Ideas).
+  3. (Checked: file mode is not slower for indexed queries; an earlier
+     gap was the machine's noise.)
+  4. Build session: hidden-test risks first (stages 8-10 have no public
+     tests): re-read SPEC 8-10 and probe them against sqlite3.
