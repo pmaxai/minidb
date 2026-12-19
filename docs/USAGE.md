@@ -143,10 +143,13 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on
   `col` in order.
+- `col IN (constant, …)` on the rowid or an indexed column reads only
+  the rows of the listed keys (sorted, each key once, converted by the
+  column's affinity as `=` would); `NULL` in the list matches nothing.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
-  `SELECT` (rowid, column index, ranges).
-- Not yet: `IN (…)` lookups, `OR` terms, `DESC` index order, and
-  `EXPLAIN QUERY PLAN`.
+  `SELECT` (rowid, column index, `IN` lists, ranges).
+- Not yet: `IN (SELECT …)` lookups, `IN` lists inside joins, `OR` terms,
+  `DESC` index order, and `EXPLAIN QUERY PLAN`.
 
 ## Vectors
 
@@ -268,13 +271,13 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
-| `MINIDB_DISTANCE` | `avx2_f64` (default when the CPU has AVX2+FMA), `scalar_f64` |
+| `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on 2 threads, one text per thread; a single text splits its big products over 2 threads; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`) |
 | `MINIDB_MODELS` | the models folder (not a method) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
@@ -304,8 +307,9 @@ SELECT * FORM t;
 
 ## Planned (not done yet)
 
-Keyword search (FTS5, `MATCH`, `bm25`, `highlight`) and the indexed
-inner searches of hybrid queries (stage 8); named windows and other
-window functions; branches stored in database files (stage 10; in-memory
-databases have them); `EXPLAIN QUERY PLAN`; `IN (…)`
-index lookups.
+Keyword search (FTS5 tables, `MATCH`, `bm25`, `highlight`; the
+`unicode61` and `trigram` tokenizers are written and match SQLite's on
+random text, but there is no SQL for them yet) and the indexed inner
+searches of hybrid queries (stage 8); named windows and other window
+functions; branches stored in database files (stage 10; in-memory
+databases have them); `EXPLAIN QUERY PLAN`; `IN (SELECT …)` lookups.

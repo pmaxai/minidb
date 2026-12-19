@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 01:59 UTC
+Updated: 2026-12-19 02:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -9,18 +9,18 @@ Last run: finished
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
-numpy references; stage 8: window functions only; stage 9: codes,
+numpy references; stage 8: window functions, FTS tokenizers; stage 9: codes,
 positions, hints, minidb_schema, --describe; stage 10: branches of
 in-memory databases only, not yet stored in files.)
-Benchmarks (quick, 2026-12-19 00:55 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.10GHz, AVX-512; noisy, compare only within one run):
-vec_exact 0.039 s (5 q; mostly first-query warm-up, see EXPERIMENTS
-Ideas) | vec_index_query 0.122 s (30 q, recall 1.0, flat) | vec_filter50
-0.044 s | vec_filter1 0.012 s | embed_query minilm 6 ms, potion <1 ms |
-embed_docs minilm 6.6 s, potion 0.009 s (200 texts) | open_query 0.018 s
-| open_embed 0.031 s | load_rows 0.179 s | pk_lookup 0.020 s |
-index_lookup 0.040 s | range 0.038 s | join3 0.017 s | group_by 0.026 s
-| single_inserts 0.126 s | keyword/hybrid: stage 8.
+Benchmarks (quick, 2026-12-19 02:09 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
+vec_exact 0.030 s (5 q; mostly first-query warm-up, see EXPERIMENTS
+Ideas) | vec_index_query 0.118 s (30 q, recall 1.0, flat) | vec_filter50
+0.038 s | vec_filter1 0.009 s | embed_query minilm 6 ms, potion <1 ms |
+embed_docs minilm 5.7 s, potion 0.009 s (200 texts) | open_query 0.016 s
+| open_embed 0.027 s | load_rows 0.146 s | pk_lookup 0.031 s |
+index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
+| single_inserts 0.122 s | keyword/hybrid: stage 8.
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
@@ -89,7 +89,8 @@ more than one run; start them at the beginning of a run.
    on first USE, share rows by tree root; snaps/cat_root per branch).
    Then remove the internal_error in branch_create. Test: 100 branches
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
-1. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25/rank, highlight;
+1. Stage 8: FTS5 step (b) next (see Current task; tokenizers are in
+   fts_tokenize.c), then MATCH, bm25/rank, highlight;
    planner recognising indexed searches in CTEs; WINDOW w AS (…), ntile,
    other window functions and frames are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s

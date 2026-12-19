@@ -20,19 +20,19 @@ planned (see "State").
 | 5 | changing data, constraints, indexes | 432/432 |
 | 6 | files and transactions | 288/288 |
 | 7 | built-in text models, `embed()`, generated columns | no public tests; works for both models (checked against numpy references in `tools/`) |
-| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 and `MATCH` not started |
+| 8 | keyword (FTS5) and hybrid search, window functions | window functions `row_number`, `rank`, `dense_rank` work (also over `GROUP BY`); FTS5 started: the `unicode61` and `trigram` tokenizers exist and match SQLite's; FTS5 tables and `MATCH` not yet |
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions, `minidb_schema` and `--describe` work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work for in-memory databases (rows shared, not copied); not yet stored in database files |
 
 The checking build (sanitizers) reports no errors on any test.
 
 Indexes are used: lookups by rowid / `INTEGER PRIMARY KEY` and by indexed
-columns (`=` and ranges), index nested-loop joins, and `ORDER BY … LIMIT`
+columns (`=`, `IN (…)` lists and ranges), index nested-loop joins, and `ORDER BY … LIMIT`
 that stops early when an index already gives the order (see
 [docs/USAGE.md](docs/USAGE.md), "Indexes and query plans").
 
 Latest quick benchmarks (`python3 tests/bench.py --quick`, 2026-12-19
-00:55 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, database file;
+02:09 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, database file;
 20,000 vectors of 384 dimensions; history in `perf/results.csv`). The
 machine is noisy, and the first queries after a bulk insert are slower
 than later ones (the 5 exact queries are mostly that warm-up); compare
@@ -40,20 +40,22 @@ only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 5 queries | 0.039 s |
-| top-10 search with the (flat) index, 30 queries | 0.122 s, recall 1.0 |
-| indexed search, filter keeps 50% / 1%, 15 queries | 0.044 s / 0.012 s |
-| inserting 1,000 vectors into the indexed table | 0.011 s |
+| exact top-10 search, 5 queries | 0.030 s |
+| top-10 search with the (flat) index, 30 queries | 0.118 s, recall 1.0 |
+| indexed search, filter keeps 50% / 1%, 15 queries | 0.038 s / 0.009 s |
+| inserting 1,000 vectors into the indexed table | 0.007 s |
 | `embed()` of a short query, minilm / potion | 6 ms / < 1 ms |
-| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 6.6 s / 0.009 s |
-| start + first query / start + first `embed()` | 0.018 s / 0.031 s |
-| load 100,000 rows; 1,000 single-row inserts | 0.179 s; 0.126 s |
-| 5,000 lookups by primary key / by indexed column | 0.020 s / 0.040 s |
-| 100 range and `ORDER BY … LIMIT` queries | 0.038 s |
-| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.017 s; 0.026 s |
+| 200 texts of 100 words into a generated `embed()` column, minilm / potion | 5.7 s / 0.009 s |
+| start + first query / start + first `embed()` | 0.016 s / 0.027 s |
+| load 100,000 rows; 1,000 single-row inserts | 0.146 s; 0.122 s |
+| 5,000 lookups by primary key / by indexed column | 0.031 s / 0.036 s |
+| 100 range and `ORDER BY … LIMIT` queries | 0.031 s |
+| 20 joins of three tables; 3 `GROUP BY` over 100,000 rows | 0.014 s; 0.020 s |
 | keyword and hybrid search | not available (stage 8 FTS5) |
 
-The texts of one `INSERT` are embedded on both cores at once; the full
+Cosine distances sum in 32-bit floats over blocks of 32 values and the
+blocks in 64-bit (method `avx2_f32b`, about 20% faster searches than
+64-bit sums; distances agree to ~1e-8). The texts of one `INSERT` are embedded on both cores at once; the full
 benchmark (2,000 texts with minilm) takes about a minute, well inside
 its 300 s limit.
 
