@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-19 16:05 UTC
+Updated: 2026-12-19 18:05 UTC
 
 ## Session
-Focus: explore (area vector_index) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
-Experiment in progress: exp/vector_scan-sq8 (int8 copies of a vector column with exact error bounds, scanned instead of the f32 vectors, exact re-rank), started 2026-12-19 17:05 UTC
+Focus: explore (areas vector_index, vector_scan) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Experiment in progress: none
 Last run: finished
 
 ## Status
@@ -23,13 +23,18 @@ index_lookup 1.03 s | range 0.77 s | join3 0.065 s | group_by 0.34 s |
 single_inserts 1.54 s | open_query 0.002 s | open_embed 0.015 s.
 
 ## Current task
-Exploration vector_index (until 00:35 UTC): ivf merged as default (exact,
-20x on the bench's clustered data). Next in this area: persisted lists
-(no rebuild after reopen), parallel list scan, an approximate nprobe
-variant for far queries (hybrid's real-text queries scan today), then
-the sq8/1-bit compact-copy method (EXPERIMENTS "Plan" 3).
+Exploration vector search (until 00:35 UTC): ivf (vector_index) and sq8
+(vector_scan) merged as defaults, both exact. Next candidates: sq8 codes
+inside ivf lists, persisted ivf lists / codes (no rebuild after reopen),
+parallel list scan, an approximate nprobe variant for far queries
+(EXPERIMENTS "Ideas").
 
 ## Done (latest 10, newest first)
+- Exploration vector_scan: method sq8 (src/vcache.c), int8 copies with
+  rigorous distance bounds, exact re-rank; new default: full vec_exact
+  0.264 -> 0.148 s, hybrid 1.83 -> 1.33 s; probe_vec_index --area
+  vector_scan. Fixed on the way: caches keyed by Row pointer (vcache,
+  ivf) could see a reused address as unchanged; they now hold Row.refs.
 - Exploration vector_index: method ivf (src/ivf.c), exact clustered
   search, now the default: full vec_index_query 2.89 -> 0.126 s, filter50
   0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
