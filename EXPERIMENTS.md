@@ -81,6 +81,23 @@ Status is one of: default, kept, dropped, in progress.
      below). 1-bit: 48 bytes per vector = 9.6 MB per scan (~1 ms) +
      re-rank; recall is the risk without the bound, exactness with it.
   4. IVF + 1-bit codes inside lists (IVF-RaBitQ-like) as a later combo.
+  5. (refined 2026-12-19 16:00) `ivf` made exact: unit-normalized copies
+     (cosine = monotone in L2 of unit vectors), per-list radius r_j (max
+     member distance to the centroid); scan lists in order of the lower
+     bound d(q, c_j) − r_j and stop once that bound exceeds the current
+     k-th distance (+ a float slack): results identical to flat (recall
+     1.0 by construction, also for out-of-distribution queries such as
+     the hybrid's real embed() queries against the bench's clustered
+     vectors: those just scan more lists). WHERE is tested per candidate
+     row before it enters the heap, so filters need no separate path;
+     a 1% filter scans lists until k matches are found — compare with
+     the flat filter-first path and switch by measured cost. The bench
+     data is 300 clusters (tests/bench.py helper `gen`), so √n ≈ 450
+     lists should prune well; real data decides nothing here.
+     Index upkeep: entries keyed by rowid (rows are in rowid order now),
+     synced by a merge walk when Table.version changes (new rows go to the
+     nearest list, changed Row pointers are re-placed, missing rowids are
+     removed).
   Build 1 first (≈2 h to a measured version), then 3; persist the index
   in the file (or rebuild lazily on first use, which the open benchmarks
   do not touch: they use the SQL database).
