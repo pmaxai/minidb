@@ -15,7 +15,7 @@
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
 | embed | bert_f32_erff (GELU with libm erff) | kept | see above | main |
-| embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
+| embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel; AVX-512F 4×4 kernel (16 zmm accumulators, one hadd tree per 4 outputs) | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise); 4×4: quick embed_docs medians of 3 alternated 5.97 → 7.42 s (slower: AVX2 kernel already ~63% of the 2-core AVX2 FMA peak; 512-bit FMAs gain nothing here) | not committed (2026-12-18, 2026-12-19) |
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
@@ -44,6 +44,11 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- embed: AMX bf16 tiles (this Xeon has amx_bf16/amx_int8; Linux needs
+  arch_prctl(ARCH_REQ_XCOMP_PERM)) or AVX512-BF16/VNNI int8 weights: SPEC
+  allows cosine ≥ 0.99 per vector (0.995 average), so bf16/int8 products are
+  admissible; the f32 AVX2 kernel is already ~63% of its FMA peak, so only
+  narrower numbers can make minilm much faster. An exploration item.
 
 - **Plan for the exploration from 2026-12-19 16:51 UTC: area vector_index**
   (full bench now: vec_index_query 2.4–2.9 s / 100 q, filter50 1.1–1.3 s,

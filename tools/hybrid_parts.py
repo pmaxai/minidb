@@ -4,8 +4,10 @@ with N fts5 documents and N random unit vectors (384 dims), then times, in
 fresh processes (median of 3), the parts of the bench's hybrid query:
 open, embed of the query text, vector top-50, keyword top-50, the outer
 LEFT JOIN loop (with tiny constant CTEs), and the full query.
+--warm first loads both tables (and the model) in each process and
+subtracts that, as the benchmark measures queries on loaded tables.
 
-usage: tools/hybrid_parts.py [--bin ./minidb] [--n 20000] [--queries 10]"""
+usage: tools/hybrid_parts.py [--bin ./minidb] [--n 20000] [--queries 10] [--warm]"""
 import argparse
 import math
 import os
@@ -53,6 +55,7 @@ def main():
     ap.add_argument("--bin", default="./minidb")
     ap.add_argument("--n", type=int, default=20000)
     ap.add_argument("--queries", type=int, default=10)
+    ap.add_argument("--warm", action="store_true")
     args = ap.parse_args()
     binary = os.path.abspath(args.bin)
     r = random.Random(7)
@@ -77,8 +80,11 @@ def main():
     qs = [r.choice(vocab[20:600]) for _ in range(args.queries)]
     print(f"{args.n} docs, {args.queries} queries per part, seconds (median of 3, one process each)")
     base = None
+    warm = ("SELECT count(*) FROM hdocs WHERE emb IS NOT NULL;\n"
+            "SELECT count(*) FROM docs_fts WHERE docs_fts MATCH 'zzzz';\nSELECT length(embed('warm'));\n"
+            if args.warm else "")
     for name, tmpl in PARTS:
-        sql = "\n".join(tmpl.format(q=q) for q in qs) + "\n"
+        sql = warm + "\n".join(tmpl.format(q=q) for q in qs) + "\n"
         secs = sorted(run(binary, db, sql) for _ in range(3))[1]
         if base is None:
             base = secs
