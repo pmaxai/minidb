@@ -590,6 +590,7 @@ bool scan_next(Scan *sc, bool *ok) {
             return false;
         }
         sc->next++;
+        sc->cur = i;
         const Row *r = t->rows.items[i];
         sc->ctx->row = r->vals;
         sc->ctx->rowid = r->rowid;

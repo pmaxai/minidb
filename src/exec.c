@@ -283,21 +283,25 @@ static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl
     return true;
 }
 
-/* Evaluates WHERE for every row; marks matches in sel (arena array). */
-static bool match_rows(EvalCtx *ctx, Table *t, Expr *where, bool *sel, size_t *n) {
+/* Evaluates WHERE for the rows the scan's access path finds (rowid,
+ * column index, ranges; else all rows); marks matches in sel (arena
+ * array, by row position). */
+static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n) {
     *n = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        ctx->row = t->rows.items[r]->vals;
-        ctx->rowid = t->rows.items[r]->rowid;
+    Scan sc;
+    scan_init(&sc, sl, NULL, ctx);
+    scan_narrow(&sc, where);
+    bool ok = true;
+    while (scan_next(&sc, &ok)) {
         if (where) {
             Value w;
             if (!eval_expr(ctx, where, &w)) return false;
             if (value_truth(w) != 1) continue;
         }
-        sel[r] = true;
-        (*n)++;
+        if (!sel[sc.cur]) (*n)++;
+        sel[sc.cur] = true;
     }
-    return true;
+    return ok;
 }
 
 static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
@@ -310,7 +314,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     if (!bind_expr(d->where, &sl, err)) return false;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, t, d->where, del, &n)) return false;
+    if (!match_rows(&ctx, &sl, d->where, del, &n)) return false;
     size_t o = 0;
     int64_t max_rowid = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
@@ -353,7 +357,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     eval_ctx_for(&ctx, db, &sl, err);
     bool *sel = arena_alloc(a, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, t, u->where, sel, &n)) return false;
+    if (!match_rows(&ctx, &sl, u->where, sel, &n)) return false;
     /* New values for every matching row first (all read the old rows),
      * then new row blocks, then swap: a failure changes nothing. */
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));

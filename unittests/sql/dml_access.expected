@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 40}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["a", "a = 3", "count(*)"], "rows": [[13, 0, 6]]}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[4, 4, "b1"], [5, 4, "pk"], [15, 1, "b0"], [18, 4, "b0"], [19, 4, "b1"], [24, 13, "b0"], [25, 4, "b1"], [26, 4, "b2"], [32, 4, "b2"], [33, 4, "b0"], [39, 4, "b0"], [40, 4, "b1"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 10}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)", "min(id)", "max(id)"], "rows": [[23, 3, 102]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(a)", "group_concat(id)"], "rows": [[33, 121, "1,2,3,4,5,6,7,8,9,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,32,33,34,35,36,37,39,40"]]}

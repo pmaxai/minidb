@@ -175,6 +175,7 @@ typedef struct Scan {
     long *pos;
     bool *matched;
     size_t next;      /* one source: next row index */
+    size_t cur;       /* one source: index of the row scan_next returned */
     size_t end;       /* one source: stop before this index (narrowed scans) */
     bool narrowed;
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */

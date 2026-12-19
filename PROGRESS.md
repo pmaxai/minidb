@@ -21,9 +21,13 @@ pk_lookup 0.028 s | index_lookup 0.035 s | range 0.034 s | join3 0.013 s
 First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
-none (reflection 7 done; next: stage 10 branches).
+none (just done: UPDATE/DELETE access paths; next: stage 10 branches).
 
 ## Done (latest 10, newest first)
+- UPDATE/DELETE find rows through the scan's access path (match_rows →
+  scan_narrow; Scan.cur = row position): 1000 UPDATE + 200 DELETE by pk
+  on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
+  unittests/sql/dml_access.sql.
 - Speed: BERT F32 weights used in place from the mmap'd safetensors (no
   copy at load; MINIDB_EMBED_COPY=1 copies); quick open_embed 0.09 →
   0.033 s, embed_docs not slower.
@@ -56,10 +60,6 @@ none (reflection 7 done; next: stage 10 branches).
   scan already yields ORDER BY order (index columns then rowid, or rowid
   order; an unnarrowed scan switches to an index on the first term);
   quick range 0.45 → 0.04 s; ORDER BY probe (2203 statements) keys equal.
-- Range terms (BETWEEN, <, <=, >, >=, flipped) on the rowid / INTEGER
-  PRIMARY KEY or an indexed column narrow one-table scans (colidx_range,
-  colidx_rowid_span); rowid misses use the cached order check. quick
-  range 0.59 → 0.45 s; randomized probe vs SQLite (1002 statements) equal.
 
 ## Next (at most 10)
 0. Stage 10 branches (not started): CREATE BRANCH [FROM], USE BRANCH,
@@ -71,10 +71,11 @@ none (reflection 7 done; next: stage 10 branches).
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
-3. Lookups: UPDATE/DELETE (match_rows) do not use rowid/column indexes
-   yet; IN (list) lookups. INSERT OR REPLACE and explicit smaller rowids
-   leave rows out of rowid order, so scans (group_concat without ORDER
-   BY) differ from SQLite.
+3. Lookups: IN (list) lookups. INSERT OR REPLACE and explicit smaller
+   rowids leave rows out of rowid order, so scans (group_concat without
+   ORDER BY) differ from SQLite. UPDATE … SET id = id + 1000 WHERE a > 0
+   (index on a): SQLite updates in index order and can hit a UNIQUE
+   error midway; minidb checks rows in table order and succeeds.
 4. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
    through an index.
 5. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
