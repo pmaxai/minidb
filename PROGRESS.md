@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 01:07 UTC
+Updated: 2026-12-19 01:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -71,13 +71,12 @@ none (next: Next 0, branches in database files).
   (medians of 3); old one kept as MINIDB_EMBED=bert_f32_erff.
 
 ## Next (at most 10)
-0. Stage 10 branches in files: a branch tree (name, parent, catalog
-   root) that the meta page points to; store_open loads the --branch
-   branch (others lazily on USE), commit writes the current branch's
-   catalog root; free pages = unreachable from every branch root;
-   Table.root/Snap per branch (table_clone keeps root, so pages are
-   shared). Then remove the internal_error in branch_create. Test: 100
-   branches of 50 MB grow the file < 5 MB; kill -9 on a branch.
+0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
+   "Branches" (branch tree under the meta root; no eager page frees
+   while 2+ branches exist, sweep at open and DROP BRANCH; load a branch
+   on first USE, share rows by tree root; snaps/cat_root per branch).
+   Then remove the internal_error in branch_create. Test: 100 branches
+   of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
 1. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25/rank, highlight;
    planner recognising indexed searches in CTEs; WINDOW w AS (…), ntile,
    other window functions and frames are not supported.

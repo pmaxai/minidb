@@ -63,9 +63,32 @@ Status: design written 2026-12-18; `pager` is the first part to build.
 
 ## Branches (stage 10)
 
-- A branch = a named catalog root, kept in a branch tree the meta points
-  to. Pages are shared between branches; with free pages found by walking
-  all branch roots at open, no reference counts are needed on disk.
+Built so far: branches of in-memory databases (`branch.c`; a file refuses
+CREATE BRANCH). Plan for files, written 2026-12-19 after reading store.c:
+
+- **Format:** the meta root points to a branch tree (rowid 1 = list of
+  (name, parent, catalog root)) instead of the catalog root. A commit
+  rewrites the current branch's catalog, then the branch record, then the
+  meta: one extra small page per commit. CREATE/DROP BRANCH are commits
+  of the branch record only (CREATE reuses the source's catalog root:
+  nothing else is written, so 100 branches cost ~100 small pages).
+- **Freeing (the trap):** commit frees old pages eagerly (COW `pager_free`
+  in bt_apply, `bt_free` of dropped/rebuilt trees and of the old catalog).
+  A page shared with another branch must not be freed. Rule: while more
+  than one branch exists, skip these frees (pages leak until the next
+  sweep); a sweep = mark every page reachable from every branch's catalog
+  and table roots, the rest is free. Sweep at open (already done by
+  loading, extend it to all branches without loading rows: walk pages
+  only) and after DROP BRANCH. With one branch left, eager freeing is
+  safe again.
+- **Memory:** load only the session's branch at open; USE BRANCH loads the
+  target's tables on first use. Rows of a table whose tree root equals a
+  loaded snapshot's root are shared (look up `db->snaps` by root) instead
+  of read again. `Db.snaps` and `Db.cat_root` become per branch (swap them
+  in `branch_use` like the catalog); commit_done may only free snapshots
+  of the current branch.
+- **Crash safety:** unchanged: the meta is written last, and pages the
+  last committed meta can reach (through any branch) are never written.
 
 ## Modules
 
