@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 11:17 UTC
+Updated: 2026-12-19 12:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -7,26 +7,40 @@ Experiment in progress: none
 Last run: finished
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
-(No public tests for stages 7–10. Stage 7 works for both models against
-numpy references; stage 8: window functions (ranking + value), fts5
-tables, MATCH, t('q'), bm25/rank, highlight, posting index; stage 9:
-codes, positions, hints, schema, --describe; stage 10: in-memory branches.)
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | full run 2579/2579 | checking build: no errors
+(Stage 7 public tests arrived 2026-12-19 12:21 CET: all pass, every cosine
+1.00000 (tools/stage7_cos.py). No public tests for stages 8–10. Stage 8:
+window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
+posting + forward index, top-k; stage 9: codes, positions, hints, schema,
+--describe; stage 10: branches in memory and files.)
 Benchmarks (quick, 2026-12-19 11:14 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512; ±20% noise, compare only within one run):
 vec_exact 0.023 s (5 q) | vec_index_query 0.101 s (30 q, recall 1.0,
 flat) | vec_filter50 0.033 s | vec_filter1 0.011 s | embed_query minilm
 4 ms | embed_docs minilm 5.4 s, potion 0.007 s | keyword 0.034 s | hybrid
 0.173 s | load_rows 0.143 s | pk_lookup 0.014 s | join3 0.016 s.
+Full keyword/hybrid (2026-12-19 12:00): keyword 2.17 -> 0.31 s (200 q,
+200k docs; SQLite in-process 1.12 s), hybrid 4.19 -> 2.75 s (30 q; vector
+top-50 scan ≈ 2.7 s of it before the outer-join fix).
 
 ## Current task
-Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
-MATCH, bm25/rank, highlight, posting index). Next: top-k (block-max)
-for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
-(tools/hybrid_parts.py shows where hybrid time goes). Reflection 11 done
-(2026-12-19 11:00); the next one is due after 10 more commits.
+Stage 8 speed: done this run: forward index (row tokens as term ids),
+index kept up to date at INSERT, top-k for `MATCH … ORDER BY rank LIMIT k`,
+semi-join filter for the hybrid outer join. Next: hybrid's vector half
+is the flat scan (exploration from 16:51 UTC: vector_index ivf).
+Reflection 12 is due after 5 more commits (5 since reflection 11).
 
 ## Done (latest 10, newest first)
+- Real -> text as SQLite 3.52+ (format_real: 15 digits if they read back,
+  else 17 rounded 19 -> 18 -> 17; subnormals 17). tools/realtext.py: 93–100%
+  equal to sqlite3 3.53.1 per value class (was 36–90%).
+- Semi-join filter (access.c access_plan_semi): `WHERE a.x IS NOT NULL OR
+  b.y IS NOT NULL` over levels joined by `colk = col0` skips level-0 rows
+  whose key no such level holds (numeric keys only); tools/probe_semi.py.
+- Keyword top-k (scan_rank_topk, fts_match_topk) and forward index
+  (fts_index.c: row tokens as term ids, rows pinned by refs, append-only
+  updates at INSERT); tools/probe_fts_topk.py (identical to the scan
+  method), unittests/sql/fts_index_append.sql.
 - minidb_schema and --describe list tables in creation order (Table.seq,
   kept by clones/branches/renames; the catalog record is written by seq
   so files keep it). --describe compares lists in order (tests/run.py
@@ -72,16 +86,13 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
   `count(a, b)`, DISTINCT with 2 args were accepted); aggregate_args.sql.
   tools/probe_aggorder.py: 1700 random queries equal to sqlite3;
   unittests/sql/aggregate_order.sql.
-- UNION/INTERSECT/EXCEPT rows in ascending order of all columns, as
-  SQLite's (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
-- Affinity as SQLite for FROM-subquery / CTE / VALUES result columns
-  and scalar / `IN (SELECT …)` subqueries (Column.no_aff, RowSink.aff);
-  probe_autoindex.py ~25% wrong on TEXT joins, now 0.
 ## Next (at most 10)
-1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task);
-   `col MATCH 'x' AND t MATCH 'y'` (different column filters) still
-   scores only the last MATCH; aggregates OVER (…), `OVER (w ORDER BY …)`
-   and explicit frames (ROWS/RANGE …) are not supported (not in SPEC).
+1. Stage 8: per-row MATCH/bm25 tests are ~2000 instructions per
+   candidate (phrase_at loops; ideas: per-term position bitmasks);
+   `col MATCH 'x' AND t MATCH 'y'` scores only the last MATCH; aggregates
+   OVER (…) and explicit frames are not supported (not in SPEC).
+   Real -> text: SQLite also uses 17 digits for ~3–7% of values whose 15
+   digits read back (its own check; tools/realtext.py shows examples).
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).
@@ -99,9 +110,9 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
    order; tests compare lists in order; USAGE documents it). Plan (~45
    min): a creation seq on TableKey and on vector indexes (global counter
    like table_seq, kept by clones), written into the catalog record with
-   old files still readable, and both lists merged by seq in schema.c; UNIQUE constraints are not listed as indexes; an
-   index row follows its table in minidb_schema; no --describe test script. `x AND 0`: SQLite skips names below it at
-   prepare; minidb runs the left side first (error if it is bad).
+   old files still readable, and lists merged by seq in schema.c.
+   `x AND 0`: SQLite skips names below it at prepare; minidb runs the
+   left side first (error if it is bad).
 6. Exact search: stored norms, contiguous vector block (query norm once
    tried: no clear gain).
 7. Tokenizer gaps: added tokens written in the text ("[CLS]") are not
