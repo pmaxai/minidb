@@ -26,7 +26,9 @@ TOKENS = ["(", ")", "'", '"', ";", ",", "*", "NULL", "SELECT", "FROM", "WHERE",
           "GROUP BY", "ORDER BY", "LIMIT", "count(*)", "vector('[", "]')", "é", "\x00",
           "\\", "%", "_", "ESCAPE", "CAST(", " AS ", "DISTINCT", "HAVING", "VALUES",
           "embed('a b', 'potion')", "embed(NULL)", " GENERATED ALWAYS AS (", ") STORED",
-          "minidb_models", "\u0130\u0301\u4e2d", "ORDER BY 1 LIMIT 3"]
+          "minidb_models", "\u0130\u0301\u4e2d", "ORDER BY 1 LIMIT 3",
+          "; CREATE BRANCH b; ", "; USE BRANCH b; ", "; USE BRANCH main; ", "; DROP BRANCH b; ",
+          " FROM minidb_branches", "; BEGIN; ", "; ROLLBACK; "]
 
 
 # Tables big enough for the access paths (column indexes need 64 rows,
@@ -71,6 +73,15 @@ def load_statements():
                     block = []
                 else:
                     block.append(line)
+    # regression files (incl. branches): one statement ends at a line ending in ';'
+    for path in glob.glob(os.path.join(REPO, "unittests", "sql", "*.sql")):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            cur = []
+            for line in f:
+                cur.append(line.rstrip("\n"))
+                if line.rstrip().endswith(";"):
+                    stmts.append("\n".join(cur))
+                    cur = []
     return stmts
 
 

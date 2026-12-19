@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.aa", "line": 10, "column": 1, "hint": "table t already has a row with t.aa = \"x\""}}
+{"ok": true, "columns": ["id", "aa", "c"], "rows": [[1, "x", "new"], [3, "z", "new"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, "x", 10], [2, "y", 20], [3, "z", 30]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["name"], "rows": [["t"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["t2"], ["t_aa"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
