@@ -15,10 +15,8 @@
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
 | embed | bert_f32_erff (GELU with libm erff) | kept | see above | main |
-| embed | AVX2 polynomial exp for the attention softmax | dropped (no gain) | 100 texts medians of 3: 3.01 → 2.96 s (noise) | not committed (2026-12-18) |
+| embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
-| embed | matmul loop interchange (outputs outer, tokens inner) | dropped | quick embed_docs_minilm 9.3 → 9.9 s | not committed (2026-12-18) |
-| embed | AVX-512F 4×2 matmul kernel | dropped (no gain here) | quick embed_docs_minilm medians 9.53 → 9.45 s (noise) | not committed (2026-12-18) |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
@@ -35,26 +33,22 @@
 | storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
 | branch_pages | keep all: while 2+ branches exist no committed page is freed; sweep at open and after DROP BRANCH | dropped (superseded the same day) | 2000 single-row UPDATEs on a branch of a 0.5 MB file: file 0.52 → 25.1 MB, 0.50 s | d06643d |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep | default | same case: 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
-| build | -falign-loops=32 -falign-functions=32 on the fast build | dropped (no gain) | quick, 3 alternations, medians: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s | not committed (2026-12-19) |
-| build | -O3 instead of -O2 on the fast build (-march=native kept) | dropped (no clear gain) | quick, 3 alternations, medians (2 cores Xeon @ 2.30GHz, 2026-12-19): vec_exact 0.026 → 0.031 s, vec_index_query 0.095 → 0.092 s, embed_docs_minilm 5.41 → 5.25 s, hybrid 0.203 → 0.183 s; all within the run-to-run noise (±20%) | not committed (2026-12-19) |
+| build | -falign-loops=32 -falign-functions=32; -O3 instead of -O2 (-march=native kept) | dropped (no gain) | quick medians of 3: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s; -O3: all within ±20% noise | not committed (2026-12-19) |
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
-| text_index | postings: term → ascending row positions (any column), built on first use per Table.version (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
+| text_index | postings: term → ascending row positions (any column) + forward index (each row's tokens as term ids; rows pinned by refs; new rows appended at INSERT) (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
+| text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
+| text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k | default | full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s) | main |
+| join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
+| vector_scan | top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s | main |
 
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
-- Hybrid breakdown (2026-12-19 11:05, 2 cores Xeon @ 2.30GHz, file db,
-  20k docs × 384 dims, 10 queries, open 0.025 s subtracted): embed (incl.
-  model load) 0.040 s, vector top-50 scan 0.07 s (7 ms/query for 30 MB:
-  ~4 GB/s, rows scattered in malloc blocks), keyword top-50 0.015 s,
-  outer `hdocs LEFT JOIN kw LEFT JOIN mv WHERE kw.id IS NOT NULL OR
-  mv.id IS NOT NULL` 0.023 s (115 ns per hdocs row, 2 auto-index
-  lookups each); full query 0.158 s. At 200k docs the scan and the outer
-  loop grow 10×: IVF / contiguous block first; then a planner rewrite of
-  `WHERE l1.k IS NOT NULL OR l2.k IS NOT NULL` over LEFT JOIN lookups
-  into driving from l1 ∪ l2 (lookups into the big table by key) would
-  remove the outer scan. Measure with tools/hybrid_parts.py (--n 200000
-  for the full size).
+- Hybrid at full size (2026-12-19 12:00, 200k docs, 30 queries,
+  tools/hybrid_parts.py --n 200000): vector top-50 2.7 s, keyword 0.13 s,
+  embed 0.16 s, outer join loop ~1.1 s before the semi-join filter
+  (now ~0.1 s). After the vector pushdown + threads hybrid is 1.4 s, most
+  of it the vector top-50: an index (IVF) on hdocs.emb is the next step.
 - Expr is 408 bytes, 184 of them the embedded FtsMatchCache (Expr.fts_store)
   that only EX_MATCH nodes use: allocate it in the statement arena at bind
   (bind has no arena today: give BindScope one, or let the parser allocate
@@ -62,21 +56,21 @@ Status is one of: default, kept, dropped, in progress.
   every query. Speed step 2026-12-19 after two-MATCH AND: Expr 392 → 408
   bytes, quick hybrid medians of 6 before/after 0.212 → 0.224 s, then with
   the comb fields moved behind one pointer 0.203 → 0.214 s (noise ±10%).
-- Keyword index (stage 8 step f): term → postings (row, column, positions)
-  built lazily per Table.version, MATCH reading only posting lists; then
-  compressed postings and block-max WAND for `ORDER BY rank LIMIT k`.
-  Compare against the scan method (fts_match.c) on the keyword bench.
-- Dedicated top-k vector scan (speed step 2026-12-19, callgrind of 30
-  index queries over 20k×384): the distance loop is ~50% of instructions,
-  the generic per-row path (eval_expr, call_function, arg_vector,
-  collect_row, arena allocs, heap compares) ~40%. A scan that recognises
-  `ORDER BY vec_distance_*(col, const) LIMIT k` and loops over the vectors
-  directly (with the contiguous block) should remove most of the 40%.
-  2026-12-19 (2.30 GHz machine): skipping losing rows before their
-  result columns did not change wall time (see table): instructions are
-  not the limit, bytes are (30 MB of f32 per query). So for the flat scan:
-  a half-size (f16) or int8 copy scanned first + exact re-rank of the
-  best ~4k candidates, or stored norms; for real gains IVF/HNSW.
+- Keyword per-row tests (2026-12-19): with the forward index + top-k,
+  `common NOT word` queries still spend ~2000 instructions per candidate
+  in phrase_at/node_match/tree_hits (each a loop over the row's tokens,
+  ~6 passes per row). Per-term position bitmasks per row (u64 per column
+  for <= 64 tokens) would turn phrase tests into AND/shift/popcount.
+  Block-max WAND would skip candidates but needs tf + doc length bounds.
+- Vector scan floor (2026-12-19, 2 cores Xeon @ 2.30GHz, aligned 307 MB
+  f32 array): 10.4 GB/s one thread (29.5 ms), 17.8 GB/s two (17.2 ms).
+  The pushdown is near that (exact query ~25–30 ms at 200k × 384). Only
+  fewer bytes help now: a f16 copy (half the bytes; per element error
+  <= 2^-11 |a_i|, so |a·q error| <= 2^-11 Σ|a_i q_i| <= 2^-11 |a||q|: a
+  rigorous bound on the cosine distance of ~5e-4) scanned first, then the
+  exact f32 distance for every row whose lower bound is within the k-th
+  upper bound: exact results, ~2x less memory traffic; int8 with a
+  per-vector scale (bound (s_a/2)·||q||₁, looser) 4x; IVF for the index.
 - First-query warm-up (found 2026-12-19, speed step after branches): right
   after a 20k×384 INSERT on a file, exact queries take 7–9 ms for the
   first ~5, then 4.3–4.7 ms, in every build; not malloc thresholds
@@ -95,7 +89,12 @@ Status is one of: default, kept, dropped, in progress.
   (struct-of-arrays), separate from row storage, memory-mapped from the file.
 - Distance: let the compiler vectorize first (-fopt-info-vec), then AVX2/FMA
   intrinsics chosen at run time; float32 dot product on normalized vectors.
-- Exact search: per-thread partial top-k heaps, merged at the end (2+ cores).
+- Embed on this CPU (Sapphire Rapids: avx512_bf16, avx512_vnni, AMX bf16
+  and int8 tiles): f32 matmuls run at ~94 GFLOP/s (62 s for the full
+  2000 texts of ~130 tokens, ~2.9 GFLOP each); bf16 weights with
+  _mm512_dpbf16_ps (2x the FMAs per instruction) or AMX tiles (needs
+  arch_prctl(ARCH_REQ_XCOMP_PERM) via syscall) could give 2–10x;
+  stage 7 cosines are all 1.00000 now, the limit is 0.99 / 0.995 avg.
 - Quantized scan (int8 or 1-bit sign codes + popcount) with exact re-ranking.
 - IVF (k-means clusters) and HNSW graph as vector_index methods.
 - Executor: tree-walking evaluator first; later bytecode VM or batch execution.
@@ -177,4 +176,52 @@ and nothing on disk; pages loaded from the file are never freed eagerly
 by a branch while others exist (they wait for the next open's sweep).
 Decision: owner + birth is the default; keep all is not kept as a method
 (same format, strictly more space; it is owner + birth with no owners).
+
+## vector_scan: top-k pushdown (vecscan.c)
+Idea: `SELECT … FROM t [WHERE …] ORDER BY vec_distance_cosine|l2(col,
+const) LIMIT k` computes the distances of the WHERE-kept rows in one tight
+loop with the same functions as the SQL calls (bit-equal), keeps the rows
+whose distance is <= the k-th smallest (ties kept) in scan order, and the
+executor re-evaluates and sorts only those. WHERE runs in the main thread
+(phase 1), distances on all cores (phase 2, >= 16k rows per thread).
+Anything unusual (NULL / zero / wrong-sized vectors, errors) leaves the
+plain scan to report or order it.
+Results (2026-12-19, 2 cores Xeon @ 2.30GHz, full bench, 2 alternations
+before/after): vec_exact 0.60/0.59 → 0.30/0.24 s, vec_index_query
+6.70/6.35 → 2.86/2.39 s, vec_filter50 2.23/2.02 → 1.12/1.31 s,
+vec_filter1 0.54/0.58 → 0.52/0.42 s, hybrid 2.33/2.37 → 1.27/1.44 s.
+One thread only (before threads): vec_exact −13%, vec_index_query −20%.
+Computing the query's norm once (two dot products per row instead of
+cos3's three) was within noise: the scan is memory-bound.
+Strengths and weaknesses: exact, no extra memory; still reads every
+vector (300 MB per query at full size).
+Decision and reason: default; it is also where vector index methods
+(IVF) will plug in.
+
+## text_index: forward index and top-k (fts_index.c, fts_match.c)
+Idea: the posting index also keeps every row's tokens as term ids
+(column by column); MATCH, bm25 and the top-k loop test rows from those
+ids (query terms resolved to ids or, for prefixes, id bitmaps) instead of
+tokenizing each candidate twice. The index pins its rows (Row.refs), so a
+row it knows can't be freed and an append-only change (memcmp of the row
+pointers) only adds the new rows; exec.c calls it after INSERT so the
+work happens at insert time. `MATCH const ORDER BY rank LIMIT k` scores
+all candidates in fts_match_topk and passes only those that can reach the
+first k (ties kept) to the executor.
+Results (2026-12-19, 2.30 GHz, full keyword bench 200k docs / 200
+queries, medians of 3): 2.17 s → 0.85 s (forward index) → 0.31 s
+(top-k); SQLite's FTS5 in-process on the same queries: 1.12 s.
+tools/probe_fts_topk.py: identical to MINIDB_TEXT_INDEX=scan.
+Decision and reason: default.
+
+## join: semi-join filter (access.c access_plan_semi)
+Idea: in a join, a WHERE AND-term `l1.x IS NOT NULL OR l2.y IS NOT NULL`
+over levels whose ON has `colk = col0` can only hold for level-0 rows
+whose key one of those levels holds: hash sets of the levels' key values
+(numbers only, so equality is plain numeric equality) filter level 0
+before the nested loops.
+Results: outer hybrid join (200k rows, two 50-row CTEs) 48 → 9.5 ms per
+query; full hybrid 4.19 → 2.75 s (medians of 3). tools/probe_semi.py:
+equal to sqlite3.
+Decision and reason: default.
 
