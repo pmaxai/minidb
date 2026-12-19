@@ -12,6 +12,7 @@
 #include "distance.h"
 #include "exec_int.h"
 #include "functions.h"
+#include "colcache.h"
 #include "ivf.h"
 #include "methods.h"
 #include "vcache.h"
@@ -66,12 +67,6 @@ static bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v) {
  * column of this table without TEXT affinity, the number a constant):
  * tested per row on the stored value when it is a number (no comparison
  * converts it then), else the whole WHERE is evaluated for that row. */
-typedef struct NumTerm {
-    int col;
-    OpKind op;
-    Value k;
-} NumTerm;
-
 static bool num_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int *n, int max) {
     if (w->kind == EX_BINARY && w->op == OP_AND) {
         return num_terms(ctx, w->a, t, out, n, max) && num_terms(ctx, w->b, t, out, n, max);
@@ -308,6 +303,25 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     NumTerm nt[8];
     int nnum = 0;
     if (s->where && !num_terms(ctx, s->where, t, nt, &nnum, 8)) nnum = 0;
+    /* filter_scan columns: the terms read contiguous column copies; only
+     * rows with a value that is not a number get WHERE in full */
+    size_t cm = nnum && !sc->ix && colcache_on() ? colcache_filter(src->t, nt, nnum, first, first + n, false, pos) : (size_t)-1;
+    if (cm != (size_t)-1) {
+        for (size_t x = 0; x < cm && usable; x++) {
+            uint32_t p = pos[x];
+            if (!(p & CC_UNDECIDED)) {
+                pos[m++] = p;
+                continue;
+            }
+            const Row *row = t->rows.items[p & ~CC_UNDECIDED];
+            ctx->row = row->vals;
+            ctx->rowid = row->rowid;
+            Value w;
+            if (!eval_silent(ctx, s->where, &w)) usable = false;
+            else if (value_truth(w) == 1) pos[m++] = p & ~CC_UNDECIDED;
+        }
+        n = 0; /* (done: skip the row loop) */
+    }
     for (size_t i = 0; i < n; i++) {
         size_t r = sc->ix ? sc->ix[i] : first + i;
         if (s->where) {

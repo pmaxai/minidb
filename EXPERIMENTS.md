@@ -20,8 +20,9 @@
 | embed | bert_f32_1thread (same, one thread) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking | main |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
-| access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows) | default | quick pk_lookup 9.4 → 0.014 s (5000 q); 2.52 s with an O(n) order check per query | main |
-| access path | column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default (WHERE col = const) | quick index_lookup 16.6 → 0.040 s (5000 q) | main |
+| access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q) | main |
+| filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
+| filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | plain nested loops | kept (levels without a usable term) | join3 > 60 s | main |
 | join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
@@ -29,8 +30,7 @@
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows | default | quick range 0.45 → 0.04 s | main |
 | executor | constant calls cached per statement; constant text vector arguments ('[…]' without vector()) parsed once, cached on the argument | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row); 20 exact queries over 20k×384: 19.6 → 0.12 s | c98b407, main |
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
-| storage_commit | snapshot diff + COW apply (store.c) | default | 99 single-row commits on 100k rows: 0.25 s; file 3.7 MB | main |
-| storage_commit | full tree rebuild per dirty table | dropped (kept as bulk path) | same case: 1.98 s; file 7.3 MB | 7d909a5 |
+| storage_commit | snapshot diff + COW apply (store.c), default; full tree rebuild per dirty table dropped (kept as bulk path) | default / dropped | 99 single-row commits on 100k rows: diff 0.25 s, file 3.7 MB; rebuild 1.98 s, 7.3 MB | main, 7d909a5 |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
 | storage_read | first statement `SELECT … FROM t WHERE rowid/ipk = n` on a file: one B-tree descent (store_point) instead of loading all tables | default (that shape only) | quick open_query 0.013 → 0.002 s; 300k-row file 37 → 2 ms (2026-12-19) | main |
 | build | -falign-loops=32 -falign-functions=32; -O3 instead of -O2 (-march=native kept) | dropped (no gain) | quick medians of 3: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s; -O3: all within ±20% noise | not committed (2026-12-19) |
@@ -45,6 +45,10 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- filter_scan next: columns for `col IN (…)`, `BETWEEN`, `IS NULL` and
+  text equality (dictionary codes); SIMD for the integer compare (gcc
+  does not vectorize the compaction loop); one shared row snapshot for
+  all caches of a table (vcache, colcache: each holds its own refs).
 - **Plan for the embed exploration (2026-12-19 17:35 UTC; (1) done: bert_amx)**: full
   embed_docs minilm 60 s / 2000 texts (~1.45 G multiply-adds per 100-word
   text; the AVX2 f32 kernel runs ~24 G/s per core). SPEC allows cosine
@@ -375,4 +379,31 @@ Next: one product for Q, K and V (X converted once), GELU and bf16
 rounding fused into the tile write-back of the first FFN product (its
 f32 output is the largest), int8 tiles (TDPBSSD) as another method.
 Decision: new default (better overall); bert_f32 kept.
+
+## filter_scan: columns (colcache.c)
+Idea: a filtered scan reads every row block (~64 bytes of header and
+values per row, a cache miss each) only to reject most rows. A
+contiguous copy of a numeric column (kind byte + 8-byte number per row)
+lets `col op number` terms reject rows from 9 bytes each, in a tight
+loop. Built on first read in blocks of 4096 rows, each block brought up
+to date on its own after a change (rows matched by Row pointer, with a
+reference held), so a scan that stops early only reads the blocks it
+reached. Used by: the vector top-k's WHERE pass (when WHERE is only such
+terms), the semi-join filter's level-0 list (hybrid: rows whose key is in
+a CTE), and single-table full scans whose WHERE starts with such terms
+(only the leading ones: a row they reject never evaluates the rest, as
+AND stops; NULL keeps the row, since the rest still runs).
+Results (2026-12-19, 2 cores Xeon @ 2.30GHz): 50 filter1 queries over
+200k × 384 4.5 → 0.9 ms each; full bench (2 alternations): vec_filter1
+0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, nothing else
+moved beyond noise. 1M-row table: `count(*) WHERE a = 7` 21 → 2.3 ms,
+`a < 3 AND b > 1000` 26 → 4.1 ms, `b > 1400 AND c LIKE …` 29 → 12 ms;
+`LIMIT 3` 0.1 → 3 ms when the whole column was read first, 0.2 ms with
+blocks. tools/probe_filter_scan.py (rows vs columns, and sqlite3 as row
+sets) and the other probes with MINIDB_FILTER_SCAN=columns: 0 differences.
+Strengths: large gains for selective numeric filters, no planner change
+(scan order unchanged). Weaknesses: 9 bytes per row per filtered column,
+first query pays the read (same as one scan); text, IN, BETWEEN terms
+not covered yet.
+Decision: new default; rows kept.
 

@@ -79,6 +79,7 @@ typedef struct Table {
                            order (catalog record written by seq) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
     struct VCache *vcache; /* compact vector copies for scans (owned; vcache.c) */
+    struct ColCache *colcache; /* numeric column copies for filters (owned; colcache.c) */
     int ncolidx;
     bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
     uint64_t ord_version;

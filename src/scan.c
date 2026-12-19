@@ -1,5 +1,6 @@
 /* FROM lists: building the sources and iterating over joined rows
  * (nested loops). See exec_int.h. */
+#include "colcache.h"
 #include "colindex.h"
 #include "fts_index.h"
 #include "fts_match.h"
@@ -393,6 +394,10 @@ static const Row *level_next(Scan *sc, int k) {
     if (k == sc->cover_src) { /* the outermost table in covering index order */
         size_t i = (size_t)++sc->pos[k];
         return i < sc->cover_n ? t->rows.items[sc->cover_ix[i]] : NULL;
+    }
+    if (k == 0 && sc->semi_ix && access_level_scans(sc, 0)) { /* rows the semi-join filter listed */
+        size_t i = (size_t)++sc->pos[0];
+        return i < sc->semi_n ? t->rows.items[sc->semi_ix[i]] : NULL;
     }
     if (sc->paths) return access_level_next(sc, k);
     size_t i = (size_t)++sc->pos[k];
@@ -866,6 +871,56 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     return true;
 }
 
+/* filter_scan columns: a full scan of a big table whose WHERE starts
+ * with `column op number` terms walks only the rows those terms do not
+ * reject (found in contiguous column copies when the scan starts, after
+ * the other access decisions); WHERE still runs on each row. */
+enum { CC_MIN_ROWS = 2048, CC_TERMS = 8 };
+
+static void cc_prepare(Scan *sc, const Table *t, const Expr *where) {
+    if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
+    NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
+    bool all;
+    int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
+    if (n > 0) {
+        sc->cc_terms = nt;
+        sc->cc_n = n;
+    }
+}
+
+/* Blocks keep an early stop (LIMIT without ORDER BY) cheap. */
+enum { CC_BLOCK = 4096 };
+
+static void cc_apply(Scan *sc, Table *t) {
+    size_t n = t->rows.len;
+    if (n < CC_MIN_ROWS || n >= CC_UNDECIDED) return;
+    sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK);
+    sc->cc_on = true;
+    sc->cc_lo = sc->cc_bn = sc->cc_bi = 0;
+}
+
+/* The next row position of a cc scan, or SIZE_MAX at the end (or when
+ * the copies cannot be read: then the rest is scanned row by row). */
+static size_t cc_next(Scan *sc, Table *t) {
+    while (sc->cc_bi >= sc->cc_bn) {
+        size_t n = t->rows.len;
+        if (sc->cc_lo >= n) return SIZE_MAX;
+        size_t hi = n - sc->cc_lo > CC_BLOCK ? sc->cc_lo + CC_BLOCK : n;
+        size_t m = n < CC_UNDECIDED ? colcache_filter(t, sc->cc_terms, sc->cc_n, sc->cc_lo, hi, true, sc->cc_buf)
+                                    : (size_t)-1;
+        if (m == (size_t)-1) { /* fall back: the remaining rows one by one */
+            sc->cc_on = false;
+            sc->next = sc->cc_lo;
+            return sc->next < n ? sc->next++ : SIZE_MAX;
+        }
+        for (size_t i = 0; i < m; i++) sc->cc_buf[i] &= ~CC_UNDECIDED;
+        sc->cc_lo = hi;
+        sc->cc_bn = m;
+        sc->cc_bi = 0;
+    }
+    return sc->cc_buf[sc->cc_bi++];
+}
+
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->done) return;
     if (sc->sl->n > 1) {
@@ -880,6 +935,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (t->rows.len == 0) return;
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
+        if (!sc->ix && !sc->narrowed) cc_prepare(sc, t, where);
         return;
     }
     size_t lo = 0, hi = t->rows.len;
@@ -926,8 +982,21 @@ bool scan_next(Scan *sc, bool *ok) {
             sc->started = true;
             const Db *db = sc->ctx->db;
             if (db && db->plan) plan_scan(sc);
+            if (sc->cc_n && !sc->ix && !sc->narrowed && !sc->reverse && !sc->covering) cc_apply(sc, t);
         }
         size_t i = sc->next;
+        if (sc->cc_on) {
+            i = cc_next(sc, t);
+            if (i >= t->rows.len) {
+                sc->done = true;
+                return false;
+            }
+            sc->cur = i;
+            const Row *r = t->rows.items[i];
+            sc->ctx->row = r->vals;
+            sc->ctx->rowid = r->rowid;
+            return true;
+        }
         if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->reverse ? sc->ix_n - 1 - sc->next : sc->next] : SIZE_MAX;
         else if (sc->reverse) i = sc->next < sc->rev_hi - sc->rev_lo ? sc->rev_hi - 1 - sc->next : SIZE_MAX;
         else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;

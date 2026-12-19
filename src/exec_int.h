@@ -246,6 +246,13 @@ typedef struct Scan {
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
+    const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
+    size_t semi_n;
+    const struct NumTerm *cc_terms; /* one source: WHERE's leading numeric terms, tested on column copies block by block (colcache.h) */
+    int cc_n;
+    bool cc_on;         /* … in use: rows come from cc_buf */
+    uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
+    size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     bool started, done;
 } Scan;

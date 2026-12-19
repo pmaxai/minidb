@@ -9,6 +9,7 @@
  * converted as SQLite's comparison affinity converts it. ON and WHERE are
  * still applied to every row, so a path only skips rows that cannot
  * match; when a path can't be used this round, the level is scanned. */
+#include "colcache.h"
 #include "colindex.h"
 #include "exec_int.h"
 #include "util.h"
@@ -632,9 +633,48 @@ static bool semi_terms(Scan *sc, const Expr *w, SemiParts *parts) {
     return semi_or(sc, w, parts) && parts->len;
 }
 
+/* filter_scan columns: when level 0 scans all rows and every part keys
+ * on a column, the rows that pass are found in the columns' contiguous
+ * copies (colcache.h) and level 0 walks only those (sc->semi_ix). */
+static bool semi_list(Scan *sc, const struct SemiFilter *f) {
+    Table *t = sc->sl->src[0].t;
+    if (!colcache_on() || !access_level_scans(sc, 0) || f->n > 8) return false;
+    ColView v[8];
+    for (int i = 0; i < f->n; i++) {
+        if (f->parts[i].col0 < 0 || !colcache_view(t, f->parts[i].col0, &v[i])) return false;
+    }
+    size_t n = t->rows.len, m = 0;
+    uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
+    for (size_t r = 0; r < n; r++) {
+        for (int i = 0; i < f->n; i++) {
+            uint8_t k = v[i].kind[r];
+            if (k != 1 && k != 2) continue;
+            Value x;
+            if (k == 1) {
+                x = v_int(v[i].iv[r]);
+            } else {
+                double d;
+                memcpy(&d, &v[i].iv[r], sizeof d);
+                x = v_real(d);
+            }
+            uint64_t key;
+            uint8_t tag;
+            if (semi_key(x, &key, &tag) && semi_has(&f->parts[i], key, tag)) {
+                ix[m++] = (uint32_t)r;
+                break;
+            }
+        }
+    }
+    sc->semi_ix = ix;
+    sc->semi_n = m;
+    return true;
+}
+
 void access_plan_semi(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     sc->semi = NULL;
+    sc->semi_ix = NULL;
+    sc->semi_n = 0;
     if (sc->ord) return; /* level 0 is not the first table */
     if (sl->n < 2 || sl->src[0].t->rows.len < 256) return;
     if (!where) return;
@@ -648,7 +688,9 @@ void access_plan_semi(Scan *sc, const Expr *where) {
         f->parts = arena_alloc(sc->ctx->arena, sizeof(SemiPart) * parts.len);
         memcpy(f->parts, parts.items, sizeof(SemiPart) * parts.len);
         sc->semi = f;
-        plan_note(sc->ctx->db, "SEMI-JOIN FILTER ON %s (rows of the other tables' join keys)", sl->src[0].name);
+        bool listed = semi_list(sc, f);
+        plan_note(sc->ctx->db, "SEMI-JOIN FILTER ON %s (rows of the other tables' join keys%s)", sl->src[0].name,
+                  listed ? ", from column copies" : "");
     }
     vec_free(&parts);
 }

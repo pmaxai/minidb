@@ -1,0 +1,63 @@
+/* Contiguous copies of numeric columns for filters (area filter_scan,
+ * method columns): per row a kind (NULL, integer, real, other) and the
+ * number, 9 bytes, so `col op number` terms test a table by reading one
+ * small array instead of every row block. Built on first use and kept in
+ * the Table (Table.colcache); rows are matched by position and Row
+ * pointer, and each cache holds a reference on its rows (a freed address
+ * could come back as another row).
+ *
+ * Ownership: the Table owns its caches (colcache_free_all in table_free).
+ * Results go to caller memory. */
+#ifndef MINIDB_COLCACHE_H
+#define MINIDB_COLCACHE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "ast.h"
+#include "catalog.h"
+
+/* `column op constant number` (op = < <= > >= = <>), as vecscan's WHERE
+ * fast path and colcache_filter test it: a NULL value fails, a stored
+ * value that is not a number is undecided. */
+typedef struct NumTerm {
+    int col;
+    OpKind op;
+    Value k;
+} NumTerm;
+
+enum { CC_UNDECIDED = 0x80000000u }; /* flag on an output position */
+
+/* True when the area filter_scan uses the column copies. */
+bool colcache_on(void);
+
+/* Positions lo ≤ i < hi of t's rows (ascending) that pass every term
+ * (AND); a row some term cannot decide (a stored value that is not a
+ * number; NULL too with nulls_undecided) is listed with CC_UNDECIDED set,
+ * for the caller to test in full. out needs hi − lo entries. Returns the
+ * count, or (size_t)-1 when the columns cannot be cached (then nothing
+ * was written). Needs t->rows.len < 2^31. */
+size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
+                       uint32_t *out);
+
+/* The leading `column op number` terms of WHERE's AND chain, in the
+ * order they are evaluated (at most max); *all: every term is one. A row
+ * whose leading terms are false never evaluates the rest (AND stops), so
+ * skipping it skips nothing; with NULL the rest still runs. */
+struct EvalCtx;
+int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all);
+
+/* The kinds and numbers of column col (NULL if it cannot be cached):
+ * kind[i] 0 NULL, 1 integer (iv[i]), 2 real (rv[i] = the double's bits
+ * in iv[i]), 3 anything else. */
+typedef struct ColView {
+    const uint8_t *kind;
+    const int64_t *iv;
+    size_t n;
+} ColView;
+bool colcache_view(Table *t, int col, ColView *v);
+
+void colcache_free_all(Table *t);
+
+#endif
