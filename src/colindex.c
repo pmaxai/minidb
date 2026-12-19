@@ -6,8 +6,12 @@
 
 #include "util.h"
 
-/* Below this a scan is as fast as a lookup and needs no memory. */
-#define COLIDX_MIN_ROWS 64
+/* An index is used at any size, as SQLite does (row order then follows
+ * the index, as SQLite's); up to COLIDX_EAGER rows it is built on the
+ * first want (cheap), above only on the second at one table version, so
+ * alternating writes and lookups on big tables stay at scan speed. */
+#define COLIDX_MIN_ROWS 1
+#define COLIDX_EAGER 4096
 
 /* The index a lookup on col uses: the first key (PRIMARY KEY, UNIQUE,
  * unique index) starting with col, else the first plain index. */
@@ -104,7 +108,7 @@ static ColIndex *usable(Table *t, int col) {
         ci->col = col;
     }
     if (ci->pos && ci->version == t->version && ci->nrows == t->rows.len && same_cols(ci, k)) return ci;
-    if (!ci->wanted || ci->wanted_at != t->version) {
+    if ((!ci->wanted || ci->wanted_at != t->version) && t->rows.len > COLIDX_EAGER) {
         ci->wanted = true;
         ci->wanted_at = t->version;
         return NULL;

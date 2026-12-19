@@ -651,9 +651,30 @@ typedef struct Group {
     Value *key;   /* the GROUP BY values */
 } Group;
 
+/* Whether SQLite would group by walking an index (or the rowid) instead
+ * of sorting: one table, GROUP BY one of its columns that is the rowid or
+ * leads an index or key. */
+static bool group_by_index(const Select *s, const SourceList *sl) {
+    if (sl->n != 1 || s->ngroup != 1) return false;
+    const Expr *g = s->group[0];
+    if (g->kind != EX_COLUMN || g->depth != 0) return false;
+    const Table *t = sl->src[0].t;
+    if (g->col < 0 || g->col == t->ipk) return true;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].cols[0] == g->col) return true;
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        if (t->indexes.items[i].cols[0] == g->col) return true;
+    }
+    return false;
+}
+
 /* SQLite sorts the rows into groups, so groups come out in ascending
  * GROUP BY order (NULLs first) when nothing else orders them; keys are
- * distinct, so an unstable sort is enough. */
+ * distinct, so an unstable sort is enough. With one GROUP BY term, a
+ * sorter, and ORDER BY one DESC term, SQLite's groups come in descending
+ * order (seen with 3.53: ties of `GROUP BY k ORDER BY count(*) DESC` come
+ * last k first), so they are reversed then. */
 static int group_cmp(const void *a, const void *b, void *arg) {
     int n = *(const int *)arg;
     const Value *x = ((const Group *)a)->key, *y = ((const Group *)b)->key;
@@ -757,7 +778,16 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     sb_free(&key);
     hm_free(&index);
     if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
-    if (ok && s->ngroup && groups.len > 1) qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
+    if (ok && s->ngroup && groups.len > 1) {
+        qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
+        if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl)) {
+            for (size_t i = 0, j = groups.len - 1; i < j; i++, j--) {
+                Group tmp = groups.items[i];
+                groups.items[i] = groups.items[j];
+                groups.items[j] = tmp;
+            }
+        }
+    }
     if (ok && s->ngroup == 0 && groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));

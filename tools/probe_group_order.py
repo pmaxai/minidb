@@ -3,7 +3,9 @@
 SQLite returns groups in ascending GROUP BY order (NULLs first, then
 numbers, text, blobs), so LIMIT picks the smallest keys. Random tables with
 mixed types, one- and two-column keys, expressions, HAVING, LIMIT/OFFSET
-and joins; outputs compared in order.
+and joins, ORDER BY with ties (SQLite's groups come in descending order
+for one GROUP BY term, a sorter and one DESC ORDER BY term); outputs
+compared in order.
 Usage: tools/probe_group_order.py [SEED] [BIN]"""
 import json
 import random
@@ -36,12 +38,20 @@ for i in range(60):
     rows.append(f"({val()}, {random.randint(0, 4)}, '{random.choice('xyzXY')}', {random.randint(0, 9) / 4})")
 stmts.append("INSERT INTO t VALUES " + ",".join(rows) + ";")
 stmts.append("INSERT INTO w VALUES " + ",".join(f"({val()}, {i})" for i in range(30)) + ";")
+if random.random() < 0.5:
+    stmts.append("CREATE INDEX t_j ON t(j);")  # SQLite groups by walking it: ascending groups
 KEYS = ["k", "j", "s", "k, j", "j, s", "s, k", "j % 2", "upper(s)", "v > 1", "typeof(k)", "k || ''", "-j"]
 AGGS = ["count(*)", "sum(j)", "group_concat(s)", "min(v)", "max(k)", "avg(v)"]
 for _ in range(300):
     key = random.choice(KEYS)
     tail = random.choice(["", " LIMIT 3", " LIMIT 2 OFFSET 1", " HAVING count(*) > 1", " HAVING count(*) > 1 LIMIT 2"])
     where = random.choice(["", " WHERE j > 1", " WHERE k IS NOT NULL"])
+    order = random.choice(["", "", " ORDER BY 2", " ORDER BY 2 DESC", " ORDER BY 2 DESC, 1",
+                           " ORDER BY count(*) DESC", " ORDER BY 2 DESC LIMIT 3", " ORDER BY 2 LIMIT 2"])
+    if order:
+        tail = order if "LIMIT" in order else order + random.choice(["", " LIMIT 4"])
+        if "HAVING" in tail:
+            tail = tail.replace(" HAVING", "")
     if random.random() < 0.2:
         stmts.append(f"SELECT t.k, count(*), sum(n) FROM t JOIN w ON w.k = t.k GROUP BY t.k{tail};")
     else:

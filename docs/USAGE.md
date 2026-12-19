@@ -90,7 +90,10 @@ SELECT CAST(1.0 / 3 AS TEXT), CAST(0.1 AS TEXT);
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`. As in SQLite, `UNION`, `INTERSECT` and `EXCEPT` return
-  their rows sorted by all columns when there is no `ORDER BY`; the
+  their rows sorted by all columns when there is no `ORDER BY`, a table
+  scan returns rows in rowid order, and `GROUP BY` returns its groups in
+  key order (descending for one `GROUP BY` term without an index and one
+  `DESC` `ORDER BY` term, which decides the order of ties there); the
   columns of a `WITH` table or `FROM (SELECT …)` compare with the
   affinity of their expression (a column keeps its column's, a `CAST`
   its type's, anything else has none), and so does a scalar subquery.
@@ -163,9 +166,11 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   search by rowid. Ranges on it (`BETWEEN`, `<`, `<=`, `>`, `>=`) too.
 - `WHERE col = constant` and ranges on `col`, when `col` is the first
   column of an index or of a `PRIMARY KEY`/`UNIQUE` key: a column index
-  (the table's rows sorted by the index columns, then rowid). It is built
-  in memory the second time a query wants it after a change, so a query
-  right after a write still scans the table. The constant is converted as
+  (the table's rows sorted by the index columns, then rowid), at any
+  table size, as SQLite's planner does, so rows found through a range or
+  `IN` list come in index order as in SQLite. It is built in memory when
+  a query wants it after a change (tables of more than 4096 rows: the
+  second time, so a query right after a write still scans the table). The constant is converted as
   SQLite's comparison rules convert it (`name = 5` on a `TEXT` column
   looks for `'5'`); when the comparison would convert the column's values
   instead, the table is scanned.

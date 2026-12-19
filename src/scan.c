@@ -849,7 +849,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     Table *t = sc->sl->src[0].t;
     int64_t key;
     if (t->fts && narrow_by_match(sc, t, where)) return;
-    if (t->rows.len < 64) return;
+    if (t->rows.len == 0) return;
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
         return;

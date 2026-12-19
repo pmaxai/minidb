@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 8}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["group_concat(s)"], "rows": [["r,t,p,u"]]}
+{"ok": true, "columns": ["s"], "rows": [["q"], ["s"], ["w"]]}
+{"ok": true, "columns": ["k", "group_concat(s)"], "rows": [["a", "w,r"], ["b", "q,u"], ["c", "s"], ["d", "p"], ["e", "t"]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [["b", 2], ["a", 2], ["e", 1], ["d", 1], ["c", 1], [null, 1]]}
+{"ok": true, "columns": ["k", "count(*)"], "rows": [["a", 2], ["b", 2], [null, 1], ["c", 1], ["d", 1], ["e", 1]]}
+{"ok": true, "columns": ["j", "count(*)"], "rows": [[1, 3], [2, 2], [3, 2], [0, 1]]}
+{"ok": true, "columns": ["k", "j", "count(*)"], "rows": [[null, 0, 1], ["a", 1, 1], ["a", 2, 1], ["b", 1, 1]]}
