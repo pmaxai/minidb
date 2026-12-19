@@ -43,8 +43,7 @@ more than one run; start them at the beginning of a run.
   phrases dropping out as SQLite), fts_match.c tokenizes each row and
   tests the tree (~55 ms per query on 20k docs). tools/fts_matchdiff.py:
   ~7000 random queries × 3 tokenizer specs equal to SQLite.
-  INSERT column lists accept rowid/oid/_rowid_ (all tables). Fuzzer
-  200 s with the fts files in the corpus: 4524 runs, 0 problems.
+  INSERT (rowid, …) works for all tables. Fuzzer 200 s: 0 problems.
 - Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): distance method
   avx2_f32b (cosine and L2 in f32 blocks of 32, blocks in f64; within
   8e-9 relative of f64) is the default: vec_exact 0.045 → 0.036 s,
