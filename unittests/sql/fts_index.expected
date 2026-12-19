@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[1, "red apple"], [3, "apple pie"], [4, 12]]}
+{"ok": true, "columns": ["rowid"], "rows": [[4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [3], [4]]}
+{"ok": true, "columns": ["rowid", "round(bm25(d), 6)"], "rows": [[3, -0.953703], [1, -1.0e-06], [2, -1.0e-06]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid"], "rows": [[3], [4]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid"], "rows": [[4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "round(bm25(d), 6)"], "rows": [[5, -1.0e-06], [4, -1.0e-06]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "round(bm25(d), 6)"], "rows": [[4, -0.485975]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["rowid", "a", "b"], "rows": [[1, "plain", "green"], [2, "blue sky", 1], [4, 12, 1]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}

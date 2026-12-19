@@ -24,6 +24,7 @@ typedef struct FtsTable {
     FtsTokenizer *tok;
     bool *unindexed;    /* per column */
     int ncols;
+    struct FtsIndex *index; /* posting index (fts_index.h), built lazily; owned */
 } FtsTable;
 
 /* Checks the module and its arguments, adds the columns to t and sets

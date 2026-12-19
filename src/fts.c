@@ -1,6 +1,7 @@
 /* fts5 virtual tables: argument parsing as SQLite's fts5_config.c (words
  * are barewords or '…' "…" `…` […] quoted), columns, options. */
 #include "fts.h"
+#include "fts_index.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -288,5 +289,6 @@ void fts_table_free(FtsTable *f) {
     free_words(f->tok_argv, f->tok_argc);
     if (f->tok) fts_tokenizer_free(f->tok);
     free(f->unindexed);
+    fts_index_free(f->index);
     free(f);
 }

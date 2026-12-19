@@ -1,13 +1,15 @@
 /* `name MATCH 'query'` for one row: the row's indexed columns are
  * tokenized and the query tree (fts_query.c) is tested against them.
- * A first, index-free method; the posting-list index comes next
- * (docs/FTS.md step c/f). */
+ * With the posting index (fts_index.c, default) the scan only visits
+ * candidate rows and bm25's statistics come from the postings; with
+ * MINIDB_TEXT_INDEX=scan every row is tokenized per query. */
 #include "fts_match.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "fts_index.h"
 #include "fts_query.h"
 #include "strbuf.h"
 #include "util.h"
@@ -192,6 +194,27 @@ static void list_phrases(const FqNode *n, struct FqRef *out, int *k) {
     for (int i = 0; i < n->nphrases; i++) out[(*k)++] = (struct FqRef){n, i};
 }
 
+/* Rows containing a phrase on its own (bm25's n_p) from the postings: a
+ * one-word phrase anywhere is its posting count; otherwise the candidate
+ * rows (all words present) are tokenized and tested. */
+static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, const struct FqRef *p) {
+    const FqNode *n = p->node;
+    const FqPhrase *ph = &n->phrases[p->i];
+    FtsCand c = fts_index_phrase(ix, ph, ctx->arena);
+    if (!c.all && ph->nterms == 1 && !ph->terms[0].prefix && !n->cols && !n->caret && fc->only_col < 0) {
+        return (int64_t)c.n;
+    }
+    const Table *t = fc->t;
+    size_t m = c.all ? t->rows.len : c.n;
+    int64_t hits = 0;
+    for (size_t k = 0; k < m; k++) {
+        size_t r = c.all ? k : c.pos[k];
+        ColToks *cols = tokenize_row(ctx, fc, t->rows.items[r]->vals);
+        hits += phrase_in_row(n, p->i, cols, t->fts, fc->only_col);
+    }
+    return hits;
+}
+
 /* Phrase list, rows containing each phrase (IDF) and the average row
  * size in tokens, once per query and table version. */
 static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
@@ -206,11 +229,17 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     fc->freq = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
     int64_t *nhit = xcalloc((size_t)np + 1, sizeof(int64_t));
     int64_t ntok = 0, nrow = (int64_t)t->rows.len;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        ColToks *cols = tokenize_row(ctx, fc, t->rows.items[r]->vals);
-        ntok += (int64_t)fc->ntok;
-        for (int j = 0; j < np; j++) {
-            nhit[j] += phrase_in_row(fc->phr[j].node, fc->phr[j].i, cols, f, fc->only_col);
+    FtsIndex *ix = fts_index_get(t, ctx->arena);
+    if (ix) {
+        ntok = fts_index_tokens(ix);
+        for (int j = 0; j < np; j++) nhit[j] = phrase_rows(ctx, fc, ix, &fc->phr[j]);
+    } else {
+        for (size_t r = 0; r < t->rows.len; r++) {
+            ColToks *cols = tokenize_row(ctx, fc, t->rows.items[r]->vals);
+            ntok += (int64_t)fc->ntok;
+            for (int j = 0; j < np; j++) {
+                nhit[j] += phrase_in_row(fc->phr[j].node, fc->phr[j].i, cols, f, fc->only_col);
+            }
         }
     }
     fc->avgdl = (double)ntok / (double)nrow;

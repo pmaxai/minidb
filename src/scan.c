@@ -1,6 +1,8 @@
 /* FROM lists: building the sources and iterating over joined rows
  * (nested loops). See exec_int.h. */
 #include "colindex.h"
+#include "fts_index.h"
+#include "fts_query.h"
 #include "exec_int.h"
 #include "model.h"
 
@@ -646,11 +648,54 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
     return true;
 }
 
+/* A `t MATCH constant` term of an AND chain on this fts5 table. */
+static const Expr *match_term(const Expr *w, const Table *t) {
+    if (!w) return NULL;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = match_term(w->a, t);
+        return e ? e : match_term(w->b, t);
+    }
+    if (w->kind != EX_MATCH || !w->fts || w->fts->t != t || !w->b || !w->b->konst) return NULL;
+    return w;
+}
+
+/* `t MATCH q`: only the rows the posting index finds for q (a superset of
+ * the matching rows, in row order); WHERE still tests each exactly. */
+static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
+    const Expr *w = match_term(where, t);
+    if (!w) return false;
+    EvalCtx *ctx = sc->ctx;
+    FtsIndex *ix = fts_index_get(t, ctx->arena);
+    if (!ix) return false;
+    Value q;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, w->b, &q);
+    FqNode *tree = NULL;
+    if (ok) {
+        if (q.type == VT_NULL) q = v_text("", 0);
+        if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
+        tree = fts_query_parse(ctx->arena, q.u.s, q.n, t, w->fts->off, ctx->err);
+    }
+    ctx->err = saved;
+    if (!tree) return false; /* WHERE reports it */
+    FtsCand c = fts_index_candidates(ix, tree, ctx->arena);
+    if (c.all) return false;
+    /* copied: a later statement step may rebuild the index */
+    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (c.n + 1));
+    if (c.n) memcpy(pos, c.pos, sizeof *pos * c.n);
+    sc->ix = pos;
+    sc->ix_n = c.n;
+    sc->narrowed = true;
+    return true;
+}
+
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) access_plan_join(sc, where);
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;
     int64_t key;
+    if (t->fts && narrow_by_match(sc, t, where)) return;
     if (t->rows.len < 64) return;
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);

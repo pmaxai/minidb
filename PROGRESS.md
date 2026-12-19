@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 04:21 UTC
+Updated: 2026-12-19 04:56 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -10,7 +10,7 @@ Last run: finished
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
 numpy references; stage 8: window functions, fts5 tables, MATCH,
-bm25/rank, highlight (no keyword index yet); stage 9: codes,
+bm25/rank, highlight, posting index; stage 9: codes,
 positions, hints, schema, --describe; stage 10: in-memory branches.)
 Benchmarks (quick, 2026-12-19 02:09 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
@@ -20,17 +20,22 @@ Ideas) | vec_index_query 0.118 s (30 q, recall 1.0, flat) | vec_filter50
 embed_docs minilm 5.7 s, potion 0.009 s (200 texts) | open_query 0.016 s
 | open_embed 0.027 s | load_rows 0.146 s | pk_lookup 0.031 s |
 index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
-| single_inserts 0.122 s | keyword 1.08 s, hybrid 0.93 s (04:10 UTC, 2.10 GHz).
+| single_inserts 0.122 s | keyword 0.045 s, hybrid 0.72 s (04:53 UTC, 2.10 GHz).
 
 ## Current task
-Stage 8 FTS5 in steps (docs/FTS.md): (a)–(e) done (tokenizers, tables,
-MATCH, bm25/rank, highlight). Next (f) posting index + top-k plan for
-`MATCH … ORDER BY rank LIMIT k` (keyword bench: ~70% of the time is
-tokenizing every row twice per query), then (g) hybrid CTE plan.
+Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
+MATCH, bm25/rank, highlight, posting index). Next: top-k (block-max)
+for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan.
 Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
+- Stage 8 step (f): area `text_index`, method `postings` (default;
+  fts_index.c): term → ascending row positions built on first use per
+  Table.version; `t MATCH const` narrows the scan to candidates (exact
+  test still runs); bm25 statistics from the postings. `scan` kept.
+  Quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s. fts_matchdiff
+  identical to scan; unittests/sql/fts_index.sql.
 - Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
   (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
   scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
@@ -76,10 +81,6 @@ beginning of a run.
   scan_narrow; Scan.cur = row position): 1000 UPDATE + 200 DELETE by pk
   on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
   unittests/sql/dml_access.sql.
-- Speed: BERT F32 weights used in place from the mmap'd safetensors (no
-  copy at load; copied out before the first batch, as mapped weights
-  made embed_docs slower; MINIDB_EMBED_COPY=1 always copies); quick
-  open_embed 0.085 → 0.03 s.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
