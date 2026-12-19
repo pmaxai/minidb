@@ -45,35 +45,19 @@ Reflection 12 is due after 5 more commits (5 since reflection 11).
   kept by clones/branches/renames; the catalog record is written by seq
   so files keep it). --describe compares lists in order (tests/run.py
   subset), so a two-table describe test depended on it.
-- Subqueries that never run (empty tables, LIMIT 0, CASE not taken,
-  UPDATE/DELETE matching nothing, sink stopped early) report their
-  binding errors as SQLite does at prepare: after a query runs,
-  check_unrun (select.c) dry-runs each subquery not yet run (Db.dry:
-  scans yield no rows, no implicit aggregate row, CTE results and
-  subquery caches not kept); `x AND 0` skipped (SQLite folds it).
-  tools/probe_unrun.py: 4800 random statements equal to sqlite3 (was ~4%
-  wrong); unittests/sql/subquery_unrun.sql.
+- Subqueries that never run report their binding errors as SQLite's
+  prepare (select.c check_unrun dry runs, Db.dry); tools/probe_unrun.py
+  4800 random statements equal to sqlite3; subquery_unrun.sql.
 - Two MATCH terms on one fts5 table (`t MATCH 'a' AND t MATCH 'b'`):
   bm25/rank/highlight use their AND, as SQLite (FtsMatchCache.and_prev,
   fts_match.c aux_query); 240 random queries equal to sqlite3;
   unittests/sql/fts_two_match.sql.
-- Stage 10 branches in database files (store.c, branch.c, pager.c): the
-  meta root is a branch list tree (name, parent, catalog root); open loads
-  every branch (rows of a tree shared by root; old single-catalog files
-  still open); CREATE/DROP BRANCH commit the list (a new branch reuses
-  the source's trees); pages a branch wrote after its last fork are freed
-  eagerly (pager_set_owner), others wait for the sweep (open, DROP
-  BRANCH). tools/probe_branch_file.py (file in split sessions = memory,
-  1400 cases). 100 branches of 50 MB: +0 bytes; kill -9 on a branch: all
-  printed commits present. Speed step: quick bench before/after within
-  noise (2 cores Xeon @ 2.10GHz), no change made.
-- Window functions percent_rank(), cume_dist(), ntile(n), lag/lead,
-  first_value/last_value/nth_value (default frame: partition start to
-  the last peer), aggregates inside their arguments (select.c
-  window_finish per partition, win_value); tools/probe_window_value.py
-  1500 + 400 random queries equal to sqlite3; window_ntile.sql,
-  window_value.sql. Named windows: `WINDOW w AS (…)` + `OVER w`
-  (copied in at bind); window_named.sql equal to sqlite3.
+- Stage 10 branches in database files (store.c, branch.c, pager.c;
+  docs/STORAGE.md "Branches"); tools/probe_branch_file.py; 100 branches
+  of 50 MB: +0 bytes; kill -9 on a branch: all printed commits present.
+- Window functions percent_rank, cume_dist, ntile, lag/lead,
+  first/last/nth_value, named windows (select.c window_finish);
+  tools/probe_window_value.py equal to sqlite3.
 - fts5 table-valued form `t('query')` = t with `t MATCH 'query'` (WHERE,
   or ON of a LEFT JOIN; aliases, correlated arguments, bm25/rank); `t()`
   = t (scan.c fts_table_call). unittests/sql/fts_table_call.sql (equal
