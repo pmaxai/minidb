@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fuzzer for minidb: feeds ./minidb-check randomly mutated SQL taken from
 the public test files and saves every input that crashes it or makes the
-sanitizers report an error.
+sanitizers report an error. One run in five uses a database file in two
+sessions (the second reopens what the first stored, branches included).
 
   python3 tools/fuzz.py [SECONDS] [--seed N]
 
@@ -111,10 +112,10 @@ def mutate(rng, s, repeat=True):
     return s
 
 
-def run_once(sql):
+def run_once(sql, path=None):
     env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1")
     try:
-        p = subprocess.run([BIN, "--json"], input=sql.encode("utf-8", "surrogatepass"),
+        p = subprocess.run([BIN, "--json"] + ([path] if path else []), input=sql.encode("utf-8", "surrogatepass"),
                            capture_output=True, timeout=30, env=env)
     except subprocess.TimeoutExpired:
         return "timeout"
@@ -141,7 +142,21 @@ def main():
                 q = rng.choice(ACCESS)
                 batch += [q, q] if rng.random() < 0.5 else [mutate(rng, q, repeat=False)]
         sql = PRELUDE + ";\n".join(batch) + ";\n"
-        problem = run_once(sql)
+        if rng.random() < 0.2:
+            # a database file, in two sessions (the second reopens it, with
+            # the branches the first one stored)
+            path = os.path.join(OUT, "fuzz-%d.db" % os.getpid())
+            if os.path.exists(path):
+                os.unlink(path)
+            half = len(batch) // 2
+            first = PRELUDE + ";\n".join(batch[:half]) + ";\n"
+            problem = run_once(first, path) or run_once(";\n".join(batch[half:]) + ";\n", path)
+            if problem:
+                problem = "file sessions (split after statement %d of the batch)\n%s" % (half, problem)
+            if os.path.exists(path):
+                os.unlink(path)
+        else:
+            problem = run_once(sql)
         runs += 1
         if problem:
             name = hashlib.sha1(sql.encode("utf-8", "surrogatepass")).hexdigest()[:12]
