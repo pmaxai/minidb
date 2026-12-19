@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 11:09 UTC
+Updated: 2026-12-19 11:11 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -91,7 +91,9 @@ for `MATCH … ORDER BY rank LIMIT k`, then (g) hybrid CTE plan
    UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
    in index order and can hit a UNIQUE error midway; minidb succeeds.
 4. Joins: hash join when the inner level has no index (temp tables get
-   automatic indexes now); ORDER BY/LIMIT through an index.
+   automatic indexes now); ORDER BY/LIMIT through an index. EXPLAIN
+   QUERY PLAN is a syntax_error (SPEC "Speed" mentions it for checking
+   plans and methods): rows like SQLite's (SCAN/SEARCH t USING …).
 5. Stage 9 leftovers: --describe lists a table's indexes as unique keys,
    then plain, then vector indexes (not creation order; tests compare
    lists in order); UNIQUE constraints are not listed as indexes; an
