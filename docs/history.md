@@ -2,6 +2,40 @@
 
 Older reflections from PROGRESS.md, newest first.
 
+## Reflection 7
+
+2026-12-19 00:00 UTC, reflection 7 (10 commits after reflection 6).
+- Deep checks: full checking run 2432/2432 (also after every commit);
+  fuzzer 600 s (incl. window queries): 19717 runs × 40 statements, 0
+  crashes, sanitizer reports or timeouts.
+- Biggest gains: new coverage for hidden tests (stage 8 window functions
+  incl. over groups, stage 9 minidb_schema and --describe) and embed
+  speed (texts of one INSERT on both cores 7.15 → 6.60 s, AVX2 GELU
+  3.24 → 2.80 s per 100 texts, weights used from the mmap: open_embed
+  0.09 → 0.033 s). Waste: two speed steps (softmax exp, cached query
+  norm) whose gains were below this machine's noise; time CPU (user)
+  and alternate ≥ 3 runs before building such small changes.
+- Recurring: nothing failing; row order without ORDER BY differs from
+  SQLite in places (tests sort those, SPEC "How tests compare").
+- Design vs later stages: stage 10 (branches) is not started at all and
+  stage 8 FTS5 is missing (keyword and hybrid benchmarks error = 0).
+  The COW pager (meta pages, roots per table) suits branches: a branch =
+  its own catalog root; pages shared until written. FTS5 needs a new
+  table kind (virtual table) with its own inverted index stored as
+  tables/trees, and a tokenizer interface (unicode61, trigram).
+- perf/results.csv: this run's machine is 2.30 GHz (earlier 2.10 GHz);
+  only same-run comparisons are meaningful.
+- Most informative idea next: IVF as a vector_index method (exploration
+  from 2026-12-19 16:51); full-size vec_index_query is ~90 ms/query flat.
+- Plan for the next 10 iterations:
+  1. Stage 10: CREATE/USE/DROP BRANCH, minidb_branches, --branch (COW).
+  2. Stage 8: FTS5 tables (unicode61), MATCH (words, phrases, AND/OR/NOT,
+     prefix, column filter), bm25/rank, highlight; then trigram.
+  3. Hybrid plan: CTE LIMIT queries as indexed searches; hash join for
+     joins against CTE temp tables.
+  4. UPDATE/DELETE through rowid/column-index access paths.
+  5. Exploration session: vector_index ivf (then hnsw), int8 BERT.
+
 ## Reflection 6
 2026-12-18 23:00 UTC, reflection 6 (10 commits after reflection 5).
 - Deep checks: full checking run 2432/2432 after every commit, 0 reports;
