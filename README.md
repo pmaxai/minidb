@@ -25,7 +25,12 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 | 9 | errors agents can act on, self-description | codes, positions, hints and name suggestions (also for names inside subqueries that never run, as SQLite), `minidb_schema` and `--describe` (tables and indexes in creation order, also after a reopen) work |
 | 10 | branches | `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work in memory and in database files: a branch shares its source's pages (100 branches of a 50 MB file: +0 bytes), changes cost space in proportion to what changed, a dropped branch's pages are reused; no public tests (checked by `tools/probe_branch_file.py`: file = in-memory answers) |
 
-The checking build (sanitizers) reports no errors on any test.
+The checking build (sanitizers) reports no errors on any test. Random
+broken SQL (`tools/fuzz.sh`), damaged database files
+(`tools/fuzz_file.py`) and kills during writes find no crashes; input
+past the limits (expressions 1000 levels tall, queries nested 200 deep,
+256 MiB texts, 1.5 GB of statement memory, 512 MB of output) fails with
+`too_complex`.
 
 Indexes are used: lookups by rowid / `INTEGER PRIMARY KEY` and by indexed
 columns (`=`, `IN (…)` lists and ranges), index nested-loop joins, and `ORDER BY … LIMIT`
