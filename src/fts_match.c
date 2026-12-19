@@ -80,15 +80,15 @@ static bool near_in(const FqNode *n, const ColToks *ct) {
     return false;
 }
 
-static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f) {
+static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, int only) {
     switch (n->kind) {
-    case FQ_AND: return node_match(n->l, cols, f) && node_match(n->r, cols, f);
-    case FQ_OR: return node_match(n->l, cols, f) || node_match(n->r, cols, f);
-    case FQ_NOT: return node_match(n->l, cols, f) && !node_match(n->r, cols, f);
+    case FQ_AND: return node_match(n->l, cols, f, only) && node_match(n->r, cols, f, only);
+    case FQ_OR: return node_match(n->l, cols, f, only) || node_match(n->r, cols, f, only);
+    case FQ_NOT: return node_match(n->l, cols, f, only) && !node_match(n->r, cols, f, only);
     case FQ_PHRASE: break;
     }
     for (int c = 0; c < f->ncols; c++) {
-        if (f->unindexed[c] || (n->cols && !n->cols[c])) continue;
+        if (f->unindexed[c] || (n->cols && !n->cols[c]) || (only >= 0 && c != only)) continue;
         const ColToks *ct = &cols[c];
         if (n->nphrases > 1 || n->near >= 0) {
             if (near_in(n, ct)) return true;
@@ -105,10 +105,7 @@ static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f) 
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
     const Table *t = fc->t;
     const FtsTable *f = t->fts;
-    if (q.type == VT_NULL) {
-        *out = v_int(0);
-        return true;
-    }
+    if (q.type == VT_NULL) q = v_text("", 0); /* SQLite: a syntax error */
     if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
     if (!fc->q || fc->qlen != q.n || memcmp(fc->qtext, q.u.s, q.n) != 0) {
         fc->q = fts_query_parse(ctx->arena, q.u.s, q.n, t, fc->off, ctx->err);
@@ -135,6 +132,6 @@ bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, V
         cols[c].len = fc->tlen + lo;
         cols[c].n = hi - lo;
     }
-    *out = v_int(node_match(fc->q, cols, f));
+    *out = v_int(node_match(fc->q, cols, f, fc->only_col));
     return true;
 }

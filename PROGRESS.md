@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 02:17 UTC
+Updated: 2026-12-19 03:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -9,7 +9,8 @@ Last run: finished
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | full run 2432/2432 | checking build: no errors
 (No public tests for stages 7–10. Stage 7 works for both models against
-numpy references; stage 8: window functions, FTS tokenizers; stage 9: codes,
+numpy references; stage 8: window functions, fts5 tables + MATCH (no
+bm25/rank/highlight yet); stage 9: codes,
 positions, hints, minidb_schema, --describe; stage 10: branches of
 in-memory databases only, not yet stored in files.)
 Benchmarks (quick, 2026-12-19 02:09 UTC, perf/results.csv; machine: 2 cores,
@@ -25,12 +26,24 @@ First baseline (perf/results.csv): vec_exact 5.04 s.
 
 ## Current task
 Stage 8 FTS5 in steps that fit one run, planned in docs/FTS.md:
-(a) tokenizers — done; next (b) CREATE VIRTUAL TABLE … USING fts5 as a
-table with Table.fts; then (c) MATCH + lazy index, (d) bm25/rank,
-(e) highlight, (f) planner top-k, (g) files. Branches in files (Next 0) need
+(a) tokenizers, (b) CREATE VIRTUAL TABLE … USING fts5 (Table.fts, files),
+(c) MATCH (query parser fts_query.c; per-row evaluation fts_match.c, no
+index yet) — done. Next (d) bm25(t) and the hidden `rank` column (keyword
+bench needs `ORDER BY rank LIMIT 10`), then (e) highlight, (f) posting
+index + top-k plan, (g) hybrid CTE plan. Branches in files (Next 0) need
 more than one run; start them at the beginning of a run.
 
 ## Done (latest 10, newest first)
+- Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(cols
+  [UNINDEXED], tokenize/prefix/detail=full/columnsize)` (fts.c; SQLite's
+  argument words and messages; stored in files as the CREATE text after
+  the vector indexes, re-parsed at open; CREATE INDEX/ALTER refused,
+  RENAME TO rewrites the text). `WHERE t MATCH 'q'` (t = table name or
+  alias): fts_query.c parses the full query syntax (precedence, empty
+  phrases dropping out as SQLite), fts_match.c tokenizes each row and
+  tests the tree (~55 ms per query on 20k docs). tools/fts_matchdiff.py:
+  ~7000 random queries × 3 tokenizer specs equal to SQLite.
+  INSERT column lists accept rowid/oid/_rowid_ (all tables).
 - Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): distance method
   avx2_f32b (cosine and L2 in f32 blocks of 32, blocks in f64; within
   8e-9 relative of f64) is the default: vec_exact 0.045 → 0.036 s,
@@ -48,21 +61,13 @@ more than one run; start them at the beginning of a run.
   SQLite FTS5: 7 specs × 2000 random lines (Latin, Greek, Cyrillic, Hebrew,
   Arabic, Devanagari, Thai, CJK, marks) equal. No `categories` option yet.
 - Stage 10 (in memory): CREATE BRANCH name [FROM other], USE BRANCH,
-  DROP BRANCH [IF EXISTS], minidb_branches (name, parent), --branch,
-  --describe branch/branches. branch.c: the current branch lives in
-  db->catalog/vindexes, others in Branch structs; a new branch =
-  table_clone per table (rows shared via Row.refs). Copies the committed
-  state (BEGIN snapshot inside a transaction); USE in a transaction and
-  DROP of main/current → transaction_error (code is a guess: SPEC lists
-  none for DROP). On a database file CREATE BRANCH fails (internal_error) until
-  branches are stored. unittests/sql/branches.sql.
-- Stage 9: every error has a hint (db_error_default_hint: generic hint
-  per code when the code path gave none; misuse_of_aggregate hints);
-  DROP INDEX of an unknown name suggests the closest index and lists
-  them. unittests/sql/drop_index_hint.sql.
-- Stage 9: `SELECT * FORM t` / `SELECT a FORM t` → syntax_error at FORM,
-  hint "expected FROM, found 'FORM'" (SPEC example); `SELECT FROM t` is
-  a syntax error. unittests/sql/form_typo.sql; difftest 3600 equal.
+  DROP BRANCH [IF EXISTS], minidb_branches, --branch (branch.c; a new
+  branch = table_clone per table, rows shared). On a database file
+  CREATE BRANCH fails (internal_error). unittests/sql/branches.sql.
+- Stage 9: every error has a hint (generic per code if none);
+  DROP INDEX of an unknown name suggests the closest index.
+- Stage 9: `SELECT * FORM t` → syntax_error, hint "expected FROM, found
+  'FORM'" (SPEC example). unittests/sql/form_typo.sql.
 - UPDATE/DELETE find rows through the scan's access path (match_rows →
   scan_narrow; Scan.cur = row position): 1000 UPDATE + 200 DELETE by pk
   on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
@@ -75,10 +80,6 @@ more than one run; start them at the beginning of a run.
   ([PARTITION BY …] [ORDER BY …]) in result columns and ORDER BY, also
   over GROUP BY groups (aggregates inside OVER; select.c window_finish); windows done last to first as stable sorts, output
   in the first window's order, as SQLite. unittests/sql/window.sql.
-- Speed step: vector values in the file codec are one memcpy on
-  little-endian hosts (open of 20k×384: 28 → 23 ms). Quick bench at
-  23:45 (2 cores, Xeon @ 2.30GHz): vec_exact 0.049, vec_index_query
-  0.262, embed_docs_minilm 5.73 s, others as in Status.
 
 ## Next (at most 10)
 0. Stage 10 branches in files: follow the plan in docs/STORAGE.md
@@ -87,10 +88,10 @@ more than one run; start them at the beginning of a run.
    on first USE, share rows by tree root; snaps/cat_root per branch).
    Then remove the internal_error in branch_create. Test: 100 branches
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
-1. Stage 8: FTS5 step (b) next (see Current task; tokenizers are in
-   fts_tokenize.c), then MATCH, bm25/rank, highlight;
-   planner recognising indexed searches in CTEs; WINDOW w AS (…), ntile,
-   other window functions and frames are not supported.
+1. Stage 8: FTS5 step (d) bm25/rank next (see Current task), then
+   highlight; `t = 'q'`, `t('q')`, NOT MATCH and MATCH NULL unchecked vs
+   SQLite; planner recognising indexed searches in CTEs; WINDOW w AS (…),
+   ntile, other window functions and frames are not supported.
 2. embed speed: full embed_docs_minilm ≈ 2000 texts, limit 5 × 60 s
    (bench.py d_part). Next: int8 weights with AVX-512 VNNI, more helper
    threads when nproc > 2, f32 layernorm (softmax exp tried: no gain).

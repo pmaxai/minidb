@@ -397,9 +397,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return db_error(ctx->err, "syntax_error", e->off, "unable to use function MATCH in the requested context");
         }
         if (!eval_expr(ctx, e->b, &q)) return false;
-        if (!fts_match_row(ctx, e->fts, ctx->row + e->a->col, q, out)) return false;
-        if (e->negated) *out = v_int(!out->u.i);
-        return true;
+        return fts_match_row(ctx, e->fts, ctx->row + e->a->col, q, out);
     }
     case EX_CASE: return eval_case(ctx, e, out);
     case EX_CAST: {

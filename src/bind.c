@@ -191,26 +191,47 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     return true;
 }
 
-/* t MATCH q: t names an fts5 table of this query (its name or alias);
- * the left side then reads that table's columns of the current row. */
-static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
-    const Expr *l = e->a;
-    const SourceList *sl = sc->sl;
-    for (int k = 0; sl && l->kind == EX_COLUMN && !l->table && k < sl->n; k++) {
+/* The fts5 source that l names (table name or alias, also as t.t), or
+ * -1. With col: l may also be a column of an fts5 source (*col set). */
+static int fts_source(const Expr *l, const SourceList *sl, int *col) {
+    if (col) *col = -1;
+    for (int k = 0; sl && l->kind == EX_COLUMN && k < sl->n; k++) {
         const Source *s = &sl->src[k];
-        if (!s->t->fts || ascii_casecmp_n(s->name, strlen(s->name), l->name, strlen(l->name)) != 0) continue;
-        e->a->col = sl->n == 1 ? 0 : s->base;
-        e->a->depth = 0;
-        e->fts = &e->fts_store;
-        e->fts->t = s->t;
-        e->fts->off = e->b->off;
-        e->konst = false;
-        return bind_scoped(e->b, sc, err);
+        if (!s->t->fts) continue;
+        size_t ns = strlen(s->name);
+        if (l->table && ascii_casecmp_n(s->name, ns, l->table, strlen(l->table)) != 0) continue;
+        if (ascii_casecmp_n(s->name, ns, l->name, strlen(l->name)) == 0) return k;
+        int c = table_find_column(s->t, l->name);
+        if (col && c >= 0) {
+            *col = c;
+            return k;
+        }
     }
-    db_error(err, "syntax_error", e->off, "unable to use function MATCH in the requested context");
-    db_error_hint(err, "MATCH needs the name of an fts5 table of the FROM list on its left, e.g. "
-                       "SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'");
-    return false;
+    return -1;
+}
+
+/* t MATCH q (or t = q): t names an fts5 table of this query; the left
+ * side then reads that table's columns of the current row. col MATCH q
+ * searches that column only. */
+static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
+    const SourceList *sl = sc->sl;
+    int col;
+    int k = e->negated ? -1 : fts_source(e->a, sl, &col);
+    if (k < 0) {
+        db_error(err, "syntax_error", e->off, "unable to use function MATCH in the requested context");
+        db_error_hint(err, "MATCH needs the name of an fts5 table of the FROM list on its left (no NOT), "
+                           "e.g. SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'");
+        return false;
+    }
+    const Source *s = &sl->src[k];
+    e->a->col = sl->n == 1 ? 0 : s->base;
+    e->a->depth = 0;
+    e->fts = &e->fts_store;
+    e->fts->t = s->t;
+    e->fts->off = e->b->off;
+    e->fts->only_col = col;
+    e->konst = false;
+    return bind_scoped(e->b, sc, err);
 }
 
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
@@ -227,6 +248,10 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         return true;
     }
     if (e->kind == EX_FUNC && e->win) return bind_window(e, sc, err);
+    if (e->kind == EX_BINARY && e->op == OP_EQ && e->a && e->a->kind == EX_COLUMN &&
+        fts_source(e->a, sc->sl, NULL) >= 0) {
+        e->kind = EX_MATCH; /* t = 'query' is t MATCH 'query' */
+    }
     if (e->kind == EX_MATCH) return bind_match(e, sc, err);
     bool scalar_func = e->kind == EX_FUNC && aggregate_kind(e) == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;

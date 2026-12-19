@@ -80,6 +80,7 @@ struct Expr {
     struct FtsMatchCache {
         const struct Table *t; /* the fts5 table */
         uint32_t off;          /* error position */
+        int only_col;          /* col MATCH q: that column only; -1 = all */
         struct FqNode *q;      /* parsed query (statement arena) for qtext */
         const char *qtext;
         uint32_t qlen;

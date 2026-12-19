@@ -1,7 +1,10 @@
 # Keyword search design (stage 8, FTS5-compatible)
 
-Status: plan written 2026-12-19. Built: step (a), the tokenizers
-(`src/fts_tokenize.c`, checked against SQLite by `tools/fts_tokdiff.py`).
+Status (2026-12-19 03:11 UTC): built (a) tokenizers (`src/fts_tokenize.c`,
+`tools/fts_tokdiff.py`), (b) fts5 tables (`src/fts.c`, also in files), (c)
+MATCH: query parser `src/fts_query.c` (unittests/test_fts_query.c) and a
+per-row evaluator `src/fts_match.c` without an index, checked by
+`tools/fts_matchdiff.py` against SQLite. Next: (d) bm25/rank.
 Each later step should fit one run; check every step against Python's
 `sqlite3` (it has FTS5) with a probe script in `tools/`.
 

@@ -15,3 +15,8 @@ select rowid from t where t match 'a AND ("" OR "")' order by rowid;
 select rowid from t where t not match 'a' order by rowid;
 select rowid from t where t match NULL;
 select rowid from t where t match 'b' and rowid > 1 order by rowid;
+select rowid from t where t = 'c' order by rowid;
+select rowid from t where x match 'c';
+select rowid from t where t.t match 'c' order by rowid;
+select rowid from t where y match 'a b' order by rowid;
+select rowid from t where x match 'x:c OR a' order by rowid;
