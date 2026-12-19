@@ -191,7 +191,38 @@ void table_insert(Table *t, const Value *vals) {
     table_insert_rowid(t, vals, t->last_rowid + 1);
 }
 
+static bool sort_pending;
+
+void table_mark_unsorted(Table *t) {
+    t->unsorted = true;
+    sort_pending = true;
+}
+
+bool table_sort_pending(void) {
+    bool p = sort_pending;
+    sort_pending = false;
+    return p;
+}
+
+static int cmp_rowid(const void *x, const void *y) {
+    int64_t a = (*(Row *const *)x)->rowid, b = (*(Row *const *)y)->rowid;
+    return (a > b) - (a < b);
+}
+
+void table_sort_rows(Table *t) {
+    if (!t->unsorted) return;
+    t->unsorted = false;
+    for (size_t i = 1; i < t->rows.len; i++) {
+        if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
+            qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_rowid); /* rowids are unique */
+            table_touch(t);
+            return;
+        }
+    }
+}
+
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
+    if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
     vec_push(&t->rows, row_new(t, vals, rowid));
     table_touch(t);
     if (rowid > t->last_rowid) t->last_rowid = rowid;

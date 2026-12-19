@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["group_concat(n)"], "rows": [["b,e,i"]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[2, "b"], [5, "e"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["group_concat(n)"], "rows": [["B,e,i"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["group_concat(a)"], "rows": [["a,c"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "a"], "rows": [[7, "c"], [10, "a"]]}
+{"ok": false, "error": {"code": "datatype_mismatch", "message": "datatype mismatch", "line": 15, "column": 1, "hint": "the rowid of u must be an integer"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: u.rowid", "line": 16, "column": 1, "hint": "table u already has a row with rowid 7; use another rowid, or UPDATE OR REPLACE"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["k", "sum(v)"], "rows": [[null, 5], ["2", 0], ["a", 6], ["b", 1], ["c", 3]]}
+{"ok": true, "columns": ["k", "sum(v)"], "rows": [[null, 5], ["2", 0]]}

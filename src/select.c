@@ -604,7 +604,26 @@ typedef struct Group {
     Value *buf;   /* copy of the shared wide row (joins) */
     int64_t rowid;
     AggState *states;
+    Value *key;   /* the GROUP BY values */
 } Group;
+
+/* SQLite sorts the rows into groups, so groups come out in ascending
+ * GROUP BY order (NULLs first) when nothing else orders them; keys are
+ * distinct, so an unstable sort is enough. */
+static int group_cmp(const void *a, const void *b, void *arg) {
+    int n = *(const int *)arg;
+    const Value *x = ((const Group *)a)->key, *y = ((const Group *)b)->key;
+    for (int i = 0; i < n; i++) {
+        bool xn = x[i].type == VT_NULL, yn = y[i].type == VT_NULL;
+        if (xn || yn) {
+            if (xn != yn) return xn ? -1 : 1;
+            continue;
+        }
+        int c = value_compare(x[i], y[i]);
+        if (c) return c;
+    }
+    return 0;
+}
 
 static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
@@ -670,6 +689,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
             if (wide) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
+            ng.key = arena_alloc_raw(a, sizeof(Value) * (size_t)(s->ngroup + 1));
+            memcpy(ng.key, gvals, sizeof(Value) * (size_t)s->ngroup);
             vec_push(&groups, ng);
             g = groups.len - 1;
             hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
@@ -691,7 +712,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     sb_free(&key);
     hm_free(&index);
-    if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY");
+    if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
+    if (ok && s->ngroup && groups.len > 1) qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
     if (ok && s->ngroup == 0 && groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));

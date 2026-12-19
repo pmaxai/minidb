@@ -305,9 +305,9 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
                           t->cols[t->ipk].name);
             return false;
         }
-    } else if (!assign) {
+    } else if (!assign && !cs->rowid_given) {
         return true; /* UPDATE keeps the rowid */
-    } else if (cs->rowid_given && vals[t->ncols].type != VT_NULL) {
+    } else if (cs->rowid_given && (vals[t->ncols].type != VT_NULL || !assign)) {
         if (vals[t->ncols].type != VT_INT) {
             db_error(err, "datatype_mismatch", off, "datatype mismatch");
             db_error_hint(err, "the rowid of %s must be an integer", t->name);
@@ -331,7 +331,10 @@ static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err)
         return key_error(cs, &rk, vals, off, err);
     }
     db_error(err, "unique_violation", off, "UNIQUE constraint failed: %s.rowid", t->name);
-    if (cs->rowid_given && vals[t->ncols].type == VT_INT) {
+    if (cs->rowid_given && vals[t->ncols].type == VT_INT && cs->src_rows) { /* UPDATE … SET rowid */
+        db_error_hint(err, "table %s already has a row with rowid %lld; use another rowid, or UPDATE OR REPLACE",
+                      t->name, (long long)vals[t->ncols].u.i);
+    } else if (cs->rowid_given && vals[t->ncols].type == VT_INT) {
         db_error_hint(err, "table %s already has a row with rowid %lld; use another rowid, NULL for the "
                            "next free one, or INSERT OR REPLACE",
                       t->name, (long long)vals[t->ncols].u.i);

@@ -70,6 +70,13 @@ static bool exec_explain(Db *db, Stmt *st, Output *out, DbError *err) {
     return ok;
 }
 
+/* Statement end: tables whose rows left rowid order get it back. */
+static void sort_tables(Db *db) {
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) table_sort_rows(e->value);
+}
+
 bool db_load(Db *db, char *errbuf, size_t errlen) {
     return store_load(db, errbuf, errlen);
 }
@@ -475,13 +482,18 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     bool rowid_set = false;
     for (int i = 0; i < u->n; i++) {
         target[i] = table_find_column(t, u->cols[i]);
-        if (target[i] >= 0 && target[i] == t->ipk) rowid_set = true;
+        /* SET rowid / oid / _rowid_: the INTEGER PRIMARY KEY, else the
+         * rowid itself (slot ncols of the new values) */
+        if (target[i] < 0 && is_rowid_name(u->cols[i]) && !t->fts) target[i] = t->ipk >= 0 ? t->ipk : t->ncols;
+        if (target[i] >= 0 && (target[i] == t->ipk || target[i] == t->ncols)) rowid_set = true;
         if (target[i] < 0) {
             db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
             column_list_hint(err, t, u->cols[i]);
             return false;
         }
-        if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], u->col_offs[i], err);
+        if (target[i] < t->ncols && t->cols[target[i]].gen_sql) {
+            return generated_write_error(t, target[i], u->col_offs[i], err);
+        }
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
     if (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err)) return false;
@@ -501,9 +513,14 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         ctx.rowid = row->rowid;
         Value *nv = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
         memcpy(nv, row->vals, sizeof(Value) * (size_t)t->ncols);
+        nv[t->ncols] = v_int(row->rowid);
         for (int i = 0; i < u->n; i++) {
             Value v;
             if (!eval_expr(&ctx, u->exprs[i], &v)) return false;
+            if (target[i] == t->ncols) {
+                nv[t->ncols] = apply_affinity(a, v, AFF_INTEGER);
+                continue;
+            }
             if (!convert_for_column(a, &t->cols[target[i]], v, &nv[target[i]], err, u->exprs[i]->off)) {
                 return false;
             }
@@ -530,6 +547,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     OnConflict oc = (OnConflict)u->conflict;
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    for (int i = 0; i < u->n; i++) cs.rowid_given |= target[i] == t->ncols;
     /* generated columns reading a changed column (in table order, so one
      * may read another recomputed before it) */
     bool *changed = arena_alloc(a, (size_t)t->ncols + 1);
@@ -575,6 +593,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     }
     t->rows.len = o;
     table_touch(t);
+    if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
     if (rowid_set || deleted) {
         int64_t max_rowid = 0;
@@ -626,6 +645,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
+        if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
         bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH;

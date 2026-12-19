@@ -95,6 +95,7 @@ typedef struct Table {
     bool txn_dead;      /* as of BEGIN: copied or dropped since (freed at COMMIT) */
     uint32_t root;      /* row tree in the file as of the last commit (0 = none) */
     bool dirty;         /* changed since the last commit (store.c rewrites it) */
+    bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
@@ -137,6 +138,14 @@ static inline int col_cmp_aff(const Table *t, int c) {
 static inline void table_touch(Table *t) {
     t->version++;
 }
+/* Rows out of rowid order (a smaller explicit rowid, OR REPLACE, UPDATE of
+ * the rowid): a SQLite table scan returns rowid order, so the statement's
+ * end sorts them (table_sort_rows) before anything reads the table again. */
+void table_mark_unsorted(Table *t);
+/* Whether a table was marked since the last call (resets it). */
+bool table_sort_pending(void);
+/* Sorts t's rows by rowid if marked (and touches it). */
+void table_sort_rows(Table *t);
 /* A copy of t (schema copied, rows shared) for a transaction. */
 Table *table_clone(const Table *t);
 /* Copies vals (already converted) into a new row. */

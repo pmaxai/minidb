@@ -9,7 +9,7 @@
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX ta (a>?)"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX ta (a=?) FOR IN-LIST"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t USING INDEX ta (in ORDER BY order)"]]}
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "USE HASH TABLE FOR GROUP BY"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "SEARCH u USING INDEX sqlite_autoindex_u_1 (k=?)"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "LEFT-JOIN SEARCH u USING AUTOMATIC INDEX (w=?)"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": []}
