@@ -16,7 +16,7 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_RANGE, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_RANGE, LP_IN, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -25,6 +25,7 @@ struct LevelPath {
     const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
     bool to_num, to_text;     /* convert the key as the comparison does */
     const Expr *lo, *hi;      /* LP_RANGE: constant rowid bounds (NULL = none) */
+    const Expr *in;           /* LP_IN: `col IN (constants)` on the rowid or an indexed column */
     bool lo_strict, hi_strict;
     /* candidates of the level's current round */
     RoundMode mode;
@@ -169,6 +170,75 @@ static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p
     return true;
 }
 
+/* The outermost level (source k0): `col IN (constant, …)` on its rowid or
+ * an indexed column. */
+static bool in_list_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p) {
+    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return false;
+    const Table *t = sl->src[k0].t;
+    int col = level_col(sl, k0, w->a);
+    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_covers(t, col))) return false;
+    for (int i = 0; i < w->nargs; i++) {
+        if (!w->args[i]->konst) return false;
+    }
+    memset(p, 0, sizeof *p);
+    p->kind = LP_IN;
+    p->col = col;
+    p->in = w;
+    return true;
+}
+
+static int cmp_val(const void *a, const void *b) { return value_compare(*(const Value *)a, *(const Value *)b); }
+
+static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v);
+
+/* LP_IN: the positions of the listed keys' rows, keys sorted, each once
+ * (as SQLite walks a sorted IN list); values converted by the column's
+ * affinity as the comparison converts them. False: scan instead. */
+static bool in_list_rows(Scan *sc, int k, LevelPath *p) {
+    Table *t = sc->sl->src[k].t;
+    EvalCtx *ctx = sc->ctx;
+    const Expr *w = p->in;
+    bool rowid = p->col == t->ncols || p->col == t->ipk;
+    if (rowid && !colidx_rowid_ordered(t)) return false;
+    Value *v = arena_alloc(ctx->arena, sizeof(Value) * (size_t)w->nargs);
+    int n = 0;
+    for (int i = 0; i < w->nargs; i++) {
+        Value x;
+        if (!eval_quiet(ctx, w->args[i], &x)) return false;
+        if (x.type == VT_NULL) continue;
+        int aff = rowid ? AFF_INTEGER : w->a->aff; /* as eval_in and scan.c narrow_by_in */
+        if (num_aff(aff)) x = apply_affinity(ctx->arena, x, AFF_NUMERIC);
+        else if (aff == AFF_TEXT) x = apply_affinity(ctx->arena, x, AFF_TEXT);
+        if (rowid && x.type != VT_INT) continue; /* (a REAL like 2.5 matches no rowid) */
+        v[n++] = x;
+    }
+    qsort(v, (size_t)n, sizeof *v, cmp_val);
+    size_t cap = 16, len = 0;
+    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * cap);
+    for (int i = 0; i < n; i++) {
+        if (i && value_compare(v[i], v[i - 1]) == 0) continue;
+        const uint32_t *run = NULL;
+        size_t m = 0, from, to;
+        uint32_t one;
+        if (rowid) {
+            if (!colidx_rowid_span(t, &v[i], false, &v[i], false, &from, &to)) return false;
+            if (to > from) one = (uint32_t)from, run = &one, m = 1;
+        } else if (!colidx_equal(t, p->col, v[i], &run, &m)) {
+            return false;
+        }
+        if (len + m > cap) {
+            size_t nc = (len + m) * 2;
+            pos = arena_realloc(ctx->arena, pos, sizeof *pos * cap, sizeof *pos * nc);
+            cap = nc;
+        }
+        if (m) memcpy(pos + len, run, sizeof *pos * m);
+        len += m;
+    }
+    p->list = pos;
+    p->n = len;
+    return true;
+}
+
 /* Keeps in *best the most selective usable term of the AND chain w. */
 static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *best) {
     if (!w) return;
@@ -180,6 +250,7 @@ static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *be
     LevelPath p;
     bool first = plan_lvl ? plan_lvl[k] == 0 : k == 0;
     if (eq_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
+    else if (first && in_list_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
     else if (first && range_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
 }
 
@@ -269,6 +340,7 @@ static double outer_rows(const SourceList *sl, int k, const Expr *w) {
         if (q == 1) return 10;
     }
     LevelPath p;
+    if (in_list_term(sl, k, w, &p)) return 10.0 * w->nargs;
     if (range_term(sl, k, w, &p)) return EST_N / 64.0;
     return EST_N / 4.0;
 }
@@ -399,6 +471,10 @@ void access_level_start(Scan *sc, int k) {
         return;
     }
     if (p->kind == LP_SCAN) return;
+    if (p->kind == LP_IN) {
+        if (in_list_rows(sc, k, p)) p->mode = LM_LIST;
+        return;
+    }
     Value key;
     if (!eval_quiet(ctx, p->key, &key)) return; /* ON / WHERE reports it */
     if (p->to_num) key = apply_affinity(ctx->arena, key, AFF_NUMERIC);
@@ -588,6 +664,11 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
         } else if (p->kind == LP_ROWID) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
+        } else if (p->kind == LP_IN) {
+            char ix[160] = "INTEGER PRIMARY KEY";
+            if (!(p->col == src->t->ncols || p->col == src->t->ipk)) colidx_describe(src->t, p->col, ix, sizeof ix);
+            plan_note(sc->ctx->db, "%sSEARCH %s USING %s (%s=?) FOR IN-LIST", outer, src->name, ix,
+                      p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name);
         } else if (p->kind == LP_RANGE) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", outer, src->name,
                       p->lo && p->hi ? ">? AND rowid<?" : p->lo ? ">?" : "<?");

@@ -230,8 +230,9 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   or more constants, test each row against a hash set of the values
   (built once per statement, converted as the comparison converts them),
   instead of comparing with every value.
-- Not yet: `IN (SELECT …)` index lookups, `IN` lists inside joins, `OR`
-  terms, mixed ASC/DESC index order.
+- Not yet: `IN (SELECT …)` index lookups, `IN` lists on inner join
+  levels (the outermost table of a join uses them), `OR` terms, mixed
+  ASC/DESC index order.
 
 `EXPLAIN QUERY PLAN SELECT …` shows which of these paths a query took. The
 query runs (its rows are thrown away) and each decision is listed once, in

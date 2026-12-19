@@ -39,7 +39,8 @@ for case in range(40):
         stmts.append(f"CREATE INDEX {a}_x ON {a}(x);")
     for _ in range(6):
         where = random.choice(["", "", f" WHERE {a}.s = 's1'", f" WHERE {b}.y > 4", f" WHERE {a}.x = 2",
-                               f" WHERE {a}.id = 3", f" WHERE {b}.y = 1"])
+                               f" WHERE {a}.id = 3", f" WHERE {b}.y = 1", f" WHERE {a}.x IN (3, 1)",
+                               f" WHERE {a}.id IN (5, 2, 9)"])
         q = random.choice([
             f"SELECT {a}.id, {b}.id FROM {a} JOIN {b} ON {b}.aid = {a}.id{where};",
             f"SELECT {a}.id, {b}.id FROM {b} JOIN {a} ON {b}.aid = {a}.id{where};",
