@@ -1,11 +1,15 @@
 # Keyword search design (stage 8, FTS5-compatible)
 
-Status (2026-12-19 04:20 UTC): built (a) tokenizers (`src/fts_tokenize.c`,
+Status (2026-12-19 05:10 UTC): built (a) tokenizers (`src/fts_tokenize.c`,
 `tools/fts_tokdiff.py`), (b) fts5 tables (`src/fts.c`, also in files), (c)
 MATCH: query parser `src/fts_query.c` (unittests/test_fts_query.c) and a
 per-row evaluator `src/fts_match.c` without an index, (d) bm25/rank and
 (e) highlight (fts_match.c), all checked by `tools/fts_matchdiff.py
-[--bm25]` against SQLite. Next: (f) posting index + top-k plan.
+[--bm25]` against SQLite, and (f) the posting index (`src/fts_index.c`,
+method `text_index=postings`): `t MATCH const` reads only candidate rows,
+bm25's n_p come from the postings; results identical to the `scan`
+method. Next: top-k that skips rows which cannot reach the best k
+(block-max / WAND), then compressed postings.
 
 bm25/highlight hits follow SQLite's expression nodes: a phrase counts in a
 row when its node sits on that row — AND that matches: both sides; AND

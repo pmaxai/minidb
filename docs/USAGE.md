@@ -78,7 +78,11 @@ integer overflow to REAL, comparison and sort order).
   `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
-  [RECURSIVE]`.
+  [RECURSIVE]`. As in SQLite, `UNION`, `INTERSECT` and `EXCEPT` return
+  their rows sorted by all columns when there is no `ORDER BY`; the
+  columns of a `WITH` table or `FROM (SELECT …)` compare with the
+  affinity of their expression (a column keeps its column's, a `CAST`
+  its type's, anything else has none), and so does a scalar subquery.
 - Window functions: `row_number()`, `rank()`, `dense_rank()` with `OVER
   ([PARTITION BY …] [ORDER BY …])`, in the result columns and `ORDER BY`,
   also over `GROUP BY` groups (aggregates inside `OVER`). Not yet: named
@@ -148,6 +152,11 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
   column's affinity as `=` would); `NULL` in the list matches nothing.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
   `SELECT` (rowid, column index, `IN` lists, ranges).
+- Joins on a `WITH` table or a `FROM (SELECT …)` result (16 rows or more)
+  get an automatic index on the joined column, as in SQLite, unless the
+  comparison would convert some of its values.
+- `t MATCH 'constant'` on an fts5 table reads only the rows the posting
+  index finds (see "Keyword search").
 - Not yet: `IN (SELECT …)` lookups, `IN` lists inside joins, `OR` terms,
   `DESC` index order, and `EXPLAIN QUERY PLAN`.
 
@@ -337,10 +346,12 @@ from SQLite: two `MATCH` terms on one table are not combined for
 SQLite's scores depend on its iteration order (the left side of `NOT`
 matching no row at all), scores can differ.
 
-Not yet: the table-valued form `notes('query')`, and an index (each
-`MATCH` reads every row; with `ORDER BY rank LIMIT 10` about 22 ms per
-query over 20,000 short documents, as each query also reads every row
-once more for the word statistics).
+`WHERE t MATCH 'constant'` uses a posting index (word → rows), built in
+memory on the first query after a change: only rows holding the query's
+words are read and tested (under 1 ms per `ORDER BY rank LIMIT 10`
+query over 20,000 short documents, after a one-time build of 10–15 ms). Not yet:
+the table-valued form `notes('query')`, and a top-k that skips rows which
+cannot reach the best k (every candidate row is scored).
 
 ## Switchable methods
 
@@ -349,7 +360,7 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "flat", 1], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_f32", 1], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
@@ -357,6 +368,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_VECTOR_INDEX` | `flat` (exact scan) |
 | `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_f32` (the texts of one `INSERT`/`UPDATE` on 2 threads, one text per thread; a single text splits its big products over 2 threads; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`) |
+| `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 
@@ -385,7 +397,7 @@ SELECT * FORM t;
 
 ## Planned (not done yet)
 
-A keyword index, and the indexed inner searches of hybrid queries (stage 8); named
+A keyword top-k that skips hopeless rows (stage 8); named
 windows and other window functions; branches stored in database files
 (stage 10; in-memory databases have them); `EXPLAIN QUERY PLAN`;
 `IN (SELECT …)` lookups.

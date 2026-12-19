@@ -59,6 +59,8 @@ its expected output, checked against SQLite when it is SQL behaviour.
 | `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |
+| `tools/probe_autoindex.py [--bin B] [--seed S] [--n N]` | joins against `FROM (SELECT …)` and `WITH` tables (automatic indexes, temp-column affinity) with mixed-type values vs sqlite3 |
+| `tools/probe_compound.py [--bin B] [--seed S] [--n N]` | random `UNION [ALL]` / `INTERSECT` / `EXCEPT` chains with `ORDER BY`, `LIMIT`/`OFFSET` and as scalar subqueries vs sqlite3, row order included |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
@@ -88,7 +90,8 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
   per statement (`Expr.cache`); a non-deterministic function would need a
   flag that turns this off.
 - **A method for an area:** implement the area's interface (e.g.
-  `DistanceMethod` in `distance.h`), register it in the area's table and in
+  `DistanceMethod` in `distance.h`; for `text_index` see `fts_index.h`,
+  which `scan.c` narrow_by_match and fts_match.c bm25_stats call), register it in the area's table and in
   `methods[]` in `methods.c` (shown by `minidb_methods`), read
   `MINIDB_<AREA>`, make sure every test passes with it in both builds
   (`tools/test_all_methods.sh`), and record it in `EXPERIMENTS.md`.

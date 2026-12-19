@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-19 05:08 UTC
+Updated: 2026-12-19 05:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-18 16:51 UTC | next: explore from 2026-12-19 16:51 UTC
@@ -12,15 +12,15 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 numpy references; stage 8: window functions, fts5 tables, MATCH,
 bm25/rank, highlight, posting index; stage 9: codes,
 positions, hints, schema, --describe; stage 10: in-memory branches.)
-Benchmarks (quick, 2026-12-19 02:09 UTC, perf/results.csv; machine: 2 cores,
-Intel Xeon @ 2.30GHz, AVX-512; noisy, compare only within one run):
-vec_exact 0.030 s (5 q; mostly first-query warm-up, see EXPERIMENTS
-Ideas) | vec_index_query 0.118 s (30 q, recall 1.0, flat) | vec_filter50
-0.038 s | vec_filter1 0.009 s | embed_query minilm 6 ms, potion <1 ms |
-embed_docs minilm 5.7 s, potion 0.009 s (200 texts) | open_query 0.016 s
-| open_embed 0.027 s | load_rows 0.146 s | pk_lookup 0.031 s |
-index_lookup 0.036 s | range 0.031 s | join3 0.014 s | group_by 0.020 s
-| single_inserts 0.122 s | keyword 0.046 s, hybrid 0.22 s (04:59 UTC, 2.10 GHz).
+Benchmarks (quick, 2026-12-19 04:59 UTC, perf/results.csv; machine: 2 cores,
+Intel Xeon @ 2.10GHz, AVX-512; noisy, compare only within one run):
+vec_exact 0.030 s (5 q; mostly first-query warm-up) | vec_index_query
+0.116 s (30 q, recall 1.0, flat) | vec_filter50 0.040 s | vec_filter1
+0.013 s | embed_query minilm 5 ms, potion <1 ms | embed_docs minilm
+5.4 s, potion 0.010 s (200 texts) | keyword 0.046 s | hybrid 0.224 s |
+open_query 0.020 s | open_embed 0.035 s | load_rows 0.195 s | pk_lookup
+0.019 s | index_lookup 0.043 s | range 0.033 s | join3 0.020 s |
+group_by 0.027 s | single_inserts 0.093 s.
 
 ## Current task
 Stage 8 FTS5 in steps (docs/FTS.md): (a)–(f) done (tokenizers, tables,
@@ -30,65 +30,39 @@ Branches in files (Next 0) need more than one run; start them at the
 beginning of a run.
 
 ## Done (latest 10, newest first)
+- UNION/INTERSECT/EXCEPT rows in ascending order of all columns, as
+  SQLite's (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
+- Affinity as SQLite for FROM-subquery / CTE / VALUES result columns
+  (column refs keep theirs, CASTs theirs, other expressions none:
+  Column.no_aff, RowSink.aff) and scalar `(SELECT col …)` (eval.c);
+  tools/probe_autoindex.py was ~25% wrong on TEXT joins, now 0;
+  unittests/sql/subquery_affinity.sql, scalar_subquery_affinity.sql.
+- Speed step: automatic index for joins on CTE/subquery temp tables
+  (access.c auto_index_add, from 16 rows; only when the comparison
+  converts no stored value): quick hybrid 0.72 → 0.23 s.
 - Stage 8 step (f): area `text_index`, method `postings` (default;
   fts_index.c): term → ascending row positions built on first use per
   Table.version; `t MATCH const` narrows the scan to candidates (exact
   test still runs); bm25 statistics from the postings. `scan` kept.
   Quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s. fts_matchdiff
-  identical to scan; unittests/sql/fts_index.sql. Speed step: automatic
-  index for joins on CTE/subquery temp tables (access.c): quick hybrid
-  0.72 → 0.23 s (2 cores Xeon @ 2.10GHz); tools/probe_autoindex.py.
-  Then: FROM-subquery / CTE / VALUES result columns compare with their
-  expression's affinity as SQLite (Column.no_aff, RowSink.aff); probe
-  was ~25% wrong on TEXT joins, now 0; unittests/sql/subquery_affinity.sql.
-  Scalar `(SELECT col …)` compares with col's affinity (eval.c).
-  UNION/INTERSECT/EXCEPT rows sorted by all columns as SQLite's
-  (compound.c); tools/probe_compound.py: 175/313 differed, now 0.
+  identical to scan; unittests/sql/fts_index.sql.
 - Stage 8 steps (d)+(e): `bm25(t [, weights])`, hidden `rank` column
   (`ORDER BY rank`), `highlight(t, col, open, close)` with SQLite's
-  scores/texts (fts_match.c: IDF pass per query; phrase hits per SQLite's
-  node poslists incl. NEAR trimming and partial NEAR poslists; Source.match
-  links them to the MATCH). fts_matchdiff --bm25: 3000 queries × 3
+  scores/texts (fts_match.c). fts_matchdiff --bm25: 3000 queries × 3
   tokenizer specs, 4 differ (NOT quirks, docs/FTS.md). Speed step:
-  unicode61 ASCII fast path, keyword 1.50 → 1.08 s. Fuzzer 200 s: 0.
-- Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(cols
-  [UNINDEXED], tokenize/prefix/detail=full/columnsize)` (fts.c; SQLite's
-  argument words and messages; stored in files as the CREATE text after
-  the vector indexes, re-parsed at open; CREATE INDEX/ALTER refused,
-  RENAME TO rewrites the text). `WHERE t MATCH 'q'` (t = table name or
-  alias): fts_query.c parses the full query syntax (precedence, empty
-  phrases dropping out as SQLite), fts_match.c tokenizes each row and
-  tests the tree (~55 ms per query on 20k docs). tools/fts_matchdiff.py:
-  ~7000 random queries × 3 tokenizer specs equal to SQLite.
-  INSERT (rowid, …) works for all tables. Fuzzer 200 s: 0 problems.
-- Speed step after IN lookups (2 cores, Xeon @ 2.30GHz): distance method
-  avx2_f32b (cosine and L2 in f32 blocks of 32, blocks in f64; within
-  8e-9 relative of f64) is the default: vec_exact 0.045 → 0.036 s,
-  vec_index_query 0.267 → 0.211 s (medians of 3). avx512_f32b kept, no
-  gain. Callgrind: generic per-row path ~40% of search (EXPERIMENTS Ideas).
+  unicode61 ASCII fast path, keyword 1.50 → 1.08 s.
+- Stage 8 steps (b)+(c): `CREATE VIRTUAL TABLE t USING fts5(…)` (fts.c,
+  stored in files as the CREATE text); `WHERE t MATCH 'q'` with the full
+  query syntax (fts_query.c, fts_match.c); tools/fts_matchdiff.py.
+- Speed step after IN lookups: distance method avx2_f32b (f32 blocks of
+  32 summed in f64) is the default: vec_exact 0.045 → 0.036 s,
+  vec_index_query 0.267 → 0.211 s. avx512_f32b kept, no gain.
 - `col IN (constants)` on the rowid or an indexed column reads only the
-  matching rows (scan.c narrow_by_in: keys sorted, each once, column
-  affinity on the list values as eval_in): 600 IN queries on 100k rows
-  2.27 → 0.23 s. tools/probe_index.py has IN queries (572 equal);
-  unittests/sql/in_list_lookup.sql.
-- Stage 8 step (a): keyword search tokenizers (fts_tokenize.c/h, kinds
-  table: unicode61 with remove_diacritics 0/1/2, tokenchars, separators;
-  trigram with case_sensitive, remove_diacritics; byte ranges per token
-  for highlight). Tables: tools/gen_fts_unicode.py. tools/fts_tokdiff.py vs
-  SQLite FTS5: 7 specs × 2000 random lines (Latin, Greek, Cyrillic, Hebrew,
-  Arabic, Devanagari, Thai, CJK, marks) equal. No `categories` option yet.
-- Stage 10 (in memory): CREATE BRANCH name [FROM other], USE BRANCH,
-  DROP BRANCH [IF EXISTS], minidb_branches, --branch (branch.c; a new
-  branch = table_clone per table, rows shared). On a database file
-  CREATE BRANCH fails (internal_error). unittests/sql/branches.sql.
-- Stage 9: every error has a hint (generic per code if none);
-  DROP INDEX of an unknown name suggests the closest index.
-- Stage 9: `SELECT * FORM t` → syntax_error, hint "expected FROM, found
-  'FORM'" (SPEC example). unittests/sql/form_typo.sql.
-- UPDATE/DELETE find rows through the scan's access path (match_rows →
-  scan_narrow; Scan.cur = row position): 1000 UPDATE + 200 DELETE by pk
-  on 100k rows 2.8 → 0.44 s; randomized DML probe vs SQLite unchanged.
-  unittests/sql/dml_access.sql.
+  matching rows (scan.c narrow_by_in): 600 IN queries 2.27 → 0.23 s.
+- Stage 8 step (a): fts tokenizers unicode61 and trigram (fts_tokenize.c),
+  equal to SQLite FTS5 on 7 specs × 2000 random lines (fts_tokdiff.py).
+- Stage 10 (in memory): CREATE/USE/DROP BRANCH, minidb_branches,
+  --branch (branch.c). On a database file CREATE BRANCH fails.
 
 ## Next (at most 10)
 00. A scalar subquery over `SELECT *` has no affinity here (SQLite: the
@@ -100,7 +74,7 @@ beginning of a run.
    on first USE, share rows by tree root; snaps/cat_root per branch).
    Then remove the internal_error in branch_create. Test: 100 branches
    of 50 MB grow the file < 5 MB; kill -9 on a branch; reopen + --branch.
-1. Stage 8: FTS5 step (f) index (see Current task); `t('q')` form;
+1. Stage 8: top-k for MATCH … ORDER BY rank LIMIT k (Current task); `t('q')` form;
    bm25 with two MATCH terms on one table (SQLite ANDs them); planner
    recognising indexed searches in CTEs; WINDOW w AS (…), ntile, other
    window functions and frames are not supported.
@@ -113,8 +87,8 @@ beginning of a run.
    ORDER BY) differ from SQLite. UPDATE … SET id = id + 1000 WHERE a > 0
    (index on a): SQLite updates in index order and can hit a UNIQUE
    error midway; minidb checks rows in table order and succeeds.
-4. Joins: hash join when the inner level has no index; ORDER BY/LIMIT
-   through an index.
+4. Joins: hash join when the inner level has no index (temp tables get
+   automatic indexes now); ORDER BY/LIMIT through an index.
 5. Stage 9 leftovers: minidb_schema/--describe list tables by name, not
    creation order; UNIQUE constraints are not listed as indexes; no test
    script for --describe yet.
@@ -134,28 +108,29 @@ beginning of a run.
 ## Disputed tests
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-19 01:10 UTC, reflection 8 (13 commits after reflection 7).
-- Deep checks: full checking run 2432/2432 (this run, after branches);
-  fuzzer 600 s with branch statements and unittests/sql in the corpus:
-  16188 runs × 40 statements, 0 crashes, sanitizer reports or timeouts.
-- Biggest gains: stage 10 started (in-memory branches, rows shared),
-  stage 9 polish (hint on every error, FORM typo, DROP INDEX names), and
-  UPDATE/DELETE through access paths (2.8 → 0.44 s). Waste: a speed step
-  chased a quick vec_exact gap (0.029 → 0.035 s) that was code placement:
-  callgrind showed equal instructions. For timings under ~50 ms, compare
-  callgrind instruction counts first, then decide whether to profile.
-- Recurring: nothing failing. Quick vec_exact (5 queries) is dominated by
-  a first-query warm-up after bulk inserts (7–9 ms vs 4.5 ms later).
-- Design vs later stages: loading every table at open will not scale to
-  100 file branches → per-branch lazy loading, deferred page frees while
-  branches share pages (plan in docs/STORAGE.md). FTS5 is still missing,
-  so keyword/hybrid benchmarks score nothing; it is the largest gap.
-- perf/results.csv: runs alternate between 2.10 and 2.30 GHz machines.
-- Most informative idea next: contiguous aligned vector block per column
-  (warm-up, SIMD, mmap) and IVF in the exploration session (from 16:51).
+2026-12-19 05:10 UTC, reflection 9 (28 commits after reflection 8, many
+of them docs/progress).
+- Deep checks: full checking run 2432/2432; fuzzer 540 s (corpus incl.
+  the new fts_index / affinity SQL files): FUZZ_RESULT.
+- Biggest gains: FTS5 complete for SPEC (tables, MATCH, bm25/rank,
+  highlight) with random diffs against SQLite at every step; the posting
+  index (keyword 1.0 → 0.045 s) and automatic indexes on temp tables
+  (hybrid 0.9 → 0.23 s). Random probes against sqlite3 keep finding real
+  gaps outside the public tests (temp-column affinity, UNION order):
+  write a probe for every area touched. Waste: little; one false start
+  measuring hybrid with a binary that could not find the models.
+- Recurring: none failing. Design gap found: temp tables had no SQLite
+  column affinity; now carried by RowSink.aff (compounds still none).
+- Design vs later stages: keyword search now scans candidates per query;
+  `ORDER BY rank LIMIT k` still scores every candidate (fine at 20k docs,
+  the full bench has 200k). Branches in files are the largest open SPEC
+  item (stage 10); vector search is still a flat scan (no IVF/HNSW).
+- perf/results.csv: no drift on the 2.10 GHz machine; vec_* within noise.
+- Most informative idea next: IVF in the exploration session (16:51), and
+  a contiguous vector block per column.
 - Plan for the next 10 iterations:
-  1. Branches in files (STORAGE.md plan); kill -9 and reopen on a branch.
-  2. FTS5 tables (unicode61), MATCH, bm25/rank, highlight; then trigram.
-  3. Hybrid plan: CTE LIMIT queries as indexed searches.
-  4. Contiguous vector block per column, measured on all vec_* benches.
-  5. Exploration session: vector_index ivf (then hnsw), int8 BERT.
+  1. Branches in files (STORAGE.md plan), started at the start of a run.
+  2. Keyword top-k: block-max / WAND over postings for ORDER BY rank LIMIT.
+  3. Hybrid: check the full-size hybrid bench (200k docs) for hot spots.
+  4. Exploration session: vector_index ivf (then hnsw), int8 BERT.
+  5. More sqlite3 probes: window functions, GROUP BY over subqueries.

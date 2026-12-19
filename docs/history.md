@@ -295,3 +295,30 @@ Older reflections from PROGRESS.md, newest first.
   3. Stage 9: minidb_schema, --describe (models, generated columns).
   4. Stage 8: window functions row_number/rank/dense_rank.
   5. Stage 8: FTS5 (unicode61, trigram), MATCH, bm25, highlight.
+
+## Reflection 8 (moved from PROGRESS.md 2026-12-19)
+2026-12-19 01:10 UTC, reflection 8 (13 commits after reflection 7).
+- Deep checks: full checking run 2432/2432 (this run, after branches);
+  fuzzer 600 s with branch statements and unittests/sql in the corpus:
+  16188 runs × 40 statements, 0 crashes, sanitizer reports or timeouts.
+- Biggest gains: stage 10 started (in-memory branches, rows shared),
+  stage 9 polish (hint on every error, FORM typo, DROP INDEX names), and
+  UPDATE/DELETE through access paths (2.8 → 0.44 s). Waste: a speed step
+  chased a quick vec_exact gap (0.029 → 0.035 s) that was code placement:
+  callgrind showed equal instructions. For timings under ~50 ms, compare
+  callgrind instruction counts first, then decide whether to profile.
+- Recurring: nothing failing. Quick vec_exact (5 queries) is dominated by
+  a first-query warm-up after bulk inserts (7–9 ms vs 4.5 ms later).
+- Design vs later stages: loading every table at open will not scale to
+  100 file branches → per-branch lazy loading, deferred page frees while
+  branches share pages (plan in docs/STORAGE.md). FTS5 is still missing,
+  so keyword/hybrid benchmarks score nothing; it is the largest gap.
+- perf/results.csv: runs alternate between 2.10 and 2.30 GHz machines.
+- Most informative idea next: contiguous aligned vector block per column
+  (warm-up, SIMD, mmap) and IVF in the exploration session (from 16:51).
+- Plan for the next 10 iterations:
+  1. Branches in files (STORAGE.md plan); kill -9 and reopen on a branch.
+  2. FTS5 tables (unicode61), MATCH, bm25/rank, highlight; then trigram.
+  3. Hybrid plan: CTE LIMIT queries as indexed searches.
+  4. Contiguous vector block per column, measured on all vec_* benches.
+  5. Exploration session: vector_index ivf (then hnsw), int8 BERT.

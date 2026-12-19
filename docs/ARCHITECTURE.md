@@ -1,6 +1,4 @@
-# minidb architecture
-
-C17, libc/POSIX only, one `.c`/`.h` pair per module in `src/`.
+# minidb architecture (C17, libc/POSIX only, one `.c`/`.h` pair per module in `src/`)
 
 ## Pipeline
 
@@ -32,7 +30,7 @@ when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 | `constraint` | DEFAULT/NOT NULL/CHECK/PRIMARY KEY/UNIQUE, INTEGER PRIMARY KEY = rowid (`Table.ipk`); constraint texts stored in the Table and re-parsed once per statement (`Cons`); `cons_check` checks all new rows of INSERT/UPDATE/ADD COLUMN before anything is stored (OR IGNORE/REPLACE); 16+ new rows → statement-scope key hash instead of a scan per row; keys tried in SQLite's order (rowid, newest key first) |
 | `index` | CREATE [UNIQUE] INDEX / DROP INDEX: unique index = enforced key in `Table.keys`, plain index in `Table.indexes` |
 | `colindex` | column indexes: row positions sorted by an index's columns then rowid, cached in the Table, rebuilt when wanted twice at one `Table.version`; rowid-order check cached the same way |
-| `access` | join levels: rowid / column-index lookup keyed by an ON (or WHERE, not LEFT) term over earlier levels; level 0 by constant WHERE terms incl. rowid ranges |
+| `access` | join levels: rowid / column-index lookup keyed by an ON (or WHERE, not LEFT) term over earlier levels; level 0 by constant WHERE terms incl. rowid ranges; temp tables (`Table.auto_index`: CTE / FROM-subquery results) get automatic plain indexes when the comparison converts none of their values |
 | `alter`, `alter_col` | ALTER TABLE ADD COLUMN / RENAME TO; RENAME COLUMN / DROP COLUMN (CHECK texts rewritten via the lexer) |
 | `branch` | CREATE/USE/DROP BRANCH, `minidb_branches`, `--branch`: main is branch 0; the current branch's tables/vector indexes are `Db.catalog`/`Db.vindexes`, other branches keep theirs in a `Branch`; a new branch = `table_clone` per table (rows shared, `Row.refs`). In memory only: a file refuses CREATE BRANCH until the branch tree is stored (docs/STORAGE.md) |
 | `txn` | BEGIN/COMMIT/ROLLBACK in memory: catalog snapshot at BEGIN, a table is copied (rows shared, `Row.refs`) before its first change in the transaction (`table_for_write`); vector indexes copied at BEGIN |
@@ -64,14 +62,14 @@ when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 
 Each area: one small interface, a method registry (methods.c),
 `MINIDB_<AREA>` selection, listed by `minidb_methods`. `vector_index`:
-`flat`. `distance`: `DistanceMethod` (distance.h; cosine in f32 blocks
-summed in f64 by default, f64 loops kept). `embed`: `bert_f32` / `_1thread`
-/ `_erff` (bert.c). `text_index`: `postings` (fts_index.c: term → rows,
-narrows `t MATCH const` scans; default) / `scan` (fts_match.c). Planned: `vector_store`, `executor`, `storage`.
+`flat`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64
+by default, f64 loops kept). `embed`: `bert_f32` / `_1thread` / `_erff`
+(bert.c). `text_index`: `postings` (fts_index.c: term → rows, narrows `t
+MATCH const` scans; default) / `scan`. Planned: `vector_store`, `storage`.
 
 ## Plans that shape the design now
 
-- **Vectors (planned)**: one aligned f32 block per (table, column); a direct top-k scan.
+- **Vectors (planned)**: one aligned f32 block per (table, column); top-k scan.
 - **Storage**: `docs/STORAGE.md` (4 KB COW pages, two checksummed meta
   pages, B+trees by rowid, all loaded at open). Commit diffs a dirty table
   against its committed Row pointers; column indexes are rebuilt, not stored.
@@ -88,7 +86,9 @@ narrows `t MATCH const` scans; default) / `scan` (fts_match.c). Planned: `vector
   temp tables). Subqueries run via `EvalCtx.subquery`; outer columns bind
   with `Expr.depth` and read `ctx->parent` rows; uncorrelated results are
   cached per statement. CTEs and FROM subqueries are materialized into
-  temp tables (`db->temps`, freed at statement end).
+  temp tables (`db->temps`, freed at statement end); `RowSink.aff` gives
+  their columns SQLite's expression affinity (`Column.no_aff` = none);
+  compounds (not ALL) sort their distinct rows by all columns.
 - Statements run as soon as read (`read(2)`). Errors carry a byte offset
   (the reader maps it to line/column) and always a hint (generic per code
   if none). Column names: alias, else column name, else source text.
