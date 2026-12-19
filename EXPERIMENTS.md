@@ -45,6 +45,13 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- Far queries (hybrid's embedded texts over the synthetic vectors) read
+  all int8 codes: the 4-bit pass keeps 17-60% because its error bound
+  (|q||e|, e ~ 0.1) is wide next to the spread of distances. Coding each
+  row as residual from its ivf centroid (x = c + r, r coded in 4 bits)
+  would shrink e with |r|: the 4-bit pass might then cut far queries too
+  (bandwidth is the limit: 192 vs 384 bytes per row). Needs the copy in
+  list order; an exploration item (vector_scan or vector_index).
 - Query embedding (~1 ms) streams the 22 MB of bf16 weights at ~20 GB/s
   on both cores: int8 weights (per output row scale) with bf16
   activations would halve the bytes; AMX has no int8 × bf16 product, so
