@@ -68,7 +68,7 @@ AmxMat *amx_pack(const float *W, int out, int in) {
     m->in = in;
     m->ob = (out + 15) / 16;
     m->kb = (in + 31) / 32;
-    m->tiles = xaligned((size_t)m->ob * (size_t)m->kb * TILE * sizeof(uint16_t), 1);
+    m->tiles = xaligned((size_t)m->ob * (size_t)m->kb * TILE * sizeof(uint16_t), 0); /* pack_tiles fills it */
 #ifdef HAVE_AMX
     pack_tiles(m, W);
 #endif
@@ -338,22 +338,52 @@ AMX_FN static __m512i pair32(const float *x, int n) {
     return (__m512i)_mm512_cvtne2ps_pbh(hi, lo);
 }
 
-AMX_FN static void pack_rows(AmxMat *m, const float *W) {
-    const __m512i idx = _mm512_mullo_epi32(_mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0),
-                                           _mm512_set1_epi32(16));
-    for (int n = 0; n < m->out; n++) {
-        const float *w = W + (size_t)n * (size_t)m->in;
-        uint16_t *col = m->tiles + (size_t)(n / 16) * (size_t)m->kb * TILE + (size_t)(n % 16) * 2;
-        for (int c = 0; c < m->kb; c++) {
-            _mm512_i32scatter_epi32((void *)(col + (size_t)c * TILE), idx, pair32(w + 32 * c, m->in - 32 * c), 4);
+/* r[k] becomes the k-th column of the 16 × 16 matrix of 32-bit units
+ * whose rows were r[0..15] (unpacks, then 128-bit lane shuffles). */
+AMX_FN static void transpose16(__m512i r[16]) {
+    __m512i t[16];
+    for (int i = 0; i < 16; i += 2) {
+        t[i] = _mm512_unpacklo_epi32(r[i], r[i + 1]);
+        t[i + 1] = _mm512_unpackhi_epi32(r[i], r[i + 1]);
+    }
+    for (int i = 0; i < 16; i += 4) {
+        r[i] = _mm512_unpacklo_epi64(t[i], t[i + 2]);
+        r[i + 1] = _mm512_unpackhi_epi64(t[i], t[i + 2]);
+        r[i + 2] = _mm512_unpacklo_epi64(t[i + 1], t[i + 3]);
+        r[i + 3] = _mm512_unpackhi_epi64(t[i + 1], t[i + 3]);
+    }
+    for (int i = 0; i < 16; i += 8) {
+        for (int k = 0; k < 4; k++) {
+            t[i + k] = _mm512_shuffle_i32x4(r[i + k], r[i + k + 4], 0x88);
+            t[i + k + 4] = _mm512_shuffle_i32x4(r[i + k], r[i + k + 4], 0xDD);
         }
+    }
+    for (int k = 0; k < 8; k++) {
+        r[k] = _mm512_shuffle_i32x4(t[k], t[k + 8], 0x88);
+        r[k + 8] = _mm512_shuffle_i32x4(t[k], t[k + 8], 0xDD);
     }
 }
 
 /* Row n of W, 32 inputs at a time, goes to column n of its tiles: input
- * pair r to tile row r (16 units of 32 bits, 64 bytes apart). */
-static void pack_tiles(AmxMat *m, const float *W) {
-    pack_rows(m, W);
+ * pair r to tile row r (16 units of 32 bits, 64 bytes apart). 16 rows'
+ * pairs are transposed in registers and every tile byte is written
+ * (rows past out and inputs past in as zeros), so the buffer needs no
+ * clearing. (Scattering each row's pairs was 3× slower: ~6 ms per
+ * thread for minilm, most of the first embed().) */
+AMX_FN static void pack_tiles(AmxMat *m, const float *W) {
+    for (int ob = 0; ob < m->ob; ob++) {
+        uint16_t *dst = m->tiles + (size_t)ob * (size_t)m->kb * TILE;
+        for (int c = 0; c < m->kb; c++) {
+            __m512i r[16];
+            for (int j = 0; j < 16; j++) {
+                int n = 16 * ob + j;
+                r[j] = n < m->out ? pair32(W + (size_t)n * (size_t)m->in + 32 * (size_t)c, m->in - 32 * c)
+                                  : _mm512_setzero_si512();
+            }
+            transpose16(r);
+            for (int k = 0; k < 16; k++) _mm512_store_si512((void *)(dst + (size_t)c * TILE + 32 * (size_t)k), r[k]);
+        }
+    }
 }
 
 AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {

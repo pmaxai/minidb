@@ -7,6 +7,7 @@
 
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,7 +24,10 @@
 struct LoadedModel {
     const ModelInfo *info;
     Tokenizer *tok;
-    float *emb;          /* static: rows × dims */
+    const float *emb;    /* static: rows × dims, in st's mapping or emb_owned */
+    float *emb_owned;
+    SafeTensors st;      /* static: open while emb points into it */
+    bool st_open;
     size_t rows;
     bool normalize;
     size_t cut_chars;    /* static: text cut to this many characters first */
@@ -104,19 +108,34 @@ static bool load_static(LoadedModel *m, DbError *err, uint32_t off) {
     const ModelInfo *info = m->info;
     char path[PATH_MAX], msg[256];
     int pn = snprintf(path, sizeof path, "%s/model.safetensors", info->dir);
-    SafeTensors st;
-    if (pn < 0 || (size_t)pn >= sizeof path || !st_open(&st, path, msg, sizeof msg)) {
+    if (pn < 0 || (size_t)pn >= sizeof path || !st_open(&m->st, path, msg, sizeof msg)) {
         return db_error(err, "internal_error", off, "cannot load model %s: %s", info->name, msg);
     }
-    const StTensor *t = st_find(&st, "embeddings");
-    if (!t && st.n == 1) t = &st.t[0];
+    m->st_open = true;
+    const StTensor *t = st_find(&m->st, "embeddings");
+    if (!t && m->st.n == 1) t = &m->st.t[0];
     bool ok = t && t->ndim == 2 && t->shape[1] == info->dims;
     if (ok) {
         m->rows = (size_t)t->shape[0];
-        m->emb = xmalloc((size_t)t->count * sizeof(float));
-        ok = st_to_f32(t, m->emb);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* f32 rows are read in place (copying all 30 MB of potion made
+         * the first embed() 15 ms; mapping its pages up front ~1 ms) */
+        if (t->dtype == ST_F32 && (uintptr_t)t->data % _Alignof(float) == 0) {
+            m->emb = (const float *)(const void *)t->data;
+            st_prefault(&m->st, t); /* else the first texts pay page faults */
+        } else
+#endif
+        {
+            m->emb_owned = xmalloc((size_t)t->count * sizeof(float));
+            ok = st_to_f32(t, m->emb_owned);
+            m->emb = m->emb_owned;
+        }
     }
-    st_close(&st);
+    if (!m->emb_owned && !ok) m->emb = NULL;
+    if (m->emb_owned || !ok) {
+        st_close(&m->st);
+        m->st_open = false;
+    }
     if (!ok) return db_error(err, "internal_error", off, "model %s: unsupported embeddings tensor", info->name);
     size_t n;
     int cn = snprintf(path, sizeof path, "%s/config.json", info->dir);
@@ -127,10 +146,31 @@ static bool load_static(LoadedModel *m, DbError *err, uint32_t off) {
     m->normalize = json_bool(config, "normalize", true);
     arena_free(&a);
     free(text);
-    /* model2vec cuts the text to max_length × median token length
-     * characters before tokenizing */
-    m->cut_chars = (size_t)info->max_tokens * tokenizer_median_chars(m->tok);
     return true;
+}
+
+static void model_free(LoadedModel *m) {
+    if (!m) return;
+    tokenizer_free(m->tok);
+    free(m->emb_owned);
+    if (m->st_open) st_close(&m->st);
+    bert_free(m->bert);
+    free(m);
+}
+
+/* The tokenizer (JSON parsing, CPU) loads on its own thread while the
+ * weights load (memory-bound packing for transformers): the first
+ * embed() of minilm 13.6 -> ~10 ms. */
+typedef struct TokLoad {
+    const char *dir;
+    Tokenizer *tok;
+    char msg[256];
+} TokLoad;
+
+static void *tok_load_main(void *arg) {
+    TokLoad *j = arg;
+    j->tok = tokenizer_load(j->dir, j->msg, sizeof j->msg);
+    return NULL;
 }
 
 LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
@@ -138,21 +178,28 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     if (loaded[idx]) return loaded[idx];
     LoadedModel *m = xcalloc(1, sizeof *m);
     m->info = info;
-    char msg[256];
-    m->tok = tokenizer_load(info->dir, msg, sizeof msg);
-    if (!m->tok) {
-        db_error(err, "internal_error", off, "cannot load model %s: %s", info->name, msg);
-        free(m);
-        return NULL;
-    }
+    TokLoad tl = {.dir = info->dir};
+    pthread_t th;
+    bool threaded = pthread_create(&th, NULL, tok_load_main, &tl) == 0;
+    if (!threaded) tok_load_main(&tl);
     bool is_static = strcmp(info->kind, "static") == 0;
-    if (!(is_static ? load_static(m, err, off) : load_transformer(m, err, off))) {
-        tokenizer_free(m->tok);
-        free(m->emb);
-        bert_free(m->bert);
-        free(m);
+    DbError merr = {0};
+    bool ok = is_static ? load_static(m, &merr, off) : load_transformer(m, &merr, off);
+    if (threaded) pthread_join(th, NULL);
+    m->tok = tl.tok;
+    if (!m->tok) {
+        db_error(err, "internal_error", off, "cannot load model %s: %s", info->name, tl.msg);
+        model_free(m);
         return NULL;
     }
+    if (!ok) {
+        if (!err->set) *err = merr;
+        model_free(m);
+        return NULL;
+    }
+    /* model2vec cuts the text to max_length × median token length
+     * characters before tokenizing */
+    if (is_static) m->cut_chars = (size_t)info->max_tokens * tokenizer_median_chars(m->tok);
     loaded[idx] = m;
     return m;
 }
@@ -341,10 +388,7 @@ void embed_shutdown(void) {
         LoadedModel *m = loaded[i];
         if (!m) continue;
         if (m->pre.slots) prefetch_clear(m);
-        tokenizer_free(m->tok);
-        free(m->emb);
-        bert_free(m->bert);
-        free(m);
+        model_free(m);
     }
     free(loaded);
     loaded = NULL;

@@ -114,6 +114,19 @@ bool st_open(SafeTensors *st, const char *path, char *err, size_t errlen) {
     return ok;
 }
 
+void st_prefault(const SafeTensors *st, const StTensor *t) {
+#ifdef MADV_POPULATE_READ
+    long pg = sysconf(_SC_PAGESIZE);
+    if (!st->map || pg <= 0 || !t->nbytes) return;
+    uintptr_t base = (uintptr_t)st->map, a = (uintptr_t)t->data, e = a + t->nbytes;
+    a -= (a - base) % (uintptr_t)pg;
+    madvise((void *)a, e - a, MADV_POPULATE_READ);
+#else
+    (void)st;
+    (void)t;
+#endif
+}
+
 void st_close(SafeTensors *st) {
     for (size_t i = 0; i < st->n; i++) free(st->t[i].name);
     free(st->t);
