@@ -61,6 +61,11 @@ Value value_copy(Arena *a, Value v);
  * (leading/trailing spaces allowed). Returns VT_INT or VT_REAL.
  * *whole is set to true if the entire text was a well-formed number. */
 Value text_to_number(const char *s, size_t n, bool *whole);
+/* Decimal number at the start of s[0..n) ([+-]digits[.digits][e[+-]digits],
+ * also ".5" and "5.") to the nearest double, rounded exactly as strtod
+ * rounds it (exact 128-bit fast path, strtod for the rest). Returns the
+ * characters used; 0 (and *out untouched) if there is no number. */
+size_t parse_double(const char *s, size_t n, double *out);
 /* Numeric value for arithmetic: ints and reals as is, text by prefix,
  * NULL stays NULL, blobs as text. */
 Value value_to_numeric(Value v);

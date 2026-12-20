@@ -35,6 +35,129 @@ static bool is_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 
+static const uint64_t P10[20] = {1ULL,
+                                 10ULL,
+                                 100ULL,
+                                 1000ULL,
+                                 10000ULL,
+                                 100000ULL,
+                                 1000000ULL,
+                                 10000000ULL,
+                                 100000000ULL,
+                                 1000000000ULL,
+                                 10000000000ULL,
+                                 100000000000ULL,
+                                 1000000000000ULL,
+                                 10000000000000ULL,
+                                 100000000000000ULL,
+                                 1000000000000000ULL,
+                                 10000000000000000ULL,
+                                 100000000000000000ULL,
+                                 1000000000000000000ULL,
+                                 10000000000000000000ULL};
+
+/* 2^e as a double, e in the normal range [-1022, 1023]. */
+static double pow2(int e) {
+    uint64_t bits = (uint64_t)(1023 + e) << 52;
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    return d;
+}
+
+/* q * 2^e rounded once: q's low bit already holds the sticky bit and q
+ * has at least 55 significant bits (or is exact), so the conversion to
+ * double rounds to nearest even exactly as a correctly rounded parse. */
+static double scaled(uint64_t q, int e) { return (double)q * pow2(e); }
+
+/* w * 10^e10 correctly rounded, w != 0, for the cases exact 128-bit
+ * integer arithmetic covers; false otherwise (caller uses strtod). */
+static bool decimal_fast(uint64_t w, int e10, double *out) {
+    int bw = 64 - __builtin_clzll(w);
+    if (e10 >= 0) {
+        if (e10 > 19) return false;
+        unsigned __int128 nn = (unsigned __int128)w * P10[e10];
+        uint64_t hi = (uint64_t)(nn >> 64), lo = (uint64_t)nn;
+        if (!hi) {
+            *out = (double)lo;
+            return true;
+        }
+        int sh = 64 - __builtin_clzll(hi);
+        uint64_t mask = sh == 64 ? ~0ULL : (1ULL << sh) - 1;
+        *out = scaled((uint64_t)(nn >> sh) | ((lo & mask) != 0), sh);
+        return true;
+    }
+    if (e10 < -19) return false;
+    uint64_t d = P10[-e10];
+    int bd = 64 - __builtin_clzll(d);
+    /* shift so the quotient has 56–57 bits: round bit plus sticky room */
+    int s = 56 + bd - bw;
+    if (s < 0) s = 0;
+    unsigned __int128 nn = (unsigned __int128)w << s;
+    unsigned __int128 q = nn / d;
+    uint64_t rem = (uint64_t)(nn - q * d);
+    *out = scaled((uint64_t)q | (rem != 0), -s);
+    return true;
+}
+
+size_t parse_double(const char *s, size_t n, double *out) {
+    size_t i = 0;
+    bool neg = false;
+    if (i < n && (s[i] == '+' || s[i] == '-')) neg = s[i++] == '-';
+    uint64_t w = 0;
+    int nsig = 0, e10 = 0, ndig = 0;
+    bool exact = true; /* false: a nonzero digit beyond 19 was dropped */
+    for (; i < n && (unsigned char)(s[i] - '0') < 10; i++, ndig++) {
+        if (nsig < 19) {
+            w = w * 10 + (uint64_t)(s[i] - '0');
+            nsig += w != 0;
+        } else {
+            e10++;
+            if (s[i] != '0') exact = false;
+        }
+    }
+    if (i < n && s[i] == '.') {
+        size_t j = i + 1;
+        for (; j < n && (unsigned char)(s[j] - '0') < 10; j++, ndig++) {
+            if (nsig < 19) {
+                w = w * 10 + (uint64_t)(s[j] - '0');
+                nsig += w != 0;
+                e10--;
+            } else if (s[j] != '0') {
+                exact = false;
+            }
+        }
+        if (ndig) i = j;
+    }
+    if (!ndig) return 0;
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        bool eneg = false;
+        if (j < n && (s[j] == '+' || s[j] == '-')) eneg = s[j++] == '-';
+        size_t ed = j;
+        int ex = 0;
+        for (; j < n && (unsigned char)(s[j] - '0') < 10; j++) {
+            if (ex < 100000) ex = ex * 10 + (s[j] - '0');
+        }
+        if (j > ed) {
+            i = j;
+            e10 += eneg ? -ex : ex;
+        }
+    }
+    double r;
+    if (w == 0) {
+        r = 0.0;
+    } else if (!exact || !decimal_fast(w, e10, &r)) {
+        char buf[64];
+        char *tmp = i < sizeof buf ? buf : xmalloc(i + 1);
+        memcpy(tmp, s, i);
+        tmp[i] = 0;
+        r = fabs(strtod(tmp, NULL));
+        if (tmp != buf) free(tmp);
+    }
+    *out = neg ? -r : r;
+    return i;
+}
+
 Value text_to_number(const char *s, size_t n, bool *whole) {
     size_t i = 0;
     while (i < n && is_space(s[i])) i++;
@@ -49,7 +172,7 @@ Value text_to_number(const char *s, size_t n, bool *whole) {
     bool overflow = false;
     while (i < n && s[i] >= '0' && s[i] <= '9') {
         unsigned d = (unsigned)(s[i] - '0');
-        if (acc > (UINT64_MAX - d) / 10) overflow = true;
+        if (acc >= UINT64_MAX / 10 && (acc > UINT64_MAX / 10 || d > UINT64_MAX % 10)) overflow = true;
         else acc = acc * 10 + d;
         i++;
     }
@@ -85,14 +208,8 @@ Value text_to_number(const char *s, size_t n, bool *whole) {
             return v_int(acc == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)acc);
         }
     }
-    char buf[64];
-    char *tmp = buf;
-    size_t len = end - start;
-    if (len >= sizeof buf) tmp = xmalloc(len + 1);
-    memcpy(tmp, s + start, len);
-    tmp[len] = 0;
-    double r = strtod(tmp, NULL);
-    if (tmp != buf) free(tmp);
+    double r = 0;
+    parse_double(s + start, end - start, &r);
     return v_real(r);
 }
 

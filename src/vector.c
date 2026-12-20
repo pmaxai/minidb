@@ -11,6 +11,10 @@ static size_t skip_ws(const char *s, size_t n, size_t i) {
     return i;
 }
 
+static bool is_num_char(char c) {
+    return (unsigned char)(c - '0') < 10 || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E';
+}
+
 bool vector_from_json(Arena *a, const char *s, size_t n, Value *out, DbError *err, uint32_t off) {
     size_t i = skip_ws(s, n, 0);
     if (i >= n || s[i] != '[') goto bad;
@@ -22,18 +26,11 @@ bool vector_from_json(Arena *a, const char *s, size_t n, Value *out, DbError *er
     } else {
         for (;;) {
             i = skip_ws(s, n, i);
-            char buf[64];
             size_t j = i;
-            while (j < n && j - i < sizeof buf - 1 && strchr("+-0123456789.eE", s[j]) && s[j]) j++;
-            if (j == i) {
-                vec_free(&vals);
-                goto bad;
-            }
-            memcpy(buf, s + i, j - i);
-            buf[j - i] = 0;
-            char *end;
-            double d = strtod(buf, &end);
-            if (*end || !isfinite(d)) {
+            while (j < n && j - i < 63 && is_num_char(s[j])) j++;
+            double d = 0;
+            /* the whole run of number characters must be one number */
+            if (j == i || parse_double(s + i, j - i, &d) != j - i || !isfinite(d)) {
                 vec_free(&vals);
                 goto bad;
             }
