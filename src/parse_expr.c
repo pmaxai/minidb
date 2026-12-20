@@ -243,7 +243,57 @@ static OrderTerm *parse_order_by(Parser *p, int *n) {
     return out;
 }
 
-/* OVER ([PARTITION BY e, …] [ORDER BY e [ASC|DESC] [NULLS FIRST|LAST], …]) */
+/* UNBOUNDED PRECEDING|FOLLOWING, CURRENT ROW, expr PRECEDING|FOLLOWING */
+static void parse_bound(Parser *p, int *kind, Expr **n) {
+    if (accept_kw(p, "UNBOUNDED")) {
+        if (accept_kw(p, "PRECEDING")) *kind = FB_UNBOUNDED_PRECEDING;
+        else if (accept_kw(p, "FOLLOWING")) *kind = FB_UNBOUNDED_FOLLOWING;
+        else syntax_error(p, "PRECEDING or FOLLOWING");
+        return;
+    }
+    if (accept_kw(p, "CURRENT")) {
+        *kind = FB_CURRENT;
+        if (!accept_kw(p, "ROW")) syntax_error(p, "ROW");
+        return;
+    }
+    *n = parse_expr(p, 0);
+    if (!*n) return;
+    if (accept_kw(p, "PRECEDING")) *kind = FB_PRECEDING;
+    else if (accept_kw(p, "FOLLOWING")) *kind = FB_FOLLOWING;
+    else syntax_error(p, "PRECEDING or FOLLOWING");
+}
+
+/* [ROWS|RANGE|GROUPS {BETWEEN bound AND bound | bound} [EXCLUDE …]] */
+static void parse_frame(Parser *p, WindowSpec *w) {
+    w->frame_off = p->tok.off;
+    if (accept_kw(p, "ROWS")) w->frame = FR_ROWS;
+    else if (accept_kw(p, "RANGE")) w->frame = FR_RANGE;
+    else if (accept_kw(p, "GROUPS")) w->frame = FR_GROUPS;
+    else return;
+    w->fend = FB_CURRENT;
+    if (accept_kw(p, "BETWEEN")) {
+        parse_bound(p, &w->fstart, &w->fstart_n);
+        if (!failed(p) && !accept_kw(p, "AND")) syntax_error(p, "AND");
+        if (!failed(p)) parse_bound(p, &w->fend, &w->fend_n);
+    } else {
+        parse_bound(p, &w->fstart, &w->fstart_n);
+    }
+    if (failed(p) || !accept_kw(p, "EXCLUDE")) return;
+    if (accept_kw(p, "NO")) {
+        if (!accept_kw(p, "OTHERS")) syntax_error(p, "OTHERS");
+    } else if (accept_kw(p, "CURRENT")) {
+        w->exclude = FX_CURRENT_ROW;
+        if (!accept_kw(p, "ROW")) syntax_error(p, "ROW");
+    } else if (accept_kw(p, "GROUP")) {
+        w->exclude = FX_GROUP;
+    } else if (accept_kw(p, "TIES")) {
+        w->exclude = FX_TIES;
+    } else {
+        syntax_error(p, "NO OTHERS, CURRENT ROW, GROUP or TIES");
+    }
+}
+
+/* OVER ([PARTITION BY e, …] [ORDER BY e [ASC|DESC] [NULLS FIRST|LAST], …] [frame]) */
 WindowSpec *parse_window_spec(Parser *p) {
     if (!expect_op(p, "(")) return NULL;
     WindowSpec *w = arena_alloc(p->a, sizeof *w);
@@ -258,6 +308,7 @@ WindowSpec *parse_window_spec(Parser *p) {
         }
     }
     if (!failed(p) && accept_kw(p, "ORDER")) w->order = parse_order_by(p, &w->norder);
+    if (!failed(p)) parse_frame(p, w);
     if (!failed(p)) expect_op(p, ")");
     w->npart = (int)part.len;
     w->part = arena_alloc(p->a, sizeof(Expr *) * (part.len + 1));

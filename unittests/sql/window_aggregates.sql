@@ -1,0 +1,22 @@
+-- Aggregate window functions: SQLite's default frame (the partition up to
+-- the row's last peer, or all of it without ORDER BY), ROWS / RANGE /
+-- GROUPS frames with offsets, EXCLUDE, over groups, first_value /
+-- last_value / nth_value with explicit frames, and the errors.
+CREATE TABLE a (id INTEGER PRIMARY KEY, g INT, v INT);
+INSERT INTO a VALUES (1, 1, 10), (2, 1, 20), (3, 2, 5), (4, 2, 7), (5, 3, NULL), (6, 1, 20), (7, 2, NULL);
+SELECT id, sum(v) OVER (PARTITION BY g) FROM a ORDER BY id;
+SELECT id, sum(v) OVER (ORDER BY v), count(*) OVER (ORDER BY v), avg(v) OVER (ORDER BY v) FROM a ORDER BY id;
+SELECT id, sum(v) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM a ORDER BY id;
+SELECT id, max(v) OVER (ORDER BY v RANGE BETWEEN 5 PRECEDING AND CURRENT ROW) FROM a ORDER BY id;
+SELECT id, count(*) OVER (ORDER BY g GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM a ORDER BY id;
+SELECT id, group_concat(v, '-') OVER (ORDER BY id ROWS UNBOUNDED PRECEDING EXCLUDE CURRENT ROW) FROM a ORDER BY id;
+SELECT id, sum(v) OVER (ORDER BY g RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING EXCLUDE TIES) FROM a ORDER BY id;
+SELECT g, sum(v), sum(sum(v)) OVER (ORDER BY g) FROM a GROUP BY g ORDER BY g;
+SELECT id, total(v) OVER w, min(v) OVER w FROM a WINDOW w AS (PARTITION BY g ORDER BY id) ORDER BY id;
+SELECT sum(DISTINCT v) OVER () FROM a;
+SELECT sum(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND CURRENT ROW) FROM a;
+SELECT sum(v) OVER (ORDER BY id, g RANGE 1 PRECEDING) FROM a;
+SELECT sum(v) OVER (ORDER BY id ROWS -1 PRECEDING) FROM a;
+SELECT id, first_value(v) OVER w, last_value(v) OVER w, nth_value(v, 2) OVER w FROM a WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id;
+SELECT id, last_value(v) OVER (PARTITION BY g ORDER BY id RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM a ORDER BY id;
+SELECT id, first_value(id) OVER (ORDER BY g GROUPS CURRENT ROW EXCLUDE CURRENT ROW) FROM a ORDER BY id;

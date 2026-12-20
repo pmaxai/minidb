@@ -603,15 +603,16 @@ static int win_cmp(const void *x, const void *y, void *arg) {
 }
 
 enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
-       WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE };
+       WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
 
-static int window_kind(const char *name) {
+static int window_kind(const Expr *call) {
     static const char *const names[] = {"row_number", "rank",  "dense_rank",  "percent_rank", "cume_dist", "ntile",
                                         "lag",        "lead",  "first_value", "last_value",   "nth_value"};
+    const char *name = call->name;
     for (int i = 0; i < 11; i++) {
         if (ascii_casecmp_n(name, strlen(name), names[i], strlen(names[i])) == 0) return i;
     }
-    return WK_ROW_NUMBER;
+    return aggregate_kind(call) != AGG_NONE ? WK_AGG : WK_ROW_NUMBER;
 }
 
 /* One input row of the window step: a scan row, or a group (agg set). */
@@ -678,6 +679,219 @@ static bool win_value(EvalCtx *ctx, const Expr *call, int kind, const WinRow *ro
     return eval_expr(ctx, call->args[0], out);
 }
 
+/* A frame offset (n PRECEDING / FOLLOWING): a non-negative integer (ROWS,
+ * GROUPS) or number (RANGE), as SQLite checks it. */
+static bool frame_offset(EvalCtx *ctx, const WindowSpec *win, const Expr *n, bool start, double *out) {
+    Value v;
+    if (!eval_expr(ctx, n, &v)) return false;
+    v = value_to_numeric(v);
+    bool range = win->frame == FR_RANGE;
+    bool good = (v.type == VT_INT && v.u.i >= 0) ||
+                (range && v.type == VT_REAL && v.u.r >= 0) ||
+                (!range && v.type == VT_REAL && v.u.r >= 0 && v.u.r == (double)(int64_t)v.u.r);
+    if (!good) {
+        db_error(ctx->err, "syntax_error", n->off, "frame %s offset must be a non-negative %s", start ? "starting" : "ending",
+                 range ? "number" : "integer");
+        db_error_hint(ctx->err, "e.g. ROWS BETWEEN 2 PRECEDING AND CURRENT ROW");
+        return false;
+    }
+    *out = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    return true;
+}
+
+/* Value of a RANGE bound: the first (lo) or one past the last row of the
+ * partition idx[ps..pe) whose key is within off of row j's (the single
+ * ORDER BY term; NULL keys only reach each other). */
+static size_t range_edge(const Value *const *keys, const size_t *idx, size_t ps, size_t pe, size_t j, int col,
+                         const OrderTerm *ot, double off, bool lo, bool preceding) {
+    bool desc = ot->desc;
+    bool nulls_first = ot->nulls ? ot->nulls == 1 : !desc;
+    Value kj = keys[idx[j]][col];
+    double c = kj.type == VT_INT ? (double)kj.u.i : kj.u.r;
+    /* the bound's value: earlier rows (PRECEDING) are smaller ascending */
+    double bound = (preceding != desc) ? c - off : c + off;
+    for (size_t x = ps; x < pe; x++) {
+        Value v = keys[idx[x]][col];
+        bool num = v.type == VT_INT || v.type == VT_REAL;
+        if (kj.type == VT_NULL) { /* NULL: its peers */
+            bool in = v.type == VT_NULL;
+            if (lo && in) return x;
+            if (!lo && !in && x > j) return x;
+            continue;
+        }
+        double d = !num ? 0 : v.type == VT_INT ? (double)v.u.i : v.u.r;
+        /* position of v relative to bound in the window's order */
+        int after = num ? (desc ? (d < bound) - (d > bound) : (d > bound) - (d < bound))
+                    : v.type == VT_NULL ? (nulls_first ? -1 : 1)
+                                        : (desc ? -1 : 1); /* (text and blobs sort after numbers) */
+        if (lo && after >= 0) return x;
+        if (!lo && after > 0) return x;
+    }
+    return pe;
+}
+
+/* The frames of the partition idx[ps..pe) (sorted by the window's keys):
+ * row ps + i's frame is [fs[i], fe[i]), its peers [gs[i], ge[i]).
+ * SQLite's default without a frame clause: the partition up to the row's
+ * last peer (all of it without ORDER BY). False on a bad offset. */
+typedef struct Frames {
+    size_t *fs, *fe, *gs, *ge;
+    bool grows; /* every frame starts at ps and the ends do not go back */
+} Frames;
+
+static bool frame_bounds(EvalCtx *ctx, const WindowSpec *win, const size_t *idx, const Value *const *keys, size_t ps,
+                         size_t pe, Frames *f) {
+    Arena *a = ctx->arena;
+    size_t n = pe - ps;
+    SortSpec peers = {win->order, win->norder};
+    f->fs = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    f->fe = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    f->gs = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    f->ge = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    size_t *gfirst = arena_alloc_raw(a, sizeof(size_t) * (n + 2)), *gi = arena_alloc_raw(a, sizeof(size_t) * (n + 1));
+    size_t ng = 0;
+    for (size_t j = ps; j < pe;) {
+        size_t e = j + 1;
+        while (e < pe && compare_keys(&peers, keys[idx[e]] + win->npart, keys[idx[j]] + win->npart) == 0) e++;
+        gfirst[ng] = j;
+        for (size_t x = j; x < e; x++) f->gs[x - ps] = j, f->ge[x - ps] = e, gi[x - ps] = ng;
+        ng++;
+        j = e;
+    }
+    gfirst[ng] = pe;
+    double so = 0, eo = 0;
+    if ((win->fstart == FB_PRECEDING || win->fstart == FB_FOLLOWING) && !frame_offset(ctx, win, win->fstart_n, true, &so)) {
+        return false;
+    }
+    if ((win->fend == FB_PRECEDING || win->fend == FB_FOLLOWING) && !frame_offset(ctx, win, win->fend_n, false, &eo)) {
+        return false;
+    }
+    int fstart = win->frame ? win->fstart : FB_UNBOUNDED_PRECEDING, fend = win->frame ? win->fend : FB_CURRENT;
+    int frame = win->frame ? win->frame : FR_RANGE;
+    f->grows = fstart == FB_UNBOUNDED_PRECEDING;
+    const OrderTerm *ot = win->norder ? &win->order[0] : NULL;
+    for (size_t j = ps; j < pe; j++) {
+        size_t i = j - ps, fs = ps, fe = pe;
+        int64_t g = (int64_t)gi[i];
+        switch (fstart) { /* first row of the frame */
+        case FB_UNBOUNDED_PRECEDING: fs = ps; break;
+        case FB_CURRENT: fs = frame == FR_ROWS ? j : f->gs[i]; break;
+        case FB_PRECEDING:
+            if (frame == FR_ROWS) fs = (double)(j - ps) >= so ? j - (size_t)so : ps;
+            else if (frame == FR_GROUPS) fs = (double)g >= so ? gfirst[g - (int64_t)so] : ps;
+            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, true);
+            break;
+        default: /* FOLLOWING */
+            if (frame == FR_ROWS) fs = (double)(pe - j) > so ? j + (size_t)so : pe;
+            else if (frame == FR_GROUPS) fs = (double)(ng - (size_t)g) > so ? gfirst[g + (int64_t)so] : pe;
+            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, false);
+            break;
+        }
+        switch (fend) { /* one past the last row */
+        case FB_UNBOUNDED_FOLLOWING: fe = pe; break;
+        case FB_CURRENT: fe = frame == FR_ROWS ? j + 1 : f->ge[i]; break;
+        case FB_FOLLOWING:
+            if (frame == FR_ROWS) fe = (double)(pe - j - 1) > eo ? j + 1 + (size_t)eo : pe;
+            else if (frame == FR_GROUPS) fe = (double)(ng - 1 - (size_t)g) > eo ? gfirst[g + (int64_t)eo + 1] : pe;
+            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, false);
+            break;
+        default: /* PRECEDING */
+            if (frame == FR_ROWS) fe = (double)(j - ps) >= eo ? j + 1 - (size_t)eo : ps;
+            else if (frame == FR_GROUPS) fe = (double)g >= eo ? gfirst[g - (int64_t)eo + 1] : ps;
+            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, true);
+            break;
+        }
+        f->fs[i] = fs;
+        f->fe[i] = fe;
+        if (i && fe < f->fe[i - 1]) f->grows = false;
+    }
+    return true;
+}
+
+/* Whether row x of the frame is left out for row j (EXCLUDE). */
+static bool frame_excluded(const WindowSpec *win, const Frames *f, size_t ps, size_t x, size_t j) {
+    if (!win->exclude) return false;
+    bool peer = f->gs[x - ps] == f->gs[j - ps];
+    return (win->exclude == FX_CURRENT_ROW && x == j) || (win->exclude == FX_GROUP && peer) ||
+           (win->exclude == FX_TIES && peer && x != j);
+}
+
+/* An aggregate OVER (…) for the partition idx[ps..pe): per row, the
+ * aggregate of its frame, into wvals[row * nw + w]. Frames that all start
+ * at the partition's start grow one aggregate; others are computed per
+ * row. */
+static bool win_aggregate(EvalCtx *ctx, const Expr *call, const WindowSpec *win, const WinRow *rows,
+                          const size_t *idx, const Value *const *keys, size_t ps, size_t pe, Value *wvals, size_t nw,
+                          size_t w) {
+    Arena *a = ctx->arena;
+    AggKind kind = aggregate_kind(call);
+    Frames f;
+    if (!frame_bounds(ctx, win, idx, keys, ps, pe, &f)) return false;
+    bool grows = f.grows && win->exclude == FX_NO_OTHERS && !call->nagg_order;
+    AggState *st = arena_alloc(a, sizeof(AggState));
+    size_t added = ps;
+    for (size_t j = ps; j < pe; j++) {
+        size_t i = j - ps;
+        if (!grows) {
+            memset(st, 0, sizeof *st);
+            added = f.fs[i];
+        }
+        for (; added < f.fe[i]; added++) {
+            if (!grows && frame_excluded(win, &f, ps, added, j)) continue;
+            win_set(ctx, &rows[idx[added]]);
+            if (!agg_step(st, kind, call, ctx)) return false;
+        }
+        Value v;
+        win_set(ctx, &rows[idx[j]]);
+        if (!agg_final(st, kind, call, ctx, &v)) return false;
+        if (v.type == VT_TEXT || v.type == VT_BLOB) v = value_copy(a, v); /* (the buffer grows on) */
+        wvals[idx[j] * nw + w] = v;
+    }
+    return true;
+}
+
+/* first_value / last_value / nth_value with an explicit frame: the
+ * frame's first, last or n-th row (EXCLUDE leaves rows out). */
+static bool win_framed_value(EvalCtx *ctx, const Expr *call, int kind, const WindowSpec *win, const WinRow *rows,
+                             const size_t *idx, const Value *const *keys, size_t ps, size_t pe, Value *wvals,
+                             size_t nw, size_t w) {
+    Frames f;
+    if (!frame_bounds(ctx, win, idx, keys, ps, pe, &f)) return false;
+    for (size_t j = ps; j < pe; j++) {
+        size_t i = j - ps;
+        int64_t want = 1, at = -1;
+        win_set(ctx, &rows[idx[j]]);
+        if (kind == WK_NTH_VALUE) {
+            Value nv;
+            if (!eval_expr(ctx, call->args[1], &nv)) return false;
+            nv = value_to_numeric(nv);
+            want = nv.type == VT_INT ? nv.u.i : nv.type == VT_REAL && nv.u.r == (double)(int64_t)nv.u.r ? (int64_t)nv.u.r : 0;
+            if (want <= 0) {
+                db_error(ctx->err, "syntax_error", call->off, "second argument to nth_value must be a positive integer");
+                db_error_hint(ctx->err, "nth_value(x, n) reads the n-th row of the frame; n must be 1 or more");
+                return false;
+            }
+        }
+        if (kind == WK_LAST_VALUE) {
+            for (size_t x = f.fe[i]; x-- > f.fs[i] && at < 0;) {
+                if (!frame_excluded(win, &f, ps, x, j)) at = (int64_t)x;
+            }
+        } else {
+            int64_t seen = 0;
+            for (size_t x = f.fs[i]; x < f.fe[i] && at < 0; x++) {
+                if (!frame_excluded(win, &f, ps, x, j) && ++seen == want) at = (int64_t)x;
+            }
+        }
+        Value v = v_null();
+        if (at >= 0) {
+            win_set(ctx, &rows[idx[at]]);
+            if (!eval_expr(ctx, call->args[0], &v)) return false;
+        }
+        wvals[idx[j] * nw + w] = v;
+    }
+    return true;
+}
+
 /* Computes the window values of n rows and sends the rows through the
  * collector (ORDER BY, DISTINCT, LIMIT) to sink. */
 static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, ExprList *wins,
@@ -707,7 +921,7 @@ static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCt
         WinSort ws = {keys, {terms, nk}, pos};
         if (n > 1) qsort_r(idx, n, sizeof *idx, win_cmp, &ws);
         const Expr *call = wins->items[w];
-        int kind = window_kind(call->name);
+        int kind = window_kind(call);
         SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};
         for (size_t ps = 0, pe; ok && ps < n; ps = pe) {
             /* one partition: idx[ps..pe) */
@@ -725,6 +939,14 @@ static bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCt
                     db_error_hint(ctx->err, "ntile(n) splits each partition into n groups; n must be 1 or more");
                     break;
                 }
+            }
+            if (kind == WK_AGG) {
+                if (!(ok = win_aggregate(ctx, call, win, rows, idx, keys, ps, pe, wvals, nw, w))) break;
+                continue;
+            }
+            if (win->frame && (kind == WK_FIRST_VALUE || kind == WK_LAST_VALUE || kind == WK_NTH_VALUE)) {
+                if (!(ok = win_framed_value(ctx, call, kind, win, rows, idx, keys, ps, pe, wvals, nw, w))) break;
+                continue;
             }
             for (size_t j = ps; j < pe; j++) {
                 const Value *k = keys[idx[j]] + win->npart;

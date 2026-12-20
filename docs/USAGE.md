@@ -139,11 +139,22 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   inside `OVER` and in the arguments): `row_number()`, `rank()`,
   `dense_rank()`, `percent_rank()`, `cume_dist()`, `ntile(n)`, `lag(x [,
   offset [, default]])`, `lead(…)`, `first_value(x)`, `last_value(x)`,
-  `nth_value(x, n)`. The value functions use SQLite's default frame (from
-  the partition's first row to the current row's last peer). Named
-  windows: `WINDOW w AS (…)` after `HAVING`, then `OVER w`. Not yet:
-  `OVER (w ORDER BY …)`, explicit frames (`ROWS`/`RANGE …`), aggregates
-  as window functions (`sum(x) OVER …`).
+  `nth_value(x, n)`, and the aggregates `count`, `sum`, `total`, `avg`,
+  `min`, `max`, `group_concat` (no `DISTINCT`). Frames: `ROWS`, `RANGE`
+  or `GROUPS`, `[BETWEEN] UNBOUNDED PRECEDING | n PRECEDING | CURRENT ROW
+  | n FOLLOWING | UNBOUNDED FOLLOWING [AND …]`, `EXCLUDE NO OTHERS |
+  CURRENT ROW | GROUP | TIES`; without one, SQLite's default (from the
+  partition's first row to the current row's last peer, or the whole
+  partition without `ORDER BY`). `RANGE` with an offset needs exactly one
+  `ORDER BY` term. Named windows: `WINDOW w AS (…)` after `HAVING`, then
+  `OVER w`. Not yet: `OVER (w ORDER BY …)`, `FILTER (WHERE …)`.
+
+  ```
+  SELECT d, sum(amt) OVER (ORDER BY d) AS running,
+         avg(amt) OVER (ORDER BY d ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS smooth FROM s;
+  {"ok": true, "columns": ["d", "running", "smooth"], "rows": [[1, 10, 15.0], [2, 30, 11.666666666666666], [3, 35, 21.666666666666668], [4, 75, 22.5]]}
+  ```
+  (`s` holds `(1, 10), (2, 20), (3, 5), (4, 40)`.)
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
@@ -678,5 +689,5 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-A keyword top-k that skips hopeless rows (stage 8); window frames
-and aggregates as window functions; `IN (SELECT …)` lookups.
+A keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
+lookups.

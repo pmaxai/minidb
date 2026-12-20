@@ -145,6 +145,11 @@ struct Expr {
     } fts_store;
 };
 
+/* Window frames (lang_windowfunctions.html): the kind, and each bound. */
+enum { FR_NONE = 0, FR_ROWS, FR_RANGE, FR_GROUPS };
+enum { FB_UNBOUNDED_PRECEDING = 0, FB_PRECEDING, FB_CURRENT, FB_FOLLOWING, FB_UNBOUNDED_FOLLOWING };
+enum { FX_NO_OTHERS = 0, FX_CURRENT_ROW, FX_GROUP, FX_TIES };
+
 typedef struct WindowSpec {
     Expr **part;           /* PARTITION BY */
     int npart;
@@ -152,6 +157,11 @@ typedef struct WindowSpec {
     int norder;
     const char *ref;       /* OVER name: a WINDOW clause entry, copied in at bind */
     uint32_t ref_off;
+    /* frame of aggregate window functions; FR_NONE = SQLite's default
+     * (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) */
+    int frame, fstart, fend, exclude;
+    Expr *fstart_n, *fend_n; /* n PRECEDING / FOLLOWING */
+    uint32_t frame_off;
 } WindowSpec;
 
 typedef struct ResultCol {

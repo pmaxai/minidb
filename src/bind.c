@@ -181,13 +181,21 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     for (int i = 0; i < 11; i++) {
         if (ascii_casecmp_n(e->name, strlen(e->name), names[i], strlen(names[i])) == 0) known = i;
     }
-    if (known < 0) {
+    AggKind ak = known < 0 ? aggregate_kind(e) : AGG_NONE; /* sum(x) OVER (…) and the other aggregates */
+    if (ak != AGG_NONE) {
+        if (!agg_check_args(e, ak, err)) return false;
+        if (e->distinct) {
+            db_error(err, "syntax_error", e->off, "DISTINCT is not supported for window functions");
+            db_error_hint(err, "use %s(x) OVER (…) without DISTINCT, or a subquery", e->name);
+            return false;
+        }
+    } else if (known < 0) {
         db_error(err, "no_such_function", e->off, "no such window function: %s", e->name);
         db_error_hint(err, "window functions: row_number(), rank(), dense_rank(), percent_rank(), cume_dist(), "
                            "ntile(n), lag(x[, n[, default]]), lead(…), first_value(x), last_value(x), nth_value(x, n)");
         return false;
     }
-    if (e->nargs < lo[known] || e->nargs > hi[known] || e->star_arg) {
+    if (ak == AGG_NONE && (e->nargs < lo[known] || e->nargs > hi[known] || e->star_arg)) {
         db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
         if (hi[known] == 0) {
             db_error_hint(err, "%s() takes no arguments", e->name);
@@ -223,6 +231,24 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     }
     for (int i = 0; i < e->win->norder; i++) {
         if (!bind_scoped(e->win->order[i].e, sc, err)) return false;
+    }
+    const WindowSpec *w = e->win;
+    if (w->frame) { /* SQLite's checks of the frame */
+        bool bad = w->fstart == FB_UNBOUNDED_FOLLOWING || w->fend == FB_UNBOUNDED_PRECEDING ||
+                   (w->fstart == FB_FOLLOWING && (w->fend == FB_PRECEDING || w->fend == FB_CURRENT)) ||
+                   (w->fstart == FB_CURRENT && w->fend == FB_PRECEDING);
+        if (bad) {
+            db_error(err, "syntax_error", w->frame_off, "unsupported frame specification");
+            db_error_hint(err, "a frame goes from its start to its end: e.g. ROWS BETWEEN 2 PRECEDING AND CURRENT ROW");
+            return false;
+        }
+        if (w->frame == FR_RANGE && w->norder != 1 &&
+            (w->fstart == FB_PRECEDING || w->fstart == FB_FOLLOWING || w->fend == FB_PRECEDING || w->fend == FB_FOLLOWING)) {
+            db_error(err, "syntax_error", w->frame_off, "RANGE with offset PRECEDING/FOLLOWING requires one ORDER BY expression");
+            db_error_hint(err, "use ROWS or GROUPS, or order the window by one expression");
+            return false;
+        }
+        if (!bind_expr(w->fstart_n, NULL, err) || !bind_expr(w->fend_n, NULL, err)) return false;
     }
     e->konst = false;
     return true;
