@@ -733,3 +733,17 @@ date,commit,cores,cpu,size,storage,methods,benchmark,seconds,status,detail
 2026-12-20 22:56:58,8a24fd2,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_query,0.0016,ok,middle of 3 starts
 2026-12-20 22:56:58,8a24fd2,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,open_embed,0.0193,ok,middle of 3 starts
 2026-12-20 22:56:58,8a24fd2,2,Intel(R) Xeon(R) Processor @ 2.30GHz,quick,file,,pk_lookup_prepared,0.0143,ok,5000 lookups
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_scan,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_build,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r95,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r95_f10,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r95_f1,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r95_f01,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r99,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r99_f10,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r99_f1,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_r99_f01,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_exact,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_exact_f10,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_exact_f1,,error,setup: the program stopped (exit code -9); no error output
+2026-12-21 00:17:15,7647637,2,Intel(R) Xeon(R) Processor @ 2.30GHz,full,file,,vec1m_exact_f01,,error,setup: the program stopped (exit code -9); no error output

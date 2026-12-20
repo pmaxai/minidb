@@ -626,10 +626,22 @@ static bool write_table(Pager *p, TabPlan *tp) {
         ok = bt_apply(p, t->root, cv.items, cv.len, &tp->root);
         tp->keep_old = true;
     } else {
-        /* rebuild: all rows, already in rowid order (sort_by_rowid) */
-        for (size_t k = 0; k < cn; k++) add_change(&cv, &sb, &offs, t, c[k]);
-        for (size_t k = 0; k < cv.len; k++) cv.items[k].data = (const uint8_t *)sb.buf + offs.items[k];
-        ok = bt_apply(p, 0, cv.items, cv.len, &tp->root);
+        /* rebuild: all rows, already in rowid order (sort_by_rowid),
+         * encoded and appended in chunks of ~32 MB (a whole table encoded
+         * at once took as much memory again as its rows: 1M vectors of
+         * 384 floats did not fit in 7 GB) */
+        enum { CHUNK_BYTES = 32 << 20 };
+        PageNo root = 0;
+        size_t k = 0;
+        while (k < cn && ok) {
+            cv.len = 0;
+            offs.len = 0;
+            sb_clear(&sb);
+            while (k < cn && (cv.len == 0 || sb.len < CHUNK_BYTES)) add_change(&cv, &sb, &offs, t, c[k++]);
+            for (size_t x = 0; x < cv.len; x++) cv.items[x].data = (const uint8_t *)sb.buf + offs.items[x];
+            ok = bt_apply(p, root, cv.items, cv.len, &root);
+        }
+        tp->root = root;
     }
     vec_free(&chg);
     vec_free(&delid);
