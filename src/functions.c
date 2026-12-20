@@ -82,7 +82,11 @@ static bool fn_length(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     case VT_NULL: *out = v; break;
     case VT_BLOB: *out = v_int(v.n); break;
     case VT_VECTOR: *out = v_int(v.n); break;
-    case VT_TEXT: *out = v_int((int64_t)utf8_length(v.u.s, v.n)); break;
+    case VT_TEXT: { /* characters before the first NUL, as SQLite */
+        const char *z = v.n ? memchr(v.u.s, 0, v.n) : NULL;
+        *out = v_int((int64_t)utf8_length(v.u.s, z ? (uint32_t)(z - v.u.s) : v.n));
+        break;
+    }
     default: {
         Value t = value_to_text(ctx->arena, v);
         *out = v_int(t.n);

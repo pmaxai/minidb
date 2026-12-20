@@ -1,0 +1,1 @@
+{"ok": true, "columns": ["length('aaaa' || x'00')", "length('ab' || x'00' || 'cd')", "length('é' || x'00' || 'b')", "length(x'00')", "length('')", "length(x'0000')"], "rows": [[4, 2, 1, 1, 0, 2]]}

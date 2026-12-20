@@ -1084,22 +1084,93 @@ typedef struct Group {
     Value *key;   /* the GROUP BY values */
 } Group;
 
+/* e reads no column of the query's tables (a constant for the planner). */
+static bool no_columns(const Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN || e->sub) return false;
+    if (!no_columns(e->a) || !no_columns(e->b) || !no_columns(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!no_columns(e->args[i])) return false;
+    }
+    return true;
+}
+
+/* The column (≥ 0, or -1 the rowid) of e when it is a plain column of the
+ * one table; -2 otherwise. */
+static int plain_col(const Expr *e, const Table *t) {
+    if (e->kind != EX_COLUMN || e->depth != 0) return -2;
+    return e->col < 0 || e->col == t->ipk ? -1 : e->col;
+}
+
+/* Column c is the rowid or leads an index or key of t. */
+static bool col_indexed(const Table *t, int c) {
+    if (c < 0) return true;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].cols[0] == c) return true;
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        if (t->indexes.items[i].cols[0] == c) return true;
+    }
+    return false;
+}
+
+/* WHERE's AND chain, per column (index c + 1, 0 = the rowid): bit 1 an
+ * equality or IN list, 2 a lower bound, 4 an upper bound against values
+ * that read no column. */
+static void where_bounds(const Expr *w, const Table *t, uint8_t *b) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        where_bounds(w->a, t, b);
+        where_bounds(w->b, t, b);
+        return;
+    }
+    if (w->kind == EX_IN && !w->negated && !w->sub) {
+        int c = plain_col(w->a, t);
+        bool k = true;
+        for (int i = 0; i < w->nargs && k; i++) k = no_columns(w->args[i]);
+        if (c >= -1 && k) b[c + 1] |= 1;
+        return;
+    }
+    if (w->kind == EX_BETWEEN && !w->negated) {
+        int c = plain_col(w->a, t);
+        if (c >= -1 && no_columns(w->b) && no_columns(w->c)) b[c + 1] |= 6;
+        return;
+    }
+    if (w->kind != EX_BINARY) return;
+    int op = w->op, c = plain_col(w->a, t);
+    const Expr *k = w->b;
+    if (c < -1) { /* constant op column */
+        c = plain_col(w->b, t);
+        k = w->a;
+        op = op == OP_LT ? OP_GT : op == OP_GT ? OP_LT : op == OP_LE ? OP_GE : op == OP_GE ? OP_LE : op;
+    }
+    if (c < -1 || !no_columns(k)) return;
+    if (op == OP_EQ) b[c + 1] |= 1;
+    else if (op == OP_GT || op == OP_GE) b[c + 1] |= 2;
+    else if (op == OP_LT || op == OP_LE) b[c + 1] |= 4;
+}
+
 /* Whether SQLite would group by walking an index (or the rowid) instead
  * of sorting: one table, GROUP BY one of its columns that is the rowid or
- * leads an index or key. */
-static bool group_by_index(const Select *s, const SourceList *sl) {
+ * leads an index or key. Without statistics SQLite takes WHERE's
+ * equality, IN or two-sided range on an indexed column (or the rowid)
+ * over that walk (seen with 3.53 at 100 to 100k rows; a one-sided range
+ * loses to it): then the groups come from a sorter, unless that column
+ * is the GROUP BY column. */
+static bool group_by_index(const Select *s, const SourceList *sl, Arena *a) {
     if (sl->n != 1 || s->ngroup != 1) return false;
     const Expr *g = s->group[0];
     if (g->kind != EX_COLUMN || g->depth != 0) return false;
     const Table *t = sl->src[0].t;
-    if (g->col < 0 || g->col == t->ipk) return true;
-    for (size_t i = 0; i < t->keys.len; i++) {
-        if (t->keys.items[i].cols[0] == g->col) return true;
+    int gc = plain_col(g, t);
+    if (gc < -1 || !col_indexed(t, gc)) return false;
+    uint8_t *b = arena_alloc(a, (size_t)t->ncols + 1);
+    where_bounds(s->where, t, b);
+    if ((b[gc + 1] & 1) || (b[gc + 1] & 6) == 6) return true;
+    for (int c = -1; c < t->ncols; c++) {
+        if (c != gc && ((b[c + 1] & 1) || (b[c + 1] & 6) == 6) && col_indexed(t, c)) return false;
     }
-    for (size_t i = 0; i < t->indexes.len; i++) {
-        if (t->indexes.items[i].cols[0] == g->col) return true;
-    }
-    return false;
+    return true;
 }
 
 /* SQLite sorts the rows into groups, so groups come out in ascending
@@ -1297,7 +1368,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
         qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
-        if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl)) {
+        if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
             for (size_t i = 0, j = groups.len - 1; i < j; i++, j--) {
                 Group tmp = groups.items[i];
                 groups.items[i] = groups.items[j];
