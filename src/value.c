@@ -301,13 +301,18 @@ void format_real(StrBuf *sb, double r) {
 }
 
 Value value_to_text(Arena *a, Value v) {
+    if (v.type == VT_INT) { /* (no StrBuf: integers are converted often) */
+        char buf[24];
+        size_t n = fmt_i64(buf, v.u.i);
+        return v_text(arena_strndup(a, buf, n), (uint32_t)n);
+    }
     StrBuf sb;
     sb_init(&sb);
     switch (v.type) {
     case VT_NULL: return v;
     case VT_TEXT: return v;
     case VT_BLOB: return v_text(v.u.s, v.n);
-    case VT_INT: sb_printf(&sb, "%lld", (long long)v.u.i); break;
+    case VT_INT: break;
     case VT_REAL: format_real(&sb, v.u.r); break;
     case VT_VECTOR: vector_to_json(&sb, v.u.v, v.n); break;
     }
@@ -330,7 +335,7 @@ void value_to_json(StrBuf *sb, Value v) {
     static const char hex[] = "0123456789abcdef";
     switch (v.type) {
     case VT_NULL: sb_puts(sb, "null"); break;
-    case VT_INT: sb_printf(sb, "%lld", (long long)v.u.i); break;
+    case VT_INT: sb_put_i64(sb, v.u.i); break;
     case VT_REAL: json_real(sb, v.u.r); break;
     case VT_TEXT: sb_json_string(sb, v.u.s, v.n); break;
     case VT_BLOB:

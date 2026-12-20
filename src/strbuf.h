@@ -21,6 +21,10 @@ void sb_reserve(StrBuf *sb, size_t extra);
 void sb_append(StrBuf *sb, const char *s, size_t n);
 void sb_puts(StrBuf *sb, const char *s);
 void sb_putc(StrBuf *sb, char c);
+/* v in decimal (as "%lld", without printf). */
+void sb_put_i64(StrBuf *sb, int64_t v);
+/* v in decimal into buf (at least 21 bytes, not terminated); its length. */
+size_t fmt_i64(char *buf, int64_t v);
 void sb_printf(StrBuf *sb, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 /* Append s as a JSON string literal, with quotes and escapes. */

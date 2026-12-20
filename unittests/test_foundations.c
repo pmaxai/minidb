@@ -1,5 +1,6 @@
 /* Unit tests for the foundation containers and value helpers.
  * Run with ./build.sh unit (built with sanitizers, so leaks fail too). */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,15 @@ static void test_strbuf(void) {
     sb_clear(&sb);
     sb_json_string(&sb, "a\"b\\c\n\x01", 7);
     CHECK(strcmp(sb_cstr(&sb), "\"a\\\"b\\\\c\\n\\u0001\"") == 0);
+    sb_clear(&sb);
+    const int64_t ints[] = {0, 1, -1, 9, 10, -10, 123456789, INT64_MAX, INT64_MIN, INT64_MIN + 1};
+    for (size_t i = 0; i < sizeof ints / sizeof *ints; i++) {
+        char want[32];
+        snprintf(want, sizeof want, "%lld", (long long)ints[i]);
+        sb_clear(&sb);
+        sb_put_i64(&sb, ints[i]);
+        CHECK(strcmp(sb_cstr(&sb), want) == 0);
+    }
     sb_clear(&sb);
     for (int i = 0; i < 1000; i++) sb_printf(&sb, "%0300d", i);
     CHECK(sb.len == 300000);

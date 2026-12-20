@@ -72,14 +72,20 @@ static uint64_t key_prefix(Value v) {
     }
     case VT_TEXT:
     case VT_BLOB: {
+        /* 7 bytes, then the length (8 = longer): byte order, then shorter
+         * first, as value_compare; a key of up to 7 bytes is all there */
         uint64_t p = 0;
         for (uint32_t i = 0; i < 7 && i < v.n; i++) p |= (uint64_t)(uint8_t)v.u.s[i] << (8 * (6 - i));
-        return ((v.type == VT_TEXT ? 2ull : 3ull) << 61) | (p << 5);
+        return ((v.type == VT_TEXT ? 2ull : 3ull) << 61) | (p << 5) | (v.n < 8 ? v.n : 8);
     }
     case VT_VECTOR: return 4ull << 61;
     }
     return 0;
 }
+
+/* Equal prefixes of a text or blob of up to 7 bytes are equal keys:
+ * no row needs reading to compare them. */
+static bool prefix_whole(uint64_t p) { return (p >> 62) == 1 && (p & 31) < 8; }
 
 static const TableKey *sort_key; /* for cmp_item (qsort has no context) */
 
@@ -89,7 +95,7 @@ static int cmp_item(const void *a, const void *b) {
     uint64_t pa = ((const SortItem *)a)->p, pb = ((const SortItem *)b)->p;
     if (pa != pb) return pa < pb ? -1 : 1;
     const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
-    for (int j = 0; j < sort_key->n; j++) {
+    for (int j = prefix_whole(pa) ? 1 : 0; j < sort_key->n; j++) {
         int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
         if (c) return c;
     }
@@ -165,7 +171,9 @@ static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         uint64_t p = ci->pfx[mid];
-        int c = p != kp ? (p < kp ? -1 : 1) : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
+        int c = p != kp           ? (p < kp ? -1 : 1)
+                : prefix_whole(p) ? 0
+                                  : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
         if (c < 0 || (after && c == 0)) lo = mid + 1;
         else hi = mid;
     }
@@ -180,7 +188,9 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
      * step is several cache misses: position, row, value) */
     size_t lo = bound(t, ci, key, false), hi = lo;
     uint64_t kp = key_prefix(key);
-    while (hi < ci->nrows && ci->pfx[hi] == kp && value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) {
+    bool whole = prefix_whole(kp);
+    while (hi < ci->nrows && ci->pfx[hi] == kp &&
+           (whole || value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0)) {
         hi++;
     }
     *pos = ci->pos + lo;

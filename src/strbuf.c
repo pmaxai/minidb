@@ -47,6 +47,27 @@ void sb_putc(StrBuf *sb, char c) {
     sb->buf[sb->len] = 0;
 }
 
+size_t fmt_i64(char *buf, int64_t v) {
+    /* the magnitude as unsigned: −INT64_MIN does not fit an int64_t */
+    uint64_t u = v < 0 ? 0 - (uint64_t)v : (uint64_t)v;
+    char tmp[20];
+    size_t n = 0;
+    do {
+        tmp[n++] = (char)('0' + u % 10);
+        u /= 10;
+    } while (u);
+    size_t len = 0;
+    if (v < 0) buf[len++] = '-';
+    while (n) buf[len++] = tmp[--n];
+    return len;
+}
+
+void sb_put_i64(StrBuf *sb, int64_t v) {
+    sb_reserve(sb, 21);
+    sb->len += fmt_i64(sb->buf + sb->len, v);
+    sb->buf[sb->len] = 0;
+}
+
 void sb_printf(StrBuf *sb, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);

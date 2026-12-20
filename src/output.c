@@ -81,7 +81,11 @@ void out_end_rows(Output *o) {
 
 void out_changes(Output *o, long long changes) {
     sb_clear(&o->line);
-    if (o->json) sb_printf(&o->line, "{\"ok\": true, \"changes\": %lld}", changes);
+    if (o->json) {
+        sb_puts(&o->line, "{\"ok\": true, \"changes\": ");
+        sb_put_i64(&o->line, changes);
+        sb_putc(&o->line, '}');
+    }
     else sb_printf(&o->line, "OK (%lld changes)", changes);
     flush_line(o);
 }
