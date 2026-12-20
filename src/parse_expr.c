@@ -498,18 +498,23 @@ static Expr *parse_cast(Parser *p) {
 /* SQLite keywords that are never names (no fallback to an identifier):
  * as a bare word where an expression starts they are a syntax error. */
 static bool is_reserved_word(const Token *t) {
-    static const char *const words[] = {
-        "ADD",     "ALL",       "ALTER",     "AND",        "AS",         "BETWEEN", "CHECK",      "COLLATE",
-        "COMMIT",  "CONSTRAINT", "CREATE",   "DEFAULT",    "DELETE",     "DISTINCT", "DROP",      "ELSE",
-        "ESCAPE",  "EXCEPT",    "FOREIGN",   "FROM",       "GROUP",      "HAVING",  "IN",         "INDEX",
-        "INSERT",  "INTERSECT", "INTO",      "IS",         "ISNULL",     "JOIN",    "LIMIT",      "NOTNULL",
-        "ON",      "OR",        "ORDER",     "PRIMARY",    "REFERENCES", "SELECT",  "SET",        "TABLE",
-        "THEN",    "TO",        "UNION",     "UNIQUE",     "UPDATE",     "USING",   "VALUES",     "WHEN",
-        "WHERE",
+    /* by length (2..10), so most names compare against nothing */
+    static const char *const words[11] = {
+        [2] = "AS IN IS ON OR TO ",
+        [3] = "ADD ALL AND SET ",
+        [4] = "DROP ELSE FROM INTO JOIN THEN WHEN ",
+        [5] = "ALTER CHECK GROUP INDEX LIMIT ORDER TABLE UNION USING WHERE ",
+        [6] = "COMMIT CREATE DELETE ESCAPE EXCEPT HAVING INSERT ISNULL SELECT UNIQUE UPDATE VALUES ",
+        [7] = "BETWEEN COLLATE DEFAULT FOREIGN NOTNULL PRIMARY ",
+        [8] = "DISTINCT ",
+        [9] = "INTERSECT ",
+        [10] = "CONSTRAINT REFERENCES ",
     };
     if (t->kind != TK_IDENT || t->n < 2 || t->n > 10) return false;
-    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++) {
-        if (tok_is_kw(t, words[i])) return true;
+    for (const char *w = words[t->n]; *w; w += t->n + 1) {
+        uint32_t k = 0;
+        while (k < t->n && (t->p[k] & ~0x20) == w[k]) k++;
+        if (k == t->n) return true;
     }
     return false;
 }
