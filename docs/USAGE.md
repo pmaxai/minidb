@@ -86,11 +86,28 @@ SELECT CAST(1.0 / 3 AS TEXT), CAST(0.1 AS TEXT);
 {"ok": true, "columns": ["CAST(1.0 / 3 AS TEXT)", "CAST(0.1 AS TEXT)"], "rows": [["0.33333333333333332", "0.1"]]}
 ```
 
+```
+CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER);
+INSERT INTO emp VALUES (1, 'Ann', 'ops', 50), (2, 'Bo', 'dev', 70), (3, 'Cy', 'dev', 60);
+CREATE TABLE dev AS SELECT name, salary * 12 AS yearly FROM emp WHERE dept = 'dev';
+{"ok": true, "changes": 2}
+SELECT sql FROM minidb_schema WHERE name = 'dev';
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE dev (name TEXT, yearly)"]]}
+SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
+{"ok": true, "columns": ["name"], "rows": [["Ann"]]}
+```
+
 - Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
-  generated columns; `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
+  generated columns; `CREATE TABLE name AS SELECT …` (columns named after
+  the results, `a:1` for a repeated name, declared types `INT`, `REAL`,
+  `TEXT`, `NUM` or none from each result's affinity, as SQLite; `changes`
+  counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
   RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
   (unique indexes are enforced). See "Indexes and query plans" below.
+  Column collations other than `BINARY` (`COLLATE NOCASE`) are accepted
+  in a table definition but not applied yet; `COLLATE` in expressions is
+  a syntax error.
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
   `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
@@ -122,7 +139,11 @@ SELECT CAST(1.0 / 3 AS TEXT), CAST(0.1 AS TEXT);
   `minidb_methods`
   and `minidb_models` (below).
 - Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
-  VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
+  VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`. Not yet:
+  `RETURNING`, `ON CONFLICT` (upsert), views, `TEMP` tables.
+- Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
+  and `OFFSET` take an integer (or text or a real that is one); `NULL`,
+  `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
 - Transactions: `BEGIN`, `COMMIT`, `ROLLBACK`. Every statement outside a
   transaction is committed to the file before its line is printed.
 - Functions: `typeof abs coalesce ifnull nullif iif length lower upper
