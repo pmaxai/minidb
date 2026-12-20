@@ -77,16 +77,16 @@ typedef struct TextBest {
 /* Aggregate kind's step for row p, its argument (column col) read from
  * the copy w where it is a number or text. False on an error (in
  * ctx->err). */
-static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind kind, Expr *call, const ColView *w,
-                                                           const Table *t, int col, size_t p, EvalCtx *ctx,
-                                                           TextBest *tb) {
-    uint8_t k = w->kind[p];
-    if (k == 1 && int_step(st, kind, w->iv[p])) return true;
+static inline __attribute__((always_inline)) bool step_one_at(AggState *st, AggKind kind, Expr *call,
+                                                              const ColView *w, size_t q, const Table *t, int col,
+                                                              size_t p, EvalCtx *ctx, TextBest *tb) {
+    uint8_t k = w->kind[q];
+    if (k == 1 && int_step(st, kind, w->iv[q])) return true;
     if (k == 2 && (kind == AGG_SUM || kind == AGG_TOTAL || kind == AGG_AVG) && st->approx) {
         /* fast_step's real input to an approximate sum (arg_col took no
          * DISTINCT or ORDER BY) */
         double d;
-        memcpy(&d, &w->iv[p], sizeof d);
+        memcpy(&d, &w->iv[q], sizeof d);
         st->count++;
         st->overflow = false;
         agg_kbn_step(st, d);
@@ -99,7 +99,7 @@ static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind
         }
         if ((kind == AGG_MIN || kind == AGG_MAX) && st->count && st->best.type == VT_TEXT) {
             /* fast_step's min/max: most rows are decided by the prefixes */
-            uint64_t a = (uint64_t)w->iv[p], b;
+            uint64_t a = (uint64_t)w->iv[q], b;
             if (tb && tb->s == st->best.u.s && tb->n == st->best.n) {
                 b = tb->pre;
             } else {
@@ -124,16 +124,22 @@ static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind
     Value v;
     switch (k) {
     case 0: v = v_null(); break;
-    case 1: v = v_int(w->iv[p]); break;
+    case 1: v = v_int(w->iv[q]); break;
     case 2: {
         double d;
-        memcpy(&d, &w->iv[p], sizeof d);
+        memcpy(&d, &w->iv[q], sizeof d);
         v = v_real(d);
         break;
     }
     default: v = t->rows.items[p]->vals[col]; break;
     }
     return agg_step_value(st, kind, call, ctx, v);
+}
+
+static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind kind, Expr *call, const ColView *w,
+                                                           const Table *t, int col, size_t p, EvalCtx *ctx,
+                                                           TextBest *tb) {
+    return step_one_at(st, kind, call, w, p, t, col, p, ctx, tb);
 }
 
 /* One row's step of every aggregate (count(*): cols[i] = -1). */
@@ -237,6 +243,36 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     EvalCtx *ctx = sc->ctx;
     size_t n = t->rows.len, rp = 0;
     bool first = true;
+    /* a slice of a column index: the copies in that index's order, read
+     * contiguously (entry off + x is row ix[x]) */
+    ColView ord[AGG_COPIES_MAX];
+    size_t off = 0;
+    bool ordered = ix && ix == sc->ix;
+    for (int i = 0; i < nagg && ordered; i++) {
+        size_t o;
+        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, &ord[i], &o)) ordered = false;
+        else if (cols[i] >= 0) off = o; /* (the same for every column: one index slice) */
+    }
+    if (ordered) {
+        for (size_t x = lo; x < hi; x++) {
+            size_t p = ix[x];
+            if (p >= n) break;
+            for (int i = 0; i < nagg; i++) {
+                if (cols[i] < 0) states[i].count++;
+                else if (!step_one_at(&states[i], kinds[i], calls[i], &ord[i], off + x, t, cols[i], p, ctx, NULL)) {
+                    *ok = false;
+                    sc->done = true;
+                    return true;
+                }
+            }
+            if (first || (bare_agg >= 0 && states[bare_agg].hit)) rp = p;
+            first = false;
+        }
+        sc->done = true;
+        *any = !first;
+        *rowpos = rp;
+        return true;
+    }
     for (size_t x = lo; x < hi; x++) {
         size_t p = ix ? ix[x] : x;
         if (p >= n) break; /* (scan_next ends there too) */

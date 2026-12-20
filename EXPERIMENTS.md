@@ -40,7 +40,7 @@
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) ; 2026-12-20 4-bit pass 16 rows at a time (transposed sums, AVX-512 bounds): vec_parts exact 35.7 -> 30.3 / 23.0 -> 21.9 ms | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
-| aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c, over an exact index or rowid slice (or a whole table) read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
+| aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c / a text column, over an exact index or rowid slice (index slices read copies kept in the index's order), a WHERE of numeric column terms, or a whole table read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
 
 Status is one of: default, kept, dropped, in progress.
 
@@ -1202,3 +1202,16 @@ affinity and constraint checks per value.
   fast_float) and a divq instead of the 128-bit division: 71.0M ->
   70.7-72.4M instructions for 200k reals of 16-17 digits (the 8-digit
   tries fail on the short integer parts; the division was not the cost).
+
+## aggregate: index-ordered column copies for slice aggregates (2026-12-20, kept)
+Idea: an aggregate over an index range (`count(*), sum(grp) WHERE val
+BETWEEN a AND b`) read each row's copy entry at a scattered position
+(~3500 random reads per query on 1M rows). Now a column's copy can also
+be kept in the order of a column index (colcache_view_ordered: built
+from the fresh copy and the index's positions when wanted twice at one
+table version, 9 bytes per row per (column, index), freed with the
+copy): the slice's entries are contiguous.
+Results (tools/sql_parts.py, 1M rows, medians of 7, both orders):
+range_agg 24.1 -> 15.2 ms and 19.7 -> 13.4 ms per 500 queries;
+range_limit and group_by unchanged. probe_colagg/probe_range 0 differ
+(also in the checking build).

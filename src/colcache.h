@@ -83,6 +83,14 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out);
  * the table: a table that changes between them never pays a full sync. */
 bool colcache_view_cheap(Table *t, int col, ColView *v);
 
+/* For slice, a pointer into the positions of one of t's column indexes
+ * (colidx_equal / colidx_range), column col's copy in that index's order
+ * (out) and the slice's offset in it (entry off + i belongs to row
+ * slice[i]): ranges of an index read the copy contiguously. False when
+ * that is not cheap now: col's copy must be fresh; the ordered copy is
+ * built when wanted twice at one table version. */
+bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off);
+
 void colcache_free_all(Table *t);
 
 #endif

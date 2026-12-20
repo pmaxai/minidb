@@ -30,7 +30,20 @@ typedef struct ColCache {
     int8_t *i8;        /* the integer when it fits in a byte (else 0) */
     uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
+    struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
+    int nord;
 } ColCache;
+
+/* Column c's copy permuted into the order of the ColIndex on icol (its
+ * positions array base, n rows, at Table.version version). */
+typedef struct OrdCopy {
+    int icol;
+    const uint32_t *base;
+    size_t n;
+    uint64_t version, want;
+    uint8_t *kind;
+    int64_t *iv;
+} OrdCopy;
 
 bool colcache_on(void) {
     static int on = -1;
@@ -226,9 +239,59 @@ void colcache_free_all(Table *t) {
         free(c->bnonint);
         free(c->i8);
         free(c->bsmall);
+        for (int k = 0; k < c->nord; k++) {
+            free(c->ord[k].kind);
+            free(c->ord[k].iv);
+        }
+        free(c->ord);
         free(c);
     }
     t->colcache = NULL;
+}
+
+bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off) {
+    const ColIndex *ci = NULL;
+    for (int i = 0; i < t->ncolidx && !ci; i++) {
+        const ColIndex *x = &t->colidx[i];
+        if (x->pos && x->version == t->version && x->nrows == t->rows.len && slice >= x->pos && slice < x->pos + x->nrows)
+            ci = x;
+    }
+    ColCache *c = t->colcache;
+    while (c && c->col != col) c = c->next;
+    if (!ci || !c || c->n != t->rows.len) return false;
+    for (size_t b = 0; b < nblocks(c->n); b++) {
+        if (c->bver[b] != t->version) return false; /* (the caller's view is fresh: this is a check) */
+    }
+    OrdCopy *o = NULL;
+    for (int k = 0; k < c->nord && !o; k++) {
+        if (c->ord[k].icol == ci->col) o = &c->ord[k];
+    }
+    if (!o) {
+        c->ord = xrealloc(c->ord, sizeof(OrdCopy) * (size_t)(c->nord + 1));
+        o = &c->ord[c->nord++];
+        memset(o, 0, sizeof *o);
+        o->icol = ci->col;
+    }
+    if (!(o->kind && o->version == t->version && o->base == ci->pos && o->n == ci->nrows)) {
+        if (o->want != t->version + 1) { /* built when wanted twice at one version */
+            o->want = t->version + 1;
+            return false;
+        }
+        size_t n = ci->nrows;
+        o->kind = xrealloc(o->kind, n + 1);
+        o->iv = xrealloc(o->iv, sizeof(int64_t) * (n + 1));
+        for (size_t j = 0; j < n; j++) {
+            if (j + 16 < n) __builtin_prefetch(&c->iv[ci->pos[j + 16]]);
+            o->kind[j] = c->kind[ci->pos[j]];
+            o->iv[j] = c->iv[ci->pos[j]];
+        }
+        o->base = ci->pos;
+        o->n = n;
+        o->version = t->version;
+    }
+    *out = (ColView){o->kind, o->iv, o->n};
+    *off = (size_t)(slice - ci->pos);
+    return true;
 }
 
 /* ---- filtering ---- */
