@@ -802,3 +802,40 @@ build session, all public tests passing: speed and robustness).
   3. malloc per row in row_new/make_cell (load_rows ~10%); 4. a SELECT's
   embed(col) over many rows batched like INSERT (single texts run ~2.5x
   slower than batches); 5. docs at the end of each run.
+
+## Reflection 24 (moved from PROGRESS.md)
+2026-12-20 13:12 UTC, reflection 24 (11 commits after reflection 23;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
+  tests and sql_regress ok, fuzzer 600 s (13295 runs, 0 problems),
+  probes (vec_index 9 seeds, filter_scan, range, index, point, join,
+  semi, dml, colagg, aggregates) and difftest 0 differ.
+- Gains: measuring phases with rdtsc found two cheap big wins in ivf
+  (qsort of ~900 list bounds = 25% of a query; rows read one at a time =
+  half of the member loop); embed() batching wherever a statement
+  embeds many texts; exact index slices (no WHERE test).
+  Waste: a stale minidb-check once (rebuild before every checking run);
+  pk rowid exactness (-2.6%, not kept).
+- Lesson: per-phase rdtsc counters on a temporary instrumented build give
+  stable relative numbers on this noisy machine (compare phases within
+  one run); callgrind for instruction counts; bench only to confirm.
+- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
+  4-bit codes (far vector queries: hybrid, vec_exact); 2. AMX brgemm
+  kernel (embed_docs); 3. GROUP BY per-row cost (~970 instructions);
+  4. index-ordered column copies for range aggregates; 5. docs at the
+  end of each run.
+
+## Done entries moved from PROGRESS.md (2026-12-20 14:50 UTC)
+- Build session (2026-12-20 08:45-09:50 UTC): embed_docs_minilm 5.38 ->
+  4.65 s (polynomial GELU, cubic softmax exp, K transposes, fused
+  residual+LN); embed_docs_potion 0.042 -> 0.027 s (2 threads, f32 sums,
+  word-wise hash, SQL text by memchr); vec_index_build 0.27 -> 0.22 s
+  (argmax in the AMX write-back); load_rows -6% (lexer switch); ints
+  without printf; SQL: CREATE TABLE AS, IS [NOT] DISTINCT FROM, LIMIT
+  datatype mismatch, MATCH checked at bind, window misuse code.
+- Speed, build session (2026-12-20 08:00-08:45 UTC): commits sync once
+  (the meta page lists the pages written with checksums, checked at
+  open; single_inserts 1.46 -> 1.07 s); first embed(): tokenizer thread,
+  transposed tile packing, potion rows in place (fresh-process embed()
+  minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms). Measured, not kept:
+  GELU rcp14 (-2.8%), IVF gather prefetch, THP/MAP_POPULATE.

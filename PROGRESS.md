@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 13:12 UTC
+Updated: 2026-12-20 14:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -13,21 +13,31 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-20 13:12 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 14:49 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.031 s | vec_index_query 0.021 s (recall 1.0) | filter50 0.010 s |
-filter1 0.019 s | index_build 0.21 s | index_insert 0.066 s | embed_query
-minilm ~1 ms | embed_docs minilm 5.17 s (4.6 earlier), potion 0.036 s |
-keyword 0.026 s | hybrid 0.25 s | load_rows 0.65 s | pk_lookup 0.26 s |
-index_lookup 0.52 s | range 0.20 s (0.12 alternated) | join3 0.055 s |
-group_by 0.42 s | single_inserts 1.12 s (fdatasync floor ~100 us) |
-open_query 0.002 s | open_embed 0.019 s.
+0.037 s | vec_index_query 0.024 s (recall 1.0) | filter50 0.013 s |
+filter1 0.027 s | index_build 0.25 s | index_insert 0.067 s | embed_query
+minilm ~1 ms | embed_docs minilm 4.99 s, potion 0.033 s | keyword 0.030 s
+| hybrid 0.31 s | load_rows 0.58 s | pk_lookup 0.18 s | index_lookup
+0.47 s | range 0.055 s | join3 0.043 s | group_by 0.23 s | single_inserts
+1.07 s (fdatasync floor ~100 us) | open_query 0.002 s | open_embed 0.018 s.
 
 ## Current task
-Build session: speed (load path done; next: malloc per row, batched
-embed() in SELECT) and the Next list until the explore switch.
+Build session until the explore switch (2026-12-21 00:05 UTC): speed of
+the other queries (next: GROUP BY reading the column copies, group_by
+~0.26 s), then the Next list.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 13:15-14:50 UTC): SQLite edges found by the
+  new tools/mutdiff.py (public SQL tests with mutated literals vs
+  sqlite3): GROUP BY N names result column N, ORDER/GROUP BY integer
+  terms only within 32 bits, random free rowids after rowid
+  9223372036854775807; next rowid = largest + 1 as SQLite (and its load
+  regression fixed: INSERT 1M rows 3.2 -> 0.32 s); speed: slice
+  aggregates from column copies (range 0.18 -> 0.055 s), integer
+  arithmetic fast path (GROUP BY -12% instructions), read_vectors 1 MB
+  buffer; new probes probe_constraints, probe_txn, probe_crash_big,
+  tools/sql_parts.py.
 - Build session (2026-12-20 11:50-13:00 UTC), speed: ivf queries
   (heap of list bounds instead of qsort, row position from the list,
   full int8 prefetch, bf16 centroid pass with error bounds, rows that
@@ -54,19 +64,6 @@ embed() in SELECT) and the Next list until the explore switch.
   probe_text_index (all 0 differ). Speed: pwritev page runs
   (vec_index_insert -10%), numeric compare fast path + no group hash
   without GROUP BY (range aggregates -20% instructions).
-- Build session (2026-12-20 08:45-09:50 UTC): embed_docs_minilm 5.38 ->
-  4.65 s (polynomial GELU, cubic softmax exp, K transposes, fused
-  residual+LN); embed_docs_potion 0.042 -> 0.027 s (2 threads, f32 sums,
-  word-wise hash, SQL text by memchr); vec_index_build 0.27 -> 0.22 s
-  (argmax in the AMX write-back); load_rows -6% (lexer switch); ints
-  without printf; SQL: CREATE TABLE AS, IS [NOT] DISTINCT FROM, LIMIT
-  datatype mismatch, MATCH checked at bind, window misuse code.
-- Speed, build session (2026-12-20 08:00-08:45 UTC): commits sync once
-  (the meta page lists the pages written with checksums, checked at
-  open; single_inserts 1.46 -> 1.07 s); first embed(): tokenizer thread,
-  transposed tile packing, potion rows in place (fresh-process embed()
-  minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms). Measured, not kept:
-  GELU rcp14 (-2.8%), IVF gather prefetch, THP/MAP_POPULATE.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -116,10 +113,26 @@ build session).
   Waste: a stale minidb-check once (rebuild before every checking run);
   pk rowid exactness (-2.6%, not kept).
 - Lesson: per-phase rdtsc counters on a temporary instrumented build give
-  stable relative numbers on this noisy machine (compare phases within
-  one run); callgrind for instruction counts; bench only to confirm.
+  stable relative numbers on this noisy m## Reflection (latest only; older ones in docs/history.md)
+2026-12-20 14:50 UTC, reflection 25 (12 commits after reflection 24;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
+  tests and sql_regress (86) ok, all 16 methods ok, fuzzer 600 s (14268
+  runs, 0 problems); probes constraints (8 seeds), txn, dml, colagg (11
+  seeds), aggregates, branch_file, difftest and mutdiff (6 seeds) 0
+  differ.
+- Gains: range 3.3x (slice aggregates from the column copies); mutdiff
+  (public tests with mutated literals vs sqlite3) found GROUP BY N and
+  the max-rowid case. Waste: commit 2895edd (next rowid as SQLite) put
+  an O(rows) rowid-order check into every INSERT statement; load_rows
+  went 0.65 -> 3.2 s and nobody measured it for ~2 hours (found by
+  chance in a bench setup). Fixed (O(1) when nothing was deleted).
+- Lesson: correctness fixes in per-statement or per-row paths (INSERT,
+  constraints, scans) get a quick timing too (tools/sql_parts.py or
+  tests/bench.py --only load_rows,single_inserts), not only speed work.
+- Far vector queries (hybrid) are memory-bound in the int8 pass (~9 ms
+  of ~10 ms per query): only fewer bytes per row help (explore item).
 - Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
-  4-bit codes (far vector queries: hybrid, vec_exact); 2. AMX brgemm
-  kernel (embed_docs); 3. GROUP BY per-row cost (~970 instructions);
-  4. index-ordered column copies for range aggregates; 5. docs at the
-  end of each run.
+  4-bit codes (hybrid's far queries); 2. GROUP BY reading the column
+  copies (group_by 0.26 s); 3. index-ordered copies if range aggregates
+  still dominate; 4. more mutdiff seeds / stages; 5. docs each run.

@@ -122,6 +122,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   columns of a `WITH` table or `FROM (SELECT …)` compare with the
   affinity of their expression (a column keeps its column's, a `CAST`
   its type's, anything else has none), and so does a scalar subquery.
+  `ORDER BY 2` and `GROUP BY 2` name the second result column (an
+  integer literal within 32 bits; larger integers, reals and
+  `TRUE`/`FALSE` are constants; a number past the last column is a
+  `syntax_error`).
 - Window functions with `OVER ([PARTITION BY …] [ORDER BY …])`, in the
   result columns and `ORDER BY`, also over `GROUP BY` groups (aggregates
   inside `OVER` and in the arguments): `row_number()`, `rank()`,

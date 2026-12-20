@@ -2,8 +2,7 @@
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
-| distance | scalar_f64 (distance.c) | kept | quick vec_exact 0.085 s (5 queries, 20k×384) | main |
-| distance | avx2_f64 (AVX2+FMA, f64 accumulators) | kept | quick vec_exact 0.062 s, vec_index_query 0.454 → 0.279 s | main |
+| distance | scalar_f64 (distance.c); avx2_f64 (AVX2+FMA, f64 accumulators) | kept | quick vec_exact 0.085 s (scalar, 5 queries, 20k×384); avx2_f64 0.062 s, vec_index_query 0.454 → 0.279 s | main |
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
@@ -41,6 +40,7 @@
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
+| aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY over an exact index or rowid slice (or a whole table) read the filter_scan column copies by row position (aggscan.c; integer steps inline; a copy synced only when fresh or wanted twice without a change) | default | full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
 
 Status is one of: default, kept, dropped, in progress.
 
@@ -965,3 +965,36 @@ queries x 5 per process, 3 alternations) medians 77.7/60.0/88.7 ->
 (sequential) instead of the rows when the query only reads numeric
 columns, or rows packed contiguously.
 
+
+## aggregate: slice aggregates from column copies (2026-12-20, kept)
+`SELECT count(*), sum(grp) FROM big WHERE val BETWEEN a AND a + 5` (the
+bench's range aggregates: ~3500 rows of 1M per query through the val
+index) spent ~110 ns per row fetching scattered Row blocks (row pointer,
+then the block) and evaluating the argument. aggscan.c: when the scan is
+an exact index or rowid slice (or a whole table without WHERE), plain
+count/sum/total/avg/min/max of columns read the filter_scan copies
+(kind byte + 8 bytes per row, row order) at the listed positions with a
+prefetch 16 ahead; integer inputs step inline (count, exact integer sum,
+min/max against an integer), everything else through agg_step_value
+(same code as agg_step). A copy that is stale is synced only on the
+second call that wants it at the same table version (as column indexes),
+so tables changed between lookups never pay a full sync. In-process 500
+range aggregates (tools/sql_parts.py, 5 rounds, alternated): 109.9 ->
+52.6 ms (generic steps) -> 26.5 ms (inline integer steps + prefetch);
+full bench range 0.178/0.182 -> 0.056/0.054 s; group_by and join3
+unchanged. Next: copies in index order (contiguous slices, ~1 ns per
+row) if range aggregates matter more; GROUP BY could read the copies too.
+
+## vector_scan: the far-query pass is memory-bound (2026-12-20, measured)
+Hybrid's vector part (30 embedded real-text queries over the synthetic
+200k vectors, top 50, the ivf index detects them as far and scans):
+phase timers in vecscan.c (temporary build): ivf attempt 0.28 ms, WHERE
+positions 0.36 ms, candidate pass 9.3 ms, exact distances of the ~200
+survivors 0.16 ms per query. The 4-bit pass tests only the first 16k
+rows (it pauses when blocks keep > 1/4), int8 bounds read the rest and
+keep ~200 of 200k. A standalone kernel (same VNNI dot + bound math, 2
+threads) took 4.4-7 ms on the same machine that hour (12 GB/s; it ran
+2.5 ms in a faster phase): the pass is near the bandwidth, so only fewer
+bytes per row help (residual 4-bit codes, Ideas). 64-byte-aligned codes
+vs malloc's 16: ~5% in the kernel alone, within noise; not tried in
+minidb.
