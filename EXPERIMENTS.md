@@ -903,3 +903,13 @@ member, ~100 exact distances), total ~750.
 - Left: the bound loop (~185k cycles for ~660 members: scattered int8
   codes; list-ordered copies of the codes would make it sequential at
   2x the int8 memory).
+SELECT (2026-12-20, later): a SELECT whose result or ORDER BY calls embed()
+with a row-dependent text queues its rows (64 at a time; table rows by
+pointer, join rows copied), computes their texts together, then runs
+each row as before (streaming rows and the buffered ORDER BY/DISTINCT
+path, so INSERT ... SELECT too); the batch's vectors are dropped from the
+prefetch store after it (a long SELECT keeps no more than 64). Constant
+texts are left out (cached per statement). INSERT INTO e SELECT id,
+embed(body) FROM d, 200 texts: 1.01-1.25 -> 0.51-0.68 s; vector, hybrid
+and keyword benches within noise; unittests/sql/embed_batch_select.sql
+(same output as before the change).

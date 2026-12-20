@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 150}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 150}
+{"ok": true, "columns": ["count(*)", "count(v)", "count(p)"], "rows": [[150, 146, 146]]}
+{"ok": true, "columns": ["count(*)", "sum(vec_distance_l2(f.v, embed(t.body)) = 0)", "sum(vec_distance_l2(f.p, embed(t.body, 'potion')) = 0)"], "rows": [[150, 146, 146]]}
+{"ok": true, "columns": ["id", "vec_dims(embed(body))"], "rows": [[23, 384], [33, 384], [43, 384], [53, 384], [63, 384]]}
+{"ok": true, "columns": ["id"], "rows": [[37], [74], [111]]}
+{"ok": true, "columns": ["id", "vec_distance_l2(embed(t.body), f.v)"], "rows": [[60, 0.52634707129443759], [61, 0.62118512270518844], [62, 0.47121005716248932], [63, 0.52667263944222731], [64, 0.57580437990129907], [65, 0.5216889767091335], [66, 0.510628350263829], [67, 0.45124105856086227], [68, 0.39034205556822854], [69, 0.59494419885364314], [70, 0.55323513434560578]]}
+{"ok": true, "columns": ["id", "round(vec_distance_cosine(embed(body), embed('note')), 5)"], "rows": [[141, 0.60343], [142, 0.58351], [143, 0.58044], [144, 0.57748], [145, 0.58615], [146, 0.56186], [147, 0.59133], [148, null], [149, 0.58622], [150, 0.58327]]}

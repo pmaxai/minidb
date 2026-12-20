@@ -145,7 +145,7 @@ void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *r
  * copy them. embed_batch_add evaluates the texts of the embed() calls in
  * e (up to 4, with a constant model) in ctx's current row; problems skip
  * a text (the call reports them when it runs). The texts live in
- * ctx->arena; embed_batch_run frees the lists. */
+ * ctx->arena; embed_batch_free frees the lists. */
 enum { EMBED_BATCH_MODELS = 4 };
 typedef struct EmbedBatch {
     int n;
@@ -154,7 +154,14 @@ typedef struct EmbedBatch {
     VEC(size_t) lens[EMBED_BATCH_MODELS];
 } EmbedBatch;
 void embed_batch_add(EmbedBatch *b, EvalCtx *ctx, const Expr *e);
+/* Computes the gathered texts (they stay prefetched until the statement
+ * ends, or until embed_batch_forget). */
 void embed_batch_run(EmbedBatch *b);
+void embed_batch_free(EmbedBatch *b);
+/* Drops the batch's vectors from the prefetch store, then frees it. */
+void embed_batch_forget(EmbedBatch *b);
+/* Does e call embed() with a constant model (what EmbedBatch gathers)? */
+bool embed_calls_in(const Expr *e);
 /* Does generated column col read any column marked in changed[]? */
 bool cons_gen_reads(const Cons *cs, int col, const bool *changed);
 /* A generated column calling embed(): writes the default model's name

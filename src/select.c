@@ -431,6 +431,84 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     return nfirst == 0;
 }
 
+/* Rows of a SELECT whose result (or ORDER BY) calls embed(): they wait in
+ * batches so that their texts are computed together on all cores
+ * (EmbedBatch: ~2.5x one text at a time), then go on one by one. Table
+ * rows are kept by pointer, join rows copied. */
+enum { EMBED_ROWS = 64 };
+typedef struct EmbedRows {
+    bool on;
+    int width; /* > 0: join rows (copied) */
+    int n;
+    const Value *row[EMBED_ROWS];
+    int64_t rowid[EMBED_ROWS];
+    Value *copies;
+} EmbedRows;
+
+static void er_init(EmbedRows *er, const Select *s, const SourceList *sl, const ResultCol *rcs, int ncols,
+                    bool order, EvalCtx *ctx) {
+    memset(er, 0, sizeof *er);
+    for (int i = 0; i < ncols && !er->on; i++) er->on = embed_calls_in(rcs[i].e);
+    for (int i = 0; order && i < s->norder && !er->on; i++) er->on = embed_calls_in(s->order[i].e);
+    if (!er->on) return;
+    er->width = sl->n > 1 ? sl->width : 0;
+    if (er->width) er->copies = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)er->width * EMBED_ROWS);
+}
+
+static void er_push(EmbedRows *er, const EvalCtx *ctx) {
+    const Value *r = ctx->row;
+    if (er->width && r) {
+        Value *c = er->copies + (size_t)er->n * (size_t)er->width;
+        memcpy(c, r, sizeof(Value) * (size_t)er->width);
+        r = c;
+    }
+    er->row[er->n] = r;
+    er->rowid[er->n++] = ctx->rowid;
+}
+
+/* The queued rows' embed() texts at once, then fn(ud) for each row with
+ * ctx on it. */
+static bool er_flush(EmbedRows *er, const Select *s, const ResultCol *rcs, int ncols, bool order, EvalCtx *ctx,
+                     bool (*fn)(void *), void *ud) {
+    if (!er->n) return true;
+    EmbedBatch eb = {0};
+    for (int r = 0; r < er->n; r++) {
+        ctx->row = er->row[r];
+        ctx->rowid = er->rowid[r];
+        for (int i = 0; i < ncols; i++) embed_batch_add(&eb, ctx, rcs[i].e);
+        for (int i = 0; order && i < s->norder; i++) embed_batch_add(&eb, ctx, s->order[i].e);
+    }
+    embed_batch_run(&eb);
+    bool ok = true;
+    for (int r = 0; r < er->n && ok; r++) {
+        ctx->row = er->row[r];
+        ctx->rowid = er->rowid[r];
+        ok = fn(ud);
+    }
+    embed_batch_forget(&eb);
+    er->n = 0;
+    return ok;
+}
+
+static bool collect_one(void *ud) { return collect_row(ud); }
+
+/* A streaming SELECT's row: the result values to the sink. */
+typedef struct EmitRow {
+    EvalCtx *ctx;
+    const ResultCol *rcs;
+    int ncols;
+    Value *row;
+    RowSink *sink;
+} EmitRow;
+
+static bool emit_one(void *ud) {
+    EmitRow *em = ud;
+    for (int i = 0; i < em->ncols; i++) {
+        if (!eval_expr(em->ctx, em->rcs[i].e, &em->row[i])) return false;
+    }
+    return em->sink->row(em->sink, em->row);
+}
+
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
@@ -448,15 +526,23 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
     int64_t kept = 0;
+    EmbedRows er;
+    er_init(&er, s, sl, rcs, ncols, true, ctx);
     while (ok && scan_next(&sc, &ok)) {
         bool keep;
         ok = where_ok(ctx, s->where, &keep);
         if (ok && keep) {
-            ok = collect_row(&c);
+            if (er.on) {
+                er_push(&er, ctx);
+                if (er.n == EMBED_ROWS) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
+            } else {
+                ok = collect_row(&c);
+            }
             /* rows arrive in ORDER BY order: the first offset + limit are the answer */
             if (presorted && limit >= 0 && ++kept - offset >= limit) break;
         }
     }
+    if (ok) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
     if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     return ok;
@@ -1360,6 +1446,9 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     bool ok = true;
+    EmbedRows er;
+    er_init(&er, s, sl, rcs, ncols, false, &ctx);
+    EmitRow em = {&ctx, rcs, ncols, row, sink};
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where) {
             Value w;
@@ -1370,12 +1459,15 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
             offset--;
             continue;
         }
-        for (int i = 0; i < ncols; i++) {
-            if (!eval_expr(&ctx, rcs[i].e, &row[i])) return false;
-        }
-        if (!sink->row(sink, row)) return false;
         produced++;
+        if (er.on) {
+            er_push(&er, &ctx);
+            if (er.n == EMBED_ROWS && !er_flush(&er, s, rcs, ncols, false, &ctx, emit_one, &em)) return false;
+        } else if (!emit_one(&em)) {
+            return false;
+        }
         if (limit > 0 && produced >= limit) break;
     }
+    if (ok && !er_flush(&er, s, rcs, ncols, false, &ctx, emit_one, &em)) return false;
     return ok;
 }

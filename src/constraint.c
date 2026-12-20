@@ -160,7 +160,8 @@ static void find_embeds(const Expr *e, const Expr **found, int *nfound, int max)
     if (!e || *nfound >= max || e->sub) return;
     if (e->kind == EX_FUNC && !e->agg && e->nargs >= 1 && strcasecmp(e->name, "embed") == 0 &&
         (e->nargs < 2 || e->args[1]->konst)) {
-        found[(*nfound)++] = e;
+        /* a constant text is computed once per statement anyway */
+        if (!e->args[0]->konst) found[(*nfound)++] = e;
         return; /* an embed() inside the text argument stays unbatched */
     }
     find_embeds(e->a, found, nfound, max);
@@ -221,10 +222,27 @@ void embed_batch_add(EmbedBatch *b, EvalCtx *ctx, const Expr *e) {
 void embed_batch_run(EmbedBatch *b) {
     for (int k = 0; k < b->n; k++) {
         if (b->texts[k].len >= 2) embed_prefetch(b->m[k], b->texts[k].items, b->lens[k].items, b->texts[k].len);
+    }
+}
+
+void embed_batch_free(EmbedBatch *b) {
+    for (int k = 0; k < b->n; k++) {
         vec_free(&b->texts[k]);
         vec_free(&b->lens[k]);
     }
     b->n = 0;
+}
+
+void embed_batch_forget(EmbedBatch *b) {
+    for (int k = 0; k < b->n; k++) embed_prefetch_forget(b->m[k], b->texts[k].items, b->lens[k].items, b->texts[k].len);
+    embed_batch_free(b);
+}
+
+bool embed_calls_in(const Expr *e) {
+    const Expr *calls[1];
+    int n = 0;
+    find_embeds(e, calls, &n, 1);
+    return n > 0;
 }
 
 void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n) {
@@ -238,6 +256,7 @@ void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *r
     }
     cs->ctx.row = NULL;
     embed_batch_run(&b);
+    embed_batch_free(&b);
 }
 
 static bool reads_changed(const Expr *e, const bool *changed) {

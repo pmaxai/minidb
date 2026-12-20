@@ -423,6 +423,7 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
             for (int i = 0; i < b->ntarget; i++) embed_batch_add(&eb, &ctx, ins->rows[r][i]);
         }
         embed_batch_run(&eb);
+        embed_batch_free(&eb);
     }
     for (int r = 0; r < ins->nrows; r++) {
         Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
@@ -682,6 +683,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         }
         ctx.row = NULL;
         embed_batch_run(&eb);
+        embed_batch_free(&eb);
     }
     /* New values for every matching row first (all read the old rows),
      * then new row blocks, then swap: a failure changes nothing. */

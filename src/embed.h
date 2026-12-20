@@ -37,6 +37,9 @@ const char *embed_with_prompt(const ModelInfo *info, const char *purpose, size_t
 void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n);
 /* Forgets all prefetched vectors (call at the end of the statement). */
 void embed_prefetch_clear(void);
+/* Forgets the prefetched vectors of these texts (a streaming SELECT's
+ * batch, done with them). */
+void embed_prefetch_forget(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n);
 /* The model's weights fingerprint, computed once per process. */
 const char *embed_fingerprint(const ModelInfo *info);
 /* Is the model `name` present with weights fingerprint fp? */

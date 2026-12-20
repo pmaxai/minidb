@@ -454,6 +454,13 @@ void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens
     free(outs);
 }
 
+void embed_prefetch_forget(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+    for (size_t i = 0; i < n && m->pre.len; i++) {
+        void *v;
+        if (hm_remove(&m->pre, texts[i], lens[i], &v)) free(v);
+    }
+}
+
 static void prefetch_clear(LoadedModel *m) {
     const HmEntry *e;
     for (size_t it = 0; hm_next(&m->pre, &it, &e);) free(e->value);
