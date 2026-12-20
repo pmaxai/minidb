@@ -1,0 +1,82 @@
+# Stage 15: branches with several processes
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok changes=2
+INSERT INTO t VALUES (1, 1), (2, 2);
+
+session a
+
+statement ok
+CREATE BRANCH dev;
+
+statement ok
+USE BRANCH dev;
+
+statement ok changes=1
+INSERT INTO t VALUES (3, 3);
+
+session b
+
+query sorted
+SELECT count(*) FROM t;
+----
+[2]
+
+query sorted
+SELECT name FROM minidb_branches;
+----
+["main"]
+["dev"]
+
+session c branch=dev
+
+query sorted
+SELECT count(*) FROM t;
+----
+[3]
+
+# the write lock covers all branches
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE t SET v = 30 WHERE id = 3;
+
+session b
+
+statement error database_busy
+UPDATE t SET v = 10 WHERE id = 1;
+
+session c
+
+statement ok
+COMMIT;
+
+session b
+
+statement ok changes=1
+UPDATE t SET v = 10 WHERE id = 1;
+
+session a
+
+query sorted
+SELECT id, v FROM t;
+----
+[1, 1]
+[2, 2]
+[3, 30]
+
+statement ok
+USE BRANCH main;
+
+query sorted
+SELECT id, v FROM t;
+----
+[1, 10]
+[2, 2]

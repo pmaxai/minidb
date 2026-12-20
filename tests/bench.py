@@ -22,6 +22,8 @@ import platform
 import queue
 import random
 import shutil
+import signal
+import socket
 import sqlite3
 import struct
 import subprocess
@@ -43,11 +45,13 @@ SIZES = {
     "full": dict(vectors=200_000, exact_queries=10, index_queries=100, filter_queries=50, extra_batches=10,
                  extra_size=1000, kw_docs=200_000, kw_queries=200, hybrid_queries=30, rows=1_000_000,
                  lookups=50_000, ranges=1000, joins=100, groups=5, single=10_000, embed_texts=2000,
-                 embed_queries=20, opens=5, scale_vectors=1_000_000, scale_queries=50),
+                 embed_queries=20, opens=5, scale_vectors=1_000_000, scale_queries=50, server_rows=100_000,
+                 server_latency=10_000, server_lookups=20_000, server_commits=300),
     "quick": dict(vectors=20_000, exact_queries=5, index_queries=30, filter_queries=15, extra_batches=2,
                   extra_size=500, kw_docs=20_000, kw_queries=50, hybrid_queries=10, rows=100_000,
                   lookups=5_000, ranges=100, joins=20, groups=3, single=1000, embed_texts=200,
-                  embed_queries=10, opens=3, scale_vectors=100_000, scale_queries=20),
+                  embed_queries=10, opens=3, scale_vectors=100_000, scale_queries=20, server_rows=20_000,
+                  server_latency=2000, server_lookups=4000, server_commits=60),
 }
 
 BENCHMARKS = [
@@ -71,6 +75,11 @@ BENCHMARKS = [
     ("open_query", "other", "starting on an existing database and answering a first query"),
     ("open_embed", "search", "starting on an existing database and answering a first embed()"),
     ("pk_lookup_prepared", "other", "lookups by primary key through a prepared statement (--requests)"),
+    ("server_lookup", "other", "server (stage 16): lookups by primary key, one at a time, one client"),
+    ("server_lookup_1", "other", "server: pipelined lookups from 1 client"),
+    ("server_lookup_8", "other", "server: pipelined lookups from 8 clients at once (8 times as many)"),
+    ("server_commit_1", "other", "server: single-row inserts, each its own transaction, 1 client"),
+    ("server_commit_8", "other", "server: the same from 8 clients at once (8 times as many)"),
     ("vec1m_scan", "search", "1M vectors: exact top-10 search without an index"),
     ("vec1m_build", "search", "1M vectors: building the default vector index"),
     ("vec1m_r95*", "search", "1M vectors: top-10 with the index at recall target 0.95 (_f10, _f1, _f01: filters "
@@ -866,6 +875,117 @@ class Bench:
         finally:
             e.close()
 
+    def group_server(self):
+        names = ["server_lookup", "server_lookup_1", "server_lookup_8", "server_commit_1", "server_commit_8"]
+        if not any(self.wanted(x) for x in names):
+            return
+        if not self.file_mode:
+            for name in names:
+                if self.wanted(name):
+                    self.record(name, None, "skipped", "needs stage 6 (database files)")
+            return
+        S = self.size
+        n = S["server_rows"]
+        db = os.path.join(self.work, "server.db")
+        try:
+            e = Engine(self.binary, db, self.env, self.work)
+            stmts = ["CREATE TABLE kv (id INTEGER PRIMARY KEY, name TEXT);",
+                     "CREATE TABLE ins (id INTEGER PRIMARY KEY, client INTEGER, v TEXT);"]
+            for start in range(1, n + 1, 1000):
+                stmts.append("INSERT INTO kv VALUES " + ", ".join(
+                    f"({i}, 'n{i * 31 % 99991}')" for i in range(start, min(n, start + 999) + 1)) + ";")
+            _, res = e.run(stmts, SETUP_LIMIT)
+            check_ok(res, "setup")
+            e.close()
+        except EngineError as ex:
+            for name in names:
+                if self.wanted(name):
+                    self.record(name, None, "error", f"setup: {ex}")
+            return
+        sock_path = db + ".sock"
+        err = open(os.path.join(self.work, "server.err"), "wb")
+        srv = subprocess.Popen([self.binary, "serve", db], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=err, env=self.env)
+        ready = queue.Queue()
+        threading.Thread(target=lambda: ready.put(srv.stdout.readline()), daemon=True).start()
+        try:
+            line = ready.get(timeout=60)
+            if not line or json.loads(line).get("ok") is not True:
+                raise ValueError(f"no ready line (exit code {srv.poll()})")
+        except (queue.Empty, ValueError) as ex:
+            srv.kill()
+            srv.wait()
+            for name in names:
+                if self.wanted(name):
+                    self.record(name, None, "error", f"./minidb serve: {ex}")
+            return
+        r = random.Random(13 + self.seed)
+        try:
+            if self.wanted("server_lookup"):
+                try:
+                    c = socket.socket(socket.AF_UNIX)
+                    c.connect(sock_path)
+                    f = c.makefile("rb")
+                    c.sendall(b'{"prepare": "pk", "sql": "SELECT name FROM kv WHERE id = ?"}\n')
+                    if json.loads(f.readline()).get("ok") is not True:
+                        raise EngineError("prepare failed")
+                    ids = [r.randint(1, n) for _ in range(S["server_latency"])]
+                    times, wrong = [], 0
+                    for i in ids:
+                        t0 = time.perf_counter()
+                        c.sendall(b'{"run": "pk", "params": [%d]}\n' % i)
+                        got = f.readline()
+                        times.append(time.perf_counter() - t0)
+                        if json.loads(got).get("rows") != [[f"n{i * 31 % 99991}"]]:
+                            wrong += 1
+                    c.close()
+                    med = sorted(times)[len(times) // 2]
+                    self.record("server_lookup", sum(times), "ok" if not wrong else "wrong",
+                                f"{len(ids)} lookups, median {med * 1e6:.0f} us (target 150 us)"
+                                + (f"; {wrong} wrong" if wrong else ""))
+                except (OSError, ValueError, EngineError) as ex:
+                    self.record("server_lookup", None, "error", str(ex)[:200])
+            per = S["server_lookups"]
+            thr = {}
+            for k in (1, 8):
+                name = f"server_lookup_{k}"
+                if not self.wanted(name):
+                    continue
+                secs, why = run_clients(sock_path, k, per, n, "lookup", self.seed)
+                if secs is None:
+                    self.record(name, None, "error", why)
+                    continue
+                thr[k] = k * per / secs
+                extra = ""
+                if k == 8 and 1 in thr:
+                    extra = (f", {thr[8] / thr[1]:.1f}x one client (target {min(os.cpu_count() or 1, 8) / 2:g}x)")
+                self.record(name, secs, "ok" if not why else "wrong", f"{k * per} lookups, {thr[k]:,.0f}/s{extra}"
+                            + (f"; {why}" if why else ""))
+            per = S["server_commits"]
+            thr = {}
+            for k in (1, 8):
+                name = f"server_commit_{k}"
+                if not self.wanted(name):
+                    continue
+                secs, why = run_clients(sock_path, k, per, n, f"commit{k}", self.seed)
+                if secs is None:
+                    self.record(name, None, "error", why)
+                    continue
+                thr[k] = k * per / secs
+                extra = ""
+                if k == 8 and 1 in thr:
+                    extra = f", {thr[8] / thr[1]:.1f}x one client (target 3x)"
+                self.record(name, secs, "ok" if not why else "wrong", f"{k * per} commits, {thr[k]:,.0f}/s{extra}"
+                            + (f"; {why}" if why else ""))
+        finally:
+            srv.send_signal(signal.SIGTERM)
+            try:
+                srv.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                srv.kill()
+                srv.wait()
+            err.close()
+
     def group_scale(self):
         targets = [("r95", 0.95), ("r99", 0.99), ("exact", 1.0)]
         filters = [("", 0, ""), ("_f10", 3, " WHERE cat < 10"), ("_f1", 2, " WHERE cat = 7"), ("_f01", 4, " WHERE sub = 7")]
@@ -961,6 +1081,7 @@ class Bench:
             self.group_single()
             self.group_open(models)
             self.group_prepared()
+            self.group_server()
             self.group_scale()
         finally:
             shutil.rmtree(self.work, ignore_errors=True)
@@ -969,6 +1090,73 @@ class Bench:
             write_csv(self.args.csv, self.results, self.args.quick, self.file_mode, cores, cpu, methods)
         bad = [r for r in self.results if r[2] not in ("ok", "skipped")]
         return 1 if bad else 0
+
+
+def client_worker(sock_path, kind, count, n, cid, seed, start, out):
+    """One client process of the server benchmarks; puts an error text or '' into out."""
+    try:
+        c = socket.socket(socket.AF_UNIX)
+        c.connect(sock_path)
+        f = c.makefile("rb")
+        r = random.Random(seed * 1000 + cid)
+        if kind == "lookup":
+            c.sendall(b'{"prepare": "pk", "sql": "SELECT name FROM kv WHERE id = ?"}\n')
+            if json.loads(f.readline()).get("ok") is not True:
+                raise RuntimeError("prepare failed")
+            ids = [r.randint(1, n) for _ in range(count)]
+            start.wait()
+            wrong = 0
+            for k in range(0, count, 256):
+                part = ids[k:k + 256]
+                c.sendall(b"".join(b'{"run": "pk", "params": [%d]}\n' % i for i in part))
+                for j, i in enumerate(part):
+                    line = f.readline()
+                    if j == 0 and json.loads(line).get("rows") != [[f"n{i * 31 % 99991}"]]:
+                        wrong += 1
+            out.put(f"{wrong} wrong answers" if wrong else "")
+        else:
+            c.sendall(b'{"prepare": "ins", "sql": "INSERT INTO ins (client, v) VALUES (?, ?)"}\n')
+            if json.loads(f.readline()).get("ok") is not True:
+                raise RuntimeError("prepare failed")
+            start.wait()
+            bad = 0
+            for i in range(count):
+                c.sendall(b'{"run": "ins", "params": [%d, "%s-%d"]}\n' % (cid, kind.encode(), i))
+                if json.loads(f.readline()).get("changes") != 1:
+                    bad += 1
+            out.put(f"{bad} inserts failed" if bad else "")
+        c.close()
+    except Exception as e:  # noqa: BLE001
+        out.put(f"client {cid}: {e}"[:200])
+
+
+def run_clients(sock_path, k, count, n, kind, seed):
+    """k client processes; returns (seconds from start to the last answer, error text)."""
+    import multiprocessing
+    ctx = multiprocessing.get_context("fork")
+    start, out = ctx.Event(), ctx.Queue()
+    procs = [ctx.Process(target=client_worker, args=(sock_path, kind, count, n, i, seed, start, out))
+             for i in range(k)]
+    for p in procs:
+        p.start()
+    time.sleep(0.3)
+    t0 = time.perf_counter()
+    start.set()
+    errors = []
+    for _ in procs:
+        try:
+            errors.append(out.get(timeout=MEASURE_LIMIT * 2))
+        except queue.Empty:
+            errors.append("timeout")
+    secs = time.perf_counter() - t0
+    for p in procs:
+        p.join(timeout=10)
+        if p.is_alive():
+            p.kill()
+    bad = [e for e in errors if e]
+    if any("client" in e or e == "timeout" for e in bad):
+        return None, bad[0]
+    return secs, "; ".join(bad)
 
 
 def run_part(bench, name, fn):

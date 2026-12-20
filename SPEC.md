@@ -49,6 +49,7 @@ Besides working correctly, the project has two goals that matter in every sessio
 ./minidb [--json] [--branch NAME] [PATH]
 ./minidb --describe PATH          (from stage 9)
 ./minidb --requests [--branch NAME] [PATH]   (from stage 12)
+./minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]   (from stage 16)
 ```
 
 - `PATH` is the database file. It is created if it doesn't exist. Without `PATH`, the database lives in memory and is lost at exit.
@@ -252,6 +253,9 @@ ORDER BY score DESC LIMIT 10;
 | `transaction_error` | what went wrong, e.g. `COMMIT` without `BEGIN` |
 | `vector_dimension_mismatch` | the expected and actual number of dimensions |
 | `no_such_branch`, `branch_exists` | the list of branches (stage 10) |
+| `database_busy` | that another process or connection is writing, and that the statement can be run again (stage 15) |
+| `write_conflict` | that another process committed first, and that the transaction must be rolled back and run again (stage 15) |
+| `not_authorized`, `too_many_connections` | – (stage 16) |
 | `internal_error` | – |
 
 - `SELECT * FROM minidb_schema;` lists the tables and indexes, with the columns `type` (`table` or `index`), `name`, `table_name` and `sql`.
@@ -323,6 +327,36 @@ minidb should also run on edge machines: an ARM board, an industrial PC, a lapto
 - Memory: opening a database does not read all of it into memory. Tables, indexes and vectors are read from the file when they are needed (for example with `mmap`), so databases larger than the machine's memory work, only slower. Opening a 4 GB database and answering a lookup by primary key takes less than 1 second and less than 100 MB of memory. `MINIDB_MEMORY=n` limits the memory used for caches to n megabytes; file pages mapped with `mmap` don't count, as the system can drop them when memory runs short.
 - Threads: by default, use all processor cores, with no fixed upper limit. `MINIDB_THREADS=n` limits the threads of the whole program, the text models and vector search included.
 
+### Stage 15 – Several processes on one database file
+
+Several programs may use the same database file at the same time, for example the workers of a web application. Until now a second process could silently lose data; from this stage on it never may.
+
+- Any number of minidb processes (`--json`, `--requests` and the server of stage 16) may open the same database file at the same time, on the same branch or on different ones. In-memory databases stay private to their process. Network file systems are not required.
+- **One writer at a time.** A write transaction holds the file's write lock until it commits or rolls back: a statement outside a transaction that changes data, the schema or the branches, or a `BEGIN … COMMIT` block from its first such statement on. A process that needs the lock while another one holds it waits. After `MINIDB_BUSY_TIMEOUT` milliseconds (default 5000; 0 means don't wait) its statement fails with `database_busy`; as with any failing statement, its transaction stays open.
+- **Readers never wait.** Reading never waits for a writer, and a writer never waits for readers. A statement outside a transaction reads the committed state from when it starts. Inside `BEGIN … COMMIT`, every statement reads the committed state from the transaction's first statement on (snapshot isolation), plus the transaction's own changes. What other processes commit in the meantime appears only in later transactions.
+- **No lost updates.** If a transaction has started reading, and another process commits before it takes the write lock, its first write fails with `write_conflict` and changes nothing: it would otherwise overwrite changes it has not seen. The client rolls back and runs the transaction again. Statements outside a transaction never get `write_conflict`.
+- Changes to tables, indexes, views and branches made by another process are seen from the next transaction on. `USE BRANCH` only affects its own process. The write lock covers the whole file, all branches included.
+- **Crashes.** A process may be killed (`kill -9`) at any moment, also while it holds the write lock. Nothing that any process has confirmed may be lost, the killed process's uncommitted changes are gone, and the next writer gets the lock at once. Locks must disappear with their process (for example `fcntl` locks), so there are never stale lock files. The rules of stage 6 apply to all processes together.
+- **Space.** Pages that a reader may still need are not overwritten. Once no reader needs them any more, their space is reused: a long reader may make the file grow for a while, but not forever.
+- Speed: while another process holds a write transaction open, a lookup by primary key in a reading process answers within 10 ms.
+
+### Stage 16 – Server
+
+`./minidb serve PATH` makes one database file available to many clients at once, over a socket.
+
+- Command line: `./minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]`. It listens on the Unix socket `FILE` (default `PATH.sock`, created with permissions 0600) and, with `--listen`, also on TCP. TCP needs a token in the environment variable `MINIDB_TOKEN`; `--listen` without it is refused at start (exit code not 0, a message on standard error). When it is ready to accept connections, it prints one line, `{"ok": true, "listening": ["<socket file>", "<host:port>"]}`, on standard output, and nothing else there.
+- Protocol: the requests of stage 12, one JSON object per line in each direction, on each connection. On TCP, the first request must be `{"auth": "<token>"}` (answer `{"ok": true}`); any other first request, or a wrong token, gets an error answer with code `not_authorized`, and the connection is closed. Encryption is not required; use an SSH tunnel or a TLS proxy.
+- Sessions: each connection is a session of its own, like a separate process in stage 15: its own transaction, branch (`USE BRANCH`), prepared statements and `PRAGMA vector_recall`. A connection that closes in the middle of a transaction has it rolled back.
+- Concurrency: statements from different connections run in parallel on several threads. Reading never waits for writing, and writes take the write lock as in stage 15, also against other processes that open the same file: `./minidb --json PATH` next to a running server keeps working. `MINIDB_BUSY_TIMEOUT` applies to each connection.
+- Shared work: the text models are loaded once and shared by all connections, and so are caches such as the vectors of texts already embedded.
+- Group commit: when several connections commit at the same time, the server may make them durable with one `fsync`. A commit is still confirmed only once its changes are durable.
+- `SELECT * FROM minidb_sessions;` lists the open connections with the columns `id`, `branch`, `in_transaction` (1 or 0), `statements` (how many it has run) and `idle_ms`.
+- Robustness: broken requests, half lines, clients that disconnect at any moment, and failing statements affect only their own connection; the server never crashes. Connections beyond `--max-connections` (default 64) get an error answer with code `too_many_connections` and are closed. On `SIGTERM` the server stops cleanly: it accepts no new connections, lets running statements finish, rolls back open transactions, removes the socket file and exits with code 0.
+- Speed, over the Unix socket with clients on the same machine:
+  - a lookup by primary key through a prepared statement, one client: at most 0.15 ms from sending the request to receiving the answer (median);
+  - 8 clients doing such lookups at the same time: at least min(cores, 8) / 2 times the throughput of one client;
+  - 8 clients doing single-row inserts, each in its own transaction: at least 3 times the throughput of one client (group commit).
+
 ## Alternatives
 
 Several parts of the engine can have more than one implementation: for example the vector index, the distance calculation, how vectors are stored, how the text models are computed, the keyword index, the query executor or the storage format.
@@ -360,6 +394,7 @@ Each benchmark uses the fast build, `./minidb`. A group of benchmarks shares one
 - 100,000 lookups by primary key and by an indexed column, sent as SQL text and through a prepared statement (stage 12)
 - 1,000 range queries and `ORDER BY … LIMIT` queries that can use an index
 - 100 joins of three tables with indexes, and `GROUP BY` over 1,000,000 rows
+- the server (stage 16): lookups by primary key from one client and from 8 clients at once, and single-row inserts from one client and from 8 clients at once
 
 A wrong answer scores 0 for that benchmark, and so does an indexed vector search that finds fewer of the true nearest rows than its recall target (95% unless the benchmark sets another one). `EXPLAIN QUERY PLAN` (in any output format) helps you check which plan and which methods were chosen.
 
@@ -371,8 +406,8 @@ The organizer scores the last commit on `main` when time is up. Uncommitted work
 |---|---|---|
 | SQL correctness (stages 1, 2, 4, 5, 13) | 25% | hidden tests |
 | Search correctness (stages 3, 7, 8, 11) | 15% | hidden tests |
-| Durability, robustness and portability (stages 6, 14, broken input) | 10% | hidden tests, crash tests, random broken input, builds on ARM64 and macOS |
-| Agent and program features (stages 9, 10, 12) | 10% | hidden tests |
+| Durability, robustness and portability (stages 6, 14, 15, broken input) | 10% | hidden tests, crash tests, tests with several processes, random broken input, builds on ARM64 and macOS |
+| Agent and program features (stages 9, 10, 12, 16) | 10% | hidden tests |
 | Speed: search (vectors, built-in models, keyword, hybrid) | 30% | benchmarks |
 | Speed: other queries | 10% | benchmarks |
 

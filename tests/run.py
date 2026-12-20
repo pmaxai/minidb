@@ -12,11 +12,16 @@ import argparse
 import json
 import math
 import os
+import queue
+import random
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -33,14 +38,16 @@ class Block:
     """One numbered item of a test file: a statement, a query or a directive."""
 
     def __init__(self, kind, header, line, sql=None, expected=None):
-        self.kind = kind          # statement, query, database, reopen, size, describe, protocol
+        self.kind = kind          # statement, query, database, reopen, size, describe, protocol,
+                                  # session, kill, server, connect, disconnect
         self.header = header      # the header line, split into words
         self.line = line          # line number in the test file
         self.sql = sql            # SQL text (statement and query)
         self.expected = expected  # list of JSON lines (query) or JSON text (describe)
         self.opts = {}
-        self.counted = kind in ("statement", "query", "size", "describe") and not (
-            kind == "size" and len(header) > 1 and header[1] == "mark")
+        self.counted = (kind in ("statement", "query", "size", "describe") and not (
+            kind == "size" and len(header) > 1 and header[1] == "mark")) or (
+            kind == "server" and len(header) > 1 and header[1] in ("start", "stop", "refuses-listen"))
 
 
 def parse_options(words):
@@ -113,7 +120,8 @@ def parse_test_file(path):
                 body.append(lines[i])
                 i += 1
             blocks.append(Block(kind, words, start, expected="\n".join(body)))
-        elif kind in ("database", "reopen", "size", "protocol"):
+        elif kind in ("database", "reopen", "size", "protocol", "session", "kill", "server", "connect",
+                      "disconnect"):
             b = Block(kind, words, start)
             b.opts = parse_options(words[1:])
             blocks.append(b)
@@ -199,6 +207,161 @@ class Result:
         self.got = got
 
 
+TOKEN = "test-token"
+BUSY_MS = "200"
+
+
+class Session:
+    """A long-running engine process (stage 15) or a server connection (stage 16) that gets one
+    statement or request at a time; each answer is read before the next is sent."""
+
+    def __init__(self, cmd=None, env=None, address=None, errpath=None):
+        self.line = 1         # line number of the next statement in this session's input
+        self.proc = self.sock = None
+        self.q = queue.Queue()
+        self.dead = False
+        if cmd:
+            self.err = open(errpath, "wb")
+            self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err,
+                                         env=env)
+            reader = self.proc.stdout
+        else:
+            family = socket.AF_UNIX if isinstance(address, str) else socket.AF_INET
+            self.sock = socket.socket(family, socket.SOCK_STREAM)
+            self.sock.settimeout(10)
+            self.sock.connect(address)
+            self.sock.settimeout(None)
+            reader = self.sock.makefile("rb")
+        threading.Thread(target=self._read, args=(reader,), daemon=True).start()
+
+    def _read(self, reader):
+        try:
+            for raw in reader:
+                self.q.put(raw)
+        except (OSError, ValueError):
+            pass
+        self.q.put(None)
+
+    def send(self, text):
+        data = (text + "\n").encode("utf-8")
+        try:
+            if self.proc:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            else:
+                self.sock.sendall(data)
+        except (OSError, ValueError):
+            pass
+
+    def recv(self, timeout):
+        """The next non-empty answer line, None on timeout, or '' if the other side closed."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                raw = self.q.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return None
+            if raw is None:
+                self.dead = True
+                return ""
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                return line
+
+    def kill(self):
+        self.dead = True
+        if self.proc:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+            self.proc.wait()
+        self.close()
+
+    def close(self):
+        if self.proc:
+            try:
+                self.proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+            try:
+                self.proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+            self.err.close()
+        if self.sock:
+            try:
+                self.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.sock.close()
+
+    def stderr_text(self):
+        if not self.proc:
+            return ""
+        try:
+            if not self.err.closed:
+                self.err.flush()
+            with open(self.err.name, "rb") as f:
+                return f.read().decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def start_server(binary, dbpath, env, extra=(), listen=False, timeout=30):
+    """Start ./minidb serve; returns (process, ready answer or None, error text, tcp port)."""
+    env = dict(env)
+    port = None
+    cmd = [binary, "serve", dbpath, *extra]
+    if listen:
+        port = free_port()
+        cmd += ["--listen", f"127.0.0.1:{port}"]
+        env["MINIDB_TOKEN"] = TOKEN
+    err = open(dbpath + ".server-stderr", "wb")
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err, env=env)
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(l) for l in p.stdout] + [lines.put(None)], daemon=True).start()
+    try:
+        raw = lines.get(timeout=timeout)
+    except queue.Empty:
+        raw = None
+    if not raw:
+        p.kill()
+        p.wait()
+        err.close()
+        with open(dbpath + ".server-stderr", "rb") as f:
+            tail = f.read()[-300:].decode("utf-8", "replace")
+        return None, None, f"no ready line from the server (exit code {p.poll()}): {tail}", port
+    try:
+        ready = json.loads(raw.decode("utf-8", "replace"))
+    except ValueError:
+        ready = None
+    return p, ready, "" if isinstance(ready, dict) and ready.get("ok") is True else f"bad ready line: {raw[:200]!r}", port
+
+
+def stop_server(p, sock_path, timeout=10):
+    """SIGTERM; returns an error text, or '' if it exited with 0 and removed its socket file."""
+    p.send_signal(signal.SIGTERM)
+    try:
+        code = p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        p.wait()
+        return f"did not exit within {timeout} s of SIGTERM"
+    if code != 0:
+        return f"exit code {code} after SIGTERM"
+    if os.path.exists(sock_path):
+        return "the socket file is still there after SIGTERM"
+    return ""
+
+
 class FileRun:
     def __init__(self, path, binary, timeout, env):
         self.path = path
@@ -215,6 +378,9 @@ class FileRun:
         self.branch = None
         self.size_mark = None
         self.requests = False   # 'protocol requests': send JSON requests to ./minidb --requests
+        self.sessions = {}      # name -> Session (engine processes and server connections)
+        self.target = None      # name of the session that gets the next blocks, or None
+        self.server = None      # (process, socket path, tcp port)
 
     def substitute(self, sql):
         return sql.replace("{dir}", self.dir)
@@ -227,10 +393,18 @@ class FileRun:
             return self
         self.tmp = tempfile.mkdtemp(prefix="minidb-test-")
         try:
+            if any(b.kind in ("session", "server", "connect") for b in blocks):
+                self.env = dict(self.env)
+                self.env.setdefault("MINIDB_BUSY_TIMEOUT", BUSY_MS)
             segment = []
             for b in blocks:
                 if b.kind in ("statement", "query"):
-                    segment.append(b)
+                    if self.target is None:
+                        segment.append(b)
+                    else:
+                        self.run_segment(segment)
+                        segment = []
+                        self.run_interactive(b)
                     continue
                 self.run_segment(segment)
                 segment = []
@@ -240,13 +414,104 @@ class FileRun:
         except ValueError as e:
             self.results.append(Result(Block("statement", [], 0, ""), False, f"test file error: {e}"))
         finally:
+            self.end_sessions()
             shutil.rmtree(self.tmp, ignore_errors=True)
         return self
 
     # -- directives
 
+    def end_sessions(self):
+        for s in self.sessions.values():
+            err = s.stderr_text()
+            s.close()
+            if any(p in err for p in SANITIZER_PATTERNS):
+                self.notes.append("memory error reported by a session:\n" + err[-3000:])
+        self.sessions = {}
+        self.target = None
+        if self.server:
+            p = self.server[0]
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+            self.server = None
+
+    def session_directive(self, b):
+        words = b.header
+        if b.kind == "session":
+            name = words[1] if len(words) > 1 else "none"
+            if name == "none":
+                self.target = None
+                return
+            if name not in self.sessions:
+                if not self.dbpath:
+                    raise ValueError(f"{self.path}:{b.line}: 'session' needs 'database file' first")
+                cmd = [self.binary, "--json"] + (["--branch", b.opts["branch"]] if b.opts.get("branch") else [])
+                self.sessions[name] = Session(cmd + [self.dbpath], self.env,
+                                              errpath=os.path.join(self.tmp, f"session-{name}.err"))
+            self.target = name
+        elif b.kind == "kill":
+            s = self.sessions.get(words[1])
+            if s:
+                s.kill()
+        elif b.kind == "disconnect":
+            s = self.sessions.pop(words[1], None)
+            if s:
+                s.close()
+            if self.target == words[1]:
+                self.target = None
+        elif b.kind == "connect":
+            name = words[1]
+            self.target = name
+            if name in self.sessions:
+                return
+            try:
+                if not self.server:
+                    raise OSError("the server is not running")
+                address = ("127.0.0.1", self.server[2]) if "tcp" in words[2:] else self.server[1]
+                self.sessions[name] = Session(address=address)
+            except OSError as e:
+                self.notes.append(f"line {b.line}: connect {name} failed: {e}")
+        elif b.kind == "server":
+            what = words[1] if len(words) > 1 else ""
+            if what == "start":
+                if not self.dbpath:
+                    raise ValueError(f"{self.path}:{b.line}: 'server start' needs 'database file' first")
+                extra = []
+                if b.opts.get("max"):
+                    extra = ["--max-connections", b.opts["max"]]
+                p, ready, err, port = start_server(self.binary, self.dbpath, self.env, extra, bool(b.opts.get("listen")),
+                                                   timeout=self.timeout)
+                if p:
+                    self.server = (p, self.dbpath + ".sock", port)
+                self.results.append(Result(b, not err, err))
+            elif what == "stop":
+                if not self.server:
+                    self.results.append(Result(b, False, "the server is not running"))
+                    return
+                for name in [n for n, s in self.sessions.items() if s.sock]:
+                    self.sessions.pop(name).close()
+                if self.target and self.target not in self.sessions:
+                    self.target = None
+                err = stop_server(self.server[0], self.server[1])
+                self.server = None
+                self.results.append(Result(b, not err, err))
+            elif what == "refuses-listen":
+                env = {k: v for k, v in self.env.items() if k != "MINIDB_TOKEN"}
+                cmd = [self.binary, "serve", self.dbpath or os.path.join(self.tmp, "nolisten.db"),
+                       "--listen", f"127.0.0.1:{free_port()}"]
+                try:
+                    p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=10, env=env)
+                    ok = p.returncode != 0 and not p.stdout.strip()
+                    why = "" if ok else f"exit code {p.returncode}, standard output {p.stdout[:100]!r}"
+                except subprocess.TimeoutExpired:
+                    ok, why = False, "it kept running"
+                self.results.append(Result(b, ok, why and "--listen without MINIDB_TOKEN must be refused: " + why))
+
     def directive(self, b):
+        if b.kind in ("session", "kill", "disconnect", "connect", "server"):
+            return self.session_directive(b)
         if b.kind == "database":
+            self.end_sessions()
             if b.opts.get("file"):
                 self.dbpath = os.path.join(self.tmp, f"db{len(self.results)}.db")
             else:
@@ -302,6 +567,40 @@ class FileRun:
         self.results.append(Result(b, ok, "" if ok else f"--describe differs at {where}", got))
 
     # -- statements and queries
+
+    def run_interactive(self, b):
+        s = self.sessions.get(self.target)
+        if s is None:
+            return self.fail(b, f"session or connection '{self.target}' is not available", None)
+        if s.dead and s.q.empty():
+            return self.fail(b, f"'{self.target}' has ended (killed, closed or crashed)", None)
+        text = self.substitute(b.sql)
+        if s.sock is not None:  # server connections speak the requests protocol
+            if text.startswith("RAW "):
+                text = text[4:].replace("\n", " ")
+            else:
+                try:
+                    text = json.dumps(json.loads(text), ensure_ascii=False)
+                except ValueError as e:
+                    raise ValueError(f"{self.path}:{b.line}: request is not valid JSON: {e}")
+        start = s.line
+        s.line += text.count("\n") + 1
+        s.send(text)
+        line = s.recv(self.timeout)
+        if line is None:
+            return self.fail(b, f"no answer within {self.timeout:g} s", None)
+        if line == "":
+            why = "the program ended" if s.proc else "the server closed the connection"
+            if s.proc and s.proc.poll() not in (None, 0):
+                why += f" (exit code {s.proc.poll()})"
+            return self.fail(b, f"no answer: {why}", None)
+        try:
+            got = json.loads(line)
+        except ValueError:
+            return self.fail(b, "answer is not valid JSON", line)
+        if not isinstance(got, dict) or "ok" not in got:
+            return self.fail(b, "answer is not a result object", got)
+        self.check(b, got, start)
 
     def run_segment(self, blocks):
         if not blocks:
@@ -678,6 +977,317 @@ class CrashRun:
         return True, "", present
 
 
+class Client:
+    """One engine process or server connection used by one thread of a .concurrent run."""
+
+    def __init__(self, kind, binary, dbpath, env, tmp, server, name):
+        self.kind, self.name = kind, name
+        if kind == "process":
+            self.s = Session([binary, "--json", dbpath], env, errpath=os.path.join(tmp, f"{name}.err"))
+        else:
+            self.s = Session(address=server)
+
+    def ask(self, sql, timeout):
+        self.s.send(json.dumps({"sql": sql}) if self.kind == "connection" else sql + ";")
+        line = self.s.recv(timeout)
+        if line is None:
+            raise RuntimeError(f"{self.name}: no answer within {timeout:g} s to: {sql[:80]}")
+        if line == "":
+            raise RuntimeError(f"{self.name}: ended while running: {sql[:80]}")
+        try:
+            got = json.loads(line)
+        except ValueError:
+            raise RuntimeError(f"{self.name}: answer is not JSON: {line[:120]}")
+        return got
+
+    @staticmethod
+    def code(got):
+        err = got.get("error") if isinstance(got, dict) else None
+        return err.get("code") if isinstance(err, dict) else None
+
+
+class ConcurrentRun:
+    """A .concurrent file: several processes or server connections (stages 15 and 16) work on one
+    database file at the same time. The file is JSON:
+      {"server": false, "writers": ["process", ...], "readers": ["process", ...], "accounts": 40,
+       "transfers": 100, "seed": 1}
+    Writers move money between accounts in transactions (retrying after database_busy or
+    write_conflict); an extra client inserts rows outside transactions; readers check totals and
+    snapshots. Then: reader latency while a write lock is held, the busy timeout, the lock of a
+    killed (or disconnected) writer, and a final check that every confirmed commit is there.
+    Each of these is one check."""
+
+    CHECKS = ["confirmed commits are all there, and nothing else",
+              "readers always saw the full total",
+              "reads inside a transaction stay the same while others commit",
+              "readers never got an error",
+              "statements outside a transaction never got write_conflict",
+              "a reader answers within 10 ms while another writer holds the lock",
+              "a writer gets database_busy after its busy timeout",
+              "the write lock is released when its holder dies or disconnects",
+              "no crash or memory error",
+              "a writer does not wait for a reader's open transaction"]
+
+    def __init__(self, path, binary, timeout, env):
+        self.path, self.binary, self.timeout = path, binary, timeout
+        self.env = dict(env)
+        self.results, self.notes = [], []
+        self.server_proc = None
+
+    def substitute(self, sql):
+        return sql
+
+    def block(self, i, text):
+        return Block("statement", ["concurrent"], i + 1, f"-- {text}")
+
+    def run(self):
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, ValueError) as e:
+            self.results.append(Result(self.block(0, "file"), False, f"concurrent file error: {e}"))
+            return self
+        checks = list(self.CHECKS) + (["the server stops cleanly on SIGTERM"] if cfg.get("server") else [])
+        outcome = {}
+        tmp = tempfile.mkdtemp(prefix="minidb-conc-")
+        clients = []
+        try:
+            self.execute(cfg, tmp, outcome, clients)
+        except RuntimeError as e:
+            self.notes.append(str(e))
+            for c in checks:
+                outcome.setdefault(c, (False, f"not finished: {str(e)[:200]}"))
+        finally:
+            for c in clients:
+                err = c.s.stderr_text()
+                if c.s.proc and c.s.proc.poll() is None:
+                    c.s.close()
+                if any(p in err for p in SANITIZER_PATTERNS):
+                    outcome[self.CHECKS[8]] = (False, "memory error (see the notes)")
+                    self.notes.append(err[-3000:])
+            if self.server_proc and self.server_proc.poll() is None:
+                self.server_proc.kill()
+                self.server_proc.wait()
+            try:
+                with open(os.path.join(tmp, "db.db.server-stderr"), "rb") as f:
+                    err = f.read().decode("utf-8", "replace")
+                if any(p in err for p in SANITIZER_PATTERNS):
+                    outcome[self.CHECKS[8]] = (False, "memory error in the server (see the notes)")
+                    self.notes.append(err[-3000:])
+            except OSError:
+                pass
+            shutil.rmtree(tmp, ignore_errors=True)
+        for i, c in enumerate(checks):
+            ok, why = outcome.get(c, (False, "not run"))
+            self.results.append(Result(self.block(i, c), ok, "" if ok else f"{c}: {why}"))
+        return self
+
+    def execute(self, cfg, tmp, outcome, clients):
+        rng = random.Random(cfg.get("seed", 1))
+        n, transfers = int(cfg.get("accounts", 40)), int(cfg.get("transfers", 100))
+        db = os.path.join(tmp, "db.db")
+        env_patient = dict(self.env, MINIDB_BUSY_TIMEOUT="5000")
+        env_impatient = dict(self.env, MINIDB_BUSY_TIMEOUT="300")
+        self.server_proc = None
+        setup = Session([self.binary, "--json", db], env_patient, errpath=os.path.join(tmp, "setup.err"))
+        for sql in ["CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);",
+                    "CREATE TABLE log (id INTEGER PRIMARY KEY, writer INTEGER, seq INTEGER, amount INTEGER);",
+                    "INSERT INTO accounts VALUES " + ", ".join(f"({i}, 1000)" for i in range(1, n + 1)) + ";"]:
+            setup.send(sql)
+            line = setup.recv(self.timeout)
+            if not line or json.loads(line).get("ok") is not True:
+                raise RuntimeError(f"setup failed: {line}")
+        setup.close()
+        address = None
+        if cfg.get("server"):
+            p, ready, err, _ = start_server(self.binary, db, env_patient, timeout=self.timeout)
+            if err:
+                raise RuntimeError(f"server did not start: {err}")
+            self.server_proc, address = p, db + ".sock"
+
+        def client(kind, name, env=env_patient):
+            c = Client(kind, self.binary, db, env, tmp, address, name)
+            clients.append(c)
+            return c
+
+        total = 1000 * n
+        writers = [client(k, f"writer{i}") for i, k in enumerate(cfg.get("writers", ["process"] * 3))]
+        readers = [client(k, f"reader{i}") for i, k in enumerate(cfg.get("readers", ["process"] * 2))]
+        auto = client(cfg.get("writers", ["process"])[0], "autocommit")
+        confirmed, lock = set(), threading.Lock()
+        problems = {c: [] for c in self.CHECKS}
+        done = threading.Event()
+        T = self.timeout
+
+        def writer(w, c):
+            for seq in range(transfers):
+                a, b = rng.sample(range(1, n + 1), 2)
+                x = rng.randint(1, 50)
+                for attempt in range(300):
+                    c.ask("BEGIN", T)
+                    steps = [f"SELECT balance FROM accounts WHERE id = {a}",
+                             f"UPDATE accounts SET balance = balance - {x} WHERE id = {a}",
+                             f"UPDATE accounts SET balance = balance + {x} WHERE id = {b}",
+                             f"INSERT INTO log (writer, seq, amount) VALUES ({w}, {seq}, {x})",
+                             "COMMIT"]
+                    failed = None
+                    for sql in steps:
+                        got = c.ask(sql, T)
+                        if got.get("ok") is not True:
+                            failed = Client.code(got)
+                            break
+                    if failed is None:
+                        with lock:
+                            confirmed.add((w, seq))
+                        break
+                    c.ask("ROLLBACK", T)
+                    if failed not in ("database_busy", "write_conflict"):
+                        problems[self.CHECKS[0]].append(f"writer {w}: unexpected error {failed}")
+                        break
+                    time.sleep(rng.random() * 0.01)
+                else:
+                    problems[self.CHECKS[0]].append(f"writer {w}: gave up after 300 attempts")
+
+        def autocommit():
+            seq = 0
+            while not done.is_set():
+                got = auto.ask(f"INSERT INTO log (writer, seq, amount) VALUES (99, {seq}, 0)", T)
+                if got.get("ok") is True:
+                    with lock:
+                        confirmed.add((99, seq))
+                    seq += 1
+                elif Client.code(got) == "write_conflict":
+                    problems[self.CHECKS[4]].append("an INSERT outside a transaction got write_conflict")
+                elif Client.code(got) != "database_busy":
+                    problems[self.CHECKS[0]].append(f"autocommit insert: {Client.code(got)}")
+                time.sleep(0.002)
+
+        def reader(r, c):
+            i = 0
+            while not done.is_set():
+                i += 1
+                got = c.ask("SELECT sum(balance), count(*) FROM accounts", T)
+                if got.get("ok") is not True:
+                    problems[self.CHECKS[3]].append(f"reader {r}: {Client.code(got)}")
+                elif got.get("rows") != [[total, n]]:
+                    problems[self.CHECKS[1]].append(f"reader {r} saw {got.get('rows')}, expected {[[total, n]]}")
+                if i % 4 == 0:
+                    answers = [c.ask(q, T) for q in ["BEGIN", "SELECT count(*), max(id) FROM log",
+                                                      "SELECT sum(balance) FROM accounts"]]
+                    time.sleep(0.02)
+                    answers += [c.ask(q, T) for q in ["SELECT count(*), max(id) FROM log",
+                                                       "SELECT sum(balance) FROM accounts", "COMMIT"]]
+                    if not all(a.get("ok") is True for a in answers):
+                        problems[self.CHECKS[3]].append(f"reader {r}: {[Client.code(a) for a in answers]}")
+                        c.ask("ROLLBACK", T)
+                    elif answers[1].get("rows") != answers[3].get("rows"):
+                        problems[self.CHECKS[2]].append(f"reader {r}: log count changed inside one transaction: "
+                                                        f"{answers[1].get('rows')} then {answers[3].get('rows')}")
+
+        failures = []
+
+        def guard(fn, *a):
+            try:
+                fn(*a)
+            except Exception as e:  # noqa: BLE001
+                failures.append(str(e))
+                done.set()
+
+        threads = [threading.Thread(target=guard, args=(writer, w, c)) for w, c in enumerate(writers)]
+        others = [threading.Thread(target=guard, args=(reader, r, c)) for r, c in enumerate(readers)]
+        others.append(threading.Thread(target=guard, args=(autocommit,)))
+        for t in threads + others:
+            t.start()
+        for t in threads:
+            t.join()
+        done.set()
+        for t in others:
+            t.join()
+        if failures:
+            raise RuntimeError(failures[0])
+
+        # A writer holds the lock: readers answer at once, an impatient writer gets database_busy.
+        holder = writers[0]
+        holder.ask("BEGIN", T)
+        got = holder.ask("UPDATE accounts SET balance = balance WHERE id = 1", T)
+        if got.get("ok") is not True:
+            raise RuntimeError(f"could not take the write lock: {got}")
+        times = []
+        for k in range(60):
+            t0 = time.perf_counter()
+            got = readers[0].ask(f"SELECT balance FROM accounts WHERE id = {1 + k % n}", T)
+            times.append(time.perf_counter() - t0)
+            if got.get("ok") is not True:
+                problems[self.CHECKS[3]].append(f"lookup during a write: {Client.code(got)}")
+        times.sort()
+        p95 = times[int(0.95 * (len(times) - 1))]
+        if p95 > 0.010:
+            problems[self.CHECKS[5]].append(f"95% of lookups took up to {p95 * 1000:.1f} ms")
+        impatient = client("process", "impatient", env_impatient)
+        t0 = time.perf_counter()
+        got = impatient.ask("UPDATE accounts SET balance = balance WHERE id = 2", T)
+        waited = time.perf_counter() - t0
+        if Client.code(got) != "database_busy":
+            problems[self.CHECKS[6]].append(f"expected database_busy, got {got}")
+        elif not 0.2 <= waited <= 3.0:
+            problems[self.CHECKS[6]].append(f"database_busy came after {waited:.2f} s (MINIDB_BUSY_TIMEOUT=300)")
+        holder.ask("ROLLBACK", T)
+
+        # A reader keeps a transaction open: writers go on without waiting.
+        readers[0].ask("BEGIN", T)
+        readers[0].ask("SELECT sum(balance) FROM accounts", T)
+        t0 = time.perf_counter()
+        got = impatient.ask("UPDATE accounts SET balance = balance WHERE id = 5", T)
+        waited = time.perf_counter() - t0
+        if got.get("ok") is not True:
+            problems[self.CHECKS[9]].append(f"a write while a reader's transaction was open got {Client.code(got)}")
+        elif waited > 0.15:
+            problems[self.CHECKS[9]].append(f"the write waited {waited:.2f} s for the reader")
+        readers[0].ask("COMMIT", T)
+
+        # The holder of the write lock dies (or disconnects): its changes vanish, the lock is free.
+        victim = client(cfg.get("writers", ["process"])[0], "victim")
+        victim.ask("BEGIN", T)
+        got = victim.ask("UPDATE accounts SET balance = balance + 1000000 WHERE id = 3", T)
+        if got.get("ok") is not True:
+            raise RuntimeError(f"victim could not write: {got}")
+        victim.s.kill()
+        t0 = time.perf_counter()
+        got = impatient.ask("UPDATE accounts SET balance = balance WHERE id = 4", T)
+        for _ in range(10):
+            if Client.code(got) != "database_busy" or time.perf_counter() - t0 > 3:
+                break
+            got = impatient.ask("UPDATE accounts SET balance = balance WHERE id = 4", T)
+        if got.get("ok") is not True:
+            problems[self.CHECKS[7]].append(f"a write after the holder ended got {Client.code(got)}")
+
+        # Final state, read by a new process.
+        check = client("process", "final")
+        got1 = check.ask("SELECT sum(balance), count(*) FROM accounts", T)
+        got2 = check.ask("SELECT writer, seq FROM log", T)
+        if got1.get("rows") != [[total, n]]:
+            problems[self.CHECKS[0]].append(f"final totals {got1.get('rows')}, expected {[[total, n]]}")
+        have = {tuple(r) for r in got2.get("rows", [])}
+        if have != confirmed:
+            lost, extra = sorted(confirmed - have)[:5], sorted(have - confirmed)[:5]
+            problems[self.CHECKS[0]].append(f"{len(confirmed - have)} confirmed commits missing {lost}, "
+                                            f"{len(have - confirmed)} unconfirmed present {extra}")
+        for c in clients:
+            if c.kind == "process" and c.s.proc.poll() is None:
+                c.s.close()
+                if c.s.proc.returncode not in (0, None) and c.name != "victim":
+                    problems[self.CHECKS[8]].append(f"{c.name} exited with code {c.s.proc.returncode}")
+        if self.server_proc:
+            for c in clients:
+                if c.kind == "connection":
+                    c.s.close()
+            err = stop_server(self.server_proc, db + ".sock")
+            outcome["the server stops cleanly on SIGTERM"] = (not err, err)
+        for c in self.CHECKS:
+            outcome[c] = (not problems[c], "; ".join(problems[c][:3]))
+        self.notes.append(f"{len(confirmed)} commits confirmed")
+
+
 def hashable(v):
     return json.dumps(v, sort_keys=True) if isinstance(v, (dict, list)) else v
 
@@ -728,7 +1338,7 @@ def find_tests(paths, quick):
         if os.path.isdir(p):
             found = []
             for root, _, names in os.walk(p):
-                found += [os.path.join(root, n) for n in names if n.endswith((".test", ".crash"))]
+                found += [os.path.join(root, n) for n in names if n.endswith((".test", ".crash", ".concurrent"))]
             found.sort()
             if quick:
                 by_stage = {}
@@ -772,8 +1382,9 @@ def main():
         sys.exit(2)
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        runs = list(pool.map(lambda f: (CrashRun if f.endswith('.crash') else FileRun)(
-            f, binary, timeout, env).run(), files))
+        runs = list(pool.map(lambda f: (CrashRun if f.endswith('.crash') else ConcurrentRun
+                                        if f.endswith('.concurrent') else FileRun)(f, binary, timeout, env).run(),
+                             files))
     elapsed = time.time() - t0
 
     stages = {}

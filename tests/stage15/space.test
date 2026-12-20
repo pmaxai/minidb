@@ -1,0 +1,178 @@
+# Stage 15: a long reader keeps its pages; afterwards space is reused
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE big (id INTEGER PRIMARY KEY, n INTEGER, body TEXT);
+
+statement ok changes=3000
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000)
+INSERT INTO big SELECT x, 0, 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' || x FROM c;
+
+session reader
+
+statement ok
+BEGIN;
+
+query sorted
+SELECT sum(n), count(*) FROM big;
+----
+[0, 3000]
+
+session writer
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+session reader
+
+query sorted
+SELECT sum(n), count(*) FROM big;
+----
+[0, 3000]
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT sum(n) FROM big;
+----
+[60000]
+
+session writer
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+size mark
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+statement ok changes=3000
+UPDATE big SET n = n + 1;
+
+size grow-at-most 8000000
+
+query sorted
+SELECT sum(n) FROM big;
+----
+[129000]

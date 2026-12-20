@@ -1,0 +1,201 @@
+# Stage 16: ./minidb serve, sessions per connection
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+# 'connect NAME' opens a connection to the server's Unix socket (PATH.sock); requests as in stage 12.
+
+database file
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER, name TEXT);
+
+statement ok changes=6
+INSERT INTO t VALUES (1, 6, 'n1'), (2, 7, 'n2'), (3, 9, 'n3'), (4, 6, 'n4'), (5, 9, 'n5'), (6, 3, 'n6');
+
+server start
+
+connect a
+
+query sorted
+{"sql": "SELECT count(*), sum(v) FROM t"}
+----
+[6, 40]
+
+query sorted
+{"sql": "SELECT name FROM t WHERE id = ?", "params": [2]}
+----
+["n2"]
+
+statement ok
+{"prepare": "get", "sql": "SELECT v FROM t WHERE id = ?"}
+
+query sorted
+{"run": "get", "params": [3]}
+----
+[9]
+
+connect b
+
+# prepared statements belong to their connection
+
+statement error
+{"run": "get", "params": [3]}
+
+query sorted
+{"sql": "SELECT count(*) FROM minidb_sessions"}
+----
+[2]
+
+# transactions per connection, with stage 15 snapshots
+
+connect a
+
+statement ok
+{"sql": "BEGIN"}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?)", "params": [7, 7, "n7"]}
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[7]
+
+connect b
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[6]
+
+query sorted
+{"sql": "SELECT count(*) FROM minidb_sessions WHERE in_transaction = 1"}
+----
+[1]
+
+statement error database_busy
+{"sql": "INSERT INTO t VALUES (8, 8, 'n8')"}
+
+statement ok
+{"sql": "BEGIN"}
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[6]
+
+connect a
+
+statement ok
+{"sql": "COMMIT"}
+
+connect b
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[6]
+
+statement error write_conflict
+{"sql": "INSERT INTO t VALUES (8, 8, 'n8')"}
+
+statement ok
+{"sql": "ROLLBACK"}
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[7]
+
+# a connection that closes in the middle of a transaction: rolled back, lock free
+
+connect c
+
+statement ok
+{"sql": "BEGIN"}
+
+statement ok changes=1
+{"sql": "UPDATE t SET v = 1000 WHERE id = 1"}
+
+disconnect c
+
+connect b
+
+statement ok changes=1
+{"sql": "UPDATE t SET v = v + 1 WHERE id = 2"}
+
+query sorted
+{"sql": "SELECT v FROM t WHERE id IN (1, 2)"}
+----
+[6]
+[8]
+
+# broken requests only affect their own answer
+
+statement error
+RAW {this is not json
+
+statement error
+RAW [1, 2, 3]
+
+statement error
+{"nosuch": 1}
+
+statement error syntax_error
+{"sql": "SELEC 1"}
+
+query sorted
+{"sql": "SELECT 1"}
+----
+[1]
+
+# other processes keep working next to the server
+
+session p
+
+statement ok changes=1
+INSERT INTO t VALUES (9, 9, 'n9');
+
+connect a
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[8]
+
+statement ok
+{"sql": "BEGIN"}
+
+statement ok changes=1
+{"sql": "DELETE FROM t WHERE id = 9"}
+
+session p
+
+statement error database_busy
+INSERT INTO t VALUES (10, 10, 'n10');
+
+query sorted
+SELECT count(*) FROM t;
+----
+[8]
+
+connect a
+
+statement ok
+{"sql": "COMMIT"}
+
+session none
+
+query sorted
+SELECT count(*) FROM t;
+----
+[7]
+
+server stop
+
+# after the server stopped, the file is a normal database file
+
+query sorted
+SELECT id FROM t WHERE id > 5;
+----
+[6]
+[7]

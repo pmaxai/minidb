@@ -1,0 +1,240 @@
+# Stage 15: snapshots, one writer, write_conflict, database_busy
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+# Sessions are separate ./minidb --json processes on the same file; MINIDB_BUSY_TIMEOUT is 200 ms.
+
+database file
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER);
+
+statement ok changes=3
+INSERT INTO t VALUES (1, 20), (2, 50), (3, 80);
+
+# a reads in a transaction; b commits a change; a keeps its snapshot and may not write
+
+session a
+
+statement ok
+BEGIN;
+
+query sorted
+SELECT sum(v) FROM t;
+----
+[150]
+
+session b
+
+statement ok changes=1
+UPDATE t SET v = v + 1 WHERE id = 1;
+
+query sorted
+SELECT sum(v) FROM t;
+----
+[151]
+
+session a
+
+query sorted
+SELECT sum(v) FROM t;
+----
+[150]
+
+query sorted
+SELECT v FROM t WHERE id = 1;
+----
+[20]
+
+statement error write_conflict
+UPDATE t SET v = 0 WHERE id = 2;
+
+query sorted
+SELECT v FROM t WHERE id = 2;
+----
+[50]
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT sum(v) FROM t;
+----
+[151]
+
+# a holds the write lock; b waits 200 ms and gets database_busy, but reads at once
+
+session a
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE t SET v = 100 WHERE id = 3;
+
+session b
+
+statement error database_busy
+UPDATE t SET v = 5 WHERE id = 1;
+
+query sorted
+SELECT v FROM t WHERE id = 3;
+----
+[80]
+
+statement ok
+BEGIN;
+
+query sorted
+SELECT v FROM t WHERE id = 3;
+----
+[80]
+
+statement error database_busy
+INSERT INTO t VALUES (4, 90);
+
+session a
+
+query sorted
+SELECT v FROM t WHERE id = 3;
+----
+[100]
+
+statement ok
+COMMIT;
+
+session b
+
+# b's transaction still reads the state from its first statement, so it may not write now
+
+query sorted
+SELECT v FROM t WHERE id = 3;
+----
+[80]
+
+statement error write_conflict
+INSERT INTO t VALUES (4, 90);
+
+statement ok
+ROLLBACK;
+
+statement ok changes=1
+INSERT INTO t VALUES (4, 90);
+
+query sorted
+SELECT id, v FROM t;
+----
+[1, 21]
+[2, 50]
+[3, 100]
+[4, 90]
+
+# a transaction that writes first never conflicts
+
+session a
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE t SET v = v * 2 WHERE id = 4;
+
+query sorted
+SELECT v FROM t WHERE id = 4;
+----
+[180]
+
+statement ok
+COMMIT;
+
+# a process killed while it holds the write lock: its change is gone, the lock is free
+
+session c
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+UPDATE t SET v = 999 WHERE id = 1;
+
+kill c
+
+session b
+
+statement ok changes=1
+UPDATE t SET v = v + 1 WHERE id = 2;
+
+query sorted
+SELECT id, v FROM t;
+----
+[1, 21]
+[2, 51]
+[3, 100]
+[4, 180]
+
+# schema changes by another process are seen from the next transaction on
+
+session a
+
+statement ok
+CREATE TABLE u (x INTEGER);
+
+statement ok changes=2
+INSERT INTO u VALUES (1), (2);
+
+session b
+
+query sorted
+SELECT count(*) FROM u;
+----
+[2]
+
+statement ok
+BEGIN;
+
+query sorted
+SELECT count(*) FROM u;
+----
+[2]
+
+session a
+
+statement ok changes=1
+INSERT INTO u VALUES (3);
+
+statement ok
+CREATE INDEX u_x ON u (x);
+
+session b
+
+query sorted
+SELECT count(*) FROM u;
+----
+[2]
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT x FROM u WHERE x >= 2;
+----
+[2]
+[3]
+
+# a plain process next to the sessions
+
+session none
+
+query sorted
+SELECT count(*), sum(v) FROM t;
+----
+[4, 352]
+
+statement ok changes=1
+INSERT INTO u VALUES (4);
+
+session a
+
+query sorted
+SELECT count(*) FROM u;
+----
+[4]

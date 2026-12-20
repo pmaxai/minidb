@@ -1,0 +1,75 @@
+# Stage 16: TCP with a token, connection limit
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE t (x INTEGER);
+
+statement ok changes=1
+INSERT INTO t VALUES (1);
+
+server refuses-listen
+
+server start listen=1
+
+# the runner sets MINIDB_TOKEN=test-token
+
+connect a tcp
+
+statement error not_authorized
+{"sql": "SELECT 1"}
+
+connect b tcp
+
+statement error not_authorized
+{"auth": "wrong"}
+
+connect c tcp
+
+statement ok
+{"auth": "test-token"}
+
+query sorted
+{"sql": "SELECT x FROM t"}
+----
+[1]
+
+connect d
+
+query sorted
+{"sql": "SELECT x FROM t"}
+----
+[1]
+
+server stop
+
+server start max=2
+
+connect e
+
+query sorted
+{"sql": "SELECT 1"}
+----
+[1]
+
+connect f
+
+query sorted
+{"sql": "SELECT 2"}
+----
+[2]
+
+connect g
+
+statement error too_many_connections
+{"sql": "SELECT 3"}
+
+connect e
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[1]
+
+server stop

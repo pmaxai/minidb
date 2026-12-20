@@ -1,0 +1,1 @@
+{"writers": ["connection", "connection", "process"], "readers": ["process", "connection"], "accounts": 10, "transfers": 40, "server": true, "seed": 691467}

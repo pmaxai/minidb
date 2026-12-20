@@ -1,0 +1,58 @@
+# Stage 16: branch and settings per connection
+# Expected answers follow SPEC stages 15 and 16. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY);
+
+statement ok changes=2
+INSERT INTO t VALUES (1), (2);
+
+statement ok
+CREATE BRANCH dev;
+
+server start
+
+connect a
+
+statement ok
+{"sql": "USE BRANCH dev"}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (3)"}
+
+statement ok
+{"sql": "PRAGMA vector_recall = 0.99"}
+
+query sorted
+{"sql": "PRAGMA vector_recall"}
+----
+[0.99]
+
+connect b
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[2]
+
+query sorted
+{"sql": "PRAGMA vector_recall"}
+----
+[0.95]
+
+query sorted
+{"sql": "SELECT branch FROM minidb_sessions"}
+----
+["dev"]
+["main"]
+
+connect a
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[3]
+
+server stop
