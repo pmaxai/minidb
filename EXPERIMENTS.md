@@ -946,3 +946,9 @@ the meta page (strace: data sync ~1.5-2.0 ms, meta sync ~0.06 ms), so 10
 x 1000-vector inserts went 49.2 -> 48.2 ms (medians of 3): not kept. The
 real cost there was 375 read() calls of 4 KB per read_vectors() file
 (fixed: own 1 MB stdio buffer).
+Also not kept (same day): commit's snapshot taking the old snapshot's
+pointer array (copying only rows past the unchanged prefix) and memcmp
+blocks for the prefix: -16% instructions per 1000-vector insert (10.5M ->
+8.9M) but wall time unchanged (medians 51.0 vs 52.5 ms: fsync and memory
+traffic dominate).
+
