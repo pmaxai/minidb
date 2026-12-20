@@ -44,26 +44,26 @@ covering index scans), groups in `GROUP BY` order, joins looped in the
 order SQLite's planner picks; probes in `tools/` compare with SQLite.
 
 Latest full-size benchmarks (`python3 tests/bench.py`, 2026-12-20
-~18:40 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and AMX,
+~19:20 UTC, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and AMX,
 database file; 200,000 vectors of 384 dimensions, 200,000 keyword
 documents, 1,000,000 rows; also in `perf/results.csv`). The machine is
 noisy (±25% between runs and hours); compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| exact top-10 search, 10 queries | 0.039 s (0.030–0.042 between runs) |
-| top-10 search with the (ivf) index, 100 queries | 0.022 s, recall 1.0 (0.016–0.025 between runs) |
-| indexed search, filter keeps 50% / 1%, 50 queries | 0.011 s / 0.017 s |
-| building the vector index; inserting 10,000 vectors into it | 0.21 s; 0.056 s |
+| exact top-10 search, 10 queries | 0.028 s (0.028–0.042 between runs) |
+| top-10 search with the (ivf) index, 100 queries | 0.015 s, recall 1.0 (0.015–0.025 between runs) |
+| indexed search, filter keeps 50% / 1%, 50 queries | 0.008 s / 0.013 s |
+| building the vector index; inserting 10,000 vectors into it | 0.20 s; 0.041 s |
 | `embed()` of a short query, minilm / potion | ~1 ms / < 1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 4.2–5.1 s / 0.027–0.032 s |
-| start + first query / start + first `embed()` | 0.002 s / 0.016–0.020 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.52 s; 1.08 s (one `fdatasync` each: ~100 µs here) |
-| 50,000 lookups by primary key / by indexed column | 0.19 s / 0.41 s (0.17–0.19 / 0.41–0.60 between runs) |
-| 1,000 range and `ORDER BY … LIMIT` queries | 0.035 s (aggregates over the slice read column copies) |
-| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.035 s; 0.079 s (groups and aggregates from column copies) |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.024 s (SQLite FTS5 in-process: 1.1 s) |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.23 s (0.21–0.31 between runs), overlap 1.0 (its query texts were embedded just before: recent results are reused; the vector part is ~90%: real-text queries are far from the bench's synthetic clusters, so the int8 pass reads every row) |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 4.2–5.1 s / 0.025–0.032 s |
+| start + first query / start + first `embed()` | 0.001 s / 0.014–0.020 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.51 s; 0.94–1.08 s (one `fdatasync` each: ~100 µs here) |
+| 50,000 lookups by primary key / by indexed column | 0.15 s / 0.42 s (0.15–0.19 / 0.41–0.60 between runs) |
+| 1,000 range and `ORDER BY … LIMIT` queries | 0.035–0.051 s (aggregates over the slice read column copies kept in the index's order) |
+| 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.035–0.039 s; 0.079–0.086 s (groups and aggregates from column copies) |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.025 s (SQLite FTS5 in-process: 1.1 s) |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.20 s (0.20–0.31 between runs), overlap 1.0 (its query texts were embedded just before: recent results are reused; the vector part is ~90%: real-text queries are far from the bench's synthetic clusters, so the int8 pass reads every row) |
 
 Vector search is exact everywhere. The `ivf` index (default) clusters
 the vectors and reads only the lists that can hold a closer row (a

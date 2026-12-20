@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 17:55 UTC
+Updated: 2026-12-20 19:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -13,20 +13,25 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-20 18:40 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 19:20 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.039 s | vec_index_query 0.022 s (recall 1.0) | filter50 0.011 s |
-filter1 0.017 s | index_build 0.21 s | index_insert 0.056 s | embed_query
-minilm ~1 ms | embed_docs minilm 4.22 s, potion 0.027 s | keyword 0.024 s
-| hybrid 0.23 s | load_rows 0.52 s | pk_lookup 0.19 s | index_lookup
-0.41 s | range 0.035 s | join3 0.035 s | group_by 0.079 s |
-single_inserts 1.08 s | open_query 0.002 s | open_embed 0.020 s.
+0.028 s | vec_index_query 0.015 s (recall 1.0) | filter50 0.008 s |
+filter1 0.013 s | index_build 0.20 s | index_insert 0.041 s | embed_query
+minilm ~1 ms | embed_docs minilm 4.18 s, potion 0.025 s | keyword 0.025 s
+| hybrid 0.20 s | load_rows 0.51 s | pk_lookup 0.15 s | index_lookup
+0.42 s | range 0.051 s (0.035-0.041 in other runs) | join3 0.039 s |
+group_by 0.086 s | single_inserts 0.94 s | open_query 0.001 s |
+open_embed 0.014 s.
 
 ## Current task
 Build session until the explore switch (2026-12-21 00:05 UTC): speed of
 the other queries and SQLite edges from the probes, then the Next list.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 19:30-19:50 UTC), housekeeping: window.c out
+  of select.c, vcache_scan.c out of vcache.c, ivf_search.c out of ivf.c,
+  parse_ddl.c out of parser.c (internal headers select_int.h,
+  vcache_int.h, ivf_int.h); behaviour, plans and timings unchanged.
 - Build session (2026-12-20 15:50-19:30 UTC): window frames (ROWS/RANGE/
   GROUPS, offsets, EXCLUDE) and aggregates as window functions; the
   column-copy analytic paths: GROUP BY 1-2 integer keys or a text key,
@@ -92,16 +97,21 @@ the other queries and SQLite edges from the probes, then the Next list.
 3. FTS5: `NEAR`/`^` inside NOT/OR (not in SPEC; probe_fts_topk 0-2 per 600).
 4. embed: first embed() ~15 ms = tokenizer (4.4 ms, own thread) || tile
    packing (7-10 ms, memory-bound); a tile cache file was rejected (size
-   checks count PATH-* files). Ideas: int8 Q/K/O (EXPERIMENTS).
+   checks count PATH-* files), f32 while packing gained nothing on 2
+   cores. Ideas: int8 Q/K/O (EXPERIMENTS).
 5. Lookups: IN (SELECT …) index lookups; UPDATE … SET id = id + 1000 WHERE
    a > 0 (index on a): SQLite can hit a UNIQUE error midway, minidb not.
-6. Joins: hash join when the inner level has no index; EXPLAIN QUERY
+6. single_inserts (~100 us per commit): 3-4 scattered page writes (the
+   table and catalog paths copied on write) + meta + fdatasync; a WAL or
+   table roots in the meta page = a storage exploration. EXPLAIN QUERY
    PLAN lists one flat list (no subquery tree / parent ids).
 7. Vector search: int8/4-bit copies and ivf lists are rebuilt after
    reopening (start + first vector query on 200k x 384: 0.38 s, of which
    the table load 0.19 s): persist them?
 8. Tokenizer gap left: no canonical reordering after NFD.
-9. Stage 5 leftovers: partial (WHERE) and expression indexes.
+9. Stage 5 leftovers: partial (WHERE) and expression indexes; GROUP BY
+   on an expression that is an int in some rows and an equal real in
+   others: SQLite's group representative can have the other type.
 10. Branches in files: every branch is loaded at open (lazy on first USE).
 
 ## Parked (tried 3 times)

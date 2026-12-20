@@ -91,7 +91,18 @@ Status is one of: default, kept, dropped, in progress.
   -> 0.073 with 300 lists, 0.035 with 600 lists. Would read ~205 instead
   of 384 bytes per row on far queries (~2x); near queries keep fewer.
   Clustering cost: ivf's AMX assignment (~0.25 s per 200k) or reuse the
-  ivf lists when an index exists.
+  ivf lists when an index exists. Where (2026-12-20 layout): 4-bit
+  coding in vcache.c (code4_row), the 4-bit pass in vcache_scan.c
+  (four_block: 16 rows per step, four_lb16 bounds in doubles; a residual
+  term adds q·c[list] per row before the bound), ivf build/assignment in
+  ivf.c (ivf_int.h for the list layout). Far queries take the scan path
+  (vecscan.c: ivf detects them and falls back), so the residual copy
+  belongs to the VCache, with its own centroids when no index exists.
+- Keyword per query kind (2026-12-20, 200k docs, us per query incl. the
+  harness): word 77, word + top word 78, OR 121, phrase 85, prefix 279,
+  NOT 404 (60k candidates scored one by one in fts_match_topk's "one"
+  path). Block-max or (tf, length) classes for single-term scoring would
+  skip most of them: the keyword exploration.
 - Query embedding (~1 ms) streams the 22 MB of bf16 weights at ~20 GB/s
   on both cores: int8 weights (per output row scale) with bf16
   activations would halve the bytes; AMX has no int8 × bf16 product, so
