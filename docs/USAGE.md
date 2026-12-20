@@ -122,6 +122,14 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   columns of a `WITH` table or `FROM (SELECT …)` compare with the
   affinity of their expression (a column keeps its column's, a `CAST`
   its type's, anything else has none), and so does a scalar subquery.
+  `WITH RECURSIVE` runs as SQLite's queue: one row at a time leaves it
+  (first in first out, or by the recursive select's `ORDER BY`), its
+  `LIMIT` and `OFFSET` count added rows, several initial and recursive
+  `SELECT`s may be joined by `UNION [ALL]`, and a simple `SELECT … FROM
+  cte … LIMIT n` takes rows as it needs them (so an outer `LIMIT` ends a
+  recursion that would not end by itself; a materialized recursive table
+  stops at 1,000,000 rows with `too_complex`). A name inside an `ORDER BY`
+  expression that is no column of the FROM tables names a result alias.
   `ORDER BY 2` and `GROUP BY 2` name the second result column (an
   integer literal within 32 bits; larger integers, reals and
   `TRUE`/`FALSE` are constants; a number past the last column is a
@@ -144,9 +152,17 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   table; a table dropped and created again moves to the end). Also
   `minidb_methods`
   and `minidb_models` (below).
-- Changes: `INSERT [OR IGNORE|REPLACE] … VALUES / SELECT / DEFAULT
-  VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`. Not yet:
-  `RETURNING`, `ON CONFLICT` (upsert), views, `TEMP` tables.
+- Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
+  SELECT / DEFAULT VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
+  As in SQLite, `OR FAIL` keeps the rows done before the failing one and
+  `OR ROLLBACK` also rolls back an open transaction; a `SET` subquery
+  that reads the table being updated sees the rows updated before its
+  row (rows in the scan's order, or in rowid order when the scan's index
+  holds a changed column, `WHERE` has a subquery, the rowid changes or
+  `OR REPLACE` is used). Not yet: `RETURNING`, `ON CONFLICT` (upsert)
+  and `ON CONFLICT` clauses on constraints (accepted, not applied),
+  `RIGHT`/`FULL` joins, row values, `FILTER`, views, `TEMP` tables,
+  expression and partial indexes.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
