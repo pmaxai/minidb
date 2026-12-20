@@ -22,6 +22,12 @@ minilm ~1 ms | embed_docs minilm 4.18 s, potion 0.025 s | keyword 0.025 s
 0.42 s | range 0.051 s | join3 0.039 s | group_by 0.086 s |
 single_inserts 0.94 s | open_query 0.001 s | open_embed 0.014 s |
 pk_lookup_prepared 0.17 s (= text: harness-bound; 2026-12-20 21:10 UTC).
+vec1m (full: 1M x 384, file, 50 queries, 2026-12-20 23:22 UTC): scan 0.81 s
+| build 1.4 s | r95 0.030 / f10 0.121 / f1 0.043 / f01 0.069 | r99 0.025 /
+0.064 / 0.025 / 0.033 | exact 0.023 / 0.064 / 0.027 / 0.036 (all recall
+1.0: ivf is exact at every target). SPEC: r95 10x and r99 3x faster than
+exact, f01 at least as fast as unfiltered -> f01 fails today; vs exact
+ivf (not the scan) r95 would need ~46 us/query.
 
 ## Current task
 Build session ends 00:05 UTC; then the explore session (stage 11:
