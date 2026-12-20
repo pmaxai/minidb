@@ -1,0 +1,69 @@
+/* Internals shared by select.c and window.c: the result collector
+ * (DISTINCT, ORDER BY with its top-k heap, LIMIT/OFFSET) and window
+ * functions over kept rows.
+ *
+ * Ownership: Collector rows and keys live in the statement arena;
+ * collector_free releases its heap vectors and sets. */
+#ifndef MINIDB_SELECT_INT_H
+#define MINIDB_SELECT_INT_H
+
+#include "exec_int.h"
+#include "hashmap.h"
+
+typedef VEC(Expr *) ExprList;
+
+/* ORDER BY terms for compare_keys: NULLs first unless NULLS LAST / DESC. */
+typedef struct SortSpec {
+    const OrderTerm *terms;
+    int n;
+} SortSpec;
+int compare_keys(const SortSpec *sp, const Value *a, const Value *b);
+
+/* Collects result rows for DISTINCT / ORDER BY / grouped queries, then
+ * sorts and prints them. */
+typedef struct Collector {
+    Select *s;
+    ResultCol *rcs;
+    int ncols;
+    int *ref;
+    EvalCtx *ctx;
+    VEC(SortRow) rows;
+    HashMap seen;
+    IntSet iseen; /* DISTINCT of one column: its integers (and reals holding one) */
+    BytesSet tseen; /* … its texts (bytes in rows or the statement arena) */
+    StrBuf key;
+    /* ORDER BY … LIMIT without DISTINCT: keep only the best k rows in a
+     * max-heap (worst on top), ties broken by arrival order (seq), which
+     * gives the same rows and order as a stable sort of all rows */
+    size_t k;              /* 0 = collect everything */
+    VEC(size_t) seqs;      /* parallel to rows when k > 0 */
+    size_t seq;
+} Collector;
+
+void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
+                    int64_t offset);
+void collector_free(Collector *c);
+/* Evaluates the result columns and sort keys for the current row. */
+bool collect_row(Collector *c);
+bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink);
+/* *keep: the current row passes where (NULL: no WHERE). False on an error. */
+bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
+
+/* A row kept for window functions: the source row (copied for joins),
+ * and the aggregate values of its group (grouped queries). */
+typedef struct WinRow {
+    const Value *row;
+    int64_t rowid;
+    const Value *agg;
+} WinRow;
+typedef VEC(WinRow) WinRows;
+
+/* window.c: the window functions of wins over the n kept rows, then the
+ * rows through the collector; select_windowed keeps the rows of a plain
+ * (ungrouped) query first. */
+bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, ExprList *wins, const WinRow *rows,
+                   size_t n, int64_t limit, int64_t offset, RowSink *sink);
+bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink);
+
+#endif
