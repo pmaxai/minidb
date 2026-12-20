@@ -581,6 +581,16 @@ const FuncDef *find_function(const char *name) {
 
 const FuncDef *check_function(const Expr *e, DbError *err) {
     const FuncDef *f = find_function(e->name);
+    static const char *const window_only[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist",
+                                              "ntile", "lag", "lead", "first_value", "last_value", "nth_value"};
+    for (size_t i = 0; !f && i < sizeof window_only / sizeof *window_only; i++) {
+        if (ascii_casecmp_n(window_only[i], strlen(window_only[i]), e->name, strlen(e->name)) != 0) continue;
+        db_error(err, "misuse_of_aggregate", e->off, "misuse of window function %s()", window_only[i]);
+        db_error_hint(err, "%s() is a window function: it needs OVER, e.g. %s() OVER (ORDER BY …); window functions "
+                           "are allowed in the SELECT list and ORDER BY",
+                      window_only[i], window_only[i]);
+        return NULL;
+    }
     if (!f) {
         db_error(err, "no_such_function", e->off, "no such function: %s", e->name);
         NameHint h;

@@ -2,6 +2,7 @@
 #include "exec_int.h"
 #include "aggregate.h"
 #include "functions.h"
+#include "fts_query.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -269,7 +270,17 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
     e->konst = false;
     if (s->match && s->match != e->fts && s->match->t == s->t) e->fts->and_prev = s->match;
     s->match = e->fts; /* for bm25(t) and rank (Source.match) */
-    return bind_scoped(e->b, sc, err);
+    if (!bind_scoped(e->b, sc, err)) return false;
+    if (e->b->kind == EX_LITERAL && e->b->lit.type == VT_TEXT) {
+        /* a constant query is checked now, as SQLite does before reading
+         * any row (an empty table reports 'a AND' too) */
+        Arena a;
+        arena_init(&a, 4096);
+        bool ok = fts_query_parse(&a, e->b->lit.u.s, e->b->lit.n, s->t, e->b->off, err) != NULL;
+        arena_free(&a);
+        if (!ok) return false;
+    }
+    return true;
 }
 
 /* rank / t.rank where the fts5 source has no real column of that name:

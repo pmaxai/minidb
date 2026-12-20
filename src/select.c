@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 static const char *result_name(const ResultCol *rc) {
@@ -982,10 +983,27 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     return ok;
 }
 
-static bool eval_int(EvalCtx *ctx, Expr *e, int64_t *out) {
+/* LIMIT / OFFSET: an integer, a real without a fraction or text that
+ * reads as one; anything else (NULL, 1.5, 'abc') is SQLite's "datatype
+ * mismatch". */
+bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
     Value v;
     if (!bind_expr(e, NULL, ctx->err) || !eval_expr(ctx, e, &v)) return false;
-    *out = value_as_int(v);
+    if (v.type == VT_TEXT) {
+        bool whole;
+        Value n = text_to_number(v.u.s, v.n, &whole);
+        if (whole) v = n;
+    }
+    if (v.type == VT_REAL && v.u.r == floor(v.u.r) && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0) {
+        v = v_int((int64_t)v.u.r);
+    }
+    if (v.type != VT_INT) {
+        db_error(ctx->err, "syntax_error", e->off, "datatype mismatch");
+        db_error_hint(ctx->err, "expected an integer for LIMIT or OFFSET, found %s",
+                      v.type == VT_NULL ? "NULL" : v.type == VT_REAL ? "a real" : v.type == VT_TEXT ? "text" : "a blob");
+        return false;
+    }
+    *out = v.u.i;
     return true;
 }
 
@@ -1286,8 +1304,8 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
     if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
     int64_t limit = -1, offset = 0;
-    if (s->limit && !eval_int(&ctx, s->limit, &limit)) return false;
-    if (s->offset && !eval_int(&ctx, s->offset, &offset)) return false;
+    if (s->limit && !eval_limit(&ctx, s->limit, &limit)) return false;
+    if (s->offset && !eval_limit(&ctx, s->offset, &offset)) return false;
     if (offset < 0) offset = 0;
 
     const char **names = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));

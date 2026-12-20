@@ -316,6 +316,10 @@ bool access_semi_pass(const struct SemiFilter *f, const Row *r);
 void access_plan_note(Scan *sc);
 
 /* ---- select.c ---- */
+/* The value of a LIMIT or OFFSET expression: an integer, a real without
+ * a fraction or text reading as one, else "datatype mismatch". */
+bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out);
+
 /* A result row and its ORDER BY keys. */
 typedef struct SortRow {
     Value *vals;

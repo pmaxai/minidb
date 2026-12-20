@@ -152,19 +152,12 @@ static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError 
     return true;
 }
 
-static bool eval_count(EvalCtx *ctx, Expr *e, int64_t *out) {
-    Value v;
-    if (!bind_expr(e, NULL, ctx->err) || !eval_expr(ctx, e, &v)) return false;
-    *out = value_as_int(v);
-    return true;
-}
-
 static bool finish(Db *db, Select *w, RowBuf *acc, RowSink *sink, DbError *err) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = {.arena = a, .err = err};
     int64_t limit = -1, offset = 0;
-    if (w->limit && !eval_count(&ctx, w->limit, &limit)) return false;
-    if (w->offset && !eval_count(&ctx, w->offset, &offset)) return false;
+    if (w->limit && !eval_limit(&ctx, w->limit, &limit)) return false;
+    if (w->offset && !eval_limit(&ctx, w->offset, &offset)) return false;
     if (offset < 0) offset = 0;
     size_t n = acc->rows.len;
     SortRow *rows = arena_alloc_raw(a, sizeof(SortRow) * (n + 1));
