@@ -144,6 +144,13 @@ static bool integer_literal(const Token *t, Value *out) {
     return true;
 }
 
+/* The token is 9223372036854775808 (leading zeros allowed, as SQLite). */
+static bool is_two_pow63(const Token *t) {
+    size_t i = 0;
+    while (i + 1 < t->n && t->p[i] == '0') i++;
+    return t->n - i == 19 && memcmp(t->p + i, "9223372036854775808", 19) == 0;
+}
+
 static bool is_query_start(const Token *t) {
     return tok_is_kw(t, "SELECT") || tok_is_kw(t, "VALUES") || tok_is_kw(t, "WITH");
 }
@@ -473,9 +480,10 @@ static Expr *parse_prefix_in(Parser *p) {
     advance(p);
     Expr *a = parse_expr(p, prec);
     if (!a) return NULL;
-    /* -9223372036854775808 is the smallest integer, not a real */
+    /* -9223372036854775808 is the smallest integer, not a real (exactly
+     * those digits: ...809 rounds to the same double but stays a real) */
     if (op == OP_NEG && a->kind == EX_LITERAL && a->lit.type == VT_REAL &&
-        a->lit.u.r == 9223372036854775808.0 && p->prev.kind == TK_INTEGER) {
+        a->lit.u.r == 9223372036854775808.0 && p->prev.kind == TK_INTEGER && is_two_pow63(&p->prev)) {
         a->lit = v_int(INT64_MIN);
         a->off = t.off;
         return a;
