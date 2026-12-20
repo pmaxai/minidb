@@ -6,7 +6,7 @@
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
-| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s | exp/vector_index-ivf |
+| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
@@ -1037,3 +1037,20 @@ below the key (keys come in ascending order here): in-process join3
 ms per 100 queries: no gain beyond noise (the binary search's top
 levels stay cached). Not kept. A real gain needs fewer instructions per
 outer row (keys read without the evaluator, lookups in batches).
+
+## vector_index: ivf list-ordered code copies (2026-12-20, kept)
+The ivf member loop read each member's int8 codes from the column copy
+by row position (members are scattered: ~185k of a query's ~450k
+cycles, "ivf query costs"). Each IvfList now keeps its members' codes
+and numbers (scale, error, code sum, |x|² for l2) in member order,
+copied at CREATE VECTOR INDEX (lists split over the cores: the gather is
+latency-bound) and re-copied for a list whose members changed when a
+query next reads it (cok flag; codes depend only on a row's vector, so
+renumbered rows need no copy). Lazy copies alone: few lists repeat in
+100 queries, so the bench saw little; eager at build: in-process
+(tools/vec_parts.py, 7 rounds, both orders) index 28.6/23.3 -> 18.8/18.3
+ms per 100 queries, filter50 15.0/12.65 -> 12.0/13.4; bench over 6
+alternations vec_index_query ~0.021 -> ~0.018 s, filter50 within noise,
+vec_index_build 0.221 -> 0.237 s (+7%; one thread was +20%), memory +77
+MB per 200k x 384. Next: the ~90 rows per query that pass the int8
+bound and read their f32 vector (tighter bounds would read fewer).
