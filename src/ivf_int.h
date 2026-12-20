@@ -1,0 +1,85 @@
+/* Internals shared by ivf.c (kernels, k-means build, assignment,
+ * upkeep) and ivf_search.c (the exact clustered search): the index
+ * layout and the kernels both use. */
+#ifndef MINIDB_IVF_INT_H
+#define MINIDB_IVF_INT_H
+
+#include "ivf.h"
+
+#include "vcache.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct IvfEntry {
+    int64_t rowid;
+    Row *row;        /* the row seen at the last sync (rows are immutable; a
+                        reference is held, so its address cannot come back
+                        as another row) */
+    uint32_t pos;    /* its position in t->rows then (= its index in ent) */
+    uint32_t list;   /* UINT32_MAX: no usable vector */
+    float r;         /* distance to its list's centroid */
+} IvfEntry;
+
+/* Members sorted by their distance to the centroid: a query at distance
+ * D from the centroid can only be within K of members with r in
+ * [D − K, D + K] (triangle inequality), found by binary search. */
+/* A member's numbers for its int8 bound (vcache_row, without the codes). */
+typedef struct CopyRow {
+    float inv, err;
+    int32_t csum;
+    double norm2;
+} CopyRow;
+
+typedef struct IvfList {
+    uint32_t *ent;   /* entry indices */
+    float *r;        /* their distances to the centroid, ascending */
+    uint32_t n, cap;
+    double radius;   /* largest member distance to the centroid */
+    /* the members' int8 codes (and numbers) from the column's copy, in
+     * member order: a query's bound loop reads them in sequence instead
+     * of one scattered row after another; cok false = stale (membership
+     * or order changed), rebuilt when a query next reads the list */
+    int8_t *cc;
+    CopyRow *crow;
+    uint32_t ccap;
+    bool cok;
+} IvfList;
+
+struct Ivf {
+    uint32_t dims;
+    bool l2;
+    int nlist;
+    float *cent;     /* nlist × dims (unit length for cosine) */
+    float *cnorm;    /* |c|² per centroid */
+    /* search: the centroids in bf16 (rows of dpad, zero padded) and each
+     * one's rounding error |c − bf16(c)| (rounded up); NULL without
+     * AVX-512 BF16. Half the bytes of cent: the query's pass over all
+     * centroids is bound by reading them (L3), and they now stay in L2 */
+    uint16_t *cent16;
+    float *cerr;
+    uint32_t dpad;
+    IvfList *lists;
+    /* coarse groups of centroids, to place rows quickly: a row goes to the
+     * nearest centroid of its PROBE nearest groups (any list is correct:
+     * the radii cover whatever lands in a list) */
+    int ncoarse;
+    float *coarse;   /* ncoarse × dims */
+    uint32_t *gstart; /* group g's centroids: gmem[gstart[g] .. gstart[g + 1]) */
+    uint32_t *gmem;
+    IvfEntry *ent;   /* by rowid */
+    size_t nent;
+    uint64_t version;
+    size_t nrows;
+    size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
+};
+
+/* f32 dot product (chosen by the processor; set when an index is built). */
+extern float (*ivf_dotf)(const float *, const float *, uint32_t);
+void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4]);
+uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
+void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
+void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
+void ivf_list_copy(IvfList *L, const VCache *vc, uint32_t d);
+
+#endif
