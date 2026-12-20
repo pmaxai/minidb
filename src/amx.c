@@ -305,6 +305,95 @@ AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
     _tile_release();
 }
 
+/* Per row of a chunk: the best sum seen in each of the 16 lanes (column
+ * c·16 + lane) and the column block it came from. */
+typedef struct ArgBest {
+    __m512 v;
+    __m512i cb;
+} ArgBest;
+
+/* Folds a 16 × 16 block of sums (columns c0 … c0+nc of block cb, rows
+ * r0 … r0+15 < T, local row r0 - base) into the running bests. Strictly
+ * greater wins, and blocks come in ascending order: each lane keeps the
+ * first column with its maximum. */
+AMX_FN static void arg_fold(const float *buf, int r0, int base, int T, int cb, int nc, const float *b,
+                            ArgBest *best) {
+    __mmask16 mk = (__mmask16)((1u << nc) - 1u);
+    __m512 bias = b ? _mm512_maskz_loadu_ps(mk, b + (size_t)cb * 16) : _mm512_setzero_ps();
+    __m512i vcb = _mm512_set1_epi32(cb);
+    for (int i = 0; i < 16 && r0 + i < T; i++) {
+        ArgBest *a = &best[r0 - base + i];
+        __m512 v = _mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias);
+        __mmask16 gt = _mm512_mask_cmp_ps_mask(mk, v, a->v, _CMP_GT_OQ);
+        a->v = _mm512_mask_mov_ps(a->v, gt, v);
+        a->cb = _mm512_mask_mov_epi32(a->cb, gt, vcb);
+    }
+}
+
+/* The first column with the row's largest sum: the largest lane value,
+ * then the smallest column among the lanes holding it. */
+AMX_FN static uint32_t arg_pick(const ArgBest *a) {
+    float mx = _mm512_reduce_max_ps(a->v);
+    __mmask16 at = _mm512_cmp_ps_mask(a->v, _mm512_set1_ps(mx), _CMP_EQ_OQ);
+    __m512i col = _mm512_add_epi32(_mm512_slli_epi32(a->cb, 4),
+                                   _mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0));
+    if (!at) return 0; /* (NaN sums only) */
+    return (uint32_t)_mm512_mask_reduce_min_epi32(at, col);
+}
+
+/* mm_tiles' loop with the write-back replaced by arg_fold: no T × out
+ * matrix of sums is written and read again (the IVF build's labeling). */
+AMX_FN static void argmax_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, uint32_t *idx) {
+    size_t ldx = (size_t)m->kb * 32;
+    int kb = m->kb, nrb = (T + 15) / 16, ncb = m->ob;
+    float buf[4][256];
+    enum { CHUNK = 4 }; /* row blocks, as mm_tiles */
+    ArgBest best[CHUNK * 16];
+    cfg_load();
+    for (int rc = 0; rc < nrb; rc += CHUNK) {
+        int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb, base = rc * 16;
+        for (int i = 0; i < CHUNK * 16; i++) best[i] = (ArgBest){_mm512_set1_ps(-INFINITY), _mm512_setzero_si512()};
+        for (int cb = 0; cb < ncb; cb += 2) {
+            bool two_c = cb + 1 < ncb;
+            const uint16_t *w0 = m->tiles + (size_t)cb * (size_t)kb * TILE, *w1 = w0 + (size_t)kb * TILE;
+            for (int rb = rc; rb < rend; rb += 2) {
+                bool two_r = rb + 1 < rend;
+                const uint16_t *x0 = Xb + (size_t)rb * 16 * ldx, *x1 = x0 + 16 * ldx;
+                _tile_zero(0);
+                _tile_zero(1);
+                _tile_zero(2);
+                _tile_zero(3);
+                for (int k = 0; k < kb; k++) {
+                    _tile_loadd(4, x0 + (size_t)k * 32, (long)(ldx * 2));
+                    _tile_loadd(6, w0 + (size_t)k * TILE, 64);
+                    _tile_dpbf16ps(0, 4, 6);
+                    if (two_c) {
+                        _tile_loadd(7, w1 + (size_t)k * TILE, 64);
+                        _tile_dpbf16ps(1, 4, 7);
+                    }
+                    if (two_r) {
+                        _tile_loadd(5, x1 + (size_t)k * 32, (long)(ldx * 2));
+                        _tile_dpbf16ps(2, 5, 6);
+                        if (two_c) _tile_dpbf16ps(3, 5, 7);
+                    }
+                }
+                _tile_stored(0, buf[0], 64);
+                _tile_stored(1, buf[1], 64);
+                _tile_stored(2, buf[2], 64);
+                _tile_stored(3, buf[3], 64);
+                int n0 = m->out - cb * 16 < 16 ? m->out - cb * 16 : 16, n1 = m->out - (cb + 1) * 16;
+                n1 = n1 < 16 ? n1 : 16;
+                arg_fold(buf[0], rb * 16, base, T, cb, n0, b, best);
+                if (two_c && n1 > 0) arg_fold(buf[1], rb * 16, base, T, cb + 1, n1, b, best);
+                if (two_r) arg_fold(buf[2], (rb + 1) * 16, base, T, cb, n0, b, best);
+                if (two_r && two_c && n1 > 0) arg_fold(buf[3], (rb + 1) * 16, base, T, cb + 1, n1, b, best);
+            }
+        }
+        for (int t = base; t < T && t < base + CHUNK * 16; t++) idx[t] = arg_pick(&best[t - base]);
+    }
+    _tile_release();
+}
+
 /* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T. */
 AMX_FN static void softmax_row(float *s, int T, float scale, uint16_t *p, int Tk) {
     __m512 vs = _mm512_set1_ps(scale), mx = _mm512_set1_ps(-INFINITY);
@@ -487,6 +576,27 @@ void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b,
 #else
     (void)m, (void)Xb, (void)T, (void)b, (void)o0, (void)o1, (void)next, (void)Yb;
 #endif
+}
+
+void amx_argmax(const AmxMat *m, const uint16_t *Xb, int T, const float *b, uint32_t *idx) {
+    if (T <= 0) return;
+#ifdef HAVE_AMX
+    if (amx_has_tiles()) {
+        argmax_tiles(m, Xb, T, b, idx);
+        return;
+    }
+#endif
+    float *Y = xmalloc(sizeof(float) * (size_t)T * (size_t)m->out);
+    amx_linear(m, Xb, T, b, 0, m->out, Y);
+    for (int t = 0; t < T; t++) {
+        const float *y = Y + (size_t)t * (size_t)m->out;
+        uint32_t best = 0;
+        for (int o = 1; o < m->out; o++) {
+            if (y[o] > y[best]) best = (uint32_t)o;
+        }
+        idx[t] = best;
+    }
+    free(Y);
 }
 
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y) {

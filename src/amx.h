@@ -33,6 +33,11 @@ uint16_t *amx_act(const AmxMat *m, const float *X, int T);
  * 16; Y rows are `out` floats apart). Xb from amx_act. */
 void amx_linear(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, float *Y);
 
+/* idx[t] = the first o with the largest Xb[t]·W[o] + b[o] (b may be
+ * NULL), for t < T: amx_linear followed by a scan of each row, without
+ * writing the sums out (on tiles they are folded as they are made). */
+void amx_argmax(const AmxMat *m, const uint16_t *Xb, int T, const float *b, uint32_t *idx);
+
 /* An all-zero input buffer for m (T rows), for amx_linear_gelu. */
 uint16_t *amx_act_zero(const AmxMat *m, int T);
 

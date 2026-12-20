@@ -217,42 +217,14 @@ static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, 
  * covers what lands in it), only pruning gets a little weaker. */
 enum { AMX_ROWS = 64 };
 
-/* The first index of the largest of y[0..n) (AVX-512: AMX implies it). */
-#ifndef HAVE_X86
-static uint32_t argmax512(const float *y, int n) {
-    uint32_t best = 0;
-    for (int c = 1; c < n; c++) {
-        if (y[c] > y[best]) best = (uint32_t)c;
-    }
-    return best;
-}
-#else
-__attribute__((target("avx512f"))) static uint32_t argmax512(const float *y, int n) {
-    __m512 m = _mm512_set1_ps(-INFINITY);
-    int c = 0;
-    for (; c + 16 <= n; c += 16) m = _mm512_max_ps(m, _mm512_loadu_ps(y + c));
-    float best = _mm512_reduce_max_ps(m);
-    for (int j = c; j < n; j++) best = y[j] > best ? y[j] : best;
-    __m512 b = _mm512_set1_ps(best);
-    for (c = 0; c + 16 <= n; c += 16) {
-        __mmask16 e = _mm512_cmpeq_ps_mask(_mm512_loadu_ps(y + c), b);
-        if (e) return (uint32_t)(c + __builtin_ctz(e));
-    }
-    for (; c < n; c++) {
-        if (y[c] == best) return (uint32_t)c;
-    }
-    return 0; /* (NaN only) */
-}
-#endif
-
-static void nearest_amx(const AmxMat *C, const float *bias, const float *x, size_t n, uint32_t dims, int nlist,
-                        uint32_t *lab, float *Y) {
+/* The nearest centroid of each of the n vectors x (unit length for
+ * cosine): the largest x·c − |c|²/2 (bias; none for cosine) on tiles. */
+static void nearest_amx(const AmxMat *C, const float *bias, const float *x, size_t n, uint32_t dims, uint32_t *lab) {
     for (size_t i = 0; i < n; i += AMX_ROWS) {
         int T = n - i < AMX_ROWS ? (int)(n - i) : AMX_ROWS;
         uint16_t *Xb = amx_act(C, x + i * dims, T);
-        amx_linear(C, Xb, T, bias, 0, nlist, Y);
+        amx_argmax(C, Xb, T, bias, lab + i);
         free(Xb);
-        for (int t = 0; t < T; t++) lab[i + (size_t)t] = argmax512(Y + (size_t)t * (size_t)nlist, nlist);
     }
 }
 
@@ -261,41 +233,34 @@ typedef struct LabelJob {
     const float *bias, *x;
     size_t n;
     uint32_t dims;
-    int nlist;
     uint32_t *lab;
-    float *Y;
 } LabelJob;
 
 static void *label_run(void *arg) {
     LabelJob *j = arg;
-    nearest_amx(j->C, j->bias, j->x, j->n, j->dims, j->nlist, j->lab, j->Y);
+    nearest_amx(j->C, j->bias, j->x, j->n, j->dims, j->lab);
     return NULL;
 }
 
 static int ncpu(void);
 
-/* nearest_amx over n vectors on up to ncpu threads (Y: scratch of the
- * caller for the first part). */
-static void labels_amx(const AmxMat *C, const float *bias, const float *x, size_t n, uint32_t dims, int nlist,
-                       uint32_t *lab, float *Y) {
+/* nearest_amx over n vectors on up to ncpu threads. */
+static void labels_amx(const AmxMat *C, const float *bias, const float *x, size_t n, uint32_t dims, uint32_t *lab) {
     int nt = ncpu();
     if ((size_t)nt > n / 1024) nt = (int)(n / 1024);
     if (nt < 1) nt = 1;
     LabelJob jobs[8];
     pthread_t tid[8];
     bool started[8] = {false};
-    float *ys[8] = {Y};
     for (int k = 0; k < nt; k++) {
         size_t lo = n * (size_t)k / (size_t)nt, hi = n * (size_t)(k + 1) / (size_t)nt;
-        if (k) ys[k] = xmalloc(sizeof(float) * AMX_ROWS * (size_t)nlist + 1);
-        jobs[k] = (LabelJob){C, bias, x + lo * dims, hi - lo, dims, nlist, lab + lo, ys[k]};
+        jobs[k] = (LabelJob){C, bias, x + lo * dims, hi - lo, dims, lab + lo};
     }
     for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, label_run, &jobs[k]) == 0;
     label_run(&jobs[0]);
     for (int k = 1; k < nt; k++) {
         if (started[k]) pthread_join(tid[k], NULL);
         else label_run(&jobs[k]);
-        free(ys[k]);
     }
 }
 
@@ -337,7 +302,6 @@ typedef struct AssignJob {
 static void assign_block_amx(AssignJob *j) {
     uint32_t dims = j->ix->dims;
     float *xs = xmalloc(sizeof(float) * AMX_ROWS * dims + 1);
-    float *Y = xmalloc(sizeof(float) * AMX_ROWS * (size_t)j->ix->nlist + 1);
     size_t at[AMX_ROWS];
     uint32_t lab[AMX_ROWS];
     for (size_t i = j->lo; i < j->hi;) {
@@ -350,7 +314,7 @@ static void assign_block_amx(AssignJob *j) {
             }
             at[g++] = i;
         }
-        nearest_amx(j->C, j->bias, xs, (size_t)g, dims, j->ix->nlist, lab, Y);
+        nearest_amx(j->C, j->bias, xs, (size_t)g, dims, lab);
         for (int k = 0; k < g; k++) {
             const float *x = xs + (size_t)k * dims, *c = j->ix->cent + (size_t)lab[k] * dims;
             IvfEntry *e = &j->ent[j->todo[at[k]]];
@@ -360,7 +324,6 @@ static void assign_block_amx(AssignJob *j) {
             e->r = (float)j->dist[at[k]];
         }
     }
-    free(Y);
     free(xs);
 }
 
@@ -549,6 +512,31 @@ static uint64_t mix(uint64_t x) {
     return x;
 }
 
+/* a[d] += x[d] in doubles (the same sums as the plain loop, which gcc
+ * -O2 leaves scalar: the Lloyd rounds' centroid sums). */
+#ifdef HAVE_X86
+__attribute__((target("avx2"))) static void add_f64_avx2(double *a, const float *x, uint32_t n) {
+    uint32_t d = 0;
+    for (; d + 8 <= n; d += 8) {
+        __m256 v = _mm256_loadu_ps(x + d);
+        _mm256_storeu_pd(a + d, _mm256_add_pd(_mm256_loadu_pd(a + d), _mm256_cvtps_pd(_mm256_castps256_ps128(v))));
+        _mm256_storeu_pd(a + d + 4,
+                         _mm256_add_pd(_mm256_loadu_pd(a + d + 4), _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1))));
+    }
+    for (; d < n; d++) a[d] += x[d];
+}
+#endif
+
+static void add_f64(double *a, const float *x, uint32_t n) {
+#ifdef HAVE_X86
+    if (__builtin_cpu_supports("avx2")) {
+        add_f64_avx2(a, x, n);
+        return;
+    }
+#endif
+    for (uint32_t d = 0; d < n; d++) a[d] += x[d];
+}
+
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     pick_dot();
     uint32_t dims = (uint32_t)t->cols[col].vec_dims;
@@ -589,13 +577,12 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     float *gnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     bool tiles = amx_has_tiles() && !getenv("MINIDB_IVF_NO_AMX");
-    float *Y = tiles ? xmalloc(sizeof(float) * AMX_ROWS * (size_t)nlist + 1) : NULL;
     for (int round = 0; round < 5; round++) {
         cent_norms(ix, cnorm);
         if (tiles) { /* every centroid at once on tiles, on all cores */
             float *bias;
             AmxMat *C = cent_tiles(ix, cnorm, &bias);
-            labels_amx(C, bias, sample, got, dims, nlist, lab, Y);
+            labels_amx(C, bias, sample, got, dims, lab);
             amx_free(C);
             free(bias);
         } else {
@@ -611,7 +598,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
         for (size_t i = 0; i < got; i++) {
             double *a = acc + (size_t)lab[i] * dims;
             const float *x = sample + i * dims;
-            for (uint32_t d = 0; d < dims; d++) a[d] += x[d];
+            add_f64(a, x, dims);
             cnt[lab[i]]++;
         }
         for (int c = 0; c < nlist; c++) {
@@ -632,7 +619,6 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
             }
         }
     }
-    free(Y);
     free(gnorm);
     free(cnorm);
     free(cnt);
