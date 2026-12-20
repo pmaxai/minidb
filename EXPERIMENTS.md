@@ -1104,7 +1104,7 @@ over one table without a WHERE left to test, with plain aggregates
 column copies instead of the rows (aggscan.c group_scan_copies): pass 1
 computes every row's group (a direct table for col % c ≤ 65536, else
 open addressing; x % c by a multiply with 1/c and one correction when
-|x| < 2^52, unittested against % on 24M values), then one specialised
+|x| < 2^52; unittests/test_modrecip: 15M values vs %), then one specialised
 loop per aggregate (kind and listed/unlisted rows as constants). Text
 columns now get copies too: kind 4 with the first 8 bytes big-endian in
 iv, so min/max of text compare prefixes and read the row only on a tie

@@ -240,22 +240,6 @@ static bool key_form(const Expr *e, const Table *t, int *col, int *op, int64_t *
 
 enum { DIRECT_MAX = 1 << 16 };
 
-/* v % c (C's sign rule, as eval_expr) for c > 0, rc = 1.0 / c: a
- * multiply by the reciprocal and one correction instead of a 64-bit
- * divide, where |v| < 2^52 makes the quotient's estimate off by at most
- * one. */
-static inline int64_t mod_const(int64_t v, int64_t c, double rc) {
-    if (v >= (1LL << 52) || v <= -(1LL << 52) || c >= (1LL << 52)) return v % c;
-    int64_t r = v - (int64_t)((double)v * rc) * c;
-    if (v >= 0) {
-        if (r < 0) r += c;
-        else if (r >= c) r -= c;
-    } else {
-        if (r > 0) r -= c;
-        else if (r <= -c) r += c;
-    }
-    return r;
-}
 
 /* Aggregate i (kind, argument column col with copy w) over the rows lo …
  * hi, row x in group gid[x − lo]; track: it is bare_agg (its new values
@@ -336,7 +320,7 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
             fits = false;
             break;
         }
-        int64_t v = kv.iv[p], key = op == OP_MOD ? mod_const(v, c, rc) : op == OP_DIV ? v / c : v;
+        int64_t v = kv.iv[p], key = op == OP_MOD ? mod_by_recip(v, c, rc) : op == OP_DIV ? v / c : v;
         uint32_t *slot;
         if (direct) {
             slot = &dmap[key + (c - 1)];

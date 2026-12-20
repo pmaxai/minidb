@@ -48,6 +48,22 @@ int ascii_casecmp_n(const char *a, size_t an, const char *b, size_t bn);
 /* Case-insensitive edit distance (insert, delete, substitute), capped at
  * max + 1 (names longer than 63 bytes count as far apart). */
 int name_distance(const char *a, const char *b, int max);
+/* v % c (C's sign rule, as SQL's %) for c > 0, rc = 1.0 / c: a multiply
+ * by the reciprocal and one correction instead of a 64-bit divide, where
+ * |v| < 2^52 keeps the quotient's estimate within one (else v % c). */
+static inline int64_t mod_by_recip(int64_t v, int64_t c, double rc) {
+    if (v >= (1LL << 52) || v <= -(1LL << 52) || c >= (1LL << 52)) return v % c;
+    int64_t r = v - (int64_t)((double)v * rc) * c;
+    if (v >= 0) {
+        if (r < 0) r += c;
+        else if (r >= c) r -= c;
+    } else {
+        if (r > 0) r -= c;
+        else if (r <= -c) r += c;
+    }
+    return r;
+}
+
 static inline int ascii_lower(int c) {
     return (c >= 'A' && c <= 'Z') ? c + 32 : c;
 }
