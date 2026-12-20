@@ -1,5 +1,6 @@
 /* Numeric column copies for filters: see colcache.h. */
 #include "colcache.h"
+#include "threads.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -426,6 +427,38 @@ static bool use_i8(void) {
 }
 #endif
 
+/* A big copy's first fill, block ranges on all cores: reading the rows
+ * is bound by memory latency (1M rows: ~30 ms on one core). Only a
+ * never-read copy: it holds no rows yet, so the threads only add
+ * references, each to rows of its own blocks. */
+typedef struct FillJob {
+    ColCache *c;
+    const Table *t;
+    size_t b0, b1;
+} FillJob;
+
+static void *cc_fill_run(void *arg) {
+    FillJob *j = arg;
+    for (size_t b = j->b0; b < j->b1; b++) cc_block(j->c, j->t, b);
+    return NULL;
+}
+
+static void cc_first_fill(ColCache *c, const Table *t) {
+    enum { MIN_BLOCKS = 32 };
+    size_t nb = nblocks(c->n);
+    if (nb < MIN_BLOCKS) return;
+    for (size_t b = 0; b < nb; b++) {
+        if (c->bver[b] != UINT64_MAX) return; /* (read before) */
+    }
+    int nt = threads_max();
+    if ((size_t)nt > nb / 8) nt = (int)(nb / 8);
+    if (nt < 2) return;
+    FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
+    for (int k = 0; k < nt; k++) jobs[k] = (FillJob){c, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
+    threads_run(jobs, sizeof *jobs, nt, cc_fill_run);
+    free(jobs);
+}
+
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
     enum { MAXT = 8 };
@@ -433,6 +466,7 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
     ColCache *cs[MAXT];
     for (int j = 0; j < n; j++) {
         if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
+        cc_first_fill(cs[j], t);
     }
     size_t m = 0;
     for (size_t b0 = lo; b0 < hi;) { /* block by block */
