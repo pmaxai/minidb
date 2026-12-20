@@ -1130,6 +1130,12 @@ it wants at once, in one pass over the rows (colcache_views; was: one
 query refused, the next built each column in its own pass): the bench's
 5 group_by queries in a fresh process 170 -> 113 ms (first query 31 +
 75 -> 37-55 ms), before the GROUP BY change 218 ms.
+Follow-up 2: a WHERE made only of `col op number` terms (the scan's
+column-copy filter) gives the row positions straight from the copies
+(unless a value there is not a number): 1M rows, 5 queries each, in one
+process: `GROUP BY grp % 7 … WHERE grp < k` 105.2 -> 35.4 ms, `count(*),
+sum(val), max(name) … WHERE grp >= k` 116.4 -> 41.7 ms; the bench's
+group_by/range_agg within noise.
 Decision: kept (default with filter_scan columns; MINIDB_FILTER_SCAN=rows
 is the general path). tools/probe_colagg.py now also runs GROUP BY
 queries twice each (default vs rows path identical; vs sqlite3 only

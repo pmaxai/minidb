@@ -156,15 +156,16 @@ static inline __attribute__((always_inline)) void prefetch_copies(const ColView 
 }
 
 /* The checks both copy paths share: one table scanned in scan_next's
- * order without a WHERE left to test, simple aggregates (cols: their
+ * order without a WHERE left to test (or one the copies decide: *ixp
+ * lists its rows), simple aggregates (cols: their
  * argument columns) whose copies are cheap to read (view), the copy of
  * column kcol too (≥ 0: into kview), and the rows
- * as lo … hi (positions, or indexes into sc->ix). */
+ * as lo … hi (positions, or indexes into *ixp). */
 static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
-                       ColView *view, int kcol, ColView *kview, size_t *lo, size_t *hi) {
+                       ColView *view, int kcol, ColView *kview, const uint32_t **ixp, size_t *lo, size_t *hi) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
-    if ((s->where && !sc->exact) || sc->reverse || sc->cc_n || sc->started || sc->done) return false;
+    if (sc->reverse || sc->started || sc->done) return false;
     Table *t = sl->src[0].t;
     const Db *db = sc->ctx->db;
     if (t->fts || (db && (db->plan || db->dry))) return false;
@@ -173,13 +174,33 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         if (cols[i] == -2) return false;
     }
     /* the rows scan_next would yield, in its order */
+    *ixp = sc->ix;
     *lo = 0, *hi = t->rows.len;
-    if (sc->ix) *hi = sc->ix_n;
-    else if (sc->narrowed) *lo = sc->next, *hi = sc->end < t->rows.len ? sc->end : t->rows.len;
+    if (s->where && !sc->exact) {
+        /* a WHERE of `col op number` terms only (cc scan): the positions
+         * the column copies pass, unless a value is not a number there */
+        if (!sc->cc_n || sc->ix || sc->narrowed || t->rows.len >= CC_UNDECIDED) return false;
+        NumTerm nt[8];
+        bool every;
+        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
+        if (k <= 0 || !every) return false;
+        uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (t->rows.len + 1));
+        size_t m = colcache_filter(t, nt, k, 0, t->rows.len, false, pos);
+        if (m == (size_t)-1) return false;
+        for (size_t x = 0; x < m; x++) {
+            if (pos[x] & CC_UNDECIDED) return false;
+        }
+        *ixp = pos;
+        *hi = m;
+    } else if (sc->ix) {
+        *hi = sc->ix_n;
+    } else if (sc->narrowed) {
+        *lo = sc->next, *hi = sc->end < t->rows.len ? sc->end : t->rows.len;
+    }
     if (*hi < *lo + AGG_COPIES_MIN_ROWS) return false;
     /* the whole table: every row would be read anyway, so the copies are
      * brought up to date at once, in one pass */
-    if (!sc->ix && *lo == 0 && *hi == t->rows.len) {
+    if (!*ixp && *lo == 0 && *hi == t->rows.len) {
         int want[AGG_COPIES_MAX + 1], slot[AGG_COPIES_MAX + 1], nw = 0;
         ColView got[AGG_COPIES_MAX + 1];
         for (int i = 0; i < nagg; i++) {
@@ -210,9 +231,9 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     int cols[AGG_COPIES_MAX];
     ColView view[AGG_COPIES_MAX];
     size_t lo, hi;
-    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, -1, NULL, &lo, &hi)) return false;
+    const uint32_t *ix;
+    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, -1, NULL, &ix, &lo, &hi)) return false;
     Table *t = sc->sl->src[0].t;
-    const uint32_t *ix = sc->ix;
     EvalCtx *ctx = sc->ctx;
     size_t n = t->rows.len, rp = 0;
     bool first = true;
@@ -308,9 +329,9 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     ColView view[AGG_COPIES_MAX], kv;
     size_t lo, hi;
     if (s->ngroup != 1 || !key_form(s->group[0], sc->sl->src[0].t, &kcol, &op, &c)) return false;
-    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcol, &kv, &lo, &hi)) return false;
+    const uint32_t *ix;
+    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcol, &kv, &ix, &lo, &hi)) return false;
     Table *t = sc->sl->src[0].t;
-    const uint32_t *ix = sc->ix;
     size_t n = t->rows.len;
     /* pass 1, the group of every row: key → group + 1 in a direct table
      * for col % c (keys within ±(c − 1)), else by open addressing (load

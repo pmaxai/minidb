@@ -63,7 +63,7 @@ AGGS = ["count(*)", "count(a)", "sum(a)", "total(b)", "avg(b)", "min(a)", "max(b
 
 
 def cond():
-    col = rng.choice(["a", "b", "g"])
+    col = rng.choice(["a", "b", "g", "h"])  # (h has no index: the scan filters on its column copy)
     x = rng.randint(-60, 1100)
     return rng.choice([f"{col} BETWEEN {x} AND {x + rng.randint(0, 300)}", f"{col} > {x}", f"{col} <= {x}",
                        f"{col} = {x % 37}", f"{col} IS NULL", f"{col} IS NOT NULL", f"{col} < {x} OR g = 3",
@@ -87,7 +87,9 @@ for _ in range(a.queries):
     if rng.random() < 0.2:
         sel.append(rng.choice(["id", "u", "b"]))
     w = rng.choice(["", "", "", f" WHERE id BETWEEN {rng.randint(1, 3000)} AND {rng.randint(3000, 6500)}",
-                    f" WHERE g = {rng.randint(0, 36)}", " WHERE h > 0", f" WHERE g < {rng.randint(0, 40)}"])
+                    f" WHERE g = {rng.randint(0, 36)}", " WHERE h > 0", f" WHERE g < {rng.randint(0, 40)}",
+                    f" WHERE h <> {rng.randint(-11, 11)}", f" WHERE h >= {rng.randint(-11, 11)} AND h < 9",
+                    f" WHERE h > {rng.randint(-11, 11)} AND u > 'b'"])
     tail = rng.choice(["", "", " HAVING count(*) > 3", " ORDER BY 2 DESC", f" ORDER BY {key} DESC LIMIT 5"])
     q = f"SELECT {', '.join(sel)} FROM t{w} GROUP BY {key}{tail};"
     if sel[-1] in ("id", "u", "b") and sel[-1] != key:
