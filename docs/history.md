@@ -946,3 +946,30 @@ build session).
   probe_text_index (all 0 differ). Speed: pwritev page runs
   (vec_index_insert -10%), numeric compare fast path + no group hash
   without GROUP BY (range aggregates -20% instructions).
+
+## Done entries moved from PROGRESS.md (2026-12-20 22:00 UTC)
+- Build session (2026-12-20 14:50-15:45 UTC), speed: ivf list-ordered
+  int8 copies (vec_index_query ~0.021 -> ~0.018 s), byte copies for
+  small-integer filters (vec_filter1 0.027 -> 0.020 s), aggregate steps
+  without the general path and direct operands (group_by -28%);
+  mutdiff swaps keywords/operators and covers stage 6; tools
+  vec_parts.py; four measured tries not kept (EXPERIMENTS).
+- Build session (2026-12-20 13:15-14:50 UTC): SQLite edges found by the
+  new tools/mutdiff.py (public SQL tests with mutated literals vs
+  sqlite3): GROUP BY N names result column N, ORDER/GROUP BY integer
+  terms only within 32 bits, random free rowids after rowid
+  9223372036854775807; next rowid = largest + 1 as SQLite (and its load
+  regression fixed: INSERT 1M rows 3.2 -> 0.32 s); speed: slice
+  aggregates from column copies (range 0.18 -> 0.055 s), integer
+  arithmetic fast path (GROUP BY -12% instructions), read_vectors 1 MB
+  buffer; new probes probe_constraints, probe_txn, probe_crash_big,
+  tools/sql_parts.py.
+- Build session (2026-12-20 11:50-13:00 UTC), speed: ivf queries
+  (heap of list bounds instead of qsort, row position from the list,
+  full int8 prefetch, bf16 centroid pass with error bounds, rows that
+  pass read in batches of 4): vec_index_query ~0.042 -> ~0.023 s,
+  filter50 0.028 -> 0.012 s; embed() batched in UPDATE SET, INSERT
+  VALUES and SELECT/INSERT ... SELECT (200 texts ~0.9-1.2 -> ~0.5 s);
+  embed pool robust to a busy core; join3 -18% (dense rowid probe);
+  range -39% and index_lookup -18% instructions (exact index slices
+  skip the WHERE test).

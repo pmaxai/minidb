@@ -7,6 +7,7 @@ All examples below were run against `./minidb` and show its real output.
 ```
 ./minidb [--json] [--branch NAME] [PATH]
 ./minidb --describe PATH
+./minidb --requests [--branch NAME] [PATH]
 ```
 
 - `PATH` is the database file; it is created if missing. Without it the
@@ -38,6 +39,10 @@ All examples below were run against `./minidb` and show its real output.
 $ ./minidb --describe shop.db
 {"branch": "main", "branches": ["main"], "models": ["minilm", "potion"], "tables": [{"name": "emp", "rows": 4, "columns": [{"name": "id", "type": "INTEGER", "notnull": false, "default": null, "pk": true}, {"name": "name", "type": "TEXT", "notnull": true, "default": null, "pk": false}, {"name": "dept", "type": "TEXT", "notnull": false, "default": null, "pk": false}, {"name": "salary", "type": "INTEGER", "notnull": false, "default": null, "pk": false}], "indexes": [{"name": "emp_dept", "columns": ["dept"], "unique": false}]}]}
 ```
+
+  Views are listed after the tables under `"views"` (`name`, `sql`).
+- `--requests` reads one JSON request per line instead of SQL text and
+  answers each with one `--json` line (see "Requests and parameters").
 
 Without `--json` the output is for people:
 
@@ -322,6 +327,104 @@ for `IN` lists), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS
 `SEMI-JOIN FILTER ON t`, `USE TEMP B-TREE FOR ORDER BY` / `DISTINCT` and
 `USE HASH TABLE FOR GROUP BY`. Queries without a table list nothing.
 
+### More SQL (stage 13)
+
+Date and time functions (`date`, `time`, `datetime`, `julianday`,
+`unixepoch`, `strftime` with every SQLite format, `timediff`, the
+modifiers incl. `floor`/`ceiling`, `auto`, `subsec`, `localtime`/`utc`,
+and `CURRENT_DATE`/`CURRENT_TIME`/`CURRENT_TIMESTAMP`; `'now'` is read
+once per statement), `printf`/`format` (SQLite's own formatting: flags
+`- + 0 # ! ,`, `*` widths, `%q %Q %w %c %z`, floats with 16 significant
+digits), math functions (`sqrt pow exp ln log log10 log2 floor ceil trunc
+mod pi`, trigonometric and hyperbolic, `degrees radians`), `char`,
+`unicode`, `concat`, `concat_ws`, `sign`, `octet_length`, `unhex`,
+`zeroblob`, `random`, `randomblob`:
+
+```
+SELECT date('2024-02-29', '+1 year'), datetime(1700000000, 'unixepoch'), strftime('%Y-%W', '2024-06-15'), julianday('2000-01-01');
+{"ok": true, "columns": ["date('2024-02-29', '+1 year')", "datetime(1700000000, 'unixepoch')", "strftime('%Y-%W', '2024-06-15')", "julianday('2000-01-01')"], "rows": [["2025-03-01", "2023-11-14 22:13:20", "2024-24", 2451544.5]]}
+SELECT printf('%5.2f|%-6s|%05d|%x', 3.14159, 'ab', 42, 255), sqrt(2), pow(2, 10), char(72, 105), unicode('é');
+{"ok": true, "columns": ["printf('%5.2f|%-6s|%05d|%x', 3.14159, 'ab', 42, 255)", "sqrt(2)", "pow(2, 10)", "char(72, 105)", "unicode('é')"], "rows": [[" 3.14|ab    |00042|ff", 1.4142135623730952, 1024.0, "Hi", 233]]}
+```
+
+JSON (text, JSON5 input accepted): `json`, `json_valid`, `json_type`,
+`json_extract`, `->` (JSON) and `->>` (SQL value), `json_array`,
+`json_object`, `json_array_length`, `json_set`/`json_insert`/
+`json_replace`/`json_remove`, `json_quote`, `json_group_array`,
+`json_group_object`, and the table functions `json_each`/`json_tree`
+(also next to a table: `FROM t, json_each(t.doc, '$.tags')`). Values made
+by a JSON function stay JSON inside another one, as in SQLite:
+
+```
+SELECT json_extract('{"a": [1, {"b": "x"}]}', '$.a[1].b'), '{"a": 5}' ->> 'a', json_set('{"a": 1}', '$.b', json_array(1, 2));
+{"ok": true, "columns": ["json_extract('{\"a\": [1, {\"b\": \"x\"}]}', '$.a[1].b')", "'{\"a\": 5}' ->> 'a'", "json_set('{\"a\": 1}', '$.b', json_array(1, 2))"], "rows": [["x", 5, "{\"a\":1,\"b\":[1,2]}"]]}
+SELECT key, value, type FROM json_each('{"x": 1, "y": [2, 3]}');
+{"ok": true, "columns": ["key", "value", "type"], "rows": [["x", 1, "integer"], ["y", "[2,3]", "array"]]}
+```
+
+`RETURNING` on `INSERT`/`UPDATE`/`DELETE` (the statement then answers
+rows), upserts (`ON CONFLICT [(cols)] DO NOTHING | DO UPDATE SET … [WHERE
+…]` with `excluded.col`, several clauses; also `INSERT OR REPLACE/IGNORE`,
+`REPLACE INTO`), views (`CREATE [TEMP] VIEW [IF NOT EXISTS] v [(cols)] AS
+…`, `DROP VIEW`; listed in `minidb_schema` with type `view`) and
+savepoints (`SAVEPOINT s`, `RELEASE s`, `ROLLBACK TO s`, inside or
+outside `BEGIN`):
+
+```
+CREATE TABLE stock (sku TEXT PRIMARY KEY, qty INTEGER);
+INSERT INTO stock VALUES ('a', 1), ('b', 2) RETURNING sku, qty * 10 AS tenfold;
+{"ok": true, "columns": ["sku", "tenfold"], "rows": [["a", 10], ["b", 20]]}
+INSERT INTO stock VALUES ('a', 5) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty RETURNING *;
+{"ok": true, "columns": ["sku", "qty"], "rows": [["a", 6]]}
+CREATE VIEW low AS SELECT sku FROM stock WHERE qty < 5;
+SELECT * FROM low;
+{"ok": true, "columns": ["sku"], "rows": [["b"]]}
+BEGIN;
+UPDATE stock SET qty = 0;
+SAVEPOINT s1;
+DELETE FROM stock;
+ROLLBACK TO s1;
+COMMIT;
+SELECT * FROM stock;
+{"ok": true, "columns": ["sku", "qty"], "rows": [["a", 0], ["b", 0]]}
+```
+
+## Requests and parameters (`--requests`)
+
+`./minidb --requests [PATH]` reads one JSON object per line and answers
+each with one line, as `--json` does:
+
+- `{"sql": "…", "params": [...]}`: one statement; `params` is a list for
+  `?` and `?NNN` or an object for `:name`, `@name`, `$name` (keys with or
+  without the prefix). Values as in the output: numbers, strings, `null`,
+  `{"blob": "hex"}`, `{"vector": [...]}`. Parameters become literals of
+  the statement (so indexes and the vector search use them as usual).
+- `{"sql": "…", "many": [[...], ...]}`: once per set, all or nothing (a
+  transaction, or a savepoint inside an open one); answers the total
+  `changes` or the first error.
+- `{"prepare": "name", "sql": "…"}` checks the statement now (names are
+  bound, a query is run without rows; answer `{"ok": true}`);
+  `{"run": "name", "params"|"many": …}` runs it; `{"close": "name"}`
+  forgets it. A prepared statement is read again at each run, so schema
+  changes are picked up (a dropped table gives its error).
+- A line that is not a valid request answers `syntax_error`.
+
+A statement with parameters but without values (also in SQL text) fails
+with `wrong_argument_count`, as does a `params` list whose length differs
+from the number of parameters.
+
+```
+$ printf '%s\n' '{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, emb VECTOR(2))"}' \
+    '{"sql": "INSERT INTO t VALUES (?, ?, ?)", "many": [[1, "ann", {"vector": [1, 0]}], [2, "bob", {"vector": [0, 1]}]]}' \
+    '{"prepare": "byid", "sql": "SELECT name FROM t WHERE id = :id"}' '{"run": "byid", "params": {"id": 2}}' \
+    '{"sql": "SELECT id FROM t ORDER BY vec_distance_l2(emb, ?) LIMIT 1", "params": [{"vector": [0.9, 0.1]}]}' | ./minidb --requests
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true}
+{"ok": true, "columns": ["name"], "rows": [["bob"]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+```
+
 ## Vectors
 
 `VECTOR(n)` columns hold n 32-bit floats. Write them as JSON text
@@ -363,6 +466,20 @@ removes it. Methods:
   query far from every cluster (the bounds prune little). Inserts,
   updates and deletes are picked up on the next query.
 - `flat`: no index data; every query scans.
+
+`PRAGMA vector_recall = r;` (0.5 to 1, or `'exact'` = 1; at start
+`MINIDB_VECTOR_RECALL`, default 0.95) sets the recall target of the rest
+of the run; `PRAGMA vector_recall;` returns it (other pragmas are
+accepted and do nothing, as in SQLite). Today every target is answered
+exactly (the ivf search above is exact), so the target only shows in
+`EXPLAIN QUERY PLAN`, which names the index, its method and the target
+on every vector search, also when the index is not used and why:
+
+```
+PRAGMA vector_recall = 0.99;
+EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp = 7 ORDER BY vec_distance_cosine(emb, vector('[…]')) LIMIT 10;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact distances (distance method avx2_f32b); VECTOR INDEX items_emb (method ivf, recall target 0.99) not used: the filter keeps under 20% of the rows: filtering first is faster"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+```
 
 Without an index (or when the index is not used), `ORDER BY distance
 LIMIT k` keeps the best k rows without sorting the whole table. With
@@ -665,14 +782,18 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
  Codes in use (the SPEC's table, plus `no_such_index` for `DROP INDEX`
 of a missing index): `syntax_error` (also malformed vector text, bad
 `read_vectors()` arguments, a duplicate column name and a column `ALTER
-TABLE … DROP COLUMN` may not drop), `no_such_table`, `no_such_column`,
+TABLE … DROP COLUMN` may not drop, malformed JSON and bad JSON paths, a
+bad `PRAGMA vector_recall` value, an invalid `--requests` line, writes to
+a view), `no_such_table`, `no_such_column`,
 `no_such_function`, `no_such_index`, `no_such_method`, `no_such_model`,
-`model_changed`, `ambiguous_column`, `wrong_argument_count`,
+`model_changed`, `ambiguous_column`, `wrong_argument_count` (also
+parameters without values),
 `misuse_of_aggregate` (also a window function without `OVER`),
 `too_complex`, `table_exists`, `index_exists`, `not_null_violation`,
 `unique_violation`, `primary_key_violation` (also a rowid or `INTEGER
 PRIMARY KEY` that is not an integer), `check_violation`,
-`generated_column`, `transaction_error`, `no_such_branch`,
+`generated_column`, `transaction_error` (also an unknown savepoint),
+`no_such_branch`,
 `branch_exists`, `vector_dimension_mismatch`, `internal_error` (also a
 database file that cannot be opened or written, and a `read_vectors()`
 file that cannot be read). `too_complex` covers
@@ -689,5 +810,8 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-A keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
-lookups.
+Collations `NOCASE` and `RTRIM` (parsed in column definitions, compared
+as BINARY; `x COLLATE NOCASE` in an expression is a syntax error); a
+vector index search that trades recall for speed (every recall target is
+answered exactly today); a keyword top-k that skips hopeless rows
+(stage 8); `IN (SELECT …)` lookups.

@@ -58,6 +58,9 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 |---|---|
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
 | `tools/funcdiff.py [SEED]` | random scalar function calls vs sqlite3 |
+| `tools/printfdiff.py [--n N] [--seed S]` | random `printf`/`format` specs and math/char functions vs sqlite3 (diffs Python cannot decode as UTF-8 are not real) |
+| `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
+| `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
 | `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (builds `tools/tok_driver.c` into `build/tok_driver`) |
 | `tools/embedref.py [MODEL]` | static-model `embed()` vs numpy |
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |

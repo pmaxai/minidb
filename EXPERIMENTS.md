@@ -45,6 +45,27 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **Stage 11 recall targets (first exploration, 2026-12-21)**: today
+  ivf is exact (triangle bounds) and falls back to a scan when it cannot
+  prune (random 32-d data, far queries), so every target costs an exact
+  search. Approaches to build and compare on vec1m (1M x 384, targets
+  0.95/0.99/exact, filters 10/1/0.1%): (a) ivf + nprobe from the target,
+  calibrated at build on held-out sample rows (leave-one-out ground truth
+  from a batched exact pass: 64 queries x 1M via AMX/AVX-512), int8/4-bit
+  codes per list re-ranked exactly; (b) the same with per-query adaptive
+  stopping (stop when the next list's lower bound exceeds the k-th
+  distance times a slack learned from the target); (c) an HNSW graph
+  method (slow build vs 1 min/M on 8 cores?); (d) for filters: filter
+  first when the filter keeps < ~2% (exact over the kept rows is cheap),
+  else probe more lists until k rows pass (scale nprobe by 1/selectivity
+  estimated from column copies). Keep a recall margin (tests/bench check
+  the average over 100 queries; scoring zeroes a benchmark below target).
+- **Prepared statements without parsing (2026-12-20)**: copy the parsed
+  AST per run (a deep copy of Select/Expr into the statement arena,
+  parameters as literal slots) instead of parsing the text again; and
+  a JSON fast path for {"run": name, "params": [...]} lines. pk lookups
+  are harness-bound (~3.4 us/line, engine ~1.9 us incl. parse 1.1 us),
+  so measure the whole pipeline.
 - **AMX kernel efficiency (2026-12-20 microbenchmarks, /tmp-style probes,
   2 cores @ 2.3 GHz)**: TDPBF16PS with all operands in L1 runs at ~14
   cycles (585 MACs/cycle); mm_tiles reaches 200-270 MACs/cycle on the
