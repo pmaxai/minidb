@@ -390,7 +390,11 @@ session keeps its recent results (the last 512 to 1024 texts per model,
 texts up to 8 KB) and answers a repeated text without running the model
 again: the same text twice in a statement, an uncorrelated subquery's
 text on every row, or a query text embedded again later. The texts of
-one `INSERT`/`UPDATE` are computed together on all cores.
+one statement are computed together on all cores (whole texts per core,
+about 2.5x one text at a time): generated columns of an `INSERT` or
+`UPDATE`, `embed()` in `UPDATE ... SET` and in `INSERT ... VALUES` rows,
+and in a `SELECT` result or `ORDER BY` (64 rows at a time, so `INSERT
+... SELECT ..., embed(body) FROM docs` too).
 
 Generated columns make a plain `INSERT` enough:
 

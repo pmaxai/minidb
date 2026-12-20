@@ -754,3 +754,51 @@ build session).
   numeric column copies for WHERE's leading `col op number` terms (scans,
   vector top-k, semi-join list); new default: full vec_filter1 0.25 ->
   0.044 s, hybrid 0.98 -> 0.68 s; tools/probe_filter_scan.py.
+- Robustness, build session start (2026-12-20 00:00-00:10): a PATH that
+  cannot be opened answers io_error per statement (exit 0, as SPEC);
+  a commit that cannot be written (disk full) changes nothing (Db
+  reopened from the file); embed() splits [CLS]/[MASK]/... written in
+  the text as HF tokenizers; tools probe_disk_full.py,
+  probe_crash_branch.py (kills on a branch: 0 problems).
+- Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
+  instead of crashing or exhausting memory: output 512 MB, text/blob 256
+  MiB, statement memory 1.5 GB, queries nested 200 (parser) / 400
+  (running), expression height 1000 incl. operator chains (100000 `+`
+  overflowed the stack); MATCH chains past 64 operands built balanced
+  (50000 ORs overflowed; results and bm25 = SQLite). New checks:
+  tools/fuzz_file.py (damaged files: 560 runs, 0 problems), 20 extra
+  kill-crash configs (240 rounds ok), ~60 pathological inputs in both
+  builds. Speed: sq8 int8 dots with stored code sums (2 vpdpbusd per 64
+  dims) + whole-row prefetch of 4-bit survivors (candidate pass far
+  8.8 -> 6.9 ms, near 3.1 -> 2.4 ms).
+
+## Reflection 23 (moved from PROGRESS.md)
+2026-12-20 11:50 UTC, reflection 23 (32 commits after reflection 22;
+build session, all public tests passing: speed and robustness).
+- Deep checks: full checking run 2579/2579, sql_regress 78 ok, unit
+  tests ok, test_all_methods 16 methods 648/648, difftest 8640 queries
+  0 differ, fuzzer 600 s (12870 runs, 1 problem: a 30 s timeout, fixed
+  by the embed() result cache), lexer old/new 5.9M tokens 0 differ.
+- Gains: load_rows ~0.95 -> ~0.61 s in four measured steps (literal rows
+  without Expr nodes, exact parse_double, enc_value in place, lexer
+  table); embed() result cache (hybrid -13% honestly from repeats, the
+  timeout input 13 -> 3.7 s); embed pool robust to a busy core (4-8 ->
+  1.2-2.2 ms per embed under load); earlier in the run errors limited
+  to the SPEC codes, SQLite numeric edges, CREATE TABLE AS, pwritev.
+  Waste: fmt_i64 two-digit printing (-2.5%: below the bar), AMX kernel
+  layout probes (no change; recorded as an embed exploration idea).
+- Recurring: none in the tests. Timing noise (±25%) needs instruction
+  counts (callgrind) or 3-5 alternations for every speed decision.
+- Design: per-statement overhead ~11k instructions (pk lookup), half in
+  parse/bind; AMX products at 30-40% of the TDPBF16PS peak are the next
+  big embed lever (brgemm-style kernel), far vector queries the next
+  big search lever (residual 4-bit codes).
+- Trend (perf/results.csv, same machine): since 2026-12-19 23:30
+  vec_exact 0.053 -> 0.038, keyword 0.035 -> 0.024, hybrid 0.28 -> 0.21,
+  embed_docs minilm 5.1 -> 4.6, load_rows 1.10 -> 0.64 s; nothing slower
+  beyond noise (group_by / index_lookup swing ±40% between runs).
+- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
+  4-bit codes; 2. then an AMX brgemm kernel (embed exploration);
+  3. malloc per row in row_new/make_cell (load_rows ~10%); 4. a SELECT's
+  embed(col) over many rows batched like INSERT (single texts run ~2.5x
+  slower than batches); 5. docs at the end of each run.

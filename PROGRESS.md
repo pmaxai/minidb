@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 12:00 UTC
+Updated: 2026-12-20 13:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -13,21 +13,30 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-20 11:55 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 13:12 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.038 s | vec_index_query 0.047 s (recall 1.0) | filter50 0.024 s |
-filter1 0.033 s | index_build 0.23 s | index_insert 0.056 s | embed_query
-minilm ~1 ms | embed_docs minilm 4.59 s, potion 0.030 s | keyword 0.024 s
-| hybrid 0.21 s | load_rows 0.64 s | pk_lookup 0.24 s | index_lookup
-0.65 s (0.49-0.62 alternated) | range 0.21 s | join3 0.086 s | group_by
-0.43 s (0.26-0.54 alternated) | single_inserts 1.13 s | open_query
-0.002 s | open_embed 0.018 s.
+0.031 s | vec_index_query 0.021 s (recall 1.0) | filter50 0.010 s |
+filter1 0.019 s | index_build 0.21 s | index_insert 0.066 s | embed_query
+minilm ~1 ms | embed_docs minilm 5.17 s (4.6 earlier), potion 0.036 s |
+keyword 0.026 s | hybrid 0.25 s | load_rows 0.65 s | pk_lookup 0.26 s |
+index_lookup 0.52 s | range 0.20 s (0.12 alternated) | join3 0.055 s |
+group_by 0.42 s | single_inserts 1.12 s (fdatasync floor ~100 us) |
+open_query 0.002 s | open_embed 0.019 s.
 
 ## Current task
 Build session: speed (load path done; next: malloc per row, batched
 embed() in SELECT) and the Next list until the explore switch.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 11:50-13:00 UTC), speed: ivf queries
+  (heap of list bounds instead of qsort, row position from the list,
+  full int8 prefetch, bf16 centroid pass with error bounds, rows that
+  pass read in batches of 4): vec_index_query ~0.042 -> ~0.023 s,
+  filter50 0.028 -> 0.012 s; embed() batched in UPDATE SET, INSERT
+  VALUES and SELECT/INSERT ... SELECT (200 texts ~0.9-1.2 -> ~0.5 s);
+  embed pool robust to a busy core; join3 -18% (dense rowid probe);
+  range -39% and index_lookup -18% instructions (exact index slices
+  skip the WHERE test).
 - Build session (2026-12-20 10:25-11:50 UTC), speed and robustness:
   load_rows ~0.95 -> ~0.61 s (INSERT literal rows as values, exact
   128-bit parse_double instead of strtod, enc_value in place, lexer
@@ -58,23 +67,6 @@ embed() in SELECT) and the Next list until the explore switch.
   transposed tile packing, potion rows in place (fresh-process embed()
   minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms). Measured, not kept:
   GELU rcp14 (-2.8%), IVF gather prefetch, THP/MAP_POPULATE.
-- Robustness, build session start (2026-12-20 00:00-00:10): a PATH that
-  cannot be opened answers io_error per statement (exit 0, as SPEC);
-  a commit that cannot be written (disk full) changes nothing (Db
-  reopened from the file); embed() splits [CLS]/[MASK]/... written in
-  the text as HF tokenizers; tools probe_disk_full.py,
-  probe_crash_branch.py (kills on a branch: 0 problems).
-- Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
-  instead of crashing or exhausting memory: output 512 MB, text/blob 256
-  MiB, statement memory 1.5 GB, queries nested 200 (parser) / 400
-  (running), expression height 1000 incl. operator chains (100000 `+`
-  overflowed the stack); MATCH chains past 64 operands built balanced
-  (50000 ORs overflowed; results and bm25 = SQLite). New checks:
-  tools/fuzz_file.py (damaged files: 560 runs, 0 problems), 20 extra
-  kill-crash configs (240 rounds ok), ~60 pathological inputs in both
-  builds. Speed: sq8 int8 dots with stored code sums (2 vpdpbusd per 64
-  dims) + whole-row prefetch of 4-bit survivors (candidate pass far
-  8.8 -> 6.9 ms, near 3.1 -> 2.4 ms).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -111,32 +103,23 @@ embed() in SELECT) and the Next list until the explore switch.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 11:50 UTC, reflection 23 (32 commits after reflection 22;
-build session, all public tests passing: speed and robustness).
-- Deep checks: full checking run 2579/2579, sql_regress 78 ok, unit
-  tests ok, test_all_methods 16 methods 648/648, difftest 8640 queries
-  0 differ, fuzzer 600 s (12870 runs, 1 problem: a 30 s timeout, fixed
-  by the embed() result cache), lexer old/new 5.9M tokens 0 differ.
-- Gains: load_rows ~0.95 -> ~0.61 s in four measured steps (literal rows
-  without Expr nodes, exact parse_double, enc_value in place, lexer
-  table); embed() result cache (hybrid -13% honestly from repeats, the
-  timeout input 13 -> 3.7 s); embed pool robust to a busy core (4-8 ->
-  1.2-2.2 ms per embed under load); earlier in the run errors limited
-  to the SPEC codes, SQLite numeric edges, CREATE TABLE AS, pwritev.
-  Waste: fmt_i64 two-digit printing (-2.5%: below the bar), AMX kernel
-  layout probes (no change; recorded as an embed exploration idea).
-- Recurring: none in the tests. Timing noise (±25%) needs instruction
-  counts (callgrind) or 3-5 alternations for every speed decision.
-- Design: per-statement overhead ~11k instructions (pk lookup), half in
-  parse/bind; AMX products at 30-40% of the TDPBF16PS peak are the next
-  big embed lever (brgemm-style kernel), far vector queries the next
-  big search lever (residual 4-bit codes).
-- Trend (perf/results.csv, same machine): since 2026-12-19 23:30
-  vec_exact 0.053 -> 0.038, keyword 0.035 -> 0.024, hybrid 0.28 -> 0.21,
-  embed_docs minilm 5.1 -> 4.6, load_rows 1.10 -> 0.64 s; nothing slower
-  beyond noise (group_by / index_lookup swing ±40% between runs).
+2026-12-20 13:12 UTC, reflection 24 (11 commits after reflection 23;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
+  tests and sql_regress ok, fuzzer 600 s (13295 runs, 0 problems),
+  probes (vec_index 9 seeds, filter_scan, range, index, point, join,
+  semi, dml, colagg, aggregates) and difftest 0 differ.
+- Gains: measuring phases with rdtsc found two cheap big wins in ivf
+  (qsort of ~900 list bounds = 25% of a query; rows read one at a time =
+  half of the member loop); embed() batching wherever a statement
+  embeds many texts; exact index slices (no WHERE test).
+  Waste: a stale minidb-check once (rebuild before every checking run);
+  pk rowid exactness (-2.6%, not kept).
+- Lesson: per-phase rdtsc counters on a temporary instrumented build give
+  stable relative numbers on this noisy machine (compare phases within
+  one run); callgrind for instruction counts; bench only to confirm.
 - Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
-  4-bit codes; 2. then an AMX brgemm kernel (embed exploration);
-  3. malloc per row in row_new/make_cell (load_rows ~10%); 4. a SELECT's
-  embed(col) over many rows batched like INSERT (single texts run ~2.5x
-  slower than batches); 5. docs at the end of each run.
+  4-bit codes (far vector queries: hybrid, vec_exact); 2. AMX brgemm
+  kernel (embed_docs); 3. GROUP BY per-row cost (~970 instructions);
+  4. index-ordered column copies for range aggregates; 5. docs at the
+  end of each run.
