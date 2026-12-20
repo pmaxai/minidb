@@ -1152,8 +1152,9 @@ over 894 centroids 67-82 ms, exact distance to the chosen centroid
   process each, both orders, 218.2 -> 208.7 and 215.8 -> 200.9 ms.
 - Tried: AMX_ROWS 128/256 instead of 64 (no change: argmax_tiles walks
   the centroid tiles once per 4 row blocks whatever T is).
-- Ideas: argmax_tiles with more row blocks per pass over the centroid
-  tiles (the 687 KB of bf16 centroids stream from L2 once per 64 rows;
-  the tile loads, not the products, look like the limit: ~2.3x the
-  TDPBF16PS time); fewer Lloyd rounds or a smaller sample (query cost
-  to measure).
+- Tried, not kept: argmax_tiles with 16 row blocks per pass over the
+  centroid tiles (CHUNK 4 -> 16, AMX_ROWS 64 -> 256): medians of 7, both
+  orders, 233.6 -> 238.9 and 202.9 -> 204.5 ms (no gain: streaming the
+  centroids from L2 is not the limit).
+- Ideas: fewer Lloyd rounds or a smaller sample (query cost to
+  measure); a cheaper argmax fold (tile stores + compare per 16x16).
