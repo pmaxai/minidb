@@ -135,8 +135,14 @@ static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError 
     for (int i = 0; i < w->norder; i++) {
         const Expr *e = w->order[i].e;
         ref[i] = -1;
-        if (e->kind == EX_LITERAL && e->lit.type == VT_INT && e->lit.u.i >= 1 && e->lit.u.i <= acc->ncols) {
-            ref[i] = (int)e->lit.u.i - 1;
+        int64_t num;
+        if (term_number(e, &num)) {
+            if (num < 1 || num > acc->ncols) {
+                return db_error(err, "syntax_error", e->off,
+                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1,
+                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", acc->ncols);
+            }
+            ref[i] = (int)num - 1;
         } else if (e->kind == EX_COLUMN) {
             for (int c = 0; c < acc->ncols && ref[i] < 0; c++) {
                 const char *n = acc->names[c];

@@ -92,6 +92,19 @@ void distinct_key(StrBuf *sb, const Value *vals, int n) {
     }
 }
 
+bool term_number(const Expr *e, int64_t *n) {
+    if (e->kind == EX_UNARY && (e->op == OP_POS || e->op == OP_NEG) && e->a && term_number(e->a, n)) {
+        if (e->op == OP_NEG) *n = -*n;
+        return true;
+    }
+    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->truefalse) return false;
+    if (e->lit.u.i < INT32_MIN || e->lit.u.i > INT32_MAX) return false;
+    *n = e->lit.u.i;
+    return true;
+}
+
+static const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th"; }
+
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */
 static bool resolve_order(const Select *s, const BindScope *base, const ResultCol *rcs, int ncols,
@@ -99,13 +112,13 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
         ref[i] = -1;
-        if (e->kind == EX_LITERAL && e->lit.type == VT_INT) {
-            if (e->lit.u.i < 1 || e->lit.u.i > ncols) {
+        int64_t num;
+        if (term_number(e, &num)) {
+            if (num < 1 || num > ncols) {
                 return db_error(err, "syntax_error", e->off,
-                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1,
-                                i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", ncols);
+                                "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
             }
-            ref[i] = (int)e->lit.u.i - 1;
+            ref[i] = (int)num - 1;
             continue;
         }
         if (e->kind == EX_COLUMN && !e->table) {
@@ -896,7 +909,15 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     }
     BindScope scope = {sl, rcs, ncols, ctx->parent, s};
     for (int i = 0; i < s->ngroup; i++) {
-        if (!bind_scoped(s->group[i], &scope, err)) {
+        int64_t num;
+        if (term_number(s->group[i], &num)) { /* GROUP BY 2: the second result column, as SQLite */
+            if (num < 1 || num > ncols) {
+                vec_free(&calls);
+                return db_error(err, "syntax_error", s->group[i]->off,
+                                "%d%s GROUP BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
+            }
+            *s->group[i] = *rcs[num - 1].e; /* the bound result expression (as an alias) */
+        } else if (!bind_scoped(s->group[i], &scope, err)) {
             vec_free(&calls);
             return false;
         }

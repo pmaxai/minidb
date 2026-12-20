@@ -445,4 +445,10 @@ Table *schema_table(Db *db);
 /* CREATE TABLE text of t (appended to sb). */
 void schema_table_sql(StrBuf *sb, const Table *t);
 
+/* An ORDER BY / GROUP BY term that names a result column by number, as
+ * SQLite's sqlite3ExprIsInteger: an integer literal that fits 32 bits,
+ * under any unary + or -. False for anything else (TRUE/FALSE, larger
+ * integers, reals: plain constant expressions there). */
+bool term_number(const Expr *e, int64_t *n);
+
 #endif

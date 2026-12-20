@@ -413,8 +413,8 @@ static Expr *parse_primary(Parser *p) {
         }
         if (tok_is_kw(&t, "NULL") || tok_is_kw(&t, "TRUE") || tok_is_kw(&t, "FALSE")) {
             e = new_expr(p, EX_LITERAL, t.off);
-            if (tok_is_kw(&t, "TRUE")) e->lit = v_int(1);
-            else if (tok_is_kw(&t, "FALSE")) e->lit = v_int(0);
+            if (tok_is_kw(&t, "TRUE")) e->lit = v_int(1), e->truefalse = true;
+            else if (tok_is_kw(&t, "FALSE")) e->lit = v_int(0), e->truefalse = true;
             else e->lit = v_null();
             advance(p);
             return e;
