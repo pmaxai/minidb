@@ -127,7 +127,9 @@ sq8 scan's int8 dot product in AVX2 instead of AVX-512),
 no 4-bit copy), `MINIDB_SQ8_NO_4BIT=1` (no 4-bit first filter),
 `MINIDB_FTS_PAIRS=0` (fts5 posting index without word pairs),
 `MINIDB_IVF_NO_AMX=1` (ivf places rows through coarse centroid groups in
-f32 instead of on AMX tiles), `MINIDB_AMX_NO_TILES=1` (bf16 products
+f32 instead of on AMX tiles), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
+query's pass over the centroids in f32 instead of bf16 with error
+bounds), `MINIDB_AMX_NO_TILES=1` (bf16 products
 with the AVX-512 BF16 kernel instead of AMX tiles, as on processors
 without AMX).
 

@@ -39,6 +39,13 @@ struct Ivf {
     int nlist;
     float *cent;     /* nlist × dims (unit length for cosine) */
     float *cnorm;    /* |c|² per centroid */
+    /* search: the centroids in bf16 (rows of dpad, zero padded) and each
+     * one's rounding error |c − bf16(c)| (rounded up); NULL without
+     * AVX-512 BF16. Half the bytes of cent: the query's pass over all
+     * centroids is bound by reading them (L3), and they now stay in L2 */
+    uint16_t *cent16;
+    float *cerr;
+    uint32_t dpad;
     IvfList *lists;
     /* coarse groups of centroids, to place rows quickly: a row goes to the
      * nearest centroid of its PROBE nearest groups (any list is correct:
@@ -281,6 +288,93 @@ static void cent_norms(const Ivf *ix, float *cnorm) {
         const float *p = ix->cent + (size_t)c * ix->dims;
         cnorm[c] = dotf(p, p, ix->dims);
     }
+}
+
+/* x (n floats) as bf16 (round to nearest even) in out, zero padded to
+ * pad; *err = |x − bf16(x)| and *norm = |bf16(x)|, both rounded up. */
+static uint16_t bf16_of(float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    u += 0x7fffu + ((u >> 16) & 1u);
+    return (uint16_t)(u >> 16);
+}
+
+static float bf16_val(uint16_t h) {
+    uint32_t u = (uint32_t)h << 16;
+    float f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
+static void bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm) {
+    double e = 0, nn = 0;
+    for (uint32_t i = 0; i < pad; i++) {
+        out[i] = i < n ? bf16_of(x[i]) : 0;
+        double v = bf16_val(out[i]), d = i < n ? (double)x[i] - v : 0;
+        e += d * d;
+        nn += v * v;
+    }
+    *err = sqrt(e) * (1 + 1e-9) + 1e-30;
+    *norm = sqrt(nn) * (1 + 1e-9);
+}
+
+#ifdef HAVE_X86
+#define BF16_FN __attribute__((target("avx512f,avx512bf16")))
+/* out[c] = q·C[c] for n rows of C (pad bf16 each, a multiple of 32),
+ * four rows at a time for independent sums. */
+BF16_FN static void dots_bf16_x86(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out) {
+    int c = 0;
+    for (; c + 4 <= n; c += 4) {
+        const uint16_t *p = C + (size_t)c * pad;
+        __m512 a0 = _mm512_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
+        for (uint32_t i = 0; i < pad; i += 32) {
+            __m512bh x = (__m512bh)_mm512_loadu_si512(q + i);
+            a0 = _mm512_dpbf16_ps(a0, x, (__m512bh)_mm512_loadu_si512(p + i));
+            a1 = _mm512_dpbf16_ps(a1, x, (__m512bh)_mm512_loadu_si512(p + pad + i));
+            a2 = _mm512_dpbf16_ps(a2, x, (__m512bh)_mm512_loadu_si512(p + 2 * pad + i));
+            a3 = _mm512_dpbf16_ps(a3, x, (__m512bh)_mm512_loadu_si512(p + 3 * pad + i));
+        }
+        out[c] = _mm512_reduce_add_ps(a0);
+        out[c + 1] = _mm512_reduce_add_ps(a1);
+        out[c + 2] = _mm512_reduce_add_ps(a2);
+        out[c + 3] = _mm512_reduce_add_ps(a3);
+    }
+    for (; c < n; c++) {
+        const uint16_t *p = C + (size_t)c * pad;
+        __m512 a0 = _mm512_setzero_ps();
+        for (uint32_t i = 0; i < pad; i += 32) {
+            a0 = _mm512_dpbf16_ps(a0, (__m512bh)_mm512_loadu_si512(q + i), (__m512bh)_mm512_loadu_si512(p + i));
+        }
+        out[c] = _mm512_reduce_add_ps(a0);
+    }
+}
+#endif
+
+static void dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out) {
+#ifdef HAVE_X86
+    dots_bf16_x86(q, C, pad, n, out);
+#else
+    (void)q, (void)C, (void)pad, (void)n, (void)out;
+#endif
+}
+
+/* The bf16 centroids for search (only with AVX-512 BF16; up to 2^-9
+ * relative rounding per element, covered by cerr in the bounds).
+ * MINIDB_IVF_F32_CENTROIDS=1 keeps the f32 pass (for measurements). */
+static void cent_bf16(Ivf *ix) {
+#ifdef HAVE_X86
+    if (!__builtin_cpu_supports("avx512bf16") || getenv("MINIDB_IVF_F32_CENTROIDS")) return;
+    ix->dpad = (ix->dims + 31) / 32 * 32;
+    ix->cent16 = xmalloc(sizeof(uint16_t) * (size_t)ix->nlist * ix->dpad);
+    ix->cerr = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    for (int c = 0; c < ix->nlist; c++) {
+        double e, nn;
+        bf16_row(ix->cent + (size_t)c * ix->dims, ix->dims, ix->dpad, ix->cent16 + (size_t)c * ix->dpad, &e, &nn);
+        ix->cerr[c] = nextafterf((float)e, INFINITY);
+    }
+#else
+    (void)ix;
+#endif
 }
 
 /* ---- assigning many rows on all cores ---- */
@@ -628,6 +722,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     if (!tiles) build_coarse(ix); /* (tiles place rows against every centroid) */
     ix->cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     cent_norms(ix, ix->cnorm);
+    cent_bf16(ix);
     ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
     ix->ent = xmalloc(sizeof(IvfEntry) * (n + 1));
     ix->nent = n;
@@ -655,6 +750,8 @@ void ivf_free(Ivf *ix) {
     free(ix->lists);
     free(ix->cent);
     free(ix->cnorm);
+    free(ix->cent16);
+    free(ix->cerr);
     free_coarse(ix);
     for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
     free(ix->ent);
@@ -745,7 +842,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
 
 typedef struct Order {
     double lb;   /* lower bound of the list's distances, in the metric */
-    double dqc;  /* L2 distance of the query to the centroid */
+    double dlo, dhi; /* the L2 distance of the query to the centroid is in [dlo, dhi] */
     int list;
 } Order;
 
@@ -813,7 +910,7 @@ static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
     for (int i = 0; i < n; i++) {
         if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) continue;
         const IvfList *L = &ix->lists[ord[i].list];
-        double lo = ord[i].dqc - kl2, hi = ord[i].dqc + kl2;
+        double lo = ord[i].dlo - kl2, hi = ord[i].dhi + kl2;
         uint32_t a0 = 0, b0 = L->n;
         while (a0 < b0) {
             uint32_t mid = (a0 + b0) / 2;
@@ -853,21 +950,38 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     Order *ord = arena_alloc_raw(a, sizeof(Order) * (size_t)(ix->nlist + 1));
     double qq = dotf(qn, qn, dims);
     float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
-    int c4 = 0;
-    for (; c4 + 4 <= ix->nlist; c4 += 4) {
-        const float *cs[4];
-        for (int j = 0; j < 4; j++) cs[j] = ix->cent + (size_t)(c4 + j) * dims;
-        dot4(qn, cs, dims, qc + c4);
+    /* qc[c] within qerr[c] of q·c (0 for the f32 products: their rounding
+     * is in the slack below) */
+    double eq = 0, nqb = 0;
+    if (ix->cent16) {
+        uint16_t *qb = arena_alloc_raw(a, sizeof(uint16_t) * ix->dpad);
+        bf16_row(qn, dims, ix->dpad, qb, &eq, &nqb);
+        dots_bf16(qb, ix->cent16, ix->dpad, ix->nlist, qc);
+    } else {
+        int c4 = 0;
+        for (; c4 + 4 <= ix->nlist; c4 += 4) {
+            const float *cs[4];
+            for (int j = 0; j < 4; j++) cs[j] = ix->cent + (size_t)(c4 + j) * dims;
+            dot4(qn, cs, dims, qc + c4);
+        }
+        for (; c4 < ix->nlist; c4++) qc[c4] = dotf(qn, ix->cent + (size_t)c4 * dims, dims);
     }
-    for (; c4 < ix->nlist; c4++) qc[c4] = dotf(qn, ix->cent + (size_t)c4 * dims, dims);
     for (int c = 0; c < ix->nlist; c++) {
-        /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below) */
-        double d2 = qq + ix->cnorm[c] - 2.0 * qc[c];
-        double dqc = sqrt(d2 > 0 ? d2 : 0);
-        double lb = dqc - ix->lists[c].radius - 1e-4;
+        /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
+         * bf16: q·c = q̃·c̃ + (q − q̃)·c + q̃·(c − c̃), so |q·c − q̃·c̃| ≤
+         * |q − q̃||c| + |q̃||c − c̃| (Cauchy–Schwarz), plus the f32 sums'
+         * rounding of q̃·c̃ (< 64 · 2^-24 · |q̃||c̃|) */
+        double err = 0;
+        if (ix->cent16) {
+            double nc = sqrt((double)ix->cnorm[c]) * (1 + 1e-6);
+            err = eq * nc + nqb * ix->cerr[c] + 4e-6 * nqb * (nc + ix->cerr[c]);
+        }
+        double d2lo = qq + ix->cnorm[c] - 2.0 * (qc[c] + err), d2hi = qq + ix->cnorm[c] - 2.0 * (qc[c] - err);
+        double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
+        double lb = dlo - ix->lists[c].radius - 1e-4;
         if (lb < 0) lb = 0;
         /* as a distance of the metric: cosine = |x̂ − q̂|² / 2 */
-        ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dqc, c};
+        ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
     }
     ord_heapify(ord, ix->nlist);
     int nord = ix->nlist;
@@ -879,7 +993,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         double u = INFINITY;
         for (int c = 0; c < ix->nlist; c++) {
             const IvfList *L = &ix->lists[ord[c].list];
-            if (L->n >= k && ord[c].dqc + L->r[k - 1] < u) u = ord[c].dqc + L->r[k - 1];
+            if (L->n >= k && ord[c].dhi + L->r[k - 1] < u) u = ord[c].dhi + L->r[k - 1];
         }
         if (u < INFINITY && annulus_rows(ix, ord, ix->nlist, ix->l2 ? u : u * u / 2) > ix->nent / 4) {
             return false;
@@ -912,7 +1026,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         uint32_t m0 = 0, m1 = L->n;
         if (hn == k) {
             double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
-            double lo = cur.dqc - kl2, hi = cur.dqc + kl2;
+            double lo = cur.dlo - kl2, hi = cur.dhi + kl2;
             uint32_t a0 = 0, b0 = L->n;
             while (a0 < b0) {
                 uint32_t mid = (a0 + b0) / 2;

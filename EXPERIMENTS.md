@@ -867,3 +867,30 @@ statement 0.95 -> 0.53 s; generated column path (embed_docs shape)
 unchanged 0.53-0.57 s. Vectors identical to embed() of one text
 (unittests/sql/embed_batch_dml.sql). Not done: INSERT ... SELECT and
 SELECT lists (rows stream; they would need a batching sink).
+
+## vector_index: ivf query costs (2026-12-20)
+rdtsc per phase of ivf_search, 100 queries x 5 over 200k x 384 (ivf,
+894 lists), kcycles per query at the start: centroids 100-130, sorting
+the lists' bounds 180-220 (qsort of ~900 Orders, comparator calls),
+far-query check 12-17, member loop 400-550 (669 members: int8 bound per
+member, ~100 exact distances), total ~750.
+- Lists from a min-heap (heapify, pop the nearest bound): sort phase
+  -> ~19k; vec_index_query medians of 3 0.042 -> 0.032 s, filter50 0.028
+  -> 0.017 s. annulus_rows counts unsorted lists (skip, not stop).
+- Member loop: the entry index is the row position (ent[e].pos == e),
+  so the bound reads no IvfEntry (a 4.8 MB array: a miss per member);
+  all 6 code lines + scale/error/sum prefetched 8 members ahead (only
+  the first line 4 ahead before): vec_index_query medians of 5 0.031 ->
+  0.029 s, filter50 0.018 -> 0.016 s. Prefetch distance 4/8/16 alone:
+  noise.
+- Centroid pass in bf16 (AVX-512 BF16 vdpbf16ps, 4 centroids at a time;
+  686 KB instead of 1.37 MB): q.c within |q - q~||c| + |q~||c - c~| +
+  f32 rounding of q~.c~, so each list gets [dlo, dhi] for the query's
+  distance to its centroid; bounds and annuli use the safe side. Phase
+  ~70-77k -> ~40-54k cycles (still L3-bound: the member loop evicts the
+  centroids from L2); vec_index_query medians of 5 0.033 -> 0.029 s,
+  filter50 unchanged; probe_vec_index seeds 1-9: 0 differ (a few far
+  queries now go to the scan instead). MINIDB_IVF_F32_CENTROIDS=1: f32.
+- Left: member loop ~250-500k cycles (memory latency of scattered int8
+  codes: list-ordered copies of the codes would make it sequential at
+  2x the int8 memory), exact re-rank ~100 rows.
