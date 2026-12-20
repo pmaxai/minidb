@@ -927,3 +927,22 @@ build session).
   codes; 2. docs (USAGE windows done; ARCHITECTURE aggscan); 3. GROUP BY
   copies for two keys / WHERE prefilters (colcache_filter positions);
   4. mutdiff/probes after every executor change.
+
+## Done entries moved from PROGRESS.md (2026-12-20 evening)
+- Build session (2026-12-20 10:25-11:50 UTC), speed and robustness:
+  load_rows ~0.95 -> ~0.61 s (INSERT literal rows as values, exact
+  128-bit parse_double instead of strtod, enc_value in place, lexer
+  class table; small-load instructions 1.68G -> 1.05G); embed() keeps
+  recent results per model (fuzzer timeout 13 -> 3.7 s, hybrid -13%);
+  embed pool waits only for helpers inside a job (busy core: 4-8 ->
+  1.2-2.2 ms per embed). New checks: unittests/test_numparse (2.4M
+  strings vs strtod), insert_literals.sql, embed_recent.sql.
+- Build session (2026-12-20 09:50-10:25 UTC), correctness: error codes
+  limited to the SPEC table (+ no_such_index); runtime type errors at the
+  statement start; SQLite numeric edges (-9223372036854775809 real,
+  -(9223372036854775808) integer, -0x8000000000000000 error, CAST text
+  AS NUMERIC within 2^51, -2^63 reals stay real); new probes
+  probe_numbers, probe_num_affinity, probe_cmp_affinity,
+  probe_text_index (all 0 differ). Speed: pwritev page runs
+  (vec_index_insert -10%), numeric compare fast path + no group hash
+  without GROUP BY (range aggregates -20% instructions).
