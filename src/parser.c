@@ -891,6 +891,7 @@ static Insert *parse_insert(Parser *p, bool replace) {
     if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES, SELECT or DEFAULT VALUES");
     VEC(Expr **) rows = {0};
     VEC(Value *) lits = {0};
+    VEC(Value) lv = {0}; /* one row's literals, reused */
     bool any_lit = false;
     for (;;) {
         uint32_t row_off = p->tok.off;
@@ -898,7 +899,7 @@ static Insert *parse_insert(Parser *p, bool replace) {
         /* a row of plain literals becomes values, no Expr nodes (472 bytes
          * each, zeroed): 1M-row INSERT loads spent ~15% there */
         Parser save = *p;
-        VEC(Value) lv = {0};
+        lv.len = 0;
         bool plain = true;
         for (;;) {
             Value v;
@@ -913,20 +914,17 @@ static Insert *parse_insert(Parser *p, bool replace) {
             advance(p);
             if (rows.len && (int)lv.len != ins->row_len) {
                 db_error(p->err, "syntax_error", row_off, "all VALUES must have the same number of terms");
-                vec_free(&lv);
                 break;
             }
             ins->row_len = (int)lv.len;
             Value *row = arena_alloc_raw(p->a, sizeof(Value) * (lv.len + 1));
             if (lv.len) memcpy(row, lv.items, sizeof(Value) * lv.len);
-            vec_free(&lv);
             vec_push(&rows, NULL);
             vec_push(&lits, row);
             any_lit = true;
             if (!accept_op(p, ",")) break;
             continue;
         }
-        vec_free(&lv);
         *p = save;
         VEC(Expr *) vals = {0};
         for (;;) {
@@ -948,6 +946,7 @@ static Insert *parse_insert(Parser *p, bool replace) {
         vec_push(&lits, NULL);
         if (!accept_op(p, ",")) break;
     }
+    vec_free(&lv);
     if (failed(p)) {
         vec_free(&rows);
         vec_free(&lits);

@@ -28,40 +28,59 @@ void enc_str(StrBuf *sb, const char *s) {
     sb_append(sb, s, n);
 }
 
+static char *put_u32(char *p, uint32_t v) {
+    for (int i = 0; i < 4; i++) p[i] = (char)(v >> (8 * i));
+    return p + 4;
+}
+
+static char *put_u64(char *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (char)(v >> (8 * i));
+    return p + 8;
+}
+
+/* One reserve per value, bytes written in place (rows are encoded on
+ * every insert and update: one sb_append per piece cost ~9% of a load). */
 void enc_value(StrBuf *sb, Value v) {
+    size_t n = v.type == VT_TEXT || v.type == VT_BLOB ? v.n : v.type == VT_VECTOR ? (size_t)v.n * 4 : 0;
+    sb_reserve(sb, 9 + n);
+    char *p = sb->buf + sb->len;
     switch (v.type) {
-    case VT_NULL: enc_u8(sb, TAG_NULL); break;
+    case VT_NULL: *p++ = TAG_NULL; break;
     case VT_INT:
-        enc_u8(sb, TAG_INT);
-        enc_i64(sb, v.u.i);
+        *p++ = TAG_INT;
+        p = put_u64(p, (uint64_t)v.u.i);
         break;
     case VT_REAL: {
-        int64_t bits;
+        uint64_t bits;
         memcpy(&bits, &v.u.r, 8);
-        enc_u8(sb, TAG_REAL);
-        enc_i64(sb, bits);
+        *p++ = TAG_REAL;
+        p = put_u64(p, bits);
         break;
     }
     case VT_TEXT:
     case VT_BLOB:
-        enc_u8(sb, v.type == VT_TEXT ? TAG_TEXT : TAG_BLOB);
-        enc_u32(sb, v.n);
-        sb_append(sb, v.u.s, v.n);
+        *p++ = v.type == VT_TEXT ? TAG_TEXT : TAG_BLOB;
+        p = put_u32(p, v.n);
+        if (n) memcpy(p, v.u.s, n);
+        p += n;
         break;
     case VT_VECTOR:
-        enc_u8(sb, TAG_VECTOR);
-        enc_u32(sb, v.n);
+        *p++ = TAG_VECTOR;
+        p = put_u32(p, v.n);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-        sb_append(sb, (const char *)v.u.v, (size_t)v.n * 4); /* already little-endian */
+        if (n) memcpy(p, v.u.v, n); /* already little-endian */
+        p += n;
 #else
         for (uint32_t i = 0; i < v.n; i++) {
             uint32_t bits;
             memcpy(&bits, &v.u.v[i], 4);
-            enc_u32(sb, bits);
+            p = put_u32(p, bits);
         }
 #endif
         break;
     }
+    sb->len = (size_t)(p - sb->buf);
+    sb->buf[sb->len] = 0;
 }
 
 static const uint8_t *take(Dec *d, size_t n) {

@@ -140,8 +140,21 @@ static bool integer_literal(const Token *t, Value *out) {
         *out = v_int((int64_t)v);
         return true;
     }
+    if (t->n <= 18) { /* fits an int64: no overflow checks */
+        int64_t v = 0;
+        for (size_t i = 0; i < t->n; i++) v = v * 10 + (t->p[i] - '0');
+        *out = v_int(v);
+        return true;
+    }
     *out = text_to_number(t->p, t->n, NULL);
     return true;
+}
+
+/* A TK_FLOAT token (digits with '.' or an exponent) as a real. */
+static Value float_literal(const Token *t) {
+    double r = 0;
+    parse_double(t->p, t->n, &r);
+    return v_real(r);
 }
 
 /* The token is 9223372036854775808 (leading zeros allowed, as SQLite). */
@@ -169,10 +182,7 @@ bool parse_plain_literal(Parser *p, Value *out) {
         }
         pow63 = is_two_pow63(&t);
         break;
-    case TK_FLOAT:
-        v = text_to_number(t.p, t.n, NULL);
-        if (v.type == VT_INT) v = v_real((double)v.u.i);
-        break;
+    case TK_FLOAT: v = float_literal(&t); break;
     case TK_STRING:
         if (neg) return false;
         v = string_literal(p, &t);
@@ -367,8 +377,7 @@ static Expr *parse_primary(Parser *p) {
     case TK_FLOAT:
         e = new_expr(p, EX_LITERAL, t.off);
         if (t.kind == TK_FLOAT) {
-            e->lit = text_to_number(t.p, t.n, NULL);
-            if (e->lit.type == VT_INT) e->lit = v_real((double)e->lit.u.i);
+            e->lit = float_literal(&t);
         } else if (!integer_literal(&t, &e->lit)) {
             db_error(p->err, "syntax_error", t.off, "hex literal too big: %.*s", (int)t.n, t.p);
             return NULL;
