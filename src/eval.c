@@ -459,6 +459,32 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         if (!eval_expr(ctx, e->b, &b)) return false;
+        if (a.type == VT_INT && b.type == VT_INT) { /* integer arithmetic without op_binary's conversions */
+            int64_t x = a.u.i, y = b.u.i, r;
+            switch (e->op) {
+            case OP_ADD:
+                if (__builtin_add_overflow(x, y, &r)) break;
+                *out = v_int(r);
+                return true;
+            case OP_SUB:
+                if (__builtin_sub_overflow(x, y, &r)) break;
+                *out = v_int(r);
+                return true;
+            case OP_MUL:
+                if (__builtin_mul_overflow(x, y, &r)) break;
+                *out = v_int(r);
+                return true;
+            case OP_DIV:
+                if (y == 0 || (x == INT64_MIN && y == -1)) break;
+                *out = v_int(x / y);
+                return true;
+            case OP_MOD:
+                if (y == 0) break;
+                *out = v_int(y == -1 ? 0 : x % y);
+                return true;
+            default: break;
+            }
+        }
         if (e->op >= OP_EQ && e->op <= OP_GE) compare_affinity(ctx, e, &a, &b);
         if (e->op == OP_CONCAT && a.type != VT_NULL && b.type != VT_NULL) {
             a = value_to_text(ctx->arena, a);

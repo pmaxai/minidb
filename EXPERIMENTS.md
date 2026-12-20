@@ -952,14 +952,16 @@ blocks for the prefix: -16% instructions per 1000-vector insert (10.5M ->
 8.9M) but wall time unchanged (medians 51.0 vs 52.5 ms: fsync and memory
 traffic dominate).
 
-## executor: GROUP BY per-row cost (2026-12-20, not kept)
+## executor: GROUP BY per-row cost (2026-12-20)
 `SELECT grp % m, count(*), sum(val), min(name) FROM big GROUP BY grp % m`
 costs ~980 instructions per row (callgrind): eval_expr ~260, agg_step
 165, select_grouped 152, agg_add 112, scan_next 70, op_binary 69. An
 integer fast path in eval_expr for + - * / % (no op_binary, overflow to
-op_binary): 981 -> 861 instructions per row (-12%), but bench group_by
-medians of 3 unchanged (0.263 vs 0.263 s): the scan over 1M scattered
-rows is memory-bound. Next try: read grp/val from the colcache copies
+op_binary): 981 -> 861 instructions per row (-12%); bench group_by
+medians of 3 unchanged (0.263 vs 0.263 s, too noisy), but in-process (3
+queries x 5 per process, 3 alternations) medians 77.7/60.0/88.7 ->
+54.2/52.8/73.0 ms per query: KEPT after all (the commit after the
+"not kept" one). Next try: read grp/val from the colcache copies
 (sequential) instead of the rows when the query only reads numeric
 columns, or rows packed contiguously.
 
