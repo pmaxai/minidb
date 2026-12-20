@@ -1,6 +1,8 @@
 /* Pager: the database file as 4096-byte pages with copy-on-write commits
  * (docs/STORAGE.md). Pages 0 and 1 are meta pages; a commit writes its
- * new pages, syncs, then writes the other meta page and syncs again.
+ * new pages and the other meta page (listing those pages with checksums,
+ * checked at open) and syncs once; a commit too large for the list syncs
+ * before the meta as well.
  * The pager knows nothing about rows or trees.
  *
  * Ownership: pager_open returns a Pager the caller frees with

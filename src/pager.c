@@ -14,6 +14,18 @@
 static const char MAGIC[8] = {'m', 'i', 'n', 'i', 'd', 'b', 0, 1};
 #define FORMAT_VERSION 1
 #define META_CHECKSUM_OFF (PAGE_SIZE - 8)
+/* Meta page: the pages the commit wrote, with their checksums (u32 count
+ * at META_LIST_OFF, then u32 page + u64 sum each). A commit that fits
+ * the list needs one sync: data and meta reach the disk in any order,
+ * and at open a meta whose pages do not match is a commit that never
+ * finished (docs/STORAGE.md). Count 0: nothing to check. */
+#define META_LIST_OFF 32
+#define META_LIST_MAX ((META_CHECKSUM_OFF - META_LIST_OFF - 4) / 12)
+
+typedef struct {
+    PageNo no;
+    uint64_t sum;
+} Written;
 
 struct Pager {
     int fd;
@@ -25,6 +37,10 @@ struct Pager {
     VEC(PageNo) free_now;  /* reusable in the running commit */
     VEC(PageNo) freed;     /* freed by the running commit */
     VEC(PageNo) allocated; /* allocated by the running commit */
+    /* pages the running commit wrote and still uses, with checksums;
+     * written_over: more than META_LIST_MAX (the commit syncs twice) */
+    VEC(Written) written;
+    bool written_over;
     uint8_t *used;         /* while loading: page marks */
     bool keep;             /* pager_keep_pages: committed pages are not freed */
     /* page ownership (pager_set_owner): who allocated each page in this
@@ -70,6 +86,24 @@ static uint64_t fnv1a(const uint8_t *p, size_t n) {
     return h;
 }
 
+/* Checksum of a page for the meta list: four multiply-rotate lanes over
+ * 8-byte words (a torn or missing page write changes it). */
+static uint64_t page_sum(const uint8_t *b) {
+    const uint64_t K = 0x9E3779B97F4A7C15ULL;
+    uint64_t h[4] = {1, 2, 3, 4};
+    for (size_t i = 0; i < PAGE_SIZE; i += 32) {
+        for (int j = 0; j < 4; j++) {
+            uint64_t w;
+            memcpy(&w, b + i + 8 * (size_t)j, 8);
+            h[j] = (h[j] ^ w) * K;
+            h[j] ^= h[j] >> 31;
+        }
+    }
+    uint64_t r = 0;
+    for (int j = 0; j < 4; j++) r = (r ^ h[j]) * K + (uint64_t)j;
+    return r ^ (r >> 29);
+}
+
 static void put_u32(uint8_t *p, uint32_t v) {
     for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
 }
@@ -107,7 +141,9 @@ static bool full_pwrite(int fd, const uint8_t *buf, size_t n, off_t off) {
     return true;
 }
 
-static bool write_meta(Pager *p, int slot, uint64_t gen, uint32_t count, PageNo root) {
+/* list: the pages to check at open (NULL or n 0: none). */
+static bool write_meta(Pager *p, int slot, uint64_t gen, uint32_t count, PageNo root,
+                       const Written *list, size_t n) {
     uint8_t m[PAGE_SIZE] = {0};
     memcpy(m, MAGIC, 8);
     put_u32(m + 8, FORMAT_VERSION);
@@ -115,20 +151,47 @@ static bool write_meta(Pager *p, int slot, uint64_t gen, uint32_t count, PageNo 
     put_u64(m + 16, gen);
     put_u32(m + 24, count);
     put_u32(m + 28, root);
+    put_u32(m + META_LIST_OFF, (uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *e = m + META_LIST_OFF + 4 + 12 * i;
+        put_u32(e, list[i].no);
+        put_u64(e + 4, list[i].sum);
+    }
     put_u64(m + META_CHECKSUM_OFF, fnv1a(m, META_CHECKSUM_OFF));
     return full_pwrite(p->fd, m, PAGE_SIZE, (off_t)slot * PAGE_SIZE);
 }
 
-/* Reads meta page slot; false if it is missing or torn. */
-static bool read_meta(Pager *p, int slot, uint64_t *gen, uint32_t *count, PageNo *root) {
+typedef struct {
+    uint64_t gen;
+    uint32_t count;
+    PageNo root;
     uint8_t m[PAGE_SIZE];
+} Meta;
+
+/* Reads meta page slot; false if it is missing or torn. */
+static bool read_meta(Pager *p, int slot, Meta *mt) {
+    uint8_t *m = mt->m;
     if (!full_pread(p->fd, m, PAGE_SIZE, (off_t)slot * PAGE_SIZE)) return false;
     if (memcmp(m, MAGIC, 8) != 0 || get_u32(m + 8) != FORMAT_VERSION || get_u32(m + 12) != PAGE_SIZE) return false;
     if (get_u64(m + META_CHECKSUM_OFF) != fnv1a(m, META_CHECKSUM_OFF)) return false;
-    *gen = get_u64(m + 16);
-    *count = get_u32(m + 24);
-    *root = get_u32(m + 28);
-    return *count >= 2 && *root < *count;
+    mt->gen = get_u64(m + 16);
+    mt->count = get_u32(m + 24);
+    mt->root = get_u32(m + 28);
+    return mt->count >= 2 && mt->root < mt->count && get_u32(m + META_LIST_OFF) <= META_LIST_MAX;
+}
+
+/* The pages a one-sync commit wrote are all on disk as written. */
+static bool meta_pages_ok(Pager *p, const Meta *mt) {
+    uint32_t n = get_u32(mt->m + META_LIST_OFF);
+    uint8_t buf[PAGE_SIZE];
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *e = mt->m + META_LIST_OFF + 4 + 12 * (size_t)i;
+        PageNo no = get_u32(e);
+        if (no < 2 || no >= mt->count) return false;
+        if (!full_pread(p->fd, buf, PAGE_SIZE, (off_t)no * PAGE_SIZE)) return false;
+        if (page_sum(buf) != get_u64(e + 4)) return false;
+    }
+    return true;
 }
 
 /* A new file's directory entry must be durable too. */
@@ -158,7 +221,7 @@ Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
     p->fd = fd;
     if (st.st_size == 0) {
         /* new database: meta 0 with generation 1, meta 1 left invalid */
-        if (!write_meta(p, 0, 1, 2, 0) || fdatasync(fd) != 0) {
+        if (!write_meta(p, 0, 1, 2, 0, NULL, 0) || fdatasync(fd) != 0) {
             snprintf(errbuf, errlen, "cannot write %s: %s", path, strerror(errno));
             pager_close(p);
             return NULL;
@@ -166,17 +229,28 @@ Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
         sync_dir(path);
         p->slot = 0, p->gen = 1, p->page_count = 2, p->root = 0;
     } else {
-        uint64_t g0 = 0, g1 = 0;
-        uint32_t c0 = 0, c1 = 0;
-        PageNo r0 = 0, r1 = 0;
-        bool ok0 = read_meta(p, 0, &g0, &c0, &r0), ok1 = read_meta(p, 1, &g1, &c1, &r1);
-        if (!ok0 && !ok1) {
+        Meta *mt = xmalloc(2 * sizeof(Meta));
+        bool ok[2] = {read_meta(p, 0, &mt[0]), read_meta(p, 1, &mt[1])};
+        if (!ok[0] && !ok[1]) {
             snprintf(errbuf, errlen, "%s is not a minidb database", path);
+            free(mt);
             pager_close(p);
             return NULL;
         }
-        if (ok0 && (!ok1 || g0 > g1)) p->slot = 0, p->gen = g0, p->page_count = c0, p->root = r0;
-        else p->slot = 1, p->gen = g1, p->page_count = c1, p->root = r1;
+        int s = ok[0] && (!ok[1] || mt[0].gen > mt[1].gen) ? 0 : 1;
+        /* the newest commit synced once: if its pages did not all reach
+         * the disk, it never finished (its line was not printed) and the
+         * older meta, synced before it began, is the image. A lone valid
+         * meta is used as it is (there is nothing older to fall back to;
+         * the loader reports damaged pages). */
+        if (ok[s ^ 1] && !meta_pages_ok(p, &mt[s])) {
+            /* forget it, so pages written later cannot complete it */
+            uint8_t zero[PAGE_SIZE] = {0};
+            if (full_pwrite(fd, zero, PAGE_SIZE, (off_t)s * PAGE_SIZE)) fdatasync(fd);
+            s ^= 1;
+        }
+        p->slot = s, p->gen = mt[s].gen, p->page_count = mt[s].count, p->root = mt[s].root;
+        free(mt);
     }
     p->next_count = p->page_count;
     p->used = xcalloc(p->page_count + 1, 1);
@@ -190,6 +264,7 @@ void pager_close(Pager *p) {
     vec_free(&p->free_now);
     vec_free(&p->freed);
     vec_free(&p->allocated);
+    vec_free(&p->written);
     free(p->used);
     free(p->owner);
     free(p->birth);
@@ -301,10 +376,36 @@ void pager_free(Pager *p, PageNo n) {
         if (p->allocated.items[i] == n) {
             p->allocated.items[i] = p->allocated.items[--p->allocated.len];
             vec_push(&p->free_now, n);
+            /* not listed in the meta: the next commit may reuse it, and
+             * a crash then must not fail this commit's check */
+            for (size_t j = 0; j < p->written.len; j++) {
+                if (p->written.items[j].no == n) {
+                    p->written.items[j] = p->written.items[--p->written.len];
+                    break;
+                }
+            }
             return;
         }
     }
     if (may_free(p, n)) vec_push(&p->freed, n);
+}
+
+static void note_written(Pager *p, PageNo n, const uint8_t *buf) {
+    if (p->written_over) return;
+    uint64_t sum = page_sum(buf);
+    for (size_t i = 0; i < p->written.len; i++) {
+        if (p->written.items[i].no == n) {
+            p->written.items[i].sum = sum;
+            return;
+        }
+    }
+    if (p->written.len == META_LIST_MAX) {
+        p->written_over = true;
+        p->written.len = 0;
+        return;
+    }
+    Written w = {n, sum};
+    vec_push(&p->written, w);
 }
 
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
@@ -314,13 +415,24 @@ bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
     if (n >= p->ra_first && n < p->ra_first + p->ra_n) p->ra_n = 0;
     if (!full_pwrite(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
     cache_put(p, n, buf);
+    note_written(p, n, buf);
     return true;
+}
+
+static void written_reset(Pager *p) {
+    p->written.len = 0;
+    p->written_over = false;
 }
 
 bool pager_commit(Pager *p, PageNo root) {
     int slot = p->slot ^ 1;
-    if (fdatasync(p->fd) != 0) return false;
-    if (!write_meta(p, slot, p->gen + 1, p->next_count, root)) return false;
+    /* one sync when the meta lists every page written (checked at open),
+     * else data first, then the meta */
+    bool listed = !p->written_over;
+    if (!listed && fdatasync(p->fd) != 0) return false;
+    if (!write_meta(p, slot, p->gen + 1, p->next_count, root, listed ? p->written.items : NULL,
+                    listed ? p->written.len : 0))
+        return false;
     if (fdatasync(p->fd) != 0) return false;
     p->slot = slot;
     p->gen++;
@@ -329,10 +441,12 @@ bool pager_commit(Pager *p, PageNo root) {
     for (size_t i = 0; i < p->freed.len; i++) vec_push(&p->free_now, p->freed.items[i]);
     p->freed.len = 0;
     p->allocated.len = 0;
+    written_reset(p);
     return true;
 }
 
 void pager_rollback(Pager *p) {
+    written_reset(p);
     for (size_t i = 0; i < p->allocated.len; i++) {
         if (p->allocated.items[i] < p->page_count) vec_push(&p->free_now, p->allocated.items[i]);
     }

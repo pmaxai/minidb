@@ -19,13 +19,24 @@ Status: design written 2026-12-18; `pager` is the first part to build.
   are copy-on-write: a page referenced by the current meta is never
   overwritten.
 - Meta page: magic `minidb\0` + format version, generation (u64),
-  page_count (u32), root (u32: the branch list tree, see "Branches"), checksum (64-bit FNV-1a of the
+  page_count (u32), root (u32: the branch list tree, see "Branches"),
+  the commit's page list (u32 count at byte 32, then u32 page + u64
+  checksum each; count 0 in older files: nothing to check), checksum (64-bit FNV-1a of the
   meta bytes). At open, the valid meta (checksum ok) with the highest
   generation wins; a torn meta write fails its checksum and the other one
   is used. Pages past page_count are garbage from an unfinished commit.
 - Commit = write all new pages (to free page numbers or appended),
-  `fdatasync`, write the *other* meta page with generation + 1,
-  `fdatasync`. Two syncs per commit.
+  write the *other* meta page with generation + 1 and the list of the
+  pages this commit wrote and still uses (page number + 64-bit checksum,
+  up to 337), `fdatasync`: one sync per commit. Data and meta reach the
+  disk in any order; at open, when both metas are valid, the newest one's
+  listed pages are checked, and if one differs (power lost before the
+  sync finished: the commit's line was never printed) the older meta is
+  the image and the broken one is zeroed. Pages written and freed again
+  in the same commit are not listed (the next commit may reuse them).
+  A commit writing more pages lists none and syncs twice (data, then
+  meta). Since 2026-12-20; before, every commit synced twice
+  (single-row commits 1.46 -> 1.07 s per 10,000 in the bench).
 - Free pages are not stored: opening walks every tree anyway (to load the
   tables), so free = not reached from the current meta. A page that commit
   K stops using may be reused from commit K + 1 on (commit K + 1's crash
