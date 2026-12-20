@@ -495,6 +495,25 @@ static Expr *parse_cast(Parser *p) {
     return e;
 }
 
+/* SQLite keywords that are never names (no fallback to an identifier):
+ * as a bare word where an expression starts they are a syntax error. */
+static bool is_reserved_word(const Token *t) {
+    static const char *const words[] = {
+        "ADD",     "ALL",       "ALTER",     "AND",        "AS",         "BETWEEN", "CHECK",      "COLLATE",
+        "COMMIT",  "CONSTRAINT", "CREATE",   "DEFAULT",    "DELETE",     "DISTINCT", "DROP",      "ELSE",
+        "ESCAPE",  "EXCEPT",    "FOREIGN",   "FROM",       "GROUP",      "HAVING",  "IN",         "INDEX",
+        "INSERT",  "INTERSECT", "INTO",      "IS",         "ISNULL",     "JOIN",    "LIMIT",      "NOTNULL",
+        "ON",      "OR",        "ORDER",     "PRIMARY",    "REFERENCES", "SELECT",  "SET",        "TABLE",
+        "THEN",    "TO",        "UNION",     "UNIQUE",     "UPDATE",     "USING",   "VALUES",     "WHEN",
+        "WHERE",
+    };
+    if (t->kind != TK_IDENT || t->n < 2 || t->n > 10) return false;
+    for (size_t i = 0; i < sizeof words / sizeof words[0]; i++) {
+        if (tok_is_kw(t, words[i])) return true;
+    }
+    return false;
+}
+
 static Expr *parse_primary(Parser *p) {
     Token t = p->tok;
     Expr *e;
@@ -547,6 +566,7 @@ static Expr *parse_primary(Parser *p) {
         }
         if (tok_is_kw(&t, "CASE")) return parse_case(p);
         if (tok_is_kw(&t, "CAST")) return parse_cast(p);
+        if (is_reserved_word(&t)) break; /* "expected an expression, found 'AND'" */
         /* fall through */
     case TK_QIDENT: {
         advance(p);

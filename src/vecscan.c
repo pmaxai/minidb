@@ -15,6 +15,7 @@
 #include "colcache.h"
 #include "ivf.h"
 #include "methods.h"
+#include "pragma.h"
 #include "vcache.h"
 #include "vector.h"
 
@@ -270,6 +271,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     bool desc = s->order[0].desc;
     /* through a vector index of this column and metric (exact candidates,
      * vindex_topk), unless WHERE already narrowed the scan */
+    const char *why = NULL; /* why the vector index (if any) is not used */
     if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, t, s->where)) {
         KeepCtx kc = {ctx, t, s->where};
         uint32_t *ipos;
@@ -287,11 +289,19 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             sc->ix_n = in;
             sc->next = 0;
             sc->narrowed = true;
-            plan_note(ctx->db, "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (ivf, exact: %zu of %zu lists, %zu rows)",
+            char rb[32];
+            plan_note(ctx->db,
+                      "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method ivf, recall target %s; exact "
+                      "search: %zu of %zu lists, %zu rows)",
                       (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
-                      iname, st.lists_scanned, st.lists, st.rows_tested);
+                      iname, vector_recall_text(rb, sizeof rb), st.lists_scanned, st.lists, st.rows_tested);
             return true;
         }
+        why = "the index cannot bound this query well (it is far from every list): a scan is faster";
+    } else {
+        why = sc->ix || sc->narrowed ? "WHERE already narrowed the rows"
+              : desc               ? "descending distances"
+                                   : "the filter keeps under 20% of the rows: filtering first is faster";
     }
     /* 1: the rows WHERE keeps (main thread: the evaluator is not
      * thread-safe) */
@@ -429,8 +439,21 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     sc->ix_n = no;
     sc->next = 0;
     sc->narrowed = true;
-    plan_note(ctx->db, "VECTOR TOP %lld BY %s ON %s.%s: exact distances (distance method %s), no vector index",
-              (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
-              distance_method()->name);
+    if (((Db *)ctx->db)->plan) {
+        const char *iname, *imethod;
+        char rb[32];
+        if (vindex_find(ctx->db, t, col, metric == 1, &iname, &imethod)) {
+            plan_note(ctx->db,
+                      "VECTOR TOP %lld BY %s ON %s.%s: exact distances (distance method %s); VECTOR INDEX %s "
+                      "(method %s, recall target %s) not used: %s",
+                      (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
+                      distance_method()->name, iname, imethod, vector_recall_text(rb, sizeof rb),
+                      why ? why : "no index search for this query");
+        } else {
+            plan_note(ctx->db, "VECTOR TOP %lld BY %s ON %s.%s: exact distances (distance method %s), no vector index",
+                      (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
+                      distance_method()->name);
+        }
+    }
     return true;
 }

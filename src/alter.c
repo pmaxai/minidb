@@ -118,7 +118,11 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
 
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     Table *t = catalog_find(&db->catalog, al->table);
-    if (!t) return db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+    if (!t) {
+        db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+        table_list_hint(db, err, al->table);
+        return false;
+    }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);

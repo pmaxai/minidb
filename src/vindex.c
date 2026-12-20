@@ -95,7 +95,11 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
     Table *t = catalog_find(&db->catalog, d->table);
-    if (!t) return db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+    if (!t) {
+        db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
+        table_list_hint(db, err, d->table);
+        return false;
+    }
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     int col = table_find_column(t, d->column);
     if (col < 0) {
@@ -288,6 +292,21 @@ void vindex_shift_column(Db *db, const char *table, int col) {
         VecIndex *vi = he->value;
         if (vi->col > col && ascii_casecmp_n(vi->table, strlen(vi->table), table, strlen(table)) == 0) vi->col--;
     }
+}
+
+bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, const char **method) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (vi->col == col && vi->l2 == l2 &&
+            ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) == 0) {
+            *name = vi->name;
+            *method = vi->method;
+            return true;
+        }
+    }
+    return false;
 }
 
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max) {

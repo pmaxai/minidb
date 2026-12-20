@@ -437,6 +437,9 @@ struct Dec;
 void vindex_encode(Db *db, StrBuf *sb);
 bool vindex_decode(Db *db, struct Dec *d, Arena *a);
 
+/* ---- pragma.c ---- */
+bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
+
 /* ---- alter.c ---- */
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
 /* ---- alter_col.c ---- */
@@ -465,6 +468,9 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
                  bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, Arena *a, uint32_t **pos, size_t *n,
                  const char **name, struct IvfStats *st);
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
+/* The vector index on t.col with this metric (the first one): its name
+ * and method; false if there is none. */
+bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, const char **method);
 /* Creation order in the file (store.c): written after the fts5 part;
  * vindex_seq_slot finds an index's number to renumber it at load. */
 void vindex_encode_order(Db *db, StrBuf *sb);

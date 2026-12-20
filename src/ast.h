@@ -404,7 +404,20 @@ typedef enum {
     ST_CREATE_BRANCH,
     ST_USE_BRANCH,
     ST_DROP_BRANCH,
+    ST_PRAGMA,
 } StmtKind;
+
+/* PRAGMA [schema.]name [= value | (value)]: the value is a bare name
+ * (kept as text, `is_name`) or a constant expression. */
+typedef struct PragmaStmt {
+    const char *name;
+    uint32_t name_off;
+    bool has_value;
+    bool is_name;
+    const char *name_value; /* is_name: the bare name */
+    struct Expr *value;     /* otherwise: the expression */
+    uint32_t value_off;
+} PragmaStmt;
 
 /* CREATE BRANCH name [FROM other] / USE BRANCH name / DROP BRANCH [IF EXISTS] name */
 typedef struct BranchStmt {
@@ -429,6 +442,7 @@ typedef struct Stmt {
     IndexDef *index;
     DropIndex *drop_index;
     BranchStmt *branch;
+    PragmaStmt *pragma;
     Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */
     int nctes;
     bool explain;          /* EXPLAIN [QUERY PLAN] in front */

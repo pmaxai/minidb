@@ -323,7 +323,9 @@ static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
             out_changes(out, 0);
             return true;
         }
-        return db_error(err, "no_such_table", d->name_off, "no such table: %s", d->name);
+        db_error(err, "no_such_table", d->name_off, "no such table: %s", d->name);
+        table_list_hint(db, err, d->name);
+        return false;
     }
     drop_table_indexes(db, d->name);
     txn_drop_table(db, catalog_find(&db->catalog, d->name));
@@ -543,7 +545,11 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
     Table *t = catalog_find(&db->catalog, ins->table);
-    if (!t) return db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
+    if (!t) {
+        db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
+        table_list_hint(db, err, ins->table);
+        return false;
+    }
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
     int ntarget = 0;
@@ -591,7 +597,11 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
 static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src,
                           DbError *err) {
     Table *t = catalog_find(&db->catalog, name);
-    if (!t) return db_error(err, "no_such_table", off, "no such table: %s", name);
+    if (!t) {
+        db_error(err, "no_such_table", off, "no such table: %s", name);
+        table_list_hint(db, err, name);
+        return false;
+    }
     t = table_for_write(db, t);
     memset(src, 0, sizeof *src);
     src->t = t;
@@ -882,7 +892,8 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     uint32_t stmt_start = st ? st->off : 0;
     bool ok = false;
     if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
-    if (st && db->load_pending && !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
+    if (st && db->load_pending && st->kind != ST_PRAGMA &&
+        !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
         char msg[256] = "";
         if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
     }
@@ -920,6 +931,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_CREATE_BRANCH:
         case ST_USE_BRANCH:
         case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
+        case ST_PRAGMA: ok = exec_pragma(db, st->pragma, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         if (!ok && db->in_txn && is_constraint_error(&err) &&
@@ -932,7 +944,8 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
-        bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH;
+        bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH ||
+                           st->kind == ST_PRAGMA;
         if ((ok || partial) && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
             db->dirty = true;
         }

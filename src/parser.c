@@ -677,6 +677,30 @@ Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err) {
     return e;
 }
 
+/* PRAGMA's name and value, after the keyword. */
+static PragmaStmt *parse_pragma(Parser *p) {
+    PragmaStmt *pr = arena_alloc(p->a, sizeof *pr);
+    if (!parse_name(p, &pr->name, &pr->name_off, "a pragma name")) return NULL;
+    if (accept_op(p, ".") && !parse_name(p, &pr->name, &pr->name_off, "a pragma name")) return NULL;
+    bool paren = false;
+    if (accept_op(p, "=") || (paren = accept_op(p, "("))) {
+        pr->has_value = true;
+        pr->value_off = p->tok.off;
+        Token t = p->tok;
+        bool literal = tok_is_kw(&t, "NULL") || tok_is_kw(&t, "TRUE") || tok_is_kw(&t, "FALSE");
+        if ((t.kind == TK_IDENT && !literal) || t.kind == TK_QIDENT) {
+            pr->is_name = true;
+            pr->name_value = tok_name(p, &t);
+            advance(p);
+        } else {
+            pr->value = parse_expr(p, 0);
+            if (!pr->value) return NULL;
+        }
+        if (paren && !expect_op(p, ")")) return NULL;
+    }
+    return pr;
+}
+
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     Parser p = {0};
     p.a = a;
@@ -805,6 +829,10 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
         st->kind = ST_INSERT;
         st->insert = parse_insert(&p, replace);
         if (!st->insert) return NULL;
+    } else if (accept_kw(&p, "PRAGMA")) {
+        st->kind = ST_PRAGMA;
+        st->pragma = parse_pragma(&p);
+        if (!st->pragma) return NULL;
     } else if (accept_kw(&p, "UPDATE")) {
         st->kind = ST_UPDATE;
         st->update = parse_update(&p);
