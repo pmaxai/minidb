@@ -82,6 +82,7 @@ struct Expr {
     int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
     int aff;               /* EX_COLUMN: Affinity of the column */
     bool konst;            /* bound, and its value depends on no row */
+    bool pow63;            /* EX_LITERAL from the integer token 9223372036854775808 (a minus makes INT64_MIN) */
     const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
     /* EX_FUNC with constant arguments: points at cache_store, so that the
      * first call's result is reused for every row of the statement (the
