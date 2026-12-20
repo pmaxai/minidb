@@ -497,7 +497,7 @@ static Expr *parse_cast(Parser *p) {
 
 /* SQLite keywords that are never names (no fallback to an identifier):
  * as a bare word where an expression starts they are a syntax error. */
-static bool is_reserved_word(const Token *t) {
+bool is_reserved_word(const Token *t) {
     /* by length (2..10), so most names compare against nothing */
     static const char *const words[11] = {
         [2] = "AS IN IS ON OR TO ",

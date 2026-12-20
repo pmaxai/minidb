@@ -196,7 +196,7 @@ static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
             }
             rc.alias = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
             advance(p);
-        } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok)) ||
+        } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_reserved_word(&p->tok)) ||
                    p->tok.kind == TK_QIDENT) {
             /* `SELECT a FORM t`: an alias that looks like a misspelled FROM
              * and is followed by a name is reported as that typo */

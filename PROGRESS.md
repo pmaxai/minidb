@@ -86,24 +86,20 @@ approximate vector search for the recall targets, Next 1).
    instead of parsing; Params as literal slots) and a JSON fast path for
    {"run": ...} lines: the SPEC wants 2x over text (now equal, both
    harness-bound ~3.4 us/line).
-4. Requests: a many inside an open transaction uses a savepoint named
-   minidb_many (a user savepoint of that name would clash).
-5. SQL not done: TEMP tables, json_patch/json_pretty, jsonb, SQLite's
+4. SQL not done: TEMP tables, json_patch/json_pretty, jsonb, SQLite's
    other pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.
-6. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
+5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
-7. Bulk load: rows encoded twice (insert, then add_change at commit);
+6. Bulk load: rows encoded twice (insert, then add_change at commit);
    parse_double fast paths gave nothing measurable (EXPERIMENTS).
-8. Vector search after opening a file: the ivf is rebuilt at the first
+7. Vector search after opening a file: the ivf is rebuilt at the first
    query (1M x 384: first query ~3 s incl. loading 2 GB), now with the
    int8 copy (steady 3.0 -> 0.58 ms/query); persist/mmap ivf and codes
    (stage 14), loading 1M vectors peaks at 4.1 GB (read_vectors temp
    table + rows).
-9. Upserts: a conflict on both the rowid and a targeted key (SQLite
-   checks the rowid first: an error unless the target is the rowid);
-   INSERT ... SELECT ... ON CONFLICT parsing (SQLite needs WHERE true
-   after a FROM). Views re-run their query per use.
+8. Views re-run their query per use; INSERT ... SELECT streams nothing
+   (all rows buffered, then stored: memory for 1M vectors).
 
 ## Parked (tried 3 times)
 

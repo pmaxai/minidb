@@ -31,6 +31,8 @@ typedef struct Parser {
 
 void advance(Parser *p);
 bool failed(Parser *p);
+/* SQLite keywords that are never names (parse_expr.c). */
+bool is_reserved_word(const Token *t);
 /* Sets a syntax_error ("expected X, found Y" hint); returns NULL. */
 void *syntax_error(Parser *p, const char *expected);
 /* Consume the current token if it is kw / op (inline: callers pass
