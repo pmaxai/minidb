@@ -219,6 +219,8 @@ static JNode *parse_value(JP *p) {
         if (j > d0 && (j >= p->n || !strchr("+-0123456789.eE", p->s[j]) || !p->s[j])) {
             JNode *nd = new_node(p, J_NUM);
             nd->num = c == '-' ? -(double)v : (double)v;
+            nd->raw = p->s + p->i;
+            nd->raw_len = j - p->i;
             p->i = j;
             return nd;
         }
@@ -232,6 +234,8 @@ static JNode *parse_value(JP *p) {
         JNode *nd = new_node(p, J_NUM);
         nd->num = strtod(buf, &end);
         if (*end) return fail(p);
+        nd->raw = p->s + p->i;
+        nd->raw_len = j - p->i;
         p->i = j;
         return nd;
     }

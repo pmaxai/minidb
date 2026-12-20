@@ -702,26 +702,53 @@ static PragmaStmt *parse_pragma(Parser *p) {
 }
 
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
+    return parse_statement_params(a, src, len, NULL, err);
+}
+
+static Stmt *parse_statement_p(Parser *pp);
+
+Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params *params, DbError *err) {
     Parser p = {0};
     p.a = a;
     p.err = err;
+    p.params = params;
     lexer_init(&p.lx, src, len);
-    advance(&p);
-    while (accept_op(&p, ";")) {}
-    if (p.tok.kind == TK_EOF) return NULL;
-    Stmt *st = arena_alloc(a, sizeof(Stmt));
-    st->off = p.tok.off;
-    if (accept_kw(&p, "EXPLAIN")) {
-        st->explain = true;
-        if (accept_kw(&p, "QUERY") && !accept_kw(&p, "PLAN")) return syntax_error(&p, "PLAN");
+    Stmt *st = parse_statement_p(&p);
+    if (!st) return NULL;
+    st->nparams = p.param_max;
+    if (p.param_max && (st->kind == ST_CREATE_TABLE || st->kind == ST_CREATE_INDEX ||
+                        st->kind == ST_CREATE_VECTOR_INDEX || st->kind == ST_ALTER_TABLE)) {
+        db_error(err, "syntax_error", st->off, "parameters are not allowed in schema statements");
+        db_error_hint(err, "write the values into the CREATE or ALTER statement itself");
+        return NULL;
     }
-    if (accept_kw(&p, "WITH")) {
+    if (params && !params->names && !params->all_null && params->n != p.param_max) {
+        db_error(err, "wrong_argument_count", st->off, "the statement has %d parameter%s, %d value%s given",
+                 p.param_max, p.param_max == 1 ? "" : "s", params->n, params->n == 1 ? "" : "s");
+        db_error_hint(err, "expected %d value%s in \"params\"", p.param_max, p.param_max == 1 ? "" : "s");
+        return NULL;
+    }
+    return st;
+}
+
+static Stmt *parse_statement_p(Parser *p) {
+    Arena *a = p->a;
+    advance(p);
+    while (accept_op(p, ";")) {}
+    if (p->tok.kind == TK_EOF) return NULL;
+    Stmt *st = arena_alloc(a, sizeof(Stmt));
+    st->off = p->tok.off;
+    if (accept_kw(p, "EXPLAIN")) {
+        st->explain = true;
+        if (accept_kw(p, "QUERY") && !accept_kw(p, "PLAN")) return syntax_error(p, "PLAN");
+    }
+    if (accept_kw(p, "WITH")) {
         /* WITH … in front of INSERT, UPDATE or DELETE: the CTEs belong to
          * the statement; in front of a query, to the query. */
-        if (!parse_with_list(&p, &st->ctes, &st->nctes)) return NULL;
-        if (tok_is_kw(&p.tok, "SELECT") || tok_is_kw(&p.tok, "VALUES") || tok_is_kw(&p.tok, "WITH")) {
+        if (!parse_with_list(p, &st->ctes, &st->nctes)) return NULL;
+        if (tok_is_kw(&p->tok, "SELECT") || tok_is_kw(&p->tok, "VALUES") || tok_is_kw(&p->tok, "WITH")) {
             st->kind = ST_SELECT;
-            st->select = parse_query(&p);
+            st->select = parse_query(p);
             if (!st->select) return NULL;
             if (!st->select->nctes) {
                 st->select->ctes = st->ctes;
@@ -730,125 +757,137 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
             }
             goto done;
         }
-        if (!tok_is_kw(&p.tok, "INSERT") && !tok_is_kw(&p.tok, "REPLACE") && !tok_is_kw(&p.tok, "UPDATE") &&
-            !tok_is_kw(&p.tok, "DELETE")) {
-            return syntax_error(&p, "SELECT, INSERT, UPDATE or DELETE");
+        if (!tok_is_kw(&p->tok, "INSERT") && !tok_is_kw(&p->tok, "REPLACE") && !tok_is_kw(&p->tok, "UPDATE") &&
+            !tok_is_kw(&p->tok, "DELETE")) {
+            return syntax_error(p, "SELECT, INSERT, UPDATE or DELETE");
         }
     }
-    if (tok_is_kw(&p.tok, "SELECT") || tok_is_kw(&p.tok, "VALUES") || tok_is_kw(&p.tok, "WITH")) {
+    if (tok_is_kw(&p->tok, "SELECT") || tok_is_kw(&p->tok, "VALUES") || tok_is_kw(&p->tok, "WITH")) {
         st->kind = ST_SELECT;
-        st->select = parse_query(&p);
+        st->select = parse_query(p);
         if (!st->select) return NULL;
-    } else if (accept_kw(&p, "CREATE")) {
-        if (accept_kw(&p, "BRANCH")) {
+    } else if (accept_kw(p, "CREATE")) {
+        if (accept_kw(p, "BRANCH")) {
             st->kind = ST_CREATE_BRANCH;
             st->branch = arena_alloc(a, sizeof(BranchStmt));
-            if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
-            if (accept_kw(&p, "FROM") &&
-                !parse_name(&p, &st->branch->from, &st->branch->from_off, "a branch name")) {
+            if (!parse_name(p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
+            if (accept_kw(p, "FROM") &&
+                !parse_name(p, &st->branch->from, &st->branch->from_off, "a branch name")) {
                 return NULL;
             }
             goto done;
         }
-        if (accept_kw(&p, "VECTOR")) {
-            if (!accept_kw(&p, "INDEX")) return syntax_error(&p, "INDEX");
+        if (accept_kw(p, "VECTOR")) {
+            if (!accept_kw(p, "INDEX")) return syntax_error(p, "INDEX");
             st->kind = ST_CREATE_VECTOR_INDEX;
-            st->vindex = parse_vector_index(&p);
+            st->vindex = parse_vector_index(p);
             if (!st->vindex) return NULL;
             goto done;
         }
-        if (accept_kw(&p, "VIRTUAL")) {
-            if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        if (accept_kw(p, "VIRTUAL")) {
+            if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE");
             st->kind = ST_CREATE_TABLE;
-            st->create = parse_create_virtual(&p);
+            st->create = parse_create_virtual(p);
             if (!st->create) return NULL;
             goto done;
         }
-        bool unique = accept_kw(&p, "UNIQUE");
-        if (accept_kw(&p, "INDEX")) {
+        bool unique = accept_kw(p, "UNIQUE");
+        if (accept_kw(p, "INDEX")) {
             st->kind = ST_CREATE_INDEX;
-            st->index = parse_index(&p, unique);
+            st->index = parse_index(p, unique);
             if (!st->index) return NULL;
             goto done;
         }
-        if (unique) return syntax_error(&p, "INDEX");
-        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE or INDEX");
+        if (unique) return syntax_error(p, "INDEX");
+        if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE or INDEX");
         st->kind = ST_CREATE_TABLE;
-        st->create = parse_create_table(&p);
+        st->create = parse_create_table(p);
         if (!st->create) return NULL;
-    } else if (accept_kw(&p, "BEGIN")) {
+    } else if (accept_kw(p, "BEGIN")) {
         st->kind = ST_BEGIN;
-        if (!accept_kw(&p, "DEFERRED") && !accept_kw(&p, "IMMEDIATE")) accept_kw(&p, "EXCLUSIVE");
-        accept_kw(&p, "TRANSACTION");
-    } else if (accept_kw(&p, "COMMIT") || accept_kw(&p, "END")) {
+        if (!accept_kw(p, "DEFERRED") && !accept_kw(p, "IMMEDIATE")) accept_kw(p, "EXCLUSIVE");
+        accept_kw(p, "TRANSACTION");
+    } else if (accept_kw(p, "COMMIT") || accept_kw(p, "END")) {
         st->kind = ST_COMMIT;
-        accept_kw(&p, "TRANSACTION");
-    } else if (accept_kw(&p, "ROLLBACK")) {
+        accept_kw(p, "TRANSACTION");
+    } else if (accept_kw(p, "ROLLBACK")) {
         st->kind = ST_ROLLBACK;
-        accept_kw(&p, "TRANSACTION");
-    } else if (accept_kw(&p, "ALTER")) {
-        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        accept_kw(p, "TRANSACTION");
+        if (accept_kw(p, "TO")) {
+            st->kind = ST_ROLLBACK_TO;
+            accept_kw(p, "SAVEPOINT");
+            if (!parse_name(p, &st->sp_name, &st->sp_off, "a savepoint name")) return NULL;
+        }
+    } else if (accept_kw(p, "SAVEPOINT")) {
+        st->kind = ST_SAVEPOINT;
+        if (!parse_name(p, &st->sp_name, &st->sp_off, "a savepoint name")) return NULL;
+    } else if (accept_kw(p, "RELEASE")) {
+        st->kind = ST_RELEASE;
+        accept_kw(p, "SAVEPOINT");
+        if (!parse_name(p, &st->sp_name, &st->sp_off, "a savepoint name")) return NULL;
+    } else if (accept_kw(p, "ALTER")) {
+        if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE");
         st->kind = ST_ALTER_TABLE;
-        st->alter = parse_alter(&p);
+        st->alter = parse_alter(p);
         if (!st->alter) return NULL;
-    } else if (accept_kw(&p, "USE")) {
-        if (!accept_kw(&p, "BRANCH")) return syntax_error(&p, "BRANCH");
+    } else if (accept_kw(p, "USE")) {
+        if (!accept_kw(p, "BRANCH")) return syntax_error(p, "BRANCH");
         st->kind = ST_USE_BRANCH;
         st->branch = arena_alloc(a, sizeof(BranchStmt));
-        if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
-    } else if (accept_kw(&p, "DROP")) {
-        if (accept_kw(&p, "BRANCH")) {
+        if (!parse_name(p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
+    } else if (accept_kw(p, "DROP")) {
+        if (accept_kw(p, "BRANCH")) {
             st->kind = ST_DROP_BRANCH;
             st->branch = arena_alloc(a, sizeof(BranchStmt));
-            if (accept_kw(&p, "IF")) {
-                if (!accept_kw(&p, "EXISTS")) return syntax_error(&p, "EXISTS");
+            if (accept_kw(p, "IF")) {
+                if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
                 st->branch->if_exists = true;
             }
-            if (!parse_name(&p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
+            if (!parse_name(p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
             goto done;
         }
-        if (accept_kw(&p, "INDEX")) {
+        if (accept_kw(p, "INDEX")) {
             st->kind = ST_DROP_INDEX;
             st->drop_index = arena_alloc(a, sizeof(DropIndex));
-            if (accept_kw(&p, "IF")) {
-                if (!accept_kw(&p, "EXISTS")) return syntax_error(&p, "EXISTS");
+            if (accept_kw(p, "IF")) {
+                if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
                 st->drop_index->if_exists = true;
             }
-            if (!parse_name(&p, &st->drop_index->name, &st->drop_index->name_off, "an index name")) {
+            if (!parse_name(p, &st->drop_index->name, &st->drop_index->name_off, "an index name")) {
                 return NULL;
             }
             goto done;
         }
-        if (!accept_kw(&p, "TABLE")) return syntax_error(&p, "TABLE");
+        if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE");
         st->kind = ST_DROP_TABLE;
-        st->drop = parse_drop_table(&p);
+        st->drop = parse_drop_table(p);
         if (!st->drop) return NULL;
-    } else if (tok_is_kw(&p.tok, "INSERT") || tok_is_kw(&p.tok, "REPLACE")) {
-        bool replace = tok_is_kw(&p.tok, "REPLACE");
-        advance(&p);
+    } else if (tok_is_kw(&p->tok, "INSERT") || tok_is_kw(&p->tok, "REPLACE")) {
+        bool replace = tok_is_kw(&p->tok, "REPLACE");
+        advance(p);
         st->kind = ST_INSERT;
-        st->insert = parse_insert(&p, replace);
+        st->insert = parse_insert(p, replace);
         if (!st->insert) return NULL;
-    } else if (accept_kw(&p, "PRAGMA")) {
+    } else if (accept_kw(p, "PRAGMA")) {
         st->kind = ST_PRAGMA;
-        st->pragma = parse_pragma(&p);
+        st->pragma = parse_pragma(p);
         if (!st->pragma) return NULL;
-    } else if (accept_kw(&p, "UPDATE")) {
+    } else if (accept_kw(p, "UPDATE")) {
         st->kind = ST_UPDATE;
-        st->update = parse_update(&p);
+        st->update = parse_update(p);
         if (!st->update) return NULL;
-    } else if (accept_kw(&p, "DELETE")) {
+    } else if (accept_kw(p, "DELETE")) {
         st->kind = ST_DELETE;
-        st->del = parse_delete(&p);
+        st->del = parse_delete(p);
         if (!st->del) return NULL;
     } else {
-        syntax_error(&p, "a statement such as SELECT");
+        syntax_error(p, "a statement such as SELECT");
         return NULL;
     }
 done:
-    while (accept_op(&p, ";")) {}
-    if (p.tok.kind != TK_EOF) {
-        syntax_error(&p, "end of statement");
+    while (accept_op(p, ";")) {}
+    if (p->tok.kind != TK_EOF) {
+        syntax_error(p, "end of statement");
         return NULL;
     }
     return st;

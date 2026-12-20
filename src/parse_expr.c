@@ -514,10 +514,113 @@ static bool is_reserved_word(const Token *t) {
     return false;
 }
 
+/* The index of parameter token t (SQLite's numbering: `?` = largest so
+ * far + 1, ?NNN = NNN, a name keeps the index it got first); 0 on error. */
+static int param_index(Parser *p, const Token *t) {
+    int idx;
+    if (t->p[0] == '?') {
+        if (t->n == 1) {
+            idx = p->param_max + 1;
+        } else {
+            long v = 0;
+            for (uint32_t i = 1; i < t->n && v <= 32766; i++) v = v * 10 + (t->p[i] - '0');
+            if (v < 1 || v > 32766) {
+                db_error(p->err, "syntax_error", t->off, "variable number must be between ?1 and ?32766");
+                return 0;
+            }
+            idx = (int)v;
+        }
+    } else {
+        for (int i = 0; i < p->param_max && i < p->pnames_cap; i++) {
+            if (p->pnames[i] && p->pname_lens[i] == t->n && memcmp(p->pnames[i], t->p, t->n) == 0) return i + 1;
+        }
+        idx = p->param_max + 1;
+    }
+    if (idx > 32766) {
+        db_error(p->err, "too_complex", t->off, "too many SQL variables (at most 32766)");
+        return 0;
+    }
+    if (idx > p->pnames_cap) { /* grow the name table to cover idx */
+        int cap = p->pnames_cap ? p->pnames_cap : 8;
+        while (cap < idx) cap *= 2;
+        const char **nn = arena_alloc(p->a, sizeof *nn * (size_t)cap);
+        uint32_t *nl = arena_alloc(p->a, sizeof *nl * (size_t)cap);
+        if (p->pnames_cap) {
+            memcpy(nn, p->pnames, sizeof *nn * (size_t)p->pnames_cap);
+            memcpy(nl, p->pname_lens, sizeof *nl * (size_t)p->pnames_cap);
+        }
+        p->pnames = nn;
+        p->pname_lens = nl;
+        p->pnames_cap = cap;
+    }
+    if (t->p[0] != '?') {
+        p->pnames[idx - 1] = t->p;
+        p->pname_lens[idx - 1] = t->n;
+    }
+    if (idx > p->param_max) p->param_max = idx;
+    return idx;
+}
+
+Expr *parse_param(Parser *p) {
+    Token t = p->tok;
+    int idx = param_index(p, &t);
+    if (!idx) return NULL;
+    const Params *pv = p->params;
+    if (!pv) {
+        db_error(p->err, "wrong_argument_count", t.off, "no value for parameter %.*s", (int)t.n, t.p);
+        db_error_hint(p->err, "a statement with parameters needs values for them: send it with ./minidb --requests "
+                              "and \"params\", or write the values into the SQL");
+        return NULL;
+    }
+    Value v;
+    if (pv->all_null) {
+        v = v_null();
+    } else if (pv->names) {
+        bool found = false;
+        if (t.p[0] != '?') {
+            for (int pass = 0; pass < 2 && !found; pass++) { /* "name", then ":name" */
+                const char *nm = pass ? t.p : t.p + 1;
+                uint32_t nn = pass ? t.n : t.n - 1;
+                for (int i = 0; i < pv->n; i++) {
+                    if (pv->name_lens[i] == nn && memcmp(pv->names[i], nm, nn) == 0) {
+                        v = pv->vals[i];
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!found) {
+            db_error(p->err, "wrong_argument_count", t.off, "no value for parameter %.*s", (int)t.n, t.p);
+            if (t.p[0] == '?') {
+                db_error_hint(p->err, "a parameter written %.*s takes its value from a list: \"params\": [...]",
+                              (int)t.n, t.p);
+            } else {
+                db_error_hint(p->err, "add \"%.*s\" to the \"params\" object", (int)t.n - 1, t.p + 1);
+            }
+            return NULL;
+        }
+    } else {
+        if (idx > pv->n) {
+            db_error(p->err, "wrong_argument_count", t.off, "no value for parameter %.*s (%d given)", (int)t.n, t.p,
+                     pv->n);
+            db_error_hint(p->err, "expected a value for each parameter; this one is number %d", idx);
+            return NULL;
+        }
+        v = pv->vals[idx - 1];
+    }
+    Expr *e = new_expr(p, EX_LITERAL, t.off);
+    e->lit = v;
+    e->bound = true;
+    advance(p);
+    return e;
+}
+
 static Expr *parse_primary(Parser *p) {
     Token t = p->tok;
     Expr *e;
     switch (t.kind) {
+    case TK_PARAM: return parse_param(p);
     case TK_INTEGER:
     case TK_FLOAT:
         e = new_expr(p, EX_LITERAL, t.off);

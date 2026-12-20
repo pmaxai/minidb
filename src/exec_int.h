@@ -33,11 +33,14 @@ struct Db {
     int dry;            /* > 0: dry run of a subquery that never ran, to report
                            its binding errors as SQLite does at prepare: scans
                            yield no rows, nothing is cached (select.c) */
-    /* open transaction (txn.c): the catalog and vector indexes as of BEGIN */
+    /* open transaction (txn.c): the catalog and vector indexes as of BEGIN
+     * (level 1), and the savepoints on top (levels 2.. as savepoints[1..];
+     * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
     HashMap snap_vindexes; /* name → copy of each VecIndex */
+    VEC(struct Savepoint *) savepoints;
     /* the file (store.c); pager NULL for an in-memory database */
     struct Pager *pager;
     uint32_t cat_root;            /* committed catalog tree of the current branch */
@@ -73,6 +76,11 @@ void plan_note(Db *db, const char *fmt, ...) __attribute__((format(printf, 2, 3)
  * of BEGIN. Outside transactions statements change tables in place
  * (each statement is atomic by building everything before storing). */
 bool exec_txn(Db *db, StmtKind kind, uint32_t off, Output *out, DbError *err);
+/* SAVEPOINT name / RELEASE name / ROLLBACK TO name (st->sp_name). */
+bool exec_savepoint(Db *db, const Stmt *st, Output *out, DbError *err);
+/* A table created by this statement: written in place for the rest of
+ * the savepoint level (txn_level). */
+void txn_mark_new(Db *db, Table *t);
 /* The table to change: t itself, or its transaction copy. */
 Table *table_for_write(Db *db, Table *t);
 /* DROP TABLE: frees t, or keeps it for ROLLBACK. */
@@ -451,6 +459,9 @@ void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
 void vindex_map_copy(HashMap *dst, const HashMap *src);
 void vindex_map_free(HashMap *m);
+/* ROLLBACK TO: the vector indexes become a copy of snap (built index
+ * data moves over from the current ones). */
+void vindex_restore(Db *db, const HashMap *snap);
 /* minidb_schema / --describe: the vector indexes (of table, or all if
  * NULL); fills at most max entries, returns how many there are. Strings
  * belong to the indexes (valid until the next DDL statement). */

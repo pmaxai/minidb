@@ -26,15 +26,34 @@ static void flush_line(Output *o) {
 }
 
 void out_flush(Output *o) {
-    if (!o->pending) return;
+    if (!o->pending || !o->fp) return; /* (a scratch Output keeps its line for out_take) */
     fwrite(o->line.buf, 1, o->line.len, o->fp);
     fflush(o->fp);
     sb_clear(&o->line);
     o->pending = false;
 }
 
+void out_ok(Output *o) {
+    sb_clear(&o->line);
+    sb_puts(&o->line, o->json ? "{\"ok\": true}" : "OK");
+    o->failed = false;
+    o->changes = 0;
+    flush_line(o);
+}
+
+void out_take(Output *dst, Output *src) {
+    sb_clear(&dst->line);
+    sb_append(&dst->line, src->line.buf, src->line.len);
+    dst->pending = src->pending;
+    dst->failed = src->failed;
+    dst->changes = src->changes;
+    sb_clear(&src->line);
+    src->pending = false;
+}
+
 void out_begin_rows(Output *o, int ncols, const char *const *names) {
     sb_clear(&o->line);
+    o->failed = false;
     o->ncols = ncols;
     o->nrows = 0;
     if (o->json) {
@@ -81,6 +100,8 @@ void out_end_rows(Output *o) {
 
 void out_changes(Output *o, long long changes) {
     sb_clear(&o->line);
+    o->failed = false;
+    o->changes = changes;
     if (o->json) {
         sb_puts(&o->line, "{\"ok\": true, \"changes\": ");
         sb_put_i64(&o->line, changes);
@@ -92,6 +113,7 @@ void out_changes(Output *o, long long changes) {
 
 void out_error(Output *o, const DbError *e, int line, int col) {
     sb_clear(&o->line);
+    o->failed = true;
     const char *code = e->code ? e->code : "internal_error";
     if (o->json) {
         sb_puts(&o->line, "{\"ok\": false, \"error\": {\"code\": ");

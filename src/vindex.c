@@ -58,26 +58,37 @@ void vindex_txn_begin(Db *db) {
     vindex_map_copy(&db->snap_vindexes, &db->vindexes);
 }
 
+/* The definitions in `back` take over the built indexes of the current
+ * ones with the same definition (they sync to any version of the table's
+ * rows), then replace them. */
+static void vindex_put_back(Db *db, HashMap *back) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(back, &it, &he)) {
+        VecIndex *old = he->value;
+        void *cur = NULL;
+        if (!hm_get(&db->vindexes, old->name, strlen(old->name), &cur)) continue;
+        VecIndex *c = cur;
+        if (c->col == old->col && c->l2 == old->l2 && c->method == old->method &&
+            ascii_casecmp_n(c->table, strlen(c->table), old->table, strlen(old->table)) == 0) {
+            old->ivf = c->ivf;
+            c->ivf = NULL;
+        }
+    }
+    vindex_free_all(db);
+    db->vindexes = *back;
+}
+
+void vindex_restore(Db *db, const HashMap *snap) {
+    HashMap back;
+    vindex_map_copy(&back, snap);
+    vindex_put_back(db, &back);
+}
+
 /* COMMIT drops the copies; ROLLBACK puts them back. */
 void vindex_txn_end(Db *db, bool commit) {
     if (!commit) {
-        /* the restored definitions take over the built indexes: they sync
-         * to any version of the table's rows */
-        size_t it = 0;
-        const HmEntry *he;
-        while (hm_next(&db->snap_vindexes, &it, &he)) {
-            VecIndex *old = he->value;
-            void *cur = NULL;
-            if (!hm_get(&db->vindexes, old->name, strlen(old->name), &cur)) continue;
-            VecIndex *c = cur;
-            if (c->col == old->col && c->l2 == old->l2 && c->method == old->method &&
-                ascii_casecmp_n(c->table, strlen(c->table), old->table, strlen(old->table)) == 0) {
-                old->ivf = c->ivf;
-                c->ivf = NULL;
-            }
-        }
-        vindex_free_all(db);
-        db->vindexes = db->snap_vindexes;
+        vindex_put_back(db, &db->snap_vindexes);
         return;
     }
     size_t it = 0;

@@ -20,6 +20,10 @@
  * Returns NULL and sets err on failure, or NULL without error if the
  * text holds no statement at all (only spaces/comments). */
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err);
+/* The same with values for its parameters (NULL: none; a parameter in
+ * the text is then an error, wrong_argument_count). Positional values
+ * must match the number of parameters. */
+Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params *params, DbError *err);
 
 /* Parses one whole expression (stored DEFAULT and CHECK texts). */
 Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err);

@@ -1,5 +1,6 @@
 /* Command line: ./minidb [--json] [--branch NAME] [PATH]
  *               ./minidb --describe PATH
+ *               ./minidb --requests [--branch NAME] [PATH]  (JSON requests, requests.h)
  * Reads SQL from standard input and runs each statement as soon as it is
  * complete. Exit code 0 whenever the input was processed. */
 #include <stdbool.h>
@@ -10,6 +11,7 @@
 #include "exec.h"
 #include "output.h"
 #include "reader.h"
+#include "requests.h"
 
 /* The checking build (sanitizers) frees everything before exiting. */
 #if defined(__SANITIZE_ADDRESS__)
@@ -24,7 +26,8 @@
 #endif
 
 static int usage(void) {
-    fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n       minidb --describe PATH\n");
+    fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n       minidb --describe PATH\n"
+                    "       minidb --requests [--branch NAME] [PATH]\n");
     return 2;
 }
 
@@ -33,9 +36,12 @@ int main(int argc, char **argv) {
     const char *path = NULL;
     const char *branch = NULL;
     bool describe = false;
+    bool requests = false;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--json") == 0) {
             json = true;
+        } else if (strcmp(argv[i], "--requests") == 0) {
+            requests = true;
         } else if (strcmp(argv[i], "--describe") == 0) {
             describe = true;
         } else if (strcmp(argv[i], "--branch") == 0) {
@@ -49,7 +55,7 @@ int main(int argc, char **argv) {
             return usage();
         }
     }
-    if (describe && !path) return usage();
+    if ((describe && !path) || (describe && requests)) return usage();
 
     char errbuf[256] = "";
     Db *db = db_open(path, errbuf, sizeof errbuf);
@@ -77,7 +83,17 @@ int main(int argc, char **argv) {
         return 0;
     }
     Output out;
-    out_init(&out, stdout, json);
+    out_init(&out, stdout, json || requests);
+    if (requests) {
+        requests_run(db, STDIN_FILENO, &out);
+        out_free(&out);
+#if FREE_AT_EXIT
+        db_close(db);
+#else
+        fflush(stdout);
+#endif
+        return 0;
+    }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
     const char *text;

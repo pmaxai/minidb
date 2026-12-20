@@ -181,6 +181,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
 void db_close(Db *db) {
     if (!db) return;
     txn_end(db, false); /* input ended inside a transaction */
+    vec_free(&db->savepoints);
     store_close(db);
     vindex_free_all(db);
     vec_free(&db->temps);
@@ -234,7 +235,7 @@ typedef struct CtasSink {
 static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
     CtasSink *cs = k->ud;
     cs->t = catalog_create(&cs->db->catalog, cs->c->name);
-    cs->t->txn_new = cs->db->in_txn;
+    txn_mark_new(cs->db, cs->t);
     cs->t->dirty = true;
     for (int i = 0; i < ncols; i++) {
         const char *name = names[i];
@@ -298,7 +299,7 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
         }
     }
     Table *t = catalog_create(&db->catalog, c->name);
-    t->txn_new = db->in_txn;
+    txn_mark_new(db, t);
     t->dirty = true;
     if (c->module) {
         if (!fts_table_create(t, c, false, err)) {
@@ -885,27 +886,92 @@ static void reopen_after_failed_commit(Db *db) {
     free(branch);
 }
 
-void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
-    DbError err = {0};
-    bool commit_failed = false;
-    Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
-    uint32_t stmt_start = st ? st->off : 0;
-    bool ok = false;
-    if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
-    if (st && db->load_pending && st->kind != ST_PRAGMA &&
+bool db_in_transaction(const Db *db) {
+    return db->in_txn;
+}
+
+/* The tables of the database file are read before a statement that may
+ * use them; false (err set) if the file cannot be read. */
+static bool load_for(Db *db, const Stmt *st, DbError *err) {
+    if (db->load_pending && st->kind != ST_PRAGMA &&
         !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
         char msg[256] = "";
         if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
     }
-    if (st && db->open_error) {
-        db_error(&err, "internal_error", st->off, "%s", db->open_error);
-        db_error_hint(&err, "the file must be a minidb database, or a new path to create one; nothing was changed");
-        st = NULL;
+    if (db->open_error) {
+        db_error(err, "internal_error", st->off, "%s", db->open_error);
+        db_error_hint(err, "the file must be a minidb database, or a new path to create one; nothing was changed");
+        return false;
     }
-    if (st && db->load_failed) {
-        db_error(&err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
-        st = NULL;
+    if (db->load_failed) {
+        db_error(err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
+        return false;
     }
+    return true;
+}
+
+void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
+    DbError err = {0};
+    Params any = {.all_null = true};
+    Stmt *st = parse_statement_params(&db->stmt_arena, text, len, &any, &err);
+    bool ok = st != NULL;
+    if (!st && !err.set) {
+        db_error(&err, "syntax_error", 0, "the request holds no statement");
+        db_error_hint(&err, "expected one SQL statement in \"sql\"");
+    }
+    if (st) ok = load_for(db, st, &err);
+    if (ok && st->kind == ST_SELECT) {
+        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        Output scratch;
+        out_init(&scratch, NULL, true);
+        db->dry++;
+        ok = exec_select(db, st->select, &scratch, &err);
+        db->dry--;
+        out_free(&scratch);
+    } else if (ok && (st->kind == ST_INSERT || st->kind == ST_UPDATE || st->kind == ST_DELETE)) {
+        const char *name = st->kind == ST_INSERT ? st->insert->table
+                           : st->kind == ST_UPDATE ? st->update->table
+                                                   : st->del->table;
+        uint32_t off = st->kind == ST_INSERT ? st->insert->table_off
+                       : st->kind == ST_UPDATE ? st->update->table_off
+                                               : st->del->table_off;
+        if (!catalog_find(&db->catalog, name)) {
+            db_error(&err, "no_such_table", off, "no such table: %s", name);
+            table_list_hint(db, &err, name);
+            ok = false;
+        }
+    }
+    if (ok) {
+        out_ok(out);
+    } else {
+        if (!err.set) db_error(&err, "internal_error", 0, "statement failed");
+        if (err.off == ERR_AT_STATEMENT) err.off = st ? st->off : 0;
+        db_error_default_hint(&err);
+        out_discard(out);
+        int l, c;
+        text_position(text, err.off <= len ? err.off : len, 1, 1, &l, &c);
+        out_error(out, &err, l, c);
+    }
+    out_flush(out);
+    for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
+    db->temps.len = 0;
+    db->ctes.len = 0;
+    arena_reset(&db->stmt_arena);
+}
+
+void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
+    db_execute_params(db, text, len, line, col, NULL, out);
+}
+
+void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
+                       Output *out) {
+    DbError err = {0};
+    bool commit_failed = false;
+    Stmt *st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
+    uint32_t stmt_start = st ? st->off : 0;
+    bool ok = false;
+    if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
+    if (st && !load_for(db, st, &err)) st = NULL;
     if (st && st->explain) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         ok = exec_explain(db, st, out, &err);
@@ -932,6 +998,9 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_USE_BRANCH:
         case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
         case ST_PRAGMA: ok = exec_pragma(db, st->pragma, out, &err); break;
+        case ST_SAVEPOINT:
+        case ST_RELEASE:
+        case ST_ROLLBACK_TO: ok = exec_savepoint(db, st, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         if (!ok && db->in_txn && is_constraint_error(&err) &&

@@ -19,6 +19,14 @@ typedef struct Parser {
     int depth;
     int qdepth;     /* queries open inside each other (parse_query) */
     int qheight;    /* tallest expression so far in the query being parsed */
+    /* parameters: their values (NULL: none given, a parameter is an
+     * error), the largest index so far, and the named ones seen (index i
+     * → pnames[i − 1], NULL for ?/?NNN) */
+    const Params *params;
+    int param_max;
+    const char **pnames;
+    uint32_t *pname_lens;
+    int pnames_cap;
 } Parser;
 
 void advance(Parser *p);
@@ -55,6 +63,8 @@ bool parse_plain_literal(Parser *p, Value *out);
  * after ')'. -1 (nothing consumed) when the row holds anything else,
  * comments included: the token path decides. */
 int parse_literal_row(Parser *p, Value *out, int cap);
+/* A parameter token (p->tok, TK_PARAM) → a literal of its value. */
+Expr *parse_param(Parser *p);
 /* Expression with operators binding at least as tight as min_prec. */
 Expr *parse_expr(Parser *p, int min_prec);
 /* SELECT body after the SELECT keyword (parser.c). */

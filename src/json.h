@@ -19,6 +19,8 @@ struct JNode {
     JType type;
     bool b;          /* J_BOOL */
     double num;      /* J_NUM */
+    const char *raw; /* J_NUM: the number as written (not NUL-terminated), raw_len bytes */
+    size_t raw_len;
     char *str;       /* J_STR */
     size_t len;      /* J_STR: bytes; J_ARR/J_OBJ: number of items */
     JNode **items;   /* J_ARR, J_OBJ: values in source order */

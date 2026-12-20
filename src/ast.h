@@ -85,6 +85,7 @@ struct Expr {
     bool pow63;            /* EX_LITERAL from the integer token 9223372036854775808 (a minus makes INT64_MIN) */
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
+    bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
     /* EX_FUNC with constant arguments: points at cache_store, so that the
      * first call's result is reused for every row of the statement (the
@@ -405,7 +406,22 @@ typedef enum {
     ST_USE_BRANCH,
     ST_DROP_BRANCH,
     ST_PRAGMA,
+    ST_SAVEPOINT,          /* SAVEPOINT name */
+    ST_RELEASE,            /* RELEASE [SAVEPOINT] name */
+    ST_ROLLBACK_TO,        /* ROLLBACK [TRANSACTION] TO [SAVEPOINT] name */
 } StmtKind;
+
+/* Values for the parameters of a statement (?, ?NNN, :name, @name,
+ * $name): positional values (`?` and `?NNN` take vals[index − 1]; a
+ * named parameter its own index), or named values (names without their
+ * prefix). The parser substitutes them as literals (Expr.bound). */
+typedef struct Params {
+    const Value *vals;
+    int n;
+    const char *const *names; /* named: NULL = positional */
+    const uint32_t *name_lens;
+    bool all_null;            /* every parameter is NULL (checking a statement at prepare) */
+} Params;
 
 /* PRAGMA [schema.]name [= value | (value)]: the value is a bare name
  * (kept as text, `is_name`) or a constant expression. */
@@ -443,6 +459,9 @@ typedef struct Stmt {
     DropIndex *drop_index;
     BranchStmt *branch;
     PragmaStmt *pragma;
+    int nparams;           /* parameters in the text (the largest index) */
+    const char *sp_name;   /* ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO */
+    uint32_t sp_off;
     Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */
     int nctes;
     bool explain;          /* EXPLAIN [QUERY PLAN] in front */

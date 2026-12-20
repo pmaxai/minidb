@@ -95,8 +95,8 @@ typedef struct Table {
     VEC(TableKey) auto_keys;
     char **checks;      /* CHECK expression texts */
     int nchecks;
-    bool txn_new;       /* created or copied in the open transaction */
-    bool txn_dead;      /* as of BEGIN: copied or dropped since (freed at COMMIT) */
+    int txn_level;      /* created or copied at this savepoint level of the open
+                           transaction (1 = BEGIN's), 0 = before it (txn.c) */
     uint32_t root;      /* row tree in the file as of the last commit (0 = none) */
     bool dirty;         /* changed since the last commit (store.c rewrites it) */
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */

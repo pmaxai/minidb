@@ -21,6 +21,8 @@ typedef struct Output {
     int ncols;
     long nrows;
     bool pending;     /* a finished line waits for out_flush */
+    bool failed;      /* the last result was an error */
+    long long changes; /* the last result's changes (out_changes) */
 } Output;
 
 void out_init(Output *o, FILE *fp, bool json);
@@ -30,7 +32,12 @@ void out_row(Output *o, const Value *vals);
 void out_end_rows(Output *o);
 void out_changes(Output *o, long long changes);
 void out_error(Output *o, const DbError *e, int line, int col);
-/* Prints the finished line (after the statement was committed). */
+/* {"ok": true} (a request that neither returns rows nor changes any). */
+void out_ok(Output *o);
+/* Moves src's finished line (pending) to dst, replacing dst's. */
+void out_take(Output *dst, Output *src);
+/* Prints the finished line (after the statement was committed); an
+ * Output without a FILE (scratch) keeps it (out_take). */
 void out_flush(Output *o);
 /* Forget a partly built result (before printing an error). */
 void out_discard(Output *o);

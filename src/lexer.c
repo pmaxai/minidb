@@ -187,6 +187,11 @@ static Token lexer_slow(Lexer *lx, size_t from) {
     case '`': return quoted(lx, '`', TK_QIDENT, start, 0);
     case '[': return quoted(lx, ']', TK_QIDENT, start, 0);
     case '?': return make(lx, TK_PARAM, start, run(s, n, start + 1, C_DIGIT));
+    case ':':
+    case '@':
+    case '$': /* :name, @name, $name (a lone ':' is no token) */
+        if (is_a((char)c1, C_IDENT)) return make(lx, TK_PARAM, start, run(s, n, start + 1, C_IDENT));
+        break;
     /* operators: the longest of ->> -> || == != <> <= >= << >> first */
     case '-':
         if (c1 == '>') two = start + 2 < n && s[start + 2] == '>' ? 3 : 2;

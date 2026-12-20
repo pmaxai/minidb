@@ -34,5 +34,15 @@ void db_describe(Db *db, FILE *f);
  * whole input (for error positions). Prints exactly one result unless the
  * text holds no statement. */
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out);
+/* The same with values for the statement's parameters (NULL: none). */
+struct Params;
+void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const struct Params *params,
+                       Output *out);
+/* Checks one statement for --requests "prepare" without running it:
+ * parses it (parameters as NULL), runs a query dry (names bound, no
+ * rows), checks the table of INSERT/UPDATE/DELETE. Prints {"ok": true}
+ * or the error. */
+void db_prepare_check(Db *db, const char *text, size_t len, Output *out);
+bool db_in_transaction(const Db *db);
 
 #endif

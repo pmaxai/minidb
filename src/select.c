@@ -93,7 +93,7 @@ bool term_number(const Expr *e, int64_t *n) {
         if (e->op == OP_NEG) *n = -*n;
         return true;
     }
-    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->truefalse) return false;
+    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->truefalse || e->bound) return false;
     if (e->lit.u.i < INT32_MIN || e->lit.u.i > INT32_MAX) return false;
     *n = e->lit.u.i;
     return true;

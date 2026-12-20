@@ -152,7 +152,8 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
     const HmEntry *e;
     while (hm_next(tables, &it, &e)) {
         Table *c = table_clone(e->value);
-        c->txn_new = c->txn_dead = c->dirty = false;
+        c->txn_level = 0;
+        c->dirty = false;
         catalog_put(&b->cat, c);
     }
     hm_free(&b->vindexes);
