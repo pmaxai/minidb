@@ -890,9 +890,44 @@ static Insert *parse_insert(Parser *p, bool replace) {
     }
     if (!accept_kw(p, "VALUES")) return syntax_error(p, "VALUES, SELECT or DEFAULT VALUES");
     VEC(Expr **) rows = {0};
+    VEC(Value *) lits = {0};
+    bool any_lit = false;
     for (;;) {
         uint32_t row_off = p->tok.off;
         if (!expect_op(p, "(")) break;
+        /* a row of plain literals becomes values, no Expr nodes (472 bytes
+         * each, zeroed): 1M-row INSERT loads spent ~15% there */
+        Parser save = *p;
+        VEC(Value) lv = {0};
+        bool plain = true;
+        for (;;) {
+            Value v;
+            if (!parse_plain_literal(p, &v)) {
+                plain = false;
+                break;
+            }
+            vec_push(&lv, v);
+            if (!accept_op(p, ",")) break;
+        }
+        if (plain && tok_is_op(&p->tok, ")") && !failed(p)) {
+            advance(p);
+            if (rows.len && (int)lv.len != ins->row_len) {
+                db_error(p->err, "syntax_error", row_off, "all VALUES must have the same number of terms");
+                vec_free(&lv);
+                break;
+            }
+            ins->row_len = (int)lv.len;
+            Value *row = arena_alloc_raw(p->a, sizeof(Value) * (lv.len + 1));
+            if (lv.len) memcpy(row, lv.items, sizeof(Value) * lv.len);
+            vec_free(&lv);
+            vec_push(&rows, NULL);
+            vec_push(&lits, row);
+            any_lit = true;
+            if (!accept_op(p, ",")) break;
+            continue;
+        }
+        vec_free(&lv);
+        *p = save;
         VEC(Expr *) vals = {0};
         for (;;) {
             Expr *e = parse_expr(p, 0);
@@ -910,16 +945,23 @@ static Insert *parse_insert(Parser *p, bool replace) {
         vec_free(&vals);
         if (failed(p)) break;
         vec_push(&rows, row);
+        vec_push(&lits, NULL);
         if (!accept_op(p, ",")) break;
     }
     if (failed(p)) {
         vec_free(&rows);
+        vec_free(&lits);
         return NULL;
     }
     ins->nrows = (int)rows.len;
     ins->rows = arena_alloc(p->a, sizeof(Expr **) * (rows.len + 1));
     memcpy(ins->rows, rows.items, sizeof(Expr **) * rows.len);
+    if (any_lit) {
+        ins->lits = arena_alloc(p->a, sizeof(Value *) * (lits.len + 1));
+        memcpy(ins->lits, lits.items, sizeof(Value *) * lits.len);
+    }
     vec_free(&rows);
+    vec_free(&lits);
     return ins;
 }
 

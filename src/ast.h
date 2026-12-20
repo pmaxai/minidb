@@ -316,7 +316,8 @@ typedef struct Insert {
     const char **cols;     /* NULL = all columns in order */
     uint32_t *col_offs;
     int ncols;
-    Expr ***rows;          /* rows[i][j] */
+    Expr ***rows;          /* rows[i][j]; NULL for a row in lits */
+    Value **lits;          /* lits[i]: row i's values when all are plain literals (else NULL) */
     int nrows;
     int row_len;           /* values per row (checked equal for all rows) */
     struct Select *select; /* INSERT … SELECT (rows == NULL then) */

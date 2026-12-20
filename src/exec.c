@@ -407,6 +407,13 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
     ctx.arena = b->a;
     for (int r = 0; r < ins->nrows; r++) {
         Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
+        if (ins->lits && ins->lits[r]) { /* plain literals (parse_insert) */
+            for (int i = 0; i < b->ntarget; i++) {
+                if (!convert_target(b, i, ins->lits[r][i], vals, err, b->off)) return false;
+            }
+            vec_push(&b->rows, vals);
+            continue;
+        }
         for (int i = 0; i < b->ntarget; i++) {
             Expr *e = ins->rows[r][i];
             Value v;

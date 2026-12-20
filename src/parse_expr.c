@@ -151,6 +151,56 @@ static bool is_two_pow63(const Token *t) {
     return t->n - i == 19 && memcmp(t->p + i, "9223372036854775808", 19) == 0;
 }
 
+bool parse_plain_literal(Parser *p, Value *out) {
+    Token t = p->tok;
+    bool neg = false;
+    if (t.kind == TK_OP && t.n == 1 && t.p[0] == '-') {
+        neg = true;
+        advance(p);
+        t = p->tok;
+    }
+    Value v;
+    bool pow63 = false;
+    switch (t.kind) {
+    case TK_INTEGER:
+        if (!integer_literal(&t, &v)) return false;
+        if (neg && t.n > 2 && (t.p[1] == 'x' || t.p[1] == 'X') && v.type == VT_INT && v.u.i == INT64_MIN) {
+            return false; /* (parse_expr reports "hex literal too big") */
+        }
+        pow63 = is_two_pow63(&t);
+        break;
+    case TK_FLOAT:
+        v = text_to_number(t.p, t.n, NULL);
+        if (v.type == VT_INT) v = v_real((double)v.u.i);
+        break;
+    case TK_STRING:
+        if (neg) return false;
+        v = string_literal(p, &t);
+        break;
+    case TK_BLOB:
+        if (neg || !blob_literal(p, &t, &v)) return false;
+        break;
+    case TK_IDENT:
+        if (neg) return false;
+        if (tok_is_kw(&t, "NULL")) v = v_null();
+        else if (tok_is_kw(&t, "TRUE")) v = v_int(1);
+        else if (tok_is_kw(&t, "FALSE")) v = v_int(0);
+        else return false;
+        break;
+    default: return false;
+    }
+    advance(p);
+    if (!(p->tok.kind == TK_OP && p->tok.n == 1 && (p->tok.p[0] == ',' || p->tok.p[0] == ')'))) return false;
+    if (neg) {
+        if (pow63) v = v_int(INT64_MIN);
+        else if (v.type == VT_INT && v.u.i != INT64_MIN) v = v_int(-v.u.i);
+        else if (v.type == VT_REAL) v = v_real(-v.u.r);
+        else return false;
+    }
+    *out = v;
+    return true;
+}
+
 static bool is_query_start(const Token *t) {
     return tok_is_kw(t, "SELECT") || tok_is_kw(t, "VALUES") || tok_is_kw(t, "WITH");
 }

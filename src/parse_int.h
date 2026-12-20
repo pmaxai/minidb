@@ -44,6 +44,11 @@ WindowSpec *parse_window_spec(Parser *p);
 /* Name from an identifier token, quotes removed. */
 const char *tok_name(Parser *p, const Token *t);
 Value string_literal(Parser *p, const Token *t);
+/* A VALUES term that is one plain literal (number, -number, 'text',
+ * X'blob', NULL, TRUE, FALSE) followed by ',' or ')': its value, tokens
+ * consumed. Otherwise false; the caller restores the parser (tokens
+ * may have been consumed). Errors are left to parse_expr. */
+bool parse_plain_literal(Parser *p, Value *out);
 /* Expression with operators binding at least as tight as min_prec. */
 Expr *parse_expr(Parser *p, int min_prec);
 /* SELECT body after the SELECT keyword (parser.c). */
