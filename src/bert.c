@@ -2,6 +2,7 @@
  * per pass (their rows stacked), products on AMX tiles (bert_amx) or in
  * f32 with an AVX2+FMA dot product when the processor has it. */
 #include "bert.h"
+#include "threads.h"
 
 #include <limits.h>
 #include <math.h>
@@ -55,10 +56,8 @@ typedef struct PoolJob {
     void *arg;
 } PoolJob;
 
-enum { HELPERS_MAX = 7 };
-
 static struct {
-    pthread_t th[HELPERS_MAX];
+    pthread_t *th;         /* threads_max() - 1 helpers at most (MINIDB_THREADS) */
     int n;                 /* helpers running */
     pthread_mutex_t mu;
     pthread_cond_t cv, done;
@@ -150,13 +149,15 @@ static bool pool_ready(void) {
     if (pool.started) return true;
     if (pool.failed) return false;
     pool.failed = true;
-    long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    int cores = threads_max();
     const char *nt = getenv("MINIDB_EMBED_THREADS"); /* threads in all, for tests */
     if (nt && atoi(nt) > 0) cores = atoi(nt);
+    if (getenv("MINIDB_THREADS") && cores > threads_max()) cores = threads_max(); /* (the whole program's limit) */
     if (cores < 2) return false;
     const char *env = getenv("MINIDB_EMBED");
     if (env && strcmp(env, "bert_f32_1thread") == 0) return false;
-    int want = cores - 1 > HELPERS_MAX ? HELPERS_MAX : (int)cores - 1;
+    int want = cores - 1;
+    if (!pool.th) pool.th = xmalloc(sizeof *pool.th * (size_t)want);
     for (int i = 0; i < want; i++) {
         if (pthread_create(&pool.th[pool.n], NULL, pool_main, (void *)(uintptr_t)pool.gen) != 0) break;
         pool.n++;
@@ -196,6 +197,8 @@ void bert_shutdown(void) {
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
     for (int i = 0; i < pool.n; i++) pthread_join(pool.th[i], NULL);
+    free(pool.th);
+    pool.th = NULL;
     pool.n = 0;
     pool.started = false;
     __atomic_store_n(&pool.quit, false, __ATOMIC_RELEASE);

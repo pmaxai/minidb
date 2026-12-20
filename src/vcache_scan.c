@@ -1,6 +1,7 @@
 /* Query bounds and top-k candidate passes over the int8 / 4-bit copies:
  * see vcache.h. */
 #include "vcache_int.h"
+#include "threads.h"
 
 #include <pthread.h>
 
@@ -205,18 +206,12 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
     int nt = vc_ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
     if (nt < 1) nt = 1;
-    BoundJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    BoundJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         jobs[k] = (BoundJob){&vq, pos, m * (size_t)k / (size_t)nt, m * (size_t)(k + 1) / (size_t)nt, lb, ub};
     }
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, bound_run, &jobs[k]) == 0;
-    bound_run(&jobs[0]);
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else bound_run(&jobs[k]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, bound_run);
+    free(jobs);
     vcache_query_free(&vq);
     return true;
 }
@@ -421,20 +416,13 @@ static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t
     int nt = vc_ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
     if (nt < 1) nt = 1;
-    CandJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    CandJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     float *heaps = xmalloc(sizeof(float) * k * (size_t)nt);
     for (int t = 0; t < nt; t++) {
         jobs[t] = (CandJob){vq, pos, m * (size_t)t / (size_t)nt, m * (size_t)(t + 1) / (size_t)nt, k, four,
                             heaps + k * (size_t)t, 0, NULL, NULL, 0, 0, 0, 0};
     }
-    for (int t = 1; t < nt; t++) started[t] = pthread_create(&tid[t], NULL, cand_run, &jobs[t]) == 0;
-    cand_run(&jobs[0]);
-    for (int t = 1; t < nt; t++) {
-        if (started[t]) pthread_join(tid[t], NULL);
-        else cand_run(&jobs[t]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, cand_run);
     /* the k-th smallest upper bound of all: the k smallest of each share
      * hold it */
     size_t nall = 0;
@@ -456,6 +444,7 @@ static size_t cand_pass(const VcQuery *vq, const uint32_t *pos, size_t m, size_t
         free(jobs[t].cl);
     }
     free(heaps);
+    free(jobs);
     return n;
 }
 

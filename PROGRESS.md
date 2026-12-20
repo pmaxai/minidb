@@ -7,7 +7,7 @@ Experiment in progress: none
 Last run: finished
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 (tests/edge.py) not run yet
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next

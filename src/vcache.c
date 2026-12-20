@@ -1,6 +1,7 @@
 /* Compact int8 copies of vector columns with exact error bounds: see
  * vcache.h. */
 #include "vcache_int.h"
+#include "threads.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -186,10 +187,7 @@ static void *code_run(void *arg) {
     return NULL;
 }
 
-int vc_ncpu(void) {
-    long c = sysconf(_SC_NPROCESSORS_ONLN);
-    return c < 1 ? 1 : c > 8 ? 8 : (int)c;
-}
+int vc_ncpu(void) { return threads_max(); }
 
 static void resize(VCache *vc, size_t n) {
     if (n <= vc->cap) return;
@@ -220,16 +218,10 @@ static void vc_sync(VCache *vc, const Table *t) {
     int nt = vc_ncpu();
     if ((size_t)nt > n / 8192) nt = (int)(n / 8192);
     if (nt < 1) nt = 1;
-    CodeJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) jobs[k] = (CodeJob){vc, t, n * (size_t)k / (size_t)nt, n * (size_t)(k + 1) / (size_t)nt, 0};
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, code_run, &jobs[k]) == 0;
-    code_run(&jobs[0]);
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else code_run(&jobs[k]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, code_run);
+    free(jobs);
     /* bad rows stay uncoded (rows[i] set): count them all again */
     size_t bad = 0;
     for (size_t i = 0; i < n; i++) {

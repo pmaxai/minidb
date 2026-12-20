@@ -16,10 +16,10 @@
 #include "ivf.h"
 #include "methods.h"
 #include "pragma.h"
+#include "threads.h"
 #include "vcache.h"
 #include "vector.h"
 
-#include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -171,39 +171,24 @@ static void *dist_run(void *arg) {
     return NULL;
 }
 
-static int ncpu(void) {
-    static int n;
-    if (!n) {
-        long c = sysconf(_SC_NPROCESSORS_ONLN);
-        n = c < 1 ? 1 : c > 8 ? 8 : (int)c;
-    }
-    return n;
-}
-
 /* out[i] = distance of row pos[i] (negated for DESC); false if a row has
  * no usable distance. Large inputs are split over threads. */
 static bool distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m,
                       VScored *out) {
-    enum { MAX_THREADS = 8, MIN_PER_THREAD = 16384 };
-    int nt = ncpu();
+    enum { MIN_PER_THREAD = 16384 };
+    int nt = threads_max();
     if ((size_t)nt > m / MIN_PER_THREAD) nt = (int)(m / MIN_PER_THREAD);
     if (nt < 1) nt = 1;
     (void)distance_method(); /* resolved before the threads read it */
-    DistJob jobs[MAX_THREADS];
-    pthread_t tid[MAX_THREADS];
-    bool started[MAX_THREADS] = {false};
+    DistJob one, *jobs = nt == 1 ? &one : xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         jobs[k] = (DistJob){t, col, metric, desc, true, q, pos, out, m * (size_t)k / (size_t)nt,
                             m * (size_t)(k + 1) / (size_t)nt};
     }
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, dist_run, &jobs[k]) == 0;
-    dist_run(&jobs[0]);
-    bool ok = jobs[0].ok;
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else dist_run(&jobs[k]); /* no thread: do it here */
-        ok = ok && jobs[k].ok;
-    }
+    threads_run(jobs, sizeof *jobs, nt, dist_run);
+    bool ok = true;
+    for (int k = 0; k < nt; k++) ok = ok && jobs[k].ok;
+    if (jobs != &one) free(jobs);
     return ok;
 }
 

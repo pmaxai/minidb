@@ -2,10 +2,10 @@
 #include "ivf_int.h"
 
 #include "amx.h"
+#include "threads.h"
 #include "vcache.h"
 
 #include <math.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -208,19 +208,13 @@ static void labels_amx(const AmxMat *C, const float *bias, const float *x, size_
     int nt = ncpu();
     if ((size_t)nt > n / 1024) nt = (int)(n / 1024);
     if (nt < 1) nt = 1;
-    LabelJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    LabelJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         size_t lo = n * (size_t)k / (size_t)nt, hi = n * (size_t)(k + 1) / (size_t)nt;
         jobs[k] = (LabelJob){C, bias, x + lo * dims, hi - lo, dims, lab + lo};
     }
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, label_run, &jobs[k]) == 0;
-    label_run(&jobs[0]);
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else label_run(&jobs[k]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, label_run);
+    free(jobs);
 }
 
 /* The centroids as tiles (NULL without AMX) and, for L2, −|c|²/2. */
@@ -404,10 +398,7 @@ static void *assign_run(void *arg) {
     return NULL;
 }
 
-static int ncpu(void) {
-    long c = sysconf(_SC_NPROCESSORS_ONLN);
-    return c < 1 ? 1 : c > 8 ? 8 : (int)c;
-}
+static int ncpu(void) { return threads_max(); }
 
 /* Places the entries todo[0..n) in their nearest lists' numbers (e->list)
  * and widens the radii. */
@@ -426,19 +417,13 @@ static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_
     int nt = ncpu();
     if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
     if (nt < 1) nt = 1;
-    AssignJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    AssignJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, C, bias, ix->ent, todo, n * (size_t)k / (size_t)nt,
                               n * (size_t)(k + 1) / (size_t)nt, dist};
     }
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, assign_run, &jobs[k]) == 0;
-    assign_run(&jobs[0]);
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else assign_run(&jobs[k]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, assign_run);
+    free(jobs);
     for (size_t i = 0; i < n; i++) {
         const IvfEntry *e = &ix->ent[todo[i]];
         if (e->list != UINT32_MAX && dist[i] > ix->lists[e->list].radius) ix->lists[e->list].radius = dist[i];
@@ -592,12 +577,9 @@ static void *copy_run(void *arg) {
  * latency, so the cores add up). */
 static void copy_lists(Ivf *ix, const VCache *vc) {
     int nt = ncpu();
-    if (nt > 8) nt = 8;
     if ((size_t)nt > ix->nent / 4096) nt = (int)(ix->nent / 4096);
     if (nt < 1) nt = 1;
-    CopyJob jobs[8];
-    pthread_t tid[8];
-    bool started[8] = {false};
+    CopyJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     /* shares of about equal member counts */
     size_t total = 0, acc = 0;
     for (int c = 0; c < ix->nlist; c++) total += ix->lists[c].n;
@@ -608,12 +590,8 @@ static void copy_lists(Ivf *ix, const VCache *vc) {
         while (c < ix->nlist && (acc < goal || k == nt - 1)) acc += ix->lists[c++].n;
         jobs[k].to = c;
     }
-    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, copy_run, &jobs[k]) == 0;
-    copy_run(&jobs[0]);
-    for (int k = 1; k < nt; k++) {
-        if (started[k]) pthread_join(tid[k], NULL);
-        else copy_run(&jobs[k]);
-    }
+    threads_run(jobs, sizeof *jobs, nt, copy_run);
+    free(jobs);
 }
 
 /* ---- build ---- */

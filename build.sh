@@ -2,6 +2,9 @@
 # Build minidb.
 #   ./build.sh         fast build    -> ./minidb
 #   ./build.sh check   checking build (sanitizers) -> ./minidb-check
+#   ./build.sh portable  runs on every processor of its architecture
+#                      (x86-64-v2, ARMv8.0); AVX2/AVX-512/AMX code is
+#                      chosen at run time -> ./minidb
 #   ./build.sh unit    build and run the unit tests in unittests/
 set -e
 cd "$(dirname "$0")"
@@ -35,8 +38,17 @@ unit)
     # shellcheck disable=SC2086
     $CC $COMMON -O2 -march=native -o minidb $SRCS $LIBS
     ;;
+portable)
+    case "$(uname -m)" in
+    x86_64 | amd64) ARCH="-march=x86-64-v2" ;;
+    aarch64 | arm64) ARCH="-march=armv8-a" ;;
+    *) ARCH="" ;;
+    esac
+    # shellcheck disable=SC2086
+    $CC $COMMON -O2 $ARCH -o minidb $SRCS $LIBS
+    ;;
 *)
-    echo "usage: ./build.sh [check|unit]" >&2
+    echo "usage: ./build.sh [check|unit|portable]" >&2
     exit 2
     ;;
 esac

@@ -10,16 +10,33 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 #include "json.h"
 #include "safetensors.h"
 #include "util.h"
 
+static bool is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* MINIDB_MODELS, else models/ next to the program, else models/ in the
+ * current folder (a copied program, e.g. a test of a build kept
+ * elsewhere, run from the repository). */
 char *models_dir(void) {
     const char *env = getenv("MINIDB_MODELS");
     if (env && *env) return xstrndup(env, strlen(env));
     char exe[PATH_MAX];
-    ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    ssize_t n = -1;
+#ifdef __APPLE__
+    uint32_t cap = sizeof exe;
+    if (_NSGetExecutablePath(exe, &cap) == 0) n = (ssize_t)strlen(exe);
+#else
+    n = readlink("/proc/self/exe", exe, sizeof exe - 1);
+#endif
     if (n <= 0) return xstrndup("models", 6);
     exe[n] = 0;
     char *slash = strrchr(exe, '/');
@@ -27,6 +44,10 @@ char *models_dir(void) {
     size_t len = strlen(exe) + 8;
     char *out = xmalloc(len);
     snprintf(out, len, "%s/models", exe);
+    if (!is_dir(out) && is_dir("models")) {
+        free(out);
+        return xstrndup("models", 6);
+    }
     return out;
 }
 

@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "bert.h"
+#include "threads.h"
 #include "hashmap.h"
 #include "json.h"
 #include "safetensors.h"
@@ -220,7 +221,7 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     m->info = info;
     TokLoad tl = {.dir = info->dir};
     pthread_t th;
-    bool threaded = pthread_create(&th, NULL, tok_load_main, &tl) == 0;
+    bool threaded = threads_max() > 1 && pthread_create(&th, NULL, tok_load_main, &tl) == 0;
     if (!threaded) tok_load_main(&tl);
     bool is_static = strcmp(info->kind, "static") == 0;
     DbError merr = {0};
@@ -397,12 +398,13 @@ static void static_prefetch(LoadedModel *m, const char *const *texts, const size
     }
     size_t dims = (size_t)m->info->dims;
     float *outs = xmalloc(sizeof(float) * dims * (k ? k : 1));
-    StaticJob jobs[2] = {{m, uniq, ul, outs, 0, k / 2}, {m, uniq, ul, outs, k / 2, k}};
-    pthread_t th;
-    bool threaded = k >= 16 && pthread_create(&th, NULL, static_run, &jobs[0]) == 0;
-    if (!threaded) static_run(&jobs[0]);
-    static_run(&jobs[1]);
-    if (threaded) pthread_join(th, NULL);
+    int nt = threads_max();
+    if ((size_t)nt > k / 8) nt = (int)(k / 8); /* (a thread costs more than a few texts) */
+    if (nt < 1) nt = 1;
+    StaticJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
+    for (int t = 0; t < nt; t++) jobs[t] = (StaticJob){m, uniq, ul, outs, k * (size_t)t / (size_t)nt, k * (size_t)(t + 1) / (size_t)nt};
+    threads_run(jobs, sizeof *jobs, nt, static_run);
+    free(jobs);
     for (size_t i = 0; i < k; i++) {
         float *copy = xmalloc(sizeof(float) * dims);
         memcpy(copy, outs + i * dims, sizeof(float) * dims);
