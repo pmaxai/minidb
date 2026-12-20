@@ -29,6 +29,13 @@ Build session: hidden-test risks of stages 6-10 (robustness: done today
 for stages 8-10 against sqlite3 probes, then the Next list).
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 08:45-09:50 UTC): embed_docs_minilm 5.38 ->
+  4.65 s (polynomial GELU, cubic softmax exp, K transposes, fused
+  residual+LN); embed_docs_potion 0.042 -> 0.027 s (2 threads, f32 sums,
+  word-wise hash, SQL text by memchr); vec_index_build 0.27 -> 0.22 s
+  (argmax in the AMX write-back); load_rows -6% (lexer switch); ints
+  without printf; SQL: CREATE TABLE AS, IS [NOT] DISTINCT FROM, LIMIT
+  datatype mismatch, MATCH checked at bind, window misuse code.
 - Speed, build session (2026-12-20 08:00-08:45 UTC): commits sync once
   (the meta page lists the pages written with checksums, checked at
   open; single_inserts 1.46 -> 1.07 s); first embed(): tokenizer thread,
@@ -81,11 +88,6 @@ for stages 8-10 against sqlite3 probes, then the Next list).
   0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
 - Join loop order as SQLite's planner (up to 4 inner tables, cost over
   every permutation; LEFT reduced by WHERE), covering index scans.
-- Row order as SQLite: DESC walks indexes backwards, ORDER BY terms fixed
-  by WHERE dropped, indexes used at any table size, GROUP BY tie order
-  (probe_desc, probe_group_order). IN (SELECT …) hash sets (56 s -> 0.6
-  s), first-statement point reads on files (open_query 0.013 -> 0.002 s),
-  numeric WHERE fast path in the vector top-k (filtered -13..-24%).
 
 ## Next (at most 10)
 2. (Done 00:15: disk full rolls back, tools/probe_disk_full.py.)

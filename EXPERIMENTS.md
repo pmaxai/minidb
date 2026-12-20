@@ -11,7 +11,7 @@
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
-| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | default (2026-12-19) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000) | exp/embed-amx |
+| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | default (2026-12-19) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
 | embed | bert_amx_int8: linear layers on AMX int8 tiles (TDPBSSD; weights per output row, activations per token scaled to ±127), attention bf16 | dropped (accuracy) | products 2.6 vs 4.0 ms per minilm pass (36 products, 130 tokens); stage7 worst cosine 0.989 < 0.99 with all layers int8; V alone 0.995, FFN in 0.9965, FFN out 0.9973, Q/K/O ≥ 0.9999 | exp/embed-amx_int8 |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
@@ -45,6 +45,12 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **bert_amx with int8 Q/K/O only** (2026-12-20): the cosine threshold of
+  the tests is 0.99 (avg 0.995) and the bf16 path is at 0.99997; the
+  exp/embed-amx_int8 numbers put Q/K/O in int8 at >= 0.9999 each (V
+  0.995, FFN 0.9965/0.9973 stay bf16). Q, K, O are 25% of the linear
+  MACs; TDPBSSD is twice TDPBF16PS: ~7% of embed_docs. Also: the softmax
+  and GELU now approximate to ~1e-4, so int8 V might fit as well.
 - **First embed(): f32 forward while the tiles pack** (2026-12-20: after
   the tokenizer thread the first embed is tokenizer || pack ~10 ms + AMX
   forward 1 ms; packing is memory-bound (42 MB f32 read, 21 MB bf16
@@ -754,4 +760,24 @@ byte, lexer quoted loop, literal copy) ~17k.
   bytes: no fewer instructions than FNV, 91.9M -> 93.7M for 400 texts);
   the thread alone without the other changes measured 0.033 vs 0.040 s
   (kept as part of the above).
+
+## embed: bert_amx element-wise work (2026-12-20)
+Profile of 600 minilm texts (gprof + rdtsc around the attention parts):
+mm_tiles 51%, attention 17.5% (of it softmax 51%, K/Q/V packing 19%,
+QK 16%, PV 14%), GELU write-back 14%, forward's own loops 7%, layernorm
+5.6%. The tests accept cosine >= 0.99; bf16 gives 0.99997, so element-
+wise functions only need ~1e-4.
+- GELU: erf as an odd degree-17 polynomial on |z| <= 3.2 (tools/
+  fit_gelu.py, GELU error <= 7e-5) instead of Abramowitz-Stegun with a
+  divide and exp: 600 texts medians of 5 1.606 -> 1.444 s.
+- Softmax: max on raw scores, e^(scale(s - max)) = 2^(s*k - max*k) in one
+  FMA, 2^f by a cubic (relative error 1.8e-4) + scalef: 1.505 -> 1.417 s.
+- K tiles by 16x16 transposes (bit-identical): 1.404 -> 1.382 s.
+- Residual add folded into the layernorm call (bit-identical; the plain
+  loop was scalar): 1.358 -> 1.327 s.
+- Not kept: GELU divide as rcp14 + Newton (-2.8%, superseded by the
+  polynomial); row chunks of 2/8/16/32/64 blocks in mm_tiles instead of
+  4 (noise, no clear winner).
+Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
+unchanged (worst 0.99997).
 
