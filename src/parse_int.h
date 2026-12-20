@@ -64,4 +64,15 @@ Select *parse_query(Parser *p);
 /* Declared type text such as "VARCHAR(20)" or "" (in parse_expr.c). */
 const char *parse_type_name(Parser *p);
 
+
+/* parser.c: a table or column name (bare, quoted or a string). */
+bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what);
+/* parse_ddl.c: the schema statements, after their leading keywords. */
+IndexDef *parse_index(Parser *p, bool unique);
+CreateTable *parse_create_table(Parser *p);
+AlterTable *parse_alter(Parser *p);
+DropTable *parse_drop_table(Parser *p);
+CreateTable *parse_create_virtual(Parser *p);
+VecIndexDef *parse_vector_index(Parser *p);
+
 #endif
