@@ -45,21 +45,27 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
-- **Stage 11 recall targets (first exploration, 2026-12-21)**: today
-  ivf is exact (triangle bounds) and falls back to a scan when it cannot
-  prune (random 32-d data, far queries), so every target costs an exact
-  search. Approaches to build and compare on vec1m (1M x 384, targets
-  0.95/0.99/exact, filters 10/1/0.1%): (a) ivf + nprobe from the target,
-  calibrated at build on held-out sample rows (leave-one-out ground truth
-  from a batched exact pass: 64 queries x 1M via AMX/AVX-512), int8/4-bit
-  codes per list re-ranked exactly; (b) the same with per-query adaptive
-  stopping (stop when the next list's lower bound exceeds the k-th
-  distance times a slack learned from the target); (c) an HNSW graph
-  method (slow build vs 1 min/M on 8 cores?); (d) for filters: filter
-  first when the filter keeps < ~2% (exact over the kept rows is cheap),
-  else probe more lists until k rows pass (scale nprobe by 1/selectivity
-  estimated from column copies). Keep a recall margin (tests/bench check
-  the average over 100 queries; scoring zeroes a benchmark below target).
+- **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
+  Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
+  clustered; exact ivf reads ~6 of 2000 lists (~3300 rows) per query:
+  0.46 ms/query in the session that built it, scan 16 ms/query; filters:
+  10% 1.3 ms, 1% 0.5 ms, 0.1% 0.7-0.9 ms (filter first over column copies,
+  then the int8 pass); targets 0.95/0.99/exact all answer exactly. SPEC:
+  r95 10x and r99 3x faster than "an exact search" (vs the scan we pass;
+  vs our exact ivf, r95 would need ~46 us incl. parsing a 384-float
+  literal), and 0.1% filter at least as fast as no filter (fails now).
+  Approaches: (a) **ivf_probe**: lists in centroid order, stop after
+  nprobe(target) lists (calibrated at build on sample rows as queries:
+  smallest nprobe whose recall >= target + margin), int8 ranking of
+  members, exact re-rank of the best R; filters: members tested on the
+  column copies (colcache values by position) while walking, nprobe
+  scaled by 1/selectivity until k pass, filter-first below ~0.5%;
+  (b) **ivf_slack**: today's exact walk, stopping when the next list's
+  bound exceeds kth * (1 - s(target)) (s learned at build); (c) **hnsw**
+  (graph: fast queries, slow build: 1M on 2 cores likely over budget);
+  (d) per-query overhead: vector literal parsing (384 parse_double),
+  centroid scoring (2000 x 384 bf16), output; measure with qtime-style
+  per-statement timing on a 1M file (tools to write).
 - **Filtered top-k (speed step 2026-12-20 22:50 UTC, dropped)**: quick
   vec1m_r95_f10 (100k x 384, cat < 10 keeps 10k rows) costs ~0.4 ms per
   query against ~0.07 ms unfiltered (gprof: cand_run 0.25 ms self = the
