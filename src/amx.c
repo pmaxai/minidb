@@ -137,23 +137,26 @@ AMX_FN static __m512 exp512(__m512 x) {
     return _mm512_mul_ps(p, _mm512_castsi512_ps(e));
 }
 
-/* GELU (erf form) as bert.c's AVX2 one: erf from Abramowitz–Stegun
- * 7.1.26 (|error| ≤ 1.5e-7), e^(−z²) from exp512. */
+/* GELU (erf form) for the bf16 path: erf(z) as z·P(z²) (degree-17 odd
+ * least-squares fit on |z| ≤ 3.2, z clamped there; tools/fit_gelu.py):
+ * |GELU error| ≤ 7e-5, far below the bf16 rounding of the result (2^-9
+ * relative). No divide and no exp: about half the operations of the
+ * Abramowitz–Stegun form (14% of an embed_docs pass). */
 AMX_FN static __m512 gelu512(__m512 x) {
-    const __m512 one = _mm512_set1_ps(1.0f);
     __m512 z = _mm512_mul_ps(x, _mm512_set1_ps(0.70710678118654752f));
-    __m512 az = _mm512_abs_ps(z);
-    __m512 t = _mm512_div_ps(one, _mm512_fmadd_ps(az, _mm512_set1_ps(0.3275911f), one));
-    __m512 p = _mm512_set1_ps(1.061405429f);
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-1.453152027f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.421413741f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-0.284496736f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(0.254829592f));
-    p = _mm512_mul_ps(p, t);
-    __m512 e = exp512(_mm512_sub_ps(_mm512_setzero_ps(), _mm512_mul_ps(az, az)));
-    __m512 erf_abs = _mm512_fnmadd_ps(p, e, one);
-    __mmask16 neg = _mm512_cmp_ps_mask(z, _mm512_setzero_ps(), _CMP_LT_OQ);
-    __m512 erf = _mm512_mask_sub_ps(erf_abs, neg, _mm512_setzero_ps(), erf_abs);
+    z = _mm512_min_ps(_mm512_max_ps(z, _mm512_set1_ps(-3.2f)), _mm512_set1_ps(3.2f));
+    __m512 t = _mm512_mul_ps(z, z);
+    __m512 p = _mm512_set1_ps(2.634738827e-08f);
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-1.401429358e-06f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.266254134e-05f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-4.426935920e-04f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.921987955e-03f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-2.429988049e-02f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.100151762e-01f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-3.747107983e-01f));
+    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.128180265e+00f));
+    const __m512 one = _mm512_set1_ps(1.0f);
+    __m512 erf = _mm512_min_ps(_mm512_max_ps(_mm512_mul_ps(z, p), _mm512_set1_ps(-1.0f)), one);
     return _mm512_mul_ps(_mm512_mul_ps(_mm512_set1_ps(0.5f), x), _mm512_add_ps(one, erf));
 }
 
