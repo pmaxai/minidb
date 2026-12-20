@@ -998,3 +998,21 @@ threads) took 4.4-7 ms on the same machine that hour (12 GB/s; it ran
 bytes per row help (residual 4-bit codes, Ideas). 64-byte-aligned codes
 vs malloc's 16: ~5% in the kernel alone, within noise; not tried in
 minidb.
+
+## vector_scan: filter1 phases (2026-12-20, two changes not kept)
+`WHERE cat = 7 ORDER BY vec_distance_cosine(emb, const) LIMIT 10` on
+the bench's 200k rows (index skipped: index_pays samples ~1% kept):
+per query (phase timers, tools/vec_parts.py) ~30 us before the scan
+(query vector literal, index_pays), ~100 us for the column-copy filter
+over 200k cat values (1.6 MB of int64: bandwidth), ~85-135 us for the
+int8 bounds of the 2000 scattered rows (keeps ~19), ~10 us exact
+distances. Tried: (1) prefetching every line of the next scattered
+int8 row (plus its scale/error/sum) instead of only its first line;
+(2) the integer filter loop on AVX-512 (8 compares, positions
+compressed in a register): phase 101 -> 83 us. Neither moved the whole
+query beyond noise in alternated runs (9 rounds, both orders: 17.9 vs
+19.7 ms, 20.7 vs 18.9 ms per 50 queries). Not kept. Narrower copies
+(int32/int16 per block) or an automatic index for a repeated equality
+filter would cut the filter's bytes; the int8 pass on 2000 scattered
+rows is latency-bound (a 4-bit pass first, with the cut set by the
+first k rows, would read half the lines).
