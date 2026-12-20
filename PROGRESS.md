@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 08:45 UTC
+Updated: 2026-12-20 10:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -29,6 +29,15 @@ Build session: hidden-test risks of stages 6-10 (robustness: done today
 for stages 8-10 against sqlite3 probes, then the Next list).
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 09:50-10:25 UTC), correctness: error codes
+  limited to the SPEC table (+ no_such_index); runtime type errors at the
+  statement start; SQLite numeric edges (-9223372036854775809 real,
+  -(9223372036854775808) integer, -0x8000000000000000 error, CAST text
+  AS NUMERIC within 2^51, -2^63 reals stay real); new probes
+  probe_numbers, probe_num_affinity, probe_cmp_affinity,
+  probe_text_index (all 0 differ). Speed: pwritev page runs
+  (vec_index_insert -10%), numeric compare fast path + no group hash
+  without GROUP BY (range aggregates -20% instructions).
 - Build session (2026-12-20 08:45-09:50 UTC): embed_docs_minilm 5.38 ->
   4.65 s (polynomial GELU, cubic softmax exp, K transposes, fused
   residual+LN); embed_docs_potion 0.042 -> 0.027 s (2 threads, f32 sums,
@@ -86,30 +95,29 @@ for stages 8-10 against sqlite3 probes, then the Next list).
 - Exploration vector_index: method ivf (src/ivf.c), exact clustered
   search, now the default: full vec_index_query 2.89 -> 0.126 s, filter50
   0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
-- Join loop order as SQLite's planner (up to 4 inner tables, cost over
-  every permutation; LEFT reduced by WHERE), covering index scans.
 
 ## Next (at most 10)
-2. (Done 00:15: disk full rolls back, tools/probe_disk_full.py.)
-0. Row order vs SQLite's planner, left: automatic covering indexes order
+1. SQL not done (SQLite has it, SPEC does not list it): COLLATE NOCASE
+   (column collations are parsed and ignored: silent BINARY), RETURNING,
+   ON CONFLICT upsert, views, TEMP tables, printf/format, date/time and
+   JSON functions, math functions (sqrt, pow, ...), char/unicode/concat.
+2. Row order vs SQLite's planner, left: automatic covering indexes order
    ties by their extra columns; several covering indexes; IN lists on
    inner join levels (probe_join_order ~18 of 240 differ in order).
-1. Stage 8: FTS5 differences left are `NEAR`/`^` inside NOT/OR (not in
-   SPEC's list; probe_fts_topk shows 0-2 per 600). Aggregates OVER (…) and
-   explicit frames are not supported (not in SPEC).
-3. embed: processors without AMX run bert_f32 or the vdpbf16ps kernel;
-   first embed() ~21 ms (tokenizer.json parse, weight packing).
-4. Lookups: IN (SELECT …) index lookups (correlated: bind-time check).
-   UPDATE … SET id = id + 1000 WHERE a > 0 (index on a): SQLite updates
-   in index order and can hit a UNIQUE error midway; minidb succeeds.
-5. Joins: hash join when the inner level has no index; EXPLAIN QUERY
+3. FTS5: `NEAR`/`^` inside NOT/OR (not in SPEC; probe_fts_topk 0-2 per 600).
+4. embed: first embed() ~15 ms = tokenizer (4.4 ms, own thread) || tile
+   packing (7-10 ms, memory-bound); a tile cache file was rejected (size
+   checks count PATH-* files). Ideas: int8 Q/K/O (EXPERIMENTS).
+5. Lookups: IN (SELECT …) index lookups; UPDATE … SET id = id + 1000 WHERE
+   a > 0 (index on a): SQLite can hit a UNIQUE error midway, minidb not.
+6. Joins: hash join when the inner level has no index; EXPLAIN QUERY
    PLAN lists one flat list (no subquery tree / parent ids).
-6. Vector search: int8/4-bit copies and ivf lists are rebuilt after
-   reopening a file (~0.1 s / ~0.3 s per 200k x 384): persist them?
-7. Tokenizer gap left: no canonical reordering after NFD (added tokens
-   written in the text are split off since 2026-12-19 23:50).
-8. Stage 5 leftovers: partial (WHERE) and expression indexes.
-9. Branches in files: every branch is loaded at open (lazy on first USE).
+7. Vector search: int8/4-bit copies and ivf lists are rebuilt after
+   reopening (start + first vector query on 200k x 384: 0.38 s, of which
+   the table load 0.19 s): persist them?
+8. Tokenizer gap left: no canonical reordering after NFD.
+9. Stage 5 leftovers: partial (WHERE) and expression indexes.
+10. Branches in files: every branch is loaded at open (lazy on first USE).
 
 ## Parked (tried 3 times)
 
