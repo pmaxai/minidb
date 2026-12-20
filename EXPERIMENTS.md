@@ -1156,5 +1156,7 @@ over 894 centroids 67-82 ms, exact distance to the chosen centroid
   centroid tiles (CHUNK 4 -> 16, AMX_ROWS 64 -> 256): medians of 7, both
   orders, 233.6 -> 238.9 and 202.9 -> 204.5 ms (no gain: streaming the
   centroids from L2 is not the limit).
-- Ideas: fewer Lloyd rounds or a smaller sample (query cost to
-  measure); a cheaper argmax fold (tile stores + compare per 16x16).
+- Tried, not kept: 3 Lloyd rounds instead of 5: build medians of 5
+  201.5 -> 180.0 ms, but vec_parts index 18.3 -> 21.7 ms and filter1
+  15.0 -> 17.8 ms (worse clusters prune less).
+- Idea: a cheaper argmax fold (tile stores + compare per 16x16).
