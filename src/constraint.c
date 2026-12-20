@@ -169,53 +169,75 @@ static void find_embeds(const Expr *e, const Expr **found, int *nfound, int max)
     for (int i = 0; i < e->nargs; i++) find_embeds(e->args[i], found, nfound, max);
 }
 
-void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n) {
+/* The slot of model m in b (added if there is room), or -1. */
+static int batch_slot(EmbedBatch *b, LoadedModel *m) {
+    for (int k = 0; k < b->n; k++) {
+        if (b->m[k] == m) return k;
+    }
+    if (b->n == EMBED_BATCH_MODELS) return -1;
+    b->m[b->n] = m;
+    return b->n++;
+}
+
+void embed_batch_add(EmbedBatch *b, EvalCtx *ctx, const Expr *e) {
     const Expr *calls[4];
     int ncalls = 0;
-    if (n < 2) return;
-    find_embeds(cs->gens[col], calls, &ncalls, 4);
-    Arena *a = cs->ctx.arena;
-    DbError *keep = cs->ctx.err, scratch = {0};
-    cs->ctx.err = &scratch;
+    find_embeds(e, calls, &ncalls, 4);
+    if (!ncalls) return;
+    Arena *a = ctx->arena;
+    DbError *keep = ctx->err, scratch = {0};
+    ctx->err = &scratch; /* problems skip the text: embed() reports them */
     for (int k = 0; k < ncalls; k++) {
-        const Expr *e = calls[k];
+        const Expr *c = calls[k];
         const char *name = NULL;
-        Value mv;
-        if (e->nargs >= 2) {
-            if (!eval_expr(&cs->ctx, e->args[1], &mv)) break;
+        Value mv, purpose = v_null(), v;
+        scratch = (DbError){0};
+        if (c->nargs >= 2) {
+            if (!eval_expr(ctx, c->args[1], &mv)) continue;
             if (mv.type != VT_NULL) {
                 Value t = value_to_text(a, mv);
                 name = arena_strndup(a, t.u.s, t.n);
             }
         }
-        const ModelInfo *info = embed_model_info(name, &scratch, e->off);
-        LoadedModel *m = info ? embed_load(info, &scratch, e->off) : NULL;
-        if (!m) break;
-        Value purpose = v_null();
-        if (e->nargs >= 3) {
-            if (!eval_expr(&cs->ctx, e->args[2], &purpose)) break; /* (row-dependent: embed() reports it) */
+        const ModelInfo *info = embed_model_info(name, &scratch, c->off);
+        LoadedModel *m = info ? embed_load(info, &scratch, c->off) : NULL;
+        int slot = m ? batch_slot(b, m) : -1;
+        if (slot < 0) continue;
+        if (c->nargs >= 3) {
+            if (!eval_expr(ctx, c->args[2], &purpose)) continue;
             if (purpose.type != VT_NULL) purpose = value_to_text(a, purpose);
         }
-        const char **texts = arena_alloc(a, sizeof(char *) * n);
-        size_t *lens = arena_alloc(a, sizeof(size_t) * n), nt = 0;
-        bool ok = true;
-        for (size_t r = 0; r < n && ok; r++) {
-            const Value *row = rows[r];
-            cs->ctx.row = row;
-            cs->ctx.rowid = rowids ? rowids[r] : cs->t->ipk >= 0 && row[cs->t->ipk].type == VT_INT ? row[cs->t->ipk].u.i : 0;
-            Value v;
-            ok = eval_expr(&cs->ctx, e->args[0], &v);
-            if (!ok || v.type == VT_NULL) continue;
-            Value t = value_to_text(a, v);
-            texts[nt] = embed_with_prompt(info, purpose.type == VT_NULL ? NULL : purpose.u.s,
-                                          purpose.type == VT_NULL ? 0 : purpose.n, t.u.s, t.n, a, &lens[nt]);
-            nt++;
-        }
-        cs->ctx.row = NULL;
-        if (!ok) break;
-        embed_prefetch(m, texts, lens, nt);
+        if (!eval_expr(ctx, c->args[0], &v) || v.type == VT_NULL) continue;
+        Value t = value_to_text(a, v);
+        size_t len;
+        const char *text = embed_with_prompt(info, purpose.type == VT_NULL ? NULL : purpose.u.s,
+                                             purpose.type == VT_NULL ? 0 : purpose.n, t.u.s, t.n, a, &len);
+        vec_push(&b->texts[slot], text);
+        vec_push(&b->lens[slot], len);
     }
-    cs->ctx.err = keep;
+    ctx->err = keep;
+}
+
+void embed_batch_run(EmbedBatch *b) {
+    for (int k = 0; k < b->n; k++) {
+        if (b->texts[k].len >= 2) embed_prefetch(b->m[k], b->texts[k].items, b->lens[k].items, b->texts[k].len);
+        vec_free(&b->texts[k]);
+        vec_free(&b->lens[k]);
+    }
+    b->n = 0;
+}
+
+void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n) {
+    if (n < 2) return;
+    EmbedBatch b = {0};
+    for (size_t r = 0; r < n; r++) {
+        const Value *row = rows[r];
+        cs->ctx.row = row;
+        cs->ctx.rowid = rowids ? rowids[r] : cs->t->ipk >= 0 && row[cs->t->ipk].type == VT_INT ? row[cs->t->ipk].u.i : 0;
+        embed_batch_add(&b, &cs->ctx, cs->gens[col]);
+    }
+    cs->ctx.row = NULL;
+    embed_batch_run(&b);
 }
 
 static bool reads_changed(const Expr *e, const bool *changed) {

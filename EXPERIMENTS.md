@@ -849,3 +849,21 @@ Also seen: with another process busy on one of the 2 cores, a single
 minilm embed() goes from ~1 ms to ~8 ms (the split products wait for a
 descheduled helper). Idea: fall back to one thread when the helper is
 late (or measure the load).
+
+## embed: batched embed() in UPDATE SET and INSERT VALUES (2026-12-20)
+Idea: the per-statement prefetch (all texts of a statement as whole
+forward passes on both cores) served only generated columns; embed()
+written in `UPDATE ... SET v = embed(body)` or in each `INSERT ... VALUES
+(..., embed('...'))` row ran one text at a time (products split over the
+2 cores: ~2.5x slower per text than whole-text batches). EmbedBatch
+(constraint.c) gathers the texts of the embed() calls of any expression
+over the rows (grouped by model, up to 4), then one embed_prefetch per
+model; the calls evaluated afterwards copy the vectors. INSERT VALUES now
+binds every row before running any (as SQLite: a later row's unknown
+function is reported before an earlier row's integer overflow).
+Results (200 texts of 100 words, 2 alternations): UPDATE SET v =
+embed(body) 0.88 -> 0.45 s; INSERT VALUES (body, embed(body)) x 100 per
+statement 0.95 -> 0.53 s; generated column path (embed_docs shape)
+unchanged 0.53-0.57 s. Vectors identical to embed() of one text
+(unittests/sql/embed_batch_dml.sql). Not done: INSERT ... SELECT and
+SELECT lists (rows stream; they would need a batching sink).

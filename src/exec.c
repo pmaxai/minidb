@@ -405,6 +405,25 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, NULL, err); /* no columns in scope; subqueries allowed */
     ctx.arena = b->a;
+    /* every row bound before any runs (as SQLite: a later row's unknown
+     * function or column is reported before an earlier row's overflow),
+     * then the embed() texts of all rows computed together */
+    int nexpr = 0;
+    for (int r = 0; r < ins->nrows; r++) {
+        if (ins->lits && ins->lits[r]) continue;
+        for (int i = 0; i < b->ntarget; i++) {
+            if (!bind_expr(ins->rows[r][i], NULL, err)) return false;
+        }
+        nexpr++;
+    }
+    if (nexpr >= 2) {
+        EmbedBatch eb = {0};
+        for (int r = 0; r < ins->nrows; r++) {
+            if (ins->lits && ins->lits[r]) continue;
+            for (int i = 0; i < b->ntarget; i++) embed_batch_add(&eb, &ctx, ins->rows[r][i]);
+        }
+        embed_batch_run(&eb);
+    }
     for (int r = 0; r < ins->nrows; r++) {
         Value *vals = arena_alloc(b->a, sizeof(Value) * (size_t)(b->t->ncols + 1));
         if (ins->lits && ins->lits[r]) { /* plain literals (parse_insert) */
@@ -417,7 +436,7 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
         for (int i = 0; i < b->ntarget; i++) {
             Expr *e = ins->rows[r][i];
             Value v;
-            if (!bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &v)) return false;
+            if (!eval_expr(&ctx, e, &v)) return false;
             if (!convert_target(b, i, v, vals, err, e->off)) return false;
         }
         vec_push(&b->rows, vals);
@@ -652,6 +671,18 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     bool *sel = arena_alloc(a, t->rows.len + 1);
     size_t n;
     if (!match_rows(&ctx, &sl, u->where, sel, &n) || !check_unrun(&ctx, u->where)) return false;
+    /* embed() texts of the SET expressions computed together first */
+    if (n >= 2) {
+        EmbedBatch eb = {0};
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (!sel[r]) continue;
+            ctx.row = t->rows.items[r]->vals;
+            ctx.rowid = t->rows.items[r]->rowid;
+            for (int i = 0; i < u->n; i++) embed_batch_add(&eb, &ctx, u->exprs[i]);
+        }
+        ctx.row = NULL;
+        embed_batch_run(&eb);
+    }
     /* New values for every matching row first (all read the old rows),
      * then new row blocks, then swap: a failure changes nothing. */
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));

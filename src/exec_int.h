@@ -139,6 +139,22 @@ bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *
  * all cores). rowids may be NULL (then the INTEGER PRIMARY KEY or 0). Any
  * problem just skips the prefetch; cons_generated reports errors. */
 void cons_embed_prefetch(Cons *cs, int col, Value *const *rows, const int64_t *rowids, size_t n);
+/* embed() texts gathered over the rows of a statement, then computed
+ * together (embed_prefetch: whole texts on all cores, ~2.5x the speed of
+ * one text at a time), so that the embed() calls evaluated afterwards
+ * copy them. embed_batch_add evaluates the texts of the embed() calls in
+ * e (up to 4, with a constant model) in ctx's current row; problems skip
+ * a text (the call reports them when it runs). The texts live in
+ * ctx->arena; embed_batch_run frees the lists. */
+enum { EMBED_BATCH_MODELS = 4 };
+typedef struct EmbedBatch {
+    int n;
+    struct LoadedModel *m[EMBED_BATCH_MODELS];
+    VEC(const char *) texts[EMBED_BATCH_MODELS];
+    VEC(size_t) lens[EMBED_BATCH_MODELS];
+} EmbedBatch;
+void embed_batch_add(EmbedBatch *b, EvalCtx *ctx, const Expr *e);
+void embed_batch_run(EmbedBatch *b);
 /* Does generated column col read any column marked in changed[]? */
 bool cons_gen_reads(const Cons *cs, int col, const bool *changed);
 /* A generated column calling embed(): writes the default model's name
