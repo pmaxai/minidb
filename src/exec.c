@@ -4,6 +4,7 @@
 #include "embed.h"
 #include "astwalk.h"
 #include "exec_int.h"
+#include "func_more.h"
 #include "fts_index.h"
 #include "parser.h"
 #include "reader.h"
@@ -966,6 +967,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
                        Output *out) {
     DbError err = {0};
+    datetime_statement_start();
     bool commit_failed = false;
     Stmt *st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;

@@ -559,21 +559,21 @@ static bool fn_embed(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
 }
 
 static const FuncDef functions[] = {
-    {"vector", 1, 1, fn_vector},     {"vec_dims", 1, 1, fn_vec_dims},
-    {"vec_to_json", 1, 1, fn_vec_to_json},
-    {"vec_distance_l2", 2, 2, fn_vec_distance_l2},
-    {"vec_distance_cosine", 2, 2, fn_vec_distance_cosine},
-    {"embed", 1, 3, fn_embed},
-    {"typeof", 1, 1, fn_typeof},     {"abs", 1, 1, fn_abs},
-    {"coalesce", 2, -1, fn_coalesce}, {"ifnull", 2, 2, fn_coalesce},
-    {"nullif", 2, 2, fn_nullif},     {"iif", 2, 3, fn_iif},
-    {"length", 1, 1, fn_length},     {"lower", 1, 1, fn_lower},
-    {"upper", 1, 1, fn_upper},       {"substr", 2, 3, fn_substr},
-    {"substring", 2, 3, fn_substr},  {"trim", 1, 2, fn_trim},
-    {"ltrim", 1, 2, fn_ltrim},       {"rtrim", 1, 2, fn_rtrim},
-    {"replace", 3, 3, fn_replace},   {"instr", 2, 2, fn_instr},
-    {"round", 1, 2, fn_round},       {"hex", 1, 1, fn_hex}, {"quote", 1, 1, fn_quote},
-    {"min", 2, -1, fn_min},          {"max", 2, -1, fn_max},
+    {"vector", 1, 1, fn_vector, false},     {"vec_dims", 1, 1, fn_vec_dims, false},
+    {"vec_to_json", 1, 1, fn_vec_to_json, false},
+    {"vec_distance_l2", 2, 2, fn_vec_distance_l2, false},
+    {"vec_distance_cosine", 2, 2, fn_vec_distance_cosine, false},
+    {"embed", 1, 3, fn_embed, false},
+    {"typeof", 1, 1, fn_typeof, false},     {"abs", 1, 1, fn_abs, false},
+    {"coalesce", 2, -1, fn_coalesce, false}, {"ifnull", 2, 2, fn_coalesce, false},
+    {"nullif", 2, 2, fn_nullif, false},     {"iif", 2, 3, fn_iif, false},
+    {"length", 1, 1, fn_length, false},     {"lower", 1, 1, fn_lower, false},
+    {"upper", 1, 1, fn_upper, false},       {"substr", 2, 3, fn_substr, false},
+    {"substring", 2, 3, fn_substr, false},  {"trim", 1, 2, fn_trim, false},
+    {"ltrim", 1, 2, fn_ltrim, false},       {"rtrim", 1, 2, fn_rtrim, false},
+    {"replace", 3, 3, fn_replace, false},   {"instr", 2, 2, fn_instr, false},
+    {"round", 1, 2, fn_round, false},       {"hex", 1, 1, fn_hex, false}, {"quote", 1, 1, fn_quote, false},
+    {"min", 2, -1, fn_min, false},          {"max", 2, -1, fn_max, false},
 };
 
 const FuncDef *find_function(const char *name) {
@@ -585,6 +585,10 @@ const FuncDef *find_function(const char *name) {
     for (size_t i = 0; i < n_more_functions; i++) {
         const char *fname = more_functions[i].name;
         if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &more_functions[i];
+    }
+    for (size_t i = 0; i < n_date_functions; i++) {
+        const char *fname = date_functions[i].name;
+        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &date_functions[i];
     }
     return NULL;
 }
@@ -607,6 +611,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         name_hint_init(&h, e->name);
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
         for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
+        for (size_t i = 0; i < n_date_functions; i++) name_hint_add(&h, date_functions[i].name);
         static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"};
         for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
         if (h.best) db_error_hint(err, "did you mean %s()?", h.best);

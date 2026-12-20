@@ -413,7 +413,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     case EX_UNARY:
     case EX_CAST: e->konst = e->a && e->a->konst; break;
     case EX_BINARY: e->konst = e->a && e->a->konst && e->b && e->b->konst; break;
-    case EX_FUNC: e->konst = scalar_func && konst && !e->star_arg; break;
+    case EX_FUNC: e->konst = scalar_func && konst && !e->star_arg && !(e->fdef && e->fdef->nondet); break;
     default: e->konst = false; break;
     }
     if (e->kind == EX_FUNC && e->konst && !e->cache) e->cache = &e->cache_store;

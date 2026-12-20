@@ -14,6 +14,7 @@ typedef struct FuncDef {
     int min_args;
     int max_args;   /* -1: any number */
     ScalarFn fn;
+    bool nondet;    /* a new value per call (random): never cached as a constant */
 } FuncDef;
 
 const FuncDef *find_function(const char *name);

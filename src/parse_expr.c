@@ -672,6 +672,13 @@ static Expr *parse_primary(Parser *p) {
             advance(p);
             return e;
         }
+        if (tok_is_kw(&t, "CURRENT_DATE") || tok_is_kw(&t, "CURRENT_TIME") || tok_is_kw(&t, "CURRENT_TIMESTAMP")) {
+            e = new_expr(p, EX_FUNC, t.off); /* date(), time(), datetime(): now */
+            e->name = t.n == 12 && (t.p[8] | 0x20) == 'd' ? "date" : t.n == 12 ? "time" : "datetime";
+            advance(p);
+            e->end = p->prev.off + p->prev.n;
+            return e;
+        }
         if (tok_is_kw(&t, "CASE")) return parse_case(p);
         if (tok_is_kw(&t, "CAST")) return parse_cast(p);
         if (is_reserved_word(&t)) break; /* "expected an expression, found 'AND'" */
