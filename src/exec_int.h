@@ -41,6 +41,7 @@ struct Db {
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
     HashMap snap_vindexes; /* name → copy of each VecIndex */
     VEC(struct Savepoint *) savepoints;
+    struct RetRows *ret; /* RETURNING: the statement's changed rows are kept here */
     /* the file (store.c); pager NULL for an in-memory database */
     struct Pager *pager;
     uint32_t cat_root;            /* committed catalog tree of the current branch */
@@ -449,6 +450,27 @@ struct Dec;
 /* The vector index definitions in the catalog record (store.c). */
 void vindex_encode(Db *db, StrBuf *sb);
 bool vindex_decode(Db *db, struct Dec *d, Arena *a);
+
+/* ---- upsert.c: RETURNING and ON CONFLICT ---- */
+typedef struct RetRows {
+    VEC(Row *) rows; /* the rows inserted, updated (new) or deleted, with a ref each */
+} RetRows;
+/* A changed row for RETURNING (if the statement has one). */
+void ret_add(Db *db, Row *r);
+void ret_free(RetRows *rr);
+/* The RETURNING rows (st->ret over rr) as the statement's result. */
+bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err);
+/* The row of t that a new row (all columns; its rowid if known) conflicts
+ * with under ON CONFLICT clause u (*hit NULL if none). */
+bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, bool rowid_known, int64_t rowid,
+                 Row **hit, DbError *err);
+/* DO UPDATE: the SET values for row old (excluded = proposed) into out[u->n];
+ * *apply false when the clause's WHERE rejects it. */
+bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+                   Value *out, bool *apply, DbError *err);
+/* An internal savepoint around one statement (upserts): undone on failure. */
+void txn_stmt_begin(Db *db);
+void txn_stmt_end(Db *db, bool ok);
 
 /* ---- pragma.c ---- */
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);

@@ -463,6 +463,35 @@ static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl
 
 /* DEFAULT values for the columns the INSERT leaves out, then the
  * constraint checks; stores the rows only if all pass. */
+/* Defaults and generated columns of every row of b. */
+static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
+    Cons *cs = csp;
+    Table *t = b->t;
+    for (int i = 0; i < b->ntarget; i++) cs->rowid_given |= b->target[i] == t->ncols;
+    bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
+    for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) {
+        if (given[c] || !cs->defaults[c]) continue;
+        for (size_t r = 0; r < b->rows.len; r++) {
+            Value v;
+            if (!cons_default(cs, c, &v)) return false;
+            if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
+        }
+    }
+    for (int c = 0; c < t->ncols; c++) {
+        if (!cs->gens[c]) continue;
+        if (b->rows.len && !cons_model_ok(t, c, b->off, err)) return false;
+        cons_embed_prefetch(cs, c, b->rows.items, NULL, b->rows.len);
+        for (size_t r = 0; r < b->rows.len; r++) {
+            Value v, *row = b->rows.items[r];
+            int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
+            if (!cons_generated(cs, c, row, rowid, &v)) return false;
+            if (!convert_for_column(b->a, &t->cols[c], v, &row[c], err, b->off)) return false;
+        }
+    }
+    return true;
+}
+
 static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Table *t = b->t;
     SourceList sl;
@@ -470,28 +499,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Cons cs;
     if (!single_source(db, t->name, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
-    for (int i = 0; i < b->ntarget; i++) cs.rowid_given |= b->target[i] == t->ncols;
-    bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
-    for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
-    for (int c = 0; c < t->ncols; c++) {
-        if (given[c] || !cs.defaults[c]) continue;
-        for (size_t r = 0; r < b->rows.len; r++) {
-            Value v;
-            if (!cons_default(&cs, c, &v)) return false;
-            if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
-        }
-    }
-    for (int c = 0; c < t->ncols; c++) {
-        if (!cs.gens[c]) continue;
-        if (b->rows.len && !cons_model_ok(t, c, b->off, err)) return false;
-        cons_embed_prefetch(&cs, c, b->rows.items, NULL, b->rows.len);
-        for (size_t r = 0; r < b->rows.len; r++) {
-            Value v, *row = b->rows.items[r];
-            int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
-            if (!cons_generated(&cs, c, row, rowid, &v)) return false;
-            if (!convert_for_column(b->a, &t->cols[c], v, &row[c], err, b->off)) return false;
-        }
-    }
+    if (!insert_fill(b, &cs, err)) return false;
     size_t n = b->rows.len;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
@@ -524,12 +532,115 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     for (size_t r = 0; r < n; r++) {
         if (skip[r]) continue;
         table_insert_rowid(t, b->rows.items[r], rowids[r]);
+        ret_add(db, t->rows.items[t->rows.len - 1]);
         if (b->ins->conflict != OC_REPLACE) changes++;
     }
     /* keyword index: new rows are indexed now, not at the next query */
     if (t->fts) fts_index_get(t, &db->stmt_arena);
     out_changes(out, changes);
     return true;
+}
+
+static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
+
+/* INSERT … ON CONFLICT: row by row, each sees the rows before it: a row
+ * that conflicts (on a clause's target, tried in order) is skipped (DO
+ * NOTHING) or turns into an UPDATE of the row it meets (DO UPDATE, with
+ * excluded.*); the others are inserted. All or nothing (a savepoint). */
+static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
+    const Insert *ins = b->ins;
+    Arena *a = b->a;
+    const char *tname = b->t->name;
+    txn_stmt_begin(db);
+    long long changes = 0;
+    bool ok = true;
+    for (size_t r = 0; r < b->rows.len && ok; r++) {
+        Table *t = table_for_write(db, catalog_find(&db->catalog, tname));
+        /* the row as it would be stored (defaults, generated columns) */
+        InsertBuf one = *b;
+        one.t = t;
+        memset(&one.rows, 0, sizeof one.rows);
+        Value *raw = b->rows.items[r];
+        Value *full = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(full, raw, sizeof(Value) * (size_t)(t->ncols + 1));
+        vec_push(&one.rows, full);
+        SourceList sl;
+        Source src;
+        Cons cs;
+        ok = single_source(db, tname, b->off, &sl, &src, err) && cons_prepare(db, t, &sl, &cs, err) &&
+             insert_fill(&one, &cs, err);
+        bool rowid_known = false;
+        int64_t rowid = 0;
+        for (int i = 0; ok && i < b->ntarget; i++) {
+            int c = b->target[i];
+            Value v = c == t->ncols ? raw[t->ncols] : full[c];
+            if ((c == t->ncols || c == t->ipk) && v.type == VT_INT) {
+                rowid_known = true;
+                rowid = v.u.i;
+            }
+        }
+        Row *hit = NULL;
+        const Upsert *u = NULL;
+        for (int k = 0; ok && k < ins->nups && !hit; k++) {
+            u = &ins->ups[k];
+            ok = upsert_find(db, t, u, full, rowid_known, rowid, &hit, err);
+        }
+        vec_free(&one.rows);
+        if (!ok) break;
+        if (!hit) { /* no conflict: an ordinary insert of the raw row */
+            InsertBuf ib = *b;
+            ib.t = t;
+            memset(&ib.rows, 0, sizeof ib.rows);
+            vec_push(&ib.rows, raw);
+            Output scratch;
+            out_init(&scratch, NULL, true);
+            ok = insert_store(db, &ib, &scratch, err);
+            changes += scratch.changes;
+            out_free(&scratch);
+            vec_free(&ib.rows);
+            continue;
+        }
+        if (!u->do_update) continue; /* DO NOTHING */
+        Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
+        bool apply;
+        ok = upsert_values(db, t, u, hit, full, rowid_known ? rowid : 0, nv, &apply, err);
+        if (!ok || !apply) continue;
+        /* UPDATE t SET cols = values WHERE rowid = the row's */
+        Update up = {0};
+        up.conflict = OC_ABORT;
+        up.table = tname;
+        up.table_off = b->off;
+        up.cols = u->cols;
+        up.col_offs = u->col_offs;
+        up.n = u->n;
+        up.exprs = arena_alloc(a, sizeof(Expr *) * (size_t)(u->n + 1));
+        for (int i = 0; i < u->n; i++) {
+            Expr *e = arena_alloc(a, sizeof(Expr));
+            e->kind = EX_LITERAL;
+            e->lit = nv[i];
+            e->off = u->exprs[i]->off;
+            up.exprs[i] = e;
+        }
+        Expr *rid = arena_alloc(a, sizeof(Expr)), *key = arena_alloc(a, sizeof(Expr)), *eq = arena_alloc(a, sizeof(Expr));
+        rid->kind = EX_COLUMN;
+        rid->name = "_rowid_";
+        rid->off = b->off;
+        key->kind = EX_LITERAL;
+        key->lit = v_int(hit->rowid);
+        eq->kind = EX_BINARY;
+        eq->op = OP_EQ;
+        eq->a = rid;
+        eq->b = key;
+        up.where = eq;
+        Output scratch;
+        out_init(&scratch, NULL, true);
+        ok = exec_update(db, &up, b->off, &scratch, err);
+        changes += scratch.changes;
+        out_free(&scratch);
+    }
+    txn_stmt_end(db, ok);
+    if (ok) out_changes(out, changes);
+    return ok;
 }
 
 /* A bulk load (16384+ rows, or an eighth of a table that big) also
@@ -590,9 +701,9 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     }
     if (ok) {
         b.off = st->off;
-        ok = insert_store(db, &b, out, err);
+        ok = ins->nups ? insert_upsert(db, &b, out, err) : insert_store(db, &b, out, err);
     }
-    if (ok) bulk_code(t, b.rows.len);
+    if (ok && !ins->nups) bulk_code(t, b.rows.len);
     vec_free(&b.rows);
     return ok;
 }
@@ -659,6 +770,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (del[r]) {
+            ret_add(db, row);
             row_unref(row);
             continue;
         }
@@ -855,6 +967,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     }
     t->rows.len = o;
     table_touch(t);
+    for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
     if (rowid_set || deleted) table_reset_last_rowid(t);
@@ -962,6 +1075,32 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     arena_reset(&db->stmt_arena);
 }
 
+/* INSERT, UPDATE, DELETE; with RETURNING, the changed rows are kept and
+ * returned as rows instead of the count. */
+static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
+    RetRows rr = {0};
+    Output scratch;
+    Output *o = out;
+    if (st->nret) {
+        db->ret = &rr;
+        out_init(&scratch, NULL, true);
+        o = &scratch;
+    }
+    bool ok = st->kind == ST_INSERT   ? exec_insert(db, st, o, err)
+              : st->kind == ST_UPDATE ? exec_update(db, st->update, st->off, o, err)
+                                      : exec_delete(db, st->del, o, err);
+    if (st->nret) {
+        db->ret = NULL;
+        out_free(&scratch);
+        const char *table = st->kind == ST_INSERT   ? st->insert->table
+                            : st->kind == ST_UPDATE ? st->update->table
+                                                    : st->del->table;
+        if (ok) ok = returning_emit(db, st, table, &rr, out, err);
+        ret_free(&rr);
+    }
+    return ok;
+}
+
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     db_execute_params(db, text, len, line, col, NULL, out);
 }
@@ -989,9 +1128,9 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
-        case ST_INSERT: ok = exec_insert(db, st, out, &err); break;
-        case ST_UPDATE: ok = exec_update(db, st->update, st->off, out, &err); break;
-        case ST_DELETE: ok = exec_delete(db, st->del, out, &err); break;
+        case ST_INSERT:
+        case ST_UPDATE:
+        case ST_DELETE: ok = exec_dml(db, st, out, &err); break;
         case ST_BEGIN:
         case ST_COMMIT:
         case ST_ROLLBACK: ok = exec_txn(db, st->kind, st->off, out, &err); break;

@@ -1,0 +1,191 @@
+/* RETURNING and the ON CONFLICT parts of INSERT (SPEC stage 13; see
+ * exec_int.h): finding the row a new row conflicts with, the DO UPDATE
+ * values (with excluded.*), and the RETURNING rows. The INSERT loop that
+ * uses them is exec.c's insert_upsert. */
+#include "exec_int.h"
+
+#include <string.h>
+
+void ret_add(Db *db, Row *r) {
+    if (!db->ret || !r) return;
+    r->refs++;
+    vec_push(&db->ret->rows, r);
+}
+
+void ret_free(RetRows *rr) {
+    for (size_t i = 0; i < rr->rows.len; i++) row_unref(rr->rows.items[i]);
+    vec_free(&rr->rows);
+}
+
+static Expr *column_expr(Arena *a, const char *name, uint32_t off) {
+    Expr *e = arena_alloc(a, sizeof(Expr));
+    e->kind = EX_COLUMN;
+    e->name = name;
+    e->off = off;
+    return e;
+}
+
+bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    Table *t = catalog_find(&db->catalog, table);
+    if (!t) return db_error(err, "internal_error", ERR_AT_STATEMENT, "RETURNING: the table is gone");
+    Source src = {0};
+    src.t = t;
+    src.name = t->name;
+    SourceList sl = {&src, 1, t->ncols + 1};
+    VEC(Expr *) exprs = {0};
+    VEC(const char *) names = {0};
+    bool ok = true;
+    for (int i = 0; i < st->nret && ok; i++) {
+        ResultCol *rc = &st->ret[i];
+        if (rc->e->kind == EX_STAR) {
+            for (int c = 0; c < t->ncols; c++) {
+                Expr *e = column_expr(a, t->cols[c].name, rc->e->off);
+                ok = bind_expr(e, &sl, err);
+                vec_push(&exprs, e);
+                vec_push(&names, t->cols[c].name);
+            }
+            continue;
+        }
+        ok = bind_expr(rc->e, &sl, err);
+        if (ok && agg_find(rc->e)) {
+            ok = db_error(err, "misuse_of_aggregate", rc->e->off, "aggregate functions are not allowed in RETURNING");
+            db_error_hint(err, "RETURNING lists values of each changed row; aggregate them with a SELECT instead");
+        }
+        vec_push(&exprs, rc->e);
+        vec_push(&names, rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : rc->text);
+    }
+    if (ok) {
+        EvalCtx ctx;
+        eval_ctx_for(&ctx, db, &sl, err);
+        Value *vals = arena_alloc(a, sizeof(Value) * (exprs.len + 1));
+        out_begin_rows(out, (int)exprs.len, names.items);
+        for (size_t r = 0; r < rr->rows.len && ok; r++) {
+            const Row *row = rr->rows.items[r];
+            ctx.row = row->vals;
+            ctx.rowid = row->rowid;
+            for (size_t i = 0; i < exprs.len && ok; i++) ok = eval_expr(&ctx, exprs.items[i], &vals[i]);
+            if (ok) out_row(out, vals);
+        }
+        if (ok) out_end_rows(out);
+    }
+    vec_free(&exprs);
+    vec_free(&names);
+    return ok;
+}
+
+/* The column indexes of an ON CONFLICT target, checked against the
+ * table's PRIMARY KEY / UNIQUE keys as SQLite does. */
+static bool target_cols(const Table *t, const Upsert *u, int *cols, DbError *err) {
+    for (int i = 0; i < u->ntarget; i++) {
+        cols[i] = table_find_column(t, u->target[i]);
+        if (cols[i] < 0 && is_rowid_name(u->target[i])) cols[i] = t->ipk;
+        if (cols[i] < 0) {
+            db_error(err, "no_such_column", u->target_offs[i], "no such column: %s", u->target[i]);
+            column_list_hint(err, t, u->target[i]);
+            return false;
+        }
+    }
+    if (u->ntarget == 1 && cols[0] == t->ipk) return true;
+    for (size_t k = 0; k < t->keys.len; k++) {
+        const TableKey *key = &t->keys.items[k];
+        if (key->n != u->ntarget) continue;
+        bool same = true;
+        for (int i = 0; i < key->n && same; i++) {
+            bool in = false;
+            for (int j = 0; j < u->ntarget; j++) in = in || key->cols[i] == cols[j];
+            same = in;
+        }
+        if (same) return true;
+    }
+    db_error(err, "syntax_error", u->off, "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
+    db_error_hint(err, "name the columns of a PRIMARY KEY or UNIQUE constraint of %s", t->name);
+    return false;
+}
+
+/* The existing row whose cols hold the same values as row (NULLs never
+ * match); NULL if none. */
+static Row *same_key(const Table *t, const int *cols, int n, const Value *row, const Row *except) {
+    for (int i = 0; i < n; i++) {
+        if (row[cols[i]].type == VT_NULL) return NULL;
+    }
+    for (size_t r = 0; r < t->rows.len; r++) {
+        Row *e = t->rows.items[r];
+        if (e == except) continue;
+        bool eq = true;
+        for (int i = 0; i < n && eq; i++) eq = value_compare(e->vals[cols[i]], row[cols[i]]) == 0;
+        if (eq) return e;
+    }
+    return NULL;
+}
+
+static Row *same_rowid(const Table *t, int64_t rowid) {
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (t->rows.items[r]->rowid == rowid) return t->rows.items[r];
+    }
+    return NULL;
+}
+
+bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid_known, int64_t rowid, Row **hit,
+                 DbError *err) {
+    (void)db;
+    *hit = NULL;
+    int cols[64];
+    if (u->ntarget > 64) return db_error(err, "too_complex", u->off, "too many ON CONFLICT columns (at most 64)");
+    if (u->ntarget) {
+        if (!target_cols(t, u, cols, err)) return false;
+        if (u->ntarget == 1 && cols[0] == t->ipk && t->ipk >= 0) {
+            if (rowid_known) *hit = same_rowid(t, rowid);
+            return true;
+        }
+        *hit = same_key(t, cols, u->ntarget, row, NULL);
+        return true;
+    }
+    /* no target: the rowid, then every uniqueness constraint */
+    if (rowid_known && (*hit = same_rowid(t, rowid))) return true;
+    for (size_t k = 0; k < t->keys.len && !*hit; k++) {
+        const TableKey *key = &t->keys.items[k];
+        *hit = same_key(t, key->cols, key->n, row, NULL);
+    }
+    return true;
+}
+
+bool upsert_values(Db *db, Table *t, const Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+                   Value *out, bool *apply, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    Source src[2];
+    memset(src, 0, sizeof src);
+    src[0].t = t;
+    src[0].name = t->name;
+    src[1].t = t;
+    src[1].name = "excluded";
+    src[1].base = t->ncols + 1;
+    src[1].hidden = arena_alloc(a, (size_t)t->ncols + 1); /* excluded.col only by its qualified name */
+    memset(src[1].hidden, 1, (size_t)t->ncols);
+    SourceList sl = {src, 2, 2 * (t->ncols + 1)};
+    for (int i = 0; i < u->n; i++) {
+        if (!bind_expr(u->exprs[i], &sl, err)) return false;
+    }
+    if (!bind_expr(u->where, &sl, err)) return false;
+    Value *wide = arena_alloc(a, sizeof(Value) * (size_t)(sl.width + 1));
+    memcpy(wide, old->vals, sizeof(Value) * (size_t)t->ncols);
+    wide[t->ncols] = v_int(old->rowid);
+    memcpy(wide + t->ncols + 1, proposed, sizeof(Value) * (size_t)t->ncols);
+    wide[2 * t->ncols + 1] = v_int(prowid);
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    ctx.row = wide;
+    ctx.rowid = old->rowid;
+    *apply = true;
+    if (u->where) {
+        Value w;
+        if (!eval_expr(&ctx, u->where, &w)) return false;
+        *apply = value_truth(w) == 1;
+        if (!*apply) return true;
+    }
+    for (int i = 0; i < u->n; i++) {
+        if (!eval_expr(&ctx, u->exprs[i], &out[i])) return false;
+        out[i] = value_copy(a, out[i]);
+    }
+    return true;
+}

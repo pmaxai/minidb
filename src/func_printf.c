@@ -560,6 +560,10 @@ bool fn_printf(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out
     }
     Value f = value_to_text(ctx->arena, argv[0]);
     const char *nul = memchr(f.u.s, 0, f.n); /* (a C string to SQLite) */
+    if (f.n == 0 || nul == f.u.s) { /* an empty format: SQLite answers NULL */
+        *out = v_null();
+        return true;
+    }
     PfArgs args = {argc - 1, 0, argv + 1, ctx->arena};
     StrBuf sb;
     sb_init(&sb);

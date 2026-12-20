@@ -257,3 +257,31 @@ bool exec_savepoint(Db *db, const Stmt *st, Output *out, DbError *err) {
     out_changes(out, 0);
     return true;
 }
+
+static const char STMT_SP[] = "minidb_statement";
+
+void txn_stmt_begin(Db *db) {
+    Stmt st = {0};
+    st.kind = ST_SAVEPOINT;
+    st.sp_name = STMT_SP;
+    Output scratch;
+    out_init(&scratch, NULL, true);
+    DbError err = {0};
+    exec_savepoint(db, &st, &scratch, &err);
+    out_free(&scratch);
+}
+
+void txn_stmt_end(Db *db, bool ok) {
+    Stmt st = {0};
+    st.sp_name = STMT_SP;
+    Output scratch;
+    out_init(&scratch, NULL, true);
+    DbError err = {0};
+    if (!ok) {
+        st.kind = ST_ROLLBACK_TO;
+        exec_savepoint(db, &st, &scratch, &err);
+    }
+    st.kind = ST_RELEASE;
+    exec_savepoint(db, &st, &scratch, &err);
+    out_free(&scratch);
+}

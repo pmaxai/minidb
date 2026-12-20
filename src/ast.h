@@ -326,8 +326,25 @@ typedef struct DropTable {
  * open transaction (rolled back); IGNORE skips, REPLACE deletes. */
 typedef enum { OC_ABORT = 0, OC_IGNORE, OC_REPLACE, OC_FAIL, OC_ROLLBACK } OnConflict;
 
+/* INSERT … ON CONFLICT [(target) [WHERE …]] DO NOTHING | DO UPDATE SET
+ * cols = exprs [WHERE where] (lang_upsert.html). */
+typedef struct Upsert {
+    const char **target;   /* NULL = any uniqueness constraint */
+    uint32_t *target_offs;
+    int ntarget;
+    uint32_t off;
+    bool do_update;
+    const char **cols;
+    uint32_t *col_offs;
+    Expr **exprs;
+    int n;
+    Expr *where;
+} Upsert;
+
 typedef struct Insert {
     OnConflict conflict;
+    Upsert *ups;           /* ON CONFLICT clauses, tried in order */
+    int nups;
     const char *table;
     uint32_t table_off;
     const char **cols;     /* NULL = all columns in order */
@@ -462,6 +479,8 @@ typedef struct Stmt {
     BranchStmt *branch;
     PragmaStmt *pragma;
     int nparams;           /* parameters in the text (the largest index) */
+    ResultCol *ret;        /* RETURNING columns of INSERT/UPDATE/DELETE */
+    int nret;
     const char *sp_name;   /* ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO */
     uint32_t sp_off;
     Cte *ctes;             /* WITH … in front of INSERT/UPDATE/DELETE */

@@ -11,8 +11,8 @@
 #include <string.h>
 
 static bool is_reserved_after_expr(const Token *t) {
-    static const char *kws[] = {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT",
-                                "UNION", "EXCEPT", "INTERSECT", "OFFSET", "WINDOW", NULL};
+    static const char *kws[] = {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT",     "UNION",
+                                "EXCEPT", "INTERSECT", "OFFSET", "WINDOW", "RETURNING", NULL};
     for (int i = 0; kws[i]; i++) {
         if (tok_is_kw(t, kws[i])) return true;
     }
@@ -154,10 +154,19 @@ static bool parse_from(Parser *p, Select *s) {
 }
 
 /* One SELECT core: result columns through HAVING. */
+static bool parse_result_cols(Parser *p, ResultCol **out, int *nout);
+static Select *parse_core_rest(Parser *p, Select *s);
+
 static Select *parse_core(Parser *p) {
     Select *s = arena_alloc(p->a, sizeof(Select));
     if (accept_kw(p, "DISTINCT")) s->distinct = true;
     else accept_kw(p, "ALL");
+    if (!parse_result_cols(p, &s->cols, &s->ncols)) return NULL;
+    return parse_core_rest(p, s);
+}
+
+/* Result columns (SELECT's list, RETURNING): expr [AS alias] | * | t.* */
+static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
     VEC(ResultCol) cols = {0};
     for (;;) {
         ResultCol rc = {0};
@@ -207,12 +216,16 @@ static Select *parse_core(Parser *p) {
     }
     if (failed(p)) {
         vec_free(&cols);
-        return NULL;
+        return false;
     }
-    s->ncols = (int)cols.len;
-    s->cols = arena_alloc(p->a, sizeof(ResultCol) * (cols.len + 1));
-    memcpy(s->cols, cols.items, sizeof(ResultCol) * cols.len);
+    *nout = (int)cols.len;
+    *out = arena_alloc(p->a, sizeof(ResultCol) * (cols.len + 1));
+    memcpy(*out, cols.items, sizeof(ResultCol) * cols.len);
     vec_free(&cols);
+    return true;
+}
+
+static Select *parse_core_rest(Parser *p, Select *s) {
     if (accept_kw(p, "FROM") && !parse_from(p, s)) return NULL;
     if (accept_kw(p, "WHERE")) {
         s->where = parse_expr(p, 0);
@@ -666,6 +679,105 @@ static Insert *parse_insert(Parser *p, bool replace) {
     return ins;
 }
 
+/* ON CONFLICT [(cols) [WHERE …]] DO NOTHING | DO UPDATE SET … [WHERE …],
+ * one or more, after INSERT's rows. */
+static bool parse_upserts(Parser *p, Insert *ins) {
+    VEC(Upsert) ups = {0};
+    while (tok_is_kw(&p->tok, "ON")) {
+        Upsert u = {0};
+        u.off = p->tok.off;
+        advance(p);
+        if (!accept_kw(p, "CONFLICT")) {
+            syntax_error(p, "CONFLICT");
+            break;
+        }
+        if (accept_op(p, "(")) {
+            VEC(const char *) names = {0};
+            VEC(uint32_t) offs = {0};
+            for (;;) {
+                const char *n;
+                uint32_t off;
+                if (!parse_name(p, &n, &off, "a column name")) break;
+                vec_push(&names, n);
+                vec_push(&offs, off);
+                if (accept_kw(p, "COLLATE")) { /* (the column's own collation decides here) */
+                    const char *cn;
+                    uint32_t co;
+                    if (!parse_name(p, &cn, &co, "a collation name")) break;
+                }
+                if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+                if (!accept_op(p, ",")) break;
+            }
+            if (!failed(p)) expect_op(p, ")");
+            u.ntarget = (int)names.len;
+            u.target = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
+            u.target_offs = arena_alloc(p->a, sizeof(uint32_t) * (names.len + 1));
+            if (names.len) {
+                memcpy(u.target, names.items, sizeof(char *) * names.len);
+                memcpy(u.target_offs, offs.items, sizeof(uint32_t) * names.len);
+            }
+            vec_free(&names);
+            vec_free(&offs);
+            if (failed(p)) break;
+            if (accept_kw(p, "WHERE") && !parse_expr(p, 0)) break; /* (a partial index's WHERE) */
+        }
+        if (!accept_kw(p, "DO")) {
+            syntax_error(p, "DO");
+            break;
+        }
+        if (accept_kw(p, "NOTHING")) {
+            vec_push(&ups, u);
+            continue;
+        }
+        if (!accept_kw(p, "UPDATE")) {
+            syntax_error(p, "NOTHING or UPDATE");
+            break;
+        }
+        if (!accept_kw(p, "SET")) {
+            syntax_error(p, "SET");
+            break;
+        }
+        u.do_update = true;
+        VEC(const char *) cols = {0};
+        VEC(uint32_t) offs = {0};
+        VEC(Expr *) exprs = {0};
+        for (;;) {
+            const char *n;
+            uint32_t off;
+            if (!parse_name(p, &n, &off, "a column name")) break;
+            if (!expect_op(p, "=")) break;
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&cols, n);
+            vec_push(&offs, off);
+            vec_push(&exprs, e);
+            if (!accept_op(p, ",")) break;
+        }
+        u.n = (int)cols.len;
+        u.cols = arena_alloc(p->a, sizeof(char *) * (cols.len + 1));
+        u.col_offs = arena_alloc(p->a, sizeof(uint32_t) * (cols.len + 1));
+        u.exprs = arena_alloc(p->a, sizeof(Expr *) * (cols.len + 1));
+        if (cols.len) {
+            memcpy(u.cols, cols.items, sizeof(char *) * cols.len);
+            memcpy(u.col_offs, offs.items, sizeof(uint32_t) * cols.len);
+            memcpy(u.exprs, exprs.items, sizeof(Expr *) * cols.len);
+        }
+        vec_free(&cols);
+        vec_free(&offs);
+        vec_free(&exprs);
+        if (failed(p)) break;
+        if (accept_kw(p, "WHERE") && !(u.where = parse_expr(p, 0))) break;
+        vec_push(&ups, u);
+    }
+    if (!failed(p) && ups.len) {
+        ins->nups = (int)ups.len;
+        ins->ups = arena_alloc(p->a, sizeof(Upsert) * ups.len);
+        memcpy(ins->ups, ups.items, sizeof(Upsert) * ups.len);
+    }
+    vec_free(&ups);
+    return !failed(p);
+}
+
 Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err) {
     Parser p = {0};
     p.a = a;
@@ -867,7 +979,8 @@ static Stmt *parse_statement_p(Parser *p) {
         advance(p);
         st->kind = ST_INSERT;
         st->insert = parse_insert(p, replace);
-        if (!st->insert) return NULL;
+        if (!st->insert || !parse_upserts(p, st->insert)) return NULL;
+        if (accept_kw(p, "RETURNING") && !parse_result_cols(p, &st->ret, &st->nret)) return NULL;
     } else if (accept_kw(p, "PRAGMA")) {
         st->kind = ST_PRAGMA;
         st->pragma = parse_pragma(p);
@@ -876,10 +989,12 @@ static Stmt *parse_statement_p(Parser *p) {
         st->kind = ST_UPDATE;
         st->update = parse_update(p);
         if (!st->update) return NULL;
+        if (accept_kw(p, "RETURNING") && !parse_result_cols(p, &st->ret, &st->nret)) return NULL;
     } else if (accept_kw(p, "DELETE")) {
         st->kind = ST_DELETE;
         st->del = parse_delete(p);
         if (!st->del) return NULL;
+        if (accept_kw(p, "RETURNING") && !parse_result_cols(p, &st->ret, &st->nret)) return NULL;
     } else {
         syntax_error(p, "a statement such as SELECT");
         return NULL;
