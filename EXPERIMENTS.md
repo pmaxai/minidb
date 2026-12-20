@@ -69,6 +69,18 @@ Status is one of: default, kept, dropped, in progress.
   1.27 / 1.16 s before vs 1.18 / 1.27 / 1.30 s after (noise; the block is
   only 10% of the rows) -> undone. The real gain is in the ivf: probe
   lists and test the filter on column copies (the stage 11 exploration).
+- **Bulk load (speed step 2026-12-20 23:00 UTC, dropped)**: callgrind of
+  100 INSERTs x 1000 rows into a file: 4.4k instructions per row, flat
+  (parse 34%: parse_literal_row 450/row, parse_double 380/double via a
+  128-bit division; store_commit 32%: add_change/enc_value ~110 per value,
+  bt_apply 16%; row_new/xmalloc 9%); file mode 68 ms vs memory 30 ms.
+  Tried Clinger's fast path in parse_double (w <= 2^53, |e10| <= 22: one
+  exact multiply/divide; 20k random literals parse identically): 29.9 ->
+  ~29.5 ms (noise) -> undone. Bigger levers: one fdatasync per commit
+  instead of two (meta page with checksums of the commit's pages, verified
+  on open, falling back to the older meta) for single_inserts (~90 us per
+  commit, two syncs); encoding rows once (insert) instead of again in
+  add_change.
 - **Prepared statements without parsing (2026-12-20)**: copy the parsed
   AST per run (a deep copy of Select/Expr into the statement arena,
   parameters as literal slots) instead of parsing the text again; and
