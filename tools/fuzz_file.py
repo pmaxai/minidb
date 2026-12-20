@@ -5,12 +5,15 @@ Builds a small database (tables, a column index, an fts5 table, a
 vector index, a branch), then for N rounds damages a copy (flipped bits,
 zeroed / random / swapped 4 KB pages, a cut-off end, a damaged header)
 and runs a few queries and writes on it. A run counts as a problem when
-the program dies from a signal, reports a sanitizer error or hangs.
+the program dies from a signal, reports a sanitizer error, hangs, exits
+non-zero, or prints other than one JSON line per statement (a file it
+cannot open answers io_error to each).
 Problem files are kept as fuzz-crashes/file_<round>_<kind>.db.
 
 usage: tools/fuzz_file.py [--bin ./minidb-check] [--rounds 200] [--seed 1]
 """
 import argparse
+import json
 import os
 import random
 import shutil
@@ -40,6 +43,8 @@ SELECT count(*) FROM t;
 INSERT INTO t(a) VALUES ('new');
 SELECT * FROM minidb_branches;
 """
+
+NSTMTS = sum(1 for x in QUERIES.split(";") if x.strip())
 
 KINDS = ["flip", "flip_many", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
 
@@ -103,8 +108,17 @@ def main():
             try:
                 r = subprocess.run([binp, "--json", db], input=QUERIES, capture_output=True, text=True,
                                    timeout=60, errors="replace")
-                bad = r.returncode not in (0, 1) or "Sanitizer" in r.stderr or "runtime error" in r.stderr
+                bad = r.returncode != 0 or "Sanitizer" in r.stderr or "runtime error" in r.stderr
                 why = f"exit {r.returncode}: " + r.stderr[-400:].replace("\n", " | ")
+                lines = r.stdout.splitlines()
+                if not bad and len(lines) != NSTMTS:  # one JSON line per statement, also for a bad file
+                    bad, why = True, f"{len(lines)} output lines for {NSTMTS} statements"
+                for line in lines if not bad else []:
+                    try:
+                        json.loads(line)
+                    except ValueError:
+                        bad, why = True, "output is not JSON: " + line[:200]
+                        break
             except subprocess.TimeoutExpired:
                 bad, why = True, "timeout"
             if bad:

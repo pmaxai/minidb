@@ -19,6 +19,10 @@ void db_close(Db *db);
 /* Reads the database file's tables now (they are read lazily, before the
  * first statement that may use them). False with a message if corrupt. */
 bool db_load(Db *db, char *errbuf, size_t errlen);
+/* An in-memory Db whose statements all fail with io_error, message why
+ * (db_open's message, which names the file): the input is still read,
+ * one line per statement, exit code 0. */
+Db *db_open_failed(const char *why);
 /* --branch NAME: makes NAME the current branch; false with a message in
  * errbuf if there is no such branch. */
 bool db_use_branch(Db *db, const char *name, char *errbuf, size_t errlen);

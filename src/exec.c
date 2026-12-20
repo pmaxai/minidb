@@ -29,6 +29,14 @@ Db *db_open(const char *path, char *errbuf, size_t errlen) {
     return db;
 }
 
+Db *db_open_failed(const char *why) {
+    char none[1];
+    Db *db = db_open(NULL, none, sizeof none);
+    if (!db) return NULL;
+    db->open_error = xstrndup(why, strlen(why)); /* (names the file) */
+    return db;
+}
+
 void plan_note(Db *db, const char *fmt, ...) {
     if (!db || !db->plan) return;
     char buf[512];
@@ -180,6 +188,7 @@ void db_close(Db *db) {
     branch_free_all(db);
     arena_free(&db->stmt_arena);
     free(db->path);
+    free(db->open_error);
     free(db);
     embed_shutdown();
 }
@@ -684,6 +693,11 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     if (st && db->load_pending && !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
         char msg[256] = "";
         if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
+    }
+    if (st && db->open_error) {
+        db_error(&err, "io_error", st->off, "%s", db->open_error);
+        db_error_hint(&err, "the file must be a minidb database, or a new path to create one; nothing was changed");
+        st = NULL;
     }
     if (st && db->load_failed) {
         db_error(&err, "internal_error", st->off, "cannot read the database file: database file is corrupt");

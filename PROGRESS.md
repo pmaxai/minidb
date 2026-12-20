@@ -121,7 +121,7 @@ build session: hidden-test risks (stages 8-10).
 exploration session).
 - Deep checks: full checking run 2579/2579, sql_regress 72/72, fuzzer
   600 s twice (14774 and 12621 runs, 0 problems), tools/fuzz_file.py
-  (damaged files, 560 runs, 0), 20 extra kill-crash configs (240
+  (damaged files, 700 runs, 0), 20 extra kill-crash configs (240
   rounds), ~60 pathological inputs: found and fixed stack overflows
   (100000-term `+` chain, 50000-OR MATCH, 20000 nested subqueries, 3000
   CTE chain) and memory exhaustion (doubling texts, sorted 3-way joins).
