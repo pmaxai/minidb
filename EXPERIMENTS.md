@@ -68,7 +68,13 @@ Status is one of: default, kept, dropped, in progress.
   0.995, FFN 0.9965/0.9973 stay bf16). Q, K, O are 25% of the linear
   MACs; TDPBSSD is twice TDPBF16PS: ~7% of embed_docs. Also: the softmax
   and GELU now approximate to ~1e-4, so int8 V might fit as well.
-- **First embed(): f32 forward while the tiles pack** (2026-12-20: after
+- **First embed(): f32 forward while the tiles pack** — tried 2026-12-20
+  evening, not kept: a packer thread of its own and texts of <= 16
+  tokens in f32 until it is done: fresh-process first embed medians of
+  11 17.6/23.8/23.5 vs 17.1/22.0/20.2 ms before (3 threads on 2 cores:
+  the packer slows the f32 forward); pure bert_f32 is only ~3 ms faster
+  (15.8-16.5 vs 18.6-21.7 ms), and packing after the first query would
+  make the next queries (embed_query) wait or run in f32. (Before: after
   the tokenizer thread the first embed is tokenizer || pack ~10 ms + AMX
   forward 1 ms; packing is memory-bound (42 MB f32 read, 21 MB bf16
   written; 2 threads no faster than 1). The f32 path reads the mapped
