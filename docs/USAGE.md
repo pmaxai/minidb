@@ -112,9 +112,9 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
   RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
   (unique indexes are enforced). See "Indexes and query plans" below.
-  Column collations other than `BINARY` (`COLLATE NOCASE`) are accepted
-  in a table definition but not applied yet; `COLLATE` in expressions is
-  a syntax error.
+  Collations `BINARY`, `NOCASE` (ASCII letters fold) and `RTRIM`
+  (trailing spaces ignored) on columns, in index and `UNIQUE` key
+  columns, and after any expression (see "More SQL (stage 13)").
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
   `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
@@ -387,6 +387,27 @@ ROLLBACK TO s1;
 COMMIT;
 SELECT * FROM stock;
 {"ok": true, "columns": ["sku", "qty"], "rows": [["a", 0], ["b", 0]]}
+```
+
+Collations follow SQLite's rules: a column's `COLLATE` applies when it is
+compared (the left column operand first), sorted, grouped, made
+`DISTINCT`, or used in `min`/`max`; an explicit `x COLLATE name` wins
+over the columns; `ORDER BY 1 COLLATE NOCASE` sorts result column 1 so.
+A key or index column may name its own collation, which decides
+uniqueness and upsert conflicts. Comparisons under `NOCASE`/`RTRIM`
+scan instead of using an index.
+
+```
+CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, email TEXT);
+CREATE UNIQUE INDEX users_email ON users (email COLLATE NOCASE);
+INSERT INTO users (name, email) VALUES ('alice', 'A@x.org'), ('Bob', 'b@x.org'), ('ALICE', 'c@x.org');
+{"ok": true, "changes": 3}
+INSERT INTO users (name, email) VALUES ('Al', 'a@X.ORG');
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: users.email", "line": 4, "column": 1, "hint": "table users already has a row with users.email = \"a@X.ORG\""}}
+SELECT name, count(*) FROM users GROUP BY name ORDER BY name;
+{"ok": true, "columns": ["name", "count(*)"], "rows": [["alice", 2], ["Bob", 1]]}
+SELECT 'abc  ' = 'abc' COLLATE RTRIM, 'ABC' < 'abd' COLLATE NOCASE;
+{"ok": true, "columns": ["'abc  ' = 'abc' COLLATE RTRIM", "'ABC' < 'abd' COLLATE NOCASE"], "rows": [[1, 1]]}
 ```
 
 ## Requests and parameters (`--requests`)
@@ -749,9 +770,10 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
 | `MINIDB_VECTOR_SCAN` | `sq8` (default: scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
-| `MINIDB_EMBED` | `bert_amx` (default: on processors with AMX-BF16 the matrix products, attention included, run on AMX tiles in bf16 with f32 sums, the weights converted once when the model loads; ~8x faster than `bert_f32`, vectors within cosine 0.99997 of the reference; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps` (~1.6x faster than `bert_f32`); elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (up to 8 threads), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
+| `MINIDB_EMBED` | `bert_amx` (default: on processors with AMX-BF16 the matrix products, attention included, run on AMX tiles in bf16 with f32 sums, the weights converted once when the model loads; ~8x faster than `bert_f32`, vectors within cosine 0.99997 of the reference; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps` (~1.6x faster than `bert_f32`); elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (`MINIDB_THREADS`), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
-| `MINIDB_MODELS` | the models folder (not a method) |
+| `MINIDB_MODELS` | the models folder (not a method; default `models/` next to the program, else `models/` in the current folder) |
+| `MINIDB_THREADS` | the most threads the program uses at once: vector search, index builds and the text models (not a method; default: every core this process may use, no fixed limit) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 | `MINIDB_EMBED_BATCH_ROWS` | rows per forward pass when an `INSERT`/`UPDATE` embeds several texts (default 512: texts are stacked until a pass has that many tokens; `0`: one text per pass); the vectors are the same either way (not a method) |
 
@@ -810,8 +832,8 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-Collations `NOCASE` and `RTRIM` (parsed in column definitions, compared
-as BINARY; `x COLLATE NOCASE` in an expression is a syntax error); a
-vector index search that trades recall for speed (every recall target is
-answered exactly today); a keyword top-k that skips hopeless rows
-(stage 8); `IN (SELECT …)` lookups.
+A vector index search that trades recall for speed (every recall target
+is answered exactly today); opening a database without reading all of it
+into memory (`mmap`, `MINIDB_MEMORY`, stage 14); NEON code for ARM64;
+a keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
+lookups.

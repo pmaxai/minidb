@@ -76,11 +76,10 @@ Status is one of: default, kept, dropped, in progress.
   bt_apply 16%; row_new/xmalloc 9%); file mode 68 ms vs memory 30 ms.
   Tried Clinger's fast path in parse_double (w <= 2^53, |e10| <= 22: one
   exact multiply/divide; 20k random literals parse identically): 29.9 ->
-  ~29.5 ms (noise) -> undone. Bigger levers: one fdatasync per commit
-  instead of two (meta page with checksums of the commit's pages, verified
-  on open, falling back to the older meta) for single_inserts (~90 us per
-  commit, two syncs); encoding rows once (insert) instead of again in
-  add_change.
+  ~29.5 ms (noise) -> undone. Bigger levers: encoding rows once (insert)
+  instead of again in add_change; single_inserts (~90 us per commit)
+  already syncs once (the meta lists the commit's pages with checksums),
+  so what is left there is the commit's own work.
 - **Prepared statements without parsing (2026-12-20)**: copy the parsed
   AST per run (a deep copy of Select/Expr into the statement arena,
   parameters as literal slots) instead of parsing the text again; and

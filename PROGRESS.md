@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 22:35 UTC
+Updated: 2026-12-20 23:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: vector_index approximate search for stage 11 recall targets, EXPERIMENTS Ideas)
@@ -24,11 +24,18 @@ single_inserts 0.94 s | open_query 0.001 s | open_embed 0.014 s |
 pk_lookup_prepared 0.17 s (= text: harness-bound; 2026-12-20 21:10 UTC).
 
 ## Current task
-Build session until 00:05 UTC: stage 13 collations (NOCASE/RTRIM in
-columns, expressions, indexes, GROUP BY/DISTINCT/ORDER BY/min/max,
-UNIQUE), then stage 14 checks (tests/edge.py).
+Build session ends 00:05 UTC; then the explore session (stage 11:
+approximate vector search for the recall targets, Next 1).
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 22:10-23:00 UTC): stage 13 collations done
+  (NOCASE/RTRIM on columns, expressions, index and UNIQUE key columns;
+  SQLite's collation rules in bind; collated covering walks in SQLite's
+  index order; tools/collatediff.py 0 differ) -> stage13 1155/1155;
+  stage 14: ./build.sh portable and MINIDB_THREADS (threads.c, no 8-thread
+  cap) pass tests/edge.py; printf NULL when nothing appended. Speed
+  steps: no-WHERE vector top-k skips per-row branches (scans ~6.5%);
+  two tries not kept (4-bit seeded cut, Clinger fast path).
 - Build session (2026-12-20 20:46-22:10 UTC), the new stages 11-13
   (SPEC and public tests arrived 2026-12-20): PRAGMA vector_recall +
   EXPLAIN naming index/method/target; parameters (literals at parse)
@@ -61,32 +68,30 @@ UNIQUE), then stage 14 checks (tests/edge.py).
 1. Stage 11 speed (explore from 00:05 UTC): approximate vector search
    meeting the recall target (ivf with nprobe calibrated at build from
    sample queries, filters; 1M x 384 must be 10x faster than exact at
-   0.95, 3x at 0.99; build ≤ 1 min/M on 8 cores); run the vec1m group.
-2. Stage 13 COLLATE NOCASE/RTRIM (39 checks): comparisons, IN, BETWEEN,
-   ORDER/GROUP BY, DISTINCT, min/max, UNIQUE, indexes; guard the fast
-   paths (colindex narrowing, colcache text prefixes, aggscan) for
-   non-BINARY columns.
-3. Stage 14: ./build.sh portable (runtime dispatch AVX2/AVX-512/AMX),
-   NEON kernels as methods, MINIDB_THREADS (all cores, no cap of 8),
-   MINIDB_MEMORY, open a 4 GB file without reading it all (mmap'd
-   tables): run tests/edge.py.
-4. pk_lookup_prepared: keep the parsed statement (copy the AST per run
+   0.95, 3x at 0.99; build <= 1 min/M on 8 cores); run the vec1m group.
+2. Stage 14 memory: open a 4 GB file and answer a pk lookup in < 1 s
+   and < 100 MB (tables read on demand: B-tree pages via mmap instead of
+   loading every row at open), MINIDB_MEMORY for caches; NEON kernels;
+   macOS: qsort_r has another signature there (pager.c, select.c,
+   window.c), check build.sh with clang.
+3. pk_lookup_prepared: keep the parsed statement (copy the AST per run
    instead of parsing; Params as literal slots) and a JSON fast path for
-   {"run": …} lines: the SPEC wants 2x over text (now equal, both
-   harness-bound ~3.4 us/line); parser +288 instr/statement since this
-   run (Parser/Stmt larger, reserved-word table).
-5. Requests: a many inside an open transaction uses a savepoint named
+   {"run": ...} lines: the SPEC wants 2x over text (now equal, both
+   harness-bound ~3.4 us/line).
+4. Requests: a many inside an open transaction uses a savepoint named
    minidb_many (a user savepoint of that name would clash).
-6. SQL not done: TEMP tables, json_patch/json_pretty, jsonb, SQLite's
-   other pragmas (table_info…), row-value SET (a, b) = (…).
-7. Lookups: IN (SELECT …) index lookups; UPDATE … SET id = id + 1000
+5. SQL not done: TEMP tables, json_patch/json_pretty, jsonb, SQLite's
+   other pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
+   DESC-reversal quirk with a key collation differing from the column's.
+6. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
-8. single_inserts (~100 us per commit): a WAL or table roots in the meta
-   page = a storage exploration.
-9. Vector search: int8/4-bit copies and ivf lists rebuilt after
+7. Bulk load: rows encoded twice (insert, then add_change at commit);
+   parse_double fast paths gave nothing measurable (EXPERIMENTS).
+8. Vector search: int8/4-bit copies and ivf lists rebuilt after
    reopening (persist them? mmap them for stage 14).
-10. Upsert conflict search scans the table per row (use the unique
-   key's column index); views re-run their query per use.
+9. Upsert conflict search scans the table per row (use the unique
+   key's column index or the constraint key hash); views re-run their
+   query per use.
 
 ## Parked (tried 3 times)
 
@@ -99,26 +104,26 @@ UNIQUE), then stage 14 checks (tests/edge.py).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 19:10 UTC, reflection 28 (14 commits after reflection 27;
-build session).
-- Deep checks: full checking run 2579/2579, fuzzer 600 s (20204 runs, 0
-  problems), valgrind (memcheck) over stages 1-6: no errors; probes colagg (GROUP BY: 1-2 keys, text keys, numeric WHERE),
-  range, group_order, branch_file, crash_branch, txn, dml, semi,
-  filter_scan, point, strings, numbers, aggregates, difftest, funcdiff,
-  mutdiff: 0 differ except known scan-order cases.
-- Gains: aggregates from column copies now cover GROUP BY (1-2 integer
-  keys, text keys), numeric WHERE filters and index slices in index
-  order (group_by 0.27 -> 0.08 s, range 0.065 -> 0.035 s), VALUES rows
-  without tokens (load 0.70 -> 0.52 s). Waste: five measured tries not
-  kept (output batching, parse_double SWAR, f32 first embed, argmax
-  chunks, 3 Lloyd rounds), ~15 min each; the in-process A/B tools
-  decided them quickly.
-- Recurring: SQLite's choice of representative row / scan order in
-  edge cases (mixed int/real keys, covering scans of big tables).
-- Design: the column-copy layer (colcache: kinds + numbers or text
-  prefixes, ordered copies per index) is now the analytic engine; any
-  further analytic speed belongs there (two-key text, DISTINCT, ORDER
-  BY col LIMIT k from copies).
-- Next: 1. explore from 2026-12-21 00:05 UTC: residual 4-bit codes
-  (vector_scan); 2. keyword top-k pruning (block-max; NOT/prefix
-  queries are 3-5x the others) as a later exploration; 3. docs.
+2026-12-20 23:00 UTC, reflection 29 (29 commits after reflection 28:
+stages 11-14 build session).
+- Deep checks: full checking run 6161/6161, fuzzer 600 s (16541 runs, 0
+  problems), unit tests 11/11; mutdiff stages 1,2,4,5,6 and 13 0 differ
+  (except sqlite-only/minidb-only names); collatediff, jsondiff,
+  datediff, printfdiff 0 real differences; edge.py portable + threads ok.
+- Gains: the new stages 11-13 went from 0 to 100% of the public tests in
+  one session by rebuilding SQLite's behaviour per area with a
+  differential tool each (printf, date, json, collate): every tool found
+  bugs the public tests did not. Waste: two speed steps with nothing
+  measurable (the 2-core machine's noise is ~10%, so <5% gains need
+  callgrind or in-process A/B, not wall time).
+- Recurring: SQLite's plan-dependent choices (which row represents a
+  group, covering-index walk order) came back with collations; the
+  collated walk now sorts by the key's collation like SQLite's index.
+- Design: stage 14 memory (open 4 GB without reading it) conflicts with
+  "load every table at open": tables must become B-tree pages read on
+  demand (an mmap'd page cache with row decode on access), a storage
+  exploration of its own; stage 11 needs approximate ivf (next session).
+- Next: 1. explore session from 00:05 UTC: stage 11 approximate search
+  (ivf nprobe from the target, calibrated at build; filters); 2. then a
+  storage exploration for stage 14 memory; 3. prepared statements
+  without parsing.

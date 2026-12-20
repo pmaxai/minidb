@@ -23,6 +23,7 @@ perf/results.csv     benchmark history (bench.py --csv)
 |---|---|
 | `./build.sh` | `./minidb`: `-std=c17 -O2 -march=native -Wall -Wextra -Werror` |
 | `./build.sh check` | `./minidb-check`: `-O1 -g -fsanitize=address,undefined`; stops at the first memory error, reports leaks |
+| `./build.sh portable` | `./minidb` for `-march=x86-64-v2` (or `armv8-a`): SIMD code is in functions with `__attribute__((target(…)))` chosen at run time (`__builtin_cpu_supports`), so this build loses nothing measurable; no `#ifdef __AVX2__` in the sources |
 | `./build.sh unit` | builds and runs `unittests/test_*.c` against the engine (sanitizers on) |
 
 Warnings are errors in both builds; fix the cause, never silence it.
@@ -61,6 +62,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/printfdiff.py [--n N] [--seed S]` | random `printf`/`format` specs and math/char functions vs sqlite3 (diffs Python cannot decode as UTF-8 are not real) |
 | `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
 | `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
+| `tools/collatediff.py [--bin B] [--n N] [--seed S]` | NOCASE/RTRIM columns, explicit `COLLATE` in comparisons, IN, BETWEEN, GROUP BY, DISTINCT, ORDER BY (also `ORDER BY 1 COLLATE x`), min/max, count(DISTINCT), joins; odd seeds add indexes (a collated covering walk); UNIQUE/index key collations with upserts, vs sqlite3 |
 | `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (builds `tools/tok_driver.c` into `build/tok_driver`) |
 | `tools/embedref.py [MODEL]` | static-model `embed()` vs numpy |
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |

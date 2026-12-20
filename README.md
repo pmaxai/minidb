@@ -10,7 +10,7 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 `bm25`/`rank`, `highlight`) and hybrid search work, with a keyword
 (posting) index.
 
-## State (2026-12-20)
+## State (2026-12-20 23:00 UTC)
 
 | Stage | What | Public tests |
 |---|---|---|
@@ -26,8 +26,8 @@ database file, copy-on-write). Keyword search (FTS5 tables, `MATCH`,
 | 10 | branches | 469/469: `CREATE`/`USE`/`DROP BRANCH`, `minidb_branches`, `--branch` work in memory and in database files: a branch shares its source's pages (100 branches of a 50 MB file: +0 bytes), changes cost space in proportion to what changed, a dropped branch's pages are reused |
 | 11 | vector search at scale, recall targets | 426/426: `PRAGMA vector_recall` (and `MINIDB_VECTOR_RECALL`), `EXPLAIN QUERY PLAN` names the index, method and target; every target is answered exactly so far (an approximate search that trades recall for speed is the next exploration) |
 | 12 | parameters, `--requests`, prepared statements | 210/210: `?`, `?NNN`, `:name`/`@name`/`$name`; one JSON request per line (`sql`+`params`/`many`, `prepare`/`run`/`close`) |
-| 13 | SQL that applications need | 1116/1155: date/time functions, JSON functions and `json_each`/`json_tree`, `RETURNING`, upserts, views, savepoints, `printf`/`format`, math and string functions; collations `NOCASE`/`RTRIM` are not done yet (the 39 failing checks) |
-| 14 | edge machines | not started (portable build, NEON, mmap'd tables, `MINIDB_THREADS`) |
+| 13 | SQL that applications need | 1155/1155: date/time functions, JSON functions and `json_each`/`json_tree`, `RETURNING`, upserts, views, savepoints, `printf`/`format`, math and string functions, collations `NOCASE`/`RTRIM` (columns, expressions, index and `UNIQUE` key columns) |
+| 14 | edge machines | partly (`tests/edge.py`): `./build.sh portable` (x86-64-v2/ARMv8.0, AVX2/AVX-512/AMX picked at run time, benchmarks within noise of the fast build) and `MINIDB_THREADS` pass; not done: reading the file on demand (`mmap`, `MINIDB_MEMORY`), NEON kernels; ARM64 and old-CPU runs not checked here (no qemu) |
 
 The checking build (sanitizers) reports no errors on any test. Random
 broken SQL (`tools/fuzz.sh`), damaged database files
@@ -89,6 +89,7 @@ embedded on both cores at once.
 ```
 ./build.sh          # fast build: ./minidb
 ./build.sh check    # checking build with sanitizers: ./minidb-check
+./build.sh portable # ./minidb for every processor of this architecture
 ./build.sh unit     # unit tests in unittests/
 ```
 
