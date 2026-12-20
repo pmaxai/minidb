@@ -49,7 +49,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
 {"ok": true, "changes": 1}
-{"ok": false, "error": {"code": "datatype_mismatch", "message": "datatype mismatch", "line": 50, "column": 1, "hint": "the rowid of n must be an integer"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "datatype mismatch", "line": 50, "column": 1, "hint": "table n, the rowid takes integers only; value: 2.5"}}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: n.rowid", "line": 51, "column": 1, "hint": "table n already has a row with rowid 5; use another rowid, NULL for the next free one, or INSERT OR REPLACE"}}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: n.rowid", "line": 52, "column": 1, "hint": "table n already has a row with rowid 2; use another rowid, NULL for the next free one, or INSERT OR REPLACE"}}
 {"ok": true, "columns": ["rowid", "a"], "rows": [[2, 4], [5, 1], [6, 2], [7, 3]]}

@@ -19,7 +19,7 @@ void db_close(Db *db);
 /* Reads the database file's tables now (they are read lazily, before the
  * first statement that may use them). False with a message if corrupt. */
 bool db_load(Db *db, char *errbuf, size_t errlen);
-/* An in-memory Db whose statements all fail with io_error, message why
+/* An in-memory Db whose statements all fail with internal_error, message why
  * (db_open's message, which names the file): the input is still read,
  * one line per statement, exit code 0. */
 Db *db_open_failed(const char *why);

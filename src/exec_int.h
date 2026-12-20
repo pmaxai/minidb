@@ -50,7 +50,7 @@ struct Db {
     bool load_pending;
     bool load_failed;
     /* the file given could not be opened (db_open_failed): every
-     * statement answers io_error with this message; owned */
+     * statement answers internal_error with this message; owned */
     char *open_error;
     /* EXPLAIN QUERY PLAN: while set, access-path decisions are noted here
      * (strings in the statement arena; plan_note) */

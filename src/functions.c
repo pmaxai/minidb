@@ -454,7 +454,7 @@ static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *ou
         }
         return true;
     }
-    db_error(ctx->err, "invalid_vector", call->args[i]->off, "%s(): argument %d is not a vector",
+    db_error(ctx->err, "syntax_error", call->args[i]->off, "%s(): argument %d is not a vector",
              call->name, i + 1);
     db_error_hint(ctx->err, "use vector('[...]') or a VECTOR column");
     return false;

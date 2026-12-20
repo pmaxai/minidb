@@ -40,8 +40,6 @@ void db_error_default_hint(DbError *e) {
         {"table_exists", "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"},
         {"index_exists", "use CREATE INDEX IF NOT EXISTS, or DROP INDEX first"},
         {"no_such_index", "no index has this name; SELECT * FROM minidb_schema lists them"},
-        {"constraint_error", "the change would break the table's constraints or indexes"},
-        {"duplicate_column", "column names must be unique within a table"},
         {"misuse_of_aggregate", "aggregates are allowed in the SELECT list, HAVING and ORDER BY"},
         {"transaction_error", "BEGIN starts a transaction, COMMIT or ROLLBACK ends it"},
     };

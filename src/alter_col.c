@@ -93,7 +93,9 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
     if (col < 0) return false;
     int other = table_find_column(t, al->new_name);
     if (other >= 0 && other != col) {
-        return db_error(err, "duplicate_column", al->new_name_off, "duplicate column name: %s", al->new_name);
+        db_error(err, "syntax_error", al->new_name_off, "duplicate column name: %s", al->new_name);
+        db_error_hint(err, "expected a name no other column of %s has, found '%s'", t->name, al->new_name);
+        return false;
     }
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
@@ -130,36 +132,36 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
     uint32_t off = al->column_off;
     const char *name = t->cols[col].name;
     if (t->ncols == 1) {
-        return db_error(err, "constraint_error", off, "cannot drop column \"%s\": no other columns exist", name);
+        return db_error(err, "syntax_error", off, "cannot drop column \"%s\": no other columns exist", name);
     }
-    if (t->ipk == col) return db_error(err, "constraint_error", off, "cannot drop PRIMARY KEY column: \"%s\"", name);
+    if (t->ipk == col) return db_error(err, "syntax_error", off, "cannot drop PRIMARY KEY column: \"%s\"", name);
     for (size_t i = 0; i < t->keys.len; i++) {
         const TableKey *k = &t->keys.items[i];
         if (!key_has(k, col)) continue;
         if (k->name) {
-            return db_error(err, "constraint_error", off, "error in index %s after drop column: no such column: %s",
+            return db_error(err, "syntax_error", off, "error in index %s after drop column: no such column: %s",
                             k->name, name);
         }
-        return db_error(err, "constraint_error", off, "cannot drop %s column: \"%s\"",
+        return db_error(err, "syntax_error", off, "cannot drop %s column: \"%s\"",
                         k->primary ? "PRIMARY KEY" : "UNIQUE", name);
     }
     for (size_t i = 0; i < t->indexes.len; i++) {
         const TableKey *k = &t->indexes.items[i];
         if (key_has(k, col)) {
-            return db_error(err, "constraint_error", off, "error in index %s after drop column: no such column: %s",
+            return db_error(err, "syntax_error", off, "error in index %s after drop column: no such column: %s",
                             k->name ? k->name : "?", name);
         }
     }
     const char *vi = vindex_on_column(db, t->name, col);
     if (vi) {
-        return db_error(err, "constraint_error", off,
+        return db_error(err, "syntax_error", off,
                         "error in index %s after drop column: no such column: %s", vi, name);
     }
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
         scan_check(&db->stmt_arena, t, t->checks[i], col, NULL, &hits, &others);
         if (hits && others) {
-            return db_error(err, "constraint_error", off, "error in table %s after drop column: no such column: %s",
+            return db_error(err, "syntax_error", off, "error in table %s after drop column: no such column: %s",
                             t->name, name);
         }
     }
@@ -168,7 +170,7 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
         int hits, others;
         scan_check(&db->stmt_arena, t, t->cols[i].gen_sql, col, NULL, &hits, &others);
         if (hits) {
-            return db_error(err, "constraint_error", off, "error in table %s after drop column: no such column: %s",
+            return db_error(err, "syntax_error", off, "error in table %s after drop column: no such column: %s",
                             t->name, name);
         }
     }
@@ -177,7 +179,15 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
 
 bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
     int col = find_col(t, al, err);
-    if (col < 0 || !drop_allowed(db, t, col, al, err)) return false;
+    if (col < 0) return false;
+    if (!drop_allowed(db, t, col, al, err)) {
+        if (!err->hint[0]) {
+            db_error_hint(err, "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, "
+                               "generated column or vector index uses, found '%s'",
+                          t->cols[col].name);
+        }
+        return false;
+    }
     /* a CHECK that names only this column goes with it (a column CHECK) */
     int keep = 0;
     for (int i = 0; i < t->nchecks; i++) {

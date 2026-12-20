@@ -7,7 +7,7 @@ zeroed / random / swapped 4 KB pages, a cut-off end, a damaged header)
 and runs a few queries and writes on it. A run counts as a problem when
 the program dies from a signal, reports a sanitizer error, hangs, exits
 non-zero, or prints other than one JSON line per statement (a file it
-cannot open answers io_error to each).
+cannot open answers internal_error to each).
 Problem files are kept as fuzz-crashes/file_<round>_<kind>.db.
 
 usage: tools/fuzz_file.py [--bin ./minidb-check] [--rounds 200] [--seed 1]

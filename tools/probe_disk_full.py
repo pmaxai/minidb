@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Disk full: writes on a 1 MB tmpfs until commits fail.
 
-A statement whose commit cannot be written must answer io_error and
+A statement whose commit cannot be written must answer internal_error and
 change nothing: later SELECTs (in the same session and after reopening)
 see only what was committed, on main and on a branch. Needs permission to
 mount a tmpfs (root in the cloud container); otherwise it says skipped.
@@ -42,7 +42,7 @@ def scenario(binp, db, on_branch):
                 committed = (committed or 1) + 200
             else:
                 failures += 1
-                if res["error"]["code"] != "io_error":
+                if res["error"]["code"] != "internal_error":
                     sys.exit(f"PROBLEM: failed write gave {res['error']}")
         elif stmt.startswith("SELECT count"):
             if not res["ok"] or res["rows"][0][0] != (committed or 1):
@@ -71,7 +71,7 @@ def main():
             if not failures:
                 sys.exit("PROBLEM: the disk never filled up")
             print(f"{'branch' if on_branch else 'main'}: {committed} rows committed, {failures} writes failed "
-                  "with io_error, reads unaffected")
+                  "with internal_error, reads unaffected")
         print("ok")
         return 0
     finally:

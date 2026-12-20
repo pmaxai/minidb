@@ -12,10 +12,10 @@ All examples below were run against `./minidb` and show its real output.
 - `PATH` is the database file; it is created if missing. Without it the
   database lives in memory and is gone at exit. A `PATH` that cannot be
   used (not a minidb database, a directory, a missing folder) is reported
-  on standard error, and every statement then answers `io_error` with
+  on standard error, and every statement then answers `internal_error` with
   that message (the input is still read; exit code 0); with `--branch`
   or `--describe` the program exits with code 1 instead. A statement
-  whose changes cannot be written (disk full) answers `io_error` and
+  whose changes cannot be written (disk full) answers `internal_error` and
   changes nothing: the session goes on from the file's last commit.
 - SQL is read from standard input. Statements end with `;` (a last one
   without `;` runs too) and run as soon as they are read. A failing
@@ -618,16 +618,20 @@ SELECT id FROM t WHERE x IN (SELECT yy FROM u);
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: yy", "line": 3, "column": 37, "hint": "did you mean 'y'? columns of u: id, y"}}
 ```
 
- Codes in use: `syntax_error`, `no_such_table`,
-`no_such_column`, `no_such_function`, `no_such_index`, `no_such_method`,
-`no_such_model`, `model_changed`, `ambiguous_column`,
-`wrong_argument_count`, `misuse_of_aggregate`, `too_complex`,
-`table_exists`, `index_exists`, `duplicate_column`, `not_null_violation`,
-`unique_violation`, `primary_key_violation`, `check_violation`,
-`constraint_error`, `datatype_mismatch`, `generated_column`,
-`transaction_error`, `no_such_branch`, `branch_exists`,
-`vector_dimension_mismatch`, `invalid_vector`,
-`invalid_argument`, `io_error`, `internal_error`. `too_complex` covers
+ Codes in use (the SPEC's table, plus `no_such_index` for `DROP INDEX`
+of a missing index): `syntax_error` (also malformed vector text, bad
+`read_vectors()` arguments, a duplicate column name and a column `ALTER
+TABLE … DROP COLUMN` may not drop), `no_such_table`, `no_such_column`,
+`no_such_function`, `no_such_index`, `no_such_method`, `no_such_model`,
+`model_changed`, `ambiguous_column`, `wrong_argument_count`,
+`misuse_of_aggregate` (also a window function without `OVER`),
+`too_complex`, `table_exists`, `index_exists`, `not_null_violation`,
+`unique_violation`, `primary_key_violation` (also a rowid or `INTEGER
+PRIMARY KEY` that is not an integer), `check_violation`,
+`generated_column`, `transaction_error`, `no_such_branch`,
+`branch_exists`, `vector_dimension_mismatch`, `internal_error` (also a
+database file that cannot be opened or written, and a `read_vectors()`
+file that cannot be read). `too_complex` covers
 expressions taller than 1000 levels (as SQLite: nesting and operator
 chains both count, `1+1+…+1` with 1001 terms fails; a subquery counts as
 tall as its tallest expression), queries nested more than 200 deep in

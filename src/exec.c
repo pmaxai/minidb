@@ -782,7 +782,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
     }
     if (st && db->open_error) {
-        db_error(&err, "io_error", st->off, "%s", db->open_error);
+        db_error(&err, "internal_error", st->off, "%s", db->open_error);
         db_error_hint(&err, "the file must be a minidb database, or a new path to create one; nothing was changed");
         st = NULL;
     }

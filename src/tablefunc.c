@@ -21,13 +21,15 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     }
     int64_t d = value_as_int(dims);
     if (path.type != VT_TEXT || d <= 0 || d > 65536) {
-        db_error(err, "invalid_argument", s->off, "read_vectors(): expected a file name and dimensions > 0");
+        db_error(err, "syntax_error", s->off, "read_vectors(): expected a file name and dimensions > 0");
+        db_error_hint(err, "expected read_vectors('file.f32', dims) with dims from 1 to 65536");
         return NULL;
     }
     char *fname = arena_strndup(ctx->arena, path.u.s, path.n);
     FILE *f = fopen(fname, "rb");
     if (!f) {
-        db_error(err, "io_error", s->args[0]->off, "read_vectors(): cannot open %s", fname);
+        db_error(err, "internal_error", s->args[0]->off, "read_vectors(): cannot open %s", fname);
+        db_error_hint(err, "check the path (relative paths start at the current directory) and that it is readable");
         return NULL;
     }
     fseek(f, 0, SEEK_END);

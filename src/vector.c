@@ -63,8 +63,9 @@ bool vector_from_json(Arena *a, const char *s, size_t n, Value *out, DbError *er
     vec_free(&vals);
     return true;
 bad:
-    db_error(err, "invalid_vector", off, "malformed vector: expected a JSON array of numbers");
-    db_error_hint(err, "write vectors like '[0.1, 0.2, 0.3]'");
+    db_error(err, "syntax_error", off, "malformed vector: expected a JSON array of numbers");
+    db_error_hint(err, "expected a JSON array of numbers like '[0.1, 0.2, 0.3]', found '%.*s%s'", n > 40 ? 40 : (int)n, s,
+                  n > 40 ? "…" : "");
     return false;
 }
 

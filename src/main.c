@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "minidb: cannot open %s: %s\n", path ? path : ":memory:", errbuf);
         /* (--branch or --describe need the file: wrong arguments) */
         if (describe || branch || !path) return 1;
-        /* the input is still read: each statement answers io_error */
+        /* the input is still read: each statement answers internal_error */
         db = db_open_failed(errbuf);
         if (!db) return 1;
     }

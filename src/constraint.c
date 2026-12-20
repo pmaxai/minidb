@@ -300,24 +300,36 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
             if (*rowid > *next) *next = *rowid;
             return true;
         } else {
-            db_error(err, "datatype_mismatch", off, "datatype mismatch");
-            db_error_hint(err, "column %s.%s is INTEGER PRIMARY KEY and needs an integer", t->name,
-                          t->cols[t->ipk].name);
+            db_error(err, "primary_key_violation", off, "datatype mismatch");
+            StrBuf shown_sb;
+            sb_init(&shown_sb);
+            value_to_json(&shown_sb, v);
+            char shown[64];
+            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
+            sb_free(&shown_sb);
+            db_error_hint(err, "table %s, column %s (INTEGER PRIMARY KEY) takes integers only; value: %s", t->name,
+                          t->cols[t->ipk].name, shown);
             return false;
         }
     } else if (!assign && !cs->rowid_given) {
         return true; /* UPDATE keeps the rowid */
     } else if (cs->rowid_given && (vals[t->ncols].type != VT_NULL || !assign)) {
         if (vals[t->ncols].type != VT_INT) {
-            db_error(err, "datatype_mismatch", off, "datatype mismatch");
-            db_error_hint(err, "the rowid of %s must be an integer", t->name);
+            db_error(err, "primary_key_violation", off, "datatype mismatch");
+            StrBuf shown_sb;
+            sb_init(&shown_sb);
+            value_to_json(&shown_sb, vals[t->ncols]);
+            char shown[64];
+            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
+            sb_free(&shown_sb);
+            db_error_hint(err, "table %s, the rowid takes integers only; value: %s", t->name, shown);
             return false;
         }
         *rowid = vals[t->ncols].u.i;
         if (*rowid > *next) *next = *rowid;
         return true;
     }
-    if (*next == INT64_MAX) return db_error(err, "full", off, "database or disk is full: no free rowid");
+    if (*next == INT64_MAX) return db_error(err, "internal_error", off, "database or disk is full: no free rowid");
     *rowid = ++*next;
     if (t->ipk >= 0) vals[t->ipk] = v_int(*rowid);
     return true;
