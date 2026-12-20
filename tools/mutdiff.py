@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Mutation differential test (SPEC hard rule 2: SQLite as a reference
-for tools): the public SQL tests of stages 1, 2, 4 and 5 with their
+for tools): the public SQL tests of stages 1, 2, 4, 5 and 6 with their
 literals changed at random (numbers nudged or swapped for other kinds,
 strings changed), run through minidb and Python's sqlite3, compared
 statement by statement: ok/error, and rows (sorted unless the query has
@@ -8,7 +8,8 @@ ORDER BY; numbers by value, reals to 1e-9). Like hidden tests made the
 same way from other data. Prints the differing statements (deduplicated
 by file and statement) and a summary.
 
-usage: tools/mutdiff.py [--bin ./minidb] [--rounds 3] [--seed 1] [--stages 1,2,4,5]
+usage: tools/mutdiff.py [--bin ./minidb] [--rounds 3] [--seed 1] [--stages 1,2,4,5,6] [--p 0.15]
+                        [--ops 0.1]  (also swap keywords/operators: ASC/DESC, MIN/MAX, < <= …)
 """
 import argparse
 import glob
@@ -24,13 +25,25 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "tests"))
 import run as testrun  # noqa: E402
 
-TOKEN = re.compile(r"'(?:[^']|'')*'|[xX]'[0-9a-fA-F]*'|\b\d+\.\d+\b|\b\d+\b|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*|.", re.S)
+TOKEN = re.compile(r"'(?:[^']|'')*'|[xX]'[0-9a-fA-F]*'|\b\d+\.\d+\b|\b\d+\b|\"[^\"]*\"|[A-Za-z_][A-Za-z0-9_]*"
+                   r"|<=|>=|<>|!=|==|\|\||.", re.S)
+# --ops: words and operators swapped within a group (the query changes,
+# as hidden tests use other queries, not only other data)
+SWAPS = [["ASC", "DESC"], ["MIN", "MAX"], ["SUM", "TOTAL", "AVG", "COUNT"], ["AND", "OR"],
+         ["UNION", "INTERSECT", "EXCEPT"], ["LEFT", "INNER"], ["UPPER", "LOWER"], ["FIRST", "LAST"],
+         ["<", "<=", ">", ">=", "=", "!="], ["+", "-", "*"], ["/", "%"]]
+SWAP_OF = {w: g for g in SWAPS for w in g}
 
 
-def mutate(sql, r, p):
-    """Changes some literals; identifiers, keywords and operators stay."""
+def mutate(sql, r, p, pops=0.0):
+    """Changes some literals (and with pops some words and operators);
+    identifiers stay."""
     out = []
     for tok in TOKEN.findall(sql):
+        g = SWAP_OF.get(tok.upper())
+        if g and pops and r.random() < pops:
+            out.append(r.choice([w for w in g if w != tok.upper()]))
+            continue
         if r.random() >= p:
             out.append(tok)
             continue
@@ -92,8 +105,9 @@ def main():
     ap.add_argument("--bin", default="./minidb")
     ap.add_argument("--rounds", type=int, default=3)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--stages", default="1,2,4,5")
+    ap.add_argument("--stages", default="1,2,4,5,6")
     ap.add_argument("--p", type=float, default=0.15)
+    ap.add_argument("--ops", type=float, default=0.0, help="chance to swap a keyword/operator within its group")
     args = ap.parse_args()
     r = random.Random(args.seed)
     files = []
@@ -104,7 +118,7 @@ def main():
     for path in files:
         blocks = [b for b in testrun.parse_test_file(path) if b.kind in ("statement", "query")]
         for rnd in range(args.rounds):
-            stmts = [mutate(b.sql, r, args.p) if rnd else b.sql for b in blocks]
+            stmts = [mutate(b.sql, r, args.p, args.ops) if rnd else b.sql for b in blocks]
             try:
                 mine = run_case(args.bin, stmts)
             except (subprocess.TimeoutExpired, json.JSONDecodeError) as e:
@@ -117,7 +131,7 @@ def main():
                     f.write("\n".join(s if s.rstrip().endswith(";") else s + ";" for s in stmts) + "\n")
                 diff += 1
                 continue
-            db = sqlite3.connect(":memory:")
+            db = sqlite3.connect(":memory:", isolation_level=None)  # (explicit BEGIN/COMMIT as written)
             steps = [0]
 
             def budget():  # a runaway query (a mutated recursion bound) is cut off
