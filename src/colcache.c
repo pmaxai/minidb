@@ -96,6 +96,19 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
     c->i8[i] = 0;
 }
 
+/* Block b's summaries once its rows are read. */
+static void cc_block_done(ColCache *c, const Table *t, size_t b) {
+    size_t lo = b * CC_B, hi = lo + CC_B < c->n ? lo + CC_B : c->n;
+    uint32_t nonint = 0, big = 0;
+    for (size_t i = lo; i < hi; i++) {
+        nonint += c->kind[i] != 1;
+        big += (uint64_t)c->iv[i] + 128 > 255; /* (reals' bits: counted, the block has nonint anyway) */
+    }
+    c->bnonint[b] = nonint;
+    c->bsmall[b] = nonint == 0 && big == 0;
+    c->bver[b] = t->version;
+}
+
 /* Block b up to date: rows whose Row pointer changed are read again. */
 static void cc_block(ColCache *c, const Table *t, size_t b) {
     if (c->bver[b] == t->version) return;
@@ -110,14 +123,7 @@ static void cc_block(ColCache *c, const Table *t, size_t b) {
         if (x + 16 < nc) __builtin_prefetch(items[lo + changed[x + 16]]);
         cc_read(c, lo + changed[x], items[lo + changed[x]]);
     }
-    uint32_t nonint = 0, big = 0;
-    for (size_t i = lo; i < hi; i++) {
-        nonint += c->kind[i] != 1;
-        big += (uint64_t)c->iv[i] + 128 > 255; /* (reals' bits: counted, the block has nonint anyway) */
-    }
-    c->bnonint[b] = nonint;
-    c->bsmall[b] = nonint == 0 && big == 0;
-    c->bver[b] = t->version;
+    cc_block_done(c, t, b);
 }
 
 static ColCache *cc_get(Table *t, int col) {
@@ -139,6 +145,48 @@ bool colcache_view(Table *t, int col, ColView *v) {
     if (!c) return false;
     for (size_t b = 0; b < nblocks(c->n); b++) cc_block(c, t, b);
     *v = (ColView){c->kind, c->iv, c->n};
+    return true;
+}
+
+bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
+    enum { MAXC = 32 };
+    ColCache *cs[MAXC];
+    int m = 0; /* distinct caches */
+    if (n > MAXC) return false;
+    for (int i = 0; i < n; i++) {
+        ColCache *c = cc_get(t, cols[i]);
+        if (!c) return false;
+        bool dup = false;
+        for (int k = 0; k < m && !dup; k++) dup = cs[k] == c;
+        if (!dup) cs[m++] = c;
+    }
+    Row *const *items = t->rows.items;
+    size_t len = t->rows.len;
+    for (size_t b = 0; b < nblocks(len); b++) {
+        ColCache *need[MAXC];
+        int nn = 0;
+        for (int k = 0; k < m; k++) {
+            if (cs[k]->bver[b] != t->version) need[nn++] = cs[k];
+        }
+        if (!nn) continue;
+        size_t lo = b * CC_B, hi = lo + CC_B < len ? lo + CC_B : len;
+        for (size_t i = lo; i < hi; i++) {
+            if (i + 16 < len) { /* the row 16 ahead: its header and first values */
+                __builtin_prefetch(items[i + 16]);
+                __builtin_prefetch((const char *)items[i + 16] + 64);
+            }
+            Row *r = items[i];
+            for (int k = 0; k < nn; k++) {
+                if (need[k]->rows[i] != r) cc_read(need[k], i, r);
+            }
+        }
+        for (int k = 0; k < nn; k++) cc_block_done(need[k], t, b);
+    }
+    for (int i = 0; i < n; i++) {
+        ColCache *c = t->colcache;
+        while (c->col != cols[i]) c = c->next;
+        out[i] = (ColView){c->kind, c->iv, c->n};
+    }
     return true;
 }
 

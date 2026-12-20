@@ -177,6 +177,22 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     if (sc->ix) *hi = sc->ix_n;
     else if (sc->narrowed) *lo = sc->next, *hi = sc->end < t->rows.len ? sc->end : t->rows.len;
     if (*hi < *lo + AGG_COPIES_MIN_ROWS) return false;
+    /* the whole table: every row would be read anyway, so the copies are
+     * brought up to date at once, in one pass */
+    if (!sc->ix && *lo == 0 && *hi == t->rows.len) {
+        int want[AGG_COPIES_MAX + 1], slot[AGG_COPIES_MAX + 1], nw = 0;
+        ColView got[AGG_COPIES_MAX + 1];
+        for (int i = 0; i < nagg; i++) {
+            if (cols[i] >= 0) slot[nw] = i, want[nw++] = cols[i];
+        }
+        if (kcol >= 0) slot[nw] = -1, want[nw++] = kcol;
+        if (!colcache_views(t, want, nw, got)) return false;
+        for (int k = 0; k < nw; k++) {
+            if (slot[k] >= 0) view[slot[k]] = got[k];
+            else *kview = got[k];
+        }
+        return true;
+    }
     /* every copy asked for (a refusal counts as wanting it: the next such
      * query builds them all) */
     bool all = true;

@@ -73,6 +73,9 @@ typedef struct ColView {
     size_t n;
 } ColView;
 bool colcache_view(Table *t, int col, ColView *v);
+/* colcache_view of n columns (at most 32) brought up to date in one pass
+ * over the rows: for a query that reads every row anyway. */
+bool colcache_views(Table *t, const int *cols, int n, ColView *out);
 /* colcache_view only when that reads few rows: the copy is up to date,
  * or this is the second call that wants it without a change of the table
  * in between (then it is brought up to date), as column indexes are
