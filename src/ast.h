@@ -280,6 +280,8 @@ typedef struct CreateTable {
     int nvargs;
     const char *vsql;
     uint32_t vsql_name_len; /* bytes of the name as written in vsql */
+    /* CREATE TABLE name AS query: columns and rows from the query */
+    struct Select *as_query;
 } CreateTable;
 
 /* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name

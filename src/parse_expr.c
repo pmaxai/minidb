@@ -576,6 +576,11 @@ Expr *parse_expr(Parser *p, int min_prec) {
         if (min_prec <= PREC_EQ && tok_is_kw(&p->tok, "IS")) {
             advance(p);
             OpKind op = accept_kw(p, "NOT") ? OP_ISNOT : OP_IS;
+            /* IS [NOT] DISTINCT FROM: IS NOT / IS (SQLite 3.39+) */
+            if (accept_kw(p, "DISTINCT")) {
+                if (!accept_kw(p, "FROM")) return syntax_error(p, "FROM after IS [NOT] DISTINCT");
+                op = op == OP_IS ? OP_ISNOT : OP_IS;
+            }
             Expr *r = parse_expr(p, PREC_EQ + 1);
             if (!r) return NULL;
             left = make_binary(p, op, left, r);

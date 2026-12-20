@@ -220,6 +220,56 @@ static bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err
     return true;
 }
 
+/* CREATE TABLE name AS query: the table takes the result columns (names
+ * made unique with ":1", ":2"…, declared types from their affinity as
+ * SQLite: INT, REAL, TEXT, NUM or none) and then the rows. */
+typedef struct CtasSink {
+    Db *db;
+    const CreateTable *c;
+    Table *t;
+    long long rows;
+} CtasSink;
+
+static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
+    CtasSink *cs = k->ud;
+    cs->t = catalog_create(&cs->db->catalog, cs->c->name);
+    cs->t->txn_new = cs->db->in_txn;
+    cs->t->dirty = true;
+    for (int i = 0; i < ncols; i++) {
+        const char *name = names[i];
+        for (int n = 1;; n++) {
+            bool taken = false;
+            for (int j = 0; j < i && !taken; j++) {
+                const char *o = cs->t->cols[j].name;
+                taken = ascii_casecmp_n(o, strlen(o), name, strlen(name)) == 0;
+            }
+            if (!taken) break;
+            char buf[32];
+            int bn = snprintf(buf, sizeof buf, ":%d", n);
+            size_t nl = strlen(names[i]);
+            char *nm = arena_alloc_raw(&cs->db->stmt_arena, nl + (size_t)bn + 1);
+            memcpy(nm, names[i], nl);
+            memcpy(nm + nl, buf, (size_t)bn + 1);
+            name = nm;
+        }
+        int aff = k->aff ? k->aff[i] : -1;
+        const char *type = aff == AFF_INTEGER ? "INT" : aff == AFF_REAL ? "REAL" : aff == AFF_TEXT ? "TEXT"
+                         : aff == AFF_NUMERIC ? "NUM" : "";
+        table_add_column(cs->t, name, type);
+    }
+    return true;
+}
+
+static bool ctas_row(RowSink *k, const Value *vals) {
+    CtasSink *cs = k->ud;
+    Table *t = cs->t;
+    Value *v = arena_alloc(&cs->db->stmt_arena, sizeof(Value) * ((size_t)t->ncols + 1));
+    for (int i = 0; i < t->ncols; i++) v[i] = apply_affinity(&cs->db->stmt_arena, vals[i], t->cols[i].aff);
+    table_insert(t, v);
+    cs->rows++;
+    return true;
+}
+
 static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
     if (catalog_find(&db->catalog, c->name)) {
         if (c->if_not_exists) {
@@ -227,6 +277,16 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
             return true;
         }
         return db_error(err, "table_exists", c->name_off, "table %s already exists", c->name);
+    }
+    if (c->as_query) {
+        CtasSink cs = {db, c, NULL, 0};
+        RowSink sink = {ctas_begin, ctas_row, &cs, err, NULL};
+        if (!run_select(db, c->as_query, &sink, err, NULL)) {
+            if (cs.t) catalog_drop(&db->catalog, c->name);
+            return false;
+        }
+        out_changes(out, cs.rows);
+        return true;
     }
     for (int i = 0; i < c->ncols; i++) {
         for (int j = 0; j < i; j++) {

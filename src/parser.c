@@ -724,6 +724,13 @@ static CreateTable *parse_create_table(Parser *p) {
         c->if_not_exists = true;
     }
     if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
+    if (accept_kw(p, "AS")) {
+        if (!tok_is_kw(&p->tok, "SELECT") && !tok_is_kw(&p->tok, "VALUES") && !tok_is_kw(&p->tok, "WITH")) {
+            return syntax_error(p, "SELECT, VALUES or WITH after AS");
+        }
+        c->as_query = parse_query(p);
+        return c->as_query ? c : NULL;
+    }
     if (!expect_op(p, "(")) return NULL;
     VEC(ColumnDef) cols = {0};
     KeyVec keys = {0};

@@ -1,0 +1,21 @@
+-- CREATE TABLE name AS query (results checked against sqlite3 3.53:
+-- unique names a:1, declared types from the result affinity).
+CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b REAL, c, d NUMERIC, e BLOB);
+INSERT INTO t VALUES (1, 'x', 1.5, 'y', 3, X'01'), (2, 'z', 2, 5, '7', NULL);
+CREATE TABLE x AS SELECT id, a, b, c, d, e, id + 1, a || 1 AS cat, 1 AS a FROM t;
+SELECT * FROM x;
+CREATE TABLE y AS SELECT 1 UNION SELECT 'a';
+SELECT * FROM y ORDER BY 1;
+CREATE TABLE z AS VALUES (1, 2);
+SELECT * FROM z;
+CREATE TABLE IF NOT EXISTS z AS SELECT 1;
+CREATE TABLE z AS SELECT 1;
+CREATE TABLE q AS SELECT nosuch FROM t;
+SELECT * FROM q;
+CREATE TABLE e AS SELECT * FROM t WHERE 0;
+SELECT count(*) FROM e;
+INSERT INTO x (id, a) VALUES ('5', 7);
+SELECT typeof(id), typeof(a) FROM x WHERE rowid = 3;
+CREATE TABLE w AS WITH c AS (SELECT 1 AS k) SELECT k FROM c;
+SELECT * FROM w;
+SELECT 1 IS DISTINCT FROM NULL, NULL IS NOT DISTINCT FROM NULL, 2 IS DISTINCT FROM 2;
