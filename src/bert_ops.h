@@ -21,5 +21,7 @@ void bert_linear_range(const float *X, int T, int in, const float *W, const floa
 void bert_gelu(float *v, size_t n);
 /* LayerNorm of one row of n values in place (weights w, biases b). */
 void bert_layernorm(float *x, int n, const float *w, const float *b, float eps);
+/* x += a, then bert_layernorm. */
+void bert_add_layernorm(float *x, const float *a, int n, const float *w, const float *b, float eps);
 
 #endif

@@ -512,9 +512,7 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
         }
         linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
         for (int t = 0; t < T; t++) {
-            float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
-            for (int d = 0; d < H; d++) x[d] += a[d];
-            bert_layernorm(x, H, L->ln1w, L->ln1b, m->eps);
+            bert_add_layernorm(X + (size_t)t * (size_t)H, Q + (size_t)t * (size_t)H, H, L->ln1w, L->ln1b, m->eps);
         }
         if (L->ia && L->o2a && !bert_ops_libm_gelu()) { /* tiles: GELU and bf16 in the first product's write-back */
             uint16_t *Xb = amx_act(L->ia, X, T), *Gb = amx_act_zero(L->o2a, T);
@@ -529,9 +527,7 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
             linear_w(L->o2a, inter, T, I, L->o2w, L->o2b, H, Q);
         }
         for (int t = 0; t < T; t++) {
-            float *x = X + (size_t)t * (size_t)H, *a = Q + (size_t)t * (size_t)H;
-            for (int d = 0; d < H; d++) x[d] += a[d];
-            bert_layernorm(x, H, L->ln2w, L->ln2b, m->eps);
+            bert_add_layernorm(X + (size_t)t * (size_t)H, Q + (size_t)t * (size_t)H, H, L->ln2w, L->ln2b, m->eps);
         }
     }
     for (int b = 0, r = 0; b < nb; r += lens[b++]) {

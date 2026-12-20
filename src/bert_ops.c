@@ -261,6 +261,28 @@ __attribute__((target("avx2,fma"))) static void layernorm_avx2(float *x, int n, 
 }
 #endif
 
+/* x += a, then the layernorm: the residual sum folded into the mean's
+ * pass (the same floats as adding first: gcc -O2 left that loop scalar). */
+#ifdef HAVE_X86
+__attribute__((target("avx2,fma"))) static void add_avx2(float *x, const float *a, int n) {
+    int i = 0;
+    for (; i + 8 <= n; i += 8) _mm256_storeu_ps(x + i, _mm256_add_ps(_mm256_loadu_ps(x + i), _mm256_loadu_ps(a + i)));
+    for (; i < n; i++) x[i] += a[i];
+}
+#endif
+
+void bert_add_layernorm(float *x, const float *a, int n, const float *w, const float *b, float eps) {
+#ifdef HAVE_X86
+    if (use_avx2) {
+        add_avx2(x, a, n);
+        layernorm_avx2(x, n, w, b, eps);
+        return;
+    }
+#endif
+    for (int i = 0; i < n; i++) x[i] += a[i];
+    bert_layernorm(x, n, w, b, eps);
+}
+
 void bert_layernorm(float *x, int n, const float *w, const float *b, float eps) {
 #ifdef HAVE_X86
     if (use_avx2) {
