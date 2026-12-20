@@ -1220,3 +1220,19 @@ Results (tools/sql_parts.py, 1M rows, medians of 7, both orders):
 range_agg 24.1 -> 15.2 ms and 19.7 -> 13.4 ms per 500 queries;
 range_limit and group_by unchanged. probe_colagg/probe_range 0 differ
 (also in the checking build).
+
+## executor: ORDER BY a numeric column LIMIT k from its copy (2026-12-20, kept)
+Idea: `ORDER BY col [, …] LIMIT k` on a big table where no index leads
+with col read every row into the top-k collector. Now (scan_col_topk,
+aggscan.c) the column's copy gives the k-th best value (a heap over 8
+bytes per row; integers or reals, NULLs placed as ORDER BY says) and
+the scan visits only the rows at least as good, ties all included and
+in scan order, so the collector picks exactly what a full scan would
+(no tie decision moves); a WHERE of numeric column terms filters on the
+copies first. Falls back when ties would bring more than 4k + 1024 rows,
+for text/mixed values, k > n/16 or tables under 4096 rows.
+Results (1M rows, 5 queries each, one process): `ORDER BY grp DESC, id
+LIMIT k` 208.0 -> 26.7 ms, `ORDER BY grp, val DESC LIMIT k OFFSET 3`
+179.6 -> 26.1 ms (the first query builds the copy). New
+tools/probe_col_topk.py (vs sqlite3 and vs MINIDB_FILTER_SCAN=rows, in
+order): 11 seeds x 300 queries, 0 differ, also in the checking build.

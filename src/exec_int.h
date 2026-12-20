@@ -306,6 +306,13 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* After scan_vec_topk, for SELECT … FROM t [WHERE numeric column terms]
+ * ORDER BY col [, …] LIMIT k with col a numeric column no index leads
+ * (aggscan.c): from col's copy, the scan visits only the rows whose col
+ * is at least as good as the k-th best (ties all in, in scan order), so
+ * the collector picks the same rows as from a full scan. Leaves the scan
+ * alone when it can't tell. */
+bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
 /* aggscan.c: one group (no GROUP BY) over one table whose rows all pass
  * WHERE as scanned (no WHERE, or an exact index or rowid slice), before
  * the first scan_next: count/sum/total/avg/min/max of plain columns read

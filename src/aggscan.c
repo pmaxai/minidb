@@ -3,6 +3,7 @@
 
 #include "aggregate.h"
 #include "colcache.h"
+#include "colindex.h"
 #include "exec_int.h"
 
 enum { AGG_COPIES_MAX = 16, AGG_COPIES_MIN_ROWS = 32 };
@@ -619,5 +620,123 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     sc->done = true;
     *out = g;
     *nout = ng;
+    return true;
+}
+
+/* ---- ORDER BY a numeric column LIMIT k from its copy ---- */
+
+typedef struct TopKey {
+    bool real; /* the non-NULL values are reals (else integers) */
+    bool desc;
+} TopKey;
+
+/* a better than b in ORDER BY order (both non-NULL; ints or reals, as tk). */
+static inline bool key_better(const TopKey *tk, int64_t a, int64_t b) {
+    if (tk->real) {
+        double x, y;
+        memcpy(&x, &a, sizeof x);
+        memcpy(&y, &b, sizeof y);
+        return tk->desc ? x > y : x < y;
+    }
+    return tk->desc ? a > b : a < b;
+}
+
+/* Max-heap of the k best keys (worst on top). */
+static void key_down(const TopKey *tk, int64_t *h, size_t n, size_t i) {
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, w = i;
+        if (l < n && key_better(tk, h[w], h[l])) w = l;
+        if (r < n && key_better(tk, h[w], h[r])) w = r;
+        if (w == i) return;
+        int64_t x = h[i];
+        h[i] = h[w];
+        h[w] = x;
+        i = w;
+    }
+}
+
+bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
+    const SourceList *sl = sc->sl;
+    if (sl->n != 1 || sc->done || sc->started || sc->ix || sc->narrowed || sc->reverse || s->distinct ||
+        s->norder < 1 || k <= 0 || !colcache_on())
+        return true;
+    Table *t = sl->src[0].t;
+    const Db *db = sc->ctx->db;
+    if (t->fts || t->gen || (db && (db->plan || db->dry))) return true;
+    size_t n = t->rows.len;
+    if (n < 4096 || (size_t)k > n / 16 || n >= CC_UNDECIDED) return true;
+    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->col < 0 || e->col >= t->ncols || e->col == t->ipk) return true;
+    if (colidx_covers(t, e->col)) return true; /* (an index walk gives the order) */
+    /* the rows WHERE keeps: all, or those a WHERE of numeric terms passes */
+    const uint32_t *pos = NULL;
+    size_t m = n;
+    if (s->where) {
+        NumTerm nt[8];
+        bool every;
+        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
+        if (nk <= 0 || !every) return true;
+        uint32_t *fp = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
+        m = colcache_filter(t, nt, nk, 0, n, false, fp);
+        if (m == (size_t)-1) return true;
+        for (size_t x = 0; x < m; x++) {
+            if (fp[x] & CC_UNDECIDED) return true;
+        }
+        pos = fp;
+        if (m <= (size_t)k) return true;
+    }
+    ColView v;
+    if (!colcache_views(t, &e->col, 1, &v)) return true;
+    TopKey tk = {false, s->order[0].desc};
+    bool nulls_first = s->order[0].nulls == 1 || (s->order[0].nulls == 0 && !tk.desc);
+    size_t nnull = 0, nint = 0, nreal = 0;
+    for (size_t x = 0; x < m; x++) {
+        uint8_t kd = v.kind[pos ? pos[x] : x];
+        nnull += kd == 0;
+        nint += kd == 1;
+        nreal += kd == 2;
+    }
+    if (nnull + nint + nreal != m || (nint && nreal)) return true; /* (text, blobs or mixed numbers: the sorter) */
+    tk.real = nreal > 0;
+    size_t want = (size_t)k, bound = (size_t)k * 4 + 1024;
+    if (nulls_first) {
+        if (nnull >= want) return true; /* (the NULLs fill it: their order is the scan's anyway) */
+        want -= nnull;
+    } else if (nint + nreal <= want) {
+        return true;
+    }
+    /* the want-th best non-NULL key */
+    int64_t *h = arena_alloc_raw(sc->ctx->arena, sizeof(int64_t) * (want + 1));
+    size_t nh = 0;
+    for (size_t x = 0; x < m; x++) {
+        size_t p = pos ? pos[x] : x;
+        if (!v.kind[p]) continue;
+        int64_t key = v.iv[p];
+        if (nh < want) {
+            h[nh++] = key;
+            if (nh == want) {
+                for (size_t i = want / 2; i-- > 0;) key_down(&tk, h, want, i);
+            }
+        } else if (key_better(&tk, key, h[0])) {
+            h[0] = key;
+            key_down(&tk, h, want, 0);
+        }
+    }
+    int64_t cut = h[0];
+    /* the candidates: keys at least as good as the cut (ties all in), and
+     * the NULLs when they come first */
+    uint32_t *cand = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (bound + 1));
+    size_t nc = 0;
+    for (size_t x = 0; x < m; x++) {
+        size_t p = pos ? pos[x] : x;
+        bool in = v.kind[p] ? !key_better(&tk, cut, v.iv[p]) : nulls_first;
+        if (!in) continue;
+        if (nc == bound) return true; /* (many ties: the plain scan) */
+        cand[nc++] = (uint32_t)p;
+    }
+    sc->ix = cand;
+    sc->ix_n = nc;
+    sc->next = 0;
+    sc->narrowed = true;
     return true;
 }
