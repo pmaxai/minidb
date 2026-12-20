@@ -63,9 +63,9 @@ static struct {
     pthread_mutex_t mu;
     pthread_cond_t cv, done;
     unsigned gen;          /* job number: helpers run each new one once */
-    int busy;              /* helpers still running the current job */
+    int inside;            /* helpers running the posted job now */
     bool quit, started, failed;
-    PoolJob job;
+    PoolJob job;           /* fn NULL once closed by pool_wait */
 } pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER};
 
 static _Thread_local bool tl_nosplit;
@@ -73,8 +73,13 @@ static _Thread_local bool tl_nosplit;
 /* Waiting spins this long before sleeping on the condition variable: the
  * products of one forward pass come every few to some tens of
  * microseconds, and waking a sleeping thread costs about as much, so a
- * split product would gain nothing (2026-12-19). pool.gen, pool.busy and
- * pool.quit are written under pool.mu and read with atomic loads. */
+ * split product would gain nothing (2026-12-19). pool.gen, pool.inside
+ * and pool.quit are written under pool.mu and read with atomic loads.
+ * Every job hands out its parts from a shared counter, so the caller can
+ * do them all: pool_wait closes the job and waits only for helpers that
+ * entered it. (Waiting for every helper cost 8x per embed() when another
+ * process held one of the 2 cores: the descheduled helper had to wake up
+ * just to see there was nothing left.) */
 enum { SPIN_NS = 100000 };
 
 static long long now_ns(void) {
@@ -107,9 +112,9 @@ static bool new_job(unsigned seen) {
     return __atomic_load_n(&pool.gen, __ATOMIC_ACQUIRE) != seen || __atomic_load_n(&pool.quit, __ATOMIC_ACQUIRE);
 }
 
-static bool all_done(unsigned unused) {
+static bool none_inside(unsigned unused) {
     (void)unused;
-    return __atomic_load_n(&pool.busy, __ATOMIC_ACQUIRE) == 0;
+    return __atomic_load_n(&pool.inside, __ATOMIC_ACQUIRE) == 0;
 }
 
 static void *pool_main(void *arg) {
@@ -127,10 +132,15 @@ static void *pool_main(void *arg) {
         }
         seen = pool.gen;
         PoolJob j = pool.job;
+        if (!j.fn) { /* closed before this helper got here */
+            pthread_mutex_unlock(&pool.mu);
+            continue;
+        }
+        __atomic_add_fetch(&pool.inside, 1, __ATOMIC_ACQ_REL);
         pthread_mutex_unlock(&pool.mu);
         j.fn(j.arg);
         pthread_mutex_lock(&pool.mu);
-        if (__atomic_sub_fetch(&pool.busy, 1, __ATOMIC_ACQ_REL) == 0) pthread_cond_signal(&pool.done);
+        if (__atomic_sub_fetch(&pool.inside, 1, __ATOMIC_ACQ_REL) == 0) pthread_cond_signal(&pool.done);
         pthread_mutex_unlock(&pool.mu);
     }
     return NULL;
@@ -157,20 +167,25 @@ static bool pool_ready(void) {
     return true;
 }
 
-/* Every helper starts fn(arg); the caller runs its own share, then waits. */
+/* Helpers that get to it run fn(arg); the caller runs fn(arg) too (it
+ * takes whatever parts are left), then pool_wait. */
 static void pool_post(void (*fn)(void *), void *arg) {
     pthread_mutex_lock(&pool.mu);
     pool.job = (PoolJob){fn, arg};
-    __atomic_store_n(&pool.busy, pool.n, __ATOMIC_RELEASE);
     __atomic_store_n(&pool.gen, pool.gen + 1, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&pool.cv);
     pthread_mutex_unlock(&pool.mu);
 }
 
+/* Closes the posted job (no helper enters it any more) and waits for
+ * the helpers inside it: after this the job may go out of scope. */
 static void pool_wait(void) {
-    if (spin_until(all_done, 0)) return;
     pthread_mutex_lock(&pool.mu);
-    while (!all_done(0)) pthread_cond_wait(&pool.done, &pool.mu);
+    pool.job.fn = NULL;
+    pthread_mutex_unlock(&pool.mu);
+    if (spin_until(none_inside, 0)) return;
+    pthread_mutex_lock(&pool.mu);
+    while (!none_inside(0)) pthread_cond_wait(&pool.done, &pool.mu);
     pthread_mutex_unlock(&pool.mu);
 }
 
