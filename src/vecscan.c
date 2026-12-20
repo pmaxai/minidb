@@ -213,8 +213,10 @@ static bool keep_row(void *ud, uint32_t pos, bool *err) {
 }
 
 /* With a filter, an index search tests about 1/selectivity times as many
- * rows to find k that pass; below ~20% kept (estimated on 128 rows
- * spread over the table) the filter-first scan below is faster. */
+ * rows to find k that pass; below ~5% kept (estimated on 128 rows
+ * spread over the table) the filter-first scan below is faster (1M x 384,
+ * clustered: 10% kept 1.77 -> 0.68 ms through the index, 1% about even,
+ * 0.1% slower; tools/vec_recall.py, 2026-12-21). */
 static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where) {
     if (!where) return true;
     enum { SAMPLE = 128 };
@@ -230,7 +232,7 @@ static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where) {
     }
     ctx->row = row0;
     ctx->rowid = rowid0;
-    return ok && kept * 5 >= SAMPLE; /* ≥ 20% */
+    return ok && kept * 20 >= SAMPLE; /* ≥ 5% */
 }
 
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
@@ -286,7 +288,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     } else {
         why = sc->ix || sc->narrowed ? "WHERE already narrowed the rows"
               : desc               ? "descending distances"
-                                   : "the filter keeps under 20% of the rows: filtering first is faster";
+                                   : "the filter keeps under 5% of the rows: filtering first is faster";
     }
     /* 1: the rows WHERE keeps (main thread: the evaluator is not
      * thread-safe) */
