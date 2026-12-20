@@ -1054,3 +1054,13 @@ alternations vec_index_query ~0.021 -> ~0.018 s, filter50 within noise,
 vec_index_build 0.221 -> 0.237 s (+7%; one thread was +20%), memory +77
 MB per 200k x 384. Next: the ~90 rows per query that pass the int8
 bound and read their f32 vector (tighter bounds would read fewer).
+
+## vector_scan: 4-bit first for small filtered sets (2026-12-20, not kept)
+vec_filter1's 2000 scattered rows (k = 10): a two-pass candidate step
+(4-bit bounds of all rows, cut at their 10th smallest upper bound, then
+int8 bounds of the rows that reach it) kept 1839 of 2000 rows after the
+4-bit pass: with a 1% filter only ~6 rows are near the query, so the
+10th nearest is already in the far crowd and the 4-bit error (~0.1)
+keeps nearly everything. Reading 3 + 6 lines for 92% of the rows cannot
+beat 6 lines for all; timings were within noise. Not kept. (The byte
+copy of the filter column, kept the same hour, made filter1 -26%.)
