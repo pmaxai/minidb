@@ -891,6 +891,10 @@ static void heap_down(double *h, size_t n, size_t i) {
 #ifndef IVF_PF
 #define IVF_PF 8
 #endif
+/* Rows that passed their bound, read together (their misses overlap). */
+#ifndef IVF_BATCH
+#define IVF_BATCH 4
+#endif
 
 typedef struct Cand {
     double d;
@@ -926,6 +930,68 @@ static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
         total += a1 - a0;
     }
     return total;
+}
+
+/* The k smallest distances so far (a max-heap: h[0] is the k-th once hn
+ * == k) and every row that was not farther than h[0] when tested. */
+typedef struct Top {
+    double *h;
+    size_t hn, k;
+    Cand *cand;
+    size_t nc, cap;
+    Arena *a;
+} Top;
+
+static void top_add(Top *t, double d, uint32_t pos) {
+    if (t->hn < t->k) {
+        t->h[t->hn++] = d;
+        if (t->hn == t->k) {
+            for (size_t i = t->k / 2; i-- > 0;) heap_down(t->h, t->k, i);
+        }
+    } else if (d < t->h[0]) {
+        t->h[0] = d;
+        heap_down(t->h, t->k, 0);
+    } else if (d > t->h[0]) {
+        return;
+    }
+    if (t->nc == t->cap) {
+        t->cand = arena_realloc(t->a, t->cand, sizeof(Cand) * t->cap, sizeof(Cand) * t->cap * 2);
+        t->cap *= 2;
+    }
+    t->cand[t->nc++] = (Cand){d, pos};
+}
+
+/* Rows pend[0 .. np) (entry = position) through keep and their exact
+ * distances into top. With several, their row headers and then their
+ * vectors are prefetched first, so the misses overlap. */
+static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, Top *top,
+                     const uint32_t *pend, int np) {
+    if (np > 1) {
+        for (int i = 0; i < np; i++) __builtin_prefetch(ix->ent[pend[i]].row);
+        for (int i = 0; i < np; i++) {
+            const char *v = (const char *)ix->ent[pend[i]].row->vals[col].u.v;
+            for (uint32_t o = 0; o < dims * 4; o += 64) __builtin_prefetch(v + o);
+        }
+    }
+    for (int i = 0; i < np; i++) {
+        const IvfEntry *e = &ix->ent[pend[i]];
+        if (keep) {
+            bool err = false;
+            if (!keep(ud, e->pos, &err)) {
+                if (err) return false;
+                continue;
+            }
+        }
+        Value v = e->row->vals[col];
+        double d;
+        if (ix->l2) {
+            d = distance_l2(v.u.v, q, dims);
+        } else if (!distance_cosine(v.u.v, q, dims, &d)) {
+            return false;
+        }
+        top_add(top, d, e->pos);
+    }
+    return true;
 }
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
@@ -999,16 +1065,15 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             return false;
         }
     }
-    double *h = arena_alloc_raw(a, sizeof(double) * (k + 1));
-    size_t hn = 0;
-    size_t cap = 64, nc = 0;
-    Cand *cand = arena_alloc_raw(a, sizeof(Cand) * cap);
+    Top top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, NULL, 0, 64, a};
+    top.cand = arena_alloc_raw(a, sizeof(Cand) * top.cap);
     size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
+    uint32_t pend[IVF_BATCH];
     while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
-        double kth = hn == k ? h[0] : INFINITY;
-        if (!estimated && hn == k && st->rows_tested > ix->nent / 16) {
+        double kth = top.hn == k ? top.h[0] : INFINITY;
+        if (!estimated && top.hn == k && st->rows_tested > ix->nent / 16) {
             /* many rows tested already: how many could still be closer?
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
@@ -1024,7 +1089,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
          * (as an L2 distance of the index's vectors, with slack) of the
          * query's can be closer than it */
         uint32_t m0 = 0, m1 = L->n;
-        if (hn == k) {
+        if (top.hn == k) {
             double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
             double lo = cur.dlo - kl2, hi = cur.dhi + kl2;
             uint32_t a0 = 0, b0 = L->n;
@@ -1036,6 +1101,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             m0 = a0;
             while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
         }
+        int np = 0;
         for (uint32_t m = m0; m < m1; m++) {
             /* entry e is row position e (ent[e].pos == e, ivf_sync): the
              * bound needs no read of ent, a miss per member otherwise */
@@ -1043,47 +1109,30 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             st->rows_tested++;
             if (vq) { /* the int8 bound first: most members never touch their row */
                 if (m + IVF_PF < m1) vcache_prefetch(vq->vc, L->ent[m + IVF_PF]);
-                if (hn == k) {
+                if (top.hn == k) {
                     float lb, ub;
                     vcache_bound(vq, epos, &lb, &ub);
-                    if ((double)lb > h[0]) continue; /* farther than the k-th, not even tied */
+                    if ((double)lb > top.h[0]) continue; /* farther than the k-th, not even tied */
                 }
-            } else if (m + 4 < m1) {
-                __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
-            }
-            const IvfEntry *e = &ix->ent[epos];
-            if (keep) {
-                bool err = false;
-                if (!keep(ud, e->pos, &err)) {
-                    if (err) return false;
-                    continue;
+                /* rows that pass wait in a small batch while their entry,
+                 * row header and vector arrive (scattered rows: ~2.6k
+                 * cycles each when read one after another) */
+                __builtin_prefetch(&ix->ent[epos]);
+                pend[np++] = epos;
+                if (np == IVF_BATCH) {
+                    if (!top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
+                    np = 0;
                 }
-            }
-            Value v = e->row->vals[col];
-            double d;
-            if (ix->l2) {
-                d = distance_l2(v.u.v, q, dims);
-            } else if (!distance_cosine(v.u.v, q, dims, &d)) {
-                return false;
-            }
-            if (hn < k) {
-                h[hn++] = d;
-                if (hn == k) {
-                    for (size_t i = k / 2; i-- > 0;) heap_down(h, k, i);
-                }
-            } else if (d < h[0]) {
-                h[0] = d;
-                heap_down(h, k, 0);
-            } else if (d > h[0]) {
                 continue;
             }
-            if (nc == cap) {
-                cand = arena_realloc(a, cand, sizeof(Cand) * cap, sizeof(Cand) * cap * 2);
-                cap *= 2;
-            }
-            cand[nc++] = (Cand){d, e->pos};
+            if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
+            if (!top_rows(ix, col, q, dims, keep, ud, &top, &epos, 1)) return false;
         }
+        if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
     }
+    size_t hn = top.hn, nc = top.nc;
+    double *h = top.h;
+    Cand *cand = top.cand;
     double kth = hn == k ? h[0] : INFINITY;
     uint32_t *out = arena_alloc_raw(a, sizeof(uint32_t) * (nc + 1));
     size_t no = 0;

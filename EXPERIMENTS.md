@@ -891,6 +891,15 @@ member, ~100 exact distances), total ~750.
   centroids from L2); vec_index_query medians of 5 0.033 -> 0.029 s,
   filter50 unchanged; probe_vec_index seeds 1-9: 0 differ (a few far
   queries now go to the scan instead). MINIDB_IVF_F32_CENTROIDS=1: f32.
-- Left: member loop ~250-500k cycles (memory latency of scattered int8
-  codes: list-ordered copies of the codes would make it sequential at
-  2x the int8 memory), exact re-rank ~100 rows.
+- Exact distances: ~91 rows per query passed their int8 bound and each
+  cost ~2.6k cycles (entry, row header and 1.5 KB vector read one after
+  another from DRAM), 235k of the loop's ~420k cycles. Rows that pass
+  now wait in a batch of 4: entries prefetched when queued, then all
+  row headers, then all vectors, then the distances (h[0] lags by at
+  most 3 rows: still a valid bound). In-process 100 queries: batch 1
+  ~220-250, 4 ~165-180, 8 ~175-205 us per query. Bench, 4 alternations,
+  medians: vec_index_query 0.0355 -> 0.0225 s, filter50 0.0165 ->
+  0.0115 s, filter1 0.0275 -> 0.021 s, hybrid 0.303 -> 0.271 s.
+- Left: the bound loop (~185k cycles for ~660 members: scattered int8
+  codes; list-ordered copies of the codes would make it sequential at
+  2x the int8 memory).
