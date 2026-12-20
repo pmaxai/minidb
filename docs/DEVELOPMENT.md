@@ -216,6 +216,14 @@ without AMX).
   two cache lines (embed 12% slower).
 - Never crash on any input: report an error (`internal_error` at worst).
 - Every change of a table's rows calls `table_touch(t)` (catalog.h): it
-  invalidates the cached column indexes and rowid-order check.
+  invalidates the cached column indexes, rowid-order check and unique-key
+  lookups (`Table.keyidx`; only `table_insert_rowid` and
+  `table_for_write` keep those valid, since they know what changed).
+- Portability (stage 14: Linux x86-64/ARM64, macOS ARM64): SIMD code only
+  in functions with `__attribute__((target(...)))` behind `HAVE_X86`
+  (or `__x86_64__`) and chosen at run time; sort with a context via
+  `sort_with` (glibc and macOS `qsort_r` differ), sync files with
+  `file_sync`; thread counts from `threads_max()`. `CC=clang ./build.sh
+  portable` should build too.
 - Keep files under ~800 lines (generated tables excepted), functions short,
   comments about why.
