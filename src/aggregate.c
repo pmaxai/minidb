@@ -95,6 +95,52 @@ static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx,
 }
 
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v);
+static void kbn_step(AggState *st, double r);
+
+/* The common steps without step_value's checks (same results as
+ * step_value → agg_add / sum_step); false: not handled, nothing done. */
+static inline bool fast_step(AggState *st, AggKind kind, const Expr *call, Value v) {
+    if (call->distinct) return false;
+    switch (kind) {
+    case AGG_SUM:
+    case AGG_TOTAL:
+    case AGG_AVG:
+        if (call->nagg_order) return false;
+        if (v.type == VT_NULL) return true;
+        if (v.type == VT_INT) {
+            int64_t x;
+            if (st->approx || __builtin_add_overflow(st->isum, v.u.i, &x)) return false;
+            st->isum = x;
+            st->count++;
+            return true;
+        }
+        if (v.type == VT_REAL && st->approx) {
+            st->count++;
+            st->overflow = false;
+            kbn_step(st, v.u.r);
+            return true;
+        }
+        return false;
+    case AGG_COUNT:
+        st->count += v.type != VT_NULL;
+        return true;
+    case AGG_MIN:
+    case AGG_MAX: {
+        st->hit = st->count == 0;
+        if (v.type == VT_NULL) return true;
+        st->count++;
+        int c = st->count == 1                                ? 0
+                : v.type == VT_INT && st->best.type == VT_INT ? (v.u.i > st->best.u.i) - (v.u.i < st->best.u.i)
+                                                              : value_compare(v, st->best);
+        if (st->count == 1 || (kind == AGG_MIN ? c < 0 : c > 0)) {
+            st->best = v;
+            st->hit = true;
+        }
+        return true;
+    }
+    default: return false;
+    }
+}
 
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     if (kind == AGG_COUNT_STAR) {
@@ -103,11 +149,15 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     }
     if (call->nargs < 1 && !agg_check_args(call, kind, ctx->err)) return false; /* bind checked the rest */
     Value v;
-    if (!eval_expr(ctx, call->args[0], &v)) return false;
+    const Expr *a = call->args[0];
+    if (a->kind == EX_COLUMN && a->depth == 0 && a->col >= 0 && ctx->row) v = ctx->row[a->col]; /* (as eval_expr) */
+    else if (!eval_expr(ctx, a, &v)) return false;
+    if (fast_step(st, kind, call, v)) return true;
     return step_value(st, kind, call, ctx, v);
 }
 
 bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
+    if (fast_step(st, kind, call, v)) return true;
     return step_value(st, kind, call, ctx, v);
 }
 

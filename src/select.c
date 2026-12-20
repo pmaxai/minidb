@@ -1032,8 +1032,12 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
                 hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
             }
         }
-        for (int i = 0; i < nagg && ok; i++) {
-            ok = agg_step(&groups.items[g].states[i], kinds[i], calls.items[i], ctx);
+        AggState *gst = groups.items[g].states;
+        for (int i = 0; i < nagg; i++) {
+            if (!agg_step(&gst[i], kinds[i], calls.items[i], ctx)) {
+                ok = false;
+                break;
+            }
         }
         /* Bare columns as in SQLite: the group's first row, or with min()/
          * max() the row where the last of them last took a new value. */

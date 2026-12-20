@@ -435,6 +435,25 @@ static bool eval_case(EvalCtx *ctx, const Expr *e, Value *out) {
     return true;
 }
 
+/* An operand: literals and the current row's columns without a call. */
+static inline bool operand(EvalCtx *ctx, const Expr *e, Value *out) {
+    if (e->kind == EX_LITERAL) {
+        *out = e->lit;
+        return true;
+    }
+    if (e->kind == EX_COLUMN && e->depth == 0 && ctx->row) {
+        if (e->col >= 0) {
+            *out = ctx->row[e->col];
+            return true;
+        }
+        if (e->col == -1) {
+            *out = v_int(ctx->rowid);
+            return true;
+        }
+    }
+    return eval_expr(ctx, e, out);
+}
+
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     switch (e->kind) {
     case EX_LITERAL:
@@ -448,7 +467,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
     }
     case EX_BINARY: {
         Value a, b;
-        if (!eval_expr(ctx, e->a, &a)) return false;
+        if (!operand(ctx, e->a, &a)) return false;
         /* short-circuit AND/OR when the left side decides */
         if (e->op == OP_AND && value_truth(a) == 0) {
             *out = v_int(0);
@@ -458,7 +477,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             *out = v_int(1);
             return true;
         }
-        if (!eval_expr(ctx, e->b, &b)) return false;
+        if (!operand(ctx, e->b, &b)) return false;
         if (a.type == VT_INT && b.type == VT_INT) { /* integer arithmetic without op_binary's conversions */
             int64_t x = a.u.i, y = b.u.i, r;
             switch (e->op) {
