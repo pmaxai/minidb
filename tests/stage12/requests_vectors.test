@@ -1,0 +1,61 @@
+# Stage 12: vectors and blobs as parameters
+# Expected answers follow SPEC stage 12. Do not edit.
+
+protocol requests
+
+statement ok
+{"sql": "CREATE TABLE v (id INTEGER PRIMARY KEY, emb VECTOR(3), raw BLOB)"}
+
+statement ok changes=4
+{"sql": "INSERT INTO v VALUES (?, ?, ?)", "many": [[1, {"vector": [1.0, 0.0, 0.0]}, {"blob": "00ff"}], [2, {"vector": [0.0, 1.0, 0.0]}, {"blob": "01ff"}], [3, {"vector": [0.6, 0.8, 0.0]}, {"blob": "02ff"}], [4, {"vector": [0.0, 0.0, 2.0]}, {"blob": "03ff"}]]}
+
+query ordered
+{"sql": "SELECT id FROM v ORDER BY vec_distance_cosine(emb, ?) LIMIT 2", "params": [{"vector": [0.5, 0.9, 0.0]}]}
+----
+[3]
+[2]
+
+query ordered
+{"sql": "SELECT id, hex(raw) FROM v WHERE raw = ?", "params": [{"blob": "02ff"}]}
+----
+[3, "02FF"]
+
+query ordered
+{"sql": "SELECT emb FROM v WHERE id = :id", "params": {"id": 3}}
+----
+[{"vector": [0.6, 0.8, 0.0]}]
+
+statement error vector_dimension_mismatch
+{"sql": "INSERT INTO v VALUES (?, ?, NULL)", "params": [9, {"vector": [1.0, 2.0]}]}
+
+statement ok
+{"prepare": "near", "sql": "SELECT id FROM v ORDER BY vec_distance_l2(emb, ?) LIMIT 1"}
+
+query ordered
+{"run": "near", "params": [{"vector": [0.0, 0.0, 1.9]}]}
+----
+[4]
+
+query ordered
+{"run": "near", "params": [{"vector": [0.9, 0.1, 0.0]}]}
+----
+[1]
+
+database file
+
+protocol requests
+
+statement ok
+{"sql": "CREATE TABLE kept (a INTEGER, b TEXT)"}
+
+statement ok changes=3
+{"sql": "INSERT INTO kept VALUES (?, ?)", "many": [[1, "x"], [2, "y"], [3, null]]}
+
+protocol sql
+
+query sorted
+SELECT a, b FROM kept;
+----
+[1, "x"]
+[2, "y"]
+[3, null]

@@ -2,7 +2,7 @@
 """minidb benchmarks (SPEC "Speed").
 
 Usage:
-  python3 tests/bench.py [--quick] [--only NAME,...] [--csv FILE] [--list] [--bin PROGRAM]
+  python3 tests/bench.py [--quick] [--only NAME,...] [--skip NAME,...] [--csv FILE] [--list] [--bin PROGRAM]
 
 Benchmarks run in groups. Each group starts one `./minidb --json` process (on a database
 file once stage 6 works, in memory before that), loads its data in an untimed setup part,
@@ -43,11 +43,11 @@ SIZES = {
     "full": dict(vectors=200_000, exact_queries=10, index_queries=100, filter_queries=50, extra_batches=10,
                  extra_size=1000, kw_docs=200_000, kw_queries=200, hybrid_queries=30, rows=1_000_000,
                  lookups=50_000, ranges=1000, joins=100, groups=5, single=10_000, embed_texts=2000,
-                 embed_queries=20, opens=5),
+                 embed_queries=20, opens=5, scale_vectors=1_000_000, scale_queries=50),
     "quick": dict(vectors=20_000, exact_queries=5, index_queries=30, filter_queries=15, extra_batches=2,
                   extra_size=500, kw_docs=20_000, kw_queries=50, hybrid_queries=10, rows=100_000,
                   lookups=5_000, ranges=100, joins=20, groups=3, single=1000, embed_texts=200,
-                  embed_queries=10, opens=3),
+                  embed_queries=10, opens=3, scale_vectors=100_000, scale_queries=20),
 }
 
 BENCHMARKS = [
@@ -70,6 +70,13 @@ BENCHMARKS = [
     ("group_by", "other", "GROUP BY over the whole table"),
     ("open_query", "other", "starting on an existing database and answering a first query"),
     ("open_embed", "search", "starting on an existing database and answering a first embed()"),
+    ("pk_lookup_prepared", "other", "lookups by primary key through a prepared statement (--requests)"),
+    ("vec1m_scan", "search", "1M vectors: exact top-10 search without an index"),
+    ("vec1m_build", "search", "1M vectors: building the default vector index"),
+    ("vec1m_r95*", "search", "1M vectors: top-10 with the index at recall target 0.95 (_f10, _f1, _f01: filters "
+                              "keeping 10%, 1%, 0.1%)"),
+    ("vec1m_r99*", "search", "1M vectors: the same at recall target 0.99"),
+    ("vec1m_exact*", "search", "1M vectors: the same with PRAGMA vector_recall = 1 (must be exact)"),
 ]
 
 WORDS_EN = ("time year people way day man thing woman life child world school state family student group "
@@ -139,7 +146,8 @@ static float *load(const char *path, long count, int d) {
     return p;
 }
 
-/* truth BASE N D QUERIES M K FILTER: exact top-K by cosine distance; FILTER 0 all, 1 n%100<50, 2 n%100==7 */
+/* truth BASE N D QUERIES M K FILTER: exact top-K by cosine distance;
+   FILTER 0 all, 1 n%100<50, 2 n%100==7, 3 n%100<10, 4 n%1000==7 */
 static int truth(const char *base, long n, int d, const char *qpath, long m, int k, int filter) {
     float *b = load(base, n, d), *q = load(qpath, m, d);
     double *bn = malloc(sizeof(double) * n);
@@ -160,6 +168,8 @@ static int truth(const char *base, long n, int d, const char *qpath, long m, int
         for (long i = 0; i < n; i++) {
             if (filter == 1 && i % 100 >= 50) continue;
             if (filter == 2 && i % 100 != 7) continue;
+            if (filter == 3 && i % 100 >= 10) continue;
+            if (filter == 4 && i % 1000 != 7) continue;
             double dot = 0;
             const float *bv = b + i * d;
             for (int j = 0; j < d; j++) dot += (double)qv[j] * bv[j];
@@ -292,10 +302,10 @@ class EngineError(Exception):
 
 
 class Engine:
-    def __init__(self, binary, dbpath, env, workdir):
+    def __init__(self, binary, dbpath, env, workdir, requests=False):
         self.err_path = os.path.join(workdir, f"stderr_{time.time_ns()}.txt")
         self.err_file = open(self.err_path, "wb")
-        cmd = [binary, "--json"] + ([dbpath] if dbpath else [])
+        cmd = [binary, "--requests" if requests else "--json"] + ([dbpath] if dbpath else [])
         self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err_file, env=env)
         self.q = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -393,12 +403,16 @@ class Bench:
         self.results = []  # (name, seconds or None, status, detail)
         self.work = tempfile.mkdtemp(prefix="minidb-bench-run-")
         self.only = set(args.only.split(",")) if args.only else None
+        self.skip = set(args.skip.split(",")) if args.skip else None
         self.file_mode = False
         self.transactions = False
         self.sql_db = None
         self.seed = args.seed
 
     def wanted(self, name):
+        if self.skip and any(name == o or (o.endswith("*") and name.startswith(o[:-1])) or name.startswith(o + "_")
+                             for o in self.skip):
+            return False
         if not self.only:
             return True
         return any(name == o or (o.endswith("*") and name.startswith(o[:-1])) or name.startswith(o + "_")
@@ -677,7 +691,8 @@ class Bench:
         return rows, cats, tags
 
     def group_sql(self):
-        names = ["load_rows", "pk_lookup", "index_lookup", "range", "join3", "group_by", "open_query"]
+        names = ["load_rows", "pk_lookup", "index_lookup", "range", "join3", "group_by", "open_query",
+                 "pk_lookup_prepared"]
         if not any(self.wanted(x) for x in names):
             return
         S = self.size
@@ -822,6 +837,107 @@ class Bench:
             except (EngineError, ValueError, subprocess.TimeoutExpired) as ex:
                 self.record(name, None, "error", str(ex)[:200])
 
+    def group_prepared(self):
+        name = "pk_lookup_prepared"
+        if not self.wanted(name):
+            return
+        if not self.file_mode or not self.sql_db or not os.path.exists(self.sql_db):
+            self.record(name, None, "skipped", "needs the database file from the SQL group")
+            return
+        n = self.size["rows"]
+        r = random.Random(11 + self.seed)
+        ids = [r.randint(1, n) for _ in range(self.size["lookups"])]
+        try:
+            e = Engine(self.binary, self.sql_db, self.env, self.work, requests=True)
+        except OSError as ex:
+            self.record(name, None, "error", str(ex))
+            return
+        try:
+            _, res = e.run([json.dumps({"prepare": "pk", "sql": "SELECT name FROM big WHERE id = ?"})], MEASURE_LIMIT)
+            check_ok(res, "prepare")
+            stmts = [json.dumps({"run": "pk", "params": [i]}) for i in ids]
+            secs, res = e.run(stmts, MEASURE_LIMIT)
+            check_ok(res, name)
+            wrong = sum(1 for i, got in zip(ids, res) if got.get("rows") != [[f"n{i * 31 % 99991}"]])
+            self.record(name, secs, "ok" if not wrong else "wrong",
+                        f"{len(ids)} lookups" + (f"; {wrong} wrong" if wrong else ""))
+        except EngineError as ex:
+            self.record(name, None, "error", str(ex)[:300])
+        finally:
+            e.close()
+
+    def group_scale(self):
+        targets = [("r95", 0.95), ("r99", 0.99), ("exact", 1.0)]
+        filters = [("", 0, ""), ("_f10", 3, " WHERE cat < 10"), ("_f1", 2, " WHERE cat = 7"), ("_f01", 4, " WHERE sub = 7")]
+        names = ["vec1m_scan", "vec1m_build"] + [f"vec1m_{t}{f}" for t, _ in targets for f, _, _ in filters]
+        if not any(self.wanted(x) for x in names):
+            return
+        S = self.size
+        n, m = S["scale_vectors"], S["scale_queries"]
+        base = vectors_file("scale", n, 21, 42 + self.seed)
+        qfile = vectors_file("scale_queries", 200, 22, 42 + self.seed)
+        queries = read_vectors(qfile)[:m]
+        try:
+            e, _ = self.engine("scale")
+            _, r = e.run([f"CREATE TABLE docs (id INTEGER, cat INTEGER, sub INTEGER, emb VECTOR({DIMS}));",
+                          f"INSERT INTO docs (id, cat, sub, emb) SELECT n, n % 100, n % 1000, v "
+                          f"FROM read_vectors({sql_text(base)}, {DIMS});"], SETUP_LIMIT * 2)
+            check_ok(r, "setup")
+        except EngineError as ex:
+            for name in names:
+                if self.wanted(name):
+                    self.record(name, None, "error", f"setup: {ex}")
+            e.kill()
+            return
+        try:
+            def search(name, filt, where, need):
+                if not self.wanted(name):
+                    return
+                expected = truth(base, n, qfile, m, 10, filt)
+                stmts = [f"SELECT id FROM docs{where} ORDER BY vec_distance_cosine(emb, {vec_literal(q)}) LIMIT 10;"
+                         for q in queries]
+                secs, res = e.run(stmts, MEASURE_LIMIT * 2)
+                check_ok(res, name)
+                recalls = [len({row[0] for row in got["rows"]} & set(exp)) / len(exp) if exp else 1.0
+                           for exp, got in zip(expected, res)]
+                avg = sum(recalls) / len(recalls)
+                good = avg >= need - 1e-12
+                self.record(name, secs, "ok" if good else ("wrong" if need >= 1.0 else "too inexact"),
+                            f"{m} queries, recall {avg:.4f}" + ("" if good else f" < {need}"))
+
+            run_part(self, "vec1m_scan", lambda: search("vec1m_scan", 0, "", 1.0))
+            built = []
+
+            def build():
+                secs, res = e.run(["CREATE VECTOR INDEX docs_emb ON docs (emb) METRIC cosine;"], BUILD_LIMIT * 4)
+                check_ok(res, "vec1m_build")
+                built.append(True)
+                if self.wanted("vec1m_build"):
+                    self.record("vec1m_build", secs, "ok", f"{n} vectors")
+            if any(self.wanted(x) for x in names[1:]):
+                run_part(self, "vec1m_build", build)
+            for tname, target in targets:
+                todo = [f"vec1m_{tname}{f}" for f, _, _ in filters if self.wanted(f"vec1m_{tname}{f}")]
+                if not todo:
+                    continue
+                if not built:
+                    for name in todo:
+                        self.record(name, None, "error", "no vector index")
+                    continue
+                try:
+                    _, res = e.run([f"PRAGMA vector_recall = {target};"], MEASURE_LIMIT)
+                    check_ok(res, "PRAGMA vector_recall")
+                except EngineError as ex:
+                    for name in todo:
+                        self.record(name, None, "error", str(ex)[:200])
+                    continue
+                for f, filt, where in filters:
+                    name = f"vec1m_{tname}{f}"
+                    run_part(self, name, lambda name=name, filt=filt, where=where, target=target:
+                             search(name, filt, where, target))
+        finally:
+            e.close()
+
     # -- main
 
     def run(self):
@@ -844,6 +960,8 @@ class Bench:
             self.group_sql()
             self.group_single()
             self.group_open(models)
+            self.group_prepared()
+            self.group_scale()
         finally:
             shutil.rmtree(self.work, ignore_errors=True)
         print(f"  ({time.time() - t0:.0f} s in total, including setup)")
@@ -909,6 +1027,7 @@ def main():
     ap = argparse.ArgumentParser(description="Run minidb benchmarks.")
     ap.add_argument("--quick", action="store_true", help="about a tenth of the full sizes")
     ap.add_argument("--only", help="comma-separated benchmark names (see --list); a trailing * matches a prefix")
+    ap.add_argument("--skip", help="comma-separated benchmark names to leave out (for example vec1m)")
     ap.add_argument("--csv", help="append the results to this CSV file")
     ap.add_argument("--list", action="store_true", help="list the benchmarks and exit")
     ap.add_argument("--bin", help="program to benchmark (default ./minidb)")

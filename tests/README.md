@@ -49,6 +49,7 @@ SELECT a, b FROM t;
 - `names=a,b`: the column names must match (always the last option; names may contain spaces).
 - `recall=X`: only the first column (an id) is compared as a set, and the average share of expected ids found, over all such queries in the file, must be at least X.
 - `cos=X avg=Y`: each row holds one vector; its cosine similarity with the expected vector must be at least X, and at least Y on average over the file.
+- `contains~A|B`: no rows are given; the result's rows, written as JSON, must contain each of the texts A, B, … (ignoring case). Used for `EXPLAIN QUERY PLAN`. Always the last option.
 
 Numbers compare by value (`2` equals `2.0`). Vectors compare element by element with a relative tolerance of 1e-5.
 
@@ -58,6 +59,7 @@ Numbers compare by value (`2` equals `2.0`). Vectors compare element by element 
 - `database memory`: back to an in-memory database.
 - `reopen [branch=NAME]`: end the program and start it again on the same database file (on branch NAME).
 - `size mark` and `size grow-at-most BYTES`: the database files may grow by at most BYTES since the mark.
+- `protocol requests` (stage 12): the following blocks are sent to `./minidb --requests` instead of `--json`. Each block's text is one JSON request (it may be spread over several lines in the test file; the runner sends it as one line). A block whose text starts with `RAW ` sends the rest of the line unchanged, for broken input. `protocol sql` switches back. Like `reopen`, switching ends the program, so an in-memory database starts empty again.
 - `describe`, followed by JSON lines: `./minidb --describe` must print an object that contains at least these keys and values.
 
 In SQL, `{dir}` is replaced by the absolute path of the test file's folder (used for data files such as `read_vectors('{dir}/data/vec16.f32', 16)`).
@@ -66,6 +68,12 @@ In SQL, `{dir}` is replaced by the absolute path of the test file's folder (used
 
 A `.crash` file holds a small JSON configuration instead of SQL. The runner creates a database file, then repeats a round several times: it writes batches of rows (`autocommit`: one multi-row `INSERT` per batch; `transactions`: `BEGIN`, `INSERT`, an `UPDATE` of a counter, `COMMIT`), kills the program with `kill -9` at a random moment after some batches were confirmed, reopens the database and checks it. Every confirmed batch must be there in full, no batch may be there only in part, and the counter must match the number of batches. Each round is one check.
 
+A `.crash` file with `"branch": "NAME"` creates that branch after the setup and runs every round on it; after each kill, `main` must still be unchanged.
+
+## Stage 14: `tests/edge.py`
+
+Stage 14 is checked by a script instead of test files: `python3 tests/edge.py` (`--help` lists the checks). It builds `./build.sh portable` and runs the quick tests with it, checks that the text model uses all cores and that `MINIDB_THREADS` limits them, and opens a large database it creates (`--gb N`, default 1) to check time and memory. Checks that need tools this machine lacks (qemu user emulation, an ARM64 cross compiler) are skipped; the organizer runs them elsewhere. Your `./minidb` is put back afterwards.
+
 ## Benchmarks
 
-`python3 tests/bench.py` measures speed (SPEC "Speed"); `python3 tests/bench.py --list` shows the benchmarks. Its test data is generated once and kept in `/tmp/minidb-bench-data`; the first full run takes a little longer because of that.
+`python3 tests/bench.py` measures speed (SPEC "Speed"); `python3 tests/bench.py --list` shows the benchmarks. The `vec1m` group (stage 11) needs about 4 GB of disk in `/tmp` and several minutes; `--skip vec1m` leaves it out, `--only vec1m` runs only it. Its test data is generated once and kept in `/tmp/minidb-bench-data`; the first full run takes a little longer because of that.

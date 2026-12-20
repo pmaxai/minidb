@@ -1,0 +1,415 @@
+# Stage 10: copy-on-write branches and reused space
+# Limits from SPEC stage 10. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE big (id INTEGER PRIMARY KEY, body TEXT);
+
+statement ok changes=52000
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 52000)
+INSERT INTO big SELECT x, hex(x * 2654435761) || 'j3nr3 f45x474ppqd5b68nf74rgxmc8duqan6be0nzprqg2v1t0dy5kpwuc9ok8bfr2f6jjzi8as20avj5sbpu4r 4nxb9nf5ayxz9z6k39ngdj1n4 hdk gvmgp5myz1vd55pr815p7k1p4t0dnowe5el9d9kz0wnjfcu9vddcga2y81dw5ejtrymesg4tqzot7o22mrypzqjk8okhcjuzflfdms4rj9ytofm7sl1lww36l37qr3a5di44wrd4hexpbxpgw8oi8e5werg5rbjlvjrr2kh ky0 n0452fdjdc723cbtna74bilgcn dlfxpcn3nit9a0dzp63s933er1sw34rm9fihhlmrvhfll3dbkpjm5761k8ofut1nnodmj mwjjvvb5rxjeqn6 3gi2cg fve1au5hz7c0y01r2dmjew1z3o63e sx19xqp7cpv4qim4ubwk4f9uqru3tflfsnkgc5zlwtnc3pybcvz v2juytaqeh3f9h1pycmn4wjujzyeyztwpepzvfxgo ik5f nalcxtm670bk7fbszivv kg77psoezzfn23c1v hbmss tq207td zeco20htw31t9nynf9d96wr1tpodmsvqr4auqm3zec74n5sumc7w691zlrbic7cyiextk9hpjg1v1ygxblyo9nbhix0oshns8gb36z28ectwyspjb803pgj1jol22anu31mcd1uyvkh6wri7tebgxm5rdzjy8vjk6f3gl2u3m tqtqpxk6x2tefm66sfb4honxvclkgjo6oj0d5f  d3kgequ1ov1su6op7d20h40c c1yl5rogmx039zahbp19rkppk2vohkkf200l3rfwrw5u ip010ku2 yyyaanmhs13jsxsrj9phf5ua  su3jc21ns pb7s5r8c1djpnl5nx8x90ghjd8v93jxkd11cwxkahda0wd23lpmhm9xwkfzi8kq22d3a8qcug1idowsgpk' || x FROM c;
+
+query ordered
+SELECT count(*), sum(length(body)) > 52000000 FROM big;
+----
+[52000, 1]
+
+reopen
+
+size mark
+
+statement ok
+CREATE BRANCH b1;
+
+statement ok
+CREATE BRANCH b2;
+
+statement ok
+CREATE BRANCH b3;
+
+statement ok
+CREATE BRANCH b4;
+
+statement ok
+CREATE BRANCH b5;
+
+statement ok
+CREATE BRANCH b6;
+
+statement ok
+CREATE BRANCH b7;
+
+statement ok
+CREATE BRANCH b8;
+
+statement ok
+CREATE BRANCH b9;
+
+statement ok
+CREATE BRANCH b10;
+
+statement ok
+CREATE BRANCH b11;
+
+statement ok
+CREATE BRANCH b12;
+
+statement ok
+CREATE BRANCH b13;
+
+statement ok
+CREATE BRANCH b14;
+
+statement ok
+CREATE BRANCH b15;
+
+statement ok
+CREATE BRANCH b16;
+
+statement ok
+CREATE BRANCH b17;
+
+statement ok
+CREATE BRANCH b18;
+
+statement ok
+CREATE BRANCH b19;
+
+statement ok
+CREATE BRANCH b20;
+
+statement ok
+CREATE BRANCH b21;
+
+statement ok
+CREATE BRANCH b22;
+
+statement ok
+CREATE BRANCH b23;
+
+statement ok
+CREATE BRANCH b24;
+
+statement ok
+CREATE BRANCH b25;
+
+statement ok
+CREATE BRANCH b26;
+
+statement ok
+CREATE BRANCH b27;
+
+statement ok
+CREATE BRANCH b28;
+
+statement ok
+CREATE BRANCH b29;
+
+statement ok
+CREATE BRANCH b30;
+
+statement ok
+CREATE BRANCH b31;
+
+statement ok
+CREATE BRANCH b32;
+
+statement ok
+CREATE BRANCH b33;
+
+statement ok
+CREATE BRANCH b34;
+
+statement ok
+CREATE BRANCH b35;
+
+statement ok
+CREATE BRANCH b36;
+
+statement ok
+CREATE BRANCH b37;
+
+statement ok
+CREATE BRANCH b38;
+
+statement ok
+CREATE BRANCH b39;
+
+statement ok
+CREATE BRANCH b40;
+
+statement ok
+CREATE BRANCH b41;
+
+statement ok
+CREATE BRANCH b42;
+
+statement ok
+CREATE BRANCH b43;
+
+statement ok
+CREATE BRANCH b44;
+
+statement ok
+CREATE BRANCH b45;
+
+statement ok
+CREATE BRANCH b46;
+
+statement ok
+CREATE BRANCH b47;
+
+statement ok
+CREATE BRANCH b48;
+
+statement ok
+CREATE BRANCH b49;
+
+statement ok
+CREATE BRANCH b50;
+
+statement ok
+CREATE BRANCH b51;
+
+statement ok
+CREATE BRANCH b52;
+
+statement ok
+CREATE BRANCH b53;
+
+statement ok
+CREATE BRANCH b54;
+
+statement ok
+CREATE BRANCH b55;
+
+statement ok
+CREATE BRANCH b56;
+
+statement ok
+CREATE BRANCH b57;
+
+statement ok
+CREATE BRANCH b58;
+
+statement ok
+CREATE BRANCH b59;
+
+statement ok
+CREATE BRANCH b60;
+
+statement ok
+CREATE BRANCH b61;
+
+statement ok
+CREATE BRANCH b62;
+
+statement ok
+CREATE BRANCH b63;
+
+statement ok
+CREATE BRANCH b64;
+
+statement ok
+CREATE BRANCH b65;
+
+statement ok
+CREATE BRANCH b66;
+
+statement ok
+CREATE BRANCH b67;
+
+statement ok
+CREATE BRANCH b68;
+
+statement ok
+CREATE BRANCH b69;
+
+statement ok
+CREATE BRANCH b70;
+
+statement ok
+CREATE BRANCH b71;
+
+statement ok
+CREATE BRANCH b72;
+
+statement ok
+CREATE BRANCH b73;
+
+statement ok
+CREATE BRANCH b74;
+
+statement ok
+CREATE BRANCH b75;
+
+statement ok
+CREATE BRANCH b76;
+
+statement ok
+CREATE BRANCH b77;
+
+statement ok
+CREATE BRANCH b78;
+
+statement ok
+CREATE BRANCH b79;
+
+statement ok
+CREATE BRANCH b80;
+
+statement ok
+CREATE BRANCH b81;
+
+statement ok
+CREATE BRANCH b82;
+
+statement ok
+CREATE BRANCH b83;
+
+statement ok
+CREATE BRANCH b84;
+
+statement ok
+CREATE BRANCH b85;
+
+statement ok
+CREATE BRANCH b86;
+
+statement ok
+CREATE BRANCH b87;
+
+statement ok
+CREATE BRANCH b88;
+
+statement ok
+CREATE BRANCH b89;
+
+statement ok
+CREATE BRANCH b90;
+
+statement ok
+CREATE BRANCH b91;
+
+statement ok
+CREATE BRANCH b92;
+
+statement ok
+CREATE BRANCH b93;
+
+statement ok
+CREATE BRANCH b94;
+
+statement ok
+CREATE BRANCH b95;
+
+statement ok
+CREATE BRANCH b96;
+
+statement ok
+CREATE BRANCH b97;
+
+statement ok
+CREATE BRANCH b98;
+
+statement ok
+CREATE BRANCH b99;
+
+statement ok
+CREATE BRANCH b100;
+
+reopen
+
+size grow-at-most 5000000
+
+query ordered
+SELECT count(*) FROM minidb_branches;
+----
+[101]
+
+size mark
+
+statement ok
+USE BRANCH b7;
+
+statement ok changes=1
+UPDATE big SET body = 'changed' || body WHERE id = 777;
+
+reopen
+
+size grow-at-most 1000000
+
+query ordered
+SELECT count(*) FROM big WHERE body LIKE 'changed%';
+----
+[0]
+
+reopen branch=b7
+
+query ordered
+SELECT id FROM big WHERE body LIKE 'changed%';
+----
+[777]
+
+reopen
+
+size mark
+
+statement ok
+CREATE BRANCH scratch;
+
+statement ok
+USE BRANCH scratch;
+
+statement ok changes=10000
+UPDATE big SET body = body || 'round0' WHERE id <= 10000;
+
+statement ok
+USE BRANCH main;
+
+statement ok
+DROP BRANCH scratch;
+
+reopen
+
+statement ok
+CREATE BRANCH scratch;
+
+statement ok
+USE BRANCH scratch;
+
+statement ok changes=10000
+UPDATE big SET body = body || 'round1' WHERE id <= 10000;
+
+statement ok
+USE BRANCH main;
+
+statement ok
+DROP BRANCH scratch;
+
+reopen
+
+statement ok
+CREATE BRANCH scratch;
+
+statement ok
+USE BRANCH scratch;
+
+statement ok changes=10000
+UPDATE big SET body = body || 'round2' WHERE id <= 10000;
+
+statement ok
+USE BRANCH main;
+
+statement ok
+DROP BRANCH scratch;
+
+reopen
+
+size grow-at-most 20000000
+
+query ordered
+SELECT count(*) FROM big WHERE body LIKE '%round_';
+----
+[0]

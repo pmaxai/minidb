@@ -1,0 +1,1059 @@
+# Stage 13: JSON functions
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE j (id INTEGER PRIMARY KEY, doc TEXT);
+
+statement ok changes=1
+INSERT INTO j VALUES (1, '{"id": 1, "name": "mountain", "tags": ["express"], "n": 1, "meta": 702, "arr": [{}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (2, '{"id": 2, "name": "seat", "tags": ["package", "shipping"], "n": 2, "meta": {"key with space": {"c": false}, "b": false, "a": null}, "arr": [2.5]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (3, '{
+ "id": 3,
+ "name": "courier",
+ "tags": [
+  "warehouse",
+  "damaged",
+  "seat"
+ ],
+ "n": 6,
+ "meta": "branch",
+ "arr": [
+  []
+ ]
+}');
+
+statement ok changes=1
+INSERT INTO j VALUES (4, '{"id": 4, "name": "number", "tags": [], "n": 5, "meta": 433, "arr": []}');
+
+statement ok changes=1
+INSERT INTO j VALUES (5, '{"id": 5, "name": "manager", "tags": ["train", "manager"], "n": 7, "meta": "", "arr": [{}, 178, 0.1]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (6, '{"id": 6, "name": "invoice", "tags": ["receipt", "window", "label"], "n": 0, "meta": [true, true, {"tags": false, "x.y": "manager"}, "with \"quotes\""], "arr": []}');
+
+statement ok changes=1
+INSERT INTO j VALUES (7, '{"id": 7, "name": "standard", "tags": ["express"], "n": 3, "meta": false, "arr": [null, {"c": 2.5, "key with space": null, "n": "orange"}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (8, '{
+ "id": 8,
+ "name": "window",
+ "tags": [
+  "lost"
+ ],
+ "n": 0,
+ "meta": [
+  null,
+  {},
+  {
+   "x.y": 0.001,
+   "b": -0.25,
+   "a": true
+  },
+  581
+ ],
+ "arr": [
+  {}
+ ]
+}');
+
+statement ok changes=1
+INSERT INTO j VALUES (9, '{"id": 9, "name": "voucher", "tags": ["garden", "express", "bridge"], "n": 5, "meta": [["train", "orange"], "bank"], "arr": [{"name": 0.1, "key with space": false, "n": true, "x.y": "label"}, null, "text"]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (10, '{"id": 10, "name": "invoice", "tags": ["address", "package", "window"], "n": 7, "meta": {}, "arr": [[], 0.001]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (11, '{"id": 11, "name": "receipt", "tags": ["complaint", "standard", "kitchen"], "n": 3, "meta": 2.5, "arr": [-0.25, "", {}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (12, '{"id": 12, "name": "tower", "tags": ["door"], "n": 4, "meta": {"n": {"arr": true, "c": null, "name": false}, "tags": 562, "key with space": {"n": null, "c": "Stra\u00dfe", "tags": "new\nline", "key with space": null}}, "arr": [{}, 305, "parcel"]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (13, '{"id": 13, "name": "return", "tags": ["refund", "train", "table"], "n": 3, "meta": null, "arr": ["tab\there", [], {"tags": 688, "b": null}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (14, '{
+ "id": 14,
+ "name": "lost",
+ "tags": [
+  "ticket",
+  "transfer",
+  "price"
+ ],
+ "n": 0,
+ "meta": "mountain",
+ "arr": [
+  null,
+  "branch",
+  null
+ ]
+}');
+
+statement ok changes=1
+INSERT INTO j VALUES (15, '{
+ "id": 15,
+ "name": "receipt",
+ "tags": [
+  "voucher",
+  "order",
+  "lost"
+ ],
+ "n": 8,
+ "meta": {},
+ "arr": [
+  true,
+  2.5,
+  false
+ ]
+}');
+
+statement ok changes=1
+INSERT INTO j VALUES (16, '{"id": 16, "name": "address", "tags": [], "n": 0, "meta": true, "arr": [null, {"tags": "standard", "arr": "label", "c": "new\nline"}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (17, '{"id": 17, "name": "card", "tags": ["label", "manager", "chair"], "n": 9, "meta": null, "arr": []}');
+
+statement ok changes=1
+INSERT INTO j VALUES (18, '{"id": 18, "name": "bridge", "tags": [], "n": 5, "meta": "shipping", "arr": [1000]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (19, '{"id": 19, "name": "return", "tags": [], "n": 5, "meta": ["address"], "arr": [null, false]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (20, '{"id": 20, "name": "refund", "tags": ["package"], "n": 6, "meta": {}, "arr": []}');
+
+statement ok changes=1
+INSERT INTO j VALUES (21, '{"id": 21, "name": "ocean", "tags": [], "n": 9, "meta": true, "arr": [{"n": "refund", "b": 454, "c": 3.14159}, [0.001, "bridge", -0.25], ["window", 358]]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (22, '{
+ "id": 22,
+ "name": "apple",
+ "tags": [
+  "shipping",
+  "banana",
+  "journey"
+ ],
+ "n": 5,
+ "meta": [
+  null
+ ],
+ "arr": [
+  true,
+  "tracking"
+ ]
+}');
+
+statement ok changes=1
+INSERT INTO j VALUES (23, '{"id": 23, "name": "courier", "tags": [], "n": 9, "meta": {"c": 2.5}, "arr": []}');
+
+statement ok changes=1
+INSERT INTO j VALUES (24, '{"id": 24, "name": "garden", "tags": ["invoice"], "n": 9, "meta": ["x\\y", {"n": "lamp", "a": "discount", "x.y": 142, "key with space": null}, null, "courier"], "arr": ["river", {}]}');
+
+statement ok changes=1
+INSERT INTO j VALUES (25, '{
+ "id": 25,
+ "name": "customer",
+ "tags": [
+  "window",
+  "bank"
+ ],
+ "n": 1,
+ "meta": {},
+ "arr": [
+  {},
+  [
+   null,
+   true
+  ]
+ ]
+}');
+
+query ordered
+SELECT json('{
+  "id": 25,
+  "name": "customer",
+  "tags": [
+    "window",
+    "bank"
+  ],
+  "n": 1,
+  "meta": {},
+  "arr": [
+    {},
+    [
+      null,
+      true
+    ]
+  ]
+}');
+----
+["{\"id\":25,\"name\":\"customer\",\"tags\":[\"window\",\"bank\"],\"n\":1,\"meta\":{},\"arr\":[{},[null,true]]}"]
+
+query ordered
+SELECT json_array(json('{"key with space": true}'), json('{"arr": "with \"quotes\"", "x.y": 859, "n": "tab\there"}'), json('{"x.y": 631}'), 289);
+----
+["[{\"key with space\":true},{\"arr\":\"with \\\"quotes\\\"\",\"x.y\":859,\"n\":\"tab\\there\"},{\"x.y\":631},289]"]
+
+query ordered
+SELECT json_type(doc, '$.n'), json_type(doc) FROM j WHERE id = 17;
+----
+["integer", "object"]
+
+query ordered
+SELECT json_remove(doc, '$.meta', '$.n') FROM j WHERE id = 3;
+----
+["{\"id\":3,\"name\":\"courier\",\"tags\":[\"warehouse\",\"damaged\",\"seat\"],\"arr\":[[]]}"]
+
+query ordered
+SELECT json_array(TRUE);
+----
+["[1]"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 13;
+----
+["{\"id\":13,\"name\":\"return\",\"tags\":[\"refund\",\"train\",\"table\",\"more\"],\"n\":3,\"meta\":null,\"arr\":[\"tab\\there\",[],{\"tags\":688,\"b\":null}],\"new\":7}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 24), '$.tags');
+----
+["tags", "[\"invoice\"]", "array", null, "$.tags"]
+[0, "invoice", "text", "invoice", "$.tags[0]"]
+
+query ordered
+SELECT json('{
+  "id": 23,
+  "name": "courier",
+  "tags": [],
+  "n": 9,
+  "meta": {
+    "c": 2.5
+  },
+  "arr": []
+}');
+----
+["{\"id\":23,\"name\":\"courier\",\"tags\":[],\"n\":9,\"meta\":{\"c\":2.5},\"arr\":[]}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 11));
+----
+["id", 11, "integer", 11, "$.id", "$"]
+["name", "receipt", "text", "receipt", "$.name", "$"]
+["tags", "[\"complaint\",\"standard\",\"kitchen\"]", "array", null, "$.tags", "$"]
+["n", 3, "integer", 3, "$.n", "$"]
+["meta", 2.5, "real", 2.5, "$.meta", "$"]
+["arr", "[-0.25,\"\",{}]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_type(doc, '$.arr[#-1]'), json_type(doc) FROM j WHERE id = 13;
+----
+["object", "object"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 8));
+----
+["id", 8, "integer", 8, "$.id", "$"]
+["name", "window", "text", "window", "$.name", "$"]
+["tags", "[\"lost\"]", "array", null, "$.tags", "$"]
+["n", 0, "integer", 0, "$.n", "$"]
+["meta", "[null,{},{\"x.y\":0.001,\"b\":-0.25,\"a\":true},581]", "array", null, "$.meta", "$"]
+["arr", "[{}]", "array", null, "$.arr", "$"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 0 OR json_extract(doc, '$.name') = 'transfer';
+----
+[6]
+[8]
+[14]
+[16]
+
+query ordered
+SELECT json_set(doc, '$.tags', 'window') FROM j WHERE id = 14;
+----
+["{\"id\":14,\"name\":\"lost\",\"tags\":\"window\",\"n\":0,\"meta\":\"mountain\",\"arr\":[null,\"branch\",null]}"]
+
+query ordered
+SELECT json_extract(doc, '$.arr[1]') FROM j WHERE id = 25;
+----
+["[null,true]"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 0 OR json_extract(doc, '$.name') = 'station';
+----
+[6]
+[8]
+[14]
+[16]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 8 OR json_extract(doc, '$.name') = 'price';
+----
+[15]
+
+query ordered
+SELECT json_extract(doc, '$.id') FROM j WHERE id = 22;
+----
+[22]
+
+query ordered
+SELECT json_array(json('{"x.y": 2.5, "c": true, "a": "door", "key with space": null}'), NULL);
+----
+["[{\"x.y\":2.5,\"c\":true,\"a\":\"door\",\"key with space\":null},null]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 18));
+----
+["id", 18, "integer", 18, "$.id", "$"]
+["name", "bridge", "text", "bridge", "$.name", "$"]
+["tags", "[]", "array", null, "$.tags", "$"]
+["n", 5, "integer", 5, "$.n", "$"]
+["meta", "shipping", "text", "shipping", "$.meta", "$"]
+["arr", "[1000]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 1;
+----
+["{\"id\":1,\"name\":\"mountain\",\"tags\":[\"express\",\"more\"],\"n\":1,\"meta\":702,\"arr\":[{}],\"new\":7}"]
+
+query ordered
+SELECT json_array(json('[360]'));
+----
+["[[360]]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 12));
+----
+["id", 12, "integer", 12, "$.id", "$"]
+["name", "tower", "text", "tower", "$.name", "$"]
+["tags", "[\"door\"]", "array", null, "$.tags", "$"]
+["n", 4, "integer", 4, "$.n", "$"]
+["meta", "{\"n\":{\"arr\":true,\"c\":null,\"name\":false},\"tags\":562,\"key with space\":{\"n\":null,\"c\":\"Stra\\u00dfe\",\"tags\":\"new\\nline\",\"key with space\":null}}", "object", null, "$.meta", "$"]
+["arr", "[{},305,\"parcel\"]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_object('a', NULL, 'c', 2.5);
+----
+["{\"a\":null,\"c\":2.5}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 14));
+----
+["id", 14, "integer", 14, "$.id", "$"]
+["name", "lost", "text", "lost", "$.name", "$"]
+["tags", "[\"ticket\",\"transfer\",\"price\"]", "array", null, "$.tags", "$"]
+["n", 0, "integer", 0, "$.n", "$"]
+["meta", "mountain", "text", "mountain", "$.meta", "$"]
+["arr", "[null,\"branch\",null]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 25), '$.tags');
+----
+["tags", "[\"window\",\"bank\"]", "array", null, "$.tags"]
+[0, "window", "text", "window", "$.tags[0]"]
+[1, "bank", "text", "bank", "$.tags[1]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 20));
+----
+["id", 20, "integer", 20, "$.id", "$"]
+["name", "refund", "text", "refund", "$.name", "$"]
+["tags", "[\"package\"]", "array", null, "$.tags", "$"]
+["n", 6, "integer", 6, "$.n", "$"]
+["meta", "{}", "object", null, "$.meta", "$"]
+["arr", "[]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 10), '$.tags');
+----
+["tags", "[\"address\",\"package\",\"window\"]", "array", null, "$.tags"]
+[0, "address", "text", "address", "$.tags[0]"]
+[1, "package", "text", "package", "$.tags[1]"]
+[2, "window", "text", "window", "$.tags[2]"]
+
+query ordered
+SELECT json_remove(doc, '$.missing', '$.n') FROM j WHERE id = 12;
+----
+["{\"id\":12,\"name\":\"tower\",\"tags\":[\"door\"],\"meta\":{\"n\":{\"arr\":true,\"c\":null,\"name\":false},\"tags\":562,\"key with space\":{\"n\":null,\"c\":\"Stra\\u00dfe\",\"tags\":\"new\\nline\",\"key with space\":null}},\"arr\":[{},305,\"parcel\"]}"]
+
+query ordered
+SELECT json_valid('null');
+----
+[1]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 20;
+----
+["{\"id\":20,\"name\":\"refund\",\"tags\":[\"package\",\"more\"],\"n\":6,\"meta\":{},\"arr\":[],\"new\":7}"]
+
+query ordered
+SELECT json_type(doc, '$.arr'), json_type(doc) FROM j WHERE id = 7;
+----
+["array", "object"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 19));
+----
+["id", 19, "integer", 19, "$.id", "$"]
+["name", "return", "text", "return", "$.name", "$"]
+["tags", "[]", "array", null, "$.tags", "$"]
+["n", 5, "integer", 5, "$.n", "$"]
+["meta", "[\"address\"]", "array", null, "$.meta", "$"]
+["arr", "[null,false]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT doc -> '$.meta', doc ->> '$.meta' FROM j WHERE id = 22;
+----
+["[null]", "[null]"]
+
+query ordered
+SELECT json_extract(doc, '$', '$.name') FROM j WHERE id = 12;
+----
+["[{\"id\":12,\"name\":\"tower\",\"tags\":[\"door\"],\"n\":4,\"meta\":{\"n\":{\"arr\":true,\"c\":null,\"name\":false},\"tags\":562,\"key with space\":{\"n\":null,\"c\":\"Stra\\u00dfe\",\"tags\":\"new\\nline\",\"key with space\":null}},\"arr\":[{},305,\"parcel\"]},\"tower\"]"]
+
+query ordered
+SELECT json('{
+  "id": 14,
+  "name": "lost",
+  "tags": [
+    "ticket",
+    "transfer",
+    "price"
+  ],
+  "n": 0,
+  "meta": "mountain",
+  "arr": [
+    null,
+    "branch",
+    null
+  ]
+}');
+----
+["{\"id\":14,\"name\":\"lost\",\"tags\":[\"ticket\",\"transfer\",\"price\"],\"n\":0,\"meta\":\"mountain\",\"arr\":[null,\"branch\",null]}"]
+
+query ordered
+SELECT json_array(json('[]'));
+----
+["[[]]"]
+
+query ordered
+SELECT json_type(doc, '$.arr'), json_type(doc) FROM j WHERE id = 9;
+----
+["array", "object"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 15), '$.arr');
+----
+["arr", "[true,2.5,false]", "array", null, "$.arr"]
+[0, 1, "true", 1, "$.arr[0]"]
+[1, 2.5, "real", 2.5, "$.arr[1]"]
+[2, 0, "false", 0, "$.arr[2]"]
+
+query ordered
+SELECT json('{
+  "id": 12,
+  "name": "tower",
+  "tags": [
+    "door"
+  ],
+  "n": 4,
+  "meta": {
+    "n": {
+      "arr": true,
+      "c": null,
+      "name": false
+    },
+    "tags": 562,
+    "key with space": {
+      "n": null,
+      "c": "Stra\u00dfe",
+      "tags": "new\nline",
+      "key with space": null
+    }
+  },
+  "arr": [
+    {},
+    305,
+    "parcel"
+  ]
+}');
+----
+["{\"id\":12,\"name\":\"tower\",\"tags\":[\"door\"],\"n\":4,\"meta\":{\"n\":{\"arr\":true,\"c\":null,\"name\":false},\"tags\":562,\"key with space\":{\"n\":null,\"c\":\"Stra\\u00dfe\",\"tags\":\"new\\nline\",\"key with space\":null}},\"arr\":[{},305,\"parcel\"]}"]
+
+query ordered
+SELECT json_type(doc, '$.id'), json_type(doc) FROM j WHERE id = 3;
+----
+["integer", "object"]
+
+query ordered
+SELECT json_array_length(doc, '$.tags'), json_array_length(doc, '$.arr'), json_array_length(doc, '$.n') FROM j WHERE id = 4;
+----
+[0, 0, 0]
+
+query ordered
+SELECT json_array('tab	here', NULL, 2.5);
+----
+["[\"tab\\there\",null,2.5]"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 8 OR json_extract(doc, '$.name') = 'return';
+----
+[13]
+[15]
+[19]
+
+query ordered
+SELECT json_remove(doc, '$.arr[2].tags', '$.n') FROM j WHERE id = 13;
+----
+["{\"id\":13,\"name\":\"return\",\"tags\":[\"refund\",\"train\",\"table\"],\"meta\":null,\"arr\":[\"tab\\there\",[],{\"b\":null}]}"]
+
+query ordered
+SELECT json_valid('{"a":1}');
+----
+[1]
+
+query ordered
+SELECT json_replace(doc, '$', json('[1,2]')) FROM j WHERE id = 14;
+----
+["[1,2]"]
+
+query ordered
+SELECT json_type(doc, '$.tags[#-1]'), json_type(doc) FROM j WHERE id = 20;
+----
+["text", "object"]
+
+query ordered
+SELECT doc -> '$.arr[#-1]', doc ->> '$.arr[#-1]' FROM j WHERE id = 1;
+----
+["{}", "{}"]
+
+query ordered
+SELECT json_replace(doc, '$.arr', json('[1,2]')) FROM j WHERE id = 24;
+----
+["{\"id\":24,\"name\":\"garden\",\"tags\":[\"invoice\"],\"n\":9,\"meta\":[\"x\\\\y\",{\"n\":\"lamp\",\"a\":\"discount\",\"x.y\":142,\"key with space\":null},null,\"courier\"],\"arr\":[1,2]}"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 24;
+----
+["{\"id\":24,\"name\":\"garden\",\"tags\":[\"invoice\",\"more\"],\"n\":9,\"meta\":[\"x\\\\y\",{\"n\":\"lamp\",\"a\":\"discount\",\"x.y\":142,\"key with space\":null},null,\"courier\"],\"arr\":[\"river\",{}],\"new\":7}"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 2 OR json_extract(doc, '$.name') = 'chair';
+----
+[2]
+
+query ordered
+SELECT json_array();
+----
+["[]"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 0 OR json_extract(doc, '$.name') = 'seat';
+----
+[2]
+[6]
+[8]
+[14]
+[16]
+
+query ordered
+SELECT json_array();
+----
+["[]"]
+
+query ordered
+SELECT json_array();
+----
+["[]"]
+
+query ordered
+SELECT json_type(doc, '$.tags[#-1]'), json_type(doc) FROM j WHERE id = 17;
+----
+["text", "object"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 24;
+----
+["{\"id\":24,\"name\":\"garden\",\"tags\":[\"invoice\",\"more\"],\"n\":9,\"meta\":[\"x\\\\y\",{\"n\":\"lamp\",\"a\":\"discount\",\"x.y\":142,\"key with space\":null},null,\"courier\"],\"arr\":[\"river\",{}],\"new\":7}"]
+
+query ordered
+SELECT json_array(FALSE);
+----
+["[0]"]
+
+query ordered
+SELECT json_object();
+----
+["{}"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 20;
+----
+["{\"id\":20,\"name\":\"refund\",\"tags\":[\"package\",\"more\"],\"n\":6,\"meta\":{},\"arr\":[],\"new\":7}"]
+
+query ordered
+SELECT json_valid('{''a'':1}');
+----
+[0]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 17), '$.tags');
+----
+["tags", "[\"label\",\"manager\",\"chair\"]", "array", null, "$.tags"]
+[0, "label", "text", "label", "$.tags[0]"]
+[1, "manager", "text", "manager", "$.tags[1]"]
+[2, "chair", "text", "chair", "$.tags[2]"]
+
+query ordered
+SELECT json_valid('');
+----
+[0]
+
+query ordered
+SELECT json_remove(doc, '$.tags[1]', '$.n') FROM j WHERE id = 10;
+----
+["{\"id\":10,\"name\":\"invoice\",\"tags\":[\"address\",\"window\"],\"meta\":{},\"arr\":[[],0.001]}"]
+
+query ordered
+SELECT json_extract(doc, '$.missing') FROM j WHERE id = 10;
+----
+[null]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 11));
+----
+["id", 11, "integer", 11, "$.id", "$"]
+["name", "receipt", "text", "receipt", "$.name", "$"]
+["tags", "[\"complaint\",\"standard\",\"kitchen\"]", "array", null, "$.tags", "$"]
+["n", 3, "integer", 3, "$.n", "$"]
+["meta", 2.5, "real", 2.5, "$.meta", "$"]
+["arr", "[-0.25,\"\",{}]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_set(doc, '$.arr[#-1]', json('{"arr": 0.1, "a": "train", "tags": null, "name": true}')) FROM j WHERE id = 10;
+----
+["{\"id\":10,\"name\":\"invoice\",\"tags\":[\"address\",\"package\",\"window\"],\"n\":7,\"meta\":{},\"arr\":[[],{\"arr\":0.1,\"a\":\"train\",\"tags\":null,\"name\":true}]}"]
+
+query ordered
+SELECT json_array_length(doc, '$.tags'), json_array_length(doc, '$.arr'), json_array_length(doc, '$.arr[0].c') FROM j WHERE id = 21;
+----
+[0, 3, 0]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 9), '$');
+----
+[null, "{\"id\":9,\"name\":\"voucher\",\"tags\":[\"garden\",\"express\",\"bridge\"],\"n\":5,\"meta\":[[\"train\",\"orange\"],\"bank\"],\"arr\":[{\"name\":0.1,\"key with space\":false,\"n\":true,\"x.y\":\"label\"},null,\"text\"]}", "object", null, "$"]
+["id", 9, "integer", 9, "$.id"]
+["name", "voucher", "text", "voucher", "$.name"]
+["tags", "[\"garden\",\"express\",\"bridge\"]", "array", null, "$.tags"]
+[0, "garden", "text", "garden", "$.tags[0]"]
+[1, "express", "text", "express", "$.tags[1]"]
+[2, "bridge", "text", "bridge", "$.tags[2]"]
+["n", 5, "integer", 5, "$.n"]
+["meta", "[[\"train\",\"orange\"],\"bank\"]", "array", null, "$.meta"]
+[0, "[\"train\",\"orange\"]", "array", null, "$.meta[0]"]
+[0, "train", "text", "train", "$.meta[0][0]"]
+[1, "orange", "text", "orange", "$.meta[0][1]"]
+[1, "bank", "text", "bank", "$.meta[1]"]
+["arr", "[{\"name\":0.1,\"key with space\":false,\"n\":true,\"x.y\":\"label\"},null,\"text\"]", "array", null, "$.arr"]
+[0, "{\"name\":0.1,\"key with space\":false,\"n\":true,\"x.y\":\"label\"}", "object", null, "$.arr[0]"]
+["name", 0.1, "real", 0.1, "$.arr[0].name"]
+["key with space", 0, "false", 0, "$.arr[0].\"key with space\""]
+["n", 1, "true", 1, "$.arr[0].n"]
+["x.y", "label", "text", "label", "$.arr[0].\"x.y\""]
+[1, null, "null", null, "$.arr[1]"]
+[2, "text", "text", "text", "$.arr[2]"]
+
+query ordered
+SELECT json_remove(doc, '$', '$.n') FROM j WHERE id = 18;
+----
+[null]
+
+query ordered
+SELECT doc -> '$.arr', doc ->> '$.arr' FROM j WHERE id = 17;
+----
+["[]", "[]"]
+
+query ordered
+SELECT json_set(doc, '$.id', TRUE) FROM j WHERE id = 5;
+----
+["{\"id\":1,\"name\":\"manager\",\"tags\":[\"train\",\"manager\"],\"n\":7,\"meta\":\"\",\"arr\":[{},178,0.1]}"]
+
+query ordered
+SELECT json_extract(doc, '$.tags[#-1]', '$.name') FROM j WHERE id = 20;
+----
+["[\"package\",\"refund\"]"]
+
+query ordered
+SELECT json_array(NULL, 'window', TRUE, json('{"n": null, "arr": 0.001}'));
+----
+["[null,\"window\",1,{\"n\":null,\"arr\":0.001}]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 25));
+----
+["id", 25, "integer", 25, "$.id", "$"]
+["name", "customer", "text", "customer", "$.name", "$"]
+["tags", "[\"window\",\"bank\"]", "array", null, "$.tags", "$"]
+["n", 1, "integer", 1, "$.n", "$"]
+["meta", "{}", "object", null, "$.meta", "$"]
+["arr", "[{},[null,true]]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_extract(doc, '$.arr[0].n', '$.name') FROM j WHERE id = 21;
+----
+["[\"refund\",\"ocean\"]"]
+
+query ordered
+SELECT json_extract(doc, '$.arr[1]') FROM j WHERE id = 21;
+----
+["[0.001,\"bridge\",-0.25]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 13), '$.arr');
+----
+["arr", "[\"tab\\there\",[],{\"tags\":688,\"b\":null}]", "array", null, "$.arr"]
+[0, "tab\there", "text", "tab\there", "$.arr[0]"]
+[1, "[]", "array", null, "$.arr[1]"]
+[2, "{\"tags\":688,\"b\":null}", "object", null, "$.arr[2]"]
+["tags", 688, "integer", 688, "$.arr[2].tags"]
+["b", null, "null", null, "$.arr[2].b"]
+
+query ordered
+SELECT key, value, type, atom, fullkey, path FROM json_each((SELECT doc FROM j WHERE id = 8));
+----
+["id", 8, "integer", 8, "$.id", "$"]
+["name", "window", "text", "window", "$.name", "$"]
+["tags", "[\"lost\"]", "array", null, "$.tags", "$"]
+["n", 0, "integer", 0, "$.n", "$"]
+["meta", "[null,{},{\"x.y\":0.001,\"b\":-0.25,\"a\":true},581]", "array", null, "$.meta", "$"]
+["arr", "[{}]", "array", null, "$.arr", "$"]
+
+query ordered
+SELECT json_valid('');
+----
+[0]
+
+query ordered
+SELECT json_array(NULL, 0.001, 'payment');
+----
+["[null,0.001,\"payment\"]"]
+
+query ordered
+SELECT json_replace(doc, '$.n', json('[1,2]')) FROM j WHERE id = 17;
+----
+["{\"id\":17,\"name\":\"card\",\"tags\":[\"label\",\"manager\",\"chair\"],\"n\":[1,2],\"meta\":null,\"arr\":[]}"]
+
+query ordered
+SELECT json_type(doc, '$.meta.nope'), json_type(doc) FROM j WHERE id = 14;
+----
+[null, "object"]
+
+query ordered
+SELECT json_extract(doc, '$', '$.name') FROM j WHERE id = 11;
+----
+["[{\"id\":11,\"name\":\"receipt\",\"tags\":[\"complaint\",\"standard\",\"kitchen\"],\"n\":3,\"meta\":2.5,\"arr\":[-0.25,\"\",{}]},\"receipt\"]"]
+
+query ordered
+SELECT json_replace(doc, '$.name', json('[1,2]')) FROM j WHERE id = 14;
+----
+["{\"id\":14,\"name\":[1,2],\"tags\":[\"ticket\",\"transfer\",\"price\"],\"n\":0,\"meta\":\"mountain\",\"arr\":[null,\"branch\",null]}"]
+
+query sorted
+SELECT id FROM j WHERE doc ->> '$.n' = 3 OR json_extract(doc, '$.name') = 'standard';
+----
+[7]
+[11]
+[13]
+
+query ordered
+SELECT json_type(doc, '$.tags'), json_type(doc) FROM j WHERE id = 24;
+----
+["array", "object"]
+
+query ordered
+SELECT json_type(doc, '$.tags[#-1]'), json_type(doc) FROM j WHERE id = 15;
+----
+["text", "object"]
+
+query ordered
+SELECT json_array(-51);
+----
+["[-51]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 15), '$.arr');
+----
+["arr", "[true,2.5,false]", "array", null, "$.arr"]
+[0, 1, "true", 1, "$.arr[0]"]
+[1, 2.5, "real", 2.5, "$.arr[1]"]
+[2, 0, "false", 0, "$.arr[2]"]
+
+query ordered
+SELECT doc -> '$.name', doc ->> '$.name' FROM j WHERE id = 9;
+----
+["\"voucher\"", "voucher"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 3;
+----
+["{\"id\":3,\"name\":\"courier\",\"tags\":[\"warehouse\",\"damaged\",\"seat\",\"more\"],\"n\":6,\"meta\":\"branch\",\"arr\":[[]],\"new\":7}"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 7;
+----
+["{\"id\":7,\"name\":\"standard\",\"tags\":[\"express\",\"more\"],\"n\":3,\"meta\":false,\"arr\":[null,{\"c\":2.5,\"key with space\":null,\"n\":\"orange\"}],\"new\":7}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 18), '$.meta');
+----
+["meta", "shipping", "text", "shipping", "$.meta"]
+
+query ordered
+SELECT json_valid('{"a":1}');
+----
+[1]
+
+query ordered
+SELECT json_valid('[1,]');
+----
+[0]
+
+query ordered
+SELECT json_set(doc, '$.arr[2]', json('[null, -0.25, "text"]')) FROM j WHERE id = 15;
+----
+["{\"id\":15,\"name\":\"receipt\",\"tags\":[\"voucher\",\"order\",\"lost\"],\"n\":8,\"meta\":{},\"arr\":[true,2.5,[null,-0.25,\"text\"]]}"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 9;
+----
+["{\"id\":9,\"name\":\"voucher\",\"tags\":[\"garden\",\"express\",\"bridge\",\"more\"],\"n\":5,\"meta\":[[\"train\",\"orange\"],\"bank\"],\"arr\":[{\"name\":0.1,\"key with space\":false,\"n\":true,\"x.y\":\"label\"},null,\"text\"],\"new\":7}"]
+
+query ordered
+SELECT json_array(json('["order", "window", "x\\y", true]'), 'window');
+----
+["[[\"order\",\"window\",\"x\\\\y\",true],\"window\"]"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 12), '$.tags');
+----
+["tags", "[\"door\"]", "array", null, "$.tags"]
+[0, "door", "text", "door", "$.tags[0]"]
+
+query ordered
+SELECT json_valid('{"a":1}');
+----
+[1]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 5), '$.arr');
+----
+["arr", "[{},178,0.1]", "array", null, "$.arr"]
+[0, "{}", "object", null, "$.arr[0]"]
+[1, 178, "integer", 178, "$.arr[1]"]
+[2, 0.1, "real", 0.1, "$.arr[2]"]
+
+query ordered
+SELECT json_insert(doc, '$.new', 7, '$.tags[#]', 'more') FROM j WHERE id = 17;
+----
+["{\"id\":17,\"name\":\"card\",\"tags\":[\"label\",\"manager\",\"chair\",\"more\"],\"n\":9,\"meta\":null,\"arr\":[],\"new\":7}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 1), '$.arr');
+----
+["arr", "[{}]", "array", null, "$.arr"]
+[0, "{}", "object", null, "$.arr[0]"]
+
+query ordered
+SELECT json_valid(' [ 1 , {"b":[]} ] ');
+----
+[1]
+
+query ordered
+SELECT json_remove(doc, '$.arr[0]', '$.n') FROM j WHERE id = 18;
+----
+["{\"id\":18,\"name\":\"bridge\",\"tags\":[],\"meta\":\"shipping\",\"arr\":[]}"]
+
+query ordered
+SELECT key, value, type, atom, fullkey FROM json_tree((SELECT doc FROM j WHERE id = 19), '$.tags');
+----
+["tags", "[]", "array", null, "$.tags"]
+
+query ordered
+SELECT json_set(doc, '$.missing', NULL) FROM j WHERE id = 22;
+----
+["{\"id\":22,\"name\":\"apple\",\"tags\":[\"shipping\",\"banana\",\"journey\"],\"n\":5,\"meta\":[null],\"arr\":[true,\"tracking\"],\"missing\":null}"]
+
+query ordered
+SELECT json_extract(doc, '$.arr[0]') FROM j WHERE id = 13;
+----
+["tab\there"]
+
+query ordered
+SELECT json_object('b', 'v', 'd e', 2.5, 'c', 2.5);
+----
+["{\"b\":\"v\",\"d e\":2.5,\"c\":2.5}"]
+
+# JSON in queries over tables
+
+query sorted
+SELECT j.id, e.value FROM j, json_each(j.doc, '$.tags') AS e;
+----
+[1, "express"]
+[2, "package"]
+[2, "shipping"]
+[3, "warehouse"]
+[3, "damaged"]
+[3, "seat"]
+[5, "train"]
+[5, "manager"]
+[6, "receipt"]
+[6, "window"]
+[6, "label"]
+[7, "express"]
+[8, "lost"]
+[9, "garden"]
+[9, "express"]
+[9, "bridge"]
+[10, "address"]
+[10, "package"]
+[10, "window"]
+[11, "complaint"]
+[11, "standard"]
+[11, "kitchen"]
+[12, "door"]
+[13, "refund"]
+[13, "train"]
+[13, "table"]
+[14, "ticket"]
+[14, "transfer"]
+[14, "price"]
+[15, "voucher"]
+[15, "order"]
+[15, "lost"]
+[17, "label"]
+[17, "manager"]
+[17, "chair"]
+[20, "package"]
+[22, "shipping"]
+[22, "banana"]
+[22, "journey"]
+[24, "invoice"]
+[25, "window"]
+[25, "bank"]
+
+query sorted
+SELECT e.value, count(*) FROM j, json_each(j.doc, '$.tags') AS e GROUP BY e.value;
+----
+["address", 1]
+["banana", 1]
+["bank", 1]
+["bridge", 1]
+["chair", 1]
+["complaint", 1]
+["damaged", 1]
+["door", 1]
+["express", 3]
+["garden", 1]
+["invoice", 1]
+["journey", 1]
+["kitchen", 1]
+["label", 2]
+["lost", 2]
+["manager", 2]
+["order", 1]
+["package", 3]
+["price", 1]
+["receipt", 1]
+["refund", 1]
+["seat", 1]
+["shipping", 2]
+["standard", 1]
+["table", 1]
+["ticket", 1]
+["train", 2]
+["transfer", 1]
+["voucher", 1]
+["warehouse", 1]
+["window", 3]
+
+query sorted
+SELECT doc ->> '$.n' AS n, json_group_array(id) FROM (SELECT * FROM j ORDER BY id) GROUP BY n;
+----
+[0, "[6,8,14,16]"]
+[1, "[1,25]"]
+[2, "[2]"]
+[3, "[7,11,13]"]
+[4, "[12]"]
+[5, "[4,9,18,19,22]"]
+[6, "[3,20]"]
+[7, "[5,10]"]
+[8, "[15]"]
+[9, "[17,21,23,24]"]
+
+query sorted
+SELECT json_group_object(name, n) FROM (SELECT id, doc ->> 'name' AS name, doc -> 'n' AS n FROM j WHERE id <= 6 ORDER BY id);
+----
+["{\"mountain\":\"1\",\"seat\":\"2\",\"courier\":\"6\",\"number\":\"5\",\"manager\":\"7\",\"invoice\":\"0\"}"]
+
+query sorted
+SELECT json_group_array(doc -> '$.tags') FROM (SELECT doc FROM j WHERE id < 4 ORDER BY id);
+----
+["[[\"express\"],[\"package\",\"shipping\"],[\"warehouse\",\"damaged\",\"seat\"]]"]
+
+query sorted
+SELECT id, doc -> 'tags' -> 0, doc ->> 'arr' FROM j WHERE id <= 8;
+----
+[1, "\"express\"", "[{}]"]
+[2, "\"package\"", "[2.5]"]
+[3, "\"warehouse\"", "[[]]"]
+[4, null, "[]"]
+[5, "\"train\"", "[{},178,0.1]"]
+[6, "\"receipt\"", "[]"]
+[7, "\"express\"", "[null,{\"c\":2.5,\"key with space\":null,\"n\":\"orange\"}]"]
+[8, "\"lost\"", "[{}]"]
+
+query ordered
+SELECT json_array(1, 2.5, 'x', NULL, json('{"k":[true,false]}'), json_array());
+----
+["[1,2.5,\"x\",null,{\"k\":[true,false]},[]]"]
+
+query ordered
+SELECT json_object('a', json_object('b', json_array(1, 2)), 'c', 'text');
+----
+["{\"a\":{\"b\":[1,2]},\"c\":\"text\"}"]
+
+query ordered
+SELECT json('  {"b" : 2, "a" : [ 1 , 2 ] }  '), json('"x"'), json(12);
+----
+["{\"b\":2,\"a\":[1,2]}", "\"x\"", "12"]
+
+query ordered
+SELECT json_set('{}', '$.a.b', 1), json_set('[1]', '$[5]', 2), json_insert('[1,2]', '$[#]', 3);
+----
+["{\"a\":{\"b\":1}}", "[1]", "[1,2,3]"]
+
+query ordered
+SELECT '[10, 20, 30]' ->> 1, '{"a": {"b": 5}}' -> 'a' ->> 'b', '[1,2]' -> '$[#-1]';
+----
+[20, 5, "2"]
+
+statement error
+SELECT json('{bad');
+
+statement error
+SELECT json_extract('[1,2', '$[0]');
+
+statement error
+SELECT json_extract('[1]', 'nopath');
+
+statement error
+SELECT json_set('{}', '$.a[', 1);
+
+statement error
+SELECT json_object('a');

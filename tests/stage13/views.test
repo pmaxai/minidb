@@ -1,0 +1,250 @@
+# Stage 13: views
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, dept TEXT, salary INTEGER, boss INTEGER);
+
+statement ok changes=30
+INSERT INTO emp VALUES (1, 'store', 'sales', 55000, NULL), (2, 'garden', 'ops', 38000, NULL), (3, 'transfer', NULL, 63000, 2), (4, 'train', 'sales', 39000, 2), (5, 'journey', 'ops', 34000, 2), (6, 'window', 'dev', 68000, NULL), (7, 'address', NULL, 40000, 5), (8, 'courier', NULL, 38000, 6), (9, 'tower', 'dev', 64000, 5), (10, 'tower', NULL, 53000, 7), (11, 'standard', NULL, 46000, 3), (12, 'station', 'ops', 70000, NULL), (13, 'parcel', 'dev', 67000, 7), (14, 'mountain', 'sales', 36000, 6), (15, 'cherry', 'dev', 79000, 13), (16, 'river', 'sales', 30000, 6), (17, 'station', 'dev', 90000, 13), (18, 'order', 'ops', 82000, 7), (19, 'cherry', 'ops', 60000, 1), (20, 'warehouse', NULL, 49000, 19), (21, 'river', 'dev', 72000, 1), (22, 'transfer', 'sales', 61000, 9), (23, 'bridge', 'ops', 87000, 8), (24, 'return', 'sales', 45000, 12), (25, 'journey', 'dev', 31000, 19), (26, 'complaint', NULL, 46000, 12), (27, 'order', 'ops', 47000, 19), (28, 'standard', NULL, 81000, 24), (29, 'return', 'ops', 67000, 4), (30, 'refund', 'dev', 33000, 7);
+
+statement ok
+CREATE VIEW rich AS SELECT id, name, salary FROM emp WHERE salary >= 60000;
+
+statement ok
+CREATE VIEW by_dept (dept, people, total) AS SELECT dept, count(*), sum(salary) FROM emp GROUP BY dept;
+
+statement ok
+CREATE VIEW pairs AS SELECT e.name AS worker, b.name AS boss_name FROM emp e LEFT JOIN emp b ON b.id = e.boss;
+
+statement ok
+CREATE VIEW rich_ops AS SELECT r.* FROM rich r JOIN emp USING (id) WHERE emp.dept = 'ops';
+
+query sorted
+SELECT * FROM rich;
+----
+[3, "transfer", 63000]
+[6, "window", 68000]
+[9, "tower", 64000]
+[12, "station", 70000]
+[13, "parcel", 67000]
+[15, "cherry", 79000]
+[17, "station", 90000]
+[18, "order", 82000]
+[19, "cherry", 60000]
+[21, "river", 72000]
+[22, "transfer", 61000]
+[23, "bridge", 87000]
+[28, "standard", 81000]
+[29, "return", 67000]
+
+query sorted
+SELECT dept, people, total FROM by_dept;
+----
+[null, 8, 416000]
+["dev", 8, 504000]
+["ops", 8, 485000]
+["sales", 6, 266000]
+
+query sorted
+SELECT * FROM pairs WHERE boss_name IS NOT NULL;
+----
+["transfer", "garden"]
+["train", "garden"]
+["journey", "garden"]
+["address", "journey"]
+["courier", "window"]
+["tower", "journey"]
+["tower", "address"]
+["standard", "transfer"]
+["parcel", "address"]
+["mountain", "window"]
+["cherry", "parcel"]
+["river", "window"]
+["station", "parcel"]
+["order", "address"]
+["cherry", "store"]
+["warehouse", "cherry"]
+["river", "store"]
+["transfer", "tower"]
+["bridge", "courier"]
+["return", "station"]
+["journey", "cherry"]
+["complaint", "station"]
+["order", "cherry"]
+["standard", "return"]
+["return", "train"]
+["refund", "address"]
+
+query sorted
+SELECT * FROM rich_ops;
+----
+[12, "station", 70000]
+[18, "order", 82000]
+[19, "cherry", 60000]
+[23, "bridge", 87000]
+[29, "return", 67000]
+
+query sorted
+SELECT count(*) FROM rich JOIN by_dept ON 1;
+----
+[56]
+
+query ordered
+SELECT name FROM rich ORDER BY salary DESC, id LIMIT 3;
+----
+["station"]
+["bridge"]
+["order"]
+
+query sorted
+SELECT d.dept, r.name FROM by_dept d JOIN emp r ON r.dept = d.dept WHERE d.people > 6;
+----
+["ops", "garden"]
+["ops", "journey"]
+["dev", "window"]
+["dev", "tower"]
+["ops", "station"]
+["dev", "parcel"]
+["dev", "cherry"]
+["dev", "station"]
+["ops", "order"]
+["ops", "cherry"]
+["dev", "river"]
+["ops", "bridge"]
+["dev", "journey"]
+["ops", "order"]
+["ops", "return"]
+["dev", "refund"]
+
+query sorted
+SELECT max(total) FROM by_dept;
+----
+[504000]
+
+query sorted
+SELECT * FROM (SELECT * FROM rich) WHERE salary < 80000;
+----
+[3, "transfer", 63000]
+[6, "window", 68000]
+[9, "tower", 64000]
+[12, "station", 70000]
+[13, "parcel", 67000]
+[15, "cherry", 79000]
+[19, "cherry", 60000]
+[21, "river", 72000]
+[22, "transfer", 61000]
+[29, "return", 67000]
+
+query sorted
+SELECT id FROM emp WHERE id IN (SELECT id FROM rich);
+----
+[3]
+[6]
+[9]
+[12]
+[13]
+[15]
+[17]
+[18]
+[19]
+[21]
+[22]
+[23]
+[28]
+[29]
+
+query sorted
+SELECT type, name, table_name FROM minidb_schema WHERE type = 'view';
+----
+["view", "rich", "rich"]
+["view", "by_dept", "by_dept"]
+["view", "pairs", "pairs"]
+["view", "rich_ops", "rich_ops"]
+
+statement ok changes=8
+UPDATE emp SET salary = salary + 25000 WHERE dept = 'dev';
+
+query sorted
+SELECT * FROM rich;
+----
+[3, "transfer", 63000]
+[6, "window", 93000]
+[9, "tower", 89000]
+[12, "station", 70000]
+[13, "parcel", 92000]
+[15, "cherry", 104000]
+[17, "station", 115000]
+[18, "order", 82000]
+[19, "cherry", 60000]
+[21, "river", 97000]
+[22, "transfer", 61000]
+[23, "bridge", 87000]
+[28, "standard", 81000]
+[29, "return", 67000]
+
+query sorted
+SELECT * FROM by_dept;
+----
+[null, 8, 416000]
+["dev", 8, 704000]
+["ops", 8, 485000]
+["sales", 6, 266000]
+
+statement error
+INSERT INTO rich VALUES (100, 'x', 1);
+
+statement error
+CREATE VIEW rich AS SELECT 1;
+
+statement error
+CREATE TABLE rich (a INTEGER);
+
+statement error
+DROP VIEW nosuch;
+
+statement ok
+DROP VIEW rich_ops;
+
+statement ok
+DROP VIEW rich;
+
+statement error
+SELECT * FROM rich;
+
+statement ok
+CREATE VIEW IF NOT EXISTS by_dept AS SELECT 1;
+
+statement ok
+DROP VIEW IF EXISTS rich;
+
+statement ok
+CREATE VIEW rich AS SELECT name FROM emp WHERE salary > 85000;
+
+query sorted
+SELECT * FROM rich;
+----
+["window"]
+["tower"]
+["parcel"]
+["cherry"]
+["station"]
+["river"]
+["bridge"]
+
+database file
+
+statement ok
+CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT, salary INTEGER);
+
+statement ok changes=2
+INSERT INTO emp VALUES (1, 'ann', 70000), (2, 'bob', 50000);
+
+statement ok
+CREATE VIEW top AS SELECT name FROM emp WHERE salary > 60000;
+
+reopen
+
+query sorted
+SELECT * FROM top;
+----
+["ann"]

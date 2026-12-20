@@ -1,0 +1,726 @@
+# Stage 8: keyword search with the trigram tokenizer
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE VIRTUAL TABLE tri USING fts5(body, tokenize = 'trigram');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (1, 'customer apple station ticket ocean');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (2, 'island order table garden delivery complaint kitchen payment bridge');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (3, 'Express window branch tracking manager courier APPLE damaged A-113 Station standard bank payment');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (4, '申し訳ありません');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (5, 'orange Transfer shipping mountain customer Über order ocean');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (6, 'customer, Tracking island island lamp naïve.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (7, 'package São banana door STRASSE');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (8, 'くで荷物を受け取りました');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (9, 'warehouse bank naïve Straße window airport card order');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (10, 'price DAMAGED Damaged door Complaint return island STORE window table orange');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (11, 'express window crème Delivery Weekend');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (12, 'りません新しい住');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (13, 'garden invoice Card mountain price orange tracking orange refund address journey SEAT Zoë tracking delivery');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (14, 'cherry, kitchen Tower station NUMBER customer Express PAYMENT.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (15, 'complaint, R2D2 X9 mountain train orange receipt bank.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (16, 'ありません新しい住所に送');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (17, 'warehouse, Invoice Return branch Store damaged damaged seat.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (18, 'tower bridge Tower package number package WINDOW Discount train river LAMP bank');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (19, 'card number price bridge garden complaint Window courier Bridge Über voucher');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (20, '荷物を受け取りました');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (21, 'order, café number card X9 Standard address parcel standard Customer Delivery forest River Cherry voucher Forest.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (22, 'crème, branch ocean invoice tower Island manager manager.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (23, 'Straße transfer payment door lost lost tower');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (24, '駅の近くで荷物');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (25, 'express label Zoë parcel number station Apple Lamp mountain warehouse airport ocean mountain weekend Cherry');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (26, 'standard card Ocean apple damaged address voucher');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (27, 'manager, kitchen PARCEL refund Address Cherry chair Order tracking A-113 complaint Package lost apple courier.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (28, 'ません新しい住所に');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (29, 'forest address Weekend banana résumé lamp airport invoice train Window ocean receipt Payment');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (30, 'bridge, journey cherry customer Package tower CHAIR store warehouse window.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (31, 'résumé price apple table tracking COMPLAINT price résumé kitchen island ocean');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (32, 'くで荷物を受け取');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (33, 'chair, holiday holiday BRANCH holiday train number delivery station discount journey.');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (34, 'invoice voucher Price parcel forest mountain Ångström crème');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (35, 'CHAIR résumé Apple return seat café complaint manager Journey invoice Customer train express window table');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (36, '駅の近くで荷物を受け取り');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (37, 'Complaint weekend window Kitchen Garden train island São bridge complaint Order delivery ticket weekend shipping');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (38, 'fiancée crème courier Train bank manager');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (39, 'kitchen Chair mountain kitchen branch island résumé invoice number');
+
+statement ok changes=1
+INSERT INTO tri (rowid, body) VALUES (40, '遅れて申し訳あり');
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"ged"' ORDER BY rowid;
+----
+[3]
+[10]
+[17]
+[26]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"ged"';
+----
+[3, -1.5986825443108155]
+[10, -2.5986202062459554]
+[17, -2.8120744564630984]
+[26, -2.203104787506556]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"banan"' ORDER BY rowid;
+----
+[7]
+[29]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"banan"';
+----
+[7, -3.365144577866413]
+[29, -2.1382660406866876]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"ありません新し"' ORDER BY rowid;
+----
+[16]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"ありません新し"';
+----
+[16, -4.901310620241668]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"oë "' ORDER BY rowid;
+----
+[13]
+[25]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"oë "';
+----
+[13, -1.9623387385717739]
+[25, -1.9623387385717739]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"E CARD "' ORDER BY rowid;
+----
+[13]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"E CARD "';
+----
+[13, -2.3473389411737444]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"lamp "' ORDER BY rowid;
+----
+[6]
+[18]
+[25]
+[29]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"lamp "';
+----
+[6, -2.2954286907848327]
+[18, -1.7748015148647405]
+[25, -1.5022252305285593]
+[29, -1.6369025045287622]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"物を受け"' ORDER BY rowid;
+----
+[8]
+[20]
+[32]
+[36]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"物を受け"';
+----
+[8, -3.1366891023854206]
+[20, -3.2102220087676527]
+[32, -3.287285318416995]
+[36, -3.1366891023854206]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" tr"' ORDER BY rowid;
+----
+[3]
+[5]
+[6]
+[13]
+[15]
+[18]
+[23]
+[27]
+[29]
+[31]
+[33]
+[35]
+[37]
+[38]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" tr"';
+----
+[3, -0.4605308891753141]
+[5, -0.5873952294192532]
+[6, -0.6612418580334121]
+[13, -0.6526043800905105]
+[15, -0.6101072224799508]
+[18, -0.5112653057100273]
+[23, -0.6612418580334121]
+[27, -0.4257389343622554]
+[29, -0.47154087507029613]
+[31, -0.5179786174039199]
+[33, -0.4921303957186275]
+[35, -0.4375444291298992]
+[37, -0.42119320700709073]
+[38, -0.6841789687112264]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"oce"' ORDER BY rowid;
+----
+[1]
+[5]
+[22]
+[25]
+[26]
+[29]
+[31]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"oce"';
+----
+[1, -1.7751076772401229]
+[5, -1.4579209394709116]
+[22, -1.4799582471445634]
+[25, -1.0740763211530326]
+[26, -1.5751983372340845]
+[29, -1.1703692525067155]
+[31, -1.2856282017441503]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"p mou"' ORDER BY rowid;
+----
+[25]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"p mou"';
+----
+[25, -2.3473389411737444]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"荷物を"' ORDER BY rowid;
+----
+[8]
+[20]
+[32]
+[36]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"荷物を"';
+----
+[8, -3.1366891023854206]
+[20, -3.2102220087676527]
+[32, -3.287285318416995]
+[36, -3.1366891023854206]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" Ga"' ORDER BY rowid;
+----
+[2]
+[19]
+[37]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" Ga"';
+----
+[2, -2.1803537814101053]
+[19, -2.0506685015142168]
+[37, -1.6565489490751404]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"DEN"' ORDER BY rowid;
+----
+[2]
+[13]
+[19]
+[37]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"DEN"';
+----
+[2, -1.9244539370187363]
+[13, -1.5022252305285593]
+[19, -1.8099893260015223]
+[37, -1.4621260889368846]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" appl"' ORDER BY rowid;
+----
+[1]
+[3]
+[25]
+[26]
+[27]
+[31]
+[35]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" appl"';
+----
+[1, -1.7751076772401229]
+[3, -1.1430423554267994]
+[25, -1.0740763211530326]
+[26, -1.5751983372340845]
+[27, -1.056688369376838]
+[31, -1.2856282017441503]
+[35, -1.0859897275774806]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"tati"' ORDER BY rowid;
+----
+[1]
+[3]
+[14]
+[25]
+[33]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"tati"';
+----
+[1, -2.2117463910822956]
+[3, -1.4242064506194152]
+[14, -1.7768511809732603]
+[25, -1.3382762395296754]
+[33, -1.5219289315934226]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"物を受け取りま"' ORDER BY rowid;
+----
+[8]
+[20]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"物を受け取りま"';
+----
+[8, -4.097419222749379]
+[20, -4.193474373349436]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"物を受け取"' ORDER BY rowid;
+----
+[8]
+[20]
+[32]
+[36]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"物を受け取"';
+----
+[8, -3.1366891023854206]
+[20, -3.2102220087676527]
+[32, -3.287285318416995]
+[36, -3.1366891023854206]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"ivery"' ORDER BY rowid;
+----
+[2]
+[11]
+[13]
+[21]
+[33]
+[37]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"ivery"';
+----
+[2, -1.5345702954030958]
+[11, -1.9444671417996886]
+[13, -1.1978827715385065]
+[21, -1.1597161940670395]
+[33, -1.3622691584978568]
+[37, -1.1659074925390656]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"RAC"' ORDER BY rowid;
+----
+[3]
+[6]
+[13]
+[27]
+[31]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"RAC"';
+----
+[3, -1.4242064506194152]
+[6, -2.044911517916122]
+[13, -2.0181998421251843]
+[27, -1.3166112216367303]
+[31, -1.6018653808664705]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" fo"' ORDER BY rowid;
+----
+[21]
+[34]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" fo"';
+----
+[21, -2.8876647294077835]
+[34, -2.6636233207594406]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"rai"' ORDER BY rowid;
+----
+[15]
+[18]
+[29]
+[33]
+[35]
+[37]
+[38]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"rai"';
+----
+[15, -1.514292337469916]
+[18, -1.2689656937741796]
+[29, -1.1703692525067155]
+[33, -1.2214726523701245]
+[35, -1.0859897275774806]
+[37, -1.0454058278029599]
+[38, -1.6981391657128366]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"受け取りました"' ORDER BY rowid;
+----
+[8]
+[20]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"受け取りました"';
+----
+[8, -4.097419222749379]
+[20, -4.193474373349436]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '", holid"' ORDER BY rowid;
+----
+[33]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '", holid"';
+----
+[33, -2.6694660947456614]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" tow"' ORDER BY rowid;
+----
+[14]
+[18]
+[22]
+[23]
+[30]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" tow"';
+----
+[14, -1.7768511809732603]
+[18, -1.5811042505184454]
+[22, -1.843996482040837]
+[23, -2.044911517916122]
+[30, -1.6231789852540275]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"elive"' ORDER BY rowid;
+----
+[2]
+[11]
+[13]
+[21]
+[33]
+[37]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"elive"';
+----
+[2, -1.5345702954030958]
+[11, -1.9444671417996886]
+[13, -1.1978827715385065]
+[21, -1.1597161940670395]
+[33, -1.3622691584978568]
+[37, -1.1659074925390656]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"press w"' ORDER BY rowid;
+----
+[3]
+[11]
+[35]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"press w"';
+----
+[3, -1.8112636856158113]
+[11, -2.762744918333637]
+[35, -1.7208581529583278]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"れて申し訳あり"' ORDER BY rowid;
+----
+[40]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"れて申し訳あり"';
+----
+[40, -5.136628437503963]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"y holid"' ORDER BY rowid;
+----
+[33]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"y holid"';
+----
+[33, -2.6694660947456614]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"TOWE"' ORDER BY rowid;
+----
+[14]
+[18]
+[22]
+[23]
+[30]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"TOWE"';
+----
+[14, -1.7768511809732603]
+[18, -2.2825275633499524]
+[22, -1.843996482040837]
+[23, -2.044911517916122]
+[30, -1.6231789852540275]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"in "' ORDER BY rowid;
+----
+[5]
+[13]
+[15]
+[18]
+[25]
+[29]
+[33]
+[34]
+[35]
+[37]
+[38]
+[39]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"in "';
+----
+[5, -0.8028521852749776]
+[13, -0.5914755033992197]
+[15, -1.1423954714948132]
+[18, -0.6987977555595736]
+[25, -0.8919800952311155]
+[29, -0.6445023776767054]
+[33, -0.6726441480186611]
+[34, -0.8028521852749776]
+[35, -0.598036013042087]
+[37, -0.5756871519078344]
+[38, -0.9351362636909158]
+[39, -0.7630828084563716]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"DOOR "' ORDER BY rowid;
+----
+[7]
+[10]
+[23]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"DOOR "';
+----
+[7, -2.918664993154023]
+[10, -2.0506685015142168]
+[23, -2.6006580514279314]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '" WIND"' ORDER BY rowid;
+----
+[3]
+[9]
+[10]
+[11]
+[18]
+[19]
+[29]
+[30]
+[35]
+[37]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '" WIND"';
+----
+[3, -0.814412869304925]
+[9, -1.0873354163756985]
+[10, -0.922058357142853]
+[11, -1.2422349291084667]
+[18, -0.9041327181006]
+[19, -0.922058357142853]
+[29, -0.8338831685063443]
+[30, -0.928192576435286]
+[35, -0.7737631119905509]
+[37, -0.7448472541432628]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"RPORT"' ORDER BY rowid;
+----
+[9]
+[25]
+[29]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"RPORT"';
+----
+[9, -2.418246601930681]
+[25, -1.701980181966144]
+[29, -1.854565857303869]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"ん新しい住"' ORDER BY rowid;
+----
+[12]
+[16]
+[28]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"ん新しい住"';
+----
+[12, -3.7244045371581347]
+[16, -3.553783135016827]
+[28, -3.680231452673012]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"st addr"' ORDER BY rowid;
+----
+[29]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"st addr"';
+----
+[29, -2.55778222446261]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"rice"' ORDER BY rowid;
+----
+[10]
+[13]
+[19]
+[31]
+[34]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(tri) FROM tri WHERE tri MATCH '"rice"';
+----
+[10, -1.6124517546133166]
+[13, -1.3382762395296754]
+[19, -1.6124517546133166]
+[31, -2.304082589327576]
+[34, -1.8165384656391783]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"東京駅" OR "配達が"' ORDER BY rowid;
+----
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"parcel" AND "ivery"' ORDER BY rowid;
+----
+[21]
+
+query ordered
+SELECT rowid FROM tri WHERE tri MATCH '"ab"' ORDER BY rowid;
+----

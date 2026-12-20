@@ -1,0 +1,955 @@
+# Stage 13: printf, format, math and text functions
+# Generated from real SQLite. Do not edit.
+
+query ordered
+SELECT printf('%+d %o', 0.1, -1);
+----
+["+0 1777777777777777777777"]
+
+query ordered
+SELECT printf('%+d %10.3f %X', 1234567, -2.5, '12abc');
+----
+["+1234567     -2.500 C"]
+
+query ordered
+SELECT format('%e %q', 3.14159, '');
+----
+["3.141590e+00 "]
+
+query ordered
+SELECT printf('%05d %%', 3.14159);
+----
+["00003 %"]
+
+query ordered
+SELECT format('%X %#x', -2.5, -1);
+----
+["FFFFFFFFFFFFFFFE 0xffffffffffffffff"]
+
+query ordered
+SELECT format('%u %G %q', 9007199254740992, 1234567, 255);
+----
+["9007199254740992 1.23457E+06 255"]
+
+query ordered
+SELECT format('%.0f %u %5d', -9223372036854775808, 1234567, 255);
+----
+["-9223372036854776000 1234567   255"]
+
+query ordered
+SELECT format('%10.3f %c %z', 'text', 1.5e-07, 0);
+----
+["     0.000 1 0"]
+
+query ordered
+SELECT format('%q', 255);
+----
+["255"]
+
+query ordered
+SELECT printf('%!.15g %-5d|', -9223372036854775808, 9007199254740992);
+----
+["-9.22337203685478e+18 9007199254740992|"]
+
+query ordered
+SELECT format('%lld', 1234567);
+----
+["1234567"]
+
+query ordered
+SELECT printf('%q', -42);
+----
+["-42"]
+
+query ordered
+SELECT printf('%X', '');
+----
+["0"]
+
+query ordered
+SELECT format('%f', 42);
+----
+["42.000000"]
+
+query ordered
+SELECT printf('%-10.1f| %Q', -42, -1);
+----
+["-42.0     | '-1'"]
+
+query ordered
+SELECT printf('%10.3f %-10.1f| %u', 255, 1, 100.0);
+----
+["   255.000 1.0       | 100"]
+
+query ordered
+SELECT format('%.0f %05d %X', 100.0, 1.5e-07, 9007199254740992);
+----
+["100 00000 20000000000000"]
+
+query ordered
+SELECT format('%+d', 9007199254740992);
+----
+["+9007199254740992"]
+
+query ordered
+SELECT printf('%u', 9007199254740992);
+----
+["9007199254740992"]
+
+query ordered
+SELECT format('%#x %w %10.3f', NULL, 'text', 100.0);
+----
+["0 text    100.000"]
+
+query ordered
+SELECT format('%f', 42);
+----
+["42.000000"]
+
+query ordered
+SELECT printf('% d %lld %,d', 0, 1, 9007199254740992);
+----
+[" 0 1 9,007,199,254,740,992"]
+
+query ordered
+SELECT format('%u', 'O''Neil');
+----
+["0"]
+
+query ordered
+SELECT printf('%s', 'text');
+----
+["text"]
+
+query ordered
+SELECT printf('%-5d| %-10s|', 1.5e-07, '');
+----
+["0    |           |"]
+
+query ordered
+SELECT format('%d %G %Q', '12abc', 3.14159, 10000000000.0);
+----
+["12 3.14159 '10000000000.0'"]
+
+query ordered
+SELECT format('%X %x', '12abc', 0);
+----
+["C 0"]
+
+query ordered
+SELECT format('%-10s|', -42);
+----
+["-42       |"]
+
+query ordered
+SELECT format('%c %.2f %.3e', 0.1, 3.14159, 10000000000.0);
+----
+["0 3.14 1.000e+10"]
+
+query ordered
+SELECT printf('%X %e', 1234567, 'O''Neil');
+----
+["12D687 0.000000e+00"]
+
+query ordered
+SELECT printf('%E', '');
+----
+["0.000000E+00"]
+
+query ordered
+SELECT format('%5d %.2s %10.3f', '', 1, '12abc');
+----
+["    0 1     12.000"]
+
+query ordered
+SELECT printf('%-10s|', 0.1);
+----
+["0.1       |"]
+
+query ordered
+SELECT format('%w', 0.1);
+----
+["0.1"]
+
+query ordered
+SELECT format('%lld %.2s', 1, 255);
+----
+["1 25"]
+
+query ordered
+SELECT printf('%5d %.3e', 42, 0.1);
+----
+["   42 1.000e-01"]
+
+query ordered
+SELECT printf('%q', 0);
+----
+["0"]
+
+query ordered
+SELECT printf('%05d', 1);
+----
+["00001"]
+
+query ordered
+SELECT printf('%d %e', 1234567, '');
+----
+["1234567 0.000000e+00"]
+
+query ordered
+SELECT format('%.2f %d %e', 'text', 1234567, -42);
+----
+["0.00 1234567 -4.200000e+01"]
+
+query ordered
+SELECT printf('%s %#.3g', '12abc', 'text');
+----
+["12abc 0.00"]
+
+query ordered
+SELECT format('%w', 9007199254740992);
+----
+["9007199254740992"]
+
+query ordered
+SELECT printf('%05d', 0);
+----
+["00000"]
+
+query ordered
+SELECT format('%w', 0);
+----
+["0"]
+
+query ordered
+SELECT format('%10.3f', -2.5);
+----
+["    -2.500"]
+
+query ordered
+SELECT printf('%% %G %e', -42, -9223372036854775808);
+----
+["% -42 -9.223372e+18"]
+
+query ordered
+SELECT format('%05d', -1);
+----
+["-0001"]
+
+query ordered
+SELECT format('%z', 255);
+----
+["255"]
+
+query ordered
+SELECT printf('%Q', -9223372036854775808);
+----
+["'-9223372036854775808'"]
+
+query ordered
+SELECT format('%lld %.2f %05d', 0, 100.0, 42);
+----
+["0 100.00 00042"]
+
+query ordered
+SELECT printf('%e', -1);
+----
+["-1.000000e+00"]
+
+query ordered
+SELECT printf('%u %%', -1);
+----
+["18446744073709551615 %"]
+
+query ordered
+SELECT format('%05d %w %10s', 100.0, 42, 1);
+----
+["00100 42          1"]
+
+query ordered
+SELECT format('%05d %10s %.3e', 'O''Neil', 0, -2.5);
+----
+["00000          0 -2.500e+00"]
+
+query ordered
+SELECT printf('%q', '12abc');
+----
+["12abc"]
+
+query ordered
+SELECT format('%i', 10000000000.0);
+----
+["10000000000"]
+
+query ordered
+SELECT format('%G %o %w', 42, 1.5e-07, 1234567);
+----
+["42 0 1234567"]
+
+query ordered
+SELECT format('%Q %G % d', -1, 9007199254740992, 255);
+----
+["'-1' 9.0072E+15  255"]
+
+query ordered
+SELECT printf('%.2s %-10s| %z', '12abc', 255, -1);
+----
+["12 255       | -1"]
+
+query ordered
+SELECT format('%-10s| % d %u', 255, 100.0, 'text');
+----
+["255       |  100 0"]
+
+query ordered
+SELECT printf('%d %10s', 10000000000.0, -9223372036854775808);
+----
+["10000000000 -9223372036854775808"]
+
+query ordered
+SELECT format('%Q % d %w', 255, -42, 1);
+----
+["'255' -42 1"]
+
+query ordered
+SELECT format('%E', 10000000000.0);
+----
+["1.000000E+10"]
+
+query ordered
+SELECT printf('%q %05d %.3g', -1, 9007199254740992, -42);
+----
+["-1 9007199254740992 -42"]
+
+query ordered
+SELECT format('%.2s %s', 1234567, -1);
+----
+["12 -1"]
+
+query ordered
+SELECT printf('%-5d|', 1);
+----
+["1    |"]
+
+query ordered
+SELECT printf('%-10.1f| %.3g', 255, -9223372036854775808);
+----
+["255.0     | -9.22e+18"]
+
+query ordered
+SELECT printf('%10s %.3e', 255, -1);
+----
+["       255 -1.000e+00"]
+
+query ordered
+SELECT printf('%10.3f', 1.5e-07);
+----
+["     0.000"]
+
+query ordered
+SELECT format('%G %-5d| %g', -42, 1, 0);
+----
+["-42 1    | 0"]
+
+query ordered
+SELECT printf('%.2f %.0f %c', 42, 1234567, 0);
+----
+["42.00 1234567 0"]
+
+query ordered
+SELECT format('%w', NULL);
+----
+["(NULL)"]
+
+query ordered
+SELECT format('%z', 'text');
+----
+["text"]
+
+query ordered
+SELECT format('%d %-10s|', 3.14159, 100.0);
+----
+["3 100.0     |"]
+
+query ordered
+SELECT printf('%-5d| %!.15g', 'O''Neil', 0);
+----
+["0    | 0.0"]
+
+query ordered
+SELECT printf('%g %#x', 100.0, 9007199254740992);
+----
+["100 0x20000000000000"]
+
+query ordered
+SELECT printf('%10.3f', 0.1);
+----
+["     0.100"]
+
+query ordered
+SELECT format('%e', 3.14159);
+----
+["3.141590e+00"]
+
+query ordered
+SELECT format('% d %o %z', 42, 3.14159, 100.0);
+----
+[" 42 3 100.0"]
+
+query ordered
+SELECT printf('%x %o', -2.5, 255);
+----
+["fffffffffffffffe 377"]
+
+query ordered
+SELECT printf('%s and %s', 'a'), printf('%d', '12'), printf(NULL), printf('%5.1f%%', 12.345), printf('no args');
+----
+["a and ", "12", null, " 12.3%", "no args"]
+
+query ordered
+SELECT cosh(-0.5), typeof(cosh(-0.5));
+----
+[1.1276259652063807, "real"]
+
+query ordered
+SELECT floor(0.5), typeof(floor(0.5));
+----
+[0.0, "real"]
+
+query ordered
+SELECT cosh(-0.5), typeof(cosh(-0.5));
+----
+[1.1276259652063807, "real"]
+
+query ordered
+SELECT log(NULL, 100), typeof(log(NULL, 100));
+----
+[null, "null"]
+
+query ordered
+SELECT atanh(0.5), typeof(atanh(0.5));
+----
+[0.5493061443340548, "real"]
+
+query ordered
+SELECT ln(-0.5), typeof(ln(-0.5));
+----
+[null, "null"]
+
+query ordered
+SELECT tan(0.5), typeof(tan(0.5));
+----
+[0.5463024898437905, "real"]
+
+query ordered
+SELECT acos(1e-06), typeof(acos(1e-06));
+----
+[1.5707953267948966, "real"]
+
+query ordered
+SELECT atanh(-0.5), typeof(atanh(-0.5));
+----
+[-0.5493061443340548, "real"]
+
+query ordered
+SELECT acos(10), typeof(acos(10));
+----
+[null, "null"]
+
+query ordered
+SELECT log('4', -7), typeof(log('4', -7));
+----
+[null, "null"]
+
+query ordered
+SELECT sinh(-0.5), typeof(sinh(-0.5));
+----
+[-0.5210953054937474, "real"]
+
+query ordered
+SELECT log(1e-06), typeof(log(1e-06));
+----
+[-6.0, "real"]
+
+query ordered
+SELECT pow(-7, '4'), typeof(pow(-7, '4'));
+----
+[2401.0, "real"]
+
+query ordered
+SELECT acosh(-3.7), typeof(acosh(-3.7));
+----
+[null, "null"]
+
+query ordered
+SELECT log10(10), typeof(log10(10));
+----
+[1.0, "real"]
+
+query ordered
+SELECT sqrt(100), typeof(sqrt(100));
+----
+[10.0, "real"]
+
+query ordered
+SELECT asinh(0.0), typeof(asinh(0.0));
+----
+[0.0, "real"]
+
+query ordered
+SELECT floor(-3.7), typeof(floor(-3.7));
+----
+[-4.0, "real"]
+
+query ordered
+SELECT ceil(1000000.0), typeof(ceil(1000000.0));
+----
+[1000000.0, "real"]
+
+query ordered
+SELECT acosh(0.5), typeof(acosh(0.5));
+----
+[null, "null"]
+
+query ordered
+SELECT log('4'), typeof(log('4'));
+----
+[0.6020599913279624, "real"]
+
+query ordered
+SELECT asinh(1e-06), typeof(asinh(1e-06));
+----
+[9.999999999998333e-07, "real"]
+
+query ordered
+SELECT asinh(0.0), typeof(asinh(0.0));
+----
+[0.0, "real"]
+
+query ordered
+SELECT log10(-3.7), typeof(log10(-3.7));
+----
+[null, "null"]
+
+query ordered
+SELECT sqrt('4'), typeof(sqrt('4'));
+----
+[2.0, "real"]
+
+query ordered
+SELECT exp(1), typeof(exp(1));
+----
+[2.718281828459045, "real"]
+
+query ordered
+SELECT atan(0.5), typeof(atan(0.5));
+----
+[0.4636476090008061, "real"]
+
+query ordered
+SELECT cos(7), typeof(cos(7));
+----
+[0.7539022543433046, "real"]
+
+query ordered
+SELECT ceil(7), typeof(ceil(7));
+----
+[7, "integer"]
+
+query ordered
+SELECT sin('4'), typeof(sin('4'));
+----
+[-0.7568024953079282, "real"]
+
+query ordered
+SELECT atan(-0.5), typeof(atan(-0.5));
+----
+[-0.4636476090008061, "real"]
+
+query ordered
+SELECT atan(0), typeof(atan(0));
+----
+[0.0, "real"]
+
+query ordered
+SELECT sin(1), typeof(sin(1));
+----
+[0.8414709848078965, "real"]
+
+query ordered
+SELECT cos(2.718281828), typeof(cos(2.718281828));
+----
+[-0.9117339145983978, "real"]
+
+query ordered
+SELECT log10(0.5), typeof(log10(0.5));
+----
+[-0.3010299956639812, "real"]
+
+query ordered
+SELECT log10(10), typeof(log10(10));
+----
+[1.0, "real"]
+
+query ordered
+SELECT ln(0.5), typeof(ln(0.5));
+----
+[-0.6931471805599453, "real"]
+
+query ordered
+SELECT pow(0.5, 1), typeof(pow(0.5, 1));
+----
+[0.5, "real"]
+
+query ordered
+SELECT atan(1), typeof(atan(1));
+----
+[0.7853981633974483, "real"]
+
+query ordered
+SELECT exp(-7), typeof(exp(-7));
+----
+[0.0009118819655545162, "real"]
+
+query ordered
+SELECT tan(7), typeof(tan(7));
+----
+[0.8714479827243188, "real"]
+
+query ordered
+SELECT atan(1e-06), typeof(atan(1e-06));
+----
+[9.999999999996666e-07, "real"]
+
+query ordered
+SELECT log(-7), typeof(log(-7));
+----
+[null, "null"]
+
+query ordered
+SELECT log(-7, 0.0), typeof(log(-7, 0.0));
+----
+[null, "null"]
+
+query ordered
+SELECT mod(0.0, -3.7), typeof(mod(0.0, -3.7));
+----
+[0.0, "real"]
+
+query ordered
+SELECT log(-7, NULL), typeof(log(-7, NULL));
+----
+[null, "null"]
+
+query ordered
+SELECT log(2), typeof(log(2));
+----
+[0.3010299956639812, "real"]
+
+query ordered
+SELECT tanh(1000000.0), typeof(tanh(1000000.0));
+----
+[1.0, "real"]
+
+query ordered
+SELECT floor(3.7), typeof(floor(3.7));
+----
+[3.0, "real"]
+
+query ordered
+SELECT cos(2), typeof(cos(2));
+----
+[-0.4161468365471424, "real"]
+
+query ordered
+SELECT log(10), typeof(log(10));
+----
+[1.0, "real"]
+
+query ordered
+SELECT sinh(2), typeof(sinh(2));
+----
+[3.626860407847019, "real"]
+
+query ordered
+SELECT log10(-7), typeof(log10(-7));
+----
+[null, "null"]
+
+query ordered
+SELECT exp('4'), typeof(exp('4'));
+----
+[54.598150033144236, "real"]
+
+query ordered
+SELECT ceil(3.7), typeof(ceil(3.7));
+----
+[4.0, "real"]
+
+query ordered
+SELECT tanh(2), typeof(tanh(2));
+----
+[0.9640275800758169, "real"]
+
+query ordered
+SELECT cos(0), typeof(cos(0));
+----
+[1.0, "real"]
+
+query ordered
+SELECT exp(10), typeof(exp(10));
+----
+[22026.465794806718, "real"]
+
+query ordered
+SELECT log(2.718281828, NULL), typeof(log(2.718281828, NULL));
+----
+[null, "null"]
+
+query ordered
+SELECT floor(-7), typeof(floor(-7));
+----
+[-7, "integer"]
+
+query ordered
+SELECT exp(-3.7), typeof(exp(-3.7));
+----
+[0.024723526470339388, "real"]
+
+query ordered
+SELECT cos(-0.5), typeof(cos(-0.5));
+----
+[0.8775825618903728, "real"]
+
+query ordered
+SELECT acosh(100), typeof(acosh(100));
+----
+[5.298292365610484, "real"]
+
+query ordered
+SELECT asinh(100), typeof(asinh(100));
+----
+[5.298342365610589, "real"]
+
+query ordered
+SELECT atan(0), typeof(atan(0));
+----
+[0.0, "real"]
+
+query ordered
+SELECT sqrt(0), typeof(sqrt(0));
+----
+[0.0, "real"]
+
+query ordered
+SELECT log(1), typeof(log(1));
+----
+[0.0, "real"]
+
+query ordered
+SELECT cosh(100), typeof(cosh(100));
+----
+[1.3440585709080678e+43, "real"]
+
+query ordered
+SELECT mod(3.7, 3.7), typeof(mod(3.7, 3.7));
+----
+[0.0, "real"]
+
+query ordered
+SELECT floor(1), typeof(floor(1));
+----
+[1, "integer"]
+
+query ordered
+SELECT cos(0.0), typeof(cos(0.0));
+----
+[1.0, "real"]
+
+query ordered
+SELECT cos(3.7), typeof(cos(3.7));
+----
+[-0.848100031710408, "real"]
+
+query ordered
+SELECT floor(7), typeof(floor(7));
+----
+[7, "integer"]
+
+query ordered
+SELECT mod(100, NULL), typeof(mod(100, NULL));
+----
+[null, "null"]
+
+query ordered
+SELECT log(-1), typeof(log(-1));
+----
+[null, "null"]
+
+query ordered
+SELECT exp(1), typeof(exp(1));
+----
+[2.718281828459045, "real"]
+
+query ordered
+SELECT ln(NULL), typeof(ln(NULL));
+----
+[null, "null"]
+
+query ordered
+SELECT atanh(-7), typeof(atanh(-7));
+----
+[null, "null"]
+
+query ordered
+SELECT asin(-0.5), typeof(asin(-0.5));
+----
+[-0.5235987755982989, "real"]
+
+query ordered
+SELECT asin(100), typeof(asin(100));
+----
+[null, "null"]
+
+query ordered
+SELECT asinh(-7), typeof(asinh(-7));
+----
+[-2.644120761058629, "real"]
+
+query ordered
+SELECT sinh(-7), typeof(sinh(-7));
+----
+[-548.3161232732465, "real"]
+
+query ordered
+SELECT log10(0.5), typeof(log10(0.5));
+----
+[-0.3010299956639812, "real"]
+
+query ordered
+SELECT exp(-1), typeof(exp(-1));
+----
+[0.36787944117144233, "real"]
+
+query ordered
+SELECT cos(100), typeof(cos(100));
+----
+[0.8623188722876839, "real"]
+
+query ordered
+SELECT sinh(-0.5), typeof(sinh(-0.5));
+----
+[-0.5210953054937474, "real"]
+
+query ordered
+SELECT pi(), floor(-2.5), ceil(-2.5), floor(7), ceil(7), mod(7, 3), mod(-7, 3), mod(7.5, 2), pow(2, 10), sqrt(-1), ln(0), log(2, 8), log(100);
+----
+[3.141592653589793, -3.0, -2.0, 7, 7, 1.0, -1.0, 1.5, 1024.0, null, null, 3.0, 2.0]
+
+query ordered tol=1e-12
+SELECT sin(pi() / 6), cos(0), atan2(1, 1) * 4, exp(1), log10(1000), sqrt(2);
+----
+[0.49999999999999994, 1.0, 3.141592653589793, 2.718281828459045, 3.0, 1.4142135623730951]
+
+query ordered
+SELECT char(72, 105, 33), char(), char(228, 26085, 128512), unicode('A'), unicode('ä'), unicode(''), unicode(NULL);
+----
+["Hi!", "", "ä日😀", 65, 228, null, null]
+
+query ordered
+SELECT concat('a', 1, NULL, 2.5, 'z'), concat(NULL), concat_ws('-', 'a', NULL, 'b', 3), concat_ws(NULL, 'a', 'b'), concat_ws(', ', 'x');
+----
+["a12.5z", "", "a-b-3", null, "x"]
+
+statement ok
+CREATE TABLE m (id INTEGER PRIMARY KEY, x REAL, s TEXT);
+
+statement ok changes=20
+INSERT INTO m VALUES (1, 38.875, 'window'), (2, -7.25, 'bridge'), (3, 59.75, 'door'), (4, 12.875, 'complaint'), (5, 60.625, 'ocean'), (6, -7.625, 'branch'), (7, -35.375, 'parcel'), (8, -55.875, 'courier'), (9, 38.25, 'station'), (10, 42.25, 'seat'), (11, -61.375, 'tracking'), (12, 5.125, 'damaged'), (13, 41.625, 'bank'), (14, 32.625, 'kitchen'), (15, -20.625, 'banana'), (16, 42.25, 'invoice'), (17, 18.25, 'island'), (18, -33.75, 'station'), (19, -59.875, 'store'), (20, -8.0, 'bridge');
+
+query sorted
+SELECT id, printf('%08.3f|%-8s|%x', x, s, id * 37) FROM m;
+----
+[1, "0038.875|window  |25"]
+[2, "-007.250|bridge  |4a"]
+[3, "0059.750|door    |6f"]
+[4, "0012.875|complaint|94"]
+[5, "0060.625|ocean   |b9"]
+[6, "-007.625|branch  |de"]
+[7, "-035.375|parcel  |103"]
+[8, "-055.875|courier |128"]
+[9, "0038.250|station |14d"]
+[10, "0042.250|seat    |172"]
+[11, "-061.375|tracking|197"]
+[12, "0005.125|damaged |1bc"]
+[13, "0041.625|bank    |1e1"]
+[14, "0032.625|kitchen |206"]
+[15, "-020.625|banana  |22b"]
+[16, "0042.250|invoice |250"]
+[17, "0018.250|island  |275"]
+[18, "-033.750|station |29a"]
+[19, "-059.875|store   |2bf"]
+[20, "-008.000|bridge  |2e4"]
+
+query sorted
+SELECT id, format('%s costs %.2f', upper(s), abs(x)) FROM m WHERE x > 0;
+----
+[1, "WINDOW costs 38.88"]
+[3, "DOOR costs 59.75"]
+[4, "COMPLAINT costs 12.88"]
+[5, "OCEAN costs 60.63"]
+[9, "STATION costs 38.25"]
+[10, "SEAT costs 42.25"]
+[12, "DAMAGED costs 5.13"]
+[13, "BANK costs 41.63"]
+[14, "KITCHEN costs 32.63"]
+[16, "INVOICE costs 42.25"]
+[17, "ISLAND costs 18.25"]
+
+query sorted tol=1e-12
+SELECT id, sqrt(abs(x)), floor(x), ceil(x), mod(x, 3), pow(abs(x), 0.5) FROM m;
+----
+[1, 6.234981956669963, 38.0, 39.0, 2.875, 6.234981956669963]
+[2, 2.692582403567252, -8.0, -7.0, -1.25, 2.692582403567252]
+[3, 7.729812416870153, 59.0, 60.0, 2.75, 7.729812416870153]
+[4, 3.588175023601831, 12.0, 13.0, 0.875, 3.588175023601831]
+[5, 7.786205751198718, 60.0, 61.0, 0.625, 7.786205751198718]
+[6, 2.7613402542968153, -8.0, -7.0, -1.625, 2.7613402542968153]
+[7, 5.947688626685159, -36.0, -35.0, -2.375, 5.947688626685159]
+[8, 7.474958193863027, -56.0, -55.0, -1.875, 7.474958193863027]
+[9, 6.18465843842649, 38.0, 39.0, 2.25, 6.18465843842649]
+[10, 6.5, 42.0, 43.0, 0.25, 6.5]
+[11, 7.834219807996199, -62.0, -61.0, -1.375, 7.834219807996199]
+[12, 2.2638462845343543, 5.0, 6.0, 2.125, 2.2638462845343543]
+[13, 6.45174395028197, 41.0, 42.0, 2.625, 6.45174395028197]
+[14, 5.7118298293979315, 32.0, 33.0, 2.625, 5.7118298293979315]
+[15, 4.541475531146237, -21.0, -20.0, -2.625, 4.541475531146237]
+[16, 6.5, 42.0, 43.0, 0.25, 6.5]
+[17, 4.272001872658765, 18.0, 19.0, 0.25, 4.272001872658765]
+[18, 5.809475019311125, -34.0, -33.0, -0.75, 5.809475019311125]
+[19, 7.73789377027108, -60.0, -59.0, -2.875, 7.73789377027108]
+[20, 2.8284271247461903, -8.0, -8.0, -2.0, 2.8284271247461903]
+
+query sorted
+SELECT concat_ws(':', id, s, x), char(65 + id), unicode(s) FROM m;
+----
+["1:window:38.875", "B", 119]
+["2:bridge:-7.25", "C", 98]
+["3:door:59.75", "D", 100]
+["4:complaint:12.875", "E", 99]
+["5:ocean:60.625", "F", 111]
+["6:branch:-7.625", "G", 98]
+["7:parcel:-35.375", "H", 112]
+["8:courier:-55.875", "I", 99]
+["9:station:38.25", "J", 115]
+["10:seat:42.25", "K", 115]
+["11:tracking:-61.375", "L", 116]
+["12:damaged:5.125", "M", 100]
+["13:bank:41.625", "N", 98]
+["14:kitchen:32.625", "O", 107]
+["15:banana:-20.625", "P", 98]
+["16:invoice:42.25", "Q", 105]
+["17:island:18.25", "R", 105]
+["18:station:-33.75", "S", 115]
+["19:store:-59.875", "T", 115]
+["20:bridge:-8.0", "U", 98]

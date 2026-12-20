@@ -1,0 +1,22 @@
+# Stage 12: parameters in SQL text need values
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE t (a INTEGER);
+
+statement error
+SELECT ?;
+
+statement error
+SELECT :name;
+
+statement error
+INSERT INTO t VALUES (?1);
+
+statement error
+SELECT * FROM t WHERE a = ?;
+
+query sorted
+SELECT count(*) FROM t;
+----
+[0]

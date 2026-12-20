@@ -1,0 +1,476 @@
+# Stage 10: branches (file)
+# Generated: each branch simulated with its own SQLite database. Do not edit.
+
+database file
+
+statement ok
+CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT, qty INTEGER);
+
+statement ok
+CREATE TABLE log (n INTEGER);
+
+statement ok changes=40
+INSERT INTO items VALUES (1, 'banana', 11), (2, 'journey', 19), (3, 'station', 16), (4, 'manager', 38), (5, 'banana', 13), (6, 'express', 42), (7, 'seat', 16), (8, 'banana', 38), (9, 'apple', 35), (10, 'apple', 16), (11, 'kitchen', 12), (12, 'receipt', 39), (13, 'weekend', 50), (14, 'river', 18), (15, 'branch', 14), (16, 'river', 19), (17, 'order', 20), (18, 'voucher', 40), (19, 'river', 37), (20, 'chair', 26), (21, 'tower', 35), (22, 'seat', 43), (23, 'parcel', 21), (24, 'island', 31), (25, 'airport', 18), (26, 'ticket', 15), (27, 'airport', 5), (28, 'tower', 1), (29, 'forest', 28), (30, 'holiday', 22), (31, 'warehouse', 18), (32, 'receipt', 17), (33, 'order', 38), (34, 'warehouse', 48), (35, 'tower', 34), (36, 'garden', 5), (37, 'complaint', 32), (38, 'warehouse', 39), (39, 'order', 45), (40, 'weekend', 34);
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+
+statement ok changes=1
+INSERT INTO items VALUES (100, 'lost', 28);
+
+statement ok
+CREATE INDEX items_qty_main ON items (qty);
+
+statement ok changes=5
+UPDATE items SET qty = qty + 2 WHERE id % 7 = 0;
+
+statement ok
+CREATE BRANCH dev;
+
+reopen branch=main
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1086, 100]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[0, null]
+
+statement ok
+CREATE BRANCH exp2;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1086, 100]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[0, null]
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+["dev", "main"]
+["exp2", "main"]
+
+statement ok
+CREATE BRANCH exp1 FROM main;
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+["dev", "main"]
+["exp2", "main"]
+["exp1", "main"]
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1086, 100]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[0, null]
+
+statement ok
+DROP BRANCH exp2;
+
+statement error
+DROP BRANCH main;
+
+statement ok changes=0
+DELETE FROM items WHERE qty < 3;
+
+statement ok changes=1
+INSERT INTO items VALUES (101, 'parcel', 37);
+
+statement ok changes=1
+INSERT INTO log VALUES (31);
+
+statement ok
+USE BRANCH dev;
+
+statement ok changes=3
+DELETE FROM items WHERE qty < 8;
+
+statement ok
+USE BRANCH main;
+
+statement ok
+DROP BRANCH dev;
+
+statement error
+DROP BRANCH main;
+
+statement ok changes=1
+DELETE FROM items WHERE qty < 5;
+
+statement ok
+DROP BRANCH exp1;
+
+statement ok
+USE BRANCH main;
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+
+statement ok changes=13
+UPDATE items SET qty = qty + 2 WHERE id % 3 = 0;
+
+statement ok changes=9
+UPDATE items SET qty = qty + 4 WHERE id % 5 = 0;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[1, 31]
+
+query sorted
+SELECT type, name FROM minidb_schema WHERE type = 'table';
+----
+["table", "items"]
+["table", "log"]
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[1, 31]
+
+query sorted
+SELECT type, name FROM minidb_schema WHERE type = 'table';
+----
+["table", "items"]
+["table", "log"]
+
+statement error
+DROP TABLE extra;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[1, 31]
+
+statement ok
+USE BRANCH main;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[1, 31]
+
+query sorted
+SELECT id, name, qty FROM items WHERE id % 9 = 1;
+----
+[1, "banana", 11]
+[10, "apple", 20]
+[19, "river", 37]
+[37, "complaint", 32]
+[100, "lost", 32]
+
+statement ok changes=10
+INSERT INTO log SELECT qty FROM items WHERE id <= 10;
+
+statement ok
+USE BRANCH main;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[11, 291]
+
+query sorted
+SELECT type, name FROM minidb_schema WHERE type = 'table';
+----
+["table", "items"]
+["table", "log"]
+
+statement ok
+BEGIN;
+
+statement ok changes=1
+INSERT INTO log VALUES (35);
+
+statement ok
+ROLLBACK;
+
+statement ok
+CREATE BRANCH test;
+
+statement ok
+USE BRANCH test;
+
+statement ok
+CREATE BRANCH fix;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[41, 1182, 101]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[11, 291]
+
+statement ok
+CREATE TABLE extra (a INTEGER, b TEXT);
+
+statement ok changes=2
+INSERT INTO extra VALUES (1, 'one'), (2, 'two');
+
+statement ok changes=1
+INSERT INTO items VALUES (102, 'kitchen', 20);
+
+statement error
+DROP BRANCH main;
+
+statement ok
+DROP BRANCH fix;
+
+statement error
+DROP BRANCH main;
+
+statement ok
+USE BRANCH main;
+
+statement ok changes=0
+UPDATE items SET name = 'warehouse' WHERE id = 28;
+
+statement ok changes=1
+INSERT INTO log VALUES (65);
+
+statement ok
+BEGIN;
+
+statement ok changes=4
+UPDATE items SET qty = qty + 8 WHERE id % 7 = 0;
+
+statement ok changes=1
+INSERT INTO items VALUES (103, 'customer', 14);
+
+statement error transaction_error
+USE BRANCH main;
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+["test", "main"]
+
+statement ok changes=1
+INSERT INTO log VALUES (73);
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[42, 1228, 103]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[13, 429]
+
+statement error
+DROP BRANCH main;
+
+statement ok
+USE BRANCH main;
+
+statement ok changes=9
+UPDATE items SET qty = qty + 1 WHERE id % 5 = 0;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[42, 1237, 103]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[13, 429]
+
+statement ok
+CREATE TABLE extra (a INTEGER, b TEXT);
+
+statement ok changes=2
+INSERT INTO extra VALUES (1, 'one'), (2, 'two');
+
+statement ok changes=2
+DELETE FROM items WHERE qty < 11;
+
+statement ok
+USE BRANCH test;
+
+statement ok changes=1
+INSERT INTO log VALUES (43);
+
+statement ok changes=2
+INSERT INTO log SELECT qty FROM items WHERE id <= 2;
+
+statement ok
+USE BRANCH main;
+
+statement ok changes=0
+DELETE FROM items WHERE qty < 6;
+
+statement ok
+USE BRANCH main;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[40, 1223, 103]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[13, 429]
+
+query sorted
+SELECT id, name, qty FROM items;
+----
+[1, "banana", 11]
+[2, "journey", 19]
+[3, "station", 18]
+[4, "manager", 38]
+[5, "banana", 18]
+[6, "express", 44]
+[7, "seat", 26]
+[8, "banana", 38]
+[9, "apple", 37]
+[10, "apple", 21]
+[11, "kitchen", 12]
+[12, "receipt", 41]
+[13, "weekend", 50]
+[14, "river", 28]
+[15, "branch", 21]
+[16, "river", 19]
+[17, "order", 20]
+[18, "voucher", 42]
+[19, "river", 37]
+[20, "chair", 31]
+[21, "tower", 47]
+[22, "seat", 43]
+[23, "parcel", 21]
+[24, "island", 33]
+[25, "airport", 23]
+[26, "ticket", 15]
+[29, "forest", 28]
+[30, "holiday", 29]
+[31, "warehouse", 18]
+[32, "receipt", 17]
+[33, "order", 40]
+[34, "warehouse", 48]
+[35, "tower", 49]
+[37, "complaint", 32]
+[38, "warehouse", 39]
+[39, "order", 47]
+[40, "weekend", 39]
+[100, "lost", 33]
+[101, "parcel", 37]
+[103, "customer", 14]
+
+statement ok
+USE BRANCH test;
+
+query sorted
+SELECT count(*), sum(qty), max(id) FROM items;
+----
+[42, 1202, 102]
+
+query sorted
+SELECT count(*), sum(n) FROM log;
+----
+[14, 364]
+
+query sorted
+SELECT id, name, qty FROM items;
+----
+[1, "banana", 11]
+[2, "journey", 19]
+[3, "station", 18]
+[4, "manager", 38]
+[5, "banana", 17]
+[6, "express", 44]
+[7, "seat", 18]
+[8, "banana", 38]
+[9, "apple", 37]
+[10, "apple", 20]
+[11, "kitchen", 12]
+[12, "receipt", 41]
+[13, "weekend", 50]
+[14, "river", 20]
+[15, "branch", 20]
+[16, "river", 19]
+[17, "order", 20]
+[18, "voucher", 42]
+[19, "river", 37]
+[20, "chair", 30]
+[21, "tower", 39]
+[22, "seat", 43]
+[23, "parcel", 21]
+[24, "island", 33]
+[25, "airport", 22]
+[26, "ticket", 15]
+[27, "airport", 7]
+[29, "forest", 28]
+[30, "holiday", 28]
+[31, "warehouse", 18]
+[32, "receipt", 17]
+[33, "order", 40]
+[34, "warehouse", 48]
+[35, "tower", 40]
+[36, "garden", 7]
+[37, "complaint", 32]
+[38, "warehouse", 39]
+[39, "order", 47]
+[40, "weekend", 38]
+[100, "lost", 32]
+[101, "parcel", 37]
+[102, "kitchen", 20]
+
+query sorted
+SELECT name, parent FROM minidb_branches;
+----
+["main", null]
+["test", "main"]

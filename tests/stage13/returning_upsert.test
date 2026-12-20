@@ -1,0 +1,1343 @@
+# Stage 13: RETURNING and upserts
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE stock (id INTEGER PRIMARY KEY, sku TEXT UNIQUE NOT NULL, qty INTEGER DEFAULT 0, price REAL, updated TEXT);
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 2 ON CONFLICT DO NOTHING RETURNING sku;
+----
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+
+statement ok changes=1
+REPLACE INTO stock (sku, qty, price) VALUES ('S020', 10, 1.5);
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 0 RETURNING sku, qty;
+----
+["S020", 9]
+
+query sorted
+DELETE FROM stock WHERE qty = 15 RETURNING *;
+----
+
+statement ok changes=1
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S036', 15);
+
+statement ok changes=1
+REPLACE INTO stock (sku, qty, price) VALUES ('S009', 12, 1.5);
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S019', 17) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S019", 17, null]
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (11, 'S002', 9);
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S019', 6), ('S007', 7) ON CONFLICT (sku) DO NOTHING;
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S022', 2) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > stock.qty;
+
+statement ok changes=1
+REPLACE INTO stock (sku, qty, price) VALUES ('S002', 15, 1.5);
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (4, 'S018', 8);
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S003', 18) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S003", 18, null]
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S026', 19) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S026", 19, null]
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S002', 7, 10.25) RETURNING id, sku, qty, price * 2;
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S028', 10, 8.25) RETURNING id, sku, qty, price * 2;
+----
+[17, "S028", 10, 16.5]
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (27, 'S029', 19);
+
+query sorted
+DELETE FROM stock WHERE qty = 14 RETURNING *;
+----
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S039', 10, 3.25) RETURNING id, sku, qty, price * 2;
+----
+[28, "S039", 10, 6.5]
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 9, 1.5, null]
+[2, "S036", 15, null, null]
+[3, "S009", 12, 1.5, null]
+[4, "S018", 8, null, null]
+[12, "S007", 7, null, null]
+[13, "S022", 2, null, null]
+[14, "S002", 15, 1.5, null]
+[15, "S003", 18, null, null]
+[16, "S026", 19, null, null]
+[17, "S028", 10, 8.25, null]
+[27, "S029", 19, null, null]
+[28, "S039", 10, 3.25, null]
+
+query sorted
+DELETE FROM stock WHERE qty = 13 RETURNING *;
+----
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S008', 2) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S008", 2, null]
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S018', 14) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S018", 22, "upsert"]
+
+statement ok changes=1
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S024', 8);
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 15 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CS018"]
+["CS003"]
+["CS026"]
+["CS029"]
+
+statement ok changes=1
+REPLACE INTO stock (sku, qty, price) VALUES ('S005', 16, 1.5);
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S031', 13, 14.0) RETURNING id, sku, qty, price * 2;
+----
+[36, "S031", 13, 28.0]
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S037', 3), ('S008', 4) ON CONFLICT (sku) DO NOTHING;
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 9, 1.5, null]
+[2, "S036", 15, null, null]
+[3, "S009", 12, 1.5, null]
+[4, "S018", 22, null, "upsert"]
+[12, "S007", 7, null, null]
+[13, "S022", 2, null, null]
+[14, "S002", 15, 1.5, null]
+[15, "S003", 18, null, null]
+[16, "S026", 19, null, null]
+[17, "S028", 10, 8.25, null]
+[27, "S029", 19, null, null]
+[28, "S039", 10, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 8, null, null]
+[31, "CS018", 22, null, null]
+[32, "CS003", 18, null, null]
+[33, "CS026", 19, null, null]
+[34, "CS029", 19, null, null]
+[35, "S005", 16, 1.5, null]
+[36, "S031", 13, 14.0, null]
+[37, "S037", 3, null, null]
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 9, 1.5, null]
+[2, "S036", 15, null, null]
+[3, "S009", 12, 1.5, null]
+[4, "S018", 22, null, "upsert"]
+[12, "S007", 7, null, null]
+[13, "S022", 2, null, null]
+[14, "S002", 15, 1.5, null]
+[15, "S003", 18, null, null]
+[16, "S026", 19, null, null]
+[17, "S028", 10, 8.25, null]
+[27, "S029", 19, null, null]
+[28, "S039", 10, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 8, null, null]
+[31, "CS018", 22, null, null]
+[32, "CS003", 18, null, null]
+[33, "CS026", 19, null, null]
+[34, "CS029", 19, null, null]
+[35, "S005", 16, 1.5, null]
+[36, "S031", 13, 14.0, null]
+[37, "S037", 3, null, null]
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (5, 'S018', 17);
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 0 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CS020"]
+["CS036"]
+["CS009"]
+["CS007"]
+["CS022"]
+["CS002"]
+["CS028"]
+["CS039"]
+["CS008"]
+["CS024"]
+["CCS018"]
+["CCS003"]
+["CCS026"]
+["CCS029"]
+["CS005"]
+["CS031"]
+["CS037"]
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S030', 0, 6.75) RETURNING id, sku, qty, price * 2;
+----
+[55, "S030", 0, 13.5]
+
+query sorted
+DELETE FROM stock WHERE qty = 0 RETURNING *;
+----
+[55, "S030", 0, 6.75, null]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 3 RETURNING sku, qty;
+----
+["S020", 8]
+["S036", 14]
+["S009", 11]
+["S018", 16]
+["S007", 6]
+["S002", 14]
+["S003", 17]
+["S026", 18]
+["S028", 9]
+["S029", 18]
+["S039", 9]
+["S024", 7]
+["CS018", 21]
+["CS003", 17]
+["CS026", 18]
+["CS029", 18]
+["S005", 15]
+["S031", 12]
+["CS020", 8]
+["CS036", 14]
+["CS009", 11]
+["CS007", 6]
+["CS002", 14]
+["CS028", 9]
+["CS039", 9]
+["CS024", 7]
+["CCS018", 21]
+["CCS003", 17]
+["CCS026", 18]
+["CCS029", 18]
+["CS005", 15]
+["CS031", 12]
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 8, 1.5, null]
+[2, "S036", 14, null, null]
+[3, "S009", 11, 1.5, null]
+[5, "S018", 16, null, null]
+[12, "S007", 6, null, null]
+[13, "S022", 2, null, null]
+[14, "S002", 14, 1.5, null]
+[15, "S003", 17, null, null]
+[16, "S026", 18, null, null]
+[17, "S028", 9, 8.25, null]
+[27, "S029", 18, null, null]
+[28, "S039", 9, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 7, null, null]
+[31, "CS018", 21, null, null]
+[32, "CS003", 17, null, null]
+[33, "CS026", 18, null, null]
+[34, "CS029", 18, null, null]
+[35, "S005", 15, 1.5, null]
+[36, "S031", 12, 14.0, null]
+[37, "S037", 3, null, null]
+[38, "CS020", 8, null, null]
+[39, "CS036", 14, null, null]
+[40, "CS009", 11, null, null]
+[41, "CS007", 6, null, null]
+[42, "CS022", 2, null, null]
+[43, "CS002", 14, null, null]
+[44, "CS028", 9, null, null]
+[45, "CS039", 9, null, null]
+[46, "CS008", 2, null, null]
+[47, "CS024", 7, null, null]
+[48, "CCS018", 21, null, null]
+[49, "CCS003", 17, null, null]
+[50, "CCS026", 18, null, null]
+[51, "CCS029", 18, null, null]
+[52, "CS005", 15, null, null]
+[53, "CS031", 12, null, null]
+[54, "CS037", 3, null, null]
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 12 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CCS036"]
+["CCS002"]
+["CCCS018"]
+["CCCS003"]
+["CCCS026"]
+["CCCS029"]
+["CCS005"]
+
+statement ok changes=1
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S006', 15);
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S017', 2, 15.5) RETURNING id, sku, qty, price * 2;
+----
+[63, "S017", 2, 31.0]
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S010', 6), ('S005', 7) ON CONFLICT (sku) DO NOTHING;
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (9, 'S002', 14);
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S008', 18, 24.25) RETURNING id, sku, qty, price * 2;
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S031', 7) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S031", 19, "upsert"]
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 8, 1.5, null]
+[2, "S036", 14, null, null]
+[3, "S009", 11, 1.5, null]
+[5, "S018", 16, null, null]
+[9, "S002", 14, null, null]
+[12, "S007", 6, null, null]
+[13, "S022", 2, null, null]
+[15, "S003", 17, null, null]
+[16, "S026", 18, null, null]
+[17, "S028", 9, 8.25, null]
+[27, "S029", 18, null, null]
+[28, "S039", 9, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 7, null, null]
+[31, "CS018", 21, null, null]
+[32, "CS003", 17, null, null]
+[33, "CS026", 18, null, null]
+[34, "CS029", 18, null, null]
+[35, "S005", 15, 1.5, null]
+[36, "S031", 19, 14.0, "upsert"]
+[37, "S037", 3, null, null]
+[38, "CS020", 8, null, null]
+[39, "CS036", 14, null, null]
+[40, "CS009", 11, null, null]
+[41, "CS007", 6, null, null]
+[42, "CS022", 2, null, null]
+[43, "CS002", 14, null, null]
+[44, "CS028", 9, null, null]
+[45, "CS039", 9, null, null]
+[46, "CS008", 2, null, null]
+[47, "CS024", 7, null, null]
+[48, "CCS018", 21, null, null]
+[49, "CCS003", 17, null, null]
+[50, "CCS026", 18, null, null]
+[51, "CCS029", 18, null, null]
+[52, "CS005", 15, null, null]
+[53, "CS031", 12, null, null]
+[54, "CS037", 3, null, null]
+[55, "CCS036", 14, null, null]
+[56, "CCS002", 14, null, null]
+[57, "CCCS018", 21, null, null]
+[58, "CCCS003", 17, null, null]
+[59, "CCCS026", 18, null, null]
+[60, "CCCS029", 18, null, null]
+[61, "CCS005", 15, null, null]
+[62, "S006", 15, null, null]
+[63, "S017", 2, 15.5, null]
+[64, "S010", 6, null, null]
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S011', 9), ('S026', 10) ON CONFLICT (sku) DO NOTHING;
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (8, 'S014', 14);
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S017', 13, 10.5) RETURNING id, sku, qty, price * 2;
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (16, 'S003', 13);
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 15 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CCCCS018"]
+["CCCCS003"]
+["CCCCS026"]
+["CCCCS029"]
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 16 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CCCCCS018"]
+["CCCCCS003"]
+["CCCCCS026"]
+["CCCCCS029"]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 5 RETURNING sku, qty;
+----
+["S020", 7]
+["S036", 13]
+["S009", 10]
+["S018", 15]
+["S014", 13]
+["S002", 13]
+["S007", 5]
+["S003", 12]
+["S028", 8]
+["S029", 17]
+["S039", 8]
+["S024", 6]
+["CS018", 20]
+["CS003", 16]
+["CS026", 17]
+["CS029", 17]
+["S005", 14]
+["S031", 18]
+["CS020", 7]
+["CS036", 13]
+["CS009", 10]
+["CS007", 5]
+["CS002", 13]
+["CS028", 8]
+["CS039", 8]
+["CS024", 6]
+["CCS018", 20]
+["CCS003", 16]
+["CCS026", 17]
+["CCS029", 17]
+["CS005", 14]
+["CS031", 11]
+["CCS036", 13]
+["CCS002", 13]
+["CCCS018", 20]
+["CCCS003", 16]
+["CCCS026", 17]
+["CCCS029", 17]
+["CCS005", 14]
+["S006", 14]
+["S010", 5]
+["S011", 8]
+["CCCCS018", 20]
+["CCCCS003", 16]
+["CCCCS026", 17]
+["CCCCS029", 17]
+["CCCCCS018", 20]
+["CCCCCS003", 16]
+["CCCCCS026", 17]
+["CCCCCS029", 17]
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 1 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CS014"]
+["CCS020"]
+["CCS009"]
+["CCS007"]
+["CCS022"]
+["CCS028"]
+["CCS039"]
+["CCS008"]
+["CCS024"]
+["CCS031"]
+["CCS037"]
+["CCCS036"]
+["CCCS002"]
+["CCCS005"]
+["CS006"]
+["CS017"]
+["CS010"]
+["CS011"]
+["CCCCCCS018"]
+["CCCCCCS003"]
+["CCCCCCS026"]
+["CCCCCCS029"]
+
+statement ok changes=0
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S005', 4);
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 7, 1.5, null]
+[2, "S036", 13, null, null]
+[3, "S009", 10, 1.5, null]
+[5, "S018", 15, null, null]
+[8, "S014", 13, null, null]
+[9, "S002", 13, null, null]
+[12, "S007", 5, null, null]
+[13, "S022", 2, null, null]
+[16, "S003", 12, null, null]
+[17, "S028", 8, 8.25, null]
+[27, "S029", 17, null, null]
+[28, "S039", 8, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 6, null, null]
+[31, "CS018", 20, null, null]
+[32, "CS003", 16, null, null]
+[33, "CS026", 17, null, null]
+[34, "CS029", 17, null, null]
+[35, "S005", 14, 1.5, null]
+[36, "S031", 18, 14.0, "upsert"]
+[37, "S037", 3, null, null]
+[38, "CS020", 7, null, null]
+[39, "CS036", 13, null, null]
+[40, "CS009", 10, null, null]
+[41, "CS007", 5, null, null]
+[42, "CS022", 2, null, null]
+[43, "CS002", 13, null, null]
+[44, "CS028", 8, null, null]
+[45, "CS039", 8, null, null]
+[46, "CS008", 2, null, null]
+[47, "CS024", 6, null, null]
+[48, "CCS018", 20, null, null]
+[49, "CCS003", 16, null, null]
+[50, "CCS026", 17, null, null]
+[51, "CCS029", 17, null, null]
+[52, "CS005", 14, null, null]
+[53, "CS031", 11, null, null]
+[54, "CS037", 3, null, null]
+[55, "CCS036", 13, null, null]
+[56, "CCS002", 13, null, null]
+[57, "CCCS018", 20, null, null]
+[58, "CCCS003", 16, null, null]
+[59, "CCCS026", 17, null, null]
+[60, "CCCS029", 17, null, null]
+[61, "CCS005", 14, null, null]
+[62, "S006", 14, null, null]
+[63, "S017", 2, 15.5, null]
+[64, "S010", 5, null, null]
+[65, "S011", 8, null, null]
+[66, "CCCCS018", 20, null, null]
+[67, "CCCCS003", 16, null, null]
+[68, "CCCCS026", 17, null, null]
+[69, "CCCCS029", 17, null, null]
+[70, "CCCCCS018", 20, null, null]
+[71, "CCCCCS003", 16, null, null]
+[72, "CCCCCS026", 17, null, null]
+[73, "CCCCCS029", 17, null, null]
+[74, "CS014", 13, null, null]
+[75, "CCS020", 7, null, null]
+[76, "CCS009", 10, null, null]
+[77, "CCS007", 5, null, null]
+[78, "CCS022", 2, null, null]
+[79, "CCS028", 8, null, null]
+[80, "CCS039", 8, null, null]
+[81, "CCS008", 2, null, null]
+[82, "CCS024", 6, null, null]
+[83, "CCS031", 11, null, null]
+[84, "CCS037", 3, null, null]
+[85, "CCCS036", 13, null, null]
+[86, "CCCS002", 13, null, null]
+[87, "CCCS005", 14, null, null]
+[88, "CS006", 14, null, null]
+[89, "CS017", 2, null, null]
+[90, "CS010", 5, null, null]
+[91, "CS011", 8, null, null]
+[92, "CCCCCCS018", 20, null, null]
+[93, "CCCCCCS003", 16, null, null]
+[94, "CCCCCCS026", 17, null, null]
+[95, "CCCCCCS029", 17, null, null]
+
+statement ok changes=0
+INSERT INTO stock (sku, qty) VALUES ('S009', 4) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > stock.qty;
+
+statement ok changes=0
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S009', 3);
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 15 RETURNING sku, qty;
+----
+["S029", 16]
+["CS018", 19]
+["CS003", 15]
+["CS026", 16]
+["CS029", 16]
+["S031", 17]
+["CCS018", 19]
+["CCS003", 15]
+["CCS026", 16]
+["CCS029", 16]
+["CCCS018", 19]
+["CCCS003", 15]
+["CCCS026", 16]
+["CCCS029", 16]
+["CCCCS018", 19]
+["CCCCS003", 15]
+["CCCCS026", 16]
+["CCCCS029", 16]
+["CCCCCS018", 19]
+["CCCCCS003", 15]
+["CCCCCS026", 16]
+["CCCCCS029", 16]
+["CCCCCCS018", 19]
+["CCCCCCS003", 15]
+["CCCCCCS026", 16]
+["CCCCCCS029", 16]
+
+statement ok changes=0
+INSERT OR IGNORE INTO stock (sku, qty) VALUES ('S031', 8);
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (8, 'S013', 9);
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S010', 9, 14.0) RETURNING id, sku, qty, price * 2;
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S007', 0) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S007", 5, "upsert"]
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S006', 20, 18.5) RETURNING id, sku, qty, price * 2;
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 16 RETURNING sku, qty;
+----
+["CS018", 18]
+["S031", 16]
+["CCS018", 18]
+["CCCS018", 18]
+["CCCCS018", 18]
+["CCCCCS018", 18]
+["CCCCCCS018", 18]
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S001', 17), ('S029', 18) ON CONFLICT (sku) DO NOTHING;
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S007', 2, 15.25) RETURNING id, sku, qty, price * 2;
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 8 RETURNING sku, qty;
+----
+["S036", 12]
+["S009", 9]
+["S018", 14]
+["S013", 8]
+["S002", 12]
+["S003", 11]
+["S029", 15]
+["CS018", 17]
+["CS003", 14]
+["CS026", 15]
+["CS029", 15]
+["S005", 13]
+["S031", 15]
+["CS036", 12]
+["CS009", 9]
+["CS002", 12]
+["CCS018", 17]
+["CCS003", 14]
+["CCS026", 15]
+["CCS029", 15]
+["CS005", 13]
+["CS031", 10]
+["CCS036", 12]
+["CCS002", 12]
+["CCCS018", 17]
+["CCCS003", 14]
+["CCCS026", 15]
+["CCCS029", 15]
+["CCS005", 13]
+["S006", 13]
+["CCCCS018", 17]
+["CCCCS003", 14]
+["CCCCS026", 15]
+["CCCCS029", 15]
+["CCCCCS018", 17]
+["CCCCCS003", 14]
+["CCCCCS026", 15]
+["CCCCCS029", 15]
+["CS014", 12]
+["CCS009", 9]
+["CCS031", 10]
+["CCCS036", 12]
+["CCCS002", 12]
+["CCCS005", 13]
+["CS006", 13]
+["CCCCCCS018", 17]
+["CCCCCCS003", 14]
+["CCCCCCS026", 15]
+["CCCCCCS029", 15]
+["S001", 16]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 19 RETURNING sku, qty;
+----
+
+query sorted
+SELECT id, sku, qty, price, updated FROM stock;
+----
+[1, "S020", 7, 1.5, null]
+[2, "S036", 12, null, null]
+[3, "S009", 9, 1.5, null]
+[5, "S018", 14, null, null]
+[8, "S013", 8, null, null]
+[9, "S002", 12, null, null]
+[12, "S007", 5, null, "upsert"]
+[13, "S022", 2, null, null]
+[16, "S003", 11, null, null]
+[17, "S028", 8, 8.25, null]
+[27, "S029", 15, null, null]
+[28, "S039", 8, 3.25, null]
+[29, "S008", 2, null, null]
+[30, "S024", 6, null, null]
+[31, "CS018", 17, null, null]
+[32, "CS003", 14, null, null]
+[33, "CS026", 15, null, null]
+[34, "CS029", 15, null, null]
+[35, "S005", 13, 1.5, null]
+[36, "S031", 15, 14.0, "upsert"]
+[37, "S037", 3, null, null]
+[38, "CS020", 7, null, null]
+[39, "CS036", 12, null, null]
+[40, "CS009", 9, null, null]
+[41, "CS007", 5, null, null]
+[42, "CS022", 2, null, null]
+[43, "CS002", 12, null, null]
+[44, "CS028", 8, null, null]
+[45, "CS039", 8, null, null]
+[46, "CS008", 2, null, null]
+[47, "CS024", 6, null, null]
+[48, "CCS018", 17, null, null]
+[49, "CCS003", 14, null, null]
+[50, "CCS026", 15, null, null]
+[51, "CCS029", 15, null, null]
+[52, "CS005", 13, null, null]
+[53, "CS031", 10, null, null]
+[54, "CS037", 3, null, null]
+[55, "CCS036", 12, null, null]
+[56, "CCS002", 12, null, null]
+[57, "CCCS018", 17, null, null]
+[58, "CCCS003", 14, null, null]
+[59, "CCCS026", 15, null, null]
+[60, "CCCS029", 15, null, null]
+[61, "CCS005", 13, null, null]
+[62, "S006", 13, null, null]
+[63, "S017", 2, 15.5, null]
+[64, "S010", 5, null, null]
+[65, "S011", 8, null, null]
+[66, "CCCCS018", 17, null, null]
+[67, "CCCCS003", 14, null, null]
+[68, "CCCCS026", 15, null, null]
+[69, "CCCCS029", 15, null, null]
+[70, "CCCCCS018", 17, null, null]
+[71, "CCCCCS003", 14, null, null]
+[72, "CCCCCS026", 15, null, null]
+[73, "CCCCCS029", 15, null, null]
+[74, "CS014", 12, null, null]
+[75, "CCS020", 7, null, null]
+[76, "CCS009", 9, null, null]
+[77, "CCS007", 5, null, null]
+[78, "CCS022", 2, null, null]
+[79, "CCS028", 8, null, null]
+[80, "CCS039", 8, null, null]
+[81, "CCS008", 2, null, null]
+[82, "CCS024", 6, null, null]
+[83, "CCS031", 10, null, null]
+[84, "CCS037", 3, null, null]
+[85, "CCCS036", 12, null, null]
+[86, "CCCS002", 12, null, null]
+[87, "CCCS005", 13, null, null]
+[88, "CS006", 13, null, null]
+[89, "CS017", 2, null, null]
+[90, "CS010", 5, null, null]
+[91, "CS011", 8, null, null]
+[92, "CCCCCCS018", 17, null, null]
+[93, "CCCCCCS003", 14, null, null]
+[94, "CCCCCCS026", 15, null, null]
+[95, "CCCCCCS029", 15, null, null]
+[96, "S001", 16, null, null]
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S016', 5) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S016", 5, null]
+
+statement error
+INSERT INTO stock (sku, qty, price) VALUES ('S009', 1, 11.0) RETURNING id, sku, qty, price * 2;
+
+query sorted
+INSERT INTO stock (sku, qty) SELECT 'C' || sku, qty FROM stock WHERE qty > 1 ON CONFLICT DO NOTHING RETURNING sku;
+----
+["CS013"]
+["CCS014"]
+["CCCS020"]
+["CCCS009"]
+["CCCS007"]
+["CCCS022"]
+["CCCS028"]
+["CCCS039"]
+["CCCS008"]
+["CCCS024"]
+["CCCS031"]
+["CCCS037"]
+["CCCCS036"]
+["CCCCS002"]
+["CCCCS005"]
+["CCS006"]
+["CCS017"]
+["CCS010"]
+["CCS011"]
+["CCCCCCCS018"]
+["CCCCCCCS003"]
+["CCCCCCCS026"]
+["CCCCCCCS029"]
+["CS001"]
+["CS016"]
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S014', 15) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S014", 15, null]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 7 RETURNING sku, qty;
+----
+["S036", 11]
+["S009", 8]
+["S018", 13]
+["S013", 7]
+["S002", 11]
+["S003", 10]
+["S028", 7]
+["S029", 14]
+["S039", 7]
+["CS018", 16]
+["CS003", 13]
+["CS026", 14]
+["CS029", 14]
+["S005", 12]
+["S031", 14]
+["CS036", 11]
+["CS009", 8]
+["CS002", 11]
+["CS028", 7]
+["CS039", 7]
+["CCS018", 16]
+["CCS003", 13]
+["CCS026", 14]
+["CCS029", 14]
+["CS005", 12]
+["CS031", 9]
+["CCS036", 11]
+["CCS002", 11]
+["CCCS018", 16]
+["CCCS003", 13]
+["CCCS026", 14]
+["CCCS029", 14]
+["CCS005", 12]
+["S006", 12]
+["S011", 7]
+["CCCCS018", 16]
+["CCCCS003", 13]
+["CCCCS026", 14]
+["CCCCS029", 14]
+["CCCCCS018", 16]
+["CCCCCS003", 13]
+["CCCCCS026", 14]
+["CCCCCS029", 14]
+["CS014", 11]
+["CCS009", 8]
+["CCS028", 7]
+["CCS039", 7]
+["CCS031", 9]
+["CCCS036", 11]
+["CCCS002", 11]
+["CCCS005", 12]
+["CS006", 12]
+["CS011", 7]
+["CCCCCCS018", 16]
+["CCCCCCS003", 13]
+["CCCCCCS026", 14]
+["CCCCCCS029", 14]
+["S001", 15]
+["CS013", 7]
+["CCS014", 11]
+["CCCS009", 8]
+["CCCS028", 7]
+["CCCS039", 7]
+["CCCS031", 9]
+["CCCCS036", 11]
+["CCCCS002", 11]
+["CCCCS005", 12]
+["CCS006", 12]
+["CCS011", 7]
+["CCCCCCCS018", 16]
+["CCCCCCCS003", 13]
+["CCCCCCCS026", 14]
+["CCCCCCCS029", 14]
+["CS001", 15]
+["S014", 14]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 17 RETURNING sku, qty;
+----
+
+statement ok changes=0
+INSERT INTO stock (sku, qty) VALUES ('S001', 15) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > stock.qty;
+
+statement ok changes=2
+INSERT INTO stock (sku, qty) VALUES ('S030', 16), ('S034', 17) ON CONFLICT (sku) DO NOTHING;
+
+statement ok changes=0
+INSERT INTO stock (sku, qty) VALUES ('S031', 8) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > stock.qty;
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S033', 19), ('S010', 20) ON CONFLICT (sku) DO NOTHING;
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S022', 19) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S022", 21, "upsert"]
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S028', 2) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S028", 9, "upsert"]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 19 RETURNING sku, qty;
+----
+["S022", 20]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 12 RETURNING sku, qty;
+----
+["S018", 12]
+["S022", 19]
+["S029", 13]
+["CS018", 15]
+["CS003", 12]
+["CS026", 13]
+["CS029", 13]
+["S031", 13]
+["CCS018", 15]
+["CCS003", 12]
+["CCS026", 13]
+["CCS029", 13]
+["CCCS018", 15]
+["CCCS003", 12]
+["CCCS026", 13]
+["CCCS029", 13]
+["CCCCS018", 15]
+["CCCCS003", 12]
+["CCCCS026", 13]
+["CCCCS029", 13]
+["CCCCCS018", 15]
+["CCCCCS003", 12]
+["CCCCCS026", 13]
+["CCCCCS029", 13]
+["CCCCCCS018", 15]
+["CCCCCCS003", 12]
+["CCCCCCS026", 13]
+["CCCCCCS029", 13]
+["S001", 14]
+["CCCCCCCS018", 15]
+["CCCCCCCS003", 12]
+["CCCCCCCS026", 13]
+["CCCCCCCS029", 13]
+["CS001", 14]
+["S014", 13]
+["S030", 15]
+["S034", 16]
+["S033", 18]
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 0 RETURNING sku, qty;
+----
+["S020", 6]
+["S036", 10]
+["S009", 7]
+["S018", 11]
+["S013", 6]
+["S002", 10]
+["S007", 4]
+["S022", 18]
+["S003", 9]
+["S028", 8]
+["S029", 12]
+["S039", 6]
+["S008", 1]
+["S024", 5]
+["CS018", 14]
+["CS003", 11]
+["CS026", 12]
+["CS029", 12]
+["S005", 11]
+["S031", 12]
+["S037", 2]
+["CS020", 6]
+["CS036", 10]
+["CS009", 7]
+["CS007", 4]
+["CS022", 1]
+["CS002", 10]
+["CS028", 6]
+["CS039", 6]
+["CS008", 1]
+["CS024", 5]
+["CCS018", 14]
+["CCS003", 11]
+["CCS026", 12]
+["CCS029", 12]
+["CS005", 11]
+["CS031", 8]
+["CS037", 2]
+["CCS036", 10]
+["CCS002", 10]
+["CCCS018", 14]
+["CCCS003", 11]
+["CCCS026", 12]
+["CCCS029", 12]
+["CCS005", 11]
+["S006", 11]
+["S017", 1]
+["S010", 4]
+["S011", 6]
+["CCCCS018", 14]
+["CCCCS003", 11]
+["CCCCS026", 12]
+["CCCCS029", 12]
+["CCCCCS018", 14]
+["CCCCCS003", 11]
+["CCCCCS026", 12]
+["CCCCCS029", 12]
+["CS014", 10]
+["CCS020", 6]
+["CCS009", 7]
+["CCS007", 4]
+["CCS022", 1]
+["CCS028", 6]
+["CCS039", 6]
+["CCS008", 1]
+["CCS024", 5]
+["CCS031", 8]
+["CCS037", 2]
+["CCCS036", 10]
+["CCCS002", 10]
+["CCCS005", 11]
+["CS006", 11]
+["CS017", 1]
+["CS010", 4]
+["CS011", 6]
+["CCCCCCS018", 14]
+["CCCCCCS003", 11]
+["CCCCCCS026", 12]
+["CCCCCCS029", 12]
+["S001", 13]
+["S016", 4]
+["CS013", 6]
+["CCS014", 10]
+["CCCS020", 6]
+["CCCS009", 7]
+["CCCS007", 4]
+["CCCS022", 1]
+["CCCS028", 6]
+["CCCS039", 6]
+["CCCS008", 1]
+["CCCS024", 5]
+["CCCS031", 8]
+["CCCS037", 2]
+["CCCCS036", 10]
+["CCCCS002", 10]
+["CCCCS005", 11]
+["CCS006", 11]
+["CCS017", 1]
+["CCS010", 4]
+["CCS011", 6]
+["CCCCCCCS018", 14]
+["CCCCCCCS003", 11]
+["CCCCCCCS026", 12]
+["CCCCCCCS029", 12]
+["CS001", 13]
+["CS016", 4]
+["S014", 12]
+["S030", 14]
+["S034", 15]
+["S033", 17]
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (10, 'S008', 14);
+
+query sorted
+INSERT INTO stock (sku, qty) VALUES ('S004', 18) ON CONFLICT (sku) DO UPDATE SET qty = qty + excluded.qty, updated = 'upsert' RETURNING sku, qty, updated;
+----
+["S004", 18, null]
+
+query sorted
+INSERT INTO stock (sku, qty, price) VALUES ('S027', 3, 2.25) RETURNING id, sku, qty, price * 2;
+----
+[128, "S027", 3, 4.5]
+
+statement ok changes=1
+INSERT OR REPLACE INTO stock (id, sku, qty) VALUES (22, 'S016', 8);
+
+query sorted
+UPDATE stock SET qty = qty - 1 WHERE qty > 4 RETURNING sku, qty;
+----
+["S020", 5]
+["S036", 9]
+["S009", 6]
+["S018", 10]
+["S013", 5]
+["S002", 9]
+["S008", 13]
+["S022", 17]
+["S003", 8]
+["S028", 7]
+["S016", 7]
+["S029", 11]
+["S039", 5]
+["S024", 4]
+["CS018", 13]
+["CS003", 10]
+["CS026", 11]
+["CS029", 11]
+["S005", 10]
+["S031", 11]
+["CS020", 5]
+["CS036", 9]
+["CS009", 6]
+["CS002", 9]
+["CS028", 5]
+["CS039", 5]
+["CS024", 4]
+["CCS018", 13]
+["CCS003", 10]
+["CCS026", 11]
+["CCS029", 11]
+["CS005", 10]
+["CS031", 7]
+["CCS036", 9]
+["CCS002", 9]
+["CCCS018", 13]
+["CCCS003", 10]
+["CCCS026", 11]
+["CCCS029", 11]
+["CCS005", 10]
+["S006", 10]
+["S011", 5]
+["CCCCS018", 13]
+["CCCCS003", 10]
+["CCCCS026", 11]
+["CCCCS029", 11]
+["CCCCCS018", 13]
+["CCCCCS003", 10]
+["CCCCCS026", 11]
+["CCCCCS029", 11]
+["CS014", 9]
+["CCS020", 5]
+["CCS009", 6]
+["CCS028", 5]
+["CCS039", 5]
+["CCS024", 4]
+["CCS031", 7]
+["CCCS036", 9]
+["CCCS002", 9]
+["CCCS005", 10]
+["CS006", 10]
+["CS011", 5]
+["CCCCCCS018", 13]
+["CCCCCCS003", 10]
+["CCCCCCS026", 11]
+["CCCCCCS029", 11]
+["S001", 12]
+["CS013", 5]
+["CCS014", 9]
+["CCCS020", 5]
+["CCCS009", 6]
+["CCCS028", 5]
+["CCCS039", 5]
+["CCCS024", 4]
+["CCCS031", 7]
+["CCCCS036", 9]
+["CCCCS002", 9]
+["CCCCS005", 10]
+["CCS006", 10]
+["CCS011", 5]
+["CCCCCCCS018", 13]
+["CCCCCCCS003", 10]
+["CCCCCCCS026", 11]
+["CCCCCCCS029", 11]
+["CS001", 12]
+["S014", 11]
+["S030", 13]
+["S034", 14]
+["S033", 16]
+["S004", 17]
+
+statement ok changes=1
+INSERT INTO stock (sku, qty) VALUES ('S037', 16) ON CONFLICT (sku) DO UPDATE SET qty = excluded.qty WHERE excluded.qty > stock.qty;
+
+query sorted names=label,q
+INSERT INTO stock (sku, qty) VALUES ('NAMED1', 1), ('NAMED2', 2) RETURNING lower(sku) AS label, qty AS q;
+----
+["named1", 1]
+["named2", 2]
+
+statement ok
+CREATE TABLE pairs (a INTEGER, b INTEGER, n INTEGER, PRIMARY KEY (a, b));
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 1, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 1, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (4, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 1, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 1, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (4, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (4, 4, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (2, 1, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (1, 2, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+statement ok changes=1
+INSERT INTO pairs VALUES (3, 3, 1) ON CONFLICT (a, b) DO UPDATE SET n = n + 1;
+
+query sorted
+SELECT a, b, n FROM pairs;
+----
+[3, 3, 4]
+[1, 2, 2]
+[1, 4, 1]
+[3, 1, 3]
+[1, 3, 3]
+[3, 4, 2]
+[2, 4, 2]
+[2, 2, 4]
+[2, 3, 2]
+[3, 2, 2]
+[4, 2, 1]
+[1, 1, 1]
+[4, 3, 1]
+[4, 4, 1]
+[2, 1, 1]
+
+query sorted
+UPDATE pairs SET n = n * 10 WHERE a = 2 RETURNING a, b, n;
+----
+[2, 4, 20]
+[2, 2, 40]
+[2, 3, 20]
+[2, 1, 10]
+
+query sorted
+DELETE FROM pairs WHERE n > 20 RETURNING a * 10 + b;
+----
+[22]
+
+query sorted
+SELECT count(*), sum(n) FROM pairs;
+----
+[14, 71]

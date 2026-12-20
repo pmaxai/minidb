@@ -1,0 +1,93 @@
+# Stage 9: minidb_schema and --describe
+# Expected answers follow SPEC stage 9. Do not edit.
+
+statement ok
+CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, age INTEGER);
+
+statement ok
+CREATE UNIQUE INDEX users_email ON users (email);
+
+statement ok
+CREATE INDEX users_age_email ON users (age, email);
+
+statement ok
+CREATE TABLE notes (id INTEGER, user_id INTEGER, body TEXT, v VECTOR(4));
+
+statement ok
+CREATE VECTOR INDEX notes_v ON notes (v) METRIC l2;
+
+query sorted
+SELECT type, name, table_name FROM minidb_schema;
+----
+["table", "users", "users"]
+["index", "users_email", "users"]
+["index", "users_age_email", "users"]
+["table", "notes", "notes"]
+["index", "notes_v", "notes"]
+
+query sorted
+SELECT name, sql IS NOT NULL, sql LIKE 'CREATE %' FROM minidb_schema WHERE type = 'table';
+----
+["users", 1, 1]
+["notes", 1, 1]
+
+statement ok
+DROP INDEX users_age_email;
+
+statement ok
+ALTER TABLE notes ADD COLUMN stars INTEGER;
+
+statement ok
+CREATE TABLE tmp (x INTEGER);
+
+statement ok
+DROP TABLE tmp;
+
+query sorted
+SELECT type, name, table_name FROM minidb_schema;
+----
+["table", "users", "users"]
+["index", "users_email", "users"]
+["table", "notes", "notes"]
+["index", "notes_v", "notes"]
+
+query ordered
+SELECT name FROM minidb_schema WHERE type = 'index' AND table_name = 'users';
+----
+["users_email"]
+
+database file
+
+statement ok
+CREATE TABLE people (id INTEGER PRIMARY KEY, email TEXT NOT NULL, nick TEXT, score REAL);
+
+statement ok
+CREATE UNIQUE INDEX people_email ON people (email);
+
+statement ok changes=2
+INSERT INTO people VALUES (1, 'a@x.org', NULL, 1.5), (2, 'b@x.org', 'bee', NULL);
+
+describe
+{"branch": "main", "tables": [{"name": "people", "rows": 2, "columns": [{"name": "id", "type": "INTEGER", "notnull": false, "default": null, "pk": true}, {"name": "email", "type": "TEXT", "notnull": true, "default": null, "pk": false}, {"name": "nick", "type": "TEXT", "notnull": false, "default": null, "pk": false}, {"name": "score", "type": "REAL", "notnull": false, "default": null, "pk": false}], "indexes": [{"name": "people_email", "columns": ["email"], "unique": true}]}]}
+
+database file
+
+statement ok
+CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT, emb VECTOR(3));
+
+statement ok
+CREATE VECTOR INDEX docs_emb ON docs (emb) METRIC cosine;
+
+statement ok changes=1
+INSERT INTO docs VALUES (1, 'x', vector('[1, 0, 0]'));
+
+describe
+{"branch": "main", "tables": [{"name": "docs", "rows": 1, "columns": [{"name": "id", "type": "INTEGER", "pk": true}, {"name": "body", "type": "TEXT"}, {"name": "emb", "type": "VECTOR(3)"}], "indexes": [{"name": "docs_emb", "columns": ["emb"], "metric": "cosine"}]}]}
+
+reopen
+
+statement ok changes=1
+DELETE FROM docs;
+
+describe
+{"tables": [{"name": "docs", "rows": 0}]}

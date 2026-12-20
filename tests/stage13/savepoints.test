@@ -1,0 +1,369 @@
+# Stage 13: savepoints
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE TABLE acc (id INTEGER PRIMARY KEY, bal INTEGER);
+
+statement ok changes=3
+INSERT INTO acc VALUES (1, 100), (2, 100), (3, 100);
+
+statement ok
+SAVEPOINT sp0_0;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + -3 WHERE id = 3;
+
+statement ok
+SAVEPOINT sp0_2;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + -6 WHERE id = 2;
+
+statement ok
+RELEASE sp0_0;
+
+statement ok
+SAVEPOINT sp0_5;
+
+statement ok changes=1
+INSERT INTO acc VALUES (5, 16);
+
+statement ok
+RELEASE sp0_5;
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 97]
+[5, 16]
+
+statement ok
+BEGIN;
+
+statement ok
+SAVEPOINT sp1_0;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + -27 WHERE id = 3;
+
+statement ok changes=1
+INSERT INTO acc VALUES (4, 37);
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 70]
+[4, 37]
+[5, 16]
+
+statement ok
+SAVEPOINT sp1_4;
+
+statement ok
+RELEASE sp1_0;
+
+statement ok
+SAVEPOINT sp1_6;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 70]
+[4, 37]
+[5, 16]
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 97]
+[5, 16]
+
+statement ok
+BEGIN;
+
+statement ok
+SAVEPOINT sp2_0;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + 15 WHERE id = 2;
+
+statement ok
+RELEASE sp2_0;
+
+statement ok
+SAVEPOINT sp2_3;
+
+statement ok changes=1
+INSERT INTO acc VALUES (4, 47);
+
+statement ok
+SAVEPOINT sp2_5;
+
+statement ok
+ROLLBACK TO sp2_3;
+
+statement ok changes=1
+INSERT INTO acc VALUES (9, 7);
+
+statement ok changes=1
+INSERT INTO acc VALUES (6, 11);
+
+statement error
+INSERT INTO acc VALUES (9, 0);
+
+statement ok changes=1
+UPDATE acc SET bal = bal + -4 WHERE id = 2;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 105]
+[3, 97]
+[5, 16]
+[6, 11]
+[9, 7]
+
+statement ok
+ROLLBACK TO sp2_3;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + 22 WHERE id = 2;
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 97]
+[5, 16]
+
+statement ok
+BEGIN;
+
+statement ok
+SAVEPOINT sp3_0;
+
+statement ok
+SAVEPOINT sp3_1;
+
+statement ok
+ROLLBACK TO sp3_1;
+
+statement ok changes=1
+UPDATE acc SET bal = bal + 30 WHERE id = 3;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 127]
+[5, 16]
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 127]
+[5, 16]
+
+statement ok changes=1
+UPDATE acc SET bal = bal + 23 WHERE id = 3;
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+statement ok
+COMMIT;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 150]
+[5, 16]
+
+statement ok
+SAVEPOINT sp4_0;
+
+statement ok
+SAVEPOINT sp4_1;
+
+statement ok
+RELEASE sp4_0;
+
+statement ok
+SAVEPOINT sp4_3;
+
+statement ok changes=1
+INSERT INTO acc VALUES (8, 20);
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 150]
+[5, 16]
+[8, 20]
+
+statement ok
+SAVEPOINT sp4_6;
+
+statement ok
+ROLLBACK TO sp4_6;
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+statement ok
+RELEASE sp4_3;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 150]
+[5, 16]
+[8, 20]
+
+statement ok
+BEGIN;
+
+statement ok
+SAVEPOINT sp5_0;
+
+statement ok
+SAVEPOINT sp5_1;
+
+statement ok
+RELEASE sp5_0;
+
+statement ok
+SAVEPOINT sp5_3;
+
+statement ok
+SAVEPOINT sp5_4;
+
+statement ok
+ROLLBACK TO sp5_3;
+
+statement ok changes=1
+INSERT INTO acc VALUES (4, 29);
+
+statement ok
+RELEASE sp5_3;
+
+statement error
+RELEASE nosuch;
+
+statement error
+ROLLBACK TO nosuch;
+
+statement ok
+ROLLBACK;
+
+query sorted
+SELECT id, bal FROM acc;
+----
+[1, 100]
+[2, 94]
+[3, 150]
+[5, 16]
+[8, 20]
+
+statement ok
+SAVEPOINT outer_sp;
+
+statement ok changes=1
+INSERT INTO acc VALUES (50, 5);
+
+statement ok
+ROLLBACK TO outer_sp;
+
+statement ok changes=1
+INSERT INTO acc VALUES (51, 5);
+
+statement ok
+RELEASE outer_sp;
+
+query sorted
+SELECT id, bal FROM acc WHERE id >= 50;
+----
+[51, 5]
+
+database file
+
+statement ok
+CREATE TABLE d (x INTEGER);
+
+statement ok
+SAVEPOINT a;
+
+statement ok changes=1
+INSERT INTO d VALUES (1);
+
+statement ok
+SAVEPOINT b;
+
+statement ok changes=1
+INSERT INTO d VALUES (2);
+
+statement ok
+RELEASE a;
+
+statement ok
+SAVEPOINT c;
+
+statement ok changes=1
+INSERT INTO d VALUES (3);
+
+reopen
+
+query sorted
+SELECT x FROM d;
+----
+[1]
+[2]

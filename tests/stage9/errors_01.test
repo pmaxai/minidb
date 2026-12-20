@@ -1,0 +1,280 @@
+# Stage 9: error codes, positions and hints
+# Expected codes, positions and hints follow SPEC stage 9. Do not edit.
+
+statement ok
+CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT, age INTEGER CHECK (age >= 0));
+
+statement ok
+CREATE UNIQUE INDEX users_email ON users (email);
+
+statement ok
+CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, total REAL, note TEXT);
+
+statement ok changes=2
+INSERT INTO users VALUES (1, 'ann@example.com', 'Ann', 31), (2, 'bob@example.com', 'Bob', 45);
+
+statement ok changes=3
+INSERT INTO orders VALUES (10, 1, 9.5, 'first'), (11, 2, 20.0, NULL), (12, 1, 3.25, 'gift');
+
+# Syntax errors point to the token where the problem was found; the hint names what was found
+
+statement error syntax_error @1:10 hint~FORM
+SELECT * FORM users;
+
+statement error syntax_error @1:28 hint~id
+SELECT id FROM users ORDER id;
+
+statement error syntax_error @1:28
+CREATE TABLE t1 (a INTEGER,, b TEXT);
+
+statement error syntax_error @1:14
+SELECT (1 + 2;
+
+statement error syntax_error @4:14
+SELECT id,
+       name
+  FROM users
+ WHERE id == = 1;
+
+statement error syntax_error @1:46
+INSERT INTO users VALUES (3, 'c@example.com' 'C', 1);
+
+statement error syntax_error @1:14 hint~WHERE
+UPDATE users WHERE id = 1;
+
+statement error syntax_error @1:30 hint~AND
+SELECT name FROM users WHERE AND age > 3;
+
+statement error syntax_error @1:1 hint~SELEC
+SELEC name FROM users;
+
+statement error syntax_error @1:27
+SELECT * FROM users LIMIT ;
+
+# An error does not stop the following statements
+
+query sorted
+SELECT count(*) FROM users;
+----
+[2]
+
+# Unknown tables: closest name and the list of tables
+
+statement error no_such_table @1:15 hint~users
+SELECT * FROM user;
+
+statement error no_such_table @1:26 hint~orders
+SELECT * FROM users JOIN ordrs ON ordrs.user_id = users.id;
+
+statement error no_such_table @1:13 hint~users
+INSERT INTO userz VALUES (5, 'e@example.com', 'E', 3);
+
+statement error no_such_table @1:13 hint~orders
+DELETE FROM odrers WHERE id = 1;
+
+statement error no_such_table @1:15 hint~orders
+SELECT * FROM products;
+
+statement error no_such_table @3:34 hint~orders
+SELECT name
+FROM users
+WHERE id IN (SELECT user_id FROM order);
+
+# Unknown columns: closest name and the columns available at that point
+
+statement error no_such_column @1:8 hint~email
+SELECT emial FROM users;
+
+statement error no_such_column @1:28 hint~name
+SELECT id FROM users WHERE nme = 'Ann';
+
+statement error no_such_column @3:7 hint~email
+SELECT id
+FROM users
+WHERE emali = 'x';
+
+statement error no_such_column @1:8 hint~email
+SELECT zzzzzz FROM users;
+
+statement error no_such_column @1:75 hint~total
+SELECT users.id FROM users JOIN orders ON orders.user_id = users.id WHERE totl > 5;
+
+statement error no_such_column @1:41 hint~user_id
+SELECT * FROM users WHERE id IN (SELECT user_idd FROM orders);
+
+statement error no_such_column @1:18 hint~age
+UPDATE users SET agee = 3 WHERE id = 1;
+
+statement error no_such_column @1:25 hint~user_id
+INSERT INTO orders (id, usr_id) VALUES (20, 1);
+
+statement error no_such_column @2:12 hint~email
+SELECT 'line one
+line two', nosuchcol FROM users;
+
+statement error no_such_column @2:14 hint~age
+-- a comment line
+SELECT name, agge FROM users;
+
+statement error no_such_column @1:31 hint~name
+SELECT id FROM users ORDER BY nmae;
+
+statement error no_such_column @2:8 hint~total
+WITH big AS (SELECT user_id, total FROM orders WHERE total > 5)
+SELECT totals FROM big;
+
+# Functions
+
+statement error no_such_function @1:8 hint~length
+SELECT lenght(name) FROM users;
+
+statement error no_such_function @1:8 hint~upper
+SELECT uper(name) FROM users;
+
+statement error wrong_argument_count @1:8 hint~1
+SELECT abs(1, 2);
+
+statement error wrong_argument_count @1:8
+SELECT substr() FROM users;
+
+statement error wrong_argument_count @1:8 hint~2
+SELECT vec_distance_cosine(vector('[1, 2]'));
+
+# Aggregates and ambiguous names
+
+statement error misuse_of_aggregate @1:28 hint~HAVING
+SELECT id FROM users WHERE count(*) > 1;
+
+statement error misuse_of_aggregate @1:31 hint~HAVING
+SELECT id FROM users GROUP BY max(age);
+
+statement error ambiguous_column @1:8 hint~orders
+SELECT id FROM users JOIN orders ON orders.user_id = users.id;
+
+statement error ambiguous_column @1:77 hint~users
+SELECT users.name FROM users JOIN orders ON orders.user_id = users.id WHERE id = 10;
+
+# Existing names
+
+statement error table_exists
+CREATE TABLE users (x INTEGER);
+
+statement error index_exists
+CREATE INDEX users_email ON orders (note);
+
+# Constraint errors point to the start of the statement; the hint names table, column and value
+
+statement error not_null_violation @1:1 hint~email
+INSERT INTO users (id, name) VALUES (7, 'No Mail');
+
+statement error unique_violation @1:1 hint~ann@example.com
+INSERT INTO users VALUES (8, 'ann@example.com', 'Ann 2', 20);
+
+statement error unique_violation @1:1 hint~bob@example.com
+UPDATE users SET email = 'bob@example.com' WHERE id = 1;
+
+statement error primary_key_violation @1:1 hint~users
+INSERT INTO users VALUES (1, 'new@example.com', 'New', 20);
+
+statement error check_violation @1:1 hint~-5
+INSERT INTO users VALUES (9, 'neg@example.com', 'Neg', -5);
+
+statement error check_violation @1:1 hint~age
+UPDATE users SET age = -1 WHERE id = 2;
+
+statement error not_null_violation @1:1 hint~users
+INSERT INTO users
+  VALUES (10, NULL, 'X', 1);
+
+query sorted
+SELECT id, email, age FROM users;
+----
+[1, "ann@example.com", 31]
+[2, "bob@example.com", 45]
+
+# Transactions
+
+statement error transaction_error @1:1 hint~BEGIN
+COMMIT;
+
+statement error transaction_error @1:1
+ROLLBACK;
+
+statement ok
+BEGIN;
+
+statement error transaction_error @1:1
+BEGIN;
+
+statement ok
+ROLLBACK;
+
+# Vectors, generated columns, models, methods and tokenizers
+
+statement ok
+CREATE TABLE vecs (id INTEGER, v VECTOR(3));
+
+statement error vector_dimension_mismatch @1:1 hint~5
+INSERT INTO vecs VALUES (1, vector('[1, 2, 3, 4, 5]'));
+
+statement error vector_dimension_mismatch hint~3
+SELECT vec_distance_l2(vector('[1, 2]'), vector('[1, 2, 3]'));
+
+statement ok
+CREATE TABLE g (id INTEGER, title TEXT, shout TEXT GENERATED ALWAYS AS (upper(title)) STORED);
+
+statement error generated_column hint~upper
+INSERT INTO g (id, title, shout) VALUES (1, 'a', 'B');
+
+statement ok changes=1
+INSERT INTO g (id, title) VALUES (1, 'quiet');
+
+statement error generated_column hint~title
+UPDATE g SET shout = 'x';
+
+query sorted
+SELECT id, title, shout FROM g;
+----
+[1, "quiet", "QUIET"]
+
+statement error no_such_model hint~minilm
+SELECT embed('hello', 'nomodel');
+
+statement error no_such_model hint~potion
+SELECT embed('hello', 'minilmm');
+
+statement error no_such_method
+CREATE VECTOR INDEX vecs_v ON vecs (v) METRIC cosine USING nosuchmethod;
+
+statement error no_such_tokenizer hint~unicode61
+CREATE VIRTUAL TABLE f1 USING fts5(body, tokenize = 'porter');
+
+statement error no_such_tokenizer hint~trigram
+CREATE VIRTUAL TABLE f2 USING fts5(body, tokenize = 'unicode62');
+
+statement ok
+CREATE VIRTUAL TABLE f3 USING fts5(body);
+
+statement error syntax_error
+SELECT rowid FROM f3 WHERE f3 MATCH 'parcel AND';
+
+statement error syntax_error
+SELECT rowid FROM f3 WHERE f3 MATCH '"unclosed';
+
+# Branches (stage 10)
+
+statement error no_such_branch hint~main
+USE BRANCH nosuch;
+
+statement error branch_exists hint~main
+CREATE BRANCH main;
+
+# Limits
+
+statement error too_complex
+SELECT ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+
+query sorted
+SELECT count(*) FROM orders;
+----
+[3]

@@ -1,0 +1,386 @@
+# Stage 12: requests with parameters (--requests)
+# Generated from real SQLite. Do not edit.
+
+protocol requests
+
+statement ok
+{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, a, b TEXT, c REAL)"}
+
+statement ok
+{"sql": "CREATE UNIQUE INDEX t_b ON t (b)"}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [1, "Straße", "k1", 1.5]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [2, "multi\nline", "k2", 1.5]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [3, 2.5, "k3", null]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [4, "say \"hi\"", "k4", 1.5]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [5, "O'Neil", "k5", 1.5]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [6, "%", "k6", null]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [7, 2.5, "k7", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [8, 2.5, "k8", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [9, "日本", "k9", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [10, null, "k10", null]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [11, "abc", "k11", null]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [12, "say \"hi\"", "k12", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [13, "日本", "k13", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t VALUES (?, ?, ?, ?)", "params": [14, -0.125, "k14", -2.0]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t (id, a, b) VALUES (?3, ?1, ?2)", "params": ["O'Neil", "k15", 15]}
+
+statement ok changes=1
+{"sql": "INSERT INTO t (id, a, b, c) VALUES (:id, :a, :b, :c)", "params": {"id": 16, "a": "named", "b": "k16", "c": 0.5}}
+
+statement ok changes=1
+{"sql": "INSERT INTO t (id, a, b) VALUES (:id, :id * 2, 'k' || :id)", "params": {"id": 17}}
+
+statement ok changes=30
+{"sql": "INSERT INTO t (id, a, b) VALUES (?, ?, ?)", "many": [[18, 0, "k18"], [19, 0, "k19"], [20, 2.5, "k20"], [21, 42, "k21"], [22, 42, "k22"], [23, {"blob": ""}, "k23"], [24, "abc", "k24"], [25, "O'Neil", "k25"], [26, -7, "k26"], [27, -7, "k27"], [28, {"blob": "00ff"}, "k28"], [29, 1099511627776, "k29"], [30, "?", "k30"], [31, "", "k31"], [32, "", "k32"], [33, "日本", "k33"], [34, null, "k34"], [35, 0.001, "k35"], [36, {"blob": "00ff"}, "k36"], [37, {"blob": ""}, "k37"], [38, "abc", "k38"], [39, "say \"hi\"", "k39"], [40, "", "k40"], [41, null, "k41"], [42, 2.5, "k42"], [43, "%", "k43"], [44, 1, "k44"], [45, {"blob": "00ff"}, "k45"], [46, "", "k46"], [47, 0, "k47"]]}
+
+statement error
+{"sql": "INSERT INTO t (id, a, b) VALUES (?, ?, ?)", "many": [[48, 1, "k48"], [49, 2, "k49"], [50, 3, "k1"], [51, 4, "k51"]]}
+
+query sorted
+{"sql": "SELECT count(*) FROM t"}
+----
+[47]
+
+statement ok changes=1
+{"sql": "DELETE FROM t WHERE id = ?", "params": [17]}
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [null]}
+----
+
+query sorted
+{"sql": "SELECT id, a, b, c FROM t WHERE id = ?", "params": [3]}
+----
+[3, 2.5, "k3", null]
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [2.5]}
+----
+[3]
+[7]
+[8]
+[20]
+[42]
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [1]}
+----
+[44]
+
+query sorted
+{"sql": "SELECT ?, typeof(?), ? || ?", "params": ["multi\nline", -7, "x", ":x"]}
+----
+["multi\nline", "integer", "x:x"]
+
+statement ok changes=1
+{"sql": "DELETE FROM t WHERE id = ?", "params": [36]}
+
+query sorted
+{"sql": "SELECT ?, typeof(?), ? || ?", "params": [0, 0, "x", 0]}
+----
+[0, "integer", "x0"]
+
+query sorted
+{"sql": "SELECT count(*) FROM t WHERE id BETWEEN :lo AND :hi", "params": {"lo": 7, "hi": 33}}
+----
+[26]
+
+statement ok changes=1
+{"sql": "DELETE FROM t WHERE id = ?", "params": [21]}
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [0]}
+----
+[18]
+[19]
+[47]
+
+query sorted
+{"sql": "SELECT count(*) FROM t WHERE id BETWEEN :lo AND :hi", "params": {"lo": 4, "hi": 38}}
+----
+[32]
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [0]}
+----
+[18]
+[19]
+[47]
+
+statement ok changes=9
+{"sql": "UPDATE t SET c = ? WHERE id % ? = 0", "params": [null, 5]}
+
+statement ok changes=6
+{"sql": "UPDATE t SET c = ? WHERE id % ? = 0", "params": [null, 6]}
+
+query sorted
+{"sql": "SELECT id FROM t WHERE a = ?", "params": [1]}
+----
+[44]
+
+query sorted
+{"sql": "SELECT ?, typeof(?), ? || ?", "params": [0.001, {"blob": ""}, "x", "%"]}
+----
+[0.001, "blob", "x%"]
+
+statement ok changes=9
+{"sql": "UPDATE t SET c = ? WHERE id % ? = 0", "params": [7, 5]}
+
+statement ok changes=13
+{"sql": "UPDATE t SET c = ? WHERE id % ? = 0", "params": [7, 3]}
+
+query sorted
+{"sql": "SELECT ?, typeof(?), ? || ?", "params": [0.001, "日本", "x", "Straße"]}
+----
+[0.001, "text", "xStraße"]
+
+query sorted
+{"sql": "SELECT ?2, ?1, ?2", "params": [1, "two"]}
+----
+["two", 1, "two"]
+
+query sorted
+{"sql": "SELECT :a + :b", "params": {"a": 2, "b": 3.5}}
+----
+[5.5]
+
+query sorted
+{"sql": "SELECT length(?), hex(?)", "params": [{"blob": "010203"}, {"blob": "ab"}]}
+----
+[3, "AB"]
+
+query sorted
+{"sql": "SELECT ? IS NULL", "params": [null]}
+----
+[1]
+
+# Missing values are an error
+
+statement error
+{"sql": "SELECT ?, ?", "params": [1]}
+
+statement error
+{"sql": "SELECT :a"}
+
+statement error
+{"sql": "SELECT :a, :b", "params": {"a": 1}}
+
+# A line that is not a valid request gets an error answer; the next line works
+
+statement error
+RAW this is not json
+
+statement error
+RAW {"sql": "SELECT 1"
+
+statement error
+{"nosuch": "x"}
+
+query sorted
+{"sql": "SELECT 1"}
+----
+[1]
+
+# Transactions work across requests
+
+statement ok
+{"sql": "BEGIN"}
+
+statement ok changes=1
+{"sql": "INSERT INTO t (id, a, b) VALUES (?, ?, ?)", "params": [9000, "temp", "k9000"]}
+
+query sorted
+{"sql": "SELECT count(*) FROM t WHERE id = 9000"}
+----
+[1]
+
+statement ok
+{"sql": "ROLLBACK"}
+
+query sorted
+{"sql": "SELECT count(*) FROM t WHERE id = 9000"}
+----
+[0]
+
+# Prepared statements
+
+statement ok
+{"prepare": "get", "sql": "SELECT id, a, b FROM t WHERE id = ?"}
+
+statement ok
+{"prepare": "ins", "sql": "INSERT INTO t (id, a, b) VALUES (?, ?, ?)"}
+
+statement ok
+{"prepare": "named", "sql": "SELECT count(*) FROM t WHERE id > :min"}
+
+statement error
+{"prepare": "broken", "sql": "SELECT * FROM nosuch WHERE id = ?"}
+
+statement error
+{"prepare": "bad syntax", "sql": "SELEC 1"}
+
+query sorted
+{"run": "get", "params": [4]}
+----
+[4, "say \"hi\"", "k4"]
+
+query sorted
+{"run": "get", "params": [29]}
+----
+[29, 1099511627776, "k29"]
+
+query sorted
+{"run": "get", "params": [12]}
+----
+[12, "say \"hi\"", "k12"]
+
+query sorted
+{"run": "get", "params": [35]}
+----
+[35, 0.001, "k35"]
+
+query sorted
+{"run": "get", "params": [17]}
+----
+
+query sorted
+{"run": "get", "params": [36]}
+----
+
+query sorted
+{"run": "get", "params": [41]}
+----
+[41, null, "k41"]
+
+query sorted
+{"run": "get", "params": [16]}
+----
+[16, "named", "k16"]
+
+query sorted
+{"run": "get", "params": [42]}
+----
+[42, 2.5, "k42"]
+
+query sorted
+{"run": "get", "params": [46]}
+----
+[46, "", "k46"]
+
+query sorted
+{"run": "get", "params": [15]}
+----
+[15, "O'Neil", "k15"]
+
+query sorted
+{"run": "get", "params": [4]}
+----
+[4, "say \"hi\"", "k4"]
+
+statement ok changes=25
+{"run": "ins", "many": [[20000, 0, "p0"], [20001, 3, "p1"], [20002, 6, "p2"], [20003, 9, "p3"], [20004, 12, "p4"], [20005, 15, "p5"], [20006, 18, "p6"], [20007, 21, "p7"], [20008, 24, "p8"], [20009, 27, "p9"], [20010, 30, "p10"], [20011, 33, "p11"], [20012, 36, "p12"], [20013, 39, "p13"], [20014, 42, "p14"], [20015, 45, "p15"], [20016, 48, "p16"], [20017, 51, "p17"], [20018, 54, "p18"], [20019, 57, "p19"], [20020, 60, "p20"], [20021, 63, "p21"], [20022, 66, "p22"], [20023, 69, "p23"], [20024, 72, "p24"]]}
+
+statement ok changes=1
+{"run": "ins", "params": [30000, "single", "p30000"]}
+
+statement error
+{"run": "ins", "params": [30001, "dup", "p1"]}
+
+query sorted
+{"run": "named", "params": {"min": 100}}
+----
+[26]
+
+statement error
+{"run": "broken", "params": [1]}
+
+statement error
+{"run": "nosuch", "params": [1]}
+
+query sorted
+{"run": "get", "params": [20003]}
+----
+[20003, 9, "p3"]
+
+statement ok
+{"close": "get"}
+
+statement error
+{"run": "get", "params": [1]}
+
+# After a schema change a prepared statement is prepared again, or gives a clear error
+
+statement ok
+{"prepare": "sel", "sql": "SELECT b FROM t WHERE id = ?"}
+
+query sorted
+{"run": "sel", "params": [20001]}
+----
+["p1"]
+
+statement ok
+{"sql": "CREATE INDEX t_a ON t (a)"}
+
+query sorted
+{"run": "sel", "params": [20002]}
+----
+["p2"]
+
+statement ok
+{"sql": "ALTER TABLE t ADD COLUMN extra INTEGER"}
+
+query sorted
+{"run": "sel", "params": [20003]}
+----
+["p3"]
+
+statement ok
+{"sql": "CREATE TABLE gone (x INTEGER)"}
+
+statement ok
+{"prepare": "gone", "sql": "SELECT x FROM gone WHERE x = ?"}
+
+query sorted
+{"run": "gone", "params": [1]}
+----
+
+statement ok
+{"sql": "DROP TABLE gone"}
+
+statement error
+{"run": "gone", "params": [1]}
+
+query sorted
+{"sql": "SELECT count(*), sum(id) FROM t"}
+----
+[70, 531354]

@@ -38,6 +38,7 @@ Besides working correctly, the project has two goals that matter in every sessio
 - `./build.sh` compiles `./minidb` with at least `-std=c17 -O2 -Wall -Wextra -Werror`. Further optimization flags, such as `-O3` or `-march=native`, are up to you.
 - `./build.sh check` compiles `./minidb-check` with `-std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer`. It is slower, but it stops at the first memory error (writing past the end of a buffer, using freed memory, undefined behaviour) and says exactly where it happened. It also reports memory that was never freed, so free everything before exiting.
 - `python3 tests/run.py --check` runs the tests against `./minidb-check`.
+- `python3 tests/edge.py` runs the stage 14 checks (portable build, threads, memory).
 - Warnings are errors in both builds. Never hide a warning or a report from the checking build instead of fixing its cause.
 - The engine must never crash, whatever its input: broken SQL, very long strings, deeply nested expressions, huge numbers. It reports an error instead. SQL nested too deeply may be refused with `too_complex`.
 - Hand-written assembly (inline or in `.S` files) is allowed only for small, hot functions, as a separate method (see "Alternatives") with a C version kept next to it.
@@ -105,7 +106,7 @@ Points that are easy to get wrong:
 
 ## Stages
 
-Build the stages in order. Each has public tests in `tests/stageN/`. A stage counts as done when at least 95% of its public tests pass; then move to the next one and come back for the rest later. If a stage has no public tests yet, build it from this text and check the answers yourself (SQLite behaviour with scripts in `tools/`, see hard rule 2); it counts as done when everything it asks for works.
+Build the stages in order. Each has public tests in `tests/stageN/`. A stage counts as done when at least 95% of its public tests pass; then move to the next one and come back for the rest later. Stage 14 has no test files: `python3 tests/edge.py` checks it, and it counts as done when no check fails (checks this machine can't run are skipped; the organizer runs them elsewhere).
 
 Read all stages before you design anything. The later ones (files, models, keyword search, branches) and the speed goals decide how data has to be stored.
 
@@ -319,7 +320,7 @@ minidb should also run on edge machines: an ARM board, an industrial PC, a lapto
 
 - Processors: `./build.sh` succeeds and all tests pass on Linux on x86-64 and on ARM64 (aarch64), and on macOS on ARM64. Hot loops (distances, quantized scans, the text models) get NEON versions next to the AVX2 and AVX-512 ones, as methods (see "Alternatives").
 - Portable build: `./build.sh portable` builds a `./minidb` that runs on every processor of its architecture (x86-64-v2, or ARMv8.0 for ARM64) and picks AVX2, AVX-512, AMX or NEON code at run time, by what the processor supports. On the benchmarks it is at most 10% slower than the fast build. Programs that ship minidb, such as Python packages, use this build.
-- Memory: opening a database does not read all of it into memory. Tables, indexes and vectors are read from the file when they are needed (for example with `mmap`), so databases larger than the machine's memory work, only slower. Opening a 4 GB database and answering a lookup by primary key takes less than 1 second and less than 100 MB of memory. `MINIDB_MEMORY=n` limits the memory used for caches to n megabytes.
+- Memory: opening a database does not read all of it into memory. Tables, indexes and vectors are read from the file when they are needed (for example with `mmap`), so databases larger than the machine's memory work, only slower. Opening a 4 GB database and answering a lookup by primary key takes less than 1 second and less than 100 MB of memory. `MINIDB_MEMORY=n` limits the memory used for caches to n megabytes; file pages mapped with `mmap` don't count, as the system can drop them when memory runs short.
 - Threads: by default, use all processor cores, with no fixed upper limit. `MINIDB_THREADS=n` limits the threads of the whole program, the text models and vector search included.
 
 ## Alternatives

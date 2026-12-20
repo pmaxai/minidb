@@ -33,7 +33,7 @@ class Block:
     """One numbered item of a test file: a statement, a query or a directive."""
 
     def __init__(self, kind, header, line, sql=None, expected=None):
-        self.kind = kind          # statement, query, database, reopen, size, describe
+        self.kind = kind          # statement, query, database, reopen, size, describe, protocol
         self.header = header      # the header line, split into words
         self.line = line          # line number in the test file
         self.sql = sql            # SQL text (statement and query)
@@ -94,13 +94,18 @@ def parse_test_file(path):
                 if hint is not None:
                     b.opts["hint"] = hint.strip()
             else:
-                names = None
+                names = contains = None
+                if "contains~" in header_text:
+                    header_text, contains = header_text.split("contains~", 1)
+                    words = header_text.split()
                 if "names=" in header_text:
                     header_text, names = header_text.split("names=", 1)
                     words = header_text.split()
                 b.opts = parse_options(words[1:])
                 if names is not None:
                     b.opts["names"] = names.strip()
+                if contains is not None:
+                    b.opts["contains"] = contains.strip()
             blocks.append(b)
         elif kind == "describe":
             body = []
@@ -108,7 +113,7 @@ def parse_test_file(path):
                 body.append(lines[i])
                 i += 1
             blocks.append(Block(kind, words, start, expected="\n".join(body)))
-        elif kind in ("database", "reopen", "size"):
+        elif kind in ("database", "reopen", "size", "protocol"):
             b = Block(kind, words, start)
             b.opts = parse_options(words[1:])
             blocks.append(b)
@@ -209,6 +214,7 @@ class FileRun:
         self.dbpath = None
         self.branch = None
         self.size_mark = None
+        self.requests = False   # 'protocol requests': send JSON requests to ./minidb --requests
 
     def substitute(self, sql):
         return sql.replace("{dir}", self.dir)
@@ -231,6 +237,8 @@ class FileRun:
                 self.directive(b)
             self.run_segment(segment)
             self.finish_aggregates()
+        except ValueError as e:
+            self.results.append(Result(Block("statement", [], 0, ""), False, f"test file error: {e}"))
         finally:
             shutil.rmtree(self.tmp, ignore_errors=True)
         return self
@@ -251,13 +259,19 @@ class FileRun:
             if b.opts.get("mark"):
                 self.size_mark = size
             else:
-                limit = int(b.opts.get("grow-at-most", "0"))
+                words = b.header
+                if len(words) > 2 and words[1] == "grow-at-most":
+                    limit = int(words[2])
+                else:
+                    limit = int(b.opts.get("grow-at-most", "0"))
                 grown = size - (self.size_mark or 0)
                 ok = grown <= limit
                 self.results.append(Result(b, ok, "" if ok else
                                            f"database files grew by {grown} bytes, allowed {limit}"))
         elif b.kind == "describe":
             self.describe(b)
+        elif b.kind == "protocol":
+            self.requests = bool(b.opts.get("requests"))
 
     def db_size(self):
         if not self.dbpath:
@@ -295,11 +309,18 @@ class FileRun:
         parts, starts, line = [], [], 1
         for b in blocks:
             sql = self.substitute(b.sql)
+            if self.requests and not b.sql.startswith("RAW "):
+                try:
+                    sql = json.dumps(json.loads(sql), ensure_ascii=False)
+                except ValueError as e:
+                    raise ValueError(f"{self.path}:{b.line}: request is not valid JSON: {e}")
+            elif self.requests:
+                sql = sql[4:].replace("\n", " ")
             starts.append(line)
             parts.append(sql)
             line += sql.count("\n") + 1
         script = "\n".join(parts) + "\n"
-        cmd = [self.binary, "--json"]
+        cmd = [self.binary, "--requests" if self.requests else "--json"]
         if self.branch:
             cmd += ["--branch", self.branch]
         if self.dbpath:
@@ -387,6 +408,12 @@ class FileRun:
             expected = [json.loads(l) for l in b.expected]
         except ValueError as e:
             return self.fail(b, f"bad expected row in test file: {e}", got)
+        if "contains" in b.opts:
+            text = json.dumps(rows, ensure_ascii=False).lower()
+            missing = [w for w in b.opts["contains"].split("|") if w.strip().lower() not in text]
+            if missing:
+                return self.fail(b, f"result should contain {missing}", got)
+            return self.ok(b)
         if "names" in b.opts:
             want = b.opts["names"].split(",")
             if got.get("columns") != want:
@@ -470,6 +497,7 @@ class CrashRun:
         self.env = env
         self.results = []
         self.notes = []
+        self.branch = None
 
     def substitute(self, sql):
         return sql
@@ -483,6 +511,7 @@ class CrashRun:
                 cfg = json.load(f)
             mode, rows, kills = cfg["mode"], int(cfg["rows"]), int(cfg["kills"])
             rng = random.Random(cfg.get("seed", 1))
+            self.branch = cfg.get("branch")
         except (OSError, ValueError, KeyError) as e:
             self.results.append(Result(Block("statement", [], 0, ""), False, f"crash file error: {e}"))
             return self
@@ -491,7 +520,9 @@ class CrashRun:
         try:
             setup = ("CREATE TABLE log (batch INTEGER, i INTEGER, payload TEXT);\n"
                      "CREATE TABLE counter (n INTEGER);\nINSERT INTO counter VALUES (0);\n")
-            ok, why, _ = self.simple(db, setup, 3)
+            if self.branch:
+                setup += f"CREATE BRANCH {self.branch};\n"
+            ok, why, _ = self.simple(db, setup, 4 if self.branch else 3, branch=None)
             if not ok:
                 for k in range(kills):
                     self.results.append(Result(self.round_block(k, mode, rows), False, f"setup failed: {why}"))
@@ -512,7 +543,7 @@ class CrashRun:
                 pause = rng.choice([0.0, 0.0, 0.0005, 0.002, 0.01])
                 err_path = os.path.join(tmp, f"stderr{k}.txt")
                 with open(err_path, "wb") as err_file:
-                    p = subprocess.Popen([self.binary, "--json", db], stdin=subprocess.PIPE,
+                    p = subprocess.Popen(self.cmd(db), stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, stderr=err_file, env=self.env)
 
                     def write_all():
@@ -594,9 +625,13 @@ class CrashRun:
         return Block("statement", ["crash"], k + 1,
                      f"-- crash round {k + 1} ({mode}, {rows} rows per batch)")
 
-    def simple(self, db, script, expected_lines):
+    def cmd(self, db, branch=""):
+        branch = self.branch if branch == "" else branch
+        return [self.binary, "--json"] + (["--branch", branch] if branch else []) + [db]
+
+    def simple(self, db, script, expected_lines, branch=""):
         try:
-            p = subprocess.run([self.binary, "--json", db], input=script.encode(), capture_output=True,
+            p = subprocess.run(self.cmd(db, branch), input=script.encode(), capture_output=True,
                                timeout=self.timeout, env=self.env)
         except subprocess.TimeoutExpired:
             return False, "timeout", []
@@ -634,6 +669,12 @@ class CrashRun:
         if mode == "transactions" and parsed[2]["rows"] != [[len(present)]]:
             return False, (f"counter is {short(parsed[2]['rows'])} but {len(present)} batches are stored"
                            " (a transaction was applied only in part)"), present
+        if self.branch:
+            ok, why, parsed = self.simple(db, "SELECT count(*) FROM log;\nSELECT n FROM counter;\n", 2, branch=None)
+            if not ok:
+                return False, f"reopening branch main after the kill failed: {why}", present
+            if parsed[0]["rows"] != [[0]] or parsed[1]["rows"] != [[0]]:
+                return False, f"changes on branch {self.branch} show on main: {short(parsed)}", present
         return True, "", present
 
 

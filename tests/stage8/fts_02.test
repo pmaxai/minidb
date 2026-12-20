@@ -1,0 +1,3430 @@
+# Stage 8: keyword search (FTS5, unicode61)
+# Generated from real SQLite. Do not edit.
+
+statement ok
+CREATE VIRTUAL TABLE notes USING fts5(title, body);
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('banana courier standard', 'price, bank ocean tower NAÏVE express.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('return invoice', 'lost COURIER weekend invoice mountain');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (30, 'transfer ticket', 'São LABEL delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('delivery', 'kitchen, Number station A-113 banana.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('bank manager', 'garden, table bridge tower São voucher résumé ticket.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (60, 'apple complaint orange', 'airport BANK RIVER return shipping R2D2');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('return branch seat', 'store Transfer CARD window shipping voucher apple TOWER shipping Parcel Courier apple');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('window mountain', 'station Voucher damaged damaged São Window R2D2 courier store apple Journey');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (90, 'train window', 'bank Airport LOST invoice X9 customer holiday garden label voucher São');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('manager', 'journey card table tracking ticket store standard Straße number');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('number cherry address', 'Parcel naïve discount order mountain refund Branch express payment bank window');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (120, 'airport warehouse forest', 'SKU4711 train transfer Manager naïve number standard chair receipt package table');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('express complaint', 'WAREHOUSE, address kitchen complaint receipt X9 mountain number cherry A-113 Warehouse.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('garden', 'branch, branch lamp café orange invoice Banana refund.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (150, 'branch package invoice', 'discount apple branch A-113 seat voucher order lost');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('river holiday bridge', 'store, damaged kitchen Label bridge express ticket return Bridge airport lost A-113.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('parcel ticket', 'table, garden cherry table ADDRESS window delivery.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (180, 'door', 'v1.5 2024 cherry delivery branch HOLIDAY');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('package', 'table label journey Garden Ticket Number store return door Manager damaged price');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('payment order package', 'River, window orange Discount seat 2024.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (210, 'branch apple', 'number station table 2024 café Warehouse');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('label complaint', 'apple, payment Discount payment train store damaged station garden.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('bank address', 'Straße, label weekend chair airport.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (240, 'orange tracking bank', 'invoice Receipt Holiday river ocean garden Über CARD Refund Seat');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('receipt lost price', 'Card Voucher card');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('receipt mountain transfer', 'receipt Door bridge order kitchen BRIDGE window weekend banana weekend Package package Parcel Courier');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (270, 'card', 'price orange Tracking journey forest complaint station R2d2 airport Über Island PRICE damaged FOREST NUMBER');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('tracking station banana', 'JOURNEY number chair card ocean window lamp forest BANK PARCEL Branch voucher kitchen');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('invoice', 'garden damaged airport complaint manager bank orange card window airport window 2024 Apple seat seat');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (300, 'airport receipt', 'bridge, chair ticket ticket forest TICKET seat TRANSFER door Straße lost express price branch Garden.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('bridge order', 'customer Crème holiday holiday tower weekend Garden river damaged WINDOW number number');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('customer courier', 'ticket Courier Tracking holiday damaged voucher café label express A-113');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (330, 'weekend cherry island', 'damaged bank label complaint mountain discount card address Bank R2D2 Payment Customer delivery address');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('ocean delivery', 'lamp Order Journey banana garden number price order mountain');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('receipt standard garden', 'receipt return Straße garden river transfer discount tracking express window address forest warehouse discount Ångström');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (360, 'branch card train', 'airport lamp river seat HOLIDAY package chair island door manager STANDARD tracking address');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('bank invoice', 'tower, CAFÉ lamp bank tower garden train Garden card Ångström damaged train.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('branch cherry weekend', 'holiday, door receipt cherry Tracking price Card Order Window A-113 SHIPPING window ticket complaint tracking.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (390, 'seat mountain orange', 'package shipping Über transfer kitchen naïve voucher');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('airport transfer', 'express branch station résumé receipt lost Number Ocean résumé Manager Standard');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('invoice standard', 'discount APPLE orange café Crème station river');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (420, 'ocean', 'café tracking tower branch invoice Number lost');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('shipping', 'orange store Station banana invoice manager orange invoice voucher Lamp manager lamp');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('order cherry', 'garden mountain airport 2024 LOST discount express garden Damaged orange warehouse bridge');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (450, 'island discount table', 'MOUNTAIN weekend tracking return manager STATION AIRPORT bank courier train Island tower ZOË window');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('customer payment', 'WINDOW ticket train courier');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('apple customer window', 'courier Window banana X9 forest number tower orange CUSTOMER lamp');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (480, 'store branch', 'price, journey transfer Ångström Complaint forest invoice bank door card transfer bridge.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('tracking customer', 'weekend café shipping receipt forest WEEKEND table ÜBER courier Manager delivery');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('lost', 'address, door tower seat courier orange tower BRANCH branch Über refund number Voucher damaged Ångström.');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (510, 'store', 'island apple A-113 journey address transfer LOST SKU4711 Voucher');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('voucher label return', 'customer Standard invoice branch cherry A-113 A-113 MANAGER discount cherry delivery');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('complaint', 'Ångström door Mountain card COURIER Banana ticket table branch apple Number manager price airport customer A-113');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (540, 'ocean', 'Kitchen Customer chair package address manager');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('island refund courier', 'customer mountain card Door label');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('table warehouse', 'door branch tracking ocean invoice bank');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (570, 'branch weekend', 'island label seat label Chair price holiday chair');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('order damaged', 'apple, tower receipt lamp garden station Résumé PACKAGE shipping tower garden door TRAIN station.');
+
+statement ok changes=1
+INSERT INTO notes (title, body) VALUES ('journey customer', 'transfer 2024 label ocean tracking bank');
+
+statement ok changes=1
+INSERT INTO notes (rowid, title, body) VALUES (600, 'table', 'delivery card return R2D2 door STRASSE');
+
+query sorted
+SELECT count(*) FROM notes;
+----
+[60]
+
+query sorted
+SELECT rowid, title, body FROM notes WHERE rowid IN (1, 2, 30, 60);
+----
+[1, "banana courier standard", "price, bank ocean tower NAÏVE express."]
+[2, "return invoice", "lost COURIER weekend invoice mountain"]
+[30, "transfer ticket", "São LABEL delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[60, "apple complaint orange", "airport BANK RIVER return shipping R2D2"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'price' ORDER BY rowid;
+----
+[1, "banana courier standard"]
+[181, "package"]
+[241, "receipt lost price"]
+[270, "card"]
+[300, "airport receipt"]
+[331, "ocean delivery"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+[512, "complaint"]
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'price';
+----
+[1, -1.7585712113328027]
+[181, -1.5286787089737364]
+[241, -1.982135941958177]
+[270, -1.9847057956526184]
+[300, -1.351943387484507]
+[331, -1.6355862402624521]
+[362, -1.2780629615125763]
+[480, -1.4802999653269089]
+[512, -1.3139654740869298]
+[570, -1.6948505876919444]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'price' ORDER BY rank LIMIT 5;
+----
+[270]
+[241]
+[1]
+[570]
+[331]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'price' ORDER BY rank LIMIT 3;
+----
+[270, -1.9847057956526184]
+[241, -1.982135941958177]
+[1, -1.7585712113328027]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'price' ORDER BY rowid LIMIT 4;
+----
+[1, "<b>price</b>, bank ocean tower NAÏVE express."]
+[181, "table label journey Garden Ticket Number store return door Manager damaged <b>price</b>"]
+[241, "Card Voucher card"]
+[270, "<b>price</b> orange Tracking journey forest complaint station R2d2 airport Über Island <b>PRICE</b> damaged FOREST NUMBER"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'price' ORDER BY rowid LIMIT 3;
+----
+["banana courier standard"]
+["package"]
+["receipt lost [price]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'manager weekend' ORDER BY rowid;
+----
+[450, "island discount table"]
+[481, "tracking customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'manager weekend';
+----
+[450, -2.537870985248225]
+[481, -3.505606133763129]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'manager weekend' ORDER BY rank LIMIT 5;
+----
+[481]
+[450]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'manager weekend' ORDER BY rank LIMIT 3;
+----
+[481, -3.505606133763129]
+[450, -2.537870985248225]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'manager weekend' ORDER BY rowid LIMIT 4;
+----
+[450, "MOUNTAIN <b>weekend</b> tracking return <b>manager</b> STATION AIRPORT bank courier train Island tower ZOË window"]
+[481, "<b>weekend</b> café shipping receipt forest <b>WEEKEND</b> table ÜBER courier <b>Manager</b> delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'manager weekend' ORDER BY rowid LIMIT 3;
+----
+["island discount table"]
+["tracking customer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"courier standard"' ORDER BY rowid;
+----
+[1, "banana courier standard"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"courier standard"';
+----
+[1, -4.1210040513722115]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"courier standard"' ORDER BY rank LIMIT 5;
+----
+[1]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"courier standard"' ORDER BY rank LIMIT 3;
+----
+[1, -4.1210040513722115]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"courier standard"' ORDER BY rowid LIMIT 4;
+----
+[1, "price, bank ocean tower NAÏVE express."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"courier standard"' ORDER BY rowid LIMIT 3;
+----
+["banana [courier standard]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'tracking OR transfer' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[61, "return branch seat"]
+[91, "manager"]
+[120, "airport warehouse forest"]
+[240, "orange tracking bank"]
+[242, "receipt mountain transfer"]
+[270, "card"]
+[271, "tracking station banana"]
+[300, "airport receipt"]
+[302, "customer courier"]
+[332, "receipt standard garden"]
+[360, "branch card train"]
+[362, "branch cherry weekend"]
+[390, "seat mountain orange"]
+[391, "airport transfer"]
+[420, "ocean"]
+[450, "island discount table"]
+[480, "store branch"]
+[481, "tracking customer"]
+[510, "store"]
+[542, "table warehouse"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'tracking OR transfer';
+----
+[30, -1.2938157663722585]
+[61, -1.3335056211607053]
+[91, -1.3575655701293887]
+[120, -1.3757076392950762]
+[240, -1.2244628512762985]
+[242, -1.2564202456399876]
+[270, -1.1151297851313609]
+[271, -1.1151297851313609]
+[300, -1.2564202456399876]
+[302, -1.2244628512762985]
+[332, -2.2736044915429527]
+[360, -1.1151297851313609]
+[362, -1.4946108441353585]
+[390, -1.5750989364082324]
+[391, -1.420668126205404]
+[420, -1.4636330530013948]
+[450, -1.0828988755359568]
+[480, -1.926205181905542]
+[481, -1.2244628512762985]
+[510, -1.5200219807868867]
+[542, -1.4636330530013948]
+[572, -3.161795495979901]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'tracking OR transfer' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[61, "store <b>Transfer</b> CARD window shipping voucher apple TOWER shipping Parcel Courier apple"]
+[91, "journey card table <b>tracking</b> ticket store standard Straße number"]
+[120, "SKU4711 train <b>transfer</b> Manager naïve number standard chair receipt package table"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'tracking OR transfer' ORDER BY rowid LIMIT 3;
+----
+["[transfer] ticket"]
+["return branch seat"]
+["manager"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'return AND kitchen' ORDER BY rowid;
+----
+[151, "river holiday bridge"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'return AND kitchen';
+----
+[151, -3.239861870001926]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'return AND kitchen' ORDER BY rank LIMIT 5;
+----
+[151]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'return AND kitchen' ORDER BY rank LIMIT 3;
+----
+[151, -3.239861870001926]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'return AND kitchen' ORDER BY rowid LIMIT 4;
+----
+[151, "store, damaged <b>kitchen</b> Label bridge express ticket <b>return</b> Bridge airport lost A-113."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'return AND kitchen' ORDER BY rowid LIMIT 3;
+----
+["river holiday bridge"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'parcel NOT store' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[152, "parcel ticket"]
+[242, "receipt mountain transfer"]
+[271, "tracking station banana"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'parcel NOT store';
+----
+[92, -2.0041458755970614]
+[152, -2.3808912535899642]
+[242, -1.8303667010283498]
+[271, -1.8848449030101229]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'parcel NOT store' ORDER BY rank LIMIT 5;
+----
+[152]
+[92]
+[271]
+[242]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'parcel NOT store' ORDER BY rank LIMIT 3;
+----
+[152, -2.3808912535899642]
+[92, -2.0041458755970614]
+[271, -1.8848449030101229]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'parcel NOT store' ORDER BY rowid LIMIT 4;
+----
+[92, "<b>Parcel</b> naïve discount order mountain refund Branch express payment bank window"]
+[152, "table, garden cherry table ADDRESS window delivery."]
+[242, "receipt Door bridge order kitchen BRIDGE window weekend banana weekend Package package <b>Parcel</b> Courier"]
+[271, "JOURNEY number chair card ocean window lamp forest BANK <b>PARCEL</b> Branch voucher kitchen"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'parcel NOT store' ORDER BY rowid LIMIT 3;
+----
+["number cherry address"]
+["[parcel] ticket"]
+["receipt mountain transfer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'car*' ORDER BY rowid;
+----
+[61, "return branch seat"]
+[91, "manager"]
+[240, "orange tracking bank"]
+[241, "receipt lost price"]
+[270, "card"]
+[271, "tracking station banana"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+[360, "branch card train"]
+[361, "bank invoice"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+[512, "complaint"]
+[541, "island refund courier"]
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'car*';
+----
+[61, -0.9838243686459051]
+[91, -1.162065380210284]
+[240, -1.0481305066437006]
+[241, -1.7272488267365347]
+[270, -0.9545422676114128]
+[271, -0.9545422676114128]
+[272, -0.9545422676114128]
+[330, -0.9269528641692374]
+[360, -0.9545422676114128]
+[361, -1.014959875829213]
+[362, -0.876297139162772]
+[480, -1.014959875829213]
+[512, -0.9009135078434097]
+[541, -1.2528583058145022]
+[600, -1.3037913394017815]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'car*' ORDER BY rowid LIMIT 4;
+----
+[61, "store Transfer <b>CARD</b> window shipping voucher apple TOWER shipping Parcel Courier apple"]
+[91, "journey <b>card</b> table tracking ticket store standard Straße number"]
+[240, "invoice Receipt Holiday river ocean garden Über <b>CARD</b> Refund Seat"]
+[241, "<b>Card</b> Voucher <b>card</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'car*' ORDER BY rowid LIMIT 3;
+----
+["return branch seat"]
+["manager"]
+["orange tracking bank"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: label' ORDER BY rowid;
+----
+[211, "label complaint"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: label';
+----
+[211, -3.283189840811521]
+[511, -2.7945929951855986]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: label' ORDER BY rank LIMIT 5;
+----
+[211]
+[511]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: label' ORDER BY rank LIMIT 3;
+----
+[211, -3.283189840811521]
+[511, -2.7945929951855986]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: label' ORDER BY rowid LIMIT 4;
+----
+[211, "apple, payment Discount payment train store damaged station garden."]
+[511, "customer Standard invoice branch cherry A-113 A-113 MANAGER discount cherry delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: label' ORDER BY rowid LIMIT 3;
+----
+["[label] complaint"]
+["voucher [label] return"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(address OR standard) AND parcel' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[152, "parcel ticket"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(address OR standard) AND parcel';
+----
+[92, -3.4844458409239705]
+[152, -4.139462464922767]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(address OR standard) AND parcel' ORDER BY rank LIMIT 5;
+----
+[152]
+[92]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(address OR standard) AND parcel' ORDER BY rank LIMIT 3;
+----
+[152, -4.139462464922767]
+[92, -3.4844458409239705]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(address OR standard) AND parcel' ORDER BY rowid LIMIT 4;
+----
+[92, "<b>Parcel</b> naïve discount order mountain refund Branch express payment bank window"]
+[152, "table, garden cherry table <b>ADDRESS</b> window delivery."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(address OR standard) AND parcel' ORDER BY rowid LIMIT 3;
+----
+["number cherry [address]"]
+["[parcel] ticket"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'ORANGE' ORDER BY rowid;
+----
+[60, "apple complaint orange"]
+[122, "garden"]
+[182, "payment order package"]
+[240, "orange tracking bank"]
+[270, "card"]
+[272, "invoice"]
+[390, "seat mountain orange"]
+[392, "invoice standard"]
+[421, "shipping"]
+[422, "order cherry"]
+[452, "apple customer window"]
+[482, "lost"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'ORANGE';
+----
+[60, -1.5181049182455613]
+[122, -1.5181049182455613]
+[182, -1.5181049182455613]
+[240, -1.3196478206597468]
+[270, -1.2018156281078651]
+[272, -1.2018156281078651]
+[390, -1.46309742607267]
+[392, -1.5181049182455613]
+[421, -1.8297772786271975]
+[422, -1.2778843662170192]
+[452, -1.3196478206597468]
+[482, -1.2018156281078651]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'ORANGE' ORDER BY rowid LIMIT 4;
+----
+[60, "airport BANK RIVER return shipping R2D2"]
+[122, "branch, branch lamp café <b>orange</b> invoice Banana refund."]
+[182, "River, window <b>orange</b> Discount seat 2024."]
+[240, "invoice Receipt Holiday river ocean garden Über CARD Refund Seat"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'ORANGE' ORDER BY rowid LIMIT 3;
+----
+["apple complaint [orange]"]
+["garden"]
+["payment order package"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'cafe' ORDER BY rowid;
+----
+[122, "garden"]
+[210, "branch apple"]
+[302, "customer courier"]
+[361, "bank invoice"]
+[392, "invoice standard"]
+[420, "ocean"]
+[481, "tracking customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'cafe';
+----
+[122, -2.1999282866873657]
+[210, -2.2858692021768525]
+[302, -1.9123385572650629]
+[361, -1.8518179676311688]
+[392, -2.1999282866873657]
+[420, -2.2858692021768525]
+[481, -1.9123385572650629]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'cafe' ORDER BY rowid LIMIT 4;
+----
+[122, "branch, branch lamp <b>café</b> orange invoice Banana refund."]
+[210, "number station table 2024 <b>café</b> Warehouse"]
+[302, "ticket Courier Tracking holiday damaged voucher <b>café</b> label express A-113"]
+[361, "tower, <b>CAFÉ</b> lamp bank tower garden train Garden card Ångström damaged train."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'cafe' ORDER BY rowid LIMIT 3;
+----
+["garden"]
+["branch apple"]
+["customer courier"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: bank pa*' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[271, "tracking station banana"]
+[330, "weekend cherry island"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'body: bank pa*';
+----
+[92, -2.479511317296514]
+[271, -2.0089383111994303]
+[330, -2.461518264335976]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'body: bank pa*' ORDER BY rank LIMIT 5;
+----
+[92]
+[330]
+[271]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'body: bank pa*' ORDER BY rank LIMIT 3;
+----
+[92, -2.479511317296514]
+[330, -2.461518264335976]
+[271, -2.0089383111994303]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'body: bank pa*' ORDER BY rowid LIMIT 4;
+----
+[92, "<b>Parcel</b> naïve discount order mountain refund Branch express <b>payment</b> <b>bank</b> window"]
+[271, "JOURNEY number chair card ocean window lamp forest <b>BANK</b> <b>PARCEL</b> Branch voucher kitchen"]
+[330, "damaged <b>bank</b> label complaint mountain discount card address <b>Bank</b> R2D2 <b>Payment</b> Customer delivery address"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'body: bank pa*' ORDER BY rowid LIMIT 3;
+----
+["number cherry address"]
+["tracking station banana"]
+["weekend cherry island"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"R2D2"' ORDER BY rowid;
+----
+[60, "apple complaint orange"]
+[62, "window mountain"]
+[270, "card"]
+[330, "weekend cherry island"]
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"R2D2"';
+----
+[60, -2.5882972164841305]
+[62, -2.2499372341803285]
+[270, -2.049038908689939]
+[330, -1.9898149612140215]
+[600, -2.7987437265950135]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"R2D2"' ORDER BY rank LIMIT 5;
+----
+[600]
+[60]
+[62]
+[270]
+[330]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"R2D2"' ORDER BY rank LIMIT 3;
+----
+[600, -2.7987437265950135]
+[60, -2.5882972164841305]
+[62, -2.2499372341803285]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"R2D2"' ORDER BY rowid LIMIT 4;
+----
+[60, "airport BANK RIVER return shipping <b>R2D2</b>"]
+[62, "station Voucher damaged damaged São Window <b>R2D2</b> courier store apple Journey"]
+[270, "price orange Tracking journey forest complaint station <b>R2d2</b> airport Über Island PRICE damaged FOREST NUMBER"]
+[330, "damaged bank label complaint mountain discount card address Bank <b>R2D2</b> Payment Customer delivery address"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"R2D2"' ORDER BY rowid LIMIT 3;
+----
+["apple complaint orange"]
+["window mountain"]
+["card"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'weekend' ORDER BY rowid;
+----
+[2, "return invoice"]
+[212, "bank address"]
+[242, "receipt mountain transfer"]
+[301, "bridge order"]
+[330, "weekend cherry island"]
+[362, "branch cherry weekend"]
+[450, "island discount table"]
+[481, "tracking customer"]
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'weekend';
+----
+[2, -2.0464687138262674]
+[212, -2.0464687138262674]
+[242, -2.0915818817184864]
+[301, -1.593110468601905]
+[330, -1.4549721097122683]
+[362, -1.3754614140441384]
+[450, -1.4549721097122683]
+[481, -2.28114328248683]
+[570, -1.8240115363184801]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'weekend' ORDER BY rowid LIMIT 4;
+----
+[2, "lost COURIER <b>weekend</b> invoice mountain"]
+[212, "Straße, label <b>weekend</b> chair airport."]
+[242, "receipt Door bridge order kitchen BRIDGE window <b>weekend</b> banana <b>weekend</b> Package package Parcel Courier"]
+[301, "customer Crème holiday holiday tower <b>weekend</b> Garden river damaged WINDOW number number"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'weekend' ORDER BY rowid LIMIT 3;
+----
+["return invoice"]
+["bank address"]
+["receipt mountain transfer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'invoice number' ORDER BY rowid;
+----
+[420, "ocean"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'invoice number';
+----
+[420, -2.617898805336513]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'invoice number' ORDER BY rank LIMIT 5;
+----
+[420]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'invoice number' ORDER BY rank LIMIT 3;
+----
+[420, -2.617898805336513]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'invoice number' ORDER BY rowid LIMIT 4;
+----
+[420, "café tracking tower branch <b>invoice</b> <b>Number</b> lost"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'invoice number' ORDER BY rowid LIMIT 3;
+----
+["ocean"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"chair price"' ORDER BY rowid;
+----
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"chair price"';
+----
+[570, -3.9716822914754797]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"chair price"' ORDER BY rank LIMIT 5;
+----
+[570]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"chair price"' ORDER BY rank LIMIT 3;
+----
+[570, -3.9716822914754797]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"chair price"' ORDER BY rowid LIMIT 4;
+----
+[570, "island label seat label <b>Chair price</b> holiday chair"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"chair price"' ORDER BY rowid LIMIT 3;
+----
+["branch weekend"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'cherry OR label' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[90, "train window"]
+[92, "number cherry address"]
+[121, "express complaint"]
+[151, "river holiday bridge"]
+[152, "parcel ticket"]
+[180, "door"]
+[181, "package"]
+[211, "label complaint"]
+[212, "bank address"]
+[302, "customer courier"]
+[330, "weekend cherry island"]
+[362, "branch cherry weekend"]
+[422, "order cherry"]
+[511, "voucher label return"]
+[541, "island refund courier"]
+[570, "branch weekend"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'cherry OR label';
+----
+[30, -1.2018156281078651]
+[90, -1.3196478206597468]
+[92, -1.7160671248972177]
+[121, -1.7160671248972177]
+[151, -1.2018156281078651]
+[152, -2.038658591667564]
+[180, -2.1182994539623254]
+[181, -1.3196478206597468]
+[211, -1.4119368607628697]
+[212, -1.6415373741444703]
+[302, -1.3196478206597468]
+[330, -2.7343464268523374]
+[362, -2.163133258384459]
+[422, -1.7160671248972177]
+[511, -3.5026252263572837]
+[541, -1.5774101816364752]
+[570, -1.9632234223887814]
+[572, -1.5774101816364752]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'cherry OR label' ORDER BY rowid LIMIT 4;
+----
+[30, "São <b>LABEL</b> delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[90, "bank Airport LOST invoice X9 customer holiday garden <b>label</b> voucher São"]
+[92, "Parcel naïve discount order mountain refund Branch express payment bank window"]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain number <b>cherry</b> A-113 Warehouse."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'cherry OR label' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["train window"]
+["number [cherry] address"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'garden AND card' ORDER BY rowid;
+----
+[240, "orange tracking bank"]
+[272, "invoice"]
+[361, "bank invoice"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'garden AND card';
+----
+[240, -2.096261013287401]
+[272, -1.9090845352228256]
+[361, -2.436061944616302]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'garden AND card' ORDER BY rank LIMIT 5;
+----
+[361]
+[240]
+[272]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'garden AND card' ORDER BY rank LIMIT 3;
+----
+[361, -2.436061944616302]
+[240, -2.096261013287401]
+[272, -1.9090845352228256]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'garden AND card' ORDER BY rowid LIMIT 4;
+----
+[240, "invoice Receipt Holiday river ocean <b>garden</b> Über <b>CARD</b> Refund Seat"]
+[272, "<b>garden</b> damaged airport complaint manager bank orange <b>card</b> window airport window 2024 Apple seat seat"]
+[361, "tower, CAFÉ lamp bank tower <b>garden</b> train <b>Garden</b> <b>card</b> Ångström damaged train."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'garden AND card' ORDER BY rowid LIMIT 3;
+----
+["orange tracking bank"]
+["invoice"]
+["bank invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'number NOT tracking' ORDER BY rowid;
+----
+[31, "delivery"]
+[92, "number cherry address"]
+[120, "airport warehouse forest"]
+[121, "express complaint"]
+[181, "package"]
+[210, "branch apple"]
+[301, "bridge order"]
+[331, "ocean delivery"]
+[391, "airport transfer"]
+[452, "apple customer window"]
+[482, "lost"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'number NOT tracking';
+----
+[31, -1.2011906568191175]
+[92, -0.9350885245577176]
+[120, -0.9350885245577176]
+[121, -0.9350885245577176]
+[181, -0.9656488225218385]
+[210, -1.154265752335118]
+[301, -1.3092697242463658]
+[331, -1.0331810849270437]
+[391, -0.9656488225218385]
+[452, -0.9656488225218385]
+[482, -0.8794254254824635]
+[512, -0.8300169325562263]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'number NOT tracking' ORDER BY rowid LIMIT 4;
+----
+[31, "kitchen, <b>Number</b> station A-113 banana."]
+[92, "Parcel naïve discount order mountain refund Branch express payment bank window"]
+[120, "SKU4711 train transfer Manager naïve <b>number</b> standard chair receipt package table"]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain <b>number</b> cherry A-113 Warehouse."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'number NOT tracking' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["[number] cherry address"]
+["airport warehouse forest"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'hol*' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[90, "train window"]
+[151, "river holiday bridge"]
+[180, "door"]
+[240, "orange tracking bank"]
+[301, "bridge order"]
+[302, "customer courier"]
+[360, "branch card train"]
+[362, "branch cherry weekend"]
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'hol*';
+----
+[30, -1.392182015563746]
+[90, -1.5286787089737364]
+[151, -1.392182015563746]
+[180, -1.827270368832601]
+[240, -1.5286787089737364]
+[301, -2.072650745363562]
+[302, -1.5286787089737364]
+[360, -1.392182015563746]
+[362, -1.2780629615125763]
+[570, -1.6948505876919444]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'hol*' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping discount store <b>HOLIDAY</b> payment store Parcel station PARCEL parcel"]
+[90, "bank Airport LOST invoice X9 customer <b>holiday</b> garden label voucher São"]
+[151, "store, damaged kitchen Label bridge express ticket return Bridge airport lost A-113."]
+[180, "v1.5 2024 cherry delivery branch <b>HOLIDAY</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'hol*' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["train window"]
+["river [holiday] bridge"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: refund' ORDER BY rowid;
+----
+[541, "island refund courier"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: refund';
+----
+[541, -4.28199241769942]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: refund' ORDER BY rank LIMIT 5;
+----
+[541]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: refund' ORDER BY rank LIMIT 3;
+----
+[541, -4.28199241769942]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: refund' ORDER BY rowid LIMIT 4;
+----
+[541, "customer mountain card Door label"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: refund' ORDER BY rowid LIMIT 3;
+----
+["island [refund] courier"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(manager OR label) AND apple' ORDER BY rowid;
+----
+[211, "label complaint"]
+[272, "invoice"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(manager OR label) AND apple';
+----
+[211, -2.8238737215257395]
+[272, -2.316945413239226]
+[512, -2.1867731692451375]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(manager OR label) AND apple' ORDER BY rank LIMIT 5;
+----
+[211]
+[272]
+[512]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(manager OR label) AND apple' ORDER BY rank LIMIT 3;
+----
+[211, -2.8238737215257395]
+[272, -2.316945413239226]
+[512, -2.1867731692451375]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(manager OR label) AND apple' ORDER BY rowid LIMIT 4;
+----
+[211, "<b>apple</b>, payment Discount payment train store damaged station garden."]
+[272, "garden damaged airport complaint <b>manager</b> bank orange card window airport window 2024 <b>Apple</b> seat seat"]
+[512, "Ångström door Mountain card COURIER Banana ticket table branch <b>apple</b> Number <b>manager</b> price airport customer A-113"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(manager OR label) AND apple' ORDER BY rowid LIMIT 3;
+----
+["[label] complaint"]
+["invoice"]
+["complaint"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'VOUCHER' ORDER BY rowid;
+----
+[32, "bank manager"]
+[61, "return branch seat"]
+[62, "window mountain"]
+[90, "train window"]
+[150, "branch package invoice"]
+[241, "receipt lost price"]
+[271, "tracking station banana"]
+[302, "customer courier"]
+[390, "seat mountain orange"]
+[421, "shipping"]
+[482, "lost"]
+[510, "store"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'VOUCHER';
+----
+[32, -1.3575655701293887]
+[61, -1.1493381634743103]
+[62, -1.2244628512762985]
+[90, -1.2244628512762985]
+[150, -1.2658324276818045]
+[241, -1.587679486120873]
+[271, -1.1151297851313609]
+[302, -1.2244628512762985]
+[390, -1.3575655701293887]
+[421, -1.2244628512762985]
+[482, -1.1151297851313609]
+[510, -1.3100951687909266]
+[511, -1.1151297851313609]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'VOUCHER' ORDER BY rowid LIMIT 4;
+----
+[32, "garden, table bridge tower São <b>voucher</b> résumé ticket."]
+[61, "store Transfer CARD window shipping <b>voucher</b> apple TOWER shipping Parcel Courier apple"]
+[62, "station <b>Voucher</b> damaged damaged São Window R2D2 courier store apple Journey"]
+[90, "bank Airport LOST invoice X9 customer holiday garden label <b>voucher</b> São"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'VOUCHER' ORDER BY rowid LIMIT 3;
+----
+["bank manager"]
+["return branch seat"]
+["window mountain"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'uber' ORDER BY rowid;
+----
+[240, "orange tracking bank"]
+[270, "card"]
+[390, "seat mountain orange"]
+[481, "tracking customer"]
+[482, "lost"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'uber';
+----
+[240, -2.2499372341803285]
+[270, -2.049038908689939]
+[390, -2.4945120392110023]
+[481, -2.2499372341803285]
+[482, -2.049038908689939]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 4;
+----
+[240, "invoice Receipt Holiday river ocean garden <b>Über</b> CARD Refund Seat"]
+[270, "price orange Tracking journey forest complaint station R2d2 airport <b>Über</b> Island PRICE damaged FOREST NUMBER"]
+[390, "package shipping <b>Über</b> transfer kitchen naïve voucher"]
+[481, "weekend café shipping receipt forest WEEKEND table <b>ÜBER</b> courier Manager delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 3;
+----
+["orange tracking bank"]
+["card"]
+["seat mountain orange"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: standard ch*' ORDER BY rowid;
+----
+[120, "airport warehouse forest"]
+[360, "branch card train"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'body: standard ch*';
+----
+[120, -3.1936923918206306]
+[360, -3.003581176301352]
+[511, -3.4098419858339977]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'body: standard ch*' ORDER BY rank LIMIT 5;
+----
+[511]
+[120]
+[360]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'body: standard ch*' ORDER BY rank LIMIT 3;
+----
+[511, -3.4098419858339977]
+[120, -3.1936923918206306]
+[360, -3.003581176301352]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'body: standard ch*' ORDER BY rowid LIMIT 4;
+----
+[120, "SKU4711 train transfer Manager naïve number <b>standard</b> <b>chair</b> receipt package table"]
+[360, "airport lamp river seat HOLIDAY package <b>chair</b> island door manager <b>STANDARD</b> tracking address"]
+[511, "customer <b>Standard</b> invoice branch <b>cherry</b> A-113 A-113 MANAGER discount <b>cherry</b> delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'body: standard ch*' ORDER BY rowid LIMIT 3;
+----
+["airport warehouse forest"]
+["branch card train"]
+["voucher label return"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"X9"' ORDER BY rowid;
+----
+[90, "train window"]
+[121, "express complaint"]
+[452, "apple customer window"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"X9"';
+----
+[90, -2.724315891256445]
+[121, -2.6380983104512827]
+[452, -2.724315891256445]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"X9"' ORDER BY rowid LIMIT 4;
+----
+[90, "bank Airport LOST invoice <b>X9</b> customer holiday garden label voucher São"]
+[121, "WAREHOUSE, address kitchen complaint receipt <b>X9</b> mountain number cherry A-113 Warehouse."]
+[452, "courier Window banana <b>X9</b> forest number tower orange CUSTOMER lamp"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"X9"' ORDER BY rowid LIMIT 3;
+----
+["train window"]
+["express complaint"]
+["apple customer window"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'express' ORDER BY rowid;
+----
+[1, "banana courier standard"]
+[92, "number cherry address"]
+[121, "express complaint"]
+[151, "river holiday bridge"]
+[300, "airport receipt"]
+[302, "customer courier"]
+[332, "receipt standard garden"]
+[391, "airport transfer"]
+[422, "order cherry"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'express';
+----
+[1, -1.8925881727880185]
+[92, -1.593110468601905]
+[121, -1.593110468601905]
+[151, -1.498277237819231]
+[300, -1.4549721097122683]
+[302, -1.6451760531231803]
+[332, -1.414099980531359]
+[391, -1.6451760531231803]
+[422, -1.593110468601905]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'express' ORDER BY rowid LIMIT 4;
+----
+[1, "price, bank ocean tower NAÏVE <b>express</b>."]
+[92, "Parcel naïve discount order mountain refund Branch <b>express</b> payment bank window"]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain number cherry A-113 Warehouse."]
+[151, "store, damaged kitchen Label bridge <b>express</b> ticket return Bridge airport lost A-113."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'express' ORDER BY rowid LIMIT 3;
+----
+["banana courier standard"]
+["number cherry address"]
+["[express] complaint"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'warehouse branch' ORDER BY rowid;
+----
+[210, "branch apple"]
+[542, "table warehouse"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'warehouse branch';
+----
+[210, -3.4415594813749193]
+[542, -3.4415594813749193]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'warehouse branch' ORDER BY rowid LIMIT 4;
+----
+[210, "number station table 2024 café <b>Warehouse</b>"]
+[542, "door <b>branch</b> tracking ocean invoice bank"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'warehouse branch' ORDER BY rowid LIMIT 3;
+----
+["[branch] apple"]
+["table [warehouse]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"package invoice"' ORDER BY rowid;
+----
+[150, "branch package invoice"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"package invoice"';
+----
+[150, -3.703308589742794]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"package invoice"' ORDER BY rank LIMIT 5;
+----
+[150]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"package invoice"' ORDER BY rank LIMIT 3;
+----
+[150, -3.703308589742794]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"package invoice"' ORDER BY rowid LIMIT 4;
+----
+[150, "discount apple branch A-113 seat voucher order lost"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"package invoice"' ORDER BY rowid LIMIT 3;
+----
+["branch [package invoice]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'garden OR orange' ORDER BY rowid;
+----
+[32, "bank manager"]
+[60, "apple complaint orange"]
+[90, "train window"]
+[122, "garden"]
+[152, "parcel ticket"]
+[181, "package"]
+[182, "payment order package"]
+[211, "label complaint"]
+[240, "orange tracking bank"]
+[270, "card"]
+[272, "invoice"]
+[300, "airport receipt"]
+[301, "bridge order"]
+[331, "ocean delivery"]
+[332, "receipt standard garden"]
+[361, "bank invoice"]
+[390, "seat mountain orange"]
+[392, "invoice standard"]
+[421, "shipping"]
+[422, "order cherry"]
+[452, "apple customer window"]
+[482, "lost"]
+[571, "order damaged"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'garden OR orange';
+----
+[32, -1.162065380210284]
+[60, -1.5181049182455613]
+[90, -1.0481305066437006]
+[122, -2.723860008496474]
+[152, -1.2057550902509129]
+[181, -1.0481305066437006]
+[182, -1.5181049182455613]
+[211, -1.1214310924868136]
+[240, -2.3677783273034474]
+[270, -1.2018156281078651]
+[272, -2.156357895719278]
+[300, -0.9269528641692374]
+[301, -1.014959875829213]
+[331, -1.1214310924868136]
+[332, -1.3054129093034235]
+[361, -1.4211020687870892]
+[390, -1.46309742607267]
+[392, -1.5181049182455613]
+[421, -1.8297772786271975]
+[422, -2.6989864350041084]
+[452, -1.3196478206597468]
+[482, -1.2018156281078651]
+[571, -1.3608030771440587]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'garden OR orange' ORDER BY rowid LIMIT 4;
+----
+[32, "<b>garden</b>, table bridge tower São voucher résumé ticket."]
+[60, "airport BANK RIVER return shipping R2D2"]
+[90, "bank Airport LOST invoice X9 customer holiday <b>garden</b> label voucher São"]
+[122, "branch, branch lamp café <b>orange</b> invoice Banana refund."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'garden OR orange' ORDER BY rowid LIMIT 3;
+----
+["bank manager"]
+["apple complaint [orange]"]
+["train window"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'tracking AND label' ORDER BY rowid;
+----
+[302, "customer courier"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'tracking AND label';
+----
+[302, -2.5441106719360453]
+[572, -3.04104323463787]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'tracking AND label' ORDER BY rank LIMIT 5;
+----
+[572]
+[302]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'tracking AND label' ORDER BY rank LIMIT 3;
+----
+[572, -3.04104323463787]
+[302, -2.5441106719360453]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'tracking AND label' ORDER BY rowid LIMIT 4;
+----
+[302, "ticket Courier <b>Tracking</b> holiday damaged voucher café <b>label</b> express A-113"]
+[572, "transfer 2024 <b>label</b> ocean <b>tracking</b> bank"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'tracking AND label' ORDER BY rowid LIMIT 3;
+----
+["customer courier"]
+["journey customer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'order NOT package' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[301, "bridge order"]
+[331, "ocean delivery"]
+[362, "branch cherry weekend"]
+[422, "order cherry"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'order NOT package';
+----
+[92, -1.593110468601905]
+[301, -1.593110468601905]
+[331, -2.3894206413004273]
+[362, -1.3754614140441384]
+[422, -1.593110468601905]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'order NOT package' ORDER BY rowid LIMIT 4;
+----
+[92, "Parcel naïve discount <b>order</b> mountain refund Branch express payment bank window"]
+[301, "customer Crème holiday holiday tower weekend Garden river damaged WINDOW number number"]
+[331, "lamp <b>Order</b> Journey banana garden number price <b>order</b> mountain"]
+[362, "holiday, door receipt cherry Tracking price Card <b>Order</b> Window A-113 SHIPPING window ticket complaint tracking."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'order NOT package' ORDER BY rowid LIMIT 3;
+----
+["number cherry address"]
+["bridge [order]"]
+["ocean delivery"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'ban*' ORDER BY rowid;
+----
+[1, "banana courier standard"]
+[31, "delivery"]
+[32, "bank manager"]
+[60, "apple complaint orange"]
+[90, "train window"]
+[92, "number cherry address"]
+[122, "garden"]
+[212, "bank address"]
+[240, "orange tracking bank"]
+[242, "receipt mountain transfer"]
+[271, "tracking station banana"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+[331, "ocean delivery"]
+[361, "bank invoice"]
+[421, "shipping"]
+[450, "island discount table"]
+[452, "apple customer window"]
+[480, "store branch"]
+[512, "complaint"]
+[542, "table warehouse"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'ban*';
+----
+[1, -0.797151537282763]
+[31, -0.6503299430674292]
+[32, -0.5796371625689231]
+[60, -0.6014295504953464]
+[90, -0.522806550491113]
+[92, -0.50626106978636]
+[122, -0.6014295504953464]
+[212, -0.6503299430674292]
+[240, -0.522806550491113]
+[242, -0.46236325182062094]
+[271, -0.6787673463846825]
+[272, -0.47612482135063994]
+[330, -0.664666074232652]
+[331, -0.559368816535949]
+[361, -0.708844428979991]
+[421, -0.522806550491113]
+[450, -0.46236325182062094]
+[452, -0.522806550491113]
+[480, -0.50626106978636]
+[512, -0.44937484439289715]
+[542, -0.6249245918950055]
+[572, -0.6249245918950055]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'ban*' ORDER BY rowid LIMIT 4;
+----
+[1, "price, <b>bank</b> ocean tower NAÏVE express."]
+[31, "kitchen, Number station A-113 <b>banana</b>."]
+[32, "garden, table bridge tower São voucher résumé ticket."]
+[60, "airport <b>BANK</b> RIVER return shipping R2D2"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'ban*' ORDER BY rowid LIMIT 3;
+----
+["[banana] courier standard"]
+["delivery"]
+["[bank] manager"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: shipping' ORDER BY rowid;
+----
+[421, "shipping"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: shipping';
+----
+[421, -3.5822781086884388]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: shipping' ORDER BY rank LIMIT 5;
+----
+[421]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: shipping' ORDER BY rank LIMIT 3;
+----
+[421, -3.5822781086884388]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: shipping' ORDER BY rowid LIMIT 4;
+----
+[421, "orange store Station banana invoice manager orange invoice voucher Lamp manager lamp"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: shipping' ORDER BY rowid LIMIT 3;
+----
+["[shipping]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(discount OR apple) AND customer' ORDER BY rowid;
+----
+[330, "weekend cherry island"]
+[452, "apple customer window"]
+[511, "voucher label return"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(discount OR apple) AND customer';
+----
+[330, -2.4234994588691796]
+[452, -3.1494250992869444]
+[511, -2.4956313944801236]
+[512, -2.2685887677012953]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(discount OR apple) AND customer' ORDER BY rank LIMIT 5;
+----
+[452]
+[511]
+[330]
+[512]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(discount OR apple) AND customer' ORDER BY rank LIMIT 3;
+----
+[452, -3.1494250992869444]
+[511, -2.4956313944801236]
+[330, -2.4234994588691796]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(discount OR apple) AND customer' ORDER BY rowid LIMIT 4;
+----
+[330, "damaged bank label complaint mountain <b>discount</b> card address Bank R2D2 Payment <b>Customer</b> delivery address"]
+[452, "courier Window banana X9 forest number tower orange <b>CUSTOMER</b> lamp"]
+[511, "<b>customer</b> Standard invoice branch cherry A-113 A-113 MANAGER <b>discount</b> cherry delivery"]
+[512, "Ångström door Mountain card COURIER Banana ticket table branch <b>apple</b> Number manager price airport <b>customer</b> A-113"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(discount OR apple) AND customer' ORDER BY rowid LIMIT 3;
+----
+["weekend cherry island"]
+["[apple] [customer] window"]
+["voucher label return"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'CARD' ORDER BY rowid;
+----
+[61, "return branch seat"]
+[91, "manager"]
+[240, "orange tracking bank"]
+[241, "receipt lost price"]
+[270, "card"]
+[271, "tracking station banana"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+[360, "branch card train"]
+[361, "bank invoice"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+[512, "complaint"]
+[541, "island refund courier"]
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'CARD';
+----
+[61, -0.9838243686459051]
+[91, -1.162065380210284]
+[240, -1.0481305066437006]
+[241, -1.7272488267365347]
+[270, -0.9545422676114128]
+[271, -0.9545422676114128]
+[272, -0.9545422676114128]
+[330, -0.9269528641692374]
+[360, -0.9545422676114128]
+[361, -1.014959875829213]
+[362, -0.876297139162772]
+[480, -1.014959875829213]
+[512, -0.9009135078434097]
+[541, -1.2528583058145022]
+[600, -1.3037913394017815]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'CARD' ORDER BY rowid LIMIT 4;
+----
+[61, "store Transfer <b>CARD</b> window shipping voucher apple TOWER shipping Parcel Courier apple"]
+[91, "journey <b>card</b> table tracking ticket store standard Straße number"]
+[240, "invoice Receipt Holiday river ocean garden Über <b>CARD</b> Refund Seat"]
+[241, "<b>Card</b> Voucher <b>card</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'CARD' ORDER BY rowid LIMIT 3;
+----
+["return branch seat"]
+["manager"]
+["orange tracking bank"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'uber' ORDER BY rowid;
+----
+[240, "orange tracking bank"]
+[270, "card"]
+[390, "seat mountain orange"]
+[481, "tracking customer"]
+[482, "lost"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'uber';
+----
+[240, -2.2499372341803285]
+[270, -2.049038908689939]
+[390, -2.4945120392110023]
+[481, -2.2499372341803285]
+[482, -2.049038908689939]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 4;
+----
+[240, "invoice Receipt Holiday river ocean garden <b>Über</b> CARD Refund Seat"]
+[270, "price orange Tracking journey forest complaint station R2d2 airport <b>Über</b> Island PRICE damaged FOREST NUMBER"]
+[390, "package shipping <b>Über</b> transfer kitchen naïve voucher"]
+[481, "weekend café shipping receipt forest WEEKEND table <b>ÜBER</b> courier Manager delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 3;
+----
+["orange tracking bank"]
+["card"]
+["seat mountain orange"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: voucher nu*' ORDER BY rowid;
+----
+[271, "tracking station banana"]
+[482, "lost"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'body: voucher nu*';
+----
+[271, -2.0812410535903285]
+[482, -2.0812410535903285]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'body: voucher nu*' ORDER BY rowid LIMIT 4;
+----
+[271, "JOURNEY <b>number</b> chair card ocean window lamp forest BANK PARCEL Branch <b>voucher</b> kitchen"]
+[482, "address, door tower seat courier orange tower BRANCH branch Über refund <b>number</b> <b>Voucher</b> damaged Ångström."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'body: voucher nu*' ORDER BY rowid LIMIT 3;
+----
+["tracking station banana"]
+["lost"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid;
+----
+[31, "delivery"]
+[121, "express complaint"]
+[150, "branch package invoice"]
+[151, "river holiday bridge"]
+[302, "customer courier"]
+[362, "branch cherry weekend"]
+[510, "store"]
+[511, "voucher label return"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"A-113"';
+----
+[31, -2.0464687138262674]
+[121, -1.593110468601905]
+[150, -1.70075980264996]
+[151, -1.498277237819231]
+[302, -1.6451760531231803]
+[362, -1.3754614140441384]
+[510, -1.760230779366335]
+[511, -2.1359559914944652]
+[512, -1.414099980531359]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"A-113"' ORDER BY rank LIMIT 5;
+----
+[511]
+[31]
+[510]
+[150]
+[302]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"A-113"' ORDER BY rank LIMIT 3;
+----
+[511, -2.1359559914944652]
+[31, -2.0464687138262674]
+[510, -1.760230779366335]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid LIMIT 4;
+----
+[31, "kitchen, Number station <b>A-113</b> banana."]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain number cherry <b>A-113</b> Warehouse."]
+[150, "discount apple branch <b>A-113</b> seat voucher order lost"]
+[151, "store, damaged kitchen Label bridge express ticket return Bridge airport lost <b>A-113</b>."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["express complaint"]
+["branch package invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'parcel' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[61, "return branch seat"]
+[92, "number cherry address"]
+[152, "parcel ticket"]
+[242, "receipt mountain transfer"]
+[271, "tracking station banana"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'parcel';
+----
+[30, -3.1312829480187396]
+[61, -1.942665515838929]
+[92, -2.0041458755970614]
+[152, -2.3808912535899642]
+[242, -1.8303667010283498]
+[271, -1.8848449030101229]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'parcel' ORDER BY rank LIMIT 5;
+----
+[30]
+[152]
+[92]
+[61]
+[271]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'parcel' ORDER BY rank LIMIT 3;
+----
+[30, -3.1312829480187396]
+[152, -2.3808912535899642]
+[92, -2.0041458755970614]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'parcel' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping discount store HOLIDAY payment store <b>Parcel</b> station <b>PARCEL</b> <b>parcel</b>"]
+[61, "store Transfer CARD window shipping voucher apple TOWER shipping <b>Parcel</b> Courier apple"]
+[92, "<b>Parcel</b> naïve discount order mountain refund Branch express payment bank window"]
+[152, "table, garden cherry table ADDRESS window delivery."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'parcel' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["return branch seat"]
+["number cherry address"]
+
+# Changes keep the keyword index up to date
+
+statement ok changes=1
+UPDATE notes SET body = 'Naïve courier branch naïve ocean window' WHERE rowid = 210;
+
+statement ok changes=1
+UPDATE notes SET body = 'lamp naïve train ticket manager window River address Invoice label journey parcel Train orange' WHERE rowid = 390;
+
+statement ok changes=1
+UPDATE notes SET body = 'mountain, train receipt window Weekend courier window parcel ÜBER Bank Ångström holiday.' WHERE rowid = 482;
+
+statement ok changes=1
+UPDATE notes SET body = 'receipt SHIPPING package address Zoë' WHERE rowid = 450;
+
+statement ok changes=1
+UPDATE notes SET body = 'bank tracking island forest DOOR Store Weekend card CARD courier Window store Über train' WHERE rowid = 392;
+
+statement ok changes=1
+UPDATE notes SET body = 'fiancée manager Banana card refund tower express WINDOW A-113 bank orange TRACKING table cherry River train' WHERE rowid = 481;
+
+statement ok changes=1
+DELETE FROM notes WHERE rowid = 301;
+
+statement ok changes=1
+DELETE FROM notes WHERE rowid = 360;
+
+statement ok changes=1
+DELETE FROM notes WHERE rowid = 90;
+
+statement ok changes=1
+DELETE FROM notes WHERE rowid = 60;
+
+statement ok changes=1
+DELETE FROM notes WHERE rowid = 482;
+
+statement ok changes=2
+UPDATE notes SET title = 'renamed parcel' WHERE rowid IN (SELECT rowid FROM notes WHERE notes MATCH 'bank' ORDER BY rowid LIMIT 2);
+
+query sorted
+SELECT count(*) FROM notes;
+----
+[55]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'complaint' ORDER BY rowid;
+----
+[121, "express complaint"]
+[211, "label complaint"]
+[270, "card"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'complaint';
+----
+[121, -2.273742200449933]
+[211, -1.794853070659523]
+[270, -1.5283546994385548]
+[272, -1.5283546994385548]
+[330, -1.4842778189781678]
+[362, -1.4033350492971945]
+[480, -1.6248577386913243]
+[512, -1.4426719794405838]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'complaint' ORDER BY rowid LIMIT 4;
+----
+[121, "WAREHOUSE, address kitchen <b>complaint</b> receipt X9 mountain number cherry A-113 Warehouse."]
+[211, "apple, payment Discount payment train store damaged station garden."]
+[270, "price orange Tracking journey forest <b>complaint</b> station R2d2 airport Über Island PRICE damaged FOREST NUMBER"]
+[272, "garden damaged airport <b>complaint</b> manager bank orange card window airport window 2024 Apple seat seat"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'complaint' ORDER BY rowid LIMIT 3;
+----
+["express [complaint]"]
+["label [complaint]"]
+["card"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'garden shipping' ORDER BY rowid;
+----
+[571, "order damaged"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'garden shipping';
+----
+[571, -3.254591128124439]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'garden shipping' ORDER BY rank LIMIT 5;
+----
+[571]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'garden shipping' ORDER BY rank LIMIT 3;
+----
+[571, -3.254591128124439]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'garden shipping' ORDER BY rowid LIMIT 4;
+----
+[571, "apple, tower receipt lamp <b>garden</b> station Résumé PACKAGE <b>shipping</b> tower <b>garden</b> door TRAIN station."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'garden shipping' ORDER BY rowid LIMIT 3;
+----
+["order damaged"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"voucher café"' ORDER BY rowid;
+----
+[302, "customer courier"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"voucher café"';
+----
+[302, -3.5032957849225945]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '"voucher café"' ORDER BY rank LIMIT 5;
+----
+[302]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '"voucher café"' ORDER BY rank LIMIT 3;
+----
+[302, -3.5032957849225945]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"voucher café"' ORDER BY rowid LIMIT 4;
+----
+[302, "ticket Courier Tracking holiday damaged <b>voucher café</b> label express A-113"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"voucher café"' ORDER BY rowid LIMIT 3;
+----
+["customer courier"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'complaint OR kitchen' ORDER BY rowid;
+----
+[31, "delivery"]
+[121, "express complaint"]
+[151, "river holiday bridge"]
+[211, "label complaint"]
+[242, "receipt mountain transfer"]
+[270, "card"]
+[271, "tracking station banana"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+[512, "complaint"]
+[540, "ocean"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'complaint OR kitchen';
+----
+[31, -2.4610041194135603]
+[121, -4.190873670219512]
+[151, -1.8032698010988797]
+[211, -1.794853070659523]
+[242, -1.7512645254321386]
+[270, -1.5283546994385548]
+[271, -1.8032698010988797]
+[272, -1.5283546994385548]
+[330, -1.4842778189781678]
+[362, -1.4033350492971945]
+[480, -1.6248577386913243]
+[512, -1.4426719794405838]
+[540, -2.4610041194135603]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'complaint OR kitchen' ORDER BY rowid LIMIT 4;
+----
+[31, "<b>kitchen</b>, Number station A-113 banana."]
+[121, "WAREHOUSE, address <b>kitchen</b> <b>complaint</b> receipt X9 mountain number cherry A-113 Warehouse."]
+[151, "store, damaged <b>kitchen</b> Label bridge express ticket return Bridge airport lost A-113."]
+[211, "apple, payment Discount payment train store damaged station garden."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'complaint OR kitchen' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["express [complaint]"]
+["river holiday bridge"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'shipping AND receipt' ORDER BY rowid;
+----
+[362, "branch cherry weekend"]
+[450, "island discount table"]
+[571, "order damaged"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'shipping AND receipt';
+----
+[362, -2.7593548002492176]
+[450, -3.941563226353317]
+[571, -3.005178897577797]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'shipping AND receipt' ORDER BY rank LIMIT 5;
+----
+[450]
+[571]
+[362]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'shipping AND receipt' ORDER BY rank LIMIT 3;
+----
+[450, -3.941563226353317]
+[571, -3.005178897577797]
+[362, -2.7593548002492176]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'shipping AND receipt' ORDER BY rowid LIMIT 4;
+----
+[362, "holiday, door <b>receipt</b> cherry Tracking price Card Order Window A-113 <b>SHIPPING</b> window ticket complaint tracking."]
+[450, "<b>receipt</b> <b>SHIPPING</b> package address Zoë"]
+[571, "apple, tower <b>receipt</b> lamp garden station Résumé PACKAGE <b>shipping</b> tower garden door TRAIN station."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'shipping AND receipt' ORDER BY rowid LIMIT 3;
+----
+["branch cherry weekend"]
+["island discount table"]
+["order damaged"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'manager NOT express' ORDER BY rowid;
+----
+[91, "manager"]
+[120, "airport warehouse forest"]
+[181, "package"]
+[272, "invoice"]
+[390, "seat mountain orange"]
+[421, "shipping"]
+[511, "voucher label return"]
+[512, "complaint"]
+[540, "ocean"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'manager NOT express';
+----
+[91, -1.4624879720568709]
+[120, -1.2777997786342927]
+[181, -1.3194561860647442]
+[272, -1.2019090964789174]
+[390, -1.1672467215804634]
+[421, -1.8284770219227047]
+[511, -1.2019090964789174]
+[512, -1.1345275909851675]
+[540, -1.6402998795813881]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'manager NOT express' ORDER BY rowid LIMIT 4;
+----
+[91, "journey card table tracking ticket store standard Straße number"]
+[120, "SKU4711 train transfer <b>Manager</b> naïve number standard chair receipt package table"]
+[181, "table label journey Garden Ticket Number store return door <b>Manager</b> damaged price"]
+[272, "garden damaged airport complaint <b>manager</b> bank orange card window airport window 2024 Apple seat seat"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'manager NOT express' ORDER BY rowid LIMIT 3;
+----
+["[manager]"]
+["airport warehouse forest"]
+["package"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'bra*' ORDER BY rowid;
+----
+[61, "return branch seat"]
+[92, "number cherry address"]
+[122, "garden"]
+[150, "branch package invoice"]
+[180, "door"]
+[210, "branch apple"]
+[271, "tracking station banana"]
+[300, "airport receipt"]
+[362, "branch cherry weekend"]
+[391, "airport transfer"]
+[420, "ocean"]
+[480, "store branch"]
+[511, "voucher label return"]
+[512, "complaint"]
+[542, "table warehouse"]
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'bra*';
+----
+[61, -0.7991068349544961]
+[92, -0.8243353497387599]
+[122, -1.2967546853169474]
+[150, -1.2068494279428559]
+[180, -1.0169764693173355]
+[210, -1.3297756004479668]
+[271, -0.775376684177456]
+[300, -0.7530152615097888]
+[362, -0.7119507518207565]
+[391, -0.8512087690038208]
+[420, -1.0169764693173355]
+[480, -0.8243353497387599]
+[511, -0.775376684177456]
+[512, -0.7319074663658199]
+[542, -1.0169764693173355]
+[570, -0.9434815642422086]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'bra*' ORDER BY rowid LIMIT 4;
+----
+[61, "store Transfer CARD window shipping voucher apple TOWER shipping Parcel Courier apple"]
+[92, "Parcel naïve discount order mountain refund <b>Branch</b> express payment bank window"]
+[122, "<b>branch</b>, <b>branch</b> lamp café orange invoice Banana refund."]
+[150, "discount apple <b>branch</b> A-113 seat voucher order lost"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'bra*' ORDER BY rowid LIMIT 3;
+----
+["return [branch] seat"]
+["number cherry address"]
+["garden"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: return' ORDER BY rowid;
+----
+[2, "return invoice"]
+[61, "return branch seat"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: return';
+----
+[2, -3.282740402613339]
+[61, -2.4790027994014676]
+[511, -2.405386722510008]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: return' ORDER BY rank LIMIT 5;
+----
+[2]
+[61]
+[511]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: return' ORDER BY rank LIMIT 3;
+----
+[2, -3.282740402613339]
+[61, -2.4790027994014676]
+[511, -2.405386722510008]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: return' ORDER BY rowid LIMIT 4;
+----
+[2, "lost COURIER weekend invoice mountain"]
+[61, "store Transfer CARD window shipping voucher apple TOWER shipping Parcel Courier apple"]
+[511, "customer Standard invoice branch cherry A-113 A-113 MANAGER discount cherry delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: return' ORDER BY rowid LIMIT 3;
+----
+["[return] invoice"]
+["[return] branch seat"]
+["voucher label [return]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(package OR invoice) AND banana' ORDER BY rowid;
+----
+[122, "garden"]
+[242, "receipt mountain transfer"]
+[421, "shipping"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(package OR invoice) AND banana';
+----
+[122, -3.0668008509258042]
+[242, -3.3381964720973647]
+[421, -3.0982938224744583]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(package OR invoice) AND banana' ORDER BY rank LIMIT 5;
+----
+[242]
+[421]
+[122]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(package OR invoice) AND banana' ORDER BY rank LIMIT 3;
+----
+[242, -3.3381964720973647]
+[421, -3.0982938224744583]
+[122, -3.0668008509258042]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(package OR invoice) AND banana' ORDER BY rowid LIMIT 4;
+----
+[122, "branch, branch lamp café orange <b>invoice</b> <b>Banana</b> refund."]
+[242, "receipt Door bridge order kitchen BRIDGE window weekend <b>banana</b> weekend <b>Package</b> <b>package</b> Parcel Courier"]
+[421, "orange store Station <b>banana</b> <b>invoice</b> manager orange <b>invoice</b> voucher Lamp manager lamp"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(package OR invoice) AND banana' ORDER BY rowid LIMIT 3;
+----
+["garden"]
+["receipt mountain transfer"]
+["shipping"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'HOLIDAY' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[151, "river holiday bridge"]
+[180, "door"]
+[240, "orange tracking bank"]
+[302, "customer courier"]
+[362, "branch cherry weekend"]
+[570, "branch weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'HOLIDAY';
+----
+[30, -1.6580346433620352]
+[151, -1.6580346433620352]
+[180, -2.1746620088285287]
+[240, -1.8201909556244578]
+[302, -1.8201909556244578]
+[362, -1.5224071538064208]
+[570, -2.0175034287321534]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'HOLIDAY' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping discount store <b>HOLIDAY</b> payment store Parcel station PARCEL parcel"]
+[151, "store, damaged kitchen Label bridge express ticket return Bridge airport lost A-113."]
+[180, "v1.5 2024 cherry delivery branch <b>HOLIDAY</b>"]
+[240, "invoice Receipt <b>Holiday</b> river ocean garden Über CARD Refund Seat"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'HOLIDAY' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["river [holiday] bridge"]
+["door"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'creme' ORDER BY rowid;
+----
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: complaint pr*' ORDER BY rowid;
+----
+[270, "card"]
+[362, "branch cherry weekend"]
+[480, "store branch"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'body: complaint pr*';
+----
+[270, -3.6589547996505685]
+[362, -2.8516740638466844]
+[480, -3.3018235190428413]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'body: complaint pr*' ORDER BY rank LIMIT 5;
+----
+[270]
+[480]
+[362]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'body: complaint pr*' ORDER BY rank LIMIT 3;
+----
+[270, -3.6589547996505685]
+[480, -3.3018235190428413]
+[362, -2.8516740638466844]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'body: complaint pr*' ORDER BY rowid LIMIT 4;
+----
+[270, "<b>price</b> orange Tracking journey forest <b>complaint</b> station R2d2 airport Über Island <b>PRICE</b> damaged FOREST NUMBER"]
+[362, "holiday, door receipt cherry Tracking <b>price</b> Card Order Window A-113 SHIPPING window ticket <b>complaint</b> tracking."]
+[480, "<b>price</b>, journey transfer Ångström <b>Complaint</b> forest invoice bank door card transfer bridge."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'body: complaint pr*' ORDER BY rowid LIMIT 3;
+----
+["card"]
+["branch cherry weekend"]
+["store branch"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid;
+----
+[180, "door"]
+[182, "payment order package"]
+[272, "invoice"]
+[422, "order cherry"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"2024"';
+----
+[180, -2.5830700262254322]
+[182, -2.4862342444182834]
+[272, -1.969418499208052]
+[422, -2.0937710927545776]
+[572, -2.5830700262254322]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid LIMIT 4;
+----
+[180, "v1.5 <b>2024</b> cherry delivery branch HOLIDAY"]
+[182, "River, window orange Discount seat <b>2024</b>."]
+[272, "garden damaged airport complaint manager bank orange card window airport window <b>2024</b> Apple seat seat"]
+[422, "garden mountain airport <b>2024</b> LOST discount express garden Damaged orange warehouse bridge"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid LIMIT 3;
+----
+["door"]
+["payment order package"]
+["invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'delivery' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[31, "delivery"]
+[152, "parcel ticket"]
+[180, "door"]
+[330, "weekend cherry island"]
+[331, "ocean delivery"]
+[511, "voucher label return"]
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'delivery';
+----
+[30, -1.5283546994385548]
+[31, -2.0858150061356864]
+[152, -1.9294262712012473]
+[180, -2.0045750637297406]
+[330, -1.4842778189781678]
+[331, -1.794853070659523]
+[511, -1.5283546994385548]
+[600, -2.0858150061356864]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'delivery' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL <b>delivery</b> package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[31, "kitchen, Number station A-113 banana."]
+[152, "table, garden cherry table ADDRESS window <b>delivery</b>."]
+[180, "v1.5 2024 cherry <b>delivery</b> branch HOLIDAY"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'delivery' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["[delivery]"]
+["parcel ticket"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'complaint damaged' ORDER BY rowid;
+----
+[211, "label complaint"]
+[270, "card"]
+[272, "invoice"]
+[330, "weekend cherry island"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'complaint damaged';
+----
+[211, -3.206338397502349]
+[270, -2.7302637959174723]
+[272, -2.7302637959174723]
+[330, -2.651524540558631]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'complaint damaged' ORDER BY rowid LIMIT 4;
+----
+[211, "apple, payment Discount payment train store <b>damaged</b> station garden."]
+[270, "price orange Tracking journey forest <b>complaint</b> station R2d2 airport Über Island PRICE <b>damaged</b> FOREST NUMBER"]
+[272, "garden <b>damaged</b> airport <b>complaint</b> manager bank orange card window airport window 2024 Apple seat seat"]
+[330, "<b>damaged</b> bank label <b>complaint</b> mountain discount card address Bank R2D2 Payment Customer delivery address"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'complaint damaged' ORDER BY rowid LIMIT 3;
+----
+["label [complaint]"]
+["card"]
+["invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"damaged apple"' ORDER BY rowid;
+----
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'refund OR express' ORDER BY rowid;
+----
+[1, "renamed parcel"]
+[92, "number cherry address"]
+[121, "express complaint"]
+[122, "garden"]
+[151, "river holiday bridge"]
+[240, "orange tracking bank"]
+[300, "airport receipt"]
+[302, "customer courier"]
+[332, "receipt standard garden"]
+[391, "airport transfer"]
+[422, "order cherry"]
+[481, "tracking customer"]
+[541, "island refund courier"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'refund OR express';
+----
+[1, -1.708284415812061]
+[92, -3.4784631420278402]
+[121, -1.3846920492732626]
+[122, -2.4862342444182834]
+[151, -1.302452855033624]
+[240, -2.162028251007575]
+[300, -1.264890855310853]
+[302, -1.4298331559902189]
+[332, -1.2294346588456584]
+[391, -1.4298331559902189]
+[422, -1.3846920492732626]
+[481, -3.0042317728244186]
+[541, -2.5830700262254322]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'refund OR express' ORDER BY rowid LIMIT 4;
+----
+[1, "price, bank ocean tower NAÏVE <b>express</b>."]
+[92, "Parcel naïve discount order mountain <b>refund</b> Branch <b>express</b> payment bank window"]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain number cherry A-113 Warehouse."]
+[122, "branch, branch lamp café orange invoice Banana <b>refund</b>."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'refund OR express' ORDER BY rowid LIMIT 3;
+----
+["renamed parcel"]
+["number cherry address"]
+["[express] complaint"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'delivery AND branch' ORDER BY rowid;
+----
+[180, "door"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'delivery AND branch';
+----
+[180, -3.0215515330470764]
+[511, -2.303731383616011]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'delivery AND branch' ORDER BY rank LIMIT 5;
+----
+[180]
+[511]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'delivery AND branch' ORDER BY rank LIMIT 3;
+----
+[180, -3.0215515330470764]
+[511, -2.303731383616011]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'delivery AND branch' ORDER BY rowid LIMIT 4;
+----
+[180, "v1.5 2024 cherry <b>delivery</b> <b>branch</b> HOLIDAY"]
+[511, "customer Standard invoice <b>branch</b> cherry A-113 A-113 MANAGER discount cherry <b>delivery</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'delivery AND branch' ORDER BY rowid LIMIT 3;
+----
+["door"]
+["voucher label return"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'label NOT damaged' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[212, "bank address"]
+[390, "seat mountain orange"]
+[511, "voucher label return"]
+[541, "island refund courier"]
+[570, "branch weekend"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'label NOT damaged';
+----
+[30, -1.1076585363129874]
+[212, -1.511671863582871]
+[390, -1.0757142939758324]
+[511, -1.1076585363129874]
+[541, -1.4527940940908952]
+[570, -1.8075833512948443]
+[572, -1.4527940940908952]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'label NOT damaged' ORDER BY rowid LIMIT 4;
+----
+[30, "São <b>LABEL</b> delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[212, "Straße, <b>label</b> weekend chair airport."]
+[390, "lamp naïve train ticket manager window River address Invoice <b>label</b> journey parcel Train orange"]
+[511, "customer Standard invoice branch cherry A-113 A-113 MANAGER discount cherry delivery"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'label NOT damaged' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["bank address"]
+["seat mountain orange"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'add*' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[121, "express complaint"]
+[152, "parcel ticket"]
+[212, "bank address"]
+[330, "weekend cherry island"]
+[332, "receipt standard garden"]
+[390, "seat mountain orange"]
+[450, "island discount table"]
+[510, "store"]
+[540, "ocean"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'add*';
+----
+[92, -1.3846920492732626]
+[121, -1.3846920492732626]
+[152, -1.6442431566612754]
+[212, -1.7775165089696645]
+[330, -1.8172417042400169]
+[332, -1.2294346588456584]
+[390, -1.264890855310853]
+[450, -1.708284415812061]
+[510, -1.5295608454667802]
+[540, -1.7775165089696645]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'add*' ORDER BY rowid LIMIT 4;
+----
+[92, "Parcel naïve discount order mountain refund Branch express payment bank window"]
+[121, "WAREHOUSE, <b>address</b> kitchen complaint receipt X9 mountain number cherry A-113 Warehouse."]
+[152, "table, garden cherry table <b>ADDRESS</b> window delivery."]
+[212, "Straße, label weekend chair airport."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'add*' ORDER BY rowid LIMIT 3;
+----
+["number cherry [address]"]
+["express complaint"]
+["parcel ticket"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: card' ORDER BY rowid;
+----
+[270, "card"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: card';
+----
+[270, -3.191195824480453]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: card' ORDER BY rank LIMIT 5;
+----
+[270]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: card' ORDER BY rank LIMIT 3;
+----
+[270, -3.191195824480453]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: card' ORDER BY rowid LIMIT 4;
+----
+[270, "price orange Tracking journey forest complaint station R2d2 airport Über Island PRICE damaged FOREST NUMBER"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: card' ORDER BY rowid LIMIT 3;
+----
+["[card]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(delivery OR package) AND voucher' ORDER BY rowid;
+----
+[150, "branch package invoice"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(delivery OR package) AND voucher';
+----
+[150, -3.0788270958298227]
+[511, -2.830807554472179]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(delivery OR package) AND voucher' ORDER BY rank LIMIT 5;
+----
+[150]
+[511]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(delivery OR package) AND voucher' ORDER BY rank LIMIT 3;
+----
+[150, -3.0788270958298227]
+[511, -2.830807554472179]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(delivery OR package) AND voucher' ORDER BY rowid LIMIT 4;
+----
+[150, "discount apple branch A-113 seat <b>voucher</b> order lost"]
+[511, "customer Standard invoice branch cherry A-113 A-113 MANAGER discount cherry <b>delivery</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(delivery OR package) AND voucher' ORDER BY rowid LIMIT 3;
+----
+["branch [package] invoice"]
+["[voucher] label return"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'DISCOUNT' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[92, "number cherry address"]
+[150, "branch package invoice"]
+[182, "payment order package"]
+[211, "label complaint"]
+[330, "weekend cherry island"]
+[332, "receipt standard garden"]
+[422, "order cherry"]
+[450, "island discount table"]
+[511, "voucher label return"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'DISCOUNT';
+----
+[30, -1.302452855033624]
+[92, -1.3846920492732626]
+[150, -1.4780166546773421]
+[182, -1.6442431566612754]
+[211, -1.5295608454667802]
+[330, -1.264890855310853]
+[332, -1.7803589028295936]
+[422, -1.3846920492732626]
+[450, -1.708284415812061]
+[511, -1.302452855033624]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'DISCOUNT' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping <b>discount</b> store HOLIDAY payment store Parcel station PARCEL parcel"]
+[92, "Parcel naïve <b>discount</b> order mountain refund Branch express payment bank window"]
+[150, "<b>discount</b> apple branch A-113 seat voucher order lost"]
+[182, "River, window orange <b>Discount</b> seat 2024."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'DISCOUNT' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["number cherry address"]
+["branch package invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'strasse' ORDER BY rowid;
+----
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'strasse';
+----
+[600, -4.355169739500956]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'strasse' ORDER BY rank LIMIT 5;
+----
+[600]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'strasse' ORDER BY rank LIMIT 3;
+----
+[600, -4.355169739500956]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'strasse' ORDER BY rowid LIMIT 4;
+----
+[600, "delivery card return R2D2 door <b>STRASSE</b>"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'strasse' ORDER BY rowid LIMIT 3;
+----
+["table"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: invoice ex*' ORDER BY rowid;
+----
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid;
+----
+[180, "door"]
+[182, "payment order package"]
+[272, "invoice"]
+[422, "order cherry"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"2024"';
+----
+[180, -2.5830700262254322]
+[182, -2.4862342444182834]
+[272, -1.969418499208052]
+[422, -2.0937710927545776]
+[572, -2.5830700262254322]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid LIMIT 4;
+----
+[180, "v1.5 <b>2024</b> cherry delivery branch HOLIDAY"]
+[182, "River, window orange Discount seat <b>2024</b>."]
+[272, "garden damaged airport complaint manager bank orange card window airport window <b>2024</b> Apple seat seat"]
+[422, "garden mountain airport <b>2024</b> LOST discount express garden Damaged orange warehouse bridge"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"2024"' ORDER BY rowid LIMIT 3;
+----
+["door"]
+["payment order package"]
+["invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'warehouse' ORDER BY rowid;
+----
+[120, "airport warehouse forest"]
+[121, "express complaint"]
+[332, "receipt standard garden"]
+[422, "order cherry"]
+[542, "table warehouse"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'warehouse';
+----
+[120, -2.0937710927545776]
+[121, -2.9299153878619326]
+[332, -1.8590088319439955]
+[422, -2.0937710927545776]
+[542, -2.5830700262254322]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'warehouse' ORDER BY rowid LIMIT 4;
+----
+[120, "SKU4711 train transfer Manager naïve number standard chair receipt package table"]
+[121, "<b>WAREHOUSE</b>, address kitchen complaint receipt X9 mountain number cherry A-113 <b>Warehouse</b>."]
+[332, "receipt return Straße garden river transfer discount tracking express window address forest <b>warehouse</b> discount Ångström"]
+[422, "garden mountain airport 2024 LOST discount express garden Damaged orange <b>warehouse</b> bridge"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'warehouse' ORDER BY rowid LIMIT 3;
+----
+["airport [warehouse] forest"]
+["express complaint"]
+["receipt standard garden"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'banana shipping' ORDER BY rowid;
+----
+[421, "shipping"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'banana shipping';
+----
+[421, -3.528254009787014]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'banana shipping' ORDER BY rank LIMIT 5;
+----
+[421]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'banana shipping' ORDER BY rank LIMIT 3;
+----
+[421, -3.528254009787014]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'banana shipping' ORDER BY rowid LIMIT 4;
+----
+[421, "orange store Station <b>banana</b> invoice manager orange invoice voucher Lamp manager lamp"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'banana shipping' ORDER BY rowid LIMIT 3;
+----
+["[shipping]"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"payment window"' ORDER BY rowid;
+----
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'lost OR label' ORDER BY rowid;
+----
+[2, "return invoice"]
+[30, "transfer ticket"]
+[150, "branch package invoice"]
+[151, "river holiday bridge"]
+[181, "package"]
+[211, "label complaint"]
+[212, "bank address"]
+[241, "receipt lost price"]
+[300, "airport receipt"]
+[302, "customer courier"]
+[330, "weekend cherry island"]
+[390, "seat mountain orange"]
+[391, "airport transfer"]
+[420, "ocean"]
+[422, "order cherry"]
+[510, "store"]
+[511, "voucher label return"]
+[541, "island refund courier"]
+[570, "branch weekend"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'lost OR label';
+----
+[2, -1.9251927763295227]
+[30, -1.1076585363129874]
+[150, -1.6008104411524804]
+[151, -2.518319318008877]
+[181, -1.2159878913198885]
+[211, -1.3008003481612784]
+[212, -1.511671863582871]
+[241, -2.006511184408976]
+[300, -1.369978126898671]
+[302, -1.2159878913198885]
+[330, -1.0757142939758324]
+[390, -1.0757142939758324]
+[391, -1.5486238520869857]
+[420, -1.8502088732464232]
+[422, -1.499732417251661]
+[510, -1.656636928990333]
+[511, -1.1076585363129874]
+[541, -1.4527940940908952]
+[570, -1.8075833512948443]
+[572, -1.4527940940908952]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'lost OR label' ORDER BY rowid LIMIT 4;
+----
+[2, "<b>lost</b> COURIER weekend invoice mountain"]
+[30, "São <b>LABEL</b> delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[150, "discount apple branch A-113 seat voucher order <b>lost</b>"]
+[151, "store, damaged kitchen <b>Label</b> bridge express ticket return Bridge airport <b>lost</b> A-113."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'lost OR label' ORDER BY rowid LIMIT 3;
+----
+["return invoice"]
+["transfer ticket"]
+["branch package invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'store AND payment' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[211, "label complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'store AND payment';
+----
+[30, -3.515703899069483]
+[211, -4.284617071682936]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'store AND payment' ORDER BY rank LIMIT 5;
+----
+[211]
+[30]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'store AND payment' ORDER BY rank LIMIT 3;
+----
+[211, -4.284617071682936]
+[30, -3.515703899069483]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'store AND payment' ORDER BY rowid LIMIT 4;
+----
+[30, "São LABEL delivery package shipping discount <b>store</b> HOLIDAY <b>payment</b> <b>store</b> Parcel station PARCEL parcel"]
+[211, "apple, <b>payment</b> Discount <b>payment</b> train <b>store</b> damaged station garden."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'store AND payment' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["label complaint"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'label NOT number' ORDER BY rowid;
+----
+[30, "transfer ticket"]
+[151, "river holiday bridge"]
+[211, "label complaint"]
+[212, "bank address"]
+[302, "customer courier"]
+[330, "weekend cherry island"]
+[390, "seat mountain orange"]
+[511, "voucher label return"]
+[541, "island refund courier"]
+[570, "branch weekend"]
+[572, "journey customer"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'label NOT number';
+----
+[30, -1.1076585363129874]
+[151, -1.1076585363129874]
+[211, -1.3008003481612784]
+[212, -1.511671863582871]
+[302, -1.2159878913198885]
+[330, -1.0757142939758324]
+[390, -1.0757142939758324]
+[511, -1.1076585363129874]
+[541, -1.4527940940908952]
+[570, -1.8075833512948443]
+[572, -1.4527940940908952]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'label NOT number' ORDER BY rowid LIMIT 4;
+----
+[30, "São <b>LABEL</b> delivery package shipping discount store HOLIDAY payment store Parcel station PARCEL parcel"]
+[151, "store, damaged kitchen <b>Label</b> bridge express ticket return Bridge airport lost A-113."]
+[211, "apple, payment Discount payment train store damaged station garden."]
+[212, "Straße, <b>label</b> weekend chair airport."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'label NOT number' ORDER BY rowid LIMIT 3;
+----
+["transfer ticket"]
+["river holiday bridge"]
+["[label] complaint"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'num*' ORDER BY rowid;
+----
+[31, "delivery"]
+[91, "manager"]
+[92, "number cherry address"]
+[120, "airport warehouse forest"]
+[121, "express complaint"]
+[181, "package"]
+[270, "card"]
+[271, "tracking station banana"]
+[331, "ocean delivery"]
+[391, "airport transfer"]
+[420, "ocean"]
+[452, "apple customer window"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'num*';
+----
+[31, -1.390186168784635]
+[91, -1.239487106032231]
+[92, -1.0829602567469567]
+[120, -1.0829602567469567]
+[121, -1.0829602567469567]
+[181, -1.118264875232846]
+[270, -1.0186414221330333]
+[271, -1.0186414221330333]
+[331, -1.1962613685737304]
+[391, -1.118264875232846]
+[420, -1.3360401184621555]
+[452, -1.118264875232846]
+[512, -0.9615342808503048]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'num*' ORDER BY rowid LIMIT 4;
+----
+[31, "kitchen, <b>Number</b> station A-113 banana."]
+[91, "journey card table tracking ticket store standard Straße <b>number</b>"]
+[92, "Parcel naïve discount order mountain refund Branch express payment bank window"]
+[120, "SKU4711 train transfer Manager naïve <b>number</b> standard chair receipt package table"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'num*' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["manager"]
+["[number] cherry address"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'title: number' ORDER BY rowid;
+----
+[92, "number cherry address"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'title: number';
+----
+[92, -3.3926936155535863]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'title: number' ORDER BY rank LIMIT 5;
+----
+[92]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'title: number' ORDER BY rank LIMIT 3;
+----
+[92, -3.3926936155535863]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'title: number' ORDER BY rowid LIMIT 4;
+----
+[92, "Parcel naïve discount order mountain refund Branch express payment bank window"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'title: number' ORDER BY rowid LIMIT 3;
+----
+["[number] cherry address"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '(table OR holiday) AND lost' ORDER BY rowid;
+----
+[151, "river holiday bridge"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '(table OR holiday) AND lost';
+----
+[151, -3.068695425057925]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH '(table OR holiday) AND lost' ORDER BY rank LIMIT 5;
+----
+[151]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH '(table OR holiday) AND lost' ORDER BY rank LIMIT 3;
+----
+[151, -3.068695425057925]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '(table OR holiday) AND lost' ORDER BY rowid LIMIT 4;
+----
+[151, "store, damaged kitchen Label bridge express ticket return Bridge airport <b>lost</b> A-113."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '(table OR holiday) AND lost' ORDER BY rowid LIMIT 3;
+----
+["river [holiday] bridge"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'BANANA' ORDER BY rowid;
+----
+[31, "delivery"]
+[122, "garden"]
+[242, "receipt mountain transfer"]
+[271, "tracking station banana"]
+[331, "ocean delivery"]
+[421, "shipping"]
+[452, "apple customer window"]
+[481, "tracking customer"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'BANANA';
+----
+[31, -1.9251927763295227]
+[122, -1.7808470592312018]
+[242, -1.369978126898671]
+[271, -1.4106607816958898]
+[331, -1.656636928990333]
+[421, -1.5486238520869857]
+[452, -1.5486238520869857]
+[481, -1.2952685121785166]
+[512, -1.3315762257256236]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'BANANA' ORDER BY rowid LIMIT 4;
+----
+[31, "kitchen, Number station A-113 <b>banana</b>."]
+[122, "branch, branch lamp café orange invoice <b>Banana</b> refund."]
+[242, "receipt Door bridge order kitchen BRIDGE window weekend <b>banana</b> weekend Package package Parcel Courier"]
+[271, "JOURNEY number chair card ocean window lamp forest BANK PARCEL Branch voucher kitchen"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'BANANA' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["garden"]
+["receipt mountain transfer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'uber' ORDER BY rowid;
+----
+[240, "orange tracking bank"]
+[270, "card"]
+[392, "invoice standard"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'uber';
+----
+[240, -2.6406343043677114]
+[270, -2.405386722510008]
+[392, -2.405386722510008]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 4;
+----
+[240, "invoice Receipt Holiday river ocean garden <b>Über</b> CARD Refund Seat"]
+[270, "price orange Tracking journey forest complaint station R2d2 airport <b>Über</b> Island PRICE damaged FOREST NUMBER"]
+[392, "bank tracking island forest DOOR Store Weekend card CARD courier Window store <b>Über</b> train"]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'uber' ORDER BY rowid LIMIT 3;
+----
+["orange tracking bank"]
+["card"]
+["invoice standard"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'body: order br*' ORDER BY rowid;
+----
+[92, "number cherry address"]
+[150, "branch package invoice"]
+[242, "receipt mountain transfer"]
+[362, "branch cherry weekend"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'body: order br*';
+----
+[92, -2.612304815558949]
+[150, -2.9940332706325252]
+[242, -2.5931347091643526]
+[362, -2.256159920852085]
+
+query ordered
+SELECT rowid FROM notes WHERE notes MATCH 'body: order br*' ORDER BY rank LIMIT 5;
+----
+[150]
+[92]
+[242]
+[362]
+
+query ordered tol=1e-9
+SELECT rowid, rank FROM notes WHERE notes MATCH 'body: order br*' ORDER BY rank LIMIT 3;
+----
+[150, -2.9940332706325252]
+[92, -2.612304815558949]
+[242, -2.5931347091643526]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'body: order br*' ORDER BY rowid LIMIT 4;
+----
+[92, "Parcel naïve discount <b>order</b> mountain refund <b>Branch</b> express payment bank window"]
+[150, "discount apple <b>branch</b> A-113 seat voucher <b>order</b> lost"]
+[242, "receipt Door <b>bridge</b> <b>order</b> kitchen <b>BRIDGE</b> window weekend banana weekend Package package Parcel Courier"]
+[362, "holiday, door receipt cherry Tracking price Card <b>Order</b> Window A-113 SHIPPING window ticket complaint tracking."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'body: order br*' ORDER BY rowid LIMIT 3;
+----
+["number cherry address"]
+["[branch] package invoice"]
+["receipt mountain transfer"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid;
+----
+[31, "delivery"]
+[121, "express complaint"]
+[150, "branch package invoice"]
+[151, "river holiday bridge"]
+[302, "customer courier"]
+[362, "branch cherry weekend"]
+[481, "tracking customer"]
+[510, "store"]
+[511, "voucher label return"]
+[512, "complaint"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH '"A-113"';
+----
+[31, -1.7775165089696645]
+[121, -1.3846920492732626]
+[150, -1.4780166546773421]
+[151, -1.302452855033624]
+[302, -1.4298331559902189]
+[362, -1.1959120106067798]
+[481, -1.1959120106067798]
+[510, -1.5295608454667802]
+[511, -1.8556849985516886]
+[512, -1.2294346588456584]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid LIMIT 4;
+----
+[31, "kitchen, Number station <b>A-113</b> banana."]
+[121, "WAREHOUSE, address kitchen complaint receipt X9 mountain number cherry <b>A-113</b> Warehouse."]
+[150, "discount apple branch <b>A-113</b> seat voucher order lost"]
+[151, "store, damaged kitchen Label bridge express ticket return Bridge airport lost <b>A-113</b>."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH '"A-113"' ORDER BY rowid LIMIT 3;
+----
+["delivery"]
+["express complaint"]
+["branch package invoice"]
+
+query ordered
+SELECT rowid, title FROM notes WHERE notes MATCH 'table' ORDER BY rowid;
+----
+[32, "renamed parcel"]
+[91, "manager"]
+[120, "airport warehouse forest"]
+[152, "parcel ticket"]
+[181, "package"]
+[450, "island discount table"]
+[481, "tracking customer"]
+[512, "complaint"]
+[542, "table warehouse"]
+[600, "table"]
+
+query sorted tol=1e-9
+SELECT rowid, bm25(notes) FROM notes WHERE notes MATCH 'table';
+----
+[32, -1.5848300343496227]
+[91, -1.5848300343496227]
+[120, -1.3846920492732626]
+[152, -2.178246878755441]
+[181, -1.4298331559902189]
+[450, -1.708284415812061]
+[481, -1.1959120106067798]
+[512, -1.2294346588456584]
+[542, -1.708284415812061]
+[600, -1.7775165089696645]
+
+query ordered
+SELECT rowid, highlight(notes, 1, '<b>', '</b>') FROM notes WHERE notes MATCH 'table' ORDER BY rowid LIMIT 4;
+----
+[32, "garden, <b>table</b> bridge tower São voucher résumé ticket."]
+[91, "journey card <b>table</b> tracking ticket store standard Straße number"]
+[120, "SKU4711 train transfer Manager naïve number standard chair receipt package <b>table</b>"]
+[152, "<b>table</b>, garden cherry <b>table</b> ADDRESS window delivery."]
+
+query ordered
+SELECT highlight(notes, 0, '[', ']') FROM notes WHERE notes MATCH 'table' ORDER BY rowid LIMIT 3;
+----
+["renamed parcel"]
+["manager"]
+["airport warehouse forest"]
+
+# Keyword search joined with a normal table
+
+statement ok
+CREATE TABLE meta (id INTEGER PRIMARY KEY, owner TEXT);
+
+statement ok changes=55
+INSERT INTO meta SELECT rowid, CASE WHEN rowid % 3 = 0 THEN 'ann' ELSE 'bob' END FROM notes;
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'branch' GROUP BY meta.owner;
+----
+["ann", 7]
+["bob", 9]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'shipping orange' GROUP BY meta.owner;
+----
+["bob", 1]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH '"tower são"' GROUP BY meta.owner;
+----
+["bob", 1]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'discount OR package' GROUP BY meta.owner;
+----
+["ann", 6]
+["bob", 9]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'express AND price' GROUP BY meta.owner;
+----
+["ann", 1]
+["bob", 1]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'branch NOT shipping' GROUP BY meta.owner;
+----
+["ann", 7]
+["bob", 7]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'sta*' GROUP BY meta.owner;
+----
+["ann", 3]
+["bob", 11]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'title: orange' GROUP BY meta.owner;
+----
+["ann", 2]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH '(kitchen OR damaged) AND warehouse' GROUP BY meta.owner;
+----
+["bob", 2]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'NUMBER' GROUP BY meta.owner;
+----
+["ann", 3]
+["bob", 10]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'zoe' GROUP BY meta.owner;
+----
+["ann", 1]
+
+query sorted
+SELECT meta.owner, count(*) FROM notes JOIN meta ON meta.id = notes.rowid WHERE notes MATCH 'body: shipping da*' GROUP BY meta.owner;
+----
+["bob", 1]
+
+statement error
+SELECT rowid FROM notes WHERE notes MATCH 'parcel AND';
+
+statement error
+SELECT rowid FROM notes WHERE notes MATCH 'OR';
+
+statement error
+SELECT rowid FROM notes WHERE notes MATCH '"unclosed';
+
+statement error
+SELECT rowid FROM notes WHERE notes MATCH '(parcel';
+
+statement error
+SELECT rowid FROM notes WHERE notes MATCH 'parcel NOT';

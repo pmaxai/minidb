@@ -1,0 +1,82 @@
+# Stage 11: the recall target setting
+# Expected answers follow SPEC stage 11. Do not edit.
+
+query ordered
+PRAGMA vector_recall;
+----
+[0.95]
+
+statement ok
+PRAGMA vector_recall = 0.99;
+
+query ordered
+PRAGMA vector_recall;
+----
+[0.99]
+
+statement ok
+PRAGMA vector_recall = 0.5;
+
+query ordered
+PRAGMA vector_recall;
+----
+[0.5]
+
+statement ok
+PRAGMA vector_recall = 1;
+
+query ordered
+PRAGMA vector_recall;
+----
+[1]
+
+statement ok
+PRAGMA vector_recall = 0.9;
+
+statement ok
+PRAGMA vector_recall = 'exact';
+
+query ordered
+PRAGMA vector_recall;
+----
+[1]
+
+statement error
+PRAGMA vector_recall = 0.3;
+
+statement error
+PRAGMA vector_recall = 1.5;
+
+statement error
+PRAGMA vector_recall = -1;
+
+statement error
+PRAGMA vector_recall = 'abc';
+
+statement error
+PRAGMA vector_recall = 0;
+
+statement error
+PRAGMA vector_recall = NULL;
+
+query ordered
+PRAGMA vector_recall;
+----
+[1]
+
+database file
+
+statement ok
+PRAGMA vector_recall = 0.97;
+
+query ordered
+PRAGMA vector_recall;
+----
+[0.97]
+
+reopen
+
+query ordered
+PRAGMA vector_recall;
+----
+[0.95]
