@@ -1,4 +1,5 @@
 #include "eval.h"
+#include "func_json.h"
 #include "fts_match.h"
 #include "catalog.h"
 #include "functions.h"
@@ -478,6 +479,7 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             return true;
         }
         if (!operand(ctx, e->b, &b)) return false;
+        if (e->op == OP_PTR || e->op == OP_PTR2) return json_arrow(ctx, e, a, b, e->op == OP_PTR2, out);
         if (a.type == VT_INT && b.type == VT_INT) { /* integer arithmetic without op_binary's conversions */
             int64_t x = a.u.i, y = b.u.i, r;
             switch (e->op) {

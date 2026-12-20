@@ -574,3 +574,8 @@ bool fn_printf(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out
     sb_free(&sb);
     return true;
 }
+
+bool fn_printf_text(Arena *a, const char *fmt, Value arg, StrBuf *sb) {
+    PfArgs args = {1, 0, &arg, a};
+    return pf_format(sb, fmt, strlen(fmt), &args);
+}

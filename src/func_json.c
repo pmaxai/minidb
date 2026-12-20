@@ -1,0 +1,392 @@
+/* JSON SQL functions (SPEC stage 13): json, json_valid, json_type,
+ * json_extract, json_array, json_object, json_array_length, json_set,
+ * json_insert, json_replace, json_remove, json_quote, the -> and ->>
+ * operators, and the json_group_array / json_group_object steps.
+ *
+ * JSON subtype: SQLite marks a value made by a JSON function so that an
+ * enclosing JSON function inserts it as JSON, not as a string. Here the
+ * text pointers of such results are kept in a per-statement set (texts
+ * are not moved or reused within a statement; a value copied into a row
+ * loses the mark, as in SQLite).
+ *
+ * Ownership: results live in the statement arena. */
+#include "func_json.h"
+
+#include "func_more.h"
+#include "jsonv.h"
+#include "strbuf.h"
+#include "util.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* ---- the JSON subtype marks ---- */
+
+static const char **marks;
+static size_t marks_cap, marks_n;
+
+void json_statement_start(void) {
+    if (marks_n) memset(marks, 0, sizeof *marks * marks_cap);
+    marks_n = 0;
+}
+
+static size_t mark_slot(const char *p) {
+    uintptr_t h = (uintptr_t)p;
+    h ^= h >> 17;
+    h *= 0x9E3779B97F4A7C15ull;
+    return (size_t)(h >> 20) & (marks_cap - 1);
+}
+
+void json_mark(const char *p) {
+    if (!p) return;
+    if ((marks_n + 1) * 2 > marks_cap) {
+        size_t oc = marks_cap;
+        const char **old = marks;
+        marks_cap = oc ? oc * 2 : 256;
+        marks = xcalloc(marks_cap, sizeof *marks);
+        marks_n = 0;
+        for (size_t i = 0; i < oc; i++) {
+            if (old[i]) json_mark(old[i]);
+        }
+        free(old);
+    }
+    size_t i = mark_slot(p);
+    while (marks[i] && marks[i] != p) i = (i + 1) & (marks_cap - 1);
+    if (!marks[i]) {
+        marks[i] = p;
+        marks_n++;
+    }
+}
+
+bool json_is_marked(Value v) {
+    if (v.type != VT_TEXT || !marks_cap) return false;
+    size_t i = mark_slot(v.u.s);
+    while (marks[i]) {
+        if (marks[i] == v.u.s) return true;
+        i = (i + 1) & (marks_cap - 1);
+    }
+    return false;
+}
+
+void json_free_marks(void) {
+    free(marks);
+    marks = NULL;
+    marks_cap = marks_n = 0;
+}
+
+/* ---- helpers ---- */
+
+static bool malformed(EvalCtx *ctx, const Expr *call) {
+    db_error(ctx->err, "syntax_error", call ? call->off : 0, "malformed JSON");
+    db_error_hint(ctx->err, "expected JSON text such as '{\"a\": 1}' or '[1, 2]'");
+    return false;
+}
+
+/* The JSON tree of an argument; NULL with *isnull for SQL NULL, NULL
+ * with an error for anything that is not JSON. */
+static Jv *arg_json(EvalCtx *ctx, const Expr *call, Value v, bool *isnull) {
+    *isnull = v.type == VT_NULL;
+    if (*isnull) return NULL;
+    if (v.type == VT_BLOB) {
+        malformed(ctx, call);
+        return NULL;
+    }
+    Value t = value_to_text(ctx->arena, v);
+    Jv *j = jv_parse(ctx->arena, t.u.s, t.n, NULL);
+    if (!j) malformed(ctx, call);
+    return j;
+}
+
+static bool bad_path(EvalCtx *ctx, const Expr *call, Value t) {
+    db_error(ctx->err, "syntax_error", call ? call->off : 0, "bad JSON path: '%.*s'", (int)t.n, t.u.s);
+    db_error_hint(ctx->err, "a JSON path starts with $, then .key, .\"key\", [index] or [#-n], e.g. '$.a[0]'");
+    return false;
+}
+
+/* The node at path value pv (*found NULL if not there); false on a bad path. */
+static bool find_path(EvalCtx *ctx, const Expr *call, Jv *j, Value pv, Jv **found) {
+    Value t = value_to_text(ctx->arena, pv);
+    JvRc rc = jv_find(j, t.u.s, t.n, found);
+    if (rc == JV_PATHERR) return bad_path(ctx, call, t);
+    if (rc != JV_FOUND) *found = NULL;
+    return true;
+}
+
+/* JSON text of v as a marked text value. */
+static Value json_result(EvalCtx *ctx, const Jv *v) {
+    StrBuf sb;
+    sb_init(&sb);
+    jv_write(&sb, v);
+    Value r = v_text(arena_strndup(ctx->arena, sb.buf ? sb.buf : "", sb.len), (uint32_t)sb.len);
+    sb_free(&sb);
+    json_mark(r.u.s);
+    return r;
+}
+
+/* The SQL value of a node (json_extract): arrays and objects marked. */
+static Value sql_result(EvalCtx *ctx, const Jv *v) {
+    Value r = jv_to_sql(ctx->arena, v);
+    if (v->t == JV_ARRAY || v->t == JV_OBJECT) json_mark(r.u.s);
+    return r;
+}
+
+/* An SQL argument as JSON for json_array etc.; NULL (error set) for a blob. */
+static Jv *value_json(EvalCtx *ctx, const Expr *call, Value v) {
+    Jv *j = jv_from_sql(ctx->arena, v, json_is_marked(v));
+    if (!j) {
+        db_error(ctx->err, "syntax_error", call ? call->off : 0, "JSON cannot hold BLOB values");
+        db_error_hint(ctx->err, "convert the blob first, e.g. hex(x)");
+    }
+    return j;
+}
+
+/* ---- functions ---- */
+
+static bool fn_json(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)argc;
+    bool isnull;
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) {
+        *out = v_null();
+        return true;
+    }
+    if (!j) return false;
+    *out = json_result(ctx, j);
+    return true;
+}
+
+static bool fn_json_valid(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    int64_t flags = 1;
+    if (argc > 1) {
+        flags = value_as_int_arg(argv[1]);
+        if (flags < 1 || flags > 15) {
+            db_error(ctx->err, "syntax_error", call->off, "FLAGS parameter to json_valid() must be between 1 and 15");
+            db_error_hint(ctx->err, "1 = RFC 8259 JSON text, 2 = JSON5 text, 4/8 = JSONB");
+            return false;
+        }
+    }
+    if (argv[0].type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    if (argv[0].type == VT_BLOB) {
+        *out = v_int(0);
+        return true;
+    }
+    Value t = value_to_text(ctx->arena, argv[0]);
+    bool json5 = false;
+    Jv *j = jv_parse(ctx->arena, t.u.s, t.n, &json5);
+    bool ok = j && ((flags & 2) || ((flags & 1) && !json5));
+    *out = v_int(ok);
+    return true;
+}
+
+static bool fn_json_type(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    bool isnull;
+    *out = v_null();
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) return true;
+    if (!j) return false;
+    if (argc > 1) {
+        if (argv[1].type == VT_NULL) return true;
+        if (!find_path(ctx, call, j, argv[1], &j)) return false;
+        if (!j) return true;
+    }
+    const char *n = jv_type_name(j);
+    *out = v_text(n, (uint32_t)strlen(n));
+    return true;
+}
+
+static bool fn_json_extract(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    bool isnull;
+    *out = v_null();
+    if (argc < 2) return true;
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) return true;
+    if (!j) return false;
+    if (argc == 2) {
+        if (argv[1].type == VT_NULL) return true;
+        Jv *v;
+        if (!find_path(ctx, call, j, argv[1], &v)) return false;
+        if (v) *out = sql_result(ctx, v);
+        return true;
+    }
+    Jv *arr = jv_new(ctx->arena, JV_ARRAY);
+    for (int i = 1; i < argc; i++) {
+        if (argv[i].type == VT_NULL) return true;
+        Jv *v;
+        if (!find_path(ctx, call, j, argv[i], &v)) return false;
+        jv_push(ctx->arena, arr, v ? v : jv_new(ctx->arena, JV_NULL));
+    }
+    *out = json_result(ctx, arr);
+    return true;
+}
+
+static bool fn_json_array(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    Jv *arr = jv_new(ctx->arena, JV_ARRAY);
+    for (int i = 0; i < argc; i++) {
+        Jv *e = value_json(ctx, call, argv[i]);
+        if (!e) return false;
+        jv_push(ctx->arena, arr, e);
+    }
+    *out = json_result(ctx, arr);
+    return true;
+}
+
+static bool fn_json_object(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    if (argc % 2) {
+        db_error(ctx->err, "wrong_argument_count", call->off, "json_object() requires an even number of arguments");
+        db_error_hint(ctx->err, "json_object(label, value, label, value, …)");
+        return false;
+    }
+    Jv *o = jv_new(ctx->arena, JV_OBJECT);
+    for (int i = 0; i < argc; i += 2) {
+        if (argv[i].type != VT_TEXT) {
+            db_error(ctx->err, "syntax_error", call->off, "json_object() labels must be TEXT");
+            db_error_hint(ctx->err, "give each label as a text value, e.g. json_object('a', 1)");
+            return false;
+        }
+        Jv *k = jv_from_sql(ctx->arena, argv[i], false);
+        Jv *v = value_json(ctx, call, argv[i + 1]);
+        if (!v) return false;
+        jv_push(ctx->arena, o, k);
+        jv_push(ctx->arena, o, v);
+    }
+    *out = json_result(ctx, o);
+    return true;
+}
+
+static bool fn_json_array_length(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    bool isnull;
+    *out = v_null();
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) return true;
+    if (!j) return false;
+    if (argc > 1) {
+        if (argv[1].type == VT_NULL) return true;
+        if (!find_path(ctx, call, j, argv[1], &j)) return false;
+        if (!j) return true;
+    }
+    *out = v_int(j->t == JV_ARRAY ? j->nk : 0);
+    return true;
+}
+
+static bool edit_fn(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out, JvEdit how) {
+    *out = v_null();
+    if (how != JV_EDIT_REMOVE && argc % 2 == 0) {
+        db_error(ctx->err, "wrong_argument_count", call->off, "%s() needs an odd number of arguments", call->name);
+        db_error_hint(ctx->err, "%s(json, path, value, path, value, …)", call->name);
+        return false;
+    }
+    bool isnull;
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) return true;
+    if (!j) return false;
+    int step = how == JV_EDIT_REMOVE ? 1 : 2;
+    for (int i = 1; i + step - 1 < argc; i += step) {
+        if (argv[i].type == VT_NULL) {
+            if (how == JV_EDIT_REMOVE) return true;
+            continue;
+        }
+        Jv *val = NULL;
+        if (how != JV_EDIT_REMOVE && !(val = value_json(ctx, call, argv[i + 1]))) return false;
+        Value t = value_to_text(ctx->arena, argv[i]);
+        if (jv_edit(ctx->arena, &j, t.u.s, t.n, how, val) == JV_PATHERR) return bad_path(ctx, call, t);
+        if (!j) return true; /* removed '$' */
+    }
+    *out = json_result(ctx, j);
+    return true;
+}
+
+static bool fn_json_set(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    return edit_fn(ctx, call, argc, argv, out, JV_EDIT_SET);
+}
+
+static bool fn_json_insert(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    return edit_fn(ctx, call, argc, argv, out, JV_EDIT_INSERT);
+}
+
+static bool fn_json_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    return edit_fn(ctx, call, argc, argv, out, JV_EDIT_REPLACE);
+}
+
+static bool fn_json_remove(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    return edit_fn(ctx, call, argc, argv, out, JV_EDIT_REMOVE);
+}
+
+static bool fn_json_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)argc;
+    Jv *j = value_json(ctx, call, argv[0]);
+    if (!j) return false;
+    *out = json_result(ctx, j);
+    return true;
+}
+
+bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out) {
+    *out = v_null();
+    bool isnull;
+    Jv *j = arg_json(ctx, e, left, &isnull);
+    if (isnull) return true;
+    if (!j) return false;
+    if (right.type == VT_NULL) return true;
+    Jv *v = NULL;
+    if (right.type == VT_INT) { /* an array index; negative counts from the end */
+        if (j->t == JV_ARRAY) {
+            int64_t ix = right.u.i < 0 ? (int64_t)j->nk + right.u.i : right.u.i;
+            if (ix >= 0 && ix < (int64_t)j->nk) v = j->kids[ix];
+        }
+    } else {
+        Value t = value_to_text(ctx->arena, right);
+        if (t.n && t.u.s[0] == '$') {
+            if (!find_path(ctx, e, j, t, &v)) return false;
+        } else {
+            v = jv_get_key(j, t.u.s, t.n); /* a label */
+        }
+    }
+    if (!v) return true;
+    *out = sql ? jv_to_sql(ctx->arena, v) : json_result(ctx, v);
+    return true;
+}
+
+/* ---- aggregates ---- */
+
+bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, int64_t count) {
+    if (count > 1) sb_putc(sb, ',');
+    if (object) {
+        Value k = value_to_text(ctx->arena, v);
+        sb_putc(sb, '"');
+        if (k.type == VT_TEXT) jv_escape(sb, k.u.s, k.n);
+        sb_puts(sb, "\":");
+        v = val;
+    }
+    Jv *j = value_json(ctx, NULL, v);
+    if (!j) return false;
+    jv_write(sb, j);
+    return true;
+}
+
+Value json_agg_result(EvalCtx *ctx, const char *body, size_t n, bool object) {
+    char *s = arena_alloc_raw(ctx->arena, n + 3);
+    s[0] = object ? '{' : '[';
+    if (n) memcpy(s + 1, body, n);
+    s[n + 1] = object ? '}' : ']';
+    s[n + 2] = 0;
+    json_mark(s);
+    return v_text(s, (uint32_t)(n + 2));
+}
+
+const FuncDef json_functions[] = {
+    {"json", 1, 1, fn_json, false},
+    {"json_valid", 1, 2, fn_json_valid, false},
+    {"json_type", 1, 2, fn_json_type, false},
+    {"json_extract", 1, -1, fn_json_extract, false},
+    {"json_array", 0, -1, fn_json_array, false},
+    {"json_object", 0, -1, fn_json_object, false},
+    {"json_array_length", 1, 2, fn_json_array_length, false},
+    {"json_set", 1, -1, fn_json_set, false},
+    {"json_insert", 1, -1, fn_json_insert, false},
+    {"json_replace", 1, -1, fn_json_replace, false},
+    {"json_remove", 1, -1, fn_json_remove, false},
+    {"json_quote", 1, 1, fn_json_quote, false},
+};
+const size_t n_json_functions = sizeof json_functions / sizeof json_functions[0];

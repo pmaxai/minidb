@@ -1,4 +1,5 @@
 #include "aggregate.h"
+#include "func_json.h"
 #include "catalog.h"
 #include "exec_int.h"
 #include "util.h"
@@ -20,6 +21,8 @@ AggKind aggregate_kind(const Expr *e) {
     if (name_is(e, "min") && e->nargs == 1) return AGG_MIN;
     if (name_is(e, "max") && e->nargs == 1) return AGG_MAX;
     if (name_is(e, "group_concat") || name_is(e, "string_agg")) return AGG_GROUP_CONCAT;
+    if (name_is(e, "json_group_array")) return AGG_JSON_ARRAY;
+    if (name_is(e, "json_group_object")) return AGG_JSON_OBJECT;
     return AGG_NONE;
 }
 
@@ -35,6 +38,9 @@ bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
     } else if (kind == AGG_GROUP_CONCAT) {
         hi = 2;
         takes = "1 or 2 arguments: the value and an optional separator";
+    } else if (kind == AGG_JSON_OBJECT) {
+        lo = hi = 2;
+        takes = "2 arguments: the label and the value";
     }
     bool star_ok = kind == AGG_COUNT_STAR;
     if (e->nargs < lo || e->nargs > hi || (e->star_arg && !star_ok)) {
@@ -87,6 +93,7 @@ static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx,
     e[0] = v;
     e[1] = v_null();
     if (kind == AGG_GROUP_CONCAT && !concat_sep(call, ctx, &e[1])) return false;
+    if (kind == AGG_JSON_OBJECT && !eval_expr(ctx, call->args[1], &e[1])) return false;
     for (int i = 0; i < call->nagg_order; i++) {
         if (!eval_expr(ctx, call->agg_order[i].e, &e[2 + i])) return false;
     }
@@ -161,6 +168,12 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
 }
 
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
+    if (kind == AGG_JSON_ARRAY || kind == AGG_JSON_OBJECT) { /* NULLs count: [1,null] */
+        if (call->nagg_order) return agg_keep(st, kind, call, ctx, v);
+        Value val = v_null();
+        if (kind == AGG_JSON_OBJECT && !eval_expr(ctx, call->args[1], &val)) return false;
+        return agg_add(st, kind, v, val, ctx);
+    }
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
     /* DISTINCT keeps the first row of each value in input order, before
@@ -311,6 +324,31 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
         st->len += t.n;
         break;
     }
+    case AGG_JSON_ARRAY:
+    case AGG_JSON_OBJECT: {
+        if (kind == AGG_JSON_OBJECT && v.type == VT_NULL) { /* (a NULL label adds nothing) */
+            st->count--;
+            break;
+        }
+        StrBuf sb;
+        sb_init(&sb);
+        bool ok = json_agg_append(ctx, &sb, kind == AGG_JSON_OBJECT, v, sep, st->count);
+        size_t need = st->len + sb.len + 1;
+        if (ok && need > (size_t)MAX_TEXT_BYTES + 1) ok = text_too_big(ctx, 0);
+        if (ok && need > st->cap) {
+            size_t nc = st->cap ? st->cap * 2 : 64;
+            while (nc < need) nc *= 2;
+            st->buf = arena_realloc(ctx->arena, st->buf, st->len, nc);
+            st->cap = nc;
+        }
+        if (ok && sb.len) {
+            memcpy(st->buf + st->len, sb.buf, sb.len);
+            st->len += sb.len;
+        }
+        sb_free(&sb);
+        if (!ok) return false;
+        break;
+    }
     default: break;
     }
     return true;
@@ -348,6 +386,8 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
     case AGG_GROUP_CONCAT:
         *out = st->count ? v_text(st->buf ? st->buf : "", (uint32_t)st->len) : v_null();
         return true;
+    case AGG_JSON_ARRAY:
+    case AGG_JSON_OBJECT: *out = json_agg_result(ctx, st->buf ? st->buf : "", st->len, kind == AGG_JSON_OBJECT); return true;
     default: break;
     }
     *out = v_null();

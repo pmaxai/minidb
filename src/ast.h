@@ -40,6 +40,7 @@ typedef enum {
     OP_BITAND, OP_BITOR, OP_SHL, OP_SHR,
     OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_MOD,
     OP_CONCAT,
+    OP_PTR, OP_PTR2,      /* -> and ->> (JSON) */
     /* unary */
     OP_NOT, OP_NEG, OP_POS, OP_BITNOT,
 } OpKind;
@@ -185,6 +186,7 @@ typedef struct FromItem {
     uint32_t off;
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */
+    bool lateral;          /* … whose args read earlier FROM items (bound to them; run per row) */
     Expr **args;
     int nargs;
     JoinKind join;         /* first item: JOIN_INNER */

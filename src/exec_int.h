@@ -211,6 +211,7 @@ typedef struct Source {
     bool *hidden;     /* per column: the right side of USING (not in *,
                          not for unqualified names); NULL = none */
     struct FtsMatchCache *match; /* fts5 source: its `t MATCH q` (bm25/rank) */
+    const FromItem *lateral; /* a table function run again for each row of the levels before it */
 } Source;
 
 typedef struct SourceList {
@@ -292,6 +293,7 @@ typedef struct Scan {
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     bool started, done;
+    bool lateral_failed; /* a lateral table function failed (ctx->err set) */
 } Scan;
 
 void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *ctx);
@@ -431,6 +433,9 @@ bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 /* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */
 Table *table_function(FromItem *it, EvalCtx *ctx);
+/* The columns of a table function's result, without rows (for a lateral
+ * function before its first run); NULL for an unknown function. */
+Table *table_function_shape(const FromItem *it);
 
 /* ---- vindex.c ---- */
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err);

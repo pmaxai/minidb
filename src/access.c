@@ -263,7 +263,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
     for (int k = 0; k < sl->n; k++) {
         LevelPath *p = &paths[k];
         p->kind = LP_SCAN;
-        if (sl->src[k].t->rows.len < 16) continue; /* a scan is as fast */
+        if (sl->src[k].t->rows.len < 16 || sl->src[k].lateral) continue; /* a scan is as fast (or rows change) */
         if (sc->lvl) { /* reordered inner join: every ON is a WHERE term */
             for (int j = 1; j < sl->n; j++) find_terms(sl, k, sc->items[j].on, p);
         } else if (k > 0) {
@@ -414,6 +414,9 @@ void access_plan_order(Scan *sc, const Expr *where) {
     sc->lvl = NULL;
     int n = sl->n;
     if (n < 2 || n > 4) return;
+    for (int j = 0; j < n; j++) {
+        if (sl->src[j].lateral) return; /* it reads the items before it */
+    }
     for (int j = 1; j < n; j++) {
         const FromItem *it = &sc->items[j];
         bool inner = it->join == JOIN_INNER || (it->join == JOIN_CROSS && it->comma) ||

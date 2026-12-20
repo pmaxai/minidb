@@ -1,5 +1,6 @@
 #include "functions.h"
 #include "func_more.h"
+#include "func_json.h"
 #include "distance.h"
 #include "embed.h"
 #include "aggregate.h"
@@ -390,6 +391,8 @@ static bool fn_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
             sb_putc(&sb, digits[c & 15]);
         }
         sb_putc(&sb, '\'');
+    } else if (x.type == VT_REAL && isinf(x.u.r)) {
+        sb_puts(&sb, x.u.r < 0 ? "-9.0e+999" : "9.0e+999");
     } else if (x.type == VT_TEXT) {
         sb_putc(&sb, '\'');
         for (uint32_t i = 0; i < x.n; i++) {
@@ -590,6 +593,10 @@ const FuncDef *find_function(const char *name) {
         const char *fname = date_functions[i].name;
         if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &date_functions[i];
     }
+    for (size_t i = 0; i < n_json_functions; i++) {
+        const char *fname = json_functions[i].name;
+        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &json_functions[i];
+    }
     return NULL;
 }
 
@@ -612,6 +619,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
         for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
         for (size_t i = 0; i < n_date_functions; i++) name_hint_add(&h, date_functions[i].name);
+        for (size_t i = 0; i < n_json_functions; i++) name_hint_add(&h, json_functions[i].name);
         static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"};
         for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
         if (h.best) db_error_hint(err, "did you mean %s()?", h.best);

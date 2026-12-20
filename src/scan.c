@@ -273,6 +273,29 @@ static bool fts_table_call(Db *db, Select *s, int k, EvalCtx *ctx) {
     return true;
 }
 
+/* Do a table function's arguments name columns of the items before it?
+ * Then they are bound to those (it->lateral) and the function runs per
+ * row (scan.c level_start). */
+static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, EvalCtx *ctx) {
+    (void)db;
+    DbError scratch = {0};
+    bool free_args = true;
+    for (int i = 0; i < it->nargs && free_args; i++) {
+        if (!bind_expr(it->args[i], NULL, &scratch)) free_args = false;
+    }
+    if (free_args) return 0;
+    /* the items before it, then the enclosing queries (a correlated
+     * subquery runs again for each outer row) */
+    SourceList before = *sl;
+    before.n = k;
+    BindScope scope = {&before, NULL, 0, ctx->parent, s};
+    for (int i = 0; i < it->nargs; i++) {
+        if (!bind_scoped(it->args[i], &scope, ctx->err)) return -1;
+    }
+    it->lateral = true;
+    return 1;
+}
+
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
@@ -281,6 +304,19 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     for (int k = 0; k < s->nfrom; k++) {
         FromItem *it = &s->from[k];
         if (!fts_table_call(db, s, k, ctx)) return false;
+        if (it->is_func && !it->lateral && lateral_args(db, s, it, sl, k, ctx) < 0) return false;
+        if (k > 0 && it->lateral) {
+            /* json_each(t.col): run again for each row of the items before */
+            Table *t = table_function_shape(it);
+            if (!t) return db_error(ctx->err, "no_such_table", it->off, "no such table-valued function: %s", it->name);
+            vec_push(&db->temps, t);
+            sl->src[k].t = t;
+            sl->src[k].lateral = it;
+            sl->src[k].name = it->alias ? it->alias : t->name;
+            sl->src[k].base = sl->width;
+            sl->width += t->ncols + 1;
+            continue;
+        }
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
         sl->src[k].t = t;
@@ -331,9 +367,34 @@ static void fill(Scan *sc, int k, const Row *r) {
 /* Nested loops over the sources; level k's ON is checked once levels
  * 0..k are filled. A LEFT JOIN level without any match yields one row of
  * NULLs. */
+/* A lateral table function's rows for the current rows of the levels
+ * before it (the wide row): the new result's rows move into the
+ * source's table. */
+static void lateral_run(Scan *sc, int k) {
+    const Source *src = &sc->sl->src[k];
+    EvalCtx *ctx = sc->ctx;
+    const Value *row0 = ctx->row;
+    ctx->row = sc->wide;
+    Table *fresh = table_function((FromItem *)src->lateral, ctx);
+    ctx->row = row0;
+    Table *t = src->t;
+    if (!fresh) {
+        sc->lateral_failed = true;
+        fresh = table_function_shape(src->lateral);
+    }
+    __typeof__(t->rows) keep = t->rows;
+    t->rows = fresh->rows;
+    fresh->rows = keep;
+    table_touch(t);
+    /* the earlier rows stay until the statement ends: grouping and
+     * sorting keep values that point into them */
+    vec_push(&((Db *)ctx->db)->temps, fresh);
+}
+
 static void level_start(Scan *sc, int k) {
     sc->pos[k] = -1;
     sc->matched[k] = false;
+    if (sc->sl->src[k].lateral) lateral_run(sc, k);
     if (sc->paths) access_level_start(sc, k);
 }
 
@@ -413,6 +474,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             if (L == n - 1) return true;
             L++;
             level_start(sc, sc->ord ? sc->ord[L] : L);
+            if (sc->lateral_failed) {
+                *ok = false;
+                return false;
+            }
             continue;
         }
         if (L == 0) return false;

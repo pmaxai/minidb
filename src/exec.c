@@ -5,6 +5,7 @@
 #include "astwalk.h"
 #include "exec_int.h"
 #include "func_more.h"
+#include "func_json.h"
 #include "fts_index.h"
 #include "parser.h"
 #include "reader.h"
@@ -183,6 +184,7 @@ void db_close(Db *db) {
     if (!db) return;
     txn_end(db, false); /* input ended inside a transaction */
     vec_free(&db->savepoints);
+    json_free_marks();
     store_close(db);
     vindex_free_all(db);
     vec_free(&db->temps);
@@ -968,6 +970,7 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
                        Output *out) {
     DbError err = {0};
     datetime_statement_start();
+    json_statement_start();
     bool commit_failed = false;
     Stmt *st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;

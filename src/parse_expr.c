@@ -746,6 +746,7 @@ static const BinOp binops[] = {
     BINOP("+", false, OP_ADD, 7),     BINOP("-", false, OP_SUB, 7),
     BINOP("*", false, OP_MUL, 8),     BINOP("/", false, OP_DIV, 8),
     BINOP("%", false, OP_MOD, 8),     BINOP("||", false, OP_CONCAT, 9),
+    BINOP("->", false, OP_PTR, 9),    BINOP("->>", false, OP_PTR2, 9),
 };
 #undef BINOP
 

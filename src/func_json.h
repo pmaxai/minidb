@@ -1,0 +1,25 @@
+/* JSON SQL functions (func_json.c, over jsonv.h). */
+#ifndef MINIDB_FUNC_JSON_H
+#define MINIDB_FUNC_JSON_H
+
+#include "functions.h"
+#include "strbuf.h"
+
+extern const FuncDef json_functions[];
+extern const size_t n_json_functions;
+
+/* Forget the JSON marks of the last statement (db_execute). */
+void json_statement_start(void);
+void json_free_marks(void);
+/* Marks text (by its address) as made by a JSON function. */
+void json_mark(const char *p);
+/* v was made by a JSON function (SQLite's JSON subtype). */
+bool json_is_marked(Value v);
+/* left -> right (sql = false: JSON text) and left ->> right (SQL value). */
+bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, Value *out);
+/* json_group_array / json_group_object: one element into sb (count = the
+ * elements so far, this one included); the result around the body. */
+bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, int64_t count);
+Value json_agg_result(EvalCtx *ctx, const char *body, size_t n, bool object);
+
+#endif

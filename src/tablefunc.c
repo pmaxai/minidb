@@ -1,5 +1,7 @@
 /* Table-valued functions in FROM: see exec_int.h. */
 #include "exec_int.h"
+#include "jsonv.h"
+#include "func_json.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,7 +72,89 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     return t;
 }
 
+typedef struct EachCtx {
+    Table *t;
+    Arena *a;
+} EachCtx;
+
+static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t parent, const char *fullkey, size_t fklen,
+                     const char *path, size_t plen) {
+    EachCtx *ec = ud;
+    Value vals[8];
+    bool container = v->t == JV_ARRAY || v->t == JV_OBJECT;
+    vals[0] = key;
+    vals[1] = jv_to_sql(ec->a, v);
+    const char *tn = jv_type_name(v);
+    vals[2] = v_text(tn, (uint32_t)strlen(tn));
+    vals[3] = container ? v_null() : vals[1];
+    vals[4] = v_int(id);
+    vals[5] = parent < 0 ? v_null() : v_int(parent);
+    vals[6] = v_text(fullkey, (uint32_t)fklen);
+    vals[7] = v_text(path, (uint32_t)plen);
+    table_insert(ec->t, vals);
+    /* the value of an array or object stays JSON for JSON functions that
+     * read it in this statement (the row is not moved) */
+    if (container) json_mark(ec->t->rows.items[ec->t->rows.len - 1]->vals[1].u.s);
+}
+
+/* json_each(json [, path]) / json_tree(json [, path]): one row per
+ * element (key, value, type, atom, id, parent, fullkey, path). */
+static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
+    DbError *err = ctx->err;
+    const char *fname = tree ? "json_tree" : "json_each";
+    if (s->nargs < 1 || s->nargs > 2) {
+        db_error(err, "wrong_argument_count", s->off, "%s() takes 1 or 2 arguments", fname);
+        db_error_hint(err, "%s(json) or %s(json, path)", fname, fname);
+        return NULL;
+    }
+    Value doc, path = v_text("$", 1);
+    /* (a lateral call's args are bound to the FROM items before it) */
+    if ((!s->lateral && !bind_expr(s->args[0], NULL, err)) || !eval_expr(ctx, s->args[0], &doc)) return NULL;
+    if (s->nargs > 1 &&
+        ((!s->lateral && !bind_expr(s->args[1], NULL, err)) || !eval_expr(ctx, s->args[1], &path))) {
+        return NULL;
+    }
+    Table *t = table_function_shape(s);
+    if (doc.type == VT_NULL || path.type == VT_NULL) return t;
+    Value dt = value_to_text(ctx->arena, doc);
+    Jv *j = dt.type == VT_TEXT ? jv_parse(ctx->arena, dt.u.s, dt.n, NULL) : NULL;
+    if (!j) {
+        table_free(t);
+        db_error(err, "syntax_error", s->args[0]->off, "malformed JSON");
+        db_error_hint(err, "expected JSON text such as '{\"a\": 1}' or '[1, 2]'");
+        return NULL;
+    }
+    Value pt = value_to_text(ctx->arena, path);
+    EachCtx ec = {t, ctx->arena};
+    if (jv_walk(ctx->arena, j, pt.u.s, pt.n, tree, each_row, &ec) == JV_PATHERR) {
+        table_free(t);
+        db_error(err, "syntax_error", s->args[1]->off, "bad JSON path: '%.*s'", (int)pt.n, pt.u.s);
+        db_error_hint(err, "a JSON path starts with $, then .key, .\"key\", [index] or [#-n], e.g. '$.a[0]'");
+        return NULL;
+    }
+    return t;
+}
+
+Table *table_function_shape(const FromItem *s) {
+    bool tree = ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0;
+    if (tree || ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) {
+        Table *t = table_new(tree ? "json_tree" : "json_each");
+        static const char *const cols[] = {"key", "value", "type", "atom", "id", "parent", "fullkey", "path"};
+        for (int i = 0; i < 8; i++) table_add_column(t, cols[i], "");
+        return t;
+    }
+    if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) == 0) {
+        Table *t = table_new("read_vectors");
+        table_add_column(t, "n", "INTEGER");
+        table_add_column(t, "v", "");
+        return t;
+    }
+    return NULL;
+}
+
 Table *table_function(FromItem *s, EvalCtx *ctx) {
+    if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
+    if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
     if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) != 0) {
         db_error(ctx->err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
         return NULL;

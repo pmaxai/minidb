@@ -10,7 +10,7 @@
 #include "hashmap.h"
 
 typedef enum { AGG_NONE = 0, AGG_COUNT, AGG_COUNT_STAR, AGG_SUM, AGG_TOTAL, AGG_AVG,
-               AGG_MIN, AGG_MAX, AGG_GROUP_CONCAT } AggKind;
+               AGG_MIN, AGG_MAX, AGG_GROUP_CONCAT, AGG_JSON_ARRAY, AGG_JSON_OBJECT } AggKind;
 
 typedef struct AggState {
     int64_t count;
