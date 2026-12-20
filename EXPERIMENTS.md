@@ -7,7 +7,7 @@
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
-| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000 | exp/vector_index-ivf |
+| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s | exp/vector_index-ivf |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
@@ -45,13 +45,6 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
-- **IVF build: argmax fused into the tile write-back** (2026-12-20
-  timing of CREATE VECTOR INDEX over 200k x 384, per thread of 2:
-  gather 37 ms (DRAM-bound: 307 MB of Row vectors; prefetching did not
-  help), bf16 conversion 5, AMX products 68, argmax over the 894 scores
-  14, exact distance 11; Lloyd rounds 72 ms in all): keep a per-row
-  running max per 16-column block instead of writing the 64 x 894 score
-  matrix and reading it again (~10-15% of the build).
 - **First embed(): f32 forward while the tiles pack** (2026-12-20: after
   the tokenizer thread the first embed is tokenizer || pack ~10 ms + AMX
   forward 1 ms; packing is memory-bound (42 MB f32 read, 21 MB bf16
@@ -730,4 +723,19 @@ MB of rows 15 ms.
   unchanged).
 - Not kept: prefetching rows in the IVF assignment gather (CREATE VECTOR
   INDEX 200k x 384 medians 0.251 vs 0.251 s).
+
+## vector_index: ivf build time (2026-12-20)
+Timing of CREATE VECTOR INDEX over 200k x 384 (2 threads): sample 8 ms,
+5 Lloyd rounds 72 ms, assignment 140 ms (per thread: gather of the Row
+vectors 37 ms, DRAM-bound; bf16 conversion 5; AMX products 68; argmax
+over the 894 scores per row 14; exact distance to the centroid 11),
+sorting the lists 14 ms.
+- Kept: amx_argmax (amx.c) folds each 16 x 16 block of sums into a
+  per-row running best (lane-wise max and block number; first column on
+  ties, as the scan) instead of writing the 64 x nlist score matrix and
+  scanning it; Lloyd's centroid sums with AVX2 (the scalar loop was not
+  vectorized at -O2). Assignment 140 -> 120 ms, Lloyd 57 -> 48 ms; whole
+  build medians of 6 alternated 0.272 -> 0.220 s; labels identical
+  (unittests/test_amx.c; probe_vec_index 0 differ).
+- Not kept: prefetching rows in the gather (0.251 vs 0.251 s).
 
