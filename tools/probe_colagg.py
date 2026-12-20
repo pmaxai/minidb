@@ -3,7 +3,7 @@
 answers, with and without the filter_scan column copies: random
 aggregate queries over a 6000-row table with indexes, NULLs, integers,
 reals and a few texts and blobs in the numeric columns, texts with long
-shared prefixes and NUL bytes (also as GROUP BY keys), run by minidb (default and
+shared prefixes and NUL bytes (also as GROUP BY keys; one or two keys), run by minidb (default and
 MINIDB_FILTER_SCAN=rows) and sqlite3. GROUP BY queries run twice (the
 copies are built when a query wants them the second time); those with a
 bare column are compared with the rows path only. Exit 1 if any answer
@@ -84,7 +84,7 @@ for _ in range(a.queries):
         tail = rng.choice(["", "", " HAVING count(*) > 10", " LIMIT 1", " ORDER BY 1"])
         qs.append(f"SELECT {sel} FROM t{w}{tail};")
         continue
-    key = rng.choice(KEYS)
+    key = rng.choice(KEYS + ["g, h % 3", "h / 4, id % 5", "g % 7, g % 5", "h, g", "s, g", "h % 70000, g / 3"])
     sel = [key] + rng.sample(GAGGS, rng.randint(0, 3))
     if rng.random() < 0.2:
         sel.append(rng.choice(["id", "u", "b"]))

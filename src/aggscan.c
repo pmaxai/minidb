@@ -164,11 +164,12 @@ static inline __attribute__((always_inline)) void prefetch_copies(const ColView 
 /* The checks both copy paths share: one table scanned in scan_next's
  * order without a WHERE left to test (or one the copies decide: *ixp
  * lists its rows), simple aggregates (cols: their
- * argument columns) whose copies are cheap to read (view), the copy of
- * column kcol too (≥ 0: into kview), and the rows
+ * argument columns) whose copies are cheap to read (view), the copies of
+ * the nk key columns kcols too (into kviews), and the rows
  * as lo … hi (positions, or indexes into *ixp). */
 static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
-                       ColView *view, int kcol, ColView *kview, const uint32_t **ixp, size_t *lo, size_t *hi) {
+                       ColView *view, const int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
+                       size_t *hi) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
     if (sc->reverse || sc->started || sc->done) return false;
@@ -207,16 +208,16 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     /* the whole table: every row would be read anyway, so the copies are
      * brought up to date at once, in one pass */
     if (!*ixp && *lo == 0 && *hi == t->rows.len) {
-        int want[AGG_COPIES_MAX + 1], slot[AGG_COPIES_MAX + 1], nw = 0;
-        ColView got[AGG_COPIES_MAX + 1];
+        int want[AGG_COPIES_MAX + 2], slot[AGG_COPIES_MAX + 2], nw = 0;
+        ColView got[AGG_COPIES_MAX + 2];
         for (int i = 0; i < nagg; i++) {
             if (cols[i] >= 0) slot[nw] = i, want[nw++] = cols[i];
         }
-        if (kcol >= 0) slot[nw] = -1, want[nw++] = kcol;
+        for (int k = 0; k < nk; k++) slot[nw] = -1 - k, want[nw++] = kcols[k];
         if (!colcache_views(t, want, nw, got)) return false;
         for (int k = 0; k < nw; k++) {
             if (slot[k] >= 0) view[slot[k]] = got[k];
-            else *kview = got[k];
+            else kviews[-1 - slot[k]] = got[k];
         }
         return true;
     }
@@ -226,7 +227,9 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     for (int i = 0; i < nagg; i++) {
         if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], &view[i])) all = false;
     }
-    if (kcol >= 0 && !colcache_view_cheap(t, kcol, kview)) all = false;
+    for (int k = 0; k < nk; k++) {
+        if (!colcache_view_cheap(t, kcols[k], &kviews[k])) all = false;
+    }
     return all;
 }
 
@@ -238,7 +241,8 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     ColView view[AGG_COPIES_MAX];
     size_t lo, hi;
     const uint32_t *ix;
-    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, -1, NULL, &ix, &lo, &hi)) return false;
+    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, NULL, 0, NULL, &ix, &lo, &hi))
+        return false;
     Table *t = sc->sl->src[0].t;
     EvalCtx *ctx = sc->ctx;
     size_t n = t->rows.len, rp = 0;
@@ -426,7 +430,7 @@ static bool text_groups(const Table *t, int kcol, const ColView *kv, const uint3
                 gcap = gcap ? 2 * gcap : 64;
                 *g = xrealloc(*g, sizeof **g * gcap);
             }
-            (*g)[*ng] = (GroupOut){v, arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p};
+            (*g)[*ng] = (GroupOut){v, arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p, v_null()};
             hs[j] = h;
             gs[j] = (uint32_t)++*ng;
             used++;
@@ -438,20 +442,90 @@ static bool text_groups(const Table *t, int kcol, const ColView *kv, const uint3
     return fits;
 }
 
+/* x % c, x / c (c > 0) or x, as key_form describes the key. */
+static inline int64_t key_of(int64_t x, int op, int64_t c, double rc) {
+    return op == OP_MOD ? mod_by_recip(x, c, rc) : op == OP_DIV ? x / c : x;
+}
+
+/* Pass 1 for two integer keys (kv[0..1], forms op/c): the group of each
+ * row x into gid[x − lo], new groups appended to *g; open addressing on
+ * the pair. *hi stops at a position past the table's end. False when a
+ * key value is not an integer (the general loop decides then). */
+static bool pair_groups(const Table *t, const ColView *kv, const int *op, const int64_t *c, const uint32_t *ix,
+                        size_t lo, size_t *hi, Arena *a, int nagg, uint32_t *gid, GroupOut **g, size_t *ng) {
+    size_t n = t->rows.len, cap = 64, used = 0, gcap = 0;
+    int64_t *k1 = xmalloc(sizeof(int64_t) * cap), *k2 = xmalloc(sizeof(int64_t) * cap);
+    uint32_t *gs = xcalloc(cap, sizeof(uint32_t)); /* group + 1, 0 = empty */
+    double rc0 = 1.0 / (double)c[0], rc1 = 1.0 / (double)c[1];
+    bool fits = true;
+    for (size_t x = lo; x < *hi; x++) {
+        size_t p = ix ? ix[x] : x;
+        if (p >= n) {
+            *hi = x;
+            break;
+        }
+        if (kv[0].kind[p] != 1 || kv[1].kind[p] != 1) {
+            fits = false;
+            break;
+        }
+        int64_t a0 = key_of(kv[0].iv[p], op[0], c[0], rc0), a1 = key_of(kv[1].iv[p], op[1], c[1], rc1);
+        if (used * 2 >= cap) {
+            size_t ncap = cap * 2;
+            int64_t *n1 = xmalloc(sizeof(int64_t) * ncap), *n2 = xmalloc(sizeof(int64_t) * ncap);
+            uint32_t *nn = xcalloc(ncap, sizeof(uint32_t));
+            for (size_t i = 0; i < cap; i++) {
+                if (!gs[i]) continue;
+                uint64_t h = ((uint64_t)k1[i] * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)k2[i] * 0xC2B2AE3D27D4EB4Full);
+                size_t j = (size_t)(h >> 32) & (ncap - 1);
+                while (nn[j]) j = (j + 1) & (ncap - 1);
+                n1[j] = k1[i], n2[j] = k2[i], nn[j] = gs[i];
+            }
+            free(k1);
+            free(k2);
+            free(gs);
+            k1 = n1, k2 = n2, gs = nn, cap = ncap;
+        }
+        uint64_t h = ((uint64_t)a0 * 0x9E3779B97F4A7C15ull) ^ ((uint64_t)a1 * 0xC2B2AE3D27D4EB4Full);
+        size_t j = (size_t)(h >> 32) & (cap - 1);
+        while (gs[j] && !(k1[j] == a0 && k2[j] == a1)) j = (j + 1) & (cap - 1);
+        if (!gs[j]) {
+            if (*ng == gcap) {
+                gcap = gcap ? 2 * gcap : 64;
+                *g = xrealloc(*g, sizeof **g * gcap);
+            }
+            (*g)[*ng] = (GroupOut){v_int(a0), arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p, v_int(a1)};
+            k1[j] = a0, k2[j] = a1;
+            gs[j] = (uint32_t)++*ng;
+            used++;
+        }
+        gid[x - lo] = gs[j] - 1;
+    }
+    free(k1);
+    free(k2);
+    free(gs);
+    return fits;
+}
+
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut **out, size_t *nout, bool *ok) {
     *ok = true;
     *out = NULL;
     *nout = 0;
-    int cols[AGG_COPIES_MAX], kcol, op;
-    int64_t c;
-    ColView view[AGG_COPIES_MAX], kv;
+    int cols[AGG_COPIES_MAX], kcols[2], ops[2];
+    int64_t cs[2];
+    ColView view[AGG_COPIES_MAX], kvs[2];
     size_t lo, hi;
-    if (s->ngroup != 1 || !key_form(s->group[0], sc->sl->src[0].t, &kcol, &op, &c)) return false;
+    if (s->ngroup < 1 || s->ngroup > 2) return false;
+    for (int k = 0; k < s->ngroup; k++) {
+        if (!key_form(s->group[k], sc->sl->src[0].t, &kcols[k], &ops[k], &cs[k])) return false;
+    }
     const uint32_t *ix;
-    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcol, &kv, &ix, &lo, &hi)) return false;
+    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, s->ngroup, kvs, &ix, &lo, &hi)) return false;
     Table *t = sc->sl->src[0].t;
     size_t n = t->rows.len;
+    int kcol = kcols[0], op = ops[0];
+    int64_t c = cs[0];
+    ColView kv = kvs[0];
     /* pass 1, the group of every row: key → group + 1 in a direct table
      * for col % c (keys within ±(c − 1)), else by open addressing (load
      * ≤ 1/2) */
@@ -466,8 +540,10 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     double rc = 1.0 / (double)c;
     bool fits = true;
     size_t p0 = ix ? (lo < hi ? ix[lo] : n) : lo;
-    bool textkey = op == 0 && p0 < n && kv.kind[p0] == 4;
+    bool textkey = s->ngroup == 1 && op == 0 && p0 < n && kv.kind[p0] == 4, pair = s->ngroup == 2;
     if (textkey) fits = text_groups(t, kcol, &kv, ix, lo, &hi, a, nagg, gid, &g, &ng);
+    if (pair) fits = pair_groups(t, kvs, ops, cs, ix, lo, &hi, a, nagg, gid, &g, &ng);
+    textkey = textkey || pair; /* (the one-integer-key loop below is skipped) */
     for (size_t x = lo; !textkey && x < hi; x++) {
         size_t p = ix ? ix[x] : x;
         if (ix && x + 16 < hi) __builtin_prefetch(&kv.iv[ix[x + 16]]);
@@ -509,7 +585,7 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
                 gcap = gcap ? 2 * gcap : 64;
                 g = xrealloc(g, sizeof *g * gcap);
             }
-            g[ng] = (GroupOut){v_int(key), arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p};
+            g[ng] = (GroupOut){v_int(key), arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p, v_null()};
             *slot = (uint32_t)++ng;
         }
         gid[x - lo] = *slot - 1;

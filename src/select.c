@@ -1268,13 +1268,14 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         }
         GroupOut *go;
         size_t ngo;
-        if (s->ngroup == 1 && ok && !sc.done && group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
+        if (s->ngroup >= 1 && ok && !sc.done && group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
             const Table *t = sl->src[0].t;
             for (size_t g = 0; g < ngo; g++) {
                 const Row *r = t->rows.items[go[g].rowpos];
                 Group ng = {.row = r->vals, .rowid = r->rowid, .states = go[g].states};
-                ng.key = arena_alloc_raw(a, sizeof(Value));
+                ng.key = arena_alloc_raw(a, sizeof(Value) * 2);
                 ng.key[0] = go[g].key;
+                ng.key[1] = go[g].key2;
                 vec_push(&groups, ng);
             }
             free(go);

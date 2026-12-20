@@ -317,8 +317,8 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
  * or where aggregate bare_agg last took a new value). */
 bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                      AggState *states, size_t *rowpos, bool *any, bool *ok);
-/* GROUP BY one integer key read from a column copy (col, col % c or
- * col / c, c > 0), the aggregates as agg_scan_copies: false when that
+/* GROUP BY one or two integer keys read from column copies (col, col % c
+ * or col / c, c > 0) or one text column, the aggregates as agg_scan_copies: false when that
  * does not apply (nothing read); else the scan is done, *ok is false on
  * an error, and *out (heap, the caller frees it) lists the *nout groups
  * in order of their first row: key, states (arena a) and the row the
@@ -327,6 +327,7 @@ typedef struct GroupOut {
     Value key;
     AggState *states;
     size_t rowpos;
+    Value key2; /* the second GROUP BY term's value (GROUP BY a, b) */
 } GroupOut;
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut **out, size_t *nout, bool *ok);
