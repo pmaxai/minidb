@@ -22,7 +22,7 @@ typedef struct ColCache {
     struct ColCache *next;
     int col;
     size_t n, cap;     /* rows covered (t->rows.len when last matched), allocated */
-    uint8_t *kind;     /* 0 NULL, 1 integer, 2 real, 3 other */
+    uint8_t *kind;     /* 0 NULL, 1 integer, 2 real, 3 other, 4 text */
     int64_t *iv;       /* the integer, or the real's bits */
     Row **rows;        /* the row each position held when read (a reference) */
     uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never) */
@@ -86,6 +86,9 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
     } else if (v.type == VT_REAL) {
         c->kind[i] = 2;
         memcpy(&c->iv[i], &v.u.r, sizeof(double));
+    } else if (v.type == VT_TEXT) {
+        c->kind[i] = 4;
+        c->iv[i] = (int64_t)text_prefix(v.u.s, v.n);
     } else {
         c->kind[i] = 3;
         c->iv[i] = 0;
@@ -198,7 +201,7 @@ static bool op_holds(OpKind op, int c) {
 static int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu) {
     uint8_t k = c->kind[i];
     if (k == 0) return nu ? -1 : 0;
-    if (k == 3) return -1;
+    if (k >= 3) return -1;
     Value v;
     if (k == 1) {
         v = v_int(c->iv[i]);

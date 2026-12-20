@@ -14,6 +14,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "ast.h"
 #include "catalog.h"
@@ -50,7 +51,22 @@ int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *
 
 /* The kinds and numbers of column col (NULL if it cannot be cached):
  * kind[i] 0 NULL, 1 integer (iv[i]), 2 real (rv[i] = the double's bits
- * in iv[i]), 3 anything else. */
+ * in iv[i]), 3 anything else, 4 text (iv[i] = its text_prefix). */
+/* A text's first 8 bytes as a big-endian number, zero-padded: two texts
+ * whose prefixes differ compare as their prefixes (memcmp order); equal
+ * prefixes decide nothing. */
+static inline uint64_t text_prefix(const char *s, uint32_t n) {
+    uint64_t x = 0;
+    if (n) memcpy(&x, s, n < 8 ? n : 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return __builtin_bswap64(x);
+#else
+    uint64_t y = 0;
+    for (int i = 0; i < 8; i++) y = (y << 8) | ((const uint8_t *)&x)[i];
+    return y;
+#endif
+}
+
 typedef struct ColView {
     const uint8_t *kind;
     const int64_t *iv;

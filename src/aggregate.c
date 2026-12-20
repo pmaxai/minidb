@@ -95,7 +95,6 @@ static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx,
 }
 
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v);
-static void kbn_step(AggState *st, double r);
 
 /* The common steps without step_value's checks (same results as
  * step_value → agg_add / sum_step); false: not handled, nothing done. */
@@ -117,7 +116,7 @@ static inline bool fast_step(AggState *st, AggKind kind, const Expr *call, Value
         if (v.type == VT_REAL && st->approx) {
             st->count++;
             st->overflow = false;
-            kbn_step(st, v.u.r);
+            agg_kbn_step(st, v.u.r);
             return true;
         }
         return false;
@@ -203,21 +202,16 @@ bool agg_check_where(const Expr *where, DbError *err) {
     return db_error(err, "misuse_of_aggregate", a->off, "misuse of aggregate function %s()", a->name);
 }
 
-/* SQLite's kahanBabuskaNeumaierStep / …StepInt64 / …Init (func.c). */
-static void kbn_step(AggState *st, double r) {
-    double s = st->rsum, t = s + r;
-    if (fabs(s) > fabs(r)) st->rerr += (s - t) + r;
-    else st->rerr += (r - t) + s;
-    st->rsum = t;
-}
+/* SQLite's kahanBabuskaNeumaierStepInt64 / …Init (func.c); the step
+ * itself is agg_kbn_step (aggregate.h). */
 
 static void kbn_step_int(AggState *st, int64_t i) {
     if (i <= -4503599627370496LL || i >= 4503599627370496LL) {
         int64_t sm = i % 16384;
-        kbn_step(st, (double)(i - sm));
-        kbn_step(st, (double)sm);
+        agg_kbn_step(st, (double)(i - sm));
+        agg_kbn_step(st, (double)sm);
     } else {
-        kbn_step(st, (double)i);
+        agg_kbn_step(st, (double)i);
     }
 }
 
@@ -240,7 +234,7 @@ static void sum_step(AggState *st, bool is_int, Value n) {
         if (!is_int) {
             kbn_init(st, st->isum);
             st->approx = true;
-            kbn_step(st, r);
+            agg_kbn_step(st, r);
         } else {
             int64_t x;
             if (!__builtin_add_overflow(st->isum, n.u.i, &x)) {
@@ -256,7 +250,7 @@ static void sum_step(AggState *st, bool is_int, Value n) {
         kbn_step_int(st, n.u.i);
     } else {
         st->overflow = false;
-        kbn_step(st, r);
+        agg_kbn_step(st, r);
     }
 }
 

@@ -52,70 +52,162 @@ static inline bool int_step(AggState *st, AggKind kind, int64_t x) {
     }
 }
 
-bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
-                     AggState *states, size_t *rowpos, bool *any, bool *ok) {
-    *ok = true;
-    *any = false;
+/* value_compare of two texts (byte order, then length). */
+static inline int text_cmp(const char *a, uint32_t an, const char *b, uint32_t bn) {
+    uint32_t n = an < bn ? an : bn;
+    if (n > 16) {
+        int c = memcmp(a, b, n);
+        if (c) return c < 0 ? -1 : 1;
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            if (a[i] != b[i]) return (unsigned char)a[i] < (unsigned char)b[i] ? -1 : 1;
+        }
+    }
+    return (an > bn) - (an < bn);
+}
+
+/* The prefix of the text a min/max state holds, kept per group while
+ * that text stays its best. */
+typedef struct TextBest {
+    const char *s;
+    uint32_t n;
+    uint64_t pre;
+} TextBest;
+
+/* Aggregate kind's step for row p, its argument (column col) read from
+ * the copy w where it is a number or text. False on an error (in
+ * ctx->err). */
+static inline __attribute__((always_inline)) bool step_one(AggState *st, AggKind kind, Expr *call, const ColView *w,
+                                                           const Table *t, int col, size_t p, EvalCtx *ctx,
+                                                           TextBest *tb) {
+    uint8_t k = w->kind[p];
+    if (k == 1 && int_step(st, kind, w->iv[p])) return true;
+    if (k == 2 && (kind == AGG_SUM || kind == AGG_TOTAL || kind == AGG_AVG) && st->approx) {
+        /* fast_step's real input to an approximate sum (arg_col took no
+         * DISTINCT or ORDER BY) */
+        double d;
+        memcpy(&d, &w->iv[p], sizeof d);
+        st->count++;
+        st->overflow = false;
+        agg_kbn_step(st, d);
+        return true;
+    }
+    if (k == 4) { /* text */
+        if (kind == AGG_COUNT) {
+            st->count++;
+            return true;
+        }
+        if ((kind == AGG_MIN || kind == AGG_MAX) && st->count && st->best.type == VT_TEXT) {
+            /* fast_step's min/max: most rows are decided by the prefixes */
+            uint64_t a = (uint64_t)w->iv[p], b;
+            if (tb && tb->s == st->best.u.s && tb->n == st->best.n) {
+                b = tb->pre;
+            } else {
+                b = text_prefix(st->best.u.s, st->best.n);
+                if (tb) *tb = (TextBest){st->best.u.s, st->best.n, b};
+            }
+            const Value *rv = NULL;
+            int c;
+            if (a != b) {
+                c = a < b ? -1 : 1;
+            } else {
+                rv = &t->rows.items[p]->vals[col];
+                c = text_cmp(rv->u.s, rv->n, st->best.u.s, st->best.n);
+            }
+            st->count++;
+            st->hit = kind == AGG_MIN ? c < 0 : c > 0;
+            if (st->hit) st->best = rv ? *rv : t->rows.items[p]->vals[col];
+            return true;
+        }
+    }
+    if (k == 0 && kind != AGG_MIN && kind != AGG_MAX) return true; /* NULL: skipped */
+    Value v;
+    switch (k) {
+    case 0: v = v_null(); break;
+    case 1: v = v_int(w->iv[p]); break;
+    case 2: {
+        double d;
+        memcpy(&d, &w->iv[p], sizeof d);
+        v = v_real(d);
+        break;
+    }
+    default: v = t->rows.items[p]->vals[col]; break;
+    }
+    return agg_step_value(st, kind, call, ctx, v);
+}
+
+/* One row's step of every aggregate (count(*): cols[i] = -1). */
+static inline __attribute__((always_inline)) bool step_row(AggState *states, const AggKind *kinds, Expr *const *calls, const int *cols,
+                            const ColView *view, int nagg, const Table *t, size_t p, EvalCtx *ctx) {
+    for (int i = 0; i < nagg; i++) {
+        if (cols[i] < 0) states[i].count++;
+        else if (!step_one(&states[i], kinds[i], calls[i], &view[i], t, cols[i], p, ctx, NULL)) return false;
+    }
+    return true;
+}
+
+/* Listed rows are spread over the copies: their entries some rows ahead. */
+static inline __attribute__((always_inline)) void prefetch_copies(const ColView *view, const int *cols, int nagg, size_t p) {
+    for (int i = 0; i < nagg; i++) {
+        if (cols[i] < 0) continue;
+        __builtin_prefetch(&view[i].kind[p]);
+        __builtin_prefetch(&view[i].iv[p]);
+    }
+}
+
+/* The checks both copy paths share: one table scanned in scan_next's
+ * order without a WHERE left to test, simple aggregates (cols: their
+ * argument columns) whose copies are cheap to read (view), the copy of
+ * column kcol too (≥ 0: into kview), and the rows
+ * as lo … hi (positions, or indexes into sc->ix). */
+static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
+                       ColView *view, int kcol, ColView *kview, size_t *lo, size_t *hi) {
     const SourceList *sl = sc->sl;
-    if (sl->n != 1 || s->ngroup || nagg < 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
+    if (sl->n != 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
     if ((s->where && !sc->exact) || sc->reverse || sc->cc_n || sc->started || sc->done) return false;
     Table *t = sl->src[0].t;
     const Db *db = sc->ctx->db;
     if (t->fts || (db && (db->plan || db->dry))) return false;
-    int cols[AGG_COPIES_MAX];
     for (int i = 0; i < nagg; i++) {
         cols[i] = arg_col(calls[i], kinds[i], t);
         if (cols[i] == -2) return false;
     }
     /* the rows scan_next would yield, in its order */
-    const uint32_t *ix = sc->ix;
-    size_t lo = 0, hi = t->rows.len;
-    if (ix) hi = sc->ix_n;
-    else if (sc->narrowed) lo = sc->next, hi = sc->end < t->rows.len ? sc->end : t->rows.len;
-    if (hi < lo + AGG_COPIES_MIN_ROWS) return false;
-    ColView view[AGG_COPIES_MAX];
+    *lo = 0, *hi = t->rows.len;
+    if (sc->ix) *hi = sc->ix_n;
+    else if (sc->narrowed) *lo = sc->next, *hi = sc->end < t->rows.len ? sc->end : t->rows.len;
+    if (*hi < *lo + AGG_COPIES_MIN_ROWS) return false;
+    /* every copy asked for (a refusal counts as wanting it: the next such
+     * query builds them all) */
+    bool all = true;
     for (int i = 0; i < nagg; i++) {
-        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], &view[i])) return false;
+        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], &view[i])) all = false;
     }
+    if (kcol >= 0 && !colcache_view_cheap(t, kcol, kview)) all = false;
+    return all;
+}
+
+bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
+                     AggState *states, size_t *rowpos, bool *any, bool *ok) {
+    *ok = true;
+    *any = false;
+    int cols[AGG_COPIES_MAX];
+    ColView view[AGG_COPIES_MAX];
+    size_t lo, hi;
+    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, -1, NULL, &lo, &hi)) return false;
+    Table *t = sc->sl->src[0].t;
+    const uint32_t *ix = sc->ix;
     EvalCtx *ctx = sc->ctx;
     size_t n = t->rows.len, rp = 0;
     bool first = true;
     for (size_t x = lo; x < hi; x++) {
         size_t p = ix ? ix[x] : x;
         if (p >= n) break; /* (scan_next ends there too) */
-        if (ix && x + 16 < hi && ix[x + 16] < n) { /* listed rows are spread over the copies */
-            for (int i = 0; i < nagg; i++) {
-                if (cols[i] < 0) continue;
-                __builtin_prefetch(&view[i].kind[ix[x + 16]]);
-                __builtin_prefetch(&view[i].iv[ix[x + 16]]);
-            }
-        }
-        for (int i = 0; i < nagg; i++) {
-            if (cols[i] < 0) {
-                states[i].count++;
-                continue;
-            }
-            const ColView *w = &view[i];
-            uint8_t k = w->kind[p];
-            if (k == 1 && int_step(&states[i], kinds[i], w->iv[p])) continue;
-            if (k == 0 && kinds[i] != AGG_MIN && kinds[i] != AGG_MAX) continue; /* NULL: skipped */
-            Value v;
-            switch (k) {
-            case 0: v = v_null(); break;
-            case 1: v = v_int(w->iv[p]); break;
-            case 2: {
-                double d;
-                memcpy(&d, &w->iv[p], sizeof d);
-                v = v_real(d);
-                break;
-            }
-            default: v = t->rows.items[p]->vals[cols[i]]; break;
-            }
-            if (!agg_step_value(&states[i], kinds[i], calls[i], ctx, v)) {
-                *ok = false;
-                sc->done = true;
-                return true;
-            }
+        if (ix && x + 16 < hi && ix[x + 16] < n) prefetch_copies(view, cols, nagg, ix[x + 16]);
+        if (!step_row(states, kinds, calls, cols, view, nagg, t, p, ctx)) {
+            *ok = false;
+            sc->done = true;
+            return true;
         }
         /* the row bare columns read: as select_grouped */
         if (first || (bare_agg >= 0 && states[bare_agg].hit)) rp = p;
@@ -124,5 +216,189 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     sc->done = true;
     *any = !first;
     *rowpos = rp;
+    return true;
+}
+
+/* GROUP BY's key from the copy of column col: the value (op 0), or
+ * value % c / value / c (op OP_MOD / OP_DIV) with an integer c > 0 (no
+ * NULL, no overflow: the same integers eval_expr gives). */
+static bool key_form(const Expr *e, const Table *t, int *col, int *op, int64_t *c) {
+    const Expr *x = e;
+    *op = 0;
+    *c = 1;
+    if (e->kind == EX_BINARY && (e->op == OP_MOD || e->op == OP_DIV)) {
+        const Expr *b = e->b;
+        if (b->kind != EX_LITERAL || b->lit.type != VT_INT || b->lit.u.i <= 0) return false;
+        *op = e->op;
+        *c = b->lit.u.i;
+        x = e->a;
+    }
+    if (x->kind != EX_COLUMN || x->depth != 0 || x->col < 0 || x->col >= t->ncols) return false;
+    *col = x->col;
+    return true;
+}
+
+enum { DIRECT_MAX = 1 << 16 };
+
+/* v % c (C's sign rule, as eval_expr) for c > 0, rc = 1.0 / c: a
+ * multiply by the reciprocal and one correction instead of a 64-bit
+ * divide, where |v| < 2^52 makes the quotient's estimate off by at most
+ * one. */
+static inline int64_t mod_const(int64_t v, int64_t c, double rc) {
+    if (v >= (1LL << 52) || v <= -(1LL << 52) || c >= (1LL << 52)) return v % c;
+    int64_t r = v - (int64_t)((double)v * rc) * c;
+    if (v >= 0) {
+        if (r < 0) r += c;
+        else if (r >= c) r -= c;
+    } else {
+        if (r > 0) r -= c;
+        else if (r <= -c) r += c;
+    }
+    return r;
+}
+
+/* Aggregate i (kind, argument column col with copy w) over the rows lo …
+ * hi, row x in group gid[x − lo]; track: it is bare_agg (its new values
+ * move the group's row); tb: per group (min/max of text). False on an
+ * error. */
+static inline __attribute__((always_inline)) bool agg_pass(AggKind kind, int i, bool track, Expr *call,
+                                                           const ColView *w, int col, const Table *t,
+                                                           const uint32_t *ix, size_t lo, size_t hi,
+                                                           const uint32_t *gid, AggState **gst, GroupOut *g,
+                                                           TextBest *tb, EvalCtx *ctx) {
+    for (size_t x = lo; x < hi; x++) {
+        size_t p = ix ? ix[x] : x;
+        if (ix && x + 16 < hi) {
+            __builtin_prefetch(&w->kind[ix[x + 16]]);
+            __builtin_prefetch(&w->iv[ix[x + 16]]);
+        }
+        uint32_t gi = gid[x - lo];
+        AggState *st = &gst[gi][i];
+        if (!step_one(st, kind, call, w, t, col, p, ctx, tb ? &tb[gi] : NULL)) return false;
+        if (track && st->hit) g[gi].rowpos = p;
+    }
+    return true;
+}
+
+/* agg_pass with the kind and whether rows are listed as constants: one
+ * specialised loop each. */
+static bool agg_pass_any(AggKind kind, int i, bool track, Expr *call, const ColView *w, int col, const Table *t,
+                         const uint32_t *ix, size_t lo, size_t hi, const uint32_t *gid, AggState **gst, GroupOut *g,
+                         TextBest *tb, EvalCtx *ctx) {
+#define PASS(K) (ix ? agg_pass(K, i, track, call, w, col, t, ix, lo, hi, gid, gst, g, tb, ctx) \
+                    : agg_pass(K, i, track, call, w, col, t, NULL, lo, hi, gid, gst, g, tb, ctx))
+    switch (kind) {
+    case AGG_COUNT: return PASS(AGG_COUNT);
+    case AGG_SUM: return PASS(AGG_SUM);
+    case AGG_TOTAL: return PASS(AGG_TOTAL);
+    case AGG_AVG: return PASS(AGG_AVG);
+    case AGG_MIN: return PASS(AGG_MIN);
+    default: return PASS(AGG_MAX);
+    }
+#undef PASS
+}
+
+bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
+                       Arena *a, GroupOut **out, size_t *nout, bool *ok) {
+    *ok = true;
+    *out = NULL;
+    *nout = 0;
+    int cols[AGG_COPIES_MAX], kcol, op;
+    int64_t c;
+    ColView view[AGG_COPIES_MAX], kv;
+    size_t lo, hi;
+    if (s->ngroup != 1 || !key_form(s->group[0], sc->sl->src[0].t, &kcol, &op, &c)) return false;
+    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcol, &kv, &lo, &hi)) return false;
+    Table *t = sc->sl->src[0].t;
+    const uint32_t *ix = sc->ix;
+    size_t n = t->rows.len;
+    /* pass 1, the group of every row: key → group + 1 in a direct table
+     * for col % c (keys within ±(c − 1)), else by open addressing (load
+     * ≤ 1/2) */
+    bool direct = op == OP_MOD && c <= DIRECT_MAX;
+    uint32_t *dmap = direct ? xcalloc((size_t)(2 * c - 1), sizeof(uint32_t)) : NULL;
+    size_t icap = 0, iused = 0;
+    int64_t *ikeys = NULL;
+    uint32_t *igrp = NULL;
+    GroupOut *g = NULL;
+    size_t ng = 0, gcap = 0;
+    uint32_t *gid = xmalloc(sizeof(uint32_t) * (hi - lo + 1));
+    double rc = 1.0 / (double)c;
+    bool fits = true;
+    for (size_t x = lo; x < hi; x++) {
+        size_t p = ix ? ix[x] : x;
+        if (ix && x + 16 < hi) __builtin_prefetch(&kv.iv[ix[x + 16]]);
+        if (p >= n) { /* (scan_next ends there too) */
+            hi = x;
+            break;
+        }
+        if (kv.kind[p] != 1) { /* NULLs, reals and text group as eval_expr and distinct_key decide */
+            fits = false;
+            break;
+        }
+        int64_t v = kv.iv[p], key = op == OP_MOD ? mod_const(v, c, rc) : op == OP_DIV ? v / c : v;
+        uint32_t *slot;
+        if (direct) {
+            slot = &dmap[key + (c - 1)];
+        } else {
+            if (iused * 2 >= icap) {
+                size_t ncap = icap ? icap * 2 : 64;
+                int64_t *nk = xmalloc(sizeof(int64_t) * ncap);
+                uint32_t *nn = xcalloc(ncap, sizeof(uint32_t));
+                for (size_t i = 0; i < icap; i++) {
+                    if (!igrp[i]) continue;
+                    size_t j = (size_t)(((uint64_t)ikeys[i] * 0x9E3779B97F4A7C15ull) >> 32) & (ncap - 1);
+                    while (nn[j]) j = (j + 1) & (ncap - 1);
+                    nk[j] = ikeys[i];
+                    nn[j] = igrp[i];
+                }
+                free(ikeys);
+                free(igrp);
+                ikeys = nk, igrp = nn, icap = ncap;
+            }
+            size_t j = (size_t)(((uint64_t)key * 0x9E3779B97F4A7C15ull) >> 32) & (icap - 1);
+            while (igrp[j] && ikeys[j] != key) j = (j + 1) & (icap - 1);
+            if (!igrp[j]) ikeys[j] = key, iused++;
+            slot = &igrp[j];
+        }
+        if (!*slot) {
+            if (ng == gcap) {
+                gcap = gcap ? 2 * gcap : 64;
+                g = xrealloc(g, sizeof *g * gcap);
+            }
+            g[ng] = (GroupOut){v_int(key), arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p};
+            *slot = (uint32_t)++ng;
+        }
+        gid[x - lo] = *slot - 1;
+    }
+    free(dmap);
+    free(ikeys);
+    free(igrp);
+    if (!fits) { /* the general loop: nothing was read (the groups' states are arena memory) */
+        free(gid);
+        free(g);
+        return false;
+    }
+    /* then each aggregate over all rows (a small loop per kind); the bare
+     * columns' row: the group's first, or where bare_agg last took a new
+     * value (as select_grouped) */
+    AggState **gst = xmalloc(sizeof(AggState *) * (ng + 1));
+    for (size_t j = 0; j < ng; j++) gst[j] = g[j].states;
+    EvalCtx *ctx = sc->ctx;
+    for (int i = 0; i < nagg && *ok; i++) {
+        if (cols[i] < 0) {
+            for (size_t x = lo; x < hi; x++) gst[gid[x - lo]][i].count++;
+            continue;
+        }
+        TextBest *tb = kinds[i] == AGG_MIN || kinds[i] == AGG_MAX ? xcalloc(ng + 1, sizeof(TextBest)) : NULL;
+        if (!agg_pass_any(kinds[i], i, i == bare_agg, calls[i], &view[i], cols[i], t, ix, lo, hi, gid, gst, g, tb, ctx))
+            *ok = false;
+        free(tb);
+    }
+    free(gst);
+    free(gid);
+    sc->done = true;
+    *out = g;
+    *nout = ng;
     return true;
 }

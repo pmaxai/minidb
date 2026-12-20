@@ -33,6 +33,15 @@ typedef struct AggState {
     size_t nord, ord_cap;
 } AggState;
 
+/* SQLite's kahanBabuskaNeumaierStep (func.c): sum/total/avg's step for
+ * a real input once the sum is approximate. */
+static inline void agg_kbn_step(AggState *st, double r) {
+    double s = st->rsum, t = s + r;
+    if (__builtin_fabs(s) > __builtin_fabs(r)) st->rerr += (s - t) + r;
+    else st->rerr += (r - t) + s;
+    st->rsum = t;
+}
+
 /* Aggregate kind of a call, or AGG_NONE for scalar functions. */
 AggKind aggregate_kind(const Expr *call);
 /* Argument counts as SQLite (count 0–1 or *, group_concat 1–2,

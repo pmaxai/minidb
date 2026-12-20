@@ -40,7 +40,7 @@
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) ; 2026-12-20 4-bit pass 16 rows at a time (transposed sums, AVX-512 bounds): vec_parts exact 35.7 -> 30.3 / 23.0 -> 21.9 ms | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
-| aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY over an exact index or rowid slice (or a whole table) read the filter_scan column copies by row position (aggscan.c; integer steps inline; a copy synced only when fresh or wanted twice without a change) | default | full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
+| aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c, over an exact index or rowid slice (or a whole table) read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
 
 Status is one of: default, kept, dropped, in progress.
 
@@ -1096,3 +1096,32 @@ survivor counts for cosine and l2, also in the checking build).
 Decision: kept. The pass is now ~26 cycles per 192-byte row per thread,
 close to what L3 delivers per core: fewer bytes per row (residual or
 2-bit codes) are the next step.
+
+## aggregate: GROUP BY from column copies (2026-12-20, kept)
+Idea: `GROUP BY col | col % c | col / c` (c > 0 an integer literal)
+over one table without a WHERE left to test, with plain aggregates
+(count/sum/total/avg/min/max of a column, count(*)), read from the
+column copies instead of the rows (aggscan.c group_scan_copies): pass 1
+computes every row's group (a direct table for col % c ≤ 65536, else
+open addressing; x % c by a multiply with 1/c and one correction when
+|x| < 2^52, unittested against % on 24M values), then one specialised
+loop per aggregate (kind and listed/unlisted rows as constants). Text
+columns now get copies too: kind 4 with the first 8 bytes big-endian in
+iv, so min/max of text compare prefixes and read the row only on a tie
+(the best's prefix kept per group). The copies of all columns a query
+wants are asked for together, so the second such query builds them all.
+Results (2 cores Xeon @ 2.30GHz; tools/sql_parts.py, 1M rows, medians of
+5, both orders): group_by 229.7 -> 88.6 ms and 179.2 -> 75.8 ms (5
+queries `grp % m, count(*), sum(val), min(name)`); callgrind per row
+~420 -> ~130 instructions; the rest within noise. Steps: row-wise first
+(161 -> 110 ms per 5 queries, scratch timing), text prefixes and
+column-wise passes (-> 77), reciprocal modulo (-> 65).
+Lesson: an inline prefetch helper that GCC did not inline into
+agg_scan_copies left that loop without prefetches (range_agg 33 -> 63
+ms, invisible in callgrind); always_inline restored it.
+Decision: kept (default with filter_scan columns; MINIDB_FILTER_SCAN=rows
+is the general path). tools/probe_colagg.py now also runs GROUP BY
+queries twice each (default vs rows path identical; vs sqlite3 only
+known scan-order differences: group_concat order under SQLite's covering
+index scans, ties of ORDER BY count DESC when SQLite groups by a sorter
+after a rowid range).

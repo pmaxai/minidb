@@ -1195,6 +1195,19 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             ng.key = arena_alloc_raw(a, sizeof(Value));
             vec_push(&groups, ng);
         }
+        GroupOut *go;
+        size_t ngo;
+        if (s->ngroup == 1 && ok && !sc.done && group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
+            const Table *t = sl->src[0].t;
+            for (size_t g = 0; g < ngo; g++) {
+                const Row *r = t->rows.items[go[g].rowpos];
+                Group ng = {.row = r->vals, .rowid = r->rowid, .states = go[g].states};
+                ng.key = arena_alloc_raw(a, sizeof(Value));
+                ng.key[0] = go[g].key;
+                vec_push(&groups, ng);
+            }
+            free(go);
+        }
     }
     while (ok && scan_next(&sc, &ok)) {
         bool keep = true;
