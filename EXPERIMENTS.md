@@ -45,6 +45,11 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **Rejected (2026-12-20): packed model tiles cached in a file next to the
+  database** (PATH-embed-minilm.cache, mmap'd at start: first embed()
+  ~15 -> ~6 ms by estimate). The tests' `size grow-at-most` sums every
+  file starting with the database name: a 21 MB cache created by the
+  first embed() after a `size mark` would fail stage 10 size checks.
 - **bert_amx with int8 Q/K/O only** (2026-12-20): the cosine threshold of
   the tests is 0.99 (avg 0.995) and the bf16 path is at 0.99997; the
   exp/embed-amx_int8 numbers put Q/K/O in int8 at >= 0.9999 each (V
