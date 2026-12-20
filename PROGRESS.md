@@ -1,8 +1,8 @@
 # Progress
-Updated: 2026-12-19 23:35 UTC
+Updated: 2026-12-20 00:05 UTC
 
 ## Session
-Focus: explore (areas vector_scan, text_index, embed, storage_commit) | since: 2026-12-19 16:35 UTC | next: build from 2026-12-20 00:35 UTC
+Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
 Experiment in progress: none
 Last run: finished
 
@@ -24,10 +24,9 @@ group_by 0.25 s | single_inserts 1.32 s | open_query 0.002 s |
 open_embed 0.019 s.
 
 ## Current task
-Exploration (until 00:35 UTC), search speed. Late evening: sq8 kernel
-(stored code sums, whole-row prefetch), query embedding on both cores
-(spinning helpers, small products split), robustness limits. Then the
-build session: hidden-test risks (stages 8-10).
+Build session: hidden-test risks of stages 6-10 (robustness: done today
+- limits, damaged files, disk full, unopenable paths; next: SPEC lists
+for stages 8-10 against sqlite3 probes, then the Next list).
 
 ## Done (latest 10, newest first)
 - Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
