@@ -1064,3 +1064,14 @@ int8 bounds of the rows that reach it) kept 1839 of 2000 rows after the
 keeps nearly everything. Reading 3 + 6 lines for 92% of the rows cannot
 beat 6 lines for all; timings were within noise. Not kept. (The byte
 copy of the filter column, kept the same hour, made filter1 -26%.)
+
+## vector_index: ivf exact distances deferred and nearest-bound first (2026-12-20, not kept)
+Without a WHERE, members went into a list of (int8 lower bound, entry)
+while a heap of the k smallest int8 upper bounds pruned members and
+lists; at the end, exact distances in ascending lower-bound order until
+the next bound passes the k-th exact distance. Exact f32 reads per query
+93 -> 52 (the int8 bounds are about as wide as the gap between the 10th
+and ~50th nearest, so tighter codes would be needed to go lower), but
+every member now gets a bound (before: only once the top was full) and
+the list is sorted: in-process index 100 queries, 15 rounds, both orders
+19.65 -> 19.58 and 20.98 -> 24.66 ms. Not kept.
