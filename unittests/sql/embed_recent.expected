@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "vec_distance_l2(f.v, embed(q.body))", "vec_distance_l2(f.p, embed(q.body, 'potion'))"], "rows": [[1, 0.0, 0.0], [2, 0.0, 0.0], [3, 0.0, 0.0]]}
+{"ok": true, "columns": ["vec_distance_l2(embed('x y z'), embed('x y z'))", "vec_distance_l2(embed('x y z', 'potion'), embed('x y z', 'potion'))"], "rows": [[0.0, 0.0]]}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT vec_dims(embed('text number ' || i, 'potion')))"], "rows": [[1200, 1]]}
+{"ok": true, "columns": ["count(*)", "sum(vec_dims(embed('row ' || (i % 3), 'potion')))"], "rows": [[600, 153600]]}
+{"ok": true, "columns": ["id", "vec_distance_l2(f.v, embed(q.body))", "vec_distance_l2(f.p, embed(q.body, 'potion'))"], "rows": [[1, 0.0, 0.0], [2, 0.0, 0.0], [3, 0.0, 0.0]]}
+{"ok": true, "columns": ["vec_distance_cosine(embed('the cat sat on the mat'), embed('the cat sat on the hat')) > 0"], "rows": [[1]]}

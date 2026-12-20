@@ -45,6 +45,18 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **AMX kernel efficiency (2026-12-20 microbenchmarks, /tmp-style probes,
+  2 cores @ 2.3 GHz)**: TDPBF16PS with all operands in L1 runs at ~14
+  cycles (585 MACs/cycle); mm_tiles reaches 200-270 MACs/cycle on the
+  minilm shapes (T = 130). Without the f32 write-back: 230-350 (the
+  write-back is 10% of 384x384 and ~30% of 384x1536 with f32 outputs).
+  Blocks of 12 k-steps with stores: 16 cycles/TDP from L1, 20-29 when
+  the operands come from L2 (kb 24/48). X in tile order (contiguous 1 KB
+  tiles), columns-outer order and chunks of 2/4/8 row blocks: within
+  +-10% of each other (noisy). A real gain needs a brgemm-style kernel
+  (K-blocking that keeps one operand in L1 for kb = 48, write-back
+  overlapped with the next block's products, bf16 outputs for Q/K/V in
+  the layouts attention packs): an exploration item for embed.
 - **Rejected (2026-12-20): packed model tiles cached in a file next to the
   database** (PATH-embed-minilm.cache, mmap'd at start: first embed()
   ~15 -> ~6 ms by estimate). The tests' `size grow-at-most` sums every
@@ -179,11 +191,8 @@ Status is one of: default, kept, dropped, in progress.
   tools/probe_join_order.py worse (12/13/17 -> 18/14/20 order differences
   of 240); SQLite's extra-column order or its choice to scan small inner
   tables differs. Not committed.
-- embed: a cache of recent embed(text, model, purpose) results (LRU,
-  bounded bytes): a pure function, so repeated query texts (an agent's
-  hybrid query embeds its text once per CTE; retries) cost nothing.
-  Measure on hybrid (each query text is embedded before in the bench's
-  check step, so report it honestly) and on a no-repeat workload.
+- embed: a cache of recent embed(text, model, purpose) results: BUILT
+  2026-12-20 (see "embed: recent results" below).
 - embed: AMX bf16 tiles (this Xeon has amx_bf16/amx_int8; Linux needs
   arch_prctl(ARCH_REQ_XCOMP_PERM)) or AVX512-BF16/VNNI int8 weights: SPEC
   allows cosine ≥ 0.99 per vector (0.995 average), so bf16/int8 products are
@@ -786,3 +795,57 @@ wise functions only need ~1e-4.
 Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
 unchanged (worst 0.99997).
 
+
+## sql_text: the INSERT load path (2026-12-20)
+Callgrind on 200k rows (`INSERT INTO big VALUES (1, 1, 1131.28..., 'n31'),
+...`, 1000 rows per statement), instructions before -> after each step,
+load_rows (1M rows) medians of 3 alternated with the previous commit:
+- Rows of plain literals (number, -number, 'text', X'..', NULL, TRUE,
+  FALSE followed by `,`/`)`) parsed straight to values, no 472-byte
+  zeroed Expr nodes (speculative, parser restored otherwise): 1.681G ->
+  1.487G; load_rows 0.950 -> 0.797 s.
+- parse_double: decimal -> double exact with 128-bit integers when the
+  significand has <= 19 digits and |exp10| <= 19 (product, or quotient
+  with sticky bit, rounded once by the u64 -> double conversion); strtod
+  only for the rest. glibc strtod cost ~1000 instructions per call.
+  unittests/test_numparse bit-compares 2.4M strings (random, halfway,
+  edges) with strtod. Also used for vector text: 1.487G -> 1.329G;
+  load_rows 0.835 -> 0.702 s; vec_index_insert 0.059 -> 0.052 s.
+- enc_value with one reserve per value, decimal integer literals <= 18
+  digits without overflow checks, TK_FLOAT tokens straight to
+  parse_double, the literal row buffer reused: 1.329G -> 1.125G; load_rows
+  0.872 -> 0.702 s.
+- Lexer with a 256-byte class table, positions in locals, and an inline
+  path for `( ) , ;` after at most one space: 1.125G -> 1.053G; load_rows
+  0.716 -> 0.606 s. A differential harness (old vs new lexer on 300k
+  mutated windows of the test files, 5.9M tokens) found no difference.
+  A noinline slow path was no better (1.056G).
+- Not kept (2026-12-20): integers printed two digits per division
+  (index_lookup 20.5k -> 20.0k instructions per query, -2.5%: below the
+  5% bar; with _FORTIFY_SOURCE a memcpy of a variable tail became a
+  __memcpy_chk call that ate the gain until replaced by byte stores).
+- Left: lexer 16% (per-call overhead ~25 instructions), reader 5%, malloc
+  per row in row_new and make_cell (2 per row, ~10%).
+
+## embed: recent results (2026-12-20)
+Idea: embed() is a pure function of (model, prompted text), so a text
+seen recently is copied instead of computed. Per model two generations
+of at most 512 texts (hash maps text -> vector): a hit in the old one
+moves to the new one; a full new one replaces the old one (approximate
+LRU at O(1)). Texts over 8 KB are not kept; INSERT batches still use
+the per-statement prefetch (their vectors are not added).
+Why now: the fuzzer's 30 s timeout on a mutated stage-7 test,
+`SELECT vec_dims(embed(s)), vec_distance_cosine(embed(s), embed((SELECT s
+FROM w WHERE i = 300))) FROM w` over 400 rows (texts of 1-400 words):
+the uncorrelated subquery's text was embedded on every row and embed(s)
+twice per row. Fast build 13.3 -> 3.7 s, checking build 34 -> 10.9 s.
+Bench (3 alternations, medians): hybrid 0.309 -> 0.270 s. Honestly: the
+bench embeds every hybrid query text in an untimed step just before the
+timed queries, so the timed embed() is a hit; without the repeat the
+gain is 0. embed_query and embed_docs_potion unchanged (0.001 s; 0.037
+-> 0.031 s, noise). unittests/sql/embed_recent.sql: hits, evictions and
+recomputation give identical vectors.
+Also seen: with another process busy on one of the 2 cores, a single
+minilm embed() goes from ~1 ms to ~8 ms (the split products wait for a
+descheduled helper). Idea: fall back to one thread when the helper is
+late (or measure the load).

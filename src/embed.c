@@ -33,7 +33,47 @@ struct LoadedModel {
     size_t cut_chars;    /* static: text cut to this many characters first */
     Bert *bert;          /* transformer */
     HashMap pre;         /* embed_prefetch: text → malloc'd vector */
+    HashMap recent[2];   /* recent results, text → malloc'd vector: [0] new, [1] old */
 };
+
+/* Recent results (embed() is a pure function of model and text): an
+ * agent's query text is often embedded again (a retry, the same text in
+ * two CTEs, a check before the real query). Two generations of at most
+ * RECENT_GEN texts each approximate LRU at O(1): a hit in the old one
+ * moves to the new one; when the new one is full the old one is freed.
+ * Texts over RECENT_KEY_MAX bytes are not kept (memory bound). */
+enum { RECENT_GEN = 512, RECENT_KEY_MAX = 8192 };
+
+static void recent_free_gen(HashMap *h) {
+    const HmEntry *e;
+    for (size_t it = 0; hm_next(h, &it, &e);) free(e->value);
+    hm_free(h);
+    memset(h, 0, sizeof *h);
+}
+
+static const float *recent_get(LoadedModel *m, const char *text, size_t n) {
+    void *v;
+    if (n > RECENT_KEY_MAX) return NULL;
+    if (m->recent[0].slots && hm_get(&m->recent[0], text, n, &v)) return v;
+    if (!m->recent[1].slots || !hm_remove(&m->recent[1], text, n, &v)) return NULL;
+    if (!m->recent[0].slots) hm_init(&m->recent[0], false);
+    hm_put(&m->recent[0], text, n, v);
+    return v;
+}
+
+static void recent_put(LoadedModel *m, const char *text, size_t n, const float *vec) {
+    if (n > RECENT_KEY_MAX) return;
+    if (!m->recent[0].slots) hm_init(&m->recent[0], false);
+    if (m->recent[0].len >= RECENT_GEN) {
+        recent_free_gen(&m->recent[1]);
+        m->recent[1] = m->recent[0];
+        hm_init(&m->recent[0], false);
+    }
+    size_t bytes = sizeof(float) * (size_t)m->info->dims;
+    float *copy = xmalloc(bytes);
+    memcpy(copy, vec, bytes);
+    free(hm_put(&m->recent[0], text, n, copy));
+}
 
 static const JNode *read_json_in(Arena *a, const char *dir, const char *sub, const char *name) {
     char path[PATH_MAX];
@@ -314,8 +354,14 @@ bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError 
         memcpy(out, pre, sizeof(float) * (size_t)m->info->dims);
         return true;
     }
+    const float *seen = recent_get(m, text, n);
+    if (seen) {
+        memcpy(out, seen, sizeof(float) * (size_t)m->info->dims);
+        return true;
+    }
     if (m->bert) embed_transformer(m, text, n, out);
     else embed_static(m, text, n, out);
+    recent_put(m, text, n, out);
     return true;
 }
 
@@ -452,6 +498,8 @@ void embed_shutdown(void) {
         LoadedModel *m = loaded[i];
         if (!m) continue;
         if (m->pre.slots) prefetch_clear(m);
+        recent_free_gen(&m->recent[0]);
+        recent_free_gen(&m->recent[1]);
         model_free(m);
     }
     free(loaded);
