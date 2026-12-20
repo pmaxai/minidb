@@ -45,6 +45,19 @@ bool vcache_query(const VCache *vc, const float *q, uint32_t dims, VcQuery *out)
 void vcache_query_free(VcQuery *vq);
 /* lb ≤ distance(row pos, q) ≤ ub (the same bounds as vcache_bounds). */
 void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub);
+/* Row pos's int8 codes (pointing into the cache: copy them) and its
+ * numbers, for copies kept in another order (ivf's per-list copies). A
+ * row's codes depend only on its vector. */
+typedef struct VcRow {
+    const int8_t *codes;
+    float inv, err;
+    int32_t csum;
+    double norm2;
+} VcRow;
+void vcache_row(const VCache *vc, uint32_t pos, VcRow *out);
+/* vcache_bound for a row given by a copy of its codes and numbers (the
+ * same bounds). */
+void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, float *lb, float *ub);
 /* Row pos's codes (for prefetching). */
 const void *vcache_codes(const VCache *vc, uint32_t pos);
 /* Prefetches everything vcache_bound reads for row pos (all lines of its

@@ -26,11 +26,26 @@ typedef struct IvfEntry {
 /* Members sorted by their distance to the centroid: a query at distance
  * D from the centroid can only be within K of members with r in
  * [D − K, D + K] (triangle inequality), found by binary search. */
+/* A member's numbers for its int8 bound (vcache_row, without the codes). */
+typedef struct CopyRow {
+    float inv, err;
+    int32_t csum;
+    double norm2;
+} CopyRow;
+
 typedef struct IvfList {
     uint32_t *ent;   /* entry indices */
     float *r;        /* their distances to the centroid, ascending */
     uint32_t n, cap;
     double radius;   /* largest member distance to the centroid */
+    /* the members' int8 codes (and numbers) from the column's copy, in
+     * member order: a query's bound loop reads them in sequence instead
+     * of one scattered row after another; cok false = stale (membership
+     * or order changed), rebuilt when a query next reads the list */
+    int8_t *cc;
+    CopyRow *crow;
+    uint32_t ccap;
+    bool cok;
 } IvfList;
 
 struct Ivf {
@@ -566,7 +581,7 @@ static int by_r(const void *a, const void *b) {
 
 /* Lists rebuilt from the entries' list numbers, members by distance. */
 static void fill_lists(Ivf *ix) {
-    for (int c = 0; c < ix->nlist; c++) ix->lists[c].n = 0;
+    for (int c = 0; c < ix->nlist; c++) ix->lists[c].n = 0, ix->lists[c].cok = false;
     ix->nbad = 0;
     for (size_t i = 0; i < ix->nent; i++) {
         uint32_t l = ix->ent[i].list;
@@ -595,6 +610,66 @@ static void fill_lists(Ivf *ix) {
         for (uint32_t m = 0; m < L->n; m++) L->ent[m] = tmp[m].e, L->r[m] = tmp[m].r;
     }
     free(tmp);
+}
+
+/* L's members' int8 codes and numbers in member order, from the
+ * column's copy vc (up to date for the table: codes depend only on the
+ * row's vector). */
+static void list_copy(IvfList *L, const VCache *vc, uint32_t d) {
+    if (L->n > L->ccap) {
+        L->ccap = L->n + L->n / 4 + 8;
+        free(L->cc);
+        L->cc = xmalloc((size_t)L->ccap * d);
+        L->crow = xrealloc(L->crow, sizeof(CopyRow) * L->ccap);
+    }
+    for (uint32_t m = 0; m < L->n; m++) {
+        if (m + 8 < L->n) vcache_prefetch(vc, L->ent[m + 8]);
+        VcRow r;
+        vcache_row(vc, L->ent[m], &r);
+        memcpy(L->cc + (size_t)m * d, r.codes, d);
+        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
+    }
+    L->cok = true;
+}
+
+typedef struct CopyJob {
+    Ivf *ix;
+    const VCache *vc;
+    int from, to;
+} CopyJob;
+
+static void *copy_run(void *arg) {
+    CopyJob *j = arg;
+    for (int c = j->from; c < j->to; c++) list_copy(&j->ix->lists[c], j->vc, j->ix->dims);
+    return NULL;
+}
+
+/* Every list's code copy, on all cores (a scattered gather: memory
+ * latency, so the cores add up). */
+static void copy_lists(Ivf *ix, const VCache *vc) {
+    int nt = ncpu();
+    if (nt > 8) nt = 8;
+    if ((size_t)nt > ix->nent / 4096) nt = (int)(ix->nent / 4096);
+    if (nt < 1) nt = 1;
+    CopyJob jobs[8];
+    pthread_t tid[8];
+    bool started[8] = {false};
+    /* shares of about equal member counts */
+    size_t total = 0, acc = 0;
+    for (int c = 0; c < ix->nlist; c++) total += ix->lists[c].n;
+    int c = 0;
+    for (int k = 0; k < nt; k++) {
+        jobs[k] = (CopyJob){ix, vc, c, c};
+        size_t goal = total * (size_t)(k + 1) / (size_t)nt;
+        while (c < ix->nlist && (acc < goal || k == nt - 1)) acc += ix->lists[c++].n;
+        jobs[k].to = c;
+    }
+    for (int k = 1; k < nt; k++) started[k] = pthread_create(&tid[k], NULL, copy_run, &jobs[k]) == 0;
+    copy_run(&jobs[0]);
+    for (int k = 1; k < nt; k++) {
+        if (started[k]) pthread_join(tid[k], NULL);
+        else copy_run(&jobs[k]);
+    }
 }
 
 /* ---- build ---- */
@@ -736,6 +811,10 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     assign(ix, t, col, todo, n);
     free(todo);
     fill_lists(ix);
+    /* the lists' code copies now (a scattered pass over the int8 copy, as
+     * the first query of every list would make) */
+    VCache *vc = vcache_peek((Table *)t, col, l2);
+    if (vc) copy_lists(ix, vc);
     ix->version = t->version;
     ix->nrows = n;
     return ix;
@@ -746,6 +825,8 @@ void ivf_free(Ivf *ix) {
     for (int c = 0; c < ix->nlist; c++) {
         free(ix->lists[c].ent);
         free(ix->lists[c].r);
+        free(ix->lists[c].cc);
+        free(ix->lists[c].crow);
     }
     free(ix->lists);
     free(ix->cent);
@@ -762,6 +843,7 @@ void ivf_free(Ivf *ix) {
 
 /* Member e (with distance r) into list L, keeping it sorted by r. */
 static void list_insert(IvfList *L, uint32_t e, float r) {
+    L->cok = false;
     if (L->n == L->cap) {
         L->cap = L->cap ? L->cap * 2 : 16;
         L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
@@ -817,6 +899,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
             L->ent[o] = e;
             L->r[o++] = L->r[m];
         }
+        if (o != L->n) L->cok = false;
         L->n = o;
     }
     for (size_t e = 0; e < ix->nent; e++) {
@@ -1083,8 +1166,9 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         /* slack for the float rounding of centroids, radii and copies */
         if (ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
         Order cur = ord_pop(ord, &nord);
-        const IvfList *L = &ix->lists[cur.list];
+        IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;
+        if (vq && !L->cok) list_copy(L, vq->vc, dims);
         /* only members whose distance to the centroid is within the k-th
          * (as an L2 distance of the index's vectors, with slack) of the
          * query's can be closer than it */
@@ -1107,11 +1191,12 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
              * bound needs no read of ent, a miss per member otherwise */
             uint32_t epos = L->ent[m];
             st->rows_tested++;
-            if (vq) { /* the int8 bound first: most members never touch their row */
-                if (m + IVF_PF < m1) vcache_prefetch(vq->vc, L->ent[m + IVF_PF]);
+            if (vq) { /* the int8 bound first (the list's copy, read in sequence): most members never touch their row */
                 if (top.hn == k) {
                     float lb, ub;
-                    vcache_bound(vq, epos, &lb, &ub);
+                    const CopyRow *cr = &L->crow[m];
+                    VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
+                    vcache_bound_copy(vq, L->cc + (size_t)m * dims, &r, &lb, &ub);
                     if ((double)lb > top.h[0]) continue; /* farther than the k-th, not even tied */
                 }
                 /* rows that pass wait in a small batch while their entry,

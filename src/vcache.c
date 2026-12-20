@@ -428,7 +428,7 @@ typedef struct BoundJob {
 /* lb ≤ distance(row p, query) ≤ ub from the codes (see vcache.h). */
 /* vq: the query in int16 (q, qb), times qinv; eq = |query − q·qinv|;
  * qn2 (l2) = |query|². */
-static inline void bound_ax(const VcQuery *vq, uint32_t p, double a, double ex, float *lb, float *ub) {
+static inline void bound_axn(const VcQuery *vq, double a, double ex, double norm2, float *lb, float *ub) {
     const VCache *vc = vq->vc;
     double eq = vq->eq, qn2 = vq->qn2;
     if (!vc->l2) {
@@ -437,14 +437,18 @@ static inline void bound_ax(const VcQuery *vq, uint32_t p, double a, double ex, 
         *lb = (float)(1 - a - delta - 1e-6);
         *ub = (float)(1 - a + delta + 1e-6);
     } else {
-        double xn = sqrt(vc->norm2[p]);
+        double xn = sqrt(norm2);
         double delta = sqrt(qn2) * ex + eq * (xn + ex);
-        double base = qn2 + vc->norm2[p];
+        double base = qn2 + norm2;
         double lo2 = base - 2 * (a + delta), hi2 = base - 2 * (a - delta);
         double lo = sqrt(lo2 > 0 ? lo2 : 0), hi = sqrt(hi2 > 0 ? hi2 : 0);
         *lb = (float)(lo * (1 - 1e-6) - 1e-6);
         *ub = (float)(hi * (1 + 1e-6) + 1e-6);
     }
+}
+
+static inline void bound_ax(const VcQuery *vq, uint32_t p, double a, double ex, float *lb, float *ub) {
+    bound_axn(vq, a, ex, vq->vc->l2 ? vq->vc->norm2[p] : 0, lb, ub);
 }
 
 /* a = the codes' dot product with the query (≈ query·x), ex = the row's
@@ -571,6 +575,29 @@ void vcache_query_free(VcQuery *vq) {
 }
 
 void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) { bound1(vq, pos, lb, ub); }
+
+void vcache_row(const VCache *vc, uint32_t pos, VcRow *out) {
+    out->codes = vc->codes + (size_t)pos * vc->dims;
+    out->inv = vc->inv[pos];
+    out->err = vc->err[pos];
+    out->csum = vc->csum ? vc->csum[pos] : 0;
+    out->norm2 = vc->l2 ? vc->norm2[pos] : 0;
+}
+
+void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, float *lb, float *ub) {
+    const VCache *vc = vq->vc;
+    uint32_t d = vc->dims;
+#ifdef HAVE_X86
+    if (vq->qb && vc->csum) {
+        size_t pad = (d + 63) / 64 * 64;
+        double a = (double)dot_vnni_cs(vq->qb, vq->qb + pad, codes, d, r->csum) * vq->qinv * r->inv;
+        bound_axn(vq, a, r->err, r->norm2, lb, ub);
+        return;
+    }
+#endif
+    double a = (double)dot_q(vq->q, vq->qb, codes, d) * vq->qinv * r->inv;
+    bound_axn(vq, a, r->err, r->norm2, lb, ub);
+}
 
 const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
 
