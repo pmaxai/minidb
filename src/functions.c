@@ -42,7 +42,7 @@ static bool fn_abs(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
     if (textual) {
         *out = v_real(fabs(v.type == VT_INT ? (double)v.u.i : v.u.r));
     } else if (v.type == VT_INT) {
-        if (v.u.i == INT64_MIN) return db_error(ctx->err, "internal_error", call->off, "integer overflow");
+        if (v.u.i == INT64_MIN) return db_error(ctx->err, "internal_error", ERR_AT_STATEMENT, "integer overflow");
         *out = v_int(v.u.i < 0 ? -v.u.i : v.u.i);
     } else {
         *out = v_real(fabs(v.u.r));
@@ -447,14 +447,15 @@ static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *ou
             *out = arg->cache_store.v;
             return true;
         }
-        if (!vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, arg->off)) return false;
+        /* (a type error found while running: the statement's start) */
+        if (!vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, ERR_AT_STATEMENT)) return false;
         if (cacheable) {
             arg->cache_store.v = *out;
             arg->cache_store.done = true;
         }
         return true;
     }
-    db_error(ctx->err, "syntax_error", call->args[i]->off, "%s(): argument %d is not a vector",
+    db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "%s(): argument %d is not a vector",
              call->name, i + 1);
     db_error_hint(ctx->err, "use vector('[...]') or a VECTOR column");
     return false;
@@ -493,7 +494,7 @@ static bool vec_pair(EvalCtx *ctx, const Expr *call, Value *argv, Value *a, Valu
     if (!arg_vector(ctx, call, 0, argv[0], a) || !arg_vector(ctx, call, 1, argv[1], b)) return false;
     if (a->type == VT_NULL || b->type == VT_NULL) return true;
     if (a->n != b->n) {
-        db_error(ctx->err, "vector_dimension_mismatch", call->off,
+        db_error(ctx->err, "vector_dimension_mismatch", ERR_AT_STATEMENT,
                  "%s(): vectors have different dimensions (%u and %u)", call->name, a->n, b->n);
         db_error_hint(ctx->err, "expected %u dimensions, got %u", a->n, b->n);
         return false;

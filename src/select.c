@@ -1000,7 +1000,7 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
         v = v_int((int64_t)v.u.r);
     }
     if (v.type != VT_INT) {
-        db_error(ctx->err, "syntax_error", e->off, "datatype mismatch");
+        db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "datatype mismatch"); /* found while running */
         db_error_hint(ctx->err, "expected an integer for LIMIT or OFFSET, found %s",
                       v.type == VT_NULL ? "NULL" : v.type == VT_REAL ? "a real" : v.type == VT_TEXT ? "text" : "a blob");
         return false;

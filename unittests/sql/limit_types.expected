@@ -1,17 +1,17 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 6, "column": 24, "hint": "expected an integer for LIMIT or OFFSET, found text"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 7, "column": 24, "hint": "expected an integer for LIMIT or OFFSET, found a real"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 8, "column": 24, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 9, "column": 24, "hint": "expected an integer for LIMIT or OFFSET, found a blob"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 10, "column": 24, "hint": "expected an integer for LIMIT or OFFSET, found a real"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 6, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found text"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 7, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found a real"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 8, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 9, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found a blob"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 10, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found a real"}}
 {"ok": true, "columns": ["id"], "rows": [[1], [2]]}
 {"ok": true, "columns": ["id"], "rows": [[1], [2]]}
 {"ok": true, "columns": ["id"], "rows": [[1], [2]]}
 {"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
 {"ok": true, "columns": ["id"], "rows": [[2]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 16, "column": 33, "hint": "expected an integer for LIMIT or OFFSET, found text"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 17, "column": 39, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 16, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found text"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 17, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
 {"ok": true, "columns": ["id"], "rows": [[1]]}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 20, "column": 31, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}

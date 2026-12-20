@@ -38,7 +38,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     size_t row_bytes = (size_t)d * sizeof(float);
     if (size < 0 || (size_t)size % row_bytes) {
         fclose(f);
-        db_error(err, "vector_dimension_mismatch", s->args[1]->off,
+        db_error(err, "vector_dimension_mismatch", ERR_AT_STATEMENT,
                  "read_vectors(): file size %ld is not a multiple of %lld floats", size, (long long)d);
         db_error_hint(err, "check the number of dimensions");
         return NULL;

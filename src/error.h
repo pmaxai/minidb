@@ -18,6 +18,10 @@ typedef struct DbError {
     char hint[512];
 } DbError;
 
+/* DbError.off for an error found while running (constraints, types):
+ * the start of the statement (SPEC stage 9), filled in by db_execute. */
+#define ERR_AT_STATEMENT UINT32_MAX
+
 /* Builds a hint "did you mean 'x'? <what>: a, b, c" from candidate names:
  * the closest name within 2 edits, and up to 20 names listed. */
 typedef struct NameHint {

@@ -70,7 +70,9 @@ Values: INTEGER → `42`, REAL → `2.0` / `1.0e-07` (shortest form that
 reads back exactly), TEXT → string, NULL → `null`, BLOB →
 `{"blob": "00ff"}`, VECTOR → `{"vector": [0.5, 2]}`. `line` and `column`
 count from 1 over the whole input and point at the token where the
-problem was found (the statement start for errors found while running).
+problem was found (the statement start for errors found while running:
+constraints, and type errors such as a vector of the wrong size, malformed
+vector text, `LIMIT 'x'` or an integer overflow).
 
 ## SQL
 

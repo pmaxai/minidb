@@ -331,9 +331,13 @@ static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
 }
 
 /* Converts a value for storing in column c: affinity, and JSON text to
- * vectors (with a dimension check) for VECTOR(n) columns. */
+ * vectors (with a dimension check) for VECTOR(n) columns. Its errors are
+ * found while running: they point to the start of the statement (SPEC
+ * stage 9), whatever off says. */
 static bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err,
                                uint32_t off) {
+    (void)off;
+    off = ERR_AT_STATEMENT;
     if (c->vec_dims > 0 && v.type == VT_TEXT) {
         if (!vector_from_json(a, v.u.s, v.n, &v, err, off)) return false;
     }
@@ -775,6 +779,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     DbError err = {0};
     bool commit_failed = false;
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
+    uint32_t stmt_start = st ? st->off : 0;
     bool ok = false;
     if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
     if (st && db->load_pending && !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
@@ -830,6 +835,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
+    if (err.set && err.off == ERR_AT_STATEMENT) err.off = stmt_start;
     if (err.set) {
         db_error_default_hint(&err);
         out_discard(out);
