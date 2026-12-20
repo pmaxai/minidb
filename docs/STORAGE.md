@@ -37,6 +37,11 @@ Status: design written 2026-12-18; `pager` is the first part to build.
   A commit writing more pages lists none and syncs twice (data, then
   meta). Since 2026-12-20; before, every commit synced twice
   (single-row commits 1.46 -> 1.07 s per 10,000 in the bench).
+- The pages a commit writes wait in the pager (up to 1024, 4 MB) and go
+  to the file in page order at the commit, each run of consecutive pages
+  with one `pwritev` (reads of a waiting page are served from it; a
+  rollback drops them). 10 INSERTs of 1000 vectors into an indexed table:
+  55 -> 49 ms.
 - Free pages are not stored: opening walks every tree anyway (to load the
   tables), so free = not reached from the current meta. A page that commit
   K stops using may be reused from commit K + 1 on (commit K + 1's crash

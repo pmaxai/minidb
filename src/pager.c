@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 static const char MAGIC[8] = {'m', 'i', 'n', 'i', 'd', 'b', 0, 1};
@@ -61,7 +62,18 @@ struct Pager {
     uint8_t *ra;
     PageNo ra_first;
     uint32_t ra_n;
+    /* writes of the running commit, kept until the commit (or until
+     * PEND_MAX are waiting) and then written in page order, each run of
+     * consecutive pages with one pwritev: a 1000-vector INSERT wrote ~400
+     * pages one pwrite at a time */
+    uint8_t *pend;         /* PEND_MAX pages */
+    PageNo *pend_no;       /* page in each slot */
+    size_t npend;
+    uint32_t *pend_at;     /* per page number: slot + 1, 0 = not waiting */
+    size_t pend_cap;
 };
+
+enum { PEND_MAX = 1024 };
 
 enum { RA_PAGES = 64 };
 
@@ -265,6 +277,9 @@ void pager_close(Pager *p) {
     vec_free(&p->freed);
     vec_free(&p->allocated);
     vec_free(&p->written);
+    free(p->pend);
+    free(p->pend_no);
+    free(p->pend_at);
     free(p->used);
     free(p->owner);
     free(p->birth);
@@ -280,6 +295,10 @@ uint32_t pager_page_count(const Pager *p) { return p->page_count; }
 
 bool pager_read(Pager *p, PageNo n, uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
+    if (n < p->pend_cap && p->pend_at[n]) {
+        memcpy(buf, p->pend + (size_t)(p->pend_at[n] - 1) * PAGE_SIZE, PAGE_SIZE);
+        return true;
+    }
     size_t s = n % CACHE_SLOTS;
     if (p->cache && p->cache_no[s] == n) {
         memcpy(buf, p->cache + s * PAGE_SIZE, PAGE_SIZE);
@@ -408,12 +427,77 @@ static void note_written(Pager *p, PageNo n, const uint8_t *buf) {
     vec_push(&p->written, w);
 }
 
+static int by_page(const void *a, const void *b, void *ctx) {
+    const PageNo *no = ctx;
+    PageNo x = no[*(const uint32_t *)a], y = no[*(const uint32_t *)b];
+    return (x > y) - (x < y);
+}
+
+/* Writes the waiting pages in page order, runs of consecutive pages with
+ * one pwritev each. */
+static bool flush_pending(Pager *p) {
+    if (!p->npend) return true;
+    uint32_t *ord = xmalloc(sizeof(uint32_t) * p->npend);
+    for (size_t i = 0; i < p->npend; i++) ord[i] = (uint32_t)i;
+    qsort_r(ord, p->npend, sizeof *ord, by_page, p->pend_no);
+    bool ok = true;
+    struct iovec iov[64];
+    for (size_t i = 0; i < p->npend && ok;) {
+        size_t j = i;
+        int k = 0;
+        PageNo first = p->pend_no[ord[i]];
+        while (j < p->npend && k < 64 && p->pend_no[ord[j]] == first + (PageNo)k) {
+            iov[k].iov_base = p->pend + (size_t)ord[j] * PAGE_SIZE;
+            iov[k].iov_len = PAGE_SIZE;
+            j++, k++;
+        }
+        /* (a short write: the rest page by page) */
+        ssize_t w;
+        do w = pwritev(p->fd, iov, k, (off_t)first * PAGE_SIZE);
+        while (w < 0 && errno == EINTR);
+        if (w != (ssize_t)k * PAGE_SIZE) {
+            for (int m = (int)(w > 0 ? w / PAGE_SIZE : 0); m < k && ok; m++) {
+                ok = full_pwrite(p->fd, iov[m].iov_base, PAGE_SIZE, (off_t)(first + (PageNo)m) * PAGE_SIZE);
+            }
+        }
+        i = j;
+    }
+    free(ord);
+    for (size_t i = 0; i < p->npend; i++) p->pend_at[p->pend_no[i]] = 0;
+    p->npend = 0;
+    return ok;
+}
+
+static void drop_pending(Pager *p) {
+    for (size_t i = 0; i < p->npend; i++) {
+        PageNo n = p->pend_no[i];
+        p->pend_at[n] = 0;
+        size_t s = n % CACHE_SLOTS;
+        if (p->cache && p->cache_no[s] == n) p->cache_no[s] = 0; /* never reached the file */
+    }
+    p->npend = 0;
+}
+
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
-    size_t s = n % CACHE_SLOTS;
-    if (p->cache && p->cache_no[s] == n) p->cache_no[s] = 0; /* unknown until the write succeeds */
     if (n >= p->ra_first && n < p->ra_first + p->ra_n) p->ra_n = 0;
-    if (!full_pwrite(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
+    if (n >= p->pend_cap) {
+        size_t cap = p->pend_cap ? p->pend_cap : 4096;
+        while (cap <= n) cap *= 2;
+        p->pend_at = xrealloc(p->pend_at, sizeof(uint32_t) * cap);
+        memset(p->pend_at + p->pend_cap, 0, sizeof(uint32_t) * (cap - p->pend_cap));
+        p->pend_cap = cap;
+    }
+    if (!p->pend_at[n]) {
+        if (p->npend == PEND_MAX && !flush_pending(p)) return false;
+        if (!p->pend) {
+            p->pend = xmalloc((size_t)PEND_MAX * PAGE_SIZE);
+            p->pend_no = xmalloc(sizeof(PageNo) * PEND_MAX);
+        }
+        p->pend_no[p->npend] = n;
+        p->pend_at[n] = (uint32_t)++p->npend;
+    }
+    memcpy(p->pend + (size_t)(p->pend_at[n] - 1) * PAGE_SIZE, buf, PAGE_SIZE);
     cache_put(p, n, buf);
     note_written(p, n, buf);
     return true;
@@ -429,6 +513,7 @@ bool pager_commit(Pager *p, PageNo root) {
     /* one sync when the meta lists every page written (checked at open),
      * else data first, then the meta */
     bool listed = !p->written_over;
+    if (!flush_pending(p)) return false;
     if (!listed && fdatasync(p->fd) != 0) return false;
     if (!write_meta(p, slot, p->gen + 1, p->next_count, root, listed ? p->written.items : NULL,
                     listed ? p->written.len : 0))
@@ -447,6 +532,7 @@ bool pager_commit(Pager *p, PageNo root) {
 
 void pager_rollback(Pager *p) {
     written_reset(p);
+    drop_pending(p);
     for (size_t i = 0; i < p->allocated.len; i++) {
         if (p->allocated.items[i] < p->page_count) vec_push(&p->free_now, p->allocated.items[i]);
     }
