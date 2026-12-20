@@ -699,3 +699,17 @@ exploration session).
   stages 8-10 (SPEC lists, probes vs sqlite3); 2. first embed() (~19 ms);
   3. int8 weights with bf16 activations (Ideas); 4. range aggregates;
   5. per-statement overhead (lexer/parser).
+
+## Done entries moved from PROGRESS.md (2026-12-20 10:30 UTC)
+- Exploration embed: method bert_amx (src/amx.c): linear layers and
+  attention on AMX bf16 tiles, new default where the CPU has AMX; full
+  embed_docs_minilm 55.9 -> 7.0 s, embed_query 5 -> 2 ms; stage7 worst
+  cosine 0.99997. Also AVX2 layernorm (17% of the AMX path).
+- Exploration vector_scan: method sq8 (src/vcache.c), int8 copies with
+  rigorous distance bounds, exact re-rank; new default: full vec_exact
+  0.264 -> 0.148 s, hybrid 1.83 -> 1.33 s; probe_vec_index --area
+  vector_scan. Fixed on the way: caches keyed by Row pointer (vcache,
+  ivf) could see a reused address as unchanged; they now hold Row.refs.
+- Exploration vector_index: method ivf (src/ivf.c), exact clustered
+  search, now the default: full vec_index_query 2.89 -> 0.126 s, filter50
+  0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
