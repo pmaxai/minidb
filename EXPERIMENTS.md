@@ -933,3 +933,16 @@ so the rows equal to it are exactly the term's): index_lookup 20.8k ->
 = sqlite3.
 Not kept: the same for `rowid = integer` alone (pk_lookup 11.6k -> 11.3k
 instructions per query, -2.6%: below the bar).
+
+## storage_commit: runs of pages in the meta (2026-12-20, not kept)
+Idea: commits writing more than 337 pages (the meta's per-page list)
+synced twice; listing runs of consecutive pages (first, count, combined
+checksum; 253 runs, at most 4096 pages so that opening checks <= 16 MB)
+would keep one sync for 1000-vector inserts (~400 pages). Built (format
+2 metas, version 1 still read, a per-page index for the list, unit test
+for a damaged page inside a run, tools/probe_crash_big.py 32 kill rounds
+0 problems), then measured: the second sync of a big commit only writes
+the meta page (strace: data sync ~1.5-2.0 ms, meta sync ~0.06 ms), so 10
+x 1000-vector inserts went 49.2 -> 48.2 ms (medians of 3): not kept. The
+real cost there was 375 read() calls of 4 KB per read_vectors() file
+(fixed: own 1 MB stdio buffer).
