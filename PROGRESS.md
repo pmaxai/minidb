@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-20 23:05 UTC
+Updated: 2026-12-20 23:45 UTC
 
 ## Session
-Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: vector_index approximate search for stage 11 recall targets, EXPERIMENTS Ideas)
-Experiment in progress: none
+Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
+Experiment in progress: exp/vector_index-probe (started 2026-12-20 23:45 UTC): ivf search that stops after nprobe(target) lists, calibrated at build; filters tested on column copies while walking
 Last run: finished
 
 ## Status
@@ -30,8 +30,9 @@ exact, f01 at least as fast as unfiltered -> f01 fails today; vs exact
 ivf (not the scan) r95 would need ~46 us/query.
 
 ## Current task
-Build session ends 00:05 UTC; then the explore session (stage 11:
-approximate vector search for the recall targets, Next 1).
+Explore session (vector search, stage 11): approach (a) ivf_probe on
+exp/vector_index-probe (EXPERIMENTS Ideas "Stage 11 recall targets");
+measure with tools/vec_recall.py (1M file) and tests/bench.py vec1m.
 
 ## Done (latest 10, newest first)
 - Build session (2026-12-20 22:10-23:00 UTC): stage 13 collations done
