@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 00:10 UTC
+Updated: 2026-12-20 08:45 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -29,6 +29,12 @@ Build session: hidden-test risks of stages 6-10 (robustness: done today
 for stages 8-10 against sqlite3 probes, then the Next list).
 
 ## Done (latest 10, newest first)
+- Speed, build session (2026-12-20 08:00-08:45 UTC): commits sync once
+  (the meta page lists the pages written with checksums, checked at
+  open; single_inserts 1.46 -> 1.07 s); first embed(): tokenizer thread,
+  transposed tile packing, potion rows in place (fresh-process embed()
+  minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms). Measured, not kept:
+  GELU rcp14 (-2.8%), IVF gather prefetch, THP/MAP_POPULATE.
 - Robustness, build session start (2026-12-20 00:00-00:10): a PATH that
   cannot be opened answers io_error per statement (exit 0, as SPEC);
   a commit that cannot be written (disk full) changes nothing (Db
@@ -80,13 +86,6 @@ for stages 8-10 against sqlite3 probes, then the Next list).
   (probe_desc, probe_group_order). IN (SELECT …) hash sets (56 s -> 0.6
   s), first-statement point reads on files (open_query 0.013 -> 0.002 s),
   numeric WHERE fast path in the vector top-k (filtered -13..-24%).
-- Scans in rowid order as SQLite (rows that leave it are sorted at the
-  statement's end), GROUP BY output in key order, UPDATE … SET rowid;
-  tools/probe_scan_order.py, probe_group_order.py equal to sqlite3.
-  Stage 9: indexes listed in creation order (kept in the file).
-  EXPLAIN [QUERY PLAN] (access paths, vector/keyword top-k, methods).
-  Speed: prefetch in the vector top-k (exact 200k x 384: 2.9 -> 2.3 s
-  per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
 
 ## Next (at most 10)
 2. (Done 00:15: disk full rolls back, tools/probe_disk_full.py.)

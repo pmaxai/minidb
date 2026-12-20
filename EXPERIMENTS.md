@@ -18,7 +18,7 @@
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
 | embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel; AVX-512F 4×4 kernel (16 zmm accumulators, one hadd tree per 4 outputs) | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise); 4×4: quick embed_docs medians of 3 alternated 5.97 → 7.42 s (slower: AVX2 kernel already ~63% of the 2-core AVX2 FMA peak; 512-bit FMAs gain nothing here) | not committed (2026-12-18, 2026-12-19) |
 | embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
-| embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise) | main |
+| embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy); first use (2026-12-20): tokenizer loaded on its own thread while the weights load, AMX tiles packed by 16×16 register transposes (no scatters, no clearing), static model rows in place from the mapping (MADV_POPULATE_READ) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise); first-use 2026-12-20: fresh-process embed() minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms | main |
 | embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
@@ -30,7 +30,7 @@
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | executor | constant calls cached per statement; constant text vector arguments ('[…]' without vector()) parsed once, cached on the argument | default | vec_exact 5.19 → 0.076 s (vector('…') was parsed per row); 20 exact queries over 20k×384: 19.6 → 0.12 s | c98b407, main |
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
-| storage_commit | snapshot diff + COW apply (store.c), default; full tree rebuild per dirty table dropped (kept as bulk path); the diff is counted before any row is encoded, so each row is encoded once and the rebuild skips a sort (rows are in rowid order); rows still at their committed places compared as pointers only (2026-12-19 21:40) | default / dropped | 21:40 pointer skip: full vec_index_insert medians of 3 0.089 → 0.051 s (the order check and diff read every row: ~2 ms per commit at 200k rows), single_inserts 1.38 → 1.34 s; 99 single-row commits on 100k rows: diff 0.25 s, file 3.7 MB; rebuild 1.98 s, 7.3 MB; loading 1M rows in one transaction 1.37 → 1.10 s (2026-12-19) | main, 7d909a5 |
+| storage_commit | snapshot diff + COW apply (store.c), default; full tree rebuild per dirty table dropped (kept as bulk path); the diff is counted before any row is encoded, so each row is encoded once and the rebuild skips a sort (rows are in rowid order); rows still at their committed places compared as pointers only (2026-12-19 21:40); commit sync (2026-12-20): one fdatasync, the meta page lists the pages written with checksums, checked at open (more than 337 pages: two syncs as before) | default / dropped | 21:40 pointer skip: full vec_index_insert medians of 3 0.089 → 0.051 s (the order check and diff read every row: ~2 ms per commit at 200k rows), single_inserts 1.38 → 1.34 s; 99 single-row commits on 100k rows: diff 0.25 s, file 3.7 MB; rebuild 1.98 s, 7.3 MB; loading 1M rows in one transaction 1.37 → 1.10 s (2026-12-19); one sync: single_inserts 1.457 -> 1.067 s (medians of 3 alternated) | main, 7d909a5 |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
 | storage_read | first statement `SELECT … FROM t WHERE rowid/ipk = n` on a file: one B-tree descent (store_point) instead of loading all tables | default (that shape only) | quick open_query 0.013 → 0.002 s; 300k-row file 37 → 2 ms (2026-12-19) | main |
 | build | -falign-loops=32 -falign-functions=32; -O3 instead of -O2 (-march=native kept) | dropped (no gain) | quick medians of 3: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s; -O3: all within ±20% noise | not committed (2026-12-19) |
@@ -45,6 +45,19 @@
 Status is one of: default, kept, dropped, in progress.
 
 ## Ideas
+- **IVF build: argmax fused into the tile write-back** (2026-12-20
+  timing of CREATE VECTOR INDEX over 200k x 384, per thread of 2:
+  gather 37 ms (DRAM-bound: 307 MB of Row vectors; prefetching did not
+  help), bf16 conversion 5, AMX products 68, argmax over the 894 scores
+  14, exact distance 11; Lloyd rounds 72 ms in all): keep a per-row
+  running max per 16-column block instead of writing the 64 x 894 score
+  matrix and reading it again (~10-15% of the build).
+- **First embed(): f32 forward while the tiles pack** (2026-12-20: after
+  the tokenizer thread the first embed is tokenizer || pack ~10 ms + AMX
+  forward 1 ms; packing is memory-bound (42 MB f32 read, 21 MB bf16
+  written; 2 threads no faster than 1). The f32 path reads the mapped
+  weights once (~4.8 ms with faults), so the first query in f32 while a
+  helper packs could save ~2-3 ms; later queries must not wait.
 - **Residual 4-bit codes (next vector_scan exploration)**: far queries
   (hybrid's embedded texts over the synthetic vectors) read all int8
   codes because the 4-bit pass keeps 17-60% (error bound |q||e|, e ~
@@ -679,4 +692,42 @@ Strengths: large gains for selective numeric filters, no planner change
 first query pays the read (same as one scan); text, IN, BETWEEN terms
 not covered yet.
 Decision: new default; rows kept.
+
+## storage_commit: one sync per commit (2026-12-20)
+Idea: a commit synced twice (data pages, then the meta page) so the meta
+never pointed at pages not on disk. Instead the meta lists the pages the
+commit wrote and still uses (page number + 64-bit checksum, up to 337 in
+the meta page) and data + meta share one fdatasync; at open, when an
+older valid meta exists, the newest one's listed pages are checked, and a
+mismatch means the commit never finished (its line was never printed):
+the older meta is used and the broken one zeroed. Pages written and freed
+again in the same commit are left out of the list (the next commit may
+reuse them before a crash). Bigger commits list nothing and sync twice.
+Results (2026-12-20, 2 cores Xeon @ 2.30GHz, ext4 on virtio): 3000
+single-row inserts with two syncs 0.35-0.47 s, one sync 0.23-0.32 s, no
+sync 0.036 s; bench single_inserts medians of 3 alternated 1.457 -> 1.067
+s. unittests/test_pager.c covers a damaged listed page, the freed-in-commit
+case and the overflow path; fuzz_file 150 rounds and probe_crash_branch
+0 problems.
+Decision: default (the only commit path).
+
+## embed: first embed() in a fresh process (2026-12-20)
+Measured (minilm, AMX): models scan 0.1 ms, tokenizer.json load 4.3 ms,
+weight packing 8 ms (2 threads), forward 1.1 ms; potion: copying its 30
+MB of rows 15 ms.
+- Kept: tokenizer on its own thread during the weight load; packing by
+  16x16 dword transposes in registers (byte-identical tiles; the scatter
+  version re-packed warm weights in 5.6-6.5 ms on one thread, the
+  transpose in 7.2-7.6 ms: both are memory-bound, the gain is the dropped
+  21 MB memset); potion rows used in place, prefaulted. Fresh-process
+  `SELECT embed('a first question')` medians of 11: minilm 17.2 -> 15.5
+  ms, potion 22.6 -> 8.7 ms; embed_docs_potion unchanged (0.040-0.047 s).
+- No gain: MAP_POPULATE of the weights file (8.8 vs 8.8 ms load), the
+  tiles in one 2 MB-aligned THP region (noise), MAP_POPULATE of that
+  region (24 ms: populates 64 MB).
+- Not kept: GELU's divide as rcp14 + one Newton step (600 texts, medians
+  of 5 alternated 1.538 -> 1.495 s, -2.8%, under the 5% rule; cosines
+  unchanged).
+- Not kept: prefetching rows in the IVF assignment gather (CREATE VECTOR
+  INDEX 200k x 384 medians 0.251 vs 0.251 s).
 
