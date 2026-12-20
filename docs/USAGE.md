@@ -14,7 +14,9 @@ All examples below were run against `./minidb` and show its real output.
   used (not a minidb database, a directory, a missing folder) is reported
   on standard error, and every statement then answers `io_error` with
   that message (the input is still read; exit code 0); with `--branch`
-  or `--describe` the program exits with code 1 instead.
+  or `--describe` the program exits with code 1 instead. A statement
+  whose changes cannot be written (disk full) answers `io_error` and
+  changes nothing: the session goes on from the file's last commit.
 - SQL is read from standard input. Statements end with `;` (a last one
   without `;` runs too) and run as soon as they are read. A failing
   statement does not stop the ones after it. The exit code is 0 whenever

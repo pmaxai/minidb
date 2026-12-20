@@ -685,8 +685,35 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     return true;
 }
 
+/* After a commit that could not be written (disk full): the statement's
+ * changes are in memory but not in the file. The database is opened again
+ * in place (the file's last commit, the same branch), so later statements
+ * see what is stored, as if the statement had never run. */
+static void reopen_after_failed_commit(Db *db) {
+    char errbuf[256] = "";
+    char *path = xstrndup(db->path, strlen(db->path));
+    const char *cur = branch_current(db);
+    char *branch = xstrndup(cur, strlen(cur));
+    Db *fresh = db_open(path, errbuf, sizeof errbuf);
+    if (fresh && strcmp(branch, "main") != 0 &&
+        !(db_load(fresh, errbuf, sizeof errbuf) && db_use_branch(fresh, branch, errbuf, sizeof errbuf))) {
+        db_close(fresh);
+        fresh = NULL;
+    }
+    if (!fresh) fresh = db_open_failed(errbuf);
+    Db *old = xmalloc(sizeof *old);
+    *old = *db;
+    old->dirty = false; /* (closing writes nothing; stated for clarity) */
+    *db = *fresh;
+    free(fresh); /* (its contents now live in *db) */
+    db_close(old);
+    free(path);
+    free(branch);
+}
+
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     DbError err = {0};
+    bool commit_failed = false;
     Stmt *st = parse_statement(&db->stmt_arena, text, len, &err);
     bool ok = false;
     if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
@@ -739,6 +766,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         }
         if (ok && !db->in_txn && !store_commit(db, &err)) {
             ok = false;
+            commit_failed = true;
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
@@ -756,4 +784,5 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     db->ctes.len = 0;
     embed_prefetch_clear();
     arena_reset(&db->stmt_arena);
+    if (commit_failed && db->path) reopen_after_failed_commit(db);
 }

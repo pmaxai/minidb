@@ -84,10 +84,7 @@ build session: hidden-test risks (stages 8-10).
   per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
 
 ## Next (at most 10)
-2. Disk full (tested on a 1 MB tmpfs): a write whose commit fails
-   answers io_error, but its changes stay in memory (dirty) and every
-   later statement, SELECTs too, retries the commit and fails; roll the
-   in-memory state back to the file's (reload the current branch) instead.
+2. (Done 00:15: disk full rolls back, tools/probe_disk_full.py.)
 0. Row order vs SQLite's planner, left: automatic covering indexes order
    ties by their extra columns; several covering indexes; IN lists on
    inner join levels (probe_join_order ~18 of 240 differ in order).
