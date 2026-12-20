@@ -317,6 +317,12 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         }
         n = 0; /* (done: skip the row loop) */
     }
+    if (!s->where) { /* every row: a plain copy of the positions */
+        if (sc->ix) memcpy(pos, sc->ix, sizeof *pos * n);
+        else for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)(first + i);
+        m = n;
+        n = 0; /* (done: skip the row loop) */
+    }
     for (size_t i = 0; i < n; i++) {
         size_t r = sc->ix ? sc->ix[i] : first + i;
         if (s->where) {
