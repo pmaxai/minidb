@@ -96,6 +96,10 @@ the other queries and SQLite edges from the probes, then the Next list.
    on an expression that is an int in some rows and an equal real in
    others: SQLite's group representative can have the other type.
 10. Branches in files: every branch is loaded at open (lazy on first USE).
+11. Threads (low priority): embedding (bert.c, HELPERS_MAX = 7 helpers) and
+   vector scans and index builds (vecscan.c, ivf.c, vcache.c) stop at 8
+   threads. Use all cores instead, with one setting to limit them
+   (MINIDB_THREADS=n; today MINIDB_EMBED_THREADS, capped at 8).
 
 ## Parked (tried 3 times)
 
