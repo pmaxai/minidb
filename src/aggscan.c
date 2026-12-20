@@ -319,6 +319,89 @@ static bool agg_pass_any(AggKind kind, int i, bool track, Expr *call, const ColV
 #undef PASS
 }
 
+/* A text's hash for grouping (8 bytes at a time, multiply-xorshift). */
+static inline uint64_t text_hash(const char *s, uint32_t n) {
+    uint64_t h = 0x9E3779B97F4A7C15ull ^ n;
+    uint32_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        h = (h ^ w) * 0xbf58476d1ce4e5b9ull;
+        h ^= h >> 31;
+    }
+    if (i < n) {
+        uint64_t w = 0;
+        memcpy(&w, s + i, n - i);
+        h = (h ^ w) * 0x94d049bb133111ebull;
+        h ^= h >> 29;
+    }
+    return h;
+}
+
+/* Pass 1 for a text key (column kcol, every value text, compared byte by
+ * byte as distinct_key does): the group of each row x into gid[x − lo],
+ * new groups appended to *g (key: the first row's text). *hi stops at a
+ * position past the table's end. False when a key is not text (the
+ * general loop decides then). */
+static bool text_groups(const Table *t, int kcol, const ColView *kv, const uint32_t *ix, size_t lo, size_t *hi,
+                        Arena *a, int nagg, uint32_t *gid, GroupOut **g, size_t *ng) {
+    size_t n = t->rows.len, cap = 64, used = 0, gcap = 0;
+    uint64_t *hs = xmalloc(sizeof(uint64_t) * cap);
+    uint32_t *gs = xcalloc(cap, sizeof(uint32_t)); /* group + 1, 0 = empty */
+    bool fits = true;
+    for (size_t x = lo; x < *hi; x++) {
+        size_t p = ix ? ix[x] : x;
+        if (p >= n) {
+            *hi = x;
+            break;
+        }
+        if (kv->kind[p] != 4) {
+            fits = false;
+            break;
+        }
+        if (x + 8 < *hi) {
+            size_t q = ix ? ix[x + 8] : x + 8;
+            if (q < n) __builtin_prefetch(&t->rows.items[q]->vals[kcol]);
+        }
+        Value v = t->rows.items[p]->vals[kcol];
+        uint64_t h = text_hash(v.u.s, v.n);
+        if (used * 2 >= cap) {
+            size_t ncap = cap * 2;
+            uint64_t *nh = xmalloc(sizeof(uint64_t) * ncap);
+            uint32_t *nn = xcalloc(ncap, sizeof(uint32_t));
+            for (size_t i = 0; i < cap; i++) {
+                if (!gs[i]) continue;
+                size_t j = (size_t)(hs[i] >> 20) & (ncap - 1);
+                while (nn[j]) j = (j + 1) & (ncap - 1);
+                nh[j] = hs[i];
+                nn[j] = gs[i];
+            }
+            free(hs);
+            free(gs);
+            hs = nh, gs = nn, cap = ncap;
+        }
+        size_t j = (size_t)(h >> 20) & (cap - 1);
+        for (; gs[j]; j = (j + 1) & (cap - 1)) {
+            const Value *k = &(*g)[gs[j] - 1].key;
+            if (hs[j] == h && k->n == v.n && (v.n == 0 || memcmp(k->u.s, v.u.s, v.n) == 0)) break;
+        }
+        if (!gs[j]) {
+            if (*ng == gcap) {
+                gcap = gcap ? 2 * gcap : 64;
+                *g = xrealloc(*g, sizeof **g * gcap);
+            }
+            (*g)[*ng] = (GroupOut){v, arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1)), p};
+            hs[j] = h;
+            gs[j] = (uint32_t)++*ng;
+            used++;
+        }
+        gid[x - lo] = gs[j] - 1;
+    }
+    free(hs);
+    free(gs);
+    return fits;
+}
+
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut **out, size_t *nout, bool *ok) {
     *ok = true;
@@ -346,7 +429,10 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     uint32_t *gid = xmalloc(sizeof(uint32_t) * (hi - lo + 1));
     double rc = 1.0 / (double)c;
     bool fits = true;
-    for (size_t x = lo; x < hi; x++) {
+    size_t p0 = ix ? (lo < hi ? ix[lo] : n) : lo;
+    bool textkey = op == 0 && p0 < n && kv.kind[p0] == 4;
+    if (textkey) fits = text_groups(t, kcol, &kv, ix, lo, &hi, a, nagg, gid, &g, &ng);
+    for (size_t x = lo; !textkey && x < hi; x++) {
         size_t p = ix ? ix[x] : x;
         if (ix && x + 16 < hi) __builtin_prefetch(&kv.iv[ix[x + 16]]);
         if (p >= n) { /* (scan_next ends there too) */

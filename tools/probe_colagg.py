@@ -3,7 +3,7 @@
 answers, with and without the filter_scan column copies: random
 aggregate queries over a 6000-row table with indexes, NULLs, integers,
 reals and a few texts and blobs in the numeric columns, texts with long
-shared prefixes and NUL bytes, run by minidb (default and
+shared prefixes and NUL bytes (also as GROUP BY keys), run by minidb (default and
 MINIDB_FILTER_SCAN=rows) and sqlite3. GROUP BY queries run twice (the
 copies are built when a query wants them the second time); those with a
 bare column are compared with the rows path only. Exit 1 if any answer
@@ -49,12 +49,14 @@ def text(i):
 
 rows = []
 for i in range(1, 6001):
-    rows.append((i, val(i), val(i), str(i % 37), "'n%d'" % (i % 101), str(i % 23 - 11), text(i)))
-setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b REAL, g INTEGER, s TEXT, h INTEGER, u TEXT);"]
+    w = text(i)
+    rows.append((i, val(i), val(i), str(i % 37), "'n%d'" % (i % 101), str(i % 23 - 11), text(i),
+                 "'aaaaaaaa'" if w == "NULL" else w))
+setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b REAL, g INTEGER, s TEXT, h INTEGER, u TEXT, w TEXT);"]
 for k in range(0, len(rows), 500):
     part = rows[k:k + 500]
-    setup.append("INSERT INTO t VALUES " + ", ".join("(%d, %s, %s, %s, %s, %s, %s)" % (r[0], r[1] or "NULL", r[2] or "NULL", r[3],
-                                                                                    r[4], r[5], r[6])
+    setup.append("INSERT INTO t VALUES " + ", ".join("(%d, %s, %s, %s, %s, %s, %s, %s)" % (r[0], r[1] or "NULL", r[2] or "NULL",
+                                                                                        r[3], r[4], r[5], r[6], r[7])
                                                     for r in part) + ";")
 setup += ["CREATE INDEX t_a ON t (a);", "CREATE INDEX t_b ON t (b);", "CREATE INDEX t_g ON t (g);"]
 
@@ -72,7 +74,7 @@ def cond():
 
 GAGGS = ["count(*)", "count(u)", "min(u)", "max(u)", "sum(b)", "avg(h)", "total(a)", "min(a)", "max(b)", "sum(h)",
          "count(DISTINCT g)", "max(s)", "min(h)", "group_concat(g)", "avg(a)", "count(a)"]
-KEYS = ["g", "g % 7", "g / 5", "g % 1", "id % 13", "a % 4", "s", "h % 5", "h / 4", "h % 70000", "h", "id / 50", "u"]
+KEYS = ["g", "g % 7", "g / 5", "g % 1", "id % 13", "a % 4", "s", "h % 5", "h / 4", "h % 70000", "h", "id / 50", "u", "w"]
 qs = []
 bare = set()
 for _ in range(a.queries):

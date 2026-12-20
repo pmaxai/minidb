@@ -1136,6 +1136,10 @@ column-copy filter) gives the row positions straight from the copies
 process: `GROUP BY grp % 7 … WHERE grp < k` 105.2 -> 35.4 ms, `count(*),
 sum(val), max(name) … WHERE grp >= k` 116.4 -> 41.7 ms; the bench's
 group_by/range_agg within noise.
+Follow-up 3: GROUP BY a text column (every value text): groups by a
+hash of the bytes with a byte compare (the row's value read for each
+row): 1M rows, 3 queries with 100k groups each 498 -> 385 ms (sorting
+and finishing 100k groups is the rest).
 Decision: kept (default with filter_scan columns; MINIDB_FILTER_SCAN=rows
 is the general path). tools/probe_colagg.py now also runs GROUP BY
 queries twice each (default vs rows path identical; vs sqlite3 only
