@@ -1130,3 +1130,13 @@ queries twice each (default vs rows path identical; vs sqlite3 only
 known scan-order differences: group_concat order under SQLite's covering
 index scans, ties of ORDER BY count DESC when SQLite groups by a sorter
 after a rowid range).
+
+## output: answers in batches (2026-12-20, not kept)
+Idea: leave answer lines in a stdout buffer while more statements are
+already read, flush before the reader waits for input (one write per
+buffer instead of per statement). tools/sql_parts.py, 5000 lookups,
+medians of 5: with a 64 KB buffer pk_lookup 16.4 -> 23.2 ms (slower: the
+harness parses lines while minidb works; batches leave a serial tail of
+parsing at the end), with 4 KB 19.3 -> 20.6 ms; index_lookup within
+noise. Also a crash would lose answers of committed statements still in
+the buffer. Not kept.
