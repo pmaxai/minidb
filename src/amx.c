@@ -118,25 +118,6 @@ AMX_FN static void cfg_load(void) {
     _tile_loadconfig(&c);
 }
 
-/* e^x for x ≤ 0 (Cephes expf: 2^n · polynomial; |error| ~1e-7 relative;
- * below −87 the result is ~0). */
-AMX_FN static __m512 exp512(__m512 x) {
-    x = _mm512_max_ps(x, _mm512_set1_ps(-87.0f));
-    __m512 n = _mm512_roundscale_ps(_mm512_mul_ps(x, _mm512_set1_ps(1.44269504088896341f)),
-                                    _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m512 r = _mm512_fnmadd_ps(n, _mm512_set1_ps(0.693359375f), x);
-    r = _mm512_fnmadd_ps(n, _mm512_set1_ps(-2.12194440e-4f), r);
-    __m512 p = _mm512_set1_ps(1.9875691500e-4f);
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.3981999507e-3f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(8.3334519073e-3f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(4.1665795894e-2f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(1.6666665459e-1f));
-    p = _mm512_fmadd_ps(p, r, _mm512_set1_ps(5.0000001201e-1f));
-    p = _mm512_fmadd_ps(p, _mm512_mul_ps(r, r), _mm512_add_ps(r, _mm512_set1_ps(1.0f)));
-    __m512i e = _mm512_slli_epi32(_mm512_add_epi32(_mm512_cvtps_epi32(n), _mm512_set1_epi32(127)), 23);
-    return _mm512_mul_ps(p, _mm512_castsi512_ps(e));
-}
-
 /* GELU (erf form) for the bf16 path: erf(z) as z·P(z²) (degree-17 odd
  * least-squares fit on |z| ≤ 3.2, z clamped there; tools/fit_gelu.py):
  * |GELU error| ≤ 7e-5, far below the bf16 rounding of the result (2^-9
@@ -398,18 +379,33 @@ AMX_FN static void argmax_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
 }
 
 /* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T. */
+/* 2^y for y in [-126, 0] (softmax), relative error ≤ 1.8e-4: a cubic
+ * for 2^f, f = y - round(y) in [-0.5, 0.5] (least squares on relative
+ * error), then scalef. The probabilities are rounded to bf16 (2^-9). */
+AMX_FN static __m512 exp2_soft(__m512 y) {
+    y = _mm512_max_ps(y, _mm512_set1_ps(-126.0f));
+    __m512 n = _mm512_roundscale_ps(y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m512 f = _mm512_sub_ps(y, n);
+    __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(0.054602792f), f, _mm512_set1_ps(0.24192393f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.69331643f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.0f));
+    return _mm512_scalef_ps(p, n);
+}
+
+/* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T: the
+ * maximum, then e^(scale·(s − max)) as 2^(s·k − max·k) with one FMA (k =
+ * scale·log2 e), then the normalized bf16 (s keeps the exponentials). */
 AMX_FN static void softmax_row(float *s, int T, float scale, uint16_t *p, int Tk) {
-    __m512 vs = _mm512_set1_ps(scale), mx = _mm512_set1_ps(-INFINITY);
+    __m512 mx = _mm512_set1_ps(-INFINITY);
     for (int j = 0; j < T; j += 16) {
         __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
-        __m512 v = _mm512_mul_ps(_mm512_maskz_loadu_ps(mk, s + j), vs);
-        _mm512_mask_storeu_ps(s + j, mk, v);
-        mx = _mm512_mask_max_ps(mx, mk, mx, v);
+        mx = _mm512_mask_max_ps(mx, mk, mx, _mm512_maskz_loadu_ps(mk, s + j));
     }
-    __m512 m = _mm512_set1_ps(_mm512_reduce_max_ps(mx)), sum = _mm512_setzero_ps();
+    float k = scale * 1.44269504088896341f;
+    __m512 vk = _mm512_set1_ps(k), mk_ = _mm512_set1_ps(_mm512_reduce_max_ps(mx) * k), sum = _mm512_setzero_ps();
     for (int j = 0; j < T; j += 16) {
         __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
-        __m512 e = _mm512_maskz_mov_ps(mk, exp512(_mm512_sub_ps(_mm512_maskz_loadu_ps(mk, s + j), m)));
+        __m512 e = _mm512_maskz_mov_ps(mk, exp2_soft(_mm512_fmsub_ps(_mm512_maskz_loadu_ps(mk, s + j), vk, mk_)));
         _mm512_mask_storeu_ps(s + j, mk, e);
         sum = _mm512_add_ps(sum, e);
     }
@@ -491,16 +487,24 @@ AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int
     for (int h = 0; h < heads; h++) {
         size_t off = (size_t)h * (size_t)dh;
         for (int t = 0; t < T; t++) {
-            const float *q = Q + (size_t)t * (size_t)H + off, *k = K + (size_t)t * (size_t)H + off;
+            const float *q = Q + (size_t)t * (size_t)H + off;
             uint16_t *qb = Qb + (size_t)t * (size_t)dhp;
-            /* token t is output column t of the K tiles: tile t/16, column t%16 */
-            uint16_t *kb = Kt + (size_t)(t / 16) * (size_t)dkb * TILE + (size_t)(t % 16) * 2;
+            for (int c = 0; c < dkb; c++) _mm512_storeu_si512((void *)(qb + 32 * c), pair32(q + 32 * c, dh - 32 * c));
+        }
+        /* token t is output column t of the K tiles (tile t/16, column
+         * t%16), pair r of the dims row r: 16 tokens' pairs transposed
+         * (a scatter per token was 2/3 of this packing) */
+        for (int tb = 0; tb < tob; tb++) {
             for (int c = 0; c < dkb; c++) {
-                __m512i pr = pair32(q + 32 * c, dh - 32 * c);
-                _mm512_storeu_si512((void *)(qb + 32 * c), pr);
-                /* pair r of the dims goes to row r of the tile */
-                pr = pair32(k + 32 * c, dh - 32 * c);
-                _mm512_i32scatter_epi32((void *)(kb + (size_t)c * TILE), _mm512_mullo_epi32(_mm512_set_epi32(15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0), _mm512_set1_epi32(16)), pr, 4);
+                __m512i r[16];
+                for (int j = 0; j < 16; j++) {
+                    int t = 16 * tb + j;
+                    r[j] = t < T ? pair32(K + (size_t)t * (size_t)H + off + 32 * (size_t)c, dh - 32 * c)
+                                 : _mm512_setzero_si512();
+                }
+                transpose16(r);
+                uint16_t *kt = Kt + ((size_t)tb * (size_t)dkb + (size_t)c) * TILE;
+                for (int k = 0; k < 16; k++) _mm512_store_si512((void *)(kt + 32 * (size_t)k), r[k]);
             }
         }
         for (int t = 0; t < T; t += 2) { /* tokens t, t+1 are input pair t/2 of the V tiles: one tile row */
