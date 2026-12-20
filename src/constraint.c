@@ -403,8 +403,13 @@ static int64_t random_free_rowid(const Table *t, const bool *gone, const int64_t
 }
 
 /* The largest rowid among the table's rows an earlier row's REPLACE did
- * not delete (gone); false if there is none. */
+ * not delete (gone; NULL = none was); false if there is none. */
 static bool live_max(Table *t, const bool *gone, int64_t *max) {
+    if (!gone) { /* nothing deleted: the table's own (an order check or a scan per statement cost O(rows)) */
+        if (!t->rows.len) return false;
+        *max = t->last_rowid;
+        return true;
+    }
     if (colidx_rowid_ordered(t)) {
         for (size_t r = t->rows.len; r-- > 0;) {
             if (!gone || !gone[r]) {
@@ -625,7 +630,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
      * moment, + 1 (1 if there are none): the old rows an earlier row's
      * REPLACE deleted no longer count, the rows taken so far do */
     int64_t emax = 0, nmax = 0;
-    bool eany = false, nany = false, edirty = true, ndirty = false;
+    bool eany = false, nany = false, edirty = true, ndirty = false, any_gone = false;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
         if (src) {
@@ -634,11 +639,12 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 continue;
             }
             gone[src[i]] = true; /* its old version is being replaced */
+            any_gone = true;
         }
         if (assign || rowid_set) {
             int64_t auto_id = 0;
             if (assign) {
-                if (edirty) eany = live_max(t, gone, &emax), edirty = false;
+                if (edirty) eany = live_max(t, any_gone ? gone : NULL, &emax), edirty = false;
                 if (ndirty) { /* a taken row was replaced by a later one */
                     nany = false;
                     for (size_t k = 0; k < i; k++) {
@@ -681,7 +687,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             if (oc != OC_REPLACE) {
                 return key ? key_error(cs, key, vals[i], off, err) : rowid_error(cs, vals[i], off, err);
             }
-            if (r >= 0) gone[r] = true, edirty = true; /* REPLACE deletes the older row */
+            if (r >= 0) gone[r] = true, edirty = true, any_gone = true; /* REPLACE deletes the older row */
             else skip[j] = true, ndirty = true;
         }
         if (!skip || !skip[i]) {
