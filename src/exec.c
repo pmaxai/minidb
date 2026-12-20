@@ -737,7 +737,10 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         if (ok && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
             db->dirty = true;
         }
-        if (ok && !db->in_txn && !store_commit(db, &err)) ok = false;
+        if (ok && !db->in_txn && !store_commit(db, &err)) {
+            ok = false;
+            err.off = st->off; /* (errors while running point to the statement's start) */
+        }
     }
     if (err.set) {
         db_error_default_hint(&err);

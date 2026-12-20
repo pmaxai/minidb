@@ -84,14 +84,16 @@ build session: hidden-test risks (stages 8-10).
   per 100 queries; filtered 2.52 -> 2.11 s); AVX-512 4x4 matmul dropped.
 
 ## Next (at most 10)
+2. Disk full (tested on a 1 MB tmpfs): a write whose commit fails
+   answers io_error, but its changes stay in memory (dirty) and every
+   later statement, SELECTs too, retries the commit and fails; roll the
+   in-memory state back to the file's (reload the current branch) instead.
 0. Row order vs SQLite's planner, left: automatic covering indexes order
    ties by their extra columns; several covering indexes; IN lists on
    inner join levels (probe_join_order ~18 of 240 differ in order).
 1. Stage 8: FTS5 differences left are `NEAR`/`^` inside NOT/OR (not in
    SPEC's list; probe_fts_topk shows 0-2 per 600). Aggregates OVER (…) and
    explicit frames are not supported (not in SPEC).
-2. (Done 22:15: tools/tokdiff.py builds tools/tok_driver.c itself; the
-   stale build/test_tokenizer had no source. 0 of 12000 texts differ.)
 3. embed: processors without AMX run bert_f32 or the vdpbf16ps kernel;
    first embed() ~21 ms (tokenizer.json parse, weight packing).
 4. Lookups: IN (SELECT …) index lookups (correlated: bind-time check).
