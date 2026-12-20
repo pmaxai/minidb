@@ -139,6 +139,10 @@ bool is_rowid_name(const char *n);
 struct SourceList;
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
+/* The row of t whose unique key equals vals' (under the key's
+ * collations), from the table's cached key lookup; *used = false when
+ * the table is too small for one (the caller scans). */
+Row *cons_key_find(Table *t, const TableKey *key, const Value *vals, bool *used);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
 /* The value of generated column col for a row (vals, rowid), before

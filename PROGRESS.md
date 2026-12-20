@@ -89,9 +89,10 @@ approximate vector search for the recall targets, Next 1).
    parse_double fast paths gave nothing measurable (EXPERIMENTS).
 8. Vector search: int8/4-bit copies and ivf lists rebuilt after
    reopening (persist them? mmap them for stage 14).
-9. Upsert conflict search scans the table per row (use the unique
-   key's column index or the constraint key hash); views re-run their
-   query per use.
+9. tools/keydiff.py: seeds 2 and 8 (and --seed 3 --n 600) diverge from
+   SQLite after UPDATE OR REPLACE / upserts in savepoints (a row's value
+   differs, then a UNIQUE check differs); predates the key lookups
+   (same with the build before them). Views re-run their query per use.
 
 ## Parked (tried 3 times)
 

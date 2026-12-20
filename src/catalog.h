@@ -76,6 +76,17 @@ typedef struct ColIndex {
     uint64_t wanted_at;
 } ColIndex;
 
+/* A unique key's rows by key value, for single-row uniqueness checks
+ * and upsert targets (constraint.c key_index): covers rows [0, nrows)
+ * while version is the table's; table_insert_rowid keeps it valid across
+ * appended rows, which the next lookup indexes. Owned by the Table. */
+typedef struct KeyIdx {
+    HashMap map;      /* key bytes (NULL-free keys only) → Row* */
+    uint64_t version; /* Table.version it is valid at */
+    uint64_t seq;     /* TableKey.seq of its key */
+    size_t nrows;     /* rows indexed */
+} KeyIdx;
+
 typedef struct Table {
     char *name;
     int ncols;
@@ -86,6 +97,12 @@ typedef struct Table {
                            table_new, kept by table_clone; files keep the
                            order (catalog record written by seq) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
+    KeyIdx *keyidx;     /* cached unique-key lookups (owned; constraint.c) */
+    int nkeyidx;
+    /* key lookup thrift (constraint.c): lookups served since the last
+     * build, and rebuilds declined since (a build costs ~30 scans) */
+    uint32_t ki_hits, ki_declined;
+    bool ki_built;
     struct VCache *vcache; /* compact vector copies for scans (owned; vcache.c) */
     struct ColCache *colcache; /* numeric column copies for filters (owned; colcache.c) */
     int ncolidx;

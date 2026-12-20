@@ -109,10 +109,13 @@ static bool target_cols(const Table *t, const Upsert *u, int *cols, const TableK
 
 /* The existing row whose key columns hold the same values as row under
  * the key's collations (NULLs never match); NULL if none. */
-static Row *same_key(const Table *t, const TableKey *k, const Value *row) {
+static Row *same_key(Table *t, const TableKey *k, const Value *row) {
     for (int i = 0; i < k->n; i++) {
         if (row[k->cols[i]].type == VT_NULL) return NULL;
     }
+    bool used;
+    Row *hit = cons_key_find(t, k, row, &used);
+    if (used) return hit;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *e = t->rows.items[r];
         bool eq = true;

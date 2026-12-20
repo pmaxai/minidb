@@ -31,6 +31,8 @@ void table_free(Table *t) {
         free(t->colidx[i].key);
     }
     free(t->colidx);
+    for (int i = 0; i < t->nkeyidx; i++) hm_free(&t->keyidx[i].map);
+    free(t->keyidx);
     vcache_free_all(t);
     colcache_free_all(t);
     for (int i = 0; i < t->ncols; i++) {
@@ -127,6 +129,9 @@ Table *table_clone(const Table *t) {
         c->rows.items[i]->refs++;
     }
     c->last_rowid = t->last_rowid;
+    c->ki_hits = t->ki_hits;
+    c->ki_declined = t->ki_declined;
+    c->ki_built = t->ki_built;
     c->seq = t->seq;
     c->root = t->root;
     c->ipk = t->ipk;
@@ -240,9 +245,13 @@ void table_sort_rows(Table *t) {
 
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
+    uint64_t v0 = t->version;
     if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
     vec_push(&t->rows, row_new(t, vals, rowid));
     table_touch(t);
+    for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
+        if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
+    }
     /* the largest rowid in use, also when negative (SQLite: next = largest
      * + 1, 1 in an empty table) */
     if (first || rowid > t->last_rowid) t->last_rowid = rowid;

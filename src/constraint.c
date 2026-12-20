@@ -468,15 +468,9 @@ typedef struct KeyHash {
 
 enum { KEYHASH_MIN_ROWS = 16 };
 
-/* Probe bytes for key k (k < 0: the rowid); false if a key part is NULL. */
-static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64_t rowid) {
-    sb_clear(&h->sb);
-    sb_append(&h->sb, (const char *)&k, sizeof k);
-    if (k < 0) {
-        sb_append(&h->sb, (const char *)&rowid, sizeof rowid);
-        return true;
-    }
-    const TableKey *key = &t->keys.items[k];
+/* The bytes of key's value in vals, in the key's collations (equal keys,
+ * equal bytes), appended to out; false if a key part is NULL. */
+static bool key_bytes(StrBuf *out, const Table *t, const TableKey *key, const Value *vals) {
     Value parts[key->n > 0 ? key->n : 1];
     char *folded[key->n > 0 ? key->n : 1];
     for (int j = 0; j < key->n; j++) {
@@ -503,13 +497,103 @@ static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64
             }
         }
     }
-    StrBuf tmp;
-    sb_init(&tmp);
-    distinct_key(&tmp, parts, key->n);
+    distinct_key(out, parts, key->n);
     for (int j = 0; j < key->n; j++) free(folded[j]);
-    sb_append(&h->sb, tmp.buf, tmp.len);
-    sb_free(&tmp);
     return true;
+}
+
+/* Probe bytes for key k (k < 0: the rowid); false if a key part is NULL. */
+static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64_t rowid) {
+    sb_clear(&h->sb);
+    sb_append(&h->sb, (const char *)&k, sizeof k);
+    if (k < 0) {
+        sb_append(&h->sb, (const char *)&rowid, sizeof rowid);
+        return true;
+    }
+    return key_bytes(&h->sb, t, &t->keys.items[k], vals);
+}
+
+/* ---- persistent key lookups (Table.keyidx) ---- */
+
+enum { KEYIDX_MIN_ROWS = 64 }; /* (smaller tables: a scan is as fast) */
+
+/* Key k's lookup, caught up with the table (rebuilt if stale); NULL for
+ * small tables. */
+static KeyIdx *key_index(Table *t, const TableKey *key) {
+    if (t->rows.len < KEYIDX_MIN_ROWS) return NULL;
+    KeyIdx *ki = NULL;
+    for (int i = 0; i < t->nkeyidx && !ki; i++) {
+        if (t->keyidx[i].seq == key->seq) ki = &t->keyidx[i];
+    }
+    if (!ki) {
+        t->keyidx = xrealloc(t->keyidx, sizeof(KeyIdx) * (size_t)(t->nkeyidx + 1));
+        ki = &t->keyidx[t->nkeyidx++];
+        memset(ki, 0, sizeof *ki);
+        hm_init(&ki->map, false);
+        ki->seq = key->seq;
+        ki->version = UINT64_MAX; /* (not valid yet: no table reaches this version) */
+    }
+    if (ki->version != t->version || ki->nrows > t->rows.len) {
+        /* stale: rebuild only if the last build paid off (8+ lookups), or
+         * after 256 scans instead (UPDATE-heavy work stales it per statement) */
+        if (t->ki_built && t->ki_hits < 8 && t->ki_declined < 256) {
+            t->ki_declined++;
+            return NULL;
+        }
+        t->ki_built = true;
+        t->ki_hits = 0;
+        t->ki_declined = 0;
+        hm_free(&ki->map);
+        hm_init(&ki->map, false);
+        ki->nrows = 0;
+        ki->version = t->version;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    for (size_t r = ki->nrows; r < t->rows.len; r++) {
+        Row *row = t->rows.items[r];
+        sb_clear(&sb);
+        if (key_bytes(&sb, t, key, row->vals)) hm_put(&ki->map, sb.buf, sb.len, row);
+    }
+    sb_free(&sb);
+    ki->nrows = t->rows.len;
+    t->ki_hits++;
+    return ki;
+}
+
+/* The table row holding vals' key (NULL: none, or vals has a NULL in it);
+ * *used = whether the lookup answered (false: the caller scans). */
+static Row *key_lookup(Table *t, const TableKey *key, const Value *vals, bool *used) {
+    KeyIdx *ki = key_index(t, key);
+    *used = ki != NULL;
+    if (!ki) return NULL;
+    StrBuf sb;
+    sb_init(&sb);
+    void *hit = NULL;
+    if (key_bytes(&sb, t, key, vals)) hm_get(&ki->map, sb.buf, sb.len, &hit);
+    sb_free(&sb);
+    return hit && keys_equal(t, ((Row *)hit)->vals, vals, key) ? hit : NULL;
+}
+
+Row *cons_key_find(Table *t, const TableKey *key, const Value *vals, bool *used) {
+    return key_lookup(t, key, vals, used);
+}
+
+/* The position of row in t (rows in rowid order: a binary search). */
+static long row_position(const Table *t, const Row *row) {
+    if (!t->unsorted) {
+        size_t lo = 0, hi = t->rows.len;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (t->rows.items[mid]->rowid < row->rowid) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < t->rows.len && t->rows.items[lo] == row) return (long)lo;
+    }
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (t->rows.items[r] == row) return (long)r;
+    }
+    return -1;
 }
 
 static void kh_add(KeyHash *h, const Table *t, const Value *vals, int64_t rowid, size_t pos) {
@@ -581,7 +665,28 @@ static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
             else continue;
             return true;
         }
-        for (size_t r = 0; r < t->rows.len; r++) {
+        bool used = false;
+        if (k < 0 && !t->unsorted) { /* the rowid: rows are in rowid order */
+            size_t lo = 0, hi = t->rows.len;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                if (t->rows.items[mid]->rowid < rowids[i]) lo = mid + 1;
+                else hi = mid;
+            }
+            used = true;
+            if (lo < t->rows.len && t->rows.items[lo]->rowid == rowids[i] && !(gone && gone[lo])) {
+                *r_out = (long)lo;
+                return true;
+            }
+        } else if (k >= 0) { /* a unique key: the table's lookup for it */
+            Row *hit = key_lookup(t, *key, vals[i], &used);
+            long r = hit ? row_position(t, hit) : -1;
+            if (r >= 0 && !(gone && gone[r])) {
+                *r_out = r;
+                return true;
+            }
+        }
+        for (size_t r = 0; r < t->rows.len && !used; r++) {
             const Row *row = t->rows.items[r];
             if (!(gone && gone[r]) && key_match(t, k, row->vals, row->rowid, vals[i], rowids[i])) {
                 *r_out = (long)r;

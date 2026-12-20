@@ -29,12 +29,25 @@ void txn_mark_new(Db *db, Table *t) {
 }
 
 Table *table_for_write(Db *db, Table *t) {
-    table_touch(t); /* a writer changes rows after this */
+    uint64_t v0 = t->version;
+    table_touch(t); /* a writer changes rows after this (and touches t again) */
+    for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
+        if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
+    }
     if (!db->in_txn || t->txn_level == depth(db)) {
         t->dirty = true;
         return t;
     }
     Table *c = table_clone(t);
+    /* the copy has t's rows: t's key lookups move to it (t is only a
+     * snapshot now; restored, it builds them again) */
+    c->keyidx = t->keyidx;
+    c->nkeyidx = t->nkeyidx;
+    for (int i = 0; i < c->nkeyidx; i++) {
+        c->keyidx[i].version = c->keyidx[i].version == t->version ? c->version : UINT64_MAX; /* (MAX: stale for good) */
+    }
+    t->keyidx = NULL;
+    t->nkeyidx = 0;
     c->dirty = true;
     c->txn_level = depth(db);
     catalog_put(&db->catalog, c); /* (a snapshot still holds t) */
