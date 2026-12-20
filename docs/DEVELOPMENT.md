@@ -43,6 +43,11 @@ tools/test_all_methods.sh [--check]   # quick tests once per method in minidb_me
 
 Every fixed crash or subtle behaviour gets a file in `unittests/sql/` with
 its expected output, checked against SQLite when it is SQL behaviour.
+Number text has its own unit test (`unittests/test_numparse.c`:
+`parse_double` bit-equal to strtod on 2.4M random, halfway and edge
+strings); a change to the lexer should be checked token for token
+against the previous lexer on mutated test text (a throwaway harness
+that links both, as done for the 2026-12-20 rewrite).
 
 ## Comparison tools (references allowed by SPEC hard rule 2)
 
@@ -106,7 +111,15 @@ profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
 (valgrind cannot run the AVX-512 code `-march=native` emits here), or
 `gprof` on a `-pg` build (it sees the AMX code too; use
 `MINIDB_EMBED_THREADS=1` to keep the work on the main thread); set
-`MINIDB_MODELS` when the binary is not next to `models/`.
+`MINIDB_MODELS` when the binary is not next to `models/`. The timings on
+this machine drift by ±25%, so decide small changes by instruction
+counts: callgrind both builds on the same input (e.g. 200k rows of the
+load_rows shape) and compare `I refs`; add `-fno-plt` to see which
+function calls `malloc`/`memset`. Keep other processes off the cores
+while timing (a busy core made each embed() 4-8x slower before the pool
+change, and still adds noise). With `_FORTIFY_SOURCE` (on by default
+here) a `memcpy` of a variable size into a local array becomes a
+`__memcpy_chk` call: use byte stores for short copies in hot loops.
 
 Kernel switches for measurements (not methods): `MINIDB_SQ8_AVX2=1` (the
 sq8 scan's int8 dot product in AVX2 instead of AVX-512),

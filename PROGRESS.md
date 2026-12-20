@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 10:25 UTC
+Updated: 2026-12-20 12:00 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -13,22 +13,29 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-19 ~23:30 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 11:55 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.053 s | vec_index_query 0.048 s (recall 1.0) | filter50 0.027 s |
-filter1 0.031 s | index_build 0.27 s | index_insert 0.056 s | embed_query
-minilm ~1 ms | embed_docs minilm 5.1 s, potion 0.038 s | keyword 0.035 s
-| hybrid 0.28 s | load_rows 1.10 s | pk_lookup 0.30 s (0.21-0.24
-alternated) | index_lookup 0.58 s | range 0.28 s | join3 0.064 s |
-group_by 0.25 s | single_inserts 1.32 s | open_query 0.002 s |
-open_embed 0.019 s.
+0.038 s | vec_index_query 0.047 s (recall 1.0) | filter50 0.024 s |
+filter1 0.033 s | index_build 0.23 s | index_insert 0.056 s | embed_query
+minilm ~1 ms | embed_docs minilm 4.59 s, potion 0.030 s | keyword 0.024 s
+| hybrid 0.21 s | load_rows 0.64 s | pk_lookup 0.24 s | index_lookup
+0.65 s (0.49-0.62 alternated) | range 0.21 s | join3 0.086 s | group_by
+0.43 s (0.26-0.54 alternated) | single_inserts 1.13 s | open_query
+0.002 s | open_embed 0.018 s.
 
 ## Current task
-Build session: hidden-test risks of stages 6-10 (robustness: done today
-- limits, damaged files, disk full, unopenable paths; next: SPEC lists
-for stages 8-10 against sqlite3 probes, then the Next list).
+Build session: speed (load path done; next: malloc per row, batched
+embed() in SELECT) and the Next list until the explore switch.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 10:25-11:50 UTC), speed and robustness:
+  load_rows ~0.95 -> ~0.61 s (INSERT literal rows as values, exact
+  128-bit parse_double instead of strtod, enc_value in place, lexer
+  class table; small-load instructions 1.68G -> 1.05G); embed() keeps
+  recent results per model (fuzzer timeout 13 -> 3.7 s, hybrid -13%);
+  embed pool waits only for helpers inside a job (busy core: 4-8 ->
+  1.2-2.2 ms per embed). New checks: unittests/test_numparse (2.4M
+  strings vs strtod), insert_literals.sql, embed_recent.sql.
 - Build session (2026-12-20 09:50-10:25 UTC), correctness: error codes
   limited to the SPEC table (+ no_such_index); runtime type errors at the
   statement start; SQLite numeric edges (-9223372036854775809 real,
@@ -68,22 +75,7 @@ for stages 8-10 against sqlite3 probes, then the Next list).
   builds. Speed: sq8 int8 dots with stored code sums (2 vpdpbusd per 64
   dims) + whole-row prefetch of 4-bit survivors (candidate pass far
   8.8 -> 6.9 ms, near 3.1 -> 2.4 ms).
-- Exploration evening (2026-12-19 19:50-22:10, full bench before -> after,
-  same machine): vec_exact 0.141 -> 0.051 s (bulk INSERT codes the int8
-  copy; 4-bit first filter on VNNI; VNNI int8 kernel), vec_filter1 0.048
-  -> 0.027 s (selective WHERE reads the existing copy), vec_index_insert
-  0.107 -> 0.058 s (commit compares unchanged rows as pointers), keyword
-  0.092 -> 0.026 s (pair postings for phrases, prefix bitmap, one-term /
-  flat-OR scoring from counts, shared parse), embed_docs minilm 6.4 ->
-  5.3 s (64-byte aligned AMX buffers, ~512-row batches), potion 0.064 ->
-  0.045 s (ASCII tokenizer table, AVX2 row sums). Fixed: `col MATCH 'a
-  NOT b'` dropped rows holding b in another column (fts_col_not.sql);
-  a huge LIMIT overflowed the keyword heap (limit_huge.sql caught it).
-- Exploration filter_scan: method columns (src/colcache.c), contiguous
-  numeric column copies for WHERE's leading `col op number` terms (scans,
-  vector top-k, semi-join list); new default: full vec_filter1 0.25 ->
-  0.044 s, hybrid 0.98 -> 0.68 s; tools/probe_filter_scan.py.
-- Older entries: docs/history.md ("Done entries moved ... 2026-12-20").
+- Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
 1. SQL not done (SQLite has it, SPEC does not list it): COLLATE NOCASE
@@ -119,25 +111,32 @@ for stages 8-10 against sqlite3 probes, then the Next list).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 08:40 UTC, reflection 22 (16 commits after reflection 21;
-build session).
-- Deep checks: full checking run 2579/2579, fuzzer 600 s (13885 runs, 0
-  problems), fuzz_file 150 damaged files (0), probe_crash_branch 12 kill
-  rounds (0), test_all_methods 16 methods all 648/648.
-- Gains: one-sync commits (single_inserts -27%), first embed() (minilm
-  -10%, potion -60%), robustness (disk full, unopenable paths). Waste:
-  three measured no-gain tries (GELU rcp14, IVF gather prefetch, THP).
-- Recurring/design: this machine is memory-bandwidth bound (~10 GB/s
-  copy on 2 cores): weight packing, the IVF gather and far vector queries
-  all sit at the DRAM limit, so gains now come from reading fewer bytes
-  (residual 4-bit codes, PCA-ordered early stop), not from more compute.
-- Hybrid parts (200k docs, 30 queries, one process): full 9.7 ms =
-  vector top-50 ~7 ms (far queries read every int8 code) + embed 1 ms +
-  keyword 0.3 ms + join ~1 ms.
-- Trend (perf/results.csv, 2.30 GHz full runs): nothing slower; hybrid
-  0.28-0.42 s and pk_lookup 0.17-0.30 s are noise.
-- Next 10 iterations: 1. hidden-test probes for stages 8-10 (snippet()
-  and porter are not in SPEC: left out); 2. fused argmax in the IVF
-  build; 3. load_rows parsing (lexer 17%, reader 8%, strtod 14%);
-  4. exploration from 2026-12-21 00:05 UTC: residual 4-bit codes;
-  5. docs at the end of each run.
+2026-12-20 11:50 UTC, reflection 23 (32 commits after reflection 22;
+build session, all public tests passing: speed and robustness).
+- Deep checks: full checking run 2579/2579, sql_regress 78 ok, unit
+  tests ok, test_all_methods 16 methods 648/648, difftest 8640 queries
+  0 differ, fuzzer 600 s (12870 runs, 1 problem: a 30 s timeout, fixed
+  by the embed() result cache), lexer old/new 5.9M tokens 0 differ.
+- Gains: load_rows ~0.95 -> ~0.61 s in four measured steps (literal rows
+  without Expr nodes, exact parse_double, enc_value in place, lexer
+  table); embed() result cache (hybrid -13% honestly from repeats, the
+  timeout input 13 -> 3.7 s); embed pool robust to a busy core (4-8 ->
+  1.2-2.2 ms per embed under load); earlier in the run errors limited
+  to the SPEC codes, SQLite numeric edges, CREATE TABLE AS, pwritev.
+  Waste: fmt_i64 two-digit printing (-2.5%: below the bar), AMX kernel
+  layout probes (no change; recorded as an embed exploration idea).
+- Recurring: none in the tests. Timing noise (±25%) needs instruction
+  counts (callgrind) or 3-5 alternations for every speed decision.
+- Design: per-statement overhead ~11k instructions (pk lookup), half in
+  parse/bind; AMX products at 30-40% of the TDPBF16PS peak are the next
+  big embed lever (brgemm-style kernel), far vector queries the next
+  big search lever (residual 4-bit codes).
+- Trend (perf/results.csv, same machine): since 2026-12-19 23:30
+  vec_exact 0.053 -> 0.038, keyword 0.035 -> 0.024, hybrid 0.28 -> 0.21,
+  embed_docs minilm 5.1 -> 4.6, load_rows 1.10 -> 0.64 s; nothing slower
+  beyond noise (group_by / index_lookup swing ±40% between runs).
+- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
+  4-bit codes; 2. then an AMX brgemm kernel (embed exploration);
+  3. malloc per row in row_new/make_cell (load_rows ~10%); 4. a SELECT's
+  embed(col) over many rows batched like INSERT (single texts run ~2.5x
+  slower than batches); 5. docs at the end of each run.

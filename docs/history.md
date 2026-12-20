@@ -713,3 +713,44 @@ exploration session).
 - Exploration vector_index: method ivf (src/ivf.c), exact clustered
   search, now the default: full vec_index_query 2.89 -> 0.126 s, filter50
   0.98 -> 0.051 s, build 0.64 s; tools/probe_vec_index.py (== flat).
+
+## Reflection 22 (moved from PROGRESS.md)
+2026-12-20 08:40 UTC, reflection 22 (16 commits after reflection 21;
+build session).
+- Deep checks: full checking run 2579/2579, fuzzer 600 s (13885 runs, 0
+  problems), fuzz_file 150 damaged files (0), probe_crash_branch 12 kill
+  rounds (0), test_all_methods 16 methods all 648/648.
+- Gains: one-sync commits (single_inserts -27%), first embed() (minilm
+  -10%, potion -60%), robustness (disk full, unopenable paths). Waste:
+  three measured no-gain tries (GELU rcp14, IVF gather prefetch, THP).
+- Recurring/design: this machine is memory-bandwidth bound (~10 GB/s
+  copy on 2 cores): weight packing, the IVF gather and far vector queries
+  all sit at the DRAM limit, so gains now come from reading fewer bytes
+  (residual 4-bit codes, PCA-ordered early stop), not from more compute.
+- Hybrid parts (200k docs, 30 queries, one process): full 9.7 ms =
+  vector top-50 ~7 ms (far queries read every int8 code) + embed 1 ms +
+  keyword 0.3 ms + join ~1 ms.
+- Trend (perf/results.csv, 2.30 GHz full runs): nothing slower; hybrid
+  0.28-0.42 s and pk_lookup 0.17-0.30 s are noise.
+- Next 10 iterations: 1. hidden-test probes for stages 8-10 (snippet()
+  and porter are not in SPEC: left out); 2. fused argmax in the IVF
+  build; 3. load_rows parsing (lexer 17%, reader 8%, strtod 14%);
+  4. exploration from 2026-12-21 00:05 UTC: residual 4-bit codes;
+  5. docs at the end of each run.
+
+## Done entries moved from PROGRESS.md (2026-12-20 11:50 UTC)
+- Exploration evening (2026-12-19 19:50-22:10, full bench before -> after,
+  same machine): vec_exact 0.141 -> 0.051 s (bulk INSERT codes the int8
+  copy; 4-bit first filter on VNNI; VNNI int8 kernel), vec_filter1 0.048
+  -> 0.027 s (selective WHERE reads the existing copy), vec_index_insert
+  0.107 -> 0.058 s (commit compares unchanged rows as pointers), keyword
+  0.092 -> 0.026 s (pair postings for phrases, prefix bitmap, one-term /
+  flat-OR scoring from counts, shared parse), embed_docs minilm 6.4 ->
+  5.3 s (64-byte aligned AMX buffers, ~512-row batches), potion 0.064 ->
+  0.045 s (ASCII tokenizer table, AVX2 row sums). Fixed: `col MATCH 'a
+  NOT b'` dropped rows holding b in another column (fts_col_not.sql);
+  a huge LIMIT overflowed the keyword heap (limit_huge.sql caught it).
+- Exploration filter_scan: method columns (src/colcache.c), contiguous
+  numeric column copies for WHERE's leading `col op number` terms (scans,
+  vector top-k, semi-join list); new default: full vec_filter1 0.25 ->
+  0.044 s, hybrid 0.98 -> 0.68 s; tools/probe_filter_scan.py.

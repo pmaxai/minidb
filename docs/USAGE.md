@@ -385,6 +385,13 @@ none; `tools/probe_prompts.py` checks it with a copy that does). Pooling's
 `include_prompt: false` is not supported yet. Weights may be F32, F16 or
 BF16.
 
+`embed()` is a pure function of the model and the (prompted) text, so a
+session keeps its recent results (the last 512 to 1024 texts per model,
+texts up to 8 KB) and answers a repeated text without running the model
+again: the same text twice in a statement, an uncorrelated subquery's
+text on every row, or a query text embedded again later. The texts of
+one `INSERT`/`UPDATE` are computed together on all cores.
+
 Generated columns make a plain `INSERT` enough:
 
 ```
