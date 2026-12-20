@@ -103,7 +103,13 @@ typedef struct Table {
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
+    /* a WITH RECURSIVE result whose rows come as a scan asks for them
+     * (cte.c cte_gen_more); owned, freed with the table */
+    struct CteGen *gen;
 } Table;
+
+struct CteGen;
+void cte_gen_free(struct CteGen *g);
 
 typedef struct Catalog {
     HashMap tables;    /* name (case-insensitive) → Table* */

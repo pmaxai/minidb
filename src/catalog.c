@@ -13,6 +13,7 @@ void table_key_free(TableKey *k) {
 }
 
 void table_free(Table *t) {
+    cte_gen_free(t->gen);
     for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
     vec_free(&t->rows);
     for (int i = 0; i < t->ncolidx; i++) {

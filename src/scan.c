@@ -37,90 +37,14 @@ bool table_sink_row(RowSink *k, const Value *vals) {
     return true;
 }
 
-/* An empty table with the CTE's columns (for the recursive step). */
-static Table *empty_like(Db *db, const Table *t) {
-    Table *n = table_new(t->name);
-    vec_push(&db->temps, n);
-    for (int i = 0; i < t->ncols; i++) table_add_column(n, t->cols[i].name, "");
-    return n;
-}
-
-/* Rows are materialized before the outer query reads them, so a recursion
- * that only the outer LIMIT would end must be stopped here. */
-#define CTE_MAX_ROWS 1000000
-
-/* WITH RECURSIVE: anchor UNION [ALL] step; the step reads the rows of the
- * previous round (c->working) until a round adds nothing or LIMIT is met. */
-static Table *cte_recursive(Db *db, Cte *c, Select *w, EvalCtx *ctx) {
-    Select *anchor = w->compound, *step = anchor->next;
-    bool distinct = anchor->next_op == CO_UNION;
-    int64_t limit = -1;
-    if (w->limit) {
-        Value v;
-        if (!bind_expr(w->limit, NULL, ctx->err) || !eval_expr(ctx, w->limit, &v)) return NULL;
-        limit = value_as_int(v);
-    }
-    TableSink ts = {db, NULL, c};
-    RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL};
-    if (!run_select(db, anchor, &sink, ctx->err, ctx->parent)) return NULL;
-    Table *result = ts.t;
-    StrBuf key;
-    sb_init(&key);
-    HashMap seen;
-    hm_init(&seen, false);
-    Table *round = empty_like(db, result);
-    for (size_t i = 0; i < result->rows.len; i++) {
-        const Row *r = result->rows.items[i];
-        if (distinct) {
-            distinct_key(&key, r->vals, result->ncols);
-            if (hm_get(&seen, key.buf, key.len, NULL)) continue;
-            hm_put(&seen, key.buf, key.len, NULL);
-        }
-        table_insert(round, r->vals);
-    }
-    if (distinct) { /* keep only the distinct anchor rows in the result */
-        Table *d = empty_like(db, result);
-        for (size_t i = 0; i < round->rows.len; i++) table_insert(d, round->rows.items[i]->vals);
-        result = d;
-    }
-    bool ok = true;
-    while (ok && round->rows.len && (limit < 0 || (int64_t)result->rows.len < limit)) {
-        if (result->rows.len > CTE_MAX_ROWS) {
-            ok = db_error(ctx->err, "too_complex", 0, "recursive table %s has more than %d rows", c->name,
-                          CTE_MAX_ROWS);
-            db_error_hint(ctx->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
-            break;
-        }
-        c->working = round;
-        TableSink step_ts = {db, NULL, NULL};
-        RowSink step_sink = {table_sink_begin, table_sink_row, &step_ts, ctx->err, NULL};
-        ok = run_select(db, step, &step_sink, ctx->err, ctx->parent);
-        if (!ok) break;
-        if (step_ts.t->ncols != result->ncols) {
-            ok = db_error(ctx->err, "syntax_error", 0, "SELECTs to the left and right of UNION do not have the same number of result columns");
-            break;
-        }
-        round = empty_like(db, result);
-        for (size_t i = 0; i < step_ts.t->rows.len; i++) {
-            const Row *r = step_ts.t->rows.items[i];
-            if (distinct) {
-                distinct_key(&key, r->vals, result->ncols);
-                if (hm_get(&seen, key.buf, key.len, NULL)) continue;
-                hm_put(&seen, key.buf, key.len, NULL);
-            }
-            table_insert(round, r->vals);
-            table_insert(result, r->vals);
-            if (limit >= 0 && (int64_t)result->rows.len >= limit) break;
-        }
-    }
-    c->working = NULL;
-    hm_free(&seen);
-    sb_free(&key);
-    return ok ? result : NULL;
-}
-
-static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
+static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
+    if (c->table && c->table->gen) { /* read again: the rows the first reader has not asked for yet too */
+        bool ok = true;
+        while (cte_gen_more(c->table, &ok)) {
+        }
+        if (!ok) return NULL;
+    }
     if (c->table) return c->table;
     Select *w = c->sel;
     if (c->busy) {
@@ -129,9 +53,8 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
     }
     c->busy = true;
     Table *t;
-    if (c->recursive && w->compound && w->compound->next && !w->compound->next->next &&
-        (w->compound->next_op == CO_UNION || w->compound->next_op == CO_UNION_ALL)) {
-        t = cte_recursive(db, c, w, ctx);
+    if (cte_is_recursive(c)) {
+        t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
         TableSink ts = {db, NULL, c};
         RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL};
@@ -140,6 +63,31 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx) {
     c->busy = false;
     if (!db->dry) c->table = t; /* a dry run's empty result is not the CTE's */
     return t;
+}
+
+static bool has_window(const Expr *e) {
+    if (!e) return false;
+    if (e->kind == EX_FUNC && e->win) return true;
+    if (has_window(e->a) || has_window(e->b) || has_window(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_window(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* Whether s reads its only source it once, row by row, and may stop
+ * early: one FROM item, LIMIT, no ORDER BY, GROUP BY, HAVING, DISTINCT,
+ * aggregates or window functions (a recursive CTE there makes its rows
+ * as the scan asks, so the outer LIMIT ends its recursion, as SQLite). */
+static bool streams_alone(const Select *s, const FromItem *it) {
+    if (!s || s->nfrom != 1 || &s->from[0] != it || !s->limit || s->compound || s->values || s->distinct ||
+        s->ngroup || s->having || s->norder) {
+        return false;
+    }
+    for (int i = 0; i < s->ncols; i++) {
+        if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return false;
+    }
+    return true;
 }
 
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
@@ -158,7 +106,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     for (size_t i = db->ctes.len; i-- > 0;) {
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
-            return cte_open(db, c, ctx);
+            return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
         }
     }
     Table *t = catalog_find(&db->catalog, it->name);
@@ -958,7 +906,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     Table *t = sc->sl->src[0].t;
     int64_t key;
     if (t->fts && narrow_by_match(sc, t, where)) return;
-    if (t->rows.len == 0) return;
+    if (t->rows.len == 0 || t->gen) return; /* (a recursive CTE whose rows come on demand: plain scan) */
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
         if (!sc->ix && !sc->narrowed) cc_prepare(sc, t, where);
@@ -1052,6 +1000,14 @@ bool scan_next(Scan *sc, bool *ok) {
         } else if (sc->ix) i = sc->next < sc->ix_n ? sc->ix[sc->ix_n - 1 - sc->next] : SIZE_MAX;
         else if (sc->reverse) i = sc->next < sc->rev_hi - sc->rev_lo ? sc->rev_hi - 1 - sc->next : SIZE_MAX;
         else if (sc->narrowed && sc->next >= sc->end) i = SIZE_MAX;
+        if (i == t->rows.len && t->gen && !sc->ix && !sc->reverse && !sc->narrowed) {
+            while (i >= t->rows.len && cte_gen_more(t, ok)) { /* a recursive CTE's next rows */
+            }
+            if (!*ok) {
+                sc->done = true;
+                return false;
+            }
+        }
         if (i >= t->rows.len) {
             sc->done = true;
             return false;

@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["substr('..........', 1, level * 3) || name"], "rows": [["Alice"], ["...Bob"], ["...Cindy"], ["......Dave"], ["......Emma"], ["......Fred"], ["......Gail"]]}
+{"ok": true, "columns": ["substr('..........', 1, level * 3) || name"], "rows": [["Alice"], ["...Bob"], ["......Dave"], ["......Emma"], ["...Cindy"], ["......Fred"], ["......Gail"]]}
+{"ok": true, "columns": ["name"], "rows": [["Alice"], ["Bob"], ["Dave"], ["Emma"]]}
+{"ok": true, "columns": ["x"], "rows": [[4], [5], [6], [7], [8], [9], [10], [11], [12], [13]]}
+{"ok": true, "columns": ["x"], "rows": [[4], [3], [2]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["x * 10"], "rows": [[60], [90], [120], [150]]}
+{"ok": true, "columns": ["count(*)", "sum(x)"], "rows": [[701, 802636]]}
+{"ok": true, "columns": ["count(*)", "sum(x)"], "rows": [[51, 29182]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [11], [12], [21], [22], [31], [32]]}
+{"ok": true, "columns": ["group_concat(x, ' ')"], "rows": [["r rb rbb rba rbc ra rab raa rac rc rcb rca rcc"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 18, "column": 85, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}

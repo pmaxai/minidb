@@ -103,7 +103,6 @@ bool term_number(const Expr *e, int64_t *n) {
     return true;
 }
 
-static const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th"; }
 
 /* ORDER BY terms that are a column number or a result alias refer to a
  * result column (index >= 0); others are evaluated on the source row. */

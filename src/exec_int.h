@@ -462,5 +462,22 @@ void schema_table_sql(StrBuf *sb, const Table *t);
  * under any unary + or -. False for anything else (TRUE/FALSE, larger
  * integers, reals: plain constant expressions there). */
 bool term_number(const Expr *e, int64_t *n);
+/* "st", "nd", "rd", "th" for 0-based term i (error messages). */
+static inline const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th"; }
+
+/* ---- cte.c ---- */
+/* Whether WITH RECURSIVE c is a recursive CTE as SQLite reads it: an
+ * initial select (one or more cores not naming c), then UNION [ALL] and
+ * the cores that name c in their FROM. */
+bool cte_is_recursive(const Cte *c);
+/* Materializes it (SQLite's queue: ORDER BY, LIMIT, OFFSET of the
+ * recursive select); NULL on error. The table goes to db->temps. With
+ * lazy, the table starts empty and its rows come when a scan asks
+ * (cte_gen_more): SQLite's outer LIMIT then ends a recursion that would
+ * not end by itself. */
+Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy);
+/* More rows for t (a lazy recursive CTE result): true if at least one
+ * was added; false at its end or on an error (*ok = false). */
+bool cte_gen_more(Table *t, bool *ok);
 
 #endif
