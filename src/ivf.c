@@ -18,7 +18,7 @@ typedef struct IvfEntry {
     Row *row;        /* the row seen at the last sync (rows are immutable; a
                         reference is held, so its address cannot come back
                         as another row) */
-    uint32_t pos;    /* its position in t->rows then */
+    uint32_t pos;    /* its position in t->rows then (= its index in ent) */
     uint32_t list;   /* UINT32_MAX: no usable vector */
     float r;         /* distance to its list's centroid */
 } IvfEntry;
@@ -789,6 +789,12 @@ static void heap_down(double *h, size_t n, size_t i) {
     }
 }
 
+/* Members ahead whose int8 bound data is prefetched (scattered rows:
+ * every line of the codes is a miss). */
+#ifndef IVF_PF
+#define IVF_PF 8
+#endif
+
 typedef struct Cand {
     double d;
     uint32_t pos;
@@ -917,18 +923,21 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
         }
         for (uint32_t m = m0; m < m1; m++) {
-            const IvfEntry *e = &ix->ent[L->ent[m]];
+            /* entry e is row position e (ent[e].pos == e, ivf_sync): the
+             * bound needs no read of ent, a miss per member otherwise */
+            uint32_t epos = L->ent[m];
             st->rows_tested++;
             if (vq) { /* the int8 bound first: most members never touch their row */
-                if (m + 4 < m1) __builtin_prefetch(vcache_codes(vq->vc, ix->ent[L->ent[m + 4]].pos));
+                if (m + IVF_PF < m1) vcache_prefetch(vq->vc, L->ent[m + IVF_PF]);
                 if (hn == k) {
                     float lb, ub;
-                    vcache_bound(vq, e->pos, &lb, &ub);
+                    vcache_bound(vq, epos, &lb, &ub);
                     if ((double)lb > h[0]) continue; /* farther than the k-th, not even tied */
                 }
             } else if (m + 4 < m1) {
                 __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
             }
+            const IvfEntry *e = &ix->ent[epos];
             if (keep) {
                 bool err = false;
                 if (!keep(ud, e->pos, &err)) {

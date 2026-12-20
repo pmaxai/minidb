@@ -574,6 +574,15 @@ void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) { bound
 
 const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
 
+void vcache_prefetch(const VCache *vc, uint32_t pos) {
+    const char *c = (const char *)(vc->codes + (size_t)pos * vc->dims);
+    for (uint32_t o = 0; o < vc->dims; o += 64) __builtin_prefetch(c + o);
+    __builtin_prefetch(c + vc->dims - 1);
+    __builtin_prefetch(&vc->inv[pos]);
+    __builtin_prefetch(&vc->err[pos]);
+    if (vc->csum) __builtin_prefetch(&vc->csum[pos]);
+}
+
 bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
                    float *ub) {
     VcQuery vq;

@@ -47,6 +47,9 @@ void vcache_query_free(VcQuery *vq);
 void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub);
 /* Row pos's codes (for prefetching). */
 const void *vcache_codes(const VCache *vc, uint32_t pos);
+/* Prefetches everything vcache_bound reads for row pos (all lines of its
+ * codes and its scale, error and code sum). */
+void vcache_prefetch(const VCache *vc, uint32_t pos);
 
 /* lb[i] ≤ distance(row pos[i], q) ≤ ub[i] for i < m (q as given, dims
  * long), on all cores. False if q is unusable (zero for cosine). */
