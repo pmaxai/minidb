@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 00:05 UTC
+Updated: 2026-12-20 00:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -29,6 +29,12 @@ Build session: hidden-test risks of stages 6-10 (robustness: done today
 for stages 8-10 against sqlite3 probes, then the Next list).
 
 ## Done (latest 10, newest first)
+- Robustness, build session start (2026-12-20 00:00-00:10): a PATH that
+  cannot be opened answers io_error per statement (exit 0, as SPEC);
+  a commit that cannot be written (disk full) changes nothing (Db
+  reopened from the file); embed() splits [CLS]/[MASK]/... written in
+  the text as HF tokenizers; tools probe_disk_full.py,
+  probe_crash_branch.py (kills on a branch: 0 problems).
 - Robustness (2026-12-19 22:30-23:30): limits that answer too_complex
   instead of crashing or exhausting memory: output 512 MB, text/blob 256
   MiB, statement memory 1.5 GB, queries nested 200 (parser) / 400
