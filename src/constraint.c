@@ -380,6 +380,28 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
     return true;
 }
 
+/* SQLite, when the largest rowid is already INT64_MAX: random positive
+ * rowids until one is free (100 tries; INT64_MIN = none found, "database
+ * or disk is full"). Free: no row that stays and no earlier new row has
+ * it. Rare, so plain scans. */
+static int64_t random_free_rowid(const Table *t, const bool *gone, const int64_t *rowids, const bool *skip,
+                                 size_t i) {
+    static uint64_t state = 0x9E3779B97F4A7C15u;
+    for (int tries = 0; tries < 100; tries++) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        int64_t cand = (int64_t)(state >> 1);
+        if (cand == 0) continue;
+        bool used = false;
+        for (size_t r = 0; r < t->rows.len && !used; r++)
+            used = !(gone && gone[r]) && t->rows.items[r]->rowid == cand;
+        for (size_t k = 0; k < i && !used; k++) used = !(skip && skip[k]) && rowids[k] == cand;
+        if (!used) return cand;
+    }
+    return INT64_MIN;
+}
+
 /* The largest rowid among the table's rows an earlier row's REPLACE did
  * not delete (gone); false if there is none. */
 static bool live_max(Table *t, const bool *gone, int64_t *max) {
@@ -627,7 +649,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                     ndirty = false;
                 }
                 int64_t m = eany && nany ? (emax > nmax ? emax : nmax) : eany ? emax : nany ? nmax : 0;
-                auto_id = m == INT64_MAX ? INT64_MIN : m + 1;
+                auto_id = m == INT64_MAX ? random_free_rowid(t, gone, rowids, skip, i) : m + 1;
             }
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;
         }

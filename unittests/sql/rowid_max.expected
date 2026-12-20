@@ -1,0 +1,14 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT id)", "min(id) > 0"], "rows": [[3, 3, 1]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT id)"], "rows": [[4, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT rowid)", "min(rowid) > 0"], "rows": [[2, 2, 1]]}
+{"ok": true, "columns": ["v"], "rows": [["max"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "count(DISTINCT rowid)"], "rows": [[2, 2]]}
