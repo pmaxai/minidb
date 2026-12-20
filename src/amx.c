@@ -9,6 +9,7 @@
 
 #if defined(__x86_64__) && defined(__linux__)
 #include <immintrin.h>
+#include <cpuid.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 #define HAVE_AMX 1
@@ -40,12 +41,20 @@ static uint16_t bf16(float f) {
  * MINIDB_AMX_NO_TILES=1 uses the AVX-512 kernel (for measurements). */
 static int tiles_ok = -1;
 
+/* AMX-TILE and AMX-BF16 (CPUID leaf 7: EDX bits 24 and 22; clang's
+ * __builtin_cpu_supports knows no AMX names). */
+static bool cpu_has_amx(void) {
+    unsigned a, b, c, d;
+    if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return false;
+    return ((d >> 24) & 1) && ((d >> 22) & 1);
+}
+
 bool amx_ready(void) {
     static int ready = -1;
     if (ready < 0) {
         ready = __builtin_cpu_supports("avx512bf16") && __builtin_cpu_supports("avx512bw") &&
                 __builtin_cpu_supports("avx512vl");
-        tiles_ok = ready && __builtin_cpu_supports("amx-tile") && __builtin_cpu_supports("amx-bf16") &&
+        tiles_ok = ready && cpu_has_amx() &&
                    !getenv("MINIDB_AMX_NO_TILES") && syscall(SYS_arch_prctl, ARCH_REQ_XCOMP_PERM, XFEATURE_XTILEDATA) == 0;
     }
     return ready == 1;

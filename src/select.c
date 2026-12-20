@@ -991,7 +991,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
         GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
-        qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &go);
+        sort_with(groups.items, groups.len, sizeof *groups.items, group_cmp, &go);
         if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
             for (size_t i = 0, j = groups.len - 1; i < j; i++, j--) {
                 Group tmp = groups.items[i];

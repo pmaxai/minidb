@@ -233,7 +233,7 @@ Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
     p->fd = fd;
     if (st.st_size == 0) {
         /* new database: meta 0 with generation 1, meta 1 left invalid */
-        if (!write_meta(p, 0, 1, 2, 0, NULL, 0) || fdatasync(fd) != 0) {
+        if (!write_meta(p, 0, 1, 2, 0, NULL, 0) || file_sync(fd) != 0) {
             snprintf(errbuf, errlen, "cannot write %s: %s", path, strerror(errno));
             pager_close(p);
             return NULL;
@@ -258,7 +258,7 @@ Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
         if (ok[s ^ 1] && !meta_pages_ok(p, &mt[s])) {
             /* forget it, so pages written later cannot complete it */
             uint8_t zero[PAGE_SIZE] = {0};
-            if (full_pwrite(fd, zero, PAGE_SIZE, (off_t)s * PAGE_SIZE)) fdatasync(fd);
+            if (full_pwrite(fd, zero, PAGE_SIZE, (off_t)s * PAGE_SIZE)) file_sync(fd);
             s ^= 1;
         }
         p->slot = s, p->gen = mt[s].gen, p->page_count = mt[s].count, p->root = mt[s].root;
@@ -439,7 +439,7 @@ static bool flush_pending(Pager *p) {
     if (!p->npend) return true;
     uint32_t *ord = xmalloc(sizeof(uint32_t) * p->npend);
     for (size_t i = 0; i < p->npend; i++) ord[i] = (uint32_t)i;
-    qsort_r(ord, p->npend, sizeof *ord, by_page, p->pend_no);
+    sort_with(ord, p->npend, sizeof *ord, by_page, p->pend_no);
     bool ok = true;
     struct iovec iov[64];
     for (size_t i = 0; i < p->npend && ok;) {
@@ -514,11 +514,11 @@ bool pager_commit(Pager *p, PageNo root) {
      * else data first, then the meta */
     bool listed = !p->written_over;
     if (!flush_pending(p)) return false;
-    if (!listed && fdatasync(p->fd) != 0) return false;
+    if (!listed && file_sync(p->fd) != 0) return false;
     if (!write_meta(p, slot, p->gen + 1, p->next_count, root, listed ? p->written.items : NULL,
                     listed ? p->written.len : 0))
         return false;
-    if (fdatasync(p->fd) != 0) return false;
+    if (file_sync(p->fd) != 0) return false;
     p->slot = slot;
     p->gen++;
     p->root = root;

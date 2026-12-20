@@ -333,7 +333,7 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
         }
         if (!ok) break;
         WinSort ws = {keys, {terms, nk}, pos};
-        if (n > 1) qsort_r(idx, n, sizeof *idx, win_cmp, &ws);
+        if (n > 1) sort_with(idx, n, sizeof *idx, win_cmp, &ws);
         const Expr *call = wins->items[w];
         int kind = window_kind(call);
         SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};

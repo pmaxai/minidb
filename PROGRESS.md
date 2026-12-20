@@ -77,9 +77,11 @@ approximate vector search for the recall targets, Next 1).
    0.95, 3x at 0.99; build <= 1 min/M on 8 cores); run the vec1m group.
 2. Stage 14 memory: open a 4 GB file and answer a pk lookup in < 1 s
    and < 100 MB (tables read on demand: B-tree pages via mmap instead of
-   loading every row at open), MINIDB_MEMORY for caches; NEON kernels;
-   macOS: qsort_r has another signature there (pager.c, select.c,
-   window.c), check build.sh with clang.
+   loading every row at open), MINIDB_MEMORY for caches; NEON kernels.
+   Portability: no qsort_r/fdatasync any more (sort_with, file_sync),
+   AMX found by CPUID; CC=clang ./build.sh portable passes the quick
+   tests here, but clang's -march=native fails on this CPU (avx10.1
+   feature combination) - gcc is what build.sh picks.
 3. pk_lookup_prepared: keep the parsed statement (copy the AST per run
    instead of parsing; Params as literal slots) and a JSON fast path for
    {"run": ...} lines: the SPEC wants 2x over text (now equal, both

@@ -11,6 +11,12 @@
 
 _Noreturn void die(const char *msg);
 void *xmalloc(size_t n);
+/* qsort with a context argument for cmp (glibc's qsort_r order of
+ * arguments; macOS's qsort_r differs, so this one is portable). */
+void sort_with(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *, void *), void *ctx);
+/* Makes written file data durable (fdatasync; F_FULLFSYNC on macOS);
+ * 0 on success. */
+int file_sync(int fd);
 void *xcalloc(size_t n, size_t size);
 void *xrealloc(void *p, size_t n);
 /* n bytes starting on a 64-byte boundary (a cache line), zeroed if zero

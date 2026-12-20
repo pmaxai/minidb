@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 _Noreturn void die(const char *msg) {
     fprintf(stderr, "minidb: fatal: %s\n", msg);
@@ -101,4 +103,28 @@ char *read_whole_file(const char *path, size_t *len) {
     buf[n] = 0;
     if (len) *len = n;
     return buf;
+}
+
+static _Thread_local int (*sort_cmp)(const void *, const void *, void *);
+static _Thread_local void *sort_ctx;
+
+static int sort_trampoline(const void *a, const void *b) { return sort_cmp(a, b, sort_ctx); }
+
+void sort_with(void *base, size_t n, size_t size, int (*cmp)(const void *, const void *, void *), void *ctx) {
+    int (*old_cmp)(const void *, const void *, void *) = sort_cmp; /* (a comparator that sorts too) */
+    void *old_ctx = sort_ctx;
+    sort_cmp = cmp;
+    sort_ctx = ctx;
+    qsort(base, n, size, sort_trampoline);
+    sort_cmp = old_cmp;
+    sort_ctx = old_ctx;
+}
+
+int file_sync(int fd) {
+#ifdef __APPLE__
+    if (fcntl(fd, F_FULLFSYNC) == 0) return 0; /* (fsync alone does not reach the disk there) */
+    return fsync(fd);
+#else
+    return fdatasync(fd);
+#endif
 }
