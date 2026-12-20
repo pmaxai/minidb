@@ -96,7 +96,8 @@ def limit_memory():
 
 def run_case(binp, stmts):
     out = subprocess.run([binp, "--json"], input="\n".join(s if s.rstrip().endswith(";") else s + ";" for s in stmts) + "\n",
-                         capture_output=True, text=True, timeout=60, preexec_fn=limit_memory).stdout.strip().split("\n")
+                         capture_output=True, text=True, errors="replace", timeout=60,
+                         preexec_fn=limit_memory).stdout.strip().split("\n")  # (as tests/run.py decodes)
     return [json.loads(x) for x in out if x.strip()]
 
 
@@ -132,6 +133,7 @@ def main():
                 diff += 1
                 continue
             db = sqlite3.connect(":memory:", isolation_level=None)  # (explicit BEGIN/COMMIT as written)
+            db.text_factory = lambda b: b.decode("utf-8", "replace")  # (text from blobs need not be UTF-8)
             steps = [0]
 
             def budget():  # a runaway query (a mutated recursion bound) is cut off
