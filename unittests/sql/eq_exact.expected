@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[6]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[5]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["id"], "rows": [[5]]}
+{"ok": true, "columns": ["id"], "rows": [[7]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM t AS u WHERE u.g = t.id)"], "rows": [[1, 0], [2, 0], [3, 0], [4, 0], [5, 3], [6, 0], [7, 0]]}

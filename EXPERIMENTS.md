@@ -925,3 +925,9 @@ version missed this; probe_range found 32 differences). Rowid ranges are
 exact either way. Range aggregates (`count(*), sum(grp) WHERE val BETWEEN
 a AND a+5`, ~3600 rows) in-process 330-380 -> ~220 us; bench range medians
 of 3 0.192 -> 0.117 s. unittests/sql/range_exact.sql = sqlite3.
+Equality (same day): `WHERE indexed_col = constant` alone (key not NULL)
+skips the test too (index_term converts the key as the comparison would,
+so the rows equal to it are exactly the term's): index_lookup 20.8k ->
+17.1k instructions per query (callgrind, 4000 lookups), bench medians of 3
+0.596 -> 0.567 s (Python and output dominate); unittests/sql/eq_exact.sql
+= sqlite3.

@@ -522,10 +522,10 @@ static bool no_aff(int a) {
     return a == -1 || a == AFF_NONE; /* BLOB affinity compares as none */
 }
 
-static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value *key) {
+static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value *key, const Expr **term) {
     if (!w || w->kind != EX_BINARY) return false;
     if (w->op == OP_AND) {
-        return index_term(w->a, t, ctx, colno, key) || index_term(w->b, t, ctx, colno, key);
+        return index_term(w->a, t, ctx, colno, key, term) || index_term(w->b, t, ctx, colno, key, term);
     }
     if (w->op != OP_EQ) return false;
     const Expr *col = w->a, *k = w->b;
@@ -557,6 +557,7 @@ static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value 
     else if (col->aff == AFF_TEXT && no_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_TEXT);
     *colno = col->col;
     *key = v;
+    *term = w;
     return true;
 }
 
@@ -714,11 +715,16 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     Value key;
     const uint32_t *pos;
     size_t n;
-    if (!index_term(where, t, sc->ctx, &col, &key) || !colidx_equal(t, col, key, &pos, &n)) return false;
+    const Expr *term;
+    if (!index_term(where, t, sc->ctx, &col, &key, &term) || !colidx_equal(t, col, key, &pos, &n)) return false;
     sc->ix = pos;
     sc->ix_n = n;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->narrowed = true;
+    /* the rows compare equal to the converted key exactly when the term
+     * is true (index_term), so a WHERE of just this term needs no test;
+     * = NULL is never true, but NULL rows compare equal to a NULL key */
+    sc->exact = where == term && key.type != VT_NULL;
     char ix[160];
     colidx_describe(t, col, ix, sizeof ix);
     plan_note(sc->ctx->db, "SEARCH %s USING %s (%s=?)", sc->sl->src[0].name, ix, t->cols[col].name);
