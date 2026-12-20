@@ -41,6 +41,21 @@ typedef struct Lexer {
 void lexer_init(Lexer *lx, const char *src, size_t len);
 Token lexer_next(Lexer *lx);
 
+/* Pieces of lexer_next's rules for scanners that read plain literals
+ * straight from the text (parse_literal_row): the end of the space run
+ * at i (no comments); the decimal number token at s[i] (a digit, or '.'
+ * then a digit): its end and TK_INTEGER / TK_FLOAT, or TK_ERROR when
+ * lexer_next would not read it so (hex, a letter right after it, a bad
+ * exponent); the end of the name at s[i] (a name's first byte); the end
+ * just past the closing quote of the string at s[i] = '\'' (0 when it
+ * is not closed). */
+size_t lexer_space_end(const char *s, size_t n, size_t i);
+TokKind lexer_decimal(const char *s, size_t n, size_t i, size_t *end);
+bool lexer_name_start(char c);
+bool lexer_name_char(char c); /* a byte that continues a name (or glues onto a number) */
+size_t lexer_name_end(const char *s, size_t n, size_t i);
+size_t lexer_string_end(const char *s, size_t n, size_t i);
+
 /* True if tok is a bare word equal to kw (ASCII case-insensitive; kw in
  * any case). Inline: the parser calls these with literals, so the
  * lengths fold at compile time. */

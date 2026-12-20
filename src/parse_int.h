@@ -49,6 +49,12 @@ Value string_literal(Parser *p, const Token *t);
  * consumed. Otherwise false; the caller restores the parser (tokens
  * may have been consumed). Errors are left to parse_expr. */
 bool parse_plain_literal(Parser *p, Value *out);
+/* A VALUES row `( literal, … )` of plain literals (as parse_plain_literal
+ * takes them) read straight from the text, p->tok its '(': at most cap
+ * values into out, their count returned, the parser then at the token
+ * after ')'. -1 (nothing consumed) when the row holds anything else,
+ * comments included: the token path decides. */
+int parse_literal_row(Parser *p, Value *out, int cap);
 /* Expression with operators binding at least as tight as min_prec. */
 Expr *parse_expr(Parser *p, int min_prec);
 /* SELECT body after the SELECT keyword (parser.c). */

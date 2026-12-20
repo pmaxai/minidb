@@ -897,8 +897,24 @@ static Insert *parse_insert(Parser *p, bool replace) {
     VEC(Value *) lits = {0};
     VEC(Value) lv = {0}; /* one row's literals, reused */
     bool any_lit = false;
+    Value fast[64];
     for (;;) {
         uint32_t row_off = p->tok.off;
+        int nf = parse_literal_row(p, fast, 64); /* (the commonest rows, without tokens) */
+        if (nf >= 0) {
+            if (rows.len && nf != ins->row_len) {
+                db_error(p->err, "syntax_error", row_off, "all VALUES must have the same number of terms");
+                break;
+            }
+            ins->row_len = nf;
+            Value *row = arena_alloc_raw(p->a, sizeof(Value) * ((size_t)nf + 1));
+            memcpy(row, fast, sizeof(Value) * (size_t)nf);
+            vec_push(&rows, NULL);
+            vec_push(&lits, row);
+            any_lit = true;
+            if (!accept_op(p, ",")) break;
+            continue;
+        }
         if (!expect_op(p, "(")) break;
         /* a row of plain literals becomes values, no Expr nodes (472 bytes
          * each, zeroed): 1M-row INSERT loads spent ~15% there */

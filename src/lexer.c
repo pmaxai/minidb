@@ -107,6 +107,49 @@ static Token number(Lexer *lx, size_t start) {
     return make(lx, k, start, i);
 }
 
+size_t lexer_space_end(const char *s, size_t n, size_t i) { return run(s, n, i, C_SPACE); }
+
+bool lexer_name_start(char c) { return is_a(c, C_START); }
+
+bool lexer_name_char(char c) { return is_a(c, C_IDENT); }
+
+size_t lexer_name_end(const char *s, size_t n, size_t i) { return run(s, n, i + 1, C_IDENT); }
+
+TokKind lexer_decimal(const char *s, size_t n, size_t i, size_t *end) {
+    if (s[i] == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) return TK_ERROR;
+    TokKind k = TK_INTEGER; /* (as number) */
+    i = run(s, n, i, C_DIGIT);
+    if (i < n && s[i] == '.') {
+        k = TK_FLOAT;
+        i = run(s, n, i + 1, C_DIGIT);
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        size_t j = i + 1;
+        if (j < n && (s[j] == '+' || s[j] == '-')) j++;
+        if (!(j < n && is_a(s[j], C_DIGIT))) return TK_ERROR;
+        k = TK_FLOAT;
+        i = run(s, n, j, C_DIGIT);
+    }
+    if (i < n && is_a(s[i], C_IDENT)) return TK_ERROR;
+    *end = i;
+    return k;
+}
+
+size_t lexer_string_end(const char *s, size_t n, size_t i) {
+    i++;
+    while (i < n) { /* (as quoted) */
+        const char *q = memchr(s + i, '\'', n - i);
+        if (!q) return 0;
+        i = (size_t)(q - s);
+        if (i + 1 < n && s[i + 1] == '\'') {
+            i += 2;
+            continue;
+        }
+        return i + 1;
+    }
+    return 0;
+}
+
 static Token lexer_slow(Lexer *lx, size_t start);
 
 /* Inlined path for the commonest tokens: ( ) , ; after at most one space

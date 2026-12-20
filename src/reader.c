@@ -1,4 +1,8 @@
 #include "reader.h"
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 #include "util.h"
 
 #include <errno.h>
@@ -91,13 +95,33 @@ static char closer(int state) {
     }
 }
 
+/* The first byte from i that is special (or n): 16 bytes per step with
+ * SSE2 (every x86-64 has it), then byte by byte. */
+static size_t next_special(const char *s, size_t i, size_t n) {
+#if defined(__SSE2__)
+    const __m128i c1 = _mm_set1_epi8(';'), c2 = _mm_set1_epi8('\''), c3 = _mm_set1_epi8('"'),
+                  c4 = _mm_set1_epi8('`'), c5 = _mm_set1_epi8('['), c6 = _mm_set1_epi8('-'), c7 = _mm_set1_epi8('/');
+    for (; i + 16 <= n; i += 16) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(s + i));
+        __m128i m = _mm_or_si128(_mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, c1), _mm_cmpeq_epi8(v, c2)),
+                                              _mm_or_si128(_mm_cmpeq_epi8(v, c3), _mm_cmpeq_epi8(v, c4))),
+                                 _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, c5), _mm_cmpeq_epi8(v, c6)),
+                                              _mm_cmpeq_epi8(v, c7)));
+        int mask = _mm_movemask_epi8(m);
+        if (mask) return i + (size_t)__builtin_ctz((unsigned)mask);
+    }
+#endif
+    while (i < n && !special[(unsigned char)s[i]]) i++;
+    return i;
+}
+
 static size_t scan(StmtReader *r) {
     const char *s = r->buf.buf;
     size_t n = r->buf.len;
     while (r->scan < n) {
         size_t i = r->scan;
         if (r->state == S_NORMAL) {
-            while (i < n && !special[(unsigned char)s[i]]) i++;
+            i = next_special(s, i, n);
             if (i == n) {
                 r->scan = n;
                 return 0;

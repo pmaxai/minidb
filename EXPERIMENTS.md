@@ -1160,3 +1160,23 @@ over 894 centroids 67-82 ms, exact distance to the chosen centroid
   201.5 -> 180.0 ms, but vec_parts index 18.3 -> 21.7 ms and filter1
   15.0 -> 17.8 ms (worse clusters prune less).
 - Idea: a cheaper argmax fold (tile stores + compare per 16x16).
+
+## sql_text: VALUES rows read straight from the text (2026-12-20, kept)
+Idea: a row of plain literals `( v, v, … )` is read byte by byte
+(parse_literal_row: integers of up to 18 digits accumulated while
+scanning, reals by the lexer's number rule + parse_double, strings,
+NULL/TRUE/FALSE, a minus with spaces) instead of one lexer token and
+parser step per literal and comma; anything else (comments, hex,
+blobs, expressions, wide rows) goes back to the token path untouched.
+Also the statement reader looks for the next special byte 16 at a time
+(SSE2) instead of byte by byte.
+Results: callgrind, 200k rows in 1000-row INSERTs: 790M -> 598M
+instructions (lexer 166M -> 18M, reader 54M -> off the top list);
+1M-row load in a fresh process (file, BEGIN/COMMIT), alternated:
+0.58-0.61 -> 0.51-0.54 s. tools/insdiff.py (old vs new binary on
+random VALUES with edge literals, errors and positions): 30 seeds x 400
+statements identical, also in the checking build (which caught a
+signed overflow in a first version accumulating 19 digits).
+Left: parse_double ~355 instructions per 17-digit real (a 128-bit
+division; Eisel-Lemire would avoid it), row_new/malloc per row,
+affinity and constraint checks per value.

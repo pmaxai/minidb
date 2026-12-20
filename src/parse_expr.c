@@ -211,6 +211,81 @@ bool parse_plain_literal(Parser *p, Value *out) {
     return true;
 }
 
+int parse_literal_row(Parser *p, Value *out, int cap) {
+    if (!(p->tok.kind == TK_OP && p->tok.n == 1 && p->tok.p[0] == '(')) return -1;
+    const char *s = p->lx.src;
+    size_t n = p->lx.len, i = p->tok.off + 1;
+    int nv = 0;
+    for (;;) {
+        i = lexer_space_end(s, n, i);
+        if (i >= n || nv == cap) return -1;
+        bool neg = false, pow63 = false;
+        if (s[i] == '-') {
+            neg = true;
+            i = lexer_space_end(s, n, i + 1);
+            if (i >= n) return -1;
+        }
+        char c = s[i];
+        Value v;
+        size_t j = i;
+        int64_t acc = 0;
+        while (j < n && j - i < 18 && s[j] >= '0' && s[j] <= '9') acc = acc * 10 + (s[j++] - '0');
+        if (j > i && (j >= n || (s[j] != '.' && !lexer_name_char(s[j])))) { /* (a 19th digit is a name char) */
+            /* a decimal integer of at most 18 digits, as integer_literal reads it
+             * (a 0x prefix or an exponent glue a letter on: not here) */
+            v = v_int(acc);
+            i = j;
+        } else if ((c >= '0' && c <= '9') || (c == '.' && i + 1 < n && s[i + 1] >= '0' && s[i + 1] <= '9')) {
+            size_t end;
+            TokKind k = lexer_decimal(s, n, i, &end);
+            if (k == TK_ERROR) return -1;
+            Token t = {k, (uint32_t)i, (uint32_t)(end - i), s + i};
+            if (k == TK_INTEGER) {
+                if (!integer_literal(&t, &v)) return -1;
+                pow63 = is_two_pow63(&t);
+            } else {
+                v = float_literal(&t);
+            }
+            i = end;
+        } else if (c == '\'' && !neg) {
+            size_t end = lexer_string_end(s, n, i);
+            if (!end) return -1;
+            Token t = {TK_STRING, (uint32_t)i, (uint32_t)(end - i), s + i};
+            v = string_literal(p, &t);
+            i = end;
+        } else if (lexer_name_start(c) && !neg && c != 'x' && c != 'X') { /* (X'…': a blob) */
+            size_t end = lexer_name_end(s, n, i);
+            Token t = {TK_IDENT, (uint32_t)i, (uint32_t)(end - i), s + i};
+            if (tok_is_kw(&t, "NULL")) v = v_null();
+            else if (tok_is_kw(&t, "TRUE")) v = v_int(1);
+            else if (tok_is_kw(&t, "FALSE")) v = v_int(0);
+            else return -1;
+            i = end;
+        } else {
+            return -1;
+        }
+        if (neg) { /* as parse_plain_literal */
+            if (pow63) v = v_int(INT64_MIN);
+            else if (v.type == VT_INT && v.u.i != INT64_MIN) v = v_int(-v.u.i);
+            else if (v.type == VT_REAL) v = v_real(-v.u.r);
+            else return -1;
+        }
+        out[nv++] = v;
+        i = lexer_space_end(s, n, i);
+        if (i >= n) return -1;
+        if (s[i] == ',') {
+            i++;
+            continue;
+        }
+        if (s[i] != ')') return -1;
+        break;
+    }
+    p->prev = (Token){TK_OP, (uint32_t)i, 1, s + i};
+    p->lx.pos = i + 1;
+    p->tok = lexer_next(&p->lx);
+    return nv;
+}
+
 static bool is_query_start(const Token *t) {
     return tok_is_kw(t, "SELECT") || tok_is_kw(t, "VALUES") || tok_is_kw(t, "WITH");
 }
