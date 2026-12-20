@@ -1180,3 +1180,7 @@ signed overflow in a first version accumulating 19 digits).
 Left: parse_double ~355 instructions per 17-digit real (a 128-bit
 division; Eisel-Lemire would avoid it), row_new/malloc per row,
 affinity and constraint checks per value.
+- Tried (not kept): parse_double with 8 digits at a time (SWAR, as
+  fast_float) and a divq instead of the 128-bit division: 71.0M ->
+  70.7-72.4M instructions for 200k reals of 16-17 digits (the 8-digit
+  tries fail on the short integer parts; the division was not the cost).
