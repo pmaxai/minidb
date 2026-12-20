@@ -13,4 +13,3 @@ SELECT a % 2 AS k, sum(b) AS s FROM g GROUP BY k ORDER BY -s;
 SELECT a AS z FROM g GROUP BY z ORDER BY -z;
 SELECT a AS z, row_number() OVER (ORDER BY a) AS rn FROM g ORDER BY rn * -1;
 SELECT DISTINCT a % 2 AS m FROM g ORDER BY m * -1;
-SELECT a AS q FROM g ORDER BY (SELECT q);

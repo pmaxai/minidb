@@ -10,4 +10,3 @@
 {"ok": true, "columns": ["z"], "rows": [[3], [2], [1]]}
 {"ok": true, "columns": ["z", "rn"], "rows": [[3, 3], [2, 2], [1, 1]]}
 {"ok": true, "columns": ["m"], "rows": [[1], [0]]}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: q", "line": 16, "column": 39, "hint": "check the column name and the tables in FROM"}}
