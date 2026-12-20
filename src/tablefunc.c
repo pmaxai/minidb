@@ -32,12 +32,18 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
         db_error_hint(err, "check the path (relative paths start at the current directory) and that it is readable");
         return NULL;
     }
+    /* 1 MB reads: stdio's 4 KB buffer made ~375 read() calls per
+     * 1000 vectors of 384 dimensions (glibc ignores the size without a
+     * buffer of ours) */
+    char *iobuf = xmalloc(1 << 20);
+    setvbuf(f, iobuf, _IOFBF, 1 << 20);
     fseek(f, 0, SEEK_END);
     long size = ftell(f);
     fseek(f, 0, SEEK_SET);
     size_t row_bytes = (size_t)d * sizeof(float);
     if (size < 0 || (size_t)size % row_bytes) {
         fclose(f);
+        free(iobuf);
         db_error(err, "vector_dimension_mismatch", ERR_AT_STATEMENT,
                  "read_vectors(): file size %ld is not a multiple of %lld floats", size, (long long)d);
         db_error_hint(err, "check the number of dimensions");
@@ -60,6 +66,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     }
     free(buf);
     fclose(f);
+    free(iobuf);
     return t;
 }
 
