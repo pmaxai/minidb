@@ -130,7 +130,12 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
             }
             if (ref[i] >= 0) continue;
         }
-        if (!bind_scoped(e, base, err)) return false;
+        /* inside an expression, a name that is no column may be a result
+         * alias (SQLite: ORDER BY y * -1 with … AS y) */
+        BindScope scope = *base;
+        scope.aliases = rcs;
+        scope.nalias = ncols;
+        if (!bind_scoped(e, &scope, err)) return false;
     }
     return true;
 }
