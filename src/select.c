@@ -891,6 +891,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             islot = (size_t)(((uint64_t)iv * 0x9E3779B97F4A7C15ull) >> 32) & (icap - 1);
             while (igrp[islot] && ikeys[islot] != iv) islot = (islot + 1) & (icap - 1);
             if (igrp[islot]) found = true, g = igrp[islot] - 1;
+        } else if (s->ngroup == 0) { /* one group: no key */
+            if (groups.len) found = true, g = 0;
         } else {
             distinct_key(&key, gvals, s->ngroup);
             if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
@@ -908,7 +910,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
                 ikeys[islot] = iv;
                 igrp[islot] = (uint32_t)(g + 1);
                 iused++;
-            } else {
+            } else if (s->ngroup) {
                 hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
             }
         }

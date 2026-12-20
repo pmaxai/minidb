@@ -179,6 +179,13 @@ static bool is_numeric_aff(int a) {
  * to text. */
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
     int fa = expr_affinity(e->a), fb = expr_affinity(e->b);
+    /* two numbers compare as numbers whatever the numeric affinities
+     * would do to them (an integral real becoming an integer compares
+     * the same); only a TEXT side turns a number into text */
+    if ((a->type == VT_INT || a->type == VT_REAL) && (b->type == VT_INT || b->type == VT_REAL) && fa != AFF_TEXT &&
+        fb != AFF_TEXT) {
+        return;
+    }
     if (is_numeric_aff(fa) && !is_numeric_aff(fb)) {
         *b = apply_affinity(ctx->arena, *b, AFF_NUMERIC);
     } else if (is_numeric_aff(fb) && !is_numeric_aff(fa)) {
