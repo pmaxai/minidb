@@ -27,17 +27,15 @@ Build session until the explore switch (2026-12-21 00:05 UTC): speed of
 the other queries and SQLite edges from the probes, then the Next list.
 
 ## Done (latest 10, newest first)
-- Build session (2026-12-20 15:50-18:30 UTC): window frames (ROWS/RANGE/
-  GROUPS, offsets, EXCLUDE) and aggregates as window functions; GROUP BY
-  col / col % c / col / c from column copies, built in one pass on the
-  first whole-table query (bench group_by 218 -> 113 ms per 5 queries;
-  text copies with 8-byte prefixes for min/max); 4-bit vector pass 16
-  rows at a time (vec_exact 5-15%); VALUES rows read straight from the
-  text + SSE2 statement splitting (1M-row load -12%); ivf build gather
-  prefetch (-5%); SQLite's GROUP BY tie order after WHERE-chosen access
-  paths; length() stops at NUL. Five measured tries not kept
-  (EXPERIMENTS: batched output, parse_double SWAR, f32 first embed,
-  argmax chunks, 3 Lloyd rounds).
+- Build session (2026-12-20 15:50-19:30 UTC): window frames (ROWS/RANGE/
+  GROUPS, offsets, EXCLUDE) and aggregates as window functions; the
+  column-copy analytic paths: GROUP BY 1-2 integer keys or a text key,
+  numeric WHERE filters, index-ordered copies for slice aggregates,
+  ORDER BY numeric col LIMIT k (group_by 0.27 -> 0.08 s; 3-8x on such
+  queries); DISTINCT via integer/text sets (2-2.5x); VALUES rows without
+  tokens + SSE2 statement splitting (load 0.70 -> 0.51 s); 4-bit vector
+  pass 16 rows at a time; ivf gather prefetch; SQLite's GROUP BY tie
+  order; length() stops at NUL. Five measured tries not kept.
 - Build session (2026-12-20 14:50-15:45 UTC), speed: ivf list-ordered
   int8 copies (vec_index_query ~0.021 -> ~0.018 s), byte copies for
   small-integer filters (vec_filter1 0.027 -> 0.020 s), aggregate steps
