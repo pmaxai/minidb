@@ -37,19 +37,19 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             }
             have_pk = true;
         }
-        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .n = kd->n, .primary = kd->primary,
-                        .seq = catalog_next_seq()};
+        TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .colls = key_colls_dup(kd->colls, kd->n),
+                        .n = kd->n, .primary = kd->primary, .seq = catalog_next_seq()};
         for (int j = 0; j < kd->n; j++) {
             key.cols[j] = table_find_column(t, kd->cols[j]);
             if (key.cols[j] < 0) {
-                free(key.cols);
+                table_key_free(&key);
                 return db_error(err, "no_such_column", kd->offs[j], "no such column: %s", kd->cols[j]);
             }
         }
         const char *ty = t->cols[key.cols[0]].decl_type;
         if (kd->primary && kd->n == 1 && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
             t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
-            free(key.cols);
+            table_key_free(&key);
             continue;
         }
         vec_push(&t->keys, key);
@@ -304,7 +304,7 @@ static bool keys_equal(const Table *t, const Value *a, const Value *b, const Tab
     for (int j = 0; j < k->n; j++) {
         Value x = a[k->cols[j]], y = b[k->cols[j]];
         if (x.type == VT_NULL || y.type == VT_NULL) return false; /* NULLs are distinct */
-        if (value_compare_coll(x, y, t->cols[k->cols[j]].coll) != 0) return false; /* (NOCASE: 'A' = 'a') */
+        if (value_compare_coll(x, y, key_coll(t, k, j)) != 0) return false; /* (NOCASE: 'A' = 'a') */
     }
     return true;
 }
@@ -486,7 +486,7 @@ static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64
             for (int x = 0; x < j; x++) free(folded[x]);
             return false; /* NULLs never clash */
         }
-        int coll = t->cols[key->cols[j]].coll;
+        int coll = key_coll(t, key, j);
         if (coll && parts[j].type == VT_TEXT) { /* the collation's form: equal keys hash alike */
             Value p = parts[j];
             uint32_t n = p.n;

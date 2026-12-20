@@ -63,31 +63,62 @@ static const char *parse_default(Parser *p) {
     return span_text(p, start);
 }
 
+/* The collation name after COLLATE (advanced past); -1 with the error
+ * set when it is missing or unknown. */
+static int parse_collation(Parser *p) {
+    bool name = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING;
+    int c = name ? collation_find(tok_name(p, &p->tok), strlen(tok_name(p, &p->tok))) : -1;
+    if (c < 0) {
+        if (!name) {
+            syntax_error(p, "a collation: BINARY, NOCASE or RTRIM");
+            return -1;
+        }
+        db_error(p->err, "syntax_error", p->tok.off, "no such collation sequence: %s", tok_name(p, &p->tok));
+        db_error_hint(p->err, "collations: BINARY, NOCASE, RTRIM");
+        return -1;
+    }
+    advance(p);
+    return c;
+}
+
 /* "(a [COLLATE x] [ASC|DESC], …)" of a table PRIMARY KEY / UNIQUE. */
 static bool parse_key_columns(Parser *p, KeyDef *k) {
     if (!expect_op(p, "(")) return false;
     VEC(const char *) names = {0};
     VEC(uint32_t) offs = {0};
+    VEC(int) colls = {0};
+    bool any_coll = false;
     for (;;) {
         const char *n;
         uint32_t off;
         if (!parse_name(p, &n, &off, "a column name")) break;
-        if (accept_kw(p, "COLLATE")) advance(p);
+        int coll = -1;
+        if (accept_kw(p, "COLLATE")) {
+            if ((coll = parse_collation(p)) < 0) break;
+            any_coll = true;
+        }
         if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
         vec_push(&names, n);
         vec_push(&offs, off);
+        vec_push(&colls, coll);
         if (!accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
     k->n = (int)names.len;
     k->cols = arena_alloc(p->a, sizeof(char *) * (names.len + 1));
     k->offs = arena_alloc(p->a, sizeof(uint32_t) * (names.len + 1));
+    k->colls = NULL;
     if (names.len) {
         memcpy(k->cols, names.items, sizeof(char *) * names.len);
         memcpy(k->offs, offs.items, sizeof(uint32_t) * names.len);
     }
+    if (any_coll && names.len) {
+        k->colls = arena_alloc(p->a, sizeof(int) * (names.len + 1));
+        memcpy(k->colls, colls.items, sizeof(int) * names.len);
+    }
     vec_free(&names);
     vec_free(&offs);
+    vec_free(&colls);
     return !failed(p);
 }
 
@@ -142,15 +173,9 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
         } else if (accept_kw(p, "DEFAULT")) {
             cd->default_sql = parse_default(p);
         } else if (accept_kw(p, "COLLATE")) {
-            int c = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING
-                        ? collation_find(tok_name(p, &p->tok), strlen(tok_name(p, &p->tok)))
-                        : -1;
-            if (c < 0) {
-                syntax_error(p, "a collation: BINARY, NOCASE or RTRIM");
-                return;
-            }
+            int c = parse_collation(p);
+            if (c < 0) return;
             cd->coll = c;
-            advance(p);
         } else if (tok_is_kw(&p->tok, "GENERATED") || tok_is_kw(&p->tok, "AS")) {
             cd->gen_off = p->tok.off;
             if (accept_kw(p, "GENERATED") && !accept_kw(p, "ALWAYS")) {

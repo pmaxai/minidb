@@ -41,11 +41,16 @@ typedef struct Column {
  * cols. (An INTEGER PRIMARY KEY is the rowid instead: Table.ipk.) */
 typedef struct TableKey {
     int *cols;
+    int *colls;        /* per column: an explicit COLLATE (Collation) or -1; NULL: none (the columns' own) */
     int n;
     bool primary;
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
+/* The collation key column j compares under (declared in the key, else
+ * the column's). */
+#define key_coll(t, k, j) ((k)->colls && (k)->colls[j] >= 0 ? (k)->colls[j] : (k)->cols[j] >= 0 ? (t)->cols[(k)->cols[j]].coll : 0)
+
 
 /* Rows are immutable once built. A transaction's table copy shares rows
  * with the table as of BEGIN, so rows are reference counted. */
@@ -134,6 +139,8 @@ void catalog_put(Catalog *c, Table *t);
 uint64_t catalog_next_seq(void);
 Table *table_new(const char *name);
 void table_free(Table *t);
+/* A malloc'd copy of a key's collations (NULL for NULL). */
+int *key_colls_dup(const int *colls, int n);
 void table_key_free(TableKey *k);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);

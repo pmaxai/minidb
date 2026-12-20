@@ -7,8 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+int *key_colls_dup(const int *colls, int n) {
+    if (!colls || n <= 0) return NULL;
+    int *c = xmalloc(sizeof(int) * (size_t)(n + 1));
+    memcpy(c, colls, sizeof(int) * (size_t)n);
+    return c;
+}
+
 void table_key_free(TableKey *k) {
     free(k->cols);
+    free(k->colls);
     free(k->name);
 }
 
@@ -94,6 +102,7 @@ static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKe
         (*dst)[i] = src[i];
         (*dst)[i].cols = xmalloc(sizeof(int) * (size_t)(src[i].n + 1));
         memcpy((*dst)[i].cols, src[i].cols, sizeof(int) * (size_t)src[i].n);
+        (*dst)[i].colls = key_colls_dup(src[i].colls, src[i].n);
         (*dst)[i].name = dup_or_null(src[i].name);
     }
 }

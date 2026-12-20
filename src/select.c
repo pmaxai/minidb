@@ -328,6 +328,41 @@ static bool key_covers(const TableKey *k, const bool *used, int ncols, int ipk) 
  * table ("USING COVERING INDEX"), so rows come in its order; so do we.
  * Only when exactly one index covers them (SQLite's choice among several
  * depends on its size estimates). */
+/* For collated_walk's qsort (one statement at a time). */
+static const Table *cw_table;
+static const TableKey *cw_key;
+
+static int cw_cmp(const void *a, const void *b) {
+    const Row *x = cw_table->rows.items[*(const uint32_t *)a], *y = cw_table->rows.items[*(const uint32_t *)b];
+    for (int j = 0; j < cw_key->n; j++) {
+        int col = cw_key->cols[j];
+        Value u = col == cw_table->ipk ? v_int(x->rowid) : x->vals[col];
+        Value v = col == cw_table->ipk ? v_int(y->rowid) : y->vals[col];
+        int c = value_compare_coll(u, v, key_coll(cw_table, cw_key, j));
+        if (c) return c;
+    }
+    return (x->rowid > y->rowid) - (x->rowid < y->rowid);
+}
+
+/* The rows in the order of SQLite's index under its collation (equal
+ * keys by rowid), for a covering walk of one table: the first row of a
+ * DISTINCT or GROUP BY group then is SQLite's. */
+static void collated_walk(Scan *sc, const Table *t, const TableKey *k) {
+    size_t n = t->rows.len;
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (n + 1));
+    for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)i;
+    cw_table = t;
+    cw_key = k;
+    qsort(pos, n, sizeof *pos, cw_cmp);
+    sc->ix = pos;
+    sc->ix_n = n;
+    sc->ix_key = NULL; /* (not in BINARY order: no ORDER BY from it) */
+    sc->next = 0;
+    sc->narrowed = true;
+    sc->covering = true;
+    sc->order_col = k->cols[0];
+}
+
 void scan_covering(Scan *sc, const Select *s) {
     const SourceList *sl = sc->sl;
     if (sc->done || sl->n == 0 || sl->n > 4) return;
@@ -368,10 +403,13 @@ void scan_covering(Scan *sc, const Select *s) {
     }
     /* only the rowid read: SQLite walks an index only when it is the one */
     if (n != 1 || hit->cols[0] == t->ipk) return;
-    for (int i = 0; i < hit->n; i++) { /* our column indexes are in BINARY order, SQLite's in the column's */
-        if (hit->cols[i] >= 0 && t->cols[hit->cols[i]].coll) return;
-    }
     if (!any && (t->keys.len + t->indexes.len != 1 || t->ncols <= hit->n + (t->ipk >= 0))) return; /* not narrower */
+    for (int i = 0; i < hit->n; i++) { /* our column indexes are in BINARY order, SQLite's in the key's collation */
+        if (key_coll(t, hit, i)) {
+            if (sl->n == 1) collated_walk(sc, t, hit);
+            return;
+        }
+    }
     int col = hit->cols[0];
     int nkey;
     colidx_build_now(t, col);

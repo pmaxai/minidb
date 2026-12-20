@@ -24,11 +24,12 @@ static void put_name(StrBuf *sb, const char *s) {
     sb_putc(sb, '"');
 }
 
-static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n) {
+static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n, const int *colls) {
     sb_puts(sb, " (");
     for (int i = 0; i < n; i++) {
         if (i) sb_puts(sb, ", ");
         put_name(sb, t->cols[cols[i]].name);
+        if (colls && colls[i] >= 0) sb_printf(sb, " COLLATE %s", collation_name(colls[i]));
     }
     sb_putc(sb, ')');
 }
@@ -56,7 +57,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         const TableKey *key = &t->keys.items[k];
         if (key->name) continue; /* a unique index: its own row */
         sb_puts(sb, key->primary ? ", PRIMARY KEY" : ", UNIQUE");
-        put_cols(sb, t, key->cols, key->n);
+        put_cols(sb, t, key->cols, key->n, key->colls);
     }
     for (int i = 0; i < t->nchecks; i++) sb_printf(sb, ", CHECK (%s)", t->checks[i]);
     sb_putc(sb, ')');
@@ -74,7 +75,7 @@ static void add_index(Table *out, const Table *t, const TableKey *k, bool unique
     put_name(sql, k->name);
     sb_puts(sql, " ON ");
     put_name(sql, t->name);
-    put_cols(sql, t, k->cols, k->n);
+    put_cols(sql, t, k->cols, k->n, k->colls);
     add_row(out, "index", k->name, t->name, sql);
 }
 

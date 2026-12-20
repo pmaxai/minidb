@@ -11,8 +11,8 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next
-exploration; vec1m benchmarks not run yet. Stage 13: index-declared
-COLLATE (CREATE INDEX i ON t(c COLLATE NOCASE)) still ignored.)
+exploration; vec1m benchmarks not run yet. Stage 13 complete,
+key COLLATE included.)
 Benchmarks (full, 2026-12-20 19:20 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
 0.028 s | vec_index_query 0.015 s (recall 1.0) | filter50 0.008 s |

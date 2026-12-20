@@ -63,9 +63,13 @@ def main():
         setup.append("CREATE INDEX c_a ON c (a)")
         setup.append("CREATE INDEX c_c ON c (c COLLATE NOCASE)")
     setup.append("CREATE TABLE u (k TEXT COLLATE NOCASE UNIQUE, v INTEGER)")
+    setup.append("CREATE TABLE u2 (k TEXT, v INTEGER, UNIQUE (k COLLATE RTRIM))")
+    setup.append("CREATE UNIQUE INDEX u2_v ON u2 (v, k COLLATE NOCASE)")
     qs = [query(r) for _ in range(a.n)]
     ins = [f"INSERT INTO u VALUES ({lit(r)}, {i})" for i in range(20)]
-    stmts = setup + qs + ins + ["SELECT k, v FROM u ORDER BY v"]
+    ins += [f"INSERT INTO u2 VALUES ({lit(r)}, {i % 3})" for i in range(30)]
+    ins += [f"INSERT INTO u2 VALUES ({lit(r)}, {i % 3}) ON CONFLICT (k) DO UPDATE SET v = v + 10" for i in range(10)]
+    stmts = setup + qs + ins + ["SELECT k, v FROM u ORDER BY v", "SELECT k, v FROM u2 ORDER BY v, k"]
     out = subprocess.run([a.bin, "--json"], input="".join(s + ";\n" for s in stmts).encode(),
                          capture_output=True).stdout.decode().splitlines()
     con = sqlite3.connect(":memory:")

@@ -76,7 +76,8 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
 
 /* The column indexes of an ON CONFLICT target, checked against the
  * table's PRIMARY KEY / UNIQUE keys as SQLite does. */
-static bool target_cols(const Table *t, const Upsert *u, int *cols, DbError *err) {
+static bool target_cols(const Table *t, const Upsert *u, int *cols, const TableKey **match, DbError *err) {
+    *match = NULL;
     for (int i = 0; i < u->ntarget; i++) {
         cols[i] = table_find_column(t, u->target[i]);
         if (cols[i] < 0 && is_rowid_name(u->target[i])) cols[i] = t->ipk;
@@ -96,24 +97,26 @@ static bool target_cols(const Table *t, const Upsert *u, int *cols, DbError *err
             for (int j = 0; j < u->ntarget; j++) in = in || key->cols[i] == cols[j];
             same = in;
         }
-        if (same) return true;
+        if (same) {
+            *match = key;
+            return true;
+        }
     }
     db_error(err, "syntax_error", u->off, "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint");
     db_error_hint(err, "name the columns of a PRIMARY KEY or UNIQUE constraint of %s", t->name);
     return false;
 }
 
-/* The existing row whose cols hold the same values as row (NULLs never
- * match); NULL if none. */
-static Row *same_key(const Table *t, const int *cols, int n, const Value *row, const Row *except) {
-    for (int i = 0; i < n; i++) {
-        if (row[cols[i]].type == VT_NULL) return NULL;
+/* The existing row whose key columns hold the same values as row under
+ * the key's collations (NULLs never match); NULL if none. */
+static Row *same_key(const Table *t, const TableKey *k, const Value *row) {
+    for (int i = 0; i < k->n; i++) {
+        if (row[k->cols[i]].type == VT_NULL) return NULL;
     }
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *e = t->rows.items[r];
-        if (e == except) continue;
         bool eq = true;
-        for (int i = 0; i < n && eq; i++) eq = value_compare(e->vals[cols[i]], row[cols[i]]) == 0;
+        for (int i = 0; i < k->n && eq; i++) eq = value_compare_coll(e->vals[k->cols[i]], row[k->cols[i]], key_coll(t, k, i)) == 0;
         if (eq) return e;
     }
     return NULL;
@@ -133,19 +136,20 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
     int cols[64];
     if (u->ntarget > 64) return db_error(err, "too_complex", u->off, "too many ON CONFLICT columns (at most 64)");
     if (u->ntarget) {
-        if (!target_cols(t, u, cols, err)) return false;
-        if (u->ntarget == 1 && cols[0] == t->ipk && t->ipk >= 0) {
+        const TableKey *key;
+        if (!target_cols(t, u, cols, &key, err)) return false;
+        if (!key) { /* the rowid */
             if (rowid_known) *hit = same_rowid(t, rowid);
             return true;
         }
-        *hit = same_key(t, cols, u->ntarget, row, NULL);
+        *hit = same_key(t, key, row);
         return true;
     }
     /* no target: the rowid, then every uniqueness constraint */
     if (rowid_known && (*hit = same_rowid(t, rowid))) return true;
     for (size_t k = 0; k < t->keys.len && !*hit; k++) {
         const TableKey *key = &t->keys.items[k];
-        *hit = same_key(t, key->cols, key->n, row, NULL);
+        *hit = same_key(t, key, row);
     }
     return true;
 }

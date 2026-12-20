@@ -219,6 +219,30 @@ static bool dec_colls(Db *db, Dec *d, Arena *a) {
     return d->ok;
 }
 
+/* After the column collations: the keys' own (enc_keycolls). */
+static bool dec_keycolls(Db *db, Dec *d, Arena *a) {
+    if (d->p >= d->end) return true;
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        char *name = dec_str(d, a);
+        uint8_t which = dec_u8(d);
+        uint32_t x = dec_u32(d), nk = dec_u32(d);
+        Table *t = name ? catalog_find(&db->catalog, name) : NULL;
+        if (!d->ok || !t) return false;
+        TableKey *keys = which ? t->indexes.items : t->keys.items;
+        size_t len = which ? t->indexes.len : t->keys.len;
+        if (x >= len || nk != (uint32_t)keys[x].n || nk == 0) return false;
+        int *c = xmalloc(sizeof(int) * (nk + 1));
+        for (uint32_t j = 0; j < nk; j++) {
+            int v = (int)dec_u8(d) - 1;
+            c[j] = v <= COLL_RTRIM ? v : -1;
+        }
+        free(keys[x].colls);
+        keys[x].colls = c;
+    }
+    return d->ok;
+}
+
 /* After the creation order: the views' CREATE VIEW texts (enc_views). */
 static bool dec_views(Db *db, Dec *d, Arena *a) {
     if (d->p >= d->end) return true;
@@ -321,7 +345,8 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         if (!s) snap_add(db, t->root, t->ncols, t->rows.items, t->rows.len);
     }
     all = all && d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a) &&
-          dec_order(db, &d, loaded.items, loaded.len, a) && dec_views(db, &d, a) && dec_colls(db, &d, a);
+          dec_order(db, &d, loaded.items, loaded.len, a) && dec_views(db, &d, a) && dec_colls(db, &d, a) &&
+          dec_keycolls(db, &d, a);
     vec_free(&loaded);
     return all;
 }
@@ -746,6 +771,35 @@ static void enc_colls(StrBuf *sb, const TabPlan *tp, size_t k) {
     }
 }
 
+/* After the column collations: keys and indexes with a COLLATE of their
+ * own: (table, 0 key / 1 index, position, n, n × (collation + 1, 0 =
+ * the column's)). */
+static void enc_keycolls(StrBuf *sb, const TabPlan *tp, size_t k) {
+    uint32_t n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pass) enc_u32(sb, n);
+        for (size_t i = 0; i < k; i++) {
+            const Table *t = tp[i].t;
+            for (int which = 0; which < 2; which++) {
+                const TableKey *keys = which ? t->indexes.items : t->keys.items;
+                size_t len = which ? t->indexes.len : t->keys.len;
+                for (size_t x = 0; x < len; x++) {
+                    if (!keys[x].colls) continue;
+                    if (!pass) {
+                        n++;
+                        continue;
+                    }
+                    enc_str(sb, t->name);
+                    enc_u8(sb, (uint8_t)which);
+                    enc_u32(sb, (uint32_t)x);
+                    enc_u32(sb, (uint32_t)keys[x].n);
+                    for (int j = 0; j < keys[x].n; j++) enc_u8(sb, (uint8_t)(keys[x].colls[j] + 1));
+                }
+            }
+        }
+    }
+}
+
 /* After the vector indexes: (name, CREATE VIRTUAL TABLE text) per fts5 table. */
 static void enc_fts(StrBuf *sb, const TabPlan *tp, size_t k) {
     uint32_t n = 0;
@@ -796,6 +850,7 @@ bool store_commit(Db *db, DbError *err) {
         enc_order(db, &sb, tp, k);
         enc_views(&sb, tp, k);
         enc_colls(&sb, tp, k);
+        enc_keycolls(&sb, tp, k);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &ch, 1, &cat);
         /* then the branch list naming the new catalog: the meta's root */

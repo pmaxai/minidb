@@ -276,6 +276,7 @@ typedef struct ColumnDef {
 typedef struct KeyDef {
     const char **cols;
     uint32_t *offs;
+    int *colls;              /* per column: an explicit COLLATE (Collation) or -1; NULL: none */
     int n;
     bool primary;
 } KeyDef;

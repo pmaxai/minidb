@@ -337,7 +337,7 @@ bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, 
         }
     } else {
         Value t = value_to_text(ctx->arena, right);
-        if (t.n && t.u.s[0] == '$') {
+        if (t.n == 0 || t.u.s[0] == '$') { /* ('': a bad path, as SQLite) */
             if (!find_path(ctx, e, j, t, &v)) return false;
         } else {
             v = jv_get_key(j, t.u.s, t.n); /* a label */

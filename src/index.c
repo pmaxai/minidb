@@ -44,10 +44,13 @@ bool index_name_used(Db *db, const char *name) {
 
 static const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
 
+static const Table *sort_table;
+
 static int cmp_rows(const void *a, const void *b) {
     const Row *x = *(Row *const *)a, *y = *(Row *const *)b;
     for (int j = 0; j < sort_key->n; j++) {
-        int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
+        int c = value_compare_coll(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]],
+                                   key_coll(sort_table, sort_key, j)); /* (UNIQUE … COLLATE NOCASE: 'A' = 'a') */
         if (c) return c;
     }
     return 0;
@@ -61,6 +64,7 @@ static bool rows_unique(Db *db, Table *t, const TableKey *k, uint32_t off, DbErr
     Row **rows = arena_alloc_raw(&db->stmt_arena, sizeof(Row *) * n);
     memcpy(rows, t->rows.items, sizeof(Row *) * n);
     sort_key = k;
+    sort_table = t;
     qsort(rows, n, sizeof(Row *), cmp_rows);
     for (size_t i = 1; i < n; i++) {
         if (cmp_rows(&rows[i - 1], &rows[i]) != 0) continue;
@@ -105,18 +109,19 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
             if (t->colidx[i].pos && t->colidx[i].version == v0) t->colidx[i].version = t->version;
         }
     }
-    TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .n = d->key.n, .seq = catalog_next_seq()};
+    TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .colls = key_colls_dup(d->key.colls, d->key.n),
+                  .n = d->key.n, .seq = catalog_next_seq()};
     for (int j = 0; j < d->key.n; j++) {
         k.cols[j] = table_find_column(t, d->key.cols[j]);
         if (k.cols[j] < 0) {
-            free(k.cols);
+            table_key_free(&k);
             db_error(err, "no_such_column", d->key.offs[j], "no such column: %s", d->key.cols[j]);
             column_list_hint(err, t, d->key.cols[j]);
             return false;
         }
     }
     if (d->unique && !rows_unique(db, t, &k, d->name_off, err)) {
-        free(k.cols);
+        table_key_free(&k);
         return false;
     }
     k.name = xstrndup(d->name, strlen(d->name));
