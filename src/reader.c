@@ -2,6 +2,7 @@
 #include "util.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -18,17 +19,23 @@ void reader_init(StmtReader *r, int fd) {
 void reader_free(StmtReader *r) { sb_free(&r->buf); }
 
 void text_position(const char *text, size_t off, int line, int col, int *out_line, int *out_col) {
-    for (size_t i = 0; i < off; i++) {
-        unsigned char c = (unsigned char)text[i];
-        if (c == '\n') {
-            line++;
-            col = 1;
-        } else if ((c & 0xC0) != 0x80) {
-            col++;
-        }
+    /* lines by memchr; the column counts the characters (UTF-8 lead
+     * bytes) after the last newline, 8 bytes at a time */
+    const char *p = text, *end = text + off;
+    for (const char *nl; (nl = memchr(p, '\n', (size_t)(end - p))) != NULL; p = nl + 1) {
+        line++;
+        col = 1;
     }
+    size_t cont = 0, n = (size_t)(end - p), i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, 8);
+        /* continuation bytes are 10xxxxxx: bit 7 set, bit 6 clear */
+        cont += (size_t)__builtin_popcountll((w >> 7) & ~(w >> 6) & 0x0101010101010101ULL);
+    }
+    for (; i < n; i++) cont += ((unsigned char)p[i] & 0xC0) == 0x80;
     *out_line = line;
-    *out_col = col;
+    *out_col = col + (int)(n - cont);
 }
 
 /* Skips the statement handed out last time (the bytes stay until the

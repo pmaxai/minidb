@@ -49,16 +49,17 @@ static Token make(Lexer *lx, TokKind k, size_t start) {
 static Token quoted(Lexer *lx, char close, TokKind kind, size_t start) {
     lx->pos++;
     while (lx->pos < lx->len) {
-        if (lx->src[lx->pos] == close) {
-            if (close != ']' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == close) {
-                lx->pos += 2;
-                continue;
-            }
-            lx->pos++;
-            return make(lx, kind, start);
+        const char *q = memchr(lx->src + lx->pos, close, lx->len - lx->pos);
+        if (!q) break;
+        lx->pos = (size_t)(q - lx->src);
+        if (close != ']' && lx->pos + 1 < lx->len && lx->src[lx->pos + 1] == close) {
+            lx->pos += 2;
+            continue;
         }
         lx->pos++;
+        return make(lx, kind, start);
     }
+    lx->pos = lx->len;
     return make(lx, TK_ERROR, start);
 }
 

@@ -97,9 +97,14 @@ const char *tok_name(Parser *p, const Token *t) {
 Value string_literal(Parser *p, const Token *t) {
     char *out = arena_alloc_raw(p->a, t->n);
     size_t o = 0;
-    for (size_t i = 1; i + 1 < t->n; i++) {
-        out[o++] = t->p[i];
-        if (t->p[i] == '\'') i++;
+    /* runs between doubled quotes copied whole ('' is one quote) */
+    const char *s = t->p + 1, *end = t->p + t->n - 1;
+    while (s < end) {
+        const char *q = memchr(s, '\'', (size_t)(end - s));
+        size_t run = q ? (size_t)(q - s) + 1 : (size_t)(end - s);
+        memcpy(out + o, s, run);
+        o += run;
+        s += run + (q ? 1 : 0); /* skip the second quote of '' */
     }
     out[o] = 0;
     return v_text(out, (uint32_t)o);
