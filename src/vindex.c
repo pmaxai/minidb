@@ -166,7 +166,10 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
             ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
             continue;
         }
-        if (!vi->ivf) vi->ivf = ivf_build(t, col, l2, 0);
+        if (!vi->ivf) { /* (after opening a file: built on first use, with the int8 copy as CREATE does) */
+            vi->ivf = ivf_build(t, col, l2, 0);
+            if (vi->ivf && t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
+        }
         if (!vi->ivf) return false;
         *name = vi->name;
         /* the column's int8 copy, if scans built one (none is built here) */

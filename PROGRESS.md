@@ -95,8 +95,11 @@ approximate vector search for the recall targets, Next 1).
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
 7. Bulk load: rows encoded twice (insert, then add_change at commit);
    parse_double fast paths gave nothing measurable (EXPERIMENTS).
-8. Vector search: int8/4-bit copies and ivf lists rebuilt after
-   reopening (persist them? mmap them for stage 14).
+8. Vector search after opening a file: the ivf is rebuilt at the first
+   query (1M x 384: first query ~3 s incl. loading 2 GB), now with the
+   int8 copy (steady 3.0 -> 0.58 ms/query); persist/mmap ivf and codes
+   (stage 14), loading 1M vectors peaks at 4.1 GB (read_vectors temp
+   table + rows).
 9. Upserts: a conflict on both the rowid and a targeted key (SQLite
    checks the rowid first: an error unless the target is the rowid);
    INSERT ... SELECT ... ON CONFLICT parsing (SQLite needs WHERE true
