@@ -144,7 +144,7 @@ VNNI_FN static inline int64_t dot_vnni_cs(const uint8_t *qh, const uint8_t *ql, 
  * them; nb chunks of 128 dims), the query as signed bytes q = 256·h + l
  * (h, l: pad4 bytes each). Lanes as dot_vnni: at most 256 terms of
  * 32639 × 15 each (4096 dims). */
-VNNI_FN static inline int64_t dot4_vnni(const int8_t *qh, const int8_t *ql, const uint8_t *c, uint32_t nb) {
+VNNI_FN static inline __m512i dot4_lanes(const int8_t *qh, const int8_t *ql, const uint8_t *c, uint32_t nb) {
     __m512i h = _mm512_setzero_si512(), l = h;
     const __m512i m4 = _mm512_set1_epi8(0x0F);
     for (uint32_t b = 0; b < nb; b++) {
@@ -155,10 +155,36 @@ VNNI_FN static inline int64_t dot4_vnni(const int8_t *qh, const int8_t *ql, cons
         h = _mm512_dpbusd_epi32(h, hi, _mm512_loadu_si512((const void *)(qh + (size_t)b * 128 + 64)));
         l = _mm512_dpbusd_epi32(l, hi, _mm512_loadu_si512((const void *)(ql + (size_t)b * 128 + 64)));
     }
-    __m512i v = _mm512_add_epi32(_mm512_slli_epi32(h, 8), l);
+    return _mm512_add_epi32(_mm512_slli_epi32(h, 8), l);
+}
+
+VNNI_FN static inline int64_t dot4_vnni(const int8_t *qh, const int8_t *ql, const uint8_t *c, uint32_t nb) {
+    __m512i v = dot4_lanes(qh, ql, c, nb);
     __m512i lo = _mm512_cvtepi32_epi64(_mm512_castsi512_si256(v));
     __m512i hi = _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(v, 1));
     return _mm512_reduce_add_epi64(_mm512_add_epi64(lo, hi));
+}
+
+/* Lane r of the result = the sum of v[r]'s 16 lanes (a transposed
+ * reduction: 15 adds for 16 rows instead of a lane-crossing reduction
+ * each). The sums wrap modulo 2³²: exact for the 4-bit dot products,
+ * whose totals fit in int32 (4096 × 32639 × 15 < 2³¹). */
+VNNI_FN static inline __m512i sum16_epi32(const __m512i *v) {
+    __m512i a[8], b[4], c[2];
+    for (int k = 0; k < 8; k++) {
+        a[k] = _mm512_add_epi32(_mm512_unpacklo_epi32(v[2 * k], v[2 * k + 1]),
+                                _mm512_unpackhi_epi32(v[2 * k], v[2 * k + 1]));
+    }
+    for (int k = 0; k < 4; k++) {
+        b[k] = _mm512_add_epi32(_mm512_unpacklo_epi64(a[2 * k], a[2 * k + 1]),
+                                _mm512_unpackhi_epi64(a[2 * k], a[2 * k + 1]));
+    }
+    for (int k = 0; k < 2; k++) {
+        c[k] = _mm512_add_epi32(_mm512_shuffle_i32x4(b[2 * k], b[2 * k + 1], _MM_SHUFFLE(2, 0, 2, 0)),
+                                _mm512_shuffle_i32x4(b[2 * k], b[2 * k + 1], _MM_SHUFFLE(3, 1, 3, 1)));
+    }
+    return _mm512_add_epi32(_mm512_shuffle_i32x4(c[0], c[1], _MM_SHUFFLE(2, 0, 2, 0)),
+                            _mm512_shuffle_i32x4(c[0], c[1], _MM_SHUFFLE(3, 1, 3, 1)));
 }
 #endif
 
@@ -701,8 +727,46 @@ static inline void cand_add(CandJob *j, size_t i, float lb, float ub) {
 enum { CAND_BLOCK = 1024, CAND_REST = 64 };
 
 #ifdef HAVE_X86
+/* The lower bounds of 16 rows (pos[0 … 16)) from their 4-bit dot
+ * products s, as bound_axn computes them (the same operations in the
+ * same order, in doubles, then rounded to float), compared with cut:
+ * bit r set when row r's lb ≤ cut. */
+VNNI_FN static inline __mmask16 four_lb16(const VcQuery *vq, const uint32_t *pos, __m512i s, float cut) {
+    const VCache *vc = vq->vc;
+    __m512i pv = _mm512_loadu_si512((const void *)pos);
+    __m512 iv = _mm512_i32gather_ps(pv, vc->inv4, 4), ev = _mm512_i32gather_ps(pv, vc->err4, 4);
+    const __m512d one = _mm512_set1_pd(1.0), tiny = _mm512_set1_pd(1e-6), cutv = _mm512_set1_pd((double)cut);
+    const __m512d corr = _mm512_set1_pd(8.0 * (double)vq->qsum), qinv = _mm512_set1_pd(vq->qinv);
+    const __m512d eq = _mm512_set1_pd(vq->eq);
+    __mmask16 m = 0;
+    for (int h = 0; h < 2; h++) {
+        __m256i s8 = h ? _mm512_extracti64x4_epi64(s, 1) : _mm512_castsi512_si256(s);
+        __m256 i8 = h ? _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(iv), 1)) : _mm512_castps512_ps256(iv);
+        __m256 e8 = h ? _mm256_castpd_ps(_mm512_extractf64x4_pd(_mm512_castps_pd(ev), 1)) : _mm512_castps512_ps256(ev);
+        __m512d a = _mm512_mul_pd(_mm512_mul_pd(_mm512_sub_pd(_mm512_cvtepi32_pd(s8), corr), qinv), _mm512_cvtps_pd(i8));
+        __m512d ex = _mm512_cvtps_pd(e8), lb;
+        if (!vc->l2) {
+            __m512d delta = _mm512_add_pd(_mm512_add_pd(ex, _mm512_mul_pd(eq, _mm512_add_pd(one, ex))), tiny);
+            lb = _mm512_sub_pd(_mm512_sub_pd(_mm512_sub_pd(one, a), delta), tiny);
+        } else {
+            __m256i p8 = h ? _mm512_extracti64x4_epi64(pv, 1) : _mm512_castsi512_si256(pv);
+            __m512d norm2 = _mm512_i32gather_pd(p8, vc->norm2, 8), qn2 = _mm512_set1_pd(vq->qn2);
+            __m512d delta = _mm512_add_pd(_mm512_mul_pd(_mm512_set1_pd(sqrt(vq->qn2)), ex),
+                                          _mm512_mul_pd(eq, _mm512_add_pd(_mm512_sqrt_pd(norm2), ex)));
+            __m512d lo2 = _mm512_sub_pd(_mm512_add_pd(qn2, norm2),
+                                        _mm512_mul_pd(_mm512_set1_pd(2.0), _mm512_add_pd(a, delta)));
+            __m512d lo = _mm512_sqrt_pd(_mm512_max_pd(lo2, _mm512_setzero_pd())); /* (NaN → 0, as bound_axn) */
+            lb = _mm512_sub_pd(_mm512_mul_pd(lo, _mm512_set1_pd(1 - 1e-6)), tiny);
+        }
+        __m512d lbf = _mm512_cvtps_pd(_mm512_cvtpd_ps(lb)); /* bound_axn's float */
+        m |= (__mmask16)((unsigned)_mm512_cmp_pd_mask(lbf, cutv, _CMP_LE_OQ) << (8 * h));
+    }
+    return m;
+}
+
 /* Indexes i in [b, e) whose 4-bit lower bound reaches the running cut,
- * into surv; returns how many. */
+ * into surv; returns how many: 16 rows at a time (sum16_epi32,
+ * four_lb16), the rest one by one. */
 VNNI_FN static size_t four_block(CandJob *j, size_t b, size_t e, uint32_t *surv) {
     const VcQuery *vq = j->vq;
     const VCache *vc = vq->vc;
@@ -712,7 +776,20 @@ VNNI_FN static size_t four_block(CandJob *j, size_t b, size_t e, uint32_t *surv)
     double qinv = vq->qinv, corr = 8.0 * (double)vq->qsum;
     bool full = j->nh == j->k;
     float cut = full ? j->heap[0] : INFINITY;
-    for (size_t i = b; i < e; i++) {
+    size_t i = b;
+    for (; i + 16 <= e; i += 16) {
+        __m512i v[16];
+        for (int r = 0; r < 16; r++) {
+            if (i + r + 16 < j->hi) __builtin_prefetch(vc->codes4 + (size_t)j->pos[i + r + 16] * row);
+            v[r] = dot4_lanes(qh, ql, vc->codes4 + (size_t)j->pos[i + r] * row, nb);
+        }
+        __mmask16 m = four_lb16(vq, j->pos + i, sum16_epi32(v), cut);
+        __m512i idx = _mm512_add_epi32(_mm512_set1_epi32((int)i),
+                                       _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
+        _mm512_mask_compressstoreu_epi32(surv + ns, m, idx);
+        ns += (size_t)__builtin_popcount(m);
+    }
+    for (; i < e; i++) {
         uint32_t p = j->pos[i];
         if (i + 8 < j->hi) __builtin_prefetch(vc->codes4 + (size_t)j->pos[i + 8] * row);
         double a = ((double)dot4_vnni(qh, ql, vc->codes4 + (size_t)p * row, nb) - corr) * qinv * vc->inv4[p];
