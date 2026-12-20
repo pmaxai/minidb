@@ -749,9 +749,31 @@ typedef struct Order {
     int list;
 } Order;
 
-static int by_lb(const void *a, const void *b) {
-    const Order *x = a, *y = b;
-    return (x->lb > y->lb) - (x->lb < y->lb);
+/* ord[] as a min-heap on lb: lists are taken nearest bound first and
+ * usually only a few are, so heapifying (O(n)) and popping beats sorting
+ * all ~900 (qsort with a comparator call: ~80 µs, a quarter of a query). */
+static void ord_down(Order *h, int n, int i) {
+    Order x = h[i];
+    for (;;) {
+        int l = 2 * i + 1;
+        if (l >= n) break;
+        if (l + 1 < n && h[l + 1].lb < h[l].lb) l++;
+        if (!(h[l].lb < x.lb)) break;
+        h[i] = h[l];
+        i = l;
+    }
+    h[i] = x;
+}
+
+static void ord_heapify(Order *h, int n) {
+    for (int i = n / 2; i-- > 0;) ord_down(h, n, i);
+}
+
+static Order ord_pop(Order *h, int *n) {
+    Order top = h[0];
+    h[0] = h[--*n];
+    if (*n > 1) ord_down(h, *n, 0);
+    return top;
 }
 
 static void heap_down(double *h, size_t n, size_t i) {
@@ -777,13 +799,13 @@ static int by_pos(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Members of the lists ord[0..n) that the k-th distance kth does not
- * exclude (list bound and annulus). */
+/* Members of the lists ord[0..n) (any order) that the k-th distance kth
+ * does not exclude (list bound and annulus). */
 static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
     double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
     size_t total = 0;
     for (int i = 0; i < n; i++) {
-        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) break;
+        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) continue;
         const IvfList *L = &ix->lists[ord[i].list];
         double lo = ord[i].dqc - kl2, hi = ord[i].dqc + kl2;
         uint32_t a0 = 0, b0 = L->n;
@@ -841,7 +863,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         /* as a distance of the metric: cosine = |x̂ − q̂|² / 2 */
         ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dqc, c};
     }
-    qsort(ord, (size_t)ix->nlist, sizeof *ord, by_lb);
+    ord_heapify(ord, ix->nlist);
+    int nord = ix->nlist;
     /* Before reading any row: each list's k members nearest its centroid
      * are within dqc + r[k−1] of the query, so the k-th distance is at
      * most the smallest such sum; if even the rows that bound leaves
@@ -862,7 +885,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     Cand *cand = arena_alloc_raw(a, sizeof(Cand) * cap);
     size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
-    for (int oi = 0; oi < ix->nlist; oi++) {
+    while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
         double kth = hn == k ? h[0] : INFINITY;
         if (!estimated && hn == k && st->rows_tested > ix->nent / 16) {
@@ -870,11 +893,12 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
             estimated = true;
-            if (st->rows_tested + annulus_rows(ix, ord + oi, ix->nlist - oi, kth) > ix->nent / 4) return false;
+            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->nent / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
-        if (ord[oi].lb > kth + 1e-6 + 1e-6 * kth) break;
-        const IvfList *L = &ix->lists[ord[oi].list];
+        if (ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
+        Order cur = ord_pop(ord, &nord);
+        const IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;
         /* only members whose distance to the centroid is within the k-th
          * (as an L2 distance of the index's vectors, with slack) of the
@@ -882,7 +906,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         uint32_t m0 = 0, m1 = L->n;
         if (hn == k) {
             double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
-            double lo = ord[oi].dqc - kl2, hi = ord[oi].dqc + kl2;
+            double lo = cur.dqc - kl2, hi = cur.dqc + kl2;
             uint32_t a0 = 0, b0 = L->n;
             while (a0 < b0) {
                 uint32_t mid = (a0 + b0) / 2;
