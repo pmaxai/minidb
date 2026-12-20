@@ -250,12 +250,24 @@ Affinity affinity_of_type(const char *t) {
 }
 
 /* A real with no fractional part that fits in int64 becomes an integer. */
+/* Column affinity (SQLite's sqlite3VdbeIntegerAffinity): an integral real
+ * strictly between the smallest and largest integer becomes an integer
+ * (-9223372036854775808.0 stays a real). */
 static Value real_to_int_if_exact(Value v) {
     double r = v.u.r;
-    if (r >= -9223372036854775808.0 && r < 9223372036854775808.0 && floor(r) == r) {
+    if (r > -9223372036854775808.0 && r < 9223372036854775808.0 && floor(r) == r) {
         int64_t i = (int64_t)r;
         if ((double)i == r) return v_int(i);
     }
+    return v;
+}
+
+/* CAST(text AS NUMERIC) (sqlite3VdbeMemNumerify): an integer literal
+ * that fits stays an integer (text_to_number gave one); a real becomes an
+ * integer only when integral and within ±2^51 (sqlite3RealSameAsInt). */
+static Value numerify_real(Value v) {
+    double r = v.u.r;
+    if (r >= -2251799813685248.0 && r < 2251799813685248.0 && floor(r) == r) return v_int((int64_t)r);
     return v;
 }
 
@@ -295,7 +307,7 @@ Value value_cast(Arena *a, Value v, Affinity aff) {
          * 4.0); only text and blobs become integers when exact */
         if (v.type == VT_INT || v.type == VT_REAL) return v;
         Value n = value_to_numeric(v);
-        if (n.type == VT_REAL) return real_to_int_if_exact(n);
+        if (n.type == VT_REAL) return numerify_real(n);
         return n;
     }
     case AFF_TEXT:

@@ -1,0 +1,6 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "typeof(a)", "b", "typeof(b)"], "rows": [[-9.2233720368547758e+18, "real", -9.2233720368547758e+18, "real"], [100000000000000000, "integer", -9223372036854775808, "integer"]]}
+{"ok": true, "columns": ["CAST('1e16' AS NUMERIC)", "CAST('2251799813685247.0' AS NUMERIC)", "CAST('2251799813685248.0' AS NUMERIC)", "CAST('-9223372036854775809' AS NUMERIC)", "CAST('123456789012345678' AS NUMERIC)"], "rows": [[10000000000000000.0, 2251799813685247, 2251799813685248.0, -9.2233720368547758e+18, 123456789012345678]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "hex literal too big: -0x8000000000000000", "line": 8, "column": 8, "hint": "-0x8000000000000000 has no integer value; write -9223372036854775808"}}
+{"ok": true, "columns": ["0x8000000000000000", "-0x8000000000000001"], "rows": [[-9223372036854775808, 9223372036854775807]]}

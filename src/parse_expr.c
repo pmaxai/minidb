@@ -324,6 +324,8 @@ static Expr *parse_primary(Parser *p) {
             return NULL;
         } else {
             e->pow63 = is_two_pow63(&t);
+            e->hexmin = t.n > 2 && t.p[0] == '0' && (t.p[1] == 'x' || t.p[1] == 'X') && e->lit.type == VT_INT &&
+                        e->lit.u.i == INT64_MIN;
         }
         advance(p);
         return e;
@@ -484,6 +486,11 @@ static Expr *parse_prefix_in(Parser *p) {
     if (!a) return NULL;
     /* -9223372036854775808 is the smallest integer, not a real (exactly
      * those digits: ...809 rounds to the same double but stays a real) */
+    if (op == OP_NEG && a->kind == EX_LITERAL && a->hexmin) {
+        db_error(p->err, "syntax_error", t.off, "hex literal too big: -0x8000000000000000");
+        db_error_hint(p->err, "-0x8000000000000000 has no integer value; write -9223372036854775808");
+        return NULL;
+    }
     if (op == OP_NEG && a->kind == EX_LITERAL && a->pow63) {
         a->pow63 = false;
         a->lit = v_int(INT64_MIN);

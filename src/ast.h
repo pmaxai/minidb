@@ -83,6 +83,7 @@ struct Expr {
     int aff;               /* EX_COLUMN: Affinity of the column */
     bool konst;            /* bound, and its value depends on no row */
     bool pow63;            /* EX_LITERAL from the integer token 9223372036854775808 (a minus makes INT64_MIN) */
+    bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
     /* EX_FUNC with constant arguments: points at cache_store, so that the
      * first call's result is reused for every row of the statement (the
