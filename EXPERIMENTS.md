@@ -19,7 +19,7 @@
 | embed | dropped variants: polynomial exp in the softmax; matmul loop interchange; AVX-512F 4×2 kernel; AVX-512F 4×4 kernel (16 zmm accumulators, one hadd tree per 4 outputs) | dropped (no gain) | 100 texts 3.01 → 2.96 s; quick embed_docs 9.3 → 9.9 s; 9.53 → 9.45 s (noise); 4×4: quick embed_docs medians of 3 alternated 5.97 → 7.42 s (slower: AVX2 kernel already ~63% of the 2-core AVX2 FMA peak; 512-bit FMAs gain nothing here) | not committed (2026-12-18, 2026-12-19) |
 | embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy); first use (2026-12-20): tokenizer loaded on its own thread while the weights load, AMX tiles packed by 16×16 register transposes (no scatters, no clearing), static model rows in place from the mapping (MADV_POPULATE_READ) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise); first-use 2026-12-20: fresh-process embed() minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms | main |
-| embed | static (model2vec mean of rows) | default for potion | embed_docs_potion 0.01 s | main |
+| embed | static (model2vec mean of rows); 2026-12-20: an INSERT's texts on two threads (prefetch), f32 row sums (AVX-512/AVX2), word-wise hash_bytes | default for potion | embed_docs_potion 0.01 s; 2026-12-20: full embed_docs_potion medians of 3 alternated 0.042 -> 0.033 s (+ SQL text speedups: 0.027 s in the full run) | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
@@ -738,4 +738,20 @@ sorting the lists 14 ms.
   build medians of 6 alternated 0.272 -> 0.220 s; labels identical
   (unittests/test_amx.c; probe_vec_index 0 differ).
 - Not kept: prefetching rows in the gather (0.251 vs 0.251 s).
+
+## embed: static model throughput (2026-12-20)
+Per potion text (~600 bytes, ~130 tokens; callgrind, AVX2 build):
+tokenizer ~48k instructions, f32/f64 row sums ~45k, hashing the text 3
+times (byte-wise FNV, ~2.4k each), SQL text (reader line/column per
+byte, lexer quoted loop, literal copy) ~17k.
+- Kept: texts of one INSERT split over main + one helper thread
+  (static_prefetch, 16+ texts); row sums in f32 (model2vec's float32
+  mean; cosines 1.00000); hash_bytes 16 bytes per step + murmur3
+  finalizer; memchr in quoted tokens, literal copy in runs, line/column
+  by memchr + SWAR. 10k texts in one process 0.144 -> 0.084 s; bench
+  embed_docs_potion 0.042 -> 0.033 s (alternated), 0.027 s full run.
+- Not kept: the tokenizer vocabulary on hash_bytes (pieces are 2-8
+  bytes: no fewer instructions than FNV, 91.9M -> 93.7M for 400 texts);
+  the thread alone without the other changes measured 0.033 vs 0.040 s
+  (kept as part of the above).
 
