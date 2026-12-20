@@ -7,14 +7,38 @@
 static char tombstone_mark;
 #define TOMBSTONE (&tombstone_mark)
 
-/* FNV-1a, 64-bit: simple and good enough for names and small keys. */
+static uint64_t rotl64(uint64_t x, int r) { return (x << r) | (x >> (64 - r)); }
+
+/* 16 bytes per step in two independent multiply-rotate lanes, then
+ * murmur3's finalizer. Byte-at-a-time FNV-1a waited ~4 cycles per byte
+ * on its multiply: ~1 µs for a 600-byte text, hashed three times per
+ * embed() of a prefetched INSERT. In memory only (never stored). */
 uint64_t hash_bytes(const void *p, size_t n) {
     const unsigned char *s = p;
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) {
-        h ^= s[i];
-        h *= 1099511628211ULL;
+    const uint64_t K1 = 0x9E3779B97F4A7C15ULL, K2 = 0xC2B2AE3D27D4EB4FULL;
+    uint64_t h1 = 0x165667B19E3779F9ULL ^ (uint64_t)n, h2 = 0x27D4EB2F165667C5ULL;
+    for (; n >= 16; s += 16, n -= 16) {
+        uint64_t a, b;
+        memcpy(&a, s, 8);
+        memcpy(&b, s + 8, 8);
+        h1 = rotl64(h1 ^ (a * K1), 31) * K2;
+        h2 = rotl64(h2 ^ (b * K2), 29) * K1;
     }
+    if (n >= 8) {
+        uint64_t a;
+        memcpy(&a, s, 8);
+        h1 = rotl64(h1 ^ (a * K1), 31) * K2;
+        s += 8, n -= 8;
+    }
+    uint64_t t = 0;
+    for (size_t i = 0; i < n; i++) t |= (uint64_t)s[i] << (8 * i);
+    h2 = rotl64(h2 ^ (t * K2), 29) * K1;
+    uint64_t h = h1 ^ rotl64(h2, 17);
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33;
+    h *= 0xC4CEB9FE1A85EC53ULL;
+    h ^= h >> 33;
     return h;
 }
 

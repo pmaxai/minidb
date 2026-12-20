@@ -204,30 +204,37 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     return m;
 }
 
-/* acc[d] += row[d] for d < dims, in doubles (each sum keeps its order:
- * the AVX2 version gives the same doubles). */
-static void add_row_scalar(double *acc, const float *row, int dims) {
+/* acc[d] += row[d] for d < dims in f32, each lane in token order (as
+ * model2vec's float32 mean; the vector versions give the same sums as the
+ * scalar one: no FMA, no reassociation). In doubles this was a third of a
+ * potion embed(). */
+static void add_row_scalar(float *acc, const float *row, int dims) {
     for (int d = 0; d < dims; d++) acc[d] += row[d];
 }
 
 #if defined(__x86_64__) || defined(__i386__)
-__attribute__((target("avx2"))) static void add_row_avx2(double *acc, const float *row, int dims) {
+__attribute__((target("avx512f"))) static void add_row_avx512(float *acc, const float *row, int dims) {
     int d = 0;
-    for (; d + 8 <= dims; d += 8) {
-        __m256 v = _mm256_loadu_ps(row + d);
-        _mm256_storeu_pd(acc + d, _mm256_add_pd(_mm256_loadu_pd(acc + d), _mm256_cvtps_pd(_mm256_castps256_ps128(v))));
-        _mm256_storeu_pd(acc + d + 4,
-                         _mm256_add_pd(_mm256_loadu_pd(acc + d + 4), _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1))));
-    }
+    for (; d + 16 <= dims; d += 16) _mm512_storeu_ps(acc + d, _mm512_add_ps(_mm512_loadu_ps(acc + d), _mm512_loadu_ps(row + d)));
+    add_row_scalar(acc + d, row + d, dims - d);
+}
+
+__attribute__((target("avx2"))) static void add_row_avx2(float *acc, const float *row, int dims) {
+    int d = 0;
+    for (; d + 8 <= dims; d += 8) _mm256_storeu_ps(acc + d, _mm256_add_ps(_mm256_loadu_ps(acc + d), _mm256_loadu_ps(row + d)));
     add_row_scalar(acc + d, row + d, dims - d);
 }
 #endif
 
-static void add_row(double *acc, const float *row, int dims) {
+static void add_row(float *acc, const float *row, int dims) {
 #if defined(__x86_64__) || defined(__i386__)
-    static int avx2 = -1;
-    if (avx2 < 0) avx2 = __builtin_cpu_supports("avx2");
-    if (avx2) {
+    static int level = -1;
+    if (level < 0) level = __builtin_cpu_supports("avx512f") ? 2 : __builtin_cpu_supports("avx2") ? 1 : 0;
+    if (level == 2) {
+        add_row_avx512(acc, row, dims);
+        return;
+    }
+    if (level == 1) {
         add_row_avx2(acc, row, dims);
         return;
     }
@@ -240,7 +247,9 @@ static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out)
     size_t cut = utf8_offset(text, n, m->cut_chars);
     IdVec ids = {0};
     tokenizer_encode(m->tok, text, cut, &ids, 0);
-    double *acc = xcalloc((size_t)dims, sizeof(double));
+    float stackacc[1024];
+    float *acc = dims <= 1024 ? stackacc : xmalloc(sizeof(float) * (size_t)dims);
+    memset(acc, 0, sizeof(float) * (size_t)dims);
     size_t used = 0;
     int32_t unk = tokenizer_unk(m->tok);
     for (size_t i = 0; i < ids.len && used < (size_t)m->info->max_tokens; i++) {
@@ -251,12 +260,15 @@ static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out)
     }
     double norm = 0;
     for (int d = 0; d < dims; d++) {
-        acc[d] = used ? acc[d] / (double)used : 0;
-        norm += acc[d] * acc[d];
+        double mean = used ? (double)acc[d] / (double)used : 0;
+        out[d] = (float)mean;
+        norm += mean * mean;
     }
     norm = sqrt(norm);
-    for (int d = 0; d < dims; d++) out[d] = (float)(m->normalize && norm > 0 ? acc[d] / norm : acc[d]);
-    free(acc);
+    if (m->normalize && norm > 0) {
+        for (int d = 0; d < dims; d++) out[d] = (float)(((double)acc[d] / (double)used) / norm);
+    }
+    if (acc != stackacc) free(acc);
     vec_free(&ids);
     return true;
 }
@@ -307,8 +319,60 @@ bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError 
     return true;
 }
 
+/* Static models: the texts of one statement split between the main
+ * thread and one helper (tokenizing and summing rows; texts are
+ * independent). 100 potion texts per INSERT took ~2 ms on one core. */
+typedef struct StaticJob {
+    LoadedModel *m;
+    const char *const *texts;
+    const size_t *lens;
+    float *outs;
+    size_t lo, hi;
+} StaticJob;
+
+static void *static_run(void *arg) {
+    StaticJob *j = arg;
+    size_t dims = (size_t)j->m->info->dims;
+    for (size_t i = j->lo; i < j->hi; i++) embed_static(j->m, j->texts[i], j->lens[i], j->outs + i * dims);
+    return NULL;
+}
+
+static void static_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+    if (n < 16) return; /* (a thread costs more than a few texts) */
+    if (!m->pre.slots) hm_init(&m->pre, false);
+    const char **uniq = xmalloc(sizeof(char *) * n);
+    size_t *ul = xmalloc(sizeof(size_t) * n), k = 0;
+    for (size_t i = 0; i < n; i++) {
+        void *seen;
+        if (hm_get(&m->pre, texts[i], lens[i], &seen)) continue;
+        hm_put(&m->pre, texts[i], lens[i], NULL); /* placeholder: no duplicate work */
+        uniq[k] = texts[i];
+        ul[k++] = lens[i];
+    }
+    size_t dims = (size_t)m->info->dims;
+    float *outs = xmalloc(sizeof(float) * dims * (k ? k : 1));
+    StaticJob jobs[2] = {{m, uniq, ul, outs, 0, k / 2}, {m, uniq, ul, outs, k / 2, k}};
+    pthread_t th;
+    bool threaded = k >= 16 && pthread_create(&th, NULL, static_run, &jobs[0]) == 0;
+    if (!threaded) static_run(&jobs[0]);
+    static_run(&jobs[1]);
+    if (threaded) pthread_join(th, NULL);
+    for (size_t i = 0; i < k; i++) {
+        float *copy = xmalloc(sizeof(float) * dims);
+        memcpy(copy, outs + i * dims, sizeof(float) * dims);
+        hm_put(&m->pre, uniq[i], ul[i], copy);
+    }
+    free(outs);
+    free(uniq);
+    free(ul);
+}
+
 void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
-    if (!m->bert || n < 2 || n > INT32_MAX) return;
+    if (!m->bert) {
+        static_prefetch(m, texts, lens, n);
+        return;
+    }
+    if (n < 2 || n > INT32_MAX) return;
     if (!m->pre.slots) hm_init(&m->pre, false);
     IdVec *ids = xcalloc(n, sizeof *ids);
     const int32_t **idp = xcalloc(n, sizeof *idp);
