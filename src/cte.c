@@ -109,7 +109,7 @@ static bool enqueue(Rec *rc, const Value *vals) {
         hm_put(&rc->seen, rc->key.buf, rc->key.len, NULL);
     }
     if (rc->qn - rc->qhead >= CTE_MAX_QUEUE) {
-        db_error(rc->err, "too_complex", 0, "recursive table %s has more than %d rows waiting", rc->c->name,
+        db_error(rc->err, "too_complex", ERR_AT_STATEMENT, "recursive table %s has more than %d rows waiting", rc->c->name,
                  CTE_MAX_QUEUE);
         db_error_hint(rc->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
         return false;
@@ -143,7 +143,7 @@ static bool step_begin(RowSink *k, int ncols, const char *const *names) {
     (void)names;
     Rec *rc = k->ud;
     if (ncols != rc->ncols) {
-        return db_error(k->err, "syntax_error", 0,
+        return db_error(k->err, "syntax_error", ERR_AT_STATEMENT,
                         "SELECTs to the left and right of UNION do not have the same number of result columns");
     }
     return true;
@@ -254,7 +254,7 @@ static bool gen_one(Rec *rc) {
     } else {
         if (result->rows.len >= CTE_MAX_ROWS) {
             row_unref(r);
-            db_error(rc->err, "too_complex", 0, "recursive table %s has more than %d rows", c->name, CTE_MAX_ROWS);
+            db_error(rc->err, "too_complex", ERR_AT_STATEMENT, "recursive table %s has more than %d rows", c->name, CTE_MAX_ROWS);
             db_error_hint(rc->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
             return false;
         }

@@ -1256,7 +1256,7 @@ static bool run_select_in(Db *db, Select *s, RowSink *sink, DbError *err, EvalCt
 
 bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     if (run_depth >= RUN_MAX_DEPTH) {
-        db_error(err, "too_complex", 0, "queries nested too deeply (CTEs reading CTEs, subqueries)");
+        db_error(err, "too_complex", ERR_AT_STATEMENT, "queries nested too deeply (CTEs reading CTEs, subqueries)");
         db_error_hint(err, "the limit is %d queries running inside each other; split the query", RUN_MAX_DEPTH);
         return false;
     }
@@ -1309,7 +1309,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
     Output *o = k->ud;
     out_row(o, vals);
     if (o->line.len <= OUTPUT_MAX_BYTES) return true;
-    db_error(k->err, "too_complex", 0, "the result is larger than %d MB", OUTPUT_MAX_BYTES >> 20);
+    db_error(k->err, "too_complex", ERR_AT_STATEMENT, "the result is larger than %d MB", OUTPUT_MAX_BYTES >> 20);
     db_error_hint(k->err, "results are limited to %d MB of output per statement; add a LIMIT or select fewer columns",
                   OUTPUT_MAX_BYTES >> 20);
     return false;

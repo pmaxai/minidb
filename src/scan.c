@@ -16,7 +16,7 @@
 bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
     TableSink *ts = k->ud;
     if (ts->cte && ts->cte->cols && ts->cte->ncols != ncols) {
-        return db_error(k->err, "syntax_error", 0, "table %s has %d values for %d columns", ts->cte->name,
+        return db_error(k->err, "syntax_error", ERR_AT_STATEMENT, "table %s has %d values for %d columns", ts->cte->name,
                         ncols, ts->cte->ncols);
     }
     ts->t = table_new(ts->cte ? ts->cte->name : "(subquery)");
@@ -48,7 +48,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     if (c->table) return c->table;
     Select *w = c->sel;
     if (c->busy) {
-        db_error(ctx->err, "syntax_error", 0, "circular reference: %s", c->name);
+        db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "circular reference: %s", c->name);
         return NULL;
     }
     c->busy = true;
@@ -950,7 +950,7 @@ static void plan_scan(Scan *sc) {
 
 static bool memory_left(Scan *sc) {
     if (sc->ctx->arena->total <= STMT_MEMORY_MAX) return true;
-    db_error(sc->ctx->err, "too_complex", 0, "the statement needs more than %zu MB of memory", STMT_MEMORY_MAX >> 20);
+    db_error(sc->ctx->err, "too_complex", ERR_AT_STATEMENT, "the statement needs more than %zu MB of memory", STMT_MEMORY_MAX >> 20);
     db_error_hint(sc->ctx->err, "statements are limited to %zu MB of working memory; add a LIMIT or a narrower WHERE",
                   STMT_MEMORY_MAX >> 20);
     return false;

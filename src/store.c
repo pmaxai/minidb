@@ -743,7 +743,7 @@ bool store_commit(Db *db, DbError *err) {
         commit_done(db, tp, k, cat, root);
     } else {
         pager_rollback(p);
-        db_error(err, "internal_error", 0, "cannot write the database file");
+        db_error(err, "internal_error", ERR_AT_STATEMENT, "cannot write the database file");
     }
     for (size_t i = 0; i < k; i++) {
         vec_free(&tp[i].added);
@@ -768,7 +768,7 @@ bool store_write_branches(Db *db, DbError *err) {
     sb_free(&sb);
     if (!ok) {
         pager_rollback(p);
-        db_error(err, "internal_error", 0, "cannot write the database file");
+        db_error(err, "internal_error", ERR_AT_STATEMENT, "cannot write the database file");
         return false;
     }
     db->root_tree = root;
