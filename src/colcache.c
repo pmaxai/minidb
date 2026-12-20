@@ -8,6 +8,11 @@
 #include "methods.h"
 #include "util.h"
 
+#if defined(__x86_64__)
+#include <immintrin.h>
+#define HAVE_X86 1
+#endif
+
 /* Blocks of CC_B rows are brought up to date on their own, when a filter
  * first reads them after a change: a scan that stops early (LIMIT) reads
  * only the blocks it reached. */
@@ -22,6 +27,8 @@ typedef struct ColCache {
     Row **rows;        /* the row each position held when read (a reference) */
     uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never) */
     uint32_t *bnonint; /* per block: rows whose kind is not 1 */
+    int8_t *i8;        /* the integer when it fits in a byte (else 0) */
+    uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
 } ColCache;
 
@@ -38,11 +45,13 @@ static void cc_resize(ColCache *c, size_t n) {
     size_t cap = n + n / 4 + 16, ob = nblocks(c->cap), nb = nblocks(cap);
     c->kind = xrealloc(c->kind, cap);
     c->iv = xrealloc(c->iv, sizeof(int64_t) * cap);
+    c->i8 = xrealloc(c->i8, cap);
     c->rows = xrealloc(c->rows, sizeof(Row *) * cap);
     for (size_t i = c->cap; i < cap; i++) c->rows[i] = NULL;
     c->bver = xrealloc(c->bver, sizeof(uint64_t) * (nb + 1));
     c->bnonint = xrealloc(c->bnonint, sizeof(uint32_t) * (nb + 1));
-    for (size_t b = ob; b <= nb; b++) c->bver[b] = UINT64_MAX;
+    c->bsmall = xrealloc(c->bsmall, nb + 1);
+    for (size_t b = ob; b <= nb; b++) c->bver[b] = UINT64_MAX, c->bsmall[b] = 0;
     c->cap = cap;
 }
 
@@ -72,6 +81,8 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
     } else if (v.type == VT_INT) {
         c->kind[i] = 1;
         c->iv[i] = v.u.i;
+        c->i8[i] = v.u.i >= -128 && v.u.i <= 127 ? (int8_t)v.u.i : 0;
+        return;
     } else if (v.type == VT_REAL) {
         c->kind[i] = 2;
         memcpy(&c->iv[i], &v.u.r, sizeof(double));
@@ -79,6 +90,7 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
         c->kind[i] = 3;
         c->iv[i] = 0;
     }
+    c->i8[i] = 0;
 }
 
 /* Block b up to date: rows whose Row pointer changed are read again. */
@@ -95,9 +107,13 @@ static void cc_block(ColCache *c, const Table *t, size_t b) {
         if (x + 16 < nc) __builtin_prefetch(items[lo + changed[x + 16]]);
         cc_read(c, lo + changed[x], items[lo + changed[x]]);
     }
-    uint32_t nonint = 0;
-    for (size_t i = lo; i < hi; i++) nonint += c->kind[i] != 1;
+    uint32_t nonint = 0, big = 0;
+    for (size_t i = lo; i < hi; i++) {
+        nonint += c->kind[i] != 1;
+        big += (uint64_t)c->iv[i] + 128 > 255; /* (reals' bits: counted, the block has nonint anyway) */
+    }
     c->bnonint[b] = nonint;
+    c->bsmall[b] = nonint == 0 && big == 0;
     c->bver[b] = t->version;
 }
 
@@ -157,6 +173,8 @@ void colcache_free_all(Table *t) {
         free(c->rows);
         free(c->bver);
         free(c->bnonint);
+        free(c->i8);
+        free(c->bsmall);
         free(c);
     }
     t->colcache = NULL;
@@ -208,6 +226,49 @@ static size_t first_int(const ColCache *c, const NumTerm *t, size_t lo, size_t h
     return m;
 }
 
+#ifdef HAVE_X86
+/* first_int over a block whose integers all fit in a byte (k too): 64
+ * compares per instruction on the byte copy (8x fewer bytes than the
+ * int64 copy: the filter was bound by reading those), passing positions
+ * taken from the mask bit by bit. */
+#define CC_CMP8_LOOP(pred)                                                                           \
+    for (; i + 64 <= hi; i += 64) {                                                                    \
+        uint64_t mk = _mm512_cmp_epi8_mask(_mm512_loadu_si512((const void *)(v + i)), kv, pred);      \
+        while (mk) {                                                                                 \
+            out[m++] = (uint32_t)(i + (size_t)__builtin_ctzll(mk));                                  \
+            mk &= mk - 1;                                                                            \
+        }                                                                                            \
+    }
+__attribute__((target("avx512f,avx512bw"))) static size_t first_i8_512(const int8_t *v, int8_t k, OpKind op,
+                                                                      size_t lo, size_t hi, uint32_t *out) {
+    size_t m = 0, i = lo;
+    __m512i kv = _mm512_set1_epi8(k);
+    switch (op) {
+    case OP_EQ: CC_CMP8_LOOP(_MM_CMPINT_EQ) break;
+    case OP_NE: CC_CMP8_LOOP(_MM_CMPINT_NE) break;
+    case OP_LT: CC_CMP8_LOOP(_MM_CMPINT_LT) break;
+    case OP_LE: CC_CMP8_LOOP(_MM_CMPINT_LE) break;
+    case OP_GT: CC_CMP8_LOOP(_MM_CMPINT_NLE) break;
+    default: CC_CMP8_LOOP(_MM_CMPINT_NLT) break;
+    }
+    for (; i < hi; i++) { /* the last few */
+        int8_t x = v[i];
+        bool pass = op == OP_EQ ? x == k : op == OP_NE ? x != k : op == OP_LT ? x < k : op == OP_LE ? x <= k
+                  : op == OP_GT ? x > k : x >= k;
+        out[m] = (uint32_t)i;
+        m += pass;
+    }
+    return m;
+}
+#undef CC_CMP8_LOOP
+
+static bool use_i8(void) {
+    static int on = -1;
+    if (on < 0) on = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
+    return on == 1;
+}
+#endif
+
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
     enum { MAXT = 8 };
@@ -222,7 +283,13 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
         for (int j = 0; j < n; j++) cc_block(cs[j], t, b);
         size_t start = m;
         if (cs[0]->bnonint[b] == 0 && nt[0].k.type == VT_INT) {
-            m += first_int(cs[0], &nt[0], b0, b1, out + m);
+#ifdef HAVE_X86
+            int64_t k = nt[0].k.u.i;
+            if (cs[0]->bsmall[b] && k >= -128 && k <= 127 && use_i8()) {
+                m += first_i8_512(cs[0]->i8, (int8_t)k, nt[0].op, b0, b1, out + m);
+            } else
+#endif
+                m += first_int(cs[0], &nt[0], b0, b1, out + m);
         } else {
             for (size_t i = b0; i < b1; i++) {
                 int r = test_one(cs[0], i, &nt[0], nulls_undecided);
