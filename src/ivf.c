@@ -416,6 +416,13 @@ static void assign_block_amx(AssignJob *j) {
     for (size_t i = j->lo; i < j->hi;) {
         int g = 0;
         for (; i < j->hi && g < AMX_ROWS; i++) {
+            if (i + 2 < j->hi) { /* the vector two rows ahead (rows are spread over memory) */
+                const Value *pv = &j->ent[j->todo[i + 2]].row->vals[j->col];
+                if (pv->type == VT_VECTOR) {
+                    const char *pc = (const char *)pv->u.v;
+                    for (uint32_t o = 0; o < dims * 4; o += 64) __builtin_prefetch(pc + o);
+                }
+            }
             IvfEntry *e = &j->ent[j->todo[i]];
             if (!row_vec(e->row, j->col, dims, j->ix->l2, xs + (size_t)g * dims)) {
                 e->list = UINT32_MAX;

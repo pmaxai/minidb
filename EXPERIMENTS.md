@@ -1140,3 +1140,20 @@ harness parses lines while minidb works; batches leave a serial tail of
 parsing at the end), with 4 KB 19.3 -> 20.6 ms; index_lookup within
 noise. Also a crash would lose answers of committed statements still in
 the buffer. Not kept.
+
+## vector_index: where the ivf build goes (2026-12-20)
+CREATE VECTOR INDEX on 200k x 384 (cosine), temporary timers: sample 8
+ms, 5 Lloyd rounds on 14.3k sample rows 50-60 ms, assigning all rows
+107-147 ms (per thread: gathering the row vectors 38-47 ms, AMX argmax
+over 894 centroids 67-82 ms, exact distance to the chosen centroid
+10-16 ms), sorting the lists 14 ms, list code copies 20-25 ms.
+- Kept: prefetching the vector two rows ahead while gathering (gather
+  38-47 -> 27.5 ms per thread): CREATE VECTOR INDEX medians of 7 in one
+  process each, both orders, 218.2 -> 208.7 and 215.8 -> 200.9 ms.
+- Tried: AMX_ROWS 128/256 instead of 64 (no change: argmax_tiles walks
+  the centroid tiles once per 4 row blocks whatever T is).
+- Ideas: argmax_tiles with more row blocks per pass over the centroid
+  tiles (the 687 KB of bf16 centroids stream from L2 once per 64 rows;
+  the tile loads, not the products, look like the limit: ~2.3x the
+  TDPBF16PS time); fewer Lloyd rounds or a smaller sample (query cost
+  to measure).
