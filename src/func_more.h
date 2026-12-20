@@ -1,0 +1,18 @@
+/* More scalar functions (SQLite core and math functions; SPEC stage 13):
+ * printf/format (func_printf.c), math (sqrt, pow, exp, ln, log, log10,
+ * log2, floor, ceil, trunc, mod, pi, degrees, radians, trigonometric and
+ * hyperbolic), char, unicode, concat, concat_ws, sign, octet_length,
+ * unhex, zeroblob, randomblob, random, likely/unlikely/likelihood.
+ *
+ * Ownership: results live in the statement arena (ctx->arena). */
+#ifndef MINIDB_FUNC_MORE_H
+#define MINIDB_FUNC_MORE_H
+
+#include "functions.h"
+
+extern const FuncDef more_functions[];
+extern const size_t n_more_functions;
+
+bool fn_printf(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out);
+
+#endif

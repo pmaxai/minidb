@@ -1,4 +1,5 @@
 #include "functions.h"
+#include "func_more.h"
 #include "distance.h"
 #include "embed.h"
 #include "aggregate.h"
@@ -581,6 +582,10 @@ const FuncDef *find_function(const char *name) {
         const char *fname = functions[i].name;
         if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &functions[i];
     }
+    for (size_t i = 0; i < n_more_functions; i++) {
+        const char *fname = more_functions[i].name;
+        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &more_functions[i];
+    }
     return NULL;
 }
 
@@ -601,6 +606,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         NameHint h;
         name_hint_init(&h, e->name);
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
+        for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
         static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"};
         for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
         if (h.best) db_error_hint(err, "did you mean %s()?", h.best);
