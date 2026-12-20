@@ -567,6 +567,8 @@ typedef struct {
     const Value *lo, *hi; /* NULL = no bound */
     bool lo_strict, hi_strict;
     Value lov, hiv;
+    const Expr *term; /* the WHERE term it came from */
+    int aff;          /* the column's affinity */
 } RangeTerm;
 
 static bool range_col(const Expr *c, const Table *t, int *col) {
@@ -603,6 +605,8 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
         }
         r->lo = &r->lov;
         r->hi = &r->hiv;
+        r->term = w;
+        r->aff = r->col < 0 ? AFF_INTEGER : w->a->aff;
         return true;
     }
     if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE) return false;
@@ -618,7 +622,23 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
     if (!range_value(c, r->col, k, ctx, upper ? &r->hiv : &r->lov)) return false;
     if (upper) r->hi = &r->hiv, r->hi_strict = op == OP_LT;
     else r->lo = &r->lov, r->lo_strict = op == OP_GT;
+    r->term = w;
+    r->aff = r->col < 0 ? AFF_INTEGER : c->aff;
     return true;
+}
+
+static bool plain_number(const Value *v) { return !v || v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r); }
+
+/* The range's rows are exactly WHERE's: WHERE is this one term, on a
+ * column with numeric affinity, with number bounds. Index order
+ * (value_compare) puts NULL first, then the numbers (compared as the term
+ * compares them), then text and blobs, which the term finds greater than
+ * any number (true for > and >=, false for < and <=): the same rows as
+ * the slice. Only NULL (the term is never true) sits in a slice without
+ * a lower bound, so an indexed column needs one (rowids are never NULL). */
+static bool range_exact(const Expr *where, const RangeTerm *r) {
+    return where == r->term && numeric_aff(r->aff) && plain_number(r->lo) && plain_number(r->hi) &&
+           (r->lo || r->col < 0);
 }
 
 /* EXPLAIN QUERY PLAN text of a range's bounds, as SQLite writes them. */
@@ -647,6 +667,7 @@ static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
         return false;
     }
     sc->narrowed = true;
+    sc->exact = range_exact(where, &r);
     return true;
 }
 

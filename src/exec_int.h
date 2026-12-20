@@ -258,6 +258,7 @@ typedef struct Scan {
     size_t cur;       /* one source: index of the row scan_next returned */
     size_t end;       /* one source: stop before this index (narrowed scans) */
     bool narrowed;
+    bool exact;         /* one source: every row the narrowed scan yields passes WHERE (no need to test it) */
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */

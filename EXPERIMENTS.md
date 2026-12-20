@@ -913,3 +913,15 @@ texts are left out (cached per statement). INSERT INTO e SELECT id,
 embed(body) FROM d, 200 texts: 1.01-1.25 -> 0.51-0.68 s; vector, hybrid
 and keyword benches within noise; unittests/sql/embed_batch_select.sql
 (same output as before the change).
+
+## access path: exact index ranges (2026-12-20)
+A one-term range WHERE (BETWEEN or one comparison) on an indexed column
+with numeric affinity and number bounds is no longer evaluated per row:
+index order puts NULL first, then numbers (compared as the term compares
+them), then text and blobs, which the term finds greater than any number,
+so the slice is exactly the term's rows. Without a lower bound the slice
+starts with the NULLs (never true): those ranges keep the test (the first
+version missed this; probe_range found 32 differences). Rowid ranges are
+exact either way. Range aggregates (`count(*), sum(grp) WHERE val BETWEEN
+a AND a+5`, ~3600 rows) in-process 330-380 -> ~220 us; bench range medians
+of 3 0.192 -> 0.117 s. unittests/sql/range_exact.sql = sqlite3.

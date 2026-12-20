@@ -529,8 +529,8 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, true, ctx);
     while (ok && scan_next(&sc, &ok)) {
-        bool keep;
-        ok = where_ok(ctx, s->where, &keep);
+        bool keep = true;
+        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (ok && keep) {
             if (er.on) {
                 er_push(&er, ctx);
@@ -778,8 +778,8 @@ static bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     while (ok && scan_next(&sc, &ok)) {
-        bool keep;
-        ok = where_ok(ctx, s->where, &keep);
+        bool keep = true;
+        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (!ok || !keep) continue;
         const Value *r = ctx->row;
         if (width && r) {
@@ -939,8 +939,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     while (ok && scan_next(&sc, &ok)) {
-        bool keep;
-        ok = where_ok(ctx, s->where, &keep);
+        bool keep = true;
+        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (!ok || !keep) continue;
         for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &gvals[i]);
         if (!ok) break;
@@ -1450,7 +1450,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     er_init(&er, s, sl, rcs, ncols, false, &ctx);
     EmitRow em = {&ctx, rcs, ncols, row, sink};
     while (limit != 0 && scan_next(&sc, &ok)) {
-        if (s->where) {
+        if (s->where && !sc.exact) {
             Value w;
             if (!eval_expr(&ctx, s->where, &w)) return false;
             if (value_truth(w) != 1) continue;
