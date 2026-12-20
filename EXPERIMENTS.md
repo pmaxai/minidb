@@ -931,3 +931,5 @@ so the rows equal to it are exactly the term's): index_lookup 20.8k ->
 17.1k instructions per query (callgrind, 4000 lookups), bench medians of 3
 0.596 -> 0.567 s (Python and output dominate); unittests/sql/eq_exact.sql
 = sqlite3.
+Not kept: the same for `rowid = integer` alone (pk_lookup 11.6k -> 11.3k
+instructions per query, -2.6%: below the bar).
