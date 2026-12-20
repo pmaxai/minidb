@@ -784,7 +784,9 @@ static Update *parse_update(Parser *p) {
     if (accept_kw(p, "OR")) {
         if (accept_kw(p, "IGNORE")) u->conflict = OC_IGNORE;
         else if (accept_kw(p, "REPLACE")) u->conflict = OC_REPLACE;
-        else if (!accept_kw(p, "ABORT") && !accept_kw(p, "FAIL") && !accept_kw(p, "ROLLBACK")) {
+        else if (accept_kw(p, "FAIL")) u->conflict = OC_FAIL;
+        else if (accept_kw(p, "ROLLBACK")) u->conflict = OC_ROLLBACK;
+        else if (!accept_kw(p, "ABORT")) {
             return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
         }
     }
@@ -844,7 +846,9 @@ static Insert *parse_insert(Parser *p, bool replace) {
     } else if (accept_kw(p, "OR")) {
         if (accept_kw(p, "IGNORE")) ins->conflict = OC_IGNORE;
         else if (accept_kw(p, "REPLACE")) ins->conflict = OC_REPLACE;
-        else if (!accept_kw(p, "ABORT") && !accept_kw(p, "FAIL") && !accept_kw(p, "ROLLBACK")) {
+        else if (accept_kw(p, "FAIL")) ins->conflict = OC_FAIL;
+        else if (accept_kw(p, "ROLLBACK")) ins->conflict = OC_ROLLBACK;
+        else if (!accept_kw(p, "ABORT")) {
             return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
         }
     }

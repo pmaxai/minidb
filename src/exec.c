@@ -400,6 +400,12 @@ static bool insert_sink_row(RowSink *k, const Value *src) {
     return true;
 }
 
+/* A constraint violation (what OR FAIL / OR ROLLBACK apply to; not a
+ * datatype mismatch). */
+static bool is_constraint_error(const DbError *err) {
+    return err->set && strstr(err->message, "constraint failed") != NULL;
+}
+
 static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
     const Insert *ins = b->ins;
     if (ins->row_len != b->ntarget) return count_error(b, ins->row_len, err);
@@ -485,6 +491,11 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     bool *skip = arena_alloc(b->a, n + 1);
     bool *gone = arena_alloc(b->a, t->rows.len + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
+        if (b->ins->conflict == OC_FAIL && is_constraint_error(err)) { /* the rows before the failing one stay */
+            for (size_t r = 0; r < cs.done_rows && r < n; r++) table_insert_rowid(t, b->rows.items[r], rowids[r]);
+            if (cs.done_rows && t->fts) fts_index_get(t, &db->stmt_arena);
+            db->partial |= cs.done_rows > 0;
+        }
         return false;
     }
     if (b->ins->conflict == OC_REPLACE) {
@@ -795,14 +806,22 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         }
     }
     cs.src_rows = src_rows;
-    if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) return false;
+    size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
+    if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) {
+        if (oc != OC_FAIL || !is_constraint_error(err) || cs.done_rows == 0) return false;
+        keep = cs.done_rows;
+        memset(gone, 0, t->rows.len + 1);
+        db->partial = true;
+    }
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
-    for (j = 0; j < n; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
+    for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     bool deleted = false;
     size_t o = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
-        if (sel[r]) {
+        if (sel[r] && jof[r] >= keep) {
+            t->rows.items[o++] = row; /* (OR FAIL: not reached) */
+        } else if (sel[r]) {
             Row *nr = fresh[jof[r]];
             if (nr) {
                 row_unref(row);
@@ -825,6 +844,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
     if (rowid_set || deleted) table_reset_last_rowid(t);
+    if (keep < n || db->partial) return false; /* (OR FAIL: the error stands) */
     out_changes(out, (long long)n);
     return true;
 }
@@ -902,12 +922,23 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
         case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
+        if (!ok && db->in_txn && is_constraint_error(&err) &&
+            ((st->kind == ST_INSERT && st->insert->conflict == OC_ROLLBACK) ||
+             (st->kind == ST_UPDATE && st->update->conflict == OC_ROLLBACK))) {
+            txn_end(db, false); /* OR ROLLBACK: the whole transaction goes */
+        }
+        bool partial = !ok && db->partial; /* OR FAIL: changes before the failing row stay */
+        db->partial = false;
         if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
         bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH;
-        if (ok && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
+        if ((ok || partial) && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
             db->dirty = true;
+        }
+        if (partial && !db->in_txn) {
+            DbError cerr = {0};
+            if (!store_commit(db, &cerr)) commit_failed = true;
         }
         if (ok && !db->in_txn && !store_commit(db, &err)) {
             ok = false;

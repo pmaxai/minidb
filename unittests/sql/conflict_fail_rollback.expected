@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 6, "column": 1, "hint": "table t already has a row with t.a = 1"}}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 1, 1], [2, 2, 2], [3, 3, 3]]}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: t.b", "line": 8, "column": 1, "hint": "column t.b of table t cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: t.b", "line": 9, "column": 1, "hint": "column t.b of table t cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 1, 1], [2, 2, 2], [3, 3, 3], [7, 7, 7]]}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 12, "column": 1, "hint": "table t already has a row with t.a = 12"}}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 11, 1], [2, 12, 2], [3, 3, 3], [7, 7, 7]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 16, "column": 1, "hint": "table t already has a row with t.a = 9"}}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 11, 1], [2, 12, 2], [3, 3, 3], [7, 7, 7]]}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot commit - no transaction is active", "line": 18, "column": 1, "hint": "COMMIT without BEGIN"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 20, "column": 1, "hint": "table t already has a row with t.a = 100"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot rollback - no transaction is active", "line": 22, "column": 1, "hint": "ROLLBACK without BEGIN"}}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 23, "column": 1, "hint": "table t already has a row with t.a = 7"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[4]]}

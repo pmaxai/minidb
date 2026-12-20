@@ -35,6 +35,7 @@ struct Db {
                            yield no rows, nothing is cached (select.c) */
     /* open transaction (txn.c): the catalog and vector indexes as of BEGIN */
     bool in_txn;
+    bool partial;       /* the failed statement (OR FAIL) left changes that stay */
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
     HashMap snap_vindexes; /* name → copy of each VecIndex */
     /* the file (store.c); pager NULL for an in-memory database */

@@ -1,0 +1,24 @@
+-- OR FAIL keeps the rows done before the failing one (INSERT and UPDATE);
+-- OR ROLLBACK rolls an open transaction back; both as OR ABORT for other
+-- errors and outside a transaction.
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT UNIQUE, b INT NOT NULL);
+INSERT INTO t VALUES (1, 1, 1);
+INSERT OR FAIL INTO t VALUES (2, 2, 2), (3, 3, 3), (4, 1, 4), (5, 5, 5);
+SELECT * FROM t ORDER BY id;
+INSERT OR FAIL INTO t VALUES (6, 6, NULL);
+INSERT OR FAIL INTO t VALUES (7, 7, 7), (8, 8, NULL);
+SELECT * FROM t ORDER BY id;
+UPDATE OR FAIL t SET a = a + 10 WHERE id < 3;
+UPDATE OR FAIL t SET a = a + 1;
+SELECT * FROM t ORDER BY id;
+BEGIN;
+INSERT INTO t VALUES (9, 9, 9);
+INSERT OR ROLLBACK INTO t VALUES (10, 9, 10);
+SELECT * FROM t ORDER BY id;
+COMMIT;
+BEGIN;
+UPDATE OR ROLLBACK t SET a = 100;
+SELECT count(*) FROM t;
+ROLLBACK;
+INSERT OR ROLLBACK INTO t VALUES (11, 7, 11);
+SELECT count(*) FROM t;

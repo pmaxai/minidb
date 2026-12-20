@@ -308,7 +308,10 @@ typedef struct DropTable {
 } DropTable;
 
 /* INSERT OR …: ROLLBACK and FAIL act as ABORT (one statement = one change). */
-typedef enum { OC_ABORT = 0, OC_IGNORE, OC_REPLACE } OnConflict;
+/* OR … of INSERT/UPDATE (lang_conflict.html): ABORT undoes the statement,
+ * FAIL keeps the rows done before the failing one, ROLLBACK also ends an
+ * open transaction (rolled back); IGNORE skips, REPLACE deletes. */
+typedef enum { OC_ABORT = 0, OC_IGNORE, OC_REPLACE, OC_FAIL, OC_ROLLBACK } OnConflict;
 
 typedef struct Insert {
     OnConflict conflict;
