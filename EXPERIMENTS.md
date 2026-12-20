@@ -60,6 +60,15 @@ Status is one of: default, kept, dropped, in progress.
   else probe more lists until k rows pass (scale nprobe by 1/selectivity
   estimated from column copies). Keep a recall margin (tests/bench check
   the average over 100 queries; scoring zeroes a benchmark below target).
+- **Filtered top-k (speed step 2026-12-20 22:50 UTC, dropped)**: quick
+  vec1m_r95_f10 (100k x 384, cat < 10 keeps 10k rows) costs ~0.4 ms per
+  query against ~0.07 ms unfiltered (gprof: cand_run 0.25 ms self = the
+  4-bit pass over ~9k scattered rows, ~2.9k int8 bounds). Tried: seeding
+  the first block's cut from the k-th smallest 4-bit upper bound (instead
+  of int8 bounds for the whole first 1024-row block): 2000 queries 1.24 /
+  1.27 / 1.16 s before vs 1.18 / 1.27 / 1.30 s after (noise; the block is
+  only 10% of the rows) -> undone. The real gain is in the ivf: probe
+  lists and test the filter on column copies (the stage 11 exploration).
 - **Prepared statements without parsing (2026-12-20)**: copy the parsed
   AST per run (a deep copy of Select/Expr into the statement arena,
   parameters as literal slots) instead of parsing the text again; and
