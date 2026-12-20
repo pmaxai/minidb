@@ -904,3 +904,26 @@ build session).
   4-bit/int8 codes (hybrid far queries; ivf members); 2. GROUP BY per-
   query aggregate plan; 3. docs each run; 4. mutdiff/probes after every
   executor change.
+
+## Reflection 27 (moved from PROGRESS.md)
+2026-12-20 17:50 UTC, reflection 27 (10 commits after reflection 26;
+build session).
+- Deep checks: fuzzer 600 s (15023 runs, 0 problems), full checking run
+  2579/2579, sql_regress 94 ok, all 16 methods ok, unit tests ok; probes
+  window_agg (now with first/last/nth_value frames) 9 seeds, colagg (now
+  with GROUP BY) 11 seeds, group_order 8 seeds, recursive, conflict,
+  update_sub: 0 differ from SQLite except scan-order cases below.
+- Gains: GROUP BY from column copies (group_by 2.4-2.6x), 4-bit pass 16
+  rows at a time (vec_exact 5-15%), window frames and aggregate window
+  functions, SQLite's tie order after a WHERE-driven GROUP BY sorter.
+  Waste: ~40 min on a range_agg "regression" that callgrind could not
+  see: an inline prefetch helper GCC did not inline (objdump showed no
+  prefetch); check the object code when time and instructions disagree.
+- Recurring: row order where SQLite's planner chooses (covering index
+  scans skipped above 4096 rows; group_concat order follows them).
+- Design: fits. Column copies now serve filters, slice aggregates and
+  GROUP BY; text copies hold 8-byte prefixes, a base for text filters.
+- Next 10: 1. explore from 2026-12-21 00:05 UTC: residual 4-bit/int8
+  codes; 2. docs (USAGE windows done; ARCHITECTURE aggscan); 3. GROUP BY
+  copies for two keys / WHERE prefilters (colcache_filter positions);
+  4. mutdiff/probes after every executor change.
