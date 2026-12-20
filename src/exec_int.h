@@ -10,6 +10,7 @@
 #ifndef MINIDB_EXEC_INT_H
 #define MINIDB_EXEC_INT_H
 
+#include "aggregate.h"
 #include "ast.h"
 #include "catalog.h"
 #include "error.h"
@@ -304,6 +305,17 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* aggscan.c: one group (no GROUP BY) over one table whose rows all pass
+ * WHERE as scanned (no WHERE, or an exact index or rowid slice), before
+ * the first scan_next: count/sum/total/avg/min/max of plain columns read
+ * the filter_scan column copies (colcache.h, colcache_view_cheap) by row
+ * position instead of the rows, in the scan's order, into states (nagg
+ * of them, zeroed). Returns false when it does not apply (nothing done);
+ * else the scan is done, *ok is false on an error, and *any tells whether
+ * a row was read, *rowpos then the row the bare columns take (the first,
+ * or where aggregate bare_agg last took a new value). */
+bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
+                     AggState *states, size_t *rowpos, bool *any, bool *ok);
 /* Joins (access.c): plans each level's access path from ON and WHERE
  * (sets sc->paths, or leaves it NULL when every level scans); starts a
  * level's round (its keys read the earlier levels' current rows); next

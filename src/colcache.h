@@ -57,6 +57,12 @@ typedef struct ColView {
     size_t n;
 } ColView;
 bool colcache_view(Table *t, int col, ColView *v);
+/* colcache_view only when that reads few rows: the copy is up to date,
+ * or this is the second call that wants it without a change of the table
+ * in between (then it is brought up to date), as column indexes are
+ * built; false otherwise (nothing read). For lookups that touch a part of
+ * the table: a table that changes between them never pays a full sync. */
+bool colcache_view_cheap(Table *t, int col, ColView *v);
 
 void colcache_free_all(Table *t);
 

@@ -45,6 +45,9 @@ const Expr *agg_find(const Expr *e);
  * even when no row is read); true if there is none. */
 bool agg_check_where(const Expr *where, DbError *err);
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
+/* agg_step with the argument's value given (v = what call->args[0]
+ * evaluates to for the row; not for count(*)). */
+bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v);
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out);
 void agg_free(AggState *st);
 

@@ -22,6 +22,7 @@ typedef struct ColCache {
     Row **rows;        /* the row each position held when read (a reference) */
     uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never) */
     uint32_t *bnonint; /* per block: rows whose kind is not 1 */
+    uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
 } ColCache;
 
 bool colcache_on(void) {
@@ -120,6 +121,29 @@ bool colcache_view(Table *t, int col, ColView *v) {
     for (size_t b = 0; b < nblocks(c->n); b++) cc_block(c, t, b);
     *v = (ColView){c->kind, c->iv, c->n};
     return true;
+}
+
+bool colcache_view_cheap(Table *t, int col, ColView *v) {
+    if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return false;
+    ColCache *c = t->colcache;
+    while (c && c->col != col) c = c->next;
+    if (c && c->n == t->rows.len) {
+        bool fresh = true;
+        for (size_t b = 0; b < nblocks(c->n) && fresh; b++) fresh = c->bver[b] == t->version;
+        if (fresh) {
+            *v = (ColView){c->kind, c->iv, c->n};
+            return true;
+        }
+    }
+    if (c && c->want == t->version + 1) return colcache_view(t, col, v);
+    if (!c) {
+        c = xcalloc(1, sizeof *c);
+        c->col = col;
+        c->next = t->colcache;
+        t->colcache = c;
+    }
+    c->want = t->version + 1;
+    return false;
 }
 
 void colcache_free_all(Table *t) {

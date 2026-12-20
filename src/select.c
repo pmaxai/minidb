@@ -959,6 +959,17 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
+    if (!wins->len) { /* aggregates of a whole slice from column copies */
+        AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+        size_t rowpos;
+        bool any;
+        if (agg_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, states, &rowpos, &any, &ok) && ok && any) {
+            const Row *r = sl->src[0].t->rows.items[rowpos];
+            Group ng = {.row = r->vals, .rowid = r->rowid, .states = states};
+            ng.key = arena_alloc_raw(a, sizeof(Value));
+            vec_push(&groups, ng);
+        }
+    }
     while (ok && scan_next(&sc, &ok)) {
         bool keep = true;
         if (!sc.exact) ok = where_ok(ctx, s->where, &keep);

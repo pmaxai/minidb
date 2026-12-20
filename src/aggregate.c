@@ -94,6 +94,8 @@ static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx,
     return true;
 }
 
+static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v);
+
 bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     if (kind == AGG_COUNT_STAR) {
         st->count++;
@@ -102,6 +104,14 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
     if (call->nargs < 1 && !agg_check_args(call, kind, ctx->err)) return false; /* bind checked the rest */
     Value v;
     if (!eval_expr(ctx, call->args[0], &v)) return false;
+    return step_value(st, kind, call, ctx, v);
+}
+
+bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
+    return step_value(st, kind, call, ctx, v);
+}
+
+static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
     /* DISTINCT keeps the first row of each value in input order, before

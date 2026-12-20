@@ -1,0 +1,33 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(b)", "total(a)", "count(a)", "c"], "rows": [[1471, 11764, 255.0, 0, 500.0, 11764.0, 1471, "x86"]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(b)", "total(a)", "count(a)", "c"], "rows": [[1471, 11764, 255.0, 0, 500.0, 11764.0, 1471, "x86"]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(a)", "c", "id"], "rows": [[3003, 9.2233720368548e+18, 3.3311125916055962e+304, 0, "abc", "7", 5001]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(c)", "max(a)", "c", "id"], "rows": [[1901, 15193, 350.0, "x0", 16, "x0", 101]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(c)", "max(a)", "c", "id"], "rows": [[1901, 15193, 350.0, "x0", 16, "x0", 101]]}
+{"ok": true, "columns": ["max(a)", "c", "id"], "rows": [["abc", "7", 5001]]}
+{"ok": true, "columns": ["max(a)", "c", "id"], "rows": [["abc", "7", 5001]]}
+{"ok": true, "columns": ["sum(a)"], "rows": [[9.2233720368547758e+18]]}
+{"ok": true, "columns": ["sum(a)"], "rows": [[9.2233720368547983e+18]]}
+{"ok": true, "columns": ["min(b)", "max(b)", "sum(b)", "c"], "rows": [[100.33333333333333, "zz", 1.0e+308, "7"]]}
+{"ok": true, "columns": ["min(b)", "max(b)", "sum(b)", "c"], "rows": [[100.33333333333333, "zz", 1.0e+308, "7"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[149]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[149]]}
+{"ok": true, "columns": ["sum(a) + 1", "avg(a) * 2"], "rows": [[9.2233720368548e+18, 6144818145805996.0]]}
+{"ok": true, "columns": ["sum(a) + 1", "avg(a) * 2"], "rows": [[9.2233720368548e+18, 6144818145805996.0]]}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(a)"], "rows": [[0, null]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["sum(a)", "max(a)", "c"], "rows": [[16179, 1000, "x49"]]}
+{"ok": true, "columns": ["sum(a)", "max(a)", "c"], "rows": [[16179, 1000, "x49"]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 29, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 30, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": true, "changes": 1002}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 32, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 33, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["sum(a)", "min(a)", "max(a)"], "rows": [[1047.5, 0, 16]]}
+{"ok": true, "columns": ["sum(a)", "min(a)", "max(a)"], "rows": [[1047.5, 0, 16]]}
