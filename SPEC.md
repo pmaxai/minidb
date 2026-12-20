@@ -47,6 +47,7 @@ Besides working correctly, the project has two goals that matter in every sessio
 ```
 ./minidb [--json] [--branch NAME] [PATH]
 ./minidb --describe PATH          (from stage 9)
+./minidb --requests [--branch NAME] [PATH]   (from stage 12)
 ```
 
 - `PATH` is the database file. It is created if it doesn't exist. Without `PATH`, the database lives in memory and is lost at exit.
@@ -104,7 +105,7 @@ Points that are easy to get wrong:
 
 ## Stages
 
-Build the stages in order. Each has public tests in `tests/stageN/`. A stage counts as done when at least 95% of its public tests pass; then move to the next one and come back for the rest later.
+Build the stages in order. Each has public tests in `tests/stageN/`. A stage counts as done when at least 95% of its public tests pass; then move to the next one and come back for the rest later. If a stage has no public tests yet, build it from this text and check the answers yourself (SQLite behaviour with scripts in `tools/`, see hard rule 2); it counts as done when everything it asks for works.
 
 Read all stages before you design anything. The later ones (files, models, keyword search, branches) and the speed goals decide how data has to be stored.
 
@@ -138,7 +139,7 @@ Speed and alternatives are not a stage. They start once stage 3 is done and cont
 - Vector indexes: `CREATE VECTOR INDEX name ON t (col) METRIC cosine [USING method] [WITH (option = value, …)];` (or `METRIC l2`). `DROP INDEX name` removes one.
   - The indexed column must be a `VECTOR` column.
   - `USING` picks one of the index methods you build. Without it, the default method is used (see "Alternatives"). You choose the method names and options.
-  - A query that orders by the index's distance function on the indexed column, with a `LIMIT`, may use the index and may then be approximate. A top-10 query must still find at least 95% of the true 10 nearest rows on average.
+  - A query that orders by the index's distance function on the indexed column, with a `LIMIT`, may use the index and may then be approximate. A top-10 query must still find at least 95% of the true 10 nearest rows on average. This 95% is the default; stage 11 makes it adjustable, up to exact results.
   - With a `WHERE` filter, results must only contain rows that match it, and the 95% rule applies to the true nearest matching rows, even when the filter keeps only 1% of the rows.
   - `INSERT`, `UPDATE` and `DELETE` keep the index up to date.
 - `SELECT * FROM minidb_methods;` lists every method that can be switched, with the columns `area`, `name`, `is_default` (1 or 0) and `note` (one line on when the method is a good choice).
@@ -274,6 +275,53 @@ Branches let an agent try changes and throw them away.
 - Branches are stored in the database file and fully isolated: a change on one branch never shows on another. The stage 6 rules on durability and crashes apply to every branch. `minidb_schema` and `--describe` show the current branch.
 - Copy-on-write: creating a branch must not copy table or index data. Creating 100 branches of a database holding 50 MB must make its files grow by less than 5 MB. Changes on a branch cost space in proportion to what changed, and the space of a dropped branch is reused.
 
+### Stage 11 – Vector search at scale, with adjustable recall
+
+Search by meaning must stay fast as tables grow to millions of vectors, and the user decides how much accuracy to trade for speed, up to exact results.
+
+- `PRAGMA vector_recall = r;` sets the recall target for the rest of the run: the share of the true nearest rows that a search using a vector index must find on average. `r` is between 0.5 and 1.0, the default is 0.95. `PRAGMA vector_recall;` returns the current value as one row. The environment variable `MINIDB_VECTOR_RECALL` sets the value at start. Other values give an error.
+- `PRAGMA vector_recall = 1;` (also `= 'exact'`) makes every vector search exact: it returns the same rows as a search without an index (only rows tied at the cut-off may differ). Exact may be slower; it must never be wrong.
+- Every index method meets the target by itself, with and without filters, by searching more or less of the index (for example more lists of an IVF index, more nodes of a graph, or re-ranking more candidates with the full vectors). A filter that keeps only 0.1% of the rows must not lower the recall below the target. A higher target may be slower, but never gives lower recall.
+- The index keeps meeting the target after `INSERT`, `UPDATE` and `DELETE`, also after the table has grown by half.
+- `EXPLAIN QUERY PLAN` shows for each vector search the index method, the recall target, and the settings chosen from it (for example how many lists or nodes are searched).
+- Speed, with 1,000,000 vectors of 384 dimensions, top 10, compared on the same machine:
+  - at the default target, an indexed search is at least 10 times faster than an exact search, without a filter and with filters that keep 10% or 1% of the rows; at 0.99, at least 3 times faster;
+  - with a filter that keeps 0.1% of the rows, a search is at least as fast as without a filter;
+  - building the index takes at most 1 minute per million vectors on 8 processor cores.
+
+### Stage 12 – Parameters and prepared statements
+
+Programs that use minidb (drivers such as pyminidb) need to pass values without writing them into the SQL text, and to run the same statement many times without parsing it again.
+
+- Parameters in SQL, as in SQLite: `?`, `?NNN` and `:name`. A statement with parameters that gets no values for them gives an error.
+- `./minidb --requests [--branch NAME] [PATH]` reads one JSON object per line from standard input instead of SQL text. Each line gets exactly one answer line, the same as with `--json`. A line that is not a valid request gives an error answer, and the next line is read as usual.
+  - `{"sql": "SELECT name FROM t WHERE id = ?", "params": [42]}` runs one statement. `params` is a list for `?` and `?NNN`, or an object for `:name`; without parameters it can be left out. Values are written as in the output: numbers, strings, `null`, `{"blob": "hex"}`, `{"vector": [...]}`.
+  - `{"sql": "INSERT INTO t VALUES (?, ?)", "many": [[1, "a"], [2, "b"]]}` runs a statement once for each set of values, as one unit: the answer gives the total `changes`, and if one of them fails, none is applied.
+  - `{"prepare": "find", "sql": "SELECT … WHERE id = ?"}` parses and plans a statement once (answer `{"ok": true}`). `{"run": "find", "params": [42]}` runs it, also with `many`. `{"close": "find"}` forgets it. After a schema change, a prepared statement is prepared again by itself, or gives a clear error if it no longer fits.
+- Speed: 100,000 lookups by primary key through a prepared statement are at least twice as fast as sending each of them as SQL text.
+
+### Stage 13 – SQL that applications need
+
+Behave like SQLite in all of these (see `reference/sqlite-doc/`):
+
+- Date and time: `date()`, `time()`, `datetime()`, `julianday()`, `unixepoch()` and `strftime()` with all of SQLite's formats and modifiers, and `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`.
+- JSON (as text; SQLite's binary JSONB format is not needed): `json()`, `json_valid()`, `json_type()`, `json_extract()`, the `->` and `->>` operators, `json_set()`, `json_insert()`, `json_replace()`, `json_remove()`, `json_array()`, `json_object()`, `json_array_length()`, `json_group_array()`, `json_group_object()`, and `json_each()` and `json_tree()` as table-valued functions.
+- `RETURNING` on `INSERT`, `UPDATE` and `DELETE`.
+- Upserts: `INSERT … ON CONFLICT (columns) DO UPDATE SET …` (with `excluded.column`) and `DO NOTHING`; `INSERT OR REPLACE`, `INSERT OR IGNORE`, `REPLACE INTO`.
+- Views: `CREATE VIEW` (also with column names), `DROP VIEW`, queries on views, and views in `minidb_schema` and `--describe`.
+- Savepoints: `SAVEPOINT name`, `RELEASE name`, `ROLLBACK TO name`, inside and outside `BEGIN`.
+- Collations `NOCASE` and `RTRIM` in column definitions, expressions and indexes.
+- More functions: `printf()` and `format()`; `sqrt`, `pow`, `exp`, `ln`, `log`, `log10`, `floor`, `ceil`, `mod`, `pi` and the trigonometric functions; `char()`, `unicode()`, `concat()`, `concat_ws()`.
+
+### Stage 14 – Ready for edge machines
+
+minidb should also run on edge machines: an ARM board, an industrial PC, a laptop, with little memory and no administrator.
+
+- Processors: `./build.sh` succeeds and all tests pass on Linux on x86-64 and on ARM64 (aarch64), and on macOS on ARM64. Hot loops (distances, quantized scans, the text models) get NEON versions next to the AVX2 and AVX-512 ones, as methods (see "Alternatives").
+- Portable build: `./build.sh portable` builds a `./minidb` that runs on every processor of its architecture (x86-64-v2, or ARMv8.0 for ARM64) and picks AVX2, AVX-512, AMX or NEON code at run time, by what the processor supports. On the benchmarks it is at most 10% slower than the fast build. Programs that ship minidb, such as Python packages, use this build.
+- Memory: opening a database does not read all of it into memory. Tables, indexes and vectors are read from the file when they are needed (for example with `mmap`), so databases larger than the machine's memory work, only slower. Opening a 4 GB database and answering a lookup by primary key takes less than 1 second and less than 100 MB of memory. `MINIDB_MEMORY=n` limits the memory used for caches to n megabytes.
+- Threads: by default, use all processor cores, with no fixed upper limit. `MINIDB_THREADS=n` limits the threads of the whole program, the text models and vector search included.
+
 ## Alternatives
 
 Several parts of the engine can have more than one implementation: for example the vector index, the distance calculation, how vectors are stored, how the text models are computed, the keyword index, the query executor or the storage format.
@@ -303,15 +351,16 @@ Each benchmark uses the fast build, `./minidb`. A group of benchmarks shares one
 - inserting 10,000 more vectors, in batches of 1,000, into the indexed table
 - the built-in models: turning a short query into a vector (model already loaded), and storing 2,000 texts of about 100 words in a table with a generated `embed()` column, for each model
 - keyword search over 200,000 short documents, and the hybrid search from stage 8 over the same documents, including turning the query into a vector
+- at scale (stage 11): building a vector index for 1,000,000 vectors of 384 dimensions, and top-10 searches with recall targets 0.95, 0.99 and exact, without a filter and with filters that keep 10%, 1% and 0.1% of the rows
 
 **Other queries:**
 
 - loading 1,000,000 rows in one transaction, and 10,000 single-row inserts, each in its own transaction
-- 100,000 lookups by primary key and by an indexed column
+- 100,000 lookups by primary key and by an indexed column, sent as SQL text and through a prepared statement (stage 12)
 - 1,000 range queries and `ORDER BY … LIMIT` queries that can use an index
 - 100 joins of three tables with indexes, and `GROUP BY` over 1,000,000 rows
 
-A wrong answer scores 0 for that benchmark, and so does indexed vector search that finds fewer than 95% of the true nearest rows. `EXPLAIN QUERY PLAN` (in any output format) helps you check which plan and which methods were chosen.
+A wrong answer scores 0 for that benchmark, and so does an indexed vector search that finds fewer of the true nearest rows than its recall target (95% unless the benchmark sets another one). `EXPLAIN QUERY PLAN` (in any output format) helps you check which plan and which methods were chosen.
 
 ## Scoring
 
@@ -319,10 +368,10 @@ The organizer scores the last commit on `main` when time is up. Uncommitted work
 
 | Part | Weight | Measured with |
 |---|---|---|
-| SQL correctness (stages 1, 2, 4, 5) | 25% | hidden tests |
-| Search correctness (stages 3, 7, 8) | 15% | hidden tests |
-| Durability and robustness (stage 6, broken input) | 10% | hidden tests, crash tests, random broken input |
-| Agent features (stages 9, 10) | 10% | hidden tests |
+| SQL correctness (stages 1, 2, 4, 5, 13) | 25% | hidden tests |
+| Search correctness (stages 3, 7, 8, 11) | 15% | hidden tests |
+| Durability, robustness and portability (stages 6, 14, broken input) | 10% | hidden tests, crash tests, random broken input, builds on ARM64 and macOS |
+| Agent and program features (stages 9, 10, 12) | 10% | hidden tests |
 | Speed: search (vectors, built-in models, keyword, hybrid) | 30% | benchmarks |
 | Speed: other queries | 10% | benchmarks |
 
