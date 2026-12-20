@@ -97,6 +97,7 @@ that links both, as done for the 2026-12-20 rewrite).
 | `tools/probe_crash_big.py [--bin B] [--rounds N] [--seed S]` | kill tests with commits of ~50 to ~5000 pages (meta page runs and the two-sync path): printed batches survive, others are whole or absent, the file opens |
 | `tools/mutdiff.py [--bin B] [--rounds N] [--seed S] [--stages 1,2,4,5,6] [--p P]` | the public SQL tests of stages 1, 2, 4, 5, 6 with literals changed at random (numbers nudged or swapped for other kinds, strings changed), each statement vs sqlite3: error or not, and the rows (sorted unless ORDER BY) |
 | `tools/sql_parts.py [--bin B[,B2]] [--rows N] [--rounds R] [--parts …]` | in-process timing of the bench's other queries split into parts (range aggregates, range LIMIT, group_by, pk/index lookups, join3), one process per binary, rounds alternated, medians; answers checked against sqlite3 — use it to compare a change with `/tmp/before/minidb` |
+| `tools/vec_parts.py [--bin B[,B2]] [--rounds R] [--parts exact,index,filter50,filter1] [--plan]` | in-process timing of the bench's vector searches (200k x 384, ivf index), one process per binary, rounds alternated, medians and recall; `--plan` prints each part's EXPLAIN QUERY PLAN |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
 

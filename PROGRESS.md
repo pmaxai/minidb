@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 14:55 UTC
+Updated: 2026-12-20 15:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -13,14 +13,15 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-20 14:49 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 15:49 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.037 s | vec_index_query 0.024 s (recall 1.0) | filter50 0.013 s |
-filter1 0.027 s | index_build 0.25 s | index_insert 0.067 s | embed_query
-minilm ~1 ms | embed_docs minilm 4.99 s, potion 0.033 s | keyword 0.030 s
-| hybrid 0.31 s | load_rows 0.58 s | pk_lookup 0.18 s | index_lookup
-0.47 s | range 0.055 s | join3 0.043 s | group_by 0.23 s | single_inserts
-1.07 s (fdatasync floor ~100 us) | open_query 0.002 s | open_embed 0.018 s.
+0.030 s | vec_index_query 0.023 s (recall 1.0) | filter50 0.011 s |
+filter1 0.016 s | index_build 0.24 s | index_insert 0.058 s | embed_query
+minilm ~1 ms | embed_docs minilm 4.29 s, potion 0.027 s | keyword 0.025 s
+| hybrid 0.25 s | load_rows 0.77 s (0.58 earlier) | pk_lookup 0.19 s |
+index_lookup 0.60 s (0.47 earlier) | range 0.065 s | join3 0.057 s |
+group_by 0.27 s | single_inserts 1.03 s | open_query 0.002 s | open_embed
+0.016 s.
 
 ## Current task
 Build session until the explore switch (2026-12-21 00:05 UTC): speed of
@@ -28,6 +29,12 @@ the other queries (next: GROUP BY reading the column copies, group_by
 ~0.26 s), then the Next list.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 14:50-15:45 UTC), speed: ivf list-ordered
+  int8 copies (vec_index_query ~0.021 -> ~0.018 s), byte copies for
+  small-integer filters (vec_filter1 0.027 -> 0.020 s), aggregate steps
+  without the general path and direct operands (group_by -28%);
+  mutdiff swaps keywords/operators and covers stage 6; tools
+  vec_parts.py; four measured tries not kept (EXPERIMENTS).
 - Build session (2026-12-20 13:15-14:50 UTC): SQLite edges found by the
   new tools/mutdiff.py (public SQL tests with mutated literals vs
   sqlite3): GROUP BY N names result column N, ORDER/GROUP BY integer
@@ -100,39 +107,28 @@ the other queries (next: GROUP BY reading the column copies, group_by
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 13:12 UTC, reflection 24 (11 commits after reflection 23;
+2026-12-20 15:45 UTC, reflection 26 (10 commits after reflection 25;
 build session).
-- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
-  tests and sql_regress ok, fuzzer 600 s (13295 runs, 0 problems),
-  probes (vec_index 9 seeds, filter_scan, range, index, point, join,
-  semi, dml, colagg, aggregates) and difftest 0 differ.
-- Gains: measuring phases with rdtsc found two cheap big wins in ivf
-  (qsort of ~900 list bounds = 25% of a query; rows read one at a time =
-  half of the member loop); embed() batching wherever a statement
-  embeds many texts; exact index slices (no WHERE test).
-  Waste: a stale minidb-check once (rebuild before every checking run);
-  pk rowid exactness (-2.6%, not kept).
-- Lesson: per-phase rdtsc counters on a temporary instrumented build give
-  stable relative numbers on this noisy m## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 14:50 UTC, reflection 25 (12 commits after reflection 24;
-build session).
-- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
-  tests and sql_regress (86) ok, all 16 methods ok, fuzzer 600 s (14268
-  runs, 0 problems); probes constraints (8 seeds), txn, dml, colagg (11
-  seeds), aggregates, branch_file, difftest and mutdiff (6 seeds) 0
-  differ.
-- Gains: range 3.3x (slice aggregates from the column copies); mutdiff
-  (public tests with mutated literals vs sqlite3) found GROUP BY N and
-  the max-rowid case. Waste: commit 2895edd (next rowid as SQLite) put
-  an O(rows) rowid-order check into every INSERT statement; load_rows
-  went 0.65 -> 3.2 s and nobody measured it for ~2 hours (found by
-  chance in a bench setup). Fixed (O(1) when nothing was deleted).
-- Lesson: correctness fixes in per-statement or per-row paths (INSERT,
-  constraints, scans) get a quick timing too (tools/sql_parts.py or
-  tests/bench.py --only load_rows,single_inserts), not only speed work.
-- Far vector queries (hybrid) are memory-bound in the int8 pass (~9 ms
-  of ~10 ms per query): only fewer bytes per row help (explore item).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), fuzzer
+  600 s (13662 runs, 0 problems), all 16 methods ok, sql_regress 87 ok; probes
+  vec_index 7 seeds (dims 8/130/1000), vec_topk, filter_scan 5 seeds,
+  colagg, aggregates, semi, index, join, difftest 0 differ; mutdiff with
+  keyword/operator swaps (--ops) 8 seeds, ~41k statements: 0 differ but
+  random rowids after 9223372036854775807.
+- Gains: ivf list-ordered int8 copies (index queries -20..-30%
+  in-process, build +7%), byte copies of small-integer columns for
+  filters (vec_filter1 -26%), GROUP BY aggregate steps (-28%).
+  Waste: four tries not kept (finger search in joins, 4-bit first for
+  small filtered sets, deferred exact distances in ivf, full-row
+  prefetch / AVX-512 int64 filter): each 10-20 min; the in-process
+  alternating tools (tools/vec_parts.py, tools/sql_parts.py) decide
+  faster than tests/bench.py on this noisy machine.
+- Recurring: the int8 bounds are as wide as the gap between the 10th and
+  ~50th nearest rows (ivf reads ~50-90 f32 vectors per query) and far
+  queries read every int8 row: both want tighter codes per byte, i.e.
+  the residual codes of the explore plan (codes of x - centroid fit the
+  ivf lists naturally).
 - Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
-  4-bit codes (hybrid's far queries); 2. GROUP BY reading the column
-  copies (group_by 0.26 s); 3. index-ordered copies if range aggregates
-  still dominate; 4. more mutdiff seeds / stages; 5. docs each run.
+  4-bit/int8 codes (hybrid far queries; ivf members); 2. GROUP BY per-
+  query aggregate plan; 3. docs each run; 4. mutdiff/probes after every
+  executor change.

@@ -839,3 +839,41 @@ build session).
   transposed tile packing, potion rows in place (fresh-process embed()
   minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms). Measured, not kept:
   GELU rcp14 (-2.8%), IVF gather prefetch, THP/MAP_POPULATE.
+
+## Reflection 25 (moved from PROGRESS.md)
+2026-12-20 13:12 UTC, reflection 24 (11 commits after reflection 23;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
+  tests and sql_regress ok, fuzzer 600 s (13295 runs, 0 problems),
+  probes (vec_index 9 seeds, filter_scan, range, index, point, join,
+  semi, dml, colagg, aggregates) and difftest 0 differ.
+- Gains: measuring phases with rdtsc found two cheap big wins in ivf
+  (qsort of ~900 list bounds = 25% of a query; rows read one at a time =
+  half of the member loop); embed() batching wherever a statement
+  embeds many texts; exact index slices (no WHERE test).
+  Waste: a stale minidb-check once (rebuild before every checking run);
+  pk rowid exactness (-2.6%, not kept).
+- Lesson: per-phase rdtsc counters on a temporary instrumented build give
+  stable relative numbers on this noisy m## Reflection (latest only; older ones in docs/history.md)
+2026-12-20 14:50 UTC, reflection 25 (12 commits after reflection 24;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), unit
+  tests and sql_regress (86) ok, all 16 methods ok, fuzzer 600 s (14268
+  runs, 0 problems); probes constraints (8 seeds), txn, dml, colagg (11
+  seeds), aggregates, branch_file, difftest and mutdiff (6 seeds) 0
+  differ.
+- Gains: range 3.3x (slice aggregates from the column copies); mutdiff
+  (public tests with mutated literals vs sqlite3) found GROUP BY N and
+  the max-rowid case. Waste: commit 2895edd (next rowid as SQLite) put
+  an O(rows) rowid-order check into every INSERT statement; load_rows
+  went 0.65 -> 3.2 s and nobody measured it for ~2 hours (found by
+  chance in a bench setup). Fixed (O(1) when nothing was deleted).
+- Lesson: correctness fixes in per-statement or per-row paths (INSERT,
+  constraints, scans) get a quick timing too (tools/sql_parts.py or
+  tests/bench.py --only load_rows,single_inserts), not only speed work.
+- Far vector queries (hybrid) are memory-bound in the int8 pass (~9 ms
+  of ~10 ms per query): only fewer bytes per row help (explore item).
+- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
+  4-bit codes (hybrid's far queries); 2. GROUP BY reading the column
+  copies (group_by 0.26 s); 3. index-ordered copies if range aggregates
+  still dominate; 4. more mutdiff seeds / stages; 5. docs each run.
