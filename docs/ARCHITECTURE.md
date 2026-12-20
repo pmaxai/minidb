@@ -15,9 +15,9 @@ scan to the rows that can reach the first k. Each decision calls
 | Module | Job |
 |---|---|
 | `main.c` | command line, loop over statements |
-| `reader` | splits input into statements as soon as a `;` arrives (respects strings, quoted names, comments); tracks line/column of each statement |
+| `reader` | splits input into statements as soon as a `;` arrives (respects strings, quoted names, comments; finds the next special byte 16 at a time with SSE2); tracks line/column of each statement |
 | `lexer` | tokens with byte offsets (a 256-byte class table; `( ) , ;` on an inline path); keywords are bare identifiers matched case-insensitively by the parser |
-| `parser` / `parse_expr` / `parse_int.h` | statements (parser.c) and Pratt expression parser with SQLite precedence (parse_expr.c) → `ast.h`; INSERT rows of plain literals become `Insert.lits` values (no Expr nodes); limits → `too_complex`: expression height 1000 (`Expr.height`, chains and subqueries count), queries nested 200 |
+| `parser` / `parse_expr` / `parse_int.h` | statements (parser.c) and Pratt expression parser with SQLite precedence (parse_expr.c) → `ast.h`; INSERT rows of plain literals become `Insert.lits` values (no Expr nodes; `parse_literal_row` reads such rows straight from the text, the token path takes the rest); limits → `too_complex`: expression height 1000 (`Expr.height`, chains and subqueries count), queries nested 200 |
 | `eval` | expression → `Value`; operators with SQLite NULL/overflow/numeric rules; comparison affinity; `x IN (SELECT …)` / 8+ constant IN lists → per-statement hash set (`Expr.in`) |
 | `functions` | scalar function table (name, arg counts, C function), incl. vector functions |
 | `aggregate` | count/sum/total/avg/min/max/group_concat/string_agg state machines; argument counts checked at bind; `f(x ORDER BY k)` keeps inputs + keys, sorts and feeds them in `agg_final` (DISTINCT first, in input order, as SQLite) |

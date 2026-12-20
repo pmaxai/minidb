@@ -1155,7 +1155,9 @@ over 894 centroids 67-82 ms, exact distance to the chosen centroid
 10-16 ms), sorting the lists 14 ms, list code copies 20-25 ms.
 - Kept: prefetching the vector two rows ahead while gathering (gather
   38-47 -> 27.5 ms per thread): CREATE VECTOR INDEX medians of 7 in one
-  process each, both orders, 218.2 -> 208.7 and 215.8 -> 200.9 ms.
+  process each, both orders, 218.2 -> 208.7 and 215.8 -> 200.9 ms (a
+  borderline 4-7%; an earlier try that prefetched the Row, not its
+  vector lines, gained nothing: "ivf build time" above).
 - Tried: AMX_ROWS 128/256 instead of 64 (no change: argmax_tiles walks
   the centroid tiles once per 4 row blocks whatever T is).
 - Tried, not kept: argmax_tiles with 16 row blocks per pass over the
