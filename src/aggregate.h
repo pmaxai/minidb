@@ -22,6 +22,7 @@ typedef struct AggState {
     bool approx;
     bool overflow;    /* integer overflow seen and no real input after it */
     Value best;       /* min/max */
+    int coll;         /* min/max: the argument's collation (set by the steps) */
     bool hit;         /* min/max: the last step set best, or best is unset */
     char *buf;        /* group_concat */
     size_t len, cap;

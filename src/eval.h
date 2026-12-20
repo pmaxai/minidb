@@ -34,6 +34,14 @@ struct EvalCtx {
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
+/* The collation an expression brings to ORDER BY, GROUP BY, DISTINCT and
+ * min/max: an explicit COLLATE, else a bound column's, else BINARY. */
+static inline int expr_collation(const Expr *e) {
+    return e ? e->coll : 0; /* (set by bind for every node; 0 = BINARY) */
+}
+/* The collation comparing bound l and r (SQLite's
+ * sqlite3BinaryCompareCollSeq; bind.c). */
+int compare_collation(const Expr *l, const Expr *r);
 
 /* Binary/unary operators on values (shared with the executor). */
 Value op_binary(EvalCtx *ctx, OpKind op, Value a, Value b);

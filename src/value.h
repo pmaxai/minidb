@@ -79,6 +79,18 @@ int64_t value_text_int(const char *s, size_t n);
  * their leading integer, reals truncated (substr, round, bit operators). */
 int64_t value_as_int_arg(Value v);
 
+/* Collating sequences of text comparisons (BINARY: byte by byte; NOCASE:
+ * ASCII letters folded; RTRIM: trailing spaces ignored). */
+typedef enum { COLL_BINARY = 0, COLL_NOCASE, COLL_RTRIM } Collation;
+/* The collation named (case-insensitive), or -1. */
+int collation_find(const char *name, size_t n);
+const char *collation_name(int coll);
+/* value_compare with texts compared under coll. */
+int value_compare_coll(Value a, Value b, int coll);
+/* A text value as the collation sees it for equality and hashing (NOCASE:
+ * lowercased, RTRIM: trailing spaces cut); others unchanged. */
+Value value_coll_key(Arena *a, Value v, int coll);
+
 /* SQLite ordering: NULL < numbers < text < blob (< vector). Returns <0,0,>0.
  * Text compares byte by byte (BINARY collation). */
 int value_compare(Value a, Value b);

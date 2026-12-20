@@ -300,11 +300,11 @@ static void mark_columns(const Expr *e, bool *used, int n) {
     for (int i = 0; i < e->nargs; i++) mark_columns(e->args[i], used, n);
 }
 
-static bool keys_equal(const Value *a, const Value *b, const TableKey *k) {
+static bool keys_equal(const Table *t, const Value *a, const Value *b, const TableKey *k) {
     for (int j = 0; j < k->n; j++) {
         Value x = a[k->cols[j]], y = b[k->cols[j]];
         if (x.type == VT_NULL || y.type == VT_NULL) return false; /* NULLs are distinct */
-        if (value_compare(x, y) != 0) return false;
+        if (value_compare_coll(x, y, t->cols[k->cols[j]].coll) != 0) return false; /* (NOCASE: 'A' = 'a') */
     }
     return true;
 }
@@ -451,7 +451,7 @@ static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err)
  * (k < 0: the rowid)? */
 static bool key_match(const Table *t, int k, const Value *v, int64_t rid, const Value *vi, int64_t ridi) {
     if (k < 0) return rid == ridi;
-    return keys_equal(v, vi, &t->keys.items[k]);
+    return keys_equal(t, v, vi, &t->keys.items[k]);
 }
 
 /* Big statements (many new rows) find clashes through a hash of every
@@ -478,13 +478,35 @@ static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64
     }
     const TableKey *key = &t->keys.items[k];
     Value parts[key->n > 0 ? key->n : 1];
+    char *folded[key->n > 0 ? key->n : 1];
     for (int j = 0; j < key->n; j++) {
         parts[j] = vals[key->cols[j]];
-        if (parts[j].type == VT_NULL) return false; /* NULLs never clash */
+        folded[j] = NULL;
+        if (parts[j].type == VT_NULL) {
+            for (int x = 0; x < j; x++) free(folded[x]);
+            return false; /* NULLs never clash */
+        }
+        int coll = t->cols[key->cols[j]].coll;
+        if (coll && parts[j].type == VT_TEXT) { /* the collation's form: equal keys hash alike */
+            Value p = parts[j];
+            uint32_t n = p.n;
+            if (coll == COLL_RTRIM) {
+                while (n && p.u.s[n - 1] == ' ') n--;
+                parts[j] = v_text(p.u.s, n);
+            } else {
+                folded[j] = xmalloc((size_t)n + 1);
+                for (uint32_t i = 0; i < n; i++) {
+                    char c = p.u.s[i];
+                    folded[j][i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+                }
+                parts[j] = v_text(folded[j], n);
+            }
+        }
     }
     StrBuf tmp;
     sb_init(&tmp);
     distinct_key(&tmp, parts, key->n);
+    for (int j = 0; j < key->n; j++) free(folded[j]);
     sb_append(&h->sb, tmp.buf, tmp.len);
     sb_free(&tmp);
     return true;

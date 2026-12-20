@@ -137,7 +137,7 @@ static inline bool fast_step(AggState *st, AggKind kind, const Expr *call, Value
         st->count++;
         int c = st->count == 1                                ? 0
                 : v.type == VT_INT && st->best.type == VT_INT ? (v.u.i > st->best.u.i) - (v.u.i < st->best.u.i)
-                                                              : value_compare(v, st->best);
+                                                              : value_compare_coll(v, st->best, expr_collation(call->args[0]));
         if (st->count == 1 || (kind == AGG_MIN ? c < 0 : c > 0)) {
             st->best = v;
             st->hit = true;
@@ -168,6 +168,7 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
 }
 
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
+    if (call->nargs) st->coll = expr_collation(call->args[0]);
     if (kind == AGG_JSON_ARRAY || kind == AGG_JSON_OBJECT) { /* NULLs count: [1,null] */
         if (call->nagg_order) return agg_keep(st, kind, call, ctx, v);
         Value val = v_null();
@@ -184,7 +185,8 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
         if (!intset_add(st->iseen, ik)) return true; /* (a duplicate) */
     } else if (call->distinct && v.type == VT_TEXT) {
         if (!st->tseen) st->tseen = xcalloc(1, sizeof(BytesSet));
-        if (!bytesset_add(st->tseen, v.u.s, v.n)) return true;
+        Value k = value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
+        if (!bytesset_add(st->tseen, k.u.s, k.n)) return true;
     } else if (call->distinct) {
         if (!st->seen) {
             st->seen = xmalloc(sizeof(HashMap));
@@ -299,7 +301,7 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
     }
     case AGG_MIN:
     case AGG_MAX: {
-        int c = st->count == 1 ? 0 : value_compare(v, st->best);
+        int c = st->count == 1 ? 0 : value_compare_coll(v, st->best, st->coll);
         if (st->count == 1 || (kind == AGG_MIN ? c < 0 : c > 0)) {
             st->best = v;
             st->hit = true;

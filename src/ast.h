@@ -26,6 +26,7 @@ typedef enum {
     EX_EXISTS,     /* EXISTS (SELECT …): sub */
     EX_MATCH,      /* a MATCH b: a = an fts5 table's name (bound to its row) */
     EX_FTS_AUX,    /* bm25(t, weights…) or t's hidden rank column (bind.c) */
+    EX_COLLATE,    /* a COLLATE name: coll (comparisons of a use it) */
 } ExprKind;
 
 /* EX_FTS_AUX functions */
@@ -87,6 +88,9 @@ struct Expr {
     bool hexmin;           /* EX_LITERAL 0x8000000000000000 (a minus in front is an error, as SQLite) */
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
+    int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
+                            * other nodes: SQLite's collation of the expression (bind) */
+    bool has_coll;         /* an explicit COLLATE in the tree (SQLite's EP_Collate; bind) */
     const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
     /* EX_FUNC with constant arguments: points at cache_store, so that the
      * first call's result is reused for every row of the statement (the
@@ -265,6 +269,7 @@ typedef struct ColumnDef {
     uint32_t gen_off;
     uint32_t gen_expr_off;   /* where gen_sql starts in the statement */
     bool gen_stored;         /* STORED (VIRTUAL columns are stored too) */
+    int coll;                /* COLLATE (Collation) */
 } ColumnDef;
 
 /* PRIMARY KEY or UNIQUE over named columns (column or table constraint). */

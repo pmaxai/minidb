@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 22:10 UTC
+Updated: 2026-12-20 22:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: vector_index approximate search for stage 11 recall targets, EXPERIMENTS Ideas)
@@ -7,11 +7,12 @@ Experiment in progress: none
 Last run: finished
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1116/1155 | full run 6122/6161 | checking build: no errors | stage14 (tests/edge.py) not run yet
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 (tests/edge.py) not run yet
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next
-exploration; vec1m benchmarks not run yet. Stage 13: COLLATE left.)
+exploration; vec1m benchmarks not run yet. Stage 13: index-declared
+COLLATE (CREATE INDEX i ON t(c COLLATE NOCASE)) still ignored.)
 Benchmarks (full, 2026-12-20 19:20 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
 0.028 s | vec_index_query 0.015 s (recall 1.0) | filter50 0.008 s |

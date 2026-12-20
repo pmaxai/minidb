@@ -312,7 +312,10 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
         out_changes(out, 0);
         return true;
     }
-    for (int i = 0; i < c->ncols; i++) table_add_column(t, c->cols[i].name, c->cols[i].type);
+    for (int i = 0; i < c->ncols; i++) {
+        table_add_column(t, c->cols[i].name, c->cols[i].type);
+        t->cols[i].coll = c->cols[i].coll;
+    }
     if (!table_set_constraints(t, c, err) || !create_exprs_ok(db, t, c, err)) {
         catalog_drop(&db->catalog, c->name);
         return false;

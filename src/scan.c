@@ -549,7 +549,7 @@ static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value 
     if (w->op == OP_AND) {
         return index_term(w->a, t, ctx, colno, key, term) || index_term(w->b, t, ctx, colno, key, term);
     }
-    if (w->op != OP_EQ) return false;
+    if (w->op != OP_EQ || w->coll) return false; /* (column indexes are in BINARY order) */
     const Expr *col = w->a, *k = w->b;
     if (col->kind != EX_COLUMN || col->depth != 0) {
         col = w->b;
@@ -621,6 +621,7 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return range_term(w->a, t, ctx, r) || range_term(w->b, t, ctx, r);
     memset(r, 0, sizeof *r);
+    if ((w->kind == EX_BETWEEN || w->kind == EX_BINARY) && w->coll) return false; /* (BINARY index order) */
     if (w->kind == EX_BETWEEN) {
         if (w->negated || !range_col(w->a, t, &r->col) || !range_value(w->a, r->col, w->b, ctx, &r->lov) ||
             !range_value(w->a, r->col, w->c, ctx, &r->hiv)) {
@@ -761,7 +762,7 @@ static const Expr *in_term(const Expr *w, const Table *t) {
         const Expr *e = in_term(w->a, t);
         return e ? e : in_term(w->b, t);
     }
-    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return NULL;
+    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1 || w->coll) return NULL;
     const Expr *c = w->a;
     if (c->kind != EX_COLUMN || c->depth != 0) return NULL;
     if (!(c->col == -1 || c->col == t->ipk || (c->col >= 0 && colidx_covers(t, c->col)))) return NULL;

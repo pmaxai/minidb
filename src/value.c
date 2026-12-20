@@ -478,3 +478,55 @@ void value_to_json(StrBuf *sb, Value v) {
         break;
     }
 }
+
+int collation_find(const char *name, size_t n) {
+    static const char *const names[] = {"BINARY", "NOCASE", "RTRIM"};
+    for (int i = 0; i < 3; i++) {
+        size_t l = strlen(names[i]);
+        if (l != n) continue;
+        size_t k = 0;
+        while (k < n && (name[k] & ~0x20) == names[i][k]) k++;
+        if (k == n) return i;
+    }
+    return -1;
+}
+
+const char *collation_name(int coll) {
+    return coll == COLL_NOCASE ? "NOCASE" : coll == COLL_RTRIM ? "RTRIM" : "BINARY";
+}
+
+int value_compare_coll(Value a, Value b, int coll) {
+    if (coll == COLL_BINARY || a.type != VT_TEXT || b.type != VT_TEXT) return value_compare(a, b);
+    if (coll == COLL_NOCASE) { /* sqlite3StrICmp: ASCII letters folded, then length */
+        uint32_t n = a.n < b.n ? a.n : b.n;
+        for (uint32_t i = 0; i < n; i++) {
+            unsigned char x = (unsigned char)a.u.s[i], y = (unsigned char)b.u.s[i];
+            if (x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+            if (y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+            if (x != y) return x < y ? -1 : 1;
+        }
+        return a.n < b.n ? -1 : a.n > b.n;
+    }
+    uint32_t an = a.n, bn = b.n; /* RTRIM */
+    while (an && a.u.s[an - 1] == ' ') an--;
+    while (bn && b.u.s[bn - 1] == ' ') bn--;
+    uint32_t n = an < bn ? an : bn;
+    int c = n ? memcmp(a.u.s, b.u.s, n) : 0;
+    if (c) return c < 0 ? -1 : 1;
+    return an < bn ? -1 : an > bn;
+}
+
+Value value_coll_key(Arena *a, Value v, int coll) {
+    if (coll == COLL_BINARY || v.type != VT_TEXT) return v;
+    if (coll == COLL_RTRIM) {
+        uint32_t n = v.n;
+        while (n && v.u.s[n - 1] == ' ') n--;
+        return v_text(v.u.s, n);
+    }
+    char *s = arena_alloc_raw(a, (size_t)v.n + 1);
+    for (uint32_t i = 0; i < v.n; i++) {
+        char c = v.u.s[i];
+        s[i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+    }
+    return v_text(s, v.n);
+}

@@ -199,12 +199,29 @@ static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
 }
 
 /* Compares a and b (with comparison affinity from their expressions). */
-static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b) {
+/* A comparison under a collation (texts compared with it). */
+static Value compare_coll(EvalCtx *ctx, OpKind op, Value a, Value b, int coll) {
+    bool cmp = (op >= OP_EQ && op <= OP_GE) || op == OP_IS || op == OP_ISNOT;
+    if (!coll || !cmp || a.type != VT_TEXT || b.type != VT_TEXT) return op_binary(ctx, op, a, b);
+    int c = value_compare_coll(a, b, coll);
+    switch (op) {
+    case OP_EQ:
+    case OP_IS: return v_int(c == 0);
+    case OP_NE:
+    case OP_ISNOT: return v_int(c != 0);
+    case OP_LT: return v_int(c < 0);
+    case OP_LE: return v_int(c <= 0);
+    case OP_GT: return v_int(c > 0);
+    default: return v_int(c >= 0);
+    }
+}
+
+static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b, int coll) {
     Expr tmp = {0};
     tmp.a = (Expr *)ea;
     tmp.b = (Expr *)eb;
     compare_affinity(ctx, &tmp, &a, &b);
-    return op_binary(ctx, op, a, b);
+    return compare_coll(ctx, op, a, b, coll);
 }
 
 static Value negate_if(Value v, bool neg) {
@@ -319,7 +336,7 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     }
     bool saw_null = false;
     for (size_t i = 0; i < n; i++) {
-        Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i]);
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i], e->coll);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {
             *out = v_int(e->negated ? 0 : 1);
@@ -353,7 +370,7 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
      * affinity, even columns and CASTs; only the left side's counts */
     static const Expr no_affinity; /* EX_LITERAL */
     struct InCache *c = e->in;
-    if (c && e->nargs >= 8 && (c->built || const_list(e))) {
+    if (c && e->nargs >= 8 && !e->coll && (c->built || const_list(e))) {
         if (!c->built) { /* a long constant list: one set for the statement */
             Value *vals = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)e->nargs);
             for (int i = 0; i < e->nargs; i++) {
@@ -368,7 +385,7 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
     for (int i = 0; i < e->nargs; i++) {
         Value b;
         if (!eval_expr(ctx, e->args[i], &b)) return false;
-        Value r = compare_exprs(ctx, OP_EQ, e->a, a, &no_affinity, b);
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, &no_affinity, b, e->coll);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {
             *out = v_int(e->negated ? 0 : 1);
@@ -384,8 +401,8 @@ static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
     if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &lo) || !eval_expr(ctx, e->c, &hi)) {
         return false;
     }
-    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo);
-    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi);
+    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo, e->coll);
+    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi, e->coll);
     *out = negate_if(op_binary(ctx, OP_AND, x, y), e->negated);
     return true;
 }
@@ -424,7 +441,7 @@ static bool eval_case(EvalCtx *ctx, const Expr *e, Value *out) {
         if (!eval_expr(ctx, e->args[i], &w)) return false;
         bool hit;
         if (e->a) {
-            Value r = compare_exprs(ctx, OP_EQ, e->a, base, e->args[i], w);
+            Value r = compare_exprs(ctx, OP_EQ, e->a, base, e->args[i], w, compare_collation(e->a, e->args[i]));
             hit = r.type == VT_INT && r.u.i;
         } else {
             hit = value_truth(w) == 1;
@@ -512,9 +529,10 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             b = value_to_text(ctx->arena, b);
             if ((size_t)a.n + b.n > MAX_TEXT_BYTES) return text_too_big(ctx, e->off);
         }
-        *out = op_binary(ctx, e->op, a, b);
+        *out = e->coll ? compare_coll(ctx, e->op, a, b, e->coll) : op_binary(ctx, e->op, a, b);
         return true;
     }
+    case EX_COLLATE: return eval_expr(ctx, e->a, out);
     case EX_FUNC:
         if (e->win) {
             if (!ctx->win_vals || e->win_slot <= 0) {

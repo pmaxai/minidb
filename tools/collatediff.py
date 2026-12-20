@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Differential test of collations (BINARY, NOCASE, RTRIM) against
+Python's sqlite3 (SPEC hard rule 2): a table with collated columns (and
+indexes on them, sometimes), random queries with comparisons, IN,
+BETWEEN, GROUP BY, DISTINCT, ORDER BY, min/max, count(DISTINCT), joins
+and UNIQUE inserts. Prints the differing queries and a summary.
+
+usage: tools/collatediff.py [--bin ./minidb] [--n 2000] [--seed 1]
+"""
+import argparse
+import json
+import random
+import sqlite3
+import subprocess
+
+WORDS = ["apple", "Apple", "APPLE", "apple ", "Apple  ", "b", "B", "B ", "", " ", "zeta", "Zeta", "äpfel", "ÄPFEL",
+         "cherry", "Cherry ", "a", "A"]
+COLLS = ["BINARY", "NOCASE", "RTRIM"]
+
+
+def lit(r):
+    return "'" + r.choice(WORDS) + "'"
+
+
+def query(r):
+    col = r.choice(["a", "b", "c"])
+    c2 = r.choice(["a", "b", "c"])
+    ex = r.choice(["", "", f" COLLATE {r.choice(COLLS)}"])
+    op = r.choice(["=", "<", ">", "<=", ">=", "!=", "IS"])
+    k = r.randint(0, 9)
+    if k == 0:
+        return f"SELECT id FROM c WHERE {col}{ex} {op} {lit(r)} ORDER BY id"
+    if k == 1:
+        return f"SELECT id FROM c WHERE {col}{ex} IN ({lit(r)}, {lit(r)}, {lit(r)}) ORDER BY id"
+    if k == 2:
+        return f"SELECT id FROM c WHERE {col}{ex} BETWEEN {lit(r)} AND {lit(r)} ORDER BY id"
+    if k == 3:
+        return f"SELECT {col}{ex} AS v, count(*) FROM c GROUP BY v ORDER BY v{ex}, count(*)"
+    if k == 4:
+        return f"SELECT count(DISTINCT {col}{ex}), min({col}{ex}), max({col}{ex}) FROM c"
+    if k == 5:
+        return f"SELECT id, {col} FROM c ORDER BY {col}{ex}, id"
+    if k == 6:
+        return f"SELECT DISTINCT {col}{ex} FROM c ORDER BY 1{ex}"
+    if k == 7:
+        return f"SELECT x.id, y.id FROM c x JOIN c y ON x.{col} = y.{c2}{ex} WHERE x.id < 8 ORDER BY 1, 2"
+    if k == 8:
+        return f"SELECT id FROM c WHERE {lit(r)}{ex} {op} {col} ORDER BY id"
+    return f"SELECT {col} FROM c WHERE {col}{ex} {op} {lit(r)} ORDER BY {col}{ex} DESC, id LIMIT 5"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default="./minidb")
+    ap.add_argument("--n", type=int, default=2000)
+    ap.add_argument("--seed", type=int, default=1)
+    a = ap.parse_args()
+    r = random.Random(a.seed)
+    setup = ["CREATE TABLE c (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE, b TEXT COLLATE RTRIM, c TEXT)"]
+    rows = ", ".join(f"({i}, {lit(r)}, {lit(r)}, {lit(r)})" for i in range(1, 41))
+    setup.append(f"INSERT INTO c VALUES {rows}")
+    if a.seed % 2:
+        setup.append("CREATE INDEX c_a ON c (a)")
+        setup.append("CREATE INDEX c_c ON c (c COLLATE NOCASE)")
+    setup.append("CREATE TABLE u (k TEXT COLLATE NOCASE UNIQUE, v INTEGER)")
+    qs = [query(r) for _ in range(a.n)]
+    ins = [f"INSERT INTO u VALUES ({lit(r)}, {i})" for i in range(20)]
+    stmts = setup + qs + ins + ["SELECT k, v FROM u ORDER BY v"]
+    out = subprocess.run([a.bin, "--json"], input="".join(s + ";\n" for s in stmts).encode(),
+                         capture_output=True).stdout.decode().splitlines()
+    con = sqlite3.connect(":memory:")
+    differ = 0
+    for st, line in zip(stmts, out):
+        try:
+            want = [list(x) for x in con.execute(st).fetchall()]
+        except Exception:
+            want = "ERROR"
+        got = json.loads(line)
+        g = got.get("rows", []) if got.get("ok") else "ERROR"
+        if st.startswith(("CREATE", "INSERT")):
+            if (want == "ERROR") != (g == "ERROR"):
+                differ += 1
+                print(f"DIFF {st}: sqlite {want}, minidb {g}")
+            continue
+        if g != want:
+            differ += 1
+            print(f"DIFF {st}: sqlite {str(want)[:200]}, minidb {str(g)[:200]}")
+    print(f"{len(stmts)} statements, {differ} differ")
+
+
+if __name__ == "__main__":
+    main()

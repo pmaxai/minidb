@@ -18,6 +18,7 @@ static int arg_col(const Expr *call, AggKind kind, const Table *t) {
     if (call->distinct || call->nagg_order || call->nargs != 1) return -2;
     const Expr *a = call->args[0];
     if (a->kind != EX_COLUMN || a->depth != 0 || a->col < 0 || a->col >= t->ncols) return -2;
+    if (t->cols[a->col].coll) return -2; /* (text min/max by prefixes are BINARY) */
     return a->col;
 }
 
@@ -666,7 +667,7 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     size_t n = t->rows.len;
     if (n < 4096 || (size_t)k > n / 16 || n >= CC_UNDECIDED) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-    if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->col < 0 || e->col >= t->ncols || e->col == t->ipk) return true;
+    if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->col < 0 || e->col >= t->ncols || e->col == t->ipk || e->coll) return true;
     if (colidx_covers(t, e->col)) return true; /* (an index walk gives the order) */
     /* the rows WHERE keeps: all, or those a WHERE of numeric terms passes */
     const uint32_t *pos = NULL;

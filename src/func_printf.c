@@ -574,7 +574,11 @@ bool fn_printf(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out
         *out = v_null();
         return true;
     }
-    *out = v_text(arena_strndup(ctx->arena, sb.buf ? sb.buf : "", sb.len), (uint32_t)sb.len);
+    if (!sb.buf) { /* nothing appended at all (e.g. a bad conversion first): SQLite answers NULL */
+        *out = v_null();
+        return true;
+    }
+    *out = v_text(arena_strndup(ctx->arena, sb.buf, sb.len), (uint32_t)sb.len);
     sb_free(&sb);
     return true;
 }

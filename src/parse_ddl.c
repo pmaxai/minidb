@@ -142,6 +142,14 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
         } else if (accept_kw(p, "DEFAULT")) {
             cd->default_sql = parse_default(p);
         } else if (accept_kw(p, "COLLATE")) {
+            int c = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING
+                        ? collation_find(tok_name(p, &p->tok), strlen(tok_name(p, &p->tok)))
+                        : -1;
+            if (c < 0) {
+                syntax_error(p, "a collation: BINARY, NOCASE or RTRIM");
+                return;
+            }
+            cd->coll = c;
             advance(p);
         } else if (tok_is_kw(&p->tok, "GENERATED") || tok_is_kw(&p->tok, "AS")) {
             cd->gen_off = p->tok.off;

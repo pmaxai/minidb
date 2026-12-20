@@ -67,6 +67,7 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
     }
     e->col = sl->n == 1 ? c : s->base + c;
     e->aff = col_cmp_aff(s->t, c);
+    e->coll = s->t->cols[c].coll;
     e->name = s->t->cols[c].name; /* the table's spelling, as SQLite reports it */
 }
 
@@ -367,6 +368,67 @@ bool bind_expr(Expr *e, const SourceList *sl, DbError *err) {
     return bind_scoped(e, &sc, err);
 }
 
+/* A column's collation, seen through CAST and unary + (-1: none). */
+static int column_coll(const Expr *e) {
+    while (e && (e->kind == EX_CAST || (e->kind == EX_UNARY && e->op == OP_POS))) e = e->a;
+    return e && e->kind == EX_COLUMN ? e->coll : -1;
+}
+
+static int compare_collation3(const Expr *const ops[3]) {
+    for (int i = 0; i < 3; i++) {
+        if (ops[i] && ops[i]->has_coll) return ops[i]->coll;
+    }
+    for (int i = 0; i < 3; i++) {
+        int c = column_coll(ops[i]);
+        if (c >= 0) return c;
+    }
+    return COLL_BINARY;
+}
+
+int compare_collation(const Expr *l, const Expr *r) {
+    const Expr *ops[3] = {l, r, NULL};
+    return compare_collation3(ops);
+}
+
+/* SQLite's collation rules (sqlite3ExprCollSeq, sqlite3BinaryCompareCollSeq):
+ * an explicit COLLATE flows up through any operator, the leftmost one
+ * winning; a column's collation only through CAST and unary +. A
+ * comparison uses an explicit COLLATE of its left operand, else of its
+ * right, else the left's column collation, else the right's, else BINARY
+ * (an IN list: only the left operand's). */
+static void set_collation(Expr *e) {
+    const Expr *kids[3] = {e->a, e->b, e->c};
+    if (e->kind == EX_COLLATE) {
+        e->has_coll = true;
+        return;
+    }
+    if (e->kind == EX_COLUMN) return; /* (bind_to) */
+    if ((e->kind == EX_BINARY && ((e->op >= OP_EQ && e->op <= OP_GE) || e->op == OP_IS || e->op == OP_ISNOT)) ||
+        e->kind == EX_IN || e->kind == EX_BETWEEN) {
+        const Expr *ops[3] = {e->a, e->kind == EX_IN ? NULL : e->b, e->kind == EX_BETWEEN ? e->c : NULL};
+        e->coll = compare_collation3(ops);
+        for (int i = 0; i < 3; i++) e->has_coll = e->has_coll || (ops[i] && ops[i]->has_coll);
+        return;
+    }
+    if (e->kind == EX_CAST || (e->kind == EX_UNARY && e->op == OP_POS)) {
+        if (e->a) e->coll = e->a->coll, e->has_coll = e->a->has_coll;
+        return;
+    }
+    if (e->kind == EX_SUBQUERY || e->kind == EX_EXISTS) return;
+    for (int i = 0; i < 3; i++) {
+        if (kids[i] && kids[i]->has_coll) {
+            e->coll = kids[i]->coll, e->has_coll = true;
+            return;
+        }
+    }
+    for (int i = 0; i < e->nargs; i++) {
+        if (e->args[i] && e->args[i]->has_coll) {
+            e->coll = e->args[i]->coll, e->has_coll = true;
+            return;
+        }
+    }
+}
+
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
@@ -409,7 +471,9 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     /* Constant subtrees: literals, operators and casts over constants, and
      * calls of (all deterministic) scalar functions with constant
      * arguments, e.g. vector('[…]') or embed('text') in a search. */
+    set_collation(e);
     switch (e->kind) {
+    case EX_COLLATE:
     case EX_UNARY:
     case EX_CAST: e->konst = e->a && e->a->konst; break;
     case EX_BINARY: e->konst = e->a && e->a->konst && e->b && e->b->konst; break;

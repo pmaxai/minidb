@@ -46,6 +46,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         if (i) sb_puts(sb, ", ");
         put_name(sb, c->name);
         if (c->decl_type && c->decl_type[0]) sb_printf(sb, " %s", c->decl_type);
+        if (c->coll) sb_printf(sb, " COLLATE %s", collation_name(c->coll));
         if (i == t->ipk) sb_puts(sb, " PRIMARY KEY");
         if (c->not_null) sb_puts(sb, " NOT NULL");
         if (c->default_sql) sb_printf(sb, " DEFAULT %s", c->default_sql);

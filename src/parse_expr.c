@@ -943,6 +943,30 @@ Expr *parse_expr(Parser *p, int min_prec) {
             left = fin(p, parse_special(p, left, neg));
             continue;
         }
+        if (tok_is_kw(&p->tok, "COLLATE")) { /* postfix, tighter than any binary operator */
+            Token ct = p->tok;
+            advance(p);
+            int coll = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING
+                           ? collation_find(tok_name(p, &p->tok), strlen(tok_name(p, &p->tok)))
+                           : -1;
+            if (coll < 0) {
+                if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
+                    db_error(p->err, "syntax_error", p->tok.off, "no such collation sequence: %.*s", (int)p->tok.n,
+                             p->tok.p);
+                    db_error_hint(p->err, "collations: BINARY, NOCASE, RTRIM");
+                    return NULL;
+                }
+                return syntax_error(p, "a collation name");
+            }
+            Expr *c = new_expr(p, EX_COLLATE, left->off);
+            c->a = left;
+            c->coll = coll;
+            advance(p);
+            c->end = p->prev.off + p->prev.n;
+            (void)ct;
+            left = fin(p, c);
+            continue;
+        }
         if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "ISNULL") || tok_is_kw(&p->tok, "NOTNULL"))) {
             OpKind op = tok_is_kw(&p->tok, "ISNULL") ? OP_IS : OP_ISNOT;
             Token t = p->tok;

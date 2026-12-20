@@ -109,7 +109,7 @@ static bool auto_index_add(Table *t, int col, int key_aff, bool conv) {
 }
 
 static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false;
     Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
@@ -291,7 +291,7 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
         int a = lookup_quality(sl, k, w->a), b = lookup_quality(sl, k, w->b);
         return a > b ? a : b;
     }
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return 0;
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return 0;
     const Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
@@ -593,7 +593,7 @@ static bool semi_part(Scan *sc, int k, const Expr *on, SemiPart *out) {
     if (on->kind == EX_BINARY && on->op == OP_AND) {
         return semi_part(sc, k, on->a, out) || semi_part(sc, k, on->b, out);
     }
-    if (on->kind != EX_BINARY || on->op != OP_EQ) return false;
+    if (on->kind != EX_BINARY || on->op != OP_EQ || on->coll) return false;
     const SourceList *sl = sc->sl;
     for (int side = 0; side < 2; side++) {
         const Expr *ek = side ? on->b : on->a, *e0 = side ? on->a : on->b;

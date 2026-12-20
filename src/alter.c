@@ -47,6 +47,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     table_add_column(t, cd->name, cd->type);
     Column *col = &t->cols[t->ncols - 1];
     col->not_null = cd->not_null;
+    col->coll = cd->coll;
     if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
     if (cd->gen_sql) {
         col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));

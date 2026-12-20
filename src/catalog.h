@@ -34,6 +34,7 @@ typedef struct Column {
     char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
     char *gen_model;   /* generated column calling embed(): the model's name and */
     char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
+    int coll;          /* COLLATE of the column (Collation) */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of

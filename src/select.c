@@ -30,7 +30,8 @@ int compare_keys(const SortSpec *sp, const Value *a, const Value *b) {
             if (!nulls_first) c = -c;
             return c;
         }
-        c = value_compare(a[i], b[i]);
+        int coll = ot->e ? expr_collation(ot->e) : 0;
+        c = coll ? value_compare_coll(a[i], b[i], coll) : value_compare(a[i], b[i]);
         if (c) return ot->desc ? -c : c;
     }
     return 0;
@@ -106,25 +107,28 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
                           int *ref, DbError *err) {
     for (int i = 0; i < s->norder; i++) {
         Expr *e = s->order[i].e;
+        Expr *core = e; /* a column number or alias may carry a COLLATE (SQLite skips it to find them) */
+        while (core->kind == EX_COLLATE && core->a) core = core->a;
         ref[i] = -1;
         int64_t num;
-        if (term_number(e, &num)) {
+        if (term_number(core, &num)) {
             if (num < 1 || num > ncols) {
                 return db_error(err, "syntax_error", e->off,
                                 "%d%s ORDER BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
             }
             ref[i] = (int)num - 1;
-            continue;
-        }
-        if (e->kind == EX_COLUMN && !e->table) {
+        } else if (core->kind == EX_COLUMN && !core->table) {
             for (int c = 0; c < ncols; c++) {
                 const char *al = rcs[c].alias;
-                if (al && ascii_casecmp_n(al, strlen(al), e->name, strlen(e->name)) == 0) {
+                if (al && ascii_casecmp_n(al, strlen(al), core->name, strlen(core->name)) == 0) {
                     ref[i] = c;
                     break;
                 }
             }
-            if (ref[i] >= 0) continue;
+        }
+        if (ref[i] >= 0) { /* sorted under the COLLATE, else the result expression's collation */
+            if (e == core) e->coll = expr_collation(rcs[ref[i]].e);
+            continue;
         }
         /* inside an expression, a name that is no column may be a result
          * alias (SQLite: ORDER BY y * -1 with … AS y) */
@@ -224,13 +228,28 @@ bool collect_row(Collector *c) {
         if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
     }
     int64_t ik;
+    /* DISTINCT under the result columns' collations: their keys */
+    const Value *dv = sr.vals;
+    if (c->s->distinct) {
+        Value *kv = NULL;
+        for (int i = 0; i < c->ncols; i++) {
+            int coll = expr_collation(c->rcs[i].e);
+            if (!coll || sr.vals[i].type != VT_TEXT) continue;
+            if (!kv) {
+                kv = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+                memcpy(kv, sr.vals, sizeof(Value) * (size_t)c->ncols);
+            }
+            kv[i] = value_coll_key(a, sr.vals[i], coll);
+        }
+        if (kv) dv = kv;
+    }
     if (c->s->distinct && c->ncols == 1 &&
-        intset_key(sr.vals[0].type == VT_INT, sr.vals[0].u.i, sr.vals[0].type == VT_REAL, sr.vals[0].u.r, &ik)) {
+        intset_key(dv[0].type == VT_INT, dv[0].u.i, dv[0].type == VT_REAL, dv[0].u.r, &ik)) {
         if (!intset_add(&c->iseen, ik)) return true; /* (one column: integers never meet the byte keys) */
-    } else if (c->s->distinct && c->ncols == 1 && sr.vals[0].type == VT_TEXT) {
-        if (!bytesset_add(&c->tseen, sr.vals[0].u.s, sr.vals[0].n)) return true;
+    } else if (c->s->distinct && c->ncols == 1 && dv[0].type == VT_TEXT) {
+        if (!bytesset_add(&c->tseen, dv[0].u.s, dv[0].n)) return true;
     } else if (c->s->distinct) {
-        distinct_key(&c->key, sr.vals, c->ncols);
+        distinct_key(&c->key, dv, c->ncols);
         if (hm_get(&c->seen, c->key.buf, c->key.len, NULL)) return true;
         hm_put(&c->seen, c->key.buf, c->key.len, NULL);
     }
@@ -349,6 +368,9 @@ void scan_covering(Scan *sc, const Select *s) {
     }
     /* only the rowid read: SQLite walks an index only when it is the one */
     if (n != 1 || hit->cols[0] == t->ipk) return;
+    for (int i = 0; i < hit->n; i++) { /* our column indexes are in BINARY order, SQLite's in the column's */
+        if (hit->cols[i] >= 0 && t->cols[hit->cols[i]].coll) return;
+    }
     if (!any && (t->keys.len + t->indexes.len != 1 || t->ncols <= hit->n + (t->ipk >= 0))) return; /* not narrower */
     int col = hit->cols[0];
     int nkey;
@@ -406,7 +428,7 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     int n = 0, ndesc = 0, nfirst = 0;
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
-        if (!e || e->kind != EX_COLUMN || e->depth != 0) return false;
+        if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false; /* (indexes: BINARY order) */
         if (fixed_col(s->where, e->col)) continue;
         if (s->order[i].desc) {
             ndesc++;
@@ -724,16 +746,21 @@ static bool group_by_index(const Select *s, const SourceList *sl, Arena *a) {
  * sorter, and ORDER BY one DESC term, SQLite's groups come in descending
  * order (seen with 3.53: ties of `GROUP BY k ORDER BY count(*) DESC` come
  * last k first), so they are reversed then. */
+typedef struct GroupOrder {
+    int n;
+    const int *coll; /* per term (NULL: all BINARY) */
+} GroupOrder;
+
 static int group_cmp(const void *a, const void *b, void *arg) {
-    int n = *(const int *)arg;
+    const GroupOrder *go = arg;
     const Value *x = ((const Group *)a)->key, *y = ((const Group *)b)->key;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < go->n; i++) {
         bool xn = x[i].type == VT_NULL, yn = y[i].type == VT_NULL;
         if (xn || yn) {
             if (xn != yn) return xn ? -1 : 1;
             continue;
         }
-        int c = value_compare(x[i], y[i]);
+        int c = go->coll && go->coll[i] ? value_compare_coll(x[i], y[i], go->coll[i]) : value_compare(x[i], y[i]);
         if (c) return c;
     }
     return 0;
@@ -752,13 +779,15 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     BindScope scope = {sl, rcs, ncols, ctx->parent, s};
     for (int i = 0; i < s->ngroup; i++) {
         int64_t num;
-        if (term_number(s->group[i], &num)) { /* GROUP BY 2: the second result column, as SQLite */
+        Expr *core = s->group[i]; /* (GROUP BY 2 COLLATE NOCASE: the COLLATE stays on top) */
+        while (core->kind == EX_COLLATE && core->a) core = core->a;
+        if (term_number(core, &num)) { /* GROUP BY 2: the second result column, as SQLite */
             if (num < 1 || num > ncols) {
                 vec_free(&calls);
                 return db_error(err, "syntax_error", s->group[i]->off,
                                 "%d%s GROUP BY term out of range - should be between 1 and %d", i + 1, nth(i), ncols);
             }
-            *s->group[i] = *rcs[num - 1].e; /* the bound result expression (as an alias) */
+            *core = *rcs[num - 1].e; /* the bound result expression (as an alias) */
         } else if (!bind_scoped(s->group[i], &scope, err)) {
             vec_free(&calls);
             return false;
@@ -795,6 +824,11 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     int64_t *ikeys = NULL;
     uint32_t *igrp = NULL; /* group + 1, 0 = empty */
     Value *gvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
+    /* collations of the GROUP BY terms (texts equal under them group together) */
+    int *gcoll = arena_alloc(a, sizeof(int) * (size_t)(s->ngroup + 1));
+    Value *kvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
+    bool any_coll = false;
+    for (int i = 0; i < s->ngroup; i++) any_coll |= (gcoll[i] = expr_collation(s->group[i])) != 0;
     bool ok = true;
     bool wide = sl->n > 1;
     Scan sc;
@@ -813,7 +847,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         }
         GroupOut *go;
         size_t ngo;
-        if (s->ngroup >= 1 && ok && !sc.done && group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
+        if (s->ngroup >= 1 && ok && !sc.done && !any_coll &&
+            group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
             const Table *t = sl->src[0].t;
             for (size_t g = 0; g < ngo; g++) {
                 const Row *r = t->rows.items[go[g].rowpos];
@@ -836,7 +871,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         size_t g = 0, islot = 0;
         bool fresh = false, found = false, as_int = false;
         int64_t iv = 0;
-        if (s->ngroup == 1) {
+        if (s->ngroup == 1 && !any_coll) {
             Value v = gvals[0];
             if (v.type == VT_INT) as_int = true, iv = v.u.i;
             else if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
@@ -867,6 +902,10 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             if (igrp[islot]) found = true, g = igrp[islot] - 1;
         } else if (s->ngroup == 0) { /* one group: no key */
             if (groups.len) found = true, g = 0;
+        } else if (any_coll) { /* equal under the terms' collations: one group */
+            for (int i = 0; i < s->ngroup; i++) kvals[i] = value_coll_key(a, gvals[i], gcoll[i]);
+            distinct_key(&key, kvals, s->ngroup);
+            if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
         } else {
             distinct_key(&key, gvals, s->ngroup);
             if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
@@ -913,7 +952,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     free(igrp);
     if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
-        qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &s->ngroup);
+        GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
+        qsort_r(groups.items, groups.len, sizeof *groups.items, group_cmp, &go);
         if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
             for (size_t i = 0, j = groups.len - 1; i < j; i++, j--) {
                 Group tmp = groups.items[i];
