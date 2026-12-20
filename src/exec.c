@@ -2,6 +2,7 @@
 #include "aggregate.h"
 #include "fts.h"
 #include "embed.h"
+#include "astwalk.h"
 #include "exec_int.h"
 #include "fts_index.h"
 #include "parser.h"
@@ -593,11 +594,16 @@ static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl
 /* Evaluates WHERE for the rows the scan's access path finds (rowid,
  * column index, ranges; else all rows); marks matches in sel (arena
  * array, by row position). */
-static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n) {
+/* The rows WHERE keeps: sel[position], and with order (room for every
+ * row) their positions in the order the scan met them (an index's order
+ * when one narrows it: SQLite updates rows in its plan's order). */
+static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n, size_t *order,
+                       const int **key, int *nkey) {
     *n = 0;
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
     scan_narrow(&sc, where);
+    if (key) *key = sc.ix ? sc.ix_key : NULL, *nkey = sc.ix ? sc.ix_nkey : 0;
     bool ok = true;
     while (scan_next(&sc, &ok)) {
         if (where) {
@@ -605,7 +611,9 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
             if (!eval_expr(ctx, where, &w)) return false;
             if (value_truth(w) != 1) continue;
         }
-        if (!sel[sc.cur]) (*n)++;
+        if (sel[sc.cur]) continue;
+        if (order) order[*n] = sc.cur;
+        (*n)++;
         sel[sc.cur] = true;
     }
     return ok;
@@ -621,7 +629,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, &sl, d->where, del, &n) || !check_unrun(&ctx, d->where)) return false;
+    if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
@@ -667,7 +675,24 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     eval_ctx_for(&ctx, db, &sl, err);
     bool *sel = arena_alloc(a, t->rows.len + 1);
     size_t n;
-    if (!match_rows(&ctx, &sl, u->where, sel, &n) || !check_unrun(&ctx, u->where)) return false;
+    size_t *order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
+    const int *key;
+    int nkey;
+    if (!match_rows(&ctx, &sl, u->where, sel, &n, order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
+    /* SQLite updates in its scan's order in one pass, but collects the
+     * rowids first (and then goes in rowid order) when the scan's index
+     * holds a changed column, WHERE has a subquery, the rowid changes or
+     * OR REPLACE may delete rows */
+    bool two_pass = rowid_set || u->conflict == OC_REPLACE || expr_has_subquery(u->where);
+    for (int k = 0; k < nkey && !two_pass; k++) {
+        for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
+    }
+    if (two_pass) {
+        size_t x = 0;
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (sel[r]) order[x++] = r;
+        }
+    }
     /* embed() texts of the SET expressions computed together first */
     if (n >= 2) {
         EmbedBatch eb = {0};
@@ -682,45 +707,71 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         embed_batch_free(&eb);
     }
     /* New values for every matching row first (all read the old rows),
-     * then new row blocks, then swap: a failure changes nothing. */
+     * then new row blocks, then swap: a failure changes nothing. A SET
+     * subquery that reads this table sees the rows updated before its
+     * row, as in SQLite (they stand in the table while the values are
+     * computed; the old rows come back before the checks). */
+    bool progressive = false;
+    for (int i = 0; i < u->n && !progressive && !t->fts; i++) progressive = expr_reads_table(u->exprs[i], t->name);
+    Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     size_t j = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        if (!sel[r]) continue;
+    bool vals_ok = true;
+    for (size_t x = 0; x < n && vals_ok; x++) {
+        size_t r = order[x];
         const Row *row = t->rows.items[r];
         ctx.row = row->vals;
         ctx.rowid = row->rowid;
         Value *nv = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
         memcpy(nv, row->vals, sizeof(Value) * (size_t)t->ncols);
         nv[t->ncols] = v_int(row->rowid);
-        for (int i = 0; i < u->n; i++) {
+        for (int i = 0; i < u->n && vals_ok; i++) {
             Value v;
-            if (!eval_expr(&ctx, u->exprs[i], &v)) return false;
+            if (!eval_expr(&ctx, u->exprs[i], &v)) {
+                vals_ok = false;
+                break;
+            }
             if (target[i] == t->ncols) {
                 nv[t->ncols] = apply_affinity(a, v, AFF_INTEGER);
                 continue;
             }
             if (!convert_for_column(a, &t->cols[target[i]], v, &nv[target[i]], err, u->exprs[i]->off)) {
-                return false;
+                vals_ok = false;
             }
         }
+        if (!vals_ok) break;
         vals[j++] = nv;
+        if (progressive) { /* the new row stands in until the checks */
+            /* (values read from rows standing in now: copied, those rows go) */
+            for (int i = 0; i < u->n; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
+            old_rows[r] = t->rows.items[r];
+            int64_t rid = nv[t->ncols].type == VT_INT ? nv[t->ncols].u.i : row->rowid;
+            if (t->ipk >= 0 && nv[t->ipk].type == VT_INT) rid = nv[t->ipk].u.i;
+            t->rows.items[r] = row_new(t, nv, rid);
+            table_touch(t);
+        }
     }
+    if (progressive) { /* the old rows back */
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (!old_rows[r]) continue;
+            row_unref(t->rows.items[r]);
+            t->rows.items[r] = old_rows[r];
+        }
+        table_touch(t);
+        ctx.row = NULL;
+    }
+    if (!vals_ok) return false;
     for (int i = 0; i < u->n; i++) {
         if (!check_unrun(&ctx, u->exprs[i])) return false;
     }
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
-    j = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        if (sel[r]) rowids[j++] = t->rows.items[r]->rowid;
-    }
-    /* rows are checked one by one (see Cons.src_rows); gone also collects
-     * the rows an OR REPLACE deletes, skip the new rows not written */
-    size_t *src_rows = arena_alloc(a, sizeof(size_t) * (n + 1));
-    j = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        if (sel[r]) src_rows[j++] = r;
-    }
+    for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+    /* rows are checked one by one, in the scan's order (see
+     * Cons.src_rows); gone also collects the rows an OR REPLACE deletes,
+     * skip the new rows not written */
+    size_t *src_rows = order;
+    size_t *jof = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
+    for (j = 0; j < n; j++) jof[order[j]] = j;
     bool *gone = arena_alloc(a, t->rows.len + 1);
     bool *skip = arena_alloc(a, n + 1);
     OnConflict oc = (OnConflict)u->conflict;
@@ -749,11 +800,10 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     for (j = 0; j < n; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     bool deleted = false;
     size_t o = 0;
-    j = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (sel[r]) {
-            Row *nr = fresh[j++];
+            Row *nr = fresh[jof[r]];
             if (nr) {
                 row_unref(row);
                 t->rows.items[o++] = nr;
