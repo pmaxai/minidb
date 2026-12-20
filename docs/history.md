@@ -877,3 +877,30 @@ build session).
   4-bit codes (hybrid's far queries); 2. GROUP BY reading the column
   copies (group_by 0.26 s); 3. index-ordered copies if range aggregates
   still dominate; 4. more mutdiff seeds / stages; 5. docs each run.
+
+## Reflection 26 (moved from PROGRESS.md)
+2026-12-20 15:45 UTC, reflection 26 (10 commits after reflection 25;
+build session).
+- Deep checks: full checking run 2579/2579 (fresh minidb-check), fuzzer
+  600 s (13662 runs, 0 problems), all 16 methods ok, sql_regress 87 ok; probes
+  vec_index 7 seeds (dims 8/130/1000), vec_topk, filter_scan 5 seeds,
+  colagg, aggregates, semi, index, join, difftest 0 differ; mutdiff with
+  keyword/operator swaps (--ops) 8 seeds, ~41k statements: 0 differ but
+  random rowids after 9223372036854775807.
+- Gains: ivf list-ordered int8 copies (index queries -20..-30%
+  in-process, build +7%), byte copies of small-integer columns for
+  filters (vec_filter1 -26%), GROUP BY aggregate steps (-28%).
+  Waste: four tries not kept (finger search in joins, 4-bit first for
+  small filtered sets, deferred exact distances in ivf, full-row
+  prefetch / AVX-512 int64 filter): each 10-20 min; the in-process
+  alternating tools (tools/vec_parts.py, tools/sql_parts.py) decide
+  faster than tests/bench.py on this noisy machine.
+- Recurring: the int8 bounds are as wide as the gap between the 10th and
+  ~50th nearest rows (ivf reads ~50-90 f32 vectors per query) and far
+  queries read every int8 row: both want tighter codes per byte, i.e.
+  the residual codes of the explore plan (codes of x - centroid fit the
+  ivf lists naturally).
+- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
+  4-bit/int8 codes (hybrid far queries; ivf members); 2. GROUP BY per-
+  query aggregate plan; 3. docs each run; 4. mutdiff/probes after every
+  executor change.

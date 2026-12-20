@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 15:50 UTC
+Updated: 2026-12-20 17:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -25,10 +25,16 @@ group_by 0.27 s | single_inserts 1.03 s | open_query 0.002 s | open_embed
 
 ## Current task
 Build session until the explore switch (2026-12-21 00:05 UTC): speed of
-the other queries (next: GROUP BY reading the column copies, group_by
-~0.26 s), then the Next list.
+the other queries and SQLite edges from the probes, then the Next list.
 
 ## Done (latest 10, newest first)
+- Build session (2026-12-20 15:50-17:55 UTC): window frames (ROWS/RANGE/
+  GROUPS, offsets, EXCLUDE) and aggregates as window functions; GROUP BY
+  col / col % c / col / c from column copies (group_by 2.4-2.6x; text
+  copies with 8-byte prefixes for min/max); 4-bit vector pass 16 rows
+  at a time (vec_exact 5-15%); SQLite's GROUP BY tie order after
+  WHERE-chosen access paths; length() stops at NUL; error positions of
+  run-time errors at the statement's first token.
 - Build session (2026-12-20 14:50-15:45 UTC), speed: ivf list-ordered
   int8 copies (vec_index_query ~0.021 -> ~0.018 s), byte copies for
   small-integer filters (vec_filter1 0.027 -> 0.020 s), aggregate steps
@@ -79,8 +85,9 @@ the other queries (next: GROUP BY reading the column copies, group_by
    ON CONFLICT upsert, views, TEMP tables, printf/format, date/time and
    JSON functions, math functions (sqrt, pow, ...), char/unicode/concat.
 2. Row order vs SQLite's planner, left: automatic covering indexes order
-   ties by their extra columns; several covering indexes; IN lists on
-   inner join levels (probe_join_order ~18 of 240 differ in order).
+   ties by their extra columns; several covering indexes; covering scans
+   are skipped above 4096 rows (group_concat order differs then); IN
+   lists on inner join levels (probe_join_order ~18 of 240 differ).
 3. FTS5: `NEAR`/`^` inside NOT/OR (not in SPEC; probe_fts_topk 0-2 per 600).
 4. embed: first embed() ~15 ms = tokenizer (4.4 ms, own thread) || tile
    packing (7-10 ms, memory-bound); a tile cache file was rejected (size
@@ -107,28 +114,24 @@ the other queries (next: GROUP BY reading the column copies, group_by
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-20 15:45 UTC, reflection 26 (10 commits after reflection 25;
+2026-12-20 17:50 UTC, reflection 27 (10 commits after reflection 26;
 build session).
-- Deep checks: full checking run 2579/2579 (fresh minidb-check), fuzzer
-  600 s (13662 runs, 0 problems), all 16 methods ok, sql_regress 87 ok; probes
-  vec_index 7 seeds (dims 8/130/1000), vec_topk, filter_scan 5 seeds,
-  colagg, aggregates, semi, index, join, difftest 0 differ; mutdiff with
-  keyword/operator swaps (--ops) 8 seeds, ~41k statements: 0 differ but
-  random rowids after 9223372036854775807.
-- Gains: ivf list-ordered int8 copies (index queries -20..-30%
-  in-process, build +7%), byte copies of small-integer columns for
-  filters (vec_filter1 -26%), GROUP BY aggregate steps (-28%).
-  Waste: four tries not kept (finger search in joins, 4-bit first for
-  small filtered sets, deferred exact distances in ivf, full-row
-  prefetch / AVX-512 int64 filter): each 10-20 min; the in-process
-  alternating tools (tools/vec_parts.py, tools/sql_parts.py) decide
-  faster than tests/bench.py on this noisy machine.
-- Recurring: the int8 bounds are as wide as the gap between the 10th and
-  ~50th nearest rows (ivf reads ~50-90 f32 vectors per query) and far
-  queries read every int8 row: both want tighter codes per byte, i.e.
-  the residual codes of the explore plan (codes of x - centroid fit the
-  ivf lists naturally).
-- Next 10 iterations: 1. explore from 2026-12-21 00:05 UTC: residual
-  4-bit/int8 codes (hybrid far queries; ivf members); 2. GROUP BY per-
-  query aggregate plan; 3. docs each run; 4. mutdiff/probes after every
-  executor change.
+- Deep checks: fuzzer 600 s (15023 runs, 0 problems), full checking run
+  2579/2579, sql_regress 94 ok, all 16 methods ok, unit tests ok; probes
+  window_agg (now with first/last/nth_value frames) 9 seeds, colagg (now
+  with GROUP BY) 11 seeds, group_order 8 seeds, recursive, conflict,
+  update_sub: 0 differ from SQLite except scan-order cases below.
+- Gains: GROUP BY from column copies (group_by 2.4-2.6x), 4-bit pass 16
+  rows at a time (vec_exact 5-15%), window frames and aggregate window
+  functions, SQLite's tie order after a WHERE-driven GROUP BY sorter.
+  Waste: ~40 min on a range_agg "regression" that callgrind could not
+  see: an inline prefetch helper GCC did not inline (objdump showed no
+  prefetch); check the object code when time and instructions disagree.
+- Recurring: row order where SQLite's planner chooses (covering index
+  scans skipped above 4096 rows; group_concat order follows them).
+- Design: fits. Column copies now serve filters, slice aggregates and
+  GROUP BY; text copies hold 8-byte prefixes, a base for text filters.
+- Next 10: 1. explore from 2026-12-21 00:05 UTC: residual 4-bit/int8
+  codes; 2. docs (USAGE windows done; ARCHITECTURE aggscan); 3. GROUP BY
+  copies for two keys / WHERE prefilters (colcache_filter positions);
+  4. mutdiff/probes after every executor change.
