@@ -146,10 +146,12 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->l2 = l2;
     vi->method = method;
     if (strcmp(method, "ivf") == 0) {
-        vi->ivf = ivf_build(t, col, l2, 0);
-        /* the int8 copy too (IVF-SQ8): list walks skip rows by its bounds,
-         * and queries far from every cluster scan it (vcache.h) */
+        /* the int8 copy first (IVF-SQ8): list walks skip rows by its
+         * bounds, read from per-list copies of the codes that the build
+         * makes when the copy exists; queries far from every cluster scan
+         * it (vcache.h) */
         if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
+        vi->ivf = ivf_build(t, col, l2, 0);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -167,8 +169,8 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
             continue;
         }
         if (!vi->ivf) { /* (after opening a file: built on first use, with the int8 copy as CREATE does) */
+            if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2); /* (first: the build copies its codes per list) */
             vi->ivf = ivf_build(t, col, l2, 0);
-            if (vi->ivf && t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
         }
         if (!vi->ivf) return false;
         *name = vi->name;
