@@ -113,6 +113,9 @@ Status is one of: default, kept, dropped, in progress.
   (tools/probe_colagg.py, kept: aggregates vs sqlite3). Next idea: a
   covering index (val, grp) answering from the index entries, or a
   per-index copy of the needed columns in index order.
+  Superseded 2026-12-20: the copies by position do pay once the steps
+  are inline and the copies prefetched 16 ahead (aggscan.c: 109.9 ->
+  26.5 ms per 500 range aggregates; "aggregate: slice aggregates").
 - Tried, no gain (2026-12-20 00:05): whole-row prefetch in the int8
   bound loop for WHERE-scattered rows (vec_filter1-like, 50 queries, 5
   alternations: 543-675 vs 548-685 µs per query); the bounds are ~0.17
@@ -150,7 +153,11 @@ Status is one of: default, kept, dropped, in progress.
 - GROUP BY (2026-12-19): one integer group term now uses an int64 open-
   addressing map (1M-row group_by 81 → 60 ms per query); the rest is the
   tree-walking evaluator (grp % m, agg args per row): batch evaluation or
-  bytecode would be the next step (engine exploration).
+  bytecode would be the next step (engine exploration). 2026-12-20:
+  aggregate steps without the general path and column/literal operands
+  without an eval_expr call: 908 → 567 instructions per row (-28% time);
+  left: agg_step ~64 per call, select_grouped 150, eval_expr 89 (grp %
+  m), scan_next 70, text min() 66.
 - Tried and dropped (2026-12-19 19:30, no gain within noise): sq8 coding
   kernels in AVX-512 (first query 54 → 51 ms, memory-bound); exact
   7-byte text prefixes in the column index (lookups 13 → 16 µs: the walk
@@ -1016,3 +1023,17 @@ query beyond noise in alternated runs (9 rounds, both orders: 17.9 vs
 filter would cut the filter's bytes; the int8 pass on 2000 scattered
 rows is latency-bound (a 4-bit pass first, with the cut set by the
 first k rows, would read half the lines).
+
+## join: finger search for ascending index lookups (2026-12-20, not kept)
+join3 (big rowid range → cats by rowid → tags by index on big_id, 2001
+outer rows per query) costs ~3.8M instructions per query (callgrind),
+~1900 per outer row spread over the join machinery: eval_quiet (join
+keys) 308, eval_expr 240, scan_next 216, access_level_start/next 250,
+colidx_equal 105, rowid_bound 78, usable 70, op_binary/value_compare
+130, colidx_rowid_span/ordered 100. Tried: colidx_equal starting from
+the last lower bound and galloping forward when the entry before it is
+below the key (keys come in ascending order here): in-process join3
+(tools/sql_parts.py, 7 rounds, both orders) 28.6 → 25.5 and 29.8 → 34.8
+ms per 100 queries: no gain beyond noise (the binary search's top
+levels stay cached). Not kept. A real gain needs fewer instructions per
+outer row (keys read without the evaluator, lookups in batches).
