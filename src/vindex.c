@@ -4,6 +4,7 @@
 #include "exec_int.h"
 
 #include "ivf.h"
+#include "pragma.h"
 #include "vcache.h"
 
 #include <stdio.h>
@@ -135,7 +136,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat, ivf");
+        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_probe");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));
@@ -145,11 +146,12 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
-    if (strcmp(method, "ivf") == 0) {
+    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_probe */
         vi->ivf = ivf_build(t, col, l2, 0);
         /* the int8 copy too (IVF-SQ8): list walks skip rows by its bounds,
          * and queries far from every cluster scan it (vcache.h) */
         if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
+        if (vi->ivf && strcmp(method, "ivf_probe") == 0) ivf_calibrate(vi->ivf, t, col);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -157,12 +159,13 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
 }
 
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
-                 void *ud, Arena *a, uint32_t **pos, size_t *n, const char **name, IvfStats *st) {
+                 void *ud, double sel, Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method,
+                 IvfStats *st) {
     size_t it = 0;
     const HmEntry *he;
     while (hm_next(&db->vindexes, &it, &he)) {
         VecIndex *vi = he->value;
-        if (vi->col != col || vi->l2 != l2 || strcmp(vi->method, "ivf") != 0 ||
+        if (vi->col != col || vi->l2 != l2 || strncmp(vi->method, "ivf", 3) != 0 ||
             ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
             continue;
         }
@@ -172,11 +175,13 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         }
         if (!vi->ivf) return false;
         *name = vi->name;
+        *method = vi->method;
         /* the column's int8 copy, if scans built one (none is built here) */
         VCache *vc = vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        bool ok = ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL);
+        int nprobe = strcmp(vi->method, "ivf_probe") == 0 ? ivf_nprobe(vi->ivf, t, col, vector_recall(), k, sel) : 0;
+        bool ok = ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, nprobe);
         if (have) vcache_query_free(&vq);
         return ok;
     }

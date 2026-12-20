@@ -164,9 +164,25 @@ static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfK
     return true;
 }
 
+void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
+    uint32_t dims = ix->dims;
+    float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
+    if (ix->cent16) {
+        double eq, nqb;
+        uint16_t *qb = arena_alloc_raw(a, sizeof(uint16_t) * ix->dpad);
+        ivf_bf16_row(qn, dims, ix->dpad, qb, &eq, &nqb);
+        ivf_dots_bf16(qb, ix->cent16, ix->dpad, ix->nlist, qc);
+    } else {
+        for (int c = 0; c < ix->nlist; c++) qc[c] = ivf_dotf(qn, ix->cent + (size_t)c * dims, dims);
+    }
+    double qq = ivf_dotf(qn, qn, dims);
+    for (int c = 0; c < ix->nlist; c++) d2[c] = qq + ix->cnorm[c] - 2.0 * qc[c];
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq) {
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, int nprobe) {
     memset(st, 0, sizeof *st);
+    st->nprobe = nprobe;
     ivf_sync(ix, t, col);
     if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
     st->lists = (size_t)ix->nlist;
@@ -216,8 +232,10 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
         double lb = dlo - ix->lists[c].radius - 1e-4;
         if (lb < 0) lb = 0;
-        /* as a distance of the metric: cosine = |x̂ − q̂|² / 2 */
-        ord[c] = (Order){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
+        /* as a distance of the metric: cosine = |x̂ − q̂|² / 2; approximate:
+         * nearest centroid first (the order ivf_calibrate measured) */
+        double key = nprobe > 0 ? qq + ix->cnorm[c] - 2.0 * qc[c] : ix->l2 ? lb : lb * lb / 2;
+        ord[c] = (Order){key, dlo, dhi, c};
     }
     ord_heapify(ord, ix->nlist);
     int nord = ix->nlist;
@@ -225,7 +243,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
      * are within dqc + r[k−1] of the query, so the k-th distance is at
      * most the smallest such sum; if even the rows that bound leaves
      * (annuli) are many, the query is far from every cluster: scan. */
-    if (!keep) {
+    if (!keep && nprobe == 0) {
         double u = INFINITY;
         for (int c = 0; c < ix->nlist; c++) {
             const IvfList *L = &ix->lists[ord[c].list];
@@ -243,7 +261,9 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
         double kth = top.hn == k ? top.h[0] : INFINITY;
-        if (!estimated && top.hn == k && st->rows_tested > ix->nent / 16) {
+        if (nprobe > 0) { /* approximate: nprobe lists, more only while a filter kept fewer than k */
+            if ((int)st->lists_scanned >= nprobe && top.hn == k) break;
+        } else if (!estimated && top.hn == k && st->rows_tested > ix->nent / 16) {
             /* many rows tested already: how many could still be closer?
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
@@ -251,7 +271,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->nent / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
-        if (ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
+        if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
         Order cur = ord_pop(ord, &nord);
         IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;

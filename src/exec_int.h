@@ -516,9 +516,11 @@ typedef struct VecIndexInfo {
  * ivf with this metric (ivf.h ivf_search; *name = the index); false when
  * there is none or it cannot answer exactly (the caller scans). */
 struct IvfStats;
+/* sel: the share of rows the filter keeps (estimated; 1 = no filter),
+ * for an approximate method's depth; *method = the index's method. */
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k,
-                 bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, Arena *a, uint32_t **pos, size_t *n,
-                 const char **name, struct IvfStats *st);
+                 bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, double sel, Arena *a, uint32_t **pos,
+                 size_t *n, const char **name, const char **method, struct IvfStats *st);
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
 /* The vector index on t.col with this metric (the first one): its name
  * and method; false if there is none. */

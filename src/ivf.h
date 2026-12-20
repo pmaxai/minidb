@@ -46,6 +46,7 @@ typedef bool (*IvfKeep)(void *ud, uint32_t pos, bool *err);
 
 typedef struct IvfStats {
     size_t lists, lists_scanned, rows_tested;
+    int nprobe;      /* approximate search: lists it was allowed (0 = exact) */
 } IvfStats;
 
 /* The positions (ascending) of every kept row whose distance to q is at
@@ -55,8 +56,21 @@ typedef struct IvfStats {
 /* vq (may be NULL): int8 bounds of the table's rows (vcache.h); a member
  * whose lower bound exceeds the current k-th distance is skipped without
  * reading its row. */
+/* nprobe > 0 (method ivf_probe): approximate instead: lists in order of
+ * their centroids' distance, at most nprobe of them (more while a filter
+ * has kept fewer than k rows); the answer is the best of their rows. */
 struct VcQuery;
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq);
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, int nprobe);
+
+/* Method ivf_probe: measures, on rows of t used as queries, which share of
+ * their nearest neighbours (at depths 10, 100, 1000) the nearest p lists
+ * hold, for p = 1, 2, ... (ivf_calib.c). Called at build and again when
+ * the table has changed by a quarter since. */
+void ivf_calibrate(Ivf *ix, const Table *t, int col);
+/* The lists a search for k rows at recall target r must probe when about
+ * sel of the rows pass its filter (1 = none); 0 = search exactly (target
+ * 1, too deep, or no calibration). Calibrates first if due. */
+int ivf_nprobe(Ivf *ix, const Table *t, int col, double target, size_t k, double sel);
 
 #endif

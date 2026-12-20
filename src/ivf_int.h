@@ -72,7 +72,18 @@ struct Ivf {
     uint64_t version;
     size_t nrows;
     size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
+    /* ivf_probe calibration (ivf_calib.c): curve[d * (cmax + 1) + p] = share
+     * of the depth-d neighbours (d: 10, 100, 1000) in the nearest p lists */
+    float *curve;
+    int cmax;        /* probes measured (≤ nlist) */
+    size_t cal_rows; /* table rows when calibrated (0 = never) */
 };
+
+enum { IVF_DEPTHS = 3 };
+extern const size_t ivf_depths[IVF_DEPTHS];
+/* The centroids' squared distances to the (normalized) query qn, as the
+ * search orders lists (ivf_search.c). */
+void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2);
 
 /* f32 dot product (chosen by the processor; set when an index is built). */
 extern float (*ivf_dotf)(const float *, const float *, uint32_t);
