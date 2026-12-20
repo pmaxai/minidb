@@ -13,15 +13,14 @@ stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/4
 window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
 posting + forward index, top-k; stage 9: codes, positions, hints, schema,
 --describe; stage 10: branches in memory and files.)
-Benchmarks (full, 2026-12-20 15:49 UTC, perf/results.csv; machine: 2 cores,
+Benchmarks (full, 2026-12-20 18:40 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
-0.030 s | vec_index_query 0.023 s (recall 1.0) | filter50 0.011 s |
-filter1 0.016 s | index_build 0.24 s | index_insert 0.058 s | embed_query
-minilm ~1 ms | embed_docs minilm 4.29 s, potion 0.027 s | keyword 0.025 s
-| hybrid 0.25 s | load_rows 0.77 s (0.58 earlier) | pk_lookup 0.19 s |
-index_lookup 0.60 s (0.47 earlier) | range 0.065 s | join3 0.057 s |
-group_by 0.27 s | single_inserts 1.03 s | open_query 0.002 s | open_embed
-0.016 s.
+0.039 s | vec_index_query 0.022 s (recall 1.0) | filter50 0.011 s |
+filter1 0.017 s | index_build 0.21 s | index_insert 0.056 s | embed_query
+minilm ~1 ms | embed_docs minilm 4.22 s, potion 0.027 s | keyword 0.024 s
+| hybrid 0.23 s | load_rows 0.52 s | pk_lookup 0.19 s | index_lookup
+0.41 s | range 0.035 s | join3 0.035 s | group_by 0.079 s |
+single_inserts 1.08 s | open_query 0.002 s | open_embed 0.020 s.
 
 ## Current task
 Build session until the explore switch (2026-12-21 00:05 UTC): speed of
