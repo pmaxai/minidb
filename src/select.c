@@ -150,6 +150,8 @@ typedef struct Collector {
     EvalCtx *ctx;
     VEC(SortRow) rows;
     HashMap seen;
+    IntSet iseen; /* DISTINCT of one column: its integers (and reals holding one) */
+    BytesSet tseen; /* … its texts (bytes in rows or the statement arena) */
     StrBuf key;
     /* ORDER BY … LIMIT without DISTINCT: keep only the best k rows in a
      * max-heap (worst on top), ties broken by arrival order (seq), which
@@ -178,6 +180,8 @@ static void collector_free(Collector *c) {
     vec_free(&c->rows);
     vec_free(&c->seqs);
     hm_free(&c->seen);
+    intset_free(&c->iseen);
+    bytesset_free(&c->tseen);
     sb_free(&c->key);
 }
 
@@ -242,7 +246,13 @@ static bool collect_row(Collector *c) {
     for (int i = 0; i < c->ncols; i++) {
         if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
     }
-    if (c->s->distinct) {
+    int64_t ik;
+    if (c->s->distinct && c->ncols == 1 &&
+        intset_key(sr.vals[0].type == VT_INT, sr.vals[0].u.i, sr.vals[0].type == VT_REAL, sr.vals[0].u.r, &ik)) {
+        if (!intset_add(&c->iseen, ik)) return true; /* (one column: integers never meet the byte keys) */
+    } else if (c->s->distinct && c->ncols == 1 && sr.vals[0].type == VT_TEXT) {
+        if (!bytesset_add(&c->tseen, sr.vals[0].u.s, sr.vals[0].n)) return true;
+    } else if (c->s->distinct) {
         distinct_key(&c->key, sr.vals, c->ncols);
         if (hm_get(&c->seen, c->key.buf, c->key.len, NULL)) return true;
         hm_put(&c->seen, c->key.buf, c->key.len, NULL);

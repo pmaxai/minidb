@@ -165,7 +165,14 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
     if (v.type == VT_NULL) return true;
     /* DISTINCT keeps the first row of each value in input order, before
      * any ORDER BY sorting (as SQLite) */
-    if (call->distinct) {
+    int64_t ik;
+    if (call->distinct && intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
+        if (!st->iseen) st->iseen = xcalloc(1, sizeof(IntSet));
+        if (!intset_add(st->iseen, ik)) return true; /* (a duplicate) */
+    } else if (call->distinct && v.type == VT_TEXT) {
+        if (!st->tseen) st->tseen = xcalloc(1, sizeof(BytesSet));
+        if (!bytesset_add(st->tseen, v.u.s, v.n)) return true;
+    } else if (call->distinct) {
         if (!st->seen) {
             st->seen = xmalloc(sizeof(HashMap));
             hm_init(st->seen, false);
@@ -348,6 +355,16 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
 }
 
 void agg_free(AggState *st) {
+    if (st->iseen) {
+        intset_free(st->iseen);
+        free(st->iseen);
+        st->iseen = NULL;
+    }
+    if (st->tseen) {
+        bytesset_free(st->tseen);
+        free(st->tseen);
+        st->tseen = NULL;
+    }
     if (st->seen) {
         hm_free(st->seen);
         free(st->seen);

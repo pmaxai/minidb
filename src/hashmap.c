@@ -155,3 +155,73 @@ bool hm_next(const HashMap *m, size_t *iter, const HmEntry **entry) {
     }
     return false;
 }
+
+static size_t intset_slot(const IntSet *s, int64_t k) {
+    return (size_t)(((uint64_t)k * 0x9E3779B97F4A7C15ull) >> 29) & (s->cap - 1);
+}
+
+bool intset_add(IntSet *s, int64_t k) {
+    if ((s->n + 1) * 2 > s->cap) {
+        size_t ncap = s->cap ? s->cap * 2 : 64;
+        IntSet ns = {xmalloc(sizeof(int64_t) * ncap), xcalloc(ncap, 1), ncap, s->n};
+        for (size_t i = 0; i < s->cap; i++) {
+            if (!s->used[i]) continue;
+            size_t j = intset_slot(&ns, s->keys[i]);
+            while (ns.used[j]) j = (j + 1) & (ncap - 1);
+            ns.keys[j] = s->keys[i];
+            ns.used[j] = 1;
+        }
+        free(s->keys);
+        free(s->used);
+        *s = ns;
+    }
+    size_t j = intset_slot(s, k);
+    for (; s->used[j]; j = (j + 1) & (s->cap - 1)) {
+        if (s->keys[j] == k) return false;
+    }
+    s->keys[j] = k;
+    s->used[j] = 1;
+    s->n++;
+    return true;
+}
+
+void intset_free(IntSet *s) {
+    free(s->keys);
+    free(s->used);
+    *s = (IntSet){0};
+}
+
+bool bytesset_add(BytesSet *s, const char *p, uint32_t n) {
+    uint64_t h = hash_bytes(p, n);
+    if ((s->cnt + 1) * 2 > s->cap) {
+        size_t ncap = s->cap ? s->cap * 2 : 64;
+        BytesSet ns = {xcalloc(ncap, sizeof(uint64_t)), xcalloc(ncap, sizeof(char *)), xcalloc(ncap, sizeof(uint32_t)),
+                       ncap, s->cnt};
+        for (size_t i = 0; i < s->cap; i++) {
+            if (!s->p[i]) continue;
+            size_t j = (size_t)(s->h[i] >> 7) & (ncap - 1);
+            while (ns.p[j]) j = (j + 1) & (ncap - 1);
+            ns.h[j] = s->h[i], ns.p[j] = s->p[i], ns.n[j] = s->n[i];
+        }
+        free(s->h);
+        free(s->p);
+        free(s->n);
+        *s = ns;
+    }
+    static const char empty[1];
+    if (!p) p = empty; /* (an empty text may have no bytes: the slot needs a non-NULL mark) */
+    size_t j = (size_t)(h >> 7) & (s->cap - 1);
+    for (; s->p[j]; j = (j + 1) & (s->cap - 1)) {
+        if (s->h[j] == h && s->n[j] == n && (n == 0 || memcmp(s->p[j], p, n) == 0)) return false;
+    }
+    s->h[j] = h, s->p[j] = p, s->n[j] = n;
+    s->cnt++;
+    return true;
+}
+
+void bytesset_free(BytesSet *s) {
+    free(s->h);
+    free(s->p);
+    free(s->n);
+    *s = (BytesSet){0};
+}

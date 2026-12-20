@@ -38,6 +38,45 @@ bool hm_remove(HashMap *m, const char *key, size_t n, void **value);
 /* Iteration: for (size_t i = 0; hm_next(m, &i, &e);) { ... } */
 bool hm_next(const HashMap *m, size_t *iter, const HmEntry **entry);
 
+/* A set of 64-bit integers (open addressing, load ≤ 1/2), for DISTINCT
+ * over integers without building byte keys. Zero-initialised = empty;
+ * intset_free releases it. */
+typedef struct IntSet {
+    int64_t *keys;
+    uint8_t *used;
+    size_t cap, n;
+} IntSet;
+/* True when k was not in the set (it is now). */
+bool intset_add(IntSet *s, int64_t k);
+void intset_free(IntSet *s);
+/* A set of byte strings that it does not copy (they must outlive it:
+ * statement memory or rows), for DISTINCT over texts. Zero-initialised
+ * = empty. */
+typedef struct BytesSet {
+    uint64_t *h;
+    const char **p;
+    uint32_t *n;
+    size_t cap, cnt;
+} BytesSet;
+/* True when the bytes were not in the set (they are now). */
+bool bytesset_add(BytesSet *s, const char *p, uint32_t n);
+void bytesset_free(BytesSet *s);
+
+/* An integer, or a real holding an integer (DISTINCT treats 1 and 1.0 as
+ * one value), as *k; false for other values. (Value is in value.h: the
+ * callers pass its parts.) */
+static inline bool intset_key(int is_int, int64_t i, int is_real, double r, int64_t *k) {
+    if (is_int) {
+        *k = i;
+        return true;
+    }
+    if (is_real && r >= -9223372036854775808.0 && r < 9223372036854775808.0 && (double)(int64_t)r == r) {
+        *k = (int64_t)r;
+        return true;
+    }
+    return false;
+}
+
 uint64_t hash_bytes(const void *p, size_t n);
 
 #endif

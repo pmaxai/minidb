@@ -25,7 +25,9 @@ typedef struct AggState {
     bool hit;         /* min/max: the last step set best, or best is unset */
     char *buf;        /* group_concat */
     size_t len, cap;
-    HashMap *seen;    /* DISTINCT */
+    HashMap *seen;    /* DISTINCT (values that are not integers) */
+    IntSet *iseen;    /* DISTINCT integers (and reals holding one) */
+    BytesSet *tseen;  /* DISTINCT texts (their bytes stay in rows / the statement arena) */
     /* f(x ORDER BY k, …): inputs kept (statement arena) as entries of
      * 2 + nagg_order values (x, separator, keys) and fed in key order by
      * agg_final; not for count/min/max, whose result has no order */

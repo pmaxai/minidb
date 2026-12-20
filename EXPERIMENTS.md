@@ -1236,3 +1236,17 @@ LIMIT k` 208.0 -> 26.7 ms, `ORDER BY grp, val DESC LIMIT k OFFSET 3`
 179.6 -> 26.1 ms (the first query builds the copy). New
 tools/probe_col_topk.py (vs sqlite3 and vs MINIDB_FILTER_SCAN=rows, in
 order): 11 seeds x 300 queries, 0 differ, also in the checking build.
+
+## executor: DISTINCT without byte keys (2026-12-20, kept)
+Idea: DISTINCT (in aggregates, and SELECT DISTINCT of one column) built
+a byte key per value (a StrBuf malloc'd and freed per row for
+aggregates) and probed a byte-keyed hash map. Now integers (and reals
+holding one: 1 and 1.0 stay one value) go into an integer set and texts
+into a set of byte strings it does not copy (their bytes stay in rows or
+the statement arena); other values keep the byte keys (the key spaces
+never meet). Results (1M rows, one process, 5 rounds medians):
+SELECT DISTINCT (3 queries) 126.7 -> 58.1 ms; count(DISTINCT int) (2
+queries) 103.4 -> 42.4 ms; count(DISTINCT name) GROUP BY grp % 10 388.9
+-> 176.6 ms. Mixed-type DISTINCT check vs sqlite3 (1/1.0/'1'/x'61'/''/
+NULL/-0.0/2^53 neighbours, 10 query shapes) identical; probes
+aggregates, colagg, difftest, mutdiff 0 differ.
