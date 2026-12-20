@@ -377,7 +377,16 @@ typedef struct InsertBuf {
     int ntarget;
     uint32_t off;      /* error position */
     VEC(Value *) rows;
+    VEC(Value *) given; /* with an upsert: each row's values as given, per target
+                           (excluded.* reads them without column affinity, as SQLite) */
 } InsertBuf;
+
+static void keep_given(InsertBuf *b, const Value *src) {
+    if (!b->ins->nups) return;
+    Value *g = arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1));
+    for (int i = 0; i < b->ntarget; i++) g[i] = value_copy(b->a, src[i]);
+    vec_push(&b->given, g);
+}
 
 static bool count_error(InsertBuf *b, int nvals, DbError *err) {
     if (b->ins->cols) {
@@ -412,6 +421,7 @@ static bool insert_sink_row(RowSink *k, const Value *src) {
         if (!convert_target(b, i, src[i], vals, k->err, b->off)) return false;
     }
     vec_push(&b->rows, vals);
+    keep_given(b, src);
     return true;
 }
 
@@ -454,15 +464,19 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
                 if (!convert_target(b, i, ins->lits[r][i], vals, err, b->off)) return false;
             }
             vec_push(&b->rows, vals);
+            keep_given(b, ins->lits[r]);
             continue;
         }
+        Value *given = ins->nups ? arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1)) : NULL;
         for (int i = 0; i < b->ntarget; i++) {
             Expr *e = ins->rows[r][i];
             Value v;
             if (!eval_expr(&ctx, e, &v)) return false;
+            if (given) given[i] = v;
             if (!convert_target(b, i, v, vals, err, e->off)) return false;
         }
         vec_push(&b->rows, vals);
+        if (given) keep_given(b, given);
     }
     return true;
 }
@@ -612,7 +626,24 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!u->do_update) continue; /* DO NOTHING */
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;
-        ok = upsert_values(db, t, u, hit, full, rowid_known ? rowid : 0, nv, &apply, err);
+        /* excluded.*: SQLite checks the rowid before it applies column
+         * affinity, so a rowid conflict shows the values as given (the
+         * rowid as an integer); a key conflict shows them converted */
+        bool via_rowid = rowid_known && hit->rowid == rowid;
+        if (via_rowid && u->ntarget) {
+            int c0 = table_find_column(t, u->target[0]);
+            via_rowid = u->ntarget == 1 && ((c0 >= 0 && c0 == t->ipk) || (c0 < 0 && is_rowid_name(u->target[0])));
+        }
+        Value *excl = full;
+        if (via_rowid && r < b->given.len) {
+            excl = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
+            memcpy(excl, full, sizeof(Value) * (size_t)(t->ncols + 1));
+            for (int i = 0; i < b->ntarget; i++) {
+                int c = b->target[i];
+                if (c != t->ncols && c != t->ipk) excl[c] = b->given.items[r][i];
+            }
+        }
+        ok = upsert_values(db, t, u, hit, excl, rowid_known ? rowid : 0, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};
@@ -715,6 +746,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     }
     if (ok && !ins->nups) bulk_code(t, b.rows.len);
     vec_free(&b.rows);
+    vec_free(&b.given);
     return ok;
 }
 
