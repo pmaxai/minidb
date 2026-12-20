@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-20 19:50 UTC
+Updated: 2026-12-20 21:15 UTC
 
 ## Session
 Focus: build | since: 2026-12-20 00:05 UTC | next: explore from 2026-12-21 00:05 UTC (first: residual 4-bit codes, EXPERIMENTS Ideas)
@@ -7,12 +7,11 @@ Experiment in progress: none
 Last run: finished
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | full run 2579/2579 | checking build: no errors
-(Stage 7 public tests arrived 2026-12-19 12:21 CET: all pass, every cosine
-1.00000 (tools/stage7_cos.py). No public tests for stages 8–10. Stage 8:
-window functions, fts5 tables, MATCH, t('q'), bm25/rank, highlight,
-posting + forward index, top-k; stage 9: codes, positions, hints, schema,
---describe; stage 10: branches in memory and files.)
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 217/1155 | full run 5223/6161 | checking build: no errors
+(SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20;
+stage 14 is checked by tests/edge.py. Stage 11: PRAGMA vector_recall done,
+but the ivf search is still exact at every target: approximate search
+with recall-driven settings is the next exploration.)
 Benchmarks (full, 2026-12-20 19:20 UTC, perf/results.csv; machine: 2 cores,
 Intel Xeon @ 2.30GHz, AVX-512 + VNNI + AMX; noisy, ±25%): vec_exact
 0.028 s | vec_index_query 0.015 s (recall 1.0) | filter50 0.008 s |
@@ -24,8 +23,8 @@ group_by 0.086 s | single_inserts 0.94 s | open_query 0.001 s |
 open_embed 0.014 s.
 
 ## Current task
-Build session until the explore switch (2026-12-21 00:05 UTC): speed of
-the other queries and SQLite edges from the probes, then the Next list.
+Stage 13 (lowest below 95%): datetime, JSON, functions, RETURNING/upsert,
+collate, views (savepoints done).
 
 ## Done (latest 10, newest first)
 - Build session (2026-12-20 19:30-19:50 UTC), housekeeping: window.c out
