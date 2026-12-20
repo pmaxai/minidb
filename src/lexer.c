@@ -10,11 +10,11 @@ void lexer_init(Lexer *lx, const char *src, size_t len) {
 }
 
 static bool is_ident_start(unsigned char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80;
+    return (unsigned char)((c | 32) - 'a') < 26 || c == '_' || c >= 0x80;
 }
 
 static bool is_ident_char(unsigned char c) {
-    return is_ident_start(c) || (c >= '0' && c <= '9') || c == '$';
+    return is_ident_start(c) || (unsigned char)(c - '0') < 10 || c == '$';
 }
 
 static bool is_digit(unsigned char c) { return c >= '0' && c <= '9'; }
@@ -132,22 +132,25 @@ Token lexer_next(Lexer *lx) {
         return make(lx, TK_PARAM, start);
     default: break;
     }
-    static const char *ops3[] = {"->>"};
-    static const char *ops2[] = {"||", "==", "!=", "<>", "<=", ">=", "<<", ">>", "->"};
-    for (size_t i = 0; i < sizeof ops3 / sizeof *ops3; i++) {
-        if (lx->len - lx->pos >= 3 && memcmp(s + lx->pos, ops3[i], 3) == 0) {
-            lx->pos += 3;
-            return make(lx, TK_OP, start);
-        }
+    /* operators: the longest of ->> -> || == != <> <= >= << >> first */
+    size_t two = 0;
+    switch (c) {
+    case '-':
+        if (c1 == '>') two = lx->pos + 2 < lx->len && s[lx->pos + 2] == '>' ? 3 : 2;
+        else two = 1;
+        break;
+    case '|': two = c1 == '|' ? 2 : 1; break;
+    case '=': two = c1 == '=' ? 2 : 1; break;
+    case '!': two = c1 == '=' ? 2 : 0; break;
+    case '<': two = c1 == '>' || c1 == '=' || c1 == '<' ? 2 : 1; break;
+    case '>': two = c1 == '=' || c1 == '>' ? 2 : 1; break;
+    case '+': case '*': case '/': case '%': case '(': case ')': case ',': case '.': case ';': case '&': case '~':
+        two = 1;
+        break;
+    default: break;
     }
-    for (size_t i = 0; i < sizeof ops2 / sizeof *ops2; i++) {
-        if (lx->len - lx->pos >= 2 && memcmp(s + lx->pos, ops2[i], 2) == 0) {
-            lx->pos += 2;
-            return make(lx, TK_OP, start);
-        }
-    }
-    if (strchr("+-*/%(),.;=<>&|~", c) && c) {
-        lx->pos++;
+    if (two) {
+        lx->pos += two;
         return make(lx, TK_OP, start);
     }
     /* Unknown byte: consume one whole UTF-8 sequence for a clean message. */
