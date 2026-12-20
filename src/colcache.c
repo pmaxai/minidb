@@ -1,5 +1,6 @@
 /* Numeric column copies for filters: see colcache.h. */
 #include "colcache.h"
+#include "threads.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,8 @@ typedef struct ColCache {
     uint32_t *bnonint; /* per block: rows whose kind is not 1 */
     int8_t *i8;        /* the integer when it fits in a byte (else 0) */
     uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
+    int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
+    uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
@@ -59,12 +62,14 @@ static void cc_resize(ColCache *c, size_t n) {
     c->kind = xrealloc(c->kind, cap);
     c->iv = xrealloc(c->iv, sizeof(int64_t) * cap);
     c->i8 = xrealloc(c->i8, cap);
+    c->i16 = xrealloc(c->i16, sizeof(int16_t) * cap);
     c->rows = xrealloc(c->rows, sizeof(Row *) * cap);
     for (size_t i = c->cap; i < cap; i++) c->rows[i] = NULL;
     c->bver = xrealloc(c->bver, sizeof(uint64_t) * (nb + 1));
     c->bnonint = xrealloc(c->bnonint, sizeof(uint32_t) * (nb + 1));
     c->bsmall = xrealloc(c->bsmall, nb + 1);
-    for (size_t b = ob; b <= nb; b++) c->bver[b] = UINT64_MAX, c->bsmall[b] = 0;
+    c->bmed = xrealloc(c->bmed, nb + 1);
+    for (size_t b = ob; b <= nb; b++) c->bver[b] = UINT64_MAX, c->bsmall[b] = 0, c->bmed[b] = 0;
     c->cap = cap;
 }
 
@@ -95,6 +100,7 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
         c->kind[i] = 1;
         c->iv[i] = v.u.i;
         c->i8[i] = v.u.i >= -128 && v.u.i <= 127 ? (int8_t)v.u.i : 0;
+        c->i16[i] = v.u.i >= INT16_MIN && v.u.i <= INT16_MAX ? (int16_t)v.u.i : 0;
         return;
     } else if (v.type == VT_REAL) {
         c->kind[i] = 2;
@@ -107,18 +113,21 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
         c->iv[i] = 0;
     }
     c->i8[i] = 0;
+    c->i16[i] = 0;
 }
 
 /* Block b's summaries once its rows are read. */
 static void cc_block_done(ColCache *c, const Table *t, size_t b) {
     size_t lo = b * CC_B, hi = lo + CC_B < c->n ? lo + CC_B : c->n;
-    uint32_t nonint = 0, big = 0;
+    uint32_t nonint = 0, big = 0, huge = 0;
     for (size_t i = lo; i < hi; i++) {
         nonint += c->kind[i] != 1;
         big += (uint64_t)c->iv[i] + 128 > 255; /* (reals' bits: counted, the block has nonint anyway) */
+        huge += (uint64_t)c->iv[i] + 32768 > 65535;
     }
     c->bnonint[b] = nonint;
     c->bsmall[b] = nonint == 0 && big == 0;
+    c->bmed[b] = nonint == 0 && huge == 0;
     c->bver[b] = t->version;
 }
 
@@ -239,6 +248,8 @@ void colcache_free_all(Table *t) {
         free(c->bnonint);
         free(c->i8);
         free(c->bsmall);
+        free(c->i16);
+        free(c->bmed);
         for (int k = 0; k < c->nord; k++) {
             free(c->ord[k].kind);
             free(c->ord[k].iv);
@@ -376,12 +387,77 @@ __attribute__((target("avx512f,avx512bw"))) static size_t first_i8_512(const int
 }
 #undef CC_CMP8_LOOP
 
+/* The same over the 16-bit copy (values that fit in 16 bits; k too): 32
+ * compares per instruction, a quarter of the int64 copy's bytes. */
+#define CC_CMP16_LOOP(pred)                                                                          \
+    for (; i + 32 <= hi; i += 32) {                                                                    \
+        uint32_t mk = _mm512_cmp_epi16_mask(_mm512_loadu_si512((const void *)(v + i)), kv, pred);     \
+        while (mk) {                                                                                 \
+            out[m++] = (uint32_t)(i + (size_t)__builtin_ctz(mk));                                    \
+            mk &= mk - 1;                                                                            \
+        }                                                                                            \
+    }
+__attribute__((target("avx512f,avx512bw"))) static size_t first_i16_512(const int16_t *v, int16_t k, OpKind op,
+                                                                       size_t lo, size_t hi, uint32_t *out) {
+    size_t m = 0, i = lo;
+    __m512i kv = _mm512_set1_epi16(k);
+    switch (op) {
+    case OP_EQ: CC_CMP16_LOOP(_MM_CMPINT_EQ) break;
+    case OP_NE: CC_CMP16_LOOP(_MM_CMPINT_NE) break;
+    case OP_LT: CC_CMP16_LOOP(_MM_CMPINT_LT) break;
+    case OP_LE: CC_CMP16_LOOP(_MM_CMPINT_LE) break;
+    case OP_GT: CC_CMP16_LOOP(_MM_CMPINT_NLE) break;
+    default: CC_CMP16_LOOP(_MM_CMPINT_NLT) break;
+    }
+    for (; i < hi; i++) { /* the last few */
+        int16_t x = v[i];
+        bool pass = op == OP_EQ ? x == k : op == OP_NE ? x != k : op == OP_LT ? x < k : op == OP_LE ? x <= k
+                  : op == OP_GT ? x > k : x >= k;
+        out[m] = (uint32_t)i;
+        m += pass;
+    }
+    return m;
+}
+#undef CC_CMP16_LOOP
+
 static bool use_i8(void) {
     static int on = -1;
     if (on < 0) on = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
     return on == 1;
 }
 #endif
+
+/* A big copy's first fill, block ranges on all cores: reading the rows
+ * is bound by memory latency (1M rows: ~30 ms on one core). Only a
+ * never-read copy: it holds no rows yet, so the threads only add
+ * references, each to rows of its own blocks. */
+typedef struct FillJob {
+    ColCache *c;
+    const Table *t;
+    size_t b0, b1;
+} FillJob;
+
+static void *cc_fill_run(void *arg) {
+    FillJob *j = arg;
+    for (size_t b = j->b0; b < j->b1; b++) cc_block(j->c, j->t, b);
+    return NULL;
+}
+
+static void cc_first_fill(ColCache *c, const Table *t) {
+    enum { MIN_BLOCKS = 32 };
+    size_t nb = nblocks(c->n);
+    if (nb < MIN_BLOCKS) return;
+    for (size_t b = 0; b < nb; b++) {
+        if (c->bver[b] != UINT64_MAX) return; /* (read before) */
+    }
+    int nt = threads_max();
+    if ((size_t)nt > nb / 8) nt = (int)(nb / 8);
+    if (nt < 2) return;
+    FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
+    for (int k = 0; k < nt; k++) jobs[k] = (FillJob){c, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
+    threads_run(jobs, sizeof *jobs, nt, cc_fill_run);
+    free(jobs);
+}
 
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
@@ -390,6 +466,7 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
     ColCache *cs[MAXT];
     for (int j = 0; j < n; j++) {
         if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
+        cc_first_fill(cs[j], t);
     }
     size_t m = 0;
     for (size_t b0 = lo; b0 < hi;) { /* block by block */
@@ -401,6 +478,8 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
             int64_t k = nt[0].k.u.i;
             if (cs[0]->bsmall[b] && k >= -128 && k <= 127 && use_i8()) {
                 m += first_i8_512(cs[0]->i8, (int8_t)k, nt[0].op, b0, b1, out + m);
+            } else if (cs[0]->bmed[b] && k >= INT16_MIN && k <= INT16_MAX && use_i8()) {
+                m += first_i16_512(cs[0]->i16, (int16_t)k, nt[0].op, b0, b1, out + m);
             } else
 #endif
                 m += first_int(cs[0], &nt[0], b0, b1, out + m);
