@@ -819,6 +819,18 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
 
 static Stmt *parse_statement_p(Parser *pp);
 
+/* Is the CREATE at p->tok followed by [TEMP|TEMPORARY] VIEW? (lexer peek) */
+static bool view_ahead(Parser *p) {
+    Lexer lx = p->lx;
+    Token t = lexer_next(&lx);
+    if (tok_is_kw(&t, "TEMP") || tok_is_kw(&t, "TEMPORARY")) t = lexer_next(&lx);
+    return tok_is_kw(&t, "VIEW");
+}
+
+static bool is_query_start_tok(const Token *t) {
+    return tok_is_kw(t, "SELECT") || tok_is_kw(t, "VALUES") || tok_is_kw(t, "WITH");
+}
+
 Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params *params, DbError *err) {
     Parser p = {0};
     p.a = a;
@@ -878,6 +890,47 @@ static Stmt *parse_statement_p(Parser *p) {
         st->kind = ST_SELECT;
         st->select = parse_query(p);
         if (!st->select) return NULL;
+    } else if (tok_is_kw(&p->tok, "CREATE") && p->lx.pos < p->lx.len && view_ahead(p)) {
+        /* CREATE [TEMP] VIEW [IF NOT EXISTS] name [(cols)] AS select */
+        uint32_t start = p->tok.off;
+        advance(p);
+        if (!accept_kw(p, "TEMP")) accept_kw(p, "TEMPORARY");
+        advance(p); /* VIEW */
+        st->kind = ST_CREATE_VIEW;
+        ViewDef *v = st->view = arena_alloc(a, sizeof(ViewDef));
+        v->sql_off = start;
+        if (accept_kw(p, "IF")) {
+            if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "NOT EXISTS");
+            v->if_not_exists = true;
+        }
+        if (!parse_name(p, &v->name, &v->name_off, "a view name")) return NULL;
+        if (accept_op(p, "(")) {
+            VEC(const char *) names = {0};
+            VEC(uint32_t) offs = {0};
+            for (;;) {
+                const char *n;
+                uint32_t off;
+                if (!parse_name(p, &n, &off, "a column name")) break;
+                vec_push(&names, n);
+                vec_push(&offs, off);
+                if (!accept_op(p, ",")) break;
+            }
+            if (!failed(p)) expect_op(p, ")");
+            v->ncols = (int)names.len;
+            v->cols = arena_alloc(a, sizeof(char *) * (names.len + 1));
+            v->col_offs = arena_alloc(a, sizeof(uint32_t) * (names.len + 1));
+            if (names.len) {
+                memcpy(v->cols, names.items, sizeof(char *) * names.len);
+                memcpy(v->col_offs, offs.items, sizeof(uint32_t) * names.len);
+            }
+            vec_free(&names);
+            vec_free(&offs);
+            if (failed(p)) return NULL;
+        }
+        if (!accept_kw(p, "AS")) return syntax_error(p, "AS");
+        if (!is_query_start_tok(&p->tok)) return syntax_error(p, "SELECT");
+        v->select = parse_query(p);
+        if (!v->select) return NULL;
     } else if (accept_kw(p, "CREATE")) {
         if (accept_kw(p, "BRANCH")) {
             st->kind = ST_CREATE_BRANCH;
@@ -948,6 +1001,16 @@ static Stmt *parse_statement_p(Parser *p) {
         st->branch = arena_alloc(a, sizeof(BranchStmt));
         if (!parse_name(p, &st->branch->name, &st->branch->name_off, "a branch name")) return NULL;
     } else if (accept_kw(p, "DROP")) {
+        if (accept_kw(p, "VIEW")) {
+            st->kind = ST_DROP_VIEW;
+            ViewDef *v = st->view = arena_alloc(a, sizeof(ViewDef));
+            if (accept_kw(p, "IF")) {
+                if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
+                v->if_exists = true;
+            }
+            if (!parse_name(p, &v->name, &v->name_off, "a view name")) return NULL;
+            goto done;
+        }
         if (accept_kw(p, "BRANCH")) {
             st->kind = ST_DROP_BRANCH;
             st->branch = arena_alloc(a, sizeof(BranchStmt));

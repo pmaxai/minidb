@@ -202,6 +202,20 @@ static bool dec_fts(Db *db, Dec *d, Arena *a) {
     return d->ok;
 }
 
+/* After the creation order: the views' CREATE VIEW texts (enc_views). */
+static bool dec_views(Db *db, Dec *d, Arena *a) {
+    if (d->p >= d->end) return true;
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        char *name = dec_str(d, a), *sql = dec_str(d, a);
+        Table *t = name ? catalog_find(&db->catalog, name) : NULL;
+        if (!d->ok || !t || !sql) return false;
+        free(t->view_sql);
+        t->view_sql = xstrndup(sql, strlen(sql));
+    }
+    return d->ok;
+}
+
 /* After the fts5 part: the creation order of the tables and indexes
  * (their seq numbers, enc_order), so minidb_schema and --describe list
  * them as created after a reopen too. Files without it keep the load
@@ -290,7 +304,7 @@ static bool load_all(Db *db, const StrBuf *blob, Arena *a) {
         if (!s) snap_add(db, t->root, t->ncols, t->rows.items, t->rows.len);
     }
     all = all && d.ok && vindex_decode(db, &d, a) && dec_fts(db, &d, a) &&
-          dec_order(db, &d, loaded.items, loaded.len, a);
+          dec_order(db, &d, loaded.items, loaded.len, a) && dec_views(db, &d, a);
     vec_free(&loaded);
     return all;
 }
@@ -681,6 +695,19 @@ static void enc_order(Db *db, StrBuf *sb, const TabPlan *tp, size_t k) {
     vindex_encode_order(db, sb);
 }
 
+/* After the creation order: (name, CREATE VIEW text) per view (files
+ * written before views end before it). */
+static void enc_views(StrBuf *sb, const TabPlan *tp, size_t k) {
+    uint32_t n = 0;
+    for (size_t i = 0; i < k; i++) n += tp[i].t->view_sql != NULL;
+    enc_u32(sb, n);
+    for (size_t i = 0; i < k; i++) {
+        if (!tp[i].t->view_sql) continue;
+        enc_str(sb, tp[i].t->name);
+        enc_str(sb, tp[i].t->view_sql);
+    }
+}
+
 /* After the vector indexes: (name, CREATE VIRTUAL TABLE text) per fts5 table. */
 static void enc_fts(StrBuf *sb, const TabPlan *tp, size_t k) {
     uint32_t n = 0;
@@ -729,6 +756,7 @@ bool store_commit(Db *db, DbError *err) {
         vindex_encode(db, &sb);
         enc_fts(&sb, tp, k);
         enc_order(db, &sb, tp, k);
+        enc_views(&sb, tp, k);
         BtChange ch = {CATALOG_ROWID, false, (const uint8_t *)sb.buf, (uint32_t)sb.len};
         ok = ok && bt_apply(p, 0, &ch, 1, &cat);
         /* then the branch list naming the new catalog: the meta's root */

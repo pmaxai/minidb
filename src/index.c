@@ -91,6 +91,11 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         table_list_hint(db, err, d->table);
         return false;
     }
+    if (t->view_sql) {
+        db_error(err, "syntax_error", d->table_off, "views may not be indexed");
+        db_error_hint(err, "index the tables the view %s reads", t->name);
+        return false;
+    }
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     Table *t0 = t;
     uint64_t v0 = t->version;

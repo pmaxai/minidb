@@ -90,6 +90,14 @@ static bool streams_alone(const Select *s, const FromItem *it) {
     return true;
 }
 
+bool view_run(Db *db, Select *s, Table **out, DbError *err) {
+    TableSink ts = {db, NULL, NULL};
+    RowSink sink = {table_sink_begin, table_sink_row, &ts, err, NULL};
+    if (!run_select(db, s, &sink, err, NULL)) return false; /* (a view sees no enclosing query) */
+    *out = ts.t;
+    return ts.t != NULL;
+}
+
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         TableSink ts = {db, NULL, NULL};
@@ -110,6 +118,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         }
     }
     Table *t = catalog_find(&db->catalog, it->name);
+    if (t && t->view_sql) return view_open(db, t, it->off, ctx);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
         vec_push(&db->temps, t);

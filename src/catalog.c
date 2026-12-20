@@ -14,6 +14,7 @@ void table_key_free(TableKey *k) {
 
 void table_free(Table *t) {
     cte_gen_free(t->gen);
+    free(t->view_sql);
     for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
     vec_free(&t->rows);
     for (int i = 0; i < t->ncolidx; i++) {
@@ -126,6 +127,7 @@ Table *table_clone(const Table *t) {
     c->checks = t->nchecks ? xmalloc(sizeof(char *) * (size_t)t->nchecks) : NULL;
     for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
     c->fts = fts_table_clone(t->fts);
+    c->view_sql = dup_or_null(t->view_sql);
     return c;
 }
 

@@ -159,8 +159,14 @@ Table *schema_table(Db *db) {
             if (at[i] < nl[i] && lists[i][at[i]].seq < bs) bs = lists[i][at[i]].seq, best = i;
         }
         if (next_table < k && ts[next_table]->seq < bs) {
-            schema_table_sql(&sql, ts[next_table]);
-            add_row(out, "table", ts[next_table]->name, ts[next_table]->name, &sql);
+            const Table *nt = ts[next_table];
+            if (nt->view_sql) {
+                sb_clear(&sql);
+                sb_puts(&sql, nt->view_sql);
+            } else {
+                schema_table_sql(&sql, nt);
+            }
+            add_row(out, nt->view_sql ? "view" : "table", nt->name, nt->name, &sql);
             next_table++;
             continue;
         }
@@ -272,9 +278,24 @@ void db_describe(Db *db, FILE *f) {
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
     qsort(ts, k, sizeof *ts, by_seq);
+    size_t shown = 0;
     for (size_t i = 0; i < k; i++) {
-        if (i) sb_puts(&sb, ", ");
+        if (ts[i]->view_sql) continue;
+        if (shown++) sb_puts(&sb, ", ");
         describe_table(&sb, db, ts[i]);
+    }
+    /* views: name, columns as named, and the CREATE VIEW text */
+    sb_puts(&sb, "], \"views\": [");
+    shown = 0;
+    for (size_t i = 0; i < k; i++) {
+        const Table *v = ts[i];
+        if (!v->view_sql) continue;
+        if (shown++) sb_puts(&sb, ", ");
+        sb_puts(&sb, "{\"name\": ");
+        json_str(&sb, v->name);
+        sb_puts(&sb, ", \"sql\": ");
+        json_str(&sb, v->view_sql);
+        sb_puts(&sb, "}");
     }
     free(ts);
     sb_puts(&sb, "]}\n");

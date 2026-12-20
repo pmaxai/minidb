@@ -103,6 +103,8 @@ typedef struct Table {
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
+    char *view_sql;     /* a view (view.c): its CREATE VIEW text (owned); no rows; columns
+                           = the names given in CREATE VIEW v(a, b), else none */
     /* a WITH RECURSIVE result whose rows come as a scan asks for them
      * (cte.c cte_gen_more); owned, freed with the table */
     struct CteGen *gen;

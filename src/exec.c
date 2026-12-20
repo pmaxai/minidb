@@ -322,6 +322,12 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
 }
 
 static bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
+    const Table *dv = catalog_find(&db->catalog, d->name);
+    if (dv && dv->view_sql) {
+        db_error(err, "syntax_error", d->name_off, "use DROP VIEW to delete view %s", d->name);
+        db_error_hint(err, "%s is a view, not a table", d->name);
+        return false;
+    }
     if (!catalog_find(&db->catalog, d->name)) {
         if (d->if_exists) {
             out_changes(out, 0);
@@ -665,6 +671,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         table_list_hint(db, err, ins->table);
         return false;
     }
+    if (t->view_sql) return view_write_error(t, ins->table_off, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
     int ntarget = 0;
@@ -717,6 +724,7 @@ static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl
         table_list_hint(db, err, name);
         return false;
     }
+    if (t->view_sql) return view_write_error(t, off, err);
     t = table_for_write(db, t);
     memset(src, 0, sizeof *src);
     src->t = t;
@@ -1142,6 +1150,8 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         case ST_USE_BRANCH:
         case ST_DROP_BRANCH: ok = exec_branch(db, st, out, &err); break;
         case ST_PRAGMA: ok = exec_pragma(db, st->pragma, out, &err); break;
+        case ST_CREATE_VIEW: ok = exec_create_view(db, st, text, len, out, &err); break;
+        case ST_DROP_VIEW: ok = exec_drop_view(db, st, out, &err); break;
         case ST_SAVEPOINT:
         case ST_RELEASE:
         case ST_ROLLBACK_TO: ok = exec_savepoint(db, st, out, &err); break;

@@ -123,6 +123,11 @@ bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
         table_list_hint(db, err, al->table);
         return false;
     }
+    if (t->view_sql) {
+        db_error(err, "syntax_error", al->table_off, "cannot alter %s: it is a view", al->table);
+        db_error_hint(err, "DROP VIEW %s and CREATE VIEW it again", al->table);
+        return false;
+    }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);

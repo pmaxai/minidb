@@ -472,6 +472,16 @@ bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Row *old, con
 void txn_stmt_begin(Db *db);
 void txn_stmt_end(Db *db, bool ok);
 
+/* ---- view.c ---- */
+bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *out, DbError *err);
+bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err);
+/* The rows of a view for a FROM item (a statement temp table), or NULL. */
+Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx);
+/* scan.c: runs a view's query into a statement temp table. */
+bool view_run(Db *db, Select *s, Table **out, DbError *err);
+/* "cannot modify v because it is a view" */
+bool view_write_error(const Table *t, uint32_t off, DbError *err);
+
 /* ---- pragma.c ---- */
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
 

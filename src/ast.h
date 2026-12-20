@@ -428,7 +428,21 @@ typedef enum {
     ST_SAVEPOINT,          /* SAVEPOINT name */
     ST_RELEASE,            /* RELEASE [SAVEPOINT] name */
     ST_ROLLBACK_TO,        /* ROLLBACK [TRANSACTION] TO [SAVEPOINT] name */
+    ST_CREATE_VIEW,
+    ST_DROP_VIEW,
 } StmtKind;
+
+/* CREATE VIEW [IF NOT EXISTS] name [(cols)] AS select; DROP VIEW [IF EXISTS] name */
+typedef struct ViewDef {
+    const char *name;
+    uint32_t name_off;
+    bool if_not_exists, if_exists;
+    const char **cols;
+    uint32_t *col_offs;
+    int ncols;
+    struct Select *select;
+    uint32_t sql_off;      /* where the CREATE text starts */
+} ViewDef;
 
 /* Values for the parameters of a statement (?, ?NNN, :name, @name,
  * $name): positional values (`?` and `?NNN` take vals[index − 1]; a
@@ -479,6 +493,7 @@ typedef struct Stmt {
     BranchStmt *branch;
     PragmaStmt *pragma;
     int nparams;           /* parameters in the text (the largest index) */
+    ViewDef *view;         /* ST_CREATE_VIEW, ST_DROP_VIEW */
     ResultCol *ret;        /* RETURNING columns of INSERT/UPDATE/DELETE */
     int nret;
     const char *sp_name;   /* ST_SAVEPOINT, ST_RELEASE, ST_ROLLBACK_TO */

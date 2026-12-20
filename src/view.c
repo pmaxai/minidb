@@ -1,0 +1,119 @@
+/* Views (SPEC stage 13): CREATE VIEW / DROP VIEW and reading a view in
+ * FROM. A view is a Table in the catalog with view_sql set (its CREATE
+ * VIEW text) and no rows, so branches, transactions and the file carry
+ * it like a table (store.c writes the text, see dec_views); in FROM its
+ * query runs into a temporary table (columns renamed to the names given
+ * in CREATE VIEW v(a, b)). */
+#include "exec_int.h"
+#include "parser.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define VIEW_DEPTH_MAX 64
+
+static int view_depth; /* views opened inside views (a circular definition stops here) */
+
+bool view_write_error(const Table *t, uint32_t off, DbError *err) {
+    db_error(err, "syntax_error", off, "cannot modify %s because it is a view", t->name);
+    db_error_hint(err, "a view is a stored query: change the tables it reads instead");
+    return false;
+}
+
+bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *out, DbError *err) {
+    ViewDef *v = st->view;
+    Table *old = catalog_find(&db->catalog, v->name);
+    if (old) {
+        if (v->if_not_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        db_error(err, "table_exists", v->name_off, "%s %s already exists", old->view_sql ? "view" : "table", v->name);
+        db_error_hint(err, "choose another name, or DROP %s %s first", old->view_sql ? "VIEW" : "TABLE", v->name);
+        return false;
+    }
+    if (index_name_used(db, v->name)) {
+        db_error(err, "index_exists", v->name_off, "there is already an index named %s", v->name);
+        return false;
+    }
+    /* the query must bind now (as SQLite checks a view when it is made) */
+    Output scratch;
+    out_init(&scratch, NULL, true);
+    db->dry++;
+    bool ok = exec_select(db, v->select, &scratch, err);
+    db->dry--;
+    out_free(&scratch);
+    if (!ok) return false;
+    size_t s = v->sql_off, e = len;
+    while (e > s && (text[e - 1] == ';' || text[e - 1] == ' ' || text[e - 1] == '\n' || text[e - 1] == '\t' ||
+                     text[e - 1] == '\r')) {
+        e--;
+    }
+    Table *t = catalog_create(&db->catalog, v->name);
+    txn_mark_new(db, t);
+    t->dirty = true;
+    t->view_sql = xstrndup(text + s, e - s);
+    for (int i = 0; i < v->ncols; i++) table_add_column(t, v->cols[i], "");
+    out_changes(out, 0);
+    return true;
+}
+
+bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err) {
+    ViewDef *v = st->view;
+    Table *t = catalog_find(&db->catalog, v->name);
+    if (!t || !t->view_sql) {
+        if (!t && v->if_exists) {
+            out_changes(out, 0);
+            return true;
+        }
+        if (t) {
+            db_error(err, "syntax_error", v->name_off, "use DROP TABLE to delete table %s", v->name);
+            db_error_hint(err, "%s is a table, not a view", v->name);
+            return false;
+        }
+        db_error(err, "no_such_table", v->name_off, "no such view: %s", v->name);
+        table_list_hint(db, err, v->name);
+        return false;
+    }
+    txn_drop_table(db, t);
+    out_changes(out, 0);
+    return true;
+}
+
+typedef struct ViewSink {
+    Db *db;
+    Table *t;
+} ViewSink;
+
+Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx) {
+    DbError *err = ctx->err;
+    if (view_depth >= VIEW_DEPTH_MAX) {
+        db_error(err, "too_complex", off, "view %s is circularly defined or nested too deeply", view->name);
+        db_error_hint(err, "views may read other views at most %d levels deep", VIEW_DEPTH_MAX);
+        return NULL;
+    }
+    DbError perr = {0};
+    Stmt *st = parse_statement(&db->stmt_arena, view->view_sql, strlen(view->view_sql), &perr);
+    if (!st || st->kind != ST_CREATE_VIEW) {
+        db_error(err, "internal_error", off, "the definition of view %s cannot be read", view->name);
+        return NULL;
+    }
+    Table *t = NULL;
+    view_depth++;
+    bool ok = view_run(db, st->view->select, &t, err);
+    view_depth--;
+    if (!ok) return NULL;
+    if (view->ncols) {
+        if (t->ncols != view->ncols) {
+            db_error(err, "syntax_error", off, "expected %d columns for '%s' but got %d", view->ncols, view->name,
+                     t->ncols);
+            db_error_hint(err, "the view's column list and its query must have the same number of columns");
+            return NULL; /* (t is a statement temp table) */
+        }
+        for (int i = 0; i < t->ncols; i++) {
+            free(t->cols[i].name);
+            t->cols[i].name = xstrndup(view->cols[i].name, strlen(view->cols[i].name));
+        }
+    }
+    return t;
+}
