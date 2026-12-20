@@ -2,6 +2,7 @@
  * and the INTEGER PRIMARY KEY rowid alias. INSERT and UPDATE build all
  * new rows first and check them here before anything is stored, so a
  * failing statement changes nothing. */
+#include "colindex.h"
 #include "embed.h"
 #include "exec_int.h"
 #include "parser.h"
@@ -329,7 +330,9 @@ static bool key_error(Cons *cs, const TableKey *k, const Value *vals, uint32_t o
 
 /* Sets rowids[i] for INSERT (assign_rowids) or takes the rowid alias
  * column for UPDATE; returns false on a non-integer alias value. */
-static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool assign,
+/* The rowid of a row being written: the INTEGER PRIMARY KEY or the given
+ * rowid, else (assign) auto_id. *next: the largest rowid seen so far. */
+static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool assign, int64_t auto_id,
                      uint32_t off, DbError *err) {
     const Table *t = cs->t;
     if (t->ipk >= 0) {
@@ -370,10 +373,32 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
         if (*rowid > *next) *next = *rowid;
         return true;
     }
-    if (*next == INT64_MAX) return db_error(err, "internal_error", off, "database or disk is full: no free rowid");
-    *rowid = ++*next;
+    if (auto_id == INT64_MIN) return db_error(err, "internal_error", off, "database or disk is full: no free rowid");
+    *rowid = auto_id;
+    if (*rowid > *next) *next = *rowid;
     if (t->ipk >= 0) vals[t->ipk] = v_int(*rowid);
     return true;
+}
+
+/* The largest rowid among the table's rows an earlier row's REPLACE did
+ * not delete (gone); false if there is none. */
+static bool live_max(Table *t, const bool *gone, int64_t *max) {
+    if (colidx_rowid_ordered(t)) {
+        for (size_t r = t->rows.len; r-- > 0;) {
+            if (!gone || !gone[r]) {
+                *max = t->rows.items[r]->rowid;
+                return true;
+            }
+        }
+        return false;
+    }
+    bool any = false;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (gone && gone[r]) continue;
+        if (!any || t->rows.items[r]->rowid > *max) *max = t->rows.items[r]->rowid;
+        any = true;
+    }
+    return any;
 }
 
 static bool rowid_error(Cons *cs, const Value *vals, uint32_t off, DbError *err) {
@@ -572,8 +597,13 @@ static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint3
 static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
                        bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
-    int64_t next = t->last_rowid; /* largest rowid in use so far */
+    int64_t next = t->last_rowid; /* largest rowid in use so far (for the no-scan shortcut) */
     const size_t *src = cs->src_rows;
+    /* SQLite's next rowid: the largest of the rows in the table at that
+     * moment, + 1 (1 if there are none): the old rows an earlier row's
+     * REPLACE deleted no longer count, the rows taken so far do */
+    int64_t emax = 0, nmax = 0;
+    bool eany = false, nany = false, edirty = true, ndirty = false;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
         if (src) {
@@ -584,7 +614,22 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             gone[src[i]] = true; /* its old version is being replaced */
         }
         if (assign || rowid_set) {
-            if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, off, err)) return false;
+            int64_t auto_id = 0;
+            if (assign) {
+                if (edirty) eany = live_max(t, gone, &emax), edirty = false;
+                if (ndirty) { /* a taken row was replaced by a later one */
+                    nany = false;
+                    for (size_t k = 0; k < i; k++) {
+                        if (skip && skip[k]) continue;
+                        if (!nany || rowids[k] > nmax) nmax = rowids[k];
+                        nany = true;
+                    }
+                    ndirty = false;
+                }
+                int64_t m = eany && nany ? (emax > nmax ? emax : nmax) : eany ? emax : nany ? nmax : 0;
+                auto_id = m == INT64_MAX ? INT64_MIN : m + 1;
+            }
+            if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;
         }
         int ok = row_checks(cs, vals[i], rowids[i], oc, off, err);
         if (ok == 0) return false;
@@ -597,6 +642,8 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         /* a rowid above every rowid so far is unique without a scan */
         bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before;
         if (!check_rowid && t->keys.len == 0) {
+            if (!nany || rowids[i] > nmax) nmax = rowids[i];
+            nany = true;
             cs->done_rows++;
             continue;
         }
@@ -612,10 +659,12 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             if (oc != OC_REPLACE) {
                 return key ? key_error(cs, key, vals[i], off, err) : rowid_error(cs, vals[i], off, err);
             }
-            if (r >= 0) gone[r] = true; /* REPLACE deletes the older row */
-            else skip[j] = true;
+            if (r >= 0) gone[r] = true, edirty = true; /* REPLACE deletes the older row */
+            else skip[j] = true, ndirty = true;
         }
         if (!skip || !skip[i]) {
+            if (!nany || rowids[i] > nmax) nmax = rowids[i];
+            nany = true;
             cs->done_rows++;
             if (cs->kh) kh_add(cs->kh, t, vals[i], rowids[i], cs->kh->nrows + i);
         }

@@ -227,10 +227,21 @@ void table_sort_rows(Table *t) {
 }
 
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
+    bool first = t->rows.len == 0;
     if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
     vec_push(&t->rows, row_new(t, vals, rowid));
     table_touch(t);
-    if (rowid > t->last_rowid) t->last_rowid = rowid;
+    /* the largest rowid in use, also when negative (SQLite: next = largest
+     * + 1, 1 in an empty table) */
+    if (first || rowid > t->last_rowid) t->last_rowid = rowid;
+}
+
+void table_reset_last_rowid(Table *t) {
+    int64_t m = 0;
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (r == 0 || t->rows.items[r]->rowid > m) m = t->rows.items[r]->rowid;
+    }
+    t->last_rowid = m;
 }
 
 static bool contains_ci(const char *s, const char *sub) {

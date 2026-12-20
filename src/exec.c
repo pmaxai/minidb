@@ -489,19 +489,17 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (b->ins->conflict == OC_REPLACE) {
         /* rows replaced by OR REPLACE go first */
         size_t o = 0;
-        int64_t max_rowid = 0;
         for (size_t r = 0; r < t->rows.len; r++) {
             Row *row = t->rows.items[r];
             if (gone[r]) {
                 row_unref(row);
                 continue;
             }
-            if (row->rowid > max_rowid) max_rowid = row->rowid;
             t->rows.items[o++] = row;
         }
         t->rows.len = o;
         table_touch(t);
-        t->last_rowid = max_rowid;
+        table_reset_last_rowid(t);
     }
     /* changes = rows inserted, also new rows a later one replaced */
     long long changes = b->ins->conflict == OC_REPLACE ? (long long)n : 0;
@@ -625,19 +623,17 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
-    int64_t max_rowid = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (del[r]) {
             row_unref(row);
             continue;
         }
-        if (row->rowid > max_rowid) max_rowid = row->rowid;
         t->rows.items[o++] = row;
     }
     t->rows.len = o;
     table_touch(t);
-    t->last_rowid = max_rowid; /* SQLite: next rowid = largest + 1 */
+    table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
     out_changes(out, (long long)n);
     return true;
 }
@@ -778,13 +774,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     table_touch(t);
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
-    if (rowid_set || deleted) {
-        int64_t max_rowid = 0;
-        for (size_t r = 0; r < t->rows.len; r++) {
-            if (t->rows.items[r]->rowid > max_rowid) max_rowid = t->rows.items[r]->rowid;
-        }
-        t->last_rowid = max_rowid;
-    }
+    if (rowid_set || deleted) table_reset_last_rowid(t);
     out_changes(out, (long long)n);
     return true;
 }

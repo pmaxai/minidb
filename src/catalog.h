@@ -85,7 +85,7 @@ typedef struct Table {
     int ncolidx;
     bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
     uint64_t ord_version;
-    int64_t last_rowid; /* largest rowid in use (next = +1) */
+    int64_t last_rowid; /* largest rowid in use, 0 when empty (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
@@ -156,6 +156,8 @@ Table *table_clone(const Table *t);
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid);
+/* last_rowid recomputed from the rows (after deletes or rowid changes). */
+void table_reset_last_rowid(Table *t);
 
 Affinity affinity_of_type(const char *decl_type);
 /* Converts v as storing it in a column of affinity aff would. */
