@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-21 20:10 UTC
+Updated: 2026-12-21 19:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,7 +17,7 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
-- 2026-12-21 20:10 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
+- 2026-12-21 19:20 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
   amx_attention.c; bert_pool.c split off): 8-bit weights and inputs, large
   inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
   8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
