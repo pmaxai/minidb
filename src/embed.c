@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "bert.h"
+#include "bert_pool.h"
 #include "threads.h"
 #include "hashmap.h"
 #include "json.h"
@@ -586,7 +587,7 @@ void embed_shutdown(void) {
     loaded = NULL;
     free(fingerprints);
     fingerprints = NULL;
-    bert_shutdown();
+    pool_stop();
     models_free(known);
     known = NULL;
 }

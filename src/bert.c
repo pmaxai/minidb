@@ -1,211 +1,19 @@
 /* BERT encoder forward pass: see bert.h. One text or a batch of texts
  * per pass (their rows stacked), products on AMX tiles in 8 bits
- * (bert_amx8) or bf16 (bert_amx), or in f32 with an AVX2+FMA dot product
- * when the processor has it. */
-#include "bert.h"
-#include "threads.h"
+ * (bert_amx8, bert8.c) or bf16 (bert_amx), or in f32 with an AVX2+FMA dot
+ * product when the processor has it. */
+#include "bert_int.h"
 
 #include <limits.h>
 #include <math.h>
-#include <pthread.h>
-#include <time.h>
 #include <stdatomic.h>
-#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include "amx.h"
-#include "amx8.h"
 #include "bert_ops.h"
+#include "bert_pool.h"
 #include "methods.h"
-#include "safetensors.h"
-#include "util.h"
-
-#if defined(__x86_64__) || defined(__i386__)
-#include <immintrin.h>
-#define HAVE_X86 1
-#endif
-
-typedef struct BertLayer {
-    const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
-    AmxMat *qa, *ka, *va, *oa, *ia, *o2a;  /* method bert_amx: the weights as bf16 tiles (owned) */
-    Amx8Mat *q8, *k8, *v8, *o8, *i8, *o28; /* method bert_amx8: as 8-bit tiles (owned) */
-} BertLayer;
-
-struct Bert {
-    int layers, heads, hidden, inter, maxpos, ntypes, vocab;
-    float eps;
-    BertPooling pooling;
-    const float *wemb, *pemb, *temb, *elnw, *elnb;
-    BertLayer *L;
-    VEC(float *) owned;
-    SafeTensors st;      /* kept mapped: F32 tensors are used in place */
-    bool mapped;
-    VEC(const float **) slots; /* fields pointing into the mapping */
-    VEC(size_t) counts;        /* their sizes in floats */
-};
-
-/* Helper threads (one per further core, at most 7; the machine may have
- * only 2 cores), started on first use and stopped by bert_shutdown. A job
- * runs on every helper and on the caller at once; the work inside it is
- * shared through an atomic counter: chunks of the outputs of a big
- * product (linear), or whole texts of bert_embed_many. Code running on a
- * helper, or on the caller during bert_embed_many, never splits products
- * again (tl_nosplit). */
-typedef struct PoolJob {
-    void (*fn)(void *);
-    void *arg;
-} PoolJob;
-
-static struct {
-    pthread_t *th;         /* threads_max() - 1 helpers at most (MINIDB_THREADS) */
-    int n;                 /* helpers running */
-    pthread_mutex_t mu;
-    pthread_cond_t cv, done;
-    unsigned gen;          /* job number: helpers run each new one once */
-    int inside;            /* helpers running the posted job now */
-    bool quit, started, failed;
-    PoolJob job;           /* fn NULL once closed by pool_wait */
-} pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER};
-
-static _Thread_local bool tl_nosplit;
-
-/* Waiting spins this long before sleeping on the condition variable: the
- * products of one forward pass come every few to some tens of
- * microseconds, and waking a sleeping thread costs about as much, so a
- * split product would gain nothing (2026-12-19). pool.gen, pool.inside
- * and pool.quit are written under pool.mu and read with atomic loads.
- * Every job hands out its parts from a shared counter, so the caller can
- * do them all: pool_wait closes the job and waits only for helpers that
- * entered it. (Waiting for every helper cost 8x per embed() when another
- * process held one of the 2 cores: the descheduled helper had to wake up
- * just to see there was nothing left.) */
-enum { SPIN_NS = 100000 };
-
-static long long now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
-}
-
-static inline void cpu_relax(void) {
-#if defined(__x86_64__) || defined(__i386__)
-    __builtin_ia32_pause();
-#endif
-}
-
-/* Spins until done() or SPIN_NS pass; true if done. */
-static bool spin_until(bool (*done)(unsigned), unsigned arg) {
-    long long end = 0;
-    for (unsigned i = 0;; i++) {
-        if (done(arg)) return true;
-        if ((i & 255) == 0) {
-            long long t = now_ns();
-            if (!end) end = t + SPIN_NS;
-            else if (t > end) return false;
-        }
-        cpu_relax();
-    }
-}
-
-static bool new_job(unsigned seen) {
-    return __atomic_load_n(&pool.gen, __ATOMIC_ACQUIRE) != seen || __atomic_load_n(&pool.quit, __ATOMIC_ACQUIRE);
-}
-
-static bool none_inside(unsigned unused) {
-    (void)unused;
-    return __atomic_load_n(&pool.inside, __ATOMIC_ACQUIRE) == 0;
-}
-
-static void *pool_main(void *arg) {
-    /* the job number when the helper was created: a job posted before it
-     * got here is still new to it */
-    unsigned seen = (unsigned)(uintptr_t)arg;
-    tl_nosplit = true;
-    for (;;) {
-        spin_until(new_job, seen);
-        pthread_mutex_lock(&pool.mu);
-        while (!new_job(seen)) pthread_cond_wait(&pool.cv, &pool.mu);
-        if (pool.quit) {
-            pthread_mutex_unlock(&pool.mu);
-            break;
-        }
-        seen = pool.gen;
-        PoolJob j = pool.job;
-        if (!j.fn) { /* closed before this helper got here */
-            pthread_mutex_unlock(&pool.mu);
-            continue;
-        }
-        __atomic_add_fetch(&pool.inside, 1, __ATOMIC_ACQ_REL);
-        pthread_mutex_unlock(&pool.mu);
-        j.fn(j.arg);
-        pthread_mutex_lock(&pool.mu);
-        if (__atomic_sub_fetch(&pool.inside, 1, __ATOMIC_ACQ_REL) == 0) pthread_cond_signal(&pool.done);
-        pthread_mutex_unlock(&pool.mu);
-    }
-    return NULL;
-}
-
-static bool pool_ready(void) {
-    if (pool.started) return true;
-    if (pool.failed) return false;
-    pool.failed = true;
-    int cores = threads_max();
-    const char *nt = getenv("MINIDB_EMBED_THREADS"); /* threads in all, for tests */
-    if (nt && atoi(nt) > 0) cores = atoi(nt);
-    if (getenv("MINIDB_THREADS") && cores > threads_max()) cores = threads_max(); /* (the whole program's limit) */
-    if (cores < 2) return false;
-    const char *env = getenv("MINIDB_EMBED");
-    if (env && strcmp(env, "bert_f32_1thread") == 0) return false;
-    int want = cores - 1;
-    if (!pool.th) pool.th = xmalloc(sizeof *pool.th * (size_t)want);
-    for (int i = 0; i < want; i++) {
-        if (pthread_create(&pool.th[pool.n], NULL, pool_main, (void *)(uintptr_t)pool.gen) != 0) break;
-        pool.n++;
-    }
-    if (pool.n == 0) return false;
-    pool.started = true;
-    pool.failed = false;
-    return true;
-}
-
-/* Helpers that get to it run fn(arg); the caller runs fn(arg) too (it
- * takes whatever parts are left), then pool_wait. */
-static void pool_post(void (*fn)(void *), void *arg) {
-    pthread_mutex_lock(&pool.mu);
-    pool.job = (PoolJob){fn, arg};
-    __atomic_store_n(&pool.gen, pool.gen + 1, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(&pool.cv);
-    pthread_mutex_unlock(&pool.mu);
-}
-
-/* Closes the posted job (no helper enters it any more) and waits for
- * the helpers inside it: after this the job may go out of scope. */
-static void pool_wait(void) {
-    pthread_mutex_lock(&pool.mu);
-    pool.job.fn = NULL;
-    pthread_mutex_unlock(&pool.mu);
-    if (spin_until(none_inside, 0)) return;
-    pthread_mutex_lock(&pool.mu);
-    while (!none_inside(0)) pthread_cond_wait(&pool.done, &pool.mu);
-    pthread_mutex_unlock(&pool.mu);
-}
-
-void bert_shutdown(void) {
-    if (!pool.started) return;
-    pthread_mutex_lock(&pool.mu);
-    __atomic_store_n(&pool.quit, true, __ATOMIC_RELEASE);
-    pthread_cond_broadcast(&pool.cv);
-    pthread_mutex_unlock(&pool.mu);
-    for (int i = 0; i < pool.n; i++) pthread_join(pool.th[i], NULL);
-    free(pool.th);
-    pool.th = NULL;
-    pool.n = 0;
-    pool.started = false;
-    __atomic_store_n(&pool.quit, false, __ATOMIC_RELEASE);
-}
 
 /* The outputs of a product in parts (even boundaries: the kernel takes
  * output pairs), taken by the caller and the helpers in turn. */
@@ -228,15 +36,13 @@ static void lin_run(void *arg) {
 }
 
 static void linear(const float *X, int T, int in, const float *W, const float *b, int out, float *Y) {
-    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 200000 || out < 16 || !pool_ready()) {
+    if (pool_nosplit || (size_t)T * (size_t)in * (size_t)out < 200000 || out < 16 || !pool_ready()) {
         bert_linear_range(X, T, in, W, b, out, 0, out, Y);
         return;
     }
-    LinJob job = {X, W, b, Y, T, in, out, pool.n + 1, 0};
+    LinJob job = {X, W, b, Y, T, in, out, pool_threads(), 0};
     atomic_init(&job.next, 0);
-    pool_post(lin_run, &job);
-    lin_run(&job);
-    pool_wait();
+    pool_run(lin_run, &job);
 }
 
 /* method bert_amx: the same product on AMX tiles, the outputs split in
@@ -269,81 +75,15 @@ static void amx_run(void *arg) {
 static void tiles_run(const AmxMat *A, const uint16_t *Xb, int T, int in, const float *b, int out, float *Y,
                       const AmxMat *gnext, uint16_t *Yb) {
     AmxJob job = {A, Xb, b, Y, T, out, 1, 0, gnext, Yb};
-    if (!(tl_nosplit || (size_t)T * (size_t)in * (size_t)out < 500000 || out < 64 || !pool_ready())) {
-        job.parts = pool.n + 1;
+    if (!(pool_nosplit || (size_t)T * (size_t)in * (size_t)out < 500000 || out < 64 || !pool_ready())) {
+        job.parts = pool_threads();
     }
     atomic_init(&job.next, 0);
     if (job.parts == 1) {
         amx_run(&job);
         return;
     }
-    pool_post(amx_run, &job);
-    amx_run(&job);
-    pool_wait();
-}
-
-/* Method bert_amx8: up to 3 products of the same input, each with its
- * outputs in parts as above. */
-typedef struct Prod8 {
-    const Amx8Mat *A;
-    const float *b;
-    float *Y;
-} Prod8;
-
-typedef struct Amx8Job {
-    const Prod8 *p;
-    const Act8 *X;
-    int np, out, parts;
-    bool gelu;
-    atomic_int next;
-} Amx8Job;
-
-static void amx8_run(void *arg) {
-    Amx8Job *j = arg;
-    for (;;) {
-        int k = atomic_fetch_add(&j->next, 1);
-        if (k >= j->np * j->parts) break;
-        const Prod8 *p = &j->p[k / j->parts];
-        k %= j->parts;
-        int o0 = (int)(((long long)j->out * k / j->parts) & ~31LL);
-        int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~31LL);
-        amx8_linear(p->A, j->X, p->b, o0, o1, j->gelu, p->Y);
-    }
-}
-
-/* The products p[0 … np) of the T × in floats X, cut off at limit × the
- * mean size of a row (amx8.h). */
-static void linear8(const Prod8 *p, int np, const float *X, int T, int in, float limit, int out, bool gelu) {
-    Act8 *a = amx8_act(X, T, in, limit);
-    Amx8Job job = {p, a, np, out, 1, gelu, 0};
-    atomic_init(&job.next, 0);
-    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out * (size_t)np < 500000 || out < 64 || !pool_ready()) {
-        amx8_run(&job);
-    } else {
-        job.parts = np == 1 ? pool.n + 1 : (pool.n + np) / np; /* np products give parts by themselves */
-        pool_post(amx8_run, &job);
-        amx8_run(&job);
-        pool_wait();
-    }
-    act8_free(a);
-}
-
-/* Where the inputs of the products are cut off (times the mean size of
- * a row's numbers): inputs of attention and of the first feed-forward
- * product; GELU'd inputs, most of them near 0. Measured on 58 texts of
- * the bundled models: at worst 0.9975 cosine to the f32 vectors, with
- * about one number per row cut off (EXPERIMENTS.md). */
-static const float CUT = 8, CUT_GELU = 15;
-
-/* The feed-forward part, a few rows at a time: the numbers between its
- * two products (4 × as wide) stay in the cache. */
-static void feed_forward8(const BertLayer *L, const float *X, int T, int H, int I, float *inter, float *Y) {
-    enum { ROWS = 64 };
-    for (int t = 0; t < T; t += ROWS) {
-        const int n = T - t < ROWS ? T - t : ROWS;
-        linear8(&(Prod8){L->i8, L->ib, inter}, 1, X + (size_t)t * (size_t)H, n, H, CUT, I, true);
-        linear8(&(Prod8){L->o28, L->o2b, Y + (size_t)t * (size_t)H}, 1, inter, n, I, CUT_GELU, H, false);
-    }
+    pool_run(amx_run, &job);
 }
 
 /* Y = X·Wᵀ + b on tiles when the layer has them (A), else in f32. */
@@ -482,10 +222,8 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
     if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
         PackJob job = {.m = m, .bytes = bytes && amx8_ready()};
         atomic_init(&job.next, 0);
-        if (!tl_nosplit && pool_ready()) {
-            pool_post(pack_run, &job);
-            pack_run(&job);
-            pool_wait();
+        if (!pool_nosplit && pool_ready()) {
+            pool_run(pack_run, &job);
         } else {
             pack_run(&job);
         }
@@ -547,8 +285,8 @@ int bert_max_positions(const Bert *m) { return m->maxpos; }
 static void attention(const Bert *m, const BertLayer *L, const float *Q, const float *K, const float *V, int T,
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
-    if ((L->qa || L->q8) && amx_has_tiles()) {
-        amx_attention(Q, K, V, T, H, m->heads, ctx);
+    if (L->qa && amx_has_tiles()) {
+        amx_attention(Q, K, V, T, H, m->heads, 0, m->heads, ctx);
         return;
     }
     float scale = 1.0f / sqrtf((float)dh);
@@ -590,43 +328,44 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
     }
     size_t th = (size_t)T * (size_t)H;
     /* cache-line aligned: the tile write-back stores whole lines of rows */
-    float *X = xaligned(sizeof(float) * th, 0), *Q = xaligned(sizeof(float) * th, 0);
-    float *K = xaligned(sizeof(float) * th, 0), *V = xaligned(sizeof(float) * th, 0);
-    float *C = xaligned(sizeof(float) * th, 0), *inter = NULL, *scores = xmalloc(sizeof(float) * (size_t)maxT);
+    float *X = xaligned(sizeof(float) * th, 0), *Q = NULL, *K = NULL, *V = NULL, *C = NULL, *inter = NULL, *scores = NULL;
+    Work8 *w8 = NULL;
     for (int b = 0, r = 0; b < nb; b++) {
         for (int t = 0; t < lens[b]; t++, r++) {
             int id = ids[b][t] >= 0 && ids[b][t] < m->vocab ? ids[b][t] : 0;
             float *x = X + (size_t)r * (size_t)H;
-            for (int d = 0; d < H; d++) {
-                x[d] = m->wemb[(size_t)id * (size_t)H + (size_t)d] + m->pemb[(size_t)t * (size_t)H + (size_t)d] +
-                       m->temb[d];
-            }
+            memcpy(x, m->wemb + (size_t)id * (size_t)H, sizeof(float) * (size_t)H);
+            bert_axpy(x, m->pemb + (size_t)t * (size_t)H, 1, H);
+            bert_axpy(x, m->temb, 1, H);
             bert_layernorm(x, H, m->elnw, m->elnb, m->eps);
         }
     }
     for (int l = 0; l < m->layers; l++) {
         const BertLayer *L = &m->L[l];
         if (L->q8) {
-            linear8((Prod8[]){{L->q8, L->qb, Q}, {L->k8, L->kb, K}, {L->v8, L->vb, V}}, 3, X, T, H, CUT, H, false);
-        } else {
-            linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
-            linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
-            linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
+            bert8_layer(m, L, X, lens, nb, T, &w8);
+            continue;
         }
+        if (!Q) {
+            Q = xaligned(sizeof(float) * th, 0);
+            K = xaligned(sizeof(float) * th, 0);
+            V = xaligned(sizeof(float) * th, 0);
+            C = xaligned(sizeof(float) * th, 0);
+            scores = xmalloc(sizeof(float) * (size_t)maxT);
+        }
+        linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
+        linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
+        linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
         for (int b = 0, r = 0; b < nb; r += lens[b++]) {
             size_t off = (size_t)r * (size_t)H;
             attention(m, L, Q + off, K + off, V + off, lens[b], C + off, scores);
         }
         /* Q reused as the attention output */
-        if (L->o8) linear8(&(Prod8){L->o8, L->ob, Q}, 1, C, T, H, CUT, H, false);
-        else linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q);
+        linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q);
         for (int t = 0; t < T; t++) {
             bert_add_layernorm(X + (size_t)t * (size_t)H, Q + (size_t)t * (size_t)H, H, L->ln1w, L->ln1b, m->eps);
         }
-        if (L->i8) {
-            if (!inter) inter = xaligned(sizeof(float) * (size_t)(T < 64 ? T : 64) * (size_t)I, 0);
-            feed_forward8(L, X, T, H, I, inter, Q);
-        } else if (L->ia && L->o2a && !bert_ops_libm_gelu()) { /* tiles: GELU and bf16 in the first product's write-back */
+        if (L->ia && L->o2a && !bert_ops_libm_gelu()) { /* tiles: GELU and bf16 in the first product's write-back */
             uint16_t *Xb = amx_act(L->ia, X, T), *Gb = amx_act_zero(L->o2a, T);
             tiles_run(L->ia, Xb, T, H, L->ib, I, NULL, L->o2a, Gb);
             tiles_run(L->o2a, Gb, T, I, L->o2b, H, Q, NULL, NULL);
@@ -646,14 +385,18 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
         const float *Xs = X + (size_t)r * (size_t)H;
         int n = lens[b];
         float *out = outs + (size_t)b * (size_t)H;
-        for (int d = 0; d < H; d++) {
-            double acc = m->pooling == POOL_MAX ? -INFINITY : 0;
-            for (int t = 0; t < (m->pooling == POOL_CLS ? (n > 0) : n); t++) {
-                double v = Xs[(size_t)t * (size_t)H + (size_t)d];
-                acc = m->pooling == POOL_MAX ? (v > acc ? v : acc) : acc + v;
+        memset(out, 0, sizeof(float) * (size_t)H);
+        if (n == 0) continue;
+        if (m->pooling == POOL_MAX) {
+            memcpy(out, Xs, sizeof(float) * (size_t)H);
+            for (int t = 1; t < n; t++) {
+                const float *x = Xs + (size_t)t * (size_t)H;
+                for (int d = 0; d < H; d++) out[d] = x[d] > out[d] ? x[d] : out[d];
             }
-            out[d] = (float)(n == 0 ? 0 : m->pooling == POOL_MEAN ? acc / n : acc);
+            continue;
         }
+        const int rows = m->pooling == POOL_CLS ? 1 : n;
+        for (int t = 0; t < rows; t++) bert_axpy(out, Xs + (size_t)t * (size_t)H, 1.0f / (float)rows, H);
     }
     free(X);
     free(Q);
@@ -661,6 +404,7 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
     free(V);
     free(C);
     free(inter);
+    work8_free(w8);
     free(scores);
 }
 
@@ -710,14 +454,12 @@ void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n,
     if (n >= 2 && !(m->layers && (m->L[0].qa || m->L[0].q8))) own_weights(m); /* (tiles: the f32 products are not read) */
     ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .threads = 1, .outs = outs};
     atomic_init(&job.next, 0);
-    if (n < 2 || tl_nosplit || !pool_ready()) {
+    if (n < 2 || pool_nosplit || !pool_ready()) {
         many_run(&job);
         return;
     }
-    job.threads = pool.n + 1;
-    pool_post(many_run, &job);
-    tl_nosplit = true;
-    many_run(&job);
-    tl_nosplit = false;
-    pool_wait();
+    job.threads = pool_threads();
+    pool_nosplit = true;
+    pool_run(many_run, &job);
+    pool_nosplit = false;
 }

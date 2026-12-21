@@ -111,6 +111,9 @@ __attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int 
 
 #ifdef HAVE_X86
 static bool use_avx2;
+/* Processors with AVX512-BF16 (2020 and later) only: older ones clock
+ * down for 512-bit products. */
+static bool use_avx512;
 #endif
 static bool libm_gelu; /* MINIDB_EMBED=bert_f32_erff */
 
@@ -155,6 +158,9 @@ void bert_ops_init(void) {
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         dot = dot_avx2;
         use_avx2 = true;
+#ifdef __x86_64__
+        use_avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bf16");
+#endif
     }
 #endif
 #ifdef HAVE_NEON
@@ -289,6 +295,38 @@ __attribute__((target("avx2,fma"))) static void layernorm_avx2(float *x, int n, 
 }
 #endif
 
+#ifdef __x86_64__
+/* x += a (NULL: not), then the layernorm, in floats 16 at a time: two
+ * passes for mean and variance, so nothing cancels. */
+__attribute__((target("avx512f"))) static void layernorm_avx512(float *x, const float *a, int n, const float *w,
+                                                                const float *b, float eps) {
+    const int last = (n - 1) / 16 * 16;
+    const __mmask16 rest = (__mmask16)(0xffffu >> (16 - (n - last)));
+    __m512 s = _mm512_setzero_ps(), q = s;
+    for (int i = 0; i <= last; i += 16) {
+        const __mmask16 mk = i < last ? (__mmask16)0xffff : rest;
+        __m512 v = _mm512_maskz_loadu_ps(mk, x + i);
+        if (a) {
+            v = _mm512_add_ps(v, _mm512_maskz_loadu_ps(mk, a + i));
+            _mm512_mask_storeu_ps(x + i, mk, v);
+        }
+        s = _mm512_add_ps(s, v);
+    }
+    const __m512 mean = _mm512_set1_ps(_mm512_reduce_add_ps(s) / (float)n);
+    for (int i = 0; i <= last; i += 16) {
+        const __mmask16 mk = i < last ? (__mmask16)0xffff : rest;
+        const __m512 d = _mm512_maskz_sub_ps(mk, _mm512_maskz_loadu_ps(mk, x + i), mean);
+        q = _mm512_fmadd_ps(d, d, q);
+    }
+    const __m512 inv = _mm512_set1_ps(1 / sqrtf(_mm512_reduce_add_ps(q) / (float)n + eps));
+    for (int i = 0; i <= last; i += 16) {
+        const __mmask16 mk = i < last ? (__mmask16)0xffff : rest;
+        const __m512 y = _mm512_mul_ps(_mm512_sub_ps(_mm512_maskz_loadu_ps(mk, x + i), mean), inv);
+        _mm512_mask_storeu_ps(x + i, mk, _mm512_fmadd_ps(y, _mm512_maskz_loadu_ps(mk, w + i), _mm512_maskz_loadu_ps(mk, b + i)));
+    }
+}
+#endif
+
 /* x += a, then the layernorm: the residual sum folded into the mean's
  * pass (the same floats as adding first: gcc -O2 left that loop scalar). */
 #ifdef HAVE_X86
@@ -300,6 +338,12 @@ __attribute__((target("avx2,fma"))) static void add_avx2(float *x, const float *
 #endif
 
 void bert_add_layernorm(float *x, const float *a, int n, const float *w, const float *b, float eps) {
+#ifdef __x86_64__
+    if (use_avx512) {
+        layernorm_avx512(x, a, n, w, b, eps);
+        return;
+    }
+#endif
 #ifdef HAVE_X86
     if (use_avx2) {
         add_avx2(x, a, n);
@@ -316,6 +360,12 @@ void bert_add_layernorm(float *x, const float *a, int n, const float *w, const f
 }
 
 void bert_layernorm(float *x, int n, const float *w, const float *b, float eps) {
+#ifdef __x86_64__
+    if (use_avx512) {
+        layernorm_avx512(x, NULL, n, w, b, eps);
+        return;
+    }
+#endif
 #ifdef HAVE_X86
     if (use_avx2) {
         layernorm_avx2(x, n, w, b, eps);

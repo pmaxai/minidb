@@ -48,8 +48,8 @@ void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b,
                      uint16_t *Yb);
 
 /* Multi-head self-attention on tiles: ctx = softmax(Q·Kᵀ/√dh)·V per head
- * (Q, K, V, ctx: T × H floats, heads of H/heads columns), scores and
- * probabilities rounded to bf16 for the products, softmax in f32. */
-void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx);
+ * h0 ≤ h < h1 (Q, K, V, ctx: T × H floats, heads of H/heads columns),
+ * scores' exponentials rounded to bf16 for the products, softmax in f32. */
+void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, int h0, int h1, float *ctx);
 
 #endif
