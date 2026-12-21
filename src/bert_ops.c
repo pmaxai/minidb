@@ -158,9 +158,7 @@ void bert_ops_init(void) {
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) {
         dot = dot_avx2;
         use_avx2 = true;
-#ifdef __x86_64__
         use_avx512 = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bf16");
-#endif
     }
 #endif
 #ifdef HAVE_NEON
@@ -295,7 +293,7 @@ __attribute__((target("avx2,fma"))) static void layernorm_avx2(float *x, int n, 
 }
 #endif
 
-#ifdef __x86_64__
+#ifdef HAVE_X86
 /* x += a, then the layernorm, in floats: two passes for mean and
  * variance, so nothing cancels, each 64 numbers at a time (one sum would
  * wait for its last addition: 2.3 times as long). */
@@ -350,13 +348,11 @@ __attribute__((target("avx2,fma"))) static void add_avx2(float *x, const float *
 #endif
 
 void bert_add_layernorm(float *x, const float *a, int n, const float *w, const float *b, float eps) {
-#ifdef __x86_64__
+#ifdef HAVE_X86
     if (use_avx512) {
         layernorm_avx512(x, a, n, w, b, eps);
         return;
     }
-#endif
-#ifdef HAVE_X86
     if (use_avx2) {
         add_avx2(x, a, n);
         layernorm_avx2(x, n, w, b, eps);

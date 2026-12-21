@@ -11,6 +11,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "util.h"
 
@@ -91,101 +92,134 @@ ATT_FN static inline void transpose_ps(__m512 r[16]) {
     for (int i = 0; i < 16; i++) r[i] = _mm512_castsi512_ps(t[i]);
 }
 
-/* One head's keys as rows of X (T × dh at K, H apart) and its values
- * turned on their side: Vb's rows are the dims, its columns the keys. */
-ATT_FN static void keys_values(const float *K, const float *V, int T, int H, int dh, uint16_t *Kb, size_t ldk, uint16_t *Vb,
-                               size_t ldv) {
-    for (int t = 0; t < T; t++) {
-        const float *k = K + (size_t)t * (size_t)H;
-        for (int c = 0; c < dh; c += 32) _mm512_store_si512((void *)(Kb + (size_t)t * ldk + c), amx_pair32(k + c, dh - c));
+/* Where things lie in the room for keys and values: per head, the keys'
+ * rows (T up to a multiple of 16, dh up to one of 32), then the values on
+ * their side: rows the dims, columns the keys (up to a multiple of 32). */
+typedef struct Room {
+    int dh, dkb, vob, tkb, tob;
+    size_t ldk, ldv, k, head; /* numbers per row, of a head's keys, of a head */
+} Room;
+
+static Room room_of(int T, int H, int heads) {
+    Room r = {.dh = H / heads, .tkb = (T + 31) / 32, .tob = (T + 15) / 16};
+    r.dkb = (r.dh + 31) / 32;
+    r.vob = (r.dh + 15) / 16;
+    r.ldk = (size_t)r.dkb * 32;
+    r.ldv = (size_t)r.tkb * 32;
+    r.k = (size_t)r.tob * 16 * r.ldk;
+    r.head = r.k + (size_t)r.vob * 16 * r.ldv;
+    return r;
+}
+
+size_t amx_keys_room(int T, int H, int heads) { return room_of(T, H, heads).head * (size_t)heads * sizeof(uint16_t); }
+
+/* Rows t0 ≤ t < t1 of one head, whose floats start at k and v. */
+ATT_FN static void keys(uint16_t *Kb, const float *k, const float *v, int T, int H, const Room r, int t0, int t1) {
+    uint16_t *Vb = Kb + r.k;
+    for (int t = t0; t < t1; t++) {
+        for (int c = 0; c < r.dh; c += 32) {
+            _mm512_store_si512((void *)(Kb + (size_t)t * r.ldk + c), amx_pair32(k + (size_t)(t - t0) * (size_t)H + c, r.dh - c));
+        }
     }
-    for (int d = 0; d < dh; d += 16) {
-        const __mmask16 mk = first16(dh - d);
-        for (int t = 0; t < T; t += 32) {
-            __m512 r[2][16];
-            for (int h = 0; h < 2; h++) {
-                for (int i = 0; i < 16; i++) {
-                    const int key = t + 16 * h + i;
-                    r[h][i] = key < T ? _mm512_maskz_loadu_ps(mk, V + (size_t)key * (size_t)H + d) : _mm512_setzero_ps();
-                }
-                if (t + 16 * h < T) transpose_ps(r[h]);
-            }
+    if (t1 == T) memset(Kb + (size_t)T * r.ldk, 0, ((size_t)r.tob * 16 - (size_t)T) * r.ldk * sizeof(uint16_t));
+    for (int d = 0; d < r.dh; d += 16) {
+        const __mmask16 mk = first16(r.dh - d);
+        uint16_t *to = Vb + (size_t)d * r.ldv;
+        for (int t = t0; t < t1; t += 16) {
+            __m512 x[16];
             for (int i = 0; i < 16; i++) {
-                _mm512_store_si512((void *)(Vb + (size_t)(d + i) * ldv + t), (__m512i)_mm512_cvtne2ps_pbh(r[1][i], r[0][i]));
+                x[i] = t + i < t1 ? _mm512_maskz_loadu_ps(mk, v + (size_t)(t + i - t0) * (size_t)H + d) : _mm512_setzero_ps();
+            }
+            transpose_ps(x);
+            for (int i = 0; i < 16; i++) {
+                _mm256_store_si256((__m256i *)(void *)(to + (size_t)i * r.ldv + t), (__m256i)_mm512_cvtneps_pbh(x[i]));
+            }
+        }
+        if (t1 == T && r.tob % 2) {
+            for (int i = 0; i < 16; i++) {
+                _mm256_store_si256((__m256i *)(void *)(to + (size_t)i * r.ldv + r.tob * 16), _mm256_setzero_si256());
             }
         }
     }
 }
 
-ATT_FN static void attention(const float *Q, const float *K, const float *V, int T, int H, int heads, int h0, int h1,
-                             float *ctx) {
-    const int dh = H / heads, dkb = (dh + 31) / 32, vob = (dh + 15) / 16, tkb = (T + 31) / 32, tob = (T + 15) / 16;
-    const size_t ldk = (size_t)dkb * 32, ldv = (size_t)tkb * 32;
-    uint16_t *Kb = xaligned((size_t)tob * 16 * ldk * sizeof(uint16_t), 1); /* (zeros past T) */
-    uint16_t *Vb = xaligned((size_t)vob * 16 * ldv * sizeof(uint16_t), 1);
-    uint16_t *Qt = xaligned(2 * (size_t)dkb * AMX_TILE_BYTES, 0);
-    uint16_t *Pt = xaligned(2 * (size_t)tkb * AMX_TILE_BYTES, 1);
-    float *S = xaligned(2 * (size_t)tob * AMX_TILE_BYTES, 0), *C = xaligned(2 * (size_t)vob * AMX_TILE_BYTES, 0);
-    float *S1 = S + (size_t)tob * 256, *C1 = C + (size_t)vob * 256;
+ATT_FN static void attention(const Attention *a, int h0, int h1, int q0, int q1) {
+    const int T = a->T, H = a->H;
+    const Room r = room_of(T, H, a->heads);
+    const int dh = r.dh, dkb = r.dkb;
+    uint16_t *Qt = xaligned(2 * (size_t)dkb * AMX_TILE_BYTES, 0), *Pt = xaligned(2 * (size_t)r.tkb * AMX_TILE_BYTES, 1);
+    float *S = xaligned(2 * (size_t)r.tob * AMX_TILE_BYTES, 0), *C = xaligned(2 * (size_t)r.vob * AMX_TILE_BYTES, 0);
+    float *S1 = S + (size_t)r.tob * 256, *C1 = C + (size_t)r.vob * 256;
+    uint16_t *own = a->keys ? NULL : xaligned(r.head * sizeof(uint16_t), 0); /* one head's */
     const float scale = 1.0f / sqrtf((float)dh);
-    amx_tiles_on();
+    amx_tiles_on(16, 16);
     for (int h = h0; h < h1; h++) {
         const size_t off = (size_t)h * (size_t)dh;
-        keys_values(K + off, V + off, T, H, dh, Kb, ldk, Vb, ldv);
-        for (int q0 = 0; q0 < T; q0 += 32) {
-            const int nq = q0 + 16 < T ? 2 : 1; /* blocks of 16 queries */
+        const uint16_t *Kb = own ? own : (const uint16_t *)a->keys + r.head * (size_t)h, *Vb = Kb + r.k;
+        if (own) keys(own, a->K + off, a->V + off, T, H, r, 0, T);
+        for (int from = q0; from < q1; from += 32) {
+            const int nq = from + 16 < q1 ? 2 : 1; /* blocks of 16 queries */
             for (int b = 0; b < nq; b++) {
                 for (int c = 0; c < dkb; c++) {
-                    __m512i r[16];
+                    __m512i x[16];
                     for (int i = 0; i < 16; i++) {
-                        const int q = q0 + 16 * b + i;
-                        r[i] = q < T ? amx_pair32(Q + (size_t)q * (size_t)H + off + 32 * c, dh - 32 * c) : _mm512_setzero_si512();
+                        const int q = from + 16 * b + i;
+                        x[i] = q < q1 ? amx_pair32(a->Q + (size_t)(q - q0) * (size_t)H + off + 32 * c, dh - 32 * c) : _mm512_setzero_si512();
                     }
-                    amx_transpose16(r);
+                    amx_transpose16(x);
                     uint16_t *qt = Qt + (size_t)(b * dkb + c) * TILE;
-                    for (int i = 0; i < 16; i++) _mm512_store_si512((void *)(qt + 32 * i), r[i]);
+                    for (int i = 0; i < 16; i++) _mm512_store_si512((void *)(qt + 32 * i), x[i]);
                 }
             }
-            const uint16_t *Q1 = nq > 1 ? Qt + (size_t)dkb * TILE : NULL, *P1 = nq > 1 ? Pt + (size_t)tkb * TILE : NULL;
-            for (int t = 0; t < tob; t += 2) {
-                const uint16_t *k0 = Kb + (size_t)t * 16 * ldk;
-                product(k0, t + 1 < tob ? k0 + 16 * ldk : NULL, ldk, Qt, Q1, dkb, S + (size_t)t * 256, S1 + (size_t)t * 256);
+            const uint16_t *Q1 = nq > 1 ? Qt + (size_t)dkb * TILE : NULL, *P1 = nq > 1 ? Pt + (size_t)r.tkb * TILE : NULL;
+            for (int t = 0; t < r.tob; t += 2) {
+                const uint16_t *k0 = Kb + (size_t)t * 16 * r.ldk;
+                product(k0, t + 1 < r.tob ? k0 + 16 * r.ldk : NULL, r.ldk, Qt, Q1, dkb, S + (size_t)t * 256, S1 + (size_t)t * 256);
             }
             __m512 inv[2];
             inv[0] = softmax16(S, T, scale, Pt);
-            if (nq > 1) inv[1] = softmax16(S1, T, scale, Pt + (size_t)tkb * TILE);
-            for (int d = 0; d < vob; d += 2) {
-                const uint16_t *v0 = Vb + (size_t)d * 16 * ldv;
-                product(v0, d + 1 < vob ? v0 + 16 * ldv : NULL, ldv, Pt, P1, tkb, C + (size_t)d * 256, C1 + (size_t)d * 256);
+            if (nq > 1) inv[1] = softmax16(S1, T, scale, Pt + (size_t)r.tkb * TILE);
+            for (int d = 0; d < r.vob; d += 2) {
+                const uint16_t *v0 = Vb + (size_t)d * 16 * r.ldv;
+                product(v0, d + 1 < r.vob ? v0 + 16 * r.ldv : NULL, r.ldv, Pt, P1, r.tkb, C + (size_t)d * 256, C1 + (size_t)d * 256);
             }
             for (int b = 0; b < nq; b++) {
-                for (int d = 0; d < vob; d++) {
+                for (int d = 0; d < r.vob; d++) {
                     const float *c = (b ? C1 : C) + (size_t)d * 256;
-                    __m512 r[16];
-                    for (int i = 0; i < 16; i++) r[i] = _mm512_mul_ps(_mm512_load_ps(c + 16 * i), inv[b]);
-                    transpose_ps(r);
-                    for (int i = 0; i < 16 && q0 + 16 * b + i < T; i++) {
-                        float *to = ctx + (size_t)(q0 + 16 * b + i) * (size_t)H + off + 16 * d;
-                        _mm512_mask_storeu_ps(to, first16(dh - 16 * d), r[i]);
+                    __m512 x[16];
+                    for (int i = 0; i < 16; i++) x[i] = _mm512_mul_ps(_mm512_load_ps(c + 16 * i), inv[b]);
+                    transpose_ps(x);
+                    for (int i = 0; i < 16 && from + 16 * b + i < q1; i++) {
+                        float *to = a->ctx + (size_t)(from + 16 * b + i - q0) * (size_t)H + off + 16 * d;
+                        _mm512_mask_storeu_ps(to, first16(dh - 16 * d), x[i]);
                     }
                 }
             }
         }
     }
     _tile_release();
-    free(Kb);
-    free(Vb);
+    free(own);
     free(Qt);
     free(Pt);
     free(S);
     free(C);
 }
 
-void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, int h0, int h1, float *ctx) {
-    if (T > 0 && h0 < h1) attention(Q, K, V, T, H, heads, h0, h1, ctx);
+void amx_keys(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1) {
+    const Room r = room_of(T, H, heads);
+    for (int h = 0; h < heads && t0 < t1; h++) {
+        const size_t off = (size_t)h * (size_t)r.dh;
+        keys((uint16_t *)room + r.head * (size_t)h, K + off, V + off, T, H, r, t0, t1);
+    }
+}
+
+void amx_attention(const Attention *a, int h0, int h1, int q0, int q1) {
+    if (h0 < h1 && q0 < q1) attention(a, h0, h1, q0, q1);
 }
 #else
-void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, int h0, int h1, float *ctx) {
-    (void)Q, (void)K, (void)V, (void)T, (void)H, (void)heads, (void)h0, (void)h1, (void)ctx;
+size_t amx_keys_room(int T, int H, int heads) { return (void)T, (void)H, (void)heads, 0; }
+void amx_keys(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1) {
+    (void)room, (void)K, (void)V, (void)T, (void)H, (void)heads, (void)t0, (void)t1;
 }
+void amx_attention(const Attention *a, int h0, int h1, int q0, int q1) { (void)a, (void)h0, (void)h1, (void)q0, (void)q1; }
 #endif

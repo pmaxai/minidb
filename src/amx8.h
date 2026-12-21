@@ -20,14 +20,19 @@
 #define MINIDB_AMX8_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* True on processors with AMX-INT8 whose tiles amx.h may use. */
 bool amx8_ready(void);
 
 typedef struct Amx8Mat Amx8Mat;
-/* W is out × in (a PyTorch Linear weight). */
-Amx8Mat *amx8_pack(const float *W, int out, int in);
+/* W is out × in (a PyTorch Linear weight). Its bytes go to room, which
+ * has amx8_room(out, in) of them, 64-byte aligned, and stays the
+ * caller's: the matrices of a model, one behind the other as they are
+ * used, in large pages. */
+size_t amx8_room(int out, int in);
+Amx8Mat *amx8_pack(const float *W, int out, int in, void *room);
 void amx8_free(Amx8Mat *m);
 
 /* Rows of inputs in 8 bits, with room for T of them. */

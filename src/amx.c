@@ -253,7 +253,7 @@ DP_FN static void mm_dp(const uint16_t *Xb, size_t ldx, int T, const uint16_t *t
 
 AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
                                 float *Y) {
-    amx_tiles_on();
+    amx_tiles_on(16, 16);
     mm_tiles(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, Y, (size_t)m->out, NULL, 0);
     _tile_release();
 }
@@ -302,7 +302,7 @@ AMX_FN static void argmax_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
     float buf[4][256];
     enum { CHUNK = 4 }; /* row blocks, as mm_tiles */
     ArgBest best[CHUNK * 16];
-    amx_tiles_on();
+    amx_tiles_on(16, 16);
     for (int rc = 0; rc < nrb; rc += CHUNK) {
         int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb, base = rc * 16;
         for (int i = 0; i < CHUNK * 16; i++) best[i] = (ArgBest){_mm512_set1_ps(-INFINITY), _mm512_setzero_si512()};
@@ -392,7 +392,7 @@ uint16_t *amx_act_zero(const AmxMat *m, int T) {
 #ifdef HAVE_AMX
 AMX_FN static void gelu_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
                               const AmxMat *next, uint16_t *Yb) {
-    amx_tiles_on();
+    amx_tiles_on(16, 16);
     mm_tiles(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, NULL, 0, Yb, (size_t)next->kb * 32);
     _tile_release();
 }

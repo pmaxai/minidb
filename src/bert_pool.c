@@ -28,6 +28,8 @@ static struct {
 } pool = {.mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER, .done = PTHREAD_COND_INITIALIZER};
 
 _Thread_local bool pool_nosplit;
+_Thread_local int pool_me;
+static atomic_int helpers; /* numbers given out */
 
 /* Waiting spins this long before sleeping on the condition variable: the
  * products of one forward pass come every few to some tens of
@@ -81,6 +83,7 @@ static void *pool_main(void *arg) {
      * got here is still new to it */
     unsigned seen = (unsigned)(uintptr_t)arg;
     pool_nosplit = true;
+    pool_me = 1 + atomic_fetch_add(&helpers, 1);
     for (;;) {
         spin_until(new_job, seen);
         pthread_mutex_lock(&pool.mu);
@@ -168,6 +171,15 @@ void pool_stop(void) {
     free(pool.th);
     pool.th = NULL;
     pool.n = 0;
+    atomic_store(&helpers, 0);
     pool.started = false;
     __atomic_store_n(&pool.quit, false, __ATOMIC_RELEASE);
+}
+
+int part_take(Parts *p, int *tried) {
+    while (*tried < p->n) {
+        const int k = (int)(((unsigned)pool_me + (unsigned)(*tried)++) % (unsigned)p->n);
+        if (!atomic_exchange(&p->taken[k], true)) return k;
+    }
+    return -1;
 }

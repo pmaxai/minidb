@@ -10,6 +10,7 @@
 #define MINIDB_AMX_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 typedef struct AmxMat AmxMat;
@@ -47,9 +48,23 @@ uint16_t *amx_act_zero(const AmxMat *m, int T);
 void amx_linear_gelu(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1, const AmxMat *next,
                      uint16_t *Yb);
 
-/* Multi-head self-attention on tiles: ctx = softmax(Q·Kᵀ/√dh)·V per head
- * h0 ≤ h < h1 (Q, K, V, ctx: T × H floats, heads of H/heads columns),
- * scores' exponentials rounded to bf16 for the products, softmax in f32. */
-void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, int h0, int h1, float *ctx);
+/* Multi-head self-attention on tiles, softmax(Q·Kᵀ/√dh)·V per head (T × H
+ * floats, heads of dh = H/heads columns), scores' exponentials rounded to
+ * bf16 for the products, softmax in f32. A call makes the rows q0 ≤ q < q1
+ * (Q and ctx start at row q0) of the heads h0 ≤ h < h1.
+ *
+ * Threads that each have some rows of K and V first put them, as the
+ * tiles read them (half the bytes), into a room of amx_keys_room bytes
+ * (64-byte aligned) for all: amx_keys with the rows t0 ≤ t < t1 (K and V
+ * start at row t0, a multiple of 16; t1 one too, or T). */
+typedef struct Attention {
+    const float *Q, *K, *V;
+    const void *keys; /* the room, else NULL: all of K and V */
+    float *ctx;
+    int T, H, heads;
+} Attention;
+void amx_attention(const Attention *a, int h0, int h1, int q0, int q1);
+size_t amx_keys_room(int T, int H, int heads);
+void amx_keys(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1);
 
 #endif

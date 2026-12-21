@@ -15,7 +15,7 @@
 typedef struct BertLayer {
     const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
     AmxMat *qa, *ka, *va, *oa, *ia, *o2a;  /* method bert_amx: the weights as bf16 tiles (owned) */
-    Amx8Mat *q8, *k8, *v8, *o8, *i8, *o28; /* method bert_amx8: as 8-bit tiles (owned) */
+    Amx8Mat *q8, *k8, *v8, *o8, *i8, *o28; /* method bert_amx8: as 8-bit tiles (owned; their bytes in tiles8) */
 } BertLayer;
 
 struct Bert {
@@ -29,13 +29,17 @@ struct Bert {
     bool mapped;
     VEC(const float **) slots; /* fields pointing into the mapping */
     VEC(size_t) counts;        /* their sizes in floats */
+    void *tiles8;        /* bert8_room: all layers' 8-bit weights (owned) */
 };
 
-/* bert8.c: layer L of texts whose rows (lens[b] each, rows in all) follow
- * each other in X, in place. w is NULL at first and kept between layers
- * (freed by work8_free): room for some rows of every step. */
-typedef struct Work8 Work8;
-void bert8_layer(const Bert *m, const BertLayer *L, float *X, const int *lens, int nb, int rows, Work8 **w);
-void work8_free(Work8 *w);
+/* bert8.c: memory for the 8-bit weights of all layers; layer l's from its
+ * floats, into its place there. */
+void *bert8_room(const Bert *m);
+void bert8_pack(Bert *m, int l);
+void bert8_free(BertLayer *L);
+
+/* All layers for texts whose rows (lens[b] each, rows in all) follow each
+ * other in X, in place. */
+void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows);
 
 #endif

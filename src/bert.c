@@ -167,12 +167,7 @@ static void pack_run(void *arg) {
         if (l >= j->m->layers) break;
         BertLayer *L = &j->m->L[l];
         if (j->bytes) {
-            L->q8 = amx8_pack(L->qw, H, H);
-            L->k8 = amx8_pack(L->kw, H, H);
-            L->v8 = amx8_pack(L->vw, H, H);
-            L->o8 = amx8_pack(L->ow, H, H);
-            L->i8 = amx8_pack(L->iw, I, H);
-            L->o28 = amx8_pack(L->o2w, H, I);
+            bert8_pack(j->m, l);
             continue;
         }
         L->qa = amx_pack(L->qw, H, H);
@@ -221,6 +216,7 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
     const bool bytes = strcmp(default_method("embed"), "bert_amx8") == 0;
     if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
         PackJob job = {.m = m, .bytes = bytes && amx8_ready()};
+        if (job.bytes) m->tiles8 = bert8_room(m);
         atomic_init(&job.next, 0);
         if (!pool_nosplit && pool_ready()) {
             pool_run(pack_run, &job);
@@ -267,13 +263,9 @@ void bert_free(Bert *m) {
         amx_free(L->oa);
         amx_free(L->ia);
         amx_free(L->o2a);
-        amx8_free(L->q8);
-        amx8_free(L->k8);
-        amx8_free(L->v8);
-        amx8_free(L->o8);
-        amx8_free(L->i8);
-        amx8_free(L->o28);
+        bert8_free(L);
     }
+    free(m->tiles8);
     free(m->L);
     free(m);
 }
@@ -286,7 +278,7 @@ static void attention(const Bert *m, const BertLayer *L, const float *Q, const f
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
     if (L->qa && amx_has_tiles()) {
-        amx_attention(Q, K, V, T, H, m->heads, 0, m->heads, ctx);
+        amx_attention(&(Attention){Q, K, V, NULL, ctx, T, H, m->heads}, 0, m->heads, 0, T);
         return;
     }
     float scale = 1.0f / sqrtf((float)dh);
@@ -329,7 +321,6 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
     size_t th = (size_t)T * (size_t)H;
     /* cache-line aligned: the tile write-back stores whole lines of rows */
     float *X = xaligned(sizeof(float) * th, 0), *Q = NULL, *K = NULL, *V = NULL, *C = NULL, *inter = NULL, *scores = NULL;
-    Work8 *w8 = NULL;
     for (int b = 0, r = 0; b < nb; b++) {
         for (int t = 0; t < lens[b]; t++, r++) {
             int id = ids[b][t] >= 0 && ids[b][t] < m->vocab ? ids[b][t] : 0;
@@ -340,12 +331,10 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
             bert_layernorm(x, H, m->elnw, m->elnb, m->eps);
         }
     }
-    for (int l = 0; l < m->layers; l++) {
+    const bool bytes = m->L[0].q8 != NULL;
+    if (bytes) bert8_encode(m, X, lens, nb, T);
+    for (int l = 0; l < m->layers && !bytes; l++) {
         const BertLayer *L = &m->L[l];
-        if (L->q8) {
-            bert8_layer(m, L, X, lens, nb, T, &w8);
-            continue;
-        }
         if (!Q) {
             Q = xaligned(sizeof(float) * th, 0);
             K = xaligned(sizeof(float) * th, 0);
@@ -404,7 +393,6 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
     free(V);
     free(C);
     free(inter);
-    work8_free(w8);
     free(scores);
 }
 

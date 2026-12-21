@@ -9,10 +9,11 @@
 /* A tile's bytes. */
 enum { AMX_TILE_BYTES = 1024 };
 
-/* Tiles 0–3 for sums (2 × 2 blocks of 16 × 16 numbers), 4–5 for rows of
- * the first matrix, 6–7 for the second, all full size; _tile_release()
- * when done. */
-__attribute__((target("amx-tile"))) static inline void amx_tiles_on(void) {
+/* Tiles 0–3 for sums (2 × 2 blocks of 16 × 16 numbers: 0 and 1 in the
+ * first r0 rows, 2 and 3 in r1 more), 4 (r0) and 5 (r1) for rows of the
+ * first matrix, 6 and 7 for the second (all 16 rows); _tile_release() when
+ * done. */
+__attribute__((target("amx-tile"))) static inline void amx_tiles_on(int r0, int r1) {
     struct {
         uint8_t palette, start;
         uint8_t reserved[14];
@@ -22,7 +23,7 @@ __attribute__((target("amx-tile"))) static inline void amx_tiles_on(void) {
     memset(&c, 0, sizeof c);
     c.palette = 1;
     for (int i = 0; i < 8; i++) {
-        c.rows[i] = 16;
+        c.rows[i] = (uint8_t)(i >= 6 ? 16 : i == 2 || i == 3 || i == 5 ? r1 : r0);
         c.colsb[i] = 64;
     }
     _tile_loadconfig(&c);

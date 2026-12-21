@@ -13,13 +13,11 @@
 #include <cpuid.h>
 #include <immintrin.h>
 #include "amx_simd.h"
-#define HAVE_AMX 1
-#endif
 
 struct Amx8Mat {
     int out, in;
     int ob, kb;     /* blocks of 16 outputs and of 64 inputs */
-    int8_t *tiles;  /* tile (o, k) at (o·kb + k)·1024: row r, byte 4n + i holds W[16o + n][64k + 4r + i] */
+    int8_t *tiles;  /* (not owned) tile (o, k) at (o·kb + k)·1024: row r, byte 4n + i holds W[16o + n][64k + 4r + i] */
     float *scale;   /* per output (padded to 16): W = number · scale */
     float *sum;     /* per output: its numbers' sum · scale */
 };
@@ -32,6 +30,9 @@ typedef struct Extra {
 /* Inputs cut off in many rows (`HOT` of them at most) are multiplied for
  * every row, as pairs; the others from a list per row. */
 enum { TILE = 1024, HOT = 4 };
+/* Up to so many rows are multiplied in tiles of just as many rows; with
+ * more, the last block is filled up with zeros. */
+enum { FEW = 32 };
 
 struct Act8 {
     int T, in;
@@ -62,7 +63,6 @@ struct Act8 {
 
 void amx8_free(Amx8Mat *m) {
     if (!m) return;
-    free(m->tiles);
     free(m->scale);
     free(m->sum);
     free(m);
@@ -81,7 +81,6 @@ void act8_free(Act8 *a) {
     free(a);
 }
 
-#ifdef HAVE_AMX
 /* Φ (the normal distribution's) as a line in each of 31 pieces of a
  * quarter around 0, 0 below and 1 above: |error| < 1e-3, a tenth of a
  * step of the 8 bits GELU(x) = x·Φ(x) goes into; in units of that step. */
@@ -96,7 +95,6 @@ static void phi_init(void) {
     }
 }
 
-#endif
 
 Act8 *act8_make(int T, int in, bool gelu) {
     Act8 *a = xcalloc(1, sizeof *a);
@@ -109,10 +107,8 @@ Act8 *act8_make(int T, int in, bool gelu) {
     a->hotby = xmalloc(sizeof(int16_t) * HOT * (size_t)(T + 1));
     a->count = xcalloc((size_t)in, sizeof(int));
     pthread_mutex_init(&a->mu, NULL);
-#ifdef HAVE_AMX
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     if (gelu) pthread_once(&once, phi_init);
-#endif
     return a;
 }
 
@@ -125,14 +121,13 @@ static inline uint8_t *line_of(const Act8 *a, int t, int k) {
 void act8_begin(Act8 *a, int rows) {
     a->T = rows;
     a->found.len = 0;
-    for (int t = rows; t % 16; t++) {
+    for (int t = rows; rows > FEW && t % 16; t++) {
         for (int k = 0; k < a->kb; k++) memset(line_of(a, t, k), 0, 64);
     }
     if (a->gelu) {
         for (int t = 0; t < rows; t++) {
             a->scale[t] = 1 / GELU_UNIT;
-            /* the last line of a row: outputs that fill it only in part */
-            memset(line_of(a, t, a->kb - 1), 0, 64);
+            if (a->in % 64) memset(line_of(a, t, a->kb - 1), 0, 64); /* (products write only what there is) */
         }
     }
 }
@@ -186,7 +181,6 @@ void act8_end(Act8 *a) {
     for (size_t i = 0; i < n; i++) a->count[f[i].j] = 0;
 }
 
-#ifdef HAVE_AMX
 #define A8_FN __attribute__((target("amx-tile,amx-int8,avx512f,avx512bw,avx512vl,avx512dq,avx512vnni")))
 
 bool amx8_ready(void) {
@@ -435,15 +429,16 @@ A8_FN static void put_block(const Amx8Mat *m, const Act8 *a, Block *k, const flo
     if (k->two_r && k->two_c) put(m, a, k->s[3], (k->rb + 1) * 16, k->cb + 1, b, o);
 }
 
-/* What the tiles store cannot be read by vector instructions right away
- * (it has to reach the cache first), so a block's sums are put out while
- * the tiles are busy with the next block: twice as fast as at once. */
+/* A block's sums are put out while the tiles are busy with the next block:
+ * right after the tiles stored them, vector instructions would wait for
+ * them (16 rows or fewer: a quarter faster than at once). */
 A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Out *o) {
     enum { CHUNK = 4 }; /* row blocks that pass while a pair of output blocks stays in the cache (amx.c) */
     const int nrb = (a->T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16, kb = m->kb;
     const size_t block = (size_t)kb * TILE;
     Block blocks[2], *now = &blocks[0], *before = NULL;
-    amx_tiles_on();
+    if (a->T <= FEW) amx_tiles_on(a->T < 16 ? a->T : 16, a->T > 16 ? a->T - 16 : 16);
+    else amx_tiles_on(16, 16);
     for (int rc = 0; rc < nrb; rc += CHUNK) {
         const int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb;
         for (int cb = cb0; cb < cb1; cb += 2) {
@@ -475,49 +470,35 @@ A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o
     _tile_release();
     if (before) put_block(m, a, before, b, o);
 }
-#else
-bool amx8_ready(void) { return false; }
-#endif
 
-Amx8Mat *amx8_pack(const float *W, int out, int in) {
+size_t amx8_room(int out, int in) { return (size_t)((out + 15) / 16) * (size_t)((in + 63) / 64) * TILE; }
+
+Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) {
     if (!amx8_ready() || out <= 0 || in <= 0) return NULL;
     Amx8Mat *m = xcalloc(1, sizeof *m);
     m->out = out;
     m->in = in;
     m->ob = (out + 15) / 16;
     m->kb = (in + 63) / 64;
-    m->tiles = xaligned((size_t)m->ob * (size_t)m->kb * TILE, 0);
+    m->tiles = room;
     m->scale = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
     m->sum = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
-#ifdef HAVE_AMX
     pack(m, W);
-#else
-    (void)W;
-#endif
     return m;
 }
 
 void act8_fill(Act8 *a, const float *X, int rows) {
     act8_begin(a, rows);
-#ifdef HAVE_AMX
     act_rows(a, X);
-#else
-    (void)X;
-#endif
     act8_end(a);
 }
 
 void amx8_linear(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, float *Y) {
-#ifdef HAVE_AMX
     Out o = {.Y = Y};
     if (o0 < o1 && a->T > 0) product(m, a, b, o0, o1, &o);
-#else
-    (void)m, (void)a, (void)b, (void)o0, (void)o1, (void)Y;
-#endif
 }
 
 void amx8_linear_gelu(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Act8 *next) {
-#ifdef HAVE_AMX
     Out o = {.next = next};
     if (o0 < o1 && a->T > 0) product(m, a, b, o0, o1, &o);
     if (o.found.len) {
@@ -526,7 +507,22 @@ void amx8_linear_gelu(const Amx8Mat *m, const Act8 *a, const float *b, int o0, i
         pthread_mutex_unlock(&next->mu);
     }
     vec_free(&o.found);
-#else
-    (void)m, (void)a, (void)b, (void)o0, (void)o1, (void)next;
-#endif
 }
+#else
+/* (never called where amx8_ready is false) */
+bool amx8_ready(void) { return false; }
+size_t amx8_room(int out, int in) { return (void)out, (void)in, 0; }
+Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) { return (void)W, (void)out, (void)in, (void)room, NULL; }
+void amx8_free(Amx8Mat *m) { (void)m; }
+Act8 *act8_make(int T, int in, bool gelu) { return (void)T, (void)in, (void)gelu, NULL; }
+void act8_free(Act8 *a) { (void)a; }
+void act8_fill(Act8 *a, const float *X, int rows) { (void)a, (void)X, (void)rows; }
+void act8_begin(Act8 *a, int rows) { (void)a, (void)rows; }
+void act8_end(Act8 *a) { (void)a; }
+void amx8_linear(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, float *Y) {
+    (void)m, (void)a, (void)b, (void)o0, (void)o1, (void)Y;
+}
+void amx8_linear_gelu(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Act8 *next) {
+    (void)m, (void)a, (void)b, (void)o0, (void)o1, (void)next;
+}
+#endif
