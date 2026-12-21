@@ -361,8 +361,9 @@ void table_reset_last_rowid(Table *t) {
         t->last_unsure = true;
         return;
     }
-    int64_t m = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
+    const size_t n = t->rows.len;
+    int64_t m = n ? t->rows.items[n - 1]->rowid : 0; /* (rows are in rowid order) */
+    for (size_t r = 0; t->unsorted && r < n; r++) {
         if (r == 0 || t->rows.items[r]->rowid > m) m = t->rows.items[r]->rowid;
     }
     t->last_rowid = m;

@@ -92,15 +92,16 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
     if (n) rows_writable(t);
-    for (size_t r = 0; r < t->rows.len && n; r++) {
-        Row *row = t->rows.items[r];
-        if (del[r]) {
-            ret_add(db, row);
-            table_log(t, row->rowid);
-            rows_gone(t, row);
-            continue;
-        }
-        t->rows.items[o++] = row;
+    for (size_t r = 0, len = t->rows.len; n && r < len;) { /* the rows between two deleted ones at once */
+        const bool *next = memchr(del + r, true, len - r);
+        const size_t run = (next ? (size_t)(next - del) : len) - r;
+        if (o != r) memmove(t->rows.items + o, t->rows.items + r, sizeof(Row *) * run);
+        o += run, r += run;
+        if (r == len) break;
+        Row *row = t->rows.items[r++];
+        ret_add(db, row);
+        table_log(t, row->rowid);
+        rows_gone(t, row);
     }
     if (n) {
         t->rows.len = o;
@@ -283,7 +284,20 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     bool deleted = false;
     size_t o = 0;
     if (n) rows_writable(t);
-    for (size_t r = 0; r < t->rows.len; r++) {
+    for (j = 0; j < n; j++) gone[order[j]] = false; /* (their old versions) */
+    bool in_place = !memchr(gone, true, t->rows.len + 1);
+    for (j = 0; j < keep && in_place; j++) in_place = fresh[j] || oc == OC_IGNORE;
+    for (j = 0; j < keep && in_place; j++) { /* no row is deleted (as nearly always) */
+        Row *row = t->rows.items[order[j]];
+        if (!fresh[j]) continue;
+        table_log(t, row->rowid);
+        if (fresh[j]->rowid != row->rowid) table_log(t, fresh[j]->rowid);
+        rows_gone(t, row);
+        rows_put(t, fresh[j]);
+        t->rows.items[order[j]] = fresh[j];
+    }
+    if (in_place) o = t->rows.len;
+    for (size_t r = 0; r < t->rows.len && !in_place; r++) {
         Row *row = t->rows.items[r];
         if (sel[r] && jof[r] >= keep) {
             t->rows.items[o++] = row; /* (OR FAIL: not reached) */
