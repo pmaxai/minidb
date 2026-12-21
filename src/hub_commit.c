@@ -1,8 +1,12 @@
 /* The hub's writer and its commits: see hub.h. */
 #include "hub_int.h"
 
+#include <errno.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
+
+#include "output.h"
 
 #include "store.h"
 #include "store_write.h"
@@ -63,16 +67,24 @@ bool hub_enter(Hub *h) {
 
 /* ---- writing to the file ---- */
 
-/* After a flush: the sessions whose state is durable (or lost) go on, and
- * the first of the others, which writes the next one. */
-static void wake_flushers(Hub *h) {
+/* Lock held: the file is not being written any more. The sessions whose
+ * state is durable (or lost) go on, those that only wait for this moment
+ * (UINT64_MAX), and the first of the others, which writes the next state,
+ * unless the hub's own thread does that: with answers waiting, it does
+ * from now on. */
+static void flush_over(Hub *h) {
+    h->flushing = false;
+    if (h->replies && !h->busy) {
+        h->busy = true;
+        pthread_cond_signal(&h->work);
+    }
     Queue q = h->flushers;
     h->flushers = (Queue){0};
-    bool next = false;
+    bool next = h->busy;
     while (q.first) {
         Waiter *w = q.first;
-        if (w->seq <= h->durable.seq || !next) {
-            next = next || w->seq > h->durable.seq;
+        if (w->seq <= h->durable.seq || w->seq == UINT64_MAX || !next) {
+            next = next || (w->seq > h->durable.seq && w->seq != UINT64_MAX);
             hub_wake_first(h, &q);
             continue;
         }
@@ -154,21 +166,235 @@ static bool flush(Hub *h, State *extra, Branch *dropped, BranchVec *dead) {
     }
     free(from);
     free(changed);
-    h->flushing = false;
     if (h->file_locked && pager_lock_wanted(h->pager)) h->draining = true;
+    flush_over(h);
     maybe_unlock_file(h);
-    wake_flushers(h);
     return ok;
+}
+
+/* Commit seq, made when h->epoch was epoch, was never written. */
+static bool is_lost(const Hub *h, uint64_t seq, uint64_t epoch) {
+    return h->epoch != epoch && h->lost.items[epoch] < seq;
 }
 
 /* Lock held: waits until state seq is durable, writing it if nobody else
  * does. False if it was lost (epoch: h->epoch when it was made). */
 static bool make_durable(Hub *h, uint64_t seq, uint64_t epoch, BranchVec *dead) {
     while (h->durable.seq < seq && h->epoch == epoch) {
-        if (h->flushing) hub_wait_in(h, &h->flushers, seq, -1);
+        if (h->flushing || h->busy) hub_wait_in(h, &h->flushers, seq, -1);
         else flush(h, NULL, NULL, dead);
     }
-    return h->epoch == epoch || h->lost.items[epoch] >= seq;
+    return !is_lost(h, seq, epoch);
+}
+
+/* ---- answers sent by the hub's thread (hub.h) ---- */
+
+enum { ANSWER_MOST = 1 << 14 }; /* (longer ones the sessions send) */
+
+/* The commit is lost, and with it what the answer says. */
+static void answer_lost(const Session *s, StrBuf *out, size_t from) {
+    out->len = from;
+    DbError e = {0};
+    db_error(&e, "internal_error", 0, "cannot write the database file");
+    db_error_default_hint(&e);
+    Output o;
+    out_init_buf(&o, out);
+    out_error(&o, &e, s->line, s->col);
+    out_flush(&o);
+    out_free(&o);
+}
+
+/* Sends the answer. False if the client does not take it now (block:
+ * waits). */
+static bool answer_send(Session *s, bool block) {
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL | (block ? 0 : MSG_DONTWAIT);
+#else
+    const int flags = block ? 0 : MSG_DONTWAIT;
+#endif
+    size_t off = 0;
+    while (off < s->answer.len) {
+        ssize_t w = send(s->fd, s->answer.buf + off, s->answer.len - off, flags);
+        if (w < 0 && errno == EINTR) continue;
+        if (w < 0 && !block && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            memmove(s->answer.buf, s->answer.buf + off, s->answer.len - off);
+            s->answer.len -= off;
+            return false;
+        }
+        if (w <= 0) break; /* (gone: the session will see) */
+        off += (size_t)w;
+    }
+    sb_clear(&s->answer);
+    return true;
+}
+
+/* The session may go on, and even end: s is not touched afterwards. */
+static void answer_done(Session *s, Reply r) { __atomic_store_n(&s->reply, r, __ATOMIC_RELEASE); }
+
+static void wake_settlers(Hub *h) {
+    if (h->sleepers) pthread_cond_broadcast(&h->replied);
+}
+
+/* A client that sends without reading what it gets: a thread waits for
+ * it, not everybody. */
+static void *slow_answer(void *arg) {
+    Session *s = arg;
+    Hub *h = s->db->hub;
+    const Reply r = s->lost ? REPLY_LOST : REPLY_DONE;
+    answer_send(s, true);
+    hub_lock(h);
+    answer_done(s, r);
+    wake_settlers(h);
+    hub_unlock(h);
+    return NULL;
+}
+
+/* Lock held: the answers whose commits are durable or lost leave the
+ * list; returned are those handed over (linked). */
+static Session *take_replies(Hub *h) {
+    Session *first = NULL, **last = &first, *s;
+    while ((s = h->replies) != NULL && (h->epoch != s->epoch || h->durable.seq >= s->seq)) {
+        h->replies = s->next_reply;
+        if (!h->replies) h->last_reply = &h->replies;
+        s->next_reply = NULL;
+        s->lost = is_lost(h, s->seq, s->epoch);
+        if (s->fd < 0) { /* the session has not come to that yet: it sends it */
+            answer_done(s, s->lost ? REPLY_LOST : REPLY_DONE);
+            wake_settlers(h);
+            continue;
+        }
+        *last = s;
+        last = &s->next_reply;
+    }
+    return first;
+}
+
+static void send_replies(Session *s) {
+    for (Session *next; s; s = next) {
+        next = s->next_reply;
+        if (s->lost) answer_lost(s, &s->answer, s->answer_from);
+        if (answer_send(s, false)) {
+            answer_done(s, s->lost ? REPLY_LOST : REPLY_DONE);
+            continue;
+        }
+        pthread_t t;
+        if (pthread_create(&t, NULL, slow_answer, s) == 0) pthread_detach(t);
+        else slow_answer(s);
+    }
+}
+
+/* The hub's thread: from the moment on that answers wait, it writes what
+ * has come, sends the answers, and again, until nothing is left. */
+static void *write_on(void *arg) {
+    Hub *h = arg;
+    hub_lock(h);
+    for (;;) {
+        while (!h->busy && !h->closing) {
+            hub_signal_now(h);
+            pthread_cond_wait(&h->work, &h->mu);
+        }
+        if (!h->busy) break;
+        BranchVec dead = {0};
+        Session *ready = take_replies(h);
+        if (!ready) {
+            if (h->flushing) {
+                hub_wait_in(h, &h->flushers, UINT64_MAX, -1);
+            } else if (h->durable.seq < h->head.seq) {
+                flush(h, NULL, NULL, &dead);
+                ready = take_replies(h);
+            } else {
+                h->busy = false;
+                maybe_unlock_file(h);
+            }
+        }
+        if (!ready && !dead.len) continue;
+        hub_unlock(h);
+        send_replies(ready);
+        hub_free_dead(&dead);
+        hub_lock(h);
+        wake_settlers(h);
+    }
+    hub_unlock(h);
+    return NULL;
+}
+
+void hub_stop(Hub *h) {
+    if (!h->started) return;
+    hub_lock(h);
+    h->closing = true;
+    pthread_cond_signal(&h->work);
+    hub_unlock(h);
+    pthread_join(h->thread, NULL);
+    h->started = false;
+}
+
+/* Lock held: the session's commit (the newest state) is going to be
+ * written by the hub's thread, which will also send the answer. */
+static bool defer_answer(Hub *h, Db *db) {
+    if (!db->may_defer || (!h->flushing && !h->busy)) return false;
+    if (!h->started) {
+        if (pthread_create(&h->thread, NULL, write_on, h) != 0) return false;
+        h->started = true;
+    }
+    Session *s = db->session;
+    s->seq = h->head.seq;
+    s->epoch = db->hub_epoch;
+    s->fd = -1;
+    s->next_reply = NULL;
+    s->reply = REPLY_WAITS;
+    if (!h->replies) h->last_reply = &h->replies;
+    *h->last_reply = s;
+    h->last_reply = &s->next_reply;
+    db->deferred = true;
+    return true; /* (busy, or flush_over will wake the thread) */
+}
+
+/* Lock held or not needed: the answer has been sent, or the session may
+ * send it. */
+static Reply reply_wait(Db *db) {
+    Hub *h = db->hub;
+    Session *s = db->session;
+    for (int i = 0; i < 100; i++) {
+        const int r = __atomic_load_n(&s->reply, __ATOMIC_ACQUIRE);
+        if (r != REPLY_WAITS) return r;
+    }
+    hub_lock(h);
+    h->sleepers++;
+    while (__atomic_load_n(&s->reply, __ATOMIC_ACQUIRE) == REPLY_WAITS) pthread_cond_wait(&h->replied, &h->mu);
+    h->sleepers--;
+    hub_unlock(h);
+    return s->reply;
+}
+
+bool hub_answer(Db *db, int fd, StrBuf *out, size_t from) {
+    if (!db->deferred) return false;
+    Hub *h = db->hub;
+    Session *s = db->session;
+    s->line = db->answer_line;
+    s->col = db->answer_col;
+    bool taken = false;
+    hub_lock(h);
+    if (s->reply == REPLY_WAITS && out->len <= ANSWER_MOST) {
+        const StrBuf empty = s->answer;
+        s->answer = *out;
+        *out = empty;
+        s->answer_from = from;
+        s->fd = fd;
+        taken = true;
+    }
+    hub_unlock(h);
+    if (!taken && reply_wait(db) == REPLY_LOST) answer_lost(s, out, from);
+    return taken;
+}
+
+void hub_settle(Db *db) {
+    if (!db->deferred) return;
+    const Reply r = reply_wait(db);
+    db->deferred = false;
+    db->session->reply = REPLY_NONE;
+    if (r != REPLY_LOST) return;
+    db->hub_seq = 0;
+    store_reset(db); /* the rows in memory are not what the file has */
 }
 
 /* ---- commits ---- */
@@ -196,7 +422,7 @@ bool hub_commit(Db *db, DbError *err) {
             /* the next writer goes on from here while we wait for the disk */
             pass_on(h);
             db->locked = false;
-            ok = make_durable(h, h->head.seq, db->hub_epoch, &dead);
+            ok = defer_answer(h, db) || make_durable(h, h->head.seq, db->hub_epoch, &dead);
         }
     }
     maybe_unlock_file(h);
@@ -308,7 +534,6 @@ void hub_check_end(Db *db) {
     Hub *h = db->hub;
     db->view.root_len = 0;
     hub_lock(h);
-    h->flushing = false;
-    wake_flushers(h);
+    flush_over(h);
     hub_unlock(h);
 }

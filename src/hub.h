@@ -17,9 +17,10 @@
  * process waits for it). Statements outside a transaction run in a
  * transaction of their own (implicit_txn), so that tables are copied
  * before they change. A commit puts its tables into head, lets the next
- * writer go on, and then waits until head is durable: one of the waiting
- * sessions writes everything new as one generation with one sync, for all
- * of them (group commit). If that fails, all commits since the last
+ * writer go on, and then sees to it that head becomes durable: everything
+ * new is written as one generation with one sync, for all commits in it
+ * (group commit), by the session itself, or by the hub's thread while
+ * others come (hub_answer). If that fails, all commits since the last
  * durable state fail, and so does the transaction being built on them.
  *
  * Other processes' commits are read when the hub does not hold the file's
@@ -35,6 +36,7 @@
 #include <stdint.h>
 
 #include "error.h"
+#include "strbuf.h"
 
 typedef struct Db Db;
 typedef struct Hub Hub;
@@ -47,6 +49,19 @@ void hub_close(Hub *h);
  * rolls an open transaction back). */
 Db *hub_session(Hub *h);
 void hub_session_close(Db *db);
+/* Answers sent by others. While one session's commit is being written, the
+ * next ones could only wait for theirs. Instead they put their answer into
+ * the hub's hands and go on to read the next request, and the hub's own
+ * thread writes everything that has come, again and again, and sends the
+ * answers when they are true: nobody has to be woken for it.
+ *
+ * db->may_defer (set for one statement) allows its commit to end that way;
+ * db->deferred says that it did. Then hub_answer takes the answer (all of
+ * out, which from `from` on is the statement's; it is empty afterwards), or
+ * returns false: the caller sends it itself. hub_settle waits for all that,
+ * before anything else is done with the session. */
+bool hub_answer(Db *db, int fd, StrBuf *out, size_t from);
+void hub_settle(Db *db);
 /* minidb_sessions: id, branch, in_transaction, statements, idle_ms. */
 struct Table *hub_sessions_table(Db *db);
 /* Around each statement of a session (for minidb_sessions). */

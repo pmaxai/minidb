@@ -146,7 +146,7 @@ into the lists anew when the index is taken into memory. A writer that
 does not have the index in memory thus need not know about it. Keyword
 indexes and int8 copies are still made in memory.
 
-## The server (stage 16, `hub.c`)
+## The server (stage 16, `hub.c`, `hub_commit.c`)
 
 Every connection has its own `Db`; the hub holds two states, lists of
 immutable `Branch` objects: `durable` (= the newest generation in the file,
@@ -154,9 +154,14 @@ what readers take) and `head` (with commits that still wait for the disk,
 what the next writer starts from). A writing statement outside a
 transaction runs in an implicit one, so tables are copied (O(1),
 `rows.c`) before they change. A commit puts its tables into `head`, lets the
-next writer in, and waits until `head` is durable; one of the waiting
-sessions writes all of it as one generation with one sync. If that fails,
-every commit since `durable` fails (`Hub.epoch`). The hub keeps the file's
+next writer in, and writes `head` as one generation with one sync, if
+nobody writes yet. A commit that comes meanwhile is confirmed later: the
+session hands its answer to the hub and reads the next request, while the
+hub's own thread writes everything that has come and sends the answers, as
+long as there are any (`hub_answer`; a session does nothing more before its
+answer is out: `hub_settle`). Statements within a transaction and answers
+over 16 KB wait themselves. If writing fails, every commit since `durable`
+fails (`Hub.epoch`), and the answers waiting become errors. The hub keeps the file's
 write lock while commits follow each other, and gives it up when another
 process waits for it (lock byte 2, "waiting"). `CREATE` / `DROP BRANCH` and
 `PRAGMA integrity_check` first wait until everything is written.

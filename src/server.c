@@ -173,8 +173,12 @@ static void serve(Conn *c, Db *db) {
             must_auth = false;
             continue;
         }
+        hub_settle(db);
+        const size_t from = out.len;
         requests_line(req, line, n);
+        hub_answer(db, c->fd, &out, from); /* (a commit: whoever writes it may send the answer) */
     }
+    hub_settle(db);
     if (out.len) send_all(c->fd, &out);
     requests_close(req);
     out_free(&o);

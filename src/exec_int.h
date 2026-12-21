@@ -64,6 +64,8 @@ struct Db {
     struct Branch *hub_branch;    /* the state's object of the current branch, */
     uint64_t hub_epoch;           /* and Hub.epoch then */
     struct Session *session;      /* its line in minidb_sessions */
+    bool may_defer, deferred;     /* the answer to a commit may wait elsewhere; it does (hub.h); */
+    int answer_line, answer_col;  /* its statement began there */
     bool implicit_txn;            /* in_txn only for the running statement (hub.h) */
     bool branch_gone;             /* another process dropped the current branch */
     struct Table *point;          /* one row of table point_uid (store_point); owned */

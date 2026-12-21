@@ -12,6 +12,7 @@
 
 #include "exec_int.h"
 #include "pager.h"
+#include "strbuf.h"
 #include "util.h"
 
 typedef struct State {
@@ -32,7 +33,23 @@ typedef struct Session {
     char branch[256];
     int in_txn;
     int64_t statements, last_us; /* when its last statement ended; 0 = one is running */
+    /* its commit whose answer waits (hub_answer) */
+    struct Session *next_reply;
+    int reply;          /* Reply (atomic) */
+    uint64_t seq, epoch; /* the commit's state */
+    StrBuf answer;      /* handed over: to be sent to fd, */
+    size_t answer_from; /* if the commit is lost, an error from here on */
+    int fd;             /* −1: not yet handed over */
+    int line, col;      /* where the statement begins (for the error) */
+    bool lost;
 } Session;
+
+typedef enum {
+    REPLY_NONE,
+    REPLY_WAITS,  /* the commit is not durable, or the answer is on its way */
+    REPLY_DONE,   /* durable, and the answer sent if it was handed over */
+    REPLY_LOST    /* the same for a commit that was lost */
+} Reply;
 
 /* A session waiting for its turn (each has its own condition, so that
  * only the one that can go on is woken). Waiters are kept for reuse until
@@ -71,11 +88,20 @@ struct Hub {
     int64_t not_before; /* then the lock is taken again from this time on (µs) */
     Session *sessions;
     int64_t last_id;
+    Session *replies, **last_reply; /* commits whose answers wait, in order */
+    bool busy;          /* the hub's thread writes: nobody else begins to */
+    bool started, closing;
+    pthread_t thread;
+    pthread_cond_t work;    /* for the hub's thread */
+    pthread_cond_t replied; /* for sessions that wait for their answer to be sent, */
+    int sleepers;           /* so many */
 };
 
 int64_t hub_now_us(void); /* monotonic */
 void hub_lock(Hub *h);
 void hub_unlock(Hub *h);
+/* Before sleeping in another way than hub_wait_in: the woken are signalled. */
+void hub_signal_now(Hub *h);
 /* Waits in q until woken (true) or until end (µs, monotonic; < 0: for
  * ever). */
 bool hub_wait_in(Hub *h, Queue *q, uint64_t seq, int64_t end);
@@ -97,6 +123,9 @@ void hub_share_tables(Branch *c, const HashMap *tables, const HashMap *vindexes)
 bool hub_catch_up(Hub *h, BranchVec *dead);
 /* The session's list of branches (without tables) as state s has it. */
 void hub_take_list(Db *db, const State *s, uint64_t cur_uid);
+
+/* Ends the hub's thread (hub_close; no lock). */
+void hub_stop(Hub *h);
 
 /* The writer: one session at a time (they take and give up the lock
  * themselves). */

@@ -28,7 +28,7 @@
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
-| server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
+| server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
 | storage_read | partial (cold.c, 2026-12-21): a table still in the file enters FROM as a stand-in that gets only the rows that can matter (rowid terms, LIMIT, joins by rowid of few rows, min/max of the rowid), or passes the whole table through in blocks once without keeping it (unused columns not decoded, texts used in place in the mapping) | default | fresh process, 1M rows / 1.4 GB file: `WHERE id BETWEEN` 800 -> 5 ms (process start included), join by rowid 2.1 s -> 5 ms, full aggregate 0.95 -> 0.36 s and 1061 -> 0 MB own memory, GROUP BY 0.13 s; first vector search over 1M x 384 (no stored index) 4.2 -> 0.59 s; single INSERT / UPDATE / DELETE by rowid (cold_write.c) 750-930 -> 6-9 ms | main |
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
@@ -1145,6 +1145,25 @@ Results (2 cores Xeon 2.10 GHz, medians of 3–5 alternated): see the table.
 Strengths: twice as fast as bf16 with half the memory. Weaknesses: a pair's
 similarity moves by up to 0.003; AMX-INT8 processors only.
 Decision: default; bert_amx stays (closer to f32, and the fallback).
+
+
+## server: who waits for the disk (2026-12-21)
+8 clients that insert in a closed loop, 2 cores (they need one of them), a
+sync of 32–60 µs. strace: 3.6 futex calls per commit, 4 rows per sync.
+- Waiting for a full group before writing (as many commits as took part in
+  the last flush or came during it, for at most one flush time; no wait
+  for a client alone): groups 3.7 → 5.8, but 17k → 14k commits/s: what a
+  flush costs is not much more than what the waiting costs, and while a
+  flush runs the next statements are worked on anyway. Dropped. (Worth
+  another try where a sync takes milliseconds: there the two halves of the
+  clients would take turns, too.) sched_yield before a flush: no change.
+- Answers in the hub's hands (kept): a session whose commit has to wait
+  hands its answer over and reads the next request; the hub's thread
+  writes what has come and sends the answers. 28,800 → 2,750 futex calls
+  for 8000 commits; server_commit_8 0.150 → 0.129 s, 15.9k → 18.4k
+  commits/s, 2.5 → 3.0 times one client (medians of 9). A lost commit's
+  answer becomes the error there (tools/probe_server_full.py). What is
+  left in the server: read 20%, send 14%, fdatasync 15% of its time.
 
 
 ## sql_text: the INSERT load path (2026-12-20)

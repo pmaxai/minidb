@@ -303,6 +303,7 @@ static void run_sql(Req *r, Prepared *pd, const char *sql, size_t len, const JNo
     }
     Params p;
     if (params && params->type != J_NULL && !build_params(r, params, &p)) return;
+    db_may_defer(r->db);
     db_execute_prep(r->db, kept(pd), sql, len, params && params->type != J_NULL ? &p : NULL, r->out);
 }
 
@@ -605,8 +606,12 @@ static bool usual(Req *r, const char *line, size_t len) {
         p = known_text(r, name, nn, many);
     }
     long t0 = r->timed && run ? now_us() : 0;
-    if (many) run_sets(r, kept(p), name, nn, sets.items, sets.len);
-    else db_execute_prep(r->db, kept(p), name, nn, params ? &one : NULL, r->out);
+    if (many) {
+        run_sets(r, kept(p), name, nn, sets.items, sets.len);
+    } else {
+        db_may_defer(r->db);
+        db_execute_prep(r->db, kept(p), name, nn, params ? &one : NULL, r->out);
+    }
     if (r->timed && run) p->us = now_us() - t0;
     vec_free(&sets);
     return true;

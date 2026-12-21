@@ -194,6 +194,7 @@ void db_idle(Db *db, int fd) {
     enum { MOMENT = 100 }; /* ms */
     store_idle(db);
     if (!db->behind && !db->index_built) return;
+    if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
     if (poll(&p, 1, MOMENT) != 0) return;
     if (db->behind) vectors_idle(db);
@@ -224,6 +225,8 @@ void db_close(Db *db) {
     free(db);
     if (!shared) embed_shutdown();
 }
+
+void db_may_defer(Db *db) { db->may_defer = db->hub != NULL; }
 
 bool db_in_transaction(const Db *db) {
     return db->in_txn;
@@ -437,6 +440,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         }
         if (cold && ok) cold_write_settle(db, cold);
         if (partial && !db->in_txn) {
+            db->may_defer = false;
             DbError cerr = {0};
             if (!store_commit(db, &cerr)) commit_failed = true;
         }
@@ -446,6 +450,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
+    if (db->deferred) text_position(text, stmt_start, line, col, &db->answer_line, &db->answer_col);
+    db->may_defer = false;
     if (cold) cold_write_end(db, cold, ok);
     if (db->load_failed && !ok) file_damaged(&err, stmt_start);
     db->load_failed = false; /* (a later statement may use other tables) */

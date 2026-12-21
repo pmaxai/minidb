@@ -17,6 +17,9 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 21:10 UTC: server: commits that wait are answered by the hub's
+  thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
+  tools/probe_server_full.py (disk full under a server).
 - 2026-12-21 19:20 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
   amx_attention.c; bert_pool.c split off): 8-bit weights and inputs, large
   inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
@@ -67,15 +70,15 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 2. ivf_file_load: take codes and statistics from the file, too; NEON for
    ivf_bits.c and ivf_bytes.c; column indexes kept up to date row by row
    (colindex.c: a lookup after a write scans).
-3. Server commits: 8 clients 2.4-3.2x of one (target 3x); hub sessions
-   store no indexes yet.
+3. Hub sessions store no indexes yet (index data is written inside their
+   commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
    pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.
 5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
 6. INSERT ... SELECT buffers all rows before storing them.
-7. hub.c and pager.c are about 900 lines each: split.
+7. pager.c is about 900 lines: split.
 
 ## Parked (tried 3 times)
 

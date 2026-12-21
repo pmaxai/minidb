@@ -48,6 +48,8 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
                        Output *out);
 /* The same with the statement kept parsed (prep.h; NULL: parse text). */
 struct Prep;
+/* For the next statement: its commit may be confirmed later (hub.h). */
+void db_may_defer(Db *db);
 void db_execute_prep(Db *db, struct Prep *prep, const char *text, size_t len, const struct Params *params, Output *out);
 /* An INSERT of one row run for n sets of values as one statement; false:
  * it cannot be, or failed (nothing was changed): run them one by one. */

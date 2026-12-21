@@ -5,6 +5,7 @@
 #include "distance.h"
 #include "ivf_int.h"
 #include "store.h"
+#include "store_write.h"
 #include "threads.h"
 #include "vcache_int.h"
 
@@ -43,7 +44,7 @@ void hub_unlock(Hub *h) {
 }
 
 /* Before sleeping, which gives the lock up. */
-static void hub_signal_now(Hub *h) {
+void hub_signal_now(Hub *h) {
     for (int i = 0; i < h->nsignal; i++) pthread_cond_signal(&h->signal[i]->cv);
     h->nsignal = 0;
 }
@@ -441,6 +442,8 @@ Hub *hub_open(const char *path, char *errbuf, size_t errlen) {
     choose_kernels();
     Hub *h = xcalloc(1, sizeof *h);
     pthread_mutex_init(&h->mu, NULL);
+    pthread_cond_init(&h->work, NULL);
+    pthread_cond_init(&h->replied, NULL);
     h->path = xstrndup(path, strlen(path));
     h->pager = pager_open(path, errbuf, errlen);
     BranchVec dead = {0};
@@ -454,6 +457,7 @@ Hub *hub_open(const char *path, char *errbuf, size_t errlen) {
 
 void hub_close(Hub *h) {
     if (!h) return;
+    hub_stop(h);
     BranchVec dead = {0};
     hub_drop_list(&h->durable, &dead);
     hub_drop_list(&h->head, &dead);
@@ -466,6 +470,8 @@ void hub_close(Hub *h) {
         free(w);
     }
     if (h->pager) pager_close(h->pager);
+    pthread_cond_destroy(&h->work);
+    pthread_cond_destroy(&h->replied);
     pthread_mutex_destroy(&h->mu);
     free(h->path);
     free(h);
@@ -483,6 +489,7 @@ Db *hub_session(Hub *h) {
     s->db = db;
     s->last_us = hub_now_us();
     snprintf(s->branch, sizeof s->branch, "main");
+    sb_init(&s->answer);
     hub_lock(h);
     s->id = ++h->last_id;
     s->next = h->sessions;
@@ -495,6 +502,7 @@ Db *hub_session(Hub *h) {
 void hub_session_close(Db *db) {
     Hub *h = db->hub;
     BranchVec dead = {0};
+    hub_settle(db);
     if (db->in_txn) txn_end(db, false);
     hub_end(db);
     unpin(db);
@@ -506,6 +514,7 @@ void hub_session_close(Db *db) {
     if (db->hub_branch) hub_drop(db->hub_branch, &dead);
     db->hub_branch = NULL;
     hub_unlock(h);
+    if (s) sb_free(&s->answer);
     free(s);
     hub_free_dead(&dead);
     db_close(db);
