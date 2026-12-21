@@ -3,7 +3,7 @@
  * With the posting index (fts_index.c, default) the scan only visits
  * candidate rows and bm25's statistics come from the postings; with
  * MINIDB_TEXT_INDEX=scan every row is tokenized per query. */
-#include "fts_match.h"
+#include "fts_match_int.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -14,16 +14,6 @@
 #include "fts_query.h"
 #include "strbuf.h"
 #include "util.h"
-
-/* One column's tokens: token i is id[i] (term ids of the posting index's
- * forward index) or, when id is NULL, the text buf + off[i], len[i]
- * bytes (tokenized for this row). */
-typedef struct ColToks {
-    const char *buf;
-    const size_t *off, *len;
-    const uint32_t *id;
-    size_t n;
-} ColToks;
 
 typedef struct TokSink {
     FtsMatchCache *fc;
@@ -127,11 +117,11 @@ static bool near_in(const FqNode *n, const ColToks *ct) {
     return false;
 }
 
-static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, int only) {
+bool fts_node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, int only) {
     switch (n->kind) {
-    case FQ_AND: return node_match(n->l, cols, f, only) && node_match(n->r, cols, f, only);
-    case FQ_OR: return node_match(n->l, cols, f, only) || node_match(n->r, cols, f, only);
-    case FQ_NOT: return node_match(n->l, cols, f, only) && !node_match(n->r, cols, f, only);
+    case FQ_AND: return fts_node_match(n->l, cols, f, only) && fts_node_match(n->r, cols, f, only);
+    case FQ_OR: return fts_node_match(n->l, cols, f, only) || fts_node_match(n->r, cols, f, only);
+    case FQ_NOT: return fts_node_match(n->l, cols, f, only) && !fts_node_match(n->r, cols, f, only);
     case FQ_PHRASE: break;
     }
     for (int c = 0; c < f->ncols; c++) {
@@ -147,7 +137,7 @@ static bool node_match(const FqNode *n, const ColToks *cols, const FtsTable *f, 
 }
 
 /* The query text q parsed into fc->q (re-parsed when the text changes). */
-static bool ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
+bool fts_ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
     if (q.type == VT_NULL) q = v_text("", 0); /* SQLite: a syntax error */
     if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
     if (!fc->q || fc->qlen != q.n || memcmp(fc->qtext, q.u.s, q.n) != 0) {
@@ -160,7 +150,7 @@ static bool ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
 }
 
 FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
-    return ensure_query(ctx, fc, q) ? fc->q : NULL;
+    return fts_ensure_query(ctx, fc, q) ? fc->q : NULL;
 }
 
 /* Tokenizes the row's indexed columns into fc's scratch; fc->cols[c]
@@ -191,10 +181,10 @@ static ColToks *tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) 
 }
 
 /* The query's terms as ids of index ix (once per index state). */
-static void resolve_tree(FqNode *n, const FtsIndex *ix, Arena *a) {
+void fts_resolve_tree(FqNode *n, const FtsIndex *ix, Arena *a) {
     if (n->kind != FQ_PHRASE) {
-        resolve_tree(n->l, ix, a);
-        resolve_tree(n->r, ix, a);
+        fts_resolve_tree(n->l, ix, a);
+        fts_resolve_tree(n->r, ix, a);
         return;
     }
     for (int i = 0; i < n->nphrases; i++) {
@@ -204,7 +194,7 @@ static void resolve_tree(FqNode *n, const FtsIndex *ix, Arena *a) {
 
 /* Row r of the index's table from the forward index into fc->cols (no
  * tokenizing); fc->ntok = its tokens. The query must be resolved. */
-static ColToks *forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
+ColToks *fts_forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
     const FtsTable *f = fts_match_table(fc)->fts;
     if (!fc->cols) fc->cols = arena_alloc(ctx->arena, sizeof(ColToks) * ((size_t)f->ncols + 1));
     ColToks *cols = fc->cols;
@@ -225,17 +215,17 @@ static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value
     if (ix) {
         long r = fts_index_row_of(ix, row);
         if (r >= 0) {
-            resolve_tree(q, ix, ctx->arena);
-            return forward_row(ctx, fc, ix, (size_t)r);
+            fts_resolve_tree(q, ix, ctx->arena);
+            return fts_forward_row(ctx, fc, ix, (size_t)r);
         }
     }
     return tokenize_row(ctx, fc, row);
 }
 
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
-    if (!ensure_query(ctx, fc, q)) return false;
+    if (!fts_ensure_query(ctx, fc, q)) return false;
     ColToks *cols = row_toks(ctx, fc, fc->q, row);
-    *out = v_int(node_match(fc->q, cols, fts_match_table(fc)->fts, fc->only_col));
+    *out = v_int(fts_node_match(fc->q, cols, fts_match_table(fc)->fts, fc->only_col));
     return true;
 }
 
@@ -245,11 +235,6 @@ bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, V
  * OR: the sides that match, NOT: the left side), like the poslists of
  * SQLite's expression nodes; a NEAR group's hits are those its window
  * test keeps (fts5ExprNearIsMatch). */
-struct FqRef {
-    const FqNode *node;
-    int i; /* phrase i of node */
-};
-
 static bool col_allowed(const FqNode *n, const FtsTable *f, int only, int c) {
     return !f->unindexed[c] && (!n->cols || n->cols[c]) && (only < 0 || c == only);
 }
@@ -316,7 +301,7 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
          * term ids 16 ahead */
         if (k + 32 < m) fts_index_prefetch(ix, c.all ? k + 32 : c.pos[k + 32], false);
         if (k + 16 < m) fts_index_prefetch(ix, c.all ? k + 16 : c.pos[k + 16], true);
-        ColToks *cols = forward_row(ctx, fc, ix, r);
+        ColToks *cols = fts_forward_row(ctx, fc, ix, r);
         if (phrase_in_row(n, p->i, cols, t->fts, fc->only_col)) {
             if (keep) rows[hits] = (uint32_t)r;
             hits++;
@@ -331,16 +316,8 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
     return hits;
 }
 
-/* Phrase list, rows containing each phrase (IDF) and the average row
- * size in tokens, once per query and table version. */
-static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
-    const Table *t = fts_match_table(fc);
-    const FtsTable *f = t->fts;
-    FtsIndex *ix = fts_index_get(t, ctx->arena);
-    /* (one from the file stays the same while rows are put into the stand-in) */
-    const uint64_t ver = ix && fts_index_is_cold(ix) ? UINT64_MAX : t->version;
-    const size_t rows = ix && fts_index_is_cold(ix) ? 0 : t->rows.len;
-    if (fc->st_q == fc->q && fc->st_ver == ver && fc->st_rows == rows) return true;
+/* The phrases of fc's query, and room for what bm25 needs of each. */
+static void stats_begin(EvalCtx *ctx, FtsMatchCache *fc) {
     int np = count_phrases(fc->q), k = 0;
     fc->hit_q = NULL;
     fc->phr = arena_alloc(ctx->arena, sizeof(struct FqRef) * ((size_t)np + 1));
@@ -348,11 +325,35 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     fc->nphr = np;
     fc->idf = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
     fc->freq = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
+}
+
+/* From the words in all rows, the rows, and those that hold each phrase. */
+static void stats_end(FtsMatchCache *fc, int64_t ntok, int64_t nrow, const int64_t *nhit) {
+    fc->avgdl = (double)ntok / (double)nrow;
+    for (int j = 0; j < fc->nphr; j++) {
+        /* SQLite: IDF <= 0 (a phrase in more than half the rows) is 1e-6 */
+        double idf = log((nrow - nhit[j] + 0.5) / (nhit[j] + 0.5));
+        fc->idf[j] = idf <= 0.0 ? 1e-6 : idf;
+    }
+}
+
+/* Phrase list, rows containing each phrase (IDF) and the average row
+ * size in tokens, once per query and table version. */
+bool fts_bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
+    const Table *t = fts_match_table(fc);
+    const FtsTable *f = t->fts;
+    FtsIndex *ix = fts_index_get(t, ctx->arena);
+    /* (one from the file stays the same while rows are put into the stand-in) */
+    const uint64_t ver = ix && fts_index_is_cold(ix) ? UINT64_MAX : t->version;
+    const size_t rows = ix && fts_index_is_cold(ix) ? 0 : t->rows.len;
+    if (fc->st_q == fc->q && fc->st_ver == ver && fc->st_rows == rows) return true;
+    stats_begin(ctx, fc);
+    const int np = fc->nphr;
     int64_t *nhit = xcalloc((size_t)np + 1, sizeof(int64_t));
     int64_t ntok = 0, nrow = ix ? fts_index_nrows(ix) : (int64_t)t->rows.len;
     if (ix) {
         ntok = fts_index_tokens(ix);
-        resolve_tree(fc->q, ix, ctx->arena);
+        fts_resolve_tree(fc->q, ix, ctx->arena);
         for (int j = 0; j < np; j++) nhit[j] = phrase_rows(ctx, fc, ix, &fc->phr[j]);
     } else {
         for (size_t r = 0; r < t->rows.len; r++) {
@@ -363,12 +364,7 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
             }
         }
     }
-    fc->avgdl = (double)ntok / (double)nrow;
-    for (int j = 0; j < np; j++) {
-        /* SQLite: IDF <= 0 (a phrase in more than half the rows) is 1e-6 */
-        double idf = log((nrow - nhit[j] + 0.5) / (nhit[j] + 0.5));
-        fc->idf[j] = idf <= 0.0 ? 1e-6 : idf;
-    }
+    stats_end(fc, ntok, nrow, nhit);
     free(nhit);
     fc->st_q = fc->q;
     fc->st_ver = ver;
@@ -511,7 +507,7 @@ static bool node_stops(const FqNode *n, const HitCtx *h) {
     switch (n->kind) {
     case FQ_AND: return node_stops(n->l, h) && node_stops(n->r, h);
     case FQ_OR: return node_stops(n->l, h) || node_stops(n->r, h);
-    case FQ_NOT: return node_stops(n->l, h) && !node_match(n->r, h->cols, h->f, h->only);
+    case FQ_NOT: return node_stops(n->l, h) && !fts_node_match(n->r, h->cols, h->f, h->only);
     case FQ_PHRASE: break;
     }
     const FtsTable *f = h->f;
@@ -566,7 +562,7 @@ static void node_partial(const FqNode *n, const HitCtx *h, int first) {
 static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
     switch (n->kind) {
     case FQ_AND: {
-        bool live = at && node_match(n, h->cols, h->f, h->only);
+        bool live = at && fts_node_match(n, h->cols, h->f, h->only);
         tree_hits(n->l, live, h, next);
         tree_hits(n->r, live, h, next);
         return;
@@ -582,7 +578,7 @@ static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
     case FQ_PHRASE: break;
     }
     if (at) {
-        if (node_match(n, h->cols, h->f, h->only)) node_hits(n, h, *next);
+        if (fts_node_match(n, h->cols, h->f, h->only)) node_hits(n, h, *next);
         else node_partial(n, h, *next);
     }
     *next += n->nphrases;
@@ -591,7 +587,7 @@ static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
 /* SQLite's fts5Bm25Function for a row whose tokens are cols (fc->ntok
  * of them), with column weights w; matched: the row matches fc->q. The
  * same operations in the same order, so scores are bit-equal. */
-static double bm25_row(FtsMatchCache *fc, const ColToks *cols, const double *w, bool matched) {
+double fts_bm25_row(FtsMatchCache *fc, const ColToks *cols, const double *w, bool matched) {
     double D = (double)fc->ntok;
     for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
     HitCtx h = {cols, fts_match_table(fc)->fts, fc->only_col, w, fc->freq, -1, NULL};
@@ -709,7 +705,7 @@ static bool highlight_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value
         ColToks *cols = tokenize_row(ctx, fc, row);
         HitCtx h = {cols, f, fc->only_col, NULL, NULL, (int)icol, &inst};
         int next = 0;
-        tree_hits(fc->q, node_match(fc->q, cols, f, fc->only_col), &h, &next);
+        tree_hits(fc->q, fts_node_match(fc->q, cols, f, fc->only_col), &h, &next);
         int np = count_phrases(fc->q), k = 0;
         struct FqRef *refs = xcalloc((size_t)np + 1, sizeof *refs);
         psize = xcalloc((size_t)np + 1, sizeof(int));
@@ -803,330 +799,18 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
         if (!eval_expr(ctx, e->args[c + 1], &v)) return false;
         w[c] = weight_value(v);
     }
-    if (!bm25_stats(ctx, fc)) return false;
+    if (!fts_bm25_stats(ctx, fc)) return false;
     ColToks *cols = row_toks(ctx, fc, fc->q, ctx->row + e->col);
-    *out = v_real(bm25_row(fc, cols, w, node_match(fc->q, cols, f, fc->only_col)));
+    *out = v_real(fts_bm25_row(fc, cols, w, fts_node_match(fc->q, cols, f, fc->only_col)));
     return true;
 }
 
-typedef struct Scored {
-    double s;
-    uint32_t r;
-} Scored;
-
-/* Max-heap of the k smallest scores seen: h[0] is the k-th smallest. */
-static void heap_down(double *h, size_t n, size_t i) {
-    for (;;) {
-        size_t l = 2 * i + 1, m = i;
-        if (l < n && h[l] > h[m]) m = l;
-        if (l + 1 < n && h[l + 1] > h[m]) m = l + 1;
-        if (m == i) return;
-        double t = h[i];
-        h[i] = h[m];
-        h[m] = t;
-        i = m;
-    }
-}
-
-/* A tree whose inner nodes are all of kind k, over single phrases. */
-static bool flat_tree(const FqNode *n, FqKind k) {
-    if (n->kind == FQ_PHRASE) return n->nphrases == 1 && n->near < 0;
-    return n->kind == k && flat_tree(n->l, k) && flat_tree(n->r, k);
-}
-
-/* The k smallest scores so far (h[0] the k-th once full) and, in
- * candidate order, every row whose score was at most the k-th smallest
- * when it came: a superset of what the final cut keeps (ties with the
- * k-th included), without storing every score. */
-typedef struct TopK {
-    double *h;
-    size_t k, nh;
-    Scored *all;
-    size_t m;
-} TopK;
-
-static inline void topk_add(TopK *t, double s, uint32_t r) {
-    if (t->k == 0) return;
-    if (t->nh < t->k) {
-        size_t i = t->nh++;
-        t->h[i] = s;
-        while (i > 0 && t->h[(i - 1) / 2] < t->h[i]) {
-            double x = t->h[i];
-            t->h[i] = t->h[(i - 1) / 2];
-            t->h[(i - 1) / 2] = x;
-            i = (i - 1) / 2;
-        }
-    } else if (s > t->h[0]) {
-        return;
-    } else if (s < t->h[0]) {
-        t->h[0] = s;
-        heap_down(t->h, t->k, 0);
-    }
-    t->all[t->m++] = (Scored){s, r};
-}
-
-/* A bag of terms (fts_cands_exact) on a row whose term counts are tf
- * (phrases in tree order): tree_hits' rule of which phrases count, with
- * "matches" and "stops" both meaning "its terms are there". */
-static bool bag_match(const FqNode *n, const double *tf, int *next) {
-    switch (n->kind) {
-    case FQ_AND: {
-        bool l = bag_match(n->l, tf, next);
-        return bag_match(n->r, tf, next) && l;
-    }
-    case FQ_OR: {
-        bool l = bag_match(n->l, tf, next);
-        return bag_match(n->r, tf, next) || l;
-    }
-    case FQ_NOT: {
-        bool l = bag_match(n->l, tf, next);
-        return !bag_match(n->r, tf, next) && l;
-    }
-    case FQ_PHRASE: break;
-    }
-    return tf[(*next)++] > 0;
-}
-
-static void bag_hits(const FqNode *n, bool at, const double *tf, double *freq, int *next) {
-    int k = *next;
-    switch (n->kind) {
-    case FQ_AND: {
-        bool live = at && bag_match(n, tf, &k);
-        bag_hits(n->l, live, tf, freq, next);
-        bag_hits(n->r, live, tf, freq, next);
-        return;
-    }
-    case FQ_OR:
-    case FQ_NOT: {
-        bool lm = bag_match(n->l, tf, &k), rm = bag_match(n->r, tf, &k);
-        bag_hits(n->l, n->kind == FQ_OR ? at && lm : at, tf, freq, next);
-        bag_hits(n->r, at && rm, tf, freq, next);
-        return;
-    }
-    case FQ_PHRASE: break;
-    }
-    if (at && tf[*next] > 0) freq[*next] = tf[*next];
-    (*next)++;
-}
-
-/* bm25_row for a bag of terms: the terms counted in one pass over the
- * row's token ids (instead of one search per phrase and column); the same
- * frequencies (each instance adds weight 1), the same arithmetic. */
-static double bm25_bag(FtsMatchCache *fc, const ColToks *cols, const FqTerm *const *terms, double *tf) {
-    const FtsTable *f = fts_match_table(fc)->fts;
-    int np = fc->nphr;
-    for (int j = 0; j < np; j++) tf[j] = 0.0;
-    for (int c = 0; c < f->ncols; c++) {
-        if (f->unindexed[c]) continue;
-        for (size_t s = 0; s < cols[c].n; s++) {
-            uint32_t id = cols[c].id[s];
-            for (int j = 0; j < np; j++) tf[j] += fq_term_has(terms[j], id);
-        }
-    }
-    for (int j = 0; j < np; j++) fc->freq[j] = 0.0;
-    int next = 0;
-    bag_hits(fc->q, true, tf, fc->freq, &next);
-    double D = (double)fc->ntok;
-    const double k1 = 1.2, b = 0.75;
-    double score = 0.0;
-    for (int i = 0; i < np; i++) {
-        double fr = fc->freq[i];
-        score += fc->idf[i] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
-    }
-    return -1.0 * score;
-}
-
-/* tfm[j·n + i]: how often phrase j's term occurs in candidate i, from
- * the postings' counts (a prefix: all its terms), without reading rows.
- * False when the counts are not usable. */
-static bool bag_counts(const FtsIndex *ix, const FqTerm *const *terms, int np, const uint32_t *cand, size_t n,
-                       double *tfm, Arena *a) {
-    if (!fts_index_has_tf(ix)) return false;
-    const size_t nrows = fts_index_nslots(ix);
-    memset(tfm, 0, sizeof(double) * (size_t)np * n);
-    size_t lg = 1;
-    while (lg < 63 && ((size_t)1 << lg) < n) lg++;
-    uint32_t *at = NULL; /* row → candidate index + 1 (for prefixes of several words) */
-    for (int j = 0; j < np; j++) {
-        const FqTerm *t = terms[j];
-        double *row = tfm + (size_t)j * n;
-        if (t->id == FQ_ID_ANY) return false;
-        uint32_t nb = t->bits ? t->nbits : 1;
-        size_t nw = 0;
-        for (uint32_t w = 0; t->bits && w < (nb + 63) / 64; w++) nw += (size_t)__builtin_popcountll(t->bits[w]);
-        if (nw > 4 && n <= UINT32_MAX - 1) {
-            /* many words: one lookup per posting instead of a merge with
-             * all candidates per word */
-            if (!at) {
-                at = arena_alloc(a, sizeof *at * (nrows + 1));
-                for (size_t i = 0; i < n; i++) {
-                    if (cand[i] < nrows) at[cand[i]] = (uint32_t)i + 1;
-                }
-            }
-            for (uint32_t w = 0; w < (nb + 63) / 64; w++) {
-                uint64_t bits = t->bits[w];
-                while (bits) {
-                    uint32_t id = w * 64 + (uint32_t)__builtin_ctzll(bits);
-                    bits &= bits - 1;
-                    if (id == FQ_ID_NONE) continue;
-                    const uint32_t *pos;
-                    const uint16_t *tf;
-                    size_t m = fts_index_term_rows(ix, id, &pos, &tf);
-                    for (size_t e = 0; e < m; e++) {
-                        uint32_t c = pos[e] < nrows ? at[pos[e]] : 0;
-                        if (c) row[c - 1] += tf[e];
-                    }
-                }
-            }
-            continue;
-        }
-        for (uint32_t w = 0; w < (nb + 63) / 64; w++) {
-            uint64_t bits = t->bits ? t->bits[w] : 1;
-            while (bits) {
-                uint32_t id = t->bits ? w * 64 + (uint32_t)__builtin_ctzll(bits) : t->id;
-                bits &= bits - 1;
-                if (id == FQ_ID_NONE) continue;
-                const uint32_t *pos;
-                const uint16_t *tf;
-                size_t m = fts_index_term_rows(ix, id, &pos, &tf);
-                if (m * lg < m + n) { /* few rows: find each among the candidates */
-                    for (size_t e = 0; e < m; e++) {
-                        size_t lo = 0, hi = n;
-                        while (lo < hi) {
-                            size_t mid = (lo + hi) / 2;
-                            if (cand[mid] < pos[e]) lo = mid + 1;
-                            else hi = mid;
-                        }
-                        if (lo < n && cand[lo] == pos[e]) row[lo] += tf[e];
-                    }
-                } else { /* merge */
-                    size_t e = 0;
-                    for (size_t i = 0; i < n && e < m; i++) {
-                        while (e < m && pos[e] < cand[i]) e++;
-                        if (e < m && pos[e] == cand[i]) row[i] += tf[e];
-                    }
-                }
-            }
-        }
-    }
-    return true;
-}
-
-bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    bool cands_exact, const uint32_t **out, size_t *nout) {
-    if (!ensure_query(ctx, fc, q)) return false;
-    const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
-    if (!ix || !bm25_stats(ctx, fc)) return false;
-    resolve_tree(fc->q, ix, ctx->arena);
-    pos = fts_index_slots(ix, pos, n, ctx->arena);
-    const FtsTable *f = fts_match_table(fc)->fts;
-    double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
-    for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
-    size_t kk = k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */
-    TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (kk + 1)), kk, 0,
-               arena_alloc_raw(ctx->arena, sizeof(Scored) * (n + 1)), 0};
-    /* pos are this query's candidates: for a bag of terms every one
-     * matches, so only its score is needed */
-    bool exact = cands_exact && fc->only_col < 0 && fts_cands_exact(fc->q);
-    const FqTerm **terms = NULL;
-    double *tf = NULL;
-    if (exact) { /* every candidate matches: scored by bm25_bag */
-        terms = arena_alloc(ctx->arena, sizeof *terms * ((size_t)fc->nphr + 1));
-        tf = arena_alloc(ctx->arena, sizeof *tf * ((size_t)fc->nphr + 1));
-        for (int j = 0; j < fc->nphr; j++) terms[j] = &fc->phr[j].node->phrases[fc->phr[j].i].terms[0];
-    }
-    double *tfm = exact ? arena_alloc_raw(ctx->arena, sizeof(double) * ((size_t)fc->nphr * n + 1)) : NULL;
-    if (exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm, ctx->arena)) {
-        /* counts from the postings, row lengths from the forward index:
-         * bm25_bag's arithmetic without reading the rows' tokens */
-        const double k1 = 1.2, b = 0.75;
-        /* one word (or prefix), or one NOT another: only the first phrase
-         * has hits in a matching row (bag_hits would give freq = its count,
-         * 0 for the NOT side), so the score is that one term (same
-         * arithmetic, same order: bit-identical) */
-        const FqNode *qr = fc->q;
-        bool one = (qr->kind == FQ_PHRASE && fc->nphr == 1) ||
-                   (qr->kind == FQ_NOT && qr->l->kind == FQ_PHRASE && qr->r->kind == FQ_PHRASE && fc->nphr == 2 &&
-                    qr->l->nphrases == 1 && fc->phr[0].node == qr->l);
-        for (size_t i = 0; one && i < n; i++) {
-            double fr = tfm[i], D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
-            score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
-            double sc = -1.0 * score;
-            topk_add(&tk, desc ? -sc : sc, pos[i]);
-        }
-        if (one) n = 0;
-        /* only ORs (or only ANDs) over words: every phrase's hits in a
-         * matching row are its counts (bag_hits gives the same) */
-        bool flat = n && qr->kind != FQ_PHRASE && (flat_tree(qr, FQ_OR) || flat_tree(qr, FQ_AND));
-        for (size_t i = 0; flat && i < n; i++) {
-            double D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
-            for (int j = 0; j < fc->nphr; j++) {
-                double fr = tfm[(size_t)j * n + i];
-                score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
-            }
-            double sc = -1.0 * score;
-            topk_add(&tk, desc ? -sc : sc, pos[i]);
-        }
-        if (flat) n = 0;
-        for (size_t i = 0; i < n; i++) {
-            for (int j = 0; j < fc->nphr; j++) {
-                tf[j] = tfm[(size_t)j * n + i];
-                fc->freq[j] = 0.0;
-            }
-            int next = 0;
-            bag_hits(fc->q, true, tf, fc->freq, &next);
-            double D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
-            for (int j = 0; j < fc->nphr; j++) {
-                double fr = fc->freq[j];
-                score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
-            }
-            double sc = -1.0 * score;
-            topk_add(&tk, desc ? -sc : sc, pos[i]);
-        }
-        n = 0; /* (scored: skip the row loop) */
-    }
-    if (!exact && fc->hit_q == fc->q) {
-        /* one phrase: the rows that hold it (bm25_stats found them) among
-         * the candidates are the matches; the others need no test */
-        bool sorted = true;
-        for (size_t i = 1; i < n && sorted; i++) sorted = pos[i - 1] < pos[i];
-        if (sorted) {
-            for (size_t i = 0, h = 0; i < n && h < fc->nhit_rows; i++) {
-                while (h < fc->nhit_rows && fc->hit_rows[h] < pos[i]) h++;
-                if (h == fc->nhit_rows || fc->hit_rows[h] != pos[i]) continue;
-                double sc;
-                if (fc->hit_tf) { /* bm25_row's arithmetic with the pair's count */
-                    const double k1 = 1.2, b = 0.75;
-                    double fr = fc->hit_tf[h], D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
-                    score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
-                    sc = -1.0 * score;
-                } else {
-                    sc = bm25_row(fc, forward_row(ctx, fc, ix, pos[i]), w, true);
-                }
-                topk_add(&tk, desc ? -sc : sc, pos[i]);
-            }
-            n = 0; /* (scored: skip the row loop) */
-        }
-    }
-    for (size_t i = 0; i < n; i++) {
-        ColToks *cols = forward_row(ctx, fc, ix, pos[i]);
-        if (exact) {
-            double sc = bm25_bag(fc, cols, terms, tf);
-            topk_add(&tk, desc ? -sc : sc, pos[i]);
-            continue;
-        }
-        if (!node_match(fc->q, cols, f, fc->only_col)) continue;
-        double sc = bm25_row(fc, cols, w, true);
-        topk_add(&tk, desc ? -sc : sc, pos[i]);
-    }
-    uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (tk.m + 1));
-    size_t no = 0;
-    /* ties with the k-th stay: later ORDER BY terms decide them */
-    for (size_t i = 0; i < tk.m; i++) {
-        if (tk.nh < tk.k || tk.all[i].s <= tk.h[0]) o[no++] = tk.all[i].r;
-    }
-    fts_index_positions(ix, o, no);
-    *out = o;
-    *nout = no;
-    return true;
+void fts_first_stats(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, int64_t nhit) {
+    stats_begin(ctx, fc);
+    int64_t *all = arena_alloc(ctx->arena, sizeof *all * ((size_t)fc->nphr + 1));
+    all[0] = nhit;
+    stats_end(fc, fts_index_tokens(ix), fts_index_nrows(ix), all);
+    fc->st_q = fc->q;
+    fc->st_ver = fts_match_table(fc)->version;
+    fc->st_rows = fts_match_table(fc)->rows.len;
 }
