@@ -221,7 +221,8 @@ static size_t row_position(const Table *t, int64_t rowid) {
     return lo < n && t->rows.items[lo]->rowid == rowid ? lo : SIZE_MAX;
 }
 
-Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged) {
+Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
+                   bool codes) {
     size_t n = t->rows.len, dims = f->dims;
     if (!n || n > UINT32_MAX || t->cols[col].vec_dims != (int)dims) return NULL;
     int64_t *ids = mem_alloc(sizeof *ids * (f->total + 1));
@@ -234,6 +235,7 @@ Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const in
         ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
         ix->nent = ix->nrows = n;
         ix->version = t->version;
+        if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims);
         for (size_t i = 0; i < n; i++) {
             if (i + 16 < n) __builtin_prefetch(t->rows.items[i + 16], 1);
             Row *row = t->rows.items[i];

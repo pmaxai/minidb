@@ -278,8 +278,11 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             sc->ix_n = in;
             sc->next = 0;
             sc->narrowed = true;
-            char rb[32], how[96];
-            if (st.nprobe > 0) {
+            char rb[32], how[120];
+            if (st.miss > 0) {
+                snprintf(how, sizeof how, "approximate search: at most %.3g of the %lld nearest expected in the lists left out",
+                         st.miss, (long long)k);
+            } else if (st.nprobe > 0) {
                 snprintf(how, sizeof how, "approximate search: nprobe %d (from the build's recall curve)", st.nprobe);
             } else {
                 snprintf(how, sizeof how, "exact search");
