@@ -1,4 +1,4 @@
-/* Executor internals shared by exec.c (statements), bind.c (names),
+/* Executor internals shared by exec.c (statements), dml_*.c, bind.c (names),
  * select.c (SELECT pipeline), tablefunc.c (FROM functions) and vindex.c
  * (vector indexes). Not for use outside the executor.
  *
@@ -313,7 +313,7 @@ typedef struct Scan {
     int ix_nkey;
     int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
-    bool covering;      /* scanned in a covering index's order (select.c scan_covering) */
+    bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none) */
     const uint32_t *cover_ix;
     size_t cover_n;
@@ -436,7 +436,7 @@ bool access_level_scans(const Scan *sc, int k);
 bool scan_index_order(Scan *sc, int col);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
-/* select.c: a one-table scan in the order of the one index that holds
+/* covering.c: a one-table scan in the order of the one index that holds
  * every column the query reads, as SQLite's covering index scans. */
 struct Select;
 void scan_covering(Scan *sc, const struct Select *s);
@@ -456,7 +456,7 @@ bool access_semi_pass(const struct SemiFilter *f, const Row *r);
 /* EXPLAIN QUERY PLAN: one line per join level, outermost first. */
 void access_plan_note(Scan *sc);
 
-/* ---- select.c ---- */
+/* ---- select.c, collect.c ---- */
 /* The value of a LIMIT or OFFSET expression: an integer, a real without
  * a fraction or text reading as one, else "datatype mismatch". */
 bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out);

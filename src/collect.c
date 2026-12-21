@@ -1,0 +1,216 @@
+/* Result rows collected for DISTINCT, ORDER BY and LIMIT: see select_int.h. */
+#include "select_int.h"
+
+#include <string.h>
+
+int compare_keys(const SortSpec *sp, const Value *a, const Value *b) {
+    for (int i = 0; i < sp->n; i++) {
+        const OrderTerm *ot = &sp->terms[i];
+        bool an = a[i].type == VT_NULL, bn = b[i].type == VT_NULL;
+        int c;
+        if (an || bn) {
+            if (an && bn) continue;
+            bool nulls_first = ot->nulls ? ot->nulls == 1 : !ot->desc;
+            c = an ? -1 : 1;
+            if (!nulls_first) c = -c;
+            return c;
+        }
+        int coll = ot->e ? expr_collation(ot->e) : 0;
+        c = coll ? value_compare_coll(a[i], b[i], coll) : value_compare(a[i], b[i]);
+        if (c) return ot->desc ? -c : c;
+    }
+    return 0;
+}
+
+/* Stable merge sort (keeps insertion order for equal keys). */
+static void merge_sort(SortRow *v, SortRow *tmp, size_t n, const SortSpec *sp) {
+    if (n < 2) return;
+    size_t h = n / 2;
+    merge_sort(v, tmp, h, sp);
+    merge_sort(v + h, tmp, n - h, sp);
+    size_t i = 0, j = h, k = 0;
+    while (i < h && j < n) {
+        if (compare_keys(sp, v[j].keys, v[i].keys) < 0) tmp[k++] = v[j++];
+        else tmp[k++] = v[i++];
+    }
+    while (i < h) tmp[k++] = v[i++];
+    while (j < n) tmp[k++] = v[j++];
+    memcpy(v, tmp, n * sizeof(SortRow));
+}
+
+void sort_rows(SortRow *rows, size_t n, const OrderTerm *terms, int nterms) {
+    if (n < 2) return;
+    SortSpec sp = {terms, nterms};
+    SortRow *tmp = xmalloc(sizeof(SortRow) * n);
+    merge_sort(rows, tmp, n, &sp);
+    free(tmp);
+}
+
+/* Serializes a row so that rows equal for DISTINCT give equal bytes. */
+void distinct_key(StrBuf *sb, const Value *vals, int n) {
+    sb_clear(sb);
+    for (int i = 0; i < n; i++) {
+        Value v = vals[i];
+        if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
+            (double)(int64_t)v.u.r == v.u.r) {
+            v = v_int((int64_t)v.u.r);
+        }
+        char tag = "nirtbv"[v.type];
+        sb_putc(sb, tag);
+        switch (v.type) {
+        case VT_NULL: break;
+        case VT_INT: sb_append(sb, (const char *)&v.u.i, 8); break;
+        case VT_REAL: sb_append(sb, (const char *)&v.u.r, 8); break;
+        case VT_TEXT:
+        case VT_BLOB:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, v.u.s, v.n);
+            break;
+        case VT_VECTOR:
+            sb_append(sb, (const char *)&v.n, 4);
+            sb_append(sb, (const char *)v.u.v, (size_t)v.n * sizeof(float));
+            break;
+        }
+    }
+}
+
+void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                    int64_t limit, int64_t offset) {
+    memset(c, 0, sizeof *c);
+    c->s = s;
+    c->rcs = rcs;
+    c->ncols = ncols;
+    c->ref = ref;
+    c->ctx = ctx;
+    hm_init(&c->seen, false);
+    sb_init(&c->key);
+    if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
+        c->k = (size_t)(limit + offset);
+    }
+}
+
+void collector_free(Collector *c) {
+    vec_free(&c->rows);
+    vec_free(&c->seqs);
+    hm_free(&c->seen);
+    intset_free(&c->iseen);
+    bytesset_free(&c->tseen);
+    sb_free(&c->key);
+}
+
+/* Heap order: is row i worse than row j (later in the sorted output)? */
+static bool heap_worse(const Collector *c, const SortSpec *sp, size_t i, size_t j) {
+    int r = compare_keys(sp, c->rows.items[i].keys, c->rows.items[j].keys);
+    return r > 0 || (r == 0 && c->seqs.items[i] > c->seqs.items[j]);
+}
+
+static void heap_swap(Collector *c, size_t i, size_t j) {
+    SortRow t = c->rows.items[i];
+    c->rows.items[i] = c->rows.items[j];
+    c->rows.items[j] = t;
+    size_t q = c->seqs.items[i];
+    c->seqs.items[i] = c->seqs.items[j];
+    c->seqs.items[j] = q;
+}
+
+static void heap_down(Collector *c, const SortSpec *sp, size_t i, size_t n) {
+    for (;;) {
+        size_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < n && heap_worse(c, sp, l, m)) m = l;
+        if (r < n && heap_worse(c, sp, r, m)) m = r;
+        if (m == i) return;
+        heap_swap(c, i, m);
+        i = m;
+    }
+}
+
+static void heap_add(Collector *c, SortRow sr) {
+    SortSpec sp = {c->s->order, c->s->norder};
+    size_t seq = c->seq++;
+    if (c->rows.len == c->k) {
+        /* full: the new row (latest seq) must beat the worst on top */
+        if (compare_keys(&sp, sr.keys, c->rows.items[0].keys) >= 0) return;
+        c->rows.items[0] = sr;
+        c->seqs.items[0] = seq;
+        heap_down(c, &sp, 0, c->rows.len);
+        return;
+    }
+    vec_push(&c->rows, sr);
+    vec_push(&c->seqs, seq);
+    for (size_t i = c->rows.len - 1; i > 0 && heap_worse(c, &sp, i, (i - 1) / 2); i = (i - 1) / 2) {
+        heap_swap(c, i, (i - 1) / 2);
+    }
+}
+
+/* Heap → sorted order: repeatedly move the worst row to the end. */
+static void heap_sort_out(Collector *c) {
+    SortSpec sp = {c->s->order, c->s->norder};
+    for (size_t n = c->rows.len; n > 1; n--) {
+        heap_swap(c, 0, n - 1);
+        heap_down(c, &sp, 0, n - 1);
+    }
+}
+
+/* Evaluates the result columns and sort keys for the current row. */
+bool collect_row(Collector *c) {
+    Arena *a = c->ctx->arena;
+    SortRow sr;
+    sr.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+    for (int i = 0; i < c->ncols; i++) {
+        if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
+    }
+    int64_t ik;
+    /* DISTINCT under the result columns' collations: their keys */
+    const Value *dv = sr.vals;
+    if (c->s->distinct) {
+        Value *kv = NULL;
+        for (int i = 0; i < c->ncols; i++) {
+            int coll = expr_collation(c->rcs[i].e);
+            if (!coll || sr.vals[i].type != VT_TEXT) continue;
+            if (!kv) {
+                kv = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+                memcpy(kv, sr.vals, sizeof(Value) * (size_t)c->ncols);
+            }
+            kv[i] = value_coll_key(a, sr.vals[i], coll);
+        }
+        if (kv) dv = kv;
+    }
+    if (c->s->distinct && c->ncols == 1 &&
+        intset_key(dv[0].type == VT_INT, dv[0].u.i, dv[0].type == VT_REAL, dv[0].u.r, &ik)) {
+        if (!intset_add(&c->iseen, ik)) return true; /* (one column: integers never meet the byte keys) */
+    } else if (c->s->distinct && c->ncols == 1 && dv[0].type == VT_TEXT) {
+        if (!bytesset_add(&c->tseen, dv[0].u.s, dv[0].n)) return true;
+    } else if (c->s->distinct) {
+        distinct_key(&c->key, dv, c->ncols);
+        if (hm_get(&c->seen, c->key.buf, c->key.len, NULL)) return true;
+        hm_put(&c->seen, c->key.buf, c->key.len, NULL);
+    }
+    sr.keys = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->s->norder + 1));
+    for (int i = 0; i < c->s->norder; i++) {
+        if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
+        else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
+    }
+    if (c->k) heap_add(c, sr);
+    else vec_push(&c->rows, sr);
+    return true;
+}
+
+bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
+    if (c->k) heap_sort_out(c);
+    else if (c->s->norder && c->rows.len > 1) sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
+    int64_t produced = 0;
+    for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
+        if (!sink->row(sink, c->rows.items[i].vals)) return false;
+        if (limit > 0 && ++produced >= limit) break;
+    }
+    return true;
+}
+
+bool where_ok(EvalCtx *ctx, Expr *where, bool *keep) {
+    *keep = true;
+    if (!where) return true;
+    Value w;
+    if (!eval_expr(ctx, where, &w)) return false;
+    *keep = value_truth(w) == 1;
+    return true;
+}

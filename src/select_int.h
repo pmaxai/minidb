@@ -1,6 +1,6 @@
-/* Internals shared by select.c and window.c: the result collector
- * (DISTINCT, ORDER BY with its top-k heap, LIMIT/OFFSET) and window
- * functions over kept rows.
+/* Internals shared by select.c, group.c and window.c: the result
+ * collector (collect.c: DISTINCT, ORDER BY with its top-k heap,
+ * LIMIT/OFFSET), grouping and window functions over kept rows.
  *
  * Ownership: Collector rows and keys live in the statement arena;
  * collector_free releases its heap vectors and sets. */
@@ -48,6 +48,12 @@ bool collect_row(Collector *c);
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink);
 /* *keep: the current row passes where (NULL: no WHERE). False on an error. */
 bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
+
+/* group.c: an aggregate call in e (not one inside a window function's
+ * own arguments only); the query with GROUP BY or aggregates. */
+bool has_aggregate(const Expr *e);
+bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink);
 
 /* A row kept for window functions: the source row (copied for joins),
  * and the aggregate values of its group (grouped queries). */

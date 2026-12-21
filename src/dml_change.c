@@ -1,0 +1,323 @@
+/* DELETE and UPDATE, and what they share with INSERT. */
+#include "dml.h"
+#include "astwalk.h"
+#include "cold_write.h"
+#include "rows.h"
+#include "store.h"
+
+#include <string.h>
+
+bool is_constraint_error(const DbError *err) {
+    return err->set && strstr(err->message, "constraint failed") != NULL;
+}
+
+bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err, uint32_t off) {
+    (void)off;
+    off = ERR_AT_STATEMENT;
+    if (c->vec_dims > 0 && v.type == VT_TEXT) {
+        if (!vector_from_json(a, v.u.s, v.n, &v, err, off)) return false;
+    }
+    if (c->vec_dims > 0 && v.type == VT_VECTOR && (int)v.n != c->vec_dims) {
+        db_error(err, "vector_dimension_mismatch", off, "column %s expects %d dimensions, got %u",
+                 c->name, c->vec_dims, v.n);
+        db_error_hint(err, "expected %d dimensions, got %u", c->vec_dims, v.n);
+        return false;
+    }
+    *out = apply_affinity(a, v, c->aff);
+    return true;
+}
+
+bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err) {
+    Table *t = db_table(db, name);
+    if (!t) {
+        db_error(err, "no_such_table", off, "no such table: %s", name);
+        table_list_hint(db, err, name);
+        return false;
+    }
+    if (t->view_sql) return view_write_error(t, off, err);
+    t = table_for_write(db, t);
+    memset(src, 0, sizeof *src);
+    src->t = t;
+    src->name = t->name;
+    sl->src = src;
+    sl->n = 1;
+    sl->width = t->ncols + 1;
+    return true;
+}
+
+/* Evaluates WHERE for the rows the scan's access path finds (rowid,
+ * column index, ranges; else all rows); marks matches in sel (arena
+ * array, by row position). */
+/* The rows WHERE keeps: sel[position], and with order (room for every
+ * row) their positions in the order the scan met them (an index's order
+ * when one narrows it: SQLite updates rows in its plan's order). */
+static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n, size_t *order,
+                       const int **key, int *nkey) {
+    *n = 0;
+    Scan sc;
+    scan_init(&sc, sl, NULL, ctx);
+    scan_narrow(&sc, where);
+    if (key) *key = sc.ix ? sc.ix_key : NULL, *nkey = sc.ix ? sc.ix_nkey : 0;
+    bool ok = true;
+    while (scan_next(&sc, &ok)) {
+        if (where) {
+            Value w;
+            if (!eval_expr(ctx, where, &w)) return false;
+            if (value_truth(w) != 1) continue;
+        }
+        if (sel[sc.cur]) continue;
+        if (order) order[*n] = sc.cur;
+        (*n)++;
+        sel[sc.cur] = true;
+    }
+    return ok;
+}
+
+bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
+    SourceList sl;
+    Source src;
+    if (!single_source(db, d->table, d->table_off, &sl, &src, err)) return false;
+    Table *t = src.t;
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
+    uint64_t all = !d->where && !db->ret ? cold_delete_all(t) : 0;
+    if (all) {
+        out_changes(out, (long long)all);
+        return true;
+    }
+    if (!cold_write_rows(t, &sl, d->where, &ctx, !d->where)) return false;
+    bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
+    size_t n;
+    if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    size_t o = 0;
+    if (n) rows_writable(t);
+    for (size_t r = 0; r < t->rows.len && n; r++) {
+        Row *row = t->rows.items[r];
+        if (del[r]) {
+            ret_add(db, row);
+            table_log(t, row->rowid);
+            rows_gone(t, row);
+            continue;
+        }
+        t->rows.items[o++] = row;
+    }
+    if (n) {
+        t->rows.len = o;
+        table_touch_ordered(t);
+        table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+    }
+    out_changes(out, (long long)n);
+    return true;
+}
+
+bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    SourceList sl;
+    Source src;
+    if (!single_source(db, u->table, u->table_off, &sl, &src, err)) return false;
+    Table *t = src.t;
+    int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
+    bool rowid_set = false;
+    for (int i = 0; i < u->n; i++) {
+        target[i] = table_find_column(t, u->cols[i]);
+        /* SET rowid / oid / _rowid_: the INTEGER PRIMARY KEY, else the
+         * rowid itself (slot ncols of the new values) */
+        if (target[i] < 0 && is_rowid_name(u->cols[i]) && !t->fts) target[i] = t->ipk >= 0 ? t->ipk : t->ncols;
+        if (target[i] >= 0 && (target[i] == t->ipk || target[i] == t->ncols)) rowid_set = true;
+        if (target[i] < 0) {
+            db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
+            column_list_hint(err, t, u->cols[i]);
+            return false;
+        }
+        if (target[i] < t->ncols && t->cols[target[i]].gen_sql) {
+            return generated_write_error(t, target[i], u->col_offs[i], err);
+        }
+        if (!bind_expr(u->exprs[i], &sl, err)) return false;
+    }
+    if (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err)) return false;
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, &sl, err);
+    bool keyed = rowid_set; /* (a changed key must be compared with every row's) */
+    for (int i = 0; i < u->n; i++) {
+        for (size_t k = 0; k < t->keys.len; k++) {
+            for (int c = 0; c < t->keys.items[k].n; c++) {
+                int kc = t->keys.items[k].cols[c];
+                keyed |= kc == target[i] || (kc >= 0 && t->cols[kc].gen_sql);
+            }
+        }
+    }
+    if (!cold_write_rows(t, &sl, u->where, &ctx, keyed || !u->where)) return false;
+    bool *sel = arena_alloc(a, t->rows.len + 1);
+    size_t n;
+    size_t *order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
+    const int *key;
+    int nkey;
+    if (!match_rows(&ctx, &sl, u->where, sel, &n, order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
+    /* SQLite updates in its scan's order in one pass, but collects the
+     * rowids first (and then goes in rowid order) when the scan's index
+     * holds a changed column, WHERE has a subquery, the rowid changes or
+     * OR REPLACE may delete rows */
+    bool two_pass = rowid_set || u->conflict == OC_REPLACE || expr_has_subquery(u->where);
+    for (int k = 0; k < nkey && !two_pass; k++) {
+        for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
+    }
+    if (two_pass) {
+        size_t x = 0;
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (sel[r]) order[x++] = r;
+        }
+    }
+    /* embed() texts of the SET expressions computed together first */
+    if (n >= 2) {
+        EmbedBatch eb = {0};
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (!sel[r]) continue;
+            ctx.row = t->rows.items[r]->vals;
+            ctx.rowid = t->rows.items[r]->rowid;
+            for (int i = 0; i < u->n; i++) embed_batch_add(&eb, &ctx, u->exprs[i]);
+        }
+        ctx.row = NULL;
+        embed_batch_run(&eb);
+        embed_batch_free(&eb);
+    }
+    /* New values for every matching row first (all read the old rows),
+     * then new row blocks, then swap: a failure changes nothing. A SET
+     * subquery that reads this table sees the rows updated before its
+     * row, as in SQLite (they stand in the table while the values are
+     * computed; the old rows come back before the checks). */
+    bool progressive = false;
+    for (int i = 0; i < u->n && !progressive && !t->fts; i++) progressive = expr_reads_table(u->exprs[i], t->name);
+    Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
+    Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
+    size_t j = 0;
+    bool vals_ok = true;
+    for (size_t x = 0; x < n && vals_ok; x++) {
+        size_t r = order[x];
+        const Row *row = t->rows.items[r];
+        ctx.row = row->vals;
+        ctx.rowid = row->rowid;
+        Value *nv = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(nv, row->vals, sizeof(Value) * (size_t)t->ncols);
+        nv[t->ncols] = v_int(row->rowid);
+        for (int i = 0; i < u->n && vals_ok; i++) {
+            Value v;
+            if (!eval_expr(&ctx, u->exprs[i], &v)) {
+                vals_ok = false;
+                break;
+            }
+            if (target[i] == t->ncols) {
+                nv[t->ncols] = apply_affinity(a, v, AFF_INTEGER);
+                continue;
+            }
+            if (!convert_for_column(a, &t->cols[target[i]], v, &nv[target[i]], err, u->exprs[i]->off)) {
+                vals_ok = false;
+            }
+        }
+        if (!vals_ok) break;
+        vals[j++] = nv;
+        if (progressive) { /* the new row stands in until the checks */
+            rows_writable(t);
+            /* (values read from rows standing in now: copied, those rows go) */
+            for (int i = 0; i < u->n; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
+            old_rows[r] = t->rows.items[r];
+            int64_t rid = nv[t->ncols].type == VT_INT ? nv[t->ncols].u.i : row->rowid;
+            if (t->ipk >= 0 && nv[t->ipk].type == VT_INT) rid = nv[t->ipk].u.i;
+            t->rows.items[r] = row_new(t, nv, rid);
+            table_touch(t);
+        }
+    }
+    if (progressive) { /* the old rows back */
+        for (size_t r = 0; r < t->rows.len; r++) {
+            if (!old_rows[r]) continue;
+            row_unref(t->rows.items[r]);
+            t->rows.items[r] = old_rows[r];
+        }
+        table_touch(t);
+        ctx.row = NULL;
+    }
+    if (!vals_ok) return false;
+    for (int i = 0; i < u->n; i++) {
+        if (!check_unrun(&ctx, u->exprs[i])) return false;
+    }
+    int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));
+    for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+    /* rows are checked one by one, in the scan's order (see
+     * Cons.src_rows); gone also collects the rows an OR REPLACE deletes,
+     * skip the new rows not written */
+    size_t *src_rows = order;
+    size_t *jof = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
+    for (j = 0; j < n; j++) jof[order[j]] = j;
+    bool *gone = arena_alloc(a, t->rows.len + 1);
+    bool *skip = arena_alloc(a, n + 1);
+    OnConflict oc = (OnConflict)u->conflict;
+    Cons cs;
+    if (!cons_prepare(db, t, &sl, &cs, err)) return false;
+    for (int i = 0; i < u->n; i++) cs.rowid_given |= target[i] == t->ncols;
+    /* generated columns reading a changed column (in table order, so one
+     * may read another recomputed before it) */
+    bool *changed = arena_alloc(a, (size_t)t->ncols + 1);
+    for (int i = 0; i < u->n; i++) changed[target[i]] = true;
+    for (int c = 0; c < t->ncols; c++) {
+        if (!cs.gens[c] || !cons_gen_reads(&cs, c, changed)) continue;
+        changed[c] = true;
+        if (n && !cons_model_ok(t, c, stmt_off, err)) return false;
+        cons_embed_prefetch(&cs, c, vals, rowids, n);
+        for (j = 0; j < n; j++) {
+            Value v;
+            int64_t rowid = t->ipk >= 0 && vals[j][t->ipk].type == VT_INT ? vals[j][t->ipk].u.i : rowids[j];
+            if (!cons_generated(&cs, c, vals[j], rowid, &v)) return false;
+            if (!convert_for_column(a, &t->cols[c], v, &vals[j][c], err, stmt_off)) return false;
+        }
+    }
+    cs.src_rows = src_rows;
+    size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
+    if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) {
+        if (oc != OC_FAIL || !is_constraint_error(err) || cs.done_rows == 0) return false;
+        keep = cs.done_rows;
+        memset(gone, 0, t->rows.len + 1);
+        db->partial = true;
+    }
+    Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
+    for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
+    bool deleted = false;
+    size_t o = 0;
+    if (n) rows_writable(t);
+    for (size_t r = 0; r < t->rows.len; r++) {
+        Row *row = t->rows.items[r];
+        if (sel[r] && jof[r] >= keep) {
+            t->rows.items[o++] = row; /* (OR FAIL: not reached) */
+        } else if (sel[r]) {
+            Row *nr = fresh[jof[r]];
+            if (nr) {
+                table_log(t, row->rowid);
+                if (nr->rowid != row->rowid) table_log(t, nr->rowid);
+                rows_gone(t, row);
+                rows_put(t, nr);
+                t->rows.items[o++] = nr;
+            } else if (oc == OC_IGNORE) {
+                t->rows.items[o++] = row; /* left as it was */
+            } else {
+                table_log(t, row->rowid);
+                rows_gone(t, row); /* OR REPLACE: deleted by a later row */
+                deleted = true;
+            }
+        } else if (gone[r]) {
+            table_log(t, row->rowid);
+            rows_gone(t, row); /* OR REPLACE deleted it */
+            deleted = true;
+        } else {
+            t->rows.items[o++] = row;
+        }
+    }
+    t->rows.len = o;
+    if (rowid_set) table_touch(t);
+    else table_touch_ordered(t);
+    for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
+    if (rowid_set) table_mark_unsorted(t);
+    n = cs.done_rows;
+    if (rowid_set || deleted) table_reset_last_rowid(t);
+    if (keep < n || db->partial) return false; /* (OR FAIL: the error stands) */
+    out_changes(out, (long long)n);
+    return true;
+}

@@ -1,7 +1,7 @@
 /* RETURNING and the ON CONFLICT parts of INSERT (SPEC stage 13; see
  * exec_int.h): finding the row a new row conflicts with, the DO UPDATE
  * values (with excluded.*), and the RETURNING rows. The INSERT loop that
- * uses them is exec.c's insert_upsert. */
+ * uses them is dml_insert.c's insert_upsert. */
 #include "exec_int.h"
 #include "store.h"
 

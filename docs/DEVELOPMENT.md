@@ -189,7 +189,7 @@ without AMX).
   `branch.c`), open it by name in
   `scan.c` `open_source` and add the name to `table_list_hint`.
 - **A window function:** `bind.c` `bind_window` accepts its name; the
-  numbering loop in `select.c` `window_finish` computes it per row from
+  numbering loop in `window.c` `window_finish` computes it per row from
   the window's sorted rows (partition and peer boundaries are known there).
 - **Batch work in `embed()`:** INSERT/UPDATE call `cons_embed_prefetch`
   before computing a generated column for all rows; it evaluates the text

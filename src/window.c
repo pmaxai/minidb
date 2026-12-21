@@ -1,6 +1,11 @@
 /* Window functions (row_number, rank, dense_rank, percent_rank,
  * cume_dist, ntile, lag/lead, first/last/nth_value, aggregates over
- * frames): see select_int.h and the notes in select.c. */
+ * frames): see select_int.h. All rows passing WHERE are kept (table rows
+ * by pointer, join rows copied). As in SQLite, windows are done from the
+ * last to the first, each a stable sort (PARTITION BY, ORDER BY) of the
+ * order the previous one left (at first arrival order); the numbers are
+ * written per row, and the rows go through the usual collector in the
+ * final order (the first window's) with ctx->win_vals set. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

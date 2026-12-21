@@ -1,0 +1,26 @@
+/* INSERT, UPDATE, DELETE and CREATE / DROP TABLE: what exec.c runs and
+ * what the files share. Values built for rows live in the statement's
+ * arena until they are stored. */
+#ifndef MINIDB_DML_H
+#define MINIDB_DML_H
+
+#include "exec_int.h"
+
+bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err);
+bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err);
+bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err);
+bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
+bool exec_delete(Db *db, Delete *d, Output *out, DbError *err);
+
+/* A constraint violation (what OR FAIL / OR ROLLBACK apply to; not a
+ * datatype mismatch). */
+bool is_constraint_error(const DbError *err);
+/* Converts a value for storing in column c: affinity, and JSON text to
+ * vectors (with a dimension check) for VECTOR(n) columns. Its errors are
+ * found while running: they point to the start of the statement (SPEC
+ * stage 9), whatever off says. */
+bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err, uint32_t off);
+/* The one-table SourceList of a statement that writes to the table. */
+bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err);
+
+#endif

@@ -14,7 +14,7 @@
 #include <string.h>
 
 /* Smaller tables are read at once (a covering index's row order also
- * counts for those: select.c scan_covering). */
+ * counts for those: covering.c scan_covering). */
 enum { COLD_MIN = LARGE_TABLE_ROWS, KEEP = 8, MANY = 64 };
 
 struct ColdTable {
