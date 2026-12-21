@@ -41,15 +41,31 @@ bool fl_wait(int fd, int which, bool exclusive, int timeout_ms) {
     if (fl_try(fd, which, exclusive)) return true;
     int64_t end = timeout_ms < 0 ? INT64_MAX : now_us() + (int64_t)timeout_ms * 1000;
     long us = 20;
-    for (;;) {
+    bool got = false, told = false;
+    while (!got) {
         int64_t left = end - now_us();
-        if (left <= 0) return fl_try(fd, which, exclusive);
+        if (left <= 0) {
+            got = fl_try(fd, which, exclusive);
+            break;
+        }
+        if (which == FL_WRITE && !told && us > 100) told = set_lock(fd, LOCK_BASE + FL_WAITING, F_RDLCK);
         if ((int64_t)us > left) us = (long)left;
         struct timespec ts = {0, us * 1000};
         nanosleep(&ts, NULL);
-        if (fl_try(fd, which, exclusive)) return true;
+        got = fl_try(fd, which, exclusive);
         us = us * 3 / 2 < 1000 ? us * 3 / 2 : 1000;
     }
+    if (told) set_lock(fd, LOCK_BASE + FL_WAITING, F_UNLCK);
+    return got;
+}
+
+bool fl_write_wanted(int fd) {
+    struct flock fl = {0};
+    fl.l_type = F_WRLCK;
+    fl.l_whence = SEEK_SET;
+    fl.l_start = LOCK_BASE + FL_WAITING;
+    fl.l_len = 1;
+    return fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK;
 }
 
 void fl_release(int fd, int which) { set_lock(fd, LOCK_BASE + which, F_UNLCK); }

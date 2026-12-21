@@ -54,7 +54,16 @@ struct Db {
     uint64_t pin_gen;
     bool locked;                  /* this session holds the write lock */
     bool snap_fixed;              /* the open transaction has read or written: its view stays */
+    struct Hub *hub;              /* the server's shared state (hub.h), else NULL */
+    uint64_t hub_seq;             /* … the state of it this session's catalog is, */
+    uint64_t hub_list;            /* the state its branch list is from, */
+    struct Branch *hub_branch;    /* the state's object of the current branch, */
+    uint64_t hub_epoch;           /* and Hub.epoch then */
+    struct Session *session;      /* its line in minidb_sessions */
+    bool implicit_txn;            /* in_txn only for the running statement (hub.h) */
     bool branch_gone;             /* another process dropped the current branch */
+    struct Table *point;          /* one row of table point_uid (store_point); owned */
+    uint64_t point_uid;
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     bool load_failed;             /* the file is damaged: a table could not be read */
@@ -99,6 +108,7 @@ void txn_resnap(Db *db);
  * indexes here, owned by the Branch. The current branch's live in
  * Db.catalog / Db.vindexes, and its tables/vindexes fields are empty. */
 typedef struct Branch {
+    int refs;         /* holders (hub.c; else 1) */
     char *name;
     char *parent;     /* NULL for main */
     Catalog cat;
@@ -111,7 +121,7 @@ typedef struct Branch {
     uint64_t cat_gen;  /* empty), the generation that wrote it, its length */
     uint32_t cat_len;
     uint64_t mem_gen;  /* cat_gen of the catalog the tables in memory are from
-                          (UINT64_MAX: none read yet) */
+                          (NO_CATALOG: none read yet) */
     /* the row trees in the catalog record of generation trees_gen (store.c) */
     struct DirEntry *trees;
     size_t ntrees;
@@ -468,10 +478,11 @@ void vindex_rename_table(Db *db, const char *old_name, const char *new_name);
 void vindex_txn_begin(Db *db);
 void vindex_txn_end(Db *db, bool commit);
 struct Dec;
-/* The vector index definitions in the catalog record (store.c). Decoding
- * replaces db->vindexes; indexes that stay keep their built data. */
-void vindex_encode(Db *db, StrBuf *sb);
-bool vindex_decode(Db *db, struct Dec *d, Arena *a);
+/* The vector index definitions in the catalog record (store_write.c,
+ * store.c). Decoding replaces the map's content; an index that stays
+ * finds its built data again by its creation number (cacheset.h). */
+void vindex_encode(const HashMap *vindexes, StrBuf *sb);
+bool vindex_decode(HashMap *out, struct Dec *d, Arena *a);
 
 /* ---- upsert.c: RETURNING and ON CONFLICT ---- */
 typedef struct RetRows {

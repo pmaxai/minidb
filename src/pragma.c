@@ -2,6 +2,7 @@
 #include "pragma.h"
 
 #include "exec_int.h"
+#include "hub.h"
 #include "store.h"
 #include "strbuf.h"
 #include "util.h"
@@ -11,7 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static double recall_target = -1; /* < 0: not read from the environment yet */
+/* (per thread: each connection of the server is a session of its own) */
+static _Thread_local double recall_target = -1; /* < 0: not read from the environment yet */
 
 /* A recall target from a number or a text ('exact', '0.9'); false if it
  * is none (outside [0.5, 1], NULL, other text). */
@@ -79,7 +81,12 @@ static bool integrity_check(Db *db, Output *out) {
     static const char *const names[] = {"integrity_check"};
     StrBuf sb;
     sb_init(&sb);
-    store_check(db, &sb, 100);
+    if (!db->hub) {
+        store_check(db, &sb, 100);
+    } else if (hub_check_begin(db)) {
+        store_check(db, &sb, 100);
+        hub_check_end(db);
+    }
     size_t it = 0;
     const HmEntry *e;
     while (hm_next(&db->catalog.tables, &it, &e)) { /* the rows can be read */

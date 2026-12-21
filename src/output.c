@@ -9,6 +9,11 @@ void out_init(Output *o, FILE *fp, bool json) {
     sb_init(&o->line);
 }
 
+void out_init_buf(Output *o, StrBuf *sink) {
+    out_init(o, NULL, true);
+    o->sink = sink;
+}
+
 void out_free(Output *o) { sb_free(&o->line); }
 
 void out_discard(Output *o) {
@@ -26,9 +31,13 @@ static void flush_line(Output *o) {
 }
 
 void out_flush(Output *o) {
-    if (!o->pending || !o->fp) return; /* (a scratch Output keeps its line for out_take) */
-    fwrite(o->line.buf, 1, o->line.len, o->fp);
-    fflush(o->fp);
+    if (!o->pending || (!o->fp && !o->sink)) return; /* (a scratch Output keeps its line for out_take) */
+    if (o->sink) {
+        sb_append(o->sink, o->line.buf, o->line.len);
+    } else {
+        fwrite(o->line.buf, 1, o->line.len, o->fp);
+        fflush(o->fp);
+    }
     sb_clear(&o->line);
     o->pending = false;
 }

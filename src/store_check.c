@@ -7,6 +7,7 @@
 #include "btree.h"
 #include "catrec.h"
 #include "exec_int.h"
+#include "store_write.h"
 #include "strbuf.h"
 
 #include <stdarg.h>
@@ -52,7 +53,7 @@ static bool mark_used(void *ud, PageNo n) {
 }
 
 static void check_branch(Db *db, Branch *b, Marks *m) {
-    if (!store_branch_trees(db, b)) {
+    if (!store_branch_trees(db->pager, &db->view, b)) {
         problem(m, "branch %s: its catalog record is damaged", b->name);
         return;
     }

@@ -4,6 +4,7 @@
 #include "rows.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -24,16 +25,16 @@ bool rows_threaded;
 
 void table_free(Table *t) {
     if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
-    if (t->one) table_free(t->one);
     cte_gen_free(t->gen);
     free(t->view_sql);
     rows_free(t);
-    for (int i = 0; i < t->ncolidx; i++) {
-        free(t->colidx[i].pos);
-        free(t->colidx[i].pfx);
-        free(t->colidx[i].key);
+    for (ColIndex *ci = t->colidx, *next; ci; ci = next) {
+        next = ci->next;
+        free(ci->pos);
+        free(ci->pfx);
+        free(ci->key);
+        free(ci);
     }
-    free(t->colidx);
     for (int i = 0; i < t->nkeyidx; i++) hm_free(&t->keyidx[i].map);
     free(t->keyidx);
     cacheset_release(t->caches);
@@ -56,8 +57,71 @@ void table_free(Table *t) {
     free(t->checks);
     fts_table_free(t->fts);
     vec_free(&t->log);
+    if (t->tree && __atomic_sub_fetch(&t->tree->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t->tree);
     free(t->name);
     free(t);
+}
+
+/* ---- changes on their way to the file ---- */
+
+static pthread_mutex_t tree_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void table_tree_lock(void) { pthread_mutex_lock(&tree_mu); }
+void table_tree_unlock(void) { pthread_mutex_unlock(&tree_mu); }
+
+void table_set_uid(Table *t, uint64_t uid) {
+    t->uid = uid;
+    t->tree = xcalloc(1, sizeof *t->tree);
+    t->tree->refs = 1;
+    table_log_all(t);
+}
+
+bool table_changed(const Table *t) {
+    if (!t->tree) return false;
+    table_tree_lock();
+    bool c = t->tree->flushed < t->log_from + t->log.len;
+    table_tree_unlock();
+    return c;
+}
+
+void table_log_(Table *t, int64_t rowid) {
+    vec_push(&t->log, rowid);
+    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16) table_log_all(t);
+}
+
+void table_log_all(Table *t) {
+    if (!t->tree) return;
+    t->log_from += t->log.len + 1; /* (this change has a number too) */
+    t->log_all = t->log_from;
+    vec_free(&t->log);
+}
+
+/* What c, a copy of t, needs to know for its commit. */
+static void copy_file_state(Table *c, Table *t) {
+    table_tree_lock();
+    c->uid = t->uid;
+    c->root = t->root;
+    c->root_gen = t->root_gen;
+    c->root_rows = t->root_rows;
+    c->mem_gen = t->mem_gen;
+    c->cold = t->cold;
+    c->def_hash = t->def_hash;
+    c->tree = t->tree;
+    c->log_from = t->log_from;
+    c->log_all = t->log_all;
+    if (t->tree) {
+        __atomic_add_fetch(&t->tree->refs, 1, __ATOMIC_RELAXED);
+        size_t done = t->tree->flushed > t->log_from ? (size_t)(t->tree->flushed - t->log_from) : 0;
+        if (done > t->log.len) done = t->log.len;
+        c->log_from += done;
+        size_t n = t->log.len - done;
+        if (n) {
+            vec_reserve(&c->log, n);
+            memcpy(c->log.items, t->log.items + done, sizeof(int64_t) * n);
+            c->log.len = n;
+        }
+    }
+    table_tree_unlock();
 }
 
 /* Creation order of tables and indexes; files keep the numbers. */
@@ -136,24 +200,16 @@ Table *table_clone(Table *t) {
     }
     rows_share(t, c);
     c->caches = cacheset_share(t);
+    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
+        c->ord = t->ord;
+        c->ord_version = c->version;
+    }
     c->last_rowid = t->last_rowid;
     c->ki_hits = t->ki_hits;
     c->ki_declined = t->ki_declined;
     c->ki_built = t->ki_built;
     c->seq = t->seq;
-    c->uid = t->uid;
-    c->root = t->root;
-    c->root_gen = t->root_gen;
-    c->root_rows = t->root_rows;
-    c->mem_gen = t->mem_gen;
-    c->cold = t->cold;
-    c->def_hash = t->def_hash;
-    c->log_all = t->log_all;
-    if (t->log.len) {
-        vec_reserve(&c->log, t->log.len);
-        memcpy(c->log.items, t->log.items, sizeof(int64_t) * t->log.len);
-        c->log.len = t->log.len;
-    }
+    copy_file_state(c, t);
     c->ipk = t->ipk;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
     clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);
@@ -233,7 +289,7 @@ void table_insert(Table *t, const Value *vals) {
     table_insert_rowid(t, vals, t->last_rowid + 1);
 }
 
-static bool sort_pending;
+static _Thread_local bool sort_pending;
 
 void table_mark_unsorted(Table *t) {
     t->unsorted = true;
@@ -259,28 +315,22 @@ void table_sort_rows(Table *t) {
             rows_writable(t);
             qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_rowid); /* rowids are unique */
             table_touch(t);
-            return;
+            break;
         }
     }
-}
-
-void table_log_(Table *t, int64_t rowid) {
-    vec_push(&t->log, rowid);
-    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16) table_log_all(t);
-}
-
-void table_log_all(Table *t) {
-    t->log_all = true;
-    vec_free(&t->log);
+    t->ord = true;
+    t->ord_version = t->version;
 }
 
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
     uint64_t v0 = t->version;
-    if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
+    bool last = !t->rows.len || t->rows.items[t->rows.len - 1]->rowid < rowid;
+    if (!last) table_mark_unsorted(t);
     rows_push(t, row_new(t, vals, rowid));
     table_log(t, rowid);
-    table_touch(t);
+    if (last) table_touch_ordered(t);
+    else table_touch(t);
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
         if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
     }

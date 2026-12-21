@@ -57,7 +57,7 @@ static int level_col(const SourceList *sl, int k, const Expr *e) {
 
 /* Loop level of each source while a join is planned (NULL: FROM order;
  * see access_plan_order). Planning runs on one thread. */
-static const int *plan_lvl;
+static _Thread_local const int *plan_lvl;
 
 /* The source a wide-row column belongs to (its rowid slot included). */
 static int src_of_col(const SourceList *sl, int col) {

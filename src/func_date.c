@@ -31,8 +31,8 @@ typedef struct DateTime {
 
 /* ---- 'now', once per statement ---- */
 
-static int64_t now_jd;
-static uint64_t now_seq, stmt_seq = 1;
+static _Thread_local int64_t now_jd;
+static _Thread_local uint64_t now_seq, stmt_seq = 1;
 
 void datetime_statement_start(void) {
     stmt_seq++;

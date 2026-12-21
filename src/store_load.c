@@ -144,6 +144,8 @@ static void loader_finish(Loader *l) {
         t->rows.cap = l->tail.cap;
         memset(&l->tail, 0, sizeof l->tail);
         table_touch(t);
+        t->ord = true; /* (as the tree) */
+        t->ord_version = t->version;
         return;
     }
     rows_writable(t);
@@ -159,7 +161,7 @@ static void loader_finish(Loader *l) {
     }
     for (size_t k = 0; k < l->fresh.len; k++) rows_put(t, l->fresh.items[k]);
     for (size_t k = 0; k < l->dropped.len; k++) rows_gone(t, l->dropped.items[k]);
-    table_touch(t);
+    table_touch_ordered(t);
 }
 
 /* A table of another branch in memory whose rows can start this one's
@@ -174,7 +176,7 @@ static const Table *branch_base(Db *db, const Table *t) {
         const HmEntry *e;
         while (hm_next(&b->cat.tables, &it, &e)) {
             const Table *x = e->value;
-            if (x->uid != t->uid || x->cold || x->mem_gen < x->root_gen || x->ncols != t->ncols || x->dirty) continue;
+            if (x->uid != t->uid || x->cold || x->mem_gen < x->root_gen || x->ncols != t->ncols) continue;
             if (x->root == t->root) return x;
             best = x;
         }
@@ -214,8 +216,8 @@ bool store_read_rows(Db *db, Table *t) {
     if (ok) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
-        t->mem_gen = db->view.gen;
         t->cold = false;
+        __atomic_store_n(&t->mem_gen, db->view.gen, __ATOMIC_RELEASE); /* (last: others wait for it) */
     } else {
         for (size_t k = 0; k < l.patches.len; k++) row_unref(l.patches.items[k].row);
         for (size_t k = 0; k < l.fresh.len; k++) row_unref(l.fresh.items[k]);

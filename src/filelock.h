@@ -5,7 +5,8 @@
  *
  * Bytes (from LOCK_BASE): 0 = "the file is open" (shared by everybody who
  * has it open; exclusive while the first one initializes or repairs it),
- * 1 = the write lock (exclusive), READERS + g = "reading generation g"
+ * 1 = the write lock (exclusive), 2 = "somebody waits for the write lock"
+ * (shared by the waiting ones), READERS + g = "reading generation g"
  * (shared).
  *
  * POSIX locks belong to the process: closing any descriptor of the file
@@ -19,13 +20,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { FL_OPEN = 0, FL_WRITE = 1 };
+enum { FL_OPEN = 0, FL_WRITE = 1, FL_WAITING = 2 };
 
 /* Tries once; false if another process holds a conflicting lock. */
 bool fl_try(int fd, int which, bool exclusive);
 /* Waits up to timeout_ms (negative: for ever). false = timed out. */
 bool fl_wait(int fd, int which, bool exclusive, int timeout_ms);
 void fl_release(int fd, int which);
+/* Does another process wait for the write lock (in fl_wait)? */
+bool fl_write_wanted(int fd);
 
 /* "This process reads generation gen": shared, never waits. */
 bool fl_reader_add(int fd, uint64_t gen);

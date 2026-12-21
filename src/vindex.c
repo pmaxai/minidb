@@ -282,11 +282,11 @@ static int by_seq(const void *a, const void *b) {
     return (x->seq > y->seq) - (x->seq < y->seq);
 }
 
-void vindex_encode(Db *db, StrBuf *sb) {
-    VecIndex **v = xmalloc(sizeof(VecIndex *) * (db->vindexes.len + 1));
+void vindex_encode(const HashMap *vindexes, StrBuf *sb) {
+    VecIndex **v = xmalloc(sizeof(VecIndex *) * (vindexes->len + 1));
     size_t it = 0, n = 0;
     const HmEntry *he;
-    while (hm_next(&db->vindexes, &it, &he)) v[n++] = he->value;
+    while (hm_next(vindexes, &it, &he)) v[n++] = he->value;
     if (n > 1) qsort(v, n, sizeof *v, by_seq);
     enc_u32(sb, (uint32_t)n);
     for (size_t i = 0; i < n; i++) {
@@ -300,7 +300,7 @@ void vindex_encode(Db *db, StrBuf *sb) {
     free(v);
 }
 
-bool vindex_decode(Db *db, Dec *d, Arena *a) {
+bool vindex_decode(HashMap *out, Dec *d, Arena *a) {
     HashMap fresh;
     hm_init(&fresh, true);
     uint32_t n = dec_u32(d);
@@ -327,8 +327,8 @@ bool vindex_decode(Db *db, Dec *d, Arena *a) {
         void *old = hm_put(&fresh, vi->name, strlen(vi->name), vi);
         if (old) vindex_free(old);
     }
-    vindex_map_free(&db->vindexes);
-    db->vindexes = fresh;
+    vindex_map_free(out);
+    *out = fresh;
     return d->ok;
 }
 

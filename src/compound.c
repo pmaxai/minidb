@@ -61,7 +61,7 @@ static const char *op_name(CompoundOp op) {
     return "UNION";
 }
 
-static int sort_ncols; /* for cmp_rows (qsort has no context) */
+static _Thread_local int sort_ncols; /* for cmp_rows (qsort has no context) */
 
 static int cmp_rows(const void *x, const void *y) {
     const Value *a = *(Value *const *)x, *b = *(Value *const *)y;

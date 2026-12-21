@@ -22,8 +22,8 @@
 
 /* ---- the JSON subtype marks ---- */
 
-static const char **marks;
-static size_t marks_cap, marks_n;
+static _Thread_local const char **marks;
+static _Thread_local size_t marks_cap, marks_n;
 
 void json_statement_start(void) {
     if (marks_n) memset(marks, 0, sizeof *marks * marks_cap);

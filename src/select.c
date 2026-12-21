@@ -329,8 +329,8 @@ static bool key_covers(const TableKey *k, const bool *used, int ncols, int ipk) 
  * Only when exactly one index covers them (SQLite's choice among several
  * depends on its size estimates). */
 /* For collated_walk's qsort (one statement at a time). */
-static const Table *cw_table;
-static const TableKey *cw_key;
+static _Thread_local const Table *cw_table;
+static _Thread_local const TableKey *cw_key;
 
 static int cw_cmp(const void *a, const void *b) {
     const Row *x = cw_table->rows.items[*(const uint32_t *)a], *y = cw_table->rows.items[*(const uint32_t *)b];
@@ -1172,7 +1172,7 @@ static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *o
  * of thousands of CTEs each reading the one before would overflow the
  * stack. */
 enum { RUN_MAX_DEPTH = 400 };
-static int run_depth;
+static _Thread_local int run_depth;
 
 static bool run_select_in(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     s->ran = true;

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cacheset.h"
 #include "util.h"
 
 /* An index is used at any size, as SQLite does (row order then follows
@@ -87,7 +88,7 @@ static uint64_t key_prefix(Value v) {
  * no row needs reading to compare them. */
 static bool prefix_whole(uint64_t p) { return (p >> 62) == 1 && (p & 31) < 8; }
 
-static const TableKey *sort_key; /* for cmp_item (qsort has no context) */
+static _Thread_local const TableKey *sort_key; /* for cmp_item (qsort has no context) */
 
 /* Index order: all index columns, then rowid, as SQLite's index lookups
  * return rows. */
@@ -129,8 +130,38 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     ci->key = xmalloc(sizeof(int) * (size_t)k->n);
     memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);
     ci->nkey = k->n;
-    ci->version = t->version;
     ci->nrows = n;
+    __atomic_store_n(&ci->version, t->version, __ATOMIC_RELEASE);
+}
+
+static ColIndex *fresh_index(const Table *t, int col, const TableKey *k) {
+    ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
+    for (; ci; ci = ci->next) {
+        if (ci->col == col) break;
+    }
+    if (!ci || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version) return NULL;
+    return ci->nrows == t->rows.len && same_cols(ci, k) ? ci : NULL;
+}
+
+/* Builds the index of col if it was wanted before at this version, else
+ * notes that it is wanted. */
+static ColIndex *make_index(Table *t, int col, const TableKey *k) {
+    ColIndex *ci = t->colidx;
+    while (ci && ci->col != col) ci = ci->next;
+    if (!ci) {
+        ci = xcalloc(1, sizeof *ci);
+        ci->col = col;
+        ci->version = UINT64_MAX;
+        ci->next = t->colidx;
+        __atomic_store_n(&t->colidx, ci, __ATOMIC_RELEASE);
+    }
+    if ((!ci->wanted || ci->wanted_at != t->version) && t->rows.len > COLIDX_EAGER) {
+        ci->wanted = true;
+        ci->wanted_at = t->version;
+        return NULL;
+    }
+    build(t, ci, k);
+    return ci;
 }
 
 /* The valid index of col, built now if it was wanted before at this
@@ -140,23 +171,16 @@ static ColIndex *usable(Table *t, int col) {
     if (t->rows.len < min || t->rows.len > UINT32_MAX || col < 0 || col >= t->ncols) return NULL;
     const TableKey *k = key_for(t, col);
     if (!k) return NULL;
-    ColIndex *ci = NULL;
-    for (int i = 0; i < t->ncolidx && !ci; i++) {
-        if (t->colidx[i].col == col) ci = &t->colidx[i];
-    }
-    if (!ci) {
-        t->colidx = xrealloc(t->colidx, sizeof(ColIndex) * (size_t)(t->ncolidx + 1));
-        ci = &t->colidx[t->ncolidx++];
-        memset(ci, 0, sizeof *ci);
-        ci->col = col;
-    }
-    if (ci->pos && ci->version == t->version && ci->nrows == t->rows.len && same_cols(ci, k)) return ci;
-    if ((!ci->wanted || ci->wanted_at != t->version) && t->rows.len > COLIDX_EAGER) {
-        ci->wanted = true;
-        ci->wanted_at = t->version;
-        return NULL;
-    }
-    build(t, ci, k);
+    ColIndex *ci = fresh_index(t, col, k);
+    if (ci) return ci;
+    /* made or built by one thread at a time (several may read a committed
+     * table; its indexes are never changed once built) */
+    CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
+    if (cs) cache_build_lock(cs);
+    ci = fresh_index(t, col, k);
+    if (!ci) ci = make_index(t, col, k);
+    if (cs) cache_build_unlock(cs);
+    cacheset_release(cs);
     return ci;
 }
 
@@ -214,9 +238,8 @@ bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Valu
 }
 
 const int *colidx_key(const Table *t, int col, int *n) {
-    for (int i = 0; i < t->ncolidx; i++) {
-        const ColIndex *ci = &t->colidx[i];
-        if (ci->col == col && ci->pos && ci->version == t->version) {
+    for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
+        if (ci->col == col && __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version) {
             *n = ci->nkey;
             return ci->key;
         }
@@ -225,12 +248,11 @@ const int *colidx_key(const Table *t, int col, int *n) {
 }
 
 bool colidx_rowid_ordered(Table *t) {
-    if (t->ord_known && t->ord_version == t->version) return t->ord;
+    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) return t->ord;
     bool ord = true;
     for (size_t i = 1; i < t->rows.len && ord; i++) ord = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
     t->ord = ord;
-    t->ord_known = true;
-    t->ord_version = t->version;
+    __atomic_store_n(&t->ord_version, t->version, __ATOMIC_RELEASE);
     return ord;
 }
 

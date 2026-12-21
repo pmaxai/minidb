@@ -86,7 +86,7 @@ void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4])
     for (int i = 0; i < 4; i++) out[i] = ivf_dotf(x, c[i], n);
 }
 
-static void pick_dot(void) {
+void ivf_pick(void) {
     if (ivf_dotf) return;
     ivf_dotf = dot_scalar;
 #ifdef HAVE_X86
@@ -629,7 +629,7 @@ static void add_f64(double *a, const float *x, uint32_t n) {
 }
 
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
-    pick_dot();
+    ivf_pick();
     uint32_t dims = (uint32_t)t->cols[col].vec_dims;
     size_t n = t->rows.len;
     if (dims == 0 || n == 0 || n > UINT32_MAX) return NULL;

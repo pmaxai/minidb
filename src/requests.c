@@ -15,14 +15,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
-typedef struct Req {
+/* A prepared statement. */
+typedef struct Prepared {
+    char *sql;
+    size_t len;
+    long us; /* how long its last run took (-1: not run yet) */
+} Prepared;
+
+struct Req {
     Db *db;
     Output *out;
     Arena a;          /* one request's JSON tree and values */
-    HashMap prepared; /* name → char* SQL text (malloc'd) */
-} Req;
+    HashMap prepared; /* name → Prepared* */
+    bool (*auth)(void *ud, const char *token, size_t n);
+    void *auth_ud;
+};
+
+static void prepared_free(Prepared *p) {
+    free(p->sql);
+    free(p);
+}
+
+static long now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long)(ts.tv_sec % 1000000) * 1000000 + ts.tv_nsec / 1000;
+}
 
 /* An answer for a request that is not a valid request. */
 static void req_error(Req *r, const char *code, size_t off, const char *hint, const char *fmt, ...)
@@ -39,6 +60,15 @@ static void req_error(Req *r, const char *code, size_t off, const char *hint, co
     out_discard(r->out);
     out_error(r->out, &e, 1, (int)off + 1);
     out_flush(r->out);
+}
+
+void requests_refuse(Output *out, const char *code, const char *message, const char *hint) {
+    DbError e = {0};
+    db_error(&e, code, 0, "%s", message);
+    db_error_hint(&e, "%s", hint);
+    out_discard(out);
+    out_error(out, &e, 1, 1);
+    out_flush(out);
 }
 
 static int hexval(char c) {
@@ -218,7 +248,7 @@ static void run_sql(Req *r, const char *sql, size_t len, const JNode *params, co
     db_execute_params(r->db, sql, len, 1, 1, params && params->type != J_NULL ? &p : NULL, r->out);
 }
 
-static const char *const KEYS[] = {"sql", "params", "many", "prepare", "run", "close"};
+static const char *const KEYS[] = {"sql", "params", "many", "prepare", "run", "close", "auth"};
 
 static void prepared_list_hint(Req *r, StrBuf *sb) {
     sb_puts(sb, "prepare it first with {\"prepare\": name, \"sql\": ...}");
@@ -248,6 +278,17 @@ static void handle(Req *r, const char *line, size_t n) {
             return;
         }
     }
+    const JNode *auth = json_get(root, "auth");
+    if (auth) {
+        if (r->auth && (auth->type != J_STR || !r->auth(r->auth_ud, auth->str, auth->len))) {
+            requests_refuse(r->out, "not_authorized", "the token is wrong",
+                            "send {\"auth\": \"<token>\"} with the server's MINIDB_TOKEN");
+            return;
+        }
+        out_ok(r->out);
+        out_flush(r->out);
+        return;
+    }
     const JNode *sql = json_get(root, "sql"), *params = json_get(root, "params"), *many = json_get(root, "many");
     const JNode *prep = json_get(root, "prepare"), *run = json_get(root, "run"), *close = json_get(root, "close");
     int kinds = (prep != NULL) + (run != NULL) + (close != NULL);
@@ -275,13 +316,17 @@ static void handle(Req *r, const char *line, size_t n) {
         db_prepare_check(r->db, sql->str, sql->len, r->out);
         if (r->out->failed) return;
         void *old = NULL;
-        if (hm_remove(&r->prepared, name->str, name->len, &old)) free(old);
-        hm_put(&r->prepared, name->str, name->len, xstrndup(sql->str, sql->len));
+        if (hm_remove(&r->prepared, name->str, name->len, &old)) prepared_free(old);
+        Prepared *p = xcalloc(1, sizeof *p);
+        p->sql = xstrndup(sql->str, sql->len);
+        p->len = sql->len;
+        p->us = -1;
+        hm_put(&r->prepared, name->str, name->len, p);
         return;
     }
     if (run || close) {
-        void *text = NULL;
-        if (!hm_get(&r->prepared, name->str, name->len, &text)) {
+        void *v = NULL;
+        if (!hm_get(&r->prepared, name->str, name->len, &v)) {
             StrBuf sb;
             sb_init(&sb);
             prepared_list_hint(r, &sb);
@@ -290,13 +335,16 @@ static void handle(Req *r, const char *line, size_t n) {
             return;
         }
         if (close) {
-            hm_remove(&r->prepared, name->str, name->len, &text);
-            free(text);
+            hm_remove(&r->prepared, name->str, name->len, &v);
+            prepared_free(v);
             out_ok(r->out);
             out_flush(r->out);
             return;
         }
-        run_sql(r, text, strlen(text), params, many);
+        Prepared *p = v;
+        long t0 = now_us();
+        run_sql(r, p->sql, p->len, params, many);
+        p->us = now_us() - t0;
         return;
     }
     if (!sql) {
@@ -307,20 +355,60 @@ static void handle(Req *r, const char *line, size_t n) {
     run_sql(r, sql->str, sql->len, params, many);
 }
 
+Req *requests_open(Db *db, Output *out) {
+    Req *r = xcalloc(1, sizeof *r);
+    r->db = db;
+    r->out = out;
+    arena_init(&r->a, 1 << 16);
+    hm_init(&r->prepared, false);
+    return r;
+}
+
+void requests_auth(Req *r, bool (*check)(void *ud, const char *token, size_t n), void *ud) {
+    r->auth = check;
+    r->auth_ud = ud;
+}
+
+void requests_close(Req *r) {
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&r->prepared, &it, &e)) prepared_free(e->value);
+    hm_free(&r->prepared);
+    arena_free(&r->a);
+    free(r);
+}
+
+void requests_line(Req *r, const char *line, size_t n) {
+    if (n && line[n - 1] == '\r') n--;
+    handle(r, line, n);
+    arena_reset(&r->a);
+}
+
+bool requests_quick(const Req *r, const char *line, size_t n) {
+    static const char start[] = "{\"run\": \"";
+    const size_t k = sizeof start - 1;
+    if (n < k || memcmp(line, start, k) != 0) return false;
+    const char *end = memchr(line + k, '"', n - k);
+    void *p = NULL;
+    if (!end || !hm_get(&r->prepared, line + k, (size_t)(end - line) - k, &p)) return false;
+    return ((const Prepared *)p)->us >= 0 && ((const Prepared *)p)->us < 300;
+}
+
 void requests_run(Db *db, int fd, Output *out) {
-    Req r = {.db = db, .out = out};
-    arena_init(&r.a, 1 << 16);
-    hm_init(&r.prepared, false);
+    Req *r = requests_open(db, out);
     StrBuf buf;
     sb_init(&buf);
-    size_t start = 0;
+    size_t start = 0, seen = 0; /* no newline in buf[start .. seen) */
     bool eof = false;
     while (!eof || start < buf.len) {
-        char *nl = start < buf.len ? memchr(buf.buf + start, '\n', buf.len - start) : NULL;
+        if (seen < start) seen = start;
+        char *nl = seen < buf.len ? memchr(buf.buf + seen, '\n', buf.len - seen) : NULL;
         if (!nl && !eof) {
+            seen = buf.len;
             if (start > 0) { /* keep only the unfinished line */
                 memmove(buf.buf, buf.buf + start, buf.len - start);
                 buf.len -= start;
+                seen -= start;
                 start = 0;
             }
             sb_reserve(&buf, 1 << 16);
@@ -335,17 +423,11 @@ void requests_run(Db *db, int fd, Output *out) {
         const char *line = buf.buf + start;
         size_t n = end - start;
         start = nl ? end + 1 : buf.len;
-        if (n && line[n - 1] == '\r') n--;
         size_t i = 0;
-        while (i < n && (line[i] == ' ' || line[i] == '\t')) i++;
+        while (i < n && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
         if (i == n && !nl) break; /* (only spaces after the last newline) */
-        handle(&r, line, n);
-        arena_reset(&r.a);
+        requests_line(r, line, n);
     }
-    size_t it = 0;
-    const HmEntry *e;
-    while (hm_next(&r.prepared, &it, &e)) free(e->value);
-    hm_free(&r.prepared);
     sb_free(&buf);
-    arena_free(&r.a);
+    requests_close(r);
 }

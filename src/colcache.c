@@ -291,9 +291,8 @@ void colcache_free_all(struct ColCache *first) {
 
 static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint32_t *slice, ColView *out, size_t *off) {
     const ColIndex *ci = NULL;
-    for (int i = 0; i < t->ncolidx && !ci; i++) {
-        const ColIndex *x = &t->colidx[i];
-        if (x->pos && x->version == t->version && x->nrows == t->rows.len && slice >= x->pos && slice < x->pos + x->nrows)
+    for (const ColIndex *x = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); x && !ci; x = x->next) {
+        if (x->pos && __atomic_load_n(&x->version, __ATOMIC_ACQUIRE) == t->version && x->nrows == t->rows.len && slice >= x->pos && slice < x->pos + x->nrows)
             ci = x;
     }
     ColCache *c = cc_find((CacheSet *)cs, col);
