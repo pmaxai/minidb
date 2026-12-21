@@ -80,7 +80,8 @@ bool bt_delta(Pager *p, const BtTree *t, uint64_t since, const BtDelta *cb);
  * is wrong. */
 const char *bt_check(Pager *p, const BtTree *t, uint64_t max_gen, bool (*page)(void *ud, PageNo n), void *ud);
 
-/* Whether tree root holds this page where rowid key lives (see BtShare). */
-bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key);
+/* Whether tree root holds this page where rowid key lives (see BtShare).
+ * running: the tree may have pages of the running commit. */
+bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key, bool running);
 
 #endif

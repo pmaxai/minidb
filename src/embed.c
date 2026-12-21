@@ -321,7 +321,7 @@ __attribute__((target("avx2"))) static void add_row_avx2(float *acc, const float
 
 static void add_row(float *acc, const float *row, int dims) {
 #if defined(__x86_64__) || defined(__i386__)
-    static int level = -1;
+    static _Thread_local int level = -1;
     if (level < 0) level = __builtin_cpu_supports("avx512f") ? 2 : __builtin_cpu_supports("avx2") ? 1 : 0;
     if (level == 2) {
         add_row_avx512(acc, row, dims);

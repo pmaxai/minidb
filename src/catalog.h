@@ -252,6 +252,9 @@ void table_log_all(Table *t);
 /* A new version of t: the schema copied, the rows (rows.h) and what was
  * made from them (cacheset.h) shared. */
 Table *table_clone(Table *t);
+/* The same without rows: they are still to be read from the file. (Also
+ * while another thread reads t's.) */
+Table *table_shell(Table *t);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */

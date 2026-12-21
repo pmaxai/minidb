@@ -204,7 +204,9 @@ static bool newest_meta(Pager *p, uint8_t *m) {
         memcpy(m, map + (size_t)s * PAGE_SIZE, PAGE_SIZE);
         if (!meta_ok(m)) continue;
         /* (the commit's pages were written before its meta page) */
+#ifndef __SANITIZE_THREAD__ /* (which does not know fences) */
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return true;
     }
     return false;

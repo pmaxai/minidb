@@ -179,14 +179,14 @@ void fts_index_free(FtsIndex *ix) {
 int64_t fts_index_tokens(const FtsIndex *ix) { return ix->ntok; }
 
 static bool enabled(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) on = strcmp(default_method("text_index"), "scan") != 0;
     return on;
 }
 
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 static bool pairs_on(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) {
         const char *e = getenv("MINIDB_FTS_PAIRS");
         on = !(e && strcmp(e, "0") == 0);

@@ -158,7 +158,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     const FromItem *f = &s->from[0];
     if (f->is_func || f->sub || !f->name) return false;
     Table *t = catalog_find(&db->catalog, f->name);
-    if (!t || !t->cold || t->fts || t->view_sql) return false;
+    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->fts || t->view_sql) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
@@ -171,7 +171,8 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     if (!point_key(s->where, f, &col, &key)) return false;
     int c = table_find_column(t, col);
     if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) return false;
-    if ((uint64_t)++t->cold_hits * 16 > t->root_rows + 64) return false;
+    uint32_t hits = __atomic_add_fetch(&t->cold_hits, 1, __ATOMIC_RELAXED);
+    if ((uint64_t)hits * 16 > t->root_rows + 64) return false;
     Table *one = store_point(db, t, key);
     if (!one) {
         *ok = false;

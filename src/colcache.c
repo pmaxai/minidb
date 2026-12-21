@@ -51,7 +51,7 @@ typedef struct OrdCopy {
 } OrdCopy;
 
 bool colcache_on(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) on = strcmp(default_method("filter_scan"), "columns") == 0;
     return on == 1;
 }
@@ -457,7 +457,7 @@ __attribute__((target("avx512f,avx512bw"))) static size_t first_i16_512(const in
 #undef CC_CMP16_LOOP
 
 static bool use_i8(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) on = __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
     return on == 1;
 }

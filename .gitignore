@@ -1,5 +1,6 @@
 minidb
 minidb-check
+minidb-threads
 build/
 *.o
 /perf/*.tmp

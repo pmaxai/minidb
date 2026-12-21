@@ -132,10 +132,23 @@ static bool read_branches(Db *db) {
 
 /* ---- catalogs ---- */
 
-/* t, a new version of the table old in the file or its new definition,
- * takes over the rows in memory and what was made from them. */
+/* A new version of was, whose rows are changed when it is brought up to
+ * date. If another thread is reading was's rows from the file just now,
+ * the new version reads its own. */
+static Table *next_version(Table *was) {
+    if (store_table_ready(was)) return table_clone(was);
+    CacheSet *cs = cacheset_share(was);
+    bool mine = cache_build_trylock(cs); /* (store_ready holds it while reading) */
+    Table *t = mine ? table_clone(was) : table_shell(was);
+    if (mine) cache_build_unlock(cs);
+    cacheset_release(cs);
+    return t;
+}
+
+/* t, the new definition of the table old, takes over the rows in memory
+ * and what was made from them. */
 static void move_rows(Table *old, Table *t) {
-    if (old->cold || old->ncols != t->ncols) return;
+    if (old->ncols != t->ncols || (!store_table_ready(old) && old->refs > 1) || old->cold) return;
     rows_share(old, t);
     t->caches = cacheset_share(old);
     t->version = old->version;
@@ -161,7 +174,7 @@ static Table *table_from(const DirEntry *e, Dec *def, Table *was, Arena *a) {
     uint64_t hash = catrec_hash(def->p, e->def_len);
     if (was && was->def_hash == hash) {
         if (was->root == e->root && was->root_gen == e->root_gen && was->last_rowid == e->last_rowid) return table_ref(was);
-        Table *t = __atomic_load_n(&was->refs, __ATOMIC_ACQUIRE) == 1 ? table_ref(was) : table_clone(was);
+        Table *t = __atomic_load_n(&was->refs, __ATOMIC_ACQUIRE) == 1 ? table_ref(was) : next_version(was);
         set_tree(t, e);
         return t;
     }
@@ -218,7 +231,8 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
     hm_free(&old);
     hm_free(&by_uid);
     if (ok) {
-        store_set_trees(b, e, n, b->cat_gen);
+        /* (once set they stay: a commit may be reading them) */
+        if (!b->trees || b->trees_gen != b->cat_gen) store_set_trees(b, e, n, b->cat_gen);
         b->mem_gen = b->cat_gen;
     } else {
         b->mem_gen = NO_CATALOG;
@@ -263,7 +277,7 @@ bool store_open(Db *db, char *errbuf, size_t errlen) {
 }
 
 int store_busy_timeout(void) {
-    static int ms = -1;
+    static _Thread_local int ms = -1;
     if (ms < 0) {
         const char *s = getenv("MINIDB_BUSY_TIMEOUT");
         char *end = NULL;
@@ -369,7 +383,7 @@ void store_idle(Db *db) {
  * by a commit) */
 static bool is_ready(const Table *t) {
     uint64_t root = __atomic_load_n(&t->root_gen, __ATOMIC_ACQUIRE);
-    return __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE) >= root && !t->cold;
+    return __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE) >= root && !__atomic_load_n(&t->cold, __ATOMIC_RELAXED);
 }
 
 bool store_table_ready(const Table *t) { return is_ready(t); }
@@ -419,13 +433,11 @@ Table *store_point(Db *db, Table *t, int64_t rowid) {
     Table *one = db->point;
     if (!one || db->point_uid != t->uid || one->def_hash != t->def_hash) {
         if (one) table_free(one);
-        one = db->point = table_clone(t); /* (cold: no rows) */
+        one = db->point = table_shell(t);
         db->point_uid = t->uid;
         one->uid = one->root = 0; /* a table of its own, with nothing to read from the file */
         one->root_gen = 0;
         one->cold = false;
-        cacheset_release(one->caches); /* (its rows are not t's) */
-        one->caches = NULL;
     }
     if (one->rows.len) row_unref(one->rows.items[0]);
     one->rows.len = 0;

@@ -57,7 +57,7 @@ static bool page_shared(void *ud, PageNo page, bool chain, int64_t key, uint64_t
     const ShareCtx *s = ud;
     if (gen > s->fork_gen) return false;
     for (size_t i = 0; i < s->roots.len; i++) {
-        if (bt_holds(s->p, s->roots.items[i], page, chain, key)) return true;
+        if (bt_holds(s->p, s->roots.items[i], page, chain, key, true)) return true;
     }
     return false;
 }
@@ -305,6 +305,7 @@ static bool write_branch(StoreCommit *c, NewCatalog *nc) {
         b->cat_root = first;
         b->cat_len = (uint32_t)sb.len;
         b->cat_gen = pager_next_gen(c->pager);
+        store_set_trees(b, nc->e, nc->n, b->cat_gen); /* (for the branches after it) */
         nc->written = true;
     }
     sb_free(&sb);
@@ -324,6 +325,9 @@ static void branch_written(NewCatalog *nc, uint64_t gen) {
             *t->tree = (TableTree){t->tree->refs, e->root, e->root_gen, e->rows, end};
             __atomic_store_n(&t->mem_gen, gen, __ATOMIC_RELEASE);
         }
+        /* (a table that did not change may be in use by readers: nothing
+         * is stored in it, not even the same values) */
+        if (t->root_gen == e->root_gen && t->def_hash == nc->hash[i] && !t->log.len) continue;
         t->root = e->root;
         __atomic_store_n(&t->root_gen, e->root_gen, __ATOMIC_RELEASE);
         t->root_rows = e->rows;
@@ -332,7 +336,6 @@ static void branch_written(NewCatalog *nc, uint64_t gen) {
         t->log.len = 0;
     }
     table_tree_unlock();
-    if (nc->written) store_set_trees(b, nc->e, nc->n, b->cat_gen);
     b->mem_gen = b->cat_gen;
 }
 
@@ -392,6 +395,10 @@ bool store_write(StoreCommit *c) {
             b->cat_root = nc[i].old_root;
             b->cat_len = nc[i].old_len;
             b->cat_gen = nc[i].old_gen;
+            if (nc[i].written) { /* (read again when needed) */
+                free(b->trees);
+                b->trees = NULL;
+            }
         }
         free_new_catalog(&nc[i]);
     }

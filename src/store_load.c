@@ -191,7 +191,7 @@ typedef struct Shared {
 
 static bool in_base(void *ud, PageNo page, int64_t max) {
     const Shared *s = ud;
-    return bt_holds(s->db->pager, s->base->root, page, false, max);
+    return bt_holds(s->db->pager, s->base->root, page, false, max, false);
 }
 
 bool store_read_rows(Db *db, Table *t) {
@@ -216,7 +216,7 @@ bool store_read_rows(Db *db, Table *t) {
     if (ok) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
-        t->cold = false;
+        __atomic_store_n(&t->cold, false, __ATOMIC_RELAXED);
         __atomic_store_n(&t->mem_gen, db->view.gen, __ATOMIC_RELEASE); /* (last: others wait for it) */
     } else {
         for (size_t k = 0; k < l.patches.len; k++) row_unref(l.patches.items[k].row);

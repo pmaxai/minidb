@@ -103,8 +103,8 @@ static void copy_file_state(Table *c, Table *t) {
     c->root = t->root;
     c->root_gen = t->root_gen;
     c->root_rows = t->root_rows;
-    c->mem_gen = t->mem_gen;
-    c->cold = t->cold;
+    c->mem_gen = __atomic_load_n(&t->mem_gen, __ATOMIC_ACQUIRE);
+    c->cold = __atomic_load_n(&t->cold, __ATOMIC_RELAXED);
     c->def_hash = t->def_hash;
     c->tree = t->tree;
     c->log_from = t->log_from;
@@ -185,7 +185,8 @@ static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKe
     }
 }
 
-Table *table_clone(Table *t) {
+/* The definition of t and its place in the file. */
+static Table *copy_def(Table *t) {
     Table *c = table_new(t->name);
     c->ncols = t->ncols;
     c->cols = xmalloc(sizeof(Column) * (size_t)(t->ncols + 1));
@@ -198,16 +199,7 @@ Table *table_clone(Table *t) {
         c->cols[i].gen_model = dup_or_null(t->cols[i].gen_model);
         c->cols[i].gen_fp = dup_or_null(t->cols[i].gen_fp);
     }
-    rows_share(t, c);
-    c->caches = cacheset_share(t);
-    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
-        c->ord = t->ord;
-        c->ord_version = c->version;
-    }
     c->last_rowid = t->last_rowid;
-    c->ki_hits = t->ki_hits;
-    c->ki_declined = t->ki_declined;
-    c->ki_built = t->ki_built;
     c->seq = t->seq;
     copy_file_state(c, t);
     c->ipk = t->ipk;
@@ -218,6 +210,27 @@ Table *table_clone(Table *t) {
     for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
     c->fts = fts_table_clone(t->fts);
     c->view_sql = dup_or_null(t->view_sql);
+    return c;
+}
+
+Table *table_clone(Table *t) {
+    Table *c = copy_def(t);
+    rows_share(t, c);
+    c->caches = cacheset_share(t);
+    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
+        c->ord = t->ord;
+        c->ord_version = c->version;
+    }
+    c->ki_hits = t->ki_hits;
+    c->ki_declined = t->ki_declined;
+    c->ki_built = t->ki_built;
+    return c;
+}
+
+Table *table_shell(Table *t) {
+    Table *c = copy_def(t);
+    c->cold = true;
+    c->mem_gen = 0;
     return c;
 }
 

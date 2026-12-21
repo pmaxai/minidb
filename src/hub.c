@@ -404,10 +404,14 @@ static bool flush(Hub *h, State *extra, Branch *dropped, BranchVec *dead) {
         }
     }
     PagerView v = {.gen = h->view.gen, .page_count = h->view.page_count};
+    /* what the commit reads in objects that others use too is there
+     * before the lock is given up */
+    bool ok = !dropped || store_branch_trees(h->pager, &h->view, dropped);
+    for (size_t i = 0; i < f.n && ok; i++) ok = store_branch_trees(h->pager, &h->view, f.b[i]);
     pthread_mutex_unlock(&h->mu);
     StoreCommit c = {.pager = h->pager, .view = &v, .branches = f.b, .n = f.n, .changed = extra ? NULL : changed,
                      .dropped = dropped, .next_uid = f.next_uid};
-    bool ok = store_write(&c);
+    ok = ok && store_write(&c);
     pthread_mutex_lock(&h->mu);
     if (ok) {
         /* in head, what was written is replaced by the object that knows

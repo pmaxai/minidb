@@ -54,6 +54,7 @@ void cache_end(void);
 CacheSet *cache_peek(const Table *t);
 
 static inline void cache_build_lock(CacheSet *cs) { pthread_mutex_lock(&cs->build); }
+static inline bool cache_build_trylock(CacheSet *cs) { return pthread_mutex_trylock(&cs->build) == 0; }
 static inline void cache_build_unlock(CacheSet *cs) { pthread_mutex_unlock(&cs->build); }
 
 /* The place for the data of vector index seq (made if new). Build lock
