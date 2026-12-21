@@ -1,6 +1,7 @@
 /* Compact int8 copies of vector columns with exact error bounds: see
  * vcache.h. */
 #include "vcache_int.h"
+#include "cacheset.h"
 #include "threads.h"
 
 #include <math.h>
@@ -130,7 +131,7 @@ static void code4_row(VCache *vc, size_t i, const float *x, double rn, double mx
 static bool code_row(VCache *vc, size_t i, Row *r) {
     Value v = r->vals[vc->col];
     Row *old = vc->rows[i];
-    r->refs++; /* (worker threads touch disjoint rows) */
+    row_ref(r); /* (worker threads touch disjoint rows) */
     vc->rows[i] = r;
     if (old) row_unref(old);
     vc->inv[i] = 0; /* (0 marks a row without a usable vector) */
@@ -236,17 +237,23 @@ static void vc_sync(VCache *vc, const Table *t) {
 VCache *vcache_peek(Table *t, int col, bool l2) {
     if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0) return NULL;
     uint32_t dims = (uint32_t)t->cols[col].vec_dims;
-    for (VCache *vc = t->vcache; vc; vc = vc->next) {
-        if (vc->col == col && vc->l2 == l2 && vc->dims == dims) return vcache_get(t, col, l2);
-    }
-    return NULL;
+    CacheSet *cs = cache_peek(t);
+    if (!cs) return NULL;
+    cache_build_lock(cs);
+    const VCache *vc = cs->vcache;
+    while (vc && !(vc->col == col && vc->l2 == l2 && vc->dims == dims)) vc = vc->next;
+    cache_build_unlock(cs);
+    return vc ? vcache_get(t, col, l2) : NULL;
 }
 
 VCache *vcache_get(Table *t, int col, bool l2) {
     if (col < 0 || col >= t->ncols || t->cols[col].vec_dims <= 0 || t->rows.len > UINT32_MAX) return NULL;
-    vc_pick();
+    CacheSet *cs = cache_use(t);
+    if (!cs) return NULL;
     uint32_t dims = (uint32_t)t->cols[col].vec_dims;
-    VCache *vc = t->vcache;
+    cache_build_lock(cs);
+    vc_pick();
+    VCache *vc = cs->vcache;
     while (vc && !(vc->col == col && vc->l2 == l2 && vc->dims == dims)) vc = vc->next;
     if (!vc) {
         vc = xcalloc(1, sizeof *vc);
@@ -257,15 +264,16 @@ VCache *vcache_get(Table *t, int col, bool l2) {
          * kernel; lanes stay exact up to 4096 dims) */
         if (vc_use_vnni && dims <= 4096 && !getenv("MINIDB_SQ8_NO_4BIT")) vc->pad4 = (dims + 127) / 128 * 128;
         vc->version = UINT64_MAX;
-        vc->next = t->vcache;
-        t->vcache = vc;
+        vc->next = cs->vcache;
+        cs->vcache = vc;
     }
     if (vc->version != t->version || vc->n != t->rows.len) vc_sync(vc, t);
+    cache_build_unlock(cs);
     return vc->nbad ? NULL : vc;
 }
 
-void vcache_free_all(Table *t) {
-    for (VCache *vc = t->vcache, *next; vc; vc = next) {
+void vcache_free_all(VCache *first) {
+    for (VCache *vc = first, *next; vc; vc = next) {
         next = vc->next;
         free(vc->codes);
         free(vc->inv);
@@ -281,6 +289,5 @@ void vcache_free_all(Table *t) {
         free(vc->rows);
         free(vc);
     }
-    t->vcache = NULL;
 }
 

@@ -2,10 +2,12 @@
 #include "store.h"
 
 #include "btree.h"
+#include "cacheset.h"
 #include "catrec.h"
 #include "codec.h"
 #include "exec_int.h"
 #include "pager.h"
+#include "rows.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,10 +180,8 @@ bool store_branch_trees(Db *db, Branch *b) { return branch_trees(db, b); }
  * over the rows in memory and what was made from them. */
 static void move_rows(Table *old, Table *t) {
     if (old->cold || old->ncols != t->ncols) return;
-    t->rows.items = old->rows.items, t->rows.len = old->rows.len, t->rows.cap = old->rows.cap;
-    memset(&old->rows, 0, sizeof old->rows);
-    t->vcache = old->vcache, old->vcache = NULL;
-    t->colcache = old->colcache, old->colcache = NULL;
+    rows_share(old, t);
+    t->caches = cacheset_share(old);
     t->version = old->version;
     t->mem_gen = old->mem_gen;
     t->cold = false;
@@ -425,6 +425,8 @@ Table *store_point(Db *db, Table *t, int64_t rowid) {
         one->uid = one->root = 0; /* a table of its own, with nothing to read from the file */
         one->root_gen = 0;
         one->cold = false;
+        cacheset_release(one->caches); /* (its rows are not t's) */
+        one->caches = NULL;
     }
     if (one->rows.len) row_unref(one->rows.items[0]);
     one->rows.len = 0;

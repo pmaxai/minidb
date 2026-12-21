@@ -558,7 +558,7 @@ void ivf_list_copy(IvfList *L, const VCache *vc, uint32_t d) {
         memcpy(L->cc + (size_t)m * d, r.codes, d);
         L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
     }
-    L->cok = true;
+    __atomic_store_n(&L->cok, true, __ATOMIC_RELEASE);
 }
 
 typedef struct CopyJob {
@@ -727,7 +727,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
     for (size_t i = 0; i < n; i++) {
         Row *r = t->rows.items[i];
-        r->refs++;
+        row_ref(r);
         ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         todo[i] = (uint32_t)i;
     }
@@ -742,6 +742,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     ix->nrows = n;
     return ix;
 }
+
+void ivf_in_set(Ivf *ix, struct CacheSet *cs) { ix->cset = cs; }
 
 void ivf_free(Ivf *ix) {
     if (!ix) return;
@@ -810,7 +812,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
                 continue;
             }
         }
-        r->refs++;
+        row_ref(r);
         todo[ntodo++] = (uint32_t)i;
     }
     /* the lists keep their order: members renumbered, the gone dropped */

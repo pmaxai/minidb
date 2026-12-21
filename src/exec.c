@@ -1,5 +1,6 @@
 #include "exec.h"
 #include "aggregate.h"
+#include "cacheset.h"
 #include "fts.h"
 #include "embed.h"
 #include "astwalk.h"
@@ -10,6 +11,7 @@
 #include "parser.h"
 #include "pragma.h"
 #include "reader.h"
+#include "rows.h"
 #include "store.h"
 #include "methods.h"
 #include "vcache.h"
@@ -541,11 +543,12 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (b->ins->conflict == OC_REPLACE) {
         /* rows replaced by OR REPLACE go first */
         size_t o = 0;
+        rows_writable(t);
         for (size_t r = 0; r < t->rows.len; r++) {
             Row *row = t->rows.items[r];
             if (gone[r]) {
                 table_log(t, row->rowid);
-                row_unref(row);
+                rows_gone(t, row);
                 continue;
             }
             t->rows.items[o++] = row;
@@ -814,19 +817,22 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
+    if (n) rows_writable(t);
+    for (size_t r = 0; r < t->rows.len && n; r++) {
         Row *row = t->rows.items[r];
         if (del[r]) {
             ret_add(db, row);
             table_log(t, row->rowid);
-            row_unref(row);
+            rows_gone(t, row);
             continue;
         }
         t->rows.items[o++] = row;
     }
-    t->rows.len = o;
-    table_touch(t);
-    table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+    if (n) {
+        t->rows.len = o;
+        table_touch(t);
+        table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+    }
     out_changes(out, (long long)n);
     return true;
 }
@@ -927,6 +933,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         if (!vals_ok) break;
         vals[j++] = nv;
         if (progressive) { /* the new row stands in until the checks */
+            rows_writable(t);
             /* (values read from rows standing in now: copied, those rows go) */
             for (int i = 0; i < u->n; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
             old_rows[r] = t->rows.items[r];
@@ -991,6 +998,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     bool deleted = false;
     size_t o = 0;
+    if (n) rows_writable(t);
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (sel[r] && jof[r] >= keep) {
@@ -1000,18 +1008,19 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
             if (nr) {
                 table_log(t, row->rowid);
                 if (nr->rowid != row->rowid) table_log(t, nr->rowid);
-                row_unref(row);
+                rows_gone(t, row);
+                rows_put(t, nr);
                 t->rows.items[o++] = nr;
             } else if (oc == OC_IGNORE) {
                 t->rows.items[o++] = row; /* left as it was */
             } else {
                 table_log(t, row->rowid);
-                row_unref(row); /* OR REPLACE: deleted by a later row */
+                rows_gone(t, row); /* OR REPLACE: deleted by a later row */
                 deleted = true;
             }
         } else if (gone[r]) {
             table_log(t, row->rowid);
-            row_unref(row); /* OR REPLACE deleted it */
+            rows_gone(t, row); /* OR REPLACE deleted it */
             deleted = true;
         } else {
             t->rows.items[o++] = row;
@@ -1139,6 +1148,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;
+    cache_end();
     arena_reset(&db->stmt_arena);
 }
 
@@ -1259,5 +1269,6 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     db->temps.len = 0;
     db->ctes.len = 0;
     embed_prefetch_clear();
+    cache_end();
     arena_reset(&db->stmt_arena);
 }

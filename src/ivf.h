@@ -18,8 +18,10 @@
  * hold the Row pointer seen; when Table.version changes, a merge walk
  * places new rows, re-places changed ones and drops missing ones.
  *
- * Ownership: an Ivf is malloc'd and owned by its VecIndex (vindex.c);
- * candidate arrays are in the caller's arena. Not thread-safe. */
+ * Ownership: an Ivf is malloc'd and owned by the table's CacheSet
+ * (cacheset.h; vindex.c puts it there); candidate arrays are in the
+ * caller's arena. Threads may search one index at once when it is in sync
+ * with the table; the rest needs the set's build lock. */
 #ifndef MINIDB_IVF_H
 #define MINIDB_IVF_H
 
@@ -36,6 +38,9 @@ typedef struct Ivf Ivf;
  * automatic. NULL if the column has no usable vector. */
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist);
 void ivf_free(Ivf *ix);
+struct CacheSet;
+/* The cache set that holds ix (cacheset.h). */
+void ivf_in_set(Ivf *ix, struct CacheSet *cs);
 
 /* Brings ix up to date with t's rows (cheap when t did not change). */
 void ivf_sync(Ivf *ix, const Table *t, int col);

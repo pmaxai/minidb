@@ -1,7 +1,7 @@
 #include "catalog.h"
-#include "colcache.h"
-#include "vcache.h"
+#include "cacheset.h"
 #include "fts.h"
+#include "rows.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -20,12 +20,14 @@ void table_key_free(TableKey *k) {
     free(k->name);
 }
 
+bool rows_threaded;
+
 void table_free(Table *t) {
+    if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     if (t->one) table_free(t->one);
     cte_gen_free(t->gen);
     free(t->view_sql);
-    for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
-    vec_free(&t->rows);
+    rows_free(t);
     for (int i = 0; i < t->ncolidx; i++) {
         free(t->colidx[i].pos);
         free(t->colidx[i].pfx);
@@ -34,8 +36,7 @@ void table_free(Table *t) {
     free(t->colidx);
     for (int i = 0; i < t->nkeyidx; i++) hm_free(&t->keyidx[i].map);
     free(t->keyidx);
-    vcache_free_all(t);
-    colcache_free_all(t);
+    cacheset_release(t->caches);
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);
@@ -72,6 +73,7 @@ void catalog_seen_seq(uint64_t seq) {
 
 Table *table_new(const char *name) {
     Table *t = xcalloc(1, sizeof(Table));
+    t->refs = 1;
     t->seq = catalog_next_seq();
     /* versions of different Table objects never meet: a cache synced to one
      * (vector indexes live outside it) is never taken for another's */
@@ -119,7 +121,7 @@ static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKe
     }
 }
 
-Table *table_clone(const Table *t) {
+Table *table_clone(Table *t) {
     Table *c = table_new(t->name);
     c->ncols = t->ncols;
     c->cols = xmalloc(sizeof(Column) * (size_t)(t->ncols + 1));
@@ -132,12 +134,8 @@ Table *table_clone(const Table *t) {
         c->cols[i].gen_model = dup_or_null(t->cols[i].gen_model);
         c->cols[i].gen_fp = dup_or_null(t->cols[i].gen_fp);
     }
-    c->rows.items = xmalloc(sizeof(Row *) * (t->rows.len + 1));
-    c->rows.len = c->rows.cap = t->rows.len;
-    for (size_t i = 0; i < t->rows.len; i++) {
-        c->rows.items[i] = t->rows.items[i];
-        c->rows.items[i]->refs++;
-    }
+    rows_share(t, c);
+    c->caches = cacheset_share(t);
     c->last_rowid = t->last_rowid;
     c->ki_hits = t->ki_hits;
     c->ki_declined = t->ki_declined;
@@ -258,6 +256,7 @@ void table_sort_rows(Table *t) {
     t->unsorted = false;
     for (size_t i = 1; i < t->rows.len; i++) {
         if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
+            rows_writable(t);
             qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_rowid); /* rowids are unique */
             table_touch(t);
             return;
@@ -279,7 +278,7 @@ void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
     uint64_t v0 = t->version;
     if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
-    vec_push(&t->rows, row_new(t, vals, rowid));
+    rows_push(t, row_new(t, vals, rowid));
     table_log(t, rowid);
     table_touch(t);
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */

@@ -14,6 +14,7 @@
  * (store.c, docs/STORAGE.md "Branches"); CREATE / DROP BRANCH are commits
  * of their own. A new branch names the source's catalog record: nothing
  * else is written. */
+#include "cacheset.h"
 #include "exec_int.h"
 #include "store.h"
 #include "strbuf.h"
@@ -143,6 +144,8 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
         const HmEntry *e;
         while (hm_next(tables, &it, &e)) {
             Table *c = table_clone(e->value);
+            cacheset_release(c->caches); /* (the branches change apart) */
+            c->caches = NULL;
             c->txn_level = 0;
             c->dirty = false;
             catalog_put(&b->cat, c);

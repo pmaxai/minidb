@@ -56,7 +56,7 @@ typedef struct TableKey {
  * with the table as of BEGIN, so rows are reference counted. */
 typedef struct Row {
     int64_t rowid;
-    uint32_t refs;
+    uint32_t refs;     /* (row_ref, row_unref) */
     Value vals[];      /* ncols values; payload bytes follow */
 } Row;
 
@@ -91,7 +91,11 @@ typedef struct Table {
     char *name;
     int ncols;
     Column *cols;
-    VEC(Row *) rows;
+    int refs;           /* holders of this object (table_free lets go of one) */
+    VEC(Row *) rows;    /* read directly; changed as rows.h says */
+    struct RowBuf *rb;
+    struct CacheSet *caches; /* copies and indexes made from the rows, shared by
+                                the versions of the table (cacheset.h) */
     uint64_t version;   /* bumped by every change of rows (table_touch) */
     uint64_t seq;       /* creation order (minidb_schema, --describe): new at
                            table_new, kept by table_clone; files keep the
@@ -103,8 +107,6 @@ typedef struct Table {
      * build, and rebuilds declined since (a build costs ~30 scans) */
     uint32_t ki_hits, ki_declined;
     bool ki_built;
-    struct VCache *vcache; /* compact vector copies for scans (owned; vcache.c) */
-    struct ColCache *colcache; /* numeric column copies for filters (owned; colcache.c) */
     int ncolidx;
     bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
     uint64_t ord_version;
@@ -172,7 +174,12 @@ uint64_t catalog_next_seq(void);
 /* Later numbers will be larger than seq (read from a file). */
 void catalog_seen_seq(uint64_t seq);
 Table *table_new(const char *name);
+/* Lets go of a reference; the last one frees the table. */
 void table_free(Table *t);
+static inline Table *table_ref(Table *t) {
+    __atomic_add_fetch(&t->refs, 1, __ATOMIC_RELAXED);
+    return t;
+}
 /* A malloc'd copy of a key's collations (NULL for NULL). */
 int *key_colls_dup(const int *colls, int n);
 void table_key_free(TableKey *k);
@@ -180,9 +187,18 @@ int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
-static inline void row_ref(Row *r) { r->refs++; }
+/* With several threads (the server) the counts are atomic. */
+extern bool rows_threaded;
+static inline void row_ref(Row *r) {
+    if (rows_threaded) __atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+    else r->refs++;
+}
 static inline void row_unref(Row *r) {
-    if (--r->refs == 0) free(r);
+    if (rows_threaded) {
+        if (__atomic_sub_fetch(&r->refs, 1, __ATOMIC_ACQ_REL) == 0) free(r);
+    } else if (--r->refs == 0) {
+        free(r);
+    }
 }
 /* Comparison affinity of column c: its Affinity, or -1 for none. */
 static inline int col_cmp_aff(const Table *t, int c) {
@@ -210,8 +226,9 @@ static inline void table_log(Table *t, int64_t rowid) {
 }
 /* All rows changed. */
 void table_log_all(Table *t);
-/* A copy of t (schema copied, rows shared) for a transaction. */
-Table *table_clone(const Table *t);
+/* A new version of t: the schema copied, the rows (rows.h) and what was
+ * made from them (cacheset.h) shared. */
+Table *table_clone(Table *t);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */

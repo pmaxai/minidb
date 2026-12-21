@@ -347,7 +347,11 @@ walk:
         Order cur = ord_pop(ord, &nord);
         IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;
-        if (vq && !L->cok) ivf_list_copy(L, vq->vc, dims);
+        if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
+            if (ix->cset) cache_build_lock(ix->cset);
+            if (!L->cok) ivf_list_copy(L, vq->vc, dims);
+            if (ix->cset) cache_build_unlock(ix->cset);
+        }
         /* only members whose distance to the centroid is within the k-th
          * (as an L2 distance of the index's vectors, with slack) of the
          * query's can be closer than it */
