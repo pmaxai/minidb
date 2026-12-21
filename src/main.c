@@ -1,10 +1,12 @@
 /* Command line: ./minidb [--json] [--branch NAME] [PATH]
  *               ./minidb --describe PATH
  *               ./minidb --requests [--branch NAME] [PATH]  (JSON requests, requests.h)
+ *               ./minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]  (server.h)
  * Reads SQL from standard input and runs each statement as soon as it is
  * complete. Exit code 0 whenever the input was processed. */
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -12,6 +14,7 @@
 #include "output.h"
 #include "reader.h"
 #include "requests.h"
+#include "server.h"
 
 /* The checking build (sanitizers) frees everything before exiting. */
 #if defined(__SANITIZE_ADDRESS__)
@@ -27,11 +30,37 @@
 
 static int usage(void) {
     fprintf(stderr, "usage: minidb [--json] [--branch NAME] [PATH]\n       minidb --describe PATH\n"
-                    "       minidb --requests [--branch NAME] [PATH]\n");
+                    "       minidb --requests [--branch NAME] [PATH]\n"
+                    "       minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]\n");
     return 2;
 }
 
+static int serve(int argc, char **argv) {
+    ServerOptions o = {.max_connections = 64};
+    for (int i = 2; i < argc; i++) {
+        bool more = i + 1 < argc;
+        if (strcmp(argv[i], "--socket") == 0 && more) {
+            o.socket = argv[++i];
+        } else if (strcmp(argv[i], "--listen") == 0 && more) {
+            o.listen = argv[++i];
+        } else if (strcmp(argv[i], "--max-connections") == 0 && more) {
+            char *end;
+            long n = strtol(argv[++i], &end, 10);
+            if (*end || n < 1 || n > 100000) return usage();
+            o.max_connections = (int)n;
+        } else if (argv[i][0] == '-' && argv[i][1] == '-') {
+            return usage();
+        } else if (!o.path) {
+            o.path = argv[i];
+        } else {
+            return usage();
+        }
+    }
+    return o.path ? server_run(&o) : usage();
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "serve") == 0) return serve(argc, argv);
     bool json = false;
     const char *path = NULL;
     const char *branch = NULL;

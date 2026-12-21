@@ -56,7 +56,7 @@ typedef struct TableKey {
  * with the table as of BEGIN, so rows are reference counted. */
 typedef struct Row {
     int64_t rowid;
-    uint32_t refs;
+    uint32_t refs;     /* (row_ref, row_unref) */
     Value vals[];      /* ncols values; payload bytes follow */
 } Row;
 
@@ -65,9 +65,10 @@ typedef struct Row {
  * built from the rows (colindex.c); valid while Table.version and the row
  * count are what it was built at. */
 typedef struct ColIndex {
+    struct ColIndex *next;
     int col;
     int *key, nkey;          /* sorted by these columns (the index's), then rowid */
-    uint64_t version;        /* Table.version when built */
+    uint64_t version;        /* Table.version when built (set last; UINT64_MAX: never) */
     size_t nrows;
     uint32_t *pos;           /* nrows positions into Table.rows; NULL = not built */
     uint64_t *pfx;           /* per position: an order-keeping 8-byte prefix of the
@@ -91,7 +92,11 @@ typedef struct Table {
     char *name;
     int ncols;
     Column *cols;
-    VEC(Row *) rows;
+    int refs;           /* holders of this object (table_free lets go of one) */
+    VEC(Row *) rows;    /* read directly; changed as rows.h says */
+    struct RowBuf *rb;
+    struct CacheSet *caches; /* copies and indexes made from the rows, shared by
+                                the versions of the table (cacheset.h) */
     uint64_t version;   /* bumped by every change of rows (table_touch) */
     uint64_t seq;       /* creation order (minidb_schema, --describe): new at
                            table_new, kept by table_clone; files keep the
@@ -103,10 +108,7 @@ typedef struct Table {
      * build, and rebuilds declined since (a build costs ~30 scans) */
     uint32_t ki_hits, ki_declined;
     bool ki_built;
-    struct VCache *vcache; /* compact vector copies for scans (owned; vcache.c) */
-    struct ColCache *colcache; /* numeric column copies for filters (owned; colcache.c) */
-    int ncolidx;
-    bool ord_known, ord; /* cached: rows are in rowid order (at ord_version) */
+    bool ord;             /* cached: rows are in rowid order (at ord_version) */
     uint64_t ord_version;
     int64_t last_rowid; /* largest rowid in use, 0 when empty (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
@@ -121,22 +123,24 @@ typedef struct Table {
     int txn_level;      /* created or copied at this savepoint level of the open
                            transaction (1 = BEGIN's), 0 = before it (txn.c) */
     /* in a database file (store.c): the table's identity there (never
-     * reused; 0 = not committed yet), its row tree as of the catalog this
-     * Table was read from (page 0 = empty), the generation that wrote the
-     * root page, and the rows in it */
+     * reused; 0 = not committed yet), the row tree this version was read
+     * from (page 0 = empty), the generation that wrote its root page, and
+     * the rows in it */
     uint64_t uid;
     uint32_t root;
     uint64_t root_gen, root_rows;
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
     uint32_t cold_hits; /* lookups answered from the tree since (exec.c) */
-    struct Table *one;  /* … with this table of one row (store_point; owned) */
     uint64_t def_hash;  /* of its definition's bytes in the catalog record */
-    bool dirty;         /* changed since the last commit (store.c rewrites it) */
-    /* rowids changed since the last commit (table_log), which the commit
-     * looks up; log_all: too many, or all rows: the tree is built anew */
+    /* The changes since the file's tree: rowids inserted, replaced or
+     * deleted, numbered from log_from on over all versions of the table
+     * (a version continues the numbering of the one it was made from).
+     * tree says up to which number they are in the file. Changes below
+     * log_all are not listed: the whole tree is written anew. */
+    struct TableTree *tree;
     VEC(int64_t) log;
-    bool log_all;
+    uint64_t log_from, log_all;
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
@@ -147,6 +151,22 @@ typedef struct Table {
      * (cte.c cte_gen_more); owned, freed with the table */
     struct CteGen *gen;
 } Table;
+
+/* The table's row tree as of the last commit this process made or read,
+ * shared by the versions of the table (table_tree_lock guards it, and the
+ * tree fields and log of a version while another thread copies it). */
+typedef struct TableTree {
+    int refs;
+    uint32_t root;
+    uint64_t gen, rows;
+    uint64_t flushed; /* changes numbered below this are in it */
+} TableTree;
+void table_tree_lock(void);
+void table_tree_unlock(void);
+/* t gets its identity in the file: all of it is still to be written. */
+void table_set_uid(Table *t, uint64_t uid);
+/* Has t changes that are not in the file? */
+bool table_changed(const Table *t);
 
 struct CteGen;
 void cte_gen_free(struct CteGen *g);
@@ -172,7 +192,12 @@ uint64_t catalog_next_seq(void);
 /* Later numbers will be larger than seq (read from a file). */
 void catalog_seen_seq(uint64_t seq);
 Table *table_new(const char *name);
+/* Lets go of a reference; the last one frees the table. */
 void table_free(Table *t);
+static inline Table *table_ref(Table *t) {
+    __atomic_add_fetch(&t->refs, 1, __ATOMIC_RELAXED);
+    return t;
+}
 /* A malloc'd copy of a key's collations (NULL for NULL). */
 int *key_colls_dup(const int *colls, int n);
 void table_key_free(TableKey *k);
@@ -180,9 +205,18 @@ int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
-static inline void row_ref(Row *r) { r->refs++; }
+/* With several threads (the server) the counts are atomic. */
+extern bool rows_threaded;
+static inline void row_ref(Row *r) {
+    if (rows_threaded) __atomic_add_fetch(&r->refs, 1, __ATOMIC_RELAXED);
+    else r->refs++;
+}
 static inline void row_unref(Row *r) {
-    if (--r->refs == 0) free(r);
+    if (rows_threaded) {
+        if (__atomic_sub_fetch(&r->refs, 1, __ATOMIC_ACQ_REL) == 0) free(r);
+    } else if (--r->refs == 0) {
+        free(r);
+    }
 }
 /* Comparison affinity of column c: its Affinity, or -1 for none. */
 static inline int col_cmp_aff(const Table *t, int c) {
@@ -191,6 +225,11 @@ static inline int col_cmp_aff(const Table *t, int c) {
 /* Every change of t->rows (added, removed, replaced or reordered rows, or
  * changed columns) must call this: it invalidates the column indexes. */
 static inline void table_touch(Table *t) {
+    t->version++;
+}
+/* The same, for changes that leave the rows in rowid order if they were. */
+static inline void table_touch_ordered(Table *t) {
+    if (t->ord_version == t->version) t->ord_version++;
     t->version++;
 }
 /* Rows out of rowid order (a smaller explicit rowid, OR REPLACE, UPDATE of
@@ -202,16 +241,20 @@ bool table_sort_pending(void);
 /* Sorts t's rows by rowid if marked (and touches it). */
 void table_sort_rows(Table *t);
 /* Notes for the next commit that the row with this rowid was inserted,
- * replaced or deleted (nothing for tables that are not in a file yet:
- * they are written whole). Every change of a stored row must be noted. */
+ * replaced or deleted (nothing for tables without a place in a file: they
+ * are written whole). Every change of a stored row must be noted. */
 void table_log_(Table *t, int64_t rowid);
 static inline void table_log(Table *t, int64_t rowid) {
-    if (t->uid && !t->log_all) table_log_(t, rowid);
+    if (t->uid) table_log_(t, rowid);
 }
 /* All rows changed. */
 void table_log_all(Table *t);
-/* A copy of t (schema copied, rows shared) for a transaction. */
-Table *table_clone(const Table *t);
+/* A new version of t: the schema copied, the rows (rows.h) and what was
+ * made from them (cacheset.h) shared. */
+Table *table_clone(Table *t);
+/* The same without rows: they are still to be read from the file. (Also
+ * while another thread reads t's.) */
+Table *table_shell(Table *t);
 /* Copies vals (already converted) into a new row. */
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */

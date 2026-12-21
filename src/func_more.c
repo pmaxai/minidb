@@ -329,10 +329,10 @@ static bool fn_zeroblob(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
     return true;
 }
 
-/* A 64-bit pseudo-random generator per process (xorshift*, seeded from
+/* A 64-bit pseudo-random generator per thread (xorshift*, seeded from
  * the clock and address space layout). */
 static uint64_t rng_next(void) {
-    static uint64_t s;
+    static _Thread_local uint64_t s;
     if (!s) {
         s = (uint64_t)time(NULL) ^ (uint64_t)(uintptr_t)&s ^ 0x9E3779B97F4A7C15ull;
         if (!s) s = 1;

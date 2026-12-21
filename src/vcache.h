@@ -6,11 +6,11 @@
  * lower bound can reach the k-th upper bound and computes their exact
  * distances (vecscan.c): the answer is the f32 scan's.
  *
- * The copy is built on first use and kept in the Table (Table.vcache);
+ * The copy is built on first use and kept in the table's cache set;
  * rows are matched by position and Row pointer, so appended rows cost
  * only their own codes.
  *
- * Ownership: the Table owns its caches (vcache_free_all in table_free). */
+ * Ownership: the CacheSet owns the copies (cacheset.h). */
 #ifndef MINIDB_VCACHE_H
 #define MINIDB_VCACHE_H
 
@@ -26,7 +26,7 @@ typedef struct VCache VCache;
  * up to date now; NULL when some row has no usable vector (NULL, zero
  * for cosine, wrong size) or the column is not a vector column. */
 VCache *vcache_get(Table *t, int col, bool l2);
-void vcache_free_all(Table *t);
+void vcache_free_all(VCache *first); /* (a set's list) */
 /* The cache of t.col if one was built before (brought up to date now),
  * else NULL: nothing is built. */
 VCache *vcache_peek(Table *t, int col, bool l2);

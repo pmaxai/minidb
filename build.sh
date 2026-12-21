@@ -6,6 +6,7 @@
 #                      (x86-64-v2, ARMv8.0); AVX2/AVX-512/AMX code is
 #                      chosen at run time -> ./minidb
 #   ./build.sh unit    build and run the unit tests in unittests/
+#   ./build.sh threads  reports data races between threads -> ./minidb-threads
 set -e
 cd "$(dirname "$0")"
 
@@ -29,6 +30,12 @@ check)
     compile build/check "$COMMON $SANITIZE"
     # shellcheck disable=SC2086
     $CC $SANITIZE -o minidb-check build/check/*.o $LIBS
+    ;;
+threads)
+    # the server's concurrency: stops at data races (tools/probe_server.py)
+    compile build/threads "$COMMON -U_FORTIFY_SOURCE -O1 -g -fsanitize=thread"
+    # shellcheck disable=SC2086
+    $CC -fsanitize=thread -o minidb-threads build/threads/*.o $LIBS
     ;;
 unit)
     compile build/check "$COMMON $SANITIZE"
@@ -58,7 +65,7 @@ portable)
     $CC -o minidb build/portable/*.o $LIBS
     ;;
 *)
-    echo "usage: ./build.sh [check|unit|portable]" >&2
+    echo "usage: ./build.sh [check|unit|portable|threads]" >&2
     exit 2
     ;;
 esac

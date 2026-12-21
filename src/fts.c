@@ -289,6 +289,5 @@ void fts_table_free(FtsTable *f) {
     free_words(f->tok_argv, f->tok_argc);
     if (f->tok) fts_tokenizer_free(f->tok);
     free(f->unindexed);
-    fts_index_free(f->index);
     free(f);
 }

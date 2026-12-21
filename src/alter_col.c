@@ -2,6 +2,7 @@
  * CHECK texts name columns, so renames rewrite them token by token; keys,
  * indexes and vector indexes refer to columns by number. */
 #include "exec_int.h"
+#include "rows.h"
 #include "lexer.h"
 
 #include <stdio.h>
@@ -202,12 +203,14 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     Column gone = t->cols[col];
     memmove(&t->cols[col], &t->cols[col + 1], sizeof(Column) * (size_t)(old_n - col - 1));
     t->ncols = old_n - 1;
+    rows_writable(t);
     for (size_t r = 0; r < t->rows.len; r++) {
         const Row *row = t->rows.items[r];
         memcpy(vals, row->vals, sizeof(Value) * (size_t)col);
         memcpy(vals + col, row->vals + col + 1, sizeof(Value) * (size_t)(old_n - col - 1));
         Row *fresh = row_new(t, vals, row->rowid); /* copies out of the old row first */
-        row_unref(t->rows.items[r]);
+        rows_gone(t, t->rows.items[r]);
+        rows_put(t, fresh);
         t->rows.items[r] = fresh;
     }
     table_log_all(t);

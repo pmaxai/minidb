@@ -1,15 +1,18 @@
 #include "exec.h"
 #include "aggregate.h"
+#include "cacheset.h"
 #include "fts.h"
 #include "embed.h"
 #include "astwalk.h"
 #include "exec_int.h"
+#include "hub.h"
 #include "func_more.h"
 #include "func_json.h"
 #include "fts_index.h"
 #include "parser.h"
 #include "pragma.h"
 #include "reader.h"
+#include "rows.h"
 #include "store.h"
 #include "methods.h"
 #include "vcache.h"
@@ -155,7 +158,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     const FromItem *f = &s->from[0];
     if (f->is_func || f->sub || !f->name) return false;
     Table *t = catalog_find(&db->catalog, f->name);
-    if (!t || !t->cold || t->fts || t->view_sql || t->dirty) return false;
+    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->fts || t->view_sql) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
@@ -168,7 +171,8 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     if (!point_key(s->where, f, &col, &key)) return false;
     int c = table_find_column(t, col);
     if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) return false;
-    if ((uint64_t)++t->cold_hits * 16 > t->root_rows + 64) return false;
+    uint32_t hits = __atomic_add_fetch(&t->cold_hits, 1, __ATOMIC_RELAXED);
+    if ((uint64_t)hits * 16 > t->root_rows + 64) return false;
     Table *one = store_point(db, t, key);
     if (!one) {
         *ok = false;
@@ -185,6 +189,7 @@ void db_idle(Db *db) { store_idle(db); }
 
 void db_close(Db *db) {
     if (!db) return;
+    bool shared = db->hub != NULL; /* (the models stay for the other sessions) */
     txn_end(db, false); /* input ended inside a transaction */
     vec_free(&db->savepoints);
     json_free_marks();
@@ -193,12 +198,13 @@ void db_close(Db *db) {
     vec_free(&db->temps);
     vec_free(&db->ctes);
     catalog_free(&db->catalog);
+    if (db->point) table_free(db->point);
     branch_free_all(db);
     arena_free(&db->stmt_arena);
     free(db->path);
     free(db->open_error);
     free(db);
-    embed_shutdown();
+    if (!shared) embed_shutdown();
 }
 
 static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err);
@@ -242,7 +248,6 @@ static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
     CtasSink *cs = k->ud;
     cs->t = catalog_create(&cs->db->catalog, cs->c->name);
     txn_mark_new(cs->db, cs->t);
-    cs->t->dirty = true;
     for (int i = 0; i < ncols; i++) {
         const char *name = names[i];
         for (int n = 1;; n++) {
@@ -306,7 +311,6 @@ static bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err)
     }
     Table *t = catalog_create(&db->catalog, c->name);
     txn_mark_new(db, t);
-    t->dirty = true;
     if (c->module) {
         if (!fts_table_create(t, c, false, err)) {
             catalog_drop(&db->catalog, c->name);
@@ -541,17 +545,18 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (b->ins->conflict == OC_REPLACE) {
         /* rows replaced by OR REPLACE go first */
         size_t o = 0;
+        rows_writable(t);
         for (size_t r = 0; r < t->rows.len; r++) {
             Row *row = t->rows.items[r];
             if (gone[r]) {
                 table_log(t, row->rowid);
-                row_unref(row);
+                rows_gone(t, row);
                 continue;
             }
             t->rows.items[o++] = row;
         }
         t->rows.len = o;
-        table_touch(t);
+        table_touch_ordered(t);
         table_reset_last_rowid(t);
     }
     /* changes = rows inserted, also new rows a later one replaced */
@@ -814,19 +819,22 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     size_t o = 0;
-    for (size_t r = 0; r < t->rows.len; r++) {
+    if (n) rows_writable(t);
+    for (size_t r = 0; r < t->rows.len && n; r++) {
         Row *row = t->rows.items[r];
         if (del[r]) {
             ret_add(db, row);
             table_log(t, row->rowid);
-            row_unref(row);
+            rows_gone(t, row);
             continue;
         }
         t->rows.items[o++] = row;
     }
-    t->rows.len = o;
-    table_touch(t);
-    table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+    if (n) {
+        t->rows.len = o;
+        table_touch_ordered(t);
+        table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+    }
     out_changes(out, (long long)n);
     return true;
 }
@@ -927,6 +935,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         if (!vals_ok) break;
         vals[j++] = nv;
         if (progressive) { /* the new row stands in until the checks */
+            rows_writable(t);
             /* (values read from rows standing in now: copied, those rows go) */
             for (int i = 0; i < u->n; i++) nv[target[i]] = value_copy(a, nv[target[i]]);
             old_rows[r] = t->rows.items[r];
@@ -991,6 +1000,7 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     bool deleted = false;
     size_t o = 0;
+    if (n) rows_writable(t);
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *row = t->rows.items[r];
         if (sel[r] && jof[r] >= keep) {
@@ -1000,25 +1010,27 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
             if (nr) {
                 table_log(t, row->rowid);
                 if (nr->rowid != row->rowid) table_log(t, nr->rowid);
-                row_unref(row);
+                rows_gone(t, row);
+                rows_put(t, nr);
                 t->rows.items[o++] = nr;
             } else if (oc == OC_IGNORE) {
                 t->rows.items[o++] = row; /* left as it was */
             } else {
                 table_log(t, row->rowid);
-                row_unref(row); /* OR REPLACE: deleted by a later row */
+                rows_gone(t, row); /* OR REPLACE: deleted by a later row */
                 deleted = true;
             }
         } else if (gone[r]) {
             table_log(t, row->rowid);
-            row_unref(row); /* OR REPLACE deleted it */
+            rows_gone(t, row); /* OR REPLACE deleted it */
             deleted = true;
         } else {
             t->rows.items[o++] = row;
         }
     }
     t->rows.len = o;
-    table_touch(t);
+    if (rowid_set) table_touch(t);
+    else table_touch_ordered(t);
     for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
@@ -1139,6 +1151,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;
+    cache_end();
     arena_reset(&db->stmt_arena);
 }
 
@@ -1174,6 +1187,7 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
 
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
                        Output *out) {
+    if (db->hub) hub_statement(db, true);
     DbError err = {0};
     datetime_statement_start();
     json_statement_start();
@@ -1184,6 +1198,8 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     bool writes = st && stmt_writes(st);
     if (st && !begin_for(db, st, &err)) st = NULL;
     if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */
+    bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
+    if (rows_change && db->hub && !db->in_txn) hub_implicit(db);
     if (st && st->explain) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         ok = exec_explain(db, st, out, &err);
@@ -1227,9 +1243,10 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
-        if ((ok || partial) && writes && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH &&
-            st->kind != ST_PRAGMA) {
-            db->dirty = true;
+        if ((ok || partial) && rows_change) db->dirty = true;
+        if (db->implicit_txn) {
+            txn_end(db, ok || partial); /* (does nothing after OR ROLLBACK) */
+            db->implicit_txn = false;
         }
         if (partial && !db->in_txn) {
             DbError cerr = {0};
@@ -1259,5 +1276,7 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     db->temps.len = 0;
     db->ctes.len = 0;
     embed_prefetch_clear();
+    cache_end();
     arena_reset(&db->stmt_arena);
+    if (db->hub) hub_statement(db, false);
 }

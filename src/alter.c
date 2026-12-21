@@ -1,6 +1,7 @@
 /* ALTER TABLE … ADD COLUMN and … RENAME TO. */
 #include "fts.h"
 #include "exec_int.h"
+#include "rows.h"
 #include "store.h"
 #include "parser.h"
 
@@ -93,9 +94,11 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
         undo_add(t, nchecks_before);
         return false;
     }
+    rows_writable(t);
     for (size_t r = 0; r < n; r++) {
         Row *fresh = row_new(t, vals[r], rowids[r]); /* copies out of the old row first */
-        row_unref(t->rows.items[r]);
+        rows_gone(t, t->rows.items[r]);
+        rows_put(t, fresh);
         t->rows.items[r] = fresh;
     }
     table_log_all(t);

@@ -4,6 +4,7 @@
 #include "exec_int.h"
 #include "store.h"
 
+#include "cacheset.h"
 #include "ivf.h"
 #include "pragma.h"
 #include "vcache.h"
@@ -13,23 +14,34 @@
 #include <string.h>
 
 /* A vector index. Method "flat" keeps no data (searches are exact scans);
- * "ivf" keeps an inverted file (ivf.h), built at CREATE or on first use
- * (copies for branches and transactions start without one). */
+ * "ivf" has an inverted file (ivf.h) in the table's cache set, built at
+ * CREATE or on first use. */
 typedef struct VecIndex {
     char *name;
     char *table;
     int col;
     bool l2;            /* metric: l2 (true) or cosine (false) */
     const char *method; /* static name from the method registry */
-    uint64_t seq;       /* creation order (catalog_next_seq) */
-    Ivf *ivf;           /* method ivf: the index data (NULL = not built) */
+    uint64_t seq;       /* creation order (catalog_next_seq); names its data in
+                           the cache set */
 } VecIndex;
 
 static void vindex_free(VecIndex *vi) {
-    ivf_free(vi->ivf);
     free(vi->name);
     free(vi->table);
     free(vi);
+}
+
+/* The data of a dropped index goes too, unless other threads use it. */
+static void forget_data(Db *db, const VecIndex *vi) {
+    Table *t = catalog_find(&db->catalog, vi->table);
+    CacheSet *cs = t && !db->in_txn ? cache_peek(t) : NULL;
+    if (!cs || cs->holders != 1) return;
+    cache_build_lock(cs);
+    Ivf **slot = cache_ivf(cs, vi->seq);
+    ivf_free(*slot);
+    *slot = NULL;
+    cache_build_unlock(cs);
 }
 
 /* A copy of every vector index of src into dst (small objects). */
@@ -41,7 +53,6 @@ void vindex_map_copy(HashMap *dst, const HashMap *src) {
         const VecIndex *vi = he->value;
         VecIndex *c = xcalloc(1, sizeof(VecIndex));
         *c = *vi;
-        c->ivf = NULL; /* rebuilt on first use */
         c->name = xstrndup(vi->name, strlen(vi->name));
         c->table = xstrndup(vi->table, strlen(vi->table));
         hm_put(dst, c->name, strlen(c->name), c);
@@ -60,37 +71,18 @@ void vindex_txn_begin(Db *db) {
     vindex_map_copy(&db->snap_vindexes, &db->vindexes);
 }
 
-/* The definitions in `back` take over the built indexes of the current
- * ones with the same definition (they sync to any version of the table's
- * rows), then replace them. */
-static void vindex_put_back(Db *db, HashMap *back) {
-    size_t it = 0;
-    const HmEntry *he;
-    while (hm_next(back, &it, &he)) {
-        VecIndex *old = he->value;
-        void *cur = NULL;
-        if (!hm_get(&db->vindexes, old->name, strlen(old->name), &cur)) continue;
-        VecIndex *c = cur;
-        if (c->col == old->col && c->l2 == old->l2 && c->method == old->method &&
-            ascii_casecmp_n(c->table, strlen(c->table), old->table, strlen(old->table)) == 0) {
-            old->ivf = c->ivf;
-            c->ivf = NULL;
-        }
-    }
-    vindex_free_all(db);
-    db->vindexes = *back;
-}
-
 void vindex_restore(Db *db, const HashMap *snap) {
     HashMap back;
     vindex_map_copy(&back, snap);
-    vindex_put_back(db, &back);
+    vindex_free_all(db);
+    db->vindexes = back;
 }
 
 /* COMMIT drops the copies; ROLLBACK puts them back. */
 void vindex_txn_end(Db *db, bool commit) {
     if (!commit) {
-        vindex_put_back(db, &db->snap_vindexes);
+        vindex_free_all(db);
+        db->vindexes = db->snap_vindexes;
         return;
     }
     size_t it = 0;
@@ -101,6 +93,39 @@ void vindex_txn_end(Db *db, bool commit) {
 
 void vindex_free_all(Db *db) {
     vindex_map_free(&db->vindexes);
+}
+
+/* vi's inverted file over t, built or brought up to date now. The int8
+ * copy first (IVF-SQ8): list walks skip rows by its bounds, read from
+ * per-list copies of the codes that the build makes when the copy exists;
+ * queries far from every cluster scan it (vcache.h). NULL if t has no
+ * usable vectors, or the cache set is not to be had. */
+static Ivf *index_data(const VecIndex *vi, const Table *t) {
+    CacheSet *cs = cache_use(t);
+    if (!cs) return NULL;
+    cache_build_lock(cs);
+    Ivf **slot = cache_ivf(cs, vi->seq);
+    if (!*slot) {
+        if (t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
+        *slot = ivf_build(t, vi->col, vi->l2, 0);
+        if (*slot) ivf_in_set(*slot, cs);
+    } else {
+        ivf_sync(*slot, t, vi->col);
+    }
+    Ivf *ix = *slot;
+    cache_build_unlock(cs);
+    return ix;
+}
+
+/* The lists a search may read (ivf_nprobe; calibrates when due). */
+static int probes_for(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel) {
+    if (strcmp(vi->method, "ivf_probe") != 0) return 0;
+    CacheSet *cs = cache_use(t);
+    if (!cs) return 0;
+    cache_build_lock(cs);
+    int n = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
+    cache_build_unlock(cs);
+    return n;
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
@@ -148,13 +173,8 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->l2 = l2;
     vi->method = method;
     if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_probe */
-        /* the int8 copy first (IVF-SQ8): list walks skip rows by its
-         * bounds, read from per-list copies of the codes that the build
-         * makes when the copy exists; queries far from every cluster scan
-         * it (vcache.h) */
-        if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2);
-        vi->ivf = ivf_build(t, col, l2, 0);
-        if (vi->ivf && strcmp(method, "ivf_probe") == 0) ivf_calibrate(vi->ivf, t, col);
+        Ivf *ix = index_data(vi, t);
+        if (ix) probes_for(vi, ix, t, 10, 1);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -172,19 +192,16 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
             ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
             continue;
         }
-        if (!vi->ivf) { /* (after opening a file: built on first use, with the int8 copy as CREATE does) */
-            if (t->rows.len >= 16384) vcache_get((Table *)t, col, l2); /* (first: the build copies its codes per list) */
-            vi->ivf = ivf_build(t, col, l2, 0);
-        }
-        if (!vi->ivf) return false;
+        Ivf *ix = index_data(vi, t); /* (after opening a file: built on first use) */
+        if (!ix) return false;
         *name = vi->name;
         *method = vi->method;
         /* the column's int8 copy, if scans built one (none is built here) */
         VCache *vc = vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        int nprobe = strcmp(vi->method, "ivf_probe") == 0 ? ivf_nprobe(vi->ivf, t, col, vector_recall(), k, sel) : 0;
-        bool ok = ivf_search(vi->ivf, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, nprobe);
+        int nprobe = probes_for(vi, ix, t, k, sel);
+        bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, nprobe);
         if (have) vcache_query_free(&vq);
         return ok;
     }
@@ -224,6 +241,7 @@ bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
         index_list_hint(db, err, d->name);
         return false;
     }
+    forget_data(db, v);
     vindex_free(v);
     out_changes(out, 0);
     return true;
@@ -264,11 +282,11 @@ static int by_seq(const void *a, const void *b) {
     return (x->seq > y->seq) - (x->seq < y->seq);
 }
 
-void vindex_encode(Db *db, StrBuf *sb) {
-    VecIndex **v = xmalloc(sizeof(VecIndex *) * (db->vindexes.len + 1));
+void vindex_encode(const HashMap *vindexes, StrBuf *sb) {
+    VecIndex **v = xmalloc(sizeof(VecIndex *) * (vindexes->len + 1));
     size_t it = 0, n = 0;
     const HmEntry *he;
-    while (hm_next(&db->vindexes, &it, &he)) v[n++] = he->value;
+    while (hm_next(vindexes, &it, &he)) v[n++] = he->value;
     if (n > 1) qsort(v, n, sizeof *v, by_seq);
     enc_u32(sb, (uint32_t)n);
     for (size_t i = 0; i < n; i++) {
@@ -282,7 +300,7 @@ void vindex_encode(Db *db, StrBuf *sb) {
     free(v);
 }
 
-bool vindex_decode(Db *db, Dec *d, Arena *a) {
+bool vindex_decode(HashMap *out, Dec *d, Arena *a) {
     HashMap fresh;
     hm_init(&fresh, true);
     uint32_t n = dec_u32(d);
@@ -308,18 +326,9 @@ bool vindex_decode(Db *db, Dec *d, Arena *a) {
         vi->method = method;
         void *old = hm_put(&fresh, vi->name, strlen(vi->name), vi);
         if (old) vindex_free(old);
-        /* the same index as before: its built data goes on */
-        void *cur = NULL;
-        if (hm_get(&db->vindexes, name, strlen(name), &cur) && ((VecIndex *)cur)->seq == seq) {
-            VecIndex *c = cur;
-            if (c->col == vi->col && c->l2 == l2 && c->method == method) {
-                vi->ivf = c->ivf;
-                c->ivf = NULL;
-            }
-        }
     }
-    vindex_map_free(&db->vindexes);
-    db->vindexes = fresh;
+    vindex_map_free(out);
+    *out = fresh;
     return d->ok;
 }
 

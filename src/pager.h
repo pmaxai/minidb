@@ -73,12 +73,17 @@ bool pager_newer(const Pager *p, uint64_t gen);
  * cannot be read. */
 bool pager_pin_newest(Pager *p, PagerView *v);
 void pager_unpin(Pager *p, uint64_t gen);
+/* Pins gen, which the caller knows to be the newest generation, or checks
+ * afterwards with pager_newer. */
+bool pager_pin_gen(Pager *p, uint64_t gen);
 /* The same without pinning: for the holder of the write lock. */
 bool pager_read_newest(Pager *p, PagerView *v);
 
 /* The write lock over all processes. Waits up to timeout_ms; false = busy. */
 bool pager_lock(Pager *p, int timeout_ms);
 void pager_unlock(Pager *p);
+/* Does another process wait for the write lock? */
+bool pager_lock_wanted(Pager *p);
 
 /* Page n of a committed generation the caller has pinned (or of the
  * newest one under the write lock); NULL if n is out of range. */

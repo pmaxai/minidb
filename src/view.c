@@ -12,7 +12,7 @@
 
 #define VIEW_DEPTH_MAX 64
 
-static int view_depth; /* views opened inside views (a circular definition stops here) */
+static _Thread_local int view_depth; /* views opened inside views (a circular definition stops here) */
 
 bool view_write_error(const Table *t, uint32_t off, DbError *err) {
     db_error(err, "syntax_error", off, "cannot modify %s because it is a view", t->name);
@@ -51,7 +51,6 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
     }
     Table *t = catalog_create(&db->catalog, v->name);
     txn_mark_new(db, t);
-    t->dirty = true;
     t->view_sql = xstrndup(text + s, e - s);
     for (int i = 0; i < v->ncols; i++) table_add_column(t, v->cols[i], "");
     out_changes(out, 0);

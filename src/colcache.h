@@ -2,11 +2,11 @@
  * method columns): per row a kind (NULL, integer, real, other) and the
  * number, 9 bytes, so `col op number` terms test a table by reading one
  * small array instead of every row block. Built on first use and kept in
- * the Table (Table.colcache); rows are matched by position and Row
+ * the table's cache set; rows are matched by position and Row
  * pointer, and each cache holds a reference on its rows (a freed address
  * could come back as another row).
  *
- * Ownership: the Table owns its caches (colcache_free_all in table_free).
+ * Ownership: the table's CacheSet owns the copies (cacheset.h).
  * Results go to caller memory. */
 #ifndef MINIDB_COLCACHE_H
 #define MINIDB_COLCACHE_H
@@ -91,6 +91,7 @@ bool colcache_view_cheap(Table *t, int col, ColView *v);
  * built when wanted twice at one table version. */
 bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off);
 
-void colcache_free_all(Table *t);
+struct ColCache;
+void colcache_free_all(struct ColCache *first); /* (a set's list) */
 
 #endif

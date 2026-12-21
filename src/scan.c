@@ -6,6 +6,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "hub.h"
 #include "store.h"
 #include "model.h"
 
@@ -130,6 +131,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_branches", 15) == 0) {
         t = branches_table(db);
+        vec_push(&db->temps, t);
+    }
+    if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_sessions", 15) == 0) {
+        t = hub_sessions_table(db);
         vec_push(&db->temps, t);
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_schema", 13) == 0) {

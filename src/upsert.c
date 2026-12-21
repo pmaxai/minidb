@@ -9,7 +9,7 @@
 
 void ret_add(Db *db, Row *r) {
     if (!db->ret || !r) return;
-    r->refs++;
+    row_ref(r);
     vec_push(&db->ret->rows, r);
 }
 

@@ -430,11 +430,11 @@ bool bt_free(Pager *p, PageNo root, const BtShare *sh) {
     return root == 0 || free_node(&x, root, 0);
 }
 
-bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key) {
+bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key, bool running) {
     PageNo pg = root;
     for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
         if (pg == page && !chain) return true;
-        const uint8_t *b = pager_page(p, pg);
+        const uint8_t *b = running ? pager_new_page(p, pg) : pager_page(p, pg);
         if (!b) return true; /* (damaged: free nothing) */
         if (pg_type(b) == PG_INTERIOR) {
             size_t cnt = node_count(b), i = child_for(b, cnt, key);

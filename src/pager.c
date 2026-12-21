@@ -204,7 +204,9 @@ static bool newest_meta(Pager *p, uint8_t *m) {
         memcpy(m, map + (size_t)s * PAGE_SIZE, PAGE_SIZE);
         if (!meta_ok(m)) continue;
         /* (the commit's pages were written before its meta page) */
+#ifndef __SANITIZE_THREAD__ /* (which does not know fences) */
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
+#endif
         return true;
     }
     return false;
@@ -279,6 +281,8 @@ void pager_unpin(Pager *p, uint64_t gen) {
     pthread_mutex_unlock(&p->mu);
 }
 
+bool pager_pin_gen(Pager *p, uint64_t gen) { return pin(p, gen); }
+
 bool pager_pin_newest(Pager *p, PagerView *v) {
     uint8_t m[PAGE_SIZE];
     for (int tries = 0; tries < 1000; tries++) {
@@ -312,6 +316,7 @@ bool pager_read_newest(Pager *p, PagerView *v) {
 
 bool pager_lock(Pager *p, int timeout_ms) { return fl_wait(p->fd, FL_WRITE, true, timeout_ms); }
 void pager_unlock(Pager *p) { fl_release(p->fd, FL_WRITE); }
+bool pager_lock_wanted(Pager *p) { return fl_write_wanted(p->fd); }
 
 /* ---- open ---- */
 

@@ -6,6 +6,7 @@
 
 #include "ivf.h"
 
+#include "cacheset.h"
 #include "vcache.h"
 
 #include <stdbool.h>
@@ -72,6 +73,8 @@ struct Ivf {
     uint64_t version;
     size_t nrows;
     size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
+    CacheSet *cset;  /* the set it is in, whose build lock guards the lists'
+                        code copies made on the way (NULL: none) */
     /* ivf_probe calibration (ivf_calib.c): curve[d * (cmax + 1) + p] = share
      * of the depth-d neighbours (d: 10, 100, 1000) in the nearest p lists */
     float *curve;
@@ -89,6 +92,7 @@ void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2);
  * *d2s, in a); -1 when the index has too few groups (all lists then). */
 int ivf_probe_lists(const Ivf *ix, const float *qn, Arena *a, int **lists, double **d2s);
 
+void ivf_pick(void); /* chooses the kernels (once) */
 /* f32 dot product (chosen by the processor; set when an index is built). */
 extern float (*ivf_dotf)(const float *, const float *, uint32_t);
 void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4]);

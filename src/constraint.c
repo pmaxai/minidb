@@ -386,7 +386,7 @@ static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool 
  * it. Rare, so plain scans. */
 static int64_t random_free_rowid(const Table *t, const bool *gone, const int64_t *rowids, const bool *skip,
                                  size_t i) {
-    static uint64_t state = 0x9E3779B97F4A7C15u;
+    static _Thread_local uint64_t state = 0x9E3779B97F4A7C15u;
     for (int tries = 0; tries < 100; tries++) {
         state ^= state << 13;
         state ^= state >> 7;

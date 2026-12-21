@@ -5,6 +5,7 @@
 #include "btree.h"
 #include "codec.h"
 #include "exec_int.h"
+#include "rows.h"
 
 #include <string.h>
 
@@ -135,25 +136,32 @@ static bool keep_rows(void *ud, uint64_t n, int64_t max) {
 
 static void loader_finish(Loader *l) {
     Table *t = l->t;
-    if (l->patches.len || l->tail.len || l->dropped.len || l->moved) {
-        for (size_t k = 0; k < l->patches.len; k++) t->rows.items[l->patches.items[k].at] = l->patches.items[k].row;
-        if (l->moved) {
-            t->rows.len = l->base;
-            if (l->base == 0) { /* everything is in tail: it becomes the array */
-                vec_free(&t->rows);
-                t->rows.items = l->tail.items;
-                t->rows.len = l->tail.len;
-                t->rows.cap = l->tail.cap;
-                memset(&l->tail, 0, sizeof l->tail);
-            } else if (l->tail.len) {
-                vec_reserve(&t->rows, l->base + l->tail.len);
-                memcpy(t->rows.items + l->base, l->tail.items, sizeof(Row *) * l->tail.len);
-                t->rows.len = l->base + l->tail.len;
-            }
-        }
+    if (!l->patches.len && !l->tail.len && !l->dropped.len && !l->moved) return;
+    if (l->all_new) { /* tail becomes the array */
+        rows_free(t);
+        t->rows.items = l->tail.items;
+        t->rows.len = l->tail.len;
+        t->rows.cap = l->tail.cap;
+        memset(&l->tail, 0, sizeof l->tail);
         table_touch(t);
+        t->ord = true; /* (as the tree) */
+        t->ord_version = t->version;
+        return;
     }
-    for (size_t k = 0; k < l->dropped.len; k++) row_unref(l->dropped.items[k]);
+    rows_writable(t);
+    for (size_t k = 0; k < l->patches.len; k++) {
+        t->rows.items[l->patches.items[k].at] = l->patches.items[k].row;
+        rows_put(t, l->patches.items[k].row);
+    }
+    if (l->moved) {
+        t->rows.len = l->base;
+        rows_reserve(t, l->base + l->tail.len);
+        if (l->tail.len) memcpy(t->rows.items + l->base, l->tail.items, sizeof(Row *) * l->tail.len);
+        t->rows.len = l->base + l->tail.len;
+    }
+    for (size_t k = 0; k < l->fresh.len; k++) rows_put(t, l->fresh.items[k]);
+    for (size_t k = 0; k < l->dropped.len; k++) rows_gone(t, l->dropped.items[k]);
+    table_touch_ordered(t);
 }
 
 /* A table of another branch in memory whose rows can start this one's
@@ -168,7 +176,7 @@ static const Table *branch_base(Db *db, const Table *t) {
         const HmEntry *e;
         while (hm_next(&b->cat.tables, &it, &e)) {
             const Table *x = e->value;
-            if (x->uid != t->uid || x->cold || x->mem_gen < x->root_gen || x->ncols != t->ncols || x->dirty) continue;
+            if (x->uid != t->uid || x->cold || x->mem_gen < x->root_gen || x->ncols != t->ncols) continue;
             if (x->root == t->root) return x;
             best = x;
         }
@@ -183,7 +191,7 @@ typedef struct Shared {
 
 static bool in_base(void *ud, PageNo page, int64_t max) {
     const Shared *s = ud;
-    return bt_holds(s->db->pager, s->base->root, page, false, max);
+    return bt_holds(s->db->pager, s->base->root, page, false, max, false);
 }
 
 bool store_read_rows(Db *db, Table *t) {
@@ -197,13 +205,7 @@ bool store_read_rows(Db *db, Table *t) {
     l.all_new = t->rows.len == 0 && !base;
     Shared sh = {db, base};
     if (base) {
-        vec_reserve(&t->rows, base->rows.len);
-        for (size_t i = 0; i < base->rows.len; i++) {
-            Row *r = base->rows.items[i];
-            row_ref(r);
-            t->rows.items[i] = r;
-        }
-        t->rows.len = base->rows.len;
+        rows_share((Table *)base, t);
         cb.same = in_base;
         cb.same_ud = &sh;
     } else if (!since) {
@@ -214,14 +216,13 @@ bool store_read_rows(Db *db, Table *t) {
     if (ok) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
-        t->mem_gen = db->view.gen;
-        t->cold = false;
+        __atomic_store_n(&t->cold, false, __ATOMIC_RELAXED);
+        __atomic_store_n(&t->mem_gen, db->view.gen, __ATOMIC_RELEASE); /* (last: others wait for it) */
     } else {
         for (size_t k = 0; k < l.patches.len; k++) row_unref(l.patches.items[k].row);
         for (size_t k = 0; k < l.fresh.len; k++) row_unref(l.fresh.items[k]);
         for (size_t k = 0; l.all_new && k < l.tail.len; k++) row_unref(l.tail.items[k]);
-        for (size_t k = 0; base && k < t->rows.len; k++) row_unref(t->rows.items[k]);
-        if (base) t->rows.len = 0; /* (cold as before) */
+        if (base) rows_free(t); /* (cold as before) */
     }
     vec_free(&l.fresh);
     vec_free(&l.patches);

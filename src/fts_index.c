@@ -1,5 +1,6 @@
 /* Posting index for fts5 tables: see fts_index.h. */
 #include "fts_index.h"
+#include "cacheset.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +37,7 @@ struct FtsIndex {
     int ncols;
     HashMap terms;     /* term → Posting* */
     VEC(Posting *) byid;
+    CacheSet *cset;    /* the set it is in (its build lock) */
     Posting **sorted;  /* by term bytes, for prefix queries (lazy) */
     size_t nsorted;
     int64_t ntok;
@@ -177,14 +179,14 @@ void fts_index_free(FtsIndex *ix) {
 int64_t fts_index_tokens(const FtsIndex *ix) { return ix->ntok; }
 
 static bool enabled(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) on = strcmp(default_method("text_index"), "scan") != 0;
     return on;
 }
 
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 static bool pairs_on(void) {
-    static int on = -1;
+    static _Thread_local int on = -1;
     if (on < 0) {
         const char *e = getenv("MINIDB_FTS_PAIRS");
         on = !(e && strcmp(e, "0") == 0);
@@ -306,7 +308,7 @@ static void add_rows(FtsIndex *ix, const Table *t, Arena *a) {
             if (!pairs_on()) continue;
             for (size_t k = first + 1; k < ix->ids.len; k++) pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], b.row);
         }
-        row->refs++;
+        row_ref(row);
         ix->rows[r] = row;
         map_put(ix, (uintptr_t)row->vals, (uint32_t)r);
     }
@@ -322,13 +324,13 @@ static bool only_appended(const FtsIndex *ix, const Table *t) {
     return ix->nrows == 0 || memcmp(t->rows.items, ix->rows, sizeof *ix->rows * ix->nrows) == 0;
 }
 
-FtsIndex *fts_index_get(const Table *t, Arena *a) {
-    FtsTable *f = t->fts;
-    if (!f || !enabled()) return NULL;
-    FtsIndex *ix = f->index;
+static FtsIndex *up_to_date(CacheSet *cs, const Table *t, Arena *a) {
+    const FtsTable *f = t->fts;
+    FtsIndex *ix = cs->fts;
     if (ix && ix->ver == t->version && ix->nrows == t->rows.len) return ix;
     if (!ix) {
-        ix = f->index = xcalloc(1, sizeof *ix);
+        ix = cs->fts = xcalloc(1, sizeof *ix);
+        ix->cset = cs;
         hm_init(&ix->terms, false);
     } else if (!only_appended(ix, t)) {
         clear(ix);
@@ -337,7 +339,17 @@ FtsIndex *fts_index_get(const Table *t, Arena *a) {
     ix->ncols = f->ncols;
     if (t->rows.len > ix->nrows || !ix->cs.len) add_rows(ix, t, a);
     ix->ver = t->version;
-    ix->serial = ++next_serial;
+    ix->serial = __atomic_add_fetch(&next_serial, 1, __ATOMIC_RELAXED);
+    return ix;
+}
+
+FtsIndex *fts_index_get(const Table *t, Arena *a) {
+    if (!t->fts || !enabled()) return NULL;
+    CacheSet *cs = cache_use(t);
+    if (!cs) return NULL;
+    cache_build_lock(cs);
+    FtsIndex *ix = up_to_date(cs, t, a);
+    cache_build_unlock(cs);
     return ix;
 }
 
@@ -386,11 +398,16 @@ static int cmp_post(const void *x, const void *y) {
 }
 
 static void ensure_sorted(FtsIndex *ix) {
-    if (ix->sorted) return;
-    ix->sorted = xcalloc(ix->byid.len + 1, sizeof *ix->sorted);
-    if (ix->byid.len) memcpy(ix->sorted, ix->byid.items, sizeof *ix->sorted * ix->byid.len);
-    ix->nsorted = ix->byid.len;
-    qsort(ix->sorted, ix->nsorted, sizeof *ix->sorted, cmp_post);
+    if (__atomic_load_n(&ix->sorted, __ATOMIC_ACQUIRE)) return;
+    cache_build_lock(ix->cset);
+    if (!ix->sorted) {
+        Posting **v = xcalloc(ix->byid.len + 1, sizeof *v);
+        if (ix->byid.len) memcpy(v, ix->byid.items, sizeof *v * ix->byid.len);
+        ix->nsorted = ix->byid.len;
+        qsort(v, ix->nsorted, sizeof *v, cmp_post);
+        __atomic_store_n(&ix->sorted, v, __ATOMIC_RELEASE);
+    }
+    cache_build_unlock(ix->cset);
 }
 
 /* The terms starting with t->text: sorted[*lo .. return). */

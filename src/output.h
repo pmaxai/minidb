@@ -17,6 +17,7 @@
 typedef struct Output {
     bool json;
     FILE *fp;
+    StrBuf *sink;     /* instead of fp: finished lines are appended here */
     StrBuf line;
     int ncols;
     long nrows;
@@ -26,6 +27,8 @@ typedef struct Output {
 } Output;
 
 void out_init(Output *o, FILE *fp, bool json);
+/* JSON lines appended to sink. */
+void out_init_buf(Output *o, StrBuf *sink);
 void out_free(Output *o);
 void out_begin_rows(Output *o, int ncols, const char *const *names);
 void out_row(Output *o, const Value *vals);

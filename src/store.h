@@ -48,11 +48,12 @@ bool store_catalog(Db *db);
  * (db->load_failed). */
 struct Table *db_table(Db *db, const char *name);
 bool store_ready(Db *db, struct Table *t);
+bool store_table_ready(const struct Table *t);
 /* The rows of t, also when they were not read yet. */
 uint64_t store_count(const Db *db, const struct Table *t);
 
 /* For a table whose rows are not in memory: a table with its definition
- * (not in the catalog; owned by t, good until the next call) holding just
+ * (not in the catalog; owned by db, good until the next call) holding just
  * the row with this rowid, read by one descent. NULL if the file is
  * damaged. */
 struct Table *store_point(Db *db, struct Table *t, int64_t rowid);
@@ -66,6 +67,26 @@ void store_forget(Db *db);
 /* Drops every table in memory: the next statement reads them again as
  * they are in the file (after a commit that could not be written). */
 void store_reset(Db *db);
+
+/* ---- shared with hub.c ---- */
+struct Pager;
+struct PagerView;
+struct Catalog;
+#define NO_CATALOG UINT64_MAX /* Branch.mem_gen: nothing read yet */
+/* The branch list of a generation: new Branch objects without tables
+ * (malloc'd array of n); NULL if damaged. */
+struct Branch **store_root_branches(const struct PagerView *v, size_t *n, uint64_t *next_uid);
+/* from's tables and vector indexes in memory move to b. */
+void store_branch_adopt(struct Branch *b, struct Branch *from);
+/* Brings b's tables (b->cat; without rows) and vector indexes up to its
+ * catalog record. Tables that others hold are not changed: b gets new
+ * versions of them. */
+bool store_load_branch(struct Pager *p, const struct PagerView *v, struct Branch *b);
+void store_name_tables(struct Catalog *cat, uint64_t *next_uid);
+int store_busy_timeout(void); /* ms */
+/* Errors database_busy, write_conflict; return false. */
+bool store_busy(uint32_t off, DbError *err);
+bool store_conflict(uint32_t off, DbError *err);
 
 /* CREATE BRANCH b (new, not in the list yet) from db->branches[from], and
  * DROP BRANCH of db->branches[k], as a commit of their own; the branch
@@ -82,7 +103,5 @@ bool store_read_rows(Db *db, struct Table *t);
  * use nor free. */
 struct StrBuf;
 void store_check(Db *db, struct StrBuf *sb, int max);
-/* Reads b's catalog record directory into b->trees. */
-bool store_branch_trees(Db *db, struct Branch *b);
 
 #endif

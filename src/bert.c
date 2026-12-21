@@ -307,7 +307,7 @@ static const float *tensor(Bert *m, const SafeTensors *st, const char *name, int
         return NULL;
     }
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    static int copy = -1;
+    static _Thread_local int copy = -1;
     if (copy < 0) copy = getenv("MINIDB_EMBED_COPY") != NULL;
     if (!copy && t->dtype == ST_F32 && (uintptr_t)t->data % _Alignof(float) == 0) {
         m->mapped = true;
@@ -575,7 +575,7 @@ void bert_embed(const Bert *m, const int32_t *ids, int T, float *out) { forward(
 /* Rows per batch: texts are added to a batch until it has this many rows
  * (MINIDB_EMBED_BATCH_ROWS; 0 or 1: one text per pass). */
 static int batch_rows(void) {
-    static int rows = -1;
+    static _Thread_local int rows = -1;
     if (rows < 0) {
         const char *e = getenv("MINIDB_EMBED_BATCH_ROWS");
         rows = e ? atoi(e) : 512;

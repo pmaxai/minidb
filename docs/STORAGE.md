@@ -61,6 +61,7 @@ need no file and vanish with their process.
 - byte 1, the **write lock**: held from a transaction's first writing
   statement to its end. Waiting is polling (20 µs … 1 ms) up to
   `MINIDB_BUSY_TIMEOUT` ms, then `database_busy`.
+- byte 2, shared: "somebody waits for the write lock".
 - byte 2^20 + g, shared: "this process reads generation g" (a **pin**).
   A commit asks for the oldest one (`F_GETLK`) and reuses only pages freed
   up to it. A reader pins, then checks that g is still the newest; if not,
@@ -93,10 +94,27 @@ change keeps its `Row` (caches of rows only see real changes). A table of
 a branch starts from the rows of another branch's copy in memory: subtrees
 that tree has at the same place are shared.
 
-Statements note changed rowids in `Table.log`; a commit looks them up and
-applies them to the tree (`write_table`), or writes a new tree when more
-than a quarter of the rows changed. After a commit that could not be
-written, `store_reset` drops the tables in memory.
+Statements note changed rowids in `Table.log`, numbered through all
+versions of a table; `TableTree`, shared by the versions, is the tree in
+the file and the number up to which it has the changes. A commit
+(`store_write.c`) looks the later ones up and applies them to the tree, or
+writes a new tree when more than a quarter of the rows changed. After a
+commit that could not be written, `store_reset` drops the tables in memory.
+
+## The server (stage 16, `hub.c`)
+
+Every connection has its own `Db`; the hub holds two states, lists of
+immutable `Branch` objects: `durable` (= the newest generation in the file,
+what readers take) and `head` (with commits that still wait for the disk,
+what the next writer starts from). A writing statement outside a
+transaction runs in an implicit one, so tables are copied (O(1),
+`rows.c`) before they change. A commit puts its tables into `head`, lets the
+next writer in, and waits until `head` is durable; one of the waiting
+sessions writes all of it as one generation with one sync. If that fails,
+every commit since `durable` fails (`Hub.epoch`). The hub keeps the file's
+write lock while commits follow each other, and gives it up when another
+process waits for it (lock byte 2, "waiting"). `CREATE` / `DROP BRANCH` and
+`PRAGMA integrity_check` first wait until everything is written.
 
 ## Branches (stage 10)
 

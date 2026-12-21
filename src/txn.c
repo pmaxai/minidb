@@ -30,18 +30,18 @@ void txn_mark_new(Db *db, Table *t) {
 
 Table *table_for_write(Db *db, Table *t) {
     store_ready(db, t); /* (its rows are changed in memory first) */
-    uint64_t v0 = t->version;
-    table_touch(t); /* a writer changes rows after this (and touches t again) */
-    for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
-        if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
-    }
     if (!db->in_txn || t->txn_level == depth(db)) {
-        t->dirty = true;
+        uint64_t v0 = t->version;
+        table_touch_ordered(t); /* a writer changes rows after this (and touches t again) */
+        for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
+            if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
+        }
         return t;
     }
     Table *c = table_clone(t);
     /* the copy has t's rows: t's key lookups move to it (t is only a
-     * snapshot now; restored, it builds them again) */
+     * snapshot now; restored, it builds them again; other threads that
+     * read t never use them) */
     c->keyidx = t->keyidx;
     c->nkeyidx = t->nkeyidx;
     for (int i = 0; i < c->nkeyidx; i++) {
@@ -49,7 +49,6 @@ Table *table_for_write(Db *db, Table *t) {
     }
     t->keyidx = NULL;
     t->nkeyidx = 0;
-    c->dirty = true;
     c->txn_level = depth(db);
     catalog_put(&db->catalog, c); /* (a snapshot still holds t) */
     return c;
@@ -166,7 +165,10 @@ void txn_end(Db *db, bool commit) {
     free(gone);
     if (commit) hm_free(&db->snap_tables);
     else hm_free(&old_catalog);
-    while (hm_next(&db->catalog.tables, &it, &e)) ((Table *)e->value)->txn_level = 0;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        if (t->txn_level) t->txn_level = 0; /* (others may read the tables that did not change) */
+    }
     pop_to(db, 0);
     vindex_txn_end(db, commit);
     db->in_txn = false;

@@ -43,9 +43,9 @@ bool index_name_used(Db *db, const char *name) {
     return hm_get(&db->vindexes, name, strlen(name), NULL) || find_index(db, name, &t, &u, &pos);
 }
 
-static const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
+static _Thread_local const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
 
-static const Table *sort_table;
+static _Thread_local const Table *sort_table;
 
 static int cmp_rows(const void *a, const void *b) {
     const Row *x = *(Row *const *)a, *y = *(Row *const *)b;
@@ -106,8 +106,8 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     uint64_t v0 = t->version;
     t = table_for_write(db, t);
     if (t == t0) { /* a new index changes no rows: the column indexes built stay valid */
-        for (int i = 0; i < t->ncolidx; i++) {
-            if (t->colidx[i].pos && t->colidx[i].version == v0) t->colidx[i].version = t->version;
+        for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
+            if (ci->version == v0) ci->version = t->version;
         }
     }
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .colls = key_colls_dup(d->key.colls, d->key.n),

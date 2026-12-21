@@ -1,5 +1,6 @@
 /* Text → vector with the built-in models: see embed.h. */
 #include "embed.h"
+#include "catalog.h" /* rows_threaded */
 
 #if defined(__x86_64__) || defined(__i386__)
 #include <immintrin.h>
@@ -33,7 +34,6 @@ struct LoadedModel {
     bool normalize;
     size_t cut_chars;    /* static: text cut to this many characters first */
     Bert *bert;          /* transformer */
-    HashMap pre;         /* embed_prefetch: text → malloc'd vector */
     HashMap recent[2];   /* recent results, text → malloc'd vector: [0] new, [1] old */
 };
 
@@ -44,6 +44,33 @@ struct LoadedModel {
  * moves to the new one; when the new one is full the old one is freed.
  * Texts over RECENT_KEY_MAX bytes are not kept (memory bound). */
 enum { RECENT_GEN = 512, RECENT_KEY_MAX = 8192 };
+
+/* One thread at a time uses the models (each computation spreads over all
+ * cores itself) and what this file keeps: in the server a waiting one
+ * gets its turn before the one that just let go (a bulk INSERT computes
+ * its texts in several turns, so queries do not wait for all of it). */
+static pthread_mutex_t turn_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn_cv = PTHREAD_COND_INITIALIZER;
+static uint64_t turn_next, turn_now;
+
+static void enter(void) {
+    pthread_mutex_lock(&turn_mu);
+    uint64_t mine = turn_next++;
+    while (turn_now != mine) pthread_cond_wait(&turn_cv, &turn_mu);
+    pthread_mutex_unlock(&turn_mu);
+}
+
+static void leave(void) {
+    pthread_mutex_lock(&turn_mu);
+    turn_now++;
+    if (turn_next != turn_now) pthread_cond_broadcast(&turn_cv);
+    pthread_mutex_unlock(&turn_mu);
+}
+
+/* The vectors embed_prefetch computed for this thread's statement: per
+ * model (index in known), text → malloc'd vector (NULL: being made). */
+static _Thread_local HashMap *pre;
+static _Thread_local size_t npre;
 
 static void recent_free_gen(HashMap *h) {
     const HmEntry *e;
@@ -130,12 +157,28 @@ static void model_list_hint(DbError *err) {
     sb_free(&sb);
 }
 
-const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off) {
-    if (!known) {
-        known = models_scan();
-        loaded = xcalloc(known->n ? known->n : 1, sizeof *loaded);
-        fingerprints = xcalloc(known->n ? known->n : 1, sizeof *fingerprints);
+static HashMap *pre_of(const LoadedModel *m) {
+    if (!pre) {
+        npre = known->n;
+        pre = xcalloc(npre + 1, sizeof *pre);
     }
+    return &pre[m->info - known->m];
+}
+
+static void scan_once(void) {
+    if (__atomic_load_n(&known, __ATOMIC_ACQUIRE)) return;
+    enter();
+    if (!known) {
+        ModelList *l = models_scan();
+        loaded = xcalloc(l->n ? l->n : 1, sizeof *loaded);
+        fingerprints = xcalloc(l->n ? l->n : 1, sizeof *fingerprints);
+        __atomic_store_n(&known, l, __ATOMIC_RELEASE);
+    }
+    leave();
+}
+
+const ModelInfo *embed_model_info(const char *name, DbError *err, uint32_t off) {
+    scan_once();
     for (size_t i = 0; i < known->n; i++) {
         if (name ? strcmp(known->m[i].name, name) == 0 : known->m[i].is_default) return &known->m[i];
     }
@@ -214,7 +257,7 @@ static void *tok_load_main(void *arg) {
     return NULL;
 }
 
-LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
+static LoadedModel *load_model(const ModelInfo *info, DbError *err, uint32_t off) {
     size_t idx = (size_t)(info - known->m);
     if (loaded[idx]) return loaded[idx];
     LoadedModel *m = xcalloc(1, sizeof *m);
@@ -241,7 +284,16 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
     /* model2vec cuts the text to max_length × median token length
      * characters before tokenizing */
     if (is_static) m->cut_chars = (size_t)info->max_tokens * tokenizer_median_chars(m->tok);
-    loaded[idx] = m;
+    __atomic_store_n(&loaded[idx], m, __ATOMIC_RELEASE);
+    return m;
+}
+
+LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
+    LoadedModel *m = __atomic_load_n(&loaded[info - known->m], __ATOMIC_ACQUIRE);
+    if (m) return m;
+    enter();
+    m = load_model(info, err, off);
+    leave();
     return m;
 }
 
@@ -269,7 +321,7 @@ __attribute__((target("avx2"))) static void add_row_avx2(float *acc, const float
 
 static void add_row(float *acc, const float *row, int dims) {
 #if defined(__x86_64__) || defined(__i386__)
-    static int level = -1;
+    static _Thread_local int level = -1;
     if (level < 0) level = __builtin_cpu_supports("avx512f") ? 2 : __builtin_cpu_supports("avx2") ? 1 : 0;
     if (level == 2) {
         add_row_avx512(acc, row, dims);
@@ -350,19 +402,21 @@ static void embed_transformer(LoadedModel *m, const char *text, size_t n, float 
 bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError *err, uint32_t off) {
     (void)err;
     (void)off;
-    void *pre;
-    if (m->pre.len && hm_get(&m->pre, text, n, &pre) && pre) {
-        memcpy(out, pre, sizeof(float) * (size_t)m->info->dims);
+    void *have;
+    if (pre && pre_of(m)->len && hm_get(pre_of(m), text, n, &have) && have) {
+        memcpy(out, have, sizeof(float) * (size_t)m->info->dims);
         return true;
     }
+    enter();
     const float *seen = recent_get(m, text, n);
     if (seen) {
         memcpy(out, seen, sizeof(float) * (size_t)m->info->dims);
-        return true;
+    } else {
+        if (m->bert) embed_transformer(m, text, n, out);
+        else embed_static(m, text, n, out);
+        recent_put(m, text, n, out);
     }
-    if (m->bert) embed_transformer(m, text, n, out);
-    else embed_static(m, text, n, out);
-    recent_put(m, text, n, out);
+    leave();
     return true;
 }
 
@@ -386,13 +440,13 @@ static void *static_run(void *arg) {
 
 static void static_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
     if (n < 16) return; /* (a thread costs more than a few texts) */
-    if (!m->pre.slots) hm_init(&m->pre, false);
+    if (!pre_of(m)->slots) hm_init(pre_of(m), false);
     const char **uniq = xmalloc(sizeof(char *) * n);
     size_t *ul = xmalloc(sizeof(size_t) * n), k = 0;
     for (size_t i = 0; i < n; i++) {
         void *seen;
-        if (hm_get(&m->pre, texts[i], lens[i], &seen)) continue;
-        hm_put(&m->pre, texts[i], lens[i], NULL); /* placeholder: no duplicate work */
+        if (hm_get(pre_of(m), texts[i], lens[i], &seen)) continue;
+        hm_put(pre_of(m), texts[i], lens[i], NULL); /* placeholder: no duplicate work */
         uniq[k] = texts[i];
         ul[k++] = lens[i];
     }
@@ -408,28 +462,28 @@ static void static_prefetch(LoadedModel *m, const char *const *texts, const size
     for (size_t i = 0; i < k; i++) {
         float *copy = xmalloc(sizeof(float) * dims);
         memcpy(copy, outs + i * dims, sizeof(float) * dims);
-        hm_put(&m->pre, uniq[i], ul[i], copy);
+        hm_put(pre_of(m), uniq[i], ul[i], copy);
     }
     free(outs);
     free(uniq);
     free(ul);
 }
 
-void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+static void prefetch_turn(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
     if (!m->bert) {
         static_prefetch(m, texts, lens, n);
         return;
     }
     if (n < 2 || n > INT32_MAX) return;
-    if (!m->pre.slots) hm_init(&m->pre, false);
+    if (!pre_of(m)->slots) hm_init(pre_of(m), false);
     IdVec *ids = xcalloc(n, sizeof *ids);
     const int32_t **idp = xcalloc(n, sizeof *idp);
     int *lp = xcalloc(n, sizeof *lp);
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
         void *seen;
-        if (hm_get(&m->pre, texts[i], lens[i], &seen)) continue;
-        hm_put(&m->pre, texts[i], lens[i], NULL); /* placeholder: no duplicate work */
+        if (hm_get(pre_of(m), texts[i], lens[i], &seen)) continue;
+        hm_put(pre_of(m), texts[i], lens[i], NULL); /* placeholder: no duplicate work */
         transformer_ids(m, texts[i], lens[i], &ids[k]);
         idp[k] = ids[k].items;
         lp[k] = (int)ids[k].len;
@@ -442,11 +496,11 @@ void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens
     size_t j = 0;
     for (size_t i = 0; i < n && j < k; i++) {
         void *v;
-        if (!hm_get(&m->pre, texts[i], lens[i], &v) || v) continue;
+        if (!hm_get(pre_of(m), texts[i], lens[i], &v) || v) continue;
         float *copy = xmalloc(sizeof(float) * dims);
         memcpy(copy, outs + j * dims, sizeof(float) * dims);
         normalize_out(m, copy);
-        hm_put(&m->pre, texts[i], lens[i], copy);
+        hm_put(pre_of(m), texts[i], lens[i], copy);
         j++;
     }
     for (size_t i = 0; i < k; i++) vec_free(&ids[i]);
@@ -456,24 +510,32 @@ void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens
     free(outs);
 }
 
-void embed_prefetch_forget(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
-    for (size_t i = 0; i < n && m->pre.len; i++) {
-        void *v;
-        if (hm_remove(&m->pre, texts[i], lens[i], &v)) free(v);
+void embed_prefetch(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+    enum { TURN_TEXTS = 32 }; /* (~0.1 s of a small transformer on two cores) */
+    size_t step = rows_threaded && m->bert ? TURN_TEXTS : n;
+    for (size_t i = 0; i < n; i += step) {
+        enter();
+        prefetch_turn(m, texts + i, lens + i, n - i < step ? n - i : step);
+        leave();
     }
 }
 
-static void prefetch_clear(LoadedModel *m) {
-    const HmEntry *e;
-    for (size_t it = 0; hm_next(&m->pre, &it, &e);) free(e->value);
-    hm_free(&m->pre);
-    memset(&m->pre, 0, sizeof m->pre);
+void embed_prefetch_forget(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n) {
+    for (size_t i = 0; i < n && pre && pre_of(m)->len; i++) {
+        void *v;
+        if (hm_remove(pre_of(m), texts[i], lens[i], &v)) free(v);
+    }
 }
 
 void embed_prefetch_clear(void) {
-    for (size_t i = 0; known && i < known->n; i++) {
-        if (loaded[i] && loaded[i]->pre.slots) prefetch_clear(loaded[i]);
+    if (!pre) return;
+    for (size_t i = 0; i < npre; i++) {
+        const HmEntry *e;
+        for (size_t it = 0; hm_next(&pre[i], &it, &e);) free(e->value);
+        hm_free(&pre[i]);
     }
+    free(pre);
+    pre = NULL;
 }
 
 const char *embed_with_prompt(const ModelInfo *info, const char *purpose, size_t purpose_len, const char *text,
@@ -492,8 +554,10 @@ const char *embed_with_prompt(const ModelInfo *info, const char *purpose, size_t
 
 const char *embed_fingerprint(const ModelInfo *info) {
     size_t idx = (size_t)(info - known->m);
-    if (!fingerprints[idx][0] && !model_fingerprint(info, fingerprints[idx])) return "";
-    return fingerprints[idx];
+    enter();
+    bool ok = fingerprints[idx][0] || model_fingerprint(info, fingerprints[idx]);
+    leave();
+    return ok ? fingerprints[idx] : "";
 }
 
 bool embed_model_matches(const char *name, const char *fp) {
@@ -503,10 +567,10 @@ bool embed_model_matches(const char *name, const char *fp) {
 }
 
 void embed_shutdown(void) {
+    embed_prefetch_clear();
     for (size_t i = 0; known && i < known->n; i++) {
         LoadedModel *m = loaded[i];
         if (!m) continue;
-        if (m->pre.slots) prefetch_clear(m);
         recent_free_gen(&m->recent[0]);
         recent_free_gen(&m->recent[1]);
         model_free(m);
