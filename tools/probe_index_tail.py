@@ -5,7 +5,8 @@ built are looked at one by one, its matches put last): single INSERTs
 between lookups by an indexed column (one and two column indexes, IN
 lists, joins, ORDER BY the second index column, NULLs, reals equal to
 integers, texts), sometimes an INSERT with a rowid in the middle, an
-UPDATE or a DELETE (the index is then made again). Every answer is
+UPDATE of an indexed column or a DELETE (the index is then made again),
+or an UPDATE of other columns (it stays). Every answer is
 compared with SQLite's, in order where the query has ORDER BY.
 
   tools/probe_index_tail.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
@@ -45,7 +46,8 @@ def lookup(r):
         f"SELECT id FROM t WHERE a IN ({v}, {value(r)}, {value(r)}) ORDER BY id",
         f"SELECT s.x, t.id FROM s JOIN t ON t.a = s.x ORDER BY s.x, t.id",
         f"SELECT s.x, count(t.id) FROM s LEFT JOIN t ON t.b = s.x GROUP BY s.x ORDER BY s.x",
-        f"SELECT id, d FROM t WHERE d = '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}' ORDER BY id",
+        f"SELECT id, d, e FROM t WHERE d = '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}' ORDER BY id",
+        f"SELECT id, e FROM t WHERE a = {v} AND e IS NOT NULL ORDER BY id",
     ])
 
 
@@ -56,7 +58,10 @@ def change(r, n):
     if k < 0.83:
         return f"INSERT OR IGNORE INTO t (id, a, b, c, d) VALUES ({r.randint(1, n)}, {value(r)}, {value(r)}, 1, 'p1')"
     if k < 0.91:
-        return f"UPDATE t SET a = {value(r)} WHERE id = {r.randint(1, n)}"
+        col = r.choice(["a", "c", "d", "e", "e"])
+        v = f"'{r.choice(['p', 'q'])}{r.randint(0, 30)}'" if col == "d" else value(r)
+        return r.choice([f"UPDATE t SET {col} = {v} WHERE id = {r.randint(1, n)}",
+                         f"UPDATE t SET {col} = {v} WHERE id BETWEEN {r.randint(1, n)} AND {r.randint(1, n)}"])
     if k < 0.96:
         return f"DELETE FROM t WHERE id = {r.randint(1, n)}"
     return r.choice(["BEGIN", "COMMIT", "SELECT 1"])
@@ -74,7 +79,7 @@ def main():
         r = random.Random(seed)
         n = r.randint(4200, 7000)
         rows = ", ".join(f"({value(r)}, {value(r)}, {value(r)}, '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}')" for _ in range(n))
-        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c REAL, d TEXT)",
+        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c REAL, d TEXT, e)",
                "CREATE INDEX t_a ON t (a)", "CREATE INDEX t_bc ON t (b, c)", "CREATE INDEX t_d ON t (d)",
                f"INSERT INTO t (a, b, c, d) VALUES {rows}",
                "CREATE TABLE s (x)", "INSERT INTO s VALUES (1), (2), (3.0), ('x1'), (NULL), (40)"]

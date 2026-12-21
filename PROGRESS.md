@@ -91,9 +91,10 @@ vector_index exploration (Next 0).
    1M rows with an index on k (2026-12-21 23:10 UTC): lookup 25 us, a
    lookup right after a single INSERT 6.4 ms (scan; the index is rebuilt
    only when wanted twice at one version), INSERT 0.58 ms, UPDATE 0.85 ms.
-   Done 23:05 UTC for appends in autocommit (with_tail: 5 ms -> 40 us);
-   still scans after UPDATE/DELETE, and after writes in a transaction (the
-   table is cloned without its column indexes).
+   Done 23:05 UTC for appends in autocommit (with_tail: 5 ms -> 40 us) and
+   UPDATEs of other columns (8.4 ms -> 80 us); still a scan after a DELETE
+   (20 ms: positions shift, column copies re-read) and after writes in a
+   transaction (the table is cloned without its column indexes).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other

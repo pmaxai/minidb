@@ -118,6 +118,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Source src;
     if (!single_source(db, u->table, u->table_off, &sl, &src, err)) return false;
     Table *t = src.t;
+    const uint64_t v_start = t->version; /* (column indexes valid now, table_for_write) */
     int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));
     bool rowid_set = false;
     for (int i = 0; i < u->n; i++) {
@@ -327,6 +328,13 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     t->rows.len = o;
     if (rowid_set) table_touch(t);
     else table_touch_ordered(t);
+    /* rows changed in place, none of an index's columns: its positions and
+     * keys are still right */
+    for (ColIndex *ci = in_place && !rowid_set ? t->colidx : NULL; ci; ci = ci->next) {
+        bool keys = false;
+        for (int i = 0; i < ci->nkey; i++) keys |= changed[ci->key[i]];
+        if (ci->version == v_start && !keys) ci->version = t->version;
+    }
     for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
