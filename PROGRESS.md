@@ -85,8 +85,11 @@ vector_index exploration (Next 0).
    centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
    statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
 2. ivf_file_load: take codes and statistics from the file, too; NEON for
-   ivf_bits.c and ivf_bytes.c; column indexes kept up to date row by row
-   (colindex.c: a lookup after a write scans).
+   ivf_bits.c and ivf_bytes.c. Column indexes kept up to date row by row:
+   1M rows with an index on k (2026-12-21 23:10 UTC): lookup 25 us, a
+   lookup right after a single INSERT 6.4 ms (scan; the index is rebuilt
+   only when wanted twice at one version), INSERT 0.58 ms, UPDATE 0.85 ms.
+   Appends could keep it valid with a small sorted tail.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other

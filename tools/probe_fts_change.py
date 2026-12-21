@@ -73,7 +73,8 @@ def make(r, steps, rows):
     out += ["INSERT INTO f (%s) VALUES %s;" % (", ".join(names), ", ".join("(" + values() + ")" for _ in range(min(n - i, 500))))
             for i in range(0, n, 500)]
     out.append("CREATE TABLE o (id INTEGER PRIMARY KEY, v);")
-    out.append("INSERT INTO o SELECT value * 3, 'v' || value FROM generate_series(1, 100);")
+    out.append("WITH RECURSIVE s(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM s WHERE value < 100) "
+               "INSERT INTO o SELECT value * 3, 'v' || value FROM s;")
     out.append(query())
     depth = branches = 0
     for _ in range(steps):
