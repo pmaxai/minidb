@@ -1077,3 +1077,22 @@ Done entries moved 2026-12-21 17:20 UTC:
   rewritten leaves after other processes' commits, change logs instead of
   snapshot arrays, exact page accounting with branches (PRAGMA
   integrity_check, tools/probe_procs.py: 115 random rounds, 0 problems).
+
+## Reflection 30 (moved 2026-12-21 19:55 UTC)
+2026-12-21 11:40 UTC, reflection 30 (stages 14-16 and the storage layer).
+- Deep checks: full checking run 6388/6388, fuzzer 600 s (9774 runs, 0
+  problems), 150 damaged files 0 problems, test_all_methods ok, unit
+  tests ok, small_limits (processes, server, vector and change probes on
+  40-row limits, with address and thread sanitizers) 0 problems.
+- Gains: file format 2 made everything after it cheap (stored indexes,
+  partial reads, server snapshots all rest on page births and pinned
+  generations). The probes against a slower way of doing the same found
+  every bug the public tests did not (last_rowid of a partial table, busy
+  while an index is stored).
+- Waste: exact answers at every recall target: far queries (hybrid
+  benchmark, real text) read every row although 0.95 is asked for; a
+  simulation in numpy took 30 minutes and showed 2% of the rows are enough.
+- Design: fits. Weak spot: exec.c's execute() knows many special paths
+  (point, keyed, cold, hub); keep new ones out of it.
+- Next: 1. ivf_est; 2. full benchmarks + README; 3. keyword index in the
+  file; 4. server commits; 5. edge-case SQL against sqlite3.

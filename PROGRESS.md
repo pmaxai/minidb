@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-21 19:20 UTC
+Updated: 2026-12-21 19:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,7 +17,7 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
-- 2026-12-21 21:10 UTC: server: commits that wait are answered by the hub's
+- 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
   thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
   tools/probe_server_full.py (disk full under a server).
 - 2026-12-21 19:20 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
@@ -91,20 +91,24 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-21 11:40 UTC, reflection 30 (stages 14-16 and the storage layer).
-- Deep checks: full checking run 6388/6388, fuzzer 600 s (9774 runs, 0
-  problems), 150 damaged files 0 problems, test_all_methods ok, unit
-  tests ok, small_limits (processes, server, vector and change probes on
-  40-row limits, with address and thread sanitizers) 0 problems.
-- Gains: file format 2 made everything after it cheap (stored indexes,
-  partial reads, server snapshots all rest on page births and pinned
-  generations). The probes against a slower way of doing the same found
-  every bug the public tests did not (last_rowid of a partial table, busy
-  while an index is stored).
-- Waste: exact answers at every recall target: far queries (hybrid
-  benchmark, real text) read every row although 0.95 is asked for; a
-  simulation in numpy took 30 minutes and showed 2% of the rows are enough.
-- Design: fits. Weak spot: exec.c's execute() knows many special paths
-  (point, keyed, cold, hub); keep new ones out of it.
-- Next: 1. ivf_est; 2. full benchmarks + README; 3. keyword index in the
-  file; 4. server commits; 5. edge-case SQL against sqlite3.
+2026-12-21 19:55 UTC, reflection 31 (vector search with estimates, caches
+kept up to date, clusters while loading, 8-bit text models, server).
+- Deep checks: full checking run 6388/6388, fuzzer 600 s (12486 runs, 0
+  problems), test_all_methods, arm64, probe_server with the thread
+  sanitizer, probe_server_full: all clean.
+- Gains: measuring recall itself (probe_recall.py) instead of trusting
+  the public tests; simulating a method in numpy before writing it in C
+  (int8 with cut-off outliers, found in an hour what had been dropped
+  for accuracy two days before); a sampling profiler (tools/samples.py)
+  and a small benchmark of one kernel, which showed that the write-back of
+  the tiles' sums took longer than the products.
+- Waste: medians of 3 on a machine that drifts by 20%: only alternating
+  runs (tools/ab.py) and best times decide. Guesses about store forwarding
+  and huge pages for batches, disproved by the kernel benchmark.
+- Design: fits. A process that opens a large file and asks one question is
+  now fast for rows, column indexes and vectors, not for keywords.
+- perf/results.csv: no benchmark slower than a week ago; loading vectors
+  12-30% slower on purpose (clusters).
+- Next: 1. keyword index in the file; 2. README and documentation; 3.
+  column indexes kept up to date row by row; 4. cheaper clusters while
+  loading (two-level assignment); 5. edge-case SQL against sqlite3.
