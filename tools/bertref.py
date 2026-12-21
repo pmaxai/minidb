@@ -10,6 +10,7 @@ import json
 import math
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
@@ -71,6 +72,14 @@ def forward(W, cfg, ids):
     return v / np.linalg.norm(v)
 
 
+def tokens(text, vocab, unk):
+    """The reference tokenizer's ids, special tokens in the text as those tokens."""
+    ids = []
+    for part in re.split(r"(\[(?:PAD|UNK|CLS|SEP|MASK)\])", text):
+        ids += [vocab[part]] if re.fullmatch(r"\[[A-Z]+\]", part) and part in vocab else tokdiff.reference(part, vocab, unk)
+    return ids
+
+
 def main():
     model = sys.argv[1] if len(sys.argv) > 1 else "minilm"
     seed = int(sys.argv[2]) if len(sys.argv) > 2 else 1
@@ -92,7 +101,7 @@ def main():
     sims = []
     for t, line in zip(texts, out.decode().split("\n")):
         got = np.array(json.loads(json.loads(line)["rows"][0][0]), dtype=np.float64)
-        ids = [vocab["[CLS]"]] + tokdiff.reference(t, vocab, unk)[:maxlen - 2] + [vocab["[SEP]"]]
+        ids = [vocab["[CLS]"]] + tokens(t, vocab, unk)[:maxlen - 2] + [vocab["[SEP]"]]
         ref = forward(W, cfg, ids)
         sims.append(float(ref @ got / np.linalg.norm(got)))
     print("%s: %d texts, min cosine %.7f, mean %.7f" % (model, len(sims), min(sims), sum(sims) / len(sims)))

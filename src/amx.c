@@ -9,6 +9,7 @@
 
 #if defined(__x86_64__) && defined(__linux__)
 #include <immintrin.h>
+#include "amx_gelu.h"
 #include <cpuid.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -128,29 +129,6 @@ AMX_FN static void cfg_load(void) {
     _tile_loadconfig(&c);
 }
 
-/* GELU (erf form) for the bf16 path: erf(z) as z·P(z²) (degree-17 odd
- * least-squares fit on |z| ≤ 3.2, z clamped there; tools/fit_gelu.py):
- * |GELU error| ≤ 7e-5, far below the bf16 rounding of the result (2^-9
- * relative). No divide and no exp: about half the operations of the
- * Abramowitz–Stegun form (14% of an embed_docs pass). */
-AMX_FN static __m512 gelu512(__m512 x) {
-    __m512 z = _mm512_mul_ps(x, _mm512_set1_ps(0.70710678118654752f));
-    z = _mm512_min_ps(_mm512_max_ps(z, _mm512_set1_ps(-3.2f)), _mm512_set1_ps(3.2f));
-    __m512 t = _mm512_mul_ps(z, z);
-    __m512 p = _mm512_set1_ps(2.634738827e-08f);
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-1.401429358e-06f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.266254134e-05f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-4.426935920e-04f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.921987955e-03f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-2.429988049e-02f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.100151762e-01f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-3.747107983e-01f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.128180265e+00f));
-    const __m512 one = _mm512_set1_ps(1.0f);
-    __m512 erf = _mm512_min_ps(_mm512_max_ps(_mm512_mul_ps(z, p), _mm512_set1_ps(-1.0f)), one);
-    return _mm512_mul_ps(_mm512_mul_ps(_mm512_set1_ps(0.5f), x), _mm512_add_ps(one, erf));
-}
-
 /* As put, but GELU(sum + b) rounded to bf16 into Yb (ldyb per row): the
  * next product's input, without an f32 pass between. */
 AMX_FN static void put_gelu(const float *buf, int r0, int T, int c0, int nc, const float *b, uint16_t *Yb,
@@ -158,7 +136,7 @@ AMX_FN static void put_gelu(const float *buf, int r0, int T, int c0, int nc, con
     __mmask16 mk = (__mmask16)((1u << nc) - 1u);
     __m512 bias = b ? _mm512_maskz_loadu_ps(mk, b + c0) : _mm512_setzero_ps();
     for (int i = 0; i < 16 && r0 + i < T; i++) {
-        __m256bh h = _mm512_cvtneps_pbh(gelu512(_mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias)));
+        __m256bh h = _mm512_cvtneps_pbh(amx_gelu512(_mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias)));
         _mm256_mask_storeu_epi16((void *)(Yb + (size_t)(r0 + i) * ldyb + (size_t)c0), mk, (__m256i)h);
     }
 }

@@ -1,6 +1,7 @@
 /* BERT encoder forward pass: see bert.h. One text or a batch of texts
- * per pass (their rows stacked), products on AMX tiles (bert_amx) or in
- * f32 with an AVX2+FMA dot product when the processor has it. */
+ * per pass (their rows stacked), products on AMX tiles in 8 bits
+ * (bert_amx8) or bf16 (bert_amx), or in f32 with an AVX2+FMA dot product
+ * when the processor has it. */
 #include "bert.h"
 #include "threads.h"
 
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 #include "amx.h"
+#include "amx8.h"
 #include "bert_ops.h"
 #include "methods.h"
 #include "safetensors.h"
@@ -28,7 +30,8 @@
 
 typedef struct BertLayer {
     const float *qw, *qb, *kw, *kb, *vw, *vb, *ow, *ob, *ln1w, *ln1b, *iw, *ib, *o2w, *o2b, *ln2w, *ln2b;
-    AmxMat *qa, *ka, *va, *oa, *ia, *o2a; /* method bert_amx: the weights as bf16 tiles (owned) */
+    AmxMat *qa, *ka, *va, *oa, *ia, *o2a;  /* method bert_amx: the weights as bf16 tiles (owned) */
+    Amx8Mat *q8, *k8, *v8, *o8, *i8, *o28; /* method bert_amx8: as 8-bit tiles (owned) */
 } BertLayer;
 
 struct Bert {
@@ -279,6 +282,70 @@ static void tiles_run(const AmxMat *A, const uint16_t *Xb, int T, int in, const 
     pool_wait();
 }
 
+/* Method bert_amx8: up to 3 products of the same input, each with its
+ * outputs in parts as above. */
+typedef struct Prod8 {
+    const Amx8Mat *A;
+    const float *b;
+    float *Y;
+} Prod8;
+
+typedef struct Amx8Job {
+    const Prod8 *p;
+    const Act8 *X;
+    int np, out, parts;
+    bool gelu;
+    atomic_int next;
+} Amx8Job;
+
+static void amx8_run(void *arg) {
+    Amx8Job *j = arg;
+    for (;;) {
+        int k = atomic_fetch_add(&j->next, 1);
+        if (k >= j->np * j->parts) break;
+        const Prod8 *p = &j->p[k / j->parts];
+        k %= j->parts;
+        int o0 = (int)(((long long)j->out * k / j->parts) & ~31LL);
+        int o1 = k + 1 == j->parts ? j->out : (int)(((long long)j->out * (k + 1) / j->parts) & ~31LL);
+        amx8_linear(p->A, j->X, p->b, o0, o1, j->gelu, p->Y);
+    }
+}
+
+/* The products p[0 … np) of the T × in floats X, cut off at limit × the
+ * mean size of a row (amx8.h). */
+static void linear8(const Prod8 *p, int np, const float *X, int T, int in, float limit, int out, bool gelu) {
+    Act8 *a = amx8_act(X, T, in, limit);
+    Amx8Job job = {p, a, np, out, 1, gelu, 0};
+    atomic_init(&job.next, 0);
+    if (tl_nosplit || (size_t)T * (size_t)in * (size_t)out * (size_t)np < 500000 || out < 64 || !pool_ready()) {
+        amx8_run(&job);
+    } else {
+        job.parts = np == 1 ? pool.n + 1 : (pool.n + np) / np; /* np products give parts by themselves */
+        pool_post(amx8_run, &job);
+        amx8_run(&job);
+        pool_wait();
+    }
+    act8_free(a);
+}
+
+/* Where the inputs of the products are cut off (times the mean size of
+ * a row's numbers): inputs of attention and of the first feed-forward
+ * product; GELU'd inputs, most of them near 0. Measured on 58 texts of
+ * the bundled models: at worst 0.9975 cosine to the f32 vectors, with
+ * about one number per row cut off (EXPERIMENTS.md). */
+static const float CUT = 8, CUT_GELU = 15;
+
+/* The feed-forward part, a few rows at a time: the numbers between its
+ * two products (4 × as wide) stay in the cache. */
+static void feed_forward8(const BertLayer *L, const float *X, int T, int H, int I, float *inter, float *Y) {
+    enum { ROWS = 64 };
+    for (int t = 0; t < T; t += ROWS) {
+        const int n = T - t < ROWS ? T - t : ROWS;
+        linear8(&(Prod8){L->i8, L->ib, inter}, 1, X + (size_t)t * (size_t)H, n, H, CUT, I, true);
+        linear8(&(Prod8){L->o28, L->o2b, Y + (size_t)t * (size_t)H}, 1, inter, n, I, CUT_GELU, H, false);
+    }
+}
+
 /* Y = X·Wᵀ + b on tiles when the layer has them (A), else in f32. */
 static void linear_w(const AmxMat *A, const float *X, int T, int in, const float *W, const float *b, int out,
                      float *Y) {
@@ -344,9 +411,11 @@ static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t 
     return true;
 }
 
-/* method bert_amx: the layers' weights as tiles, packed on all cores. */
+/* methods bert_amx8 and bert_amx: the layers' weights as tiles, packed on
+ * all cores. */
 typedef struct PackJob {
     Bert *m;
+    bool bytes; /* 8 bits, else bf16 */
     atomic_int next;
 } PackJob;
 
@@ -357,6 +426,15 @@ static void pack_run(void *arg) {
         int l = atomic_fetch_add(&j->next, 1);
         if (l >= j->m->layers) break;
         BertLayer *L = &j->m->L[l];
+        if (j->bytes) {
+            L->q8 = amx8_pack(L->qw, H, H);
+            L->k8 = amx8_pack(L->kw, H, H);
+            L->v8 = amx8_pack(L->vw, H, H);
+            L->o8 = amx8_pack(L->ow, H, H);
+            L->i8 = amx8_pack(L->iw, I, H);
+            L->o28 = amx8_pack(L->o2w, H, I);
+            continue;
+        }
         L->qa = amx_pack(L->qw, H, H);
         L->ka = amx_pack(L->kw, H, H);
         L->va = amx_pack(L->vw, H, H);
@@ -400,8 +478,9 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen, &m->elnw)) &&
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
-    if (ok && strcmp(default_method("embed"), "bert_amx") == 0 && amx_ready()) {
-        PackJob job = {.m = m};
+    const bool bytes = strcmp(default_method("embed"), "bert_amx8") == 0;
+    if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
+        PackJob job = {.m = m, .bytes = bytes && amx8_ready()};
         atomic_init(&job.next, 0);
         if (!tl_nosplit && pool_ready()) {
             pool_post(pack_run, &job);
@@ -450,6 +529,12 @@ void bert_free(Bert *m) {
         amx_free(L->oa);
         amx_free(L->ia);
         amx_free(L->o2a);
+        amx8_free(L->q8);
+        amx8_free(L->k8);
+        amx8_free(L->v8);
+        amx8_free(L->o8);
+        amx8_free(L->i8);
+        amx8_free(L->o28);
     }
     free(m->L);
     free(m);
@@ -462,7 +547,7 @@ int bert_max_positions(const Bert *m) { return m->maxpos; }
 static void attention(const Bert *m, const BertLayer *L, const float *Q, const float *K, const float *V, int T,
                       float *ctx, float *scores) {
     int H = m->hidden, dh = H / m->heads;
-    if (L->qa && amx_has_tiles()) {
+    if ((L->qa || L->q8) && amx_has_tiles()) {
         amx_attention(Q, K, V, T, H, m->heads, ctx);
         return;
     }
@@ -521,18 +606,27 @@ static void forward(const Bert *m, const int32_t *const *ids, const int *lens, i
     }
     for (int l = 0; l < m->layers; l++) {
         const BertLayer *L = &m->L[l];
-        linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
-        linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
-        linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
+        if (L->q8) {
+            linear8((Prod8[]){{L->q8, L->qb, Q}, {L->k8, L->kb, K}, {L->v8, L->vb, V}}, 3, X, T, H, CUT, H, false);
+        } else {
+            linear_w(L->qa, X, T, H, L->qw, L->qb, H, Q);
+            linear_w(L->ka, X, T, H, L->kw, L->kb, H, K);
+            linear_w(L->va, X, T, H, L->vw, L->vb, H, V);
+        }
         for (int b = 0, r = 0; b < nb; r += lens[b++]) {
             size_t off = (size_t)r * (size_t)H;
             attention(m, L, Q + off, K + off, V + off, lens[b], C + off, scores);
         }
-        linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q); /* Q reused as the attention output */
+        /* Q reused as the attention output */
+        if (L->o8) linear8(&(Prod8){L->o8, L->ob, Q}, 1, C, T, H, CUT, H, false);
+        else linear_w(L->oa, C, T, H, L->ow, L->ob, H, Q);
         for (int t = 0; t < T; t++) {
             bert_add_layernorm(X + (size_t)t * (size_t)H, Q + (size_t)t * (size_t)H, H, L->ln1w, L->ln1b, m->eps);
         }
-        if (L->ia && L->o2a && !bert_ops_libm_gelu()) { /* tiles: GELU and bf16 in the first product's write-back */
+        if (L->i8) {
+            if (!inter) inter = xaligned(sizeof(float) * (size_t)(T < 64 ? T : 64) * (size_t)I, 0);
+            feed_forward8(L, X, T, H, I, inter, Q);
+        } else if (L->ia && L->o2a && !bert_ops_libm_gelu()) { /* tiles: GELU and bf16 in the first product's write-back */
             uint16_t *Xb = amx_act(L->ia, X, T), *Gb = amx_act_zero(L->o2a, T);
             tiles_run(L->ia, Xb, T, H, L->ib, I, NULL, L->o2a, Gb);
             tiles_run(L->o2a, Gb, T, I, L->o2b, H, Q, NULL, NULL);
@@ -613,7 +707,7 @@ static void many_run(void *arg) {
 }
 
 void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs) {
-    if (n >= 2 && !(m->layers && m->L[0].qa)) own_weights(m); /* (tiles: the f32 products are not read) */
+    if (n >= 2 && !(m->layers && (m->L[0].qa || m->L[0].q8))) own_weights(m); /* (tiles: the f32 products are not read) */
     ManyJob job = {.m = m, .ids = ids, .lens = lens, .n = n, .threads = 1, .outs = outs};
     atomic_init(&job.next, 0);
     if (n < 2 || tl_nosplit || !pool_ready()) {
