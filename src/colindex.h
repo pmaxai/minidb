@@ -46,6 +46,17 @@ const int *colidx_key(const Table *t, int col, int *n);
  * it ("INDEX name", "INDEX sqlite_autoindex_t_N", "AUTOMATIC INDEX"). */
 void colidx_describe(const Table *t, int col, char *buf, size_t n);
 
+/* An 8-byte prefix that keeps the order of value_compare: a < b gives
+ * prefix(a) <= prefix(b), equal values equal prefixes. */
+uint64_t colidx_prefix(Value v);
+/* The declared index (or key) whose data lookups on col use, NULL if none
+ * leads with it; and that data, if it is in memory and up to date. */
+const TableKey *colidx_of(const Table *t, int col);
+const ColIndex *colidx_built(const Table *t, const TableKey *k);
+/* Was a declared index of a large table in a file sorted since the last
+ * call (by this thread)? */
+bool colidx_made(void);
+
 /* Whether t's rows are in ascending rowid order (cached per version). */
 bool colidx_rowid_ordered(Table *t);
 

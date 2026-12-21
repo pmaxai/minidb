@@ -3,6 +3,8 @@
 #include "blob.h"
 #include "btree.h"
 #include "codec.h"
+#include "colidx_file.h"
+#include "colindex.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -236,7 +238,9 @@ static void new_catalog(NewCatalog *nc, Branch *b) {
     nc->t = xmalloc(sizeof(Table *) * (b->cat.tables.len + 1));
     while (hm_next(&b->cat.tables, &it, &he)) nc->t[nc->n++] = he->value;
     if (nc->n > 1) qsort(nc->t, nc->n, sizeof *nc->t, by_table_seq);
-    nc->e = xcalloc(nc->n + b->vindexes.len + 1, sizeof *nc->e);
+    size_t most = nc->n + b->vindexes.len;
+    for (size_t i = 0; i < nc->n; i++) most += nc->t[i]->keys.len + nc->t[i]->indexes.len;
+    nc->e = xcalloc(most + 1, sizeof *nc->e);
     nc->hash = xcalloc(nc->n + 1, sizeof *nc->hash);
 }
 
@@ -263,16 +267,13 @@ typedef struct IndexJob {
     bool changed, ok;
 } IndexJob;
 
-/* A vector index of the branch keeps its data in the file while not too
- * many rows changed since; then its data in memory, if it is there and up
- * to date, is written in place of it. (What is left out of the directory
+/* An index of table i keeps its data in the file while not too many rows
+ * changed since; then its data in memory, if it is there and up to date
+ * (encode), is written in place of it. (What is left out of the directory
  * is freed.) */
-static void write_index(void *ud, const char *table, uint64_t seq) {
-    IndexJob *j = ud;
+static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(const Table *t, uint64_t seq, StrBuf *sb)) {
     NewCatalog *nc = j->nc;
-    size_t i = 0;
-    while (i < nc->n && ascii_casecmp_n(nc->t[i]->name, strlen(nc->t[i]->name), table, strlen(table)) != 0) i++;
-    if (i == nc->n || !j->ok) return;
+    if (!j->ok) return;
     const Table *t = nc->t[i];
     DirEntry e = {0};
     for (size_t k = 0; k < nc->b->ntrees; k++) {
@@ -285,7 +286,7 @@ static void write_index(void *ud, const char *table, uint64_t seq) {
         StrBuf sb;
         sb_init(&sb);
         BtTree tree;
-        if (rows >= STORED_INDEX_ROWS && vindex_encode_data(t, seq, &sb)) {
+        if (rows >= STORED_INDEX_ROWS && encode(t, seq, &sb)) {
             j->ok = blob_write(j->c->pager, sb.buf, sb.len, &tree);
             uint64_t gen = pager_next_gen(j->c->pager);
             uint64_t uid = (uint64_t)1 << 63 | gen << 16 | j->c->nblobs++; /* (a generation is committed once) */
@@ -300,24 +301,56 @@ static void write_index(void *ud, const char *table, uint64_t seq) {
     if (e.uid) nc->e[nc->n + nc->ni++] = e;
 }
 
+static void write_vector_index(void *ud, const char *table, uint64_t seq) {
+    IndexJob *j = ud;
+    const NewCatalog *nc = j->nc;
+    size_t i = 0;
+    while (i < nc->n && ascii_casecmp_n(nc->t[i]->name, strlen(nc->t[i]->name), table, strlen(table)) != 0) i++;
+    if (i < nc->n) write_index(j, i, seq, vindex_encode_data);
+}
+
+static bool encode_column_index(const Table *t, uint64_t seq, StrBuf *sb) {
+    for (int plain = 0; plain < 2; plain++) {
+        size_t n = plain ? t->indexes.len : t->keys.len;
+        const TableKey *k = plain ? t->indexes.items : t->keys.items;
+        for (size_t i = 0; i < n; i++) {
+            if (k[i].seq == seq) return colidx_encode(t, &k[i], sb);
+        }
+    }
+    return false;
+}
+
+/* The indexes that lookups on their first columns use. */
+static void write_column_indexes(IndexJob *j, size_t i) {
+    const Table *t = j->nc->t[i];
+    for (int plain = 0; plain < 2; plain++) {
+        size_t n = plain ? t->indexes.len : t->keys.len;
+        const TableKey *k = plain ? t->indexes.items : t->keys.items;
+        for (size_t x = 0; x < n; x++) {
+            if (colidx_of(t, k[x].cols[0]) == &k[x]) write_index(j, i, k[x].seq, encode_column_index);
+        }
+    }
+}
+
 /* The changed tables' trees, and the trees of dropped tables freed. */
 static bool write_trees(StoreCommit *c, NewCatalog *nc, bool *changed) {
     Branch *b = nc->b;
     if (!store_branch_trees(c->pager, c->view, b)) return false;
-    uint64_t *rows_new = b->vindexes.len ? xmalloc(sizeof *rows_new * (nc->n + 1)) : NULL;
+    uint64_t *rows_new = xmalloc(sizeof *rows_new * (nc->n + 1));
     bool ok = true;
     for (size_t i = 0; i < nc->n && ok; i++) {
         const Table *t = nc->t[i];
         BtTree tree;
-        if (rows_new) rows_new[i] = rows_changed(t);
+        rows_new[i] = rows_changed(t);
         ok = write_table(c, b, t, &tree);
         if (!ok) break;
         *changed |= tree.root != t->tree->root || tree.gen != t->tree->gen;
         nc->e[i] = (DirEntry){.uid = t->uid, .root = tree.root, .root_gen = tree.gen, .rows = tree.rows, .last_rowid = t->last_rowid};
     }
-    if (ok && rows_new) {
+    if (ok) {
         IndexJob j = {c, nc, rows_new, false, true};
-        vindex_each(&b->vindexes, write_index, &j);
+        for (size_t i = 0; i < nc->n; i++) write_column_indexes(&j, i);
+        vindex_each(&b->vindexes, write_vector_index, &j);
         ok = j.ok;
         *changed |= j.changed;
     }

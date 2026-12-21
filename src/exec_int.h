@@ -333,6 +333,7 @@ typedef struct Scan {
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
     bool last_rows;
+    int order_by;       /* … in the order of this indexed column (-1: rowid order; ties by rowid) */
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
     const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
     int64_t topk_k;
@@ -358,6 +359,14 @@ void scan_narrow(Scan *sc, const Expr *where);
  * there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
 bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n);
+/* The values WHERE's AND terms allow for an indexed column (its first
+ * column's index), as ranges of prefixes (colindex.h colidx_prefix), both
+ * ends included: from an equality, else an IN list, else bounds; a
+ * superset. False if there is no such term. */
+typedef struct KeyRange {
+    uint64_t lo, hi;
+} KeyRange;
+bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);
 /* access.c: which column of source k a join's expression is (ncols: the
@@ -524,13 +533,7 @@ void vindex_encode(const HashMap *vindexes, StrBuf *sb);
  * memory and up to date with this version of t (else false). */
 void vindex_each(const HashMap *vindexes, void (*fn)(void *ud, const char *table, uint64_t seq), void *ud);
 bool vindex_encode_data(const Table *t, uint64_t seq, StrBuf *sb);
-/* Tables of fewer rows are read at once when they are needed, and get no
- * stored index. (Tests of what is done for larger ones build with a small
- * number: tools/small_limits.sh.) */
-#ifndef LARGE_TABLE_ROWS
-#define LARGE_TABLE_ROWS 4097
-#endif
-enum { STORED_INDEX_ROWS = LARGE_TABLE_ROWS };
+enum { STORED_INDEX_ROWS = LARGE_TABLE_ROWS }; /* (catalog.h) */
 bool vindex_decode(HashMap *out, struct Dec *d, Arena *a);
 
 /* ---- upsert.c: RETURNING and ON CONFLICT ---- */

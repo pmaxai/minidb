@@ -3,7 +3,10 @@
 #include "aggregate.h"
 #include "bigmem.h"
 #include "btree.h"
+#include "catrec.h"
 #include "codec.h"
+#include "colidx_file.h"
+#include "colindex.h"
 #include "rowmem.h"
 #include "rows.h"
 #include "store.h"
@@ -90,6 +93,7 @@ typedef struct Need {
     const int64_t *ids;
     int nids;
     bool ends; /* the first and the last row */
+    int col;   /* >= 0: an index on this column could tell, but the file has none */
 } Need;
 
 static bool read_need(Db *db, const Table *t, Table *to, const Need *need) {
@@ -114,22 +118,191 @@ static bool read_need(Db *db, const Table *t, Table *to, const Need *need) {
     return ok;
 }
 
+/* ---- column indexes in the file (colidx_file.h) ---- */
+
+static int cmp_id(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static int unique_ids(int64_t *ids, size_t n) {
+    if (n > 1) qsort(ids, n, sizeof *ids, cmp_id);
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!o || ids[i] != ids[o - 1]) ids[o++] = ids[i];
+    }
+    return (int)o;
+}
+
+/* The index of column col of t in the file, *made the generation it
+ * describes; false: there is none (*missing) or it is damaged. */
+static bool open_index(Db *db, const Table *t, int col, ColIdxFile *f, uint64_t *made, bool *missing) {
+    const TableKey *k = colidx_of(t, col);
+    const DirEntry *e = k ? store_index(db, t, k->seq) : NULL;
+    *missing = k && !e;
+    if (!e) return false;
+    *made = e->src_gen;
+    return colidx_file_open(f, db->pager, e->root, (uint64_t)e->last_rowid, col);
+}
+
+/* Rows changed since the index was stored: those in ranges (all, if
+ * ranges is NULL). */
+typedef struct Later {
+    int col;
+    const KeyRange *ranges;
+    int n;
+    Arena a;
+    VEC(int64_t) ids;
+} Later;
+
+static bool later_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Later *l = ud;
+    if (l->ranges) {
+        Dec d = {data, data + len, true};
+        for (int c = 0; c < l->col && d.p < d.end; c++) dec_skip(&d);
+        Value v = d.p < d.end ? dec_value(&d, &l->a) : v_null();
+        uint64_t p = colidx_prefix(v);
+        arena_reset(&l->a);
+        if (!d.ok) return false;
+        int i = 0;
+        while (i < l->n && (p < l->ranges[i].lo || p > l->ranges[i].hi)) i++;
+        if (i == l->n) return true;
+    }
+    vec_push(&l->ids, rowid);
+    return true;
+}
+
+/* The rows whose value in col lies in one of the ranges (and perhaps a
+ * few others) by the index in the file; false: no index, or too many. */
+static bool index_rows(Scan *sc, const Table *t, int col, const KeyRange *r, int n, Need *need, bool *missing) {
+    Db *db = sc->ctx->db;
+    ColIdxFile f;
+    uint64_t made, total = 0, most = t->root_rows / 8 / descent(db, t) + 100;
+    if (!open_index(db, t, col, &f, &made, missing)) return false;
+    uint64_t *from = arena_alloc_raw(sc->ctx->arena, sizeof *from * 2 * ((size_t)n + 1));
+    for (int i = 0; i < n; i++) {
+        if (!colidx_file_rank(&f, r[i].lo, false, &from[2 * i]) || !colidx_file_rank(&f, r[i].hi, true, &from[2 * i + 1])) {
+            return false;
+        }
+        total += from[2 * i + 1] - from[2 * i];
+        if (total > most) return false;
+    }
+    Later l = {.col = col, .ranges = r, .n = n};
+    arena_init(&l.a, 4096);
+    bool ok = store_changed_rows(db, t, made, (size_t)t->root_rows / 16 + 1000, later_row, &l) && l.ids.len <= most;
+    if (ok) {
+        int64_t *ids = arena_alloc_raw(sc->ctx->arena, sizeof *ids * ((size_t)total + l.ids.len + 1));
+        size_t m = l.ids.len;
+        if (m) memcpy(ids, l.ids.items, sizeof *ids * m);
+        for (int i = 0; i < n && ok; i++) {
+            size_t k = (size_t)(from[2 * i + 1] - from[2 * i]);
+            ok = colidx_file_read(&f, from[2 * i], k, NULL, ids + m);
+            m += k;
+        }
+        need->nids = unique_ids(ids, m);
+        need->ids = ids;
+    }
+    vec_free(&l.ids);
+    arena_free(&l.a);
+    return ok;
+}
+
+static bool in_ids(const int64_t *v, size_t n, int64_t x) {
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (v[mid] < x) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && v[lo] == x;
+}
+
+static bool seen_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)rowid, (void)data, (void)len;
+    *(bool *)ud = true;
+    return true;
+}
+
+/* The first (last) k rows in the order of an indexed column, with all that
+ * share the last one's prefix, and every row changed since the index was
+ * stored. */
+static bool first_by_index(Scan *sc, const Table *t, Need *need, bool *missing) {
+    enum { BATCH = 64 };
+    Db *db = sc->ctx->db;
+    ColIdxFile f;
+    uint64_t made, k = (uint64_t)sc->first_rows, most = t->root_rows / 8 / descent(db, t) + 100;
+    if (!open_index(db, t, sc->order_by, &f, &made, missing) || k > most) return false;
+    Later l = {.col = sc->order_by};
+    arena_init(&l.a, 4096);
+    bool ok = store_changed_rows(db, t, made, (size_t)most, later_row, &l);
+    VEC(int64_t) ids = {0};
+    uint64_t pfx[BATCH], last = 0, got = 0;
+    int64_t rid[BATCH];
+    bool more = k > 0;
+    for (uint64_t at = 0; ok && more && at < f.n;) {
+        size_t n = f.n - at < BATCH ? (size_t)(f.n - at) : BATCH;
+        uint64_t from = sc->last_rows ? f.n - at - n : at;
+        ok = colidx_file_read(&f, from, n, pfx, rid);
+        for (size_t j = 0; j < n && ok && more; j++) {
+            size_t i = sc->last_rows ? n - 1 - j : j;
+            if (got >= k && pfx[i] != last) {
+                more = false;
+                break;
+            }
+            last = pfx[i];
+            if (l.ids.len && in_ids(l.ids.items, l.ids.len, rid[i])) continue;
+            bool there = false; /* (it may have been deleted) */
+            ok = bt_get(db->pager, t->root, rid[i], seen_row, &there) && ids.len < most * 2;
+            if (!there) continue;
+            vec_push(&ids, rid[i]);
+            got++;
+        }
+        at += n;
+    }
+    if (ok) {
+        int64_t *all = arena_alloc_raw(sc->ctx->arena, sizeof *all * (ids.len + l.ids.len + 1));
+        if (ids.len) memcpy(all, ids.items, sizeof *all * ids.len);
+        if (l.ids.len) memcpy(all + ids.len, l.ids.items, sizeof *all * l.ids.len);
+        need->nids = unique_ids(all, ids.len + l.ids.len);
+        need->ids = all;
+    }
+    vec_free(&ids);
+    vec_free(&l.ids);
+    arena_free(&l.a);
+    return ok;
+}
+
 /* Which rows of the one source's table t can matter; false: not known, or
  * too many. */
 static bool find_need(Scan *sc, const Table *t, const Expr *where, Need *need, bool *ok) {
     Db *db = sc->ctx->db;
     memset(need, 0, sizeof *need);
+    need->col = -1;
     if (!where) {
         need->ends = sc->end_rows;
         if (need->ends) return true;
         if (sc->first_rows < 0) return false;
+        if (sc->order_by >= 0) {
+            bool missing;
+            if (first_by_index(sc, t, need, &missing)) return true;
+            if (missing) need->col = sc->order_by;
+            return false;
+        }
         need->n = (uint64_t)sc->first_rows < t->root_rows ? (uint64_t)sc->first_rows : t->root_rows;
         need->from = sc->last_rows ? t->root_rows - need->n : 0;
         return true;
     }
     if (scan_rowid_list(sc, sc->sl->src[0].t, where, &need->ids, &need->nids)) return true;
     int64_t lo, hi;
-    if (!scan_rowid_bounds(sc, sc->sl->src[0].t, where, &lo, &hi)) return false;
+    if (!scan_rowid_bounds(sc, sc->sl->src[0].t, where, &lo, &hi)) {
+        const KeyRange *r;
+        int col, n;
+        bool missing;
+        if (!scan_index_need(sc, sc->sl->src[0].t, where, &col, &r, &n)) return false;
+        if (index_rows(sc, t, col, r, n, need, &missing)) return true;
+        if (missing) need->col = col;
+        return false;
+    }
     if (lo > hi) return true;
     uint64_t end;
     *ok = bt_rank(db->pager, t->root, lo, false, &need->from) && bt_rank(db->pager, t->root, hi, true, &end);
@@ -365,20 +538,22 @@ typedef struct JoinFill {
     const bool *open;  /* per source: a stand-in still empty */
 } JoinFill;
 
-static int cmp_id(const void *a, const void *b) {
-    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-    return (x > y) - (x < y);
-}
-
-/* The rowids the key takes over source j's rows (j < 0: a constant). */
-static bool key_values(const JoinFill *f, int j, const Expr *key, Need *need) {
+/* The rows of k whose column col equals key for some row of source j
+ * (j < 0: key is a constant): by the values the key takes over j's rows. */
+static bool key_values(const JoinFill *f, int j, const Expr *c, bool rowid, const Expr *key, Need *need) {
     Scan *sc = f->sc;
     EvalCtx *ctx = sc->ctx;
     const Table *from = j >= 0 ? sc->sl->src[j].t : NULL;
     size_t n = from ? from->rows.len : 1;
-    if (n * descent(f->sc->ctx->db, f->t) > f->t->root_rows) return false;
+    if (n * descent(ctx->db, f->t) > f->t->root_rows) return false;
+    /* what the comparison converts (as access.c eq_term) */
+    int fa = rowid ? AFF_INTEGER : c->aff;
+    int fb = key->kind == EX_COLUMN ? key->aff : key->kind == EX_CAST ? key->cast_aff : -1;
+    bool num_a = fa >= AFF_NUMERIC, num_b = fb >= AFF_NUMERIC;
+    if ((num_b && !num_a) || (fa == -1 && fb == AFF_TEXT)) return false; /* the column's side */
     int64_t *ids = arena_alloc_raw(ctx->arena, sizeof *ids * (n + 1));
-    int m = 0;
+    KeyRange *r = rowid ? NULL : arena_alloc_raw(ctx->arena, sizeof *r * (n + 1));
+    size_t m = 0;
     for (size_t i = 0; i < n; i++) {
         if (from) scan_fill(sc, j, from->rows.items[i]);
         Value v;
@@ -387,31 +562,36 @@ static bool key_values(const JoinFill *f, int j, const Expr *key, Need *need) {
         bool ok = eval_expr(ctx, key, &v);
         ctx->err = saved;
         if (!ok) return false; /* (the join reports it) */
-        v = apply_affinity(ctx->arena, v, AFF_NUMERIC); /* as the comparison with an INTEGER column does */
-        if (v.type == VT_INT) ids[m++] = v.u.i;
+        if (num_a) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+        else if (fa == AFF_TEXT && fb == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+        if (v.type == VT_NULL) continue;
+        if (r) ids[m++] = (int64_t)colidx_prefix(v);
+        else if (v.type == VT_INT) ids[m++] = v.u.i;
     }
-    qsort(ids, (size_t)m, sizeof *ids, cmp_id);
-    int o = 0;
-    for (int i = 0; i < m; i++) {
-        if (!o || ids[i] != ids[o - 1]) ids[o++] = ids[i];
+    m = (size_t)unique_ids(ids, m);
+    if (!r) {
+        need->ids = ids;
+        need->nids = (int)m;
+        return true;
     }
-    need->ids = ids;
-    need->nids = o;
-    return true;
+    for (size_t i = 0; i < m; i++) r[i].lo = r[i].hi = (uint64_t)ids[i];
+    bool missing;
+    return index_rows(sc, f->t, access_level_col(sc->sl, f->k, c), r, (int)m, need, &missing);
 }
 
 static bool join_term(const JoinFill *f, const Expr *w, Need *need) {
     if (!w || w->kind != EX_BINARY) return false;
     if (w->op == OP_AND) return join_term(f, w->a, need) || join_term(f, w->b, need);
-    if (w->op != OP_EQ) return false;
+    if (w->op != OP_EQ || w->coll) return false;
     const SourceList *sl = f->sc->sl;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
         int col = access_level_col(sl, f->k, c);
-        if (col < 0 || (col != f->t->ncols && col != f->t->ipk)) continue;
+        bool rowid = col == f->t->ncols || col == f->t->ipk;
+        if (col < 0 || (!rowid && !colidx_of(f->t, col))) continue;
         int j = one_source(sl, key);
         if (j == -2 || j == f->k || (j >= 0 && (f->open[j] || sl->src[j].lateral))) continue;
-        if (key_values(f, j, key, need)) return true;
+        if (key_values(f, j, c, rowid, key, need)) return true;
     }
     return false;
 }
@@ -473,19 +653,24 @@ static bool vector_search(Scan *sc, Table *t, Table *to, const Expr *where) {
     return ok;
 }
 
-/* The search has a vector index whose data is not in the file yet: the
+/* An index whose data is not in the file yet would answer the query: the
  * table is read and the index made, once, for all later ones (it is stored
  * after the statement), if there is memory for that. */
-static bool index_missing(Scan *sc, const Table *t) {
+static bool make_index(const Db *db, const Table *t) {
+    uint64_t row = 0;
+    return !db->hub && !db->in_txn && bt_row_bytes(db->pager, t->root, &row) &&
+           !mem_full((size_t)((row + 64) * t->root_rows));
+}
+
+static bool index_missing(Scan *sc, const Table *t) { /* a vector index */
     const Db *db = sc->ctx->db;
     int col;
     bool l2;
     const Expr *q;
-    uint64_t seq, row = 0;
-    const struct DirEntry *e;
+    uint64_t seq;
+    const DirEntry *e;
     const char *name, *method;
-    return !db->hub && !db->in_txn && vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && !e &&
-           bt_row_bytes(db->pager, t->root, &row) && !mem_full((size_t)((row + 64) * t->root_rows));
+    return vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && !e && make_index(db, t);
 }
 
 bool cold_fill(Scan *sc, const Expr *where) {
@@ -501,6 +686,10 @@ bool cold_fill(Scan *sc, const Expr *where) {
         ok = read_need(db, t, to, &need);
     } else if (ok && vector_search(sc, t, to, where)) {
         to->cold_work = 1;
+    } else if (ok && need.col >= 0 && make_index(db, t)) {
+        ok = store_ready(db, t);
+        if (ok) colidx_build_now(t, need.col); /* (stored after the statement) */
+        sc->sl->src[0].t = t;
     } else if (ok && sc->can_stream && !(known && need.ids) && stream_pays(db, t) && !index_missing(sc, t)) {
         to->cold_work = 1;
         to->last_rowid = t->last_rowid;

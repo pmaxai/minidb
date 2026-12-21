@@ -140,7 +140,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
 DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni) {
     *n = *ni = 0;
     uint32_t format = dec_u32(d), k = dec_u32(d);
-    if (!d->ok || format != CATREC_FORMAT || k > (size_t)(d->end - d->p) / 40) {
+    if (!d->ok || (format != CATREC_FORMAT && format != 3) || k > (size_t)(d->end - d->p) / 40) {
         d->ok = false;
         return NULL;
     }
@@ -153,7 +153,7 @@ DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni) {
         e[i].last_rowid = dec_i64(d);
         e[i].def_len = dec_u32(d);
     }
-    uint32_t m = dec_u32(d);
+    uint32_t m = format == 3 ? 0 : dec_u32(d); /* (3: files made before indexes were stored) */
     if (!d->ok || m > (size_t)(d->end - d->p) / 68) {
         d->ok = false;
         return NULL;

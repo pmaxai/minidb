@@ -362,6 +362,7 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
     sc->order_col = -1;
     sc->cover_src = -1;
     sc->first_rows = -1;
+    sc->order_by = -1;
     const Db *db = ctx->db;
     if (db && db->dry) sc->done = true; /* dry run: binding only, no rows */
     if (sl->n > 1) {

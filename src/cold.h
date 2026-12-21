@@ -7,10 +7,13 @@
  * (Table.origin is the table itself). When WHERE is bound and the scan
  * starts (scan_narrow), cold_fill either finds which rows can matter,
  *  - by rowid: `id = 5`, `id IN (…)`, `id BETWEEN … AND …`, `id > 5`,
- *  - the first or last ones: LIMIT without WHERE, in rowid order,
+ *  - by an indexed column (`=`, IN, ranges), from the index stored in the
+ *    file (colidx_file.h),
+ *  - the first or last ones: LIMIT without WHERE, in rowid order or that
+ *    of an indexed column,
  *  - `ORDER BY vec_distance_…(v, q) LIMIT k`: by the vector index stored in
  *    the file (vec_cold.c),
- *  - in a join, `b.id = a.x` once the few rows of a that matter are known,
+ *  - in a join, `b.id = a.x` (an indexed column of b too) once the few rows of a that matter are known,
  * and puts these into the stand-in; the query then runs on it as on a
  * small table (WHERE is tested again, so a few rows too many do not
  * matter). Or, the first time and whenever the table would not fit into

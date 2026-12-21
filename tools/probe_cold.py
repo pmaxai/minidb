@@ -28,7 +28,7 @@ def setup(r):
     s = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT, r REAL)",
          "CREATE TABLE b (k INTEGER, v TEXT, aid INTEGER, x)",
          "CREATE TABLE c (id INTEGER PRIMARY KEY, aid INTEGER, bid INTEGER, e VECTOR(3), body TEXT)",
-         "CREATE INDEX a_n ON a (n)", "CREATE INDEX b_aid ON b (aid, k)", "CREATE TABLE small (id INTEGER PRIMARY KEY, aid)",
+         "CREATE INDEX a_n ON a (n)", "CREATE INDEX b_aid ON b (aid, k)", "CREATE INDEX a_t ON a (t)", "CREATE TABLE small (id INTEGER PRIMARY KEY, aid)",
          f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[0]}) "
          f"INSERT INTO a SELECT x * {r.choice([1, 1, 3])} - {r.choice([0, 100])}, x * 7919 % 1000, {word}, x / 8.0 FROM s",
          f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[1]}) "
@@ -78,7 +78,42 @@ def tail(r, cols):
     return s
 
 
+def by_index(r):
+    """Queries that column indexes answer; order fixed by the query, or
+    compared as sets (which way an unordered scan goes is not fixed)."""
+    v = lambda: r.choice([str(r.randint(-5, 1005)), str(r.randint(0, 999)), f"'{r.randint(0, 999)}'", f"{r.randint(0, 999)}.5",
+                          "NULL", "1e10"])
+    x = lambda: r.choice(["'red'", "'w4'", "''", "'Blue'", "'w'", "NULL", "5"])
+    k = r.random()
+    end = r.choice(["", "", " ORDER BY n, id", " ORDER BY id DESC LIMIT 4", " ORDER BY n DESC, id DESC LIMIT 7"])
+    if k < 0.2:
+        return f"SELECT id, n, t FROM a WHERE n = {v()}{r.choice(['', ' AND r > 100', ' AND id > 2000'])}{end}"
+    if k < 0.3:
+        return f"SELECT * FROM a WHERE n IN ({', '.join(v() for _ in range(r.randint(1, 5)))}){end}"
+    if k < 0.45:
+        lo = r.randint(-5, 1000)
+        return (f"SELECT id, n FROM a WHERE n {r.choice(['>', '>='])} {lo} AND n {r.choice(['<', '<='])} {lo + r.choice([0, 3, 40])}{end}")
+    if k < 0.55:
+        return r.choice([f"SELECT id, t FROM a WHERE t = {x()} ORDER BY id", f"SELECT count(*), min(id) FROM a WHERE t BETWEEN {x()} AND {x()}",
+                         f"SELECT rowid, k FROM b WHERE aid = {v()} ORDER BY k, rowid", f"SELECT v FROM b WHERE aid = {v()} AND k > 20 ORDER BY v"])
+    if k < 0.75:
+        d = r.choice(["", " DESC"])
+        return f"SELECT id, n, r FROM a ORDER BY n{d}, id{d} LIMIT {r.choice([1, 5, 30, 300])}{r.choice(['', ' OFFSET 3'])}"
+    if k < 0.85:
+        return f"SELECT id, t FROM a ORDER BY t{r.choice(['', ' DESC'])} LIMIT {r.choice([1, 5])}" if r.random() < 0.3 else \
+            f"SELECT rowid, aid, k FROM b ORDER BY aid, k, rowid LIMIT {r.choice([2, 40])}"
+    jn = r.choice(["JOIN", "LEFT JOIN"])
+    return r.choice([
+        f"SELECT a.id, b.rowid, b.k FROM a {jn} b ON b.aid = a.id WHERE {term(r, 'a.id')} ORDER BY a.id, b.k, b.rowid",
+        f"SELECT a.id, q.id FROM a {jn} a q ON q.n = a.n WHERE a.id = {r.randint(1, 5000)} ORDER BY q.id",
+        f"SELECT s.id, b.rowid FROM small s {jn} b ON b.aid = s.aid ORDER BY s.id, b.rowid",
+        f"SELECT s.id, a.id FROM small s {jn} a ON a.n = s.aid ORDER BY s.id, a.id",
+        f"SELECT c.id, a.t, b.k FROM c JOIN a ON a.id = c.aid JOIN b ON b.aid = a.id WHERE c.id = {r.randint(1, 5000)} ORDER BY b.rowid"])
+
+
 def query(r):
+    if r.random() < 0.35:
+        return by_index(r)
     k = r.random()
     if k < 0.25:
         cols = r.choice(["*", "id, n", "count(*), sum(n), min(t)", "rowid, t", "DISTINCT t", "max(id)", "n, count(*)"])
@@ -141,6 +176,17 @@ def run(binary, db, sql):
     return out
 
 
+def same_set(q, x, y):
+    if "ORDER BY" in q or "LIMIT" in q:
+        return False
+    x, y = json.loads(x), json.loads(y)
+    if "rows" not in x or "rows" not in y:
+        return False
+    x["rows"].sort(key=json.dumps)
+    y["rows"].sort(key=json.dumps)
+    return x == y
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
@@ -171,7 +217,7 @@ def main():
                     return 1
                 for q, x, y in zip(sql, cold[len(load):], warm[len(load):]):
                     total += 1
-                    if x != y:
+                    if x != y and not same_set(q, x, y):
                         bad += 1
                         print(f"seed {seed} batch {batch}: {q}\n  cold {x[:300]}\n  warm {y[:300]}")
                         break

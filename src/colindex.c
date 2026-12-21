@@ -35,6 +35,14 @@ bool colidx_covers(const Table *t, int col) {
     return key_for(t, col) != NULL;
 }
 
+const TableKey *colidx_of(const Table *t, int col) {
+    const TableKey *k = key_for(t, col);
+    for (size_t i = 0; i < t->auto_keys.len; i++) {
+        if (&t->auto_keys.items[i] == k) return NULL;
+    }
+    return k;
+}
+
 void colidx_describe(const Table *t, int col, char *buf, size_t n) {
     const TableKey *k = key_for(t, col);
     if (k && k->name) {
@@ -61,7 +69,7 @@ typedef struct {
  * text, blob, vector) in the top 3 bits, then the number as an ordered
  * double, or the first 7 bytes. Different prefixes decide a comparison
  * without reading the row; equal ones need the values. */
-static uint64_t key_prefix(Value v) {
+uint64_t colidx_prefix(Value v) {
     switch (v.type) {
     case VT_NULL: return 0;
     case VT_INT:
@@ -109,13 +117,22 @@ static bool same_cols(const ColIndex *ci, const TableKey *k) {
     return ci->nkey == k->n && memcmp(ci->key, k->cols, sizeof(int) * (size_t)k->n) == 0;
 }
 
+static _Thread_local bool made;
+
+bool colidx_made(void) {
+    bool m = made;
+    made = false;
+    return m;
+}
+
 static void build(Table *t, ColIndex *ci, const TableKey *k) {
+    if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && colidx_of(t, k->cols[0]) == k) made = true;
     size_t n = t->rows.len;
     SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
     for (size_t i = 0; i < n; i++) {
         items[i].r = t->rows.items[i];
         items[i].pos = (uint32_t)i;
-        items[i].p = key_prefix(items[i].r->vals[k->cols[0]]);
+        items[i].p = colidx_prefix(items[i].r->vals[k->cols[0]]);
     }
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
@@ -186,6 +203,11 @@ static ColIndex *usable(Table *t, int col) {
     return ci;
 }
 
+const ColIndex *colidx_built(const Table *t, const TableKey *k) {
+    int col = k->n > 0 ? k->cols[0] : -1;
+    return col >= 0 && key_for(t, col) == k ? fresh_index(t, col, k) : NULL;
+}
+
 void colidx_build_now(Table *t, int col) {
     if (!usable(t, col)) usable(t, col); /* the second want builds it */
 }
@@ -193,7 +215,7 @@ void colidx_build_now(Table *t, int col) {
 /* First position whose value is >= key (or > key when after). */
 static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     size_t lo = 0, hi = ci->nrows;
-    uint64_t kp = key_prefix(key);
+    uint64_t kp = colidx_prefix(key);
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         uint64_t p = ci->pfx[mid];
@@ -213,7 +235,7 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
      * the caller visiting them, and saves a second binary search (each
      * step is several cache misses: position, row, value) */
     size_t lo = bound(t, ci, key, false), hi = lo;
-    uint64_t kp = key_prefix(key);
+    uint64_t kp = colidx_prefix(key);
     bool whole = prefix_whole(kp);
     while (hi < ci->nrows && ci->pfx[hi] == kp &&
            (whole || value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0)) {

@@ -325,6 +325,29 @@ static bool rowid_in(EvalCtx *ctx, const Expr *w, int64_t **ids, int *n) {
     return true;
 }
 
+/* The values of an IN list on an indexed column, converted as the
+ * comparison converts them (NULLs left out). */
+static bool in_values(EvalCtx *ctx, const Expr *w, Value **vals, int *n) {
+    Value *vk = arena_alloc(ctx->arena, ((size_t)w->nargs + 1) * sizeof *vk);
+    int m = 0;
+    for (int i = 0; i < w->nargs; i++) {
+        Value v;
+        DbError *saved = ctx->err, scratch = {0};
+        ctx->err = &scratch;
+        bool ok = eval_expr(ctx, w->args[i], &v);
+        ctx->err = saved;
+        if (!ok) return false; /* WHERE reports it */
+        if (v.type == VT_NULL) continue; /* matches nothing */
+        int aff = w->a->aff;
+        if (numeric_aff(aff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+        else if (aff == AFF_TEXT) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+        vk[m++] = v;
+    }
+    *vals = vk;
+    *n = m;
+    return true;
+}
+
 /* `col IN (list)`: the positions of the rows whose key is in the list, in
  * key order with each key once (as SQLite walks a sorted IN list). List
  * values have no affinity of their own; the column's converts them, as in
@@ -338,20 +361,8 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
     int n = 0;
     int64_t *ik = NULL;
     if (rowid && !rowid_in(ctx, w, &ik, &n)) return false;
-    Value *vk = rowid ? NULL : arena_alloc(ctx->arena, (size_t)w->nargs * sizeof *vk);
-    for (int i = 0; i < w->nargs && !rowid; i++) {
-        Value v;
-        DbError *saved = ctx->err, scratch = {0};
-        ctx->err = &scratch;
-        bool ok = eval_expr(ctx, w->args[i], &v);
-        ctx->err = saved;
-        if (!ok) return false; /* WHERE reports it */
-        if (v.type == VT_NULL) continue; /* matches nothing */
-        int aff = w->a->aff;
-        if (numeric_aff(aff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-        else if (aff == AFF_TEXT) v = apply_affinity(ctx->arena, v, AFF_TEXT);
-        vk[n++] = v;
-    }
+    Value *vk = NULL;
+    if (!rowid && !in_values(ctx, w, &vk, &n)) return false;
     size_t cap = 0, len = 0;
     uint32_t *pos = NULL;
     if (rowid) {
@@ -465,6 +476,75 @@ bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids,
     int64_t *ik;
     if (!w || !rowid_in(sc->ctx, w, &ik, n)) return false;
     *ids = ik;
+    return true;
+}
+
+/* Bounds of all range terms on one indexed column (the first one's). */
+static bool index_bounds(EvalCtx *ctx, Table *t, const Expr *w, int *col, KeyRange *k) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        bool a = index_bounds(ctx, t, w->a, col, k), b = index_bounds(ctx, t, w->b, col, k);
+        return a || b;
+    }
+    RangeTerm r;
+    if (!range_term(w, t, ctx, &r) || r.col < 0 || (*col >= 0 && *col != r.col)) return false;
+    *col = r.col;
+    if ((r.lo && r.lo->type == VT_NULL) || (r.hi && r.hi->type == VT_NULL)) {
+        *k = (KeyRange){1, 0};
+        return true;
+    }
+    uint64_t lo = r.lo ? colidx_prefix(*r.lo) : 1, hi = r.hi ? colidx_prefix(*r.hi) : UINT64_MAX;
+    if (lo > k->lo) k->lo = lo;
+    if (hi < k->hi) k->hi = hi;
+    return true;
+}
+
+static const Expr *index_in_term(const Expr *w, const Table *t) {
+    if (w && w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = index_in_term(w->a, t);
+        return e ? e : index_in_term(w->b, t);
+    }
+    const Expr *e = in_term(w, t);
+    return e && e->a->col >= 0 && e->a->col != t->ipk ? e : NULL;
+}
+
+static int cmp_range(const void *a, const void *b) {
+    uint64_t x = ((const KeyRange *)a)->lo, y = ((const KeyRange *)b)->lo;
+    return (x > y) - (x < y);
+}
+
+bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n) {
+    EvalCtx *ctx = sc->ctx;
+    Value key;
+    const Expr *term;
+    KeyRange *r = arena_alloc(ctx->arena, sizeof *r);
+    *ranges = r;
+    *n = 1;
+    if (index_term(where, t, ctx, col, &key, &term)) { /* (= NULL is never true) */
+        if (key.type == VT_NULL) *n = 0;
+        else r->lo = r->hi = colidx_prefix(key);
+        return true;
+    }
+    const Expr *w = index_in_term(where, t);
+    if (w) {
+        Value *vals;
+        if (!in_values(ctx, w, &vals, n)) return false;
+        r = arena_alloc(ctx->arena, sizeof *r * ((size_t)*n + 1));
+        for (int i = 0; i < *n; i++) r[i].lo = r[i].hi = colidx_prefix(vals[i]);
+        qsort(r, (size_t)*n, sizeof *r, cmp_range);
+        int o = 0;
+        for (int i = 0; i < *n; i++) {
+            if (!o || r[i].lo != r[o - 1].lo) r[o++] = r[i];
+        }
+        *n = o;
+        *ranges = r;
+        *col = w->a->col;
+        return true;
+    }
+    *r = (KeyRange){1, UINT64_MAX};
+    *col = -1;
+    if (!index_bounds(ctx, t, where, col, r)) return false;
+    if (r->lo > r->hi) *n = 0;
     return true;
 }
 

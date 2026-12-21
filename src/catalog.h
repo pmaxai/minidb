@@ -52,6 +52,13 @@ typedef struct TableKey {
 #define key_coll(t, k, j) ((k)->colls && (k)->colls[j] >= 0 ? (k)->colls[j] : (k)->cols[j] >= 0 ? (t)->cols[(k)->cols[j]].coll : 0)
 
 
+/* Tables of fewer rows are read at once when they are needed, and get no
+ * stored index. (Tests of what is done for larger ones build with a small
+ * number: tools/small_limits.sh.) */
+#ifndef LARGE_TABLE_ROWS
+#define LARGE_TABLE_ROWS 4097
+#endif
+
 /* Rows are immutable once built. A transaction's table copy shares rows
  * with the table as of BEGIN, so rows are reference counted. */
 typedef struct Row {

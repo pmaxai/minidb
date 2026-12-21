@@ -2,6 +2,7 @@
 #include "aggregate.h"
 #include "cacheset.h"
 #include "cold.h"
+#include "colindex.h"
 #include "fts.h"
 #include "embed.h"
 #include "astwalk.h"
@@ -1275,6 +1276,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         out_error(out, &err, l, c);
     }
     out_flush(out);
+    if (colidx_made()) db->index_built = true;
     if (db->index_built && !db->in_txn) {
         out_sync(out);
         store_save_indexes(db);

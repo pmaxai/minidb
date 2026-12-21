@@ -593,6 +593,11 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         if (e->kind == EX_COLUMN && e->depth == 0 && (e->col == -1 || e->col == sl->src[0].t->ipk)) {
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
+        } else if (e->kind == EX_COLUMN && e->depth == 0 && !e->coll && !s->order[0].nulls &&
+                   colidx_covers(sl->src[0].t, e->col)) {
+            sc.first_rows = limit + offset;
+            sc.last_rows = s->order[0].desc;
+            sc.order_by = e->col;
         }
     }
     if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc && s->order[0].nulls != 2) {

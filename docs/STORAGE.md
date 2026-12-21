@@ -109,8 +109,10 @@ commit that could not be written, `store_reset` drops the tables in memory.
 A table of more than 4096 rows that was not read yet enters FROM as a
 stand-in without rows. When the scan starts, the stand-in gets the rows
 that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
-for a LIMIT in rowid order, by the vector index stored in the file
-(`vec_cold.c`), or in a join those the other side's few rows name. A query
+for a LIMIT in rowid order, by an indexed column (the same terms, or
+`ORDER BY col LIMIT k`) or a vector search through the index stored in the
+file (`colidx_file.c`, `vec_cold.c`), or in a join those the other side's
+few rows name. A query
 that needs all rows once gets them in blocks that are not kept, texts read
 in place in the mapping. When this has cost about as much as reading the
 table (`cold_charge`), or the query needs more (joins on other columns,
@@ -118,16 +120,18 @@ windows), the table is read into memory as above.
 
 ### Indexes in the file
 
-A vector index (`ivf`) on a large table is stored by the commit that has
-its data in memory and up to date (`CREATE VECTOR INDEX`, or a later commit
+An index on a large table (a vector index `ivf`, or a column index or
+unique key as prefixes of its first column with rowids) is stored by the
+commit that has its data in memory and up to date (`CREATE INDEX`, `CREATE
+VECTOR INDEX`, or a later commit
 once more than an eighth of the rows changed); a statement that had to
 build it stores it afterwards if nobody else writes. The stored data is
 never changed. What changed in the table since then is not recorded
 anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed
 into the lists anew when the index is taken into memory. A writer that
-does not have the index in memory thus need not know about it. Column
-indexes, keyword indexes and int8 copies are still made in memory.
+does not have the index in memory thus need not know about it. Keyword
+indexes and int8 copies are still made in memory.
 
 ## The server (stage 16, `hub.c`)
 
@@ -156,6 +160,6 @@ sweep is needed.
 
 ## Not done yet
 
-- Column indexes, keyword indexes and the copies of columns are built in
-  memory after opening, not stored; a lookup by them reads the table.
+- Keyword indexes and the copies of columns are built in memory after
+  opening, not stored; a keyword search reads the table.
 - Changing a row (INSERT, UPDATE, DELETE) reads its table first.
