@@ -17,7 +17,7 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
-- 2026-12-22 00:05 UTC: clones share their table's column indexes
+- 2026-12-21 23:55 UTC: clones share their table's column indexes
   (refcounted positions; a rebuild makes a new node when threads run):
   server lookup after an INSERT on 300k rows 2.1 ms -> 63 us. TSan clean.
 - 2026-12-21 23:05 UTC: column indexes stay in use through appended rows
