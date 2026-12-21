@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-21 00:35 UTC
+Updated: 2026-12-21 00:20 UTC
 
 ## Session
 Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
 Experiment in progress: none (exp/vector_index-probe and exp/vector_index-walk4 merged 2026-12-21; see EXPERIMENTS)
-Last run: finished (2026-12-21 00:35 UTC; the explore session goes on until 07:45 UTC)
+Last run: finished (2026-12-21 00:20 UTC; the explore session goes on until 07:45 UTC)
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
