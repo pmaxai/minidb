@@ -295,6 +295,14 @@ memmove, positions instead of slots because scans read it in order.
   statement overhead (~50 us around vindex_topk). Measure with
   /tmp-style per-phase rdtsc counters (walk: begin, candidates, refine,
   flush, next) and tools/ab.py --bench vec1m_r95,vec1m_exact.
+  Tried 2026-12-21 23:20 UTC, no gain (one process, the old and new way
+  switched per batch, 12 alternations): the int8 list copies as a last
+  filter before the exact distance (it never dropped a row: the 3-bit
+  estimate had already left only rows within its error of the k-th), and
+  ranking by the int8 copies instead of exact distances below recall 1
+  (r95 300 vs 302 us, f10 210 vs 204, recall the same). Counted per r95
+  query: 6.3 lists, 3367 rows by signs, 1984 pass, 1074 refined by 3 bits,
+  118 exact distances.
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
   clustered; exact ivf reads ~6 of 2000 lists (~3300 rows) per query:
