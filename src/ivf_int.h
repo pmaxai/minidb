@@ -63,6 +63,11 @@ struct Ivf {
     int nlist;
     float *cent;     /* nlist × dims (unit length for cosine) */
     float *cnorm;    /* |c|² per centroid */
+    /* the centroids' mean, and each one relative to it, with |rel|²: what
+     * ivf_est reckons with. Distances are the same from there, and the
+     * products of short vectors lose less in few bits (the embeddings of a
+     * model often have much of their length in common) */
+    float *from, *rel, *rnorm;
     /* search: the centroids in bf16 (rows of dpad, zero padded) and each
      * one's rounding error |c − bf16(c)| (rounded up); NULL without
      * AVX-512 BF16. Half the bytes of cent: the query's pass over all
@@ -93,8 +98,6 @@ struct Ivf {
     /* ivf_est: see "The estimate" below; NULL: not made (yet), or not to
      * be had (est_rows says for how many entries it was tried) */
     struct IvfEst *est;
-    float *lstat;    /* per list numbers the estimate needs (ivf_est_lists) */
-    struct IvfBytes *cent8; /* the centroids in 8 bits (made with est; NULL: no such kernel) */
     size_t est_rows;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
@@ -137,13 +140,16 @@ typedef struct IvfEst IvfEst;
 void ivf_est_make(Ivf *ix, int col);
 void ivf_est_free(IvfEst *e);
 
-/* The part of it that depends on the lists alone, after they changed. */
+/* Keep it up to date: after the entries todo[0 .. n) came into the lists,
+ * and after anything changed in these (their r2 is right again). */
+void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n);
 void ivf_est_lists(Ivf *ix);
 
 /* n vectors in 8 bits (ivf_bytes.c); NULL on processors without the kernel. */
 typedef struct IvfBytes IvfBytes;
 IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims);
 void ivf_bytes_free(IvfBytes *b);
+void ivf_bytes_set(IvfBytes *b, int i, const float *x); /* another vector i */
 /* The query in 8 bits (in a), value = (byte − 128) · *step. */
 const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
 /* out[i] ≈ q · vector i. */
@@ -153,18 +159,18 @@ void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, f
 typedef struct IvfEstQuery {
     const IvfEst *e;
     int nlist;
-    float *qc;    /* the query's products with the centroids, about */
     float *mid;   /* squared distance of the query to the mean of its rows */
     float *isd;   /* 1 / the standard deviation of its rows' around that */
     float *key;   /* how near its nearest rows are likely to be; +∞: read */
     float *left;  /* its rows that pass the filter, about; 0: read */
     int *near;    /* which tail counts for it */
     int *read, nread;
+    float best;   /* key of the first list */
     double k, limit, share, miss;
     const float *rows;
 } IvfEstQuery;
-/* qn, |qn|² = qq; its products with the centroids go to s->qc. */
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double qq, size_t k, const IvfMode *mode, Arena *a);
+/* q: the query relative to ix->from, qq = |q|². */
+void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *q, double qq, size_t k, const IvfMode *mode, Arena *a);
 /* The list to read next (it counts as read then), -1: there is none. */
 int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so
@@ -206,6 +212,10 @@ bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double
 bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                   const IvfMode *mode, IvfTop *top, IvfStats *st);
 
+/* x −= y. */
+static inline void ivf_minus(float *x, const float *y, uint32_t dims) {
+    for (uint32_t i = 0; i < dims; i++) x[i] -= y[i];
+}
 /* The query as the index sees it (unit length for cosine); false: zero. */
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
 /* An index with these centroids (copied) and empty lists, no entries. */
@@ -221,7 +231,7 @@ void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc);
 /* Members renumbered (map: old entry -> new one, UINT32_MAX: gone). */
 void ivf_lists_keep(Ivf *ix, const uint32_t *map);
 /* The entries todo[0 .. n) into their lists; codes: theirs, in this order. */
-void ivf_lists_add(Ivf *ix, const uint32_t *todo, size_t n, const uint8_t *codes);
+void ivf_lists_add(Ivf *ix, int col, const uint32_t *todo, size_t n, const uint8_t *codes);
 void ivf_lists_free(Ivf *ix);
 
 void ivf_pick(void); /* chooses the kernels (once) */

@@ -5,6 +5,7 @@
 #include "ivf_int.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "colcache.h"
 
@@ -132,10 +133,14 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
                   const IvfMode *mode, IvfTop *top, IvfStats *st) {
     enum { PART = 2048, AHEAD = 8 };
     Arena *a = top->a;
+    float *rel = arena_alloc_raw(a, sizeof(float) * (ix->dims + 1)); /* the query from ix->from */
+    memcpy(rel, qn, sizeof(float) * ix->dims);
+    ivf_minus(rel, ix->from, ix->dims);
+    const double rr = ivf_dotf(rel, rel, ix->dims);
     IvfEstQuery e;
-    ivf_est_begin(&e, ix, qn, qq, top->k, mode, a);
+    ivf_est_begin(&e, ix, rel, rr, top->k, mode, a);
     BitQuery bq;
-    if (ix->stride) bits_query(&bq, qn, ix->dims, a);
+    if (ix->stride) bits_query(&bq, rel, ix->dims, a);
     double errs2;
     const double errs = ivf_est_errors(&e, &errs2);
     const ColTests *tests = ix->stride ? mode->tests : NULL;
@@ -172,12 +177,10 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
             if (!flush(&w)) return false;
             continue;
         }
-        /* (e.qc may be from rounded centroids: good enough to order lists,
-         * not for rows closer together than that) */
-        const double p = ivf_dotf(qn, ix->cent + (size_t)at * ix->dims, ix->dims), cc = ix->cnorm[at];
-        const double d2 = qq + cc - 2 * p > 0 ? qq + cc - 2 * p : 0;
-        const float more = (float)ivf_d2_error(qq, cc); /* the rounding of the estimates themselves */
-        ListView v = {.base = (float)(qq / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
+        const double p = ivf_dotf(rel, ix->rel + (size_t)at * ix->dims, ix->dims), cc = ix->rnorm[at];
+        const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
+        const float more = (float)(ivf_d2_error(rr, cc) + 1e-7 * (qq + 1)); /* the rounding of the numbers themselves */
+        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
                       .slack2 = (float)(errs2 * sqrt(d2 + bq.round2))};
         for (uint32_t from = 0; from < L->n; from += PART) {
             v.n = L->n - from < PART ? L->n - from : PART;

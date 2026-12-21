@@ -1,8 +1,9 @@
-/* Many vectors in 8 bits against one query: the centroids and the sample
+/* Many vectors in 8 bits against one query: the lists' means and the sample
  * rows of an ivf index as method ivf_est reads them, a quarter of the bytes
  * of the floats (the pass over them waits for memory). Products are off by
- * about 0.0006 for unit vectors of 384 dimensions, which is nothing beside
- * the spread of a list's rows; the exact search uses the bf16 copy, whose
+ * about 0.0006 for unit vectors of 384 dimensions (less for the shorter ones
+ * relative to the mean of all rows), which is nothing beside the spread of
+ * a list's rows; the exact search uses the bf16 copy, whose
  * errors have bounds. Only with AVX-512 VNNI. */
 #include "ivf_int.h"
 
@@ -52,16 +53,20 @@ IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims) {
     b->code = xcalloc((size_t)n + 1, b->pad);
     b->scale = xmalloc(sizeof(float) * (size_t)(n + 1));
     b->sum = xcalloc((size_t)n + 1, sizeof(int32_t));
-    for (int r = 0; r < n; r++, x += dims) {
-        const float s = largest(x, dims) / 127;
-        int8_t *c = b->code + (size_t)r * b->pad;
-        for (uint32_t i = 0; i < dims; i++) {
-            c[i] = (int8_t)lrintf(x[i] / s);
-            b->sum[r] += c[i];
-        }
-        b->scale[r] = s;
-    }
+    for (int r = 0; r < n; r++) ivf_bytes_set(b, r, x + (size_t)r * dims);
     return b;
+}
+
+void ivf_bytes_set(IvfBytes *b, int r, const float *x) {
+    const float s = largest(x, b->dims) / 127;
+    int8_t *c = b->code + (size_t)r * b->pad;
+    int32_t sum = 0;
+    for (uint32_t i = 0; i < b->dims; i++) {
+        c[i] = (int8_t)lrintf(x[i] / s);
+        sum += c[i];
+    }
+    b->sum[r] = sum;
+    b->scale[r] = s;
 }
 
 #ifdef HAVE_X86

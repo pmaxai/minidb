@@ -19,28 +19,28 @@ size_t bits_stride2(uint32_t dims) {
 /* ---- coding ---- */
 
 typedef struct Sums {
-    float l1, rr, sc; /* Σ|e|, |e|², s·c */
+    float l1, rr, sc; /* Σ|e|, |e|², s·m */
 } Sums;
 
 /* The size bits of e, |e_i| in steps: v = number − 3.5. */
 typedef struct Sums2 {
-    float ve, vv, vc; /* v·e, |v|², v·c */
+    float ve, vv, vc; /* v·e, |v|², v·m */
     uint32_t ones;
 } Sums2;
 
-static void sums_from(const float *x, const float *c, uint32_t i, uint32_t dims, uint64_t *w, Sums *s) {
+static void sums_from(const float *x, const float *c, const float *m, uint32_t i, uint32_t dims, uint64_t *w, Sums *s) {
     for (; i < dims; i++) {
         float e = x[i] - c[i];
         bool plus = e >= 0;
         w[i / 64] |= (uint64_t)plus << (i % 64);
         s->l1 += plus ? e : -e;
         s->rr += e * e;
-        s->sc += plus ? c[i] : -c[i];
+        s->sc += plus ? m[i] : -m[i];
     }
 }
 
-static void sizes_from(const float *x, const float *c, uint32_t i, uint32_t dims, float inv, uint64_t *hi, uint64_t *lo,
-                       Sums2 *s) {
+static void sizes_from(const float *x, const float *c, const float *m, uint32_t i, uint32_t dims, float inv, uint64_t *hi,
+                       uint64_t *lo, Sums2 *s) {
     for (; i < dims; i++) {
         float e = x[i] - c[i], f = floorf(e * inv) + 4;
         int t = f < 0 ? 0 : f > 7 ? 7 : (int)f;
@@ -51,27 +51,27 @@ static void sizes_from(const float *x, const float *c, uint32_t i, uint32_t dims
         s->ones += (uint32_t)t;
         s->ve += v * e;
         s->vv += v * v;
-        s->vc += v * c[i];
+        s->vc += v * m[i];
     }
 }
 
 #ifdef HAVE_X86
 /* (Two registers per sum: an addition takes 4 cycles, and two can start in
  * each. The 16 bits of a register are stored at once.) */
-__attribute__((target("avx512f"))) static uint32_t sums_avx512(const float *x, const float *c, uint32_t dims,
-                                                               uint64_t *w, Sums *s) {
+__attribute__((target("avx512f"))) static uint32_t sums_avx512(const float *x, const float *c, const float *m,
+                                                               uint32_t dims, uint64_t *w, Sums *s) {
     const __m512 zero = _mm512_setzero_ps();
     __m512 l0 = zero, l1 = zero, r0 = zero, r1 = zero, p0 = zero, p1 = zero, a0 = zero, a1 = zero;
     uint32_t i = 0;
 #define STEP(at, L, R, P, A) \
     do { \
-        __m512 vc = _mm512_loadu_ps(c + (at)), e = _mm512_sub_ps(_mm512_loadu_ps(x + (at)), vc); \
+        __m512 vm = _mm512_loadu_ps(m + (at)), e = _mm512_sub_ps(_mm512_loadu_ps(x + (at)), _mm512_loadu_ps(c + (at))); \
         __mmask16 plus = _mm512_cmp_ps_mask(e, zero, _CMP_GE_OQ); \
         _store_mask16((__mmask16 *)(void *)w + (at) / 16, plus); \
         L = _mm512_add_ps(L, _mm512_abs_ps(e)); \
         R = _mm512_fmadd_ps(e, e, R); \
-        P = _mm512_mask_add_ps(P, plus, P, vc); /* over the + signs: Σ s·c = 2 of it − Σ c */ \
-        A = _mm512_add_ps(A, vc); \
+        P = _mm512_mask_add_ps(P, plus, P, vm); /* over the + signs: Σ s·m = 2 of it − Σ m */ \
+        A = _mm512_add_ps(A, vm); \
     } while (0)
     for (; i + 32 <= dims; i += 32) {
         STEP(i, l0, r0, p0, a0);
@@ -84,8 +84,8 @@ __attribute__((target("avx512f"))) static uint32_t sums_avx512(const float *x, c
     return i;
 }
 
-__attribute__((target("avx512f"))) static uint32_t sizes_avx512(const float *x, const float *c, uint32_t dims, float inv,
-                                                                uint64_t *hi, uint64_t *lo, Sums2 *s) {
+__attribute__((target("avx512f"))) static uint32_t sizes_avx512(const float *x, const float *c, const float *m,
+                                                                uint32_t dims, float inv, uint64_t *hi, uint64_t *lo, Sums2 *s) {
     const __m512 zero = _mm512_setzero_ps(), vinv = _mm512_set1_ps(inv), four = _mm512_set1_ps(4), half = _mm512_set1_ps(3.5f);
     const __m512i top = _mm512_set1_epi32(7), three = _mm512_set1_epi32(3), two = _mm512_set1_epi32(2), one = _mm512_set1_epi32(1);
     __m512 e0 = zero, e1 = zero, v0 = zero, v1 = zero, c0 = zero, c1 = zero;
@@ -95,7 +95,7 @@ __attribute__((target("avx512f"))) static uint32_t sizes_avx512(const float *x, 
      * lost in the sum: at most 3, as its sign says) */
 #define STEP(at, E, V, C) \
     do { \
-        __m512 cc = _mm512_loadu_ps(c + (at)), e = _mm512_sub_ps(_mm512_loadu_ps(x + (at)), cc); \
+        __m512 e = _mm512_sub_ps(_mm512_loadu_ps(x + (at)), _mm512_loadu_ps(c + (at))); \
         __m512i t = _mm512_cvttps_epi32(_mm512_max_ps(_mm512_fmadd_ps(e, vinv, four), zero)); \
         t = _mm512_min_epi32(t, _mm512_mask_mov_epi32(top, _mm512_cmp_ps_mask(e, zero, _CMP_LT_OQ), three)); \
         __m512 v = _mm512_sub_ps(_mm512_cvtepi32_ps(t), half); \
@@ -104,7 +104,7 @@ __attribute__((target("avx512f"))) static uint32_t sizes_avx512(const float *x, 
         ones = _mm512_add_epi32(ones, t); \
         E = _mm512_fmadd_ps(v, e, E); \
         V = _mm512_fmadd_ps(v, v, V); \
-        C = _mm512_fmadd_ps(v, cc, C); \
+        C = _mm512_fmadd_ps(v, _mm512_loadu_ps(m + (at)), C); \
     } while (0)
     for (; i + 32 <= dims; i += 32) {
         STEP(i, e0, v0, c0);
@@ -123,31 +123,31 @@ __attribute__((target("avx2,fma"))) static float sum8(__m256 v) {
     return _mm_cvtss_f32(_mm_add_ss(h, _mm_shuffle_ps(h, h, 1)));
 }
 
-__attribute__((target("avx2,fma"))) static uint32_t sums_avx2(const float *x, const float *c, uint32_t dims, uint64_t *w,
-                                                              Sums *s) {
+__attribute__((target("avx2,fma"))) static uint32_t sums_avx2(const float *x, const float *c, const float *m,
+                                                              uint32_t dims, uint64_t *w, Sums *s) {
     __m256 l1 = _mm256_setzero_ps(), rr = l1, sc = l1;
     const __m256 sign = _mm256_set1_ps(-0.0f);
     uint32_t i = 0;
     for (; i + 8 <= dims; i += 8) {
-        __m256 vx = _mm256_loadu_ps(x + i), vc = _mm256_loadu_ps(c + i), e = _mm256_sub_ps(vx, vc);
+        __m256 vm = _mm256_loadu_ps(m + i), e = _mm256_sub_ps(_mm256_loadu_ps(x + i), _mm256_loadu_ps(c + i));
         __m256 ge = _mm256_cmp_ps(e, _mm256_setzero_ps(), _CMP_GE_OQ);
         w[i / 64] |= (uint64_t)(uint32_t)_mm256_movemask_ps(ge) << (i % 64);
         l1 = _mm256_add_ps(l1, _mm256_andnot_ps(sign, e));
         rr = _mm256_fmadd_ps(e, e, rr);
-        sc = _mm256_add_ps(sc, _mm256_xor_ps(vc, _mm256_andnot_ps(ge, sign)));
+        sc = _mm256_add_ps(sc, _mm256_xor_ps(vm, _mm256_andnot_ps(ge, sign)));
     }
     s->l1 = sum8(l1), s->rr = sum8(rr), s->sc = sum8(sc);
     return i;
 }
 
-__attribute__((target("avx2,fma"))) static uint32_t sizes_avx2(const float *x, const float *c, uint32_t dims, float inv,
-                                                               uint64_t *hi, uint64_t *lo, Sums2 *s) {
+__attribute__((target("avx2,fma"))) static uint32_t sizes_avx2(const float *x, const float *c, const float *m,
+                                                               uint32_t dims, float inv, uint64_t *hi, uint64_t *lo, Sums2 *s) {
     __m256 ve = _mm256_setzero_ps(), vv = ve, vc = ve;
     __m256i ones = _mm256_setzero_si256();
     const __m256i top = _mm256_set1_epi32(7);
     uint32_t i = 0;
     for (; i + 8 <= dims; i += 8) {
-        __m256 cc = _mm256_loadu_ps(c + i), e = _mm256_sub_ps(_mm256_loadu_ps(x + i), cc);
+        __m256 e = _mm256_sub_ps(_mm256_loadu_ps(x + i), _mm256_loadu_ps(c + i));
         __m256 f = _mm256_fmadd_ps(e, _mm256_set1_ps(inv), _mm256_set1_ps(4));
         __m256i t = _mm256_min_epi32(_mm256_cvttps_epi32(_mm256_max_ps(f, _mm256_setzero_ps())), top);
         __m256i below = _mm256_castps_si256(_mm256_cmp_ps(e, _mm256_setzero_ps(), _CMP_LT_OQ));
@@ -158,7 +158,7 @@ __attribute__((target("avx2,fma"))) static uint32_t sizes_avx2(const float *x, c
         ones = _mm256_add_epi32(ones, t);
         ve = _mm256_fmadd_ps(v, e, ve);
         vv = _mm256_fmadd_ps(v, v, vv);
-        vc = _mm256_fmadd_ps(v, cc, vc);
+        vc = _mm256_fmadd_ps(v, _mm256_loadu_ps(m + i), vc);
     }
     uint32_t o[8];
     _mm256_storeu_si256((__m256i *)(void *)o, ones);
@@ -168,10 +168,11 @@ __attribute__((target("avx2,fma"))) static uint32_t sizes_avx2(const float *x, c
 }
 #endif
 
-/* The numbers of a code v with these sums. (e·c is in |x|² / 2 = |c|² / 2 +
- * e·c + |e|² / 2 and in the estimate of e·q, and cancels.) */
-static BitNum numbers(float rr, float ve, float vv, float vc, float cc, float per, uint32_t ones) {
-    BitNum n = {0, (cc + rr) / 2, 0, (float)ones}; /* (x = c) */
+/* The numbers of a code v with these sums, m = the centroid from where q is
+ * measured, too. (e·m is in |x|² / 2 = |m|² / 2 + e·m + |e|² / 2 and in the
+ * estimate of e·q, and cancels.) */
+static BitNum numbers(float rr, float ve, float vv, float vc, float mm, float per, uint32_t ones) {
+    BitNum n = {0, (mm + rr) / 2, 0, (float)ones}; /* (x = c) */
     if (rr > 0 && ve > 0) {
         float a = rr / ve, across = vv - ve * ve / rr;
         n.a = a;
@@ -181,34 +182,30 @@ static BitNum numbers(float rr, float ve, float vv, float vc, float cc, float pe
     return n;
 }
 
-float bits_code(const float *x, const float *c, float cc, uint32_t dims, void *out, void *out2) {
+float bits_code(const float *x, const float *c, const float *m, float mm, uint32_t dims, void *out, void *out2) {
     size_t words = words_of(dims);
     uint64_t w[3 * words];
     memset(w, 0, sizeof w);
     uint64_t *hi = w + words, *lo = hi + words;
     Sums s = {0};
     Sums2 z = {0};
-    int isa = 0;
-#ifdef HAVE_X86
-    if (__builtin_cpu_supports("avx512f")) isa = 2;
-    else if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) isa = 1;
-#endif
     uint32_t at = 0;
 #ifdef HAVE_X86
-    if (isa) at = isa == 2 ? sums_avx512(x, c, dims, w, &s) : sums_avx2(x, c, dims, w, &s);
+    const int isa = __builtin_cpu_supports("avx512f") ? 2 : __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+    if (isa) at = isa == 2 ? sums_avx512(x, c, m, dims, w, &s) : sums_avx2(x, c, m, dims, w, &s);
 #endif
-    sums_from(x, c, at, dims, w, &s);
+    sums_from(x, c, m, at, dims, w, &s);
     /* the best step of 8 equal ones for normally distributed values */
     const float inv = s.rr > 0 ? 1 / (0.586f * sqrtf(s.rr / (float)dims)) : 0, per = 1 / (float)(dims - 1);
     at = 0;
 #ifdef HAVE_X86
-    if (isa) at = isa == 2 ? sizes_avx512(x, c, dims, inv, hi, lo, &z) : sizes_avx2(x, c, dims, inv, hi, lo, &z);
+    if (isa) at = isa == 2 ? sizes_avx512(x, c, m, dims, inv, hi, lo, &z) : sizes_avx2(x, c, m, dims, inv, hi, lo, &z);
 #endif
-    sizes_from(x, c, at, dims, inv, hi, lo, &z);
+    sizes_from(x, c, m, at, dims, inv, hi, lo, &z);
     uint32_t ones = 0;
     for (size_t i = 0; i < words; i++) ones += (uint32_t)__builtin_popcountll(w[i]);
-    BitNum n = numbers(s.rr, s.l1, (float)dims, s.sc, cc, per, ones);
-    BitNum n2 = numbers(s.rr, z.ve, z.vv, z.vc, cc, per, z.ones);
+    BitNum n = numbers(s.rr, s.l1, (float)dims, s.sc, mm, per, ones);
+    BitNum n2 = numbers(s.rr, z.ve, z.vv, z.vc, mm, per, z.ones);
     memcpy(out, w, 8 * words);
     memcpy((char *)out + 8 * words, &n, sizeof n);
     memcpy(out2, hi, 16 * words);

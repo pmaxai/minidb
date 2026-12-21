@@ -221,7 +221,8 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     cache_build_lock(cs);
     if (est) {
         ivf_est_ready(ix, vi->col);
-        m.miss = miss / 4; /* (a margin: queries unlike the rows are harder to judge) */
+        m.miss = miss / 6; /* (queries unlike the rows are harder to judge: with this margin questions to 76,000 text
+                            * passages reach about the target, passages themselves more) */
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }

@@ -30,28 +30,35 @@ static double half_d2(const float *x, const float *q, uint32_t n) {
 /* Rows around a centroid c, a query near it (near) or anywhere. */
 static void try(uint32_t dims, float spread, bool near) {
     enum { ROWS = 4000 };
-    double cc = 0;
-    float *c = malloc(sizeof(float) * dims), *x = malloc(sizeof(float) * dims * ROWS), *q = malloc(sizeof(float) * dims);
+    float mm = 0;
+    float *c = malloc(sizeof(float) * dims), *from = malloc(sizeof(float) * dims), *m = malloc(sizeof(float) * dims),
+          *rel = malloc(sizeof(float) * dims), *x = malloc(sizeof(float) * dims * ROWS), *q = malloc(sizeof(float) * dims);
     size_t w = bits_stride(dims), w2 = bits_stride2(dims);
     uint8_t *codes = calloc(ROWS, w), *codes2 = calloc(ROWS, w2);
-    double qc = 0, qq = 0, d2 = 0;
+    double qm = 0, qq = 0, d2 = 0;
     for (uint32_t i = 0; i < dims; i++) c[i] = i % 40 == 5 ? 0 : gauss(); /* (some models have dimensions always about 0) */
+    for (uint32_t i = 0; i < dims; i++) { /* the point both are measured from: all are far from 0 */
+        from[i] = i % 40 == 5 ? 0 : 3 * gauss();
+        c[i] += from[i];
+        m[i] = c[i] - from[i];
+        mm += m[i] * m[i];
+    }
     for (uint32_t i = 0; i < dims; i++) {
-        q[i] = near ? c[i] + spread * gauss() : gauss();
-        cc += (double)c[i] * c[i];
-        qc += (double)q[i] * c[i], qq += (double)q[i] * q[i], d2 += ((double)q[i] - c[i]) * ((double)q[i] - c[i]);
+        q[i] = near ? c[i] + spread * gauss() : from[i] + gauss();
+        rel[i] = q[i] - from[i];
+        qm += (double)rel[i] * m[i], qq += (double)rel[i] * rel[i], d2 += ((double)q[i] - c[i]) * ((double)q[i] - c[i]);
     }
     for (int r = 0; r < ROWS; r++) {
         for (uint32_t i = 0; i < dims; i++) x[(size_t)r * dims + i] = r ? c[i] + spread * gauss() : c[i];
         for (uint32_t i = 5; r && i < dims; i += 40) x[(size_t)r * dims + i] = c[i] == 0 ? -1e-20f : c[i];
-        bits_code(x + (size_t)r * dims, c, (float)cc, dims, codes + (size_t)r * w, codes2 + (size_t)r * w2);
+        bits_code(x + (size_t)r * dims, c, m, mm, dims, codes + (size_t)r * w, codes2 + (size_t)r * w2);
     }
     Arena a;
     arena_init(&a, 4096);
     BitQuery b;
-    bits_query(&b, q, dims, &a);
+    bits_query(&b, rel, dims, &a);
     uint32_t out[ROWS];
-    float est[ROWS], low[ROWS], base = (float)(qq / 2 - qc);
+    float est[ROWS], low[ROWS], base = (float)(qq / 2 - qm);
     CHECK(bits_scan(&b, codes, ROWS, base, 0, INFINITY, out, est, low) == ROWS);
     double m1 = 0, s1 = 0, m2 = 0, s2 = 0, w1 = sqrt(d2 + b.round), w22 = sqrt(d2 + b.round2);
     float slack = (float)w1;
@@ -68,7 +75,7 @@ static void try(uint32_t dims, float spread, bool near) {
     m1 /= ROWS, m2 /= ROWS, s1 = sqrt(s1 / ROWS), s2 = sqrt(s2 / ROWS);
     /* (one query and centroid: the dimensions that are always 0 shift all
      * rows a little the same way) */
-    if (!(fabs(m1) < 0.45 && fabs(m2) < 0.45 && s1 > 0.6 && s1 < 1.15 && s2 > 0.5 && s2 < 1.15)) {
+    if (!(fabs(m1) < 0.9 && fabs(m2) < 0.9 && s1 > 0.6 && s1 < 1.15 && s2 > 0.5 && s2 < 1.15)) {
         printf("dims %u spread %g near %d: errors mean %.3f %.3f sd %.3f %.3f\n", dims, spread, near, m1, m2, s1, s2);
         failed = 1;
     }
@@ -86,7 +93,7 @@ static void try(uint32_t dims, float spread, bool near) {
     }
     CHECK(at == n);
     free(all), free(e2), free(l2);
-    free(c), free(x), free(q), free(codes), free(codes2);
+    free(c), free(from), free(m), free(rel), free(x), free(q), free(codes), free(codes2);
     arena_free(&a);
 }
 

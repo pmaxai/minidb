@@ -118,7 +118,7 @@ static void short_codes(const FillJob *j, int c, float *x) {
                 for (uint32_t o = 0; o < ix->dims * 4; o += 64) __builtin_prefetch(v + o);
             }
             ivf_row_vec(ix->ent[L->ent[m]].row, j->col, ix->dims, ix->l2, x);
-            bits_code(x, ix->cent + (size_t)c * ix->dims, ix->cnorm[c], ix->dims, out, out2);
+            bits_code(x, ix->cent + (size_t)c * ix->dims, ix->rel + (size_t)c * ix->dims, ix->rnorm[c], ix->dims, out, out2);
         }
     }
 }
@@ -164,7 +164,7 @@ static void lists_r2(Ivf *ix) {
         for (uint32_t m = 0; m < L->n; m++) s += (double)L->r[m] * L->r[m];
         L->r2 = L->n ? (float)(s / L->n) : 0;
     }
-    if (ix->stride) ivf_est_lists(ix);
+    ivf_est_lists(ix);
 }
 
 /* Large blocks for all lists' copies (2 MB pages, few page faults); a list
@@ -297,13 +297,14 @@ void ivf_lists_keep(Ivf *ix, const uint32_t *map) {
     }
 }
 
-void ivf_lists_add(Ivf *ix, const uint32_t *todo, size_t n, const uint8_t *codes) {
+void ivf_lists_add(Ivf *ix, int col, const uint32_t *todo, size_t n, const uint8_t *codes) {
     ix->nbad = 0;
     for (size_t i = 0; i < n; i++) {
         const IvfEntry *e = &ix->ent[todo[i]];
         if (e->list == UINT32_MAX) ix->nbad++;
         else list_insert(ix, &ix->lists[e->list], todo[i], e->r, codes ? codes + i * (ix->stride + ix->stride2) : NULL);
     }
+    ivf_est_added(ix, col, todo, n);
     lists_r2(ix);
 }
 

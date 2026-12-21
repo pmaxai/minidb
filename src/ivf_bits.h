@@ -27,7 +27,7 @@
 #include "arena.h"
 
 /* Half the squared distance is about
- *   (|q|² / 2 − q·c) + b − a · (v·q), give or take err · |q − c|. */
+ *   (|q|² / 2 − q·m) + b − a · (v·q), give or take err · |q − c|. */
 typedef struct BitNum {
     float a, b, err;
     float ones; /* the signs that are +; the sum of the numbers 0 to 7 */
@@ -36,10 +36,12 @@ typedef struct BitNum {
 /* Bytes per row of the two codes; 0: too few dimensions for them. */
 size_t bits_stride(uint32_t dims);
 size_t bits_stride2(uint32_t dims);
-/* The codes of x in the list with centroid c, |c|² = cc; returns |x − c|. */
-float bits_code(const float *x, const float *c, float cc, uint32_t dims, void *out, void *out2);
+/* The codes of x in the list with centroid c, which is at m (|m|² = mm)
+ * from the point that queries are measured from: the nearer that is to the
+ * rows, the less is lost when q is rounded; returns |x − c|. */
+float bits_code(const float *x, const float *c, const float *m, float mm, uint32_t dims, void *out, void *out2);
 
-/* A query: q in 4 and in 6 bits per dimension, one plane per bit. */
+/* A query: q (from that point) in 4 and in 6 bits per dimension, one plane per bit. */
 typedef struct BitQuery {
     uint32_t dims, words;
     size_t pad;       /* words per plane, a multiple of 8 */
@@ -52,7 +54,7 @@ typedef struct BitQuery {
 void bits_query(BitQuery *b, const float *q, uint32_t dims, Arena *a);
 
 /* Which of the n rows at codes may be within lim (half a squared
- * distance), judged by the first code: base = |q|² / 2 − q·c, slack = how
+ * distance), judged by the first code: base = |q|² / 2 − q·m, slack = how
  * many errors to allow · √(|q − c|² + round). Their numbers go to out,
  * their estimates to est, the least they may be to low (room for n each);
  * returns how many. */

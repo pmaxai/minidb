@@ -372,7 +372,7 @@ static inline void place_item(const AssignJob *j, size_t i, const float *x, uint
     e->list = c;
     if (j->codes) {
         uint8_t *out = j->codes + i * (ix->stride + ix->stride2);
-        j->dist[i] = (double)bits_code(x, cent, ix->cnorm[c], ix->dims, out, out + ix->stride);
+        j->dist[i] = (double)bits_code(x, cent, ix->rel + (size_t)c * ix->dims, ix->rnorm[c], ix->dims, out, out + ix->stride);
     } else {
         j->dist[i] = distance_l2(x, cent, ix->dims); /* (from the differences: exact for members close to it) */
     }
@@ -565,12 +565,27 @@ static void add_f64(double *a, const float *x, uint32_t n) {
 #endif
 }
 
+static void centre(Ivf *ix) {
+    const size_t d = ix->dims, n = (size_t)ix->nlist;
+    ix->from = xcalloc(d + 1, sizeof(float));
+    ix->rel = xmalloc(sizeof(float) * (n * d + 1));
+    ix->rnorm = xmalloc(sizeof(float) * (n + 1));
+    for (size_t i = 0; i < n * d; i++) ix->from[i % d] += ix->cent[i];
+    for (size_t i = 0; i < d; i++) ix->from[i] /= (float)n;
+    memcpy(ix->rel, ix->cent, sizeof(float) * n * d);
+    for (size_t c = 0; c < n; c++) {
+        ivf_minus(ix->rel + c * d, ix->from, ix->dims);
+        ix->rnorm[c] = ivf_dotf(ix->rel + c * d, ix->rel + c * d, ix->dims);
+    }
+}
+
 static void finish_centroids(Ivf *ix) {
     build_coarse(ix); /* (rows added later go to the nearest centroid of their nearest groups; searches
                        * bound whole groups before scoring their centroids) */
     ix->cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     cent_norms(ix, ix->cnorm);
     cent_bf16(ix);
+    centre(ix);
     ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
 }
 
@@ -709,12 +724,13 @@ void ivf_free(Ivf *ix) {
     ivf_lists_free(ix);
     free(ix->cent);
     free(ix->cnorm);
+    free(ix->from);
+    free(ix->rel);
+    free(ix->rnorm);
     free(ix->cent16);
     free(ix->cerr);
     free(ix->curve);
     ivf_est_free(ix->est);
-    free(ix->lstat);
-    ivf_bytes_free(ix->cent8);
     free_coarse(ix);
     for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
     mem_free(ix->ent);
@@ -762,7 +778,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
     ix->nent = n;
     uint8_t *codes = ix->stride ? mem_alloc(ntodo * (ix->stride + ix->stride2) + 1) : NULL;
     assign(ix, t, col, todo, ntodo, codes);
-    ivf_lists_add(ix, todo, ntodo, codes);
+    ivf_lists_add(ix, col, todo, ntodo, codes);
     mem_free(codes);
     free(todo);
     ix->version = t->version;

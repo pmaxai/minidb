@@ -163,6 +163,32 @@ Results (2026-12-21, 2 cores Xeon 2.10 GHz, AVX-512/AMX): the table above.
 Per query on 1M x 384 (near queries): centroids 60 µs, spread and order
 27, scan of 3350 signs 44, 3-bit codes and 34 exact distances 95, all else
 of the statement 85.
+Calibration (2026-12-21 16:00 UTC; tools/probe_recall.py on many kinds of
+data had some groups of queries far below their target):
+- Queries were among the rows the tail is counted with (4096 and 256 rows
+  at even steps meet): 1/4096 of them seemed to be at any distance.
+- The centroid is the mean of ~16 sample rows of its list, or stale after
+  inserts: the lists' own means (32 rows, pulled towards the centroid as
+  James and Stein do; updated with every insert) made the estimates exact
+  on synthetic clusters (the tail is then the normal one to 3 digits).
+- Everything (codes, means, 8-bit products) is now relative to the mean of
+  all centroids: a table in one tight ball had recall 0.5, now the target.
+- Tails without enough pairs at the build take the nearer class's or the
+  normal one; rows of tiny lists do not count.
+- Queries made from one row (half way between two rows; a noisy copy) in
+  data without clusters: the row is found by its list's place among the
+  others, not by any tail; counted at the build ("kin").
+- Margin 6 instead of 4. Result: 1 of 720 groups below target (0.967 for
+  0.99) instead of 16 of 540; real questions at 0.95: 0.91 -> 0.937 (30
+  questions, k 10), k 50 0.941 -> 0.957; time per query about the same
+  (fewer lists for near queries, more for far ones).
+Filters (2026-12-21 14:00 UTC): the WHERE's `column op number` terms are
+tested on the column copies inside the walk, first when they keep under
+25%, else after the 1-bit scan. 1M rows, ms per query: 10% kept 0.45 ->
+0.21, 1% 2.27 -> 0.21 (was filter first), 0.1% stays with filter first.
+The copies are made once an eighth of the column's rows have been tested
+one by one (making them for one query costs more than it saves).
+
 Tried in the simulation and left out: the spread per list from its own
 low-rank covariance (4 directions: 15% fewer rows, 5 times the centroid
 work); its exact value halves the rows read, so a cheap way to get it
