@@ -42,6 +42,31 @@ bool colcache_on(void);
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out);
 
+/* The same terms for single rows in any order: the copies are brought up to
+ * date for the whole table, and the narrowest one that holds the column
+ * is taken. Pointers into the copies: valid for the statement. */
+typedef struct ColTest {
+    const uint8_t *kind; /* with iv; NULL: every value is an integer */
+    const int64_t *iv;
+    const int8_t *i8;    /* … that fits here (else NULL), as does the constant */
+    const int16_t *i16;
+    NumTerm term;
+} ColTest;
+typedef struct ColTests {
+    int n;
+    bool all; /* they are the whole WHERE (set by the caller) */
+    ColTest t[8];
+} ColTests;
+/* Whether the copies of the terms' columns are there, or worth making now:
+ * reading a column costs about as much as testing an eighth of its rows
+ * one by one without the copy. rows: tested like that since the last call. */
+bool colcache_worth(Table *t, const NumTerm *nt, int n, size_t rows);
+bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out);
+/* Which of the m rows at pos pass every term: their indexes in pos go to
+ * out (room for m), with CC_UNDECIDED set where a term cannot tell (a value
+ * that is not a number). Returns how many. */
+size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t *out);
+
 /* The leading `column op number` terms of WHERE's AND chain, in the
  * order they are evaluated (at most max); *all: every term is one. A row
  * whose leading terms are false never evaluates the rest (AND stops), so

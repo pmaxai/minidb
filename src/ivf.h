@@ -64,6 +64,9 @@ typedef struct IvfMode {
     double miss;  /* > 0 (method ivf_est): stop when the lists not read hold no more than this share of the k
                      nearest rows, as far as can be told (ivf_est.c) */
     double share; /* of the rows that pass keep, about (1: no filter) */
+    const struct ColTests *tests; /* ivf_est: the filter's `column op number` terms (colcache.h; NULL: none), so
+                     that most rows it rejects are never looked at; keep decides about the others, unless they
+                     are all of it */
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at

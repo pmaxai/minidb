@@ -494,6 +494,10 @@ bool ivf_est_enough(const IvfEstQuery *s, double D) {
 size_t ivf_est_rows(const IvfEstQuery *s, double D) {
     /* where the k-th nearest row is likely to be: k rows expected within */
     float lo = 0, hi = (float)D;
+    if (D == INFINITY) { /* (nothing known: where every list has rows) */
+        hi = 0;
+        for (int c = 0; c < s->nlist; c++) hi = s->mid[c] > hi ? s->mid[c] : hi;
+    }
     const double k = s->k / s->share, limit = s->limit / s->share;
     if (within(s, s->rows, hi, k) > k) {
         for (int i = 0; i < 10; i++) {

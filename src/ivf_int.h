@@ -174,7 +174,7 @@ bool ivf_est_enough(const IvfEstQuery *s, double D);
  * short code and (*second) from both. */
 double ivf_est_errors(const IvfEstQuery *s, double *second);
 /* About how many rows the whole search has to read (D: the k-th nearest
- * is within that, squared). */
+ * is within that, squared; INFINITY: not known). */
 size_t ivf_est_rows(const IvfEstQuery *s, double D);
 int ivf_argmin(const float *v, int n);
 

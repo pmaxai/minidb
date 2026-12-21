@@ -20,6 +20,7 @@
 #include "vcache.h"
 #include "vector.h"
 
+#include <math.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -195,10 +196,12 @@ typedef struct KeepCtx {
     EvalCtx *ctx;
     const Table *t;
     const Expr *where;
+    size_t asked; /* calls */
 } KeepCtx;
 
 static bool keep_row(void *ud, uint32_t pos, bool *err) {
     KeepCtx *kc = ud;
+    kc->asked++;
     const Row *row = kc->t->rows.items[pos];
     kc->ctx->row = row->vals;
     kc->ctx->rowid = row->rowid;
@@ -210,19 +213,68 @@ static bool keep_row(void *ud, uint32_t pos, bool *err) {
     return value_truth(w) == 1;
 }
 
-/* With a filter, an index search tests about 1/selectivity times as many
- * rows to find k that pass; below ~5% kept (estimated on 128 rows
- * spread over the table) the filter-first scan below is faster (1M x 384,
- * clustered: 10% kept 1.77 -> 0.68 ms through the index, 1% about even,
- * 0.1% slower; tools/vec_recall.py, 2026-12-21). */
-static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where, double *sel) {
-    *sel = 1.0;
+/* The share kept / n measured on a sample, with a standard deviation on
+ * top. */
+static double more_than(size_t kept, size_t n) {
+    double p = (double)kept / (double)n, s = p + sqrt(p * (1 - p) / (double)n);
+    return s < 1 ? s : 1;
+}
+
+/* What a search through the index knows about WHERE. */
+typedef struct IndexFilter {
+    NumTerm nt[8];         /* the terms WHERE begins with that method ivf_est can test on column copies */
+    int n;
+    bool all;              /* they are the whole of it */
+    ColTests room;
+    const ColTests *tests; /* the copies, or NULL: every row is asked */
+    double share;          /* of the rows kept, about, rather more than less */
+    size_t asked;          /* rows asked so far */
+} IndexFilter;
+
+static void filter_copies(Table *t, IndexFilter *f) {
+    if (!f->n || !colcache_tests(t, f->nt, f->n, &f->room)) return;
+    f->room.all = f->all;
+    f->tests = &f->room;
+}
+
+/* The share of WHERE measured on the copies (cheap: many rows; the search
+ * itself weighs what is better); false: so few rows are left that all
+ * their distances are quickly computed. */
+static bool many_kept(EvalCtx *ctx, const Table *t, IndexFilter *f) {
+    enum { MANY = 2048 };
+    size_t n = t->rows.len;
+    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof(uint32_t) * MANY * 2);
+    for (size_t i = 0; i < MANY; i++) { /* spread over the table, but not evenly: values often repeat with a step */
+        size_t from = i * n / MANY, to = (i + 1) * n / MANY;
+        pos[i] = (uint32_t)(from + (i * 2654435761u >> 7) % (to > from ? to - from : 1));
+    }
+    size_t kept = colcache_pass(f->tests, pos, MANY, pos + MANY);
+    f->share = more_than(kept, MANY);
+    return kept * n >= (size_t)MANY * 500;
+}
+
+/* With a filter, an index search tests about 1/share times as many rows to
+ * find k that pass; where they are asked one by one, the filter-first scan
+ * below is faster from below ~5% kept (estimated on 128 rows spread over
+ * the table; 1M x 384, clustered: 10% kept 1.77 -> 0.68 ms through the
+ * index, 1% about even, 0.1% slower; tools/vec_recall.py, 2026-12-21).
+ * With the copies of the filter's columns it is slower only for a few
+ * tenths of a percent. */
+static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *where, IndexFilter *f) {
+    *f = (IndexFilter){.share = 1};
     if (!where) return true;
+    const char *name, *method;
+    if (colcache_on() && vector_recall() < 1 && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
+        strcmp(method, "ivf_est") == 0) {
+        f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
+        if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);
+    }
+    if (f->tests && f->all) return many_kept(ctx, t, f);
     enum { SAMPLE = 128 };
     size_t n = t->rows.len, kept = 0;
     const Value *row0 = ctx->row;
     int64_t rowid0 = ctx->rowid;
-    KeepCtx kc = {ctx, t, where};
+    KeepCtx kc = {ctx, t, where, 0};
     bool ok = true;
     for (size_t i = 0; i < SAMPLE && ok; i++) {
         bool err = false;
@@ -231,8 +283,15 @@ static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where, double *
     }
     ctx->row = row0;
     ctx->rowid = rowid0;
-    *sel = (double)kept / SAMPLE;
-    return ok && kept * 20 >= SAMPLE; /* ≥ 5% */
+    f->share = more_than(kept, SAMPLE);
+    f->asked = SAMPLE;
+    if (!ok) return false;
+    if (kept * 20 >= SAMPLE) return true; /* ≥ 5% */
+    if (f->n && f->all) { /* the scan needs the copies as well */
+        filter_copies(t, f);
+        return f->tests && many_kept(ctx, t, f);
+    }
+    return false;
 }
 
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
@@ -260,9 +319,9 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     /* through a vector index of this column and metric (exact candidates,
      * vindex_topk), unless WHERE already narrowed the scan */
     const char *why = NULL; /* why the vector index (if any) is not used */
-    double sel = 1.0;
-    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, t, s->where, &sel)) {
-        KeepCtx kc = {ctx, t, s->where};
+    IndexFilter f;
+    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, s->where, &f)) {
+        KeepCtx kc = {ctx, t, s->where, f.asked};
         uint32_t *ipos;
         size_t in;
         const char *iname = NULL, *imethod = "ivf";
@@ -270,9 +329,10 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         const Value *row0 = ctx->row;
         int64_t rowid0 = ctx->rowid;
         bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, s->where ? keep_row : NULL, &kc,
-                               sel, ctx->arena, &ipos, &in, &iname, &imethod, &st);
+                               f.share, f.tests, ctx->arena, &ipos, &in, &iname, &imethod, &st);
         ctx->row = row0;
         ctx->rowid = rowid0;
+        if (f.n && !f.tests) colcache_worth(src->t, f.nt, f.n, kc.asked);
         if (hit) {
             sc->ix = ipos;
             sc->ix_n = in;

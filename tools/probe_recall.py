@@ -8,7 +8,8 @@ dimensions, norms that differ a lot (l2), 16 to 400 dimensions; queries
 like the rows, between them, or unlike anything there; filters that keep
 from 60% to 6% of the rows, also ones that go along with the clusters;
 the rows are searched as built, after inserting half as many more, and
-after updates and deletes. Every answer must have as many rows as the
+after updates and deletes (which also leave NULLs, reals and text among the
+integers that the filters test). Every answer must have as many rows as the
 exact one, in order, with the right distances, and the mean recall of each
 group of queries (a table, state and kind of query) must reach the target;
 groups below it are printed.
@@ -99,7 +100,8 @@ def main():
                        f"INSERT INTO t SELECT n, n * 7919 % 100, v FROM read_vectors('{tmp}', {d}) WHERE n >= {n + n // 4};"])
             elif state == "changed":
                 e.run(["DELETE FROM t WHERE id % 7 = 3;", f"UPDATE t SET v = (SELECT v FROM t AS o WHERE o.id = {n // 2 // 7 * 7}) "
-                       "WHERE id % 500 = 1;", "UPDATE t SET g = 5 WHERE id % 11 = 0;"])
+                       "WHERE id % 500 = 1;", "UPDATE t SET g = 5 WHERE id % 11 = 0;",
+                       "UPDATE t SET g = CASE id % 3 WHEN 0 THEN NULL WHEN 1 THEN 4.5 ELSE 'x' END WHERE id % 13 = 0;"])
             for qk in ("row", "between", "other"):
                 k = int(r.choice([1, 10, 10, 50, 200]))
                 i, j = r.integers(n, size=(2, a.queries))
@@ -107,6 +109,7 @@ def main():
                 if qk == "other":
                     q = r.normal(size=(a.queries, d)) * x.std() + x.mean() * 0.5
                 where = str(r.choice(["", "", "WHERE g < 60", "WHERE g < 6", "WHERE g >= 6 AND id > 3000",
+                                      "WHERE g = 5", "WHERE g < 20 AND id % 2 = 0", "WHERE g IS NOT NULL AND g > 50.5",
                                       f"WHERE vec_distance_l2(v, {lit(x[5])}) > {np.linalg.norm(x[:500] - x[5], axis=1).mean():.6g}"]))
                 target = str(r.choice(["0.95", "0.95", "0.8", "0.99"]))
                 f = f"vec_distance_{metric}"

@@ -36,6 +36,7 @@ typedef struct ColCache {
     int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
     uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
+    size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
 } ColCache;
@@ -543,6 +544,90 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
         }
         b0 = b1;
     }
+    return m;
+}
+
+/* ---- single rows ---- */
+
+bool colcache_worth(Table *t, const NumTerm *nt, int n, size_t rows) {
+    bool all = true;
+    for (int j = 0; j < n; j++) {
+        ColCache *c = cc_get(t, nt[j].col);
+        if (!c) return false;
+        size_t nb = nblocks(c->n), unread = 0;
+        for (size_t b = 0; b < nb; b++) unread += __atomic_load_n(&c->bver[b], __ATOMIC_RELAXED) == UINT64_MAX;
+        if (unread * 4 <= nb) continue;
+        size_t owed = __atomic_add_fetch(&c->owed, rows, __ATOMIC_RELAXED);
+        all &= owed > c->n / 8;
+    }
+    return all;
+}
+
+bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out) {
+    if (n < 1 || n > (int)(sizeof out->t / sizeof *out->t)) return false;
+    out->n = n;
+    for (int j = 0; j < n; j++) {
+        ColCache *c = cc_get(t, nt[j].col);
+        if (!c) return false;
+        cc_first_fill(c, t);
+        bool ints = true, small = true, medium = true;
+        for (size_t b = 0; b < nblocks(c->n); b++) {
+            cc_block(c, t, b);
+            ints &= c->bnonint[b] == 0;
+            small &= c->bsmall[b] != 0;
+            medium &= c->bmed[b] != 0;
+        }
+        const Value k = nt[j].k;
+        ints &= k.type == VT_INT;
+        out->t[j] = (ColTest){.kind = ints ? NULL : c->kind, .iv = c->iv, .term = nt[j]};
+        if (ints && small && k.u.i >= INT8_MIN && k.u.i <= INT8_MAX) out->t[j].i8 = c->i8;
+        else if (ints && medium && k.u.i >= INT16_MIN && k.u.i <= INT16_MAX) out->t[j].i16 = c->i16;
+    }
+    return true;
+}
+
+/* The rows of idx (NULL: all m) that pass t; no branch per row. */
+#define PASS_LOOP(array, cmp)                                       \
+    for (size_t x = 0; x < m; x++) {                               \
+        const uint32_t i = idx ? idx[x] : (uint32_t)x;              \
+        out[o] = i;                                                 \
+        o += (array)[pos[i & ~CC_UNDECIDED]] cmp k;                 \
+    }
+#define PASS_ALL(array)                                             \
+    switch (t->term.op) {                                           \
+    case OP_EQ: PASS_LOOP(array, ==) break;                         \
+    case OP_NE: PASS_LOOP(array, !=) break;                         \
+    case OP_LT: PASS_LOOP(array, <) break;                          \
+    case OP_LE: PASS_LOOP(array, <=) break;                         \
+    case OP_GT: PASS_LOOP(array, >) break;                          \
+    default: PASS_LOOP(array, >=) break;                            \
+    }
+
+static size_t pass_one(const ColTest *t, const uint32_t *pos, const uint32_t *idx, size_t m, uint32_t *out) {
+    size_t o = 0;
+    const int64_t k = t->term.k.u.i;
+    if (t->i8) {
+        PASS_ALL(t->i8)
+    } else if (t->i16) {
+        PASS_ALL(t->i16)
+    } else if (!t->kind) {
+        PASS_ALL(t->iv)
+    } else {
+        const ColCache c = {.kind = (uint8_t *)t->kind, .iv = (int64_t *)t->iv};
+        for (size_t x = 0; x < m; x++) {
+            uint32_t i = idx ? idx[x] : (uint32_t)x;
+            int r = test_one(&c, pos[i & ~CC_UNDECIDED], &t->term, false);
+            if (r) out[o++] = i | (r < 0 ? CC_UNDECIDED : 0);
+        }
+    }
+    return o;
+}
+#undef PASS_ALL
+#undef PASS_LOOP
+
+size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t *out) {
+    m = pass_one(&c->t[0], pos, NULL, m, out);
+    for (int j = 1; j < c->n; j++) m = pass_one(&c->t[j], pos, out, m, out); /* (writes never pass the reads) */
     return m;
 }
 

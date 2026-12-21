@@ -1,6 +1,7 @@
 /* Vector indexes: see exec_int.h. */
 #include "fts.h"
 #include "codec.h"
+#include "colcache.h"
 #include "exec_int.h"
 #include "store.h"
 
@@ -13,7 +14,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <math.h>
 #include <string.h>
 
 /* A vector index. Method "flat" keeps no data (searches are exact scans);
@@ -211,8 +211,8 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
 
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
-static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel) {
-    IvfMode m = {0, 0, sel};
+static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
+    IvfMode m = {0, 0, sel, tests};
     double miss = 1 - vector_recall();
     bool est = strcmp(vi->method, "ivf_est") == 0;
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
@@ -222,7 +222,6 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     if (est) {
         ivf_est_ready(ix, vi->col);
         m.miss = miss / 4; /* (a margin: queries unlike the rows are harder to judge) */
-        if (sel < 1) m.share = sel + sqrt(sel * (1 - sel) / 128); /* (sel was measured on 128 rows) */
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }
@@ -276,7 +275,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->method = method;
     if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe */
         Ivf *ix = index_data(db, vi, t);
-        if (ix) search_mode(vi, ix, t, 10, 1);
+        if (ix) search_mode(vi, ix, t, 10, 1, NULL);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -284,7 +283,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
 }
 
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
-                 void *ud, double sel, Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method,
+                 void *ud, double sel, const ColTests *tests, Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method,
                  IvfStats *st) {
     size_t it = 0;
     const HmEntry *he;
@@ -302,7 +301,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         VCache *vc = vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        IvfMode mode = search_mode(vi, ix, t, k, sel);
+        IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (have) vcache_query_free(&vq);
         return ok;
