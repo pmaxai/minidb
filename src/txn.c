@@ -36,6 +36,9 @@ Table *table_for_write(Db *db, Table *t) {
         for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
             if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
         }
+        for (ColIndex *ci = t->colidx; ci; ci = ci->next) { /* (and column indexes: appended rows keep them, too) */
+            if (ci->version == v0) ci->version = t->version;
+        }
         return t;
     }
     Table *c = table_clone(t);

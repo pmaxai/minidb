@@ -262,7 +262,7 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     const uint32_t *pos;
     size_t n;
     const Expr *term;
-    if (!index_term(where, t, sc->ctx, &col, &key, &term) || !colidx_equal(t, col, key, &pos, &n)) return false;
+    if (!index_term(where, t, sc->ctx, &col, &key, &term) || !colidx_equal(t, col, key, sc->ctx->arena, &pos, &n)) return false;
     sc->ix = pos;
     sc->ix_n = n;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
@@ -383,7 +383,7 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
             if (i && value_compare(vk[i], vk[i - 1]) == 0) continue;
             const uint32_t *run;
             size_t m;
-            if (!colidx_equal(t, w->a->col, vk[i], &run, &m)) return false;
+            if (!colidx_equal(t, w->a->col, vk[i], ctx->arena, &run, &m)) return false;
             if (len + m > cap) {
                 size_t nc = (len + m) * 2 + 16;
                 pos = arena_realloc(ctx->arena, pos, cap * sizeof *pos, nc * sizeof *pos);

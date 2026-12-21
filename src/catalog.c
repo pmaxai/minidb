@@ -353,6 +353,9 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
         if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
     }
+    for (ColIndex *ci = last ? t->colidx : NULL; ci; ci = ci->next) { /* … and so do the positions of column indexes */
+        if (ci->version == v0) ci->version = t->version;
+    }
     /* the largest rowid in use, also when negative (SQLite: next = largest
      * + 1, 1 in an empty table) */
     if (first || rowid > t->last_rowid) t->last_rowid = rowid;

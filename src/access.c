@@ -224,7 +224,7 @@ static bool in_list_rows(Scan *sc, int k, LevelPath *p) {
         if (rowid) {
             if (!colidx_rowid_span(t, &v[i], false, &v[i], false, &from, &to)) return false;
             if (to > from) one = (uint32_t)from, run = &one, m = 1;
-        } else if (!colidx_equal(t, p->col, v[i], &run, &m)) {
+        } else if (!colidx_equal(t, p->col, v[i], ctx->arena, &run, &m)) {
             return false;
         }
         if (len + m > cap) {
@@ -485,7 +485,7 @@ void access_level_start(Scan *sc, int k) {
     else if (p->to_text) key = apply_affinity(ctx->arena, key, AFF_TEXT);
     if (p->kind == LP_ROWID) {
         if (colidx_rowid_span(t, &key, false, &key, false, &p->from, &p->to)) p->mode = LM_RANGE;
-    } else if (colidx_equal(t, p->col, key, &p->list, &p->n)) {
+    } else if (colidx_equal(t, p->col, key, ctx->arena, &p->list, &p->n)) {
         p->mode = LM_LIST;
     }
 }

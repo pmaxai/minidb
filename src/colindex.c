@@ -113,6 +113,18 @@ static int cmp_item(const void *a, const void *b) {
     return (x->rowid > y->rowid) - (x->rowid < y->rowid);
 }
 
+static _Thread_local const Table *sort_rows; /* for cmp_pos */
+
+/* Positions of rows equal in the first key column, in index order. */
+static int cmp_pos(const void *a, const void *b) {
+    const Row *x = sort_rows->rows.items[*(const uint32_t *)a], *y = sort_rows->rows.items[*(const uint32_t *)b];
+    for (int j = 1; j < sort_key->n; j++) {
+        int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
+        if (c) return c;
+    }
+    return (x->rowid > y->rowid) - (x->rowid < y->rowid);
+}
+
 static bool same_cols(const ColIndex *ci, const TableKey *k) {
     return ci->nkey == k->n && memcmp(ci->key, k->cols, sizeof(int) * (size_t)k->n) == 0;
 }
@@ -228,8 +240,29 @@ static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     return lo;
 }
 
-bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n) {
+/* The index of col built before rows were appended to t (table_insert_bulk
+ * keeps its version: the positions it has stay right), if those are few
+ * enough to be looked at one by one; when more came, it is built again. */
+static ColIndex *with_tail(Table *t, int col) {
+    const TableKey *k = key_for(t, col);
+    ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
+    while (ci && ci->col != col) ci = ci->next;
+    if (!k || !ci || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows >= t->rows.len ||
+        !same_cols(ci, k) || t->rows.len > UINT32_MAX) {
+        return NULL;
+    }
+    if (t->rows.len - ci->nrows <= 1024 + ci->nrows / 1024) return ci;
+    CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
+    if (cs) cache_build_lock(cs);
+    if (__atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version && ci->nrows < t->rows.len) build(t, ci, k);
+    if (cs) cache_build_unlock(cs);
+    cacheset_release(cs);
+    return ci;
+}
+
+bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n) {
     ColIndex *ci = usable(t, col);
+    if (!ci) ci = with_tail(t, col);
     if (!ci) return false;
     /* the matches follow the lower bound: walking them costs no more than
      * the caller visiting them, and saves a second binary search (each
@@ -243,6 +276,22 @@ bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n)
     }
     *pos = ci->pos + lo;
     *n = hi - lo;
+    uint32_t *all = NULL;
+    for (size_t r = ci->nrows; r < t->rows.len; r++) { /* (appended since) */
+        const Value v = t->rows.items[r]->vals[ci->col];
+        if (colidx_prefix(v) != kp || !(whole || value_compare(v, key) == 0)) continue;
+        if (!all) {
+            all = arena_alloc_raw(a, sizeof *all * (*n + t->rows.len - r + 1));
+            if (*n) memcpy(all, *pos, sizeof *all * *n);
+            *pos = all;
+        }
+        all[(*n)++] = (uint32_t)r;
+    }
+    if (all && ci->nkey > 1) { /* (in the order of the other index columns, then rowid) */
+        sort_key = key_for(t, col);
+        sort_rows = t;
+        qsort(all, *n, sizeof *all, cmp_pos);
+    }
     return true;
 }
 

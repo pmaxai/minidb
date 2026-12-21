@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Column indexes of tables over 4096 rows stay in use while rows are
+appended (colindex.c with_tail: the rows appended since the index was
+built are looked at one by one, its matches put last): single INSERTs
+between lookups by an indexed column (one and two column indexes, IN
+lists, joins, ORDER BY the second index column, NULLs, reals equal to
+integers, texts), sometimes an INSERT with a rowid in the middle, an
+UPDATE or a DELETE (the index is then made again). Every answer is
+compared with SQLite's, in order where the query has ORDER BY.
+
+  tools/probe_index_tail.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
+"""
+import argparse
+import json
+import os
+import random
+import sqlite3
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def value(r):
+    k = r.random()
+    if k < 0.06:
+        return "NULL"
+    if k < 0.12:
+        return f"{r.randint(0, 40)}.0"
+    if k < 0.18:
+        return f"'{r.choice(['x', 'y', 'Z', 'w'])}{r.randint(0, 9)}'"
+    if k < 0.22:
+        return f"{r.randint(0, 40)}.5"
+    return str(r.randint(0, 40))
+
+
+def lookup(r):
+    v = value(r)
+    return r.choice([
+        f"SELECT id, a, b, c FROM t WHERE a = {v} ORDER BY id",
+        f"SELECT id FROM t WHERE a = {v}",
+        f"SELECT count(*), sum(id) FROM t WHERE a = {v}",
+        f"SELECT id, c FROM t WHERE b = {v} ORDER BY c, id",
+        f"SELECT id, b, c FROM t WHERE b = {v} AND c > {r.randint(0, 40)}",
+        f"SELECT id FROM t WHERE a IN ({v}, {value(r)}, {value(r)}) ORDER BY id",
+        f"SELECT s.x, t.id FROM s JOIN t ON t.a = s.x ORDER BY s.x, t.id",
+        f"SELECT s.x, count(t.id) FROM s LEFT JOIN t ON t.b = s.x GROUP BY s.x ORDER BY s.x",
+        f"SELECT id, d FROM t WHERE d = '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}' ORDER BY id",
+    ])
+
+
+def change(r, n):
+    k = r.random()
+    if k < 0.75:
+        return f"INSERT INTO t (a, b, c, d) VALUES ({value(r)}, {value(r)}, {value(r)}, '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}')"
+    if k < 0.83:
+        return f"INSERT OR IGNORE INTO t (id, a, b, c, d) VALUES ({r.randint(1, n)}, {value(r)}, {value(r)}, 1, 'p1')"
+    if k < 0.91:
+        return f"UPDATE t SET a = {value(r)} WHERE id = {r.randint(1, n)}"
+    if k < 0.96:
+        return f"DELETE FROM t WHERE id = {r.randint(1, n)}"
+    return r.choice(["BEGIN", "COMMIT", "SELECT 1"])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--rounds", type=int, default=4)
+    ap.add_argument("--steps", type=int, default=300)
+    a = ap.parse_args()
+    bad = total = 0
+    for seed in range(a.seed, a.seed + a.rounds):
+        r = random.Random(seed)
+        n = r.randint(4200, 7000)
+        rows = ", ".join(f"({value(r)}, {value(r)}, {value(r)}, '{r.choice(['p', 'q', 'r'])}{r.randint(0, 30)}')" for _ in range(n))
+        sql = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c REAL, d TEXT)",
+               "CREATE INDEX t_a ON t (a)", "CREATE INDEX t_bc ON t (b, c)", "CREATE INDEX t_d ON t (d)",
+               f"INSERT INTO t (a, b, c, d) VALUES {rows}",
+               "CREATE TABLE s (x)", "INSERT INTO s VALUES (1), (2), (3.0), ('x1'), (NULL), (40)"]
+        for _ in range(4):  # (an index is built when a lookup wants it the second time)
+            sql.append(lookup(r))
+        for _ in range(a.steps):
+            sql.append(change(r, n + 50) if r.random() < 0.45 else lookup(r))
+        if sql.count("BEGIN") > sql.count("COMMIT"):
+            sql.append("COMMIT")
+        p = subprocess.run([a.bin, "--json"], input=";\n".join(sql) + ";\n", capture_output=True, text=True)
+        out = p.stdout.strip().split("\n")
+        if p.returncode or len(out) != len(sql):
+            print(f"seed {seed}: exit {p.returncode}, {len(out)} answers for {len(sql)}: {p.stderr[-800:]}")
+            return 1
+        db = sqlite3.connect(":memory:", isolation_level=None)
+        depth = 0
+        for st, got in zip(sql, out):
+            if st == "BEGIN":
+                if depth:
+                    continue
+                depth = 1
+            if st == "COMMIT":
+                if not depth:
+                    continue
+                depth = 0
+            try:
+                cur = db.execute(st)
+                ref = [list(x) for x in cur.fetchall()]
+                ok_ref = True
+            except sqlite3.Error:
+                ref, ok_ref = None, False
+            g = json.loads(got)
+            if not st.startswith("SELECT"):
+                if bool(g.get("ok")) != ok_ref:
+                    bad += 1
+                    print(f"seed {seed}: {st}\n  minidb {got[:200]}\n  sqlite ok={ok_ref}")
+                continue
+            total += 1
+            rows_g = g.get("rows")
+            if "ORDER BY" not in st and rows_g is not None and ref is not None:
+                rows_g, ref = sorted(rows_g, key=repr), sorted(ref, key=repr)
+            if rows_g != ref:
+                bad += 1
+                print(f"seed {seed}: {st}\n  minidb {json.dumps(rows_g)[:300]}\n  sqlite {json.dumps(ref)[:300]}")
+                if bad > 5:
+                    return 1
+    print(f"{total} lookups, {bad} differ")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

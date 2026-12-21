@@ -17,6 +17,8 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-21 23:05 UTC: column indexes stay in use through appended rows
+  (1M rows: lookup after an INSERT 4.6 ms -> 40 us). probe_index_tail.py.
 - 2026-12-21 23:00 UTC: keyword index of a table read into memory made from
   the stored one; pair postings sorted at once: 0.45 -> 0.21 s (200k docs).
 - 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
@@ -89,7 +91,9 @@ vector_index exploration (Next 0).
    1M rows with an index on k (2026-12-21 23:10 UTC): lookup 25 us, a
    lookup right after a single INSERT 6.4 ms (scan; the index is rebuilt
    only when wanted twice at one version), INSERT 0.58 ms, UPDATE 0.85 ms.
-   Appends could keep it valid with a small sorted tail.
+   Done 23:05 UTC for appends in autocommit (with_tail: 5 ms -> 40 us);
+   still scans after UPDATE/DELETE, and after writes in a transaction (the
+   table is cloned without its column indexes).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other

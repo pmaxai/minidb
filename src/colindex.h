@@ -29,8 +29,11 @@ bool colidx_covers(const Table *t, int col);
 
 /* Positions (into t->rows, in index order: index columns, then rowid) of the rows whose
  * column col compares equal to key under value_compare. False when no
- * index is usable now (too few rows, not indexed, or not built yet). */
-bool colidx_equal(Table *t, int col, Value key, const uint32_t **pos, size_t *n);
+ * index is usable now (too few rows, not indexed, or not built yet).
+ * Rows appended since the index was built are looked at one by one, up
+ * to a few thousand (then it is built again); their matches come last
+ * (largest rowids), copied with the others into a. */
+bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n);
 
 /* Positions of the rows whose column col lies between lo and hi (bounds as
  * in colidx_rowid_span), in index order; rows holding NULL may be among
