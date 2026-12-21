@@ -73,6 +73,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/tokdiff.py [MODEL_DIR] [SEED] [COUNT]` | the C WordPiece tokenizer vs a Python reference (builds `tools/tok_driver.c` into `build/tok_driver`) |
 | `tools/embedref.py [MODEL]` | static-model `embed()` vs numpy |
 | `tools/bertref.py [MODEL]` | transformer `embed()` vs a numpy forward pass |
+| `tools/probe_embed_same.py [--bin B] [--model M] [--texts N] [--seed S]` | a text's vector alone, in a session, in a batch and in another order on one thread must be the same bits (exit 1 on a difference) |
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` and `IN (list)` on indexed columns and the rowid (affinity, mixed types, NULLs, duplicates) before/after changes vs sqlite3 |
 | `tools/fts_tokdiff.py [N] [SEED]` | the keyword search tokenizers (`unicode61` with its options, `trigram`) vs SQLite FTS5's tokens (from an `fts5vocab` instance table) on N random lines of Latin, Greek, Cyrillic, CJK, combining marks and punctuation (characters assigned in Unicode 3.2) |
 | `tools/fts_matchdiff.py [--bin B] [--seed S] [--queries N] [--tokenize SPEC] [--bm25]` | `t MATCH q` row sets vs SQLite FTS5 on random rows and random queries (phrases, `+`, `*`, `^`, NEAR, column filters, AND/OR/NOT, brackets, empty phrases, some broken queries); `--bm25` also compares `bm25` (random weights), `rank` and `highlight` per row and uses `x MATCH q` for some queries (scores to 1e-12; prints how many are bit-equal); exit 1 on a difference |
@@ -141,11 +142,14 @@ python3 tests/bench.py --quick [--only vec_exact,embed_docs_minilm] [--bin OTHER
 
 Compare a change against the commit before it in the same run:
 `git worktree add -f /tmp/before <commit> && (cd /tmp/before && ./build.sh)`,
-then run both binaries alternately three times and compare medians. For
-profiles: `valgrind --tool=callgrind` on a build with `-march=x86-64-v2 -g`
-(valgrind cannot run the AVX-512 code `-march=native` emits here), or
-`gprof` on a `-pg` build (it sees the AMX code too; use
-`MINIDB_EMBED_THREADS=1` to keep the work on the main thread); set
+then `python3 tools/ab.py -n 5 --bench vec_exact,hybrid /tmp/before/minidb
+./minidb` (or `--sql FILE`) runs them alternately and prints medians. For
+profiles without `perf`: `python3 tools/samples.py FILE.sql [--db PATH]
+[--lines FUNCTION]` samples the program every millisecond of processor
+time (all threads, AMX code too) and prints functions, callers and source
+lines; `valgrind --tool=callgrind` counts instructions on a build with
+`-march=x86-64-v2 -g` (it cannot run the AVX-512 code `-march=native`
+emits here). Set
 `MINIDB_MODELS` when the binary is not next to `models/`. The timings on
 this machine drift by ±25%, so decide small changes by instruction
 counts: callgrind both builds on the same input (e.g. 200k rows of the

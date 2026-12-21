@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-21 17:20 UTC
+Updated: 2026-12-21 20:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: exp/embed-amx8, started 2026-12-21 18:40 UTC (int8 AMX products with outliers split off)
+Experiment in progress: none
 Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
 
 ## Status
@@ -17,6 +17,11 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 20:10 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
+  amx_attention.c; bert_pool.c split off): 8-bit weights and inputs, large
+  inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
+  8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
+  samples.py (profiles without perf), ab.py, probe_embed_same.py.
 - 2026-12-21 18:40 UTC: vector_scan method clusters, default
   (vclusters.c): exact searches without an index 9-24x faster, CREATE
   VECTOR INDEX after a load takes 20-40 ms; rows of large INSERTs in 2 MB
