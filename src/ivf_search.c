@@ -164,6 +164,64 @@ static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfK
     return true;
 }
 
+typedef struct ProbeCand {
+    double d2;
+    int list;
+} ProbeCand;
+
+static int by_d2(const void *a, const void *b) {
+    double x = ((const ProbeCand *)a)->d2, y = ((const ProbeCand *)b)->d2;
+    return (x > y) - (x < y);
+}
+
+int ivf_probe_lists(const Ivf *ix, const float *qn, Arena *a, int **lists, double **d2s) {
+    enum { GROUPS = 6 };
+    if (!ix->coarse || ix->ncoarse <= GROUPS) return -1;
+    uint32_t dims = ix->dims;
+    double qq = ivf_dotf(qn, qn, dims);
+    int top[GROUPS], nt = 0;
+    double td[GROUPS];
+    for (int g = 0; g < ix->ncoarse; g++) {
+        const float *c = ix->coarse + (size_t)g * dims;
+        double d = qq + ivf_dotf(c, c, dims) - 2.0 * ivf_dotf(qn, c, dims);
+        if (nt < GROUPS) {
+            top[nt] = g, td[nt++] = d;
+            continue;
+        }
+        int w = 0;
+        for (int i = 1; i < GROUPS; i++) {
+            if (td[i] > td[w]) w = i;
+        }
+        if (d < td[w]) top[w] = g, td[w] = d;
+    }
+    size_t total = 0;
+    for (int i = 0; i < nt; i++) total += ix->gstart[top[i] + 1] - ix->gstart[top[i]];
+    ProbeCand *pc = arena_alloc_raw(a, sizeof(ProbeCand) * (total + 1));
+    size_t m = 0;
+    for (int i = 0; i < nt; i++) {
+        uint32_t x = ix->gstart[top[i]], end = ix->gstart[top[i] + 1];
+        for (; x + 4 <= end; x += 4) {
+            const float *c4[4];
+            float d4[4];
+            for (int j = 0; j < 4; j++) c4[j] = ix->cent + (size_t)ix->gmem[x + j] * dims;
+            ivf_dot4(qn, c4, dims, d4);
+            for (int j = 0; j < 4; j++) {
+                int c = (int)ix->gmem[x + j];
+                pc[m++] = (ProbeCand){qq + ix->cnorm[c] - 2.0 * d4[j], c};
+            }
+        }
+        for (; x < end; x++) {
+            int c = (int)ix->gmem[x];
+            pc[m++] = (ProbeCand){qq + ix->cnorm[c] - 2.0 * ivf_dotf(qn, ix->cent + (size_t)c * dims, dims), c};
+        }
+    }
+    qsort(pc, m, sizeof *pc, by_d2);
+    *lists = arena_alloc_raw(a, sizeof(int) * (m + 1));
+    *d2s = arena_alloc_raw(a, sizeof(double) * (m + 1));
+    for (size_t i = 0; i < m; i++) (*lists)[i] = pc[i].list, (*d2s)[i] = pc[i].d2;
+    return (int)m;
+}
+
 void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
     uint32_t dims = ix->dims;
     float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
@@ -200,6 +258,20 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         for (uint32_t i = 0; i < dims; i++) qn[i] = (float)(q[i] / sqrt(ss));
     }
     Order *ord = arena_alloc_raw(a, sizeof(Order) * (size_t)(ix->nlist + 1));
+    int nord = ix->nlist;
+    int *plist;
+    double *pd2;
+    int npc = nprobe > 0 ? ivf_probe_lists(ix, qn, a, &plist, &pd2) : -1;
+    bool partial = false; /* not every list is a candidate */
+    if (npc >= 0) { /* approximate: only the lists of the nearest coarse groups, nearest centroid first */
+        for (int i = 0; i < npc; i++) {
+            double d = sqrt(pd2[i] > 0 ? pd2[i] : 0);
+            ord[i] = (Order){pd2[i], d - 1e-3, d + 1e-3, plist[i]};
+        }
+        nord = npc;
+        partial = npc < ix->nlist;
+        goto walk;
+    }
     double qq = ivf_dotf(qn, qn, dims);
     float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
     /* qc[c] within qerr[c] of q·c (0 for the f32 products: their rounding
@@ -237,8 +309,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         double key = nprobe > 0 ? qq + ix->cnorm[c] - 2.0 * qc[c] : ix->l2 ? lb : lb * lb / 2;
         ord[c] = (Order){key, dlo, dhi, c};
     }
-    ord_heapify(ord, ix->nlist);
-    int nord = ix->nlist;
+walk:
+    ord_heapify(ord, nord);
     /* Before reading any row: each list's k members nearest its centroid
      * are within dqc + r[k−1] of the query, so the k-th distance is at
      * most the smallest such sum; if even the rows that bound leaves
@@ -322,6 +394,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         }
         if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
     }
+    if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
     size_t hn = top.hn, nc = top.nc;
     double *h = top.h;
     Cand *cand = top.cand;

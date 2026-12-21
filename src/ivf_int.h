@@ -84,6 +84,10 @@ extern const size_t ivf_depths[IVF_DEPTHS];
 /* The centroids' squared distances to the (normalized) query qn, as the
  * search orders lists (ivf_search.c). */
 void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2);
+/* Approximate search's candidate lists: those of the query's nearest
+ * coarse groups, nearest centroid first (*lists, their squared distances
+ * *d2s, in a); -1 when the index has too few groups (all lists then). */
+int ivf_probe_lists(const Ivf *ix, const float *qn, Arena *a, int **lists, double **d2s);
 
 /* f32 dot product (chosen by the processor; set when an index is built). */
 extern float (*ivf_dotf)(const float *, const float *, uint32_t);

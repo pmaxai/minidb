@@ -82,10 +82,18 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col) {
         double ss = 0;
         for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
         for (uint32_t i = 0; i < dims; i++) qn[i] = ix->l2 ? q[i] : (float)(q[i] / sqrt(ss));
-        ivf_center_d2(ix, qn, &a, d2);
-        for (int c = 0; c < ix->nlist; c++) order[c] = c;
-        sort_with(order, (size_t)ix->nlist, sizeof *order, by_key, d2);
-        for (int r = 0; r < ix->nlist; r++) rank[order[r]] = r;
+        int *pl;
+        double *pd;
+        int npc = ivf_probe_lists(ix, qn, &a, &pl, &pd);
+        if (npc >= 0) { /* the search's candidates only; other lists are never probed */
+            for (int c = 0; c < ix->nlist; c++) rank[c] = INT32_MAX;
+            for (int r = 0; r < npc; r++) rank[pl[r]] = r;
+        } else {
+            ivf_center_d2(ix, qn, &a, d2);
+            for (int c = 0; c < ix->nlist; c++) order[c] = c;
+            sort_with(order, (size_t)ix->nlist, sizeof *order, by_key, d2);
+            for (int r = 0; r < ix->nlist; r++) rank[order[r]] = r;
+        }
         for (int di = 0; di < IVF_DEPTHS; di++) {
             size_t depth = ivf_depths[di];
             if (depth > m) break;
