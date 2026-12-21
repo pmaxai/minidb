@@ -67,7 +67,7 @@ between runs and hours); compare only runs made together.
 | 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.9–3.9 s / 0.05 s |
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.020 s |
 | hybrid search (keyword + vector, rank fusion), 30 queries | 0.055–0.077 s, overlap with the exact result 1.0 |
-| start + first query / start + first `embed()` | 0.002 s / 0.014–0.021 s |
+| start + first query / start + first `embed()` | 0.002 s / 0.013–0.014 s |
 | load 1,000,000 rows; 10,000 single-row inserts | 0.65 s; 1.2 s (one `fdatasync` each) |
 | 50,000 lookups by primary key / by indexed column / prepared | 0.25 / 0.53 / 0.25 s (bound by the client) |
 | 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.05; 0.035; 0.10 s |

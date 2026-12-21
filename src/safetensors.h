@@ -36,9 +36,10 @@ typedef struct SafeTensors {
 bool st_open(SafeTensors *st, const char *path, char *err, size_t errlen);
 void st_close(SafeTensors *st);
 const StTensor *st_find(const SafeTensors *st, const char *name);
-/* Maps the pages of a tensor now (one call instead of a page fault per
- * page later); a no-op where the kernel cannot. */
-void st_prefault(const SafeTensors *st, const StTensor *t);
+/* Maps the pages of data[0 … nbytes) now (one call instead of a page fault
+ * per 16 pages later); nothing happens if it is not in the mapping, or where
+ * the kernel cannot. */
+void st_prefault(const SafeTensors *st, const void *data, size_t nbytes);
 /* Converts a F32/F16/BF16 tensor to count floats; false for other types. */
 bool st_to_f32(const StTensor *t, float *out);
 float f16_to_f32(uint16_t h);

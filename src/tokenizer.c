@@ -29,6 +29,7 @@ struct Tokenizer {
     char prefix[16];
     size_t prefix_len;
     size_t max_chars;
+    size_t longest;        /* bytes of the longest token */
     bool clean_text, chinese, strip_accents, lowercase;
     int32_t before[4], after[4];  /* post-processor special tokens */
     int nbefore, nafter;
@@ -89,10 +90,13 @@ static uint64_t fnv(uint64_t h, const char *s, size_t n) {
 }
 #define FNV0 0xCBF29CE484222325ull
 
-/* Id of prefix (if with_prefix) + s[0..n), or -1. */
-static int32_t lookup(const Tokenizer *t, bool with_prefix, const char *s, size_t n) {
-    size_t pl = with_prefix ? t->prefix_len : 0;
-    uint64_t h = fnv(fnv(FNV0, t->prefix, pl), s, n);
+static bool token_is(const Tokenizer *t, int32_t id, const char *s, size_t n) {
+    return t->len[id] == n && memcmp(t->pool + t->off[id], s, n) == 0;
+}
+
+/* Id of the token of these pl + n bytes, whose hash is h: the prefix (pl = 0
+ * or its length), then s[0..n); or -1. */
+static int32_t lookup(const Tokenizer *t, uint64_t h, size_t pl, const char *s, size_t n) {
     for (size_t i = (size_t)h & t->mask;; i = (i + 1) & t->mask) {
         int32_t id = t->slots[i];
         if (id < 0) return -1;
@@ -101,7 +105,10 @@ static int32_t lookup(const Tokenizer *t, bool with_prefix, const char *s, size_
     }
 }
 
-int32_t tokenizer_id(const Tokenizer *t, const char *tok) { return lookup(t, false, tok, strlen(tok)); }
+int32_t tokenizer_id(const Tokenizer *t, const char *tok) {
+    const size_t n = strlen(tok);
+    return lookup(t, fnv(FNV0, tok, n), 0, tok, n);
+}
 int32_t tokenizer_unk(const Tokenizer *t) { return t->unk; }
 size_t tokenizer_vocab_size(const Tokenizer *t) { return t->nids; }
 
@@ -137,42 +144,41 @@ void tokenizer_free(Tokenizer *t) {
     free(t);
 }
 
-static bool load_vocab(Tokenizer *t, const JNode *vocab, char *err, size_t errlen) {
-    if (!vocab || vocab->type != J_OBJ || vocab->len == 0) {
-        snprintf(err, errlen, "tokenizer.json: model.vocab is missing");
+static bool load_vocab(Tokenizer *t, const JIds *vocab, char *err, size_t errlen) {
+    if (!vocab->n) {
+        snprintf(err, errlen, "tokenizer.json: model.vocab is missing, or has ids that are not whole numbers");
         return false;
     }
     size_t bytes = 0, maxid = 0;
-    for (size_t i = 0; i < vocab->len; i++) {
-        const JNode *v = vocab->items[i];
-        if (v->type != J_NUM || v->num < 0 || v->num > 1e8 || v->num != (double)(size_t)v->num) {
-            snprintf(err, errlen, "tokenizer.json: bad id for token %s", vocab->keys[i]);
-            return false;
-        }
-        if ((size_t)v->num > maxid) maxid = (size_t)v->num;
-        bytes += vocab->key_lens[i];
+    for (const JId *v = vocab->v; v < vocab->v + vocab->n; v++) {
+        if (v->id > maxid) maxid = v->id;
+        if (v->len > t->longest) t->longest = v->len;
+        bytes += v->len;
+    }
+    if (maxid > 100000000 || bytes > UINT32_MAX) {
+        snprintf(err, errlen, "tokenizer.json: model.vocab is too large");
+        return false;
     }
     t->nids = maxid + 1;
     t->pool = xmalloc(bytes + 1);
     t->off = xcalloc(t->nids, sizeof *t->off);
     t->len = xmalloc(t->nids * sizeof *t->len);
-    for (size_t i = 0; i < t->nids; i++) t->len[i] = UINT32_MAX;
+    memset(t->len, 0xFF, t->nids * sizeof *t->len);
     size_t cap = 16;
-    while (cap < vocab->len * 2) cap *= 2;
+    while (cap < vocab->n * 2) cap *= 2;
     t->slots = xmalloc(cap * sizeof *t->slots);
     memset(t->slots, 0xFF, cap * sizeof *t->slots);
     t->mask = cap - 1;
     size_t at = 0;
-    for (size_t i = 0; i < vocab->len; i++) {
-        size_t id = (size_t)vocab->items[i]->num, n = vocab->key_lens[i];
-        if (t->len[id] != UINT32_MAX || lookup(t, false, vocab->keys[i], n) >= 0) continue; /* duplicate */
-        memcpy(t->pool + at, vocab->keys[i], n);
-        t->off[id] = (uint32_t)at;
-        t->len[id] = (uint32_t)n;
-        at += n;
-        size_t s = (size_t)fnv(FNV0, vocab->keys[i], n) & t->mask;
-        while (t->slots[s] >= 0) s = (s + 1) & t->mask;
-        t->slots[s] = (int32_t)id;
+    for (const JId *v = vocab->v; v < vocab->v + vocab->n; v++) {
+        size_t s = (size_t)fnv(FNV0, v->key, v->len) & t->mask;
+        while (t->slots[s] >= 0 && !token_is(t, t->slots[s], v->key, v->len)) s = (s + 1) & t->mask;
+        if (t->slots[s] >= 0 || t->len[v->id] != UINT32_MAX) continue; /* duplicate */
+        memcpy(t->pool + at, v->key, v->len);
+        t->off[v->id] = (uint32_t)at;
+        t->len[v->id] = v->len;
+        at += v->len;
+        t->slots[s] = (int32_t)v->id;
     }
     return true;
 }
@@ -212,7 +218,7 @@ static int added_at(const Tokenizer *t, const char *text, size_t n, size_t i) {
     return best;
 }
 
-static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen) {
+static bool configure(Tokenizer *t, const JNode *root, const JIds *vocab, char *err, size_t errlen) {
     const JNode *model = json_get(root, "model");
     const char *type = json_str(model, "type", "?");
     if (strcmp(type, "WordPiece") != 0) {
@@ -237,7 +243,7 @@ static bool configure(Tokenizer *t, const JNode *root, char *err, size_t errlen)
         snprintf(err, errlen, "pre-tokenizer %s is not supported yet (supported: BertPreTokenizer)", pt);
         return false;
     }
-    if (!load_vocab(t, json_get(model, "vocab"), err, errlen)) return false;
+    if (!load_vocab(t, vocab, err, errlen)) return false;
     const char *prefix = json_str(model, "continuing_subword_prefix", "##");
     t->prefix_len = strlen(prefix) < sizeof t->prefix ? strlen(prefix) : 0;
     memcpy(t->prefix, prefix, t->prefix_len);
@@ -259,13 +265,14 @@ Tokenizer *tokenizer_load(const char *dir, char *err, size_t errlen) {
     }
     Arena a;
     arena_init(&a, 256 * 1024);
-    JNode *root = json_parse(&a, text, n, NULL);
-    free(text);
+    JIds vocab;
+    JNode *root = json_parse_ids(&a, text, n, "vocab", &vocab);
     Tokenizer *t = xcalloc(1, sizeof *t);
     bool ok = root != NULL;
     if (!ok) snprintf(err, errlen, "tokenizer.json in %s is not valid JSON", dir);
-    ok = ok && configure(t, root, err, errlen);
+    ok = ok && configure(t, root, &vocab, err, errlen);
     arena_free(&a);
+    free(text);
     if (!ok) {
         tokenizer_free(t);
         return NULL;
@@ -308,10 +315,19 @@ static void flush_word(Enc *e) {
         int32_t sub[512];
         size_t nsub = 0, start = 0;
         while (start < e->wlen) {
+            /* the hashes of all beginnings of what is left, in one pass */
+            const size_t pl = start ? t->prefix_len : 0;
             size_t end = e->wlen;
+            if (end - start + pl > t->longest) {
+                end = start + (t->longest > pl ? t->longest - pl : 0);
+                while (end > start && ((unsigned char)e->word[end] & 0xC0) == 0x80) end--;
+            }
+            uint64_t h[sizeof e->word + 1];
+            h[start] = fnv(FNV0, t->prefix, pl);
+            for (size_t i = start; i < end; i++) h[i + 1] = fnv(h[i], e->word + i, 1);
             int32_t id = -1;
             while (end > start) {
-                id = lookup(t, start > 0, e->word + start, end - start);
+                id = lookup(t, h[end], pl, e->word + start, end - start);
                 if (id >= 0) break;
                 do end--; while (end > start && ((unsigned char)e->word[end] & 0xC0) == 0x80);
             }

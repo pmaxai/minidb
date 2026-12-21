@@ -15,6 +15,7 @@
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
 | embed | bert_amx8 (amx8.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
+| embed | first embed() of a process (2026-12-21 22:00 UTC): weights' pages mapped a layer at a time (MADV_POPULATE_READ), the pass for each row's largest weight 4 sums wide with prefetching, the vocabulary read without a JSON node per word, word pieces hashed in one pass | default | open_embed (bench, middle of 5 starts) medians 18 → 14 ms; a process with one embed() best 11.3 → 8.5 ms; tokenizer.json 5 → 1.9 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
 | embed | weights: F32 tensors used in place from the mmap'd model.safetensors; a batch (2+ texts of one INSERT) copies them out first (MINIDB_EMBED_COPY=1: always copy); first use (2026-12-20): tokenizer loaded on its own thread while the weights load, AMX tiles packed by 16×16 register transposes (no scatters, no clearing), static model rows in place from the mapping (MADV_POPULATE_READ) | default | quick open_embed 0.085/0.070 → 0.029/0.033 s; embed_docs_minilm with weights left mapped was slower in the bench (5.5/6.0 → 7.1/6.8 s), with the copy before batches 5.5/5.8 vs 6.2/5.4 s (noise); first-use 2026-12-20: fresh-process embed() minilm 17.2 -> 15.5 ms, potion 22.6 -> 8.7 ms | main |
@@ -1658,3 +1659,27 @@ Strengths and weaknesses: the cost of the pass is the table (200,000 rows
 in 10 µs), not the matches; below 1,000 postings the old way is used, and
 also for words that are in a row 255 times or more, column filters, NEAR.
 Decision and reason: default; a machine without the kernels loses nothing.
+
+## embed: the first embed() of a process (2026-12-21 22:00 UTC)
+A process that answers one question with embed() spent 11 ms in loading
+minilm (timeline with clock_gettime in a copy of the code): six layers of
+weights (42 MB of f32, mapped from the file) turned into 8-bit tiles on
+two threads, 2.5–3.5 ms per layer, and tokenizer.json (30,522 words)
+parsed into a tree on a third thread, 5 ms.
+- Page faults: a layer read through faults 2.75 ms, after
+  MADV_POPULATE_READ of its 6 matrices 0.2 + 1.7 ms (microbenchmark).
+- The pass for each row's largest weight: one sum and one maximum in a
+  chain, 22 cycles per line from the page cache; 4 of each side by side and
+  a prefetch 4 KB ahead: 8–10 cycles (1.3 → 1.1 ms per layer).
+- Vocabulary: json_parse_ids reads the "vocab" object into an array of
+  (key, length, id) with keys pointing into the text, no node, no copy:
+  1.9 ms in all, of which hashing is most.
+- Word pieces: the hashes of all beginnings of a word in one pass (FNV goes
+  byte by byte), pieces longer than the longest token not tried:
+  embed_docs_potion unchanged (0.041 vs 0.043 s).
+Results (2 cores Xeon 2.10 GHz, alternating): bench open_embed medians 18
+→ 14 ms (best 15 → 13); /tmp timeline: model ready at 7.5–9 ms instead of
+10.5–16. What is left: zeroing the 10.6 MB of tiles (2 MB pages, ~1 ms of
+CPU), reading 42 MB once, 1 ms for the first forward pass, 1.3 ms to start
+and leave the process.
+Decision: default (no other way kept: same results, bit for bit).

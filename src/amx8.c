@@ -194,15 +194,22 @@ bool amx8_ready(void) {
 
 A8_FN static inline __mmask16 first16(int n) { return n >= 16 ? (__mmask16)0xffff : n > 0 ? (__mmask16)((1u << n) - 1u) : 0; }
 
+/* The largest size among n floats, *squares the sum of their squares. A
+ * model is read here for the first time: line by line well ahead. */
 A8_FN static float largest(const float *x, int n, float *squares) {
-    __m512 m = _mm512_setzero_ps(), s = m;
-    for (int i = 0; i < n; i += 16) {
-        const __m512 v = _mm512_maskz_loadu_ps(first16(n - i), x + i);
-        m = _mm512_max_ps(m, _mm512_abs_ps(v));
-        s = _mm512_fmadd_ps(v, v, s);
+    enum { AHEAD = 1024 }; /* floats */
+    __m512 m[4], s[4];
+    for (int j = 0; j < 4; j++) m[j] = s[j] = _mm512_setzero_ps();
+    for (int i = 0; i < n; i += 64) {
+        for (int j = 0; j < 4; j++) {
+            __builtin_prefetch((const char *)(x + i + 16 * j) + AHEAD * sizeof(float));
+            const __m512 v = _mm512_maskz_loadu_ps(first16(n - i - 16 * j), x + i + 16 * j);
+            m[j] = _mm512_max_ps(m[j], _mm512_abs_ps(v));
+            s[j] = _mm512_fmadd_ps(v, v, s[j]);
+        }
     }
-    *squares = _mm512_reduce_add_ps(s);
-    return _mm512_reduce_max_ps(m);
+    *squares = _mm512_reduce_add_ps(_mm512_add_ps(_mm512_add_ps(s[0], s[1]), _mm512_add_ps(s[2], s[3])));
+    return _mm512_reduce_max_ps(_mm512_max_ps(_mm512_max_ps(m[0], m[1]), _mm512_max_ps(m[2], m[3])));
 }
 
 /* 64 floats at x (n of them there) times inv, rounded, as bytes (−128 …

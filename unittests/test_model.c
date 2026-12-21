@@ -17,6 +17,49 @@ static int failures = 0;
         } \
     } while (0)
 
+/* An object of numbers with and without nodes says the same. */
+static void test_json_ids(void) {
+    static const struct { const char *text; int n; } t[] = {
+        {"{\"m\": {\"vocab\": {\"a\": 1, \"b\\u00e9\\\"\" : 20,\"\":3 , \"longer than eight\" :999999999}, \"x\": 1}}", 4},
+        {"{\"vocab\":{\"a\":0}}", 1},
+        {"{\"vocab\": {}}", 0},                      /* the rest: a tree as ever, or refused as ever */
+        {"{\"vocab\": {\"a\": 1.5, \"b\": 2}}", 0},
+        {"{\"vocab\": {\"a\": 1, \"b\": -2}}", 0},
+        {"{\"vocab\": {\"a\": 1, \"b\": 1234567890}}", 0},
+        {"{\"vocab\": {\"a\": 1, \"b\": {\"vocab\": {\"c\": 3}}}}", 1},
+        {"{\"vocab\": [1, 2]}", 0},
+        {"{\"vocab\": {\"a\": 1,}}", -1},
+        {"{\"vocab\": {\"a\": 1", -1},
+        {"{\"vocab\": {\"a\": ", -1},
+        {"{\"vocab\": {\"a", -1},
+        {"{\"vocab\": {\"a\\", -1},
+        {"{\"vocab\": {\"a\" 1}}", -1},
+        {"{\"vocab\": {\"a\": 1} x}", -1},
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++) {
+        Arena a;
+        arena_init(&a, 1024);
+        const size_t len = strlen(t[i].text);
+        char *text = malloc(len); /* (the end of the text is the end of the memory) */
+        memcpy(text, t[i].text, len);
+        JIds ids;
+        const JNode *r = json_parse_ids(&a, text, len, "vocab", &ids), *whole = json_parse(&a, text, len, NULL);
+        CHECK((r != NULL) == (t[i].n >= 0) && (r != NULL) == (whole != NULL));
+        if (r) {
+            CHECK((int)ids.n == t[i].n);
+            const JNode *v = json_get(json_get(whole, "m") ? json_get(whole, "m") : whole, "vocab");
+            const JNode *inner = json_get(json_get(v, "b"), "vocab");
+            v = inner ? inner : v;
+            for (size_t k = 0; k < ids.n; k++) {
+                CHECK(v && v->len == ids.n && v->key_lens[k] == ids.v[k].len && memcmp(v->keys[k], ids.v[k].key, ids.v[k].len) == 0 &&
+                      v->items[k]->num == ids.v[k].id);
+            }
+        }
+        free(text);
+        arena_free(&a);
+    }
+}
+
 static void test_json(void) {
     Arena a;
     arena_init(&a, 4096);
@@ -114,6 +157,7 @@ static void test_safetensors(void) {
 
 int main(void) {
     test_json();
+    test_json_ids();
     test_halves();
     test_safetensors();
     return failures ? 1 : 0;

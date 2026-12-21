@@ -13,6 +13,8 @@ typedef struct JP {
     size_t n, i;
     int depth;
     bool failed;
+    const char *name; /* json_parse_ids */
+    JIds *ids;
 } JP;
 
 static void skip_ws(JP *p) {
@@ -127,6 +129,59 @@ static JNode *new_node(JP *p, JType t) {
     return nd;
 }
 
+/* From s[i] on, the first quote or backslash (n: none). */
+static size_t next_quote(const char *s, size_t i, size_t n) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    const uint64_t ones = 0x0101010101010101ull, high = ones << 7;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t x;
+        memcpy(&x, s + i, 8);
+        const uint64_t q = x ^ (ones * '"'), b = x ^ (ones * '\\');
+        const uint64_t hit = (((q - ones) & ~q) | ((b - ones) & ~b)) & high; /* (exact up to the first) */
+        if (hit) return i + (size_t)__builtin_ctzll(hit) / 8;
+    }
+#endif
+    while (i < n && s[i] != '"' && s[i] != '\\') i++;
+    return i;
+}
+
+/* The member at p->i, `"key": digits`; false: something else. */
+static bool parse_id(JP *p, JId *x) {
+    skip_ws(p);
+    if (p->i >= p->n || p->s[p->i] != '"') return false;
+    const size_t from = p->i + 1, to = next_quote(p->s, from, p->n);
+    x->key = p->s + from;
+    size_t len = to - from;
+    if (to < p->n && p->s[to] == '"') p->i = to + 1;
+    else if (!(x->key = parse_string(p, &len))) return false;
+    x->len = (uint32_t)len;
+    skip_ws(p);
+    if (p->i >= p->n || p->s[p->i++] != ':') return false;
+    skip_ws(p);
+    const size_t first = p->i;
+    uint32_t id = 0;
+    while (p->i < p->n && p->i - first < 9 && p->s[p->i] >= '0' && p->s[p->i] <= '9') id = id * 10 + (uint32_t)(p->s[p->i++] - '0');
+    x->id = id;
+    return p->i > first;
+}
+
+/* At the opening brace of an object that may be p->ids; false: it is not,
+ * and nothing has happened. */
+static bool parse_ids(JP *p) {
+    const size_t start = p->i++;
+    JId *v = arena_alloc_raw(p->a, sizeof *v * ((p->n - start) / 5 + 1)); /* (`"":1,`; only the used part is ever touched) */
+    for (size_t n = 0; parse_id(p, &v[n]);) {
+        n++;
+        skip_ws(p);
+        if (p->i >= p->n || (p->s[p->i] != ',' && p->s[p->i] != '}')) break;
+        if (p->s[p->i++] == ',') continue;
+        *p->ids = (JIds){v, n};
+        return true;
+    }
+    p->i = start;
+    return false;
+}
+
 static JNode *parse_container(JP *p, bool obj) {
     if (++p->depth > 200) return fail(p);
     p->i++;
@@ -140,6 +195,7 @@ static JNode *parse_container(JP *p, bool obj) {
     } else {
         for (;;) {
             skip_ws(p);
+            JNode *v = NULL;
             if (obj) {
                 size_t kl;
                 char *k = p->i < p->n && p->s[p->i] == '"' ? parse_string(p, &kl) : NULL;
@@ -148,8 +204,12 @@ static JNode *parse_container(JP *p, bool obj) {
                 p->i++;
                 vec_push(&keys, k);
                 vec_push(&klens, kl);
+                if (p->ids && !p->ids->n && strcmp(k, p->name) == 0) {
+                    skip_ws(p);
+                    if (p->i < p->n && p->s[p->i] == '{' && parse_ids(p)) v = new_node(p, J_NULL);
+                }
             }
-            JNode *v = parse_value(p);
+            if (!v) v = parse_value(p);
             if (!v) goto bad;
             vec_push(&items, v);
             skip_ws(p);
@@ -238,8 +298,7 @@ static JNode *parse_value(JP *p) {
     return fail(p);
 }
 
-JNode *json_parse(Arena *a, const char *s, size_t n, size_t *err_off) {
-    JP p = {a, s, n, 0, 0, false};
+static JNode *parse_all(JP p, size_t *err_off) {
     JNode *root = parse_value(&p);
     if (root) {
         skip_ws(&p);
@@ -247,6 +306,15 @@ JNode *json_parse(Arena *a, const char *s, size_t n, size_t *err_off) {
     }
     if (!root && err_off) *err_off = p.i;
     return root;
+}
+
+JNode *json_parse(Arena *a, const char *s, size_t n, size_t *err_off) {
+    return parse_all((JP){.a = a, .s = s, .n = n}, err_off);
+}
+
+JNode *json_parse_ids(Arena *a, const char *s, size_t n, const char *name, JIds *ids) {
+    *ids = (JIds){0};
+    return parse_all((JP){.a = a, .s = s, .n = n, .name = name, .ids = ids}, NULL);
 }
 
 const JNode *json_get(const JNode *obj, const char *key) {

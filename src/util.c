@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 _Noreturn void die(const char *msg) {
@@ -88,8 +89,13 @@ int name_distance(const char *a, const char *b, int max) {
 char *read_whole_file(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
+    struct stat st;
     char *buf = NULL;
     size_t cap = 0, n = 0;
+    if (fstat(fileno(f), &st) == 0 && st.st_size > 0 && st.st_size < PTRDIFF_MAX / 2) {
+        cap = (size_t)st.st_size + 4096 + 1; /* (at the end there is room, so that nothing moves) */
+        buf = xmalloc(cap);
+    }
     for (;;) {
         if (cap - n < 4096) {
             cap = cap ? cap * 2 : 8192;

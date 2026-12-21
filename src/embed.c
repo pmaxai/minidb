@@ -208,7 +208,7 @@ static bool load_static(LoadedModel *m, DbError *err, uint32_t off) {
          * the first embed() 15 ms; mapping its pages up front ~1 ms) */
         if (t->dtype == ST_F32 && (uintptr_t)t->data % _Alignof(float) == 0) {
             m->emb = (const float *)(const void *)t->data;
-            st_prefault(&m->st, t); /* else the first texts pay page faults */
+            st_prefault(&m->st, t->data, t->nbytes); /* else the first texts pay page faults */
         } else
 #endif
         {

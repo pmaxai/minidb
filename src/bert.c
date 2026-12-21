@@ -166,6 +166,8 @@ static void pack_run(void *arg) {
         int l = atomic_fetch_add(&j->next, 1);
         if (l >= j->m->layers) break;
         BertLayer *L = &j->m->L[l];
+        const float *all[] = {L->qw, L->kw, L->vw, L->ow, L->iw, L->o2w};
+        for (int i = 0; i < 6; i++) st_prefault(&j->m->st, all[i], sizeof(float) * (size_t)(i < 4 ? H : I) * (size_t)H);
         if (j->bytes) {
             bert8_pack(j->m, l);
             continue;
@@ -231,12 +233,12 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnw = tensor(m, &st, "embeddings.LayerNorm.weight", H, err, errlen, &m->elnw)) &&
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
+    if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
     const bool bytes = strcmp(default_method("embed"), "bert_amx8") == 0;
     if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
         if (!bytes || !amx8_ready() || !pack8(m)) pack(m, false);
     }
-    if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
-    else st_close(&st);
+    if (!m->mapped) st_close(&st);
     if (!ok) {
         bert_free(m);
         return NULL;
