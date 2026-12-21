@@ -1,109 +1,101 @@
 #include "pager.h"
 
+#include "filelock.h"
 #include "util.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <libgen.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <unistd.h>
 
 static const char MAGIC[8] = {'m', 'i', 'n', 'i', 'd', 'b', 0, 1};
-#define FORMAT_VERSION 1
-#define META_CHECKSUM_OFF (PAGE_SIZE - 8)
-/* Meta page: the pages the commit wrote, with their checksums (u32 count
- * at META_LIST_OFF, then u32 page + u64 sum each). A commit that fits
- * the list needs one sync: data and meta reach the disk in any order,
- * and at open a meta whose pages do not match is a commit that never
- * finished (docs/STORAGE.md). Count 0: nothing to check. */
-#define META_LIST_OFF 32
-#define META_LIST_MAX ((META_CHECKSUM_OFF - META_LIST_OFF - 4) / 12)
+#define FORMAT_VERSION 2
+/* Meta page (little-endian):
+ *   0 magic, 8 u32 version, 12 u32 page size, 16 u64 generation,
+ *   24 u32 page count, 28 u32 root chain (0 = the root record is inline),
+ *   32 u32 root length, 36 u32 free chunk chain, 40 u16 free groups,
+ *   42 u16 pages written, then the inline root record, the free groups
+ *   (u64 generation that freed them, u32 n, n × u32 page) and the pages
+ *   this commit wrote (u32 page, u32 checksum); the last 8 bytes are the
+ *   checksum of the rest.
+ * A commit that lists its pages needs one sync: data and meta reach the
+ * disk in any order, and at open a meta whose pages do not match is a
+ * commit that never finished. No list (0 pages): nothing to check. */
+#define META_BODY 44
+#define META_SUM (PAGE_SIZE - 8)
+#define ROOT_INLINE_MAX 1200
+#define FREE_BYTES_MAX 1800
+/* Free pages past the inline ones: chunk pages (PG_FREE: count, aux = the
+ * next chunk, then u64 generation, count × u32), newest on top. Small
+ * enough that what is left of a chunk taken up fits inline again. */
+#define CHUNK_MAX 250
 
-typedef struct {
+#define SEG_BITS 30 /* the file is mapped in pieces of 1 GB */
+#define SEG_PAGES ((uint32_t)1 << (SEG_BITS - 12))
+#define SEGS (1u << (32 - (SEG_BITS - 12)))
+
+enum { PEND_MAX = 1024, PEND_SLOTS = 4096 };
+
+typedef struct FreeEnt {
     PageNo no;
-    uint64_t sum;
-} Written;
+    uint64_t gen; /* the commit that freed it */
+} FreeEnt;
+
+typedef struct Pin {
+    uint64_t gen;
+    int n;
+} Pin;
 
 struct Pager {
     int fd;
-    int slot;              /* meta page (0 or 1) of the current image */
-    uint64_t gen;
-    PageNo root;
-    uint32_t page_count;   /* current image */
-    uint32_t next_count;   /* running commit (appended pages included) */
-    VEC(PageNo) free_now;  /* reusable in the running commit */
-    VEC(PageNo) freed;     /* freed by the running commit */
-    VEC(PageNo) allocated; /* allocated by the running commit */
-    /* pages the running commit wrote and still uses, with checksums;
-     * written_over: more than META_LIST_MAX (the commit syncs twice) */
-    VEC(Written) written;
-    bool written_over;
-    uint8_t *used;         /* while loading: page marks */
-    bool keep;             /* pager_keep_pages: committed pages are not freed */
-    /* page ownership (pager_set_owner): who allocated each page in this
-     * session and when; pages of the opened image have owner 0 */
-    uint32_t *owner;
-    uint64_t *birth;
-    size_t ocap;
-    uint64_t seq;
-    uint32_t cur_owner;
-    uint64_t since;
-    /* write-through page cache, direct-mapped by page number. Pages are
-     * written only when allocated (copy-on-write), and every write goes
-     * through here, so a cached page is always the file's content. */
-    PageNo *cache_no;      /* page in each slot, 0 = empty */
-    uint8_t *cache;        /* CACHE_SLOTS pages */
-    /* read-ahead while loading (every page is read once, mostly in file
-     * order): pages [ra_first, ra_first + ra_n) of the file */
-    uint8_t *ra;
-    PageNo ra_first;
-    uint32_t ra_n;
-    /* writes of the running commit, kept until the commit (or until
-     * PEND_MAX are waiting) and then written in page order, each run of
-     * consecutive pages with one pwritev: a 1000-vector INSERT wrote ~400
-     * pages one pwrite at a time */
-    uint8_t *pend;         /* PEND_MAX pages */
-    PageNo *pend_no;       /* page in each slot */
+    uint8_t *seg[SEGS]; /* mapped pieces (NULL = not yet) */
+    pthread_mutex_t mu; /* seg, pins */
+    VEC(Pin) pins;      /* generations this process reads */
+    uint64_t synced;    /* newest generation known to be on disk: made by this process */
+    uint32_t limit;     /* pages of the newest generation seen: the file is at least this long */
+    /* the running commit */
+    bool running;
+    uint64_t next_gen;
+    uint32_t base_count, next_count;
+    uint64_t safe;          /* pages freed by commits up to this one are reusable */
+    VEC(FreeEnt) waiting;   /* free, but a reader may still need them */
+    VEC(PageNo) ready;      /* reusable now, in descending order at the start */
+    PageNo chunks;          /* free chunk chain */
+    bool chunk_blocked;     /* its first chunk is still needed by a reader */
+    VEC(PageNo) freed;      /* freed by the running commit */
+    /* its written pages, kept until the commit (or until PEND_MAX are
+     * waiting) and then written in page order, each run of consecutive
+     * pages with one pwritev */
+    uint8_t *pend;
+    PageNo *pend_no;        /* page in each buffer; 0 = freed again */
     size_t npend;
-    uint32_t *pend_at;     /* per page number: slot + 1, 0 = not waiting */
-    size_t pend_cap;
+    uint32_t *pend_slot;    /* open addressing: buffer + 1 by page */
+    bool flushed;           /* pages went to the file before the commit: not listed */
+    uint8_t meta[PAGE_SIZE];
 };
 
-enum { PEND_MAX = 1024 };
-
-enum { RA_PAGES = 64 };
-
-enum { CACHE_SLOTS = 512 };
-
-static void cache_put(Pager *p, PageNo n, const uint8_t *buf) {
-    if (!p->cache) {
-        p->cache_no = xcalloc(CACHE_SLOTS, sizeof *p->cache_no);
-        p->cache = xmalloc((size_t)CACHE_SLOTS * PAGE_SIZE);
-    }
-    size_t s = n % CACHE_SLOTS;
-    p->cache_no[s] = n;
-    memcpy(p->cache + s * PAGE_SIZE, buf, PAGE_SIZE);
+void pg_init(uint8_t *p, int type, uint32_t count, uint32_t aux, uint64_t gen) {
+    memset(p, 0, PAGE_SIZE);
+    p[0] = (uint8_t)type;
+    pg_put_u16(p + 2, (uint16_t)count);
+    pg_put_u32(p + 4, aux);
+    pg_put_u64(p + 8, gen);
 }
 
-static uint64_t fnv1a(const uint8_t *p, size_t n) {
-    uint64_t h = 1469598103934665603ULL;
-    for (size_t i = 0; i < n; i++) {
-        h ^= p[i];
-        h *= 1099511628211ULL;
-    }
-    return h;
-}
-
-/* Checksum of a page for the meta list: four multiply-rotate lanes over
- * 8-byte words (a torn or missing page write changes it). */
-static uint64_t page_sum(const uint8_t *b) {
+/* Four multiply-rotate lanes over 8-byte words (a torn or missing page
+ * write changes it); n is a multiple of 8. */
+static uint64_t block_sum(const uint8_t *b, size_t n) {
     const uint64_t K = 0x9E3779B97F4A7C15ULL;
     uint64_t h[4] = {1, 2, 3, 4};
-    for (size_t i = 0; i < PAGE_SIZE; i += 32) {
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
         for (int j = 0; j < 4; j++) {
             uint64_t w;
             memcpy(&w, b + i + 8 * (size_t)j, 8);
@@ -111,27 +103,18 @@ static uint64_t page_sum(const uint8_t *b) {
             h[j] ^= h[j] >> 31;
         }
     }
-    uint64_t r = 0;
+    uint64_t r = n;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, b + i, 8);
+        r = (r ^ w) * K;
+        r ^= r >> 31;
+    }
     for (int j = 0; j < 4; j++) r = (r ^ h[j]) * K + (uint64_t)j;
     return r ^ (r >> 29);
 }
 
-static void put_u32(uint8_t *p, uint32_t v) {
-    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
-}
-static void put_u64(uint8_t *p, uint64_t v) {
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i));
-}
-static uint32_t get_u32(const uint8_t *p) {
-    uint32_t v = 0;
-    for (int i = 0; i < 4; i++) v |= (uint32_t)p[i] << (8 * i);
-    return v;
-}
-static uint64_t get_u64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
-    return v;
-}
+static uint32_t page_sum(const uint8_t *b) { return (uint32_t)block_sum(b, PAGE_SIZE); }
 
 static bool full_pread(int fd, uint8_t *buf, size_t n, off_t off) {
     while (n) {
@@ -153,55 +136,195 @@ static bool full_pwrite(int fd, const uint8_t *buf, size_t n, off_t off) {
     return true;
 }
 
-/* list: the pages to check at open (NULL or n 0: none). */
-static bool write_meta(Pager *p, int slot, uint64_t gen, uint32_t count, PageNo root,
-                       const Written *list, size_t n) {
-    uint8_t m[PAGE_SIZE] = {0};
-    memcpy(m, MAGIC, 8);
-    put_u32(m + 8, FORMAT_VERSION);
-    put_u32(m + 12, PAGE_SIZE);
-    put_u64(m + 16, gen);
-    put_u32(m + 24, count);
-    put_u32(m + 28, root);
-    put_u32(m + META_LIST_OFF, (uint32_t)n);
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *e = m + META_LIST_OFF + 4 + 12 * i;
-        put_u32(e, list[i].no);
-        put_u64(e + 4, list[i].sum);
+static off_t page_off(PageNo n) { return (off_t)n * PAGE_SIZE; }
+
+/* ---- the mapping ---- */
+
+static uint8_t *segment(Pager *p, uint32_t s) {
+    uint8_t *m = __atomic_load_n(&p->seg[s], __ATOMIC_ACQUIRE);
+    if (m) return m;
+    pthread_mutex_lock(&p->mu);
+    m = p->seg[s];
+    if (!m) {
+        /* (past the end of the file too: it grows into the mapping) */
+        void *a = mmap(NULL, (size_t)1 << SEG_BITS, PROT_READ, MAP_SHARED, p->fd, (off_t)s << SEG_BITS);
+        if (a != MAP_FAILED) {
+            m = a;
+            __atomic_store_n(&p->seg[s], m, __ATOMIC_RELEASE);
+        }
     }
-    put_u64(m + META_CHECKSUM_OFF, fnv1a(m, META_CHECKSUM_OFF));
-    return full_pwrite(p->fd, m, PAGE_SIZE, (off_t)slot * PAGE_SIZE);
+    pthread_mutex_unlock(&p->mu);
+    return m;
 }
 
-typedef struct {
-    uint64_t gen;
-    uint32_t count;
-    PageNo root;
+static const uint8_t *mapped(Pager *p, PageNo n) {
+    uint8_t *m = segment(p, n / SEG_PAGES);
+    return m ? m + (size_t)(n % SEG_PAGES) * PAGE_SIZE : NULL;
+}
+
+/* (Numbers past the file's end come from damaged pages: reading there
+ * would fault.) */
+const uint8_t *pager_page(Pager *p, PageNo n) {
+    return n >= 2 && n < __atomic_load_n(&p->limit, __ATOMIC_RELAXED) ? mapped(p, n) : NULL;
+}
+
+static void raise_limit(Pager *p, uint32_t count) {
+    uint32_t old = __atomic_load_n(&p->limit, __ATOMIC_RELAXED);
+    while (count > old && !__atomic_compare_exchange_n(&p->limit, &old, count, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
+
+/* ---- meta pages ---- */
+
+static int slot_of(uint64_t gen) { return (int)(gen & 1); }
+
+/* Checks a meta page copied to m. */
+static bool meta_ok(const uint8_t *m) {
+    if (memcmp(m, MAGIC, 8) != 0 || pg_u32(m + 8) != FORMAT_VERSION || pg_u32(m + 12) != PAGE_SIZE) return false;
+    if (pg_u64(m + META_SUM) != block_sum(m, META_SUM)) return false;
+    size_t root = pg_u32(m + 28) ? 0 : pg_u32(m + 32), at = META_BODY + root;
+    if (pg_u32(m + 24) < 2 || at > META_SUM) return false;
+    for (int g = pg_u16(m + 40); g > 0; g--) {
+        if (at + 12 > META_SUM) return false;
+        at += 12 + 4 * (size_t)pg_u32(m + at + 8);
+        if (at > META_SUM) return false;
+    }
+    return at + 8 * (size_t)pg_u16(m + 42) <= META_SUM;
+}
+
+/* The newest valid meta page into m; false if there is none. */
+static bool newest_meta(Pager *p, uint8_t *m) {
+    const uint8_t *map = segment(p, 0);
+    if (!map) return false;
+    uint64_t g0 = pg_u64(map + 16), g1 = pg_u64(map + PAGE_SIZE + 16);
+    int s = g1 > g0;
+    for (int k = 0; k < 2; k++, s ^= 1) {
+        /* (a commit may be writing the page right now: the copy's checksum
+         * tells; the other page is then still the newest) */
+        memcpy(m, map + (size_t)s * PAGE_SIZE, PAGE_SIZE);
+        if (!meta_ok(m)) continue;
+        /* (the commit's pages were written before its meta page) */
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        return true;
+    }
+    return false;
+}
+
+bool pager_newer(const Pager *p, uint64_t gen) {
+    const uint64_t *a = (const uint64_t *)(const void *)(p->seg[0] + 16);
+    const uint64_t *b = (const uint64_t *)(const void *)(p->seg[0] + PAGE_SIZE + 16);
+    uint64_t g0 = __atomic_load_n(a, __ATOMIC_ACQUIRE), g1 = __atomic_load_n(b, __ATOMIC_ACQUIRE);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    g0 = __builtin_bswap64(g0), g1 = __builtin_bswap64(g1);
+#endif
+    return g0 > gen || g1 > gen;
+}
+
+static bool file_covers(Pager *p, uint32_t pages) {
+    struct stat st;
+    return fstat(p->fd, &st) == 0 && st.st_size >= page_off(pages);
+}
+
+/* v = the generation of meta page m (its pages must be pinned or safe). */
+static bool view_from(Pager *p, const uint8_t *m, PagerView *v) {
+    uint64_t gen = pg_u64(m + 16);
+    if (v->gen == gen) return true;
+    uint32_t len = pg_u32(m + 32), chain = pg_u32(m + 28), count = pg_u32(m + 24);
+    if (count > __atomic_load_n(&p->limit, __ATOMIC_RELAXED)) {
+        if (!file_covers(p, count)) return false; /* cut off: mapped pages would fault */
+        raise_limit(p, count);
+    }
+    uint8_t *root = len ? xmalloc(len) : NULL;
+    bool ok = true;
+    if (chain) ok = len <= (uint64_t)count * PAGE_SIZE && pager_read_chain(p, chain, root, len);
+    else if (len) memcpy(root, m + META_BODY, len);
+    if (!ok) {
+        free(root);
+        return false;
+    }
+    free(v->root);
+    *v = (PagerView){gen, count, root, len};
+    return true;
+}
+
+void pager_view_free(PagerView *v) {
+    free(v->root);
+    memset(v, 0, sizeof *v);
+}
+
+static bool pin(Pager *p, uint64_t gen) {
+    pthread_mutex_lock(&p->mu);
+    size_t i = 0;
+    while (i < p->pins.len && p->pins.items[i].gen != gen) i++;
+    bool ok = true;
+    if (i < p->pins.len) {
+        p->pins.items[i].n++;
+    } else if ((ok = fl_reader_add(p->fd, gen))) {
+        vec_push(&p->pins, ((Pin){gen, 1}));
+    }
+    pthread_mutex_unlock(&p->mu);
+    return ok;
+}
+
+void pager_unpin(Pager *p, uint64_t gen) {
+    pthread_mutex_lock(&p->mu);
+    for (size_t i = 0; i < p->pins.len; i++) {
+        if (p->pins.items[i].gen != gen) continue;
+        if (--p->pins.items[i].n == 0) {
+            fl_reader_remove(p->fd, gen);
+            p->pins.items[i] = p->pins.items[--p->pins.len];
+        }
+        break;
+    }
+    pthread_mutex_unlock(&p->mu);
+}
+
+bool pager_pin_newest(Pager *p, PagerView *v) {
     uint8_t m[PAGE_SIZE];
-} Meta;
-
-/* Reads meta page slot; false if it is missing or torn. */
-static bool read_meta(Pager *p, int slot, Meta *mt) {
-    uint8_t *m = mt->m;
-    if (!full_pread(p->fd, m, PAGE_SIZE, (off_t)slot * PAGE_SIZE)) return false;
-    if (memcmp(m, MAGIC, 8) != 0 || get_u32(m + 8) != FORMAT_VERSION || get_u32(m + 12) != PAGE_SIZE) return false;
-    if (get_u64(m + META_CHECKSUM_OFF) != fnv1a(m, META_CHECKSUM_OFF)) return false;
-    mt->gen = get_u64(m + 16);
-    mt->count = get_u32(m + 24);
-    mt->root = get_u32(m + 28);
-    return mt->count >= 2 && mt->root < mt->count && get_u32(m + META_LIST_OFF) <= META_LIST_MAX;
+    for (int tries = 0; tries < 1000; tries++) {
+        if (v->gen && !pager_newer(p, v->gen)) {
+            /* (as below: pinned first, then still the newest) */
+            if (!pin(p, v->gen)) return false;
+            if (!pager_newer(p, v->gen)) return true;
+            pager_unpin(p, v->gen);
+        }
+        if (!newest_meta(p, m)) continue;
+        uint64_t gen = pg_u64(m + 16);
+        if (!pin(p, gen)) return false;
+        /* a commit that finished between the read and the pin may let the
+         * one after it reuse this generation's pages: look again */
+        uint8_t m2[PAGE_SIZE];
+        if (newest_meta(p, m2) && pg_u64(m2 + 16) == gen) {
+            if (view_from(p, m, v)) return true;
+            pager_unpin(p, gen);
+            return false;
+        }
+        pager_unpin(p, gen);
+    }
+    return false;
 }
+
+bool pager_read_newest(Pager *p, PagerView *v) {
+    uint8_t m[PAGE_SIZE];
+    if (v->gen && !pager_newer(p, v->gen)) return true;
+    return newest_meta(p, m) && view_from(p, m, v);
+}
+
+bool pager_lock(Pager *p, int timeout_ms) { return fl_wait(p->fd, FL_WRITE, true, timeout_ms); }
+void pager_unlock(Pager *p) { fl_release(p->fd, FL_WRITE); }
+
+/* ---- open ---- */
 
 /* The pages a one-sync commit wrote are all on disk as written. */
-static bool meta_pages_ok(Pager *p, const Meta *mt) {
-    uint32_t n = get_u32(mt->m + META_LIST_OFF);
+static bool meta_pages_ok(Pager *p, const uint8_t *m) {
+    size_t at = META_BODY + (pg_u32(m + 28) ? 0 : pg_u32(m + 32));
+    for (int g = pg_u16(m + 40); g > 0; g--) at += 12 + 4 * (size_t)pg_u32(m + at + 8);
     uint8_t buf[PAGE_SIZE];
-    for (uint32_t i = 0; i < n; i++) {
-        const uint8_t *e = mt->m + META_LIST_OFF + 4 + 12 * (size_t)i;
-        PageNo no = get_u32(e);
-        if (no < 2 || no >= mt->count) return false;
-        if (!full_pread(p->fd, buf, PAGE_SIZE, (off_t)no * PAGE_SIZE)) return false;
-        if (page_sum(buf) != get_u64(e + 4)) return false;
+    for (int n = pg_u16(m + 42); n > 0; n--, at += 8) {
+        PageNo no = pg_u32(m + at);
+        if (no < 2 || no >= pg_u32(m + 24)) return false;
+        if (!full_pread(p->fd, buf, PAGE_SIZE, page_off(no))) return false;
+        if (page_sum(buf) != pg_u32(m + at + 4)) return false;
     }
     return true;
 }
@@ -217,219 +340,234 @@ static void sync_dir(const char *path) {
     free(copy);
 }
 
-Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
-    int fd = open(path, O_RDWR | O_CREAT, 0644);
-    if (fd < 0) {
-        snprintf(errbuf, errlen, "cannot open %s: %s", path, strerror(errno));
-        return NULL;
+static void meta_finish(uint8_t *m) { pg_put_u64(m + META_SUM, block_sum(m, META_SUM)); }
+
+static void meta_head(uint8_t *m, uint64_t gen, uint32_t count) {
+    memset(m, 0, PAGE_SIZE);
+    memcpy(m, MAGIC, 8);
+    pg_put_u32(m + 8, FORMAT_VERSION);
+    pg_put_u32(m + 12, PAGE_SIZE);
+    pg_put_u64(m + 16, gen);
+    pg_put_u32(m + 24, count);
+}
+
+/* A new file: both meta pages, generation 1 (empty) in its slot. */
+static bool create(Pager *p, const char *path) {
+    uint8_t m[2 * PAGE_SIZE] = {0};
+    meta_head(m + PAGE_SIZE, 1, 2);
+    meta_finish(m + PAGE_SIZE);
+    if (!full_pwrite(p->fd, m, sizeof m, 0) || file_sync(p->fd) != 0) return false;
+    sync_dir(path);
+    return true;
+}
+
+/* First opener (nobody else has the file open): the newest commit synced
+ * once; if its pages did not all reach the disk (power lost), it never
+ * finished (its line was not printed) and the older meta, synced before
+ * it began, is the image. A lone valid meta is used as it is: there is
+ * nothing older to fall back to. */
+static void recover(Pager *p) {
+    uint8_t m[2][PAGE_SIZE] = {{0}};
+    bool ok[2];
+    for (int s = 0; s < 2; s++) {
+        ok[s] = full_pread(p->fd, m[s], PAGE_SIZE, page_off((PageNo)s)) && meta_ok(m[s]);
     }
-    struct stat st;
-    if (fstat(fd, &st) != 0) {
-        snprintf(errbuf, errlen, "cannot read %s: %s", path, strerror(errno));
-        close(fd);
+    if (!ok[0] && !ok[1]) return;
+    int s;
+    if (ok[0] && ok[1]) {
+        s = pg_u64(m[1] + 16) > pg_u64(m[0] + 16);
+        if (meta_pages_ok(p, m[s])) return;
+    } else {
+        s = ok[0]; /* a torn meta page */
+        if (pg_u64(m[s] + 16) == 0) return;
+    }
+    /* forget it, so that pages written later cannot complete it */
+    uint8_t zero[PAGE_SIZE] = {0};
+    if (full_pwrite(p->fd, zero, PAGE_SIZE, page_off((PageNo)s))) file_sync(p->fd);
+}
+
+static bool open_error(char *errbuf, size_t errlen, const char *what, const char *path) {
+    snprintf(errbuf, errlen, "cannot %s %s: %s", what, path, strerror(errno));
+    return false;
+}
+
+static bool open_shared(Pager *p, const char *path, char *errbuf, size_t errlen) {
+    for (int tries = 0;; tries++) {
+        struct stat st;
+        bool alone = fl_try(p->fd, FL_OPEN, true);
+        if (!alone && !fl_wait(p->fd, FL_OPEN, false, 10000)) return open_error(errbuf, errlen, "lock", path);
+        if (fstat(p->fd, &st) != 0) return open_error(errbuf, errlen, "read", path);
+        if (alone) {
+            if (st.st_size == 0) {
+                if (!create(p, path)) return open_error(errbuf, errlen, "write", path);
+            } else {
+                recover(p);
+            }
+            if (!fl_wait(p->fd, FL_OPEN, false, 10000)) return open_error(errbuf, errlen, "lock", path);
+            return true;
+        }
+        if (st.st_size > 0 || tries == 100) return true;
+        /* the process creating it died before it wrote anything */
+        fl_release(p->fd, FL_OPEN);
+        usleep(1000);
+    }
+}
+
+Pager *pager_open(const char *path, char *errbuf, size_t errlen) {
+    int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        open_error(errbuf, errlen, "open", path);
         return NULL;
     }
     Pager *p = xcalloc(1, sizeof(Pager));
     p->fd = fd;
-    if (st.st_size == 0) {
-        /* new database: meta 0 with generation 1, meta 1 left invalid */
-        if (!write_meta(p, 0, 1, 2, 0, NULL, 0) || file_sync(fd) != 0) {
-            snprintf(errbuf, errlen, "cannot write %s: %s", path, strerror(errno));
-            pager_close(p);
-            return NULL;
-        }
-        sync_dir(path);
-        p->slot = 0, p->gen = 1, p->page_count = 2, p->root = 0;
-    } else {
-        Meta *mt = xmalloc(2 * sizeof(Meta));
-        bool ok[2] = {read_meta(p, 0, &mt[0]), read_meta(p, 1, &mt[1])};
-        if (!ok[0] && !ok[1]) {
-            snprintf(errbuf, errlen, "%s is not a minidb database", path);
-            free(mt);
-            pager_close(p);
-            return NULL;
-        }
-        int s = ok[0] && (!ok[1] || mt[0].gen > mt[1].gen) ? 0 : 1;
-        /* the newest commit synced once: if its pages did not all reach
-         * the disk, it never finished (its line was not printed) and the
-         * older meta, synced before it began, is the image. A lone valid
-         * meta is used as it is (there is nothing older to fall back to;
-         * the loader reports damaged pages). */
-        if (ok[s ^ 1] && !meta_pages_ok(p, &mt[s])) {
-            /* forget it, so pages written later cannot complete it */
-            uint8_t zero[PAGE_SIZE] = {0};
-            if (full_pwrite(fd, zero, PAGE_SIZE, (off_t)s * PAGE_SIZE)) file_sync(fd);
-            s ^= 1;
-        }
-        p->slot = s, p->gen = mt[s].gen, p->page_count = mt[s].count, p->root = mt[s].root;
-        free(mt);
+    pthread_mutex_init(&p->mu, NULL);
+    struct stat st;
+    if (fstat(fd, &st) == 0 && !S_ISREG(st.st_mode)) {
+        snprintf(errbuf, errlen, "%s is not a minidb database", path);
+        pager_close(p);
+        return NULL;
     }
-    p->next_count = p->page_count;
-    p->used = xcalloc(p->page_count + 1, 1);
-    p->used[0] = p->used[1] = 1;
+    if (!open_shared(p, path, errbuf, errlen)) {
+        pager_close(p);
+        return NULL;
+    }
+    uint8_t m[PAGE_SIZE];
+    if (!file_covers(p, 2) || !newest_meta(p, m)) {
+        bool old = full_pread(fd, m, 12, 0) && memcmp(m, MAGIC, 8) == 0;
+        snprintf(errbuf, errlen, "%s is not a minidb database%s", path, old ? " of this version" : "");
+        pager_close(p);
+        return NULL;
+    }
     return p;
 }
 
 void pager_close(Pager *p) {
     if (!p) return;
-    if (p->fd >= 0) close(p->fd);
-    vec_free(&p->free_now);
+    for (size_t s = 0; s < SEGS; s++) {
+        if (p->seg[s]) munmap(p->seg[s], (size_t)1 << SEG_BITS);
+    }
+    close(p->fd); /* (drops all locks) */
+    vec_free(&p->pins);
+    vec_free(&p->waiting);
+    vec_free(&p->ready);
     vec_free(&p->freed);
-    vec_free(&p->allocated);
-    vec_free(&p->written);
     free(p->pend);
     free(p->pend_no);
-    free(p->pend_at);
-    free(p->used);
-    free(p->owner);
-    free(p->birth);
-    free(p->cache_no);
-    free(p->cache);
-    free(p->ra);
+    free(p->pend_slot);
+    pthread_mutex_destroy(&p->mu);
     free(p);
 }
 
-PageNo pager_root(const Pager *p) { return p->root; }
-uint64_t pager_generation(const Pager *p) { return p->gen; }
-uint32_t pager_page_count(const Pager *p) { return p->page_count; }
+/* ---- free pages ---- */
 
-bool pager_read(Pager *p, PageNo n, uint8_t *buf) {
-    if (n < 2 || n >= p->next_count) return false;
-    if (n < p->pend_cap && p->pend_at[n]) {
-        memcpy(buf, p->pend + (size_t)(p->pend_at[n] - 1) * PAGE_SIZE, PAGE_SIZE);
-        return true;
+static int by_page_desc(const void *a, const void *b) {
+    PageNo x = *(const PageNo *)a, y = *(const PageNo *)b;
+    return (x < y) - (x > y);
+}
+
+static void sort_ready(Pager *p) { /* taken from the end: lowest page first */
+    if (p->ready.len > 1) qsort(p->ready.items, p->ready.len, sizeof(PageNo), by_page_desc);
+}
+
+/* The oldest generation any process reads, or limit. */
+static uint64_t oldest_reader(Pager *p, uint64_t limit) {
+    uint64_t g = fl_oldest_reader(p->fd, limit);
+    if (g > limit) g = limit;
+    pthread_mutex_lock(&p->mu);
+    for (size_t i = 0; i < p->pins.len; i++) {
+        if (p->pins.items[i].gen < g) g = p->pins.items[i].gen;
     }
-    size_t s = n % CACHE_SLOTS;
-    if (p->cache && p->cache_no[s] == n) {
-        memcpy(buf, p->cache + s * PAGE_SIZE, PAGE_SIZE);
-        return true;
-    }
-    if (p->used) { /* loading or sweeping: read ahead, do not cache */
-        if (!p->ra || n < p->ra_first || n >= p->ra_first + p->ra_n) {
-            if (!p->ra) p->ra = xmalloc((size_t)RA_PAGES * PAGE_SIZE);
-            uint32_t want = p->next_count - n < RA_PAGES ? p->next_count - n : RA_PAGES;
-            ssize_t got;
-            do got = pread(p->fd, p->ra, (size_t)want * PAGE_SIZE, (off_t)n * PAGE_SIZE);
-            while (got < 0 && errno == EINTR);
-            if (got < PAGE_SIZE) {
-                p->ra_n = 0;
-                return full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE);
-            }
-            p->ra_first = n;
-            p->ra_n = (uint32_t)(got / PAGE_SIZE);
+    pthread_mutex_unlock(&p->mu);
+    return g;
+}
+
+bool pager_begin(Pager *p, const PagerView *v) {
+    uint8_t m[PAGE_SIZE];
+    if (!newest_meta(p, m) || pg_u64(m + 16) != v->gen) return false;
+    p->running = true;
+    p->next_gen = v->gen + 1;
+    p->base_count = p->next_count = v->page_count;
+    /* a page freed by commit f is used by readers of generations before f */
+    p->safe = oldest_reader(p, v->gen);
+    p->waiting.len = p->ready.len = p->freed.len = 0;
+    p->chunks = pg_u32(m + 36);
+    p->chunk_blocked = false;
+    p->flushed = false;
+    p->npend = 0;
+    size_t at = META_BODY + (pg_u32(m + 28) ? 0 : pg_u32(m + 32));
+    for (int g = pg_u16(m + 40); g > 0; g--) {
+        uint64_t gen = pg_u64(m + at);
+        uint32_t n = pg_u32(m + at + 8);
+        at += 12;
+        for (uint32_t i = 0; i < n; i++, at += 4) {
+            FreeEnt e = {pg_u32(m + at), gen};
+            if (e.no < 2 || e.no >= p->base_count) return false;
+            if (gen <= p->safe) vec_push(&p->ready, e.no);
+            else vec_push(&p->waiting, e);
         }
-        memcpy(buf, p->ra + (size_t)(n - p->ra_first) * PAGE_SIZE, PAGE_SIZE);
-        return true;
     }
-    if (!full_pread(p->fd, buf, PAGE_SIZE, (off_t)n * PAGE_SIZE)) return false;
-    cache_put(p, n, buf);
+    sort_ready(p);
     return true;
 }
 
-void pager_mark_used(Pager *p, PageNo n) {
-    if (p->used && n < p->page_count) p->used[n] = 1;
-}
+uint64_t pager_next_gen(const Pager *p) { return p->next_gen; }
 
-void pager_sweep_begin(Pager *p) {
-    p->ra_n = 0;
-    free(p->used);
-    p->used = xcalloc(p->page_count + 1, 1);
-    p->used[0] = p->used[1] = 1;
-}
-
-void pager_sweep_abort(Pager *p) {
-    free(p->used);
-    p->used = NULL;
-}
-
-void pager_keep_pages(Pager *p, bool keep) { p->keep = keep; }
-
-void pager_set_owner(Pager *p, uint32_t owner, uint64_t since) {
-    p->cur_owner = owner;
-    p->since = since;
-}
-
-uint64_t pager_seq(const Pager *p) { return p->seq; }
-
-/* While pages are kept: only a page the current owner allocated after
- * since may be freed (no other branch can refer to it). */
-static bool may_free(const Pager *p, PageNo n) {
-    if (!p->keep) return true;
-    return n < p->ocap && p->owner[n] != 0 && p->owner[n] == p->cur_owner && p->birth[n] > p->since;
-}
-
-void pager_load_done(Pager *p) {
-    if (!p->used) return;
-    p->free_now.len = 0;
-    for (PageNo n = 2; n < p->page_count; n++) {
-        if (!p->used[n]) vec_push(&p->free_now, n);
+/* Takes up the first free chunk; false if there is none to use now. */
+static bool take_chunk(Pager *p) {
+    if (!p->chunks || p->chunk_blocked) return false;
+    PageNo no = p->chunks;
+    const uint8_t *c = no < p->base_count ? pager_page(p, no) : NULL;
+    if (!c || pg_type(c) != PG_FREE || pg_count(c) > CHUNK_MAX || pg_u64(c + PAGE_HDR) > p->safe) {
+        p->chunk_blocked = true;
+        return false;
     }
-    free(p->used);
-    p->used = NULL;
-    free(p->ra); /* commits may rewrite pages from now on */
-    p->ra = NULL;
-    p->ra_n = 0;
+    for (uint32_t i = 0; i < pg_count(c); i++) {
+        PageNo n = pg_u32(c + PAGE_HDR + 8 + 4 * (size_t)i);
+        if (n >= 2 && n < p->base_count) vec_push(&p->ready, n);
+    }
+    sort_ready(p);
+    p->chunks = pg_aux(c);
+    vec_push(&p->freed, no); /* (the last commit's image still has it) */
+    return p->ready.len > 0;
 }
 
 PageNo pager_alloc(Pager *p) {
-    PageNo n = p->free_now.len ? p->free_now.items[--p->free_now.len] : p->next_count++;
-    if (n >= p->ocap) {
-        size_t cap = p->ocap ? p->ocap : 1024;
-        while (cap <= n) cap *= 2;
-        p->owner = xrealloc(p->owner, cap * sizeof *p->owner);
-        p->birth = xrealloc(p->birth, cap * sizeof *p->birth);
-        memset(p->owner + p->ocap, 0, (cap - p->ocap) * sizeof *p->owner);
-        memset(p->birth + p->ocap, 0, (cap - p->ocap) * sizeof *p->birth);
-        p->ocap = cap;
+    while (!p->ready.len) {
+        if (!take_chunk(p)) return p->next_count++;
     }
-    p->owner[n] = p->cur_owner;
-    p->birth[n] = ++p->seq;
-    vec_push(&p->allocated, n);
-    return n;
+    return vec_pop(&p->ready);
 }
 
-void pager_free(Pager *p, PageNo n) {
-    if (n < 2) return;
-    /* a page allocated by this commit is not in the current image */
-    for (size_t i = 0; i < p->allocated.len; i++) {
-        if (p->allocated.items[i] == n) {
-            p->allocated.items[i] = p->allocated.items[--p->allocated.len];
-            vec_push(&p->free_now, n);
-            /* not listed in the meta: the next commit may reuse it, and
-             * a crash then must not fail this commit's check */
-            for (size_t j = 0; j < p->written.len; j++) {
-                if (p->written.items[j].no == n) {
-                    p->written.items[j] = p->written.items[--p->written.len];
-                    break;
-                }
-            }
-            return;
-        }
-    }
-    if (may_free(p, n)) vec_push(&p->freed, n);
+/* ---- pages of the running commit ---- */
+
+static uint32_t *pend_find(Pager *p, PageNo n) {
+    uint32_t i = (n * 2654435761u) & (PEND_SLOTS - 1);
+    while (p->pend_slot[i] && p->pend_no[p->pend_slot[i] - 1] != n) i = (i + 1) & (PEND_SLOTS - 1);
+    return &p->pend_slot[i];
 }
 
-static void note_written(Pager *p, PageNo n, const uint8_t *buf) {
-    if (p->written_over) return;
-    uint64_t sum = page_sum(buf);
-    for (size_t i = 0; i < p->written.len; i++) {
-        if (p->written.items[i].no == n) {
-            p->written.items[i].sum = sum;
-            return;
-        }
+const uint8_t *pager_new_page(Pager *p, PageNo n) {
+    if (p->npend) {
+        uint32_t s = *pend_find(p, n);
+        if (s) return p->pend + (size_t)(s - 1) * PAGE_SIZE;
     }
-    if (p->written.len == META_LIST_MAX) {
-        p->written_over = true;
-        p->written.len = 0;
-        return;
-    }
-    Written w = {n, sum};
-    vec_push(&p->written, w);
+    return n >= 2 && n < p->next_count ? mapped(p, n) : NULL;
 }
 
-static int by_page(const void *a, const void *b, void *ctx) {
-    const PageNo *no = ctx;
-    PageNo x = no[*(const uint32_t *)a], y = no[*(const uint32_t *)b];
+void pager_free(Pager *p, PageNo n, uint64_t birth) {
+    if (n < 2 || n >= p->next_count) return;
+    if (birth == p->next_gen) vec_push(&p->ready, n); /* (its buffer is written over or left as garbage) */
+    else vec_push(&p->freed, n);
+}
+
+typedef struct PendRef {
+    PageNo no;
+    uint32_t at;
+} PendRef;
+
+static int by_ref(const void *a, const void *b) {
+    PageNo x = ((const PendRef *)a)->no, y = ((const PendRef *)b)->no;
     return (x > y) - (x < y);
 }
 
@@ -437,111 +575,270 @@ static int by_page(const void *a, const void *b, void *ctx) {
  * one pwritev each. */
 static bool flush_pending(Pager *p) {
     if (!p->npend) return true;
-    uint32_t *ord = xmalloc(sizeof(uint32_t) * p->npend);
-    for (size_t i = 0; i < p->npend; i++) ord[i] = (uint32_t)i;
-    sort_with(ord, p->npend, sizeof *ord, by_page, p->pend_no);
+    PendRef *ord = xmalloc(sizeof(PendRef) * p->npend);
+    for (size_t i = 0; i < p->npend; i++) ord[i] = (PendRef){p->pend_no[i], (uint32_t)i};
+    qsort(ord, p->npend, sizeof *ord, by_ref);
     bool ok = true;
     struct iovec iov[64];
     for (size_t i = 0; i < p->npend && ok;) {
-        size_t j = i;
+        PageNo first = ord[i].no;
         int k = 0;
-        PageNo first = p->pend_no[ord[i]];
-        while (j < p->npend && k < 64 && p->pend_no[ord[j]] == first + (PageNo)k) {
-            iov[k].iov_base = p->pend + (size_t)ord[j] * PAGE_SIZE;
+        while (i < p->npend && k < 64 && ord[i].no == first + (PageNo)k) {
+            iov[k].iov_base = p->pend + (size_t)ord[i].at * PAGE_SIZE;
             iov[k].iov_len = PAGE_SIZE;
-            j++, k++;
+            i++, k++;
         }
-        /* (a short write: the rest page by page) */
         ssize_t w;
-        do w = pwritev(p->fd, iov, k, (off_t)first * PAGE_SIZE);
+        do w = pwritev(p->fd, iov, k, page_off(first));
         while (w < 0 && errno == EINTR);
-        if (w != (ssize_t)k * PAGE_SIZE) {
+        if (w != (ssize_t)k * PAGE_SIZE) { /* (a short write: the rest page by page) */
             for (int m = (int)(w > 0 ? w / PAGE_SIZE : 0); m < k && ok; m++) {
-                ok = full_pwrite(p->fd, iov[m].iov_base, PAGE_SIZE, (off_t)(first + (PageNo)m) * PAGE_SIZE);
+                ok = full_pwrite(p->fd, iov[m].iov_base, PAGE_SIZE, page_off(first + (PageNo)m));
             }
         }
-        i = j;
     }
     free(ord);
-    for (size_t i = 0; i < p->npend; i++) p->pend_at[p->pend_no[i]] = 0;
+    memset(p->pend_slot, 0, sizeof(uint32_t) * PEND_SLOTS);
     p->npend = 0;
     return ok;
 }
 
-static void drop_pending(Pager *p) {
-    for (size_t i = 0; i < p->npend; i++) {
-        PageNo n = p->pend_no[i];
-        p->pend_at[n] = 0;
-        size_t s = n % CACHE_SLOTS;
-        if (p->cache && p->cache_no[s] == n) p->cache_no[s] = 0; /* never reached the file */
-    }
-    p->npend = 0;
-}
-
 bool pager_write(Pager *p, PageNo n, const uint8_t *buf) {
     if (n < 2 || n >= p->next_count) return false;
-    if (n >= p->ra_first && n < p->ra_first + p->ra_n) p->ra_n = 0;
-    if (n >= p->pend_cap) {
-        size_t cap = p->pend_cap ? p->pend_cap : 4096;
-        while (cap <= n) cap *= 2;
-        p->pend_at = xrealloc(p->pend_at, sizeof(uint32_t) * cap);
-        memset(p->pend_at + p->pend_cap, 0, sizeof(uint32_t) * (cap - p->pend_cap));
-        p->pend_cap = cap;
+    if (!p->pend) {
+        p->pend = xmalloc((size_t)PEND_MAX * PAGE_SIZE);
+        p->pend_no = xmalloc(sizeof(PageNo) * PEND_MAX);
+        p->pend_slot = xcalloc(PEND_SLOTS, sizeof(uint32_t));
     }
-    if (!p->pend_at[n]) {
-        if (p->npend == PEND_MAX && !flush_pending(p)) return false;
-        if (!p->pend) {
-            p->pend = xmalloc((size_t)PEND_MAX * PAGE_SIZE);
-            p->pend_no = xmalloc(sizeof(PageNo) * PEND_MAX);
+    uint32_t *s = pend_find(p, n);
+    if (!*s) {
+        if (p->npend == PEND_MAX) {
+            if (!flush_pending(p)) return false;
+            p->flushed = true;
+            s = pend_find(p, n);
         }
         p->pend_no[p->npend] = n;
-        p->pend_at[n] = (uint32_t)++p->npend;
+        *s = (uint32_t)++p->npend;
     }
-    memcpy(p->pend + (size_t)(p->pend_at[n] - 1) * PAGE_SIZE, buf, PAGE_SIZE);
-    cache_put(p, n, buf);
-    note_written(p, n, buf);
+    memcpy(p->pend + (size_t)(*s - 1) * PAGE_SIZE, buf, PAGE_SIZE);
     return true;
 }
 
-static void written_reset(Pager *p) {
-    p->written.len = 0;
-    p->written_over = false;
+/* ---- chains ---- */
+
+PageNo pager_write_chain(Pager *p, const uint8_t *data, size_t len) {
+    size_t n = (len + CHAIN_DATA - 1) / CHAIN_DATA;
+    PageNo next = 0;
+    uint8_t buf[PAGE_SIZE];
+    if (!n) n = 1;
+    /* back to front, so that each page knows its successor */
+    PageNo *no = xmalloc(sizeof(PageNo) * n);
+    for (size_t i = 0; i < n; i++) no[i] = pager_alloc(p);
+    for (size_t i = n; i-- > 0;) {
+        size_t off = i * CHAIN_DATA, m = len - off < CHAIN_DATA ? len - off : CHAIN_DATA;
+        pg_init(buf, PG_CHAIN, 0, next, p->next_gen);
+        if (m) memcpy(buf + PAGE_HDR, data + off, m);
+        next = no[i];
+        if (!pager_write(p, next, buf)) {
+            next = 0;
+            break;
+        }
+    }
+    free(no);
+    return next;
 }
 
-bool pager_commit(Pager *p, PageNo root) {
-    int slot = p->slot ^ 1;
-    /* one sync when the meta lists every page written (checked at open),
-     * else data first, then the meta */
-    bool listed = !p->written_over;
+bool pager_read_chain(Pager *p, PageNo first, uint8_t *out, size_t len) {
+    while (len) {
+        const uint8_t *c = pager_page(p, first);
+        if (!c || pg_type(c) != PG_CHAIN) return false;
+        size_t n = len < CHAIN_DATA ? len : CHAIN_DATA;
+        memcpy(out, c + PAGE_HDR, n);
+        out += n, len -= n;
+        first = pg_aux(c);
+    }
+    return true;
+}
+
+bool pager_free_chain(Pager *p, PageNo first) {
+    for (uint32_t guard = 0; first && guard <= p->next_count; guard++) {
+        const uint8_t *c = first < p->next_count ? pager_new_page(p, first) : NULL;
+        if (!c || pg_type(c) != PG_CHAIN) return false;
+        PageNo next = pg_aux(c);
+        pager_free(p, first, pg_gen(c));
+        first = next;
+    }
+    return first == 0;
+}
+
+/* ---- commit ---- */
+
+/* Moves the n pages at from into a new chunk page on top of the chain. */
+static bool spill_chunk(Pager *p, const PageNo *from, uint32_t n, uint64_t gen) {
+    uint8_t buf[PAGE_SIZE];
+    PageNo no = p->ready.len ? vec_pop(&p->ready) : p->next_count++;
+    pg_init(buf, PG_FREE, n, p->chunks, p->next_gen);
+    pg_put_u64(buf + PAGE_HDR, gen);
+    for (uint32_t i = 0; i < n; i++) pg_put_u32(buf + PAGE_HDR + 8 + 4 * (size_t)i, from[i]);
+    p->chunks = no;
+    return pager_write(p, no, buf);
+}
+
+static int by_free_gen(const void *a, const void *b) {
+    const FreeEnt *x = a, *y = b;
+    if (x->gen != y->gen) return (x->gen < y->gen) - (x->gen > y->gen); /* newest first */
+    return (x->no > y->no) - (x->no < y->no);
+}
+
+/* Bytes of the waiting pages' groups in the meta page (sorted by gen). */
+static size_t waiting_bytes(const Pager *p) {
+    size_t b = 0;
+    for (size_t i = 0; i < p->waiting.len; i++) {
+        b += 4 + (i == 0 || p->waiting.items[i].gen != p->waiting.items[i - 1].gen ? 12 : 0);
+    }
+    return b;
+}
+
+/* Brings the free pages down to what the meta page holds inline: this
+ * commit's go to chunks first, then the older ones (usable sooner: on
+ * top of the chain). */
+static bool spill_free(Pager *p) {
+    bool ok = true;
+    size_t ready_max = 200;
+    if (p->freed.len > 200) {
+        while (p->freed.len && ok) {
+            uint32_t n = p->freed.len < CHUNK_MAX ? (uint32_t)p->freed.len : CHUNK_MAX;
+            p->freed.len -= n;
+            ok = spill_chunk(p, p->freed.items + p->freed.len, n, p->next_gen);
+        }
+    }
+    if (p->waiting.len > 1) qsort(p->waiting.items, p->waiting.len, sizeof(FreeEnt), by_free_gen);
+    while (ok && p->waiting.len && waiting_bytes(p) + 12 + 4 * p->freed.len > FREE_BYTES_MAX) {
+        /* the oldest ones (at the end); the chunk is as new as its newest */
+        PageNo no[CHUNK_MAX];
+        uint32_t n = p->waiting.len < CHUNK_MAX ? (uint32_t)p->waiting.len : CHUNK_MAX;
+        p->waiting.len -= n;
+        for (uint32_t i = 0; i < n; i++) no[i] = p->waiting.items[p->waiting.len + i].no;
+        ok = spill_chunk(p, no, n, p->waiting.items[p->waiting.len].gen);
+    }
+    size_t used = waiting_bytes(p) + 24 + 4 * p->freed.len;
+    if (used + 4 * ready_max > FREE_BYTES_MAX) ready_max = used < FREE_BYTES_MAX ? (FREE_BYTES_MAX - used) / 4 : 0;
+    while (ok && p->ready.len > ready_max) {
+        PageNo no[CHUNK_MAX];
+        uint32_t n = p->ready.len - 1 < CHUNK_MAX ? (uint32_t)p->ready.len - 1 : CHUNK_MAX;
+        if (!n) break; /* (one page left: it would hold only itself) */
+        p->ready.len -= n;
+        memcpy(no, p->ready.items + p->ready.len, sizeof(PageNo) * n);
+        ok = spill_chunk(p, no, n, 1);
+    }
+    return ok;
+}
+
+static size_t put_group(uint8_t *m, size_t at, uint64_t gen, const PageNo *no, size_t n) {
+    pg_put_u64(m + at, gen);
+    pg_put_u32(m + at + 8, (uint32_t)n);
+    at += 12;
+    for (size_t i = 0; i < n; i++, at += 4) pg_put_u32(m + at, no[i]);
+    return at;
+}
+
+/* The meta page of the running commit; *listed: it names every page the
+ * commit wrote. */
+static void build_meta(Pager *p, uint8_t *m, const void *root, uint32_t root_len, PageNo chain, bool *listed) {
+    meta_head(m, p->next_gen, p->next_count);
+    pg_put_u32(m + 28, chain);
+    pg_put_u32(m + 32, root_len);
+    pg_put_u32(m + 36, p->chunks);
+    size_t at = META_BODY;
+    if (!chain && root_len) {
+        memcpy(m + at, root, root_len);
+        at += root_len;
+    }
+    int groups = 0;
+    if (p->ready.len) at = put_group(m, at, 1, p->ready.items, p->ready.len), groups++;
+    for (size_t i = 0; i < p->waiting.len;) {
+        size_t j = i;
+        PageNo no[FREE_BYTES_MAX / 4];
+        while (j < p->waiting.len && p->waiting.items[j].gen == p->waiting.items[i].gen) {
+            no[j - i] = p->waiting.items[j].no;
+            j++;
+        }
+        at = put_group(m, at, p->waiting.items[i].gen, no, j - i), groups++;
+        i = j;
+    }
+    if (p->freed.len) at = put_group(m, at, p->next_gen, p->freed.items, p->freed.len), groups++;
+    pg_put_u16(m + 40, (uint16_t)groups);
+    /* the pages written, when they fit: those freed again are left out
+     * (the next commit may reuse them, and a crash then must not make
+     * this commit look unfinished) */
+    *listed = false;
+    if (!p->flushed && p->npend * 8 <= META_SUM - at) {
+        uint32_t n = 0;
+        for (size_t i = 0; i < p->npend; i++) {
+            const uint8_t *b = p->pend + i * PAGE_SIZE;
+            bool freed = false;
+            for (size_t k = 0; k < p->ready.len && !freed; k++) freed = p->ready.items[k] == p->pend_no[i];
+            if (freed) continue;
+            pg_put_u32(m + at, p->pend_no[i]);
+            pg_put_u32(m + at + 4, page_sum(b));
+            at += 8, n++;
+        }
+        pg_put_u16(m + 42, (uint16_t)n);
+        *listed = true;
+    }
+    meta_finish(m);
+}
+
+bool pager_commit(Pager *p, PagerView *v, const void *root, uint32_t root_len) {
+    if (!p->running) return false;
+    PageNo chain = 0;
+    if (root_len > ROOT_INLINE_MAX && !(chain = pager_write_chain(p, root, root_len))) return false;
+    /* the previous root record's chain goes with it */
+    uint8_t old[PAGE_SIZE];
+    if (!newest_meta(p, old)) return false;
+    if (pg_u32(old + 28) && !pager_free_chain(p, pg_u32(old + 28))) return false;
+    if (!spill_free(p)) return false;
+    bool listed;
+    build_meta(p, p->meta, root, root_len, chain, &listed);
+    /* one sync when the meta lists every page written (checked at open)
+     * and the commit before it is on disk: this process synced it; what
+     * another process wrote may still wait for a sync it died before.
+     * Else the data first, then the meta. */
     if (!flush_pending(p)) return false;
-    if (!listed && file_sync(p->fd) != 0) return false;
-    if (!write_meta(p, slot, p->gen + 1, p->next_count, root, listed ? p->written.items : NULL,
-                    listed ? p->written.len : 0))
+    if ((!listed || p->synced != v->gen) && file_sync(p->fd) != 0) return false;
+    off_t at = page_off((PageNo)slot_of(p->next_gen));
+    if (!full_pwrite(p->fd, p->meta, PAGE_SIZE, at) || file_sync(p->fd) != 0) {
+        /* others may have seen it, but it is not safe on disk: withdraw it */
+        uint8_t zero[PAGE_SIZE] = {0};
+        if (full_pwrite(p->fd, zero, PAGE_SIZE, at)) file_sync(p->fd);
         return false;
-    if (file_sync(p->fd) != 0) return false;
-    p->slot = slot;
-    p->gen++;
-    p->root = root;
-    p->page_count = p->next_count;
-    for (size_t i = 0; i < p->freed.len; i++) vec_push(&p->free_now, p->freed.items[i]);
-    p->freed.len = 0;
-    p->allocated.len = 0;
-    written_reset(p);
+    }
+    p->synced = p->next_gen;
+    p->running = false;
+    raise_limit(p, p->next_count);
+    uint8_t *copy = root_len ? xmalloc(root_len) : NULL;
+    if (root_len) memcpy(copy, root, root_len);
+    free(v->root);
+    *v = (PagerView){p->next_gen, p->next_count, copy, root_len};
     return true;
 }
 
 void pager_rollback(Pager *p) {
-    written_reset(p);
-    drop_pending(p);
-    for (size_t i = 0; i < p->allocated.len; i++) {
-        if (p->allocated.items[i] < p->page_count) vec_push(&p->free_now, p->allocated.items[i]);
+    if (p->npend) memset(p->pend_slot, 0, sizeof(uint32_t) * PEND_SLOTS);
+    p->npend = 0;
+    p->running = false;
+}
+
+size_t pager_free_count(Pager *p, const PagerView *v) {
+    if (!pager_begin(p, v)) return 0;
+    size_t n = p->ready.len + p->waiting.len;
+    PageNo c = p->chunks;
+    for (uint32_t guard = 0; c && guard < p->base_count; guard++) {
+        const uint8_t *b = pager_page(p, c);
+        if (!b || pg_type(b) != PG_FREE) break;
+        n += pg_count(b);
+        c = pg_aux(b);
     }
-    p->allocated.len = 0;
-    p->freed.len = 0;
-    p->next_count = p->page_count;
-    size_t o = 0; /* drop appended pages the commit freed again */
-    for (size_t i = 0; i < p->free_now.len; i++) {
-        if (p->free_now.items[i] < p->page_count) p->free_now.items[o++] = p->free_now.items[i];
-    }
-    p->free_now.len = o;
+    pager_rollback(p);
+    return n;
 }

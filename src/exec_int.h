@@ -19,6 +19,7 @@
 #include "hashmap.h"
 #include "methods.h"
 #include "output.h"
+#include "pager.h"
 #include "util.h"
 #include "vector.h"
 
@@ -44,17 +45,19 @@ struct Db {
     struct RetRows *ret; /* RETURNING: the statement's changed rows are kept here */
     /* the file (store.c); pager NULL for an in-memory database */
     struct Pager *pager;
-    uint32_t cat_root;            /* committed catalog tree of the current branch */
-    uint32_t root_tree;           /* committed branch list tree (the meta root;
-                                     0 for a new file or one written before
-                                     branches, whose root is main's catalog) */
-    VEC(struct Snap *) snaps;     /* committed row trees and their rows */
+    struct PagerView view;        /* the generation the running statement or
+                                     transaction reads (its root record is
+                                     the branch list) */
+    uint64_t branches_gen;        /* view generation the branch list below is from */
+    uint64_t next_uid;            /* next table or branch identity in the file */
+    bool pinned;                  /* view.gen is pinned (pin_gen) */
+    uint64_t pin_gen;
+    bool locked;                  /* this session holds the write lock */
+    bool snap_fixed;              /* the open transaction has read or written: its view stays */
+    bool branch_gone;             /* another process dropped the current branch */
+    bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
-    /* the file's tables are read on the first statement that may need
-     * them (store_load): a session that only runs SELECTs without tables
-     * (SELECT embed('…')) never reads them */
-    bool load_pending;
-    bool load_failed;
+    bool load_failed;             /* the file is damaged: a table could not be read */
     /* the file given could not be opened (db_open_failed): every
      * statement answers internal_error with this message; owned */
     char *open_error;
@@ -65,7 +68,6 @@ struct Db {
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;
     size_t cur_branch;
-    uint32_t branch_ids; /* last Branch.id given */
 };
 
 /* EXPLAIN QUERY PLAN (exec.c): one line per decision, each text once. */
@@ -87,6 +89,9 @@ Table *table_for_write(Db *db, Table *t);
 /* DROP TABLE: frees t, or keeps it for ROLLBACK. */
 void txn_drop_table(Db *db, Table *t);
 void txn_end(Db *db, bool commit);
+/* The open transaction has done nothing yet and the catalog was brought up
+ * to date (store_begin): its BEGIN state is the catalog as it is now. */
+void txn_resnap(Db *db);
 
 /* ---- branch.c ---- */
 /* A branch other than the current one keeps its tables (Table.rows shared
@@ -98,14 +103,26 @@ typedef struct Branch {
     char *parent;     /* NULL for main */
     Catalog cat;
     HashMap vindexes;
-    uint32_t cat_root; /* committed catalog tree (current branch: Db.cat_root) */
-    uint32_t id;       /* page owner id (pager_set_owner), unique per Db */
-    uint64_t fork_seq; /* pager_seq when a branch was last made from it
-                          (or it was made): older pages may be shared */
+    /* in a file (store.c): */
+    uint64_t uid;      /* identity in the file, never reused */
+    uint64_t fork_gen; /* pages written up to this generation may be shared
+                          with other branches */
+    uint32_t cat_root; /* its catalog record: first page of the chain (0 = */
+    uint64_t cat_gen;  /* empty), the generation that wrote it, its length */
+    uint32_t cat_len;
+    uint64_t mem_gen;  /* cat_gen of the catalog the tables in memory are from
+                          (UINT64_MAX: none read yet) */
+    /* the row trees in the catalog record of generation trees_gen (store.c) */
+    struct DirEntry *trees;
+    size_t ntrees;
+    uint64_t trees_gen;
 } Branch;
 void branch_init(Db *db);      /* creates main (current) */
-/* An empty branch (loading a file); -1 if the name is taken. */
-long branch_add(Db *db, const char *name, const char *parent);
+/* A new empty branch object (not in the list), and freeing one. */
+Branch *branch_new(const char *name, const char *parent);
+void branch_free(Branch *b);
+/* The index of a branch by name, -1 if there is none. */
+long branch_find(const Db *db, const char *name);
 void branch_free_all(Db *db);  /* frees every branch but the current one's tables */
 bool exec_branch(Db *db, const Stmt *st, Output *out, DbError *err);
 /* USE BRANCH name (also --branch). false with err set if unknown. */
@@ -451,7 +468,8 @@ void vindex_rename_table(Db *db, const char *old_name, const char *new_name);
 void vindex_txn_begin(Db *db);
 void vindex_txn_end(Db *db, bool commit);
 struct Dec;
-/* The vector index definitions in the catalog record (store.c). */
+/* The vector index definitions in the catalog record (store.c). Decoding
+ * replaces db->vindexes; indexes that stay keep their built data. */
 void vindex_encode(Db *db, StrBuf *sb);
 bool vindex_decode(Db *db, struct Dec *d, Arena *a);
 
@@ -525,10 +543,6 @@ size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
 /* The vector index on t.col with this metric (the first one): its name
  * and method; false if there is none. */
 bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, const char **method);
-/* Creation order in the file (store.c): written after the fts5 part;
- * vindex_seq_slot finds an index's number to renumber it at load. */
-void vindex_encode_order(Db *db, StrBuf *sb);
-uint64_t *vindex_seq_slot(Db *db, const char *name);
 
 /* ---- schema.c ---- */
 /* minidb_schema: type, name, table_name, sql of every table and named

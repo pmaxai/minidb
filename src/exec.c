@@ -90,10 +90,6 @@ static void sort_tables(Db *db) {
     while (hm_next(&db->catalog.tables, &it, &e)) table_sort_rows(e->value);
 }
 
-bool db_load(Db *db, char *errbuf, size_t errlen) {
-    return store_load(db, errbuf, errlen);
-}
-
 /* Does the expression tree read no table (no subquery)? */
 static bool expr_table_free(const Expr *e) {
     if (!e) return true;
@@ -144,9 +140,11 @@ static bool point_key(const Expr *w, const FromItem *f, const char **col, int64_
 }
 
 /* SELECT … FROM t WHERE <rowid or INTEGER PRIMARY KEY> = integer [AND …]
- * as the first statement on a file: answered from that one row
- * (store_point: one B-tree descent) instead of reading every table first,
- * as SQLite reads only the pages it needs. WHERE still runs on the row. */
+ * on a table whose rows are not in memory: answered from that one row
+ * (store_point: one B-tree descent) instead of reading the whole table
+ * first, as SQLite reads only the pages it needs. WHERE still runs on the
+ * row. A table looked up often is read after all: a descent costs about
+ * as much as reading a dozen rows in passing. */
 static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) {
     if (st->kind != ST_SELECT || st->explain || st->nctes || !db->pager) return false;
     Select *s = st->select;
@@ -154,9 +152,9 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
         return false;
     }
     const FromItem *f = &s->from[0];
-    if (f->is_func || f->sub || !f->name || (strlen(f->name) >= 7 && ascii_casecmp_n(f->name, 7, "minidb_", 7) == 0)) {
-        return false;
-    }
+    if (f->is_func || f->sub || !f->name) return false;
+    Table *t = catalog_find(&db->catalog, f->name);
+    if (!t || !t->cold || t->fts || t->view_sql || t->dirty) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
@@ -166,16 +164,19 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     if (!expr_table_free(s->where) || !expr_table_free(s->limit) || !expr_table_free(s->offset)) return false;
     const char *col;
     int64_t key;
-    Table *t;
-    if (!point_key(s->where, f, &col, &key) || !store_point(db, f->name, key, &t) || !t) return false;
+    if (!point_key(s->where, f, &col, &key)) return false;
     int c = table_find_column(t, col);
-    if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) {
-        table_free(t);
-        return false;
+    if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) return false;
+    if ((uint64_t)++t->cold_hits * 16 > t->root_rows + 64) return false;
+    Table *one = store_point(db, t, key);
+    if (!one) {
+        *ok = false;
+        return true;
     }
-    catalog_put(&db->catalog, t);
+    catalog_put(&db->catalog, one);
     *ok = exec_select(db, s, out, err);
-    catalog_drop(&db->catalog, t->name);
+    catalog_put(&db->catalog, t);
+    table_free(one);
     if (!*ok && !err->set) db_error(err, "internal_error", st->off, "statement failed");
     return true;
 }
@@ -541,6 +542,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         for (size_t r = 0; r < t->rows.len; r++) {
             Row *row = t->rows.items[r];
             if (gone[r]) {
+                table_log(t, row->rowid);
                 row_unref(row);
                 continue;
             }
@@ -578,7 +580,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     long long changes = 0;
     bool ok = true;
     for (size_t r = 0; r < b->rows.len && ok; r++) {
-        Table *t = table_for_write(db, catalog_find(&db->catalog, tname));
+        Table *t = table_for_write(db, db_table(db, tname));
         /* the row as it would be stored (defaults, generated columns) */
         InsertBuf one = *b;
         one.t = t;
@@ -699,7 +701,7 @@ static void bulk_code(Table *t, size_t added) {
 static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
-    Table *t = catalog_find(&db->catalog, ins->table);
+    Table *t = db_table(db, ins->table);
     if (!t) {
         db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
         table_list_hint(db, err, ins->table);
@@ -753,7 +755,7 @@ static bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
 /* The one-table SourceList of UPDATE and DELETE. */
 static bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src,
                           DbError *err) {
-    Table *t = catalog_find(&db->catalog, name);
+    Table *t = db_table(db, name);
     if (!t) {
         db_error(err, "no_such_table", off, "no such table: %s", name);
         table_list_hint(db, err, name);
@@ -814,6 +816,7 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
         Row *row = t->rows.items[r];
         if (del[r]) {
             ret_add(db, row);
+            table_log(t, row->rowid);
             row_unref(row);
             continue;
         }
@@ -993,15 +996,19 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
         } else if (sel[r]) {
             Row *nr = fresh[jof[r]];
             if (nr) {
+                table_log(t, row->rowid);
+                if (nr->rowid != row->rowid) table_log(t, nr->rowid);
                 row_unref(row);
                 t->rows.items[o++] = nr;
             } else if (oc == OC_IGNORE) {
                 t->rows.items[o++] = row; /* left as it was */
             } else {
+                table_log(t, row->rowid);
                 row_unref(row); /* OR REPLACE: deleted by a later row */
                 deleted = true;
             }
         } else if (gone[r]) {
+            table_log(t, row->rowid);
             row_unref(row); /* OR REPLACE deleted it */
             deleted = true;
         } else {
@@ -1019,54 +1026,65 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     return true;
 }
 
-/* After a commit that could not be written (disk full): the statement's
- * changes are in memory but not in the file. The database is opened again
- * in place (the file's last commit, the same branch), so later statements
- * see what is stored, as if the statement had never run. */
-static void reopen_after_failed_commit(Db *db) {
-    char errbuf[256] = "";
-    char *path = xstrndup(db->path, strlen(db->path));
-    const char *cur = branch_current(db);
-    char *branch = xstrndup(cur, strlen(cur));
-    Db *fresh = db_open(path, errbuf, sizeof errbuf);
-    if (fresh && strcmp(branch, "main") != 0 &&
-        !(db_load(fresh, errbuf, sizeof errbuf) && db_use_branch(fresh, branch, errbuf, sizeof errbuf))) {
-        db_close(fresh);
-        fresh = NULL;
-    }
-    if (!fresh) fresh = db_open_failed(errbuf);
-    Db *old = xmalloc(sizeof *old);
-    *old = *db;
-    old->dirty = false; /* (closing writes nothing; stated for clarity) */
-    *db = *fresh;
-    free(fresh); /* (its contents now live in *db) */
-    db_close(old);
-    free(path);
-    free(branch);
-}
-
 bool db_in_transaction(const Db *db) {
     return db->in_txn;
 }
 
-/* The tables of the database file are read before a statement that may
- * use them; false (err set) if the file cannot be read. */
-static bool load_for(Db *db, const Stmt *st, DbError *err) {
-    if (db->load_pending && st->kind != ST_PRAGMA &&
-        !(st->kind == ST_SELECT && st->nctes == 0 && select_table_free(st->select))) {
-        char msg[256] = "";
-        if (!store_load(db, msg, sizeof msg)) db->load_failed = true;
+/* Does the statement change data, the schema or the branches? */
+static bool stmt_writes(const Stmt *st) {
+    if (st->explain) return false;
+    switch (st->kind) {
+    case ST_INSERT:
+    case ST_UPDATE:
+    case ST_DELETE:
+    case ST_CREATE_TABLE:
+    case ST_DROP_TABLE:
+    case ST_ALTER_TABLE:
+    case ST_CREATE_INDEX:
+    case ST_CREATE_VECTOR_INDEX:
+    case ST_DROP_INDEX:
+    case ST_CREATE_VIEW:
+    case ST_DROP_VIEW:
+    case ST_CREATE_BRANCH:
+    case ST_DROP_BRANCH: return true;
+    default: return false;
     }
+}
+
+/* Does it need the committed state of the file at all? In a transaction
+ * the first statement of any kind fixes the state the others see. */
+static bool stmt_reads(const Db *db, const Stmt *st) {
+    switch (st->kind) {
+    case ST_PRAGMA:
+    case ST_BEGIN:
+    case ST_COMMIT:
+    case ST_ROLLBACK:
+    case ST_RELEASE:
+    case ST_ROLLBACK_TO: return false;
+    case ST_SAVEPOINT: return db->in_txn;
+    case ST_SELECT: return db->in_txn || st->nctes || !select_table_free(st->select);
+    default: return true;
+    }
+}
+
+static void file_damaged(DbError *err, uint32_t off) {
+    memset(err, 0, sizeof *err);
+    db_error(err, "internal_error", off, "cannot read the database file: database file is corrupt");
+}
+
+/* Brings the session to the state of the file the statement works on. */
+static bool begin_for(Db *db, const Stmt *st, DbError *err) {
     if (db->open_error) {
         db_error(err, "internal_error", st->off, "%s", db->open_error);
         db_error_hint(err, "the file must be a minidb database, or a new path to create one; nothing was changed");
         return false;
     }
-    if (db->load_failed) {
-        db_error(err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
-        return false;
-    }
-    return true;
+    if (!stmt_reads(db, st)) return true;
+    if (!store_begin(db, stmt_writes(st), st->off, err)) return false;
+    if (!db->branch_gone || st->kind == ST_USE_BRANCH) return true;
+    db_error(err, "no_such_branch", st->off, "the current branch was dropped by another process");
+    db_error_hint(err, "USE BRANCH main (or another branch) first");
+    return false;
 }
 
 void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
@@ -1078,7 +1096,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
         db_error(&err, "syntax_error", 0, "the request holds no statement");
         db_error_hint(&err, "expected one SQL statement in \"sql\"");
     }
-    if (st) ok = load_for(db, st, &err);
+    if (st) ok = begin_for(db, st, &err);
     if (ok && st->kind == ST_SELECT) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         Output scratch;
@@ -1100,6 +1118,8 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
             ok = false;
         }
     }
+    if (db->load_failed && !ok) file_damaged(&err, st ? st->off : 0);
+    store_end(db);
     if (ok) {
         out_ok(out);
     } else {
@@ -1157,8 +1177,9 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     Stmt *st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;
     bool ok = false;
-    if (st && db->load_pending && point_select(db, st, out, &err, &ok)) st = NULL; /* answered, nothing read */
-    if (st && !load_for(db, st, &err)) st = NULL;
+    bool writes = st && stmt_writes(st);
+    if (st && !begin_for(db, st, &err)) st = NULL;
+    if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */
     if (st && st->explain) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         ok = exec_explain(db, st, out, &err);
@@ -1202,11 +1223,7 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
-        bool branch_stmt = st->kind == ST_CREATE_BRANCH || st->kind == ST_USE_BRANCH || st->kind == ST_DROP_BRANCH ||
-                           st->kind == ST_PRAGMA;
-        if ((ok || partial) && st->kind != ST_SELECT && st->kind != ST_BEGIN && st->kind != ST_ROLLBACK && !branch_stmt) {
-            db->dirty = true;
-        }
+        if ((ok || partial) && writes && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH) db->dirty = true;
         if (partial && !db->in_txn) {
             DbError cerr = {0};
             if (!store_commit(db, &cerr)) commit_failed = true;
@@ -1217,6 +1234,9 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
+    if (db->load_failed && !ok) file_damaged(&err, stmt_start);
+    if (commit_failed) store_reset(db); /* the rows in memory are not what the file has */
+    store_end(db);
     if (err.set && err.off == ERR_AT_STATEMENT) err.off = stmt_start;
     if (err.set) {
         db_error_default_hint(&err);
@@ -1232,5 +1252,4 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     db->ctes.len = 0;
     embed_prefetch_clear();
     arena_reset(&db->stmt_arena);
-    if (commit_failed && db->path) reopen_after_failed_commit(db);
 }

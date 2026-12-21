@@ -3,6 +3,7 @@
  * values (with excluded.*), and the RETURNING rows. The INSERT loop that
  * uses them is exec.c's insert_upsert. */
 #include "exec_int.h"
+#include "store.h"
 
 #include <string.h>
 
@@ -27,7 +28,7 @@ static Expr *column_expr(Arena *a, const char *name, uint32_t off) {
 
 bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
-    Table *t = catalog_find(&db->catalog, table);
+    Table *t = db_table(db, table);
     if (!t) return db_error(err, "internal_error", ERR_AT_STATEMENT, "RETURNING: the table is gone");
     Source src = {0};
     src.t = t;

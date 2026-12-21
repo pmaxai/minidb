@@ -120,8 +120,22 @@ typedef struct Table {
     int nchecks;
     int txn_level;      /* created or copied at this savepoint level of the open
                            transaction (1 = BEGIN's), 0 = before it (txn.c) */
-    uint32_t root;      /* row tree in the file as of the last commit (0 = none) */
+    /* in a database file (store.c): the table's identity there (never
+     * reused; 0 = not committed yet), its row tree as of the catalog this
+     * Table was read from (page 0 = empty), the generation that wrote the
+     * root page, and the rows in it */
+    uint64_t uid;
+    uint32_t root;
+    uint64_t root_gen, root_rows;
+    uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
+    bool cold;          /* rows not read from the file yet (store_ready reads them) */
+    uint32_t cold_hits; /* lookups answered from the tree since (exec.c) */
+    uint64_t def_hash;  /* of its definition's bytes in the catalog record */
     bool dirty;         /* changed since the last commit (store.c rewrites it) */
+    /* rowids changed since the last commit (table_log), which the commit
+     * looks up; log_all: too many, or all rows: the tree is built anew */
+    VEC(int64_t) log;
+    bool log_all;
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
@@ -154,6 +168,8 @@ void catalog_put(Catalog *c, Table *t);
 /* The next number of the creation order shared by tables and indexes
  * (statements run on one thread; only compared, rebuilt at load). */
 uint64_t catalog_next_seq(void);
+/* Later numbers will be larger than seq (read from a file). */
+void catalog_seen_seq(uint64_t seq);
 Table *table_new(const char *name);
 void table_free(Table *t);
 /* A malloc'd copy of a key's collations (NULL for NULL). */
@@ -163,6 +179,7 @@ int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
+static inline void row_ref(Row *r) { r->refs++; }
 static inline void row_unref(Row *r) {
     if (--r->refs == 0) free(r);
 }
@@ -183,6 +200,15 @@ void table_mark_unsorted(Table *t);
 bool table_sort_pending(void);
 /* Sorts t's rows by rowid if marked (and touches it). */
 void table_sort_rows(Table *t);
+/* Notes for the next commit that the row with this rowid was inserted,
+ * replaced or deleted (nothing for tables that are not in a file yet:
+ * they are written whole). Every change of a stored row must be noted. */
+void table_log_(Table *t, int64_t rowid);
+static inline void table_log(Table *t, int64_t rowid) {
+    if (t->uid && !t->log_all) table_log_(t, rowid);
+}
+/* All rows changed. */
+void table_log_all(Table *t);
 /* A copy of t (schema copied, rows shared) for a transaction. */
 Table *table_clone(const Table *t);
 /* Copies vals (already converted) into a new row. */

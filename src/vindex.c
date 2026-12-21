@@ -2,6 +2,7 @@
 #include "fts.h"
 #include "codec.h"
 #include "exec_int.h"
+#include "store.h"
 
 #include "ivf.h"
 #include "pragma.h"
@@ -106,7 +107,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (index_name_used(db, d->name)) {
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
-    Table *t = catalog_find(&db->catalog, d->table);
+    Table *t = db_table(db, d->table);
     if (!t) {
         db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
         table_list_hint(db, err, d->table);
@@ -258,39 +259,67 @@ void drop_table_indexes(Db *db, const char *table) {
 }
 
 /* ---- file image (store.c): the vector index definitions ---- */
+static int by_seq(const void *a, const void *b) {
+    const VecIndex *x = *(VecIndex *const *)a, *y = *(VecIndex *const *)b;
+    return (x->seq > y->seq) - (x->seq < y->seq);
+}
+
 void vindex_encode(Db *db, StrBuf *sb) {
-    enc_u32(sb, (uint32_t)db->vindexes.len);
-    size_t it = 0;
+    VecIndex **v = xmalloc(sizeof(VecIndex *) * (db->vindexes.len + 1));
+    size_t it = 0, n = 0;
     const HmEntry *he;
-    while (hm_next(&db->vindexes, &it, &he)) {
-        const VecIndex *vi = he->value;
-        enc_str(sb, vi->name);
-        enc_str(sb, vi->table);
-        enc_u32(sb, (uint32_t)vi->col);
-        enc_u8(sb, vi->l2);
-        enc_str(sb, vi->method);
+    while (hm_next(&db->vindexes, &it, &he)) v[n++] = he->value;
+    if (n > 1) qsort(v, n, sizeof *v, by_seq);
+    enc_u32(sb, (uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        enc_str(sb, v[i]->name);
+        enc_str(sb, v[i]->table);
+        enc_u32(sb, (uint32_t)v[i]->col);
+        enc_u8(sb, v[i]->l2);
+        enc_str(sb, v[i]->method);
+        enc_i64(sb, (int64_t)v[i]->seq);
     }
+    free(v);
 }
 
 bool vindex_decode(Db *db, Dec *d, Arena *a) {
+    HashMap fresh;
+    hm_init(&fresh, true);
     uint32_t n = dec_u32(d);
     for (uint32_t i = 0; i < n && d->ok; i++) {
         char *name = dec_str(d, a), *table = dec_str(d, a);
         uint32_t col = dec_u32(d);
         bool l2 = dec_u8(d) != 0;
         char *mname = dec_str(d, a);
+        uint64_t seq = (uint64_t)dec_i64(d);
         const char *method = mname ? method_find("vector_index", mname) : NULL;
-        if (!d->ok || !name || !table) return false;
+        if (!d->ok || !name || !table) {
+            d->ok = false;
+            break;
+        }
         if (!method) method = default_method("vector_index");
         VecIndex *vi = xcalloc(1, sizeof(VecIndex));
-        vi->seq = catalog_next_seq();
+        vi->seq = seq;
+        catalog_seen_seq(seq);
         vi->name = xstrndup(name, strlen(name));
         vi->table = xstrndup(table, strlen(table));
         vi->col = (int)col;
         vi->l2 = l2;
         vi->method = method;
-        hm_put(&db->vindexes, vi->name, strlen(vi->name), vi);
+        void *old = hm_put(&fresh, vi->name, strlen(vi->name), vi);
+        if (old) vindex_free(old);
+        /* the same index as before: its built data goes on */
+        void *cur = NULL;
+        if (hm_get(&db->vindexes, name, strlen(name), &cur) && ((VecIndex *)cur)->seq == seq) {
+            VecIndex *c = cur;
+            if (c->col == vi->col && c->l2 == l2 && c->method == method) {
+                vi->ivf = c->ivf;
+                c->ivf = NULL;
+            }
+        }
     }
+    vindex_map_free(&db->vindexes);
+    db->vindexes = fresh;
     return d->ok;
 }
 
@@ -340,24 +369,4 @@ size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max) {
         n++;
     }
     return n;
-}
-
-/* The creation order of the vector indexes (after the fts5 part of the
- * catalog record; files without it keep the load order): count, then
- * (name, seq) each. */
-void vindex_encode_order(Db *db, StrBuf *sb) {
-    enc_u32(sb, (uint32_t)db->vindexes.len);
-    size_t it = 0;
-    const HmEntry *he;
-    while (hm_next(&db->vindexes, &it, &he)) {
-        const VecIndex *vi = he->value;
-        enc_str(sb, vi->name);
-        enc_i64(sb, (int64_t)vi->seq);
-    }
-}
-
-uint64_t *vindex_seq_slot(Db *db, const char *name) {
-    void *v = NULL;
-    if (!hm_get(&db->vindexes, name, strlen(name), &v)) return NULL;
-    return &((VecIndex *)v)->seq;
 }

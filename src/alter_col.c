@@ -210,6 +210,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
         row_unref(t->rows.items[r]);
         t->rows.items[r] = fresh;
     }
+    table_log_all(t);
     table_touch(t);
     free(gone.name);
     free(gone.decl_type);

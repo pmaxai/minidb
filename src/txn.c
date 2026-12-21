@@ -29,6 +29,7 @@ void txn_mark_new(Db *db, Table *t) {
 }
 
 Table *table_for_write(Db *db, Table *t) {
+    store_ready(db, t); /* (its rows are changed in memory first) */
     uint64_t v0 = t->version;
     table_touch(t); /* a writer changes rows after this (and touches t again) */
     for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
@@ -128,6 +129,21 @@ static void txn_begin(Db *db, const char *name) {
     sp->name = name ? xstrndup(name, strlen(name)) : NULL;
     vec_push(&db->savepoints, sp);
     db->in_txn = true;
+}
+
+void txn_resnap(Db *db) {
+    if (!db->in_txn || depth(db) != 1) return;
+    /* (the old maps may name tables that are gone) */
+    hm_free(&db->snap_tables);
+    hm_init(&db->snap_tables, true);
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        hm_put(&db->snap_tables, t->name, strlen(t->name), t);
+    }
+    vindex_map_free(&db->snap_vindexes);
+    vindex_txn_begin(db);
 }
 
 void txn_end(Db *db, bool commit) {

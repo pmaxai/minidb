@@ -1,15 +1,19 @@
 /* Copy-on-write B+tree keyed by rowid on top of the pager
  * (docs/STORAGE.md). Values are opaque byte strings (serialized rows).
  * Changes are applied in batches: every touched node is rewritten to a
- * new page and the old page is freed, so the committed image stays intact
- * until the pager commits. Nodes split by repacking; they are not merged.
+ * new page and the old page is freed, so committed trees stay intact.
  *
- * Page formats (little-endian):
- *   leaf:     u8 1, u8 0, u16 ncells, u32 0, then cells back to back:
- *             i64 rowid, u32 total_len, u16 local_len, local bytes,
- *             [u32 first overflow page if total_len > local_len]
- *   interior: u8 2, u8 0, u16 n, u32 0, then n × (u32 child, i64 max rowid)
- *   overflow: u32 next page (0 = last), then up to 4092 bytes
+ * Page bodies (after the pager's page header, little-endian):
+ *   leaf (count = cells): cells back to back: i64 rowid, u32 total_len,
+ *             u16 local_len, local bytes, [u32 first page of a chain with
+ *             the whole value, if total_len > local_len]
+ *   interior (count = entries): n × (u32 child, u32 rows below it, i64
+ *             largest rowid, u64 generation that wrote the child)
+ * An entry's generation tells what changed since an earlier state of the
+ * same tree without reading the child (bt_delta).
+ *
+ * Several branches may share pages; the caller tells which (BtShare), and
+ * shared pages are not freed.
  *
  * Ownership: the caller owns change data and the pager. */
 #ifndef MINIDB_BTREE_H
@@ -24,19 +28,52 @@ typedef struct BtChange {
     uint32_t len;
 } BtChange;
 
-/* Applies changes (sorted by rowid, each rowid once) to the tree at root
- * (0 = empty) and sets *new_root (0 if the tree became empty). */
-bool bt_apply(Pager *p, PageNo root, const BtChange *ch, size_t n, PageNo *new_root);
+/* A tree: its root page (0 = empty), the generation that wrote that page
+ * and the number of rows. */
+typedef struct BtTree {
+    PageNo root;
+    uint64_t gen;
+    uint64_t rows;
+} BtTree;
 
-/* Calls fn for every row in rowid order. With mark, every page of the tree
- * is marked used in the pager (loading). fn returning false stops. */
+/* Whether a page freed from this tree is still part of another one:
+ * page (a node whose subtree covers rowid key, or with chain set the first
+ * page of rowid key's chain), written by generation gen. NULL: never. */
+typedef struct BtShare {
+    bool (*shared)(void *ud, PageNo page, bool chain, int64_t key, uint64_t gen);
+    void *ud;
+} BtShare;
+
+/* Applies changes (sorted by rowid, each rowid once) to the tree and sets
+ * *out. For the running commit only. */
+bool bt_apply(Pager *p, const BtTree *t, const BtChange *ch, size_t n, const BtShare *sh, BtTree *out);
+/* Frees every page of the tree. For the running commit only. */
+bool bt_free(Pager *p, PageNo root, const BtShare *sh);
+
+/* Calls fn for every row in rowid order; fn returning false stops (and
+ * bt_scan returns false). */
 typedef bool (*BtVisit)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);
-bool bt_scan(Pager *p, PageNo root, bool mark, BtVisit fn, void *ud);
-/* Calls fn for the row with this rowid, if the tree has one (a descent
- * through the interior pages; nothing marked). False if corrupt. */
+bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud);
+/* Calls fn for the row with this rowid, if the tree has one. False if the
+ * tree is damaged. */
 bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud);
 
-/* Frees every page of the tree (the next commit no longer uses them). */
-bool bt_free(Pager *p, PageNo root);
+/* What changed since generation `since`, when the tree was the same
+ * tree's earlier state: in rowid order, keep(rows, max) for a run of rows
+ * that are as they were (the last one's rowid is max), row for every row
+ * of a rewritten leaf. since 0: every row. */
+typedef struct BtDelta {
+    BtVisit row;
+    bool (*keep)(void *ud, uint64_t rows, int64_t max);
+    void *ud;
+    /* another way to tell what stayed (instead of since; may be NULL):
+     * whether the subtree at page, whose largest rowid is max, is known */
+    bool (*same)(void *ud, PageNo page, int64_t max);
+    void *same_ud;
+} BtDelta;
+bool bt_delta(Pager *p, const BtTree *t, uint64_t since, const BtDelta *cb);
+
+/* Whether tree root holds this page where rowid key lives (see BtShare). */
+bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key);
 
 #endif

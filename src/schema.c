@@ -1,6 +1,7 @@
 /* minidb_schema (SPEC stage 9): see exec_int.h. */
 #include "fts.h"
 #include "exec_int.h"
+#include "store.h"
 #include "model.h"
 
 #include <stdio.h>
@@ -214,7 +215,7 @@ static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool u
 static void describe_table(StrBuf *sb, Db *db, const Table *t) {
     sb_puts(sb, "{\"name\": ");
     json_str(sb, t->name);
-    sb_printf(sb, ", \"rows\": %zu, \"columns\": [", t->rows.len);
+    sb_printf(sb, ", \"rows\": %llu, \"columns\": [", (unsigned long long)store_count(db, t));
     for (int i = 0; i < t->ncols; i++) {
         const Column *c = &t->cols[i];
         sb_puts(sb, i ? ", {\"name\": " : "{\"name\": ");
@@ -257,7 +258,9 @@ static void describe_table(StrBuf *sb, Db *db, const Table *t) {
     sb_puts(sb, "]}");
 }
 
-void db_describe(Db *db, FILE *f) {
+bool db_describe(Db *db, FILE *f) {
+    DbError err = {0};
+    if (!store_begin(db, false, 0, &err)) return false;
     StrBuf sb;
     sb_init(&sb);
     sb_puts(&sb, "{\"branch\": ");
@@ -301,7 +304,9 @@ void db_describe(Db *db, FILE *f) {
     }
     free(ts);
     sb_puts(&sb, "]}\n");
+    store_end(db);
     fputs(sb_cstr(&sb), f);
     fflush(f);
     sb_free(&sb);
+    return true;
 }

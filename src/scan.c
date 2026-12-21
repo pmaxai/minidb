@@ -6,6 +6,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "store.h"
 #include "model.h"
 
 #include <stdint.h>
@@ -117,7 +118,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
             return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
         }
     }
-    Table *t = catalog_find(&db->catalog, it->name);
+    Table *t = db_table(db, it->name);
     if (t && t->view_sql) return view_open(db, t, it->off, ctx);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
@@ -252,7 +253,7 @@ static bool fts_table_call(Db *db, Select *s, int k, EvalCtx *ctx) {
         const Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) return true;
     }
-    Table *t = catalog_find(&db->catalog, it->name);
+    Table *t = db_table(db, it->name);
     if (!t || !t->fts) return true;
     bool left = k > 0 && it->join == JOIN_LEFT;
     if (it->nargs > 1 || (left && it->nargs && (it->nusing || it->natural))) {

@@ -1,10 +1,15 @@
-/* Store: maps the in-memory catalogs to the page file (docs/STORAGE.md).
- * The pager root is the branch list tree (name, parent, catalog root per
- * branch); a branch's catalog is one record (rowid 1) of its catalog
- * B+tree; each table's rows live in their own B+tree keyed by rowid.
- * Opening loads every branch into memory; a commit rewrites the trees of
- * the current branch's tables marked dirty (Table.dirty), its catalog
- * record and the branch list.
+/* Store: maps the in-memory catalogs to the page file, which several
+ * processes may use at once (docs/STORAGE.md).
+ *
+ * The root record of a file generation is the branch list; a branch's
+ * catalog record (catrec.h) names each table's row tree; rows live in
+ * B+trees keyed by rowid. A statement (or transaction) works on one
+ * generation: store_begin brings the branch list and the current
+ * branch's catalog up to it, a table's rows are read when a statement
+ * first uses it (db_table), and only the leaves that changed when other
+ * processes committed in between (store_load.c). A commit writes the rows
+ * each changed table noted (Table.log), its catalog record and the root
+ * record as the next generation.
  *
  * Ownership: the Db owns its Pager (db->pager, closed by store_close). */
 #ifndef MINIDB_STORE_H
@@ -18,28 +23,55 @@
 
 typedef struct Db Db;
 struct Table;
+struct Arena;
+struct Branch;
 
-/* Opens db->path and loads everything. false with a message in errbuf. */
+/* Opens db->path and reads the branch list. false with a message. */
 bool store_open(Db *db, char *errbuf, size_t errlen);
-/* Reads the tables of the file opened by store_open (once; a no-op when
- * done or the file is empty). False with a message if it is corrupt. */
-bool store_load(Db *db, char *errbuf, size_t errlen);
-/* Before store_load: main's table `name` (schema only, not in the
- * catalog; the caller frees it) holding just its row with this rowid, read
- * by one B-tree descent. *out = NULL if there is no such table. False if
- * the file is corrupt. */
-bool store_point(Db *db, const char *name, int64_t rowid, struct Table **out);
-/* Makes the current in-memory state durable (no-op without a file or
- * when nothing changed). false with err set if writing failed. */
-bool store_commit(Db *db, DbError *err);
-/* Forgets changes since the last commit (ROLLBACK): clears dirty flags. */
-void store_forget(Db *db);
 void store_close(Db *db);
-/* Writes the branch list (after CREATE / DROP BRANCH) as a commit of its
- * own. No-op without a file. false with err set if writing failed. */
-bool store_write_branches(Db *db, DbError *err);
-/* After DROP BRANCH: frees the pages and snapshots no branch reaches any
- * more (pages shared by several branches are never freed eagerly). */
-void store_sweep(Db *db);
+
+/* Before a statement that reads (or writes) the database: outside a
+ * transaction it will see the newest committed state; in a transaction
+ * the state of its first statement. A writing statement takes the write
+ * lock (kept until the transaction ends). False with err set:
+ * database_busy, write_conflict, or a file that cannot be read. */
+bool store_begin(Db *db, bool write, uint32_t off, DbError *err);
+/* After the statement: outside a transaction, lets go of the lock and of
+ * the generation read. */
+void store_end(Db *db);
+/* After USE BRANCH: the new current branch's catalog. */
+bool store_catalog(Db *db);
+
+/* The table named so in the current branch with its rows read and up to
+ * date; NULL if there is none, or if the file is damaged
+ * (db->load_failed). */
+struct Table *db_table(Db *db, const char *name);
+bool store_ready(Db *db, struct Table *t);
+/* The rows of t, also when they were not read yet. */
+uint64_t store_count(const Db *db, const struct Table *t);
+
+/* For a table whose rows are not in memory: a copy of it (schema only,
+ * not in the catalog; the caller frees it) holding just the row with this
+ * rowid, read by one descent. NULL if the file is damaged. */
+struct Table *store_point(Db *db, const struct Table *t, int64_t rowid);
+
+/* Makes the changes since the last commit durable (no-op without a file
+ * or when nothing changed). false with err set if writing failed: then
+ * call store_reset when the statement is over. */
+bool store_commit(Db *db, DbError *err);
+/* Forgets changes since the last commit (ROLLBACK). */
+void store_forget(Db *db);
+/* Drops every table in memory: the next statement reads them again as
+ * they are in the file (after a commit that could not be written). */
+void store_reset(Db *db);
+
+/* CREATE BRANCH b (new, not in the list yet) from db->branches[from], and
+ * DROP BRANCH of db->branches[k], as a commit of their own; the branch
+ * list in memory changes with it. No-op without a file. */
+bool store_branch_create(Db *db, struct Branch *b, size_t from, DbError *err);
+bool store_branch_drop(Db *db, size_t k, DbError *err);
+
+/* ---- store_load.c ---- */
+bool store_read_rows(Db *db, struct Table *t);
 
 #endif
