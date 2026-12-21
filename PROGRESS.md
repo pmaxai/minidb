@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-21 00:20 UTC
+Updated: 2026-12-21 07:35 UTC
 
 ## Session
-Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
-Experiment in progress: none (exp/vector_index-probe and exp/vector_index-walk4 merged 2026-12-21; see EXPERIMENTS)
-Last run: finished (2026-12-21 00:20 UTC; the explore session goes on until 07:45 UTC)
+Focus: build | since: 2026-12-21 07:30 UTC (explore session ended 15 min early: stages 15/16 arrived) | next: explore from 2026-12-22 07:30 UTC
+Experiment in progress: exp/storage-shared (started 2026-12-21; a build task, see Current task)
+Last run: unfinished: stages 15, 16 and stage 14 memory, on branch exp/storage-shared (merge to main when all stages pass)
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
@@ -30,12 +30,18 @@ copy). SPEC: r95 10x, r99 3x faster than exact (vs the scan: yes; vs exact
 ivf: no, both use the same walk); f01 now faster than unfiltered.
 
 ## Current task
-Explore session (vector search) until 07:45 UTC. Tried this session:
-approximate ivf (ivf_probe, kept), group bounds, 4-bit first bound,
-16-at-a-time bounds (dropped: the exact walk is memory-bound). Next
-candidates (EXPERIMENTS "vector_index: cheaper exact walk", "Next"):
-two cores per query (split the lists), residual codes against the list
-centroid (tighter bounds per byte), persisting ivf and codes in the file.
+Stage 15 (several processes), then 16 (server), then 14 memory, on branch
+exp/storage-shared. Design (docs/STORAGE.md on that branch):
+1. Pager format 2: free list in the file (entries with the generation that
+   freed them), page birth generations, meta page with the branch list
+   inline, mmap reads, fcntl locks beyond EOF (open, write, one byte per
+   read generation), nothing walked at open.
+2. Store: tables loaded on first use; after another process's commit only
+   changed leaves are read (births > the generation in memory); commits
+   from a per-table change log (no more snapshot arrays); branches share
+   pages, freed when no other branch's tree has them.
+3. Server: a thread per connection, committed tables as shared immutable
+   versions, group commit.
 
 ## Done (latest 10, newest first)
 - Explore session (2026-12-20 23:45 UTC-): stage 11 approximate search
