@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-21 19:55 UTC
+Updated: 2026-12-21 23:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -43,38 +43,6 @@ vector_index exploration (Next 0).
   inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
   8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
   samples.py (profiles without perf), ab.py, probe_embed_same.py.
-- 2026-12-21 18:40 UTC: vector_scan method clusters, default
-  (vclusters.c): exact searches without an index 9-24x faster, CREATE
-  VECTOR INDEX after a load takes 20-40 ms; rows of large INSERTs in 2 MB
-  chunks.
-- 2026-12-21 17:10 UTC: vector search in files that were not read uses
-  estimates and stored short codes (ivf_est_file.c, ivf_file.c: one process
-  per query on 1M rows 27 -> 4.3 ms); index data stored when no input
-  comes (db_idle). tools/probe_recall.py --file.
-- 2026-12-21 16:35 UTC: caches kept up to date row by row (rowslots.c,
-  ivf_sync.c, fts_build.c): search after one write in 200,000 rows: vector
-  9-160 -> 0.8 ms, keyword 550 -> 0.65 ms; single UPDATE/DELETE without a
-  pass over the rows. tools/probe_fts_change.py.
-- 2026-12-21 15:35 UTC: ivf_est: filters tested inside the walk
-  (ColTests), estimates from the lists' real means, relative to the middle
-  of all centroids: recall groups below target 16 of 540 -> 1 of 720.
-- 2026-12-21 13:20 UTC: vector_index method ivf_est (ivf_est.c, ivf_bits.c,
-  ivf_walk.c, ivf_lists.c), default: approximate search below recall 1 that
-  stops by an estimate of what is missing: hybrid 0.30 -> 0.074 s, vec1m
-  r95/r99 a third faster; tools/probe_recall.py.
-- 2026-12-21 11:20 UTC: large tables are not read whole any more: reads
-  (cold.c: rowid terms, LIMIT, joins; blocks for one-time scans), vector
-  and column indexes stored in the file (ivf_file.c, colidx_file.c),
-  single INSERT/UPDATE/DELETE (cold_write.c). Fresh process on 1M rows:
-  each about 5 ms (was 0.8-4 s). tools/probe_cold*.py, probe_vec_cold.py,
-  small_limits.sh. exec.c and select.c split.
-- 2026-12-21 10:30 UTC: stage 12 prepared statements keep their tree
-  (prep.c, keyed.c: 300k lookups 1.07 -> 0.31 s), `many` as one INSERT;
-  stage 14 NEON kernels (neon.c) checked on a model (tools/arm64.sh).
-- 2026-12-21 09:20 UTC: stage 14 memory: MINIDB_MEMORY limit (bigmem.c,
-  rowmem.c): rows and cache arrays beyond it live in an unlinked, mapped
-  temporary file. 5.5 GB file: open + lookup 3 ms / 16 MB, full scan with
-  MINIDB_MEMORY=64 63 MB of own memory. length() 8x faster on ASCII.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -86,15 +54,16 @@ vector_index exploration (Next 0).
    5-7 lists), so stopping earlier cannot help; the cost inside is
    centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
    statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
-2. ivf_file_load: take codes and statistics from the file, too; NEON for
-   ivf_bits.c and ivf_bytes.c. Column indexes kept up to date row by row:
-   1M rows with an index on k (2026-12-21 23:10 UTC): lookup 25 us, a
-   lookup right after a single INSERT 6.4 ms (scan; the index is rebuilt
-   only when wanted twice at one version), INSERT 0.58 ms, UPDATE 0.85 ms.
-   Done 23:05 UTC for appends in autocommit (with_tail: 5 ms -> 40 us) and
-   UPDATEs of other columns (8.4 ms -> 80 us); still a scan after a DELETE
-   (20 ms: positions shift, column copies re-read) and after writes in a
-   transaction (the table is cloned without its column indexes).
+2. Column indexes after writes (1M rows, lookup 25 us): kept through
+   appends and UPDATEs of other columns (40-80 us after them); still a
+   scan after a DELETE (20 ms: positions shift, column copies re-read too)
+   and after writes in a transaction: the clone has no column indexes, so
+   in the server (every write is one) a lookup after an INSERT on 300k rows
+   takes 2.1 ms (52 us without). Plan: clones share built ColIndex data
+   (refcounted); a rebuild makes a new node, never changes one that other
+   threads may read (with_tail reads indexes that are not fresh).
+   Also: ivf_file_load taking codes and statistics from the file; NEON for
+   ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
@@ -102,7 +71,10 @@ vector_index exploration (Next 0).
    DESC-reversal quirk with a key collation differing from the column's.
 5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
-6. INSERT ... SELECT buffers all rows before storing them.
+6. INSERT ... SELECT buffers all rows before storing them (read_vectors
+   makes a whole table first: 1M x 384 peaks at 3.3 GB).
+7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
+   (tools/realtext.py: 17 digits where 15 read back, or another 17th digit).
 
 ## Parked (tried 3 times)
 
@@ -115,26 +87,24 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-21 22:15 UTC, reflection 32 (keyword index in the file, one-word
-ranking, hybrid search in a fresh process, first embed()).
-- Deep checks: full checking run 6388/6388, fuzzer 600 s (10613 runs, 0
-  problems), unit tests, arm64 1820/1820, probe_cold/probe_fts_change on
-  small-limit builds, 300 damaged keyword-index files: all clean.
-- Gains: timelines with clock_gettime in a copy of the code (first embed:
-  faults and a 3-thread race for 2 cores, not compute); per-phase rdtsc
-  counters; counting rows per phase (an r95 query reads 3367 rows, the
-  same lists as the exact one). tools/spec_ratios.py, new: SPEC's
-  relative speed rules from perf/results.csv.
-- Waste: a test harness that wrote 50 statements of 8 KB answers without
-  reading (pipe deadlock, 10 min); measuring while the fuzzer ran; two
-  int8 variants of the r95 walk that the row counts would have ruled out.
-- Failing: spec_ratios.py says stage 11's ratios fail (r95 1.3x exact
-  where 10x is asked; f01 slower than none because the bench's single pass
-  pays first-use costs: column copies 35-55 ms, list copies 0.5-3 ms each)
-  and stage 12's prepared 2x (the bench's Python reader takes ~4 us per
-  line, the engine 1.2 vs 0.8 us).
-- Design: fits; first-use costs (copies built lazily) show in single-pass
-  benchmarks and first queries: build them with the index or the load.
-- Next: 1. exploration (07:30 UTC): r95 vs exact; 2. first-use costs of
-  filtered vector search; 3. prepared requests faster in the engine; 4.
-  keyword index from the stored one; 5. edge-case SQL against sqlite3.
+2026-12-21 23:25 UTC, reflection 33 (first-use costs, filtered vector
+search, keyword index from the file, column indexes through writes).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (11359 runs, 0
+  problems);
+  sweep of every differential probe with a new seed: substr() at the ends
+  of 64 bits (fixed), real -> text (known), group_concat order (known).
+- Gains: spec_ratios.py turned two SPEC rules from "fail" to "pass"
+  (f01 at least as fast as none: column copies made with the load, filter
+  answers kept); measuring the plain user pattern (INSERT then lookup on
+  1M rows) found 5-8 ms scans after every write.
+- Waste: a test whose setup used generate_series (not in SQLite or SPEC)
+  and failed silently: always print a count after a setup.
+- Recurring: costs that only show after a write or on first use; the
+  caches assume a version changes on any write, which throws away
+  indexes that are still right (appends, UPDATEs of other columns).
+- Design: fits. Weak spots: positions shift on DELETE (every
+  position-keyed cache is rebuilt), and clones (every server write) start
+  without column indexes.
+- Next: 1. exploration 07:30 UTC (r95 vs exact); 2. column indexes in
+  clones (server); 3. DELETE without position shifts for caches; 4.
+  real -> text as SQLite 3.53 (5% of random doubles differ).

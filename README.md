@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-21 22:05 UTC)
+## State (2026-12-21 23:25 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -54,7 +54,9 @@ Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
 approximate one (about 0.4 ms against 0.24 ms per query), so the ratio is
-about 2; this is the next exploration.
+about 2; this is the next exploration. (`python3 tools/spec_ratios.py`
+checks these rules on benchmark results; a filter keeping 0.1% is now
+twice as fast as none.)
 
 Latest full-size benchmarks (`python3 tests/bench.py`, two runs around
 21:00 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
