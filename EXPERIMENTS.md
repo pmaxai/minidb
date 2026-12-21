@@ -55,6 +55,7 @@ Status is one of: default, kept, dropped, in progress.
 | codec | vectors encoded/decoded with one memcpy on little-endian hosts (was a byte loop per float; same file format) | default | open + SELECT 1 on 20k×384: medians 28 → 23 ms; dec_value was 42% of instructions of open + 5 searches | main |
 | storage | format 1: one process, whole file read at open, snapshot diff + COW apply; one fdatasync per commit with checksums in the meta page (kept in format 2) | dropped (cannot be shared) | loading 1M rows in one transaction 1.37 -> 1.10 s (2026-12-19); one sync: single_inserts 1.457 -> 1.067 s | 5a4da4f |
 | storage_read | first statement `SELECT … FROM t WHERE rowid/ipk = n` on a file: one B-tree descent (store_point) instead of loading all tables | default (that shape only) | quick open_query 0.013 → 0.002 s; 300k-row file 37 → 2 ms (2026-12-19) | main |
+| memory | 2 MB pages (madvise) for row chunks and arrays of 4 MB and more (bigmem.c) | default | full, medians of 9 alternating runs: vec_index_query 0.032 -> 0.029 s, vec_filter1 0.021 -> 0.019, vec_exact 0.047 -> 0.044, vec_index_insert 0.053 -> 0.050; build and loads within noise (2026-12-21, 2.10 GHz) | main |
 | build | -falign-loops=32 -falign-functions=32; -O3 instead of -O2 (-march=native kept) | dropped (no gain) | quick medians of 3: vec_exact 0.037 → 0.038 s, vec_index_query 0.129 → 0.133 s; -O3: all within ±20% noise | not committed (2026-12-19) |
 
 ## vector_index: ivf_probe (exploration 2026-12-20 23:45 - 2026-12-21, exp/vector_index-probe)
