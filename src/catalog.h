@@ -276,6 +276,8 @@ Table *table_shell(Table *t);
 void table_insert(Table *t, const Value *vals);
 /* Same with a given rowid (unique: checked by the caller). */
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid);
+/* The same with the row in b's chunks (rowmem.h; NULL: a block of its own). */
+void table_insert_bulk(struct RowBulk *b, Table *t, const Value *vals, int64_t rowid);
 /* last_rowid recomputed from the rows (after deletes or rowid changes). */
 void table_reset_last_rowid(Table *t);
 

@@ -9,6 +9,9 @@
 #include <errno.h>
 #include <stdint.h>
 #include <string.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 enum { S_NORMAL, S_SQUOTE, S_DQUOTE, S_BACKTICK, S_BRACKET, S_LINE_COMMENT, S_BLOCK_COMMENT };
@@ -209,4 +212,20 @@ bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *
     *line = r->line;
     *col = r->col;
     return true;
+}
+
+bool input_over(int fd) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) return false;
+    if (S_ISREG(st.st_mode)) return lseek(fd, 0, SEEK_CUR) >= st.st_size;
+    int left = 0;
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    return S_ISFIFO(st.st_mode) && poll(&p, 1, 0) > 0 && (p.revents & POLLHUP) && ioctl(fd, FIONREAD, &left) == 0 && !left;
+}
+
+bool reader_over(const StmtReader *r) {
+    for (size_t i = r->start + r->taken; i < r->buf.len; i++) {
+        if (!strchr(" \t\r\n;", r->buf.buf[i])) return false;
+    }
+    return r->eof || input_over(r->fd);
 }

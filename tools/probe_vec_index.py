@@ -3,13 +3,13 @@
 answers: the same random script (clustered and uniform vectors, cosine and
 l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE between
 queries, NULL and zero vectors, rollback) runs once with the reference
-(MINIDB_VECTOR_INDEX=flat, or MINIDB_VECTOR_SCAN=f32 for --area
+(all exact: MINIDB_VECTOR_RECALL=1; MINIDB_VECTOR_INDEX=flat, or MINIDB_VECTOR_SCAN=f32 for --area
 vector_scan) and once with the method under test; every output line must
 be equal (exit 1 if not). For vector_scan, tables get 20000 rows by
 default (scans use the int8 copy from 16384 rows) and only some get a
 vector index.
 Usage: tools/probe_vec_index.py [--area vector_index|vector_scan]
-       [--method ivf|sq8] [--bin ./minidb] [--seed S] [--rows N] [--rounds R]
+       [--method ivf|clusters|sq8] [--bin ./minidb] [--seed S] [--rows N] [--rounds R]
        [--dims D …] (sizes to pick from; default 8 16 33)"""
 import argparse
 import math
@@ -29,7 +29,7 @@ ap.add_argument("--dims", type=int, nargs="+", default=[8, 16, 33], help="vector
 args = ap.parse_args()
 SCAN = args.area == "vector_scan"
 ENV, BASE = ("MINIDB_VECTOR_SCAN", "f32") if SCAN else ("MINIDB_VECTOR_INDEX", "flat")
-args.method = args.method or ("sq8" if SCAN else "ivf")
+args.method = args.method or ("clusters" if SCAN else "ivf")
 args.rows = args.rows or (20000 if SCAN else 3000)
 rng = random.Random(args.seed)
 
@@ -96,21 +96,21 @@ sql = "\n".join(stmts) + "\n"
 
 
 def run(method):
-    env = dict(os.environ, **{ENV: method})
+    env = dict(os.environ, MINIDB_VECTOR_RECALL="1", **{ENV: method})
     return subprocess.run([args.bin, "--json"], input=sql, capture_output=True, text=True, env=env).stdout.split("\n")
 
 
 flat, other = run(BASE), run(args.method)
 # how many queries the method answered (EXPLAIN of every query)
 plan_sql = "\n".join(("EXPLAIN QUERY PLAN " + s) if s.startswith("SELECT") else s for s in stmts) + "\n"
-env = dict(os.environ, **{ENV: args.method})
+env = dict(os.environ, MINIDB_VECTOR_RECALL="1", **{ENV: args.method})
 plans = subprocess.run([args.bin, "--json"], input=plan_sql, capture_output=True, text=True, env=env).stdout
-used = plans.count("int8 bounds" if SCAN else "USING VECTOR INDEX")
+used = plans.count("int8 bounds") + plans.count("in clusters") if SCAN else plans.count("USING VECTOR INDEX")
 bad = sum(1 for a, b in zip(flat, other) if a != b) + abs(len(flat) - len(other))
 for i, (a, b) in enumerate(zip(flat, other)):
     if a != b:
         print("DIFF", stmts[i][:150] if i < len(stmts) else "?", "\n " + BASE + ":", a[:200], "\n", args.method + ":", b[:200])
         break
 print(f"{len(stmts)} statements, {sum(1 for s in stmts if s.startswith('SELECT'))} queries "
-      f"({used} through the {'int8 copy' if SCAN else 'index'}), {bad} differ")
+      f"({used} through the {'copies' if SCAN else 'index'}), {bad} differ")
 sys.exit(1 if bad else 0)

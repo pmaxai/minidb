@@ -394,6 +394,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
     if (ok) {
         ix = ivf_shell(f->dims, f->l2, f->nlist, f->cent);
         ivf_entries(ix, t);
+        ix->made_rows = f->total;
         if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims), ix->stride2 = bits_stride2(f->dims);
         for (int c = 0; c < f->nlist; c++) {
             for (uint32_t m = f->start[c]; m < f->start[c + 1]; m++) {

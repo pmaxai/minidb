@@ -11,7 +11,7 @@ trap 'rm -rf "$tmp"' EXIT
 build() { # NAME FLAGS
     mkdir "$tmp/o"
     ls src/*.c | xargs -P "$(nproc)" -I{} sh -c \
-        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
+        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -DCLUSTER_ROWS=200 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
     gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
     rm -r "$tmp/o"
 }

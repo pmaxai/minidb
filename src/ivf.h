@@ -43,6 +43,9 @@ struct CacheSet;
 /* The cache set that holds ix (cacheset.h). */
 void ivf_in_set(Ivf *ix, struct CacheSet *cs);
 
+/* The rows it has, and had when its lists were made (k-means). */
+size_t ivf_rows(const Ivf *ix);
+size_t ivf_made_rows(const Ivf *ix);
 /* Brings ix up to date with t's rows (cheap when t did not change). */
 void ivf_sync(Ivf *ix, const Table *t, int col);
 bool ivf_in_sync(const Ivf *ix, const Table *t);

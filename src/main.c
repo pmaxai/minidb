@@ -64,6 +64,8 @@ typedef struct Session {
     Output *out;
 } Session;
 
+static bool over(void *ud) { return reader_over(ud); }
+
 /* Before waiting for input. */
 static void idle(void *ud) {
     Session *s = ud;
@@ -137,6 +139,7 @@ int main(int argc, char **argv) {
     rd.idle = idle;
     rd.idle_ud = &session;
     out.lazy = true;
+    db_set_over(db, over, &rd);
     const char *text;
     size_t len;
     int line, col;

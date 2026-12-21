@@ -3,7 +3,7 @@ Updated: 2026-12-21 17:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: exp/vector_scan-clusters, started 2026-12-21 17:20 UTC (automatic clusters for exact scans)
+Experiment in progress: none
 Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
 
 ## Status
@@ -13,11 +13,14 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Experiment: a vector_scan method "clusters": bulk loads cluster their
-vectors at once (as they code the int8 copy now), exact searches without
-an index walk the clusters, CREATE VECTOR INDEX takes them over.
+Speed steps after vector_scan clusters: two-level assignment on AMX tiles
+(ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 18:40 UTC: vector_scan method clusters, default
+  (vclusters.c): exact searches without an index 9-24x faster, CREATE
+  VECTOR INDEX after a load takes 20-40 ms; rows of large INSERTs in 2 MB
+  chunks.
 - 2026-12-21 17:10 UTC: vector search in files that were not read uses
   estimates and stored short codes (ivf_est_file.c, ivf_file.c: one process
   per query on 1M rows 27 -> 4.3 ms); index data stored when no input

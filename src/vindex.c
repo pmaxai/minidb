@@ -42,7 +42,7 @@ static void forget_data(Db *db, const VecIndex *vi) {
     if (!cs || cs->holders != 1) return;
     cache_build_lock(cs);
     Ivf **slot = cache_ivf(cs, vi->seq);
-    ivf_free(*slot);
+    vclusters_give(cs, vi->col, vi->l2, *slot);
     *slot = NULL;
     cache_build_unlock(cs);
 }
@@ -196,6 +196,8 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
     if (!*slot) {
         if (t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
         *slot = stored_data(db, vi, t);
+        if (!*slot) *slot = vclusters_take(cs, vi->col, vi->l2);
+        if (*slot && !ivf_in_sync(*slot, t)) ivf_sync(*slot, t, vi->col);
         if (!*slot) {
             *slot = ivf_build(t, vi->col, vi->l2, 0, strcmp(vi->method, "ivf_est") == 0);
             if (*slot && t->uid && t->rows.len >= STORED_INDEX_ROWS) db->index_built = true;
@@ -207,6 +209,38 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
     Ivf *ix = *slot;
     cache_build_unlock(cs);
     return ix;
+}
+
+/* The next vector index of method ivf… on t.col after *it. */
+static const VecIndex *next_on(const Db *db, const Table *t, int col, size_t *it) {
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, it, &he)) {
+        const VecIndex *vi = he->value;
+        if (vi->col == col && strncmp(vi->method, "ivf", 3) == 0 &&
+            ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) == 0) {
+            return vi;
+        }
+    }
+    return NULL;
+}
+
+bool vindex_grow(Db *db, CacheSet *cs, const Table *t, int col) {
+    bool any = false;
+    size_t it = 0;
+    for (const VecIndex *vi; (vi = next_on(db, t, col, &it));) {
+        Ivf **slot = cache_ivf(cs, vi->seq);
+        any |= *slot != NULL;
+        ivf_grow(cs, slot, t, col, vi->l2, strcmp(vi->method, "ivf_est") == 0);
+    }
+    return any;
+}
+
+void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
+    size_t it = 0;
+    for (const VecIndex *vi; (vi = next_on(db, t, col, &it));) {
+        Ivf *ix = *cache_ivf(cs, vi->seq);
+        if (ix) ivf_sync(ix, t, col);
+    }
 }
 
 /* How exact a search for k rows, of which about sel pass its filter, has
@@ -308,7 +342,14 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         if (have) vcache_query_free(&vq);
         return ok;
     }
-    return false;
+    Ivf *ix = vclusters_get(t, col, l2);
+    VCache *vc = ix ? vcache_peek((Table *)t, col, l2) : NULL;
+    VcQuery vq;
+    if (!vc || !vcache_query(vc, q, dims, &vq)) return false;
+    *name = *method = NULL;
+    bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, &vq, NULL);
+    vcache_query_free(&vq);
+    return ok;
 }
 
 /* "did you mean …? indexes: …" over named, unique and vector indexes. */

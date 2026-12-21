@@ -320,7 +320,9 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
      * vindex_topk), unless WHERE already narrowed the scan */
     const char *why = NULL; /* why the vector index (if any) is not used */
     IndexFilter f;
-    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, s->where, &f)) {
+    const char *found, *how_found;
+    const bool lists = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found) || vclusters_there(t, col, metric == 1);
+    if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, s->where, &f)) {
         KeepCtx kc = {ctx, t, s->where, f.asked};
         uint32_t *ipos;
         size_t in;
@@ -339,6 +341,14 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             sc->next = 0;
             sc->narrowed = true;
             char rb[32], how[120];
+            if (!iname) {
+                plan_note(ctx->db,
+                          "VECTOR TOP %lld BY %s ON %s.%s: exact search in clusters made while loading, no vector index: "
+                          "%zu of %zu lists, %zu rows",
+                          (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
+                          st.lists_scanned, st.lists, st.rows_tested);
+                return true;
+            }
             if (st.miss > 0) {
                 snprintf(how, sizeof how, "approximate search: at most %.3g of the %lld nearest expected in the lists left out",
                          st.miss, (long long)k);
@@ -424,7 +434,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (!usable) return true;
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
-    bool sq8 = strcmp(default_method("vector_scan"), "sq8") == 0;
+    bool sq8 = vector_scan_codes();
     /* fewer rows (a selective WHERE): only when the column's copy exists
      * already (reading 384 int8 bytes per row instead of 1536 f32 ones) */
     VCache *have = sq8 && m >= 512 && m < 16384 && (size_t)k < m && k > 0 && !desc
@@ -445,7 +455,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             }
             m = nc;
         }
-    } else if (m >= 16384 && (size_t)k < m && k > 0 && strcmp(default_method("vector_scan"), "sq8") == 0) {
+    } else if (m >= 16384 && (size_t)k < m && k > 0 && sq8) {
         VCache *vc = vcache_get(src->t, col, metric == 1);
         float *lb = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
         float *ub = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;

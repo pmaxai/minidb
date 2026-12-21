@@ -12,6 +12,9 @@
 
 bool ivf_in_sync(const Ivf *ix, const Table *t) { return ix->version == t->version && ix->slots.live == t->rows.len; }
 
+size_t ivf_rows(const Ivf *ix) { return ix->slots.live; }
+size_t ivf_made_rows(const Ivf *ix) { return ix->made_rows; }
+
 static void reserve(Ivf *ix, size_t n) {
     if (n <= ix->slots.cap) return;
     slots_reserve(&ix->slots, n);

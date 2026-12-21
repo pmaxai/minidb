@@ -87,6 +87,7 @@ struct Ivf {
     IvfEntry *ent;   /* by slot, slots.cap of them */
     uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
     uint64_t version; /* of the table the slots are up to date with */
+    size_t made_rows; /* rows when the lists were made */
     size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
     CacheSet *cset;  /* the set it is in, whose build lock guards the lists'
                         code copies made on the way (NULL: none) */

@@ -29,6 +29,11 @@ void reader_init(StmtReader *r, int fd);
 void reader_free(StmtReader *r);
 /* Returns false at end of input. line and col give the position of text[0]. */
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col);
+/* While a statement runs: whether it is known to be the last one (a script
+ * from a file or a closed pipe that ends with it). */
+bool reader_over(const StmtReader *r);
+/* The same for input read from fd of which nothing waits in memory. */
+bool input_over(int fd);
 
 /* Line and column (1-based, column counted in characters) of byte `off`
  * of text that starts at (line, col). */

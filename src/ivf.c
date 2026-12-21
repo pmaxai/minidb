@@ -698,6 +698,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
     free(sample);
     finish_centroids(ix);
     ivf_entries(ix, t);
+    ix->made_rows = n;
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
     for (size_t i = 0; i < n; i++) todo[i] = (uint32_t)i;
     /* (with the lists' copies of the int8 codes: a scattered pass over the

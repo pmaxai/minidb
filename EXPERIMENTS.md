@@ -36,6 +36,7 @@
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
 | text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read; pair postings for phrases (21:20) | default | 21:30: pair postings + prefix bitmap + one-term scoring: full keyword 0.103 → 0.032 s (phrase 1.27 ms → 50 µs); full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
+| vector_scan | clusters: bulk loads (16384+ rows) also make the lists of an ivf index (vclusters.c); exact searches without an index walk them (cosine), all rows only for queries far from every cluster; CREATE VECTOR INDEX takes them over; else as sq8 | default (2026-12-21) | full, one run each: vec_exact 0.027 -> 0.003 s, vec1m_scan 0.80 -> 0.033, vec_index_build 0.33 -> 0.019, vec1m_build 2.5 -> 0.043; loading 200k x 384 +12%, 1M +30% | exp/vector_scan-clusters |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) ; 2026-12-20 4-bit pass 16 rows at a time (transposed sums, AVX-512 bounds): vec_parts exact 35.7 -> 30.3 / 23.0 -> 21.9 ms | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
 | aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c (one or two keys) / a text column, over an exact index or rowid slice (index slices read copies kept in the index's order), a WHERE of numeric column terms, or a whole table read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
@@ -193,6 +194,44 @@ Tried in the simulation and left out: the spread per list from its own
 low-rank covariance (4 directions: 15% fewer rows, 5 times the centroid
 work); its exact value halves the rows read, so a cheap way to get it
 would be worth it.
+
+## vector_scan: clusters (exploration 2026-12-21, exp/vector_scan-clusters)
+Idea: an exact top-k search without an index read the 4-bit copy of every
+row: 2.7 ms for 200,000 x 384, 16 ms for 1M, bound by memory. An exact walk
+over an ivf index reads a few lists: 0.3 and 0.5 ms. So the lists are made
+for every large table of vectors while it is loaded, as the int8 copy was
+before; nobody has to know about indexes to get fast exact answers.
+Approaches weighed: (a) clusters made at the first search: it would take
+0.3 to 2.5 s; (b) after some searches, when scanning has cost as much as
+making them: 100 searches too late; (c) in a thread of its own, or when no
+statement comes: slows down what runs beside it on two cores, and often is
+not ready in time; (d) while loading, before the INSERT answers: chosen;
+not when the INSERT is the last statement of a script.
+Results (2026-12-21, 2 cores Xeon 2.10 GHz, AMX), full benchmarks:
+| | sq8 | clusters |
+|---|---|---|
+| vec_exact (10 queries, 200k) | 0.027 s | 0.003 |
+| vec1m_scan (50 queries, 1M) | 0.80 | 0.033 |
+| vec_index_build | 0.33 | 0.019 (takes the lists over) |
+| vec1m_build | 2.5 | 0.043 |
+| INSERT of 200k / 1M rows from read_vectors | 1.26 / 5.6 s | 1.40 / 7.5 |
+So the work of building an index has moved into the load; the sum of
+both is a little less than before.
+Found on the way:
+- Made inside the INSERT, the lists were slow for the first queries (4
+  times): the statement's own copies of the rows had used up the memory
+  limit, so the lists lay in the temporary file. Now the arena and the
+  temporary tables are freed first (vectors_loaded at the end of execute).
+- Rows of large INSERTs and read_vectors() in 2 MB chunks (RowBulk):
+  INSERT of 1M rows 7.9 -> 6.9 s, searches 0.31 -> 0.18 ms (fewer TLB
+  misses in the exact distances).
+- New members merged into a list in one go: placing 7000 rows 2x faster.
+- Lists are made anew when the table is four times as large (also those of
+  an index); rows are placed when an eighth waits, or when no statement
+  comes for 0.1 s (vectors_idle).
+Weak spots: only cosine; +0.6 KB of memory per row of 384 dimensions (as
+an index); not stored in the file without an index.
+Decision: default. sq8 and f32 stay.
 
 ## vector search in a file that was not read (2026-12-21 20:00 UTC)
 One process per query (`minidb db < query`): searches through the index in
