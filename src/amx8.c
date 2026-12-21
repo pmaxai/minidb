@@ -36,8 +36,8 @@ enum { TILE = 1024, HOT = 4 };
 struct Act8 {
     int T, in;
     bool gelu;    /* 0 … 255 for −GELU_LOW … GELU_CUT, else −128 … 127 */
-    size_t ld;    /* bytes per row, a multiple of 64 */
-    uint8_t *x;   /* rows up to a multiple of 16, zero padded */
+    int kb;       /* blocks of 64 inputs */
+    uint8_t *x;   /* tile (r, k) at (r·kb + k)·1024: rows 16r … (zeros past the last), inputs 64k … */
     float *scale; /* per row (gelu: all the same) */
     VEC(Extra) found;     /* in any order */
     pthread_mutex_t mu;   /* found, while products write */
@@ -55,7 +55,10 @@ struct Act8 {
  * bundled models: about one number per row is cut off, and the vectors'
  * cosines to those in f32 are the same as with exact inputs of the second
  * feed-forward product (EXPERIMENTS.md). */
-static const float CUT = 8, GELU_CUT = 3, GELU_LOW = 0.17f;
+#define CUT 8.0f
+#define GELU_CUT 3.0f
+#define GELU_LOW 0.17f
+#define GELU_UNIT (255 / (GELU_CUT + GELU_LOW)) /* numbers per 1.0 */
 
 void amx8_free(Amx8Mat *m) {
     if (!m) return;
@@ -81,14 +84,15 @@ void act8_free(Act8 *a) {
 #ifdef HAVE_AMX
 /* Φ (the normal distribution's) as a line in each of 31 pieces of a
  * quarter around 0, 0 below and 1 above: |error| < 1e-3, a tenth of a
- * step of the 8 bits GELU(x) = x·Φ(x) goes into. */
+ * step of the 8 bits GELU(x) = x·Φ(x) goes into; in units of that step. */
 static _Alignas(64) float phi_at0[32], phi_slope[32];
 
 static void phi_init(void) {
     for (int i = 0; i < 32; i++) {
         const double c = (i - 16) / 4.0, h = 0.125, d = exp(-c * c / 2) * 0.3989422804014327;
-        phi_slope[i] = i <= 1 || i == 31 ? 0 : (float)d;
-        phi_at0[i] = i <= 1 ? 0 : i == 31 ? 1 : (float)(0.5 * erfc(-c / 1.4142135623730951) - d * c - c * d * h * h / 4);
+        phi_slope[i] = i <= 1 || i == 31 ? 0 : (float)(d * (double)GELU_UNIT);
+        const double at0 = 0.5 * erfc(-c / 1.4142135623730951) - d * c - c * d * h * h / 4;
+        phi_at0[i] = i <= 1 ? 0 : (float)((i == 31 ? 1 : at0) * (double)GELU_UNIT);
     }
 }
 
@@ -98,8 +102,8 @@ Act8 *act8_make(int T, int in, bool gelu) {
     Act8 *a = xcalloc(1, sizeof *a);
     a->in = in;
     a->gelu = gelu;
-    a->ld = (size_t)(in + 63) / 64 * 64;
-    a->x = xaligned(((size_t)T + 15) / 16 * 16 * a->ld + 64, 0);
+    a->kb = (in + 63) / 64;
+    a->x = xaligned(((size_t)T + 15) / 16 * (size_t)a->kb * TILE + 64, 0);
     a->scale = xmalloc(sizeof(float) * (size_t)(T + 1));
     a->first = xmalloc(sizeof(int) * (size_t)(T + 1));
     a->hotby = xmalloc(sizeof(int16_t) * HOT * (size_t)(T + 1));
@@ -112,17 +116,23 @@ Act8 *act8_make(int T, int in, bool gelu) {
     return a;
 }
 
+/* Inputs 64k … 64k + 63 of row t. */
+static inline uint8_t *line_of(const Act8 *a, int t, int k) {
+    return a->x + ((size_t)(t / 16) * (size_t)a->kb + (size_t)k) * TILE + (size_t)(t % 16) * 64;
+}
+
 /* T rows are coming. */
 void act8_begin(Act8 *a, int rows) {
     a->T = rows;
     a->found.len = 0;
-    const size_t all = ((size_t)rows + 15) / 16 * 16;
-    memset(a->x + (size_t)rows * a->ld, 0, (all - (size_t)rows) * a->ld);
+    for (int t = rows; t % 16; t++) {
+        for (int k = 0; k < a->kb; k++) memset(line_of(a, t, k), 0, 64);
+    }
     if (a->gelu) {
         for (int t = 0; t < rows; t++) {
-            a->scale[t] = (GELU_CUT + GELU_LOW) / 255;
+            a->scale[t] = 1 / GELU_UNIT;
             /* the last line of a row: outputs that fill it only in part */
-            memset(a->x + (size_t)t * a->ld + a->ld - 64, 0, 64);
+            memset(line_of(a, t, a->kb - 1), 0, 64);
         }
     }
 }
@@ -198,12 +208,16 @@ A8_FN static float largest(const float *x, int n) {
 /* 64 floats at x (n of them there) times inv, rounded, as bytes (−128 …
  * 127: larger ones are cut off). */
 A8_FN static inline __m512i bytes64(const float *x, int n, __m512 inv) {
-    __m512i p[4];
-    for (int i = 0; i < 4; i++) {
-        const __m512 v = n >= 64 ? _mm512_loadu_ps(x + 16 * i) : _mm512_maskz_loadu_ps(first16(n - 16 * i), x + 16 * i);
-        p[i] = _mm512_cvtps_epi32(_mm512_mul_ps(v, inv));
+    __m512 v0, v1, v2, v3;
+    if (n >= 64) {
+        v0 = _mm512_loadu_ps(x), v1 = _mm512_loadu_ps(x + 16), v2 = _mm512_loadu_ps(x + 32), v3 = _mm512_loadu_ps(x + 48);
+    } else {
+        v0 = _mm512_maskz_loadu_ps(first16(n), x), v1 = _mm512_maskz_loadu_ps(first16(n - 16), x + 16);
+        v2 = _mm512_maskz_loadu_ps(first16(n - 32), x + 32), v3 = _mm512_maskz_loadu_ps(first16(n - 48), x + 48);
     }
-    const __m512i b = _mm512_packs_epi16(_mm512_packs_epi32(p[0], p[1]), _mm512_packs_epi32(p[2], p[3]));
+    const __m512i i0 = _mm512_cvtps_epi32(_mm512_mul_ps(v0, inv)), i1 = _mm512_cvtps_epi32(_mm512_mul_ps(v1, inv));
+    const __m512i i2 = _mm512_cvtps_epi32(_mm512_mul_ps(v2, inv)), i3 = _mm512_cvtps_epi32(_mm512_mul_ps(v3, inv));
+    const __m512i b = _mm512_packs_epi16(_mm512_packs_epi32(i0, i1), _mm512_packs_epi32(i2, i3));
     return _mm512_permutexvar_epi32(_mm512_setr_epi32(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15), b);
 }
 
@@ -237,17 +251,33 @@ A8_FN static void pack(Amx8Mat *m, const float *W) {
 
 /* ---- the inputs ---- */
 
+/* The largest size of the n numbers at x, and their sizes' sum (four
+ * sums side by side: one would wait for its last addition). */
+A8_FN static float sizes(const float *x, int n, float *total) {
+    __m512 m0 = _mm512_setzero_ps(), m1 = m0, m2 = m0, m3 = m0, s0 = m0, s1 = m0, s2 = m0, s3 = m0;
+#define SIZE(M, S, K) { \
+        const __m512 v = _mm512_abs_ps(_mm512_loadu_ps(x + i + 16 * K)); \
+        M = _mm512_max_ps(M, v); \
+        S = _mm512_add_ps(S, v); \
+    }
+    const int whole = n / 64 * 64;
+    for (int i = 0; i < whole; i += 64) { SIZE(m0, s0, 0) SIZE(m1, s1, 1) SIZE(m2, s2, 2) SIZE(m3, s3, 3) }
+#undef SIZE
+    for (int i = whole; i < n; i += 16) {
+        const __m512 v = _mm512_abs_ps(_mm512_maskz_loadu_ps(first16(n - i), x + i));
+        m0 = _mm512_max_ps(m0, v);
+        s0 = _mm512_add_ps(s0, v);
+    }
+    *total = _mm512_reduce_add_ps(_mm512_add_ps(_mm512_add_ps(s0, s1), _mm512_add_ps(s2, s3)));
+    return _mm512_reduce_max_ps(_mm512_max_ps(_mm512_max_ps(m0, m1), _mm512_max_ps(m2, m3)));
+}
+
 A8_FN static void act_rows(Act8 *a, const float *X) {
     const int in = a->in;
     for (int t = 0; t < a->T; t++) {
         const float *x = X + (size_t)t * (size_t)in;
-        __m512 mx = _mm512_setzero_ps(), sum = mx;
-        for (int i = 0; i < in; i += 16) {
-            const __m512 v = _mm512_abs_ps(in - i >= 16 ? _mm512_loadu_ps(x + i) : _mm512_maskz_loadu_ps(first16(in - i), x + i));
-            mx = _mm512_max_ps(mx, v);
-            sum = _mm512_add_ps(sum, v);
-        }
-        const float most = _mm512_reduce_max_ps(mx), cut = CUT * _mm512_reduce_add_ps(sum) / (float)in;
+        float total;
+        const float most = sizes(x, in, &total), cut = CUT * total / (float)in;
         const float s = (most > cut ? cut : most) / 127;
         const __m512 inv = _mm512_set1_ps(s > 0 ? 1 / s : 0);
         a->scale[t] = s;
@@ -262,8 +292,7 @@ A8_FN static void act_rows(Act8 *a, const float *X) {
                 for (; over; over &= over - 1) found_add(a, t, i + __builtin_ctz(over), b[__builtin_ctz(over)]);
             }
         }
-        uint8_t *y = a->x + (size_t)t * a->ld;
-        for (int i = 0; i < in; i += 64) _mm512_store_si512((void *)(y + i), bytes64(x + i, in - i, inv));
+        for (int i = 0; i < in; i += 64) _mm512_store_si512((void *)line_of(a, t, i / 64), bytes64(x + i, in - i, inv));
     }
 }
 
@@ -271,16 +300,9 @@ A8_FN static void act_rows(Act8 *a, const float *X) {
 
 /* The weights of input j for the 16 outputs whose tiles start at w. */
 A8_FN static inline __m512i weights_of(const int8_t *w, int j) {
-    const __m512i line = _mm512_load_si512((const void *)(w + (size_t)(j / 64) * TILE + (size_t)(j % 64 / 4) * 64));
-    return _mm512_srai_epi32(_mm512_sll_epi32(line, _mm_cvtsi32_si128(24 - 8 * (j % 4))), 24);
-}
-
-A8_FN static inline __m512 gelu(__m512 x, __m512 a0, __m512 a1, __m512 b0, __m512 b1) {
-    const __m512 near = _mm512_range_ps(x, _mm512_set1_ps(3.87f), 2); /* the smaller size with x's sign */
-    /* the nearest quarter in the low bits (which are all vpermi2ps reads) */
-    const __m512i i = _mm512_castps_si512(_mm512_fmadd_ps(near, _mm512_set1_ps(4), _mm512_set1_ps(12582912 + 16)));
-    const __m512 at0 = _mm512_permutex2var_ps(a0, i, a1), slope = _mm512_permutex2var_ps(b0, i, b1);
-    return _mm512_mul_ps(x, _mm512_fmadd_ps(near, slope, at0));
+    const unsigned u = (unsigned)j;
+    const __m512i line = _mm512_load_si512((const void *)(w + (size_t)(u / 64) * TILE + (size_t)(u % 64 / 4) * 64));
+    return _mm512_srai_epi32(_mm512_sll_epi32(line, _mm_cvtsi32_si128((int)(24 - 8 * (u % 4)))), 24);
 }
 
 /* Where a product's results go: floats, or GELU'd bytes of next (and
@@ -291,17 +313,31 @@ typedef struct Out {
     VEC(Extra) found;
 } Out;
 
-/* The sums of rows r0 … r0 + 15 (< T) and output block cb, with what was
- * cut off, the scales and the bias, go to o. */
-A8_FN static void put(const Amx8Mat *m, const Act8 *a, const int32_t *buf, int r0, int cb, const float *b, Out *o) {
+/* The numbers of 16 rows' sums that went beyond a byte. */
+A8_FN static __attribute__((noinline)) void find_over(const int32_t *g, int rows, __mmask16 mk, int t, int c0, Out *o) {
+    for (int i = 0; i < rows; i++) {
+        unsigned over = _mm512_mask_cmpgt_epi32_mask(mk, _mm512_load_si512((const void *)(g + 16 * i)), _mm512_set1_epi32(255));
+        for (; over; over &= over - 1) {
+            const int j = __builtin_ctz(over);
+            vec_push(&o->found, ((Extra){t + i, c0 + j, g[16 * i + j] - 255}));
+        }
+    }
+}
+
+/* The sums (s, changed) of `rows` rows from t0 on and output block cb, with
+ * what was cut off, the scales and the bias, go to o. `pairs`, `whole` (all
+ * 16 outputs exist) and `gelu` are constants where it is called: a loop of
+ * its own for each. */
+A8_FN static inline __attribute__((always_inline)) void put_rows(const Amx8Mat *m, const Act8 *a, int32_t *s, int t0, int rows,
+                                                                 int cb, const float *b, Out *o, const int pairs,
+                                                                 const bool whole, const bool gelu) {
     const int c0 = cb * 16;
-    const __mmask16 mk = first16(m->out - c0);
+    const __mmask16 mk = whole ? (__mmask16)0xffff : first16(m->out - c0);
     const __m512 sw = _mm512_loadu_ps(m->scale + c0);
     __m512 bias = _mm512_maskz_loadu_ps(mk, b + c0);
     if (a->gelu) bias = _mm512_fnmadd_ps(_mm512_loadu_ps(m->sum + c0), _mm512_set1_ps(GELU_LOW), bias);
-    const int8_t *w = m->tiles + (size_t)cb * (size_t)m->kb * TILE;
-    const int pairs = (a->nhot + 1) / 2;
     __m512i hot[HOT / 2];
+    const int8_t *w = m->tiles + (size_t)cb * (size_t)m->kb * TILE;
     for (int p = 0; p < pairs; p++) {
         const __m512i w0 = weights_of(w, a->hot[2 * p]);
         const __m512i w1 = 2 * p + 1 < a->nhot ? weights_of(w, a->hot[2 * p + 1]) : _mm512_setzero_si512();
@@ -309,32 +345,61 @@ A8_FN static void put(const Amx8Mat *m, const Act8 *a, const int32_t *buf, int r
     }
     const __m512 a0 = _mm512_load_ps(phi_at0), a1 = _mm512_load_ps(phi_at0 + 16);
     const __m512 s0 = _mm512_load_ps(phi_slope), s1 = _mm512_load_ps(phi_slope + 16);
-    const __m512 inv = _mm512_set1_ps(255 / (GELU_CUT + GELU_LOW)), low = _mm512_set1_ps(GELU_LOW * 255 / (GELU_CUT + GELU_LOW));
-    for (int i = 0; i < 16 && r0 + i < a->T; i++) {
-        const int t = r0 + i;
-        __m512i v = _mm512_load_si512((const void *)(buf + i * 16));
+    const __m512 low = _mm512_set1_ps(GELU_LOW * GELU_UNIT), end = _mm512_set1_ps(3.87f), four = _mm512_set1_ps(4);
+    const __m512 mid = _mm512_set1_ps(12582912 + 16);
+    __m512i most = _mm512_setzero_si512();
+    const char *hotby = (const char *)(a->hotby + (size_t)t0 * HOT);
+    const float *scale = a->scale + t0;
+    float *y = gelu ? NULL : o->Y + (size_t)t0 * (size_t)m->out + (size_t)c0;
+    uint8_t *y8 = gelu ? line_of(o->next, t0, c0 / 64) + c0 % 64 : NULL; /* t0 starts a tile */
+    for (int i = 0; i < rows; i++) {
+        __m512i v = _mm512_load_si512((const void *)(s + i * 16));
         for (int p = 0; p < pairs; p++) {
             int32_t by;
-            memcpy(&by, a->hotby + (size_t)t * HOT + 2 * p, sizeof by);
+            memcpy(&by, hotby + (size_t)i * HOT * sizeof(int16_t) + 4 * (size_t)p, sizeof by);
             v = _mm512_dpwssd_epi32(v, hot[p], _mm512_set1_epi32(by));
         }
-        for (int e = a->first[t]; e < a->first[t + 1]; e++) {
-            v = _mm512_dpwssd_epi32(v, weights_of(w, a->extra[e].j), _mm512_set1_epi32(a->extra[e].by & 0xffff));
-        }
-        const __m512 y = _mm512_fmadd_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(v), _mm512_set1_ps(a->scale[t])), sw, bias);
-        if (o->Y) {
-            _mm512_mask_storeu_ps(o->Y + (size_t)t * (size_t)m->out + (size_t)c0, mk, y);
+        const __m512 x = _mm512_fmadd_ps(_mm512_mul_ps(_mm512_cvtepi32_ps(v), _mm512_set1_ps(scale[i])), sw, bias);
+        if (!gelu) {
+            if (whole) _mm512_storeu_ps(y, x);
+            else _mm512_mask_storeu_ps(y, mk, x);
+            y += m->out;
             continue;
         }
-        const __m512i g = _mm512_cvtps_epi32(_mm512_fmadd_ps(gelu(y, a0, a1, s0, s1), inv, low));
-        _mm_mask_storeu_epi8(o->next->x + (size_t)t * o->next->ld + (size_t)c0, mk, _mm512_cvtusepi32_epi8(g));
-        unsigned over = _mm512_mask_cmpgt_epi32_mask(mk, g, _mm512_set1_epi32(255));
-        for (; over; over &= over - 1) {
-            const int j = __builtin_ctz(over);
-            int32_t n[16];
-            _mm512_storeu_si512((void *)n, g);
-            vec_push(&o->found, ((Extra){t, c0 + j, n[j] - 255}));
-        }
+        /* GELU in units of the next inputs' scale: x·Φ(x), Φ from the
+         * piece nearest to x, whose number the low bits get (all that
+         * vpermi2ps reads) */
+        const __m512 near = _mm512_range_ps(x, end, 2); /* the smaller size with x's sign */
+        const __m512i n = _mm512_castps_si512(_mm512_fmadd_ps(near, four, mid));
+        const __m512 phi = _mm512_fmadd_ps(near, _mm512_permutex2var_ps(s0, n, s1), _mm512_permutex2var_ps(a0, n, a1));
+        const __m512i g = _mm512_cvtps_epi32(_mm512_fmadd_ps(x, phi, low));
+        most = _mm512_max_epi32(most, g);
+        _mm512_store_si512((void *)(s + i * 16), g);
+        if (whole) _mm_store_si128((__m128i *)(void *)(y8 + 64 * (size_t)i), _mm512_cvtusepi32_epi8(g));
+        else _mm_mask_storeu_epi8(y8 + 64 * (size_t)i, mk, _mm512_cvtusepi32_epi8(g));
+    }
+    if (gelu && _mm512_mask_cmpgt_epi32_mask(mk, most, _mm512_set1_epi32(255))) find_over(s, rows, mk, t0, c0, o);
+}
+
+A8_FN static void put(const Amx8Mat *m, const Act8 *a, int32_t *s, int t0, int cb, const float *b, Out *o) {
+    const int rows = a->T - t0 < 16 ? a->T - t0 : 16;
+    const int8_t *w = m->tiles + (size_t)cb * (size_t)m->kb * TILE;
+    for (int e = a->first[t0]; e < a->first[t0 + rows]; e++) { /* the few cut off that are not hot */
+        const Extra *x = &a->extra[e];
+        void *at = s + 16 * (x->t - t0);
+        _mm512_store_si512(at, _mm512_dpwssd_epi32(_mm512_load_si512(at), weights_of(w, x->j), _mm512_set1_epi32(x->by & 0xffff)));
+    }
+    const int pairs = (a->nhot + 1) / 2;
+    if (m->out - cb * 16 < 16) {
+        put_rows(m, a, s, t0, rows, cb, b, o, pairs, false, !o->Y);
+    } else if (o->Y) {
+        if (pairs == 0) put_rows(m, a, s, t0, rows, cb, b, o, 0, true, false);
+        else if (pairs == 1) put_rows(m, a, s, t0, rows, cb, b, o, 1, true, false);
+        else put_rows(m, a, s, t0, rows, cb, b, o, 2, true, false);
+    } else {
+        if (pairs == 0) put_rows(m, a, s, t0, rows, cb, b, o, 0, true, true);
+        else if (pairs == 1) put_rows(m, a, s, t0, rows, cb, b, o, 1, true, true);
+        else put_rows(m, a, s, t0, rows, cb, b, o, 2, true, true);
     }
 }
 
@@ -342,7 +407,7 @@ A8_FN static void put(const Amx8Mat *m, const Act8 *a, const int32_t *buf, int r
  * outputs (w0, w1). */
 #define SUMS(DP) \
     for (int k = 0; k < kb; k++) { \
-        _tile_loadd(4, x0 + (size_t)k * 64, (long)ld); \
+        _tile_loadd(4, x0 + (size_t)k * TILE, 64); \
         _tile_loadd(6, w0 + (size_t)k * TILE, 64); \
         DP(0, 4, 6); \
         if (two_c) { \
@@ -350,44 +415,65 @@ A8_FN static void put(const Amx8Mat *m, const Act8 *a, const int32_t *buf, int r
             DP(1, 4, 7); \
         } \
         if (two_r) { \
-            _tile_loadd(5, x1 + (size_t)k * 64, (long)ld); \
+            _tile_loadd(5, x1 + (size_t)k * TILE, 64); \
             DP(2, 5, 6); \
             if (two_c) DP(3, 5, 7); \
         } \
     }
 
+/* The sums of 2 × 2 blocks from row block rb and output block cb. */
+typedef struct Block {
+    _Alignas(64) int32_t s[4][256];
+    int rb, cb;
+    bool two_r, two_c;
+} Block;
+
+A8_FN static void put_block(const Amx8Mat *m, const Act8 *a, Block *k, const float *b, Out *o) {
+    put(m, a, k->s[0], k->rb * 16, k->cb, b, o);
+    if (k->two_c) put(m, a, k->s[1], k->rb * 16, k->cb + 1, b, o);
+    if (k->two_r) put(m, a, k->s[2], (k->rb + 1) * 16, k->cb, b, o);
+    if (k->two_r && k->two_c) put(m, a, k->s[3], (k->rb + 1) * 16, k->cb + 1, b, o);
+}
+
+/* What the tiles store cannot be read by vector instructions right away
+ * (it has to reach the cache first), so a block's sums are put out while
+ * the tiles are busy with the next block: twice as fast as at once. */
 A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Out *o) {
     enum { CHUNK = 4 }; /* row blocks that pass while a pair of output blocks stays in the cache (amx.c) */
     const int nrb = (a->T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16, kb = m->kb;
-    const size_t ld = a->ld;
-    _Alignas(64) int32_t buf[4][256];
+    const size_t block = (size_t)kb * TILE;
+    Block blocks[2], *now = &blocks[0], *before = NULL;
     amx_tiles_on();
     for (int rc = 0; rc < nrb; rc += CHUNK) {
         const int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb;
         for (int cb = cb0; cb < cb1; cb += 2) {
             const bool two_c = cb + 1 < cb1;
-            const int8_t *w0 = m->tiles + (size_t)cb * (size_t)kb * TILE, *w1 = w0 + (size_t)kb * TILE;
+            const int8_t *w0 = m->tiles + (size_t)cb * block, *w1 = w0 + block;
             for (int rb = rc; rb < rend; rb += 2) {
                 const bool two_r = rb + 1 < rend;
-                const uint8_t *x0 = a->x + (size_t)rb * 16 * ld, *x1 = x0 + 16 * ld;
+                const uint8_t *x0 = a->x + (size_t)rb * block, *x1 = x0 + block;
+                now->rb = rb;
+                now->cb = cb;
+                now->two_r = two_r;
+                now->two_c = two_c;
                 _tile_zero(0);
                 _tile_zero(1);
                 _tile_zero(2);
                 _tile_zero(3);
                 if (a->gelu) SUMS(_tile_dpbusd)
                 else SUMS(_tile_dpbssd)
-                _tile_stored(0, buf[0], 64);
-                _tile_stored(1, buf[1], 64);
-                _tile_stored(2, buf[2], 64);
-                _tile_stored(3, buf[3], 64);
-                put(m, a, buf[0], rb * 16, cb, b, o);
-                if (two_c) put(m, a, buf[1], rb * 16, cb + 1, b, o);
-                if (two_r) put(m, a, buf[2], (rb + 1) * 16, cb, b, o);
-                if (two_r && two_c) put(m, a, buf[3], (rb + 1) * 16, cb + 1, b, o);
+                _tile_stored(0, now->s[0], 64);
+                _tile_stored(1, now->s[1], 64);
+                _tile_stored(2, now->s[2], 64);
+                _tile_stored(3, now->s[3], 64);
+                if (before) put_block(m, a, before, b, o);
+                before = now;
+                now = before == &blocks[0] ? &blocks[1] : &blocks[0];
             }
         }
     }
     _tile_release();
+    if (before) put_block(m, a, before, b, o);
 }
 #else
 bool amx8_ready(void) { return false; }
