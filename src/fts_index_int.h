@@ -54,6 +54,8 @@ struct FtsIndex {
      * cs[… + c + 1]); a changed row's tokens are added at the end */
     VEC(uint32_t) ids;
     VEC(size_t) cs;
+    VEC(uint16_t) len; /* a slot's words in all columns (at most 65535 noted; 0: dead) */
+    uint16_t longest;  /* the largest of them there ever was */
     /* row values pointer → slot (open addressing, 0 = empty) */
     uintptr_t *mkey;
     uint32_t *mval;
@@ -75,6 +77,9 @@ static inline size_t fts_pair_slot(const FtsIndex *ix, uint64_t key) {
 }
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 bool fts_pairs_on(void);
+/* The postings of the words a term stands for: *n of them at the
+ * returned place (a prefix: in the order of their bytes). */
+Posting *const *fts_term_postings(FtsIndex *ix, const FqTerm *t, size_t *n, Arena *a);
 /* The pointer map: room for n rows, one more. */
 void fts_map_reserve(FtsIndex *ix, size_t n);
 void fts_map_put(FtsIndex *ix, uintptr_t key, uint32_t val);

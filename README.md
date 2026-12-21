@@ -65,7 +65,7 @@ between runs and hours); compare only runs made together.
 | … target 0.99 / exact, no filter | 0.017–0.024 / 0.023–0.028 s |
 | `embed()` of a new short text, minilm / potion | 0.5–0.6 ms / < 0.1 ms |
 | 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.9–3.9 s / 0.05 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.036–0.043 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.020 s |
 | hybrid search (keyword + vector, rank fusion), 30 queries | 0.055–0.077 s, overlap with the exact result 1.0 |
 | start + first query / start + first `embed()` | 0.002 s / 0.014–0.021 s |
 | load 1,000,000 rows; 10,000 single-row inserts | 0.65 s; 1.2 s (one `fdatasync` each) |

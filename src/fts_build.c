@@ -246,6 +246,7 @@ static void clear(FtsIndex *ix) {
     ix->ntok = 0;
     vec_free(&ix->ids);
     vec_free(&ix->cs);
+    vec_free(&ix->len);
     slots_free(&ix->slots);
     free(ix->mkey);
     free(ix->mval);
@@ -271,6 +272,13 @@ void fts_index_free(FtsIndex *ix) {
     free(ix);
 }
 
+/* Slot s's number of words from its places in ids. */
+static void set_len(FtsIndex *ix, size_t s) {
+    const size_t *cs = ix->cs.items + s * ((size_t)ix->ncols + 1), n = cs[ix->ncols] - cs[0];
+    ix->len.items[s] = n < UINT16_MAX ? (uint16_t)n : UINT16_MAX;
+    if (ix->len.items[s] > ix->longest) ix->longest = ix->len.items[s];
+}
+
 /* row into slot s: its tokens into the lists and at the end of ids. */
 static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a) {
     const FtsTable *f = t->fts;
@@ -288,6 +296,7 @@ static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a)
         for (size_t k = first + 1; k < ix->ids.len; k++) pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], s);
     }
     cs[f->ncols] = ix->ids.len;
+    set_len(ix, s);
     slots_put(&ix->slots, s, row);
     fts_map_put(ix, (uintptr_t)row->vals, s);
 }
@@ -308,6 +317,7 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
             if (p) list_drop(p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, s);
         }
     }
+    ix->len.items[s] = 0;
     map_drop(ix, (uintptr_t)ix->slots.row[s]->vals);
     slots_drop(&ix->slots, s);
 }
@@ -319,8 +329,10 @@ static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a) {
     fts_map_reserve(ix, end);
     ix->cs.len = ix->slots.n * w;
     vec_reserve(&ix->cs, end * w);
+    vec_reserve(&ix->len, end);
     for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->slots.n + i), t->rows.items[from + i], a);
     ix->cs.len = end * w;
+    ix->len.len = end;
     ix->slots.n = end;
     ix->slots.live += n;
 }
@@ -342,6 +354,7 @@ static void pack(FtsIndex *ix) {
         if (len) memcpy(ids.items + ids.len, ix->ids.items + start, sizeof *ids.items * len);
         for (size_t c = 0; c < w; c++) to[c] = ids.len + (from[c] - start);
         ids.len += len;
+        set_len(ix, n);
         fts_map_put(ix, (uintptr_t)ix->slots.row[n]->vals, n);
     }
     for (size_t i = 0; gaps && i < ix->byid.len; i++) {
@@ -355,6 +368,7 @@ static void pack(FtsIndex *ix) {
     free(ix->ids.items);
     ix->ids.items = ids.items, ix->ids.len = ids.len, ix->ids.cap = ids.cap;
     ix->cs.len = ix->slots.n * w;
+    ix->len.len = ix->slots.n;
     free(map);
 }
 

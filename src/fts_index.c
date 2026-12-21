@@ -91,6 +91,7 @@ size_t fts_index_nterms(const FtsIndex *ix) { return ix->byid.len; }
 
 size_t fts_index_row_len(const FtsIndex *ix, size_t r) {
     if (ix->cold) return fts_cold_row_len(ix, r);
+    if (ix->len.items[r] < UINT16_MAX) return ix->len.items[r];
     const size_t *cs = ix->cs.items + r * ((size_t)ix->ncols + 1);
     return cs[ix->ncols] - cs[0];
 }
@@ -235,6 +236,20 @@ bool fts_cands_exact(const FqNode *q) {
     case FQ_PHRASE: return q->nphrases == 1 && q->near < 0 && !q->caret && !q->cols && q->phrases[0].nterms == 1;
     }
     return false;
+}
+
+Posting *const *fts_term_postings(FtsIndex *ix, const FqTerm *t, size_t *n, Arena *a) {
+    if (t->prefix) {
+        size_t lo;
+        const size_t hi = prefix_range(ix, t, &lo);
+        *n = hi - lo;
+        return ix->sorted + lo;
+    }
+    void *v;
+    Posting **p = arena_alloc(a, sizeof *p);
+    *n = hm_get(&ix->terms, t->text, t->len, &v);
+    if (*n) *p = v;
+    return p;
 }
 
 /* Rows containing the term (for a prefix: any term starting with it). */

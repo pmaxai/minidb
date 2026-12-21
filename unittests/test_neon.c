@@ -116,6 +116,17 @@ int main(void) {
         while (want < len && !strchr(";'\"`[-/", text[want])) want++;
         size_t got = neon_next_special(text, from, len);
         CHECK(got == want || (got < want && len - got < 16), "%.*s from %zu: %zu, not %zu", (int)len, text, from, got, want);
+        uint8_t count[16], lo[16], hi[16];
+        uint16_t rows[16];
+        uint32_t bits = 0;
+        for (int i = 0; i < 16; i++) lo[i] = (uint8_t)rand(), hi[i] = (uint8_t)(rand() % 3 ? rand() % 2 : rand());
+        for (int i = 0; i < 16; i++) {
+            count[i] = (uint8_t)(rand() % 4 ? rand() % 5 : rand());
+            const int at = count[i] < 15 ? count[i] : 15, most = lo[at] | hi[at] << 8;
+            rows[i] = (uint16_t)(rand() % 3 ? most + rand() % 3 - 1 : rand());
+            if (count[i] && rows[i] <= most) bits |= 1u << i;
+        }
+        CHECK(neon_short_rows(count, rows, lo, hi) == bits, "%x, not %x", neon_short_rows(count, rows, lo, hi), bits);
     }
     /* matrix product: every shape of the blocks' edges */
     for (int round = 0; round < 200; round++) {

@@ -6,7 +6,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fts_index_int.h"
+#include "neon.h"
 #include "util.h"
+
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 
 typedef struct Scored {
     double s;
@@ -327,5 +333,201 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     fts_index_positions(ix, o, no);
     *out = o;
     *nout = no;
+    return true;
+}
+
+/* ---- one word, all rows at once ----
+ *
+ * When only one word (or prefix) counts for the score, `word` or `word NOT
+ * anything`, a row's rank depends on two small numbers: how often the word
+ * occurs in it, and how many words it has. The first is added up in a byte
+ * per row, the second lies in the index (FtsIndex.len), and the k-th best
+ * rank so far is, for each count, a largest length: 32 rows are compared
+ * at once, and only those that pass are scored. */
+
+enum { COUNTS = 64, STEP = 2048, DENSE_MIN = 1500, DENSE_K = 1000 };
+
+typedef struct Dense {
+    const FtsMatchCache *fc;
+    const uint8_t *count;
+    const uint16_t *len;
+    uint16_t most[COUNTS]; /* per count: rows with at most so many words can be among the first k (0: none);
+                              the last one: for all larger counts */
+    double limit;          /* the rank these are for */
+    uint8_t top;           /* the largest count there is (at most COUNTS − 1) */
+} Dense;
+
+/* fts_bm25_row's arithmetic; the other phrases have no hits: they add 0. */
+static double rank_of(const FtsMatchCache *fc, double fr, double D) {
+    const double k1 = 1.2, b = 0.75;
+    double score = 0.0;
+    score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    return -1.0 * score;
+}
+
+/* The k-th best rank is `limit` now: a longer row has no better rank than a
+ * shorter one with the same count (each step of rank_of keeps the order,
+ * rounded, too), so the length up to which rows pass only shrinks. */
+static void set_limit(Dense *d, double limit) {
+    d->limit = limit;
+    for (int c = 1; c <= d->top && c < COUNTS - 1; c++) {
+        uint32_t lo = 0, hi = d->most[c]; /* lo passes (or is 0); above hi none does */
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi + 1) / 2;
+            if (rank_of(d->fc, c, mid) <= limit) lo = mid;
+            else hi = mid - 1;
+        }
+        d->most[c] = (uint16_t)lo;
+    }
+}
+
+/* The rows of from … to − 1 that pass, as a bit each in out[0 … ). */
+static void pass_plain(const Dense *d, size_t from, size_t to, uint32_t *out) {
+    memset(out, 0, sizeof *out * ((to - from + 31) / 32));
+    for (size_t i = from; i < to; i++) {
+        const uint8_t c = d->count[i];
+        if (c && d->len[i] <= d->most[c < COUNTS ? c : COUNTS - 1]) out[(i - from) / 32] |= 1u << ((i - from) % 32);
+    }
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx512f,avx512bw,avx512vl"))) static void pass_avx512(const Dense *d, size_t from, size_t to, uint32_t *out) {
+    const __m512i a = _mm512_loadu_si512(d->most), b = _mm512_loadu_si512(d->most + 32), last = _mm512_set1_epi16(COUNTS - 1);
+    for (size_t i = from; i < to; i += 32) {
+        const size_t n = to - i;
+        const __mmask32 there = n >= 32 ? 0xffffffffu : (1u << n) - 1u;
+        const __m256i c8 = _mm256_maskz_loadu_epi8(there, d->count + i);
+        const __mmask32 some = _mm256_test_epi8_mask(c8, c8);
+        const __m512i c = _mm512_min_epu16(_mm512_cvtepu8_epi16(c8), last);
+        const __m512i most = _mm512_permutex2var_epi16(a, c, b);
+        out[(i - from) / 32] = _mm512_mask_cmple_epu16_mask(some, _mm512_maskz_loadu_epi16(there, d->len + i), most);
+    }
+}
+#endif
+
+#if defined(__x86_64__) || defined(HAVE_NEON)
+/* d->most for the counts 0 … 14 and, as 15, all others, its low and high
+ * bytes apart: a table of 16 bytes can be read for 16 rows at once. */
+static void split_table(const Dense *d, uint8_t lo[16], uint8_t hi[16]) {
+    for (int c = 0; c < 16; c++) {
+        const uint16_t m = c < 15 ? d->most[c] : UINT16_MAX;
+        lo[c] = (uint8_t)m, hi[c] = (uint8_t)(m >> 8);
+    }
+}
+#endif
+
+#if defined(__x86_64__)
+__attribute__((target("avx2"))) static void pass_avx2(const Dense *d, size_t from, size_t to, uint32_t *out) {
+    _Alignas(16) uint8_t lo[16], hi[16];
+    split_table(d, lo, hi);
+    const __m128i tl = _mm_load_si128((const void *)lo), th = _mm_load_si128((const void *)hi), last = _mm_set1_epi8(15);
+    const size_t whole = from + (to - from) / 32 * 32;
+    for (size_t i = from; i < whole; i += 32) {
+        uint32_t bits = 0;
+        for (int k = 0; k < 2; k++) {
+            const __m128i c = _mm_loadu_si128((const void *)(d->count + i + 16 * k)), at = _mm_min_epu8(c, last);
+            const __m128i l = _mm_shuffle_epi8(tl, at), h = _mm_shuffle_epi8(th, at);
+            const __m256i most = _mm256_set_m128i(_mm_unpackhi_epi8(l, h), _mm_unpacklo_epi8(l, h));
+            const __m256i len = _mm256_loadu_si256((const void *)(d->len + i + 16 * k));
+            const __m256i ok = _mm256_cmpeq_epi16(_mm256_max_epu16(len, most), most);
+            const __m128i m = _mm_packs_epi16(_mm256_castsi256_si128(ok), _mm256_extracti128_si256(ok, 1));
+            bits |= (uint32_t)_mm_movemask_epi8(_mm_andnot_si128(_mm_cmpeq_epi8(c, _mm_setzero_si128()), m)) << 16 * k;
+        }
+        out[(i - from) / 32] = bits;
+    }
+    if (whole < to) pass_plain(d, whole, to, out + (whole - from) / 32);
+}
+#elif defined(HAVE_NEON)
+static void pass_neon(const Dense *d, size_t from, size_t to, uint32_t *out) {
+    uint8_t lo[16], hi[16];
+    split_table(d, lo, hi);
+    const size_t whole = from + (to - from) / 32 * 32;
+    for (size_t i = from; i < whole; i += 32) {
+        out[(i - from) / 32] = neon_short_rows(d->count + i, d->len + i, lo, hi) |
+                               neon_short_rows(d->count + i + 16, d->len + i + 16, lo, hi) << 16;
+    }
+    if (whole < to) pass_plain(d, whole, to, out + (whole - from) / 32);
+}
+#endif
+
+typedef void (*PassFn)(const Dense *, size_t, size_t, uint32_t *);
+
+static PassFn pass_fn(void) {
+#if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512vl")) return pass_avx512;
+    if (__builtin_cpu_supports("avx2")) return pass_avx2;
+    return pass_plain;
+#elif defined(HAVE_NEON)
+    return pass_neon;
+#else
+    return pass_plain;
+#endif
+}
+
+bool fts_rank_one_word(EvalCtx *ctx, FtsMatchCache *fc, Value q, size_t k, const uint32_t **pos, size_t *n) {
+    if (!fts_ensure_query(ctx, fc, q) || fc->only_col >= 0 || fc->and_prev || !k || k > DENSE_K) return false;
+    const FqNode *word = fc->q->kind == FQ_NOT ? fc->q->l : fc->q;
+    if (word->kind != FQ_PHRASE || !fts_cands_exact(fc->q)) return false;
+    const FqTerm *t = &word->phrases[0].terms[0];
+    FtsIndex *ix = t->len ? fts_index_get(fts_match_table(fc), ctx->arena) : NULL;
+    if (!ix || ix->cold || ix->tf_full) return false;
+    Arena *a = ctx->arena;
+    size_t np, total = 0;
+    Posting *const *p = fts_term_postings(ix, t, &np, a);
+    for (size_t i = 0; i < np; i++) total += p[i]->n;
+    if (total < DENSE_MIN) return false;
+    const size_t slots = ix->slots.n;
+    uint8_t *count = arena_alloc(a, slots + 64);
+    int64_t rows = 0;
+    uint32_t top = 0;
+    for (size_t i = 0; i < np; i++) {
+        const Posting *x = p[i];
+        for (uint32_t e = 0; e < x->n; e++) {
+            const uint32_t c = count[x->pos[e]], sum = c + x->tf[e];
+            rows += !c;
+            top = sum > top ? sum : top;
+            count[x->pos[e]] = sum < 255 ? (uint8_t)sum : 255;
+        }
+    }
+    if (top >= 255) return false; /* (counts that a byte does not hold) */
+    if (fc->q->kind == FQ_NOT) {
+        const FtsCand r = fts_index_candidates(ix, fc->q->r, a);
+        if (r.all) return false;
+        for (size_t i = 0; i < r.n; i++) count[r.pos[i]] = 0;
+    }
+    fts_first_stats(ctx, fc, ix, rows);
+    Dense d = {.fc = fc, .count = count, .len = ix->len.items, .top = (uint8_t)(top < COUNTS - 1 ? top : COUNTS - 1)};
+    for (int c = 0; c < COUNTS; c++) d.most[c] = UINT16_MAX;
+    for (int c = 1; c < COUNTS - 1; c++) d.most[c] = ix->longest;
+    TopK tk = {arena_alloc_raw(a, sizeof(double) * (k + 1)), k, 0, NULL, 0};
+    VEC(Scored) all = {0};
+    const PassFn pass = pass_fn();
+    uint32_t bits[STEP / 32];
+    for (size_t from = 0; from < slots; from += STEP) {
+        const size_t to = from + STEP < slots ? from + STEP : slots;
+        if (tk.nh == k && tk.h[0] != d.limit) set_limit(&d, tk.h[0]);
+        pass(&d, from, to, bits);
+        for (size_t w = 0; w < (to - from + 31) / 32; w++) {
+            for (uint32_t b = bits[w]; b; b &= b - 1) {
+                const size_t s = from + w * 32 + (size_t)__builtin_ctz(b);
+                const double sc = rank_of(fc, count[s], (double)fts_index_row_len(ix, s));
+                if (tk.nh == k && sc > tk.h[0]) continue;
+                vec_reserve(&all, all.len + 1);
+                tk.all = all.items;
+                tk.m = all.len;
+                topk_add(&tk, sc, (uint32_t)s);
+                all.len = tk.m;
+            }
+        }
+    }
+    uint32_t *o = arena_alloc_raw(a, sizeof *o * (all.len + 1));
+    size_t no = 0;
+    for (size_t i = 0; i < all.len; i++) { /* (ties with the k-th stay) */
+        if (tk.nh < k || all.items[i].s <= tk.h[0]) o[no++] = all.items[i].r;
+    }
+    vec_free(&all);
+    fts_index_positions(ix, o, no);
+    *pos = o;
+    *n = no;
     return true;
 }

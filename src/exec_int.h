@@ -383,6 +383,8 @@ typedef struct KeyRange {
 } KeyRange;
 /* A `t MATCH constant` term of the AND chain w; NULL: none. */
 const Expr *fts_match_term(const Expr *w, const Table *t);
+/* Is e the plain rank (rank, bm25(t)) of the MATCH fc? */
+bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc);
 bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);

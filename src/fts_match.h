@@ -38,4 +38,9 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out);
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
                     bool cands_exact, const uint32_t **out, size_t *nout);
 
+/* The same for queries where one word or prefix alone makes the rank
+ * (`word`, `word NOT …`) and is in many rows: finds the candidates itself.
+ * False: not such a query, or no need to (then as above); no error is set. */
+bool fts_rank_one_word(EvalCtx *ctx, FtsMatchCache *fc, Value q, size_t k, const uint32_t **pos, size_t *n);
+
 #endif

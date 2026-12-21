@@ -92,6 +92,19 @@ M uint64x1_t vreinterpret_u64_u8(uint8x8_t a) { uint64x1_t r; memcpy(&r, &a, 8);
 M int32x4_t shl_model(int32x4_t a, int k) { EACH(4) a.v[i] = (int32_t)((uint32_t)a.v[i] << k); return a; }
 #define vshrn_n_u16(a, k) shrn_model(a, k)
 M uint8x8_t shrn_model(uint16x8_t a, int k) { uint8x8_t r; EACH(8) r.v[i] = (uint8_t)(a.v[i] >> k); return r; }
+M uint8x16_t vminq_u8(uint8x16_t a, uint8x16_t b) { EACH(16) a.v[i] = a.v[i] < b.v[i] ? a.v[i] : b.v[i]; return a; }
+M uint8x16_t vandq_u8(uint8x16_t a, uint8x16_t b) { EACH(16) a.v[i] &= b.v[i]; return a; }
+M uint8x16_t vtstq_u8(uint8x16_t a, uint8x16_t b) { EACH(16) a.v[i] = a.v[i] & b.v[i] ? 255 : 0; return a; }
+M uint8x16_t vqtbl1q_u8(uint8x16_t t, uint8x16_t at) { EACH(16) at.v[i] = at.v[i] < 16 ? t.v[at.v[i]] : 0; return at; }
+M uint8x16_t vzip1q_u8(uint8x16_t a, uint8x16_t b) { uint8x16_t r; EACH(16) r.v[i] = i % 2 ? b.v[i / 2] : a.v[i / 2]; return r; }
+M uint8x16_t vzip2q_u8(uint8x16_t a, uint8x16_t b) { uint8x16_t r; EACH(16) r.v[i] = i % 2 ? b.v[8 + i / 2] : a.v[8 + i / 2]; return r; }
+M uint16x8_t vld1q_u16(const uint16_t *p) { uint16x8_t r; memcpy(&r, p, 16); return r; }
+M uint16x8_t vcleq_u16(uint16x8_t a, uint16x8_t b) { EACH(8) a.v[i] = a.v[i] <= b.v[i] ? 65535 : 0; return a; }
+M uint8x8_t vmovn_u16(uint16x8_t a) { uint8x8_t r; EACH(8) r.v[i] = (uint8_t)a.v[i]; return r; }
+M uint8x16_t vcombine_u8(uint8x8_t a, uint8x8_t b) { uint8x16_t r; EACH(16) r.v[i] = i < 8 ? a.v[i] : b.v[i - 8]; return r; }
+M uint8x8_t vget_low_u8(uint8x16_t a) { uint8x8_t r; EACH(8) r.v[i] = a.v[i]; return r; }
+M uint8x8_t vget_high_u8(uint8x16_t a) { uint8x8_t r; EACH(8) r.v[i] = a.v[i + 8]; return r; }
+M uint8_t vaddv_u8(uint8x8_t a) { uint8_t s = 0; EACH(8) s = (uint8_t)(s + a.v[i]); return s; }
 M float32x4_t vbslq_f32(uint32x4_t m, float32x4_t a, float32x4_t b) {
     uint32_t x[4], y[4];
     memcpy(x, &a, 16);

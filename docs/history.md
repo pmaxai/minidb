@@ -1096,3 +1096,10 @@ Done entries moved 2026-12-21 17:20 UTC:
   (point, keyed, cold, hub); keep new ones out of it.
 - Next: 1. ivf_est; 2. full benchmarks + README; 3. keyword index in the
   file; 4. server commits; 5. edge-case SQL against sqlite3.
+
+## Done entries moved 2026-12-21 21:05 UTC
+- 2026-12-21 08:45 UTC: stage 16 (./minidb serve): hub.c, server.c,
+  rows.c (row arrays shared by table versions), cacheset.c, store_write.c
+  (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8
+  clients 2-3x of one, commits 8 clients 1.8-3.5x. tools/probe_server.py
+  clean with the thread and address sanitizers.

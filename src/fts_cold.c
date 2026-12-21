@@ -433,8 +433,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     cs->fts = ix;
     /* `WHERE t MATCH q ORDER BY rank LIMIT k` and nothing else */
     const Expr *e = sc->topk_e;
-    const bool rank = sc->sl->n == 1 && m == where && e && e->kind == EX_FTS_AUX && e->fts_slot && *e->fts_slot == m->fts &&
-                      !m->fts->and_prev && (e->fts_fn == FTS_FN_RANK || (e->fts_fn == FTS_FN_BM25 && e->nargs == 1));
+    const bool rank = sc->sl->n == 1 && m == where && fts_by_rank(e, m->fts);
     DbError *saved = sc->ctx->err, scratch = {0};
     sc->ctx->err = &scratch;
     const uint32_t *slots;

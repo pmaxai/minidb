@@ -34,6 +34,7 @@
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
 | text_index | postings: term → ascending row positions (any column) + forward index (each row's tokens as term ids; rows pinned by refs; new rows appended at INSERT) (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
 | text_index | postings stored in the file (fts_file.c, fts_cold.c, 2026-12-21): per word varints of row gaps, counts and places, row lengths, rowids; a search in a process that did not read the table loads the query's words into a small index with the whole table's statistics and reads only the rows of the answer | default for tables not in memory | one process per query, 200,000 documents: `ORDER BY rank LIMIT 3` 554 → 8 ms, a phrase 485 → 9, `count(*)` of 55,000 matches 542 → 10; one INSERT per process 0.8 s → 2 ms; the file grows by 50% | main |
+| text_index | one-word ranking by a pass over the rows (fts_rank_one_word, 2026-12-21): a count byte per row, for every count the longest row that can still be among the first k; 16-64 rows at a time (AVX-512, AVX2, NEON) | default for one word, prefix, NOT with 1,000+ postings | full keyword (200k docs, 200 q) 0.035 → 0.016 s (best of 6); NOT 366 → 94 µs, prefix 249 → 79 µs; AVX2 as fast as AVX-512; the plain loop no faster than before | main |
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
 | text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read; pair postings for phrases (21:20) | default | 21:30: pair postings + prefix bitmap + one-term scoring: full keyword 0.103 → 0.032 s (phrase 1.27 ms → 50 µs); full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
@@ -1637,3 +1638,23 @@ queries) 103.4 -> 42.4 ms; count(DISTINCT name) GROUP BY grp % 10 388.9
 -> 176.6 ms. Mixed-type DISTINCT check vs sqlite3 (1/1.0/'1'/x'61'/''/
 NULL/-0.0/2^53 neighbours, 10 query shapes) identical; probes
 aggregates, colagg, difftest, mutdiff 0 differ.
+
+## text_index: one word ranked by a pass over the rows (2026-12-21 21:00 UTC)
+Idea: `word NOT other ORDER BY rank LIMIT 10` spent its time in subtracting
+postings and in one score per candidate. The bm25 of a single word depends
+only on the row's count of the word and on its length, so for every count
+there is a longest row that can still beat the k-th best. The postings are
+added up in one byte per row (a prefix adds up all its words, NOT sets the
+bytes of the other side's rows to 0), and a loop without branches compares
+the lengths (FtsIndex.len, 16 bits per row) with the limit of each row's
+count: pshufb/vpermb/tbl looks the limit up. Only rows that pass are
+scored; the limits shrink in between.
+Results (2026-12-21, 2 cores Xeon with AVX-512, tools/ab.py alternating):
+full keyword bench 0.035 → 0.016 s (medians 0.045 → 0.018), hybrid as
+before. Per kind, 200 statements: NOT 366 → 94 µs, prefix 249 → 79, one
+word, AND, OR and phrase the same. Kernels: AVX-512 13.1 ms in total,
+AVX2 14.1, plain loop 28-37 (before: 25-34).
+Strengths and weaknesses: the cost of the pass is the table (200,000 rows
+in 10 µs), not the matches; below 1,000 postings the old way is used, and
+also for words that are in a row 255 times or more, column filters, NEAR.
+Decision and reason: default; a machine without the kernels loses nothing.

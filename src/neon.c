@@ -382,6 +382,18 @@ void neon_layernorm(float *x, int n, const float *w, const float *b, float eps) 
 
 /* ---- text ---- */
 
+uint32_t neon_short_rows(const uint8_t *count, const uint16_t *len, const uint8_t lo[16], const uint8_t hi[16]) {
+    const uint8x16_t c = vld1q_u8(count), at = vminq_u8(c, vdupq_n_u8(15));
+    const uint8x16_t l = vqtbl1q_u8(vld1q_u8(lo), at), h = vqtbl1q_u8(vld1q_u8(hi), at);
+    const uint16x8_t m0 = vcleq_u16(vld1q_u16(len), vreinterpretq_u16_u8(vzip1q_u8(l, h)));
+    const uint16x8_t m1 = vcleq_u16(vld1q_u16(len + 8), vreinterpretq_u16_u8(vzip2q_u8(l, h)));
+    /* a byte per row, then its bit, added up per half */
+    const uint8x16_t m = vandq_u8(vcombine_u8(vmovn_u16(m0), vmovn_u16(m1)), vtstq_u8(c, c));
+    static const uint8_t bit[16] = {1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128};
+    const uint8x16_t b = vandq_u8(m, vld1q_u8(bit));
+    return (uint32_t)vaddv_u8(vget_low_u8(b)) | (uint32_t)vaddv_u8(vget_high_u8(b)) << 8;
+}
+
 size_t neon_next_special(const char *s, size_t i, size_t n) {
     static const char set[7] = {';', '\'', '"', '`', '[', '-', '/'};
     for (; i + 16 <= n; i += 16) {

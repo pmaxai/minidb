@@ -5,7 +5,8 @@
  *  - ivf.c, vcache.c, vcache_kern.c: products and coding of the vector
  *    index and the int8 copies,
  *  - bert_ops.c, embed.c: the text models,
- *  - reader.c: the next special byte of the input.
+ *  - reader.c: the next special byte of the input,
+ *  - fts_topk.c: rows that can be among the first k by rank.
  * Pure functions on caller memory. On other processors this module is
  * empty; unittests/test_neon.c compiles it there against a small C model
  * of the intrinsics (neon_model.h) and compares each kernel with plain
@@ -45,6 +46,10 @@ void neon_linear(const float *X, int T, int in, const float *W, const float *b, 
 void neon_axpy(float *restrict c, const float *restrict v, float p, int n);
 void neon_gelu(float *v, size_t n);
 void neon_layernorm(float *x, int n, const float *w, const float *b, float eps);
+
+/* For 16 rows, a bit each: count[i] > 0 and len[i] ≤ the number whose
+ * bytes are lo[c], hi[c], c = count[i], at most 15 (fts_topk.c). */
+uint32_t neon_short_rows(const uint8_t *count, const uint16_t *len, const uint8_t lo[16], const uint8_t hi[16]);
 
 /* The first of these bytes in s[i .. n): ; ' " ` [ - / — or a place at
  * most 15 before n. */

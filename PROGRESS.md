@@ -4,7 +4,7 @@ Updated: 2026-12-21 19:55 UTC
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
 Experiment in progress: none
-Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
+Last run: unfinished: this run is still going; see Next
 
 ## Status
 All public tests pass: stages 1-16, full run 6388/6388, also with the
@@ -13,10 +13,13 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Speed steps after vector_scan clusters: two-level assignment on AMX tiles
-(ivf.c nearest_amx) to make loading cheaper.
+The keyword index of a table that is read into memory is made from the
+stored one (fts_file.c), not by tokenizing.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
+  a SIMD pass over count bytes and row lengths (fts_topk.c
+  fts_rank_one_word): keyword bench 0.035 -> 0.016 s.
 - 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
   one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
   process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
@@ -60,11 +63,6 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
   rowmem.c): rows and cache arrays beyond it live in an unlinked, mapped
   temporary file. 5.5 GB file: open + lookup 3 ms / 16 MB, full scan with
   MINIDB_MEMORY=64 63 MB of own memory. length() 8x faster on ASCII.
-- 2026-12-21 08:45 UTC: stage 16 (./minidb serve): hub.c, server.c,
-  rows.c (row arrays shared by table versions), cacheset.c, store_write.c
-  (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8
-  clients 2-3x of one, commits 8 clients 1.8-3.5x. tools/probe_server.py
-  clean with the thread and address sanitizers.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

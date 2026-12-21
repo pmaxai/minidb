@@ -559,6 +559,15 @@ const Expr *fts_match_term(const Expr *w, const Table *t) {
     return w;
 }
 
+bool fts_by_rank(const Expr *e, const FtsMatchCache *fc) {
+    return e && e->kind == EX_FTS_AUX && e->fts_slot && *e->fts_slot == fc && !fc->and_prev &&
+           (e->fts_fn == FTS_FN_RANK || (e->fts_fn == FTS_FN_BM25 && e->nargs == 1));
+}
+
+static void note_ranked(Db *db, int64_t k, const Expr *e) {
+    plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
+}
+
 /* `t MATCH q`: only the rows the posting index finds for q (a superset of
  * the matching rows, in row order); WHERE still tests each exactly. */
 static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
@@ -572,6 +581,16 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     ctx->err = &scratch;
     bool ok = eval_expr(ctx, w->b, &q);
     FqNode *tree = ok ? fts_match_query(ctx, w->fts, q) : NULL;
+    size_t n;
+    if (tree && w == where && fts_by_rank(sc->topk_e, w->fts) && sc->topk_k > 0 &&
+        fts_rank_one_word(ctx, w->fts, q, (size_t)sc->topk_k, &sc->ix, &n)) {
+        ctx->err = saved;
+        sc->ix_n = n;
+        sc->narrowed = true;
+        plan_note(ctx->db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[0].name);
+        note_ranked(ctx->db, sc->topk_k, sc->topk_e);
+        return true;
+    }
     ctx->err = saved;
     if (!tree) return false; /* WHERE reports it */
     /* `col MATCH q`: q's NOT must not drop rows whose other columns hold
@@ -596,8 +615,7 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     if (!w || !sc->ix || w != s->where || s->distinct || s->norder < 1 || k < 0) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     FtsMatchCache *fc = w->fts;
-    if (e->kind != EX_FTS_AUX || !e->fts_slot || *e->fts_slot != fc || fc->and_prev) return true;
-    if (e->fts_fn != FTS_FN_RANK && !(e->fts_fn == FTS_FN_BM25 && e->nargs == 1)) return true;
+    if (!fts_by_rank(e, fc)) return true;
     EvalCtx *ctx = sc->ctx;
     Value q;
     if (!eval_expr(ctx, w->b, &q)) return false;
@@ -609,7 +627,7 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
     }
     sc->ix = pos;
     sc->ix_n = n;
-    plan_note(ctx->db, "TOP %lld BY %s FROM THE POSTINGS", (long long)k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
+    note_ranked(ctx->db, k, e);
     return true;
 }
 
