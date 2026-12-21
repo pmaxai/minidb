@@ -35,7 +35,7 @@
 typedef struct Ivf Ivf;
 
 /* Builds an index over column col of t (cosine unless l2); nlist 0 =
- * automatic; codes: with the rows' 1-bit codes (method ivf_est). NULL if
+ * automatic; codes: with the rows' short codes (method ivf_est). NULL if
  * the column has no usable vector. */
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes);
 void ivf_free(Ivf *ix);

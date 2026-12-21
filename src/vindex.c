@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 /* A vector index. Method "flat" keeps no data (searches are exact scans);
@@ -220,7 +221,8 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     cache_build_lock(cs);
     if (est) {
         ivf_est_ready(ix, vi->col);
-        m.miss = miss / 2; /* (a margin: queries unlike the rows are harder to judge) */
+        m.miss = miss / 4; /* (a margin: queries unlike the rows are harder to judge) */
+        if (sel < 1) m.share = sel + sqrt(sel * (1 - sel) / 128); /* (sel was measured on 128 rows) */
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }

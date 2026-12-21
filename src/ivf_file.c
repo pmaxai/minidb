@@ -235,7 +235,7 @@ Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const in
         ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
         ix->nent = ix->nrows = n;
         ix->version = t->version;
-        if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims);
+        if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims), ix->stride2 = bits_stride2(f->dims);
         for (size_t i = 0; i < n; i++) {
             if (i + 16 < n) __builtin_prefetch(t->rows.items[i + 16], 1);
             Row *row = t->rows.items[i];
@@ -256,7 +256,7 @@ Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const in
         for (size_t i = 0; i < n; i++) {
             if (ix->ent[i].list == UINT32_MAX) todo[ntodo++] = (uint32_t)i;
         }
-        ivf_place(ix, t, col, todo, ntodo);
+        ivf_place(ix, t, col, todo, ntodo, NULL);
         free(todo);
         for (int c = 0; c < f->nlist; c++) { /* (placing raises a radius for the new members only) */
             if (f->radius[c] > ix->lists[c].radius) ix->lists[c].radius = f->radius[c];

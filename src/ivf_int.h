@@ -46,12 +46,15 @@ typedef struct IvfList {
      * or order changed), rebuilt when a query next reads the list */
     int8_t *cc;
     CopyRow *crow;
+    void *cc_mem;    /* its own memory for them (else they are in cc_block) */
     uint32_t ccap;
     bool cok;
-    /* the members' 1-bit codes (ivf_bits.h) in member order, at a cache
-     * line's start in the block bits_mem; NULL: the index has none */
-    uint8_t *bits;
+    /* the members' short codes (ivf_bits.h) in member order, the first and
+     * the second ones, each from a cache line's start; NULL: the index has
+     * none. In bits_block, or bits_mem of its own */
+    uint8_t *bits, *bits2;
     void *bits_mem;
+    uint32_t bcap;
 } IvfList;
 
 struct Ivf {
@@ -90,8 +93,10 @@ struct Ivf {
     /* ivf_est: see "The estimate" below; NULL: not made (yet), or not to
      * be had (est_rows says for how many entries it was tried) */
     struct IvfEst *est;
+    float *lstat;    /* per list numbers the estimate needs (ivf_est_lists) */
     size_t est_rows;
-    size_t stride;   /* bytes of a member's 1-bit code (0: no codes) */
+    size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
+    void *bits_block, *cc_block; /* the lists' codes as they were made at once */
 };
 
 enum { IVF_DEPTHS = 3 };
@@ -122,8 +127,8 @@ static inline double ivf_reach(bool l2, double kth, double dhi) {
 /* The error of |q|² + |c|² − 2 q·c computed from f32 products. */
 static inline double ivf_d2_error(double qq, double cc) { return 1e-6 * (qq + cc); }
 /* The estimate (method ivf_est, ivf_est.c): how many of the nearest rows
- * are likely to be in lists not read yet. A search reads the lists in the
- * order of ivf_est_key and stops when that is below the share its recall
+ * are likely to be in lists not read yet. A search reads the most
+ * promising lists first and stops when that is below the share its recall
  * target allows. */
 enum { IVF_TAIL = 384, IVF_EST_ROWS = 8192 /* fewer entries: exact */ };
 typedef struct IvfEst IvfEst;
@@ -131,44 +136,83 @@ typedef struct IvfEst IvfEst;
 void ivf_est_make(Ivf *ix, int col);
 void ivf_est_free(IvfEst *e);
 
-typedef struct IvfEstList {
-    float mid; /* squared distance of the query to the mean of its rows */
-    float isd; /* 1 / the standard deviation of its rows' around that */
-    float n;   /* its rows, times the share a filter keeps */
-    int near;  /* how near the query is to the centroid, against its rows (0: as near) */
-} IvfEstList;
+/* The part of it that depends on the lists alone, after they changed. */
+void ivf_est_lists(Ivf *ix);
+
+/* One query's view of the lists (arrays by list, in the caller's arena). */
 typedef struct IvfEstQuery {
     const IvfEst *e;
-    IvfEstList *list;
-    int *read, nread, nlist;
+    int nlist;
+    float *mid;   /* squared distance of the query to the mean of its rows */
+    float *isd;   /* 1 / the standard deviation of its rows' around that */
+    float *key;   /* how near its nearest rows are likely to be; +∞: read */
+    float *left;  /* its rows that pass the filter, about; 0: read */
+    int *near;    /* which tail counts for it */
+    int *read, nread;
     double k, limit, share, miss;
+    const float *rows;
 } IvfEstQuery;
 /* qn, |qn|² = qq, its products with the centroids qc (and qn in bf16, or
  * NULL); all in a. */
 void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_t *qb, double qq, const float *qc,
                    size_t k, const IvfMode *mode, Arena *a);
-double ivf_est_key(const IvfEstQuery *s, int list);
-void ivf_est_read(IvfEstQuery *s, int list); /* its rows were tested */
-/* Whether the lists ord[0 .. nord) can be left out, when the k-th nearest
- * row so far is at the squared distance D. */
-bool ivf_est_enough(const IvfEstQuery *s, const IvfOrder *ord, int nord, double D);
-/* How many of its errors to allow a 1-bit estimate (ivf_bits.h). */
+/* The list to read next (it counts as read then), -1: there is none. */
+int ivf_est_next(IvfEstQuery *s);
+/* Whether the lists not read can be left out, when the k-th nearest row so
+ * far is at the squared distance D. */
+bool ivf_est_enough(const IvfEstQuery *s, double D);
+/* How many of its errors to allow an estimate from the short codes. */
 double ivf_est_errors(const IvfEstQuery *s);
 /* About how many rows the whole search has to read (D: the k-th nearest
  * is within that, squared). */
 size_t ivf_est_rows(const IvfEstQuery *s, double D);
+int ivf_argmin(const float *v, int n);
 
 void ivf_ord_heapify(IvfOrder *h, int n); /* min-heap on lb */
 IvfOrder ivf_ord_pop(IvfOrder *h, int *n);
 void ivf_heap_down(double *h, size_t n, size_t i); /* max-heap */
+/* The k smallest distances so far (a max-heap: h[0] is the k-th once hn
+ * == k) and every row that was not farther than h[0] when tested. */
+typedef struct IvfCand {
+    double d;
+    uint32_t pos;
+} IvfCand;
+typedef struct IvfTop {
+    double *h;
+    size_t hn, k;
+    IvfCand *cand;
+    size_t nc, cap;
+    Arena *a;
+} IvfTop;
+void ivf_top_init(IvfTop *t, size_t k, Arena *a);
+void ivf_top_add(IvfTop *t, double d, uint32_t pos);
+/* The distance of e's row to the query q as the SQL function gives it;
+ * false: it has none. */
+bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double *d);
+
+/* The search of method ivf_est below recall 1 (ivf_walk.c): qn = q as the
+ * index sees it, qb the same in bf16 or NULL, qq = |qn|², qc its products
+ * with the centroids. False: a scan is the better way, or keep failed. */
+bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const uint16_t *qb, double qq, const float *qc,
+                  IvfKeep keep, void *ud, const IvfMode *mode, IvfTop *top, IvfStats *st);
+
 /* The query as the index sees it (unit length for cosine); false: zero. */
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
 /* An index with these centroids (copied) and empty lists, no entries. */
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent);
 /* Puts the entries todo[0 .. n) into their nearest lists and makes the
- * lists from all entries' list numbers (and the members' 1-bit codes if
- * stride is set). */
-void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n);
+ * lists from all entries' list numbers. */
+void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, const VCache *vc);
+
+/* ivf_lists.c: all lists from the entries' list numbers, with the short
+ * codes if stride is set (codes: those of all entries, or NULL: made from
+ * the rows) and copies of the int8 codes (vc, may be NULL). */
+void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc);
+/* Members renumbered (map: old entry -> new one, UINT32_MAX: gone). */
+void ivf_lists_keep(Ivf *ix, const uint32_t *map);
+/* The entries todo[0 .. n) into their lists; codes: theirs, in this order. */
+void ivf_lists_add(Ivf *ix, const uint32_t *todo, size_t n, const uint8_t *codes);
+void ivf_lists_free(Ivf *ix);
 
 void ivf_pick(void); /* chooses the kernels (once) */
 /* f32 dot product (chosen by the processor; set when an index is built). */

@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "amx.h"
 #include "threads.h"
 #include "util.h"
 
@@ -28,7 +29,8 @@ enum {
     TAIL_ROWS = 4096,  /* rows and … */
     TAIL_QUERIES = 128, /* … queries the tail is counted on */
     TAIL_MIN = 30,     /* fewer rows than this in the rest: extrapolated */
-    CLASS_MIN = 200    /* pairs of a row and a query that a tail needs */
+    CLASS_MIN = 200,   /* pairs of a row and a query that a tail needs */
+    BLOCK = 64         /* rows multiplied at a time */
 };
 enum { NEARS = 6 };
 static const float near_edge[NEARS - 1] = {1.4f, 2, 2.8f, 4, 5.6f}; /* |q − c|² / the rows' mean of it */
@@ -51,6 +53,24 @@ void ivf_est_free(IvfEst *e) {
     free(e->norm2);
     free(e->list);
     free(e);
+}
+
+/* Per list: mid = off − slope · q·c (+ |q|² for l2); 2·√E and its inverse;
+ * 1 / r²; the number of rows. */
+enum { S_OFF, S_SLOPE, S_SD, S_ISD, S_IR2, S_ROWS, NSTAT };
+
+/* 16 floats at a time, with whatever registers the processor has. */
+typedef float vf __attribute__((vector_size(64), aligned(4), may_alias));
+typedef int vi __attribute__((vector_size(64), aligned(4), may_alias));
+#define LANES 16
+static int padded(int n) { return (n + LANES - 1) / LANES * LANES; }
+
+static inline vf load(const float *p) { return *(const vf *)(const void *)p; }
+/* near_of for 16 at once. */
+static inline vi nearness(vf ratio) {
+    vi near = {0};
+    for (int i = 0; i < NEARS - 1; i++) near -= ratio >= near_edge[i];
+    return near;
 }
 
 /* mid and 1/(2·√E) of list L for a query with q·c = qc. */
@@ -103,32 +123,95 @@ static double spread(const Ivf *ix, const IvfEst *e, const float *qn, const uint
 typedef struct TailJob {
     const Ivf *ix;
     const IvfEst *e;
-    int col;
-    const float *q;   /* nq × dims */
-    const float *qq;  /* |q|² */
-    const float *qc;  /* nq × nlist */
-    const float *isv; /* 1/√v per query */
-    int nq;
-    size_t lo, hi, rows; /* rows lo … hi of rows, spread over the table */
+    int col, nq;
+    const float *q;     /* nq × dims */
+    const AmxMat *tile; /* the same for AMX or AVX-512 BF16, else NULL */
+    const float *qq;    /* |q|² (0: no query) */
+    const float *isv;   /* 1/√v per query */
+    float *qc;          /* nlist × nq: the queries' products with the centroids */
+    int from, to;       /* the centroids this job multiplies */
+    size_t lo, hi, rows; /* its rows lo … hi of rows, spread over the table */
     uint64_t hist[NEARS][IVF_TAIL + 1]; /* by z, below Z0 first */
 } TailJob;
+
+/* out[t · nq + i] = x_t · q_i for the T rows (of dims floats) at x. */
+static void products(const TailJob *j, const float *x, int T, float *out) {
+    static const float zero[TAIL_QUERIES] = {0};
+    if (j->tile) {
+        uint16_t *xb = amx_act(j->tile, x, T);
+        amx_linear(j->tile, xb, T, zero, 0, j->nq, out);
+        free(xb);
+        return;
+    }
+    for (int t = 0; t < T; t++) ivf_dots(x + (size_t)t * j->ix->dims, j->q, j->ix->dims, j->nq, out + (size_t)t * (size_t)j->nq);
+}
+
+static void *centroids_run(void *arg) {
+    TailJob *j = arg;
+    for (int c = j->from; c < j->to; c += BLOCK) {
+        int T = j->to - c < BLOCK ? j->to - c : BLOCK;
+        products(j, j->ix->cent + (size_t)c * j->ix->dims, T, j->qc + (size_t)c * (size_t)j->nq);
+    }
+    return NULL;
+}
+
+/* 1/√v of every query, as spread() has it. */
+static void spreads(const TailJob *j, float *isv) {
+    const Ivf *ix = j->ix;
+    const IvfEst *e = j->e;
+    const size_t w = (size_t)padded(ix->nlist);
+    float *p = xmalloc(sizeof(float) * (size_t)e->ns * (size_t)j->nq);
+    products(j, e->vec, e->ns, p);
+    double sum[TAIL_QUERIES] = {0};
+    for (int i = 0; i < e->ns; i++) {
+        const float *stat = ix->lstat + e->list[i], *qc = j->qc + (size_t)e->list[i] * (size_t)j->nq;
+        for (int q = 0; q < j->nq; q++) {
+            float z = (stat[S_OFF * w] - e->norm2[i] - stat[S_SLOPE * w] * qc[q] + 2 * p[(size_t)i * (size_t)j->nq + (size_t)q] -
+                       (ix->l2 ? 0 : j->qq[q])) * stat[S_ISD * w];
+            sum[q] += (double)z * z;
+        }
+    }
+    for (int q = 0; q < j->nq; q++) isv[q] = (float)(1 / sqrt(sum[q] > 0 ? sum[q] / e->ns : 1e-12));
+    free(p);
+}
 
 static void *tail_run(void *arg) {
     TailJob *j = arg;
     const Ivf *ix = j->ix;
-    uint32_t dims = ix->dims;
-    float *x = xmalloc(sizeof(float) * (dims + 1)), *d = xmalloc(sizeof(float) * (size_t)(j->nq + 4));
-    for (size_t i = j->lo; i < j->hi; i++) {
-        const IvfEntry *en = &ix->ent[i * ix->nent / j->rows];
-        if (en->list == UINT32_MAX || !ivf_row_vec(en->row, j->col, dims, ix->l2, x)) continue;
-        const IvfList *L = &ix->lists[en->list];
-        double cc = ix->cnorm[en->list], xx = ivf_dotf(x, x, dims);
-        ivf_dots(x, j->q, dims, j->nq, d);
-        for (int q = 0; q < j->nq; q++) {
-            double mid, ise, qc = j->qc[(size_t)q * (size_t)ix->nlist + en->list];
-            list_mid(ix, L, j->qq[q], cc, qc, &mid, &ise);
-            float z = (float)((mid - (j->qq[q] + xx - 2.0 * d[q])) * ise * j->isv[q]), b = (z - Z0) * Z_STEPS;
-            j->hist[near_of(L, j->qq[q] + cc - 2 * qc)][b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL : (int)b + 1]++;
+    const uint32_t dims = ix->dims;
+    const size_t w = (size_t)padded(ix->nlist);
+    float *x = xmalloc(sizeof(float) * BLOCK * dims + 1), *d = xmalloc(sizeof(float) * BLOCK * (size_t)j->nq);
+    uint32_t list[BLOCK];
+    for (size_t i = j->lo; i < j->hi;) {
+        int T = 0;
+        for (; T < BLOCK && i < j->hi; i++) {
+            const IvfEntry *en = &ix->ent[i * ix->nent / j->rows];
+            if (i + 6 < j->hi) __builtin_prefetch(ix->ent[(i + 6) * ix->nent / j->rows].row);
+            if (i + 3 < j->hi) { /* (rows all over memory) */
+                const Value *v = &ix->ent[(i + 3) * ix->nent / j->rows].row->vals[j->col];
+                for (uint32_t o = 0; v->type == VT_VECTOR && o < dims * 4; o += 64) __builtin_prefetch((const char *)v->u.v + o);
+            }
+            if (en->list == UINT32_MAX || !ivf_row_vec(en->row, j->col, dims, ix->l2, x + (size_t)T * dims)) continue;
+            list[T++] = en->list;
+        }
+        products(j, x, T, d);
+        for (int t = 0; t < T; t++) {
+            const float *stat = ix->lstat + list[t], *qc = j->qc + (size_t)list[t] * (size_t)j->nq;
+            const float *xt = x + (size_t)t * dims, *dt = d + (size_t)t * (size_t)j->nq;
+            const float xx = ivf_dotf(xt, xt, dims), cc = ix->cnorm[list[t]], own = ix->l2 ? 0 : 1;
+            const float off = stat[S_OFF * w] - xx, slope = stat[S_SLOPE * w], isd = stat[S_ISD * w], ir2 = stat[S_IR2 * w];
+            for (int q = 0; q < j->nq; q += LANES) { /* (nq is a multiple of it) */
+                vf p = load(qc + q), qq = load(j->qq + q);
+                /* mid − D: the |q|² in both cancel for l2, for cosine off has none */
+                vf z = (off - slope * p + 2 * load(dt + q) - own * qq) * isd * load(j->isv + q);
+                vf at = (z - Z0) * Z_STEPS + 1;
+                vi low = at >= 1, high = at < IVF_TAIL, near = nearness((qq + cc - 2 * p) * ir2);
+                vi bin = __builtin_convertvector((vf)((vi)at & low), vi);
+                bin = (bin & high) | (IVF_TAIL & ~high);
+                for (int k = 0; k < LANES; k++) {
+                    if (qq[k] > 0) j->hist[near[k]][bin[k]]++;
+                }
+            }
         }
     }
     free(d);
@@ -154,33 +237,27 @@ static void tail_from(const double *hist, float *tail) {
 }
 
 static void count_tail(const Ivf *ix, IvfEst *e, int col) {
-    uint32_t dims = ix->dims;
-    size_t nl = (size_t)ix->nlist;
-    float *q = xmalloc(sizeof(float) * TAIL_QUERIES * dims), *qc = xmalloc(sizeof(float) * TAIL_QUERIES * nl + 16);
-    float qq[TAIL_QUERIES], isv[TAIL_QUERIES];
-    int nq = 0;
-    Arena a;
-    arena_init(&a, 64 * 1024);
+    size_t nl = (size_t)ix->nlist, rows = ix->nent < TAIL_ROWS ? ix->nent : TAIL_ROWS;
+    float *q = xcalloc((size_t)TAIL_QUERIES * ix->dims, sizeof(float)), *qc = xcalloc(TAIL_QUERIES * nl, sizeof(float));
+    float qq[TAIL_QUERIES] = {0}, isv[TAIL_QUERIES] = {0};
     for (size_t i = 0; i < TAIL_QUERIES; i++) { /* (not the rows counted: between them) */
         const IvfEntry *en = &ix->ent[(i * 2 + 1) * ix->nent / (2 * TAIL_QUERIES)];
-        float *x = q + (size_t)nq * dims, *c = qc + (size_t)nq * nl;
-        if (en->list == UINT32_MAX || !ivf_row_vec(en->row, col, dims, ix->l2, x)) continue;
-        qq[nq] = ivf_dotf(x, x, dims);
-        const uint16_t *qb = ivf_center_dots(ix, x, &a, c, NULL, NULL);
-        isv[nq] = (float)(1 / sqrt(spread(ix, e, x, qb, qq[nq], c, &a)));
-        nq++;
-        arena_reset(&a);
+        float *x = q + i * ix->dims;
+        if (en->list != UINT32_MAX && ivf_row_vec(en->row, col, ix->dims, ix->l2, x)) qq[i] = ivf_dotf(x, x, ix->dims);
     }
-    arena_free(&a);
-    size_t rows = ix->nent < TAIL_ROWS ? ix->nent : TAIL_ROWS;
+    AmxMat *tile = amx_ready() ? amx_pack(q, TAIL_QUERIES, (int)ix->dims) : NULL;
     int nt = threads_max();
     if (nt > 8) nt = 8;
     TailJob *jobs = xcalloc((size_t)nt, sizeof *jobs);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (TailJob){.ix = ix, .e = e, .col = col, .q = q, .qq = qq, .qc = qc, .isv = isv, .nq = nq, .rows = rows,
+        jobs[k] = (TailJob){.ix = ix, .e = e, .col = col, .nq = TAIL_QUERIES, .q = q, .tile = tile, .qq = qq, .isv = isv,
+                            .qc = qc, .from = ix->nlist * k / nt, .to = ix->nlist * (k + 1) / nt, .rows = rows,
                             .lo = rows * (size_t)k / (size_t)nt, .hi = rows * (size_t)(k + 1) / (size_t)nt};
     }
+    threads_run(jobs, sizeof *jobs, nt, centroids_run);
+    spreads(jobs, isv);
     threads_run(jobs, sizeof *jobs, nt, tail_run);
+    amx_free(tile);
     double hist[IVF_TAIL + 1] = {0};
     for (int near = 0; near < NEARS; near++) {
         for (int k = 0; k < nt; k++) {
@@ -223,42 +300,120 @@ void ivf_est_make(Ivf *ix, int col) {
         for (int i = 0; i < e->ns; i++)
             ivf_bf16_row(e->vec + (size_t)i * dims, dims, ix->dpad, e->vec16 + (size_t)i * ix->dpad, &err, &norm);
     }
+    ivf_est_lists(ix);
     count_tail(ix, e, col);
     ix->est = e;
 }
 
 /* ---- a query ---- */
 
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                   size_t k, const IvfMode *mode, Arena *a) {
-    const IvfEst *e = ix->est;
-    s->e = e;
-    s->k = (double)k;
-    s->limit = mode->miss * (double)k;
-    s->share = mode->share;
-    s->miss = mode->miss;
-    s->nlist = ix->nlist;
-    s->nread = 0;
-    s->read = arena_alloc_raw(a, sizeof(int) * (size_t)(ix->nlist + 1));
-    s->list = arena_alloc_raw(a, sizeof(IvfEstList) * (size_t)(ix->nlist + 1));
-    double sv = sqrt(spread(ix, e, qn, qb, qq, qc, a)), isv = 1 / sv;
-    for (int c = 0; c < ix->nlist; c++) {
+void ivf_est_lists(Ivf *ix) {
+    int nl = ix->nlist, w = padded(nl);
+    if (!ix->lstat) ix->lstat = xcalloc((size_t)NSTAT * (size_t)w, sizeof(float));
+    float *s = ix->lstat;
+    for (int c = 0; c < nl; c++) {
         const IvfList *L = &ix->lists[c];
-        double mid, ise;
-        list_mid(ix, L, qq, ix->cnorm[c], qc[c], &mid, &ise);
-        s->list[c] = (IvfEstList){(float)mid, (float)(ise * isv), (float)(L->n * mode->share),
-                                  near_of(L, qq + ix->cnorm[c] - 2.0 * qc[c])};
+        double rho = 1 - L->r2 / 2, e = L->r2;
+        if (rho < 0) rho = 0;
+        if (!ix->l2) e = 1 - rho * rho;
+        double sd = 2 * sqrt(e > 1e-12 ? e : 1e-12);
+        s[S_OFF * w + c] = ix->l2 ? ix->cnorm[c] + L->r2 : 2;
+        s[S_SLOPE * w + c] = ix->l2 ? 2 : (float)(2 * rho);
+        s[S_SD * w + c] = (float)sd;
+        s[S_ISD * w + c] = (float)(1 / sd);
+        s[S_IR2 * w + c] = 1 / (L->r2 > 1e-9f ? L->r2 : 1e-9f);
+        s[S_ROWS * w + c] = (float)L->n;
     }
 }
 
-double ivf_est_errors(const IvfEstQuery *s) { return s->miss >= 0.02 ? 2.5 : s->miss >= 0.004 ? 3 : 3.7; }
-
-double ivf_est_key(const IvfEstQuery *s, int list) {
-    const IvfEstList *l = &s->list[list];
-    return l->mid - 2.5 / l->isd; /* where its nearest rows are likely to be */
+void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_t *qb, double qq, const float *qc,
+                   size_t k, const IvfMode *mode, Arena *a) {
+    const IvfEst *e = ix->est;
+    const int nl = ix->nlist, w = padded(nl);
+    *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
+                       .miss = mode->miss, .rows = ix->lstat + S_ROWS * w};
+    float *mem = arena_alloc(a, sizeof(float) * 6 * (size_t)w);
+    s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
+    s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
+    const float sv = (float)sqrt(spread(ix, e, qn, qb, qq, qc, a)), share = (float)mode->share, q2 = (float)qq,
+                add = ix->l2 ? q2 : 0, *stat = ix->lstat;
+    for (int c = 0; c + LANES <= nl; c += LANES) {
+        const vf *t = (const vf *)(const void *)(stat + c);
+#define STAT(i) (*(const vf *)(const void *)((const float *)(const void *)t + (size_t)(i) * (size_t)w))
+        vf p = load(qc + c), cc = load(ix->cnorm + c);
+        vf mid = STAT(S_OFF) - STAT(S_SLOPE) * p + add, ratio = (q2 + cc - 2 * p) * STAT(S_IR2);
+        vi near = nearness(ratio);
+        *(vf *)(void *)(s->mid + c) = mid;
+        *(vf *)(void *)(s->isd + c) = STAT(S_ISD) / sv;
+        *(vf *)(void *)(s->key + c) = mid - 2.5f * sv * STAT(S_SD); /* where its nearest rows are likely to be */
+        *(vf *)(void *)(s->left + c) = STAT(S_ROWS) * share;
+        *(vi *)(void *)(s->near + c) = near;
+#undef STAT
+    }
+    for (int c = nl / LANES * LANES; c < nl; c++) {
+        s->mid[c] = stat[S_OFF * w + c] - stat[S_SLOPE * w + c] * qc[c] + add;
+        s->isd[c] = stat[S_ISD * w + c] / sv;
+        s->key[c] = s->mid[c] - 2.5f * sv * stat[S_SD * w + c];
+        s->left[c] = stat[S_ROWS * w + c] * share;
+        s->near[c] = near_of(&ix->lists[c], q2 + ix->cnorm[c] - 2 * qc[c]);
+    }
+    for (int c = 0; c < nl; c++) {
+        if (!ix->lists[c].n) s->key[c] = INFINITY;
+    }
 }
 
-void ivf_est_read(IvfEstQuery *s, int list) { s->read[s->nread++] = list; }
+int ivf_argmin(const float *v, int n) {
+    int at = 0, c = 0;
+    float m = INFINITY;
+    if (n >= 2 * LANES) {
+        vf best = load(v);
+        vi cur = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, idx = cur;
+        for (c = LANES; c + LANES <= n; c += LANES) {
+            vf x = load(v + c);
+            cur += LANES;
+            vi less = x < best;
+            best = (vf)(((vi)x & less) | ((vi)best & ~less));
+            idx = (cur & less) | (idx & ~less);
+        }
+        for (int i = 0; i < LANES; i++) {
+            if (best[i] < m) m = best[i], at = idx[i];
+        }
+    }
+    for (; c < n; c++) {
+        if (v[c] < m) m = v[c], at = c;
+    }
+    return at;
+}
+
+int ivf_est_next(IvfEstQuery *s) {
+    int c = ivf_argmin(s->key, s->nlist);
+    if (s->key[c] == INFINITY) return -1;
+    s->key[c] = INFINITY;
+    s->left[c] = 0;
+    s->read[s->nread++] = c;
+    return c;
+}
+
+double ivf_est_errors(const IvfEstQuery *s) { return s->miss > 0.002 ? 3 : 4; }
+
+/* The rows (n per list) expected within D, at least; stops when that is
+ * more than stop. */
+static double within(const IvfEstQuery *s, const float *n, float D, double stop) {
+    const float *tail = s->e->tail[0];
+    float sum = 0;
+    int c = 0;
+    for (; c + LANES <= s->nlist && sum <= stop; c += LANES) {
+        vf x = ((load(s->mid + c) - D) * load(s->isd + c) - Z0) * Z_STEPS;
+        vi low = x > 0, high = x < IVF_TAIL - 1;
+        x = (vf)((vi)x & low);
+        vi at = __builtin_convertvector(x, vi); /* (beyond the table: any number, replaced here) */
+        at = (at & high) | ((IVF_TAIL - 1) & ~high);
+        at += *(const vi *)(const void *)(s->near + c) * IVF_TAIL;
+        for (int i = 0; i < LANES; i++) sum += n[c + i] * tail[at[i]];
+    }
+    for (; c < s->nlist && sum <= stop; c++) sum += n[c] * tail_at(s->e, s->near[c], (s->mid[c] - D) * s->isd[c]);
+    return sum;
+}
 
 static double limit_now(const IvfEstQuery *s, float D) {
     /* rows found against rows expected in the lists read: corrects the
@@ -266,59 +421,44 @@ static double limit_now(const IvfEstQuery *s, float D) {
      * more or less do not matter much) */
     double want = 5;
     for (int i = 0; i < s->nread; i++) {
-        const IvfEstList *l = &s->list[s->read[i]];
-        want += l->n * tail_at(s->e, l->near, (l->mid - D) * l->isd);
+        int c = s->read[i];
+        want += s->rows[c] * s->share * tail_at(s->e, s->near[c], (s->mid[c] - D) * s->isd[c]);
     }
     double more = (s->k + 5) / want;
-    if (more < 0.5) more = 0.5;
+    if (more < 1) more = 1; /* (fewer than expected may be chance) */
     return s->limit / more;
 }
 
-bool ivf_est_enough(const IvfEstQuery *s, const IvfOrder *ord, int nord, double D) {
-    double limit = limit_now(s, (float)D), sum = 0;
-    for (int i = 0; i < nord; i++) {
-        const IvfEstList *l = &s->list[ord[i].list];
-        sum += l->n * tail_at(s->e, l->near, (l->mid - (float)D) * l->isd);
-        if (sum > limit) return false;
-    }
-    return true;
-}
-
-/* The rows expected within D in all lists. */
-static double within(const IvfEstQuery *s, float D) {
-    double sum = 0;
-    for (int c = 0; c < s->nlist; c++) {
-        const IvfEstList *l = &s->list[c];
-        sum += l->n * tail_at(s->e, l->near, (l->mid - D) * l->isd);
-    }
-    return sum;
+bool ivf_est_enough(const IvfEstQuery *s, double D) {
+    double limit = limit_now(s, (float)D);
+    return within(s, s->left, (float)D, limit) <= limit;
 }
 
 size_t ivf_est_rows(const IvfEstQuery *s, double D) {
     /* where the k-th nearest row is likely to be: k rows expected within */
     float lo = 0, hi = (float)D;
-    if (within(s, hi) > s->k) {
+    const double k = s->k / s->share, limit = s->limit / s->share;
+    if (within(s, s->rows, hi, k) > k) {
         for (int i = 0; i < 10; i++) {
             float mid = (lo + hi) / 2;
-            if (within(s, mid) > s->k) hi = mid;
+            if (within(s, s->rows, mid, k) > k) hi = mid;
             else lo = mid;
         }
     }
     double hits[IVF_TAIL] = {0}, rows[IVF_TAIL] = {0}, sum = 0, all = 0;
     for (int c = 0; c < s->nlist; c++) {
-        const IvfEstList *l = &s->list[c];
-        float z = (l->mid - hi) * l->isd, b = (z - Z0) * Z_STEPS;
+        float z = (s->mid[c] - hi) * s->isd[c], b = (z - Z0) * Z_STEPS;
         int at = b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL - 1 : (int)b;
-        hits[at] += l->n * tail_at(s->e, l->near, z);
-        rows[at] += l->n;
-        all += l->n;
+        hits[at] += s->rows[c] * tail_at(s->e, s->near[c], z);
+        rows[at] += s->rows[c];
+        all += s->rows[c];
     }
     for (int i = IVF_TAIL; i-- > 0;) { /* the least likely lists are left out */
         sum += hits[i];
-        if (sum > s->limit) break;
+        if (sum > limit) break;
         all -= rows[i];
     }
-    return (size_t)(all > 0 ? all / s->share : 0);
+    return (size_t)(all > 0 ? all : 0);
 }
 
 void ivf_est_ready(Ivf *ix, int col) {

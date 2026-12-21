@@ -288,12 +288,17 @@ void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, doubl
 #define BF16_FN __attribute__((target("avx512f,avx512bf16")))
 /* out[c] = q·C[c] for n rows of C (pad bf16 each, a multiple of 32),
  * four rows at a time for independent sums. */
+/* Rows are read this far ahead of the loop (the processor's own
+ * prefetching stops at every 4 KB: 2000 centroids 77 -> 60 µs). */
+enum { AHEAD = 48 * 64 };
+
 BF16_FN static void dots_bf16_x86(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out) {
     int c = 0;
     for (; c + 4 <= n; c += 4) {
         const uint16_t *p = C + (size_t)c * pad;
         __m512 a0 = _mm512_setzero_ps(), a1 = a0, a2 = a0, a3 = a0;
         for (uint32_t i = 0; i < pad; i += 32) {
+            for (int j = 0; j < 4; j++) _mm_prefetch((const char *)(p + (size_t)j * pad + i) + AHEAD, _MM_HINT_T0);
             __m512bh x = (__m512bh)_mm512_loadu_si512(q + i);
             a0 = _mm512_dpbf16_ps(a0, x, (__m512bh)_mm512_loadu_si512(p + i));
             a1 = _mm512_dpbf16_ps(a1, x, (__m512bh)_mm512_loadu_si512(p + pad + i));
@@ -356,13 +361,22 @@ typedef struct AssignJob {
     const uint32_t *todo; /* entry indices to place */
     size_t lo, hi;
     double *dist;         /* per todo item: distance to its centroid */
-    uint8_t *codes;       /* … its 1-bit code (NULL: none wanted) */
+    uint8_t *codes;       /* … its short codes (NULL: none wanted) */
 } AssignJob;
 
-/* The code of vector x, todo item i, for list c. */
-static inline void code_item(const AssignJob *j, size_t i, const float *x, uint32_t c) {
+/* Todo item i, vector x, goes into list c. */
+static inline void place_item(const AssignJob *j, size_t i, const float *x, uint32_t c) {
     const Ivf *ix = j->ix;
-    if (j->codes) bits_code(x, ix->cent + (size_t)c * ix->dims, ix->dims, j->codes + i * ix->stride);
+    const float *cent = ix->cent + (size_t)c * ix->dims;
+    IvfEntry *e = &j->ent[j->todo[i]];
+    e->list = c;
+    if (j->codes) {
+        uint8_t *out = j->codes + i * (ix->stride + ix->stride2);
+        j->dist[i] = (double)bits_code(x, cent, ix->cnorm[c], ix->dims, out, out + ix->stride);
+    } else {
+        j->dist[i] = distance_l2(x, cent, ix->dims); /* (from the differences: exact for members close to it) */
+    }
+    e->r = (float)j->dist[i];
 }
 
 /* AMX: blocks of AMX_ROWS entries, their vectors gathered first. */
@@ -389,14 +403,7 @@ static void assign_block_amx(AssignJob *j) {
             at[g++] = i;
         }
         nearest_amx(j->C, j->bias, xs, (size_t)g, dims, lab);
-        for (int k = 0; k < g; k++) {
-            const float *x = xs + (size_t)k * dims, *c = j->ix->cent + (size_t)lab[k] * dims;
-            IvfEntry *e = &j->ent[j->todo[at[k]]];
-            e->list = lab[k];
-            j->dist[at[k]] = distance_l2(x, c, dims); /* (from the differences: exact for members close to it) */
-            e->r = (float)j->dist[at[k]];
-            code_item(j, at[k], x, lab[k]);
-        }
+        for (int k = 0; k < g; k++) place_item(j, at[k], xs + (size_t)k * dims, lab[k]);
     }
     free(xs);
 }
@@ -414,11 +421,7 @@ static void *assign_run(void *arg) {
             e->list = UINT32_MAX;
             continue;
         }
-        e->list = nearest_fast(j->ix, x, j->cnorm, j->gnorm);
-        const float *c = j->ix->cent + (size_t)e->list * j->ix->dims;
-        j->dist[i] = distance_l2(x, c, j->ix->dims);
-        e->r = (float)j->dist[i];
-        code_item(j, i, x, e->list);
+        place_item(j, i, x, nearest_fast(j->ix, x, j->cnorm, j->gnorm));
     }
     free(x);
     return NULL;
@@ -427,7 +430,7 @@ static void *assign_run(void *arg) {
 static int ncpu(void) { return threads_max(); }
 
 /* Places the entries todo[0..n) in their nearest lists' numbers (e->list)
- * and widens the radii; codes (may be NULL): room for their 1-bit codes. */
+ * and widens the radii; codes (may be NULL): room for their short codes. */
 static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
     if (!n) return;
     float *cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
@@ -524,178 +527,6 @@ static void build_coarse(Ivf *ix) {
     free(lab);
 }
 
-typedef struct RSort {
-    float r;
-    uint32_t e;
-} RSort;
-
-static int by_r(const void *a, const void *b) {
-    const RSort *x = a, *y = b;
-    return (x->r > y->r) - (x->r < y->r);
-}
-
-static void list_r2(Ivf *ix) {
-    for (int c = 0; c < ix->nlist; c++) {
-        IvfList *L = &ix->lists[c];
-        double s = 0;
-        for (uint32_t m = 0; m < L->n; m++) s += (double)L->r[m] * L->r[m];
-        L->r2 = L->n ? (float)(s / L->n) : 0;
-    }
-}
-
-/* Lists rebuilt from the entries' list numbers, members by distance. */
-static void fill_lists(Ivf *ix) {
-    for (int c = 0; c < ix->nlist; c++) ix->lists[c].n = 0, ix->lists[c].cok = false;
-    ix->nbad = 0;
-    for (size_t i = 0; i < ix->nent; i++) {
-        uint32_t l = ix->ent[i].list;
-        if (l == UINT32_MAX) {
-            ix->nbad++;
-            continue;
-        }
-        IvfList *L = &ix->lists[l];
-        if (L->n == L->cap) {
-            L->cap = L->cap ? L->cap * 2 : 16;
-            L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
-            L->r = xrealloc(L->r, sizeof(float) * L->cap);
-        }
-        L->ent[L->n++] = (uint32_t)i;
-    }
-    RSort *tmp = NULL;
-    size_t tcap = 0;
-    for (int c = 0; c < ix->nlist; c++) {
-        IvfList *L = &ix->lists[c];
-        if (L->n > tcap) {
-            tcap = L->n;
-            tmp = xrealloc(tmp, sizeof(RSort) * tcap);
-        }
-        for (uint32_t m = 0; m < L->n; m++) tmp[m] = (RSort){ix->ent[L->ent[m]].r, L->ent[m]};
-        if (L->n > 1) qsort(tmp, L->n, sizeof(RSort), by_r);
-        for (uint32_t m = 0; m < L->n; m++) L->ent[m] = tmp[m].e, L->r[m] = tmp[m].r;
-        L->cap = L->n; /* (the codes get no more room than that) */
-    }
-    free(tmp);
-    list_r2(ix);
-}
-
-/* Room for cap members' 1-bit codes, those there are kept. */
-static void bits_room(const Ivf *ix, IvfList *L, uint32_t cap) {
-    void *mem = mem_alloc((size_t)cap * ix->stride + 64);
-    uint8_t *at = (uint8_t *)mem + (64 - (uintptr_t)mem % 64) % 64;
-    if (L->bits) memcpy(at, L->bits, (size_t)L->n * ix->stride);
-    mem_free(L->bits_mem);
-    L->bits_mem = mem;
-    L->bits = at;
-}
-
-typedef struct CodeJob {
-    Ivf *ix;
-    int col;
-    const uint8_t *codes; /* of all entries, or NULL: made here */
-    int from, to;
-} CodeJob;
-
-static void *code_run(void *arg) {
-    CodeJob *j = arg;
-    Ivf *ix = j->ix;
-    float *x = xmalloc(sizeof(float) * (ix->dims + 1));
-    for (int c = j->from; c < j->to; c++) {
-        IvfList *L = &ix->lists[c];
-        if (!L->n) continue;
-        uint32_t n = L->n;
-        L->n = 0; /* (nothing to keep) */
-        bits_room(ix, L, L->cap);
-        L->n = n;
-        for (uint32_t m = 0; m < n; m++) {
-            uint8_t *out = L->bits + (size_t)m * ix->stride;
-            if (j->codes) {
-                if (m + 8 < n) __builtin_prefetch(j->codes + (size_t)L->ent[m + 8] * ix->stride);
-                memcpy(out, j->codes + (size_t)L->ent[m] * ix->stride, ix->stride);
-            } else {
-                if (m + 2 < n) {
-                    const char *v = (const char *)ix->ent[L->ent[m + 2]].row->vals[j->col].u.v;
-                    for (uint32_t o = 0; o < ix->dims * 4; o += 64) __builtin_prefetch(v + o);
-                }
-                ivf_row_vec(ix->ent[L->ent[m]].row, j->col, ix->dims, ix->l2, x);
-                bits_code(x, ix->cent + (size_t)c * ix->dims, ix->dims, out);
-            }
-        }
-    }
-    free(x);
-    return NULL;
-}
-
-/* The 1-bit codes of every list's members, on all cores. */
-static void code_lists(Ivf *ix, int col, const uint8_t *codes) {
-    int nt = ncpu();
-    if ((size_t)nt > ix->nent / 4096) nt = (int)(ix->nent / 4096);
-    if (nt < 1) nt = 1;
-    CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
-    size_t acc = 0;
-    int c = 0;
-    for (int k = 0; k < nt; k++) { /* shares of about equal member counts */
-        jobs[k] = (CodeJob){ix, col, codes, c, c};
-        size_t goal = ix->nent * (size_t)(k + 1) / (size_t)nt;
-        while (c < ix->nlist && (acc < goal || k == nt - 1)) acc += ix->lists[c++].n;
-        jobs[k].to = c;
-    }
-    threads_run(jobs, sizeof *jobs, nt, code_run);
-    free(jobs);
-}
-
-/* L's members' int8 codes and numbers in member order, from the
- * column's copy vc (up to date for the table: codes depend only on the
- * row's vector). */
-void ivf_list_copy(IvfList *L, const VCache *vc, uint32_t d) {
-    if (L->n > L->ccap) {
-        L->ccap = L->n + L->n / 4 + 8;
-        mem_free(L->cc);
-        L->cc = mem_alloc((size_t)L->ccap * d);
-        L->crow = mem_realloc(L->crow, sizeof(CopyRow) * L->ccap);
-    }
-    for (uint32_t m = 0; m < L->n; m++) {
-        if (m + 8 < L->n) vcache_prefetch(vc, L->ent[m + 8]);
-        VcRow r;
-        vcache_row(vc, L->ent[m], &r);
-        memcpy(L->cc + (size_t)m * d, r.codes, d);
-        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
-    }
-    __atomic_store_n(&L->cok, true, __ATOMIC_RELEASE);
-}
-
-typedef struct CopyJob {
-    Ivf *ix;
-    const VCache *vc;
-    int from, to;
-} CopyJob;
-
-static void *copy_run(void *arg) {
-    CopyJob *j = arg;
-    for (int c = j->from; c < j->to; c++) ivf_list_copy(&j->ix->lists[c], j->vc, j->ix->dims);
-    return NULL;
-}
-
-/* Every list's code copy, on all cores (a scattered gather: memory
- * latency, so the cores add up). */
-static void copy_lists(Ivf *ix, const VCache *vc) {
-    int nt = ncpu();
-    if ((size_t)nt > ix->nent / 4096) nt = (int)(ix->nent / 4096);
-    if (nt < 1) nt = 1;
-    CopyJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
-    /* shares of about equal member counts */
-    size_t total = 0, acc = 0;
-    for (int c = 0; c < ix->nlist; c++) total += ix->lists[c].n;
-    int c = 0;
-    for (int k = 0; k < nt; k++) {
-        jobs[k] = (CopyJob){ix, vc, c, c};
-        size_t goal = total * (size_t)(k + 1) / (size_t)nt;
-        while (c < ix->nlist && (acc < goal || k == nt - 1)) acc += ix->lists[c++].n;
-        jobs[k].to = c;
-    }
-    threads_run(jobs, sizeof *jobs, nt, copy_run);
-    free(jobs);
-}
-
 /* ---- build ---- */
 
 static uint64_t mix(uint64_t x) {
@@ -756,11 +587,10 @@ Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
     return ix;
 }
 
-void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n) {
-    uint8_t *codes = ix->stride && n == ix->nent ? mem_alloc(n * ix->stride + 1) : NULL;
+void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, const VCache *vc) {
+    uint8_t *codes = ix->stride && n == ix->nent ? mem_alloc(n * (ix->stride + ix->stride2) + 1) : NULL;
     assign(ix, t, col, todo, n, codes); /* (while the vectors are in the processor's cache) */
-    fill_lists(ix);
-    if (ix->stride) code_lists(ix, col, codes);
+    ivf_lists_make(ix, col, codes, vc);
     mem_free(codes);
 }
 
@@ -772,7 +602,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
     Ivf *ix = xcalloc(1, sizeof *ix);
     ix->dims = dims;
     ix->l2 = l2;
-    if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(dims);
+    if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(dims), ix->stride2 = bits_stride2(dims);
     if (nlist <= 0) nlist = (int)(2 * sqrt((double)n));
     if (nlist < 1) nlist = 1;
     if (nlist > 4096) nlist = 4096;
@@ -863,12 +693,10 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
         ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         todo[i] = (uint32_t)i;
     }
-    ivf_place(ix, t, col, todo, n);
+    /* (with the lists' copies of the int8 codes: a scattered pass over the
+     * column's copy, as the first query of every list would make) */
+    ivf_place(ix, t, col, todo, n, vcache_peek((Table *)t, col, l2));
     free(todo);
-    /* the lists' code copies now (a scattered pass over the int8 copy, as
-     * the first query of every list would make) */
-    VCache *vc = vcache_peek((Table *)t, col, l2);
-    if (vc) copy_lists(ix, vc);
     ix->version = t->version;
     ix->nrows = n;
     return ix;
@@ -878,20 +706,14 @@ void ivf_in_set(Ivf *ix, struct CacheSet *cs) { ix->cset = cs; }
 
 void ivf_free(Ivf *ix) {
     if (!ix) return;
-    for (int c = 0; c < ix->nlist; c++) {
-        free(ix->lists[c].ent);
-        free(ix->lists[c].r);
-        mem_free(ix->lists[c].cc);
-        mem_free(ix->lists[c].crow);
-        mem_free(ix->lists[c].bits_mem);
-    }
-    free(ix->lists);
+    ivf_lists_free(ix);
     free(ix->cent);
     free(ix->cnorm);
     free(ix->cent16);
     free(ix->cerr);
     free(ix->curve);
     ivf_est_free(ix->est);
+    free(ix->lstat);
     free_coarse(ix);
     for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
     mem_free(ix->ent);
@@ -899,34 +721,6 @@ void ivf_free(Ivf *ix) {
 }
 
 /* ---- upkeep ---- */
-
-/* Member e (with distance r and 1-bit code) into list L, keeping it sorted
- * by r. */
-static void list_insert(const Ivf *ix, IvfList *L, uint32_t e, float r, const uint8_t *code) {
-    L->cok = false;
-    if (L->n == L->cap) {
-        L->cap += L->cap / 4 + 16;
-        L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
-        L->r = xrealloc(L->r, sizeof(float) * L->cap);
-        if (code) bits_room(ix, L, L->cap);
-    }
-    uint32_t lo = 0, hi = L->n;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2;
-        if (L->r[mid] <= r) lo = mid + 1;
-        else hi = mid;
-    }
-    memmove(L->ent + lo + 1, L->ent + lo, sizeof(uint32_t) * (L->n - lo));
-    memmove(L->r + lo + 1, L->r + lo, sizeof(float) * (L->n - lo));
-    if (code) {
-        size_t w = ix->stride;
-        memmove(L->bits + (lo + 1) * w, L->bits + lo * w, w * (L->n - lo));
-        memcpy(L->bits + lo * w, code, w);
-    }
-    L->ent[lo] = e;
-    L->r[lo] = r;
-    L->n++;
-}
 
 bool ivf_in_sync(const Ivf *ix, const Table *t) { return ix->version == t->version && ix->nrows == t->rows.len; }
 
@@ -957,20 +751,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
         row_ref(r);
         todo[ntodo++] = (uint32_t)i;
     }
-    /* the lists keep their order: members renumbered, the gone dropped */
-    for (int c = 0; c < ix->nlist; c++) {
-        IvfList *L = &ix->lists[c];
-        uint32_t o = 0;
-        for (uint32_t m = 0; m < L->n; m++) {
-            uint32_t e = map[L->ent[m]];
-            if (e == UINT32_MAX) continue;
-            if (ix->stride && o != m) memcpy(L->bits + o * ix->stride, L->bits + m * ix->stride, ix->stride);
-            L->ent[o] = e;
-            L->r[o++] = L->r[m];
-        }
-        if (o != L->n) L->cok = false;
-        L->n = o;
-    }
+    ivf_lists_keep(ix, map);
     for (size_t e = 0; e < ix->nent; e++) {
         if (map[e] == UINT32_MAX) row_unref(ix->ent[e].row);
     }
@@ -978,17 +759,11 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
     mem_free(ix->ent);
     ix->ent = ne;
     ix->nent = n;
-    uint8_t *codes = ix->stride ? mem_alloc(ntodo * ix->stride + 1) : NULL;
+    uint8_t *codes = ix->stride ? mem_alloc(ntodo * (ix->stride + ix->stride2) + 1) : NULL;
     assign(ix, t, col, todo, ntodo, codes);
-    ix->nbad = 0;
-    for (size_t i = 0; i < ntodo; i++) {
-        const IvfEntry *e = &ix->ent[todo[i]];
-        if (e->list == UINT32_MAX) ix->nbad++;
-        else list_insert(ix, &ix->lists[e->list], todo[i], e->r, codes ? codes + i * ix->stride : NULL);
-    }
+    ivf_lists_add(ix, todo, ntodo, codes);
     mem_free(codes);
     free(todo);
-    list_r2(ix);
     ix->version = t->version;
     ix->nrows = n;
 }
