@@ -211,11 +211,14 @@ static bool spill_free(void *p) {
 
 /* ---- arrays ---- */
 
-static size_t whole_pages(size_t n) { return (n + 4095) & ~(size_t)4095; }
+static size_t whole_pages(size_t n) { /* (4, 16 or 64 KB each) */
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    return (n + page - 1) / page * page;
+}
 
 void *mem_alloc(size_t n) {
     if (n >= SPILL_MIN && mem_full(n)) {
-        void *p = spill_alloc(whole_pages(n), 4096);
+        void *p = spill_alloc(whole_pages(n), 1);
         if (p) return p;
     }
     void *p = xmalloc(n);
@@ -258,6 +261,7 @@ void big_vec_grow_(void **items, size_t *cap, size_t elem, size_t need) {
 }
 
 void *big_alloc(size_t n, size_t align) {
+    n = whole_pages(n);
     if (mem_full(n)) {
         void *p = spill_alloc(n, align);
         if (p) return p;
@@ -270,6 +274,7 @@ void *big_alloc(size_t n, size_t align) {
 
 void big_free(void *p, size_t n) {
     if (spill_free(p)) return;
+    n = whole_pages(n);
     munmap(p, n);
     mem_count(-(ptrdiff_t)n);
 }

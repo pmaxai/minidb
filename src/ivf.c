@@ -12,6 +12,7 @@
 
 #include "bigmem.h"
 #include "distance.h"
+#include "neon.h"
 #include "util.h"
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -75,7 +76,9 @@ __attribute__((target("avx2,fma"))) static void dot4_avx2(const float *x, const 
 #endif
 
 float (*ivf_dotf)(const float *, const float *, uint32_t) = NULL;
+#ifdef HAVE_X86
 static bool use_dot4;
+#endif
 
 void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4]) {
 #ifdef HAVE_X86
@@ -84,7 +87,11 @@ void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4])
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_dot4(x, c, n, out);
+#else
     for (int i = 0; i < 4; i++) out[i] = ivf_dotf(x, c[i], n);
+#endif
 }
 
 void ivf_pick(void) {
@@ -92,6 +99,9 @@ void ivf_pick(void) {
     ivf_dotf = dot_scalar;
 #ifdef HAVE_X86
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ivf_dotf = dot_avx2, use_dot4 = true;
+#endif
+#ifdef HAVE_NEON
+    ivf_dotf = neon_dot;
 #endif
 }
 
@@ -626,7 +636,11 @@ static void add_f64(double *a, const float *x, uint32_t n) {
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_add_f64(a, x, n);
+#else
     for (uint32_t d = 0; d < n; d++) a[d] += x[d];
+#endif
 }
 
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {

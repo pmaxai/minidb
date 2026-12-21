@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "neon.h"
 #include "util.h"
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -155,7 +156,7 @@ static inline int64_t dot_long(const int16_t *q, const int8_t *c, uint32_t n) {
     return s;
 }
 
-/* q·c for a prepared query (VNNI when qb is set). */
+/* q·c for a prepared query (VNNI, or NEON's dot product, when qb is set). */
 static inline int64_t dot_q(const int16_t *q, const uint8_t *qb, const int8_t *c, uint32_t n) {
 #ifdef HAVE_X86
     if (qb) {
@@ -163,6 +164,15 @@ static inline int64_t dot_q(const int16_t *q, const uint8_t *qb, const int8_t *c
         int64_t s = 0;
         for (uint32_t o = 0; o < n; o += DOT_BLOCK) {
             s += dot_vnni(qb + o, qb + pad + o, c + o, n - o < DOT_BLOCK ? n - o : DOT_BLOCK);
+        }
+        return s;
+    }
+#elif defined(HAVE_NEON)
+    if (qb) {
+        const int8_t *h = (const int8_t *)qb, *l = h + (n + 63) / 64 * 64;
+        int64_t s = 0;
+        for (uint32_t o = 0; o < n; o += DOT_BLOCK) {
+            s += neon_dot_split(h + o, l + o, c + o, n - o < DOT_BLOCK ? n - o : DOT_BLOCK);
         }
         return s;
     }

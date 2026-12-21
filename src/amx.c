@@ -71,6 +71,7 @@ static void pack_tiles(AmxMat *m, const float *W);
 #endif
 
 AmxMat *amx_pack(const float *W, int out, int in) {
+    (void)W;
     if (!amx_ready() || out <= 0 || in <= 0) return NULL;
     AmxMat *m = xcalloc(1, sizeof *m);
     m->out = out;

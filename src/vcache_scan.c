@@ -135,6 +135,17 @@ static bool prep_query(const VCache *vc, const float *q, uint32_t dims, VcQuery 
             qb[pad + i] = (uint8_t)(v & 255);
         }
     }
+#ifdef HAVE_NEON
+    if (neon_has_sdot()) { /* q = 256·hi + lo, both signed (neon_dot_split) */
+        size_t pad = (dims + 63) / 64 * 64;
+        qb = xcalloc(2 * pad, 1);
+        for (uint32_t i = 0; i < dims; i++) {
+            int l = (int8_t)(uint8_t)(qi[i] & 255);
+            ((int8_t *)qb)[i] = (int8_t)((qi[i] - l) / 256);
+            ((int8_t *)qb)[pad + i] = (int8_t)l;
+        }
+    }
+#endif
     int8_t *q4 = NULL;
     int64_t qsum = 0;
     if (vc->pad4) {
@@ -362,8 +373,10 @@ static void *cand_run(void *arg) {
     CandJob *j = arg;
     const VCache *vc = j->vq->vc;
     uint32_t d = vc->dims;
+#ifdef HAVE_X86
     uint32_t surv[CAND_BLOCK];
     int rest = 0, wait = 1; /* blocks left without 4-bit; the next such pause */
+#endif
     for (size_t b = j->lo; b < j->hi; b += CAND_BLOCK) {
         size_t e = b + CAND_BLOCK < j->hi ? b + CAND_BLOCK : j->hi;
 #ifdef HAVE_X86
@@ -391,8 +404,8 @@ static void *cand_run(void *arg) {
             }
             continue;
         }
-#endif
         if (rest > 0) rest--;
+#endif
         for (size_t i = b; i < e; i++) {
             uint32_t p = j->pos[i];
             if (i + 8 < j->hi) __builtin_prefetch(vc->codes + (size_t)j->pos[i + 8] * d);

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include "bigmem.h"
+#include "neon.h"
 #include "util.h"
 #include "vcache_kern.h"
 
@@ -93,6 +94,11 @@ void vc_pick(void) {
         vc_dot = dot_avx512;
         vc_use_vnni = __builtin_cpu_supports("avx512vnni") && !getenv("MINIDB_SQ8_NO_VNNI");
     }
+#endif
+#ifdef HAVE_NEON
+    vc_dot = neon_dot_i16_i8;
+    stat_k = neon_stat;
+    code_k = neon_code;
 #endif
 }
 

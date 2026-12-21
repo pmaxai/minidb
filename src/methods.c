@@ -26,6 +26,7 @@ static const MethodInfo methods[] = {
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},
     {"distance", "avx2_f32b", "AVX2 + FMA; products (cosine) and squared differences (L2) summed in floats over blocks of 32, blocks in doubles; default when the processor has AVX2"},
+    {"distance", "neon_f32b", "NEON, summed like avx2_f32b; default on ARM64"},
     {"embed", "bert_amx", "like bert_f32, but the matrix products on AMX tiles in bf16 (sums in f32) when the processor has AMX-BF16, else bert_f32"},
     {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
@@ -66,6 +67,7 @@ Table *methods_table(void) {
     table_add_column(mt, "note", "TEXT");
     for (size_t i = 0; i < NMETHODS; i++) {
         const MethodInfo *m = &methods[i];
+        if (strcmp(m->area, "distance") == 0 && !distance_available(m->name)) continue; /* not on this processor */
         Value vals[4] = {v_text(m->area, (uint32_t)strlen(m->area)),
                          v_text(m->name, (uint32_t)strlen(m->name)),
                          v_int(strcmp(default_method(m->area), m->name) == 0),

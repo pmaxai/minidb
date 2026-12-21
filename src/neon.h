@@ -1,0 +1,54 @@
+/* NEON kernels for ARM64 (every ARMv8 processor has them), next to the
+ * AVX2 and AVX-512 ones of the modules that use them:
+ *  - distance.c: method neon_f32b (blocks of 32 floats summed in f32,
+ *    the blocks' sums in f64, as avx2_f32b),
+ *  - ivf.c, vcache.c, vcache_kern.c: products and coding of the vector
+ *    index and the int8 copies,
+ *  - bert_ops.c, embed.c: the text models,
+ *  - reader.c: the next special byte of the input.
+ * Pure functions on caller memory. On other processors this module is
+ * empty; unittests/test_neon.c compiles it there against a small C model
+ * of the intrinsics (neon_model.h) and compares each kernel with plain
+ * loops. */
+#ifndef MINIDB_NEON_H
+#define MINIDB_NEON_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#if defined(__aarch64__) || defined(NEON_MODEL)
+#define HAVE_NEON 1
+
+double neon_l2sq(const float *a, const float *b, uint32_t n);
+/* out: a·b, a·a, b·b */
+void neon_cos3(const float *a, const float *b, uint32_t n, double out[3]);
+
+float neon_dot(const float *a, const float *b, uint32_t n);
+void neon_dot4(const float *x, const float *const c[4], uint32_t n, float out[4]);
+/* a[i] += x[i] */
+void neon_add_f64(double *a, const float *x, uint32_t n);
+void neon_add_f32(float *a, const float *x, uint32_t n);
+
+/* q·c for n ≤ 4096, |q| ≤ 32767 */
+int64_t neon_dot_i16_i8(const int16_t *q, const int8_t *c, uint32_t n);
+/* The same for q = 256·h + l, both arrays padded with zeros to 16, with
+ * the ARMv8.2 dot product instructions, where the processor has them. */
+bool neon_has_sdot(void);
+int64_t neon_dot_split(const int8_t *h, const int8_t *l, const int8_t *c, uint32_t n);
+/* vcache_kern.h: stat and code */
+void neon_stat(const float *x, uint32_t d, double *ss, float *mx);
+double neon_code(const float *x, uint32_t d, float f, double rn, double inv, int8_t *c, int lim);
+
+/* bert_ops.h */
+void neon_linear(const float *X, int T, int in, const float *W, const float *b, int out, int o0, int o1, float *Y);
+void neon_axpy(float *restrict c, const float *restrict v, float p, int n);
+void neon_gelu(float *v, size_t n);
+void neon_layernorm(float *x, int n, const float *w, const float *b, float eps);
+
+/* The first of these bytes in s[i .. n): ; ' " ` [ - / — or a place at
+ * most 15 before n. */
+size_t neon_next_special(const char *s, size_t i, size_t n);
+#endif
+
+#endif

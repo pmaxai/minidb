@@ -17,6 +17,7 @@
 #include "threads.h"
 #include "hashmap.h"
 #include "json.h"
+#include "neon.h"
 #include "safetensors.h"
 #include "strbuf.h"
 #include "textutil.h"
@@ -301,9 +302,11 @@ LoadedModel *embed_load(const ModelInfo *info, DbError *err, uint32_t off) {
  * model2vec's float32 mean; the vector versions give the same sums as the
  * scalar one: no FMA, no reassociation). In doubles this was a third of a
  * potion embed(). */
+#ifndef HAVE_NEON
 static void add_row_scalar(float *acc, const float *row, int dims) {
     for (int d = 0; d < dims; d++) acc[d] += row[d];
 }
+#endif
 
 #if defined(__x86_64__) || defined(__i386__)
 __attribute__((target("avx512f"))) static void add_row_avx512(float *acc, const float *row, int dims) {
@@ -332,7 +335,11 @@ static void add_row(float *acc, const float *row, int dims) {
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_add_f32(acc, row, (uint32_t)dims);
+#else
     add_row_scalar(acc, row, dims);
+#endif
 }
 
 static bool embed_static(LoadedModel *m, const char *text, size_t n, float *out) {

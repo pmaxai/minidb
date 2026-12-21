@@ -105,6 +105,8 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_colagg.py [--bin B] [--seed S] [--queries N]` | one-table aggregates (count/sum/total/avg/min/max, DISTINCT, HAVING), also with GROUP BY (one or two keys col / col % c / col / c, text keys with shared 8-byte prefixes and NULs, bare columns, WHERE on an unindexed column; each run twice so the copies get built) over a 6000-row table with mixed values, with and without column copies, against sqlite3 |
 | `tools/sim_resid4.py QUERIES.jsonl [N] [LISTS]` | numpy simulation: rows a 4-bit first pass keeps for far queries with absolute vs centroid-residual codes (EXPERIMENTS Ideas) |
 | `tools/probe_vec_index.py [--area vector_index\|vector_scan] [--method ivf\|sq8] [--bin B] [--seed S] [--rows N] [--rounds R] [--dims D …]` | a random vector script (clustered/uniform data, cosine and l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE, NULL and zero vectors, rollback) run with the reference (`MINIDB_VECTOR_INDEX=flat`, or `MINIDB_VECTOR_SCAN=f32` with `--area vector_scan`: 20000-row tables, some without an index) and with the method: every line must be equal (exit 1 otherwise); prints how many queries the index or the int8 copy answered |
+| `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
+| `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; one run in five uses a database file in two sessions (the second reopens it, branches included); crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/fuzz_file.py [--bin B] [--rounds N] [--seed S]` | damaged database files (flipped bits, zeroed/random/swapped pages, cut-off end, damaged header) opened with queries and writes: an error is fine, a signal, sanitizer report or hang is a problem (file kept in `fuzz-crashes/`) |
 | `tools/probe_disk_full.py [--bin B]` | mounts a 1 MB tmpfs (root only, else skipped) and writes until commits fail: failed writes answer `internal_error` and change nothing (same session and after reopening, on main and on a branch) |
@@ -230,6 +232,9 @@ without AMX).
   (or `__x86_64__`) and chosen at run time; sort with a context via
   `sort_with` (glibc and macOS `qsort_r` differ), sync files with
   `file_sync`; thread counts from `threads_max()`. `CC=clang ./build.sh
-  portable` should build too.
+  portable` should build too. ARM64 has its kernels in `neon.c`
+  (`HAVE_NEON`); after changing code near an `#ifdef HAVE_X86`, run
+  `tools/arm64.sh`: a function or variable only the x86 branch uses is an
+  error there (`-Werror`).
 - Keep files under ~800 lines (generated tables excepted), functions short,
   comments about why.

@@ -2,6 +2,7 @@
  * blocked matrix product, axpy, GELU and layernorm, in AVX2+FMA when the
  * processor has it (chosen once by bert_ops_init), else plain loops. */
 #include "bert_ops.h"
+#include "neon.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -38,6 +39,10 @@ __attribute__((target("avx2,fma"))) static float dot_avx2(const float *a, const 
     for (; i < n; i++) r += a[i] * b[i];
     return r;
 }
+#endif
+
+#ifdef HAVE_NEON
+static float dot_neon(const float *a, const float *b, int n) { return neon_dot(a, b, (uint32_t)n); }
 #endif
 
 static float (*dot)(const float *, const float *, int);
@@ -104,15 +109,19 @@ __attribute__((target("avx2,fma"))) static void linear_avx2(const float *X, int 
 }
 #endif
 
+#ifdef HAVE_X86
 static bool use_avx2;
+#endif
 static bool libm_gelu; /* MINIDB_EMBED=bert_f32_erff */
 
 bool bert_ops_libm_gelu(void) { return libm_gelu; }
 
 /* c += p * v over n floats (attention: context += weight × value). */
+#ifndef HAVE_NEON
 static void axpy_scalar(float *restrict c, const float *restrict v, float p, int n) {
     for (int d = 0; d < n; d++) c[d] += p * v[d];
 }
+#endif
 
 #ifdef HAVE_X86
 __attribute__((target("avx2,fma"))) static void axpy_avx2(float *restrict c, const float *restrict v, float p, int n) {
@@ -130,7 +139,11 @@ void bert_axpy(float *restrict c, const float *restrict v, float p, int n) {
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_axpy(c, v, p, n);
+#else
     axpy_scalar(c, v, p, n);
+#endif
 }
 
 void bert_ops_init(void) {
@@ -144,6 +157,9 @@ void bert_ops_init(void) {
         use_avx2 = true;
     }
 #endif
+#ifdef HAVE_NEON
+    dot = dot_neon;
+#endif
 }
 
 /* Y[t][o] = b[o] + X[t]·W[o] for outputs o0 ≤ o < o1 (W is out × in, as
@@ -153,6 +169,12 @@ void bert_linear_range(const float *X, int T, int in, const float *W, const floa
 #ifdef HAVE_X86
     if (use_avx2 && in % 8 == 0) {
         linear_avx2(X, T, in, W, b, out, o0, o1, Y);
+        return;
+    }
+#endif
+#ifdef HAVE_NEON
+    if (in % 4 == 0) {
+        neon_linear(X, T, in, W, b, out, o0, o1, Y);
         return;
     }
 #endif
@@ -218,6 +240,12 @@ void bert_gelu(float *v, size_t n) {
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    if (!libm_gelu) {
+        neon_gelu(v, n);
+        return;
+    }
+#endif
     gelu_scalar(v, n);
 }
 
@@ -279,7 +307,11 @@ void bert_add_layernorm(float *x, const float *a, int n, const float *w, const f
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_add_f32(x, a, (uint32_t)n);
+#else
     for (int i = 0; i < n; i++) x[i] += a[i];
+#endif
     bert_layernorm(x, n, w, b, eps);
 }
 
@@ -290,6 +322,9 @@ void bert_layernorm(float *x, int n, const float *w, const float *b, float eps) 
         return;
     }
 #endif
+#ifdef HAVE_NEON
+    neon_layernorm(x, n, w, b, eps);
+#else
     double mean = 0, var = 0;
     for (int i = 0; i < n; i++) mean += x[i];
     mean /= n;
@@ -297,4 +332,5 @@ void bert_layernorm(float *x, int n, const float *w, const float *b, float eps) 
     var /= n;
     float inv = (float)(1.0 / sqrt(var + eps));
     for (int i = 0; i < n; i++) x[i] = (float)((x[i] - mean) * inv) * w[i] + b[i];
+#endif
 }

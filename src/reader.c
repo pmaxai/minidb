@@ -1,4 +1,5 @@
 #include "reader.h"
+#include "neon.h"
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
@@ -111,6 +112,8 @@ static size_t next_special(const char *s, size_t i, size_t n) {
         int mask = _mm_movemask_epi8(m);
         if (mask) return i + (size_t)__builtin_ctz((unsigned)mask);
     }
+#elif defined(HAVE_NEON)
+    i = neon_next_special(s, i, n);
 #endif
     while (i < n && !special[(unsigned char)s[i]]) i++;
     return i;

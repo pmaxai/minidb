@@ -1,5 +1,6 @@
 /* Distance methods: see distance.h. */
 #include "distance.h"
+#include "neon.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -180,6 +181,9 @@ AVX512 static void cos3_avx512_f32b(const float *a, const float *b, uint32_t n, 
 
 static const DistanceMethod methods[] = {
     {"scalar_f64", l2sq_scalar, cos3_scalar},
+#ifdef HAVE_NEON
+    {"neon_f32b", neon_l2sq, neon_cos3},
+#endif
 #ifdef HAVE_X86
     {"avx2_f64", l2sq_avx2, cos3_avx2},
     {"avx512_f32b", l2sq_avx2_f32b, cos3_avx512_f32b}, /* kept, no gain over avx2_f32b */
@@ -198,6 +202,13 @@ static bool supported(const DistanceMethod *m) {
 #endif
     (void)m;
     return true;
+}
+
+bool distance_available(const char *name) {
+    for (size_t i = 0; i < sizeof methods / sizeof *methods; i++) {
+        if (strcmp(methods[i].name, name) == 0) return supported(&methods[i]);
+    }
+    return false;
 }
 
 const char *distance_default_name(void) {

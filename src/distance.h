@@ -30,6 +30,8 @@ typedef struct DistanceMethod {
 const DistanceMethod *distance_method(void);
 /* The default method's name on this processor. */
 const char *distance_default_name(void);
+/* Is it built in, and can this processor run it? */
+bool distance_available(const char *name);
 
 double distance_l2(const float *a, const float *b, uint32_t n);
 /* 1 - cosine similarity; false if either vector is all zeros. */

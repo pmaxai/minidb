@@ -43,7 +43,7 @@ void mem_count(ptrdiff_t n);
 /* Bytes malloc really gave p. */
 size_t mem_heap_size(void *p);
 
-/* n bytes (a multiple of 4096) aligned to align (a power of two), counted;
+/* n bytes (rounded up to whole pages) aligned to align (a power of two), counted;
  * beyond the limit in the temporary file. big_free wants the same n. */
 void *big_alloc(size_t n, size_t align);
 void big_free(void *p, size_t n);
