@@ -123,6 +123,9 @@ static bool fn_upper(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     return change_case(ctx, argv, out, true);
 }
 
+static int64_t wrap_add(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+static int64_t wrap_sub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+
 static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
     if (any_null(argc, argv)) {
@@ -141,17 +144,17 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     /* without a length: SQLite's length limit (1e9), not "infinite", so a
      * hugely negative start still gives '' */
     int64_t p2 = argc == 3 ? value_as_int_arg(argv[2]) : 1000000000;
+    /* SQLite's steps in 64 bits that wrap around (substr(x, -2^63, 1e20)
+     * gives all but the last character there) */
     bool neg2 = false;
     if (p2 < 0) {
         neg2 = true;
-        p2 = p2 < -(INT64_MAX / 4) ? INT64_MAX / 4 : -p2;
+        p2 = wrap_sub(0, p2);
     }
-    if (p1 < -(INT64_MAX / 4)) p1 = -(INT64_MAX / 4);
-    if (p1 > INT64_MAX / 4) p1 = INT64_MAX / 4;
     if (p1 < 0) {
-        p1 += len;
+        p1 = wrap_add(p1, len);
         if (p1 < 0) {
-            p2 += p1;
+            p2 = wrap_add(p2, p1);
             if (p2 < 0) p2 = 0;
             p1 = 0;
         }
@@ -161,14 +164,16 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
         p2--;
     }
     if (neg2) {
-        p1 -= p2;
+        p1 = wrap_sub(p1, p2);
         if (p1 < 0) {
-            p2 += p1;
+            p2 = wrap_add(p2, p1);
             p1 = 0;
         }
     }
-    if (p1 > len) p1 = len;
-    if (p2 > len - p1) p2 = len - p1;
+    /* (its loops skip p1 characters and take p2 while there are any: a
+     * negative count runs to the end) */
+    if (p1 < 0 || p1 > len) p1 = len;
+    if (p2 < 0 || p2 > len - p1) p2 = len - p1;
     size_t b0, b1;
     if (blob) {
         b0 = (size_t)p1;

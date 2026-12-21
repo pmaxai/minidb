@@ -1,0 +1,4 @@
+{"ok": true, "columns": ["a", "b"], "rows": [["ab", " a b"]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["abc", ""]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["X'00FF'", "a"]]}
+{"ok": true, "columns": ["a", "b"], "rows": [["日本語x", "abc"]]}
