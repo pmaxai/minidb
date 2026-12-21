@@ -5,7 +5,9 @@
 #include "store.h"
 
 #include "cacheset.h"
+#include "catrec.h"
 #include "ivf.h"
+#include "ivf_file.h"
 #include "pragma.h"
 #include "vcache.h"
 
@@ -95,19 +97,107 @@ void vindex_free_all(Db *db) {
     vindex_map_free(&db->vindexes);
 }
 
+/* ---- data in the file ---- */
+
+typedef VEC(int64_t) RowidVec;
+
+static bool note_rowid(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)data, (void)len;
+    RowidVec *v = ud;
+    vec_push(v, rowid);
+    return true;
+}
+
+static int cmp_rowid(const void *a, const void *b) {
+    int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* The index made from the one in the file (rows changed since are placed
+ * anew), NULL if there is none or too much has changed. */
+static Ivf *stored_data(Db *db, const VecIndex *vi, const Table *t) {
+    const DirEntry *e = store_index(db, t, vi->seq);
+    if (!e || t->unsorted || !store_pin_view(db)) return NULL;
+    size_t max = t->rows.len / 2 + 1000;
+    RowidVec changed = {0};
+    table_tree_lock();
+    /* (changes not in the file yet) */
+    bool ok = t->tree && t->tree->flushed >= t->log_all && t->log.len <= max && t->tree->root == t->root;
+    for (size_t i = 0; ok && i < t->log.len; i++) vec_push(&changed, t->log.items[i]);
+    table_tree_unlock();
+    ok = ok && store_changed_rows(db, t, e->src_gen, max, note_rowid, &changed);
+    Ivf *ix = NULL;
+    if (ok) {
+        if (changed.len > 1) qsort(changed.items, changed.len, sizeof(int64_t), cmp_rowid);
+        IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
+        if (f) ix = ivf_file_load(f, db->pager, t, vi->col, changed.items, changed.len);
+        ivf_file_free(f);
+    }
+    vec_free(&changed);
+    return ix;
+}
+
+void vindex_each(const HashMap *vindexes, void (*fn)(void *ud, const char *table, uint64_t seq), void *ud) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (strncmp(vi->method, "ivf", 3) == 0) fn(ud, vi->table, vi->seq);
+    }
+}
+
+bool vindex_encode_data(const Table *t, uint64_t seq, StrBuf *sb) {
+    CacheSet *cs = cacheset_share((Table *)t);
+    bool ok = false;
+    if (cs && cache_build_trylock(cs)) {
+        const Ivf *ix = *cache_ivf(cs, seq);
+        ok = ix && ivf_in_sync(ix, t) && ivf_encode(ix, sb);
+        cache_build_unlock(cs);
+    }
+    cacheset_release(cs);
+    return ok;
+}
+
+bool vindex_for_topk(Scan *sc, const Table *t, int *col, bool *l2, const Expr **q, uint64_t *seq,
+                     const DirEntry **stored, const char **name, const char **method) {
+    int metric;
+    if (!sc->topk_e || !vec_distance_term(sc->topk_e, &sc->sl->src[0], &metric, col, q)) return false;
+    *l2 = metric == 1;
+    const Db *db = sc->ctx->db;
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (vi->col != *col || vi->l2 != *l2 || strncmp(vi->method, "ivf", 3) != 0 ||
+            ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
+            continue;
+        }
+        *seq = vi->seq;
+        *stored = store_index(db, t, vi->seq);
+        *name = vi->name;
+        *method = vi->method;
+        return true;
+    }
+    return false;
+}
+
 /* vi's inverted file over t, built or brought up to date now. The int8
  * copy first (IVF-SQ8): list walks skip rows by its bounds, read from
  * per-list copies of the codes that the build makes when the copy exists;
  * queries far from every cluster scan it (vcache.h). NULL if t has no
  * usable vectors, or the cache set is not to be had. */
-static Ivf *index_data(const VecIndex *vi, const Table *t) {
+static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
     CacheSet *cs = cache_use(t);
     if (!cs) return NULL;
     cache_build_lock(cs);
     Ivf **slot = cache_ivf(cs, vi->seq);
     if (!*slot) {
         if (t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
-        *slot = ivf_build(t, vi->col, vi->l2, 0);
+        *slot = stored_data(db, vi, t);
+        if (!*slot) {
+            *slot = ivf_build(t, vi->col, vi->l2, 0);
+            if (*slot && t->uid && t->rows.len >= STORED_INDEX_ROWS) db->index_built = true;
+        }
         if (*slot) ivf_in_set(*slot, cs);
     } else {
         ivf_sync(*slot, t, vi->col);
@@ -173,7 +263,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->l2 = l2;
     vi->method = method;
     if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_probe */
-        Ivf *ix = index_data(vi, t);
+        Ivf *ix = index_data(db, vi, t);
         if (ix) probes_for(vi, ix, t, 10, 1);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
@@ -192,7 +282,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
             ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) {
             continue;
         }
-        Ivf *ix = index_data(vi, t); /* (after opening a file: built on first use) */
+        Ivf *ix = index_data(db, vi, t); /* (after opening a file: built on first use) */
         if (!ix) return false;
         *name = vi->name;
         *method = vi->method;

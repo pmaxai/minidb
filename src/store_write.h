@@ -28,6 +28,7 @@ typedef struct StoreCommit {
     const bool *changed;
     Branch *dropped;
     uint64_t next_uid;
+    uint32_t nblobs;     /* index data written (names them) */
 } StoreCommit;
 
 /* False when the file could not be written; then the branches name the

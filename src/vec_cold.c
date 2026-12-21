@@ -1,0 +1,214 @@
+/* Vector search in a table whose rows are still in the file, through the
+ * index stored there (ivf_file.h): reads the centroids, the member lists
+ * near the query, the vectors of members that can be among the k nearest,
+ * and those rows. Rows that changed since the index was stored are found
+ * by the births of the table's pages and tested one by one, so the answer
+ * is the one a scan of the whole table gives. */
+#include "btree.h"
+#include "catrec.h"
+#include "codec.h"
+#include "distance.h"
+#include "exec_int.h"
+#include "ivf_file.h"
+#include "pragma.h"
+#include "rowmem.h"
+#include "rows.h"
+#include "store.h"
+#include "vector.h"
+
+#include <stdio.h>
+#include <string.h>
+
+typedef struct Hit {
+    double d;
+    Row *row;
+} Hit;
+
+typedef struct Search {
+    Db *db;
+    EvalCtx *ctx;
+    const Table *t; /* in the file */
+    Table *to;      /* the stand-in the query was bound to */
+    const Expr *where;
+    int col;
+    bool l2;
+    const float *q;
+    uint32_t dims;
+    float *x;       /* one row's vector */
+    Value *vals;    /* one row's values */
+    RowBulk bulk;
+    VEC(Hit) hits;
+    VEC(int64_t) known; /* changed rows, tested first … */
+    VEC(double) kd;     /* … and the distances of those kept */
+    /* one lookup's result */
+    int64_t rowid;
+    double d;
+    Row *row;
+    bool found, bad;
+} Search;
+
+/* The distance of the row encoded in data; false: it has none (NULL, a
+ * zero vector, another size: a scan orders those). */
+static bool row_distance(Search *s, const uint8_t *data, uint32_t len, double *d) {
+    Dec dec = {data, data + len, true};
+    for (int c = 0; c < s->col; c++) dec_skip(&dec);
+    uint32_t n = 0;
+    const uint8_t *v = dec_vector_at(&dec, &n);
+    if (!v || !dec.ok || n != s->dims) return false;
+    memcpy(s->x, v, sizeof(float) * n);
+    if (!s->l2) return distance_cosine(s->x, s->q, n, d);
+    *d = distance_l2(s->x, s->q, n);
+    return true;
+}
+
+static bool on_distance(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)rowid;
+    Search *s = ud;
+    s->found = true;
+    s->bad = !row_distance(s, data, len, &s->d);
+    return true;
+}
+
+/* The row encoded in data, as the executor sees rows. */
+static bool on_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Search *s = ud;
+    Dec dec = {data, data + len, true};
+    for (int c = 0; c < s->to->ncols; c++) {
+        if (dec.p < dec.end) s->vals[c] = dec_value(&dec, s->ctx->arena);
+        else memset(&s->vals[c], 0, sizeof(Value)); /* NULL */
+    }
+    if (dec.ok) s->row = row_new_bulk(&s->bulk, s->to, s->vals, rowid);
+    return dec.ok;
+}
+
+/* Keeps s->row at distance d if WHERE does. */
+static bool keep_hit(Search *s, double d, bool *stop) {
+    Row *r = s->row;
+    s->row = NULL;
+    bool keep = true;
+    if (s->where) {
+        EvalCtx *ctx = s->ctx;
+        const Value *row0 = ctx->row;
+        int64_t rowid0 = ctx->rowid;
+        DbError *saved = ctx->err, scratch = {0};
+        ctx->err = &scratch;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        Value w;
+        if (!eval_expr(ctx, s->where, &w)) *stop = true; /* (the scan reports it) */
+        keep = !*stop && value_truth(w) == 1;
+        ctx->err = saved;
+        ctx->row = row0;
+        ctx->rowid = rowid0;
+    }
+    if (keep) vec_push(&s->hits, ((Hit){d, r}));
+    else row_unref(r);
+    return keep;
+}
+
+static bool dist_of(void *ud, int64_t rowid, double *d, bool *stop) {
+    Search *s = ud;
+    s->rowid = rowid;
+    s->found = s->bad = false;
+    if (!bt_get(s->db->pager, s->t->root, rowid, on_distance, s) || s->bad) *stop = true;
+    *d = s->d;
+    return s->found && !*stop;
+}
+
+static bool keep_last(void *ud, double d, bool *stop) {
+    Search *s = ud;
+    if (!bt_get(s->db->pager, s->t->root, s->rowid, on_row, s) || !s->row) {
+        *stop = true;
+        return false;
+    }
+    return keep_hit(s, d, stop);
+}
+
+/* A row that changed since the index was stored (or lies next to one). */
+static bool on_changed(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Search *s = ud;
+    double d;
+    bool stop = false;
+    vec_push(&s->known, rowid);
+    if (!row_distance(s, data, len, &d) || !on_row(s, rowid, data, len)) return false;
+    if (keep_hit(s, d, &stop)) vec_push(&s->kd, d);
+    return !stop;
+}
+
+static int by_distance(const void *a, const void *b) {
+    double x = ((const Hit *)a)->d, y = ((const Hit *)b)->d;
+    return (x > y) - (x < y);
+}
+
+static int by_rowid(const void *a, const void *b) {
+    int64_t x = ((const Hit *)a)->row->rowid, y = ((const Hit *)b)->row->rowid;
+    return (x > y) - (x < y);
+}
+
+/* The hits within the k-th distance into the stand-in, by rowid. */
+static void give(Search *s, size_t k) {
+    size_t n = s->hits.len;
+    if (n > 1) qsort(s->hits.items, n, sizeof(Hit), by_distance);
+    if (n > k) {
+        double kth = s->hits.items[k - 1].d;
+        while (s->hits.items[n - 1].d > kth) n--;
+    }
+    if (n > 1) qsort(s->hits.items, n, sizeof(Hit), by_rowid);
+    for (size_t i = 0; i < n; i++) {
+        rows_push(s->to, s->hits.items[i].row);
+        s->hits.items[i].row = NULL;
+    }
+    s->to->last_rowid = s->t->last_rowid;
+    table_touch(s->to);
+}
+
+bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
+    Db *db = sc->ctx->db;
+    EvalCtx *ctx = sc->ctx;
+    int col;
+    bool l2;
+    const Expr *qe;
+    uint64_t seq;
+    const DirEntry *e;
+    const char *name, *method;
+    if (sc->topk_k <= 0 || !vindex_for_topk(sc, t, &col, &l2, &qe, &seq, &e, &name, &method) || !e) return false;
+    if ((uint64_t)sc->topk_k > t->root_rows / 64) return false;
+    Value q;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, qe, &q);
+    if (ok && q.type == VT_TEXT) ok = vector_from_json(ctx->arena, q.u.s, q.n, &q, &scratch, qe->off);
+    ctx->err = saved;
+    if (!ok || q.type != VT_VECTOR) return false;
+    IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
+    if (!f) return false;
+    size_t max = (size_t)(t->root_rows / 16) + 1000, k = (size_t)sc->topk_k;
+    Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n};
+    s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));
+    s.vals = arena_alloc(ctx->arena, sizeof(Value) * ((size_t)to->ncols + 1));
+    IvfStats st = {0};
+    IvfRowTest test = {dist_of, keep_last, &s};
+    ok = store_changed_rows(db, t, e->src_gen, max, on_changed, &s) &&
+         ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
+                         ctx->arena, &st);
+    row_bulk_end(&s.bulk);
+    if (ok) {
+        give(&s, k);
+        char rb[32];
+        plan_note(db,
+                  "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method %s, recall target %s; exact search: "
+                  "%zu of %zu lists, %zu rows)",
+                  (long long)k, l2 ? "vec_distance_l2" : "vec_distance_cosine", sc->sl->src[0].name, to->cols[col].name,
+                  name, method, vector_recall_text(rb, sizeof rb), st.lists_scanned, st.lists,
+                  st.rows_tested + s.known.len);
+    }
+    for (size_t i = 0; i < s.hits.len; i++) {
+        if (s.hits.items[i].row) row_unref(s.hits.items[i].row);
+    }
+    sc->rows_read = st.rows_tested + s.known.len;
+    vec_free(&s.hits);
+    vec_free(&s.known);
+    vec_free(&s.kd);
+    ivf_file_free(f);
+    return ok;
+}

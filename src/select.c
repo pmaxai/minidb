@@ -595,6 +595,10 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             sc.last_rows = s->order[0].desc;
         }
     }
+    if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc && s->order[0].nulls != 2) {
+        sc.topk_e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+        sc.topk_k = limit + offset;
+    }
     sc.can_stream = no_row_kept(s, rcs, ncols);
     if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
         const Table *t = sl->src[0].t;

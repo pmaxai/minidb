@@ -68,6 +68,23 @@ void store_forget(Db *db);
  * they are in the file (after a commit that could not be written). */
 void store_reset(Db *db);
 
+/* ---- indexes stored in the file (catrec.h) ---- */
+struct DirEntry;
+/* The data of index seq of t in the file, NULL if there is none (or none
+ * for this state). Its pages may be read while store_pin_view holds. */
+const struct DirEntry *store_index(const Db *db, const struct Table *t, uint64_t seq);
+/* Keeps the pages of the generation the session is at (pinned until the
+ * statement ends, or longer); false when a newer one is already there. */
+bool store_pin_view(Db *db);
+/* Calls row for the rows of t in the file that may have changed since
+ * generation gen (ascending rowids); false: more than max of them, or
+ * damaged. row returning false stops too. */
+bool store_changed_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,
+                        bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud);
+/* After a statement that built an index the file does not have yet: tries
+ * to store it (not when somebody else writes). */
+void store_save_indexes(Db *db);
+
 /* ---- shared with hub.c ---- */
 struct Pager;
 struct PagerView;

@@ -1275,6 +1275,10 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         out_error(out, &err, l, c);
     }
     out_flush(out);
+    if (db->index_built && !db->in_txn) {
+        out_sync(out);
+        store_save_indexes(db);
+    }
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;

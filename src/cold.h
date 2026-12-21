@@ -8,6 +8,8 @@
  * starts (scan_narrow), cold_fill either finds which rows can matter,
  *  - by rowid: `id = 5`, `id IN (…)`, `id BETWEEN … AND …`, `id > 5`,
  *  - the first or last ones: LIMIT without WHERE, in rowid order,
+ *  - `ORDER BY vec_distance_…(v, q) LIMIT k`: by the vector index stored in
+ *    the file (vec_cold.c),
  *  - in a join, `b.id = a.x` once the few rows of a that matter are known,
  * and puts these into the stand-in; the query then runs on it as on a
  * small table (WHERE is tested again, so a few rows too many do not
@@ -31,8 +33,9 @@ Table *cold_source(Db *db, Table *t);
 /* Fills the stand-ins among sc's sources, or replaces them by their
  * tables; false with ctx->err set when the file cannot be read. */
 bool cold_fill(Scan *sc, const Expr *where);
-/* About to read this many rows of cold table t (a descent counts as 16):
- * false when reading it whole is the better deal by now. */
+/* About to spend on cold table t what reading this many of its rows in
+ * passing costs (looking one up counts for up to 20): false when reading
+ * it whole is the better deal by now. */
 bool cold_charge(Table *t, uint64_t rows);
 /* Table.stream: the next rows of the one source, in place of the last
  * ones; false at the end, or with *ok = false on an error. */

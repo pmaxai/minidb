@@ -96,6 +96,7 @@ void ivf_dot4(const float *x, const float *const c[4], uint32_t n, float out[4])
 
 void ivf_pick(void) {
     if (ivf_dotf) return;
+    (void)distance_method(); /* resolved before threads use it */
     ivf_dotf = dot_scalar;
 #ifdef HAVE_X86
     if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ivf_dotf = dot_avx2, use_dot4 = true;
@@ -377,8 +378,7 @@ static void assign_block_amx(AssignJob *j) {
             const float *x = xs + (size_t)k * dims, *c = j->ix->cent + (size_t)lab[k] * dims;
             IvfEntry *e = &j->ent[j->todo[at[k]]];
             e->list = lab[k];
-            double d2 = (double)ivf_dotf(x, x, dims) + j->cnorm[lab[k]] - 2.0 * ivf_dotf(x, c, dims);
-            j->dist[at[k]] = sqrt(d2 > 0 ? d2 : 0);
+            j->dist[at[k]] = distance_l2(x, c, dims); /* (from the differences: exact for members close to it) */
             e->r = (float)j->dist[at[k]];
         }
     }
@@ -400,9 +400,7 @@ static void *assign_run(void *arg) {
         }
         e->list = nearest_fast(j->ix, x, j->cnorm, j->gnorm);
         const float *c = j->ix->cent + (size_t)e->list * j->ix->dims;
-        /* |x − c|² = |x|² + |c|² − 2 x·c */
-        double d2 = (double)ivf_dotf(x, x, j->ix->dims) + j->cnorm[e->list] - 2.0 * ivf_dotf(x, c, j->ix->dims);
-        j->dist[i] = sqrt(d2 > 0 ? d2 : 0);
+        j->dist[i] = distance_l2(x, c, j->ix->dims);
         e->r = (float)j->dist[i];
     }
     free(x);
@@ -643,6 +641,33 @@ static void add_f64(double *a, const float *x, uint32_t n) {
 #endif
 }
 
+static void finish_centroids(Ivf *ix) {
+    build_coarse(ix); /* (rows added later go to the nearest centroid of their nearest groups; searches
+                       * bound whole groups before scoring their centroids) */
+    ix->cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    cent_norms(ix, ix->cnorm);
+    cent_bf16(ix);
+    ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
+}
+
+Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
+    ivf_pick();
+    Ivf *ix = xcalloc(1, sizeof *ix);
+    ix->dims = dims;
+    ix->l2 = l2;
+    ix->nlist = nlist;
+    size_t bytes = sizeof(float) * (size_t)nlist * dims;
+    ix->cent = xmalloc(bytes);
+    memcpy(ix->cent, cent, bytes);
+    finish_centroids(ix);
+    return ix;
+}
+
+void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n) {
+    assign(ix, t, col, todo, n);
+    fill_lists(ix);
+}
+
 Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     ivf_pick();
     uint32_t dims = (uint32_t)t->cols[col].vec_dims;
@@ -731,12 +756,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     free(acc);
     free(lab);
     free(sample);
-    build_coarse(ix); /* (rows added later go to the nearest centroid of their nearest groups; searches
-                       * bound whole groups before scoring their centroids) */
-    ix->cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
-    cent_norms(ix, ix->cnorm);
-    cent_bf16(ix);
-    ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
+    finish_centroids(ix);
     ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
     ix->nent = n;
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
@@ -746,9 +766,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
         ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
         todo[i] = (uint32_t)i;
     }
-    assign(ix, t, col, todo, n);
+    ivf_place(ix, t, col, todo, n);
     free(todo);
-    fill_lists(ix);
     /* the lists' code copies now (a scattered pass over the int8 copy, as
      * the first query of every list would make) */
     VCache *vc = vcache_peek((Table *)t, col, l2);
@@ -803,8 +822,10 @@ static void list_insert(IvfList *L, uint32_t e, float r) {
     L->n++;
 }
 
+bool ivf_in_sync(const Ivf *ix, const Table *t) { return ix->version == t->version && ix->nrows == t->rows.len; }
+
 void ivf_sync(Ivf *ix, const Table *t, int col) {
-    if (ix->version == t->version && ix->nrows == t->rows.len) return;
+    if (ivf_in_sync(ix, t)) return;
     size_t n = t->rows.len;
     bool ordered = true;
     for (size_t i = 1; i < n && ordered; i++) ordered = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;

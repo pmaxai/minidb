@@ -110,9 +110,7 @@ static int num_test(const NumTerm *nt, int n, const Value *vals) {
     return 1;
 }
 
-/* The distance call of ORDER BY's first term: metric 0 = cosine, 1 = L2;
- * the table column and the constant argument. */
-static bool distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q) {
+bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q) {
     if (e->kind != EX_FUNC || e->nargs != 2 || e->win || !e->fdef) return false;
     if (strcmp(e->fdef->name, "vec_distance_cosine") == 0) *metric = 0;
     else if (strcmp(e->fdef->name, "vec_distance_l2") == 0) *metric = 1;
@@ -246,7 +244,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     int metric, col;
     const Expr *qe;
-    if (!distance_term(e, src, &metric, &col, &qe)) return true;
+    if (!vec_distance_term(e, src, &metric, &col, &qe)) return true;
     size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
     size_t first = sc->ix ? 0 : sc->next;
     if (n <= (size_t)k || n < 64) return true; /* nothing to skip */

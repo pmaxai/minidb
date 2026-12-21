@@ -1,5 +1,6 @@
 #include "store_write.h"
 
+#include "blob.h"
 #include "btree.h"
 #include "codec.h"
 
@@ -35,9 +36,9 @@ bool store_branch_trees(Pager *p, const PagerView *v, Branch *b) {
     Arena a;
     arena_init(&a, 4096);
     Dec d = {buf, buf + b->cat_len, true};
-    size_t n;
-    DirEntry *e = catrec_dec_dir(&d, &a, &n);
-    if (e) store_set_trees(b, e, n, b->cat_gen);
+    size_t n, ni;
+    DirEntry *e = catrec_dec_dir(&d, &a, &n, &ni);
+    if (e) store_set_trees(b, e, n + ni, b->cat_gen);
     arena_free(&a);
     free(buf);
     return e != NULL;
@@ -214,9 +215,9 @@ static bool write_table(StoreCommit *c, const Branch *b, const Table *t, BtTree 
 typedef struct NewCatalog {
     Branch *b;
     Table **t;       /* in creation order */
-    DirEntry *e;
+    DirEntry *e;     /* the tables' trees, then those of ni indexes */
     uint64_t *hash;
-    size_t n;
+    size_t n, ni;
     /* its record before (put back on failure) */
     uint32_t old_root, old_len;
     uint64_t old_gen;
@@ -235,7 +236,7 @@ static void new_catalog(NewCatalog *nc, Branch *b) {
     nc->t = xmalloc(sizeof(Table *) * (b->cat.tables.len + 1));
     while (hm_next(&b->cat.tables, &it, &he)) nc->t[nc->n++] = he->value;
     if (nc->n > 1) qsort(nc->t, nc->n, sizeof *nc->t, by_table_seq);
-    nc->e = xcalloc(nc->n + 1, sizeof *nc->e);
+    nc->e = xcalloc(nc->n + b->vindexes.len + 1, sizeof *nc->e);
     nc->hash = xcalloc(nc->n + 1, sizeof *nc->hash);
 }
 
@@ -245,20 +246,86 @@ static void free_new_catalog(NewCatalog *nc) {
     free(nc->hash);
 }
 
+/* ---- stored indexes ---- */
+
+/* Rows of t that this commit changes (all of them when it is written
+ * anew). */
+static uint64_t rows_changed(const Table *t) {
+    uint64_t end = t->log_from + t->log.len;
+    if (t->tree->flushed >= end) return 0;
+    return t->tree->flushed < t->log_all ? UINT64_MAX / 4 : end - t->tree->flushed;
+}
+
+typedef struct IndexJob {
+    StoreCommit *c;
+    NewCatalog *nc;
+    const uint64_t *rows_new; /* per table: rows_changed */
+    bool changed, ok;
+} IndexJob;
+
+/* A vector index of the branch keeps its data in the file while not too
+ * many rows changed since; then its data in memory, if it is there and up
+ * to date, is written in place of it. (What is left out of the directory
+ * is freed.) */
+static void write_index(void *ud, const char *table, uint64_t seq) {
+    IndexJob *j = ud;
+    NewCatalog *nc = j->nc;
+    size_t i = 0;
+    while (i < nc->n && ascii_casecmp_n(nc->t[i]->name, strlen(nc->t[i]->name), table, strlen(table)) != 0) i++;
+    if (i == nc->n || !j->ok) return;
+    const Table *t = nc->t[i];
+    DirEntry e = {0};
+    for (size_t k = 0; k < nc->b->ntrees; k++) {
+        const DirEntry *x = &nc->b->trees[k];
+        if (x->owner == t->uid && x->seq == seq) e = *x;
+    }
+    uint64_t rows = nc->e[i].rows, most = rows / 8 + 1000;
+    if (e.uid) e.changed += j->rows_new[i];
+    if (!e.uid || e.changed > most) {
+        StrBuf sb;
+        sb_init(&sb);
+        BtTree tree;
+        if (rows >= STORED_INDEX_ROWS && vindex_encode_data(t, seq, &sb)) {
+            j->ok = blob_write(j->c->pager, sb.buf, sb.len, &tree);
+            uint64_t gen = pager_next_gen(j->c->pager);
+            uint64_t uid = (uint64_t)1 << 63 | gen << 16 | j->c->nblobs++; /* (a generation is committed once) */
+            e = (DirEntry){uid, tree.root, tree.gen, tree.rows, (int64_t)sb.len, 0, t->uid, seq, gen, 0};
+            j->changed = true;
+        } else if (e.uid && e.changed > rows / 2 + most) { /* of no use any more */
+            e.uid = 0;
+            j->changed = true;
+        }
+        sb_free(&sb);
+    }
+    if (e.uid) nc->e[nc->n + nc->ni++] = e;
+}
+
 /* The changed tables' trees, and the trees of dropped tables freed. */
 static bool write_trees(StoreCommit *c, NewCatalog *nc, bool *changed) {
     Branch *b = nc->b;
     if (!store_branch_trees(c->pager, c->view, b)) return false;
-    for (size_t i = 0; i < nc->n; i++) {
+    uint64_t *rows_new = b->vindexes.len ? xmalloc(sizeof *rows_new * (nc->n + 1)) : NULL;
+    bool ok = true;
+    for (size_t i = 0; i < nc->n && ok; i++) {
         const Table *t = nc->t[i];
         BtTree tree;
-        if (!write_table(c, b, t, &tree)) return false;
+        if (rows_new) rows_new[i] = rows_changed(t);
+        ok = write_table(c, b, t, &tree);
+        if (!ok) break;
         *changed |= tree.root != t->tree->root || tree.gen != t->tree->gen;
-        nc->e[i] = (DirEntry){t->uid, tree.root, tree.gen, tree.rows, t->last_rowid, 0};
+        nc->e[i] = (DirEntry){.uid = t->uid, .root = tree.root, .root_gen = tree.gen, .rows = tree.rows, .last_rowid = t->last_rowid};
     }
+    if (ok && rows_new) {
+        IndexJob j = {c, nc, rows_new, false, true};
+        vindex_each(&b->vindexes, write_index, &j);
+        ok = j.ok;
+        *changed |= j.changed;
+    }
+    free(rows_new);
+    if (!ok) return false;
     for (size_t k = 0; k < b->ntrees; k++) {
         bool there = false;
-        for (size_t i = 0; i < nc->n && !there; i++) there = nc->e[i].uid == b->trees[k].uid;
+        for (size_t i = 0; i < nc->n + nc->ni && !there; i++) there = nc->e[i].uid == b->trees[k].uid;
         if (there) continue;
         *changed = true;
         if (!free_tree(c, b, b->trees[k].uid, b->trees[k].root)) return false;
@@ -276,7 +343,7 @@ static void enc_catalog(NewCatalog *nc, StrBuf *sb) {
         nc->e[i].def_len = (uint32_t)(defs.len - at);
         nc->hash[i] = catrec_hash(defs.buf + at, defs.len - at);
     }
-    catrec_enc_dir(sb, nc->e, nc->n);
+    catrec_enc_dir(sb, nc->e, nc->n, nc->ni);
     if (defs.len) sb_append(sb, defs.buf, defs.len);
     vindex_encode(&nc->b->vindexes, sb);
     sb_free(&defs);
@@ -305,7 +372,7 @@ static bool write_branch(StoreCommit *c, NewCatalog *nc) {
         b->cat_root = first;
         b->cat_len = (uint32_t)sb.len;
         b->cat_gen = pager_next_gen(c->pager);
-        store_set_trees(b, nc->e, nc->n, b->cat_gen); /* (for the branches after it) */
+        store_set_trees(b, nc->e, nc->n + nc->ni, b->cat_gen); /* (for the branches after it) */
         nc->written = true;
     }
     sb_free(&sb);

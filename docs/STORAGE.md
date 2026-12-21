@@ -24,8 +24,11 @@ catalogs, statements, commits), `store_load` (rows into memory),
   then per branch name, parent, identity (`uid`, never reused), fork
   generation, and its catalog record (first page, birth, length).
 - **Catalog record** (`catrec.c`) of a branch: a directory (per table uid,
-  root page, its birth, rows, last rowid, definition length), the table
+  root page, its birth, rows, last rowid, definition length; per stored
+  index its tree, its table and the generation it describes), the table
   definitions, the vector index definitions. A plain chain of pages.
+- **Index data** (`blob.c`): bytes cut into pieces that fill a leaf, in a
+  tree of their own keyed by piece number.
 - **Row trees:** B+tree by rowid. A leaf holds cells (rowid, value
   bytes); values over ~4 KB go to a chain. An interior entry is (child,
   rows below, largest rowid, child's birth), so a reader sees what changed
@@ -101,6 +104,31 @@ the file and the number up to which it has the changes. A commit
 writes a new tree when more than a quarter of the rows changed. After a
 commit that could not be written, `store_reset` drops the tables in memory.
 
+### Without reading a table whole (`cold.c`)
+
+A table of more than 4096 rows that was not read yet enters FROM as a
+stand-in without rows. When the scan starts, the stand-in gets the rows
+that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
+for a LIMIT in rowid order, by the vector index stored in the file
+(`vec_cold.c`), or in a join those the other side's few rows name. A query
+that needs all rows once gets them in blocks that are not kept, texts read
+in place in the mapping. When this has cost about as much as reading the
+table (`cold_charge`), or the query needs more (joins on other columns,
+windows), the table is read into memory as above.
+
+### Indexes in the file
+
+A vector index (`ivf`) on a large table is stored by the commit that has
+its data in memory and up to date (`CREATE VECTOR INDEX`, or a later commit
+once more than an eighth of the rows changed); a statement that had to
+build it stores it afterwards if nobody else writes. The stored data is
+never changed. What changed in the table since then is not recorded
+anywhere either: pages born after the index's generation tell
+(`store_changed_rows`), and their rows are tested one by one, or placed
+into the lists anew when the index is taken into memory. A writer that
+does not have the index in memory thus need not know about it. Column
+indexes, keyword indexes and int8 copies are still made in memory.
+
 ## The server (stage 16, `hub.c`)
 
 Every connection has its own `Db`; the hub holds two states, lists of
@@ -128,6 +156,6 @@ sweep is needed.
 
 ## Not done yet
 
-- Indexes, vector indexes and column copies are built in memory after
-  opening, not stored.
-- Tables are read whole when used by anything but a rowid lookup.
+- Column indexes, keyword indexes and the copies of columns are built in
+  memory after opening, not stored; a lookup by them reads the table.
+- Changing a row (INSERT, UPDATE, DELETE) reads its table first.

@@ -10,17 +10,11 @@
 
 /* ---- search ---- */
 
-typedef struct Order {
-    double lb;   /* lower bound of the list's distances, in the metric */
-    double dlo, dhi; /* the L2 distance of the query to the centroid is in [dlo, dhi] */
-    int list;
-} Order;
-
 /* ord[] as a min-heap on lb: lists are taken nearest bound first and
  * usually only a few are, so heapifying (O(n)) and popping beats sorting
  * all ~900 (qsort with a comparator call: ~80 µs, a quarter of a query). */
-static void ord_down(Order *h, int n, int i) {
-    Order x = h[i];
+static void ord_down(IvfOrder *h, int n, int i) {
+    IvfOrder x = h[i];
     for (;;) {
         int l = 2 * i + 1;
         if (l >= n) break;
@@ -32,18 +26,18 @@ static void ord_down(Order *h, int n, int i) {
     h[i] = x;
 }
 
-static void ord_heapify(Order *h, int n) {
+void ivf_ord_heapify(IvfOrder *h, int n) {
     for (int i = n / 2; i-- > 0;) ord_down(h, n, i);
 }
 
-static Order ord_pop(Order *h, int *n) {
-    Order top = h[0];
+IvfOrder ivf_ord_pop(IvfOrder *h, int *n) {
+    IvfOrder top = h[0];
     h[0] = h[--*n];
     if (*n > 1) ord_down(h, *n, 0);
     return top;
 }
 
-static void heap_down(double *h, size_t n, size_t i) {
+void ivf_heap_down(double *h, size_t n, size_t i) {
     for (;;) {
         size_t l = 2 * i + 1, m = i;
         if (l < n && h[l] > h[m]) m = l;
@@ -54,6 +48,18 @@ static void heap_down(double *h, size_t n, size_t i) {
         h[m] = tmp;
         i = m;
     }
+}
+
+bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn) {
+    if (l2) {
+        memcpy(qn, q, sizeof(float) * dims);
+        return true;
+    }
+    double ss = 0;
+    for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
+    if (!(ss > 0)) return false;
+    for (uint32_t i = 0; i < dims; i++) qn[i] = (float)(q[i] / sqrt(ss));
+    return true;
 }
 
 /* Members ahead whose int8 bound data is prefetched (scattered rows:
@@ -78,13 +84,12 @@ static int by_pos(const void *a, const void *b) {
 
 /* Members of the lists ord[0..n) (any order) that the k-th distance kth
  * does not exclude (list bound and annulus). */
-static size_t annulus_rows(const Ivf *ix, const Order *ord, int n, double kth) {
-    double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
+static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth) {
     size_t total = 0;
     for (int i = 0; i < n; i++) {
         if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) continue;
         const IvfList *L = &ix->lists[ord[i].list];
-        double lo = ord[i].dlo - kl2, hi = ord[i].dhi + kl2;
+        double kl2 = ivf_reach(ix->l2, kth, ord[i].dhi), lo = ord[i].dlo - kl2, hi = ord[i].dhi + kl2;
         uint32_t a0 = 0, b0 = L->n;
         while (a0 < b0) {
             uint32_t mid = (a0 + b0) / 2;
@@ -116,11 +121,11 @@ static void top_add(Top *t, double d, uint32_t pos) {
     if (t->hn < t->k) {
         t->h[t->hn++] = d;
         if (t->hn == t->k) {
-            for (size_t i = t->k / 2; i-- > 0;) heap_down(t->h, t->k, i);
+            for (size_t i = t->k / 2; i-- > 0;) ivf_heap_down(t->h, t->k, i);
         }
     } else if (d < t->h[0]) {
         t->h[0] = d;
-        heap_down(t->h, t->k, 0);
+        ivf_heap_down(t->h, t->k, 0);
     } else if (d > t->h[0]) {
         return;
     }
@@ -249,15 +254,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     if (k == 0) return true;
     /* the query as the index sees it */
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
-    if (ix->l2) {
-        memcpy(qn, q, sizeof(float) * dims);
-    } else {
-        double ss = 0;
-        for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
-        if (!(ss > 0)) return false; /* every distance NULL */
-        for (uint32_t i = 0; i < dims; i++) qn[i] = (float)(q[i] / sqrt(ss));
-    }
-    Order *ord = arena_alloc_raw(a, sizeof(Order) * (size_t)(ix->nlist + 1));
+    if (!ivf_query(ix->l2, q, dims, qn)) return false; /* every distance NULL */
+    IvfOrder *ord = arena_alloc_raw(a, sizeof(IvfOrder) * (size_t)(ix->nlist + 1));
     int nord = ix->nlist;
     int *plist;
     double *pd2;
@@ -266,7 +264,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     if (npc >= 0) { /* approximate: only the lists of the nearest coarse groups, nearest centroid first */
         for (int i = 0; i < npc; i++) {
             double d = sqrt(pd2[i] > 0 ? pd2[i] : 0);
-            ord[i] = (Order){pd2[i], d - 1e-3, d + 1e-3, plist[i]};
+            ord[i] = (IvfOrder){pd2[i], d - 1e-3, d + 1e-3, plist[i]};
         }
         nord = npc;
         partial = npc < ix->nlist;
@@ -300,17 +298,18 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             double nc = sqrt((double)ix->cnorm[c]) * (1 + 1e-6);
             err = eq * nc + nqb * ix->cerr[c] + 4e-6 * nqb * (nc + ix->cerr[c]);
         }
-        double d2lo = qq + ix->cnorm[c] - 2.0 * (qc[c] + err), d2hi = qq + ix->cnorm[c] - 2.0 * (qc[c] - err);
+        double e = 2.0 * err + ivf_d2_error(qq, ix->cnorm[c]), d2 = qq + ix->cnorm[c] - 2.0 * qc[c];
+        double d2lo = d2 - e, d2hi = d2 + e;
         double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
-        double lb = dlo - ix->lists[c].radius - 1e-4;
+        double lb = dlo - ix->lists[c].radius * (1 + 1e-6) - 1e-4;
         if (lb < 0) lb = 0;
         /* as a distance of the metric: cosine = |x̂ − q̂|² / 2; approximate:
          * nearest centroid first (the order ivf_calibrate measured) */
         double key = nprobe > 0 ? qq + ix->cnorm[c] - 2.0 * qc[c] : ix->l2 ? lb : lb * lb / 2;
-        ord[c] = (Order){key, dlo, dhi, c};
+        ord[c] = (IvfOrder){key, dlo, dhi, c};
     }
 walk:
-    ord_heapify(ord, nord);
+    ivf_ord_heapify(ord, nord);
     /* Before reading any row: each list's k members nearest its centroid
      * are within dqc + r[k−1] of the query, so the k-th distance is at
      * most the smallest such sum; if even the rows that bound leaves
@@ -344,7 +343,7 @@ walk:
         }
         /* slack for the float rounding of centroids, radii and copies */
         if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
-        Order cur = ord_pop(ord, &nord);
+        IvfOrder cur = ivf_ord_pop(ord, &nord);
         IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;
         if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
@@ -357,7 +356,7 @@ walk:
          * query's can be closer than it */
         uint32_t m0 = 0, m1 = L->n;
         if (top.hn == k) {
-            double kl2 = (ix->l2 ? kth : sqrt(2 * kth)) * (1 + 1e-6) + 1e-4;
+            double kl2 = ivf_reach(ix->l2, kth, cur.dhi);
             double lo = cur.dlo - kl2, hi = cur.dhi + kl2;
             uint32_t a0 = 0, b0 = L->n;
             while (a0 < b0) {

@@ -44,6 +44,7 @@ void ivf_in_set(Ivf *ix, struct CacheSet *cs);
 
 /* Brings ix up to date with t's rows (cheap when t did not change). */
 void ivf_sync(Ivf *ix, const Table *t, int col);
+bool ivf_in_sync(const Ivf *ix, const Table *t);
 
 /* Row filter for a search: true if the row at position pos is kept;
  * *err set (and false) to abandon the search. */

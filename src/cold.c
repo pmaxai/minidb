@@ -12,7 +12,7 @@
 
 /* Smaller tables are read at once (a covering index's row order also
  * counts for those: select.c scan_covering). */
-enum { COLD_MIN = 4097, DESCENT = 16, KEEP = 8, MANY = 64 };
+enum { COLD_MIN = LARGE_TABLE_ROWS, KEEP = 8, MANY = 64 };
 
 struct ColdTable {
     Table *t;     /* the stand-in */
@@ -23,6 +23,14 @@ struct ColdTable {
 bool cold_charge(Table *t, uint64_t rows) {
     uint64_t sum = __atomic_add_fetch(&t->cold_work, rows, __ATOMIC_RELAXED);
     return sum <= t->root_rows + 1024;
+}
+
+/* What finding one row costs, in rows read one after the other while the
+ * whole table is read: about 2 µs against 0.1 µs and 0.7 ns a byte. */
+static uint64_t descent(Db *db, const Table *t) {
+    uint64_t bytes = 0;
+    bt_row_bytes(db->pager, t->root, &bytes);
+    return 1 + 2000 / (100 + bytes * 7 / 10);
 }
 
 Table *cold_source(Db *db, Table *t) {
@@ -368,7 +376,7 @@ static bool key_values(const JoinFill *f, int j, const Expr *key, Need *need) {
     EvalCtx *ctx = sc->ctx;
     const Table *from = j >= 0 ? sc->sl->src[j].t : NULL;
     size_t n = from ? from->rows.len : 1;
-    if (n * DESCENT > f->t->root_rows) return false;
+    if (n * descent(f->sc->ctx->db, f->t) > f->t->root_rows) return false;
     int64_t *ids = arena_alloc_raw(ctx->arena, sizeof *ids * (n + 1));
     int m = 0;
     for (size_t i = 0; i < n; i++) {
@@ -441,7 +449,7 @@ static bool fill_join(Scan *sc, const Expr *where) {
             Table *to = sc->sl->src[k].t, *t = to->origin;
             JoinFill f = {sc, k, t, open};
             Need need;
-            if (!join_need(&f, where, &need) || !cold_charge(t, (uint64_t)need.nids * DESCENT)) continue;
+            if (!join_need(&f, where, &need) || !cold_charge(t, (uint64_t)need.nids * descent(db, t))) continue;
             if (!read_need(db, t, to, &need)) return cannot_read(sc);
             got = k;
         }
@@ -457,6 +465,29 @@ static bool fill_join(Scan *sc, const Expr *where) {
     return true;
 }
 
+/* The k nearest rows through the index in the file. */
+static bool vector_search(Scan *sc, Table *t, Table *to, const Expr *where) {
+    if (!sc->topk_e || !cold_charge(t, 0)) return false;
+    bool ok = vindex_cold_topk(sc, t, to, where);
+    cold_charge(t, sc->rows_read * descent(sc->ctx->db, t));
+    return ok;
+}
+
+/* The search has a vector index whose data is not in the file yet: the
+ * table is read and the index made, once, for all later ones (it is stored
+ * after the statement), if there is memory for that. */
+static bool index_missing(Scan *sc, const Table *t) {
+    const Db *db = sc->ctx->db;
+    int col;
+    bool l2;
+    const Expr *q;
+    uint64_t seq, row = 0;
+    const struct DirEntry *e;
+    const char *name, *method;
+    return !db->hub && !db->in_txn && vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && !e &&
+           bt_row_bytes(db->pager, t->root, &row) && !mem_full((size_t)((row + 64) * t->root_rows));
+}
+
 bool cold_fill(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) return fill_join(sc, where);
     Table *to = sc->sl->n ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
@@ -466,9 +497,11 @@ bool cold_fill(Scan *sc, const Expr *where) {
     bool ok = true;
     bool known = find_need(sc, t, where, &need, &ok);
     if (known && ok && need.n <= t->root_rows / 4 &&
-        cold_charge(t, need.ids ? (uint64_t)need.nids * DESCENT : need.n + 2 * DESCENT)) {
+        cold_charge(t, need.ids ? (uint64_t)need.nids * descent(db, t) : need.n + 2 * descent(db, t))) {
         ok = read_need(db, t, to, &need);
-    } else if (ok && sc->can_stream && !(known && need.ids) && stream_pays(db, t)) {
+    } else if (ok && vector_search(sc, t, to, where)) {
+        to->cold_work = 1;
+    } else if (ok && sc->can_stream && !(known && need.ids) && stream_pays(db, t) && !index_missing(sc, t)) {
         to->cold_work = 1;
         to->last_rowid = t->last_rowid;
         ok = stream_start(sc, t, to, known ? need.from : 0, known ? need.n : t->root_rows);

@@ -9,6 +9,7 @@
 #include "cacheset.h"
 #include "vcache.h"
 
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -91,6 +92,34 @@ void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2);
  * coarse groups, nearest centroid first (*lists, their squared distances
  * *d2s, in a); -1 when the index has too few groups (all lists then). */
 int ivf_probe_lists(const Ivf *ix, const float *qn, Arena *a, int **lists, double **d2s);
+
+/* A list on a search's way: */
+typedef struct IvfOrder {
+    double lb;       /* lower bound of its distances, in the metric */
+    double dlo, dhi; /* the L2 distance of the query to the centroid is in [dlo, dhi] */
+    int list;
+} IvfOrder;
+/* A row can only be within kth of the query (in the metric) if its
+ * distance to a centroid differs from the query's (at most dhi) by no
+ * more than this. The slack covers the rounding of the distances
+ * compared: about 1e-8 absolute in a computed cosine distance, 1e-7 of
+ * their size in the others. */
+static inline double ivf_reach(bool l2, double kth, double dhi) {
+    double d = l2 ? kth : sqrt(2 * (kth + 3e-8));
+    return d * (1 + 2e-6) + 1e-6 * dhi + 1e-4;
+}
+/* The error of |q|² + |c|² − 2 q·c computed from f32 products. */
+static inline double ivf_d2_error(double qq, double cc) { return 1e-6 * (qq + cc); }
+void ivf_ord_heapify(IvfOrder *h, int n); /* min-heap on lb */
+IvfOrder ivf_ord_pop(IvfOrder *h, int *n);
+void ivf_heap_down(double *h, size_t n, size_t i); /* max-heap */
+/* The query as the index sees it (unit length for cosine); false: zero. */
+bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
+/* An index with these centroids (copied) and empty lists, no entries. */
+Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent);
+/* Puts the entries todo[0 .. n) into their nearest lists and makes the
+ * lists from all entries' list numbers. */
+void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n);
 
 void ivf_pick(void); /* chooses the kernels (once) */
 /* f32 dot product (chosen by the processor; set when an index is built). */

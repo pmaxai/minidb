@@ -205,11 +205,11 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
     arena_init(&a, 16 * 1024);
     uint8_t *buf = b->cat_root ? store_read_catalog(p, v, b) : NULL;
     bool ok = buf || !b->cat_root;
-    size_t n = 0;
+    size_t n = 0, ni = 0;
     DirEntry *e = NULL;
     if (buf) {
         Dec d = {buf, buf + b->cat_len, true};
-        e = catrec_dec_dir(&d, &a, &n);
+        e = catrec_dec_dir(&d, &a, &n, &ni);
         ok = e != NULL;
         for (size_t i = 0; i < n && ok; i++) {
             Dec def = {d.p, d.p + e[i].def_len, true};
@@ -233,7 +233,7 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
     hm_free(&by_uid);
     if (ok) {
         /* (once set they stay: a commit may be reading them) */
-        if (!b->trees || b->trees_gen != b->cat_gen) store_set_trees(b, e, n, b->cat_gen);
+        if (!b->trees || b->trees_gen != b->cat_gen) store_set_trees(b, e, n + ni, b->cat_gen);
         b->mem_gen = b->cat_gen;
     } else {
         b->mem_gen = NO_CATALOG;
@@ -488,6 +488,62 @@ bool store_commit(Db *db, DbError *err) {
     }
     db->next_uid = next_uid; /* (the tables in memory go: store_reset) */
     return unwritable(err);
+}
+
+/* ---- indexes in the file ---- */
+
+const DirEntry *store_index(const Db *db, const Table *t, uint64_t seq) {
+    if (!db->pager || !t->uid) return NULL;
+    const Branch *b = db->hub ? db->hub_branch : current(db);
+    if (!b || !b->trees || b->trees_gen != b->cat_gen) return NULL;
+    for (size_t i = 0; i < b->ntrees; i++) {
+        if (b->trees[i].owner == t->uid && b->trees[i].seq == seq) return &b->trees[i];
+    }
+    return NULL;
+}
+
+bool store_pin_view(Db *db) {
+    if (!db->pager) return false;
+    if (db->pinned && db->pin_gen == db->view.gen) return true;
+    if (db->pinned || !pager_pin_gen(db->pager, db->view.gen)) return false;
+    db->pinned = true;
+    db->pin_gen = db->view.gen;
+    /* (pinned first, then still the newest: nothing was reused) */
+    if (!pager_newer(db->pager, db->view.gen)) return true;
+    unpin(db);
+    return false;
+}
+
+typedef struct Changed {
+    bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);
+    void *ud;
+    size_t left;
+} Changed;
+
+static bool changed_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Changed *c = ud;
+    return c->left && c->left-- && c->row(c->ud, rowid, data, len);
+}
+
+static bool pass_over(void *ud, uint64_t n, int64_t max) {
+    (void)ud, (void)n, (void)max;
+    return true;
+}
+
+bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
+                        bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud) {
+    Changed c = {row, ud, max};
+    BtTree tree = {t->root, t->root_gen, t->root_rows};
+    BtDelta cb = {.row = changed_row, .keep = pass_over, .ud = &c};
+    return bt_delta(db->pager, &tree, gen, &cb);
+}
+
+void store_save_indexes(Db *db) {
+    db->index_built = false;
+    if (!db->pager || db->hub || db->in_txn || db->locked || db->dirty || pager_lock_wanted(db->pager)) return;
+    if (!pager_lock(db->pager, 0)) return;
+    if (!pager_newer(db->pager, db->view.gen)) write_state(db, true, NULL); /* (if it fails, nothing is lost) */
+    pager_unlock(db->pager);
 }
 
 void store_forget(Db *db) { db->dirty = false; }

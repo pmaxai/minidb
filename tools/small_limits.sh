@@ -1,0 +1,29 @@
+#!/bin/sh
+# Builds programs in which what is done for large tables only (reading them
+# in part, indexes stored in the file) starts at 40 rows, and runs the
+# tests with many processes and connections on them.
+#   tools/small_limits.sh [SECONDS per test, default 15]
+set -e
+cd "$(dirname "$0")/.."
+secs=${1:-15}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+build() { # NAME FLAGS
+    mkdir "$tmp/o"
+    ls src/*.c | xargs -P "$(nproc)" -I{} sh -c \
+        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
+    gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
+    rm -r "$tmp/o"
+}
+build fast "-O2 -march=native"
+build check "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
+build threads "-U_FORTIFY_SOURCE -O1 -g -fsanitize=thread"
+rounds=$((secs * 2))
+for b in fast check; do
+    echo "== $b"
+    python3 tools/probe_procs.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
+    python3 tools/probe_server.py --bin "$tmp/$b" --clients 8 --seconds "$secs" | tail -n 3
+    python3 tools/probe_vec_cold.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3
+done
+echo "== threads"
+python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$secs" --seed 5 | tail -n 40

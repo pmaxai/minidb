@@ -137,8 +137,8 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
     return NULL;
 }
 
-DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n) {
-    *n = 0;
+DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n, size_t *ni) {
+    *n = *ni = 0;
     uint32_t format = dec_u32(d), k = dec_u32(d);
     if (!d->ok || format != CATREC_FORMAT || k > (size_t)(d->end - d->p) / 40) {
         d->ok = false;
@@ -153,11 +153,31 @@ DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n) {
         e[i].last_rowid = dec_i64(d);
         e[i].def_len = dec_u32(d);
     }
+    uint32_t m = dec_u32(d);
+    if (!d->ok || m > (size_t)(d->end - d->p) / 68) {
+        d->ok = false;
+        return NULL;
+    }
+    e = arena_realloc(a, e, sizeof(DirEntry) * k, sizeof(DirEntry) * ((size_t)k + m + 1));
+    for (uint32_t i = k; i < k + m; i++) {
+        e[i] = (DirEntry){.uid = (uint64_t)dec_i64(d)};
+        e[i].root = dec_u32(d);
+        e[i].root_gen = (uint64_t)dec_i64(d);
+        e[i].rows = (uint64_t)dec_i64(d);
+        e[i].last_rowid = dec_i64(d);
+        e[i].owner = (uint64_t)dec_i64(d);
+        e[i].seq = (uint64_t)dec_i64(d);
+        e[i].src_gen = (uint64_t)dec_i64(d);
+        e[i].changed = (uint64_t)dec_i64(d);
+        if (!e[i].owner) d->ok = false;
+    }
+    if (!d->ok) return NULL;
     *n = k;
+    *ni = m;
     return e;
 }
 
-void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n) {
+void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n, size_t ni) {
     enc_u32(sb, CATREC_FORMAT);
     enc_u32(sb, (uint32_t)n);
     for (size_t i = 0; i < n; i++) {
@@ -167,5 +187,17 @@ void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n) {
         enc_i64(sb, (int64_t)e[i].rows);
         enc_i64(sb, e[i].last_rowid);
         enc_u32(sb, e[i].def_len);
+    }
+    enc_u32(sb, (uint32_t)ni);
+    for (size_t i = n; i < n + ni; i++) {
+        enc_i64(sb, (int64_t)e[i].uid);
+        enc_u32(sb, e[i].root);
+        enc_i64(sb, (int64_t)e[i].root_gen);
+        enc_i64(sb, (int64_t)e[i].rows);
+        enc_i64(sb, e[i].last_rowid);
+        enc_i64(sb, (int64_t)e[i].owner);
+        enc_i64(sb, (int64_t)e[i].seq);
+        enc_i64(sb, (int64_t)e[i].src_gen);
+        enc_i64(sb, (int64_t)e[i].changed);
     }
 }

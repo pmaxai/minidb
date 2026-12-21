@@ -70,6 +70,7 @@ struct Db {
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
+    bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
     bool load_failed;             /* the file is damaged: a table could not be read */
     /* the file given could not be opened (db_open_failed): every
      * statement answers internal_error with this message; owned */
@@ -333,6 +334,9 @@ typedef struct Scan {
     int64_t first_rows;
     bool last_rows;
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
+    const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
+    int64_t topk_k;
+    size_t rows_read;   /* … rows a search in the file looked at (vindex_cold_topk) */
     bool can_stream;    /* … a row and its values are not used after the next scan_next (only
                          * values computed from them: cold.c) */
     bool failed;        /* ctx->err is set: a table could not be read */
@@ -515,6 +519,18 @@ struct Dec;
  * store.c). Decoding replaces the map's content; an index that stays
  * finds its built data again by its creation number (cacheset.h). */
 void vindex_encode(const HashMap *vindexes, StrBuf *sb);
+/* Commits (store_write.c): calls fn for each vector index that has data;
+ * and the data of index seq of t for the file (ivf_file.h), if it is in
+ * memory and up to date with this version of t (else false). */
+void vindex_each(const HashMap *vindexes, void (*fn)(void *ud, const char *table, uint64_t seq), void *ud);
+bool vindex_encode_data(const Table *t, uint64_t seq, StrBuf *sb);
+/* Tables of fewer rows are read at once when they are needed, and get no
+ * stored index. (Tests of what is done for larger ones build with a small
+ * number: tools/small_limits.sh.) */
+#ifndef LARGE_TABLE_ROWS
+#define LARGE_TABLE_ROWS 4097
+#endif
+enum { STORED_INDEX_ROWS = LARGE_TABLE_ROWS };
 bool vindex_decode(HashMap *out, struct Dec *d, Arena *a);
 
 /* ---- upsert.c: RETURNING and ON CONFLICT ---- */
@@ -580,6 +596,19 @@ typedef struct VecIndexInfo {
 struct IvfStats;
 /* sel: the share of rows the filter keeps (estimated; 1 = no filter),
  * for an approximate method's depth; *method = the index's method. */
+/* The same search for a table whose rows are still in the file, from the
+ * index stored there (vec_cold.c): the rows that can be among the k
+ * nearest (WHERE tested) into the stand-in to. False: there is no stored
+ * index, or it cannot answer this query well. */
+bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where);
+/* Is there a vector index for the search (Scan.topk_*)? Its creation
+ * number and the stored data (NULL: none). */
+struct DirEntry;
+bool vindex_for_topk(Scan *sc, const Table *t, int *col, bool *l2, const Expr **q, uint64_t *seq,
+                     const struct DirEntry **stored, const char **name, const char **method);
+/* The distance call of an ORDER BY term: metric 0 = cosine, 1 = L2; the
+ * column of the one source and the constant argument (vecscan.c). */
+bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q);
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k,
                  bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, double sel, Arena *a, uint32_t **pos,
                  size_t *n, const char **name, const char **method, struct IvfStats *st);
