@@ -716,7 +716,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     free(acc);
     free(lab);
     free(sample);
-    if (!tiles) build_coarse(ix); /* (tiles place rows against every centroid) */
+    build_coarse(ix); /* (rows added later go to the nearest centroid of their nearest groups; searches
+                       * bound whole groups before scoring their centroids) */
     ix->cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     cent_norms(ix, ix->cnorm);
     cent_bf16(ix);
