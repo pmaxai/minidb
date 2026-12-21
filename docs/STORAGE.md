@@ -1,129 +1,115 @@
-# Storage design (stages 6 and 10)
+# Storage (stages 6, 10, 14, 15)
 
-Status: design written 2026-12-18; `pager` is the first part to build.
+One file `PATH`, no extra files. Page-based, copy-on-write, shared by any
+number of processes. A committed line is durable; the file opens
+correctly after `kill -9` or a power loss at any moment.
 
-## Goals and constraints
+Modules: `filelock` (locks between processes) → `pager` (pages, commits,
+free pages, reader pins) → `btree` (row trees) → `store` (branch list,
+catalogs, statements, commits), `store_load` (rows into memory),
+`store_check` (`PRAGMA integrity_check`), `catrec` (catalog records),
+`codec` (values as bytes).
 
-- One file `PATH` (extra files only as `PATH-…`). Durable once the JSON line
-  of a COMMIT or autocommit statement is printed; opens correctly after
-  `kill -9` at any moment. Page-based, a commit writes only changed pages.
-- Databases larger than memory are not required: the executor keeps
-  working on the in-memory tables (rows as `Row` blocks); the file is the
-  durable image. Opening reads every table into memory once.
-- Branches (stage 10) must be cheap: copy-on-write pages, a branch is a
-  root pointer.
+## File format 2
 
-## File layout
+- Pages of 4096 bytes. Pages 0 and 1 are the two meta pages; generation g
+  is written to page g & 1. Every other page starts with a 16-byte header:
+  type, count, aux, and `gen`, the generation of the commit that wrote it
+  (its **birth**). Pages a committed generation reaches are never
+  overwritten while a reader or a crash may need them.
+- **Meta page:** magic, version, generation, page count, the root record
+  (inline up to 1200 bytes, else a chain of pages), the free pages, and
+  the pages this commit wrote with checksums; a checksum of it all.
+- **Root record** (`store.c enc_root`) = the branch list: next identity,
+  then per branch name, parent, identity (`uid`, never reused), fork
+  generation, and its catalog record (first page, birth, length).
+- **Catalog record** (`catrec.c`) of a branch: a directory (per table uid,
+  root page, its birth, rows, last rowid, definition length), the table
+  definitions, the vector index definitions. A plain chain of pages.
+- **Row trees:** B+tree by rowid. A leaf holds cells (rowid, value
+  bytes); values over ~4 KB go to a chain. An interior entry is (child,
+  rows below, largest rowid, child's birth), so a reader sees what changed
+  and how many rows are where without reading the children.
+- **Free pages:** each with the generation that freed it: inline in the
+  meta page, the rest in chunk pages of up to 250 (a stack). A page freed
+  by commit f is still read by readers of generations before f, and by a
+  fallback to generation f − 1; it is reused when neither is possible.
 
-- Page size 4096. Page 0 and page 1 are the two meta pages; all other pages
-  are copy-on-write: a page referenced by the current meta is never
-  overwritten.
-- Meta page: magic `minidb\0` + format version, generation (u64),
-  page_count (u32), root (u32: the branch list tree, see "Branches"),
-  the commit's page list (u32 count at byte 32, then u32 page + u64
-  checksum each; count 0 in older files: nothing to check), checksum (64-bit FNV-1a of the
-  meta bytes). At open, the valid meta (checksum ok) with the highest
-  generation wins; a torn meta write fails its checksum and the other one
-  is used. Pages past page_count are garbage from an unfinished commit.
-- Commit = write all new pages (to free page numbers or appended),
-  write the *other* meta page with generation + 1 and the list of the
-  pages this commit wrote and still uses (page number + 64-bit checksum,
-  up to 337), `fdatasync`: one sync per commit. Data and meta reach the
-  disk in any order; at open, when both metas are valid, the newest one's
-  listed pages are checked, and if one differs (power lost before the
-  sync finished: the commit's line was never printed) the older meta is
-  the image and the broken one is zeroed. Pages written and freed again
-  in the same commit are not listed (the next commit may reuse them).
-  A commit writing more pages lists none and syncs twice (data, then
-  meta). Since 2026-12-20; before, every commit synced twice
-  (single-row commits 1.46 -> 1.07 s per 10,000 in the bench).
-- The pages a commit writes wait in the pager (up to 1024, 4 MB) and go
-  to the file in page order at the commit, each run of consecutive pages
-  with one `pwritev` (reads of a waiting page are served from it; a
-  rollback drops them). 10 INSERTs of 1000 vectors into an indexed table:
-  55 -> 49 ms.
-- Free pages are not stored: opening walks every tree anyway (to load the
-  tables), so free = not reached from the current meta. A page that commit
-  K stops using may be reused from commit K + 1 on (commit K + 1's crash
-  falls back to meta K, which no longer references it).
+Nothing is walked at open. `PRAGMA integrity_check` checks that every page
+is either reachable or free, exactly once.
 
-## Trees
+## Commits
 
-- Catalog tree: one record per table (serialized schema: columns, types,
-  NOT NULL, DEFAULT/CHECK texts, generated column expression + embed()
-  model name and fingerprint, keys, plain and vector index definitions),
-  its row-tree root, last_rowid and row count. (Files written before the
-  generated-column fields were added read as corrupt; no compatibility
-  is kept yet.) The record is: `CATALOG_FORMAT`, the tables (in creation
-  order), the vector index definitions, the fts5 tables (name, CREATE
-  text), then the creation order (each table's and index's creation
-  number, store.c `enc_order`; renumbered from the counter at load).
-  Each trailing part is optional: files that end before it load with
-  the default (no fts5 tables; load order).
-- Row tree per table: B+tree keyed by rowid. Leaf = cells of (rowid,
-  payload) where payload = serialized values (type tag + bytes; vectors as
-  float32). Rows larger than about a quarter page continue in an overflow
-  chain. Interior page = (child page, largest rowid) pairs.
-- A change copies the leaf and the path to the root into new pages
-  (copy-on-write), then the catalog record, then the meta.
-- Bulk changes (more than ~1/8 of a table's rows, ALTER TABLE, a new
-  table) rebuild the table's tree bottom-up from the sorted in-memory rows
-  with full leaves: sequential writes, no per-row tree walks.
+A commit takes the free pages from the newest meta page, writes its pages
+(kept in a 4 MB buffer, then written in page order with `pwritev`), then
+its meta page, then one `fdatasync`. Data and meta may reach the disk in
+any order: the first process to open the file after everybody was gone
+checks the pages the newest meta page lists, and if one differs, that
+commit never finished (its line was not printed): the meta page is
+cleared, the older one is the image. A commit whose pages do not fit the
+list, or whose predecessor was made by another process (which may have
+died between writing and syncing), syncs its data before the meta page.
+If the last sync fails, the meta page is cleared again.
 
-## In memory
+## Several processes (stage 15)
 
-- Each Table keeps its tree root and a change set since the last commit:
-  rowids inserted/updated/deleted, or "rebuild". Transactions already copy
-  a table on its first change (`Table.txn_new`); autocommit statements set
-  the same change set. Commit applies the change sets, ROLLBACK drops them
-  with the in-memory copies.
-- Vector indexes that keep data (IVF, HNSW, later) store their structure
-  in their own page chains, written when changed, so opening does not
-  rebuild them. The contiguous in-memory vector block is built while the
-  rows are loaded.
+Locks are POSIX record locks on bytes from 2^61 on (`filelock.h`): they
+need no file and vanish with their process.
+
+- byte 0, "open": shared by everybody; exclusive for the first opener
+  while it creates or repairs the file.
+- byte 1, the **write lock**: held from a transaction's first writing
+  statement to its end. Waiting is polling (20 µs … 1 ms) up to
+  `MINIDB_BUSY_TIMEOUT` ms, then `database_busy`.
+- byte 2^20 + g, shared: "this process reads generation g" (a **pin**).
+  A commit asks for the oldest one (`F_GETLK`) and reuses only pages freed
+  up to it. A reader pins, then checks that g is still the newest; if not,
+  it starts again.
+
+A session works on a `PagerView` (generation, page count, root record).
+`store_begin` before each statement: outside a transaction it moves to the
+newest generation (two loads from the mapped meta pages tell whether there
+is one); in a transaction the first statement fixes the view and keeps it
+pinned. A write in a transaction whose view is no longer the newest gets
+`write_conflict`. When every table in use is in memory and nothing newer
+is committed, nothing is locked at all. A pin outside a transaction is
+kept between statements that arrive together and let go before waiting for
+input (`store_idle`).
+
+**Identity.** `Table.uid` names a table for ever, also across RENAME;
+tables of branches made from each other share it. `Table.def_hash` tells
+whether a definition changed.
+
+## Rows in memory
+
+The executor works on rows in memory (`Table.rows`). A table's rows are
+read when a statement first uses it (`db_table` → `store_ready`; until
+then `Table.cold`); lookups by rowid on a cold table read one row
+(`store_point`). `Table.mem_gen` is the generation the rows are from.
+After other processes committed, `store_read_rows` walks the new tree:
+since trees only change by copying, a subtree born at or before `mem_gen`
+is as it was, so only rewritten leaves are read, and a row that did not
+change keeps its `Row` (caches of rows only see real changes). A table of
+a branch starts from the rows of another branch's copy in memory: subtrees
+that tree has at the same place are shared.
+
+Statements note changed rowids in `Table.log`; a commit looks them up and
+applies them to the tree (`write_table`), or writes a new tree when more
+than a quarter of the rows changed. After a commit that could not be
+written, `store_reset` drops the tables in memory.
 
 ## Branches (stage 10)
 
-Built (2026-12-19; `branch.c`, `store.c`, `pager.c`):
+`CREATE BRANCH` adds an entry to the branch list that names the source's
+catalog record: one meta page is written. Both branches note the fork
+generation: pages born later belong to one branch alone; an older page is
+freed only if no other branch's tree of the same table has it at that
+place (`page_shared` → `bt_holds`: one descent per tree). `DROP BRANCH`
+frees the branch's trees the same way, so no page is ever lost and no
+sweep is needed.
 
-- **Format:** the meta root is the branch list tree: its record (rowid
-  1) = `ROOT_FORMAT` (2), count, then per branch (name, parent or NULL,
-  catalog root), main first. A file written before branches has main's
-  catalog tree as its root (first u32 of its record = `CATALOG_FORMAT`,
-  1) and still opens; the next commit writes the new form. A commit
-  writes the current branch's catalog tree, then a new branch list, then
-  the meta. CREATE / DROP BRANCH are commits of the branch list only:
-  CREATE reuses the source's committed catalog root, so nothing else is
-  written.
-- **Loading:** open loads every branch (`load_branches`: `branch_add` +
-  `branch_use`, then back to main). A table whose tree root an earlier
-  branch already loaded shares that snapshot's rows (`Snap.ncols` must
-  match), so rows shared on disk are shared in memory. Marking during the
-  load is the sweep at open: pages no branch reaches become free.
-- **Freeing:** with one branch commit frees eagerly as before. With 2+
-  branches a page may be shared, so `pager_keep_pages` makes `pager_free`
-  ignore committed pages except those the current branch wrote after its
-  last fork: the pager records owner (`Branch.id`) and a sequence number
-  for each page allocated in the session (`pager_set_owner`), and a
-  branch's `fork_seq` is the sequence when it was created or last
-  branched from. Everything else waits for the next sweep: at open, and
-  after DROP BRANCH (`store_sweep`: drop snapshots no table of any branch
-  (or the BEGIN state) uses, mark the branch list, every catalog tree and
-  every snapshot tree, free the rest). The branch list tree is only in
-  the meta, so it is always freed. Snapshots another branch's table still
-  has stay in `db->snaps` (`root_in_other_branch`).
-- **Crash safety:** unchanged: the meta is written last, and pages the
-  last committed meta can reach (through any branch) are never written.
-- **Not done:** loading a branch only when it is first used (open time
-  with many changed branches); per-page reference counts (pages loaded
-  from the file are never freed eagerly while 2+ branches exist).
+## Not done yet
 
-## Modules
-
-- `pager`: file open/create, page read/write, meta pages, commit (sync
-  order above), page allocation (free set + append). Knows nothing about
-  rows.
-- `btree`: row tree and catalog tree on top of the pager (COW insert,
-  delete, bulk build, full scan for loading).
-- `store`: maps tables to trees (serialize schema and rows, load all at
-  open, apply change sets at commit).
+- Indexes, vector indexes and column copies are built in memory after
+  opening, not stored.
+- Tables are read whole when used by anything but a rowid lookup.

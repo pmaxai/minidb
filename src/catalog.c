@@ -21,6 +21,7 @@ void table_key_free(TableKey *k) {
 }
 
 void table_free(Table *t) {
+    if (t->one) table_free(t->one);
     cte_gen_free(t->gen);
     free(t->view_sql);
     for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
@@ -53,19 +54,28 @@ void table_free(Table *t) {
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
     free(t->checks);
     fts_table_free(t->fts);
+    vec_free(&t->log);
     free(t->name);
     free(t);
 }
 
-/* Creation order of tables; only compared, never stored as a number
- * (statements run on one thread). */
+/* Creation order of tables and indexes; files keep the numbers. */
 static uint64_t object_seq;
 
-uint64_t catalog_next_seq(void) { return ++object_seq; }
+uint64_t catalog_next_seq(void) { return __atomic_add_fetch(&object_seq, 1, __ATOMIC_RELAXED); }
+
+void catalog_seen_seq(uint64_t seq) {
+    uint64_t old = __atomic_load_n(&object_seq, __ATOMIC_RELAXED);
+    while (seq > old && !__atomic_compare_exchange_n(&object_seq, &old, seq, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+}
 
 Table *table_new(const char *name) {
     Table *t = xcalloc(1, sizeof(Table));
-    t->seq = ++object_seq;
+    t->seq = catalog_next_seq();
+    /* versions of different Table objects never meet: a cache synced to one
+     * (vector indexes live outside it) is never taken for another's */
+    t->version = t->seq << 32;
     t->name = xstrndup(name, strlen(name));
     t->ipk = -1;
     return t;
@@ -133,7 +143,19 @@ Table *table_clone(const Table *t) {
     c->ki_declined = t->ki_declined;
     c->ki_built = t->ki_built;
     c->seq = t->seq;
+    c->uid = t->uid;
     c->root = t->root;
+    c->root_gen = t->root_gen;
+    c->root_rows = t->root_rows;
+    c->mem_gen = t->mem_gen;
+    c->cold = t->cold;
+    c->def_hash = t->def_hash;
+    c->log_all = t->log_all;
+    if (t->log.len) {
+        vec_reserve(&c->log, t->log.len);
+        memcpy(c->log.items, t->log.items, sizeof(int64_t) * t->log.len);
+        c->log.len = t->log.len;
+    }
     c->ipk = t->ipk;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
     clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);
@@ -243,11 +265,22 @@ void table_sort_rows(Table *t) {
     }
 }
 
+void table_log_(Table *t, int64_t rowid) {
+    vec_push(&t->log, rowid);
+    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16) table_log_all(t);
+}
+
+void table_log_all(Table *t) {
+    t->log_all = true;
+    vec_free(&t->log);
+}
+
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
     uint64_t v0 = t->version;
     if (t->rows.len && t->rows.items[t->rows.len - 1]->rowid > rowid) table_mark_unsorted(t);
     vec_push(&t->rows, row_new(t, vals, rowid));
+    table_log(t, rowid);
     table_touch(t);
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
         if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;

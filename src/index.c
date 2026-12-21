@@ -5,6 +5,7 @@
 #include "fts.h"
 #include "colindex.h"
 #include "exec_int.h"
+#include "store.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -89,7 +90,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         }
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
-    Table *t = catalog_find(&db->catalog, d->table);
+    Table *t = db_table(db, d->table);
     if (!t) {
         db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
         table_list_hint(db, err, d->table);

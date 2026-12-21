@@ -1,0 +1,171 @@
+#include "catrec.h"
+
+#include "ast.h"
+#include "error.h"
+#include "fts.h"
+#include "hashmap.h"
+#include "parser.h"
+
+#include <string.h>
+
+static void enc_keys(StrBuf *sb, const TableKey *k, size_t n) {
+    enc_u32(sb, (uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        enc_u32(sb, (uint32_t)k[i].n);
+        for (int j = 0; j < k[i].n; j++) enc_u32(sb, (uint32_t)k[i].cols[j]);
+        enc_u8(sb, k[i].colls != NULL);
+        for (int j = 0; k[i].colls && j < k[i].n; j++) enc_u8(sb, (uint8_t)(k[i].colls[j] + 1));
+        enc_u8(sb, k[i].primary);
+        enc_str(sb, k[i].name);
+        enc_i64(sb, (int64_t)k[i].seq);
+    }
+}
+
+void catrec_enc_def(StrBuf *sb, const Table *t) {
+    enc_str(sb, t->name);
+    enc_i64(sb, (int64_t)t->seq);
+    enc_u32(sb, (uint32_t)t->ncols);
+    for (int i = 0; i < t->ncols; i++) {
+        const Column *c = &t->cols[i];
+        enc_str(sb, c->name);
+        enc_str(sb, c->decl_type);
+        enc_u8(sb, c->not_null);
+        enc_u8(sb, (uint8_t)c->coll);
+        enc_str(sb, c->default_sql);
+        enc_str(sb, c->gen_sql);
+        enc_str(sb, c->gen_model);
+        enc_str(sb, c->gen_fp);
+    }
+    enc_i64(sb, t->ipk);
+    enc_keys(sb, t->keys.items, t->keys.len);
+    enc_keys(sb, t->indexes.items, t->indexes.len);
+    enc_u32(sb, (uint32_t)t->nchecks);
+    for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
+    enc_str(sb, t->view_sql);
+    enc_str(sb, t->fts ? t->fts->sql : NULL);
+}
+
+uint64_t catrec_hash(const void *def, size_t n) { return hash_bytes(def, n) ^ ((uint64_t)n << 40); }
+
+static char *dup_opt(const char *s) { return s ? xstrndup(s, strlen(s)) : NULL; }
+
+static bool dec_keys(Dec *d, Arena *a, Table *t, bool plain) {
+    uint32_t n = dec_u32(d);
+    for (uint32_t i = 0; i < n && d->ok; i++) {
+        uint32_t nc = dec_u32(d);
+        if (!d->ok || nc == 0 || nc > (uint32_t)t->ncols) return d->ok = false;
+        TableKey k = {0};
+        k.cols = xmalloc(sizeof(int) * (nc + 1));
+        k.n = (int)nc;
+        for (uint32_t j = 0; j < nc; j++) {
+            uint32_t c = dec_u32(d);
+            k.cols[j] = c < (uint32_t)t->ncols ? (int)c : 0;
+            if (c >= (uint32_t)t->ncols) d->ok = false;
+        }
+        if (dec_u8(d)) {
+            k.colls = xmalloc(sizeof(int) * (nc + 1));
+            for (uint32_t j = 0; j < nc; j++) {
+                int v = (int)dec_u8(d) - 1;
+                k.colls[j] = v <= COLL_RTRIM ? v : -1;
+            }
+        }
+        k.primary = dec_u8(d) != 0;
+        k.name = dup_opt(dec_str(d, a));
+        k.seq = (uint64_t)dec_i64(d);
+        catalog_seen_seq(k.seq);
+        if (plain) vec_push(&t->indexes, k);
+        else vec_push(&t->keys, k);
+    }
+    return d->ok;
+}
+
+static bool dec_columns(Dec *d, Arena *a, Table *t) {
+    uint32_t ncols = dec_u32(d);
+    for (uint32_t i = 0; i < ncols && d->ok; i++) {
+        char *cname = dec_str(d, a), *type = dec_str(d, a);
+        bool nn = dec_u8(d) != 0;
+        uint8_t coll = dec_u8(d);
+        char *dflt = dec_str(d, a), *gen = dec_str(d, a), *gen_model = dec_str(d, a), *gen_fp = dec_str(d, a);
+        if (!d->ok || !cname) return d->ok = false;
+        table_add_column(t, cname, type ? type : "");
+        Column *c = &t->cols[t->ncols - 1];
+        c->not_null = nn;
+        c->coll = coll <= COLL_RTRIM ? coll : COLL_BINARY;
+        c->default_sql = dup_opt(dflt);
+        c->gen_sql = dup_opt(gen);
+        c->gen_model = dup_opt(gen_model);
+        c->gen_fp = dup_opt(gen_fp);
+    }
+    return d->ok;
+}
+
+static bool dec_checks(Dec *d, Arena *a, Table *t) {
+    uint32_t n = dec_u32(d);
+    if (!d->ok || n > (uint32_t)(d->end - d->p)) return d->ok = false;
+    if (n) t->checks = xmalloc(sizeof(char *) * n);
+    for (uint32_t i = 0; i < n; i++) {
+        char *s = dec_str(d, a);
+        t->checks[t->nchecks++] = xstrndup(s ? s : "", s ? strlen(s) : 0);
+    }
+    return d->ok;
+}
+
+/* The fts5 part of a table is made again from its CREATE text. */
+static bool make_fts(Table *t, const char *sql, Arena *a) {
+    DbError err = {0};
+    Stmt *st = parse_statement(a, sql, strlen(sql), &err);
+    return st && st->kind == ST_CREATE_TABLE && st->create->module && fts_table_create(t, st->create, true, &err);
+}
+
+Table *catrec_dec_def(Dec *d, Arena *a) {
+    char *name = dec_str(d, a);
+    if (!name) return NULL;
+    Table *t = table_new(name);
+    t->seq = (uint64_t)dec_i64(d);
+    catalog_seen_seq(t->seq);
+    bool ok = dec_columns(d, a, t);
+    int64_t ipk = dec_i64(d);
+    t->ipk = ipk >= 0 && ipk < t->ncols ? (int)ipk : -1;
+    ok = ok && dec_keys(d, a, t, false) && dec_keys(d, a, t, true) && dec_checks(d, a, t);
+    if (ok) {
+        t->view_sql = dup_opt(dec_str(d, a));
+        const char *fts = dec_str(d, a);
+        ok = d->ok && (!fts || make_fts(t, fts, a));
+    }
+    if (ok) return t;
+    table_free(t);
+    return NULL;
+}
+
+DirEntry *catrec_dec_dir(Dec *d, Arena *a, size_t *n) {
+    *n = 0;
+    uint32_t format = dec_u32(d), k = dec_u32(d);
+    if (!d->ok || format != CATREC_FORMAT || k > (size_t)(d->end - d->p) / 40) {
+        d->ok = false;
+        return NULL;
+    }
+    DirEntry *e = arena_alloc(a, sizeof(DirEntry) * ((size_t)k + 1));
+    for (uint32_t i = 0; i < k; i++) {
+        e[i].uid = (uint64_t)dec_i64(d);
+        e[i].root = dec_u32(d);
+        e[i].root_gen = (uint64_t)dec_i64(d);
+        e[i].rows = (uint64_t)dec_i64(d);
+        e[i].last_rowid = dec_i64(d);
+        e[i].def_len = dec_u32(d);
+    }
+    *n = k;
+    return e;
+}
+
+void catrec_enc_dir(StrBuf *sb, const DirEntry *e, size_t n) {
+    enc_u32(sb, CATREC_FORMAT);
+    enc_u32(sb, (uint32_t)n);
+    for (size_t i = 0; i < n; i++) {
+        enc_i64(sb, (int64_t)e[i].uid);
+        enc_u32(sb, e[i].root);
+        enc_i64(sb, (int64_t)e[i].root_gen);
+        enc_i64(sb, (int64_t)e[i].rows);
+        enc_i64(sb, e[i].last_rowid);
+        enc_u32(sb, e[i].def_len);
+    }
+}

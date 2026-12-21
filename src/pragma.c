@@ -2,6 +2,8 @@
 #include "pragma.h"
 
 #include "exec_int.h"
+#include "store.h"
+#include "strbuf.h"
 #include "util.h"
 
 #include <math.h>
@@ -68,8 +70,37 @@ const char *vector_recall_text(char *buf, int len) {
     return buf;
 }
 
+bool pragma_is_check(const PragmaStmt *pr) {
+    return ascii_casecmp_n(pr->name, strlen(pr->name), "integrity_check", 15) == 0;
+}
+
+/* As SQLite's: one row "ok", or a row per problem. */
+static bool integrity_check(Db *db, Output *out) {
+    static const char *const names[] = {"integrity_check"};
+    StrBuf sb;
+    sb_init(&sb);
+    store_check(db, &sb, 100);
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) { /* the rows can be read */
+        const Table *t = e->value;
+        if (!db_table(db, t->name)) sb_printf(&sb, "table %s: its rows are damaged\n", t->name);
+    }
+    out_begin_rows(out, 1, names);
+    if (!sb.len) sb_puts(&sb, "ok\n");
+    for (const char *p = sb.buf, *nl; (nl = strchr(p, '\n')) != NULL; p = nl + 1) {
+        Value v = v_text(p, (uint32_t)(nl - p));
+        out_row(out, &v);
+    }
+    out_end_rows(out);
+    sb_free(&sb);
+    db->load_failed = false; /* (reported; later statements find out again) */
+    return true;
+}
+
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     size_t nl = strlen(pr->name);
+    if (pragma_is_check(pr)) return integrity_check(db, out);
     if (ascii_casecmp_n(pr->name, nl, "vector_recall", 13) != 0) {
         out_changes(out, 0); /* as SQLite: an unknown pragma does nothing */
         return true;

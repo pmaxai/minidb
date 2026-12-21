@@ -7,7 +7,7 @@ Experiment in progress: exp/storage-shared (started 2026-12-21; a build task, se
 Last run: unfinished: stages 15, 16 and stage 14 memory, on branch exp/storage-shared (merge to main when all stages pass)
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6306/6388 | checking build: no errors | stage15 135/135 | stage16 10/92 | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next
@@ -44,6 +44,12 @@ exp/storage-shared. Design (docs/STORAGE.md on that branch):
    versions, group commit.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 08:15 UTC: stage 15 (several processes) on a new storage
+  layer: file format 2 (free list in the file, page births, fcntl locks,
+  mmap reads, nothing walked at open), tables read when first used, only
+  rewritten leaves after other processes' commits, change logs instead of
+  snapshot arrays, exact page accounting with branches (PRAGMA
+  integrity_check, tools/probe_procs.py: 115 random rounds, 0 problems).
 - Explore session (2026-12-20 23:45 UTC-): stage 11 approximate search
   (ivf_probe: build-time recall curve, nprobe per target/filter depth,
   coarse-group candidates) kept as a method but no faster than the

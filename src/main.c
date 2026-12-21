@@ -67,20 +67,16 @@ int main(int argc, char **argv) {
         db = db_open_failed(errbuf);
         if (!db) return 1;
     }
-    if ((branch || describe) && path && !db_load(db, errbuf, sizeof errbuf)) {
-        fprintf(stderr, "minidb: cannot open %s: %s\n", path, errbuf);
-        db_close(db);
-        return 1;
-    }
     if (branch && !db_use_branch(db, branch, errbuf, sizeof errbuf)) {
         fprintf(stderr, "minidb: --branch %s: %s\n", branch, errbuf);
         db_close(db);
         return 1;
     }
     if (describe) {
-        db_describe(db, stdout);
+        bool ok = db_describe(db, stdout);
+        if (!ok) fprintf(stderr, "minidb: cannot open %s: database file is corrupt\n", path);
         db_close(db);
-        return 0;
+        return ok ? 0 : 1;
     }
     Output out;
     out_init(&out, stdout, json || requests);
@@ -96,6 +92,8 @@ int main(int argc, char **argv) {
     }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
+    rd.idle = (void (*)(void *))db_idle;
+    rd.idle_ud = db;
     const char *text;
     size_t len;
     int line, col;

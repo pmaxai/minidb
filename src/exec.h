@@ -16,9 +16,10 @@ typedef struct Db Db;
 
 Db *db_open(const char *path, char *errbuf, size_t errlen);
 void db_close(Db *db);
-/* Reads the database file's tables now (they are read lazily, before the
- * first statement that may use them). False with a message if corrupt. */
-bool db_load(Db *db, char *errbuf, size_t errlen);
+/* Before waiting for input: outside a transaction, lets go of the file
+ * generation read last, which is kept between statements that arrive
+ * together (its pages cannot be reused by others until then). */
+void db_idle(Db *db);
 /* An in-memory Db whose statements all fail with internal_error, message why
  * (db_open's message, which names the file): the input is still read,
  * one line per statement, exit code 0. */
@@ -28,7 +29,7 @@ Db *db_open_failed(const char *why);
 bool db_use_branch(Db *db, const char *name, char *errbuf, size_t errlen);
 /* --describe: one JSON line describing the database (branch, models,
  * tables with rows, columns, indexes incl. vector index metric/method). */
-void db_describe(Db *db, FILE *f);
+bool db_describe(Db *db, FILE *f);
 
 /* Runs one statement. `line`/`col` give the position of text[0] in the
  * whole input (for error positions). Prints exactly one result unless the

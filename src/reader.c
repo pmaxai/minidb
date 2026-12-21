@@ -62,6 +62,7 @@ static bool fill(StmtReader *r) {
         r->start = 0;
     }
     sb_reserve(&r->buf, 65536);
+    if (r->idle) r->idle(r->idle_ud);
     for (;;) {
         ssize_t n = read(r->fd, r->buf.buf + r->buf.len, 65536);
         if (n < 0 && errno == EINTR) continue;

@@ -12,4 +12,8 @@ void vector_recall_set(double r);
 /* r as the plan and PRAGMA show it ("0.95", "1 (exact)"), into buf. */
 const char *vector_recall_text(char *buf, int len);
 
+struct PragmaStmt;
+/* PRAGMA integrity_check (needs the file; the others do not). */
+bool pragma_is_check(const struct PragmaStmt *pr);
+
 #endif

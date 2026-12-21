@@ -1,4 +1,5 @@
-/* B+tree: bulk insert, overflow values, updates, deletes, reopen, free. */
+/* B+tree: bulk insert, chains, updates, deletes, reopen, random batches
+ * against a model, what changed since a generation, freeing. */
 #include "btree.h"
 
 #include <stdio.h>
@@ -15,10 +16,9 @@ static int failures = 0;
         } \
     } while (0)
 
-#define N 5000
+#define N 6000
 static uint32_t lens[N + 1];
-static int present[N + 1];
-static int version[N + 1];
+static int version[N + 1]; /* 0 = not in the tree */
 
 static uint32_t len_for(int64_t id, int ver) { return (uint32_t)((id * 37 + ver * 11) % 300) + (id % 97 == 0 ? 9000 : 0); }
 
@@ -26,12 +26,16 @@ static void fill(uint8_t *buf, int64_t id, int ver, uint32_t len) {
     for (uint32_t i = 0; i < len; i++) buf[i] = (uint8_t)(id * 7 + ver + i);
 }
 
-typedef struct { int64_t last; int count; int bad; } ScanState;
+typedef struct {
+    int64_t last;
+    int count, bad;
+    uint64_t kept;
+} ScanState;
 
 static bool visit(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     ScanState *s = ud;
     static uint8_t want[20000];
-    if (rowid <= s->last || rowid < 1 || rowid > N || !present[rowid]) s->bad++;
+    if (rowid <= s->last || rowid < 1 || rowid > N || !version[rowid]) s->bad++;
     else {
         fill(want, rowid, version[rowid], len);
         if (len != lens[rowid] || memcmp(want, data, len) != 0) s->bad++;
@@ -41,17 +45,56 @@ static bool visit(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     return true;
 }
 
-static int expected_count(void) {
+static int in_model(int64_t lo, int64_t hi) {
     int c = 0;
-    for (int i = 1; i <= N; i++) c += present[i];
+    for (int64_t i = lo; i <= hi; i++) c += version[i] != 0;
     return c;
 }
 
-static void verify(Pager *p, PageNo root, bool mark) {
-    ScanState s = {0, 0, 0};
-    CHECK(bt_scan(p, root, mark, visit, &s));
-    CHECK(s.bad == 0);
-    CHECK(s.count == expected_count());
+static bool keep(void *ud, uint64_t rows, int64_t max) {
+    ScanState *s = ud;
+    if (max <= s->last || max > N || !version[max]) s->bad++;
+    s->kept += rows;
+    s->last = max;
+    return true;
+}
+
+static bool any_page(void *ud, PageNo n) {
+    (void)n;
+    ++*(size_t *)ud;
+    return true;
+}
+
+static void verify(Pager *p, const PagerView *v, const BtTree *t, uint64_t since) {
+    ScanState s = {0};
+    CHECK(bt_scan(p, t->root, visit, &s));
+    CHECK(s.bad == 0 && s.count == in_model(1, N) && t->rows == (uint64_t)s.count);
+    s = (ScanState){0};
+    BtDelta cb = {.row = visit, .keep = keep, .ud = &s};
+    CHECK(bt_delta(p, t, since, &cb));
+    CHECK(s.bad == 0 && s.kept + (uint64_t)s.count == t->rows);
+    size_t pages = 0;
+    const char *bad = bt_check(p, t, v->gen, any_page, &pages);
+    if (bad) fprintf(stderr, "bt_check: %s\n", bad);
+    CHECK(!bad);
+}
+
+static uint8_t *bufs[N];
+static BtChange ch[N];
+
+static void upsert(size_t i, int64_t id) {
+    version[id]++;
+    lens[id] = len_for(id, version[id]);
+    free(bufs[i]);
+    bufs[i] = malloc(lens[id] + 1);
+    fill(bufs[i], id, version[id], lens[id]);
+    ch[i] = (BtChange){.rowid = id, .data = bufs[i], .len = lens[id]};
+}
+
+static void commit(Pager *p, PagerView *v, BtTree *t, size_t n) {
+    CHECK(pager_begin(p, v));
+    CHECK(bt_apply(p, t, ch, n, NULL, t));
+    CHECK(pager_commit(p, v, "r", 1));
 }
 
 int main(void) {
@@ -61,71 +104,85 @@ int main(void) {
     close(fd);
     char err[256];
     Pager *p = pager_open(path, err, sizeof err);
-    CHECK(p != NULL);
-    pager_load_done(p);
-    BtChange *ch = calloc(N, sizeof(BtChange));
-    uint8_t **bufs = calloc(N, sizeof(uint8_t *));
+    PagerView v = {0};
+    CHECK(p && pager_lock(p, 0) && pager_read_newest(p, &v));
+    BtTree t = {0};
 
-    /* bulk insert of every rowid */
-    for (int i = 0; i < N; i++) {
-        int64_t id = i + 1;
-        lens[id] = len_for(id, 0);
-        bufs[i] = malloc(lens[id] + 1);
-        fill(bufs[i], id, 0, lens[id]);
-        ch[i] = (BtChange){.rowid = id, .data = bufs[i], .len = lens[id]};
-        present[id] = 1;
-    }
-    PageNo root;
-    CHECK(bt_apply(p, 0, ch, N, &root));
-    CHECK(pager_commit(p, root));
-    verify(p, root, false);
+    /* bulk insert of the first 5000 rowids */
+    for (int i = 0; i < 5000; i++) upsert((size_t)i, i + 1);
+    commit(p, &v, &t, 5000);
+    verify(p, &v, &t, 0);
 
     /* delete every 3rd, update every 5th */
     size_t n = 0;
-    for (int64_t id = 1; id <= N; id++) {
+    for (int64_t id = 1; id <= 5000; id++) {
         if (id % 3 == 0) {
             ch[n++] = (BtChange){.rowid = id, .del = true};
-            present[id] = 0;
+            version[id] = 0;
         } else if (id % 5 == 0) {
-            version[id] = 1;
-            lens[id] = len_for(id, 1);
-            free(bufs[id - 1]);
-            bufs[id - 1] = malloc(lens[id] + 1);
-            fill(bufs[id - 1], id, 1, lens[id]);
-            ch[n++] = (BtChange){.rowid = id, .data = bufs[id - 1], .len = lens[id]};
+            upsert(n++, id);
         }
     }
-    CHECK(bt_apply(p, root, ch, n, &root));
-    CHECK(pager_commit(p, root));
-    verify(p, root, false);
-    uint32_t pages = pager_page_count(p);
+    uint64_t since = v.gen;
+    commit(p, &v, &t, n);
+    verify(p, &v, &t, since);
+    uint32_t pages = v.page_count;
     pager_close(p);
+    pager_view_free(&v);
 
-    /* reopen, load with marks; freed pages get reused */
+    /* reopen; freed pages get reused */
     p = pager_open(path, err, sizeof err);
-    CHECK(p && pager_root(p) == root);
-    verify(p, root, true);
-    pager_load_done(p);
+    CHECK(p && pager_lock(p, 0) && pager_read_newest(p, &v));
+    since = v.gen;
     ch[0] = (BtChange){.rowid = 1, .del = true};
-    present[1] = 0;
-    CHECK(bt_apply(p, root, ch, 1, &root));
-    CHECK(pager_commit(p, root));
-    CHECK(pager_page_count(p) == pages); /* no growth: free pages reused */
-    verify(p, root, false);
+    version[1] = 0;
+    commit(p, &v, &t, 1);
+    CHECK(v.page_count == pages);
+    verify(p, &v, &t, since);
+    ScanState s = {0};
+    CHECK(bt_get(p, t.root, 2, visit, &s) && s.count == 1 && s.bad == 0);
+    CHECK(bt_get(p, t.root, 1, visit, &s) && s.count == 1);
+    CHECK(bt_get(p, t.root, N + 5, visit, &s) && s.count == 1);
+
+    /* one change in a big tree: nearly everything is reported as kept */
+    since = v.gen;
+    upsert(0, 2500);
+    commit(p, &v, &t, 1);
+    s = (ScanState){0};
+    BtDelta cb = {.row = visit, .keep = keep, .ud = &s};
+    CHECK(bt_delta(p, &t, since, &cb) && s.count < 200 && s.kept > 3000);
+
+    /* random batches */
+    srand(7);
+    for (int round = 0; round < 150; round++) {
+        int64_t lo = 1 + rand() % N, step = 1 + rand() % (round % 3 ? 3 : 200);
+        int del = rand() % 3;
+        size_t max = (size_t)(rand() % 2 ? 1 + rand() % 5 : rand() % 1500);
+        n = 0;
+        for (int64_t id = lo; id <= N && n < max; id += step) {
+            if (del == 0 || (del == 1 && rand() % 2)) {
+                ch[n++] = (BtChange){.rowid = id, .del = true};
+                version[id] = 0;
+            } else {
+                upsert(n++, id);
+            }
+        }
+        since = v.gen;
+        commit(p, &v, &t, n);
+        verify(p, &v, &t, since);
+    }
 
     /* delete everything */
     n = 0;
     for (int64_t id = 1; id <= N; id++) {
-        if (present[id]) ch[n++] = (BtChange){.rowid = id, .del = true};
-        present[id] = 0;
+        if (version[id]) ch[n++] = (BtChange){.rowid = id, .del = true};
+        version[id] = 0;
     }
-    CHECK(bt_apply(p, root, ch, n, &root));
-    CHECK(root == 0);
-    CHECK(pager_commit(p, root));
+    commit(p, &v, &t, n);
+    CHECK(t.root == 0 && t.rows == 0);
     pager_close(p);
+    pager_view_free(&v);
     for (int i = 0; i < N; i++) free(bufs[i]);
-    free(bufs);
-    free(ch);
     unlink(path);
     return failures ? 1 : 0;
 }

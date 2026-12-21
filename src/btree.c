@@ -5,36 +5,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define HDR 8
-#define LEAF 1
-#define INTERIOR 2
-#define ENTRY 12                          /* u32 child + i64 max rowid */
+#define HDR PAGE_HDR
+#define ENTRY 24 /* u32 child, u32 rows, i64 max rowid, u64 gen */
 #define FANOUT ((PAGE_SIZE - HDR) / ENTRY)
 #define CELL_HDR 14
-#define LOCAL_MAX (PAGE_SIZE - HDR - CELL_HDR) /* larger values overflow */
-#define OVF_DATA (PAGE_SIZE - 4)
+#define LOCAL_MAX (PAGE_SIZE - HDR - CELL_HDR) /* larger values go to a chain */
 #define MAX_DEPTH 32
+#define LOW_FILL ((PAGE_SIZE - HDR) / 4) /* leaves below this join a neighbour */
 
-static void put_u16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
-static void put_u32(uint8_t *p, uint32_t v) {
-    for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i));
-}
-static void put_i64(uint8_t *p, int64_t v) {
-    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((uint64_t)v >> (8 * i));
-}
-static uint16_t get_u16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-static uint32_t get_u32(const uint8_t *p) {
-    uint32_t v = 0;
-    for (int i = 0; i < 4; i++) v |= (uint32_t)p[i] << (8 * i);
-    return v;
-}
-static int64_t get_i64(const uint8_t *p) {
-    uint64_t v = 0;
-    for (int i = 0; i < 8; i++) v |= (uint64_t)p[i] << (8 * i);
-    return (int64_t)v;
-}
+static void put_i64(uint8_t *p, int64_t v) { pg_put_u64(p, (uint64_t)v); }
+static int64_t get_i64(const uint8_t *p) { return (int64_t)pg_u64(p); }
 
-/* A leaf cell: its bytes (in a page buffer or malloc'd) and size. */
+/* A leaf cell: its bytes (in a page or malloc'd) and size. */
 typedef struct Cell {
     int64_t rowid;
     const uint8_t *bytes;
@@ -43,77 +25,102 @@ typedef struct Cell {
 
 typedef struct Entry {
     PageNo child;
+    uint32_t rows;
     int64_t max;
+    uint64_t gen;
+    uint32_t used; /* a leaf written now: bytes in use (else 0) */
 } Entry;
 
 typedef VEC(Entry) EntryVec;
 
-static size_t cell_size(const uint8_t *c) {
-    uint32_t total = get_u32(c + 8);
-    uint16_t local = get_u16(c + 12);
-    return CELL_HDR + local + (total > local ? 4 : 0);
+/* What bt_apply and bt_free need everywhere. */
+typedef struct Ctx {
+    Pager *p;
+    const BtShare *sh;
+} Ctx;
+
+static Entry read_entry(const uint8_t *node, size_t i) {
+    const uint8_t *e = node + HDR + i * ENTRY;
+    return (Entry){pg_u32(e), pg_u32(e + 4), get_i64(e + 8), pg_u64(e + 16), 0};
 }
 
-static bool free_overflow(Pager *p, PageNo n) {
-    uint8_t buf[PAGE_SIZE];
-    for (int guard = 0; n && guard < (1 << 22); guard++) {
-        if (!pager_read(p, n, buf)) return false;
-        pager_free(p, n);
-        n = get_u32(buf);
-    }
-    return true;
+/* The entries of an interior node, 0 if its count is impossible. */
+static size_t node_count(const uint8_t *node) {
+    size_t n = pg_count(node);
+    return n <= FANOUT ? n : 0;
 }
 
-/* Builds the cell for a new value (overflow pages written now). */
+/* The cell at off; false when it does not fit the page. */
+static bool read_cell(const uint8_t *leaf, size_t off, Cell *c) {
+    if (off + CELL_HDR > PAGE_SIZE) return false;
+    const uint8_t *b = leaf + off;
+    uint32_t total = pg_u32(b + 8), local = pg_u16(b + 12);
+    c->rowid = get_i64(b);
+    c->bytes = b;
+    c->size = CELL_HDR + local + (total > local ? 4 : 0);
+    return local <= total && off + c->size <= PAGE_SIZE;
+}
+
+/* The chain page of a cell whose value is not in the leaf, else 0. */
+static PageNo cell_chain(const uint8_t *b) {
+    uint32_t total = pg_u32(b + 8), local = pg_u16(b + 12);
+    return total > local ? pg_u32(b + CELL_HDR + local) : 0;
+}
+
+static bool is_shared(const Ctx *x, PageNo n, bool chain, int64_t key, uint64_t gen) {
+    return x->sh && x->sh->shared && gen != pager_next_gen(x->p) && x->sh->shared(x->sh->ud, n, chain, key, gen);
+}
+
+static bool free_chain(const Ctx *x, PageNo first, int64_t key) {
+    const uint8_t *c = pager_new_page(x->p, first);
+    if (!c) return false;
+    return is_shared(x, first, true, key, pg_gen(c)) || pager_free_chain(x->p, first);
+}
+
+/* Builds the cell for a new value (its chain is written now). */
 static uint8_t *make_cell(Pager *p, const BtChange *c, size_t *size) {
-    bool ovf = c->len > LOCAL_MAX;
-    uint16_t local = ovf ? 0 : (uint16_t)c->len;
-    *size = CELL_HDR + local + (ovf ? 4 : 0);
+    bool chain = c->len > LOCAL_MAX;
+    uint16_t local = chain ? 0 : (uint16_t)c->len;
+    *size = CELL_HDR + local + (chain ? 4 : 0);
     uint8_t *cell = xmalloc(*size);
     put_i64(cell, c->rowid);
-    put_u32(cell + 8, c->len);
-    put_u16(cell + 12, local);
-    if (!ovf) {
+    pg_put_u32(cell + 8, c->len);
+    pg_put_u16(cell + 12, local);
+    if (!chain) {
         if (local) memcpy(cell + CELL_HDR, c->data, local);
         return cell;
     }
-    /* chain written back to front so each page knows its successor */
-    size_t npages = (c->len + OVF_DATA - 1) / OVF_DATA;
-    PageNo next = 0;
-    uint8_t buf[PAGE_SIZE];
-    for (size_t i = npages; i-- > 0;) {
-        size_t off = i * OVF_DATA, n = c->len - off < OVF_DATA ? c->len - off : OVF_DATA;
-        memset(buf, 0, sizeof buf);
-        put_u32(buf, next);
-        memcpy(buf + 4, c->data + off, n);
-        PageNo pg = pager_alloc(p);
-        if (!pager_write(p, pg, buf)) {
-            free(cell);
-            return NULL;
-        }
-        next = pg;
+    PageNo first = pager_write_chain(p, c->data, c->len);
+    if (!first) {
+        free(cell);
+        return NULL;
     }
-    put_u32(cell + CELL_HDR, next);
+    pg_put_u32(cell + CELL_HDR, first);
     return cell;
 }
 
-/* Writes cells into as many full leaves as needed. */
-static bool pack_leaves(Pager *p, const Cell *cells, size_t n, EntryVec *out) {
+/* Writes cells into leaves: full ones when rows were appended at the
+ * tree's end (append), else evenly filled ones, so that later inserts
+ * between them find room. */
+static bool pack_leaves(Pager *p, const Cell *cells, size_t n, bool append, EntryVec *out) {
     uint8_t buf[PAGE_SIZE];
-    size_t i = 0;
-    while (i < n) {
-        memset(buf, 0, sizeof buf);
-        buf[0] = LEAF;
-        size_t used = HDR, k = 0;
-        while (i < n && used + cells[i].size <= PAGE_SIZE) {
-            memcpy(buf + used, cells[i].bytes, cells[i].size);
+    size_t left = 0;
+    for (size_t i = 0; i < n; i++) left += cells[i].size;
+    const size_t room = PAGE_SIZE - HDR;
+    for (size_t i = 0; i < n;) {
+        size_t leaves = (left + room - 1) / room, goal = append || leaves < 2 ? room : left / leaves + 1;
+        size_t used = 0, k = 0, first = i;
+        while (i < n && used + cells[i].size <= room && (used < goal || k == 0)) {
+            if (k == 0) pg_init(buf, PG_LEAF, 0, 0, pager_next_gen(p));
+            memcpy(buf + HDR + used, cells[i].bytes, cells[i].size);
             used += cells[i].size;
             i++, k++;
         }
-        put_u16(buf + 2, (uint16_t)k);
+        left -= used;
+        pg_put_u16(buf + 2, (uint16_t)(i - first));
         PageNo pg = pager_alloc(p);
         if (!pager_write(p, pg, buf)) return false;
-        vec_push(out, ((Entry){pg, cells[i - 1].rowid}));
+        vec_push(out, ((Entry){pg, (uint32_t)(i - first), cells[i - 1].rowid, pager_next_gen(p), (uint32_t)used}));
     }
     return true;
 }
@@ -124,216 +131,400 @@ static bool pack_interior(Pager *p, const Entry *e, size_t n, EntryVec *out) {
     uint8_t buf[PAGE_SIZE];
     for (size_t k = 0; k < nodes; k++) {
         size_t take = (n - i) / (nodes - k);
-        memset(buf, 0, sizeof buf);
-        buf[0] = INTERIOR;
-        put_u16(buf + 2, (uint16_t)take);
+        uint32_t rows = 0;
+        pg_init(buf, PG_INTERIOR, (uint32_t)take, 0, pager_next_gen(p));
         for (size_t j = 0; j < take; j++) {
-            put_u32(buf + HDR + j * ENTRY, e[i + j].child);
-            put_i64(buf + HDR + j * ENTRY + 4, e[i + j].max);
+            uint8_t *b = buf + HDR + j * ENTRY;
+            const Entry *x = &e[i + j];
+            pg_put_u32(b, x->child);
+            pg_put_u32(b + 4, x->rows);
+            put_i64(b + 8, x->max);
+            pg_put_u64(b + 16, x->gen);
+            rows += x->rows;
         }
         PageNo pg = pager_alloc(p);
         if (!pager_write(p, pg, buf)) return false;
-        vec_push(out, ((Entry){pg, e[i + take - 1].max}));
+        vec_push(out, ((Entry){pg, rows, e[i + take - 1].max, pager_next_gen(p), 0}));
         i += take;
     }
     return true;
 }
 
-/* Merges the leaf's cells (buf may be NULL: empty) with the changes. */
-static bool apply_leaf(Pager *p, const uint8_t *buf, const BtChange *ch, size_t n, EntryVec *out) {
+/* Merges the leaf's cells (leaf may be NULL: empty) with the changes. */
+static bool apply_leaf(const Ctx *x, const uint8_t *leaf, const BtChange *ch, size_t n, EntryVec *out) {
     VEC(Cell) cells = {0};
     VEC(uint8_t *) owned = {0};
-    size_t ncells = buf ? get_u16(buf + 2) : 0, off = HDR, j = 0;
+    size_t ncells = leaf ? pg_count(leaf) : 0, off = HDR, j = 0;
     bool ok = true;
+    int64_t last_old = INT64_MIN;
     for (size_t i = 0; ok && (i < ncells || j < n);) {
         Cell old = {0};
-        if (i < ncells) {
-            old.bytes = buf + off;
-            old.rowid = get_i64(old.bytes);
-            old.size = cell_size(old.bytes);
-            if (off + old.size > PAGE_SIZE) {
-                ok = false;
-                break;
-            }
+        if (i < ncells && !read_cell(leaf, off, &old)) {
+            ok = false;
+            break;
         }
+        if (i < ncells) last_old = old.rowid;
         if (i < ncells && (j >= n || old.rowid < ch[j].rowid)) {
             vec_push(&cells, old);
             off += old.size, i++;
             continue;
         }
         if (i < ncells && old.rowid == ch[j].rowid) {
-            uint32_t total = get_u32(old.bytes + 8);
-            if (total > get_u16(old.bytes + 12)) ok = free_overflow(p, get_u32(old.bytes + CELL_HDR + get_u16(old.bytes + 12)));
+            PageNo chain = cell_chain(old.bytes);
+            if (chain) ok = free_chain(x, chain, old.rowid);
             off += old.size, i++;
         }
         if (!ch[j].del) {
             Cell c = {.rowid = ch[j].rowid};
-            uint8_t *bytes = make_cell(p, &ch[j], &c.size);
-            if (!bytes) ok = false;
+            uint8_t *bytes = make_cell(x->p, &ch[j], &c.size);
+            if (!bytes) {
+                ok = false;
+                break;
+            }
             c.bytes = bytes;
             vec_push(&owned, bytes);
             vec_push(&cells, c);
         }
         j++;
     }
-    if (ok) ok = pack_leaves(p, cells.items, cells.len, out);
+    if (ok) {
+        bool append = !ncells || (n && !ch[n - 1].del && ch[0].rowid > last_old);
+        ok = pack_leaves(x->p, cells.items, cells.len, append, out);
+    }
     for (size_t i = 0; i < owned.len; i++) free(owned.items[i]);
     vec_free(&owned);
     vec_free(&cells);
     return ok;
 }
 
-static bool apply_node(Pager *p, PageNo pg, const BtChange *ch, size_t n, EntryVec *out, int depth) {
-    if (depth > MAX_DEPTH) return false;
+static size_t leaf_used(const uint8_t *leaf) {
+    size_t off = HDR;
+    Cell c;
+    for (uint32_t i = 0; i < pg_count(leaf); i++) {
+        if (!read_cell(leaf, off, &c)) return PAGE_SIZE;
+        off += c.size;
+    }
+    return off - HDR;
+}
+
+/* Joins entry i (a leaf written now) with entry i + 1, if both fit one
+ * page; *done tells. */
+static bool join_leaves(const Ctx *x, EntryVec *kids, size_t i, bool *done) {
+    Entry *a = &kids->items[i], *b = &kids->items[i + 1];
+    const uint8_t *pa = pager_new_page(x->p, a->child), *pb = pager_new_page(x->p, b->child);
+    *done = false;
+    if (!pa || !pb || pg_type(pa) != PG_LEAF || pg_type(pb) != PG_LEAF) return false;
+    size_t ua = leaf_used(pa), ub = leaf_used(pb);
+    if (ua + ub > PAGE_SIZE - HDR) return true;
     uint8_t buf[PAGE_SIZE];
-    if (!pager_read(p, pg, buf)) return false;
-    pager_free(p, pg);
-    if (buf[0] == LEAF) return apply_leaf(p, buf, ch, n, out);
-    if (buf[0] != INTERIOR) return false;
-    size_t cnt = get_u16(buf + 2), j = 0;
+    pg_init(buf, PG_LEAF, pg_count(pa) + pg_count(pb), 0, pager_next_gen(x->p));
+    memcpy(buf + HDR, pa + HDR, ua);
+    memcpy(buf + HDR + ua, pb + HDR, ub);
+    for (int k = 0; k < 2; k++) {
+        const Entry *e = k ? b : a;
+        const uint8_t *pg = k ? pb : pa;
+        int64_t key = get_i64(pg + HDR);
+        uint64_t gen = pg_gen(pg);
+        if (!is_shared(x, e->child, false, key, gen)) pager_free(x->p, e->child, gen);
+    }
+    PageNo n = pager_alloc(x->p);
+    if (!pager_write(x->p, n, buf)) return false;
+    *a = (Entry){n, a->rows + b->rows, b->max, pager_next_gen(x->p), (uint32_t)(ua + ub)};
+    memmove(b, b + 1, sizeof(Entry) * (kids->len - i - 2));
+    kids->len--;
+    *done = true;
+    return true;
+}
+
+static bool join_small(const Ctx *x, EntryVec *kids) {
+    for (size_t i = 0; i < kids->len; i++) {
+        if (!kids->items[i].used || kids->items[i].used >= LOW_FILL || kids->len < 2) continue;
+        bool done = false;
+        if (i + 1 < kids->len && !join_leaves(x, kids, i, &done)) return false;
+        if (!done && i > 0 && !join_leaves(x, kids, i - 1, &done)) return false;
+    }
+    return true;
+}
+
+static bool apply_node(const Ctx *x, PageNo pg, const BtChange *ch, size_t n, EntryVec *out, int depth) {
+    if (depth > MAX_DEPTH) return false;
+    const uint8_t *page = pager_new_page(x->p, pg);
+    if (!page || (pg_type(page) != PG_LEAF && pg_type(page) != PG_INTERIOR) || pg_count(page) == 0) return false;
+    /* (a copy: a page written in this commit lives in a buffer that may be
+     * written out and used again) */
+    uint8_t buf[PAGE_SIZE];
+    memcpy(buf, page, PAGE_SIZE);
+    bool leaf = pg_type(buf) == PG_LEAF;
+    int64_t key = get_i64(buf + HDR + (leaf ? 0 : 8)); /* a rowid the subtree covers */
+    if (!is_shared(x, pg, false, key, pg_gen(buf))) pager_free(x->p, pg, pg_gen(buf));
+    if (leaf) return apply_leaf(x, buf, ch, n, out);
+    size_t cnt = node_count(buf), j = 0;
     EntryVec kids = {0};
-    bool ok = true;
+    bool ok = cnt > 0;
     for (size_t i = 0; ok && i < cnt; i++) {
-        Entry e = {get_u32(buf + HDR + i * ENTRY), get_i64(buf + HDR + i * ENTRY + 4)};
+        Entry e = read_entry(buf, i);
         size_t k = j;
         if (i + 1 == cnt) k = n;
         else while (k < n && ch[k].rowid <= e.max) k++;
         if (k == j) vec_push(&kids, e); /* untouched child keeps its page */
-        else ok = apply_node(p, e.child, ch + j, k - j, &kids, depth + 1);
+        else ok = apply_node(x, e.child, ch + j, k - j, &kids, depth + 1);
         j = k;
     }
-    if (ok && kids.len) ok = pack_interior(p, kids.items, kids.len, out);
+    if (ok) ok = join_small(x, &kids);
+    if (ok && kids.len) ok = pack_interior(x->p, kids.items, kids.len, out);
     vec_free(&kids);
     return ok;
 }
 
-bool bt_apply(Pager *p, PageNo root, const BtChange *ch, size_t n, PageNo *new_root) {
-    if (n == 0) {
-        *new_root = root;
-        return true;
-    }
+bool bt_apply(Pager *p, const BtTree *t, const BtChange *ch, size_t n, const BtShare *sh, BtTree *out) {
+    *out = *t;
+    if (n == 0) return true;
+    Ctx x = {p, sh};
     EntryVec level = {0};
-    bool ok = root ? apply_node(p, root, ch, n, &level, 0) : apply_leaf(p, NULL, ch, n, &level);
+    bool ok = t->root ? apply_node(&x, t->root, ch, n, &level, 0) : apply_leaf(&x, NULL, ch, n, &level);
     while (ok && level.len > 1) {
         EntryVec up = {0};
         ok = pack_interior(p, level.items, level.len, &up);
         vec_free(&level);
         level = up;
     }
-    *new_root = ok && level.len ? level.items[0].child : 0;
+    *out = (BtTree){0, pager_next_gen(p), 0};
+    if (ok && level.len) {
+        Entry e = level.items[0];
+        /* an interior root with one child is not needed */
+        for (;;) {
+            const uint8_t *b = pager_new_page(p, e.child);
+            if (!b || pg_type(b) != PG_INTERIOR || pg_count(b) != 1) break;
+            Entry c = read_entry(b, 0);
+            pager_free(p, e.child, pg_gen(b));
+            e = c;
+        }
+        *out = (BtTree){e.child, e.gen, e.rows};
+    }
     vec_free(&level);
     return ok;
 }
 
-/* Calls fn with the cell's whole value (overflow pages joined). */
-static bool visit_cell(Pager *p, const uint8_t *c, bool mark, BtVisit fn, void *ud) {
-    uint32_t total = get_u32(c + 8);
-    uint16_t local = get_u16(c + 12);
+/* Calls fn with the cell's whole value. */
+static bool visit_cell(Pager *p, const uint8_t *c, BtVisit fn, void *ud) {
+    uint32_t total = pg_u32(c + 8), local = pg_u16(c + 12);
     if (total == local) return fn(ud, get_i64(c), c + CELL_HDR, total);
-    uint8_t *data = xmalloc(total + 1), ovf[PAGE_SIZE];
-    PageNo next = get_u32(c + CELL_HDR + local);
+    uint8_t *data = xmalloc((size_t)total + 1);
     memcpy(data, c + CELL_HDR, local);
-    size_t have = local;
-    bool ok = true;
-    while (ok && have < total) {
-        if (!next || !pager_read(p, next, ovf)) {
-            ok = false;
-        } else {
-            if (mark) pager_mark_used(p, next);
-            size_t take = total - have < OVF_DATA ? total - have : OVF_DATA;
-            memcpy(data + have, ovf + 4, take);
-            have += take;
-            next = get_u32(ovf);
-        }
-    }
-    if (ok) ok = fn(ud, get_i64(c), data, total);
+    bool ok = pager_read_chain(p, cell_chain(c), data + local, total - local) && fn(ud, get_i64(c), data, total);
     free(data);
     return ok;
+}
+
+/* The child of an interior node that covers rowid (count = none). */
+static size_t child_for(const uint8_t *node, size_t count, int64_t rowid) {
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (get_i64(node + HDR + mid * ENTRY + 8) < rowid) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+/* The leaf cell of rowid; false when the leaf has none (*bad: damaged). */
+static bool find_cell(const uint8_t *leaf, int64_t rowid, Cell *c, bool *bad) {
+    size_t off = HDR;
+    *bad = false;
+    for (uint32_t i = 0; i < pg_count(leaf); i++) {
+        if (!read_cell(leaf, off, c)) {
+            *bad = true;
+            return false;
+        }
+        if (c->rowid >= rowid) return c->rowid == rowid;
+        off += c->size;
+    }
+    return false;
 }
 
 bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) {
     PageNo pg = root;
     for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
-        uint8_t buf[PAGE_SIZE];
-        if (!pager_read(p, pg, buf)) return false;
-        size_t cnt = get_u16(buf + 2);
-        if (buf[0] == INTERIOR) {
-            PageNo next = 0;
-            for (size_t i = 0; i < cnt && !next; i++) {
-                if (HDR + (i + 1) * ENTRY > PAGE_SIZE) return false;
-                if (get_i64(buf + HDR + i * ENTRY + 4) >= rowid) next = get_u32(buf + HDR + i * ENTRY);
-            }
-            if (!next) return true; /* above every rowid */
-            pg = next;
+        const uint8_t *b = pager_page(p, pg);
+        if (!b) return false;
+        if (pg_type(b) == PG_INTERIOR) {
+            size_t cnt = node_count(b), i = child_for(b, cnt, rowid);
+            if (!cnt) return false;
+            if (i == cnt) return true; /* above every rowid */
+            pg = read_entry(b, i).child;
             continue;
         }
-        if (buf[0] != LEAF) return false;
-        size_t off = HDR;
-        for (size_t i = 0; i < cnt; i++) {
-            if (off + CELL_HDR > PAGE_SIZE) return false;
-            const uint8_t *c = buf + off;
-            size_t size = cell_size(c);
-            if (off + size > PAGE_SIZE || get_u16(c + 12) > get_u32(c + 8)) return false;
-            if (get_i64(c) == rowid) return visit_cell(p, c, false, fn, ud);
-            off += size;
-        }
-        return true;
+        if (pg_type(b) != PG_LEAF) return false;
+        Cell c;
+        bool bad;
+        if (find_cell(b, rowid, &c, &bad)) return visit_cell(p, c.bytes, fn, ud);
+        return !bad;
     }
     return pg == 0;
 }
 
-static bool scan_node(Pager *p, PageNo pg, bool mark, BtVisit fn, void *ud, int depth) {
-    if (depth > MAX_DEPTH) return false;
-    uint8_t buf[PAGE_SIZE];
-    if (!pager_read(p, pg, buf)) return false;
-    if (mark) pager_mark_used(p, pg);
-    size_t cnt = get_u16(buf + 2);
-    if (buf[0] == INTERIOR) {
+static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, int depth) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
+    if (!b) return false;
+    if (pg_type(b) == PG_INTERIOR) {
+        size_t cnt = node_count(b);
         for (size_t i = 0; i < cnt; i++) {
-            if (HDR + (i + 1) * ENTRY > PAGE_SIZE) return false;
-            if (!scan_node(p, get_u32(buf + HDR + i * ENTRY), mark, fn, ud, depth + 1)) return false;
+            Entry e = read_entry(b, i);
+            bool same = e.gen <= since || (cb->same && cb->same(cb->same_ud, e.child, e.max));
+            if (!(same ? cb->keep(cb->ud, e.rows, e.max) : delta_node(p, e.child, since, cb, depth + 1))) return false;
         }
-        return true;
+        return cnt > 0;
     }
-    if (buf[0] != LEAF) return false;
+    if (pg_type(b) != PG_LEAF) return false;
     size_t off = HDR;
-    for (size_t i = 0; i < cnt; i++) {
-        if (off + CELL_HDR > PAGE_SIZE) return false;
-        const uint8_t *c = buf + off;
-        uint32_t total = get_u32(c + 8);
-        uint16_t local = get_u16(c + 12);
-        size_t size = cell_size(c);
-        if (off + size > PAGE_SIZE || local > total) return false;
-        if (!visit_cell(p, c, mark, fn, ud)) return false;
-        off += size;
+    for (uint32_t i = 0; i < pg_count(b); i++) {
+        Cell c;
+        if (!read_cell(b, off, &c) || !visit_cell(p, c.bytes, cb->row, cb->ud)) return false;
+        off += c.size;
     }
     return true;
 }
 
-bool bt_scan(Pager *p, PageNo root, bool mark, BtVisit fn, void *ud) {
-    return root == 0 || scan_node(p, root, mark, fn, ud, 0);
+bool bt_delta(Pager *p, const BtTree *t, uint64_t since, const BtDelta *cb) {
+    if (!t->root) return true;
+    return delta_node(p, t->root, since, cb, 0);
 }
 
-static bool free_node(Pager *p, PageNo pg, int depth) {
-    if (depth > MAX_DEPTH) return false;
+static bool keep_none(void *ud, uint64_t rows, int64_t max) {
+    (void)ud, (void)rows, (void)max;
+    return false; /* (no generation is ≤ 0) */
+}
+
+bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud) {
+    BtDelta cb = {.row = fn, .keep = keep_none, .ud = ud};
+    return root == 0 || delta_node(p, root, 0, &cb, 0);
+}
+
+static bool free_node(const Ctx *x, PageNo pg, int depth) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_new_page(x->p, pg) : NULL;
+    if (!b || (pg_type(b) != PG_LEAF && pg_type(b) != PG_INTERIOR) || pg_count(b) == 0) return false;
     uint8_t buf[PAGE_SIZE];
-    if (!pager_read(p, pg, buf)) return false;
-    pager_free(p, pg);
-    size_t cnt = get_u16(buf + 2);
-    if (buf[0] == INTERIOR) {
-        for (size_t i = 0; i < cnt && HDR + (i + 1) * ENTRY <= PAGE_SIZE; i++) {
-            if (!free_node(p, get_u32(buf + HDR + i * ENTRY), depth + 1)) return false;
+    memcpy(buf, b, PAGE_SIZE);
+    bool leaf = pg_type(buf) == PG_LEAF;
+    if (is_shared(x, pg, false, get_i64(buf + HDR + (leaf ? 0 : 8)), pg_gen(buf))) return true; /* and all below it */
+    pager_free(x->p, pg, pg_gen(buf));
+    if (!leaf) {
+        for (size_t i = 0; i < node_count(buf); i++) {
+            if (!free_node(x, read_entry(buf, i).child, depth + 1)) return false;
         }
         return true;
     }
     size_t off = HDR;
-    for (size_t i = 0; i < cnt && off + CELL_HDR <= PAGE_SIZE; i++) {
-        const uint8_t *c = buf + off;
-        uint16_t local = get_u16(c + 12);
-        if (get_u32(c + 8) > local && !free_overflow(p, get_u32(c + CELL_HDR + local))) return false;
-        off += cell_size(c);
+    for (uint32_t i = 0; i < pg_count(buf); i++) {
+        Cell c;
+        if (!read_cell(buf, off, &c)) return false;
+        PageNo chain = cell_chain(c.bytes);
+        if (chain && !free_chain(x, chain, c.rowid)) return false;
+        off += c.size;
     }
     return true;
 }
 
-bool bt_free(Pager *p, PageNo root) { return root == 0 || free_node(p, root, 0); }
+bool bt_free(Pager *p, PageNo root, const BtShare *sh) {
+    Ctx x = {p, sh};
+    return root == 0 || free_node(&x, root, 0);
+}
+
+bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key) {
+    PageNo pg = root;
+    for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
+        if (pg == page && !chain) return true;
+        const uint8_t *b = pager_page(p, pg);
+        if (!b) return true; /* (damaged: free nothing) */
+        if (pg_type(b) == PG_INTERIOR) {
+            size_t cnt = node_count(b), i = child_for(b, cnt, key);
+            if (i == cnt) return false;
+            pg = read_entry(b, i).child;
+            continue;
+        }
+        Cell c;
+        bool bad;
+        return chain && find_cell(b, key, &c, &bad) && cell_chain(c.bytes) == page;
+    }
+    return false;
+}
+
+/* ---- integrity check ---- */
+
+typedef struct Check {
+    Pager *p;
+    uint64_t max_gen;
+    bool (*page)(void *ud, PageNo n);
+    void *ud;
+    const char *bad;
+} Check;
+
+static bool wrong(Check *k, const char *what) {
+    k->bad = what;
+    return false;
+}
+
+static bool check_chain(Check *k, PageNo n, uint32_t len, uint64_t gen) {
+    while (len) {
+        const uint8_t *c = pager_page(k->p, n);
+        if (!c || pg_type(c) != PG_CHAIN || pg_gen(c) > gen) return wrong(k, "a row's overflow page is damaged");
+        k->page(k->ud, n);
+        len -= len < CHAIN_DATA ? len : CHAIN_DATA;
+        n = pg_aux(c);
+    }
+    return n == 0 || wrong(k, "a row's overflow chain is too long");
+}
+
+/* The subtree at n holds rowids in (lo, hi]; *rows counts them, *last is
+ * the largest. */
+static bool check_node(Check *k, PageNo n, uint64_t gen, int64_t lo, bool has_lo, uint64_t *rows, int64_t *last, int depth) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_page(k->p, n) : NULL;
+    if (!b) return wrong(k, "a page number is out of range");
+    if (pg_gen(b) != gen || gen > k->max_gen) return wrong(k, "a page is not the one its parent names");
+    bool seen = !k->page(k->ud, n);
+    if (pg_type(b) == PG_INTERIOR) {
+        size_t cnt = node_count(b);
+        if (!cnt) return wrong(k, "an interior page is empty");
+        for (size_t i = 0; i < cnt; i++) {
+            Entry e = read_entry(b, i);
+            if (has_lo && e.max <= lo) return wrong(k, "interior entries are out of order");
+            if (!seen) {
+                uint64_t r = 0;
+                int64_t m = 0;
+                if (e.gen > gen) return wrong(k, "a page is newer than its parent");
+                if (!check_node(k, e.child, e.gen, lo, has_lo, &r, &m, depth + 1)) return false;
+                if (r != e.rows) return wrong(k, "a row count is wrong");
+                if (m != e.max) return wrong(k, "a largest rowid is wrong");
+            }
+            *rows += e.rows;
+            lo = e.max, has_lo = true;
+        }
+        *last = lo;
+        return true;
+    }
+    if (pg_type(b) != PG_LEAF) return wrong(k, "a page has the wrong type");
+    if (!pg_count(b)) return wrong(k, "a leaf page is empty");
+    size_t off = HDR;
+    for (uint32_t i = 0; i < pg_count(b); i++) {
+        Cell c;
+        if (!read_cell(b, off, &c)) return wrong(k, "a row does not fit its page");
+        if (has_lo && c.rowid <= lo) return wrong(k, "rows are out of order");
+        lo = c.rowid, has_lo = true;
+        uint32_t total = pg_u32(c.bytes + 8), local = pg_u16(c.bytes + 12);
+        if (!seen && total > local && !check_chain(k, cell_chain(c.bytes), total - local, gen)) return false;
+        off += c.size;
+    }
+    *rows += pg_count(b);
+    *last = lo;
+    return true;
+}
+
+const char *bt_check(Pager *p, const BtTree *t, uint64_t max_gen, bool (*page)(void *ud, PageNo n), void *ud) {
+    Check k = {p, max_gen, page, ud, NULL};
+    uint64_t rows = 0;
+    int64_t last = 0;
+    if (t->root && check_node(&k, t->root, t->gen, 0, false, &rows, &last, 0) && rows != t->rows) {
+        k.bad = "the table's row count is wrong";
+    }
+    return k.bad;
+}
