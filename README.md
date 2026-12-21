@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-21 21:15 UTC)
+## State (2026-12-21 22:05 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -50,6 +50,12 @@ file: a new process answers from the pages it needs, without reading the
 table. The text model runs in 8 bits on AMX tiles where the processor has
 them.
 
+Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
+faster than an exact one (3 times at 0.99). On the benchmark's clustered
+million vectors the exact search reads the same few lists as the
+approximate one (about 0.4 ms against 0.24 ms per query), so the ratio is
+about 2; this is the next exploration.
+
 Latest full-size benchmarks (`python3 tests/bench.py`, two runs around
 21:00 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
 database file; also in `perf/results.csv`). The machine is noisy (±25%
@@ -75,7 +81,8 @@ between runs and hours); compare only runs made together.
 
 A new process with one question on a large file: a row by key or an
 indexed value about 2–5 ms in 1,000,000 rows, a vector search 4 ms, a
-keyword search 5–10 ms in 200,000 documents.
+keyword search 5–10 ms and a hybrid search 5 ms in 200,000 documents; the
+first `embed()` of a process 8–14 ms.
 
 ## Build
 

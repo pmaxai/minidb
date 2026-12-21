@@ -1103,3 +1103,26 @@ Done entries moved 2026-12-21 17:20 UTC:
   (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8
   clients 2-3x of one, commits 8 clients 1.8-3.5x. tools/probe_server.py
   clean with the thread and address sanitizers.
+
+## Reflection 31 (moved 2026-12-21 22:15 UTC)
+2026-12-21 19:55 UTC, reflection 31 (vector search with estimates, caches
+kept up to date, clusters while loading, 8-bit text models, server).
+- Deep checks: full checking run 6388/6388, fuzzer 600 s (12486 runs, 0
+  problems), test_all_methods, arm64, probe_server with the thread
+  sanitizer, probe_server_full: all clean.
+- Gains: measuring recall itself (probe_recall.py) instead of trusting
+  the public tests; simulating a method in numpy before writing it in C
+  (int8 with cut-off outliers, found in an hour what had been dropped
+  for accuracy two days before); a sampling profiler (tools/samples.py)
+  and a small benchmark of one kernel, which showed that the write-back of
+  the tiles' sums took longer than the products.
+- Waste: medians of 3 on a machine that drifts by 20%: only alternating
+  runs (tools/ab.py) and best times decide. Guesses about store forwarding
+  and huge pages for batches, disproved by the kernel benchmark.
+- Design: fits. A process that opens a large file and asks one question is
+  now fast for rows, column indexes and vectors, not for keywords.
+- perf/results.csv: no benchmark slower than a week ago; loading vectors
+  12-30% slower on purpose (clusters).
+- Next: 1. keyword index in the file; 2. README and documentation; 3.
+  column indexes kept up to date row by row; 4. cheaper clusters while
+  loading (two-level assignment); 5. edge-case SQL against sqlite3.

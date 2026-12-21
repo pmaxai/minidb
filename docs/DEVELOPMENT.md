@@ -111,7 +111,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_vec_index.py [--area vector_index\|vector_scan] [--method ivf\|sq8] [--bin B] [--seed S] [--rows N] [--rounds R] [--dims D …]` | a random vector script (clustered/uniform data, cosine and l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE, NULL and zero vectors, rollback) run with the reference (`MINIDB_VECTOR_INDEX=flat`, or `MINIDB_VECTOR_SCAN=f32` with `--area vector_scan`: 20000-row tables, some without an index) and with the method: every line must be equal (exit 1 otherwise); prints how many queries the index or the int8 copy answered |
 | `tools/probe_vec_cold.py` | random tables with vector indexes changed by several processes and on branches: searches through the index in the file, through the one made from it, and exact scans must agree; integrity_check |
 | `tools/small_limits.sh` | builds with the limit for "large" tables (partial reads and changes, stored indexes) at 40 rows and runs the process, server, vector and change probes on them, with the sanitizers too |
-| `tools/probe_cold.py` | random selective queries, joins and scans in a fresh process (tables read only as far as needed, cold.c) against one that read every table first: answers and row order must be equal |
+| `tools/probe_cold.py` | random selective queries, joins (also LEFT JOINs whose rows only an OR in WHERE names, as in the hybrid search) and scans in a fresh process (tables read only as far as needed, cold.c) against one that read every table first: answers and row order must be equal |
 | `tools/probe_cold_write.py` | random INSERT, UPDATE and DELETE statements (unique keys, REPLACE / IGNORE, RETURNING, failing ones) each in a fresh process on a table that was not read (cold_write.c) and inside BEGIN/COMMIT, where the whole table is: answers and files must be equal, integrity_check |
 | `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
 | `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
@@ -140,6 +140,13 @@ for every batch).
 ```
 python3 tests/bench.py --quick [--only vec_exact,embed_docs_minilm] [--bin OTHER] [--csv perf/results.csv]
 ```
+
+SPEC's relative speed rules (stage 11: recall 0.95 10x faster than
+exact, 0.99 3x, a 0.1% filter at least as fast as none; stage 12:
+prepared lookups 2x faster than SQL text) are checked on the newest
+results in a CSV by `python3 tools/spec_ratios.py [perf/results.csv]`.
+The benchmark times one pass of each query set, so costs of first use
+(copies built lazily) count.
 
 Compare a change against the commit before it in the same run:
 `git worktree add -f /tmp/before <commit> && (cd /tmp/before && ./build.sh)`,

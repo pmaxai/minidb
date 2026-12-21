@@ -17,7 +17,7 @@ The keyword index of a table that is read into memory is made from the
 stored one (fts_file.c), not by tokenizing.
 
 ## Done (latest 10, newest first)
-- 2026-12-21 22:00 UTC: hybrid search in a fresh process (ORs over LEFT
+- 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
   JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
   embed() of a process 18 -> 14 ms (bench open_embed).
 - 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
@@ -70,7 +70,7 @@ stored one (fts_file.c), not by tokenizing.
 
 ## Next (at most 10)
 0. EXPLORATION 2026-12-22 (vector_index): SPEC stage 11 wants r95 10x and
-   r99 3x faster than an exact search. Bench-like 1M (in-process, 22:40
+   r99 3x faster than an exact search. Bench-like 1M (in-process, 21:40
    UTC): per query r95 236 us, exact (recall 1) 418 us, scan 900 us; f10
    r95 174 us vs exact 561; f1 144 vs 594. r95, r99 and exact read the
    SAME lists (6 of 2000, ~3370 rows: the data's clusters are split over
@@ -103,24 +103,26 @@ stored one (fts_file.c), not by tokenizing.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-21 19:55 UTC, reflection 31 (vector search with estimates, caches
-kept up to date, clusters while loading, 8-bit text models, server).
-- Deep checks: full checking run 6388/6388, fuzzer 600 s (12486 runs, 0
-  problems), test_all_methods, arm64, probe_server with the thread
-  sanitizer, probe_server_full: all clean.
-- Gains: measuring recall itself (probe_recall.py) instead of trusting
-  the public tests; simulating a method in numpy before writing it in C
-  (int8 with cut-off outliers, found in an hour what had been dropped
-  for accuracy two days before); a sampling profiler (tools/samples.py)
-  and a small benchmark of one kernel, which showed that the write-back of
-  the tiles' sums took longer than the products.
-- Waste: medians of 3 on a machine that drifts by 20%: only alternating
-  runs (tools/ab.py) and best times decide. Guesses about store forwarding
-  and huge pages for batches, disproved by the kernel benchmark.
-- Design: fits. A process that opens a large file and asks one question is
-  now fast for rows, column indexes and vectors, not for keywords.
-- perf/results.csv: no benchmark slower than a week ago; loading vectors
-  12-30% slower on purpose (clusters).
-- Next: 1. keyword index in the file; 2. README and documentation; 3.
-  column indexes kept up to date row by row; 4. cheaper clusters while
-  loading (two-level assignment); 5. edge-case SQL against sqlite3.
+2026-12-21 22:15 UTC, reflection 32 (keyword index in the file, one-word
+ranking, hybrid search in a fresh process, first embed()).
+- Deep checks: full checking run 6388/6388, fuzzer 600 s (10613 runs, 0
+  problems), unit tests, arm64 1820/1820, probe_cold/probe_fts_change on
+  small-limit builds, 300 damaged keyword-index files: all clean.
+- Gains: timelines with clock_gettime in a copy of the code (first embed:
+  faults and a 3-thread race for 2 cores, not compute); per-phase rdtsc
+  counters; counting rows per phase (an r95 query reads 3367 rows, the
+  same lists as the exact one). tools/spec_ratios.py, new: SPEC's
+  relative speed rules from perf/results.csv.
+- Waste: a test harness that wrote 50 statements of 8 KB answers without
+  reading (pipe deadlock, 10 min); measuring while the fuzzer ran; two
+  int8 variants of the r95 walk that the row counts would have ruled out.
+- Failing: spec_ratios.py says stage 11's ratios fail (r95 1.3x exact
+  where 10x is asked; f01 slower than none because the bench's single pass
+  pays first-use costs: column copies 35-55 ms, list copies 0.5-3 ms each)
+  and stage 12's prepared 2x (the bench's Python reader takes ~4 us per
+  line, the engine 1.2 vs 0.8 us).
+- Design: fits; first-use costs (copies built lazily) show in single-pass
+  benchmarks and first queries: build them with the index or the load.
+- Next: 1. exploration (07:30 UTC): r95 vs exact; 2. first-use costs of
+  filtered vector search; 3. prepared requests faster in the engine; 4.
+  keyword index from the stored one; 5. edge-case SQL against sqlite3.

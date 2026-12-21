@@ -114,7 +114,12 @@ that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
 for a LIMIT in rowid order, by an indexed column (the same terms, or
 `ORDER BY col LIMIT k`), a vector search or a `MATCH` through the index
 stored in the file (`colidx_file.c`, `vec_cold.c`, `fts_cold.c`), or in a join those the other side's
-few rows name. A query that needs all rows once gets them in blocks that
+few rows name (`cold_join.c`; also through an OR of terms that each need
+a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
+`LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how
+the stage 8 hybrid search reads 60 rows of its table). Phrases are found
+with the places of their words in the stored index, pair by pair, as the
+pair index in memory does. A query that needs all rows once gets them in blocks that
 are not kept, texts read in place in the mapping. When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more
 (joins on other columns, windows), the table is read into memory as above.

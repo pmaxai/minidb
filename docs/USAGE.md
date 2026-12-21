@@ -782,7 +782,8 @@ in rowid or index order, a `MATCH`, or a join by one of these from few rows: the
 first query of a new process on a table of 1,000,000 rows (1.4 GB) takes
 about 5 ms for a range of ids, an indexed lookup or an `INSERT`, `UPDATE`
 or `DELETE` of single rows, and 0.4 s for an aggregate over all rows; a
-keyword search with `ORDER BY rank LIMIT 10` in 200,000 documents 5–10 ms.
+keyword search with `ORDER BY rank LIMIT 10` in 200,000 documents 5–10 ms, and
+the hybrid search of keywords and vectors (stage 8) about 5 ms.
 When a session keeps asking, the table is read into memory, which makes
 the following statements faster.
 
