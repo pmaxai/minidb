@@ -3,7 +3,7 @@ Updated: 2026-12-21 17:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: none
+Experiment in progress: exp/embed-amx8, started 2026-12-21 18:40 UTC (int8 AMX products with outliers split off)
 Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
 
 ## Status
