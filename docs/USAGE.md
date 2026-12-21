@@ -482,24 +482,33 @@ removes it. Methods:
   metric, ascending) reads the lists nearest the query first and stops
   when no list can hold a closer row (a triangle-inequality bound per
   list and per member), so the answer is exactly the flat scan's. `WHERE`
-  is tested on each candidate; a filter keeping under ~20% of the rows
+  is tested on each candidate; a filter keeping under ~5% of the rows
   (estimated on 128 rows) uses the scan below instead, and so does a
   query far from every cluster (the bounds prune little). Inserts,
   updates and deletes are picked up on the next query.
+- `ivf_probe` (`MINIDB_VECTOR_INDEX=ivf_probe`, or `METRIC cosine USING
+  ivf_probe` in CREATE VECTOR INDEX): the same lists; below recall 1 a query reads only the nearest
+  nprobe lists, nprobe chosen from a recall curve the build measures on
+  128 of the table's rows (per target, and deeper when a filter keeps
+  few rows); `EXPLAIN QUERY PLAN` shows `approximate search: nprobe N`.
+  On clustered data it is about as fast as `ivf`'s exact walk.
 - `flat`: no index data; every query scans.
 
 `PRAGMA vector_recall = r;` (0.5 to 1, or `'exact'` = 1; at start
 `MINIDB_VECTOR_RECALL`, default 0.95) sets the recall target of the rest
 of the run; `PRAGMA vector_recall;` returns it (other pragmas are
-accepted and do nothing, as in SQLite). Today every target is answered
-exactly (the ivf search above is exact), so the target only shows in
+accepted and do nothing, as in SQLite). With the default method `ivf`
+every target is answered exactly, so the target only shows in
 `EXPLAIN QUERY PLAN`, which names the index, its method and the target
 on every vector search, also when the index is not used and why:
 
 ```
+CREATE TABLE items (id INTEGER PRIMARY KEY, grp INTEGER, emb VECTOR(3));
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000) INSERT INTO items SELECT x, x % 100, vector('[' || (x % 17) || ', ' || (x % 5) || ', 1]') FROM c;
+CREATE VECTOR INDEX items_emb ON items (emb) METRIC cosine;
 PRAGMA vector_recall = 0.99;
-EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp = 7 ORDER BY vec_distance_cosine(emb, vector('[…]')) LIMIT 10;
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact distances (distance method avx2_f32b); VECTOR INDEX items_emb (method ivf, recall target 0.99) not used: the filter keeps under 20% of the rows: filtering first is faster"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp = 7 ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact distances (distance method avx2_f32b); VECTOR INDEX items_emb (method ivf, recall target 0.99) not used: the filter keeps under 5% of the rows: filtering first is faster"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
 ```
 
 Without an index (or when the index is not used), `ORDER BY distance

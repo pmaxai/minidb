@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-20 23:45 UTC
+Updated: 2026-12-21 00:35 UTC
 
 ## Session
 Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
-Experiment in progress: exp/vector_index-walk4 (started 2026-12-21 00:10 UTC): cheaper ivf member walk (4-bit list copies before the int8 bound; group-level centroid pruning) - ivf_probe merged before (kept, no gain)
-Last run: finished
+Experiment in progress: none (exp/vector_index-probe and exp/vector_index-walk4 merged 2026-12-21; see EXPERIMENTS)
+Last run: finished (2026-12-21 00:35 UTC; the explore session goes on until 07:45 UTC)
 
 ## Status
 stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6161/6161 | checking build: no errors | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
@@ -22,17 +22,20 @@ minilm ~1 ms | embed_docs minilm 4.18 s, potion 0.025 s | keyword 0.025 s
 0.42 s | range 0.051 s | join3 0.039 s | group_by 0.086 s |
 single_inserts 0.94 s | open_query 0.001 s | open_embed 0.014 s |
 pk_lookup_prepared 0.17 s (= text: harness-bound; 2026-12-20 21:10 UTC).
-vec1m (full: 1M x 384, file, 50 queries, 2026-12-20 23:22 UTC): scan 0.81 s
-| build 1.4 s | r95 0.030 / f10 0.121 / f1 0.043 / f01 0.069 | r99 0.025 /
-0.064 / 0.025 / 0.033 | exact 0.023 / 0.064 / 0.027 / 0.036 (all recall
-1.0: ivf is exact at every target). SPEC: r95 10x and r99 3x faster than
-exact, f01 at least as fast as unfiltered -> f01 fails today; vs exact
-ivf (not the scan) r95 would need ~46 us/query.
+vec1m (full: 1M x 384, file, 50 queries, 2026-12-21 00:00 UTC): scan
+0.68-0.78 s | build 1.35 s | r95 0.024 / f10 0.030 / f1 0.056 / f01 0.041
+| r99 0.023 / 0.031 / 0.028 / 0.011 | exact 0.021 / 0.030 / 0.029 / 0.011
+(recall 1.0 everywhere; r95 f1/f01 include the first fill of a column
+copy). SPEC: r95 10x, r99 3x faster than exact (vs the scan: yes; vs exact
+ivf: no, both use the same walk); f01 now faster than unfiltered.
 
 ## Current task
-Explore session (vector search, stage 11) until 07:45 UTC: next
-approaches from EXPERIMENTS "vector_index: ivf_probe" (member bounds from
-4-bit list copies; exact-mode centroid pruning by coarse-group bounds).
+Explore session (vector search) until 07:45 UTC. Tried this session:
+approximate ivf (ivf_probe, kept), group bounds, 4-bit first bound,
+16-at-a-time bounds (dropped: the exact walk is memory-bound). Next
+candidates (EXPERIMENTS "vector_index: cheaper exact walk", "Next"):
+two cores per query (split the lists), residual codes against the list
+centroid (tighter bounds per byte), persisting ivf and codes in the file.
 
 ## Done (latest 10, newest first)
 - Explore session (2026-12-20 23:45 UTC-): stage 11 approximate search

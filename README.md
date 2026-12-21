@@ -68,7 +68,7 @@ noisy (±25% between runs and hours); compare only runs made together.
 | 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.035–0.039 s; 0.079–0.086 s (groups and aggregates from column copies) |
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.025 s (SQLite FTS5 in-process: 1.1 s) |
 | hybrid search (keyword + vector, rank fusion), 30 queries | 0.20 s (0.20–0.31 between runs), overlap 1.0 (its query texts were embedded just before: recent results are reused; the vector part is ~90%: real-text queries are far from the bench's synthetic clusters, so the int8 pass reads every row) |
-| 1M x 384 vectors (vec1m, file, 50 queries; 2026-12-20 23:22 UTC) | scan 0.81 s; index build 1.4 s; indexed top-10 0.023-0.030 s (exact at every recall target, recall 1.0); filters 10% / 1% / 0.1%: 0.064-0.121 / 0.025-0.043 / 0.033-0.069 s |
+| 1M x 384 vectors (vec1m, file, 50 queries; 2026-12-21 00:00 UTC) | scan 0.68-0.78 s; index build 1.35 s; indexed top-10 0.021-0.024 s (exact at every recall target with ivf, recall 1.0); filters 10% / 1% / 0.1%: 0.030 / 0.028-0.056 / 0.011-0.041 s (the larger numbers: first use of a column copy) |
 
 Vector search is exact everywhere. The `ivf` index (default) clusters
 the vectors and reads only the lists that can hold a closer row (a
