@@ -77,6 +77,28 @@ ivf stays the default. Next levers: member bounds from 4-bit list copies
 (half the bytes), fewer centroids scored in exact mode via coarse-group
 bounds (d(q, group) - group radius), persisting the ivf and codes.
 
+## vector_index: cheaper exact walk (exploration 2026-12-21 00:10 UTC, exp/vector_index-walk4)
+Idea: the exact ivf query (1M x 384 clustered, ~0.45 ms) spends ~80-130
+us scoring 2000 centroids, ~200 us on ~3300 members' int8 bounds (list
+copies) and ~65 us on ~180 survivors' exact distances (instrumented).
+Tried (tools/vec_recall.py, 1M file, 50 queries, alternated):
+(a) bound whole coarse groups (distance to the group center minus the
+largest centroid distance + list radius) before scoring their
+centroids: every query opened all 44 groups (in 384 dims the bounds
+never prune) -> dropped; (b) a 4-bit bound per member before the int8
+one (4-bit list copies): 0.461 -> 0.665 ms (the members of the probed
+lists are all near the query, 4-bit bounds rarely exclude them) ->
+dropped; (c) int8 bounds 16 members at a time (one transposed
+reduction): 0.462/0.472 vs 0.500/0.449 ms, no change (the walk is bound
+by reading ~1.3 MB of codes per query, not by arithmetic) -> dropped.
+Kept from the branch: coarse groups are now built with AMX tiles too
+(ivf_probe's approximate mode scores only the nearest groups' centroids;
+default build time unchanged, 1.34 s).
+Next: per-query parallelism (two cores split the lists: a memory-bound
+walk scales), fewer bytes per member that still bound tightly
+(residual codes against the list centroid: smaller error than codes of
+the raw vector), persisting the ivf and codes in the file.
+
 ## Ideas
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
