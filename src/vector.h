@@ -13,6 +13,10 @@
 /* Parses "[1, 2.5, -3]" into a VT_VECTOR. Returns false (with err set at
  * offset off) if the text is not a JSON array of numbers. */
 bool vector_from_json(Arena *a, const char *s, size_t n, Value *out, DbError *err, uint32_t off);
+/* A number at s, with n bytes from there on, in the usual short form (no
+ * exponent, at most 16 characters): its length, *out = what parse_double
+ * gives; 0: not of this form, or not where this is quicker. */
+size_t decimal_quick(const char *s, size_t n, double *out);
 /* Appends the shortest JSON form, e.g. [0.1,2,-3.5]. */
 void vector_to_json(StrBuf *sb, const float *v, uint32_t n);
 

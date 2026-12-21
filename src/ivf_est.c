@@ -41,7 +41,7 @@ static const float near_edge[NEARS - 1] = {1.4f, 2, 2.8f, 4, 5.6f}; /* |q − c|
 struct IvfEst {
     int ns;
     float *vec;      /* ns × dims */
-    uint16_t *vec16; /* the same in bf16, rows of dpad (NULL: no such kernel) */
+    IvfBytes *vec8; /* the same in 8 bits (NULL: no such kernel) */
     float *norm2;
     uint32_t *list;
     float tail[NEARS][IVF_TAIL]; /* share of rows at z ≥ Z0 + i / Z_STEPS */
@@ -51,7 +51,7 @@ struct IvfEst {
 void ivf_est_free(IvfEst *e) {
     if (!e) return;
     free(e->vec);
-    free(e->vec16);
+    ivf_bytes_free(e->vec8);
     free(e->norm2);
     free(e->list);
     free(e);
@@ -101,12 +101,9 @@ static inline float tail_at(const IvfEst *e, int near, float z) {
     return x <= 0 ? 1.0f : e->tail[near][x < IVF_TAIL - 1 ? (int)x : IVF_TAIL - 1];
 }
 
-/* v for the query with these products q·c. */
-static double spread(const Ivf *ix, const IvfEst *e, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                     Arena *a) {
-    float *d = arena_alloc_raw(a, sizeof(float) * (size_t)(e->ns + 4));
-    if (e->vec16 && qb) ivf_dots_bf16(qb, e->vec16, ix->dpad, e->ns, d);
-    else ivf_dots(qn, e->vec, ix->dims, e->ns, d);
+/* v from the products d of the query with the sample rows, qc those with
+ * the centroids. */
+static double spread(const Ivf *ix, const IvfEst *e, double qq, const float *qc, const float *d) {
     double sum = 0;
     for (int i = 0; i < e->ns; i++) {
         uint32_t l = e->list[i];
@@ -342,12 +339,8 @@ void ivf_est_make(Ivf *ix, int col) {
         ivf_est_free(e);
         return;
     }
-    if (ix->cent16) {
-        e->vec16 = xmalloc(sizeof(uint16_t) * (size_t)e->ns * ix->dpad);
-        double err, norm;
-        for (int i = 0; i < e->ns; i++)
-            ivf_bf16_row(e->vec + (size_t)i * dims, dims, ix->dpad, e->vec16 + (size_t)i * ix->dpad, &err, &norm);
-    }
+    e->vec8 = ivf_bytes_make(e->vec, e->ns, dims);
+    if (!ix->cent8) ix->cent8 = ivf_bytes_make(ix->cent, ix->nlist, dims);
     ivf_est_lists(ix);
     count_tail(ix, e, col);
     e->off = e->off2 = 1;
@@ -376,16 +369,25 @@ void ivf_est_lists(Ivf *ix) {
     }
 }
 
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                   size_t k, const IvfMode *mode, Arena *a) {
+void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double qq, size_t k, const IvfMode *mode, Arena *a) {
     const IvfEst *e = ix->est;
     const int nl = ix->nlist, w = padded(nl);
     *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
                        .miss = mode->miss, .rows = ix->lstat + S_ROWS * w};
-    float *mem = arena_alloc(a, sizeof(float) * 6 * (size_t)w);
+    float *mem = arena_alloc(a, sizeof(float) * 7 * (size_t)w), *d = arena_alloc_raw(a, sizeof(float) * (size_t)(e->ns + 4));
     s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
     s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
-    const float sv = (float)sqrt(spread(ix, e, qn, qb, qq, qc, a)), share = (float)mode->share, q2 = (float)qq,
+    float *qc = s->qc = mem + 6 * w;
+    if (ix->cent8 && e->vec8) {
+        float step;
+        const uint8_t *q8 = ivf_bytes_query(qn, ix->dims, a, &step);
+        ivf_bytes_dots(ix->cent8, q8, step, a, qc);
+        ivf_bytes_dots(e->vec8, q8, step, a, d);
+    } else {
+        ivf_center_dots(ix, qn, a, qc, NULL, NULL);
+        ivf_dots(qn, e->vec, ix->dims, e->ns, d);
+    }
+    const float sv = (float)sqrt(spread(ix, e, qq, qc, d)), share = (float)mode->share, q2 = (float)qq,
                 add = ix->l2 ? q2 : 0, *stat = ix->lstat;
     for (int c = 0; c + LANES <= nl; c += LANES) {
         const vf *t = (const vf *)(const void *)(stat + c);

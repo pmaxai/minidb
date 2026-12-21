@@ -268,6 +268,11 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     /* the query as the index sees it */
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (!ivf_query(ix->l2, q, dims, qn)) return false; /* every distance NULL */
+    if (est) {
+        IvfTop top;
+        ivf_top_init(&top, k, a);
+        return ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st) && top_out(&top, a, pos, n);
+    }
     IvfOrder *ord = arena_alloc_raw(a, sizeof(IvfOrder) * (size_t)(ix->nlist + 1));
     int nord = ix->nlist;
     int *plist;
@@ -288,12 +293,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     /* qc[c] within qerr[c] of q·c (0 for the f32 products: their rounding
      * is in the slack below) */
     double eq = 0, nqb = 0;
-    const uint16_t *qb = ivf_center_dots(ix, qn, a, qc, &eq, &nqb);
-    if (est) {
-        IvfTop top;
-        ivf_top_init(&top, k, a);
-        return ivf_est_walk(ix, col, q, qn, qb, qq, qc, keep, ud, mode, &top, st) && top_out(&top, a, pos, n);
-    }
+    ivf_center_dots(ix, qn, a, qc, &eq, &nqb);
     for (int c = 0; c < ix->nlist; c++) {
         /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
          * bf16: q·c = q̃·c̃ + (q − q̃)·c + q̃·(c − c̃), so |q·c − q̃·c̃| ≤

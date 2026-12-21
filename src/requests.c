@@ -10,6 +10,7 @@
 #include "strbuf.h"
 #include "util.h"
 #include "value.h"
+#include "vector.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -509,7 +510,8 @@ static bool plain_vector(Req *r, Cur *c, Value *v) {
         /* (the JSON reader takes the same characters, up to 63 of them) */
         size_t room = (size_t)(c->end - s) < 64 ? (size_t)(c->end - s) : 64;
         if (!room || !(*s == '-' || (*s >= '0' && *s <= '9'))) return false;
-        size_t m = parse_double(s, room, &d);
+        size_t m = decimal_quick(s, room, &d);
+        if (!m) m = parse_double(s, room, &d);
         if (!m || m >= 40 || n == cap) return false;
         c->p += m;
         ws(c);

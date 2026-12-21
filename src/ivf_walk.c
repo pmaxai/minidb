@@ -59,12 +59,12 @@ static float limit(const Walk *w) {
     return (float)(w->ix->l2 ? t->h[0] * t->h[0] / 2 : t->h[0]);
 }
 
-bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                  IvfKeep keep, void *ud, const IvfMode *mode, IvfTop *top, IvfStats *st) {
+bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
+                  const IvfMode *mode, IvfTop *top, IvfStats *st) {
     enum { PART = 2048, AHEAD = 8 };
     Arena *a = top->a;
     IvfEstQuery e;
-    ivf_est_begin(&e, ix, qn, qb, qq, qc, top->k, mode, a);
+    ivf_est_begin(&e, ix, qn, qq, top->k, mode, a);
     BitQuery bq;
     if (ix->stride) bits_query(&bq, qn, ix->dims, a);
     double errs2;
@@ -96,8 +96,8 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const
             if (!flush(&w)) return false;
             continue;
         }
-        /* (qc may be from rounded centroids: good enough to order lists, not
-         * for rows closer together than that) */
+        /* (e.qc may be from rounded centroids: good enough to order lists,
+         * not for rows closer together than that) */
         const double p = ivf_dotf(qn, ix->cent + (size_t)c * ix->dims, ix->dims), cc = ix->cnorm[c];
         const double d2 = qq + cc - 2 * p > 0 ? qq + cc - 2 * p : 0;
         const float more = (float)ivf_d2_error(qq, cc); /* the rounding of the estimates themselves */

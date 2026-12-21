@@ -714,6 +714,7 @@ void ivf_free(Ivf *ix) {
     free(ix->curve);
     ivf_est_free(ix->est);
     free(ix->lstat);
+    ivf_bytes_free(ix->cent8);
     free_coarse(ix);
     for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
     mem_free(ix->ent);

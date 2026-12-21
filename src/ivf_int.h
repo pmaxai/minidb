@@ -94,6 +94,7 @@ struct Ivf {
      * be had (est_rows says for how many entries it was tried) */
     struct IvfEst *est;
     float *lstat;    /* per list numbers the estimate needs (ivf_est_lists) */
+    struct IvfBytes *cent8; /* the centroids in 8 bits (made with est; NULL: no such kernel) */
     size_t est_rows;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
@@ -139,10 +140,20 @@ void ivf_est_free(IvfEst *e);
 /* The part of it that depends on the lists alone, after they changed. */
 void ivf_est_lists(Ivf *ix);
 
+/* n vectors in 8 bits (ivf_bytes.c); NULL on processors without the kernel. */
+typedef struct IvfBytes IvfBytes;
+IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims);
+void ivf_bytes_free(IvfBytes *b);
+/* The query in 8 bits (in a), value = (byte − 128) · *step. */
+const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
+/* out[i] ≈ q · vector i. */
+void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out);
+
 /* One query's view of the lists (arrays by list, in the caller's arena). */
 typedef struct IvfEstQuery {
     const IvfEst *e;
     int nlist;
+    float *qc;    /* the query's products with the centroids, about */
     float *mid;   /* squared distance of the query to the mean of its rows */
     float *isd;   /* 1 / the standard deviation of its rows' around that */
     float *key;   /* how near its nearest rows are likely to be; +∞: read */
@@ -152,10 +163,8 @@ typedef struct IvfEstQuery {
     double k, limit, share, miss;
     const float *rows;
 } IvfEstQuery;
-/* qn, |qn|² = qq, its products with the centroids qc (and qn in bf16, or
- * NULL); all in a. */
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                   size_t k, const IvfMode *mode, Arena *a);
+/* qn, |qn|² = qq; its products with the centroids go to s->qc. */
+void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double qq, size_t k, const IvfMode *mode, Arena *a);
 /* The list to read next (it counts as read then), -1: there is none. */
 int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so
@@ -192,10 +201,10 @@ void ivf_top_add(IvfTop *t, double d, uint32_t pos);
 bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double *d);
 
 /* The search of method ivf_est below recall 1 (ivf_walk.c): qn = q as the
- * index sees it, qb the same in bf16 or NULL, qq = |qn|², qc its products
- * with the centroids. False: a scan is the better way, or keep failed. */
-bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const uint16_t *qb, double qq, const float *qc,
-                  IvfKeep keep, void *ud, const IvfMode *mode, IvfTop *top, IvfStats *st);
+ * index sees it, qq = |qn|². False: a scan is the better way, or keep
+ * failed. */
+bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
+                  const IvfMode *mode, IvfTop *top, IvfStats *st);
 
 /* The query as the index sees it (unit length for cosine); false: zero. */
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
