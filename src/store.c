@@ -463,12 +463,14 @@ void store_name_tables(Catalog *cat, uint64_t *next_uid) {
 }
 
 /* Writes the branch list, the current branch's changes if changed, and
- * without dropped. */
-static bool write_state(Db *db, bool changed, Branch *dropped) {
+ * without dropped. The data of indexes that were made waits for
+ * store_save_indexes (indexes: this is it). */
+static bool write_state(Db *db, bool changed, Branch *dropped, bool indexes) {
     bool *ch = xcalloc(db->branches.len + 1, sizeof(bool));
     ch[db->cur_branch] = changed;
     StoreCommit c = {.pager = db->pager, .view = &db->view, .branches = db->branches.items, .n = db->branches.len,
-                     .changed = changed ? ch : NULL, .dropped = dropped, .next_uid = db->next_uid};
+                     .changed = changed ? ch : NULL, .dropped = dropped, .next_uid = db->next_uid,
+                     .index_later = indexes ? NULL : &db->index_built};
     put_aside(db);
     bool ok = store_write(&c);
     take_up(db);
@@ -482,7 +484,7 @@ bool store_commit(Db *db, DbError *err) {
     if (db->hub) return hub_commit(db, err);
     uint64_t next_uid = db->next_uid;
     store_name_tables(&db->catalog, &db->next_uid);
-    if (write_state(db, true, NULL)) {
+    if (write_state(db, true, NULL, false)) {
         db->dirty = false;
         return true;
     }
@@ -541,7 +543,7 @@ bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
 void store_save_indexes(Db *db) {
     db->index_built = false;
     if (!db->pager || db->hub || db->in_txn || db->locked || db->dirty || !pager_lock_aside(db->pager)) return;
-    if (!pager_newer(db->pager, db->view.gen)) write_state(db, true, NULL); /* (if it fails, nothing is lost) */
+    if (!pager_newer(db->pager, db->view.gen)) write_state(db, true, NULL, true); /* (if it fails, nothing is lost) */
     pager_unlock(db->pager);
 }
 
@@ -592,7 +594,7 @@ bool store_branch_create(Db *db, Branch *b, size_t from, DbError *err) {
     /* every page of the source is shared from here on */
     b->fork_gen = src->fork_gen = db->view.gen;
     vec_push(&db->branches, b);
-    if (write_state(db, false, NULL)) {
+    if (write_state(db, false, NULL, false)) {
         repin(db);
         return true;
     }
@@ -609,7 +611,7 @@ bool store_branch_drop(Db *db, size_t k, DbError *err) {
     db->branches.len--;
     if (db->cur_branch > k) db->cur_branch--;
     if (!db->pager) return true;
-    if (write_state(db, false, b)) {
+    if (write_state(db, false, b, false)) {
         repin(db);
         return true;
     }

@@ -139,7 +139,7 @@ static void serve(Conn *c, Db *db) {
                 start = 0;
             }
             if (out.len && !send_all(c->fd, &out)) break;
-            db_idle(db);
+            db_idle(db, c->fd);
             if (in.len > REQUEST_MAX) {
                 requests_refuse(&o, "too_complex", "the request is too long", "a request is one line of at most 1 GB");
                 part(c->fd, &out);

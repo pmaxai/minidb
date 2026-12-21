@@ -68,7 +68,7 @@ typedef struct Session {
 static void idle(void *ud) {
     Session *s = ud;
     out_sync(s->out);
-    db_idle(s->db);
+    db_idle(s->db, STDIN_FILENO);
 }
 
 int main(int argc, char **argv) {
@@ -144,6 +144,7 @@ int main(int argc, char **argv) {
         db_execute(db, text, len, line, col, &out);
     }
     out_sync(&out);
+    db_done(db);
     reader_free(&rd);
     out_free(&out);
 #if FREE_AT_EXIT

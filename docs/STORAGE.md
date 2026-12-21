@@ -133,11 +133,12 @@ the new root, still not read. `DELETE` without WHERE needs no rows at all.
 ### Indexes in the file
 
 An index on a large table (a vector index `ivf`, or a column index or
-unique key as prefixes of its first column with rowids) is stored by the
-commit that has its data in memory and up to date (`CREATE INDEX`, `CREATE
-VECTOR INDEX`, or a later commit
-once more than an eighth of the rows changed); a statement that had to
-build it stores it afterwards if nobody else writes. The stored data is
+unique key as prefixes of its first column with rowids) is stored once its
+data is in memory and up to date, and again when more than an eighth of the
+rows changed. That can take a while, so the statement or commit that made
+it only notes that it is to be done (`Db.index_built`); it happens when no
+input comes for 0.1 s, or at the end of the run (`db_idle`, `db_done`), if
+nobody else writes. In the server the commit does it. The stored data is
 never changed. What changed in the table since then is not recorded
 anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed

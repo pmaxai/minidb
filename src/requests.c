@@ -652,7 +652,7 @@ void requests_run(Db *db, int fd, Output *out) {
             }
             sb_reserve(&buf, 1 << 16);
             out_sync(out);
-            db_idle(db);
+            db_idle(db, fd);
             ssize_t got = read(fd, buf.buf + buf.len, 1 << 16);
             if (got < 0 && errno == EINTR) continue;
             if (got <= 0) eof = true;
@@ -669,6 +669,7 @@ void requests_run(Db *db, int fd, Output *out) {
         requests_line(r, line, n);
     }
     out_sync(out);
+    db_done(db);
     sb_free(&buf);
     requests_close(r);
 }

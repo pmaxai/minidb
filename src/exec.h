@@ -16,10 +16,14 @@ typedef struct Db Db;
 
 Db *db_open(const char *path, char *errbuf, size_t errlen);
 void db_close(Db *db);
-/* Before waiting for input: outside a transaction, lets go of the file
- * generation read last, which is kept between statements that arrive
- * together (its pages cannot be reused by others until then). */
-void db_idle(Db *db);
+/* Before waiting for input on fd: outside a transaction, lets go of the
+ * file generation read last, which is kept between statements that arrive
+ * together (its pages cannot be reused by others until then). When nothing
+ * comes for a moment, stores the indexes that were made (a large one takes
+ * a while: not between two statements). */
+void db_idle(Db *db, int fd);
+/* After the last statement: stores what still waits for that. */
+void db_done(Db *db);
 /* An in-memory Db whose statements all fail with internal_error, message why
  * (db_open's message, which names the file): the input is still read,
  * one line per statement, exit code 0. */

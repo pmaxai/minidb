@@ -14,6 +14,7 @@
 #include "reader.h"
 #include "store.h"
 
+#include <poll.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -179,7 +180,16 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     return true;
 }
 
-void db_idle(Db *db) { store_idle(db); }
+void db_done(Db *db) {
+    if (db->index_built && !db->in_txn) store_save_indexes(db);
+}
+
+void db_idle(Db *db, int fd) {
+    enum { MOMENT = 100 }; /* ms */
+    store_idle(db);
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    if (db->index_built && !db->in_txn && (db->hub || poll(&p, 1, MOMENT) == 0)) store_save_indexes(db); /* (nothing to do with a hub) */
+}
 
 void db_close(Db *db) {
     if (!db) return;
@@ -442,11 +452,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     out_flush(out);
-    if (colidx_made()) db->index_built = true;
-    if (db->index_built && !db->in_txn) {
-        out_sync(out);
-        store_save_indexes(db);
-    }
+    if (colidx_made()) db->index_built = true; /* (stored when there is time: db_idle) */
     db->ctes.len = 0;
     embed_prefetch_clear();
     cold_end(db);

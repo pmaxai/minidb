@@ -283,7 +283,11 @@ static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(cons
     }
     uint64_t rows = nc->e[i].rows, most = rows / 8 + 1000;
     if (e.uid) e.changed += j->rows_new[i];
-    if (!e.uid || e.changed > most) {
+    const bool wanted = !e.uid || e.changed > most, of_use = e.uid && e.changed <= rows / 2 + most;
+    if (wanted && rows >= STORED_INDEX_ROWS && j->c->index_later) {
+        *j->c->index_later = true;
+        if (e.uid && !of_use) e.uid = 0, j->changed = true;
+    } else if (wanted) {
         StrBuf sb;
         sb_init(&sb);
         BtTree tree;
@@ -293,7 +297,7 @@ static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(cons
             uint64_t uid = (uint64_t)1 << 63 | gen << 16 | j->c->nblobs++; /* (a generation is committed once) */
             e = (DirEntry){uid, tree.root, tree.gen, tree.rows, (int64_t)sb.len, 0, t->uid, seq, gen, 0};
             j->changed = true;
-        } else if (e.uid && e.changed > rows / 2 + most) { /* of no use any more */
+        } else if (e.uid && !of_use) {
             e.uid = 0;
             j->changed = true;
         }

@@ -776,9 +776,10 @@ or `DELETE` of single rows, and 0.4 s for an aggregate over all rows.
 When a session keeps asking, the table is read into memory, which makes
 the following statements faster.
 
-Column and vector indexes of such tables are stored in the file when they
-are created, and again when an eighth of the rows has changed; keyword
-indexes are made in memory on the first `MATCH`.
+Column and vector indexes of such tables are stored in the file after they
+were made (when no statement has come for 0.1 s, or at the end of the run),
+and again when an eighth of the rows has changed; keyword indexes are made
+in memory on the first `MATCH`.
 
 What the program keeps in memory (rows, indexes, copies of columns and
 vectors) is limited by `MINIDB_MEMORY` (megabytes; default half of the
