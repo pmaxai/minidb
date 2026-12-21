@@ -655,12 +655,59 @@ new branch shares every page of its source. A change on a branch writes
 new copies of the pages it touches, so it costs space in proportion to
 what changed (100 branches of a 50 MB file: the file did not grow; 2000
 single-row updates on a branch of a 0.5 MB file: +0.5 MB). The pages of a
-dropped branch are reused. A file's branches are read into memory before
-the first statement that may use a table (a `SELECT` without `FROM`, CTE
-or subquery, such as `SELECT embed('…')`, runs without reading them; so
-does a first `SELECT … FROM t WHERE id = 5` on one table by its rowid or
-`INTEGER PRIMARY KEY` on main, which reads just that row from the file);
-rows that branches share are read once.
+dropped branch are reused.
+
+## Several programs on one file
+
+Any number of `./minidb` processes may use one database file at the same
+time, on the same branch or on different ones (on one machine; network
+file systems are not supported).
+
+- **Reading never waits.** A statement outside a transaction sees the
+  newest committed state. Inside `BEGIN … COMMIT` every statement sees
+  the state of the transaction's first statement, plus its own changes.
+- **One writer at a time**, all branches together. A transaction holds
+  the write lock from its first statement that changes something to its
+  end. Another writer waits up to `MINIDB_BUSY_TIMEOUT` milliseconds
+  (default 5000, 0 = not at all) and then gets `database_busy`; it can
+  run the statement again, and a transaction stays open.
+- **No lost updates.** When another program commits after a transaction
+  has started reading, the transaction's first write fails with
+  `write_conflict` and changes nothing: `ROLLBACK` and run the transaction
+  again. A transaction that starts with a write never gets it, and neither
+  does a statement outside a transaction.
+- A killed program's uncommitted changes are gone and its lock is free at
+  once. When another program drops the branch a session is on, the
+  session's statements answer `no_such_branch` until `USE BRANCH`.
+
+Two programs, A and B (with `MINIDB_BUSY_TIMEOUT=200`):
+
+```
+A BEGIN;
+A UPDATE t SET v = 11 WHERE id = 1;
+  {"ok": true, "changes": 1}
+B SELECT v FROM t WHERE id = 1;
+  {"ok": true, "columns": ["v"], "rows": [[10]]}
+B UPDATE t SET v = 0 WHERE id = 2;
+  {"ok": false, "error": {"code": "database_busy", "message": "the database is busy: another process is writing", "line": 2, "column": 1, "hint": "another process or connection holds the write lock (waited 200 ms); run the statement again"}}
+B BEGIN;
+B SELECT sum(v) FROM t;
+  {"ok": true, "columns": ["sum(v)"], "rows": [[30]]}
+A COMMIT;
+B UPDATE t SET v = 0 WHERE id = 2;
+  {"ok": false, "error": {"code": "write_conflict", "message": "another process has changed the database since this transaction began", "line": 6, "column": 1, "hint": "ROLLBACK, then run the transaction again: it would overwrite changes it has not seen"}}
+B ROLLBACK;
+B SELECT sum(v) FROM t;
+  {"ok": true, "columns": ["sum(v)"], "rows": [[31]]}
+```
+
+`PRAGMA integrity_check;` checks the whole file (row trees, branches,
+free pages) and returns the row `ok`, or one row per problem.
+
+A table's rows are read into memory when a statement first uses the
+table; `SELECT … FROM t WHERE id = 5` (by rowid or `INTEGER PRIMARY KEY`)
+on a table not in memory reads just that row. After another program's
+commit only the parts of the file that changed are read again.
 
 ## Keyword search (FTS5)
 
@@ -782,6 +829,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_EMBED` | `bert_amx` (default: on processors with AMX-BF16 the matrix products, attention included, run on AMX tiles in bf16 with f32 sums, the weights converted once when the model loads; ~8x faster than `bert_f32`, vectors within cosine 0.99997 of the reference; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps` (~1.6x faster than `bert_f32`); elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (`MINIDB_THREADS`), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method; default `models/` next to the program, else `models/` in the current folder) |
+| `MINIDB_BUSY_TIMEOUT` | milliseconds a write waits for another program's write lock before `database_busy` (not a method; default 5000, 0 = don't wait) |
 | `MINIDB_THREADS` | the most threads the program uses at once: vector search, index builds and the text models (not a method; default: every core this process may use, no fixed limit) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 | `MINIDB_EMBED_BATCH_ROWS` | rows per forward pass when an `INSERT`/`UPDATE` embeds several texts (default 512: texts are stacked until a pass has that many tokens; `0`: one text per pass); the vectors are the same either way (not a method) |
@@ -825,7 +873,8 @@ parameters without values),
 PRIMARY KEY` that is not an integer), `check_violation`,
 `generated_column`, `transaction_error` (also an unknown savepoint),
 `no_such_branch`,
-`branch_exists`, `vector_dimension_mismatch`, `internal_error` (also a
+`branch_exists`, `vector_dimension_mismatch`, `database_busy`,
+`write_conflict` (see "Several programs on one file"), `internal_error` (also a
 database file that cannot be opened or written, and a `read_vectors()`
 file that cannot be read). `too_complex` covers
 expressions taller than 1000 levels (as SQLite: nesting and operator
