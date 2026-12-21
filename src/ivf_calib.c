@@ -65,7 +65,7 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col) {
         uint32_t *pos;
         size_t np;
         IvfStats st;
-        if (!ivf_search(ix, t, col, q, dims, deep + 1, NULL, NULL, &a, &pos, &np, &st, NULL, 0)) continue;
+        if (!ivf_search(ix, t, col, q, dims, deep + 1, NULL, NULL, &a, &pos, &np, &st, NULL, NULL)) continue;
         Nb *nb = arena_alloc_raw(&a, sizeof(Nb) * (np + 1));
         size_t m = 0;
         for (size_t i = 0; i < np; i++) {

@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 
 /* A vector index. Method "flat" keeps no data (searches are exact scans);
@@ -130,7 +131,8 @@ static Ivf *stored_data(Db *db, const VecIndex *vi, const Table *t) {
     if (ok) {
         if (changed.len > 1) qsort(changed.items, changed.len, sizeof(int64_t), cmp_rowid);
         IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
-        if (f) ix = ivf_file_load(f, db->pager, t, vi->col, changed.items, changed.len);
+        if (f) ix = ivf_file_load(f, db->pager, t, vi->col, changed.items, changed.len,
+                                   strcmp(vi->method, "ivf_est") == 0);
         ivf_file_free(f);
     }
     vec_free(&changed);
@@ -195,7 +197,7 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
         if (t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
         *slot = stored_data(db, vi, t);
         if (!*slot) {
-            *slot = ivf_build(t, vi->col, vi->l2, 0);
+            *slot = ivf_build(t, vi->col, vi->l2, 0, strcmp(vi->method, "ivf_est") == 0);
             if (*slot && t->uid && t->rows.len >= STORED_INDEX_ROWS) db->index_built = true;
         }
         if (*slot) ivf_in_set(*slot, cs);
@@ -207,15 +209,25 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
     return ix;
 }
 
-/* The lists a search may read (ivf_nprobe; calibrates when due). */
-static int probes_for(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel) {
-    if (strcmp(vi->method, "ivf_probe") != 0) return 0;
+/* How exact a search for k rows, of which about sel pass its filter, has
+ * to be (measures what the methods need for that when it is due). */
+static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel) {
+    IvfMode m = {0, 0, sel};
+    double miss = 1 - vector_recall();
+    bool est = strcmp(vi->method, "ivf_est") == 0;
+    if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
     CacheSet *cs = cache_use(t);
-    if (!cs) return 0;
+    if (!cs) return m;
     cache_build_lock(cs);
-    int n = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
+    if (est) {
+        ivf_est_ready(ix, vi->col);
+        m.miss = miss / 4; /* (a margin: queries unlike the rows are harder to judge) */
+        if (sel < 1) m.share = sel + sqrt(sel * (1 - sel) / 128); /* (sel was measured on 128 rows) */
+    } else {
+        m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
+    }
     cache_build_unlock(cs);
-    return n;
+    return m;
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
@@ -252,7 +264,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_probe");
+        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));
@@ -262,9 +274,9 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
-    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_probe */
+    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe */
         Ivf *ix = index_data(db, vi, t);
-        if (ix) probes_for(vi, ix, t, 10, 1);
+        if (ix) search_mode(vi, ix, t, 10, 1);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -290,8 +302,8 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         VCache *vc = vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        int nprobe = probes_for(vi, ix, t, k, sel);
-        bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, nprobe);
+        IvfMode mode = search_mode(vi, ix, t, k, sel);
+        bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (have) vcache_query_free(&vq);
         return ok;
     }

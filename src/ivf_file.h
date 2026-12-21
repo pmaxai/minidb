@@ -56,7 +56,9 @@ bool ivf_file_search(const IvfFile *f, Pager *p, const float *q, uint32_t dims, 
                      IvfStats *st);
 
 /* An index over t's column col from the stored one; changed: rowids
- * (ascending) that differ from what was stored. NULL if damaged. */
-Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged);
+ * (ascending) that differ from what was stored; codes as in ivf_build.
+ * NULL if damaged. */
+Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
+                   bool codes);
 
 #endif

@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-21 11:40 UTC
+Updated: 2026-12-21 13:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: exp/vector_index-est, started 2026-12-21 (ivf search that stops when few of the nearest rows can be missing)
-Last run: unfinished: that experiment
+Experiment in progress: none
+Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
 
 ## Status
 All public tests pass: stages 1-16, full run 6388/6388, also with the
@@ -13,11 +13,14 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Stage 11: an approximate ivf search that helps where the exact walk does
-not (queries far from every cluster, real text embeddings): see
-EXPERIMENTS "vector_index: ivf_est".
+Speed steps for vector search after ivf_est (centroid pass in int8,
+prefetching in other scans, statement overhead).
 
 ## Done (latest 10, newest first)
+- 2026-12-21 13:20 UTC: vector_index method ivf_est (ivf_est.c, ivf_bits.c,
+  ivf_walk.c, ivf_lists.c), default: approximate search below recall 1 that
+  stops by an estimate of what is missing: hybrid 0.30 -> 0.074 s, vec1m
+  r95/r99 a third faster; tools/probe_recall.py.
 - 2026-12-21 11:20 UTC: large tables are not read whole any more: reads
   (cold.c: rowid terms, LIMIT, joins; blocks for one-time scans), vector
   and column indexes stored in the file (ivf_file.c, colidx_file.c),
@@ -45,7 +48,8 @@ EXPERIMENTS "vector_index: ivf_est".
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
-1. ivf_est (current task): merge, make it the default below recall 1.
+1. ivf_est: use it for the index in the file too (vec_cold.c reads lists
+   until the exact bound); store its statistics and codes there.
 2. Keyword index stored in the file; int8 vector codes in the file.
 3. Server commits: 8 clients 2.4-3.2x of one (target 3x); hub sessions
    store no indexes yet.

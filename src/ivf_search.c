@@ -72,11 +72,6 @@ bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn) {
 #define IVF_BATCH 4
 #endif
 
-typedef struct Cand {
-    double d;
-    uint32_t pos;
-} Cand;
-
 static int by_pos(const void *a, const void *b) {
     uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
     return (x > y) - (x < y);
@@ -107,17 +102,12 @@ static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth
     return total;
 }
 
-/* The k smallest distances so far (a max-heap: h[0] is the k-th once hn
- * == k) and every row that was not farther than h[0] when tested. */
-typedef struct Top {
-    double *h;
-    size_t hn, k;
-    Cand *cand;
-    size_t nc, cap;
-    Arena *a;
-} Top;
+void ivf_top_init(IvfTop *t, size_t k, Arena *a) {
+    *t = (IvfTop){arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, NULL, 0, 64, a};
+    t->cand = arena_alloc_raw(a, sizeof(IvfCand) * t->cap);
+}
 
-static void top_add(Top *t, double d, uint32_t pos) {
+void ivf_top_add(IvfTop *t, double d, uint32_t pos) {
     if (t->hn < t->k) {
         t->h[t->hn++] = d;
         if (t->hn == t->k) {
@@ -130,16 +120,23 @@ static void top_add(Top *t, double d, uint32_t pos) {
         return;
     }
     if (t->nc == t->cap) {
-        t->cand = arena_realloc(t->a, t->cand, sizeof(Cand) * t->cap, sizeof(Cand) * t->cap * 2);
+        t->cand = arena_realloc(t->a, t->cand, sizeof(IvfCand) * t->cap, sizeof(IvfCand) * t->cap * 2);
         t->cap *= 2;
     }
-    t->cand[t->nc++] = (Cand){d, pos};
+    t->cand[t->nc++] = (IvfCand){d, pos};
+}
+
+bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double *d) {
+    const float *v = e->row->vals[col].u.v;
+    if (!ix->l2) return distance_cosine(v, q, ix->dims, d);
+    *d = distance_l2(v, q, ix->dims);
+    return true;
 }
 
 /* Rows pend[0 .. np) (entry = position) through keep and their exact
  * distances into top. With several, their row headers and then their
  * vectors are prefetched first, so the misses overlap. */
-static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, Top *top,
+static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top,
                      const uint32_t *pend, int np) {
     if (np > 1) {
         for (int i = 0; i < np; i++) __builtin_prefetch(ix->ent[pend[i]].row);
@@ -157,15 +154,24 @@ static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfK
                 continue;
             }
         }
-        Value v = e->row->vals[col];
         double d;
-        if (ix->l2) {
-            d = distance_l2(v.u.v, q, dims);
-        } else if (!distance_cosine(v.u.v, q, dims, &d)) {
-            return false;
-        }
-        top_add(top, d, e->pos);
+        if (!ivf_exact(ix, e, col, q, &d)) return false;
+        ivf_top_add(top, d, e->pos);
     }
+    return true;
+}
+
+/* The positions (ascending) of the rows within the k-th distance. */
+static bool top_out(const IvfTop *t, Arena *a, uint32_t **pos, size_t *n) {
+    double kth = t->hn == t->k ? t->h[0] : INFINITY;
+    uint32_t *out = arena_alloc_raw(a, sizeof(uint32_t) * (t->nc + 1));
+    size_t no = 0;
+    for (size_t i = 0; i < t->nc; i++) {
+        if (t->cand[i].d <= kth) out[no++] = t->cand[i].pos;
+    }
+    qsort(out, no, sizeof *out, by_pos);
+    *pos = out;
+    *n = no;
     return true;
 }
 
@@ -227,26 +233,33 @@ int ivf_probe_lists(const Ivf *ix, const float *qn, Arena *a, int **lists, doubl
     return (int)m;
 }
 
-void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
-    uint32_t dims = ix->dims;
-    float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
-    if (ix->cent16) {
-        double eq, nqb;
-        uint16_t *qb = arena_alloc_raw(a, sizeof(uint16_t) * ix->dpad);
-        ivf_bf16_row(qn, dims, ix->dpad, qb, &eq, &nqb);
-        ivf_dots_bf16(qb, ix->cent16, ix->dpad, ix->nlist, qc);
-    } else {
-        for (int c = 0; c < ix->nlist; c++) qc[c] = ivf_dotf(qn, ix->cent + (size_t)c * dims, dims);
+const uint16_t *ivf_center_dots(const Ivf *ix, const float *qn, Arena *a, float *qc, double *err, double *norm) {
+    double e, n;
+    if (!ix->cent16) {
+        ivf_dots(qn, ix->cent, ix->dims, ix->nlist, qc);
+        return NULL;
     }
-    double qq = ivf_dotf(qn, qn, dims);
+    uint16_t *qb = arena_alloc_raw(a, sizeof(uint16_t) * ix->dpad);
+    ivf_bf16_row(qn, ix->dims, ix->dpad, qb, err ? err : &e, norm ? norm : &n);
+    ivf_dots_bf16(qb, ix->cent16, ix->dpad, ix->nlist, qc);
+    return qb;
+}
+
+void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
+    float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
+    ivf_center_dots(ix, qn, a, qc, NULL, NULL);
+    double qq = ivf_dotf(qn, qn, ix->dims);
     for (int c = 0; c < ix->nlist; c++) d2[c] = qq + ix->cnorm[c] - 2.0 * qc[c];
 }
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, int nprobe) {
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
-    st->nprobe = nprobe;
     ivf_sync(ix, t, col);
+    const int nprobe = mode ? mode->nprobe : 0;
+    const bool est = mode && mode->miss > 0 && mode->share > 0 && ix->est;
+    st->nprobe = nprobe;
+    if (est) st->miss = mode->miss * (double)k;
     if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
     st->lists = (size_t)ix->nlist;
     *pos = NULL;
@@ -275,18 +288,11 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     /* qc[c] within qerr[c] of q·c (0 for the f32 products: their rounding
      * is in the slack below) */
     double eq = 0, nqb = 0;
-    if (ix->cent16) {
-        uint16_t *qb = arena_alloc_raw(a, sizeof(uint16_t) * ix->dpad);
-        ivf_bf16_row(qn, dims, ix->dpad, qb, &eq, &nqb);
-        ivf_dots_bf16(qb, ix->cent16, ix->dpad, ix->nlist, qc);
-    } else {
-        int c4 = 0;
-        for (; c4 + 4 <= ix->nlist; c4 += 4) {
-            const float *cs[4];
-            for (int j = 0; j < 4; j++) cs[j] = ix->cent + (size_t)(c4 + j) * dims;
-            ivf_dot4(qn, cs, dims, qc + c4);
-        }
-        for (; c4 < ix->nlist; c4++) qc[c4] = ivf_dotf(qn, ix->cent + (size_t)c4 * dims, dims);
+    const uint16_t *qb = ivf_center_dots(ix, qn, a, qc, &eq, &nqb);
+    if (est) {
+        IvfTop top;
+        ivf_top_init(&top, k, a);
+        return ivf_est_walk(ix, col, q, qn, qb, qq, qc, keep, ud, mode, &top, st) && top_out(&top, a, pos, n);
     }
     for (int c = 0; c < ix->nlist; c++) {
         /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
@@ -314,7 +320,7 @@ walk:
      * are within dqc + r[k−1] of the query, so the k-th distance is at
      * most the smallest such sum; if even the rows that bound leaves
      * (annuli) are many, the query is far from every cluster: scan. */
-    if (!keep && nprobe == 0) {
+    if (!keep && !nprobe) {
         double u = INFINITY;
         for (int c = 0; c < ix->nlist; c++) {
             const IvfList *L = &ix->lists[ord[c].list];
@@ -324,8 +330,8 @@ walk:
             return false;
         }
     }
-    Top top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, NULL, 0, 64, a};
-    top.cand = arena_alloc_raw(a, sizeof(Cand) * top.cap);
+    IvfTop top;
+    ivf_top_init(&top, k, a);
     size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH];
@@ -398,18 +404,6 @@ walk:
         if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
     }
     if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
-    size_t hn = top.hn, nc = top.nc;
-    double *h = top.h;
-    Cand *cand = top.cand;
-    double kth = hn == k ? h[0] : INFINITY;
-    uint32_t *out = arena_alloc_raw(a, sizeof(uint32_t) * (nc + 1));
-    size_t no = 0;
-    for (size_t i = 0; i < nc; i++) {
-        if (cand[i].d <= kth) out[no++] = cand[i].pos;
-    }
-    qsort(out, no, sizeof *out, by_pos);
-    *pos = out;
-    *n = no;
-    return true;
+    return top_out(&top, a, pos, n);
 }
 

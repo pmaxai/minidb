@@ -35,8 +35,9 @@
 typedef struct Ivf Ivf;
 
 /* Builds an index over column col of t (cosine unless l2); nlist 0 =
- * automatic. NULL if the column has no usable vector. */
-Ivf *ivf_build(const Table *t, int col, bool l2, int nlist);
+ * automatic; codes: with the rows' short codes (method ivf_est). NULL if
+ * the column has no usable vector. */
+Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes);
 void ivf_free(Ivf *ix);
 struct CacheSet;
 /* The cache set that holds ix (cacheset.h). */
@@ -52,8 +53,18 @@ typedef bool (*IvfKeep)(void *ud, uint32_t pos, bool *err);
 
 typedef struct IvfStats {
     size_t lists, lists_scanned, rows_tested;
-    int nprobe;      /* approximate search: lists it was allowed (0 = exact) */
+    int nprobe;      /* ivf_probe: lists it was allowed (0 = exact) */
+    double miss;     /* ivf_est: the rows of the k nearest it may expect to have missed (0 = exact) */
 } IvfStats;
+
+/* How exact a search is. */
+typedef struct IvfMode {
+    int nprobe;   /* > 0 (method ivf_probe): lists in order of their centroids' distance, at most nprobe of them
+                     (more while a filter has kept fewer than k rows) */
+    double miss;  /* > 0 (method ivf_est): stop when the lists not read hold no more than this share of the k
+                     nearest rows, as far as can be told (ivf_est.c) */
+    double share; /* of the rows that pass keep, about (1: no filter) */
+} IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at
  * most the k-th smallest among kept rows (ties included). False when the
@@ -62,12 +73,10 @@ typedef struct IvfStats {
 /* vq (may be NULL): int8 bounds of the table's rows (vcache.h); a member
  * whose lower bound exceeds the current k-th distance is skipped without
  * reading its row. */
-/* nprobe > 0 (method ivf_probe): approximate instead: lists in order of
- * their centroids' distance, at most nprobe of them (more while a filter
- * has kept fewer than k rows); the answer is the best of their rows. */
+/* mode NULL: exact; else the answer is the best of the rows read. */
 struct VcQuery;
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
-                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, int nprobe);
+                Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode);
 
 /* Method ivf_probe: measures, on rows of t used as queries, which share of
  * their nearest neighbours (at depths 10, 100, 1000) the nearest p lists
@@ -78,5 +87,8 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col);
  * sel of the rows pass its filter (1 = none); 0 = search exactly (target
  * 1, too deep, or no calibration). Calibrates first if due. */
 int ivf_nprobe(Ivf *ix, const Table *t, int col, double target, size_t k, double sel);
+/* Method ivf_est: measures what its searches need, if that was not done
+ * for about as many rows as ix has now. Until then they are exact. */
+void ivf_est_ready(Ivf *ix, int col);
 
 #endif
