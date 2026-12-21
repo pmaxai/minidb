@@ -147,7 +147,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     ivf_minus(rel, ix->from, ix->dims);
     const double rr = ivf_dotf(rel, rel, ix->dims);
     IvfEstQuery e;
-    ivf_est_begin(&e, ix, rel, rr, top->k, mode, a);
+    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a);
     BitQuery bq;
     if (ix->stride) bits_query(&bq, rel, ix->dims, a);
     double errs2;

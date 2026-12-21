@@ -92,7 +92,11 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col);
  * sel of the rows pass its filter (1 = none); 0 = search exactly (target
  * 1, too deep, or no calibration). Calibrates first if due. */
 int ivf_nprobe(Ivf *ix, const Table *t, int col, double target, size_t k, double sel);
-/* Method ivf_est: measures what its searches need, if that was not done
+/* Method ivf_est: IvfMode.miss for a recall target. With a margin, as
+ * queries unlike the rows are harder to judge: questions to 76,000 text
+ * passages then reach about the target, passages themselves more. */
+static inline double ivf_est_miss(double recall) { return recall < 1 ? (1 - recall) / 6 : 0; }
+/* Measures what its searches need, if that was not done
  * for about as many rows as ix has now. Until then they are exact. */
 void ivf_est_ready(Ivf *ix, int col);
 

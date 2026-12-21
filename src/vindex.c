@@ -148,12 +148,12 @@ void vindex_each(const HashMap *vindexes, void (*fn)(void *ud, const char *table
     }
 }
 
-bool vindex_encode_data(const Table *t, uint64_t seq, StrBuf *sb) {
+bool vindex_encode_data(const Table *t, uint64_t seq, struct BlobOut *o) {
     CacheSet *cs = cacheset_share((Table *)t);
     bool ok = false;
     if (cs && cache_build_trylock(cs)) {
         const Ivf *ix = *cache_ivf(cs, seq);
-        ok = ix && ivf_in_sync(ix, t) && ivf_encode(ix, sb);
+        ok = ix && ivf_in_sync(ix, t) && ivf_encode(ix, o);
         cache_build_unlock(cs);
     }
     cacheset_release(cs);
@@ -221,8 +221,7 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     cache_build_lock(cs);
     if (est) {
         ivf_est_ready(ix, vi->col);
-        m.miss = miss / 6; /* (queries unlike the rows are harder to judge: with this margin questions to 76,000 text
-                            * passages reach about the target, passages themselves more) */
+        m.miss = ivf_est_miss(vector_recall());
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }

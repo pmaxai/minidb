@@ -9,6 +9,7 @@
 #include <string.h>
 
 #define IVF_FILE_MAGIC 0x31465649u /* "IVF1" */
+#define IVF_EST_MAGIC 0x32465649u  /* "IVF2" */
 enum { HEAD = 32 };
 
 struct IvfFile {
@@ -20,42 +21,46 @@ struct IvfFile {
     uint64_t at_ids;  /* where the rowids start */
     uint32_t *start;  /* nlist + 1: each list's first member */
     float *radius;
-    float *cent, *cnorm;
+    float *cent, *cnorm; /* read when needed */
+    uint64_t at_cent;
+    /* with IVF_EST_MAGIC: where the statistics and the codes start, bytes
+     * per member of these; est and from: read when needed */
+    uint64_t at_est, at_codes;
+    size_t stride, stride2;
+    IvfEst *est;
+    float *from;
 };
 
-bool ivf_encode(const Ivf *ix, StrBuf *sb) {
+bool ivf_encode(const Ivf *ix, BlobOut *o) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-    (void)ix, (void)sb;
+    (void)ix, (void)o;
     return false;
 #else
     uint64_t total = 0;
     for (int c = 0; c < ix->nlist; c++) total += ix->lists[c].n;
-    size_t dims = ix->dims, cent = sizeof(float) * (size_t)ix->nlist * dims;
-    sb_reserve(sb, HEAD + 8 * (size_t)ix->nlist + cent + 12 * total + 1);
-    char *p = sb->buf + sb->len;
-    uint32_t head[4] = {IVF_FILE_MAGIC, ix->dims, ix->l2, (uint32_t)ix->nlist};
+    const bool est = ix->est && ix->stride;
+    uint32_t head[4] = {est ? IVF_EST_MAGIC : IVF_FILE_MAGIC, ix->dims, ix->l2, (uint32_t)ix->nlist};
     uint64_t counts[2] = {total, ix->nbad};
-    memcpy(p, head, 16);
-    memcpy(p + 16, counts, 16);
-    p += HEAD;
-    for (int c = 0; c < ix->nlist; c++, p += 8) {
+    blob_put(o, head, sizeof head);
+    blob_put(o, counts, sizeof counts);
+    for (int c = 0; c < ix->nlist; c++) {
         float radius = nextafterf((float)ix->lists[c].radius, INFINITY);
-        memcpy(p, &ix->lists[c].n, 4);
-        memcpy(p + 4, &radius, 4);
+        blob_put(o, &ix->lists[c].n, 4);
+        blob_put(o, &radius, 4);
     }
-    memcpy(p, ix->cent, cent);
-    p += cent;
+    blob_put(o, ix->cent, sizeof(float) * (size_t)ix->nlist * ix->dims);
     for (int c = 0; c < ix->nlist; c++) {
         const IvfList *L = &ix->lists[c];
-        for (uint32_t m = 0; m < L->n; m++, p += 8) memcpy(p, &ix->ent[L->ent[m]].rowid, 8);
+        for (uint32_t m = 0; m < L->n; m++) blob_put(o, &ix->ent[L->ent[m]].rowid, 8);
     }
+    for (int c = 0; c < ix->nlist; c++) blob_put(o, ix->lists[c].r, sizeof(float) * ix->lists[c].n);
+    if (!est) return true;
+    ivf_est_put(ix, o);
     for (int c = 0; c < ix->nlist; c++) {
         const IvfList *L = &ix->lists[c];
-        if (L->n) memcpy(p, L->r, sizeof(float) * L->n);
-        p += sizeof(float) * L->n;
+        blob_put(o, L->bits, ix->stride * L->n);
+        blob_put(o, L->bits2, ix->stride2 * L->n);
     }
-    sb->len = (size_t)(p - sb->buf);
-    sb->buf[sb->len] = 0;
     return true;
 #endif
 }
@@ -67,24 +72,31 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
     if (len < HEAD || !blob_read(p, root, 0, HEAD, head)) return NULL;
     memcpy(h, head, 16);
     memcpy(counts, head + 16, 16);
-    uint64_t lists = 8 * (uint64_t)h[3], cent = 4 * (uint64_t)h[3] * h[1];
-    if (h[0] != IVF_FILE_MAGIC || !h[1] || !h[3] || h[3] > 1 << 20 || h[1] > 1 << 16 || counts[1] ||
-        counts[0] > UINT32_MAX || len != HEAD + lists + cent + 12 * counts[0]) {
+    const bool est = h[0] == IVF_EST_MAGIC;
+    if ((h[0] != IVF_FILE_MAGIC && !est) || !h[1] || !h[3] || h[3] > 1 << 20 || h[1] > 1 << 16 || counts[1] ||
+        counts[0] > UINT32_MAX) {
         return NULL; /* (rows without a usable vector: their NULL distance sorts first) */
     }
+    const uint64_t lists = 8 * (uint64_t)h[3], cent = 4 * (uint64_t)h[3] * h[1], end = HEAD + lists + cent + 12 * counts[0];
+    const uint64_t more = est ? ivf_est_size((int)h[3], h[1]) + counts[0] * (bits_stride(h[1]) + bits_stride2(h[1])) : 0;
+    if (len != end + more) return NULL;
     IvfFile *f = xcalloc(1, sizeof *f);
     f->root = root;
     f->dims = h[1];
     f->l2 = h[2] != 0;
     f->nlist = (int)h[3];
     f->total = counts[0];
+    f->at_cent = HEAD + lists;
     f->at_ids = HEAD + lists + cent;
+    if (est) {
+        f->at_est = end;
+        f->at_codes = end + ivf_est_size(f->nlist, f->dims);
+        f->stride = bits_stride(f->dims), f->stride2 = bits_stride2(f->dims);
+    }
     f->start = xmalloc(sizeof(uint32_t) * ((size_t)h[3] + 1));
     f->radius = xmalloc(sizeof(float) * h[3]);
-    f->cent = xmalloc((size_t)cent + 1);
-    f->cnorm = xmalloc(sizeof(float) * h[3]);
     char *l = xmalloc((size_t)lists);
-    bool ok = blob_read(p, root, HEAD, (size_t)lists, l) && blob_read(p, root, HEAD + lists, (size_t)cent, f->cent);
+    bool ok = blob_read(p, root, HEAD, (size_t)lists, l);
     uint64_t at = 0;
     ivf_pick();
     for (uint32_t c = 0; c < h[3] && ok; c++) {
@@ -93,8 +105,6 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
         memcpy(&f->radius[c], l + 8 * (size_t)c + 4, 4);
         f->start[c] = (uint32_t)at;
         at += n;
-        const float *x = f->cent + (size_t)c * f->dims;
-        f->cnorm[c] = ivf_dotf(x, x, f->dims);
         ok = at <= f->total;
     }
     free(l);
@@ -104,12 +114,29 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
     return NULL;
 }
 
+/* The centroids, for what needs all of them. */
+static bool centroids(IvfFile *f, Pager *p) {
+    if (f->cent) return true;
+    const size_t n = (size_t)f->nlist * f->dims;
+    float *x = xmalloc(sizeof(float) * n + 1);
+    if (!blob_read(p, f->root, f->at_cent, sizeof(float) * n, x)) {
+        free(x);
+        return false;
+    }
+    f->cent = x;
+    f->cnorm = xmalloc(sizeof(float) * (size_t)f->nlist);
+    for (int c = 0; c < f->nlist; c++) f->cnorm[c] = ivf_dotf(x + (size_t)c * f->dims, x + (size_t)c * f->dims, f->dims);
+    return true;
+}
+
 void ivf_file_free(IvfFile *f) {
     if (!f) return;
     free(f->start);
     free(f->radius);
     free(f->cent);
     free(f->cnorm);
+    ivf_est_free(f->est);
+    free(f->from);
     free(f);
 }
 
@@ -142,12 +169,12 @@ static void near_add(Near *t, double d) {
     }
 }
 
-bool ivf_file_search(const IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
+bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
                      size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows, Arena *a,
                      IvfStats *st) {
     memset(st, 0, sizeof *st);
     st->lists = (size_t)f->nlist;
-    if (dims != f->dims || k == 0) return false;
+    if (dims != f->dims || k == 0 || !centroids(f, p)) return false;
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (!ivf_query(f->l2, q, dims, qn)) return false; /* every distance NULL */
     Near top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
@@ -205,6 +232,140 @@ bool ivf_file_search(const IvfFile *f, Pager *p, const float *q, uint32_t dims, 
     return true;
 }
 
+/* ---- search by estimates (ivf_est.c, ivf_walk.c) ---- */
+
+bool ivf_file_has_est(const IvfFile *f) { return f->at_est != 0; }
+
+typedef struct Pick { /* a member that may be near enough */
+    float est, low;
+    uint32_t m;
+} Pick;
+
+static int by_est(const void *a, const void *b) {
+    const float x = ((const Pick *)a)->est, y = ((const Pick *)b)->est;
+    return (x > y) - (x < y);
+}
+
+/* Half the squared distance of the k-th row so far. */
+static float half(const IvfFile *f, const Near *top) {
+    if (top->n < top->k) return INFINITY;
+    const double d = top->h[0];
+    return (float)((f->l2 ? d * d / 2 : d) * (1 + 1e-6) + 1e-7);
+}
+
+typedef struct EstSearch {
+    IvfFile *f;
+    Pager *p;
+    const float *q; /* from f->from */
+    double qq, errs, errs2;
+    BitQuery bits;
+    Near *top;
+    const IvfRowTest *test;
+    const int64_t *known;
+    size_t nknown, max_rows, asked, kept; /* asked: whether the filter keeps them */
+    IvfStats *st;
+    /* room for one list */
+    uint32_t cap;
+    uint8_t *codes;
+    int64_t *ids;
+    uint32_t *pick;
+    float *est, *low, *cent;
+    Pick *picks;
+} EstSearch;
+
+static void list_room(EstSearch *s, uint32_t n, Arena *a) {
+    if (n <= s->cap) return;
+    s->cap = n + n / 2;
+    s->codes = arena_alloc_raw(a, (s->f->stride + s->f->stride2) * s->cap + 1);
+    s->ids = arena_alloc_raw(a, sizeof *s->ids * s->cap);
+    s->pick = arena_alloc_raw(a, sizeof *s->pick * s->cap);
+    s->est = arena_alloc_raw(a, sizeof *s->est * s->cap);
+    s->low = arena_alloc_raw(a, sizeof *s->low * s->cap);
+    s->picks = arena_alloc_raw(a, sizeof *s->picks * s->cap);
+}
+
+/* The rows of list c that can be among the k nearest, the most promising
+ * first. */
+static bool est_list(EstSearch *s, int c, Arena *a) {
+    IvfFile *f = s->f;
+    const uint32_t at = f->start[c], n = f->start[c + 1] - at;
+    if (!n) return true;
+    list_room(s, n, a);
+    if (!blob_read(s->p, f->root, f->at_cent + sizeof(float) * (uint64_t)c * f->dims, sizeof(float) * f->dims, s->cent) ||
+        !blob_read(s->p, f->root, f->at_codes + (f->stride + f->stride2) * at, (f->stride + f->stride2) * n, s->codes)) {
+        return false;
+    }
+    ivf_minus(s->cent, f->from, f->dims);
+    const double p = ivf_dotf(s->q, s->cent, f->dims), cc = ivf_dotf(s->cent, s->cent, f->dims);
+    const double d2 = s->qq + cc - 2 * p > 0 ? s->qq + cc - 2 * p : 0;
+    const float more = (float)(ivf_d2_error(s->qq, cc) + 2e-7), base = (float)(s->qq / 2 - p);
+    const float slack2 = (float)(s->errs2 * sqrt(d2 + s->bits.round2));
+    float lim = half(f, s->top) + more;
+    const uint32_t some = bits_scan(&s->bits, s->codes, n, base, (float)(s->errs * sqrt(d2 + s->bits.round)), lim, s->pick, s->est, s->low);
+    uint32_t np = 0;
+    for (uint32_t i = 0; i < some; i++) {
+        const uint32_t m = s->pick[i];
+        float err, d = bits_refine(&s->bits, s->codes + m * f->stride, s->codes + n * f->stride + m * f->stride2, base, &err);
+        if (d - slack2 * err <= lim) s->picks[np++] = (Pick){d, d - slack2 * err, m};
+    }
+    if (!np) return true;
+    qsort(s->picks, np, sizeof *s->picks, by_est);
+    if (!blob_read(s->p, f->root, f->at_ids + 8 * (uint64_t)at, sizeof *s->ids * n, s->ids)) return false;
+    for (uint32_t i = 0; i < np; i++) {
+        if (s->picks[i].low > lim) continue;
+        const int64_t id = s->ids[s->picks[i].m];
+        if (s->nknown && in_sorted(s->known, s->nknown, id)) continue;
+        if (++s->st->rows_tested > s->max_rows) return false;
+        double d;
+        bool stop = false;
+        if (!s->test->dist(s->test->ud, id, &d, &stop)) {
+            if (stop) return false;
+            continue;
+        }
+        if (s->top->n == s->top->k && d > s->top->h[0]) continue;
+        s->asked++;
+        /* (a filter that keeps too few: known after some rows) */
+        if (s->asked % 64 == 0 && (s->top->k - s->top->n) * (s->asked + 1) > (s->kept + 1) * s->max_rows) return false;
+        if (s->test->keep(s->test->ud, d, &stop)) near_add(s->top, d), s->kept++;
+        if (stop) return false;
+        lim = half(f, s->top) + more;
+    }
+    return true;
+}
+
+bool ivf_file_est_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
+                         size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows,
+                         const IvfMode *mode, Arena *a, IvfStats *st) {
+    memset(st, 0, sizeof *st);
+    st->lists = (size_t)f->nlist;
+    st->miss = mode->miss * (double)k;
+    if (dims != f->dims || k == 0 || !f->at_est) return false;
+    if (!f->est) f->est = ivf_est_get(p, f->root, f->at_est, f->nlist, f->dims, false, &f->from);
+    if (!f->est) return false;
+    float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
+    if (!ivf_query(f->l2, q, dims, qn)) return false; /* every distance NULL */
+    ivf_minus(qn, f->from, dims);
+    Near top = {arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k};
+    for (size_t i = 0; i < nkd; i++) near_add(&top, kd[i]);
+    IvfEstQuery e;
+    EstSearch s = {.f = f, .p = p, .q = qn, .qq = ivf_dotf(qn, qn, dims), .top = &top, .test = test, .known = known,
+                   .nknown = nknown, .max_rows = max_rows, .st = st, .cent = arena_alloc_raw(a, sizeof(float) * (dims + 1))};
+    ivf_est_begin(&e, f->est, qn, s.qq, k, mode, a);
+    s.errs = ivf_est_errors(&e, &s.errs2);
+    bits_query(&s.bits, qn, dims, a);
+    for (size_t look = 1;;) {
+        if (top.n == k && st->lists_scanned >= look) {
+            e.kept = (double)(s.kept + 1) / (double)(s.asked + 1); /* (of the rows near enough to be asked) */
+            if (ivf_est_enough(&e, f->l2 ? top.h[0] * top.h[0] : 2 * top.h[0])) return true;
+            look = st->lists_scanned + 1 + st->lists_scanned / 8;
+        }
+        const int c = ivf_est_next(&e);
+        if (c < 0) return true;
+        st->lists_scanned++;
+        if (!est_list(&s, c, a)) return false;
+    }
+}
+
 /* ---- into memory ---- */
 
 /* The position of rowid in t (rows in rowid order), SIZE_MAX if none. */
@@ -221,14 +382,14 @@ static size_t row_position(const Table *t, int64_t rowid) {
     return lo < n && t->rows.items[lo]->rowid == rowid ? lo : SIZE_MAX;
 }
 
-Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
+Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
                    bool codes) {
     size_t n = t->rows.len, dims = f->dims;
     if (!n || n > UINT32_MAX || t->cols[col].vec_dims != (int)dims) return NULL;
     int64_t *ids = mem_alloc(sizeof *ids * (f->total + 1));
     float *r = mem_alloc(sizeof *r * (f->total + 1));
     bool ok = blob_read(p, f->root, f->at_ids, sizeof *ids * f->total, ids) &&
-              blob_read(p, f->root, f->at_ids + 8 * f->total, sizeof *r * f->total, r);
+              blob_read(p, f->root, f->at_ids + 8 * f->total, sizeof *r * f->total, r) && centroids(f, p);
     Ivf *ix = NULL;
     if (ok) {
         ix = ivf_shell(f->dims, f->l2, f->nlist, f->cent);

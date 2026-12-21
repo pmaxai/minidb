@@ -8,6 +8,7 @@
 #include "func_json.h"
 #include "func_more.h"
 #include "hub.h"
+#include "ivf_file.h"
 #include "parser.h"
 #include "pragma.h"
 #include "prep.h"
@@ -204,6 +205,7 @@ void db_close(Db *db) {
     catalog_free(&db->catalog);
     if (db->point) table_free(db->point);
     cold_free(db);
+    ivf_file_free(db->ivf_file);
     branch_free_all(db);
     arena_free(&db->stmt_arena);
     free(db->path);

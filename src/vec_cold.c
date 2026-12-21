@@ -180,26 +180,39 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     if (ok && q.type == VT_TEXT) ok = vector_from_json(ctx->arena, q.u.s, q.n, &q, &scratch, qe->off);
     ctx->err = saved;
     if (!ok || q.type != VT_VECTOR) return false;
-    IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
-    if (!f) return false;
-    size_t max = (size_t)(t->root_rows / 16) + 1000, k = (size_t)sc->topk_k;
+    const size_t max = (size_t)(t->root_rows / 16) + 1000, k = (size_t)sc->topk_k;
+    IvfFile *f = db->ivf_file;
+    if (!f || db->ivf_file_uid != e->uid) { /* (the data of a uid never changes) */
+        ivf_file_free(f);
+        f = db->ivf_file = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
+        db->ivf_file_uid = e->uid;
+        if (!f) return false;
+    }
+    const IvfMode mode = {.miss = strcmp(method, "ivf_est") == 0 ? ivf_est_miss(vector_recall()) : 0, .share = 1};
+    const bool est = mode.miss > 0 && ivf_file_has_est(f);
     Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n};
     s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));
     s.vals = arena_alloc(ctx->arena, sizeof(Value) * ((size_t)to->ncols + 1));
     IvfStats st = {0};
     IvfRowTest test = {dist_of, keep_last, &s};
     ok = store_changed_rows(db, t, e->src_gen, max, on_changed, &s) &&
-         ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
-                         ctx->arena, &st);
+         (est ? ivf_file_est_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test,
+                                    max, &mode, ctx->arena, &st)
+              : ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
+                                ctx->arena, &st));
     row_bulk_end(&s.bulk);
     if (ok) {
         give(&s, k);
-        char rb[32];
+        char rb[32], how[120] = "exact search";
+        if (est) {
+            snprintf(how, sizeof how, "approximate search: at most %.3g of the %zu nearest expected in the lists left out",
+                     st.miss, k);
+        }
         plan_note(db,
-                  "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method %s, recall target %s; exact search: "
+                  "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method %s, recall target %s; %s: "
                   "%zu of %zu lists, %zu rows)",
                   (long long)k, l2 ? "vec_distance_l2" : "vec_distance_cosine", sc->sl->src[0].name, to->cols[col].name,
-                  name, method, vector_recall_text(rb, sizeof rb), st.lists_scanned, st.lists,
+                  name, method, vector_recall_text(rb, sizeof rb), how, st.lists_scanned, st.lists,
                   st.rows_tested + s.known.len);
     }
     for (size_t i = 0; i < s.hits.len; i++) {
@@ -209,6 +222,5 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     vec_free(&s.hits);
     vec_free(&s.known);
     vec_free(&s.kd);
-    ivf_file_free(f);
     return ok;
 }

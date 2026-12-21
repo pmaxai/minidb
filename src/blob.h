@@ -12,8 +12,13 @@
 
 #include "btree.h"
 
-/* For the running commit only. */
-bool blob_write(Pager *p, const void *data, size_t len, BtTree *out);
+/* Written from front to end, in the running commit only: blob_end frees o
+ * and gives the tree and the length; false if the file could not be
+ * written. */
+typedef struct BlobOut BlobOut;
+BlobOut *blob_begin(Pager *p);
+void blob_put(BlobOut *o, const void *data, size_t len);
+bool blob_end(BlobOut *o, BtTree *out, uint64_t *len);
 /* len bytes from off on into out; false when the tree is damaged or has
  * fewer. */
 bool blob_read(Pager *p, PageNo root, uint64_t off, size_t len, void *out);

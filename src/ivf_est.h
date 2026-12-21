@@ -13,7 +13,11 @@ enum { NEARS = 6 };
 enum { KIN_U = 40, KIN_Z = 100 };
 #define KIN_STEPS 4.0f /* per standard deviation */
 
+enum { SPREAD_ROWS = 256 }; /* the sample that gives v */
+
 struct IvfEst {
+    int nlist;
+    uint32_t dims;
     /* the mean of each list's rows: not its centroid when rows were added
      * since the lists were made */
     float *mean;    /* nlist × dims */

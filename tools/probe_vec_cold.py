@@ -36,7 +36,7 @@ def run(binary, db, sql):
 class Round:
     def __init__(self, r, binary, db):
         self.r, self.bin, self.db = r, binary, db
-        self.dims = r.choice([2, 3, 8, 32])
+        self.dims = r.choice([2, 3, 8, 32, 64])
         self.k = r.choice([1, 40, 40, 200])
         self.centers = [[r.gauss(0, 1) for _ in range(self.dims)] for _ in range(self.k)]
         self.spread = r.choice([0.002, 0.002, 0.01, 0.01, 0.05, 0.5])
@@ -119,7 +119,7 @@ def main():
             if os.path.exists(db):
                 os.unlink(db)
             R = Round(r, a.bin, db)
-            method = r.choice(["ivf", "ivf", "ivf_probe"])
+            method = r.choice(["ivf", "ivf_est", "ivf_est", "ivf_probe"])
             first = [f"CREATE TABLE t (id INTEGER PRIMARY KEY, c INTEGER, e VECTOR({R.dims}))"]
             index = f"CREATE VECTOR INDEX tv ON t (e) METRIC {R.metric} USING {method}"
             load = [f"INSERT INTO t VALUES {R.rows(2000)}" for _ in range(r.randint(2, 6))]

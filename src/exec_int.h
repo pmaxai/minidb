@@ -71,6 +71,8 @@ struct Db {
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
+    struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
+    uint64_t ivf_file_uid;        /* … of the index data with this uid */
     bool load_failed;             /* the file is damaged: a table could not be read */
     /* the file given could not be opened (db_open_failed): every
      * statement answers internal_error with this message; owned */
@@ -532,7 +534,8 @@ void vindex_encode(const HashMap *vindexes, StrBuf *sb);
  * and the data of index seq of t for the file (ivf_file.h), if it is in
  * memory and up to date with this version of t (else false). */
 void vindex_each(const HashMap *vindexes, void (*fn)(void *ud, const char *table, uint64_t seq), void *ud);
-bool vindex_encode_data(const Table *t, uint64_t seq, StrBuf *sb);
+struct BlobOut;
+bool vindex_encode_data(const Table *t, uint64_t seq, struct BlobOut *o);
 enum { STORED_INDEX_ROWS = LARGE_TABLE_ROWS }; /* (catalog.h) */
 bool vindex_decode(HashMap *out, struct Dec *d, Arena *a);
 

@@ -12,9 +12,11 @@ updates and deletes of many rows and then of single ones (which also leave
 NULLs, reals and text among the integers that the filters test). Every
 answer must have as many rows as the exact one, in order, with the right
 distances, and the mean recall of each group of queries (a table, state and
-kind of query) must reach the target; groups below it are printed.
+kind of query) must reach the target; groups below it are printed. --file:
+in a database file, each group in a new process, which searches with the
+index in the file until it has read the table.
 
-  tools/probe_recall.py [--bin ./minidb] [--rounds N] [--seed N] [--method M]
+  tools/probe_recall.py [--bin ./minidb] [--rounds N] [--seed N] [--method M] [--file]
 """
 import argparse
 import json
@@ -53,8 +55,8 @@ def lit(v):
 
 
 class Engine:
-    def __init__(self, binary, env):
-        self.p = subprocess.Popen([binary, "--json"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, **env))
+    def __init__(self, binary, env, db=None):
+        self.p = subprocess.Popen([binary, "--json"] + ([db] if db else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=dict(os.environ, **env))
 
     def run(self, sqls):
         out = []
@@ -80,6 +82,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--method", default="ivf_est")
     ap.add_argument("--queries", type=int, default=30)
+    ap.add_argument("--file", action="store_true")
     a = ap.parse_args()
     groups = low = through = 0
     tmp = f"/tmp/probe_recall_{os.getpid()}.f32"
@@ -90,7 +93,10 @@ def main():
         metric = "l2" if kind == "norms" else str(r.choice(["cosine", "l2"]))
         x = rows(r, kind, n + n // 2, d)
         x.tofile(tmp)
-        e = Engine(a.bin, {"MINIDB_VECTOR_RECALL": "0.95"})
+        db = f"/tmp/probe_recall_{os.getpid()}.db" if a.file else None
+        if db and os.path.exists(db):
+            os.unlink(db)
+        e = Engine(a.bin, {"MINIDB_VECTOR_RECALL": "0.95"}, db)
         e.run([f"CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v VECTOR({d}));",
                f"INSERT INTO t SELECT n, n * 7919 % 100, v FROM read_vectors('{tmp}', {d}) WHERE n < {n};",
                f"CREATE VECTOR INDEX tv ON t (v) METRIC {metric} USING {a.method};"])
@@ -109,6 +115,10 @@ def main():
                                          f"INSERT INTO t (g, v) VALUES ({i % 100}, {lit(x[i] * 1.01)});"])),
                            f"SELECT id FROM t WHERE g < 50 ORDER BY vec_distance_{metric}(v, {lit(x[i])}) LIMIT 3;"])
             for qk in ("row", "between", "other"):
+                if db: # (a process that has not read the table)
+                    e.p.stdin.close()
+                    e.p.wait()
+                    e = Engine(a.bin, {"MINIDB_VECTOR_RECALL": "0.95"}, db)
                 k = int(r.choice([1, 10, 10, 50, 200]))
                 i, j = r.integers(n, size=(2, a.queries))
                 q = x[i] + 0.02 * r.normal(size=(a.queries, d)) * x.std() if qk == "row" else (x[i] + x[j]) / 2
@@ -144,7 +154,9 @@ def main():
                     print(f"seed {seed} {state}: {kind} {d} dims n {n} {metric}, {qk} queries, k {k} {where[:40]!r}: recall "
                           f"{np.mean(share):.3f} < {target}; {plan[0][3][60:260]}", flush=True)
         e.p.stdin.close()
-    os.unlink(tmp)
+    for f in (tmp, db):
+        if f and os.path.exists(f):
+            os.unlink(f)
     print(f"{groups} groups of {a.queries} queries ({through} approximate), {low} below the target")
     return 0
 

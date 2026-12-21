@@ -7,16 +7,58 @@
 
 enum { PIECE = 4064 }; /* (the most a leaf holds in one cell is 4066) */
 
-bool blob_write(Pager *p, const void *data, size_t len, BtTree *out) {
-    size_t n = (len + PIECE - 1) / PIECE;
-    BtChange *ch = xmalloc(sizeof *ch * (n + 1));
+enum { BATCH = 2048 };  /* pieces handed to the tree at a time */
+
+struct BlobOut {
+    Pager *p;
+    BtTree tree;
+    int64_t done;   /* pieces in the tree */
+    uint8_t *buf;   /* BATCH pieces */
+    size_t len;     /* bytes in it */
+    uint64_t total;
+    bool ok;
+};
+
+BlobOut *blob_begin(Pager *p) {
+    BlobOut *o = xcalloc(1, sizeof *o);
+    o->p = p;
+    o->tree = (BtTree){0, pager_next_gen(p), 0};
+    o->buf = xmalloc((size_t)BATCH * PIECE);
+    o->ok = true;
+    return o;
+}
+
+static void flush(BlobOut *o) {
+    BtChange ch[BATCH];
+    size_t n = (o->len + PIECE - 1) / PIECE;
     for (size_t i = 0; i < n; i++) {
         size_t at = i * PIECE;
-        ch[i] = (BtChange){(int64_t)i, false, (const uint8_t *)data + at, (uint32_t)(len - at < PIECE ? len - at : PIECE)};
+        ch[i] = (BtChange){o->done + (int64_t)i, false, o->buf + at, (uint32_t)(o->len - at < PIECE ? o->len - at : PIECE)};
     }
-    BtTree none = {0, pager_next_gen(p), 0};
-    bool ok = bt_apply(p, &none, ch, n, NULL, out);
-    free(ch);
+    if (n) o->ok = o->ok && bt_apply(o->p, &o->tree, ch, n, NULL, &o->tree);
+    o->done += (int64_t)n;
+    o->len = 0;
+}
+
+void blob_put(BlobOut *o, const void *data, size_t len) {
+    const uint8_t *d = data;
+    o->total += len;
+    while (len) {
+        size_t n = (size_t)BATCH * PIECE - o->len;
+        if (n > len) n = len;
+        memcpy(o->buf + o->len, d, n);
+        o->len += n, d += n, len -= n;
+        if (o->len == (size_t)BATCH * PIECE) flush(o);
+    }
+}
+
+bool blob_end(BlobOut *o, BtTree *out, uint64_t *len) {
+    flush(o);
+    const bool ok = o->ok;
+    *out = o->tree;
+    *len = o->total;
+    free(o->buf);
+    free(o);
     return ok;
 }
 

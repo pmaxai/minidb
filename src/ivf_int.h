@@ -6,6 +6,7 @@
 
 #include "ivf.h"
 
+#include "blob.h"
 #include "cacheset.h"
 #include "ivf_bits.h"
 #include "rowslots.h"
@@ -138,17 +139,29 @@ typedef struct IvfEst IvfEst;
 /* Makes ix->est from ix's entries (column col; the lists are filled). */
 void ivf_est_make(Ivf *ix, int col);
 void ivf_est_free(IvfEst *e);
+/* In the file (ivf_est_file.c): with from, for searches, and at the end
+ * what only its upkeep in memory needs. */
+void ivf_est_put(const Ivf *ix, BlobOut *o);
+size_t ivf_est_size(int nlist, uint32_t dims);
+/* NULL: damaged. *from: ix->from (malloc'd). whole: all of it. */
+IvfEst *ivf_est_get(Pager *p, PageNo root, uint64_t at, int nlist, uint32_t dims, bool whole, float **from);
 
 /* Keep it up to date: after the entries todo[0 .. n) came into the lists,
  * and after anything changed in these (their r2 is right again). */
 void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n);
 void ivf_est_lists(Ivf *ix);
 
-/* n vectors in 8 bits (ivf_bytes.c); NULL on processors without the kernel. */
+/* n vectors in 8 bits (ivf_bytes.c); NULL on processors without the kernel
+ * unless anyway is set. */
 typedef struct IvfBytes IvfBytes;
-IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims);
+IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims, bool anyway);
 void ivf_bytes_free(IvfBytes *b);
 void ivf_bytes_set(IvfBytes *b, int i, const float *x); /* another vector i */
+/* In the file (blob.h): so many bytes, written, and read from at on (NULL:
+ * damaged). */
+size_t ivf_bytes_size(int n, uint32_t dims);
+void ivf_bytes_put(const IvfBytes *b, BlobOut *o);
+IvfBytes *ivf_bytes_get(Pager *p, PageNo root, uint64_t at, int n, uint32_t dims);
 /* The query in 8 bits (in a), value = (byte − 128) · *step. */
 const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
 /* out[i] ≈ q · vector i. */
@@ -166,10 +179,11 @@ typedef struct IvfEstQuery {
     int *read, nread;
     float best;   /* key of the first list */
     double k, limit, share, miss;
+    double kept;  /* another share, found out on the way (1) */
     const float *rows;
 } IvfEstQuery;
 /* q: the query relative to ix->from, qq = |q|². */
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *q, double qq, size_t k, const IvfMode *mode, Arena *a);
+void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double qq, size_t k, const IvfMode *mode, Arena *a);
 /* The list to read next (it counts as read then), -1: there is none. */
 int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so

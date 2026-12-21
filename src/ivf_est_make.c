@@ -13,7 +13,6 @@
 #include "util.h"
 
 enum {
-    SPREAD_ROWS = 256, /* the sample that gives v */
     TAIL_ROWS = 4096,  /* rows and … */
     TAIL_QUERIES = 128, /* … queries the tail is counted on */
     KIN_QUERIES = 128,  /* queries between two of these */
@@ -108,7 +107,7 @@ static void make_means(const Ivf *ix, IvfEst *e, int col) {
     MeanJob jobs[8];
     for (int k = 0; k < nt; k++) jobs[k] = (MeanJob){ix, e, col, ix->nlist * k / nt, ix->nlist * (k + 1) / nt};
     threads_run(jobs, sizeof *jobs, nt, means_run);
-    e->mean8 = ivf_bytes_make(e->mean, ix->nlist, ix->dims);
+    e->mean8 = ivf_bytes_make(e->mean, ix->nlist, ix->dims, false);
 }
 
 void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n) {
@@ -453,14 +452,16 @@ void ivf_est_make(Ivf *ix, int col) {
     const uint32_t dims = ix->dims;
     const size_t nl = (size_t)ix->nlist, w = (size_t)est_padded(ix->nlist);
     IvfEst *e = xcalloc(1, sizeof *e);
+    e->nlist = ix->nlist;
+    e->dims = dims;
     e->mean = xmalloc(sizeof(float) * nl * dims + 1);
     e->mm = xcalloc(w, sizeof(float));
     e->apart = xcalloc(w, sizeof(float));
     e->stat = xcalloc(NSTAT * w, sizeof(float));
     make_means(ix, e, col);
-    e->vec = xmalloc(sizeof(float) * SPREAD_ROWS * dims);
-    e->norm2 = xmalloc(sizeof(float) * SPREAD_ROWS);
-    e->list = xmalloc(sizeof(uint32_t) * SPREAD_ROWS);
+    e->vec = xcalloc((size_t)SPREAD_ROWS * dims + 1, sizeof(float));
+    e->norm2 = xcalloc(SPREAD_ROWS, sizeof(float));
+    e->list = xcalloc(SPREAD_ROWS, sizeof(uint32_t));
     for (size_t i = 0; i < SPREAD_ROWS; i++) {
         const IvfEntry *en = &ix->ent[i * ix->slots.n / SPREAD_ROWS];
         float *x = e->vec + (size_t)e->ns * dims;
@@ -473,7 +474,7 @@ void ivf_est_make(Ivf *ix, int col) {
         ivf_est_free(e);
         return;
     }
-    e->vec8 = ivf_bytes_make(e->vec, e->ns, dims);
+    e->vec8 = ivf_bytes_make(e->vec, SPREAD_ROWS, dims, false);
     ix->est = e;
     ivf_est_lists(ix);
     count_tail(ix, e, col);

@@ -194,6 +194,26 @@ low-rank covariance (4 directions: 15% fewer rows, 5 times the centroid
 work); its exact value halves the rows read, so a cheap way to get it
 would be worth it.
 
+## vector search in a file that was not read (2026-12-21 20:00 UTC)
+One process per query (`minidb db < query`): searches through the index in
+the file were exact, so a near query fetched the rows of 5 whole lists by
+rowid, a far one read the whole table. Now method ivf_est stores its
+statistics and the short codes too (192 bytes per row of 384 dimensions,
++10% of the file), and the search in the file goes like the one in memory
+(ivf_file_est_search): rows are only fetched for exact distances, the most
+promising first. Milliseconds per query with starting the program:
+| data | filter | before | now |
+|---|---|---|---|
+| 1M x 384 clusters, near queries | none | 27 | 4.3 |
+| | 10% / 1% / 0.1% kept | 30 / 30 / 557 | 7.5 / 19 / 144 |
+| 76k text passages, questions | none | 55 | 3.1 |
+| | 10% / 1% / 0.1% | 30 / 24 / 24 | 4.2 / 16 / 31 |
+In one process the table now stays unread for hundreds of searches (0.3 ms
+each, in memory 0.2). Storing 200 MB of codes for 1M rows takes 0.3 s; it
+is done when no input comes for 0.1 s.
+Not done: reading codes and statistics back when the table is read into
+memory (they are made again then).
+
 ## text_index: postings kept up to date (2026-12-21 17:00 UTC)
 A keyword search after one UPDATE or DELETE in 200,000 documents took 550
 ms: the posting index was made again. Rows now have slots (their numbers

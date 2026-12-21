@@ -272,7 +272,7 @@ typedef struct IndexJob {
  * changed since; then its data in memory, if it is there and up to date
  * (encode), is written in place of it. (What is left out of the directory
  * is freed.) */
-static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(const Table *t, uint64_t seq, StrBuf *sb)) {
+static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(const Table *t, uint64_t seq, BlobOut *o)) {
     NewCatalog *nc = j->nc;
     if (!j->ok) return;
     const Table *t = nc->t[i];
@@ -288,20 +288,20 @@ static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(cons
         *j->c->index_later = true;
         if (e.uid && !of_use) e.uid = 0, j->changed = true;
     } else if (wanted) {
-        StrBuf sb;
-        sb_init(&sb);
+        BlobOut *o = blob_begin(j->c->pager);
         BtTree tree;
-        if (rows >= STORED_INDEX_ROWS && encode(t, seq, &sb)) {
-            j->ok = blob_write(j->c->pager, sb.buf, sb.len, &tree);
+        uint64_t len;
+        const bool there = rows >= STORED_INDEX_ROWS && encode(t, seq, o);
+        j->ok = blob_end(o, &tree, &len);
+        if (there) {
             uint64_t gen = pager_next_gen(j->c->pager);
             uint64_t uid = (uint64_t)1 << 63 | gen << 16 | j->c->nblobs++; /* (a generation is committed once) */
-            e = (DirEntry){uid, tree.root, tree.gen, tree.rows, (int64_t)sb.len, 0, t->uid, seq, gen, 0};
+            e = (DirEntry){uid, tree.root, tree.gen, tree.rows, (int64_t)len, 0, t->uid, seq, gen, 0};
             j->changed = true;
         } else if (e.uid && !of_use) {
             e.uid = 0;
             j->changed = true;
         }
-        sb_free(&sb);
     }
     if (e.uid) nc->e[nc->n + nc->ni++] = e;
 }
@@ -314,12 +314,18 @@ static void write_vector_index(void *ud, const char *table, uint64_t seq) {
     if (i < nc->n) write_index(j, i, seq, vindex_encode_data);
 }
 
-static bool encode_column_index(const Table *t, uint64_t seq, StrBuf *sb) {
+static bool encode_column_index(const Table *t, uint64_t seq, BlobOut *o) {
     for (int plain = 0; plain < 2; plain++) {
         size_t n = plain ? t->indexes.len : t->keys.len;
         const TableKey *k = plain ? t->indexes.items : t->keys.items;
         for (size_t i = 0; i < n; i++) {
-            if (k[i].seq == seq) return colidx_encode(t, &k[i], sb);
+            if (k[i].seq != seq) continue;
+            StrBuf sb;
+            sb_init(&sb);
+            bool ok = colidx_encode(t, &k[i], &sb);
+            if (ok) blob_put(o, sb.buf, sb.len);
+            sb_free(&sb);
+            return ok;
         }
     }
     return false;

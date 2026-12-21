@@ -1,17 +1,19 @@
 /* The data of an ivf index in the database file (blob.h): the centroids
  * and, per list, the rowids of its members and their distances to the
- * centroid, in ascending order. The vectors themselves are the table's.
+ * centroid, in ascending order; for method ivf_est also its statistics and
+ * the members' short codes. The vectors themselves are the table's.
  *
  * Bytes: u32 IVF_FILE_MAGIC, dims, l2, nlist; i64 members, i64 rows
  * without a usable vector; per list u32 members, f32 radius; the
  * centroids (f32, nlist × dims); all members' rowids (i64), list after
- * list; their distances (f32).
+ * list; their distances (f32). With the magic IVF_EST_MAGIC then
+ * ivf_est_put's bytes, and per list its members' first and second codes.
  *
  * Two uses: a search in a process that has not read the table reads the
- * centroids, the lists near the query and the rows that can be among the
- * first k (ivf_file_search); a process that has the table in memory makes
- * its index from the stored one instead of clustering again
- * (ivf_file_load).
+ * lists near the query and the rows that can be among the first k
+ * (ivf_file_search: exact; ivf_file_est_search: as ivf_est.c, a fraction
+ * of the bytes); a process that has the table in memory makes its index
+ * from the stored one instead of clustering again (ivf_file_load).
  *
  * Which rows changed since the index was stored is told by the caller:
  * members among them are left out, the rows themselves are tested one by
@@ -21,12 +23,11 @@
 #ifndef MINIDB_IVF_FILE_H
 #define MINIDB_IVF_FILE_H
 
+#include "blob.h"
 #include "ivf.h"
-#include "pager.h"
-#include "strbuf.h"
 
 /* False on processors the format is not for (big-endian). */
-bool ivf_encode(const Ivf *ix, StrBuf *sb);
+bool ivf_encode(const Ivf *ix, BlobOut *o);
 
 typedef struct IvfFile IvfFile;
 /* The head of the data at root; NULL if it is damaged. */
@@ -51,14 +52,22 @@ typedef struct IvfRowTest {
  * k-th distance is tested, unless it returns false: it gave up, after at
  * most max_rows rows (the query is far from every list, the filter keeps
  * too few). */
-bool ivf_file_search(const IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
+bool ivf_file_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
                      size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows, Arena *a,
                      IvfStats *st);
+
+/* The same as mode says (ivf.h; its share: before the filter, 1), if the
+ * statistics are there (ivf_file_has_est). st->rows_tested: the rows
+ * whose distance was computed. */
+bool ivf_file_has_est(const IvfFile *f);
+bool ivf_file_est_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, size_t k, const int64_t *known,
+                         size_t nknown, const double *kd, size_t nkd, const IvfRowTest *test, size_t max_rows,
+                         const IvfMode *mode, Arena *a, IvfStats *st);
 
 /* An index over t's column col from the stored one; changed: rowids
  * (ascending) that differ from what was stored; codes as in ivf_build.
  * NULL if damaged. */
-Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
+Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t *changed, size_t nchanged,
                    bool codes);
 
 #endif

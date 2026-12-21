@@ -4,8 +4,9 @@
  * about 0.0006 for unit vectors of 384 dimensions (less for the shorter ones
  * relative to the mean of all rows), which is nothing beside the spread of
  * a list's rows; the exact search uses the bf16 copy, whose
- * errors have bounds. Only with AVX-512 VNNI. */
+ * errors have bounds. In memory only with AVX-512 VNNI. */
 #include "ivf_int.h"
+#include "blob.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -39,13 +40,15 @@ static float largest(const float *x, uint32_t n) {
     return m > 0 ? m : 1;
 }
 
-IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims) {
+static bool quick(void) {
 #ifdef HAVE_X86
-    if (!__builtin_cpu_supports("avx512vnni") || !__builtin_cpu_supports("avx512f")) return NULL;
+    return __builtin_cpu_supports("avx512vnni") && __builtin_cpu_supports("avx512f");
 #else
-    return NULL;
+    return false;
 #endif
-    if (dims > 32768) return NULL; /* (sums of 16 lanes stay below 2^31) */
+}
+
+static IvfBytes *room(int n, uint32_t dims) {
     IvfBytes *b = xcalloc(1, sizeof *b);
     b->n = n;
     b->dims = dims;
@@ -53,8 +56,34 @@ IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims) {
     b->code = xcalloc((size_t)n + 1, b->pad);
     b->scale = xmalloc(sizeof(float) * (size_t)(n + 1));
     b->sum = xcalloc((size_t)n + 1, sizeof(int32_t));
+    return b;
+}
+
+IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims, bool anyway) {
+    if (dims > 32768 || !(anyway || quick())) return NULL; /* (sums stay below 2^31) */
+    IvfBytes *b = room(n, dims);
     for (int r = 0; r < n; r++) ivf_bytes_set(b, r, x + (size_t)r * dims);
     return b;
+}
+
+/* ---- in the file: the codes, scales and sums, one after the other ---- */
+
+size_t ivf_bytes_size(int n, uint32_t dims) { return (size_t)n * ((dims + 63) / 64 * 64 + 8); }
+
+void ivf_bytes_put(const IvfBytes *b, BlobOut *o) {
+    blob_put(o, b->code, (size_t)b->n * b->pad);
+    blob_put(o, b->scale, sizeof *b->scale * (size_t)b->n);
+    blob_put(o, b->sum, sizeof *b->sum * (size_t)b->n);
+}
+
+IvfBytes *ivf_bytes_get(Pager *p, PageNo root, uint64_t at, int n, uint32_t dims) {
+    IvfBytes *b = room(n, dims);
+    const size_t c = (size_t)n * b->pad, f = sizeof(float) * (size_t)n;
+    if (blob_read(p, root, at, c, b->code) && blob_read(p, root, at + c, f, b->scale) && blob_read(p, root, at + c + f, f, b->sum)) {
+        return b;
+    }
+    ivf_bytes_free(b);
+    return NULL;
 }
 
 void ivf_bytes_set(IvfBytes *b, int r, const float *x) {
@@ -106,12 +135,22 @@ const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *s
     return u;
 }
 
+/* (Only for an index read from the file: in memory the floats are quicker
+ * without VNNI.) */
+static void dots_plain(const uint8_t *q, const int8_t *c, uint32_t pad, int n, int32_t *out) {
+    for (int r = 0; r < n; r++, c += pad) {
+        int32_t sum = 0;
+        for (uint32_t i = 0; i < pad; i++) sum += (int32_t)q[i] * c[i];
+        out[r] = sum;
+    }
+}
+
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out) {
-#ifdef HAVE_X86
     int32_t *s = arena_alloc_raw(a, sizeof(int32_t) * (size_t)(b->n + 1));
-    dots_vnni(q, b->code, b->pad, b->n, s);
-    for (int r = 0; r < b->n; r++) out[r] = (float)(s[r] - 128 * b->sum[r]) * (b->scale[r] * step);
-#else
-    (void)b, (void)q, (void)step, (void)a, (void)out;
+#ifdef HAVE_X86
+    if (quick()) dots_vnni(q, b->code, b->pad, b->n, s);
+    else
 #endif
+        dots_plain(q, b->code, b->pad, b->n, s);
+    for (int r = 0; r < b->n; r++) out[r] = (float)(s[r] - 128 * b->sum[r]) * (b->scale[r] * step);
 }

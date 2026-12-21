@@ -25,10 +25,10 @@ static inline float tail_at(const IvfEst *e, int near, float z) {
     return x <= 0 ? 1.0f : e->tail[near][x < IVF_TAIL - 1 ? (int)x : IVF_TAIL - 1];
 }
 
-/* v from the products d of the query with the
- * sample rows, qc those with the lists' means. */
-static double spread(const Ivf *ix, const IvfEst *e, const float *qc, const float *d) {
-    const size_t w = (size_t)est_padded(ix->nlist);
+/* v from the products d of the query with the sample rows, qc those with
+ * the lists' means. */
+static double spread(const IvfEst *e, const float *qc, const float *d) {
+    const size_t w = (size_t)est_padded(e->nlist);
     double sum = 0;
     for (int i = 0; i < e->ns; i++) { /* (|q|² is in both distances) */
         const float *s = e->stat + e->list[i];
@@ -39,27 +39,26 @@ static double spread(const Ivf *ix, const IvfEst *e, const float *qc, const floa
     return v > 1e-12 ? v : 1e-12;
 }
 
-void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *q, double q2, size_t k, const IvfMode *mode, Arena *a) {
-    const IvfEst *e = ix->est;
-    const int nl = ix->nlist, w = est_padded(nl);
+void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, size_t k, const IvfMode *mode, Arena *a) {
+    const int nl = e->nlist, w = est_padded(nl);
     const float *stat = e->stat;
     *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
-                       .miss = mode->miss, .rows = stat + S_ROWS * w};
-    float *mem = arena_alloc(a, sizeof(float) * 7 * (size_t)w), *d = arena_alloc_raw(a, sizeof(float) * (size_t)(e->ns + 4));
+                       .miss = mode->miss, .kept = 1, .rows = stat + S_ROWS * w};
+    float *mem = arena_alloc(a, sizeof(float) * 7 * (size_t)w), *d = arena_alloc_raw(a, sizeof(float) * (SPREAD_ROWS + 4));
     s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
     s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
     float *qc = mem + 6 * w;
     const float qq = (float)q2;
     if (e->mean8 && e->vec8) {
         float step;
-        const uint8_t *q8 = ivf_bytes_query(q, ix->dims, a, &step);
+        const uint8_t *q8 = ivf_bytes_query(q, e->dims, a, &step);
         ivf_bytes_dots(e->mean8, q8, step, a, qc);
         ivf_bytes_dots(e->vec8, q8, step, a, d);
     } else {
-        ivf_dots(q, e->mean, ix->dims, nl, qc);
-        ivf_dots(q, e->vec, ix->dims, e->ns, d);
+        ivf_dots(q, e->mean, e->dims, nl, qc);
+        ivf_dots(q, e->vec, e->dims, e->ns, d);
     }
-    const float sv = (float)sqrt(spread(ix, e, qc, d)), share = (float)mode->share;
+    const float sv = (float)sqrt(spread(e, qc, d)), share = (float)mode->share;
     for (int c = 0; c < nl; c += LANES) { /* (all arrays are padded) */
 #define STAT(i) load(stat + (size_t)(i) * (size_t)w + c)
         vf p = load(qc + c), ratio = (qq + load(e->mm + c) - 2 * p) * STAT(S_IE), mid = qq + STAT(S_OFF) - 2 * p;
@@ -73,7 +72,7 @@ void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *q, double q2, siz
 #undef STAT
     }
     for (int c = 0; c < nl; c++) {
-        if (!ix->lists[c].n) s->key[c] = INFINITY;
+        if (s->rows[c] <= 0) s->key[c] = INFINITY;
     }
     s->best = s->key[ivf_argmin(s->key, nl)];
 }
@@ -140,7 +139,7 @@ static double limit_now(const IvfEstQuery *s, float D) {
     double want = 5;
     for (int i = 0; i < s->nread; i++) {
         int c = s->read[i];
-        want += s->rows[c] * s->share * tail_at(s->e, s->near[c], (s->mid[c] - D) * s->isd[c]);
+        want += s->rows[c] * s->share * s->kept * tail_at(s->e, s->near[c], (s->mid[c] - D) * s->isd[c]);
     }
     double more = (s->k + 5) / want;
     if (more < 1) more = 1; /* (fewer than expected may be chance) */
@@ -164,7 +163,8 @@ bool ivf_est_enough(const IvfEstQuery *s, double D) {
     const int next = ivf_argmin(s->key, s->nlist);
     if (s->key[next] == INFINITY) return true;
     double limit = limit_now(s, (float)D);
-    if (kin_left(s, next, (float)D) * s->share > s->limit) return false;
+    if (kin_left(s, next, (float)D) * s->share * s->kept > s->limit) return false;
+    limit /= s->kept;
     return within(s, s->left, (float)D, limit) <= limit;
 }
 
