@@ -247,37 +247,54 @@ void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc) {
     lists_r2(ix);
 }
 
-/* Entry e (with distance r and its codes) into list L, keeping it sorted by
- * r. */
-static void list_insert(const Ivf *ix, IvfList *L, uint32_t e, float r, const uint8_t *code) {
+/* A new member: entry e at distance r, item at of the codes given. */
+typedef struct NewMember {
+    uint32_t list, e, at;
+    float r;
+} NewMember;
+
+static int by_list(const void *a, const void *b) {
+    const NewMember *x = a, *y = b;
+    if (x->list != y->list) return x->list < y->list ? -1 : 1;
+    return (x->r > y->r) - (x->r < y->r);
+}
+
+/* The n new members m (sorted by r) into list L, keeping it sorted by r. */
+static void list_merge(const Ivf *ix, IvfList *L, const NewMember *m, uint32_t n, const uint8_t *codes) {
+    const size_t w = ix->stride, w2 = ix->stride2;
     L->cok = false;
-    if (L->n == L->cap) {
-        L->cap += L->cap / 4 + 16;
+    if (L->n + n > L->cap) {
+        L->cap = L->n + n + L->n / 4 + 16;
         L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
         L->r = xrealloc(L->r, sizeof(float) * L->cap);
     }
-    if (code && L->n == L->bcap) {
-        L->bcap += L->bcap / 4 + 16;
+    if (codes && L->n + n > L->bcap) {
+        L->bcap = L->n + n + L->n / 4 + 16;
         bits_room(ix, L, L->bcap);
     }
-    uint32_t lo = 0, hi = L->n;
-    while (lo < hi) {
-        uint32_t mid = (lo + hi) / 2;
-        if (L->r[mid] <= r) lo = mid + 1;
-        else hi = mid;
+    uint32_t end = L->n; /* members before it are in place … */
+    for (uint32_t k = n; k-- > 0;) { /* … those after the k-th new one, too */
+        uint32_t lo = 0, hi = end;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2;
+            if (L->r[mid] <= m[k].r) lo = mid + 1;
+            else hi = mid;
+        }
+        const uint32_t to = lo + k, move = end - lo;
+        memmove(L->ent + to + 1, L->ent + lo, sizeof(uint32_t) * move);
+        memmove(L->r + to + 1, L->r + lo, sizeof(float) * move);
+        if (codes) {
+            const uint8_t *code = codes + m[k].at * (w + w2);
+            memmove(L->bits + (to + 1) * w, L->bits + lo * w, w * move);
+            memmove(L->bits2 + (to + 1) * w2, L->bits2 + lo * w2, w2 * move);
+            memcpy(L->bits + to * w, code, w);
+            memcpy(L->bits2 + to * w2, code + w, w2);
+        }
+        L->ent[to] = m[k].e;
+        L->r[to] = m[k].r;
+        end = lo;
     }
-    memmove(L->ent + lo + 1, L->ent + lo, sizeof(uint32_t) * (L->n - lo));
-    memmove(L->r + lo + 1, L->r + lo, sizeof(float) * (L->n - lo));
-    if (code) {
-        const size_t w = ix->stride, w2 = ix->stride2;
-        memmove(L->bits + (lo + 1) * w, L->bits + lo * w, w * (L->n - lo));
-        memcpy(L->bits + lo * w, code, w);
-        memmove(L->bits2 + (lo + 1) * w2, L->bits2 + lo * w2, w2 * (L->n - lo));
-        memcpy(L->bits2 + lo * w2, code + w, w2);
-    }
-    L->ent[lo] = e;
-    L->r[lo] = r;
-    L->n++;
+    L->n += n;
 }
 
 void ivf_lists_keep(Ivf *ix, const uint32_t *map) {
@@ -322,20 +339,20 @@ void ivf_list_drop(Ivf *ix, uint32_t e) {
 }
 
 void ivf_lists_add(Ivf *ix, int col, const uint32_t *todo, size_t n, const uint8_t *codes) {
-    bool *touched = xcalloc((size_t)ix->nlist + 1, sizeof *touched);
+    NewMember *m = xmalloc(sizeof *m * (n + 1));
+    size_t k = 0;
     for (size_t i = 0; i < n; i++) {
         const IvfEntry *e = &ix->ent[todo[i]];
-        if (e->list == UINT32_MAX) {
-            ix->nbad++;
-            continue;
-        }
-        list_insert(ix, &ix->lists[e->list], todo[i], e->r, codes ? codes + i * (ix->stride + ix->stride2) : NULL);
-        touched[e->list] = true;
+        if (e->list == UINT32_MAX) ix->nbad++;
+        else m[k++] = (NewMember){e->list, todo[i], (uint32_t)i, e->r};
     }
-    for (int c = 0; c < ix->nlist; c++) {
-        if (touched[c]) list_r2(&ix->lists[c]);
+    if (k > 1) qsort(m, k, sizeof *m, by_list);
+    for (size_t i = 0, j; i < k; i = j) {
+        for (j = i; j < k && m[j].list == m[i].list;) j++;
+        list_merge(ix, &ix->lists[m[i].list], m + i, (uint32_t)(j - i), codes);
+        list_r2(&ix->lists[m[i].list]);
     }
-    free(touched);
+    free(m);
     ivf_est_added(ix, col, todo, n);
     ivf_est_lists(ix);
 }

@@ -22,6 +22,9 @@ void db_close(Db *db);
  * comes for a moment, stores the indexes that were made (a large one takes
  * a while: not between two statements). */
 void db_idle(Db *db, int fd);
+/* How to find out whether more statements may come (reader_over): work
+ * that only they would gain from is left out at the end. */
+void db_set_over(Db *db, bool (*over)(void *ud), void *ud);
 /* After the last statement: stores what still waits for that. */
 void db_done(Db *db);
 /* An in-memory Db whose statements all fail with internal_error, message why

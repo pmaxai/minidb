@@ -19,6 +19,7 @@ static const MethodInfo methods[] = {
     {"vector_index", "ivf", "inverted file: about sqrt(n) k-means lists searched nearest first with a triangle-inequality bound, so answers stay exact; much faster on clustered data, as slow as flat when the query is far from every cluster"},
     {"vector_index", "ivf_probe", "the ivf lists, searched approximately below recall 1: only the nearest nprobe lists, nprobe chosen per recall target and filter from a recall curve measured at build on sample rows; exact at recall 1"},
     {"vector_index", "flat", "exact scan of every vector on all cores; no build time; best for small tables and for queries far from every cluster"},
+    {"vector_scan", "clusters", "like sq8, and tables of 16384+ vectors are clustered while they are loaded: an exact search without an index (cosine) reads the lists that can hold near rows, all rows only if the query is far from every cluster"},
     {"vector_scan", "sq8", "scans read int8 copies of the vectors (built on first use) with exact error bounds, then exact distances only for rows that can reach the top k: a quarter of the bytes per row"},
     {"vector_scan", "f32", "scans compute every exact distance from the stored 32-bit vectors"},
     {"filter_scan", "columns", "`column op number` terms of a scan's WHERE read contiguous numeric copies of the columns (9 bytes per row, built on first use); other rows and terms as rows"},

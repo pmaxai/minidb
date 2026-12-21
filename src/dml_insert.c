@@ -188,9 +188,10 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     }
     /* changes = rows inserted, also new rows a later one replaced */
     long long changes = b->ins->conflict == OC_REPLACE ? (long long)n : 0;
+    RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
     for (size_t r = 0; r < n; r++) {
         if (skip[r]) continue;
-        table_insert_rowid(t, b->rows.items[r], rowids[r]);
+        table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, t->rows.items[t->rows.len - 1]);
         if (b->ins->conflict != OC_REPLACE) changes++;
     }
@@ -317,19 +318,6 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     return ok;
 }
 
-/* A bulk load (16384+ rows, or an eighth of a table that big) also
- * codes the int8 copy of its vector columns (vector_scan sq8, cosine)
- * right away, as part of storing the vectors: exact searches then start
- * from it instead of the first one coding every row (vcache.h). */
-static void bulk_code(Table *t, size_t added) {
-    size_t n = t->rows.len;
-    if (n < 16384 || (added < 16384 && added * 8 < n)) return;
-    if (strcmp(default_method("vector_scan"), "sq8") != 0) return;
-    for (int c = 0; c < t->ncols; c++) {
-        if (t->cols[c].vec_dims > 0) vcache_get(t, c, false);
-    }
-}
-
 bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
@@ -378,7 +366,11 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         b.off = st->off;
         ok = ins->nups ? insert_upsert(db, &b, out, err) : insert_store(db, &b, out, err);
     }
-    if (ok && !ins->nups) bulk_code(t, b.rows.len);
+    if (ok && !ins->nups && b.rows.len) {
+        bool vectors = false;
+        for (int c = 0; c < t->ncols; c++) vectors |= t->cols[c].vec_dims > 0;
+        if (vectors && !db->loaded) db->loaded = xstrndup(t->name, strlen(t->name)), db->loaded_rows = b.rows.len;
+    }
     vec_free(&b.rows);
     vec_free(&b.given);
     return ok;

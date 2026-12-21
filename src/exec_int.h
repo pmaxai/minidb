@@ -13,6 +13,7 @@
 #include "aggregate.h"
 #include "ast.h"
 #include "catalog.h"
+#include "rowmem.h"
 #include "error.h"
 #include "exec.h"
 #include "eval.h"
@@ -70,6 +71,12 @@ struct Db {
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
+    RowBulk bulk;                 /* the rows of INSERTs of many rows */
+    bool (*over)(void *ud);       /* db_set_over */
+    void *over_ud;
+    char *loaded;                 /* the table with vectors that an INSERT went to (malloc'd; else NULL), … */
+    char *behind;                 /* one with rows that its vector indexes do not have yet, maybe (vectors_idle) */
+    size_t loaded_rows;           /* … and how many (vectors_loaded) */
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
@@ -611,8 +618,9 @@ bool vindex_for_topk(Scan *sc, const Table *t, int *col, bool *l2, const Expr **
 bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, const Expr **q);
 /* The candidates of a top-k on t.col through a vector index of method
  * ivf, ivf_est or ivf_probe with this metric (ivf.h ivf_search; *name =
- * the index, *method = its method); false when there is none or it cannot
- * answer well (the caller scans). sel: the share of rows the filter keeps,
+ * the index, *method = its method; NULL: automatic clusters, searched
+ * exactly); false when there is none or it cannot answer well (the caller
+ * scans). sel: the share of rows the filter keeps,
  * about, rather more than less (1 = no filter); tests: its simple terms
  * (IvfMode.tests; may be NULL). */
 struct IvfStats;
@@ -620,6 +628,31 @@ struct ColTests;
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k,
                  bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, double sel, const struct ColTests *tests,
                  Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method, struct IvfStats *st);
+/* Automatic clusters (area vector_scan, method clusters; vclusters.c): a
+ * table of many vectors gets the lists of an ivf index while it is loaded,
+ * so that exact searches without an index (cosine) read a few of them
+ * instead of every row. CREATE VECTOR INDEX takes them over, DROP INDEX
+ * gives them back. grow: after an INSERT into t; there: whether there are
+ * any; get: brought up to date, or NULL; take and give: under cs's build lock. */
+struct CacheSet;
+struct Ivf;
+void vclusters_grow(Db *db, Table *t, int col);
+/* The same for the data of t.col's vector indexes in memory; false: there
+ * is none. ivf_grow: for one. (cs's build lock held.) */
+bool vindex_grow(Db *db, struct CacheSet *cs, const Table *t, int col);
+void vindex_sync(Db *db, struct CacheSet *cs, const Table *t, int col); /* ivf_sync all */
+void ivf_grow(struct CacheSet *cs, struct Ivf **slot, const Table *t, int col, bool l2, bool codes);
+/* At the end of an INSERT that noted db->loaded, when its own memory is
+ * free again: what searches want to have (int8 copies, clusters). */
+void vectors_loaded(Db *db);
+/* When no statement comes: the rows that wait since then are placed. */
+void vectors_idle(Db *db);
+bool vclusters_there(const Table *t, int col, bool l2);
+struct Ivf *vclusters_get(const Table *t, int col, bool l2);
+struct Ivf *vclusters_take(struct CacheSet *cs, int col, bool l2);
+void vclusters_give(struct CacheSet *cs, int col, bool l2, struct Ivf *ix);
+/* Whether vector scans keep an int8 copy of the column. */
+bool vector_scan_codes(void);
 size_t vindex_list(Db *db, const char *table, VecIndexInfo *out, size_t max);
 /* The vector index on t.col with this metric (the first one): its name
  * and method; false if there is none. */

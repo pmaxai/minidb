@@ -339,12 +339,14 @@ void table_sort_rows(Table *t) {
     t->ord_version = t->version;
 }
 
-void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
+void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) { table_insert_bulk(NULL, t, vals, rowid); }
+
+void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
     uint64_t v0 = t->version;
     bool last = !t->rows.len || t->rows.items[t->rows.len - 1]->rowid < rowid;
     if (!last) table_mark_unsorted(t);
-    rows_push(t, row_new(t, vals, rowid));
+    rows_push(t, row_new_bulk(b, t, vals, rowid));
     table_log(t, rowid);
     if (last) table_touch_ordered(t);
     else table_touch(t);

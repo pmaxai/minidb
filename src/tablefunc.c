@@ -58,6 +58,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     float *buf = xmalloc(row_bytes);
     size_t count = (size_t)size / row_bytes;
     rows_reserve(t, count);
+    RowBulk bulk = {0};
     for (size_t i = 0; i < count; i++) {
         if (fread(buf, 1, row_bytes, f) != row_bytes) break;
         Value vals[2];
@@ -65,8 +66,9 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
         vals[1].type = VT_VECTOR;
         vals[1].n = (uint32_t)d;
         vals[1].u.v = buf;
-        table_insert(t, vals);
+        table_insert_bulk(&bulk, t, vals, (int64_t)i + 1);
     }
+    row_bulk_end(&bulk);
     free(buf);
     fclose(f);
     free(iobuf);
