@@ -448,3 +448,83 @@ bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key) {
     }
     return false;
 }
+
+/* ---- integrity check ---- */
+
+typedef struct Check {
+    Pager *p;
+    uint64_t max_gen;
+    bool (*page)(void *ud, PageNo n);
+    void *ud;
+    const char *bad;
+} Check;
+
+static bool wrong(Check *k, const char *what) {
+    k->bad = what;
+    return false;
+}
+
+static bool check_chain(Check *k, PageNo n, uint32_t len, uint64_t gen) {
+    while (len) {
+        const uint8_t *c = pager_page(k->p, n);
+        if (!c || pg_type(c) != PG_CHAIN || pg_gen(c) > gen) return wrong(k, "a row's overflow page is damaged");
+        k->page(k->ud, n);
+        len -= len < CHAIN_DATA ? len : CHAIN_DATA;
+        n = pg_aux(c);
+    }
+    return n == 0 || wrong(k, "a row's overflow chain is too long");
+}
+
+/* The subtree at n holds rowids in (lo, hi]; *rows counts them, *last is
+ * the largest. */
+static bool check_node(Check *k, PageNo n, uint64_t gen, int64_t lo, bool has_lo, uint64_t *rows, int64_t *last, int depth) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_page(k->p, n) : NULL;
+    if (!b) return wrong(k, "a page number is out of range");
+    if (pg_gen(b) != gen || gen > k->max_gen) return wrong(k, "a page is not the one its parent names");
+    bool seen = !k->page(k->ud, n);
+    if (pg_type(b) == PG_INTERIOR) {
+        size_t cnt = node_count(b);
+        if (!cnt) return wrong(k, "an interior page is empty");
+        for (size_t i = 0; i < cnt; i++) {
+            Entry e = read_entry(b, i);
+            if (has_lo && e.max <= lo) return wrong(k, "interior entries are out of order");
+            if (!seen) {
+                uint64_t r = 0;
+                int64_t m = 0;
+                if (e.gen > gen) return wrong(k, "a page is newer than its parent");
+                if (!check_node(k, e.child, e.gen, lo, has_lo, &r, &m, depth + 1)) return false;
+                if (r != e.rows) return wrong(k, "a row count is wrong");
+                if (m != e.max) return wrong(k, "a largest rowid is wrong");
+            }
+            *rows += e.rows;
+            lo = e.max, has_lo = true;
+        }
+        *last = lo;
+        return true;
+    }
+    if (pg_type(b) != PG_LEAF) return wrong(k, "a page has the wrong type");
+    if (!pg_count(b)) return wrong(k, "a leaf page is empty");
+    size_t off = HDR;
+    for (uint32_t i = 0; i < pg_count(b); i++) {
+        Cell c;
+        if (!read_cell(b, off, &c)) return wrong(k, "a row does not fit its page");
+        if (has_lo && c.rowid <= lo) return wrong(k, "rows are out of order");
+        lo = c.rowid, has_lo = true;
+        uint32_t total = pg_u32(c.bytes + 8), local = pg_u16(c.bytes + 12);
+        if (!seen && total > local && !check_chain(k, cell_chain(c.bytes), total - local, gen)) return false;
+        off += c.size;
+    }
+    *rows += pg_count(b);
+    *last = lo;
+    return true;
+}
+
+const char *bt_check(Pager *p, const BtTree *t, uint64_t max_gen, bool (*page)(void *ud, PageNo n), void *ud) {
+    Check k = {p, max_gen, page, ud, NULL};
+    uint64_t rows = 0;
+    int64_t last = 0;
+    if (t->root && check_node(&k, t->root, t->gen, 0, false, &rows, &last, 0) && rows != t->rows) {
+        k.bad = "the table's row count is wrong";
+    }
+    return k.bad;
+}

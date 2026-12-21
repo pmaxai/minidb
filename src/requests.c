@@ -324,6 +324,7 @@ void requests_run(Db *db, int fd, Output *out) {
                 start = 0;
             }
             sb_reserve(&buf, 1 << 16);
+            db_idle(db);
             ssize_t got = read(fd, buf.buf + buf.len, 1 << 16);
             if (got < 0 && errno == EINTR) continue;
             if (got <= 0) eof = true;

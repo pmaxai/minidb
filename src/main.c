@@ -92,6 +92,8 @@ int main(int argc, char **argv) {
     }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
+    rd.idle = (void (*)(void *))db_idle;
+    rd.idle_ud = db;
     const char *text;
     size_t len;
     int line, col;

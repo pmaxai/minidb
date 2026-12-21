@@ -8,6 +8,7 @@
 #include "func_json.h"
 #include "fts_index.h"
 #include "parser.h"
+#include "pragma.h"
 #include "reader.h"
 #include "store.h"
 #include "methods.h"
@@ -176,10 +177,11 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     catalog_put(&db->catalog, one);
     *ok = exec_select(db, s, out, err);
     catalog_put(&db->catalog, t);
-    table_free(one);
     if (!*ok && !err->set) db_error(err, "internal_error", st->off, "statement failed");
     return true;
 }
+
+void db_idle(Db *db) { store_idle(db); }
 
 void db_close(Db *db) {
     if (!db) return;
@@ -1047,6 +1049,7 @@ static bool stmt_writes(const Stmt *st) {
     case ST_DROP_VIEW:
     case ST_CREATE_BRANCH:
     case ST_DROP_BRANCH: return true;
+    case ST_PRAGMA: return pragma_is_check(st->pragma); /* (nobody commits while pages are counted) */
     default: return false;
     }
 }
@@ -1055,7 +1058,7 @@ static bool stmt_writes(const Stmt *st) {
  * the first statement of any kind fixes the state the others see. */
 static bool stmt_reads(const Db *db, const Stmt *st) {
     switch (st->kind) {
-    case ST_PRAGMA:
+    case ST_PRAGMA: return pragma_is_check(st->pragma);
     case ST_BEGIN:
     case ST_COMMIT:
     case ST_ROLLBACK:
@@ -1119,6 +1122,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
         }
     }
     if (db->load_failed && !ok) file_damaged(&err, st ? st->off : 0);
+    db->load_failed = false;
     store_end(db);
     if (ok) {
         out_ok(out);
@@ -1223,7 +1227,10 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         if (table_sort_pending()) sort_tables(db);
         /* A statement outside a transaction, or COMMIT, is durable before
          * its line is printed. */
-        if ((ok || partial) && writes && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH) db->dirty = true;
+        if ((ok || partial) && writes && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH &&
+            st->kind != ST_PRAGMA) {
+            db->dirty = true;
+        }
         if (partial && !db->in_txn) {
             DbError cerr = {0};
             if (!store_commit(db, &cerr)) commit_failed = true;
@@ -1235,6 +1242,7 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
         }
     }
     if (db->load_failed && !ok) file_damaged(&err, stmt_start);
+    db->load_failed = false; /* (a later statement may use other tables) */
     if (commit_failed) store_reset(db); /* the rows in memory are not what the file has */
     store_end(db);
     if (err.set && err.off == ERR_AT_STATEMENT) err.off = stmt_start;

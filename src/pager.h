@@ -112,7 +112,9 @@ bool pager_read_chain(Pager *p, PageNo first, uint8_t *out, size_t len);
 bool pager_free_chain(Pager *p, PageNo first);
 #define CHAIN_DATA (PAGE_SIZE - PAGE_HDR)
 
-/* Free pages the file lists (tests). */
-size_t pager_free_count(Pager *p, const PagerView *v);
+/* PRAGMA integrity_check, with the write lock: calls fn for every page
+ * the newest generation lists as free, and for the pages that hold the
+ * free list and the root record (used). False if they are damaged. */
+bool pager_each_page(Pager *p, const PagerView *v, void (*fn)(void *ud, PageNo n, bool used), void *ud);
 
 #endif

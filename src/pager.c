@@ -829,16 +829,31 @@ void pager_rollback(Pager *p) {
     p->running = false;
 }
 
-size_t pager_free_count(Pager *p, const PagerView *v) {
-    if (!pager_begin(p, v)) return 0;
-    size_t n = p->ready.len + p->waiting.len;
+bool pager_each_page(Pager *p, const PagerView *v, void (*fn)(void *ud, PageNo n, bool used), void *ud) {
+    uint8_t m[PAGE_SIZE];
+    if (!newest_meta(p, m) || !pager_begin(p, v)) {
+        pager_rollback(p);
+        return false;
+    }
+    for (size_t i = 0; i < p->ready.len; i++) fn(ud, p->ready.items[i], false);
+    for (size_t i = 0; i < p->waiting.len; i++) fn(ud, p->waiting.items[i].no, false);
     PageNo c = p->chunks;
-    for (uint32_t guard = 0; c && guard < p->base_count; guard++) {
+    pager_rollback(p);
+    uint32_t guard = 0;
+    for (; c && guard < v->page_count; guard++) {
         const uint8_t *b = pager_page(p, c);
-        if (!b || pg_type(b) != PG_FREE) break;
-        n += pg_count(b);
+        if (!b || pg_type(b) != PG_FREE || pg_count(b) > CHUNK_MAX) return false;
+        fn(ud, c, true);
+        for (uint32_t i = 0; i < pg_count(b); i++) fn(ud, pg_u32(b + PAGE_HDR + 8 + 4 * (size_t)i), false);
         c = pg_aux(b);
     }
-    pager_rollback(p);
-    return n;
+    PageNo r = pg_u32(m + 28);
+    for (size_t left = r ? v->root_len : 0; left;) {
+        const uint8_t *b = pager_page(p, r);
+        if (!b || pg_type(b) != PG_CHAIN) return false;
+        fn(ud, r, true);
+        r = pg_aux(b);
+        left -= left < CHAIN_DATA ? left : CHAIN_DATA;
+    }
+    return c == 0;
 }

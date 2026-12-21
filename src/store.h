@@ -36,9 +36,10 @@ void store_close(Db *db);
  * lock (kept until the transaction ends). False with err set:
  * database_busy, write_conflict, or a file that cannot be read. */
 bool store_begin(Db *db, bool write, uint32_t off, DbError *err);
-/* After the statement: outside a transaction, lets go of the lock and of
- * the generation read. */
+/* After the statement: outside a transaction, lets go of the lock. The
+ * generation read stays pinned until store_idle (or a newer one). */
 void store_end(Db *db);
+void store_idle(Db *db);
 /* After USE BRANCH: the new current branch's catalog. */
 bool store_catalog(Db *db);
 
@@ -50,10 +51,11 @@ bool store_ready(Db *db, struct Table *t);
 /* The rows of t, also when they were not read yet. */
 uint64_t store_count(const Db *db, const struct Table *t);
 
-/* For a table whose rows are not in memory: a copy of it (schema only,
- * not in the catalog; the caller frees it) holding just the row with this
- * rowid, read by one descent. NULL if the file is damaged. */
-struct Table *store_point(Db *db, const struct Table *t, int64_t rowid);
+/* For a table whose rows are not in memory: a table with its definition
+ * (not in the catalog; owned by t, good until the next call) holding just
+ * the row with this rowid, read by one descent. NULL if the file is
+ * damaged. */
+struct Table *store_point(Db *db, struct Table *t, int64_t rowid);
 
 /* Makes the changes since the last commit durable (no-op without a file
  * or when nothing changed). false with err set if writing failed: then
@@ -73,5 +75,14 @@ bool store_branch_drop(Db *db, size_t k, DbError *err);
 
 /* ---- store_load.c ---- */
 bool store_read_rows(Db *db, struct Table *t);
+
+/* ---- store_check.c ---- */
+/* PRAGMA integrity_check (write lock held): appends one line per problem
+ * to sb, at most max: damaged trees, pages in use twice, or neither in
+ * use nor free. */
+struct StrBuf;
+void store_check(Db *db, struct StrBuf *sb, int max);
+/* Reads b's catalog record directory into b->trees. */
+bool store_branch_trees(Db *db, struct Branch *b);
 
 #endif

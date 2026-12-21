@@ -130,6 +130,7 @@ typedef struct Table {
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
     uint32_t cold_hits; /* lookups answered from the tree since (exec.c) */
+    struct Table *one;  /* … with this table of one row (store_point; owned) */
     uint64_t def_hash;  /* of its definition's bytes in the catalog record */
     bool dirty;         /* changed since the last commit (store.c rewrites it) */
     /* rowids changed since the last commit (table_log), which the commit

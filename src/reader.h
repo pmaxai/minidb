@@ -21,6 +21,8 @@ typedef struct StmtReader {
     int state;          /* lexical state at `scan` */
     bool eof;
     int line, col;      /* position of buf[start] in the whole input (1-based) */
+    void (*idle)(void *); /* called before waiting for more input (NULL: nothing) */
+    void *idle_ud;
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);

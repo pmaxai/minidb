@@ -21,6 +21,7 @@ void table_key_free(TableKey *k) {
 }
 
 void table_free(Table *t) {
+    if (t->one) table_free(t->one);
     cte_gen_free(t->gen);
     free(t->view_sql);
     for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);

@@ -172,6 +172,8 @@ static bool branch_trees(Db *db, Branch *b) {
     return e != NULL;
 }
 
+bool store_branch_trees(Db *db, Branch *b) { return branch_trees(db, b); }
+
 /* old and t are the same table in the file: t (its new definition) takes
  * over the rows in memory and what was made from them. */
 static void move_rows(Table *old, Table *t) {
@@ -328,9 +330,17 @@ static bool newer(Db *db) {
     return !ok;
 }
 
+/* The newest generation, pinned. */
+static bool pin_newest(Db *db) {
+    if (db->pinned && db->pin_gen == db->view.gen && !pager_newer(db->pager, db->view.gen)) return true;
+    unpin(db);
+    db->pinned = pager_pin_newest(db->pager, &db->view);
+    db->pin_gen = db->view.gen;
+    return db->pinned;
+}
+
 bool store_begin(Db *db, bool write, uint32_t off, DbError *err) {
     if (!db->pager) return true;
-    if (db->load_failed) return unreadable(err, off);
     if (db->in_txn && db->snap_fixed) {
         if (!write || db->locked) return true;
         if (!lock_or_busy(db, off, err)) return false;
@@ -345,12 +355,11 @@ bool store_begin(Db *db, bool write, uint32_t off, DbError *err) {
      * file, so nothing must be kept from being overwritten */
     if (!db->in_txn && !write && db->all_ready && !pager_newer(db->pager, db->view.gen)) return true;
     bool ok;
-    if (db->locked && !db->in_txn) {
-        ok = pager_read_newest(db->pager, &db->view); /* (nobody else commits) */
+    if (db->locked && !db->in_txn) { /* (nobody else commits) */
+        unpin(db);
+        ok = pager_read_newest(db->pager, &db->view);
     } else {
-        ok = pager_pin_newest(db->pager, &db->view);
-        db->pinned = ok;
-        db->pin_gen = db->view.gen;
+        ok = pin_newest(db);
     }
     if (!ok || !refresh(db)) {
         db->load_failed = true;
@@ -367,7 +376,10 @@ void store_end(Db *db) {
     if (!db->pager || db->in_txn) return;
     db->snap_fixed = false;
     unlock(db);
-    unpin(db);
+}
+
+void store_idle(Db *db) {
+    if (db->pager && !db->in_txn) unpin(db);
 }
 
 static bool is_ready(const Table *t) { return !t->cold && t->mem_gen >= t->root_gen; }
@@ -394,31 +406,31 @@ uint64_t store_count(const Db *db, const Table *t) { return db->pager && !is_rea
 
 typedef struct PointCtx {
     Table *t;
-    Arena a;
+    Arena *a;
 } PointCtx;
 
 static bool point_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     PointCtx *pc = ud;
     Dec d = {data, data + len, true};
-    Value *vals = arena_alloc(&pc->a, sizeof(Value) * ((size_t)pc->t->ncols + 1));
-    for (int i = 0; i < pc->t->ncols && d.p < d.end; i++) vals[i] = dec_value(&d, &pc->a);
+    Value *vals = arena_alloc(pc->a, sizeof(Value) * ((size_t)pc->t->ncols + 1));
+    for (int i = 0; i < pc->t->ncols && d.p < d.end; i++) vals[i] = dec_value(&d, pc->a);
     if (d.ok) table_insert_rowid(pc->t, vals, rowid);
     return d.ok;
 }
 
-Table *store_point(Db *db, const Table *t, int64_t rowid) {
-    static const Row *const none[1];
-    Table shape = *t; /* (the definition only: table_clone copies the rows) */
-    shape.rows.items = (Row **)(uintptr_t)none;
-    shape.rows.len = 0;
-    shape.log.len = 0;
-    PointCtx pc = {.t = table_clone(&shape)};
-    pc.t->uid = 0; /* (no file table: nothing to note) */
-    arena_init(&pc.a, 4096);
-    bool ok = bt_get(db->pager, t->root, rowid, point_row, &pc);
-    arena_free(&pc.a);
-    if (ok) return pc.t;
-    table_free(pc.t);
+Table *store_point(Db *db, Table *t, int64_t rowid) {
+    Table *one = t->one;
+    if (!one) {
+        one = t->one = table_clone(t); /* (cold: no rows) */
+        one->uid = one->root = 0; /* a table of its own, with nothing to read from the file */
+        one->root_gen = 0;
+        one->cold = false;
+    }
+    if (one->rows.len) row_unref(one->rows.items[0]);
+    one->rows.len = 0;
+    table_touch(one);
+    PointCtx pc = {one, &db->stmt_arena};
+    if (bt_get(db->pager, t->root, rowid, point_row, &pc)) return one;
     db->load_failed = true;
     return NULL;
 }

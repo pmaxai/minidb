@@ -220,6 +220,8 @@ bool store_read_rows(Db *db, Table *t) {
         for (size_t k = 0; k < l.patches.len; k++) row_unref(l.patches.items[k].row);
         for (size_t k = 0; k < l.fresh.len; k++) row_unref(l.fresh.items[k]);
         for (size_t k = 0; l.all_new && k < l.tail.len; k++) row_unref(l.tail.items[k]);
+        for (size_t k = 0; base && k < t->rows.len; k++) row_unref(t->rows.items[k]);
+        if (base) t->rows.len = 0; /* (cold as before) */
     }
     vec_free(&l.fresh);
     vec_free(&l.patches);

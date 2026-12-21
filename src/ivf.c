@@ -535,7 +535,7 @@ static void fill_lists(Ivf *ix) {
             tmp = xrealloc(tmp, sizeof(RSort) * tcap);
         }
         for (uint32_t m = 0; m < L->n; m++) tmp[m] = (RSort){ix->ent[L->ent[m]].r, L->ent[m]};
-        qsort(tmp, L->n, sizeof(RSort), by_r);
+        if (L->n > 1) qsort(tmp, L->n, sizeof(RSort), by_r);
         for (uint32_t m = 0; m < L->n; m++) L->ent[m] = tmp[m].e, L->r[m] = tmp[m].r;
     }
     free(tmp);

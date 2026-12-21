@@ -11,32 +11,41 @@ cd "$(dirname "$0")"
 
 if [ -n "$CC" ]; then :; elif command -v gcc >/dev/null 2>&1; then CC=gcc; else CC=clang; fi
 
-SRCS=$(ls src/*.c)
-LIB_SRCS=$(ls src/*.c | grep -v '^src/main\.c$')
 COMMON="-std=c17 -D_GNU_SOURCE -Wall -Wextra -Werror -Isrc"
 LIBS="-lm -lpthread"
+SANITIZE="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+
+# compile DIR FLAGS: every source file into DIR/<name>.o, on all cores
+compile() {
+    mkdir -p "$1"
+    rm -f "$1"/*.o
+    export CC FLAGS="$2" DIR="$1"
+    ls src/*.c | xargs -P "$JOBS" -I{} sh -c '$CC $FLAGS -c -o "$DIR/$(basename "$1" .c).o" "$1"' _ {}
+}
 
 case "$1" in
 check)
+    compile build/check "$COMMON $SANITIZE"
     # shellcheck disable=SC2086
-    $CC $COMMON -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-        -fno-omit-frame-pointer -o minidb-check $SRCS $LIBS
+    $CC $SANITIZE -o minidb-check build/check/*.o $LIBS
     ;;
 unit)
-    mkdir -p build
+    compile build/check "$COMMON $SANITIZE"
     status=0
+    LIB=$(ls build/check/*.o | grep -v '/main\.o$')
     for t in unittests/test_*.c; do
         name=$(basename "$t" .c)
         # shellcheck disable=SC2086
-        $CC $COMMON -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-            -fno-omit-frame-pointer -o "build/$name" "$t" $LIB_SRCS $LIBS
+        $CC $COMMON $SANITIZE -o "build/$name" "$t" $LIB $LIBS
         if "./build/$name"; then echo "ok   $name"; else echo "FAIL $name"; status=1; fi
     done
     exit $status
     ;;
-""|fast)
+"" | fast)
+    compile build/fast "$COMMON -O2 -march=native"
     # shellcheck disable=SC2086
-    $CC $COMMON -O2 -march=native -o minidb $SRCS $LIBS
+    $CC -o minidb build/fast/*.o $LIBS
     ;;
 portable)
     case "$(uname -m)" in
@@ -44,8 +53,9 @@ portable)
     aarch64 | arm64) ARCH="-march=armv8-a" ;;
     *) ARCH="" ;;
     esac
+    compile build/portable "$COMMON -O2 $ARCH"
     # shellcheck disable=SC2086
-    $CC $COMMON -O2 $ARCH -o minidb $SRCS $LIBS
+    $CC -o minidb build/portable/*.o $LIBS
     ;;
 *)
     echo "usage: ./build.sh [check|unit|portable]" >&2

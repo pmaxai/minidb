@@ -73,6 +73,13 @@ typedef struct BtDelta {
 } BtDelta;
 bool bt_delta(Pager *p, const BtTree *t, uint64_t since, const BtDelta *cb);
 
+/* Checks the whole tree (order, counts, generations up to max_gen, every
+ * value readable), calling page for each of its pages (chains included);
+ * page returning false says that this page and all below it were checked
+ * before (another branch's tree has them). NULL if it is sound, else what
+ * is wrong. */
+const char *bt_check(Pager *p, const BtTree *t, uint64_t max_gen, bool (*page)(void *ud, PageNo n), void *ud);
+
 /* Whether tree root holds this page where rowid key lives (see BtShare). */
 bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key);
 
