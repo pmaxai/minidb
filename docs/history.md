@@ -1069,3 +1069,11 @@ stages 11-14 build session).
   (ivf nprobe from the target, calibrated at build; filters); 2. then a
   storage exploration for stage 14 memory; 3. prepared statements
   without parsing.
+
+Done entries moved 2026-12-21 17:20 UTC:
+- 2026-12-21 08:15 UTC: stage 15 (several processes) on a new storage
+  layer: file format 2 (free list in the file, page births, fcntl locks,
+  mmap reads, nothing walked at open), tables read when first used, only
+  rewritten leaves after other processes' commits, change logs instead of
+  snapshot arrays, exact page accounting with branches (PRAGMA
+  integrity_check, tools/probe_procs.py: 115 random rounds, 0 problems).

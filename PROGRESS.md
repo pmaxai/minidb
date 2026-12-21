@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-21 13:25 UTC
+Updated: 2026-12-21 17:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: none
+Experiment in progress: exp/vector_scan-clusters, started 2026-12-21 17:20 UTC (automatic clusters for exact scans)
 Last run: unfinished: README.md not brought up to date yet (benchmarks, ivf_est)
 
 ## Status
@@ -13,10 +13,22 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Speed steps for vector search after ivf_est (centroid pass in int8,
-prefetching in other scans, statement overhead).
+Experiment: a vector_scan method "clusters": bulk loads cluster their
+vectors at once (as they code the int8 copy now), exact searches without
+an index walk the clusters, CREATE VECTOR INDEX takes them over.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 17:10 UTC: vector search in files that were not read uses
+  estimates and stored short codes (ivf_est_file.c, ivf_file.c: one process
+  per query on 1M rows 27 -> 4.3 ms); index data stored when no input
+  comes (db_idle). tools/probe_recall.py --file.
+- 2026-12-21 16:35 UTC: caches kept up to date row by row (rowslots.c,
+  ivf_sync.c, fts_build.c): search after one write in 200,000 rows: vector
+  9-160 -> 0.8 ms, keyword 550 -> 0.65 ms; single UPDATE/DELETE without a
+  pass over the rows. tools/probe_fts_change.py.
+- 2026-12-21 15:35 UTC: ivf_est: filters tested inside the walk
+  (ColTests), estimates from the lists' real means, relative to the middle
+  of all centroids: recall groups below target 16 of 540 -> 1 of 720.
 - 2026-12-21 13:20 UTC: vector_index method ivf_est (ivf_est.c, ivf_bits.c,
   ivf_walk.c, ivf_lists.c), default: approximate search below recall 1 that
   stops by an estimate of what is missing: hybrid 0.30 -> 0.074 s, vec1m
@@ -39,18 +51,14 @@ prefetching in other scans, statement overhead).
   (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8
   clients 2-3x of one, commits 8 clients 1.8-3.5x. tools/probe_server.py
   clean with the thread and address sanitizers.
-- 2026-12-21 08:15 UTC: stage 15 (several processes) on a new storage
-  layer: file format 2 (free list in the file, page births, fcntl locks,
-  mmap reads, nothing walked at open), tables read when first used, only
-  rewritten leaves after other processes' commits, change logs instead of
-  snapshot arrays, exact page accounting with branches (PRAGMA
-  integrity_check, tools/probe_procs.py: 115 random rounds, 0 problems).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
-1. ivf_est: use it for the index in the file too (vec_cold.c reads lists
-   until the exact bound); store its statistics and codes there.
-2. Keyword index stored in the file; int8 vector codes in the file.
+1. Keyword index stored in the file (a first MATCH in 200,000 documents
+   takes 0.55 s in every process).
+2. ivf_file_load: take codes and statistics from the file, too; NEON for
+   ivf_bits.c and ivf_bytes.c; column indexes kept up to date row by row
+   (colindex.c: a lookup after a write scans).
 3. Server commits: 8 clients 2.4-3.2x of one (target 3x); hub sessions
    store no indexes yet.
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
@@ -59,7 +67,7 @@ prefetching in other scans, statement overhead).
 5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
 6. INSERT ... SELECT buffers all rows before storing them.
-7. hub.c, pager.c and ivf.c are about 900 lines each: split.
+7. hub.c and pager.c are about 900 lines each: split.
 
 ## Parked (tried 3 times)
 
