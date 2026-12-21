@@ -48,7 +48,7 @@ static int expr_aff(const Expr *e) {
 
 /* Which column of level k e is: 0..ncols-1, ncols for the rowid, -1 if
  * e is not a column of level k. */
-static int level_col(const SourceList *sl, int k, const Expr *e) {
+int access_level_col(const SourceList *sl, int k, const Expr *e) {
     if (e->kind != EX_COLUMN || e->depth != 0) return -1;
     const Source *s = &sl->src[k];
     if (e->col < s->base || e->col > s->base + s->t->ncols) return -1;
@@ -60,7 +60,7 @@ static int level_col(const SourceList *sl, int k, const Expr *e) {
 static _Thread_local const int *plan_lvl;
 
 /* The source a wide-row column belongs to (its rowid slot included). */
-static int src_of_col(const SourceList *sl, int col) {
+int access_src_of_col(const SourceList *sl, int col) {
     for (int s = 0; s < sl->n; s++) {
         if (col >= sl->src[s].base && col <= sl->src[s].base + sl->src[s].t->ncols) return s;
     }
@@ -73,7 +73,7 @@ static int src_of_col(const SourceList *sl, int col) {
 static bool key_ok(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN && plan_lvl && e->depth == 0) {
-        int s = src_of_col(sl, e->col);
+        int s = access_src_of_col(sl, e->col);
         return s >= 0 && plan_lvl[s] < plan_lvl[k];
     }
     if (e->kind == EX_COLUMN) return e->depth > 0 || (e->col >= 0 && e->col < sl->src[k].base);
@@ -113,7 +113,7 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
     Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
-        int col = level_col(sl, k, c);
+        int col = access_level_col(sl, k, c);
         if (col < 0 || !key_ok(sl, k, key)) continue;
         bool rowid = col == t->ncols || col == t->ipk;
         int fa = rowid ? AFF_INTEGER : c->aff, fb = expr_aff(key);
@@ -148,19 +148,19 @@ static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p
     const Table *t = sl->src[k0].t;
     memset(p, 0, sizeof *p);
     if (w->kind == EX_BETWEEN) {
-        int col = level_col(sl, k0, w->a);
+        int col = access_level_col(sl, k0, w->a);
         if (w->negated || !(col == t->ncols || col == t->ipk) || !w->b->konst || !w->c->konst) return false;
         p->lo = w->b;
         p->hi = w->c;
     } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
         OpKind op = w->op;
         const Expr *c = w->a, *k = w->b; /* (k: the constant side) */
-        if (level_col(sl, k0, c) < 0) { /* c op k with the column on the right: flip */
+        if (access_level_col(sl, k0, c) < 0) { /* c op k with the column on the right: flip */
             c = w->b;
             k = w->a;
             op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : OP_LE;
         }
-        int col = level_col(sl, k0, c);
+        int col = access_level_col(sl, k0, c);
         if (!(col == t->ncols || col == t->ipk) || !k->konst) return false;
         if (op == OP_LT || op == OP_LE) p->hi = k, p->hi_strict = op == OP_LT;
         else p->lo = k, p->lo_strict = op == OP_GT;
@@ -176,7 +176,7 @@ static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p
 static bool in_list_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p) {
     if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return false;
     const Table *t = sl->src[k0].t;
-    int col = level_col(sl, k0, w->a);
+    int col = access_level_col(sl, k0, w->a);
     if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_covers(t, col))) return false;
     for (int i = 0; i < w->nargs; i++) {
         if (!w->args[i]->konst) return false;
@@ -295,7 +295,7 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
     const Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
-        int col = level_col(sl, k, c);
+        int col = access_level_col(sl, k, c);
         if (col < 0 || !key_ok(sl, k, key)) continue;
         if (col == t->ncols || col == t->ipk) return 3;
         for (size_t i = 0; i < t->keys.len; i++) {
@@ -311,7 +311,7 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
 /* Only columns of source k and constants. */
 static bool local_to(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
-    if (e->kind == EX_COLUMN) return e->depth == 0 && src_of_col(sl, e->col) == k;
+    if (e->kind == EX_COLUMN) return e->depth == 0 && access_src_of_col(sl, e->col) == k;
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
     if (!local_to(sl, k, e->a) || !local_to(sl, k, e->b) || !local_to(sl, k, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
@@ -389,7 +389,7 @@ static bool null_rejecting(const SourceList *sl, int k, const Expr *w) {
     if (w->kind != EX_BINARY) return false;
     OpKind op = w->op;
     if (op != OP_EQ && op != OP_NE && op != OP_LT && op != OP_LE && op != OP_GT && op != OP_GE) return false;
-    return level_col(sl, k, w->a) >= 0 || level_col(sl, k, w->b) >= 0;
+    return access_level_col(sl, k, w->a) >= 0 || access_level_col(sl, k, w->b) >= 0;
 }
 
 /* Every source order of n ≤ 4 (identity first) into out; returns count. */
@@ -577,7 +577,7 @@ static Value row_col(const Row *r, const Table *t, int c) {
 static int notnull_level(const SourceList *sl, const Expr *e) {
     if (e->kind != EX_BINARY || e->op != OP_ISNOT || e->b->kind != EX_LITERAL || e->b->lit.type != VT_NULL) return -1;
     for (int k = 1; k < sl->n; k++) {
-        if (level_col(sl, k, e->a) >= 0) return k;
+        if (access_level_col(sl, k, e->a) >= 0) return k;
     }
     return -1;
 }
@@ -597,7 +597,7 @@ static bool semi_part(Scan *sc, int k, const Expr *on, SemiPart *out) {
     const SourceList *sl = sc->sl;
     for (int side = 0; side < 2; side++) {
         const Expr *ek = side ? on->b : on->a, *e0 = side ? on->a : on->b;
-        int ck = level_col(sl, k, ek), c0 = level_col(sl, 0, e0);
+        int ck = access_level_col(sl, k, ek), c0 = access_level_col(sl, 0, e0);
         if (ck < 0 || c0 < 0 || !numeric_col0(sl, e0, c0)) continue;
         const Table *t = sl->src[k].t;
         size_t cap = 16;

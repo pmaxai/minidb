@@ -176,3 +176,27 @@ Value dec_value(Dec *d, Arena *a) {
     }
     return v;
 }
+
+void dec_skip(Dec *d) {
+    switch (dec_u8(d)) {
+    case TAG_NULL: break;
+    case TAG_INT:
+    case TAG_REAL: take(d, 8); break;
+    case TAG_TEXT:
+    case TAG_BLOB: take(d, dec_u32(d)); break;
+    case TAG_VECTOR: take(d, (size_t)dec_u32(d) * 4); break;
+    default: d->ok = false;
+    }
+}
+
+const uint8_t *dec_vector_at(Dec *d, uint32_t *dims) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    (void)d, (void)dims;
+    return NULL; /* (dec_value turns the bytes) */
+#else
+    if (d->p >= d->end || *d->p != TAG_VECTOR) return NULL;
+    d->p++;
+    *dims = dec_u32(d);
+    return take(d, (size_t)*dims * 4);
+#endif
+}

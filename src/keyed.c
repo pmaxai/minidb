@@ -1,7 +1,8 @@
 /* SELECT columns FROM table WHERE <rowid or INTEGER PRIMARY KEY> = integer:
  * the statement most programs send most often. It names one row, so it is
  * answered here, without a scan, an evaluation context or bound
- * expressions. Everything else, every error and every name that does not
+ * expressions. And SELECT count(*) FROM table: the number is known, also
+ * when the rows are still in the file. Everything else, every error and every name that does not
  * resolve in the plainest way goes the general way (select.c). */
 #include "colindex.h"
 #include "exec_int.h"
@@ -16,16 +17,35 @@ static int plain_column(const Expr *e, const Table *t, const char *as) {
     return table_find_column(t, e->name);
 }
 
+static bool count_all(Db *db, const Select *s, Output *out) {
+    const ResultCol *rc = &s->cols[0];
+    const Expr *e = rc->e;
+    if (s->ncols != 1 || e->kind != EX_FUNC || !e->star_arg || e->nargs || e->win || e->distinct ||
+        ascii_casecmp_n(e->name, strlen(e->name), "count", 5) != 0) {
+        return false;
+    }
+    const Table *t = catalog_find(&db->catalog, s->from[0].name);
+    if (!t || t->fts || t->view_sql) return false;
+    const char *name = rc->alias ? rc->alias : rc->text;
+    Value n = v_int((int64_t)store_count(db, t));
+    out_begin_rows(out, 1, &name);
+    out_row(out, &n);
+    out_end_rows(out);
+    return true;
+}
+
 bool keyed_select(Db *db, const Stmt *st, Output *out) {
     if (st->kind != ST_SELECT || st->explain || st->nctes) return false;
     const Select *s = st->select;
     const Expr *w = s->where;
-    if (s->nfrom != 1 || !w || w->kind != EX_BINARY || w->op != OP_EQ || s->next || s->compound || s->nctes ||
-        s->ngroup || s->having || s->nwin || s->nvalues || s->distinct || s->norder || s->limit || s->offset) {
+    if (s->nfrom != 1 || s->next || s->compound || s->nctes || s->ngroup || s->having || s->nwin || s->nvalues ||
+        s->distinct || s->norder || s->limit || s->offset) {
         return false;
     }
     const FromItem *f = &s->from[0];
     if (!f->name || f->is_func || f->sub || f->on || f->nusing) return false;
+    if (!w) return count_all(db, s, out);
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
     const Expr *c = w->a, *k = w->b;
     if (c->kind == EX_LITERAL) c = w->b, k = w->a;
     if (c->kind != EX_COLUMN || k->kind != EX_LITERAL || k->lit.type != VT_INT) return false;

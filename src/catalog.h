@@ -132,7 +132,10 @@ typedef struct Table {
     uint64_t root_gen, root_rows;
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
-    uint32_t cold_hits; /* lookups answered from the tree since (exec.c) */
+    struct ColdStream *stream; /* a stand-in whose rows pass through in blocks (cold.c) */
+    struct Table *origin; /* this is a stand-in for a cold table, with only the rows a statement
+                           needs (cold.h) */
+    uint64_t cold_work; /* rows read from the tree for single statements since (cold_charge) */
     uint64_t def_hash;  /* of its definition's bytes in the catalog record */
     /* The changes since the file's tree: rowids inserted, replaced or
      * deleted, numbered from log_from on over all versions of the table

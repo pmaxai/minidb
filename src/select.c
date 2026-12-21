@@ -369,7 +369,7 @@ void scan_covering(Scan *sc, const Select *s) {
     int src = sl->n == 1 ? 0 : sc->ord ? sc->ord[0] : 0; /* the outermost table */
     if (sl->n == 1 ? sc->narrowed : (!access_level_scans(sc, src) || sc->items[0].sub)) return;
     Table *t = sl->src[src].t;
-    if (t->fts || t->auto_index || t->rows.len < 2 || t->rows.len > 4096) return;
+    if (t->fts || t->auto_index || t->origin || t->rows.len < 2 || t->rows.len > 4096) return;
     /* columns of the outermost table the query reads (wide-row offsets in joins) */
     int width = sl->n == 1 ? t->ncols : sl->width;
     bool *used = arena_alloc(sc->ctx->arena, (size_t)width + 1);
@@ -461,7 +461,7 @@ static bool fixed_col(const Expr *w, int col) {
  * the collector keeps them. */
 static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
                            EvalCtx *ctx) {
-    if (s->distinct || s->norder == 0 || sl->n != 1) return false;
+    if (s->distinct || s->norder == 0 || sl->n != 1 || sl->src[0].t->stream) return false;
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
     int n = 0, ndesc = 0, nfirst = 0;
     for (int i = 0; i < s->norder; i++) {
@@ -554,6 +554,14 @@ static bool er_flush(EmbedRows *er, const Select *s, const ResultCol *rcs, int n
     return ok;
 }
 
+/* Nothing keeps a row once its values are computed (Scan.can_stream). */
+static bool no_row_kept(const Select *s, const ResultCol *rcs, int ncols) {
+    bool embeds = false; /* (rows wait in batches then) */
+    for (int i = 0; i < ncols && !embeds; i++) embeds = embed_calls_in(rcs[i].e);
+    for (int i = 0; i < s->norder && !embeds; i++) embeds = embed_calls_in(s->order[i].e);
+    return !embeds;
+}
+
 static bool collect_one(void *ud) { return collect_row(ud); }
 
 /* A streaming SELECT's row: the result values to the sink. */
@@ -580,6 +588,18 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
+    if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && sl->n == 1) {
+        const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+        if (e->kind == EX_COLUMN && e->depth == 0 && (e->col == -1 || e->col == sl->src[0].t->ipk)) {
+            sc.first_rows = limit + offset; /* ORDER BY the rowid */
+            sc.last_rows = s->order[0].desc;
+        }
+    }
+    sc.can_stream = no_row_kept(s, rcs, ncols);
+    if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
+        const Table *t = sl->src[0].t;
+        if (t->indexes.len || t->keys.len) sc.can_stream = false;
+    }
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     int64_t keep = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
@@ -804,6 +824,18 @@ static int group_cmp(const void *a, const void *b, void *arg) {
     return 0;
 }
 
+/* All aggregates are min() or max() of the rowid. */
+static bool rowid_ends(Expr *const *calls, const AggKind *kinds, int n, int ipk) {
+    for (int i = 0; i < n; i++) {
+        const Expr *x = calls[i]->nargs == 1 ? calls[i]->args[0] : NULL;
+        if ((kinds[i] != AGG_MIN && kinds[i] != AGG_MAX) || !x || x->kind != EX_COLUMN || x->depth != 0 ||
+            (x->col != -1 && x->col != ipk)) {
+            return false;
+        }
+    }
+    return n > 0;
+}
+
 static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                            ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
@@ -871,8 +903,11 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
     bool wide = sl->n > 1;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
+    sc.can_stream = !wins->len;
+    sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
+    const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
     if (!wins->len) { /* aggregates of a whole slice from column copies */
         AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         size_t rowpos;
@@ -952,7 +987,7 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
             fresh = true;
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
-            if (wide) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
+            if (wide || streamed) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
             ng.key = arena_alloc_raw(a, sizeof(Value) * (size_t)(s->ngroup + 1));
             memcpy(ng.key, gvals, sizeof(Value) * (size_t)s->ngroup);
             vec_push(&groups, ng);
@@ -975,8 +1010,8 @@ static bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int 
         /* Bare columns as in SQLite: the group's first row, or with min()/
          * max() the row where the last of them last took a new value. */
         if (fresh || (bare_agg >= 0 && groups.items[g].states[bare_agg].hit)) {
-            if (wide) {
-                memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)sl->width);
+            if (wide || streamed) {
+                memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)(wide ? sl->width : streamed->ncols));
                 groups.items[g].row = groups.items[g].buf;
             } else {
                 groups.items[g].row = ctx->row;
@@ -1414,6 +1449,8 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     int64_t produced = 0;
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
+    if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
+    sc.can_stream = no_row_kept(s, rcs, ncols);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     bool ok = true;

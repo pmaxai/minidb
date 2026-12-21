@@ -363,6 +363,92 @@ bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) {
     return pg == 0;
 }
 
+bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n) {
+    *n = 0;
+    PageNo pg = root;
+    for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
+        const uint8_t *b = pager_page(p, pg);
+        if (!b) return false;
+        if (pg_type(b) == PG_INTERIOR) {
+            size_t cnt = node_count(b), at = child_for(b, cnt, rowid);
+            if (!cnt) return false;
+            for (size_t i = 0; i < at; i++) *n += read_entry(b, i).rows;
+            if (at == cnt) return true;
+            pg = read_entry(b, at).child;
+            continue;
+        }
+        if (pg_type(b) != PG_LEAF) return false;
+        size_t off = HDR;
+        for (uint32_t i = 0; i < pg_count(b); i++) {
+            Cell c;
+            if (!read_cell(b, off, &c)) return false;
+            if (c.rowid > rowid || (c.rowid == rowid && !upto)) return true;
+            ++*n;
+            off += c.size;
+        }
+        return true;
+    }
+    return pg == 0;
+}
+
+static bool slice_node(Pager *p, PageNo pg, uint64_t *skip, uint64_t *left, BtVisit fn, void *ud, int depth) {
+    const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
+    if (!b) return false;
+    if (pg_type(b) == PG_INTERIOR) {
+        size_t cnt = node_count(b);
+        for (size_t i = 0; i < cnt && *left; i++) {
+            Entry e = read_entry(b, i);
+            if (*skip >= e.rows) *skip -= e.rows;
+            else if (!slice_node(p, e.child, skip, left, fn, ud, depth + 1)) return false;
+        }
+        return cnt > 0;
+    }
+    if (pg_type(b) != PG_LEAF) return false;
+    size_t off = HDR;
+    for (uint32_t i = 0; i < pg_count(b) && *left; i++) {
+        Cell c;
+        if (!read_cell(b, off, &c)) return false;
+        off += c.size;
+        if (*skip) {
+            --*skip;
+            continue;
+        }
+        if (!visit_cell(p, c.bytes, fn, ud)) return false;
+        --*left;
+    }
+    return true;
+}
+
+bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void *ud) {
+    return !root || !n || slice_node(p, root, &from, &n, fn, ud, 0);
+}
+
+bool bt_in_page(uint32_t len) { return len <= LOCAL_MAX; }
+
+bool bt_row_bytes(Pager *p, PageNo root, uint64_t *bytes) {
+    PageNo pg = root;
+    for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
+        const uint8_t *b = pager_page(p, pg);
+        if (!b) return false;
+        if (pg_type(b) == PG_INTERIOR) {
+            if (!node_count(b)) return false;
+            pg = read_entry(b, 0).child;
+            continue;
+        }
+        size_t off = HDR;
+        uint64_t sum = 0;
+        for (uint32_t i = 0; i < pg_count(b); i++) {
+            Cell c;
+            if (!read_cell(b, off, &c)) return false;
+            sum += pg_u32(c.bytes + 8);
+            off += c.size;
+        }
+        *bytes = pg_count(b) ? sum / pg_count(b) : 0;
+        return true;
+    }
+    return false;
+}
+
 static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, int depth) {
     const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
     if (!b) return false;

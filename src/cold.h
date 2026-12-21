@@ -1,0 +1,43 @@
+/* Reading a few rows of a table that is still in the file.
+ *
+ * A table's rows are read into memory when a statement first needs them
+ * all (store_ready). For a query that needs only some, that would be the
+ * whole file for a page or two, so a large table that was not read yet
+ * enters FROM as a stand-in: the same columns and indexes, no rows
+ * (Table.origin is the table itself). When WHERE is bound and the scan
+ * starts (scan_narrow), cold_fill either finds which rows can matter,
+ *  - by rowid: `id = 5`, `id IN (…)`, `id BETWEEN … AND …`, `id > 5`,
+ *  - the first or last ones: LIMIT without WHERE, in rowid order,
+ *  - in a join, `b.id = a.x` once the few rows of a that matter are known,
+ * and puts these into the stand-in; the query then runs on it as on a
+ * small table (WHERE is tested again, so a few rows too many do not
+ * matter). Or, the first time and whenever the table would not fit into
+ * memory, it lets all rows pass through the stand-in, block by block
+ * (Table.stream, if the query allows it: Scan.can_stream). Or it reads the
+ * whole table after all and puts it into the place of the stand-in.
+ *
+ * A table is read whole once the lookups so far cost about as much as
+ * that would have (cold_charge).
+ *
+ * Ownership: stand-ins belong to the Db and are used again by later
+ * statements; their rows go when the statement ends (cold_end). */
+#ifndef MINIDB_COLD_H
+#define MINIDB_COLD_H
+
+#include "exec_int.h"
+
+/* The stand-in for t, NULL if t is to be used itself (db_table). */
+Table *cold_source(Db *db, Table *t);
+/* Fills the stand-ins among sc's sources, or replaces them by their
+ * tables; false with ctx->err set when the file cannot be read. */
+bool cold_fill(Scan *sc, const Expr *where);
+/* About to read this many rows of cold table t (a descent counts as 16):
+ * false when reading it whole is the better deal by now. */
+bool cold_charge(Table *t, uint64_t rows);
+/* Table.stream: the next rows of the one source, in place of the last
+ * ones; false at the end, or with *ok = false on an error. */
+bool cold_next(Scan *sc, bool *ok);
+void cold_end(Db *db);
+void cold_free(Db *db);
+
+#endif

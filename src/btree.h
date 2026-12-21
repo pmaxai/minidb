@@ -58,6 +58,18 @@ bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud);
  * tree is damaged. */
 bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud);
 
+/* How many rows have a rowid below rowid (upto: or equal to it). */
+bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n);
+/* Calls fn for n rows (or what there is) from the from-th on (0 = the
+ * first), in rowid order; stops as bt_scan. */
+bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void *ud);
+
+/* A value of len bytes lies in one piece in a page: what fn gets is then
+ * in the mapping of the file, else in a buffer for the call only. */
+bool bt_in_page(uint32_t len);
+/* The mean size of a row's bytes, judged by the first leaf. */
+bool bt_row_bytes(Pager *p, PageNo root, uint64_t *bytes);
+
 /* What changed since generation `since`, when the tree was the same
  * tree's earlier state: in rowid order, keep(rows, max) for a run of rows
  * that are as they were (the last one's rowid is max), row for every row

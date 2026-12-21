@@ -177,7 +177,7 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
     if (sc->reverse || sc->started || sc->done) return false;
     Table *t = sl->src[0].t;
     const Db *db = sc->ctx->db;
-    if (t->fts || (db && (db->plan || db->dry))) return false;
+    if (t->fts || t->stream || (db && (db->plan || db->dry))) return false;
     for (int i = 0; i < nagg; i++) {
         cols[i] = arg_col(calls[i], kinds[i], t);
         if (cols[i] == -2) return false;
@@ -663,7 +663,7 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         return true;
     Table *t = sl->src[0].t;
     const Db *db = sc->ctx->db;
-    if (t->fts || t->gen || (db && (db->plan || db->dry))) return true;
+    if (t->fts || t->gen || t->stream || (db && (db->plan || db->dry))) return true;
     size_t n = t->rows.len;
     if (n < 4096 || (size_t)k > n / 16 || n >= CC_UNDECIDED) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;

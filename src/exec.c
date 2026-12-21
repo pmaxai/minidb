@@ -1,6 +1,7 @@
 #include "exec.h"
 #include "aggregate.h"
 #include "cacheset.h"
+#include "cold.h"
 #include "fts.h"
 #include "embed.h"
 #include "astwalk.h"
@@ -172,8 +173,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     if (!point_key(s->where, f, &col, &key)) return false;
     int c = table_find_column(t, col);
     if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) return false;
-    uint32_t hits = __atomic_add_fetch(&t->cold_hits, 1, __ATOMIC_RELAXED);
-    if ((uint64_t)hits * 16 > t->root_rows + 64) return false;
+    if (!cold_charge(t, 16)) return false;
     Table *one = store_point(db, t, key);
     if (!one) {
         *ok = false;
@@ -200,6 +200,7 @@ void db_close(Db *db) {
     vec_free(&db->ctes);
     catalog_free(&db->catalog);
     if (db->point) table_free(db->point);
+    cold_free(db);
     branch_free_all(db);
     arena_free(&db->stmt_arena);
     free(db->path);
@@ -1152,6 +1153,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
     db->ctes.len = 0;
+    cold_end(db);
     cache_end();
     arena_reset(&db->stmt_arena);
 }
@@ -1277,6 +1279,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     db->temps.len = 0;
     db->ctes.len = 0;
     embed_prefetch_clear();
+    cold_end(db);
     cache_end();
     arena_reset(&db->stmt_arena);
     if (db->hub) hub_statement(db, false);

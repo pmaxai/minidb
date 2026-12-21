@@ -242,6 +242,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (sl->n != 1 || sc->done || s->distinct || s->norder < 1 || k < 0) return true;
     const Source *src = &sl->src[0];
     const Table *t = src->t;
+    if (t->stream) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     int metric, col;
     const Expr *qe;

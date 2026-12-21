@@ -23,6 +23,9 @@
 #include "util.h"
 #include "vector.h"
 
+/* A stand-in (cold.c). */
+struct ColdTable;
+
 struct Db {
     char *path;       /* NULL for an in-memory database */
     Catalog catalog;
@@ -64,6 +67,7 @@ struct Db {
     bool branch_gone;             /* another process dropped the current branch */
     struct Table *point;          /* one row of table point_uid (store_point); owned */
     uint64_t point_uid;
+    VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     bool load_failed;             /* the file is damaged: a table could not be read */
@@ -324,6 +328,14 @@ typedef struct Scan {
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
+    /* one source without WHERE: only the first (last) so many rows in rowid
+     * order are looked at (-1 = not known); set before scan_narrow */
+    int64_t first_rows;
+    bool last_rows;
+    bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
+    bool can_stream;    /* … a row and its values are not used after the next scan_next (only
+                         * values computed from them: cold.c) */
+    bool failed;        /* ctx->err is set: a table could not be read */
     bool started, done;
     bool lateral_failed; /* a lateral table function failed (ctx->err set) */
 } Scan;
@@ -337,6 +349,22 @@ bool scan_next(Scan *sc, bool *ok);
  * it to the rows a column index (colindex.h) finds. WHERE is still applied
  * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
+/* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
+ * source): bounds (lo > hi: none), or a sorted list from an IN; false if
+ * there is no such term. */
+bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
+bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n);
+/* Joins: row r (NULL: all NULLs) of source k into the wide row. */
+void scan_fill(Scan *sc, int k, const Row *r);
+/* access.c: which column of source k a join's expression is (ncols: the
+ * rowid; -1: none of it), and the source a wide-row column belongs to. */
+int access_level_col(const SourceList *sl, int k, const Expr *e);
+int access_src_of_col(const SourceList *sl, int col);
+/* narrow.c: rows by their column copies, block by block (Scan.cc_*): a
+ * scan starts so if scan_narrow prepared it; the next row position, or
+ * SIZE_MAX at the end. */
+void scan_cc_start(Scan *sc, Table *t);
+size_t scan_cc_next(Scan *sc, Table *t);
 /* After scan_narrow, for SELECT … FROM t WHERE t MATCH const ORDER BY
  * rank [, …] LIMIT k (no other WHERE terms, no DISTINCT; rank or bm25(t)
  * without weights, also through a result alias): the scan visits only the
@@ -462,8 +490,8 @@ void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err);
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 
 /* ---- keyed.c ---- */
-/* Answers a SELECT of plain columns by rowid from the one row; false: not
- * such a statement (nothing was written). */
+/* Answers a SELECT of plain columns by rowid from the one row, and SELECT
+ * count(*) FROM t; false: not such a statement (nothing was written). */
 bool keyed_select(Db *db, const struct Stmt *st, Output *out);
 
 /* ---- tablefunc.c ---- */

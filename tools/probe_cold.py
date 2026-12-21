@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Queries on tables still in the file must answer as on tables in memory.
+
+A database file with a few tables of 5000 to 9000 rows; random queries
+that need few rows (rowid lookups, ranges, IN lists, LIMIT, joins by
+rowid, subqueries, aggregates over ranges, wrong ones). Each batch runs in
+a fresh process, where the tables are read only as far as a query needs
+(cold.c), and in one that reads every table first. Answers must be equal,
+in order too. Some batches change rows on the way.
+
+  tools/probe_cold.py [--bin ./minidb] [--rounds N] [--seed N]
+"""
+import argparse
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def setup(r):
+    n = [r.randint(5000, 9000) for _ in range(3)]
+    word = "CASE x % 5 WHEN 0 THEN 'red' WHEN 1 THEN 'Blue' WHEN 2 THEN NULL WHEN 3 THEN '' ELSE 'w' || (x % 97) END"
+    s = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT, r REAL)",
+         "CREATE TABLE b (k INTEGER, v TEXT, aid INTEGER, x)",
+         "CREATE TABLE c (id INTEGER PRIMARY KEY, aid INTEGER, bid INTEGER, e VECTOR(3), body TEXT)",
+         "CREATE INDEX a_n ON a (n)", "CREATE INDEX b_aid ON b (aid, k)", "CREATE TABLE small (id INTEGER PRIMARY KEY, aid)",
+         f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[0]}) "
+         f"INSERT INTO a SELECT x * {r.choice([1, 1, 3])} - {r.choice([0, 100])}, x * 7919 % 1000, {word}, x / 8.0 FROM s",
+         f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[1]}) "
+         f"INSERT INTO b SELECT x % 50, {word}, x * 31 % {n[0]}, CASE x % 3 WHEN 0 THEN x WHEN 1 THEN x / 2.0 ELSE '' || x END FROM s",
+         f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[2]}) INSERT INTO c "
+         f"SELECT x, x * 17 % {n[0]}, x * 13 % {n[1]}, vector('[' || (x % 10) || ', ' || (x % 7) || ', 1]'), "
+         f"{word} || printf('%0*d', {r.choice([10, 10, 6000])}, x) FROM s",
+         "INSERT INTO small VALUES (1, 5), (2, 4000), (3, NULL), (4, '77'), (5, 8.0), (6, 8.5), (7, 99999999)"]
+    return s
+
+
+def key(r):
+    return r.choice([str(r.randint(-120, 9500)), str(r.randint(1, 5000)), str(r.randint(1, 5000)), f"'{r.randint(1, 5000)}'",
+                     f"{r.randint(1, 5000)}.0", f"{r.randint(1, 5000)}.5", "NULL", f"{r.randint(1, 60)} * 80", "9223372036854775807",
+                     "-9223372036854775808", "1e300", "-1e300"])
+
+
+def term(r, col):
+    k = r.random()
+    if k < 0.3:
+        return r.choice([f"{col} = {key(r)}", f"{key(r)} = {col}"])
+    if k < 0.45:
+        return f"{col} IN ({', '.join(key(r) for _ in range(r.randint(1, 6)))})"
+    if k < 0.7:
+        lo = r.randint(-120, 9000)
+        return f"{col} BETWEEN {r.choice([lo, lo - 0.5])} AND {lo + r.choice([0, 3, 40, 400, 5000])}"
+    if k < 0.85:
+        return f"{col} {r.choice(['>', '>=', '<', '<='])} {key(r)}"
+    lo = r.randint(-120, 9000)
+    return f"{col} > {lo} AND {lo + r.randint(0, 300)} >= {col}"
+
+
+def extra(r, p):
+    return r.choice(["", "", "", f" AND {p}n > 400", f" AND {p}t IS NOT NULL", f" OR {p}n = 7", f" AND {p}t LIKE 'w%'"])
+
+
+def tail(r, cols):
+    s = ""
+    if r.random() < 0.5:
+        s += f" ORDER BY {r.choice(cols)}{r.choice(['', ' DESC'])}"
+        if r.random() < 0.4:
+            s += f", {r.choice(cols)}"
+    if r.random() < 0.5:
+        s += f" LIMIT {r.choice([0, 1, 3, 10, 200, 5000, -1])}"
+        if r.random() < 0.3:
+            s += f" OFFSET {r.choice([0, 1, 5, 4000])}"
+    return s
+
+
+def query(r):
+    k = r.random()
+    if k < 0.25:
+        cols = r.choice(["*", "id, n", "count(*), sum(n), min(t)", "rowid, t", "DISTINCT t", "max(id)", "n, count(*)"])
+        g = " GROUP BY n" if cols.startswith("n,") else ""
+        w = f" WHERE {term(r, r.choice(['id', 'rowid', 'a.id']))}{extra(r, '')}"
+        return f"SELECT {cols} FROM a{w}{g}" + ("" if "count" in cols or "max" in cols or "DISTINCT" in cols else tail(r, ["id", "n", "t", "r"]))
+    if k < 0.35:
+        return f"SELECT {r.choice(['*', 'k, v', 'v', 'rowid'])} FROM b{tail(r, ['rowid', 'k', 'v'])}"
+    if k < 0.42:
+        return f"SELECT rowid, * FROM b WHERE {term(r, 'rowid')}{tail(r, ['rowid', 'k'])}"
+    if k < 0.5:
+        return (f"SELECT id, substr(body, 1, 9) FROM c WHERE {term(r, 'id')} "
+                f"ORDER BY vec_distance_{r.choice(['l2', 'cosine'])}(e, vector('[1, 2, 3]')), id LIMIT {r.randint(1, 20)}")
+    if k < 0.78:
+        jk = r.choice(["JOIN", "LEFT JOIN", "JOIN", ","])
+        x, y, on = r.choice([("a", "b", "b.rowid = a.id"), ("c", "a", "a.id = c.aid"), ("c", "a", "a.id = c.aid + 1"),
+                             ("b", "a", "a.id = b.aid"), ("a", "c", "c.aid = a.id"), ("small", "a", "a.id = small.aid"),
+                             ("small", "c", "c.id = small.aid * 2"), ("b", "a", "a.id = b.x")])
+        w = [term(r, f"{x}.rowid")] if r.random() < 0.85 else []
+        if r.random() < 0.2:
+            w.append(term(r, f"{y}.rowid"))
+        if jk == ",":
+            w.append(on)
+        q = f"SELECT {x}.rowid, {y}.rowid, {x}.*" if x != "c" else f"SELECT c.id, {y}.rowid, c.aid"
+        q += f" FROM {x} {jk} {y}" + (f" ON {on}" if jk != "," else "")
+        if x == "c" and r.random() < 0.4:
+            q += f" {r.choice(['JOIN', 'LEFT JOIN'])} b ON b.rowid = c.bid"
+        if w:
+            q += " WHERE " + " AND ".join(w)
+        return q + tail(r, [f"{x}.rowid", f"{y}.rowid"]) if w or r.random() < 0.3 else q + " LIMIT 5"
+    if k < 0.86:
+        return (f"SELECT id, (SELECT max(k) FROM b WHERE b.rowid = a.id), (SELECT n FROM a q WHERE q.id = a.n) "
+                f"FROM a WHERE {term(r, 'id')} LIMIT {r.randint(1, 80)}")
+    if k < 0.9:
+        return f"SELECT count(*) FROM a WHERE {term(r, 'id')} AND id IN (SELECT aid FROM c WHERE {term(r, 'id')})"
+    if k < 0.94:
+        return f"WITH q AS (SELECT * FROM a WHERE {term(r, 'id')}) SELECT q.id, b.v FROM q JOIN b ON b.rowid = q.id"
+    if k < 0.97:
+        return f"SELECT id, sum(n) OVER (ORDER BY id) FROM a WHERE {term(r, 'id')} LIMIT 50"
+    if k < 0.98:
+        return f"SELECT {r.choice(['count(*)', 'max(id)', 'min(id), max(rowid)', 'max(id), n', 'count(*) AS c', 'min(id), count(*)', 'max(n)'])} FROM a"
+    return r.choice([f"SELECT nope FROM a WHERE {term(r, 'id')}", f"SELECT abs(-9223372036854775808) FROM a WHERE {term(r, 'id')}",
+                     f"SELECT id FROM a WHERE id = 1/0 OR {term(r, 'id')}", "SELECT * FROM a LIMIT 'x'"])
+
+
+def write(r):
+    i = r.randint(1, 9000)
+    return r.choice([f"DELETE FROM a WHERE id BETWEEN {i} AND {i + 5}", f"UPDATE a SET n = n + 1 WHERE id = {i}",
+                     f"INSERT INTO b VALUES (1, 'new', {i}, 2)", "BEGIN", "COMMIT", "ROLLBACK",
+                     f"INSERT OR REPLACE INTO a VALUES ({i}, 1, 'z', 0)", "INSERT INTO a (n) VALUES (5)"])
+
+
+def run(binary, db, sql):
+    p = subprocess.run([binary, "--json", db], input=(";\n".join(sql) + ";\n").encode(), stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE)
+    out = p.stdout.decode(errors="replace").split("\n")[:-1]
+    if p.returncode or len(out) != len(sql):
+        print(f"exit code {p.returncode}, {len(out)} answers for {len(sql)}: {p.stderr.decode()[-1500:]}")
+        return None
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
+    ap.add_argument("--rounds", type=int, default=20)
+    ap.add_argument("--batches", type=int, default=25)
+    ap.add_argument("--seed", type=int, default=1)
+    a = ap.parse_args()
+    bad = total = 0
+    load = ["SELECT max(n) FROM a WHERE n < 0", "SELECT max(k) FROM b WHERE k < 0", "SELECT max(aid) FROM c WHERE aid < 0"]
+    with tempfile.TemporaryDirectory() as tmp:
+        for seed in range(a.seed, a.seed + a.rounds):
+            r = random.Random(seed)
+            db = os.path.join(tmp, "x.db")
+            if os.path.exists(db):
+                os.unlink(db)
+            out = run(a.bin, db, setup(r))
+            if not out or any('"ok": false' in x[:12] for x in out):
+                print("setup failed:", out)
+                return 1
+            for batch in range(a.batches):
+                changes = r.random() < 0.4
+                sql = [query(r) if not changes or r.random() < 0.8 else write(r) for _ in range(r.choice([1, 3, 12]))]
+                db2 = os.path.join(tmp, "y.db")
+                shutil.copy(db, db2)
+                cold, warm = run(a.bin, db, ["SELECT 1"] * len(load) + sql), run(a.bin, db2, load + sql)
+                if cold is None or warm is None:
+                    print(f"seed {seed}: {sql}")
+                    return 1
+                for q, x, y in zip(sql, cold[len(load):], warm[len(load):]):
+                    total += 1
+                    if x != y:
+                        bad += 1
+                        print(f"seed {seed} batch {batch}: {q}\n  cold {x[:300]}\n  warm {y[:300]}")
+                        break
+    print(f"{total} statements, {bad} differ")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

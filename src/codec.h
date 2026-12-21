@@ -37,5 +37,10 @@ int64_t dec_i64(Dec *d);
 /* A NUL-terminated copy in the arena, or NULL (encoded NULL or error). */
 char *dec_str(Dec *d, Arena *a);
 Value dec_value(Dec *d, Arena *a);
+/* Passes over a value. */
+void dec_skip(Dec *d);
+/* If a vector is next: its bytes (little-endian floats, as they lie in the
+ * input) and dimensions, and passes over it; else NULL. */
+const uint8_t *dec_vector_at(Dec *d, uint32_t *dims);
 
 #endif
