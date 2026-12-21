@@ -304,6 +304,20 @@ memmove, positions instead of slots because scans read it in order.
   (r95 300 vs 302 us, f10 210 vs 204, recall the same). Counted per r95
   query: 6.3 lists, 3367 rows by signs, 1984 pass, 1074 refined by 3 bits,
   118 exact distances.
+  Plan for the exploration (written 2026-12-21 22:50 UTC): the work of r95
+  must shrink about 8x while the exact search keeps its proof over the
+  same 6 lists. (1) Finer lists inside the lists: each of the 2000 lists
+  split into ~8 sublists by its own small k-means (centroid, radius, the
+  same estimate statistics), rows stored sublist by sublist; r95 reads
+  sublists in the order of the estimate (top 10 are in ~5-10 of ~48
+  candidate sublists: ~500 rows instead of 3367), exact keeps reading
+  whole lists. (2) The centroid pass (47 us: 768 KB of int8 means from
+  L3) through a level above: 64 groups of lists, their lists scored only
+  for the ~8 nearest groups (~250 of 2000), with the estimate for the
+  unscored lists taken from the group's statistics. (3) A literal parser
+  and statement path for 384 floats in ~5 us. Target: ~40 us per r95
+  query against ~400 us exact; measure with /tmp/sb-style vq5.py (one
+  process, old/new switched per batch) and tools/spec_ratios.py.
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
   clustered; exact ivf reads ~6 of 2000 lists (~3300 rows) per query:
