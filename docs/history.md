@@ -998,3 +998,18 @@ build session).
 - Next: 1. explore from 2026-12-21 00:05 UTC: residual 4-bit codes
   (vector_scan); 2. keyword top-k pruning (block-max; NOT/prefix
   queries are 3-5x the others) as a later exploration; 3. docs.
+
+## Done entries moved from PROGRESS.md (2026-12-21 00:30 UTC)
+- Build session (2026-12-20 19:30-19:50 UTC), housekeeping: window.c out
+  of select.c, vcache_scan.c out of vcache.c, ivf_search.c out of ivf.c,
+  parse_ddl.c out of parser.c (internal headers select_int.h,
+  vcache_int.h, ivf_int.h); behaviour, plans and timings unchanged.
+- Build session (2026-12-20 15:50-19:30 UTC): window frames (ROWS/RANGE/
+  GROUPS, offsets, EXCLUDE) and aggregates as window functions; the
+  column-copy analytic paths: GROUP BY 1-2 integer keys or a text key,
+  numeric WHERE filters, index-ordered copies for slice aggregates,
+  ORDER BY numeric col LIMIT k (group_by 0.27 -> 0.08 s; 3-8x on such
+  queries); DISTINCT via integer/text sets (2-2.5x); VALUES rows without
+  tokens + SSE2 statement splitting (load 0.70 -> 0.51 s); 4-bit vector
+  pass 16 rows at a time; ivf gather prefetch; SQLite's GROUP BY tie
+  order; length() stops at NUL. Five measured tries not kept.

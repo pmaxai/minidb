@@ -3,7 +3,7 @@ Updated: 2026-12-20 23:45 UTC
 
 ## Session
 Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
-Experiment in progress: exp/vector_index-probe (started 2026-12-20 23:45 UTC): ivf search that stops after nprobe(target) lists, calibrated at build; filters tested on column copies while walking
+Experiment in progress: none (exp/vector_index-probe merged 2026-12-21: ivf_probe kept, no gain)
 Last run: finished
 
 ## Status
@@ -30,11 +30,19 @@ exact, f01 at least as fast as unfiltered -> f01 fails today; vs exact
 ivf (not the scan) r95 would need ~46 us/query.
 
 ## Current task
-Explore session (vector search, stage 11): approach (a) ivf_probe on
-exp/vector_index-probe (EXPERIMENTS Ideas "Stage 11 recall targets");
-measure with tools/vec_recall.py (1M file) and tests/bench.py vec1m.
+Explore session (vector search, stage 11) until 07:45 UTC: next
+approaches from EXPERIMENTS "vector_index: ivf_probe" (member bounds from
+4-bit list copies; exact-mode centroid pruning by coarse-group bounds).
 
 ## Done (latest 10, newest first)
+- Explore session (2026-12-20 23:45 UTC-): stage 11 approximate search
+  (ivf_probe: build-time recall curve, nprobe per target/filter depth,
+  coarse-group candidates) kept as a method but no faster than the
+  exact bounded walk on clustered data (EXPERIMENTS). Merged on the way:
+  int8 copy before the ivf build (reopen walk 1288 -> 365 us), filtered
+  top-k through the index from 5% (10% filter 0.121 -> 0.043 s), 16-bit
+  column copies (0.1% filter 0.035 -> 0.011 s), parallel first fill of
+  column copies (41 -> 25 ms); tools/vec_recall.py.
 - Build session (2026-12-20 22:10-23:00 UTC): stage 13 collations done
   (NOCASE/RTRIM on columns, expressions, index and UNIQUE key columns;
   SQLite's collation rules in bind; collated covering walks in SQLite's
@@ -56,19 +64,6 @@ measure with tools/vec_recall.py (1M file) and tests/bench.py vec1m.
   printfdiff/datediff/jsondiff: 0 differ. Stages 1-12 100%, stage13
   96.6% (COLLATE left). Speed: reserved-word check made cheap after a
   strlen regression; pk text path +2% instructions (parser state).
-- Build session (2026-12-20 19:30-19:50 UTC), housekeeping: window.c out
-  of select.c, vcache_scan.c out of vcache.c, ivf_search.c out of ivf.c,
-  parse_ddl.c out of parser.c (internal headers select_int.h,
-  vcache_int.h, ivf_int.h); behaviour, plans and timings unchanged.
-- Build session (2026-12-20 15:50-19:30 UTC): window frames (ROWS/RANGE/
-  GROUPS, offsets, EXCLUDE) and aggregates as window functions; the
-  column-copy analytic paths: GROUP BY 1-2 integer keys or a text key,
-  numeric WHERE filters, index-ordered copies for slice aggregates,
-  ORDER BY numeric col LIMIT k (group_by 0.27 -> 0.08 s; 3-8x on such
-  queries); DISTINCT via integer/text sets (2-2.5x); VALUES rows without
-  tokens + SSE2 statement splitting (load 0.70 -> 0.51 s); 4-bit vector
-  pass 16 rows at a time; ivf gather prefetch; SQLite's GROUP BY tie
-  order; length() stops at NUL. Five measured tries not kept.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
