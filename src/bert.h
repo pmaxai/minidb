@@ -21,15 +21,13 @@ typedef enum { POOL_MEAN, POOL_CLS, POOL_MAX } BertPooling;
 /* config: the parsed config.json. NULL with a message on failure. */
 Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char *err, size_t errlen);
 void bert_free(Bert *b);
-/* Stops the helper thread (if started); call once at exit. */
-void bert_shutdown(void);
 int bert_hidden(const Bert *b);
 int bert_max_positions(const Bert *b);
 /* Pooled (not normalized) vector of n token ids (specials included). */
 void bert_embed(const Bert *b, const int32_t *ids, int n, float *out);
 /* n texts (ids[i], lens[i]) at once, in batches of ~512 rows
  * (MINIDB_EMBED_BATCH_ROWS) spread over the main thread and the helper
- * threads; pooled vector i goes to outs + i × hidden (the same as
+ * threads (bert_pool.h: pool_stop at exit); pooled vector i goes to outs + i × hidden (the same as
  * bert_embed's). Weights used in place from the file mapping are copied
  * first (once). */
 void bert_embed_many(Bert *b, const int32_t *const *ids, const int *lens, int n, float *outs);

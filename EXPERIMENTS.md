@@ -12,8 +12,8 @@
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
-| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | default (2026-12-19) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
-| embed | bert_amx_int8: linear layers on AMX int8 tiles (TDPBSSD; weights per output row, activations per token scaled to ±127), attention bf16 | dropped (accuracy) | products 2.6 vs 4.0 ms per minilm pass (36 products, 130 tokens); stage7 worst cosine 0.989 < 0.99 with all layers int8; V alone 0.995, FFN in 0.9965, FFN out 0.9973, Q/K/O ≥ 0.9999 | exp/embed-amx_int8 |
+| embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
+| embed | bert_amx8 (amx8.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | batch: the embed() texts of one INSERT/UPDATE prefetched, one text per thread (main + helper), no product split | default (2+ texts) | quick embed_docs_minilm medians of 3: 7.15 → 6.60 s; 100 texts: 3.47 → 2.77 s | main |
 | embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
@@ -343,12 +343,6 @@ memmove, positions instead of slots because scans read it in order.
   ~15 -> ~6 ms by estimate). The tests' `size grow-at-most` sums every
   file starting with the database name: a 21 MB cache created by the
   first embed() after a `size mark` would fail stage 10 size checks.
-- **bert_amx with int8 Q/K/O only** (2026-12-20): the cosine threshold of
-  the tests is 0.99 (avg 0.995) and the bf16 path is at 0.99997; the
-  exp/embed-amx_int8 numbers put Q/K/O in int8 at >= 0.9999 each (V
-  0.995, FFN 0.9965/0.9973 stay bf16). Q, K, O are 25% of the linear
-  MACs; TDPBSSD is twice TDPBF16PS: ~7% of embed_docs. Also: the softmax
-  and GELU now approximate to ~1e-4, so int8 V might fit as well.
 - **First embed(): f32 forward while the tiles pack** — tried 2026-12-20
   evening, not kept: a packer thread of its own and texts of <= 16
   tokens in f32 until it is done: fresh-process first embed medians of
@@ -384,13 +378,6 @@ memmove, positions instead of slots because scans read it in order.
   NOT 404 (60k candidates scored one by one in fts_match_topk's "one"
   path). Block-max or (tf, length) classes for single-term scoring would
   skip most of them: the keyword exploration.
-- Query embedding (~1 ms) streams the 22 MB of bf16 weights at ~20 GB/s
-  on both cores: int8 weights (per output row scale) with bf16
-  activations would halve the bytes; AMX has no int8 × bf16 product, so
-  each weight tile would be widened to bf16 in L1 before TDPBF16PS
-  (~0.3 ms of AVX-512 per pass on one core). Unlike the dropped
-  bert_amx_int8, activations stay bf16 (that method lost accuracy on
-  the activations).
 - Warm-up (2026-12-19 23:30): the first ~6 vector queries after a setup
   are 1.5-2x slower (candidate pass 3.1 -> 1.8 ms, same queries
   repeated), in memory and file mode, with or without a 3 s pause; no
@@ -1099,6 +1086,65 @@ wise functions only need ~1e-4.
   4 (noise, no clear winner).
 Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
 unchanged (worst 0.99997).
+
+
+## embed: bert_amx8, 8 bits with the large numbers cut off (2026-12-21)
+Idea: TDPBSSD makes twice as many products per instruction as TDPBF16PS on
+half the bytes, and a short query's time is reading the
+weights (22 MB of bf16, 10.6 MB of int8). bert_amx_int8 (2026-12-19) had
+been dropped for accuracy: worst cosine 0.9900. Simulated in numpy on 58
+texts (cosine to f32, minimum / average):
+- everything int8, a scale per row that covers the largest input: 0.9900 /
+  0.9970. The loss comes from a few inputs per row that are 20–60 times
+  the mean size, nearly always the same (dimensions 99, 223, 63 …, one
+  GELU neuron per layer): the other numbers get 2–4 bits.
+- cut off at 8 × the row's mean size, the rest multiplied apart: 0.9982 /
+  0.9994, about 0.6 numbers per row (first feed-forward product 1.2).
+- GELU'd inputs at a fixed scale, 0 … 255 for −0.17 … 3: as good as exact
+  ones (0.9980 / 0.9992 against 0.9983 / 0.9994 with exact inputs of that
+  product); one scale means the product before can write them directly.
+What it took, each measured (600 texts of 100 words in one INSERT, best of
+9–15 alternating runs, whole process; bert_amx 1.70 s):
+- int8 tiles, cut-off numbers multiplied in f32 as they came: 1.30 s.
+- GELU'd rows straight into bytes; cut-off numbers as 16-bit factors of the
+  row's scale added to the tiles' integer sums (exact, so the order does
+  not matter and a text's vector is the same alone and in any batch), up
+  to four "hot" inputs for all rows as pairs (vpdpwssd): 1.20 s.
+- Φ as 31 straight pieces read with vpermi2ps instead of a degree-17
+  polynomial for erf, layernorm in AVX-512 floats, pooling row by row:
+  1.09 s. A loop of its own for each case (hot pairs, GELU or not) with
+  the few other cut-off numbers added before it: the write-back of 16
+  numbers 13.4 → 6–8 cycles with GELU, 6.6 → 4 without.
+- Attention with the queries as columns: K·Qᵀ gives a row of scores per
+  key, so maxima, exponentials and sums run down 16 queries at once (no
+  adding up across a register, no masks), the exponentials of two keys
+  are a tile row of the product with V as they are, and the division by
+  the sum happens in the result. About a third less time.
+- Rows in groups: a batch of 512 rows went through each product as a
+  whole, 4–5 matrices of 0.8 MB: more than the second-level cache. Now
+  whole texts up to 128 rows for attention, 64 rows for the feed-forward
+  part: 1.11 → 1.04 s.
+- Sums in four registers side by side (layernorm, input scales; gcc -O2
+  does not unroll them): 7.4 → 4.4 cycles per 16 inputs. In all 0.93 s.
+- The tiles alone make 1230 products per cycle, 1020 with loads from the
+  first-level cache, 770 from the second, 200 from the third (12.5 bytes
+  per cycle and core, whatever the pattern or prefetching). So: short
+  texts read their weights on both cores (outputs shared), 0.45 ms, of
+  which 0.25 are the 10.6 MB; long ones share by rows, because the cores
+  pass each other rows more slowly than they read weights again: 128
+  tokens 3.7 ms on one thread, 3.0 shared by outputs, 2.05 by rows.
+- Weights in 2 MB pages, matrices one behind the other: no change in
+  batches, first embed() of a process 14 → 11 ms.
+- No gain: rows of X laid out as tiles instead of by row; prefetching.
+Accuracy (stage 7: at least 0.99, average 0.995): worst 0.9974, average
+0.9996; tools/bertref.py (random text) worst 0.9979. For models that are
+deeper or have a few weights far above the rest, the rounding is estimated
+at load (bert8_exact_enough) and the model runs in bf16 if it is three
+times minilm's; checked with a copy of minilm with one column × 200.
+Results (2 cores Xeon 2.10 GHz, medians of 3–5 alternated): see the table.
+Strengths: twice as fast as bf16 with half the memory. Weaknesses: a pair's
+similarity moves by up to 0.003; AMX-INT8 processors only.
+Decision: default; bert_amx stays (closer to f32, and the fallback).
 
 
 ## sql_text: the INSERT load path (2026-12-20)

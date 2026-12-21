@@ -9,6 +9,7 @@
 
 #if defined(__x86_64__) && defined(__linux__)
 #include <immintrin.h>
+#include "amx_simd.h"
 #include <cpuid.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -109,48 +110,6 @@ AMX_FN static void act_rows(const float *X, int T, int in, int ld, uint16_t *Xb)
     }
 }
 
-typedef struct TileCfg {
-    uint8_t palette, start;
-    uint8_t reserved[14];
-    uint16_t colsb[16];
-    uint8_t rows[16];
-} TileCfg;
-
-/* Tiles 0–3: sums (2 × 2 blocks of 16 × 16 f32), 4–5: X rows, 6–7: W. */
-AMX_FN static void cfg_load(void) {
-    TileCfg c;
-    memset(&c, 0, sizeof c);
-    c.palette = 1;
-    for (int i = 0; i < 8; i++) {
-        c.rows[i] = 16;
-        c.colsb[i] = 64;
-    }
-    _tile_loadconfig(&c);
-}
-
-/* GELU (erf form) for the bf16 path: erf(z) as z·P(z²) (degree-17 odd
- * least-squares fit on |z| ≤ 3.2, z clamped there; tools/fit_gelu.py):
- * |GELU error| ≤ 7e-5, far below the bf16 rounding of the result (2^-9
- * relative). No divide and no exp: about half the operations of the
- * Abramowitz–Stegun form (14% of an embed_docs pass). */
-AMX_FN static __m512 gelu512(__m512 x) {
-    __m512 z = _mm512_mul_ps(x, _mm512_set1_ps(0.70710678118654752f));
-    z = _mm512_min_ps(_mm512_max_ps(z, _mm512_set1_ps(-3.2f)), _mm512_set1_ps(3.2f));
-    __m512 t = _mm512_mul_ps(z, z);
-    __m512 p = _mm512_set1_ps(2.634738827e-08f);
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-1.401429358e-06f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.266254134e-05f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-4.426935920e-04f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(3.921987955e-03f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-2.429988049e-02f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.100151762e-01f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(-3.747107983e-01f));
-    p = _mm512_fmadd_ps(p, t, _mm512_set1_ps(1.128180265e+00f));
-    const __m512 one = _mm512_set1_ps(1.0f);
-    __m512 erf = _mm512_min_ps(_mm512_max_ps(_mm512_mul_ps(z, p), _mm512_set1_ps(-1.0f)), one);
-    return _mm512_mul_ps(_mm512_mul_ps(_mm512_set1_ps(0.5f), x), _mm512_add_ps(one, erf));
-}
-
 /* As put, but GELU(sum + b) rounded to bf16 into Yb (ldyb per row): the
  * next product's input, without an f32 pass between. */
 AMX_FN static void put_gelu(const float *buf, int r0, int T, int c0, int nc, const float *b, uint16_t *Yb,
@@ -158,7 +117,7 @@ AMX_FN static void put_gelu(const float *buf, int r0, int T, int c0, int nc, con
     __mmask16 mk = (__mmask16)((1u << nc) - 1u);
     __m512 bias = b ? _mm512_maskz_loadu_ps(mk, b + c0) : _mm512_setzero_ps();
     for (int i = 0; i < 16 && r0 + i < T; i++) {
-        __m256bh h = _mm512_cvtneps_pbh(gelu512(_mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias)));
+        __m256bh h = _mm512_cvtneps_pbh(amx_gelu512(_mm512_add_ps(_mm512_loadu_ps(buf + i * 16), bias)));
         _mm256_mask_storeu_epi16((void *)(Yb + (size_t)(r0 + i) * ldyb + (size_t)c0), mk, (__m256i)h);
     }
 }
@@ -294,7 +253,7 @@ DP_FN static void mm_dp(const uint16_t *Xb, size_t ldx, int T, const uint16_t *t
 
 AMX_FN static void linear_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
                                 float *Y) {
-    cfg_load();
+    amx_tiles_on(16, 16);
     mm_tiles(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, Y, (size_t)m->out, NULL, 0);
     _tile_release();
 }
@@ -343,7 +302,7 @@ AMX_FN static void argmax_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
     float buf[4][256];
     enum { CHUNK = 4 }; /* row blocks, as mm_tiles */
     ArgBest best[CHUNK * 16];
-    cfg_load();
+    amx_tiles_on(16, 16);
     for (int rc = 0; rc < nrb; rc += CHUNK) {
         int rend = rc + CHUNK < nrb ? rc + CHUNK : nrb, base = rc * 16;
         for (int i = 0; i < CHUNK * 16; i++) best[i] = (ArgBest){_mm512_set1_ps(-INFINITY), _mm512_setzero_si512()};
@@ -388,80 +347,6 @@ AMX_FN static void argmax_tiles(const AmxMat *m, const uint16_t *Xb, int T, cons
     _tile_release();
 }
 
-/* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T. */
-/* 2^y for y in [-126, 0] (softmax), relative error ≤ 1.8e-4: a cubic
- * for 2^f, f = y - round(y) in [-0.5, 0.5] (least squares on relative
- * error), then scalef. The probabilities are rounded to bf16 (2^-9). */
-AMX_FN static __m512 exp2_soft(__m512 y) {
-    y = _mm512_max_ps(y, _mm512_set1_ps(-126.0f));
-    __m512 n = _mm512_roundscale_ps(y, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
-    __m512 f = _mm512_sub_ps(y, n);
-    __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(0.054602792f), f, _mm512_set1_ps(0.24192393f));
-    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.69331643f));
-    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.0f));
-    return _mm512_scalef_ps(p, n);
-}
-
-/* softmax(scale · s[0 … T)) as bf16 into p[0 … Tk), zeros after T: the
- * maximum, then e^(scale·(s − max)) as 2^(s·k − max·k) with one FMA (k =
- * scale·log2 e), then the normalized bf16 (s keeps the exponentials). */
-AMX_FN static void softmax_row(float *s, int T, float scale, uint16_t *p, int Tk) {
-    __m512 mx = _mm512_set1_ps(-INFINITY);
-    for (int j = 0; j < T; j += 16) {
-        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
-        mx = _mm512_mask_max_ps(mx, mk, mx, _mm512_maskz_loadu_ps(mk, s + j));
-    }
-    float k = scale * 1.44269504088896341f;
-    __m512 vk = _mm512_set1_ps(k), mk_ = _mm512_set1_ps(_mm512_reduce_max_ps(mx) * k), sum = _mm512_setzero_ps();
-    for (int j = 0; j < T; j += 16) {
-        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << (T - j)) - 1u);
-        __m512 e = _mm512_maskz_mov_ps(mk, exp2_soft(_mm512_fmsub_ps(_mm512_maskz_loadu_ps(mk, s + j), vk, mk_)));
-        _mm512_mask_storeu_ps(s + j, mk, e);
-        sum = _mm512_add_ps(sum, e);
-    }
-    __m512 inv = _mm512_set1_ps(1.0f / _mm512_reduce_add_ps(sum));
-    for (int j = 0; j < Tk; j += 16) {
-        __mmask16 mk = T - j >= 16 ? (__mmask16)0xffff : T > j ? (__mmask16)((1u << (T - j)) - 1u) : 0;
-        __m256bh h = _mm512_cvtneps_pbh(_mm512_mul_ps(_mm512_maskz_loadu_ps(mk, s + j), inv));
-        _mm256_storeu_si256((__m256i *)(void *)(p + j), (__m256i)h);
-    }
-}
-
-/* 32 floats from x (n of them valid, the rest zero) as 32 bf16 in order:
- * 16 units of 32 bits holding dims (2r, 2r + 1). */
-AMX_FN static __m512i pair32(const float *x, int n) {
-    __mmask16 m0 = n >= 16 ? (__mmask16)0xffff : n > 0 ? (__mmask16)((1u << n) - 1u) : 0;
-    __mmask16 m1 = n >= 32 ? (__mmask16)0xffff : n > 16 ? (__mmask16)((1u << (n - 16)) - 1u) : 0;
-    __m512 lo = _mm512_maskz_loadu_ps(m0, x), hi = _mm512_maskz_loadu_ps(m1, x + 16);
-    return (__m512i)_mm512_cvtne2ps_pbh(hi, lo);
-}
-
-/* r[k] becomes the k-th column of the 16 × 16 matrix of 32-bit units
- * whose rows were r[0..15] (unpacks, then 128-bit lane shuffles). */
-AMX_FN static void transpose16(__m512i r[16]) {
-    __m512i t[16];
-    for (int i = 0; i < 16; i += 2) {
-        t[i] = _mm512_unpacklo_epi32(r[i], r[i + 1]);
-        t[i + 1] = _mm512_unpackhi_epi32(r[i], r[i + 1]);
-    }
-    for (int i = 0; i < 16; i += 4) {
-        r[i] = _mm512_unpacklo_epi64(t[i], t[i + 2]);
-        r[i + 1] = _mm512_unpackhi_epi64(t[i], t[i + 2]);
-        r[i + 2] = _mm512_unpacklo_epi64(t[i + 1], t[i + 3]);
-        r[i + 3] = _mm512_unpackhi_epi64(t[i + 1], t[i + 3]);
-    }
-    for (int i = 0; i < 16; i += 8) {
-        for (int k = 0; k < 4; k++) {
-            t[i + k] = _mm512_shuffle_i32x4(r[i + k], r[i + k + 4], 0x88);
-            t[i + k + 4] = _mm512_shuffle_i32x4(r[i + k], r[i + k + 4], 0xDD);
-        }
-    }
-    for (int k = 0; k < 8; k++) {
-        r[k] = _mm512_shuffle_i32x4(t[k], t[k + 8], 0x88);
-        r[k + 8] = _mm512_shuffle_i32x4(t[k], t[k + 8], 0xDD);
-    }
-}
-
 /* Row n of W, 32 inputs at a time, goes to column n of its tiles: input
  * pair r to tile row r (16 units of 32 bits, 64 bytes apart). 16 rows'
  * pairs are transposed in registers and every tile byte is written
@@ -475,75 +360,15 @@ AMX_FN static void pack_tiles(AmxMat *m, const float *W) {
             __m512i r[16];
             for (int j = 0; j < 16; j++) {
                 int n = 16 * ob + j;
-                r[j] = n < m->out ? pair32(W + (size_t)n * (size_t)m->in + 32 * (size_t)c, m->in - 32 * c)
+                r[j] = n < m->out ? amx_pair32(W + (size_t)n * (size_t)m->in + 32 * (size_t)c, m->in - 32 * c)
                                   : _mm512_setzero_si512();
             }
-            transpose16(r);
+            amx_transpose16(r);
             for (int k = 0; k < 16; k++) _mm512_store_si512((void *)(dst + (size_t)c * TILE + 32 * (size_t)k), r[k]);
         }
     }
 }
 
-AMX_FN static void att_tiles(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {
-    int dh = H / heads, dkb = (dh + 31) / 32, dhp = dkb * 32;
-    int Tp = (T + 15) / 16 * 16, Tk = (T + 31) / 32 * 32, tkb = Tk / 32, tob = Tp / 16, vob = dhp / 16;
-    uint16_t *Qb = xaligned((size_t)Tp * (size_t)dhp * sizeof(uint16_t), 1);
-    uint16_t *Kt = xaligned((size_t)tob * (size_t)dkb * TILE * sizeof(uint16_t), 1); /* "W" = K of the head */
-    uint16_t *Vt = xaligned((size_t)vob * (size_t)tkb * TILE * sizeof(uint16_t), 1); /* "W" = its Vᵀ */
-    uint16_t *Pb = xaligned((size_t)Tp * (size_t)Tk * sizeof(uint16_t), 1);
-    float *S = xaligned(sizeof(float) * (size_t)Tp * (size_t)Tp, 0);
-    float scale = 1.0f / sqrtf((float)dh);
-    cfg_load();
-    for (int h = 0; h < heads; h++) {
-        size_t off = (size_t)h * (size_t)dh;
-        for (int t = 0; t < T; t++) {
-            const float *q = Q + (size_t)t * (size_t)H + off;
-            uint16_t *qb = Qb + (size_t)t * (size_t)dhp;
-            for (int c = 0; c < dkb; c++) _mm512_storeu_si512((void *)(qb + 32 * c), pair32(q + 32 * c, dh - 32 * c));
-        }
-        /* token t is output column t of the K tiles (tile t/16, column
-         * t%16), pair r of the dims row r: 16 tokens' pairs transposed
-         * (a scatter per token was 2/3 of this packing) */
-        for (int tb = 0; tb < tob; tb++) {
-            for (int c = 0; c < dkb; c++) {
-                __m512i r[16];
-                for (int j = 0; j < 16; j++) {
-                    int t = 16 * tb + j;
-                    r[j] = t < T ? pair32(K + (size_t)t * (size_t)H + off + 32 * (size_t)c, dh - 32 * c)
-                                 : _mm512_setzero_si512();
-                }
-                transpose16(r);
-                uint16_t *kt = Kt + ((size_t)tb * (size_t)dkb + (size_t)c) * TILE;
-                for (int k = 0; k < 16; k++) _mm512_store_si512((void *)(kt + 32 * (size_t)k), r[k]);
-            }
-        }
-        for (int t = 0; t < T; t += 2) { /* tokens t, t+1 are input pair t/2 of the V tiles: one tile row */
-            const float *v0 = V + (size_t)t * (size_t)H + off, *v1 = t + 1 < T ? v0 + H : NULL;
-            uint16_t *row = Vt + (size_t)(t / 32) * TILE + (size_t)(t % 32 / 2) * 32;
-            for (int o = 0; o < vob; o++) {
-                int left = dh - 16 * o;
-                __mmask16 mk = left >= 16 ? (__mmask16)0xffff : (__mmask16)((1u << left) - 1u);
-                __m512 a = _mm512_maskz_loadu_ps(mk, v0 + 16 * o);
-                __m512 b = v1 ? _mm512_maskz_loadu_ps(mk, v1 + 16 * o) : _mm512_setzero_ps();
-                __m512i both = (__m512i)_mm512_cvtne2ps_pbh(b, a); /* a's 16, then b's 16 */
-                __m512i mix = _mm512_permutexvar_epi16(
-                    _mm512_set_epi16(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8, 23, 7, 22, 6, 21, 5, 20, 4,
-                                     19, 3, 18, 2, 17, 1, 16, 0),
-                    both);
-                _mm512_storeu_si512((void *)(row + (size_t)o * (size_t)tkb * TILE), mix);
-            }
-        }
-        mm_tiles(Qb, (size_t)dhp, T, Kt, dkb, 0, T, T, NULL, S, (size_t)Tp, NULL, 0);
-        for (int i = 0; i < T; i++) softmax_row(S + (size_t)i * (size_t)Tp, T, scale, Pb + (size_t)i * (size_t)Tk, Tk);
-        mm_tiles(Pb, (size_t)Tk, T, Vt, tkb, 0, dh, dh, NULL, ctx + off, (size_t)H, NULL, 0);
-    }
-    _tile_release();
-    free(Qb);
-    free(Kt);
-    free(Vt);
-    free(Pb);
-    free(S);
-}
 #endif
 
 uint16_t *amx_act(const AmxMat *m, const float *X, int T) {
@@ -559,14 +384,6 @@ uint16_t *amx_act(const AmxMat *m, const float *X, int T) {
     return Xb;
 }
 
-void amx_attention(const float *Q, const float *K, const float *V, int T, int H, int heads, float *ctx) {
-#ifdef HAVE_AMX
-    if (T > 0) att_tiles(Q, K, V, T, H, heads, ctx);
-#else
-    (void)Q, (void)K, (void)V, (void)T, (void)H, (void)heads, (void)ctx;
-#endif
-}
-
 uint16_t *amx_act_zero(const AmxMat *m, int T) {
     size_t ld = (size_t)m->kb * 32, rows = (size_t)(T + 15) / 16 * 16;
     return xaligned((rows * ld + 1) * sizeof(uint16_t), 1);
@@ -575,7 +392,7 @@ uint16_t *amx_act_zero(const AmxMat *m, int T) {
 #ifdef HAVE_AMX
 AMX_FN static void gelu_tiles(const AmxMat *m, const uint16_t *Xb, int T, const float *b, int o0, int o1,
                               const AmxMat *next, uint16_t *Yb) {
-    cfg_load();
+    amx_tiles_on(16, 16);
     mm_tiles(Xb, (size_t)m->kb * 32, T, m->tiles, m->kb, o0, o1, m->out, b, NULL, 0, Yb, (size_t)next->kb * 32);
     _tile_release();
 }
