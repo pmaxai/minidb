@@ -67,7 +67,8 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const
     ivf_est_begin(&e, ix, qn, qb, qq, qc, top->k, mode, a);
     BitQuery bq;
     if (ix->stride) bits_query(&bq, qn, ix->dims, a);
-    const double errs = ivf_est_errors(&e);
+    double errs2;
+    const double errs = ivf_est_errors(&e, &errs2);
     uint32_t *pick = arena_alloc_raw(a, sizeof(uint32_t) * PART);
     float *est = arena_alloc_raw(a, sizeof(float) * PART), *low = arena_alloc_raw(a, sizeof(float) * PART);
     Walk w = {ix, col, q, keep, ud, top, {0}, 0};
@@ -100,8 +101,8 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, const
         const double p = ivf_dotf(qn, ix->cent + (size_t)c * ix->dims, ix->dims), cc = ix->cnorm[c];
         const double d2 = qq + cc - 2 * p > 0 ? qq + cc - 2 * p : 0;
         const float more = (float)ivf_d2_error(qq, cc); /* the rounding of the estimates themselves */
-        const float base = (float)(qq / 2 - p), slack = (float)((errs - 0.5) * sqrt(d2 + bq.round)),
-                    slack2 = (float)(errs * sqrt(d2 + bq.round2));
+        const float base = (float)(qq / 2 - p), slack = (float)(errs * sqrt(d2 + bq.round)),
+                    slack2 = (float)(errs2 * sqrt(d2 + bq.round2));
         for (uint32_t from = 0; from < L->n; from += PART) {
             uint32_t n = L->n - from < PART ? L->n - from : PART;
             const uint8_t *codes = L->bits + (size_t)from * ix->stride, *codes2 = L->bits2 + (size_t)from * ix->stride2;

@@ -161,8 +161,9 @@ int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so
  * far is at the squared distance D. */
 bool ivf_est_enough(const IvfEstQuery *s, double D);
-/* How many of its errors to allow an estimate from the short codes. */
-double ivf_est_errors(const IvfEstQuery *s);
+/* How many of the errors they state to allow the estimates from the first
+ * short code and (*second) from both. */
+double ivf_est_errors(const IvfEstQuery *s, double *second);
 /* About how many rows the whole search has to read (D: the k-th nearest
  * is within that, squared). */
 size_t ivf_est_rows(const IvfEstQuery *s, double D);

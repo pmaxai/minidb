@@ -6,9 +6,9 @@
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | neon_f32b and the other NEON kernels (neon.c: products, int8 codes with SDOT, coding, 4 × 4 matrix product, GELU, layernorm) | default on ARM64 (not measured: no such machine here) | tested on x86-64 on a C model of the intrinsics (tools/arm64.sh: all public tests pass) | main (2026-12-21) |
-| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
+| vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
-| vector_index | ivf_est: the ivf lists read in order of how likely they hold near rows; stops when the expected number of nearest rows in the unread lists (from the spread of the rows around their centroids in the direction of the query) is below half of what the recall target allows | in progress | simulation (numpy): 30 real-text queries over 200k clustered vectors: 2.1% of the rows read, recall 0.989 at target 0.95 (exact: all rows) | exp/vector_index-est |
+| vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | default (2026-12-21) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
@@ -139,6 +139,30 @@ Simulation (numpy, 2026-12-21; share of the rows read, recall):
 | 76k passages of the reference docs (minilm), 30 questions | 10 | 11%, 0.967 | - |
 | the same | 50 | 14%, 0.961 | - |
 | the same, other passages as queries | 10 | 25%, 0.991 | - |
+Found while building it:
+- The tail S must be counted apart by how near the query is to the list
+  (|q − c|² / r²): k-means on a small sample makes small lists around
+  single rows next to a cluster's large one, whose rows are not where rho·c
+  says; only near queries see them. One tail for all made far queries read
+  47% of the rows instead of 1.6%.
+- Short codes: signs of x − c with three numbers per row estimate the
+  distance without bias (RaBitQ, without its random rotation); 2 more bits
+  per dimension leave little for exact distances. The signs alone let 68%
+  of a query's own cluster pass at 3 sd, the 3 bits about 1%.
+- The errors were exactly as calculated on synthetic data and on real
+  embeddings, except: dimensions that are always about 0 (minilm has two)
+  gave sign and size bits that did not agree; a table in one tight ball
+  far from 0 has errors 18% larger. They are now measured at the build.
+- Software prefetching 20 lines ahead halved the time of the scans over
+  short codes (88 -> 44 µs for 3300 rows), 48 lines ahead took 77 -> 60 µs
+  for the pass over 2000 centroids: this machine's own prefetching is weak
+  for short runs. Worth trying in the other scans.
+- Build: lists sorted and their codes copied in one parallel pass into
+  shared blocks (ivf_lists.c), 50 -> 24 ms for 200k rows.
+Results (2026-12-21, 2 cores Xeon 2.10 GHz, AVX-512/AMX): the table above.
+Per query on 1M x 384 (near queries): centroids 60 µs, spread and order
+27, scan of 3350 signs 44, 3-bit codes and 34 exact distances 95, all else
+of the statement 85.
 Tried in the simulation and left out: the spread per list from its own
 low-rank covariance (4 directions: 15% fewer rows, 5 times the centroid
 work); its exact value halves the rows read, so a cheap way to get it

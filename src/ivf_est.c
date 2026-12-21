@@ -21,6 +21,7 @@
 #include <string.h>
 
 #include "amx.h"
+#include "distance.h"
 #include "threads.h"
 #include "util.h"
 
@@ -44,6 +45,7 @@ struct IvfEst {
     float *norm2;
     uint32_t *list;
     float tail[NEARS][IVF_TAIL]; /* share of rows at z ≥ Z0 + i / Z_STEPS */
+    float off, off2; /* the errors of the short codes' estimates, in units of what they state */
 };
 
 void ivf_est_free(IvfEst *e) {
@@ -65,12 +67,11 @@ typedef int vi __attribute__((vector_size(64), aligned(4), may_alias));
 #define LANES 16
 static int padded(int n) { return (n + LANES - 1) / LANES * LANES; }
 
-static inline vf load(const float *p) { return *(const vf *)(const void *)p; }
+#define load(p) (*(const vf *)(const void *)(p)) /* (a function could not return one everywhere) */
 /* near_of for 16 at once. */
-static inline vi nearness(vf ratio) {
-    vi near = {0};
-    for (int i = 0; i < NEARS - 1; i++) near -= ratio >= near_edge[i];
-    return near;
+static inline void nearness(const vf *ratio, vi *near) {
+    *near = (vi){0};
+    for (int i = 0; i < NEARS - 1; i++) *near -= *ratio >= near_edge[i];
 }
 
 /* mid and 1/(2·√E) of list L for a query with q·c = qc. */
@@ -205,7 +206,9 @@ static void *tail_run(void *arg) {
                 /* mid − D: the |q|² in both cancel for l2, for cosine off has none */
                 vf z = (off - slope * p + 2 * load(dt + q) - own * qq) * isd * load(j->isv + q);
                 vf at = (z - Z0) * Z_STEPS + 1;
-                vi low = at >= 1, high = at < IVF_TAIL, near = nearness((qq + cc - 2 * p) * ir2);
+                vf ratio = (qq + cc - 2 * p) * ir2;
+                vi low = at >= 1, high = at < IVF_TAIL, near;
+                nearness(&ratio, &near);
                 vi bin = __builtin_convertvector((vf)((vi)at & low), vi);
                 bin = (bin & high) | (IVF_TAIL & ~high);
                 for (int k = 0; k < LANES; k++) {
@@ -273,6 +276,51 @@ static void count_tail(const Ivf *ix, IvfEst *e, int col) {
     free(qc);
 }
 
+/* What the estimates from the short codes really get wrong, measured on
+ * rows as queries and others of their lists (never less than stated): the
+ * codes' errors are not quite like random ones when all rows of a list lie
+ * to one side of its centroid, or few dimensions matter. */
+static void measure_errors(const Ivf *ix, IvfEst *e, int col) {
+    enum { QUERIES = 96, MEMBERS = 10 };
+    const uint32_t dims = ix->dims;
+    float *q = xmalloc(sizeof(float) * (dims + 1)), *x = xmalloc(sizeof(float) * (dims + 1));
+    double sum = 0, sum2 = 0;
+    int n = 0;
+    Arena a;
+    arena_init(&a, 16 * 1024);
+    for (size_t i = 0; i < QUERIES; i++) {
+        const uint32_t at = (uint32_t)((i * 2 + 1) * ix->nent / (2 * QUERIES)), l = ix->ent[at].list;
+        if (l == UINT32_MAX || !ivf_row_vec(ix->ent[at].row, col, dims, ix->l2, q)) continue;
+        const IvfList *L = &ix->lists[l];
+        const float *c = ix->cent + (size_t)l * dims;
+        double d2 = pow(distance_l2(q, c, dims), 2), qq = ivf_dotf(q, q, dims), p = ivf_dotf(q, c, dims);
+        BitQuery b;
+        arena_reset(&a);
+        bits_query(&b, q, dims, &a);
+        for (uint32_t k = 0; k < MEMBERS && k < L->n; k++) {
+            uint32_t m = (uint32_t)((uint64_t)k * L->n / MEMBERS), other = L->ent[m];
+            if (L->n < MEMBERS) m = k, other = L->ent[k];
+            if (other == at || !ivf_row_vec(ix->ent[other].row, col, dims, ix->l2, x)) continue;
+            double t = pow(distance_l2(x, q, dims), 2) / 2;
+            uint32_t pick;
+            float est, low, err2;
+            const uint8_t *code = L->bits + (size_t)m * ix->stride, *code2 = L->bits2 + (size_t)m * ix->stride2;
+            bits_scan(&b, code, 1, (float)(qq / 2 - p), 1, INFINITY, &pick, &est, &low);
+            double est2 = bits_refine(&b, code, code2, (float)(qq / 2 - p), &err2);
+            /* (what rounding does to numbers this large is allowed for apart) */
+            double err = (est - low) * sqrt(d2 + b.round) + ivf_d2_error(qq, ix->cnorm[l]),
+                   e2 = err2 * sqrt(d2 + b.round2) + ivf_d2_error(qq, ix->cnorm[l]);
+            sum += pow((est - t) / err, 2), sum2 += pow((est2 - t) / e2, 2);
+            n++;
+        }
+    }
+    e->off = n && sum > n ? (float)sqrt(sum / n) : 1;
+    e->off2 = n && sum2 > n ? (float)sqrt(sum2 / n) : 1;
+    arena_free(&a);
+    free(q);
+    free(x);
+}
+
 void ivf_est_make(Ivf *ix, int col) {
     ivf_est_free(ix->est);
     ix->est = NULL;
@@ -302,6 +350,8 @@ void ivf_est_make(Ivf *ix, int col) {
     }
     ivf_est_lists(ix);
     count_tail(ix, e, col);
+    e->off = e->off2 = 1;
+    if (ix->stride) measure_errors(ix, e, col);
     ix->est = e;
 }
 
@@ -342,7 +392,8 @@ void ivf_est_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, const uint16_
 #define STAT(i) (*(const vf *)(const void *)((const float *)(const void *)t + (size_t)(i) * (size_t)w))
         vf p = load(qc + c), cc = load(ix->cnorm + c);
         vf mid = STAT(S_OFF) - STAT(S_SLOPE) * p + add, ratio = (q2 + cc - 2 * p) * STAT(S_IR2);
-        vi near = nearness(ratio);
+        vi near;
+        nearness(&ratio, &near);
         *(vf *)(void *)(s->mid + c) = mid;
         *(vf *)(void *)(s->isd + c) = STAT(S_ISD) / sv;
         *(vf *)(void *)(s->key + c) = mid - 2.5f * sv * STAT(S_SD); /* where its nearest rows are likely to be */
@@ -394,7 +445,11 @@ int ivf_est_next(IvfEstQuery *s) {
     return c;
 }
 
-double ivf_est_errors(const IvfEstQuery *s) { return s->miss > 0.002 ? 3 : 4; }
+double ivf_est_errors(const IvfEstQuery *s, double *second) {
+    double n = s->miss > 0.002 ? 3 : 4;
+    *second = n * s->e->off2;
+    return (n - 0.5) * s->e->off; /* (the first drops many rows, few of them near the limit) */
+}
 
 /* The rows (n per list) expected within D, at least; stops when that is
  * more than stop. */
