@@ -34,11 +34,31 @@ typedef struct Session {
     int64_t statements, last_us; /* when its last statement ended; 0 = one is running */
 } Session;
 
+/* A session waiting for its turn (each has its own condition, so that
+ * only the one that can go on is woken). Waiters are kept for reuse until
+ * the hub is closed: one may be signalled after it has gone on. */
+typedef struct Waiter {
+    struct Waiter *next;
+    pthread_cond_t cv;
+    uint64_t seq; /* waiting for this state to be durable */
+    bool go;
+} Waiter;
+
+enum { SIGNALS = 16 };
+
+typedef struct Queue {
+    Waiter *first, *last;
+} Queue;
+
 struct Hub {
     char *path;
     Pager *pager;
     pthread_mutex_t mu; /* everything below */
-    pthread_cond_t writer_cv, flush_cv;
+    Queue writers;      /* want to be the writer, in order */
+    Queue flushers;     /* wait for a commit being written, or to write theirs */
+    Waiter *spare;
+    Waiter *signal[SIGNALS]; /* woken; signalled by unlock */
+    int nsignal;
     State durable, head;
     PagerView view;     /* the generation of durable */
     uint64_t seq;       /* the last state number given */
@@ -57,6 +77,94 @@ static int64_t now_us(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+}
+
+/* The lock is held for a microsecond or so: a short spin mostly saves the
+ * two context switches of sleeping on it. */
+static void lock(Hub *h) {
+    for (int i = 0; i < 200; i++) {
+        if (pthread_mutex_trylock(&h->mu) == 0) return;
+#if defined(__x86_64__) || defined(__i386__)
+        __builtin_ia32_pause();
+#elif defined(__aarch64__)
+        __asm__ __volatile__("yield");
+#endif
+    }
+    pthread_mutex_lock(&h->mu);
+}
+
+/* (The woken are signalled after the lock is free: they need it.) */
+static void unlock(Hub *h) {
+    Waiter *sig[SIGNALS];
+    int n = h->nsignal;
+    memcpy(sig, h->signal, sizeof *sig * (size_t)n);
+    h->nsignal = 0;
+    pthread_mutex_unlock(&h->mu);
+    for (int i = 0; i < n; i++) pthread_cond_signal(&sig[i]->cv);
+}
+
+/* Before sleeping, which gives the lock up. */
+static void signal_now(Hub *h) {
+    for (int i = 0; i < h->nsignal; i++) pthread_cond_signal(&h->signal[i]->cv);
+    h->nsignal = 0;
+}
+
+/* ---- waiting ---- */
+
+/* Waits in q until woken (true) or until end (µs, monotonic; < 0: for
+ * ever). Lock held. */
+static bool wait_in(Hub *h, Queue *q, uint64_t seq, int64_t end) {
+    Waiter *w = h->spare;
+    if (w) {
+        h->spare = w->next;
+    } else {
+        w = xcalloc(1, sizeof *w);
+        pthread_cond_init(&w->cv, NULL);
+    }
+    w->next = NULL;
+    w->seq = seq;
+    w->go = false;
+    if (q->last) q->last->next = w;
+    else q->first = w;
+    q->last = w;
+    signal_now(h);
+    while (!w->go) {
+        if (end < 0) {
+            pthread_cond_wait(&w->cv, &h->mu);
+            continue;
+        }
+        int64_t left = end - now_us();
+        if (left <= 0) break;
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        int64_t at = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 + left;
+        ts.tv_sec = (time_t)(at / 1000000);
+        ts.tv_nsec = (long)(at % 1000000) * 1000;
+        pthread_cond_timedwait(&w->cv, &h->mu, &ts);
+    }
+    bool go = w->go;
+    if (!go) { /* timed out: still in the queue */
+        Waiter *before = NULL, *x = q->first;
+        while (x != w) before = x, x = x->next;
+        if (before) before->next = w->next;
+        else q->first = w->next;
+        if (q->last == w) q->last = before;
+    }
+    w->next = h->spare;
+    h->spare = w;
+    return go;
+}
+
+/* Takes the first waiter out of the queue and lets it go on. */
+static bool wake_first(Hub *h, Queue *q) {
+    Waiter *w = q->first;
+    if (!w) return false;
+    q->first = w->next;
+    if (!q->first) q->last = NULL;
+    w->go = true;
+    if (h->nsignal == SIGNALS) signal_now(h);
+    h->signal[h->nsignal++] = w;
+    return true;
 }
 
 /* ---- branch objects ---- */
@@ -274,7 +382,7 @@ static void unpin(Db *db) {
 static bool attach(Hub *h, Db *db, bool head) {
     BranchVec dead = {0};
     bool ok = false;
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     for (int tries = 0; tries < 1000; tries++) {
         if (!catch_up(h, &dead)) break;
         const State *s = head ? &h->head : &h->durable;
@@ -299,25 +407,12 @@ static bool attach(Hub *h, Db *db, bool head) {
             break;
         }
     }
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     return ok;
 }
 
 /* ---- the writer ---- */
-
-/* Waits for cv until end (µs, monotonic); false when it has passed. */
-static bool wait_until(Hub *h, pthread_cond_t *cv, int64_t end) {
-    int64_t left = end - now_us();
-    if (left <= 0) return false;
-    struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    int64_t at = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000 + left;
-    ts.tv_sec = (time_t)(at / 1000000);
-    ts.tv_nsec = (long)(at % 1000000) * 1000;
-    pthread_cond_timedwait(cv, &h->mu, &ts);
-    return true;
-}
 
 /* Lock held: gives the file's lock back when nothing needs it. */
 static void maybe_unlock_file(Hub *h) {
@@ -327,31 +422,30 @@ static void maybe_unlock_file(Hub *h) {
     if (!h->draining) return;
     h->draining = false;
     h->not_before = now_us() + 2000; /* (waiting processes look every millisecond) */
-    pthread_cond_broadcast(&h->writer_cv);
+    h->writer = wake_first(h, &h->writers);
+}
+
+/* Lock held: the writer has finished; the next one in the queue is the
+ * writer now. */
+static void pass_on(Hub *h) {
+    h->writer = !h->draining && wake_first(h, &h->writers);
+    maybe_unlock_file(h);
 }
 
 static void leave(Hub *h) {
-    pthread_mutex_lock(&h->mu);
-    h->writer = false;
-    maybe_unlock_file(h);
-    pthread_cond_signal(&h->writer_cv);
-    pthread_mutex_unlock(&h->mu);
+    lock(h);
+    pass_on(h);
+    unlock(h);
 }
 
 static bool enter(Hub *h) {
     int64_t end = now_us() + (int64_t)store_busy_timeout() * 1000;
-    bool ok = true;
-    pthread_mutex_lock(&h->mu);
-    while (h->writer || h->draining) {
-        if (!wait_until(h, &h->writer_cv, end)) {
-            ok = false;
-            break;
-        }
-    }
+    lock(h);
+    bool ok = (!h->writer && !h->draining) || wait_in(h, &h->writers, 0, end);
     if (ok) h->writer = true;
     bool need_file = ok && !h->file_locked;
     int64_t from = h->not_before;
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     if (!need_file) return ok;
     int64_t now = now_us();
     if (from > now) {
@@ -361,22 +455,39 @@ static bool enter(Hub *h) {
     }
     ok = pager_lock(h->pager, end > now ? (int)((end - now) / 1000) : 0);
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     if (ok) {
         ok = catch_up(h, &dead); /* (what others committed before we had the lock) */
         h->file_locked = true;
     }
-    if (!ok) {
-        h->writer = false;
-        maybe_unlock_file(h);
-        pthread_cond_signal(&h->writer_cv);
-    }
-    pthread_mutex_unlock(&h->mu);
+    if (!ok) pass_on(h);
+    unlock(h);
     free_dead(&dead);
     return ok;
 }
 
 /* ---- writing to the file ---- */
+
+/* After a flush: the sessions whose state is durable (or lost) go on, and
+ * the first of the others, which writes the next one. */
+static void wake_flushers(Hub *h) {
+    Queue q = h->flushers;
+    h->flushers = (Queue){0};
+    bool next = false;
+    while (q.first) {
+        Waiter *w = q.first;
+        if (w->seq <= h->durable.seq || !next) {
+            next = next || w->seq > h->durable.seq;
+            wake_first(h, &q);
+            continue;
+        }
+        q.first = w->next;
+        w->next = NULL;
+        if (h->flushers.last) h->flushers.last->next = w;
+        else h->flushers.first = w;
+        h->flushers.last = w;
+    }
+}
 
 /* Lock held, given up while the file is written; no other flush runs.
  * The state to write (h->head as it is now) becomes durable. extra: the
@@ -408,11 +519,11 @@ static bool flush(Hub *h, State *extra, Branch *dropped, BranchVec *dead) {
      * before the lock is given up */
     bool ok = !dropped || store_branch_trees(h->pager, &h->view, dropped);
     for (size_t i = 0; i < f.n && ok; i++) ok = store_branch_trees(h->pager, &h->view, f.b[i]);
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     StoreCommit c = {.pager = h->pager, .view = &v, .branches = f.b, .n = f.n, .changed = extra ? NULL : changed,
                      .dropped = dropped, .next_uid = f.next_uid};
     ok = ok && store_write(&c);
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     if (ok) {
         /* in head, what was written is replaced by the object that knows
          * its place in the file */
@@ -451,7 +562,7 @@ static bool flush(Hub *h, State *extra, Branch *dropped, BranchVec *dead) {
     h->flushing = false;
     if (h->file_locked && pager_lock_wanted(h->pager)) h->draining = true;
     maybe_unlock_file(h);
-    pthread_cond_broadcast(&h->flush_cv);
+    wake_flushers(h);
     return ok;
 }
 
@@ -459,7 +570,7 @@ static bool flush(Hub *h, State *extra, Branch *dropped, BranchVec *dead) {
  * does. False if it was lost (epoch: h->epoch when it was made). */
 static bool make_durable(Hub *h, uint64_t seq, uint64_t epoch, BranchVec *dead) {
     while (h->durable.seq < seq && h->epoch == epoch) {
-        if (h->flushing) pthread_cond_wait(&h->flush_cv, &h->mu);
+        if (h->flushing) wait_in(h, &h->flushers, seq, -1);
         else flush(h, NULL, NULL, dead);
     }
     return h->epoch == epoch || h->lost.items[epoch] >= seq;
@@ -472,9 +583,9 @@ bool hub_begin(Db *db, bool write, uint32_t off, DbError *err) {
     if (db->in_txn && db->snap_fixed) {
         if (!write || db->locked) return true;
         if (!enter(h)) return store_busy(off, err);
-        pthread_mutex_lock(&h->mu);
+        lock(h);
         bool same = h->head.seq == db->hub_seq && h->epoch == db->hub_epoch;
-        pthread_mutex_unlock(&h->mu);
+        unlock(h);
         if (!same) {
             leave(h);
             return store_conflict(off, err);
@@ -500,10 +611,10 @@ bool hub_begin(Db *db, bool write, uint32_t off, DbError *err) {
 void hub_reset(Db *db) {
     Hub *h = db->hub;
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     if (db->hub_branch) drop(db->hub_branch, &dead);
     db->hub_branch = NULL;
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     db->hub_seq = 0;
 }
@@ -525,12 +636,12 @@ void hub_end(Db *db) {
 bool hub_catalog(Db *db) { /* USE BRANCH: the list is up to date */
     Hub *h = db->hub;
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     /* (take looks at the current branch again) */
     db->hub_seq = 0;
     if (db->hub_branch) drop(db->hub_branch, &dead);
     db->hub_branch = NULL;
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     for (size_t i = 0; i < db->branches.len; i++) { /* the tables of the one left */
         catalog_free(&db->branches.items[i]->cat);
@@ -543,7 +654,7 @@ bool hub_commit(Db *db, DbError *err) {
     Hub *h = db->hub;
     BranchVec dead = {0};
     bool ok = false;
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     if (h->epoch == db->hub_epoch) {
         uint64_t uid = db->branches.items[db->cur_branch]->uid;
         size_t i = 0;
@@ -560,14 +671,13 @@ bool hub_commit(Db *db, DbError *err) {
             db->hub_branch = hold(b);
             db->hub_seq = h->head.seq;
             /* the next writer goes on from here while we wait for the disk */
-            h->writer = false;
+            pass_on(h);
             db->locked = false;
-            pthread_cond_signal(&h->writer_cv);
             ok = make_durable(h, h->head.seq, db->hub_epoch, &dead);
         }
     }
     maybe_unlock_file(h);
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     db->dirty = false;
     if (ok) return true;
@@ -599,14 +709,14 @@ static bool change_list(Db *db, State *s, Branch *dropped, BranchVec *dead) {
 
 static bool settle(Hub *h, uint64_t epoch, BranchVec *dead) {
     bool ok = make_durable(h, h->head.seq, epoch, dead);
-    while (h->flushing) pthread_cond_wait(&h->flush_cv, &h->mu);
+    while (h->flushing) wait_in(h, &h->flushers, UINT64_MAX, -1);
     return ok;
 }
 
 bool hub_branch_create(Db *db, const char *name, const char *parent, DbError *err) {
     Hub *h = db->hub;
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     bool ok = settle(h, db->hub_epoch, &dead);
     if (ok) {
         State s = h->durable;
@@ -628,7 +738,7 @@ bool hub_branch_create(Db *db, const char *name, const char *parent, DbError *er
         s.b[s.n++] = b;
         ok = change_list(db, &s, NULL, &dead);
     }
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     return ok || db_error(err, "internal_error", ERR_AT_STATEMENT, "cannot write the database file");
 }
@@ -636,7 +746,7 @@ bool hub_branch_create(Db *db, const char *name, const char *parent, DbError *er
 bool hub_branch_drop(Db *db, const char *name, DbError *err) {
     Hub *h = db->hub;
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     bool ok = settle(h, db->hub_epoch, &dead);
     if (ok) {
         State s = h->durable;
@@ -649,7 +759,7 @@ bool hub_branch_drop(Db *db, const char *name, DbError *err) {
         ok = change_list(db, &s, b, &dead);
         drop(b, &dead);
     }
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     return ok || db_error(err, "internal_error", ERR_AT_STATEMENT, "cannot write the database file");
 }
@@ -657,7 +767,7 @@ bool hub_branch_drop(Db *db, const char *name, DbError *err) {
 bool hub_check_begin(Db *db) {
     Hub *h = db->hub;
     BranchVec dead = {0};
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     bool ok = settle(h, db->hub_epoch, &dead);
     if (ok) {
         h->flushing = true;
@@ -666,7 +776,7 @@ bool hub_check_begin(Db *db) {
         db->view.page_count = h->view.page_count;
         db->view.root_len = h->view.root_len;
     }
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free_dead(&dead);
     return ok;
 }
@@ -674,10 +784,10 @@ bool hub_check_begin(Db *db) {
 void hub_check_end(Db *db) {
     Hub *h = db->hub;
     db->view.root_len = 0;
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     h->flushing = false;
-    pthread_cond_broadcast(&h->flush_cv);
-    pthread_mutex_unlock(&h->mu);
+    wake_flushers(h);
+    unlock(h);
 }
 
 /* ---- opening and sessions ---- */
@@ -696,8 +806,6 @@ Hub *hub_open(const char *path, char *errbuf, size_t errlen) {
     choose_kernels();
     Hub *h = xcalloc(1, sizeof *h);
     pthread_mutex_init(&h->mu, NULL);
-    pthread_cond_init(&h->writer_cv, NULL);
-    pthread_cond_init(&h->flush_cv, NULL);
     h->path = xstrndup(path, strlen(path));
     h->pager = pager_open(path, errbuf, errlen);
     BranchVec dead = {0};
@@ -717,10 +825,13 @@ void hub_close(Hub *h) {
     free_dead(&dead);
     pager_view_free(&h->view);
     vec_free(&h->lost);
+    for (Waiter *w = h->spare, *next; w; w = next) {
+        next = w->next;
+        pthread_cond_destroy(&w->cv);
+        free(w);
+    }
     if (h->pager) pager_close(h->pager);
     pthread_mutex_destroy(&h->mu);
-    pthread_cond_destroy(&h->writer_cv);
-    pthread_cond_destroy(&h->flush_cv);
     free(h->path);
     free(h);
 }
@@ -737,11 +848,11 @@ Db *hub_session(Hub *h) {
     s->db = db;
     s->last_us = now_us();
     snprintf(s->branch, sizeof s->branch, "main");
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     s->id = ++h->last_id;
     s->next = h->sessions;
     h->sessions = s;
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     db->session = s;
     return db;
 }
@@ -752,14 +863,14 @@ void hub_session_close(Db *db) {
     if (db->in_txn) txn_end(db, false);
     hub_end(db);
     unpin(db);
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     Session **p = &h->sessions;
     while (*p && (*p)->db != db) p = &(*p)->next;
     Session *s = *p;
     if (s) *p = s->next;
     if (db->hub_branch) drop(db->hub_branch, &dead);
     db->hub_branch = NULL;
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     free(s);
     free_dead(&dead);
     db_close(db);
@@ -770,9 +881,9 @@ void hub_statement(Db *db, bool begins) {
     Session *s = db->session;
     const char *branch = branch_current(db);
     if (strcmp(s->branch, branch) != 0) {
-        pthread_mutex_lock(&h->mu);
+        lock(h);
         snprintf(s->branch, sizeof s->branch, "%s", branch);
-        pthread_mutex_unlock(&h->mu);
+        unlock(h);
     }
     if (begins) __atomic_add_fetch(&s->statements, 1, __ATOMIC_RELAXED);
     __atomic_store_n(&s->in_txn, db->in_txn && !db->implicit_txn, __ATOMIC_RELAXED);
@@ -789,7 +900,7 @@ Table *hub_sessions_table(Db *db) {
     Hub *h = db->hub;
     if (!h) return t;
     int64_t now = now_us();
-    pthread_mutex_lock(&h->mu);
+    lock(h);
     VEC(const Session *) v = {0};
     for (const Session *s = h->sessions; s; s = s->next) vec_push(&v, s);
     for (size_t i = v.len; i-- > 0;) { /* (the newest is first in the list) */
@@ -801,7 +912,7 @@ Table *hub_sessions_table(Db *db) {
                          v_int(last && now > last ? (now - last) / 1000 : 0)};
         table_insert(t, vals);
     }
-    pthread_mutex_unlock(&h->mu);
+    unlock(h);
     vec_free(&v);
     return t;
 }
