@@ -3,7 +3,7 @@ Updated: 2026-12-20 23:45 UTC
 
 ## Session
 Focus: explore | since: 2026-12-20 23:45 UTC (build tasks finished 20 min early) | next: build from 2026-12-21 07:45 UTC
-Experiment in progress: none (exp/vector_index-probe merged 2026-12-21: ivf_probe kept, no gain)
+Experiment in progress: exp/vector_index-walk4 (started 2026-12-21 00:10 UTC): cheaper ivf member walk (4-bit list copies before the int8 bound; group-level centroid pruning) - ivf_probe merged before (kept, no gain)
 Last run: finished
 
 ## Status
