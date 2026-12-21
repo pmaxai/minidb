@@ -8,19 +8,18 @@
 
 #include "cacheset.h"
 #include "ivf_bits.h"
+#include "rowslots.h"
 #include "vcache.h"
 
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 
+/* What is known of a row, by its slot (Ivf.slots). */
 typedef struct IvfEntry {
     int64_t rowid;
-    Row *row;        /* the row seen at the last sync (rows are immutable; a
-                        reference is held, so its address cannot come back
-                        as another row) */
-    uint32_t pos;    /* its position in t->rows then (= its index in ent) */
-    uint32_t list;   /* UINT32_MAX: no usable vector */
+    Row *row;        /* NULL: the slot is dead */
+    uint32_t list;   /* UINT32_MAX: none, as it has no usable vector (or is dead) */
     float r;         /* distance to its list's centroid */
 } IvfEntry;
 
@@ -83,10 +82,10 @@ struct Ivf {
     float *coarse;   /* ncoarse × dims */
     uint32_t *gstart; /* group g's centroids: gmem[gstart[g] .. gstart[g + 1]) */
     uint32_t *gmem;
-    IvfEntry *ent;   /* by rowid */
-    size_t nent;
-    uint64_t version;
-    size_t nrows;
+    RowSlots slots;  /* the rows (rowslots.h) */
+    IvfEntry *ent;   /* by slot, slots.cap of them */
+    uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
+    uint64_t version; /* of the table the slots are up to date with */
     size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
     CacheSet *cset;  /* the set it is in, whose build lock guards the lists'
                         code copies made on the way (NULL: none) */
@@ -218,8 +217,18 @@ static inline void ivf_minus(float *x, const float *y, uint32_t dims) {
 }
 /* The query as the index sees it (unit length for cosine); false: zero. */
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
+/* ivf_sync.c: the entries for t's rows, none of them in a list yet; */
+void ivf_entries(Ivf *ix, const Table *t);
+/* no dead slots: every row's slot is its position; */
+void ivf_pack(Ivf *ix);
+/* the positions by slot, NULL if they are the same. */
+const uint32_t *ivf_positions(Ivf *ix);
+
 /* An index with these centroids (copied) and empty lists, no entries. */
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent);
+/* Finds the nearest list of the entries todo[0 .. n) (their list and r) and
+ * widens its radius; codes (may be NULL): room for their short codes. */
+void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes);
 /* Puts the entries todo[0 .. n) into their nearest lists and makes the
  * lists from all entries' list numbers. */
 void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, const VCache *vc);
@@ -228,8 +237,10 @@ void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n,
  * codes if stride is set (codes: those of all entries, or NULL: made from
  * the rows) and copies of the int8 codes (vc, may be NULL). */
 void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc);
-/* Members renumbered (map: old entry -> new one, UINT32_MAX: gone). */
+/* Members renumbered (map: old slot -> new one, UINT32_MAX: gone). */
 void ivf_lists_keep(Ivf *ix, const uint32_t *map);
+/* Entry e out of its list. */
+void ivf_list_drop(Ivf *ix, uint32_t e);
 /* The entries todo[0 .. n) into their lists; codes: theirs, in this order. */
 void ivf_lists_add(Ivf *ix, int col, const uint32_t *todo, size_t n, const uint8_t *codes);
 void ivf_lists_free(Ivf *ix);
@@ -251,6 +262,6 @@ bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out);
 uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
-void ivf_list_copy(IvfList *L, const VCache *vc, uint32_t d);
+void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
 
 #endif

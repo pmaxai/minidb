@@ -7,12 +7,12 @@ clusters at all, one tight ball, many exact duplicates, few non-zero
 dimensions, norms that differ a lot (l2), 16 to 400 dimensions; queries
 like the rows, between them, or unlike anything there; filters that keep
 from 60% to 6% of the rows, also ones that go along with the clusters;
-the rows are searched as built, after inserting half as many more, and
-after updates and deletes (which also leave NULLs, reals and text among the
-integers that the filters test). Every answer must have as many rows as the
-exact one, in order, with the right distances, and the mean recall of each
-group of queries (a table, state and kind of query) must reach the target;
-groups below it are printed.
+the rows are searched as built, after inserting half as many more, after
+updates and deletes of many rows and then of single ones (which also leave
+NULLs, reals and text among the integers that the filters test). Every
+answer must have as many rows as the exact one, in order, with the right
+distances, and the mean recall of each group of queries (a table, state and
+kind of query) must reach the target; groups below it are printed.
 
   tools/probe_recall.py [--bin ./minidb] [--rounds N] [--seed N] [--method M]
 """
@@ -94,7 +94,7 @@ def main():
         e.run([f"CREATE TABLE t (id INTEGER PRIMARY KEY, g INTEGER, v VECTOR({d}));",
                f"INSERT INTO t SELECT n, n * 7919 % 100, v FROM read_vectors('{tmp}', {d}) WHERE n < {n};",
                f"CREATE VECTOR INDEX tv ON t (v) METRIC {metric} USING {a.method};"])
-        for state in ("built", "grown", "changed"):
+        for state in ("built", "grown", "changed", "a few more"):
             if state == "grown":
                 e.run([f"INSERT INTO t SELECT n, n * 7919 % 100, v FROM read_vectors('{tmp}', {d}) WHERE n >= {n} AND n < {n + n // 4};",
                        f"INSERT INTO t SELECT n, n * 7919 % 100, v FROM read_vectors('{tmp}', {d}) WHERE n >= {n + n // 4};"])
@@ -102,6 +102,12 @@ def main():
                 e.run(["DELETE FROM t WHERE id % 7 = 3;", f"UPDATE t SET v = (SELECT v FROM t AS o WHERE o.id = {n // 2 // 7 * 7}) "
                        "WHERE id % 500 = 1;", "UPDATE t SET g = 5 WHERE id % 11 = 0;",
                        "UPDATE t SET g = CASE id % 3 WHEN 0 THEN NULL WHEN 1 THEN 4.5 ELSE 'x' END WHERE id % 13 = 0;"])
+            elif state == "a few more": # (one by one: the index keeps gaps where rows were)
+                for i in r.integers(n, size=60):
+                    e.run([str(r.choice([f"DELETE FROM t WHERE id = {i};", f"DELETE FROM t WHERE id = {i};", f"UPDATE t SET g = 5 WHERE id = {i};",
+                                         f"UPDATE t SET v = {lit(x[r.integers(n)])} WHERE id = {i};",
+                                         f"INSERT INTO t (g, v) VALUES ({i % 100}, {lit(x[i] * 1.01)});"])),
+                           f"SELECT id FROM t WHERE g < 50 ORDER BY vec_distance_{metric}(v, {lit(x[i])}) LIMIT 3;"])
             for qk in ("row", "between", "other"):
                 k = int(r.choice([1, 10, 10, 50, 200]))
                 i, j = r.integers(n, size=(2, a.queries))
@@ -126,6 +132,10 @@ def main():
                     if not w:
                         share.append(1)
                         continue
+                    ids = {p[0] for p in w}
+                    if any(p[1] < w[-1][1] * (1 - 1e-6) - 1e-9 and p[0] not in ids for p in g):
+                        print(f"seed {seed} {state}: a row that is not in the exact answer: {kind} {metric} {where} k {k}")
+                        return 1
                     last = w[-1][1]  # (rows tied with the last one are as good)
                     share.append(sum(p[1] <= last * (1 + 1e-7) + 1e-9 for p in g) / len(w))
                 groups += 1

@@ -1,9 +1,6 @@
 /* Private to the posting index (fts_index.h): fts_index.c answers queries,
  * fts_build.c makes the index and keeps it up to date.
- *
- * Rows are known by slots: numbers given in the order of the table's rows
- * that stay the same when other rows are deleted (the slot is dead then).
- * As long as no slot is dead, a row's slot is its position. */
+ * Rows are known by their slots (rowslots.h). */
 #ifndef MINIDB_FTS_INDEX_INT_H
 #define MINIDB_FTS_INDEX_INT_H
 
@@ -11,6 +8,7 @@
 
 #include "cacheset.h"
 #include "hashmap.h"
+#include "rowslots.h"
 #include "util.h"
 
 typedef struct Posting {
@@ -35,7 +33,7 @@ typedef struct PairPost {
 
 struct FtsIndex {
     uint64_t ver;
-    size_t nslots, nlive; /* rows known, and of them still in the table */
+    RowSlots slots;    /* the indexed rows */
     uint64_t serial;   /* changes whenever terms or rows change */
     int ncols;
     HashMap terms;     /* term → Posting* */
@@ -49,9 +47,6 @@ struct FtsIndex {
      * cs[… + c + 1]); a changed row's tokens are added at the end */
     VEC(uint32_t) ids;
     VEC(size_t) cs;
-    Row **rows;        /* the indexed rows, each with a reference held (NULL: dead) */
-    size_t rows_cap;
-    VEC(uint32_t) dead; /* dead slots, ascending */
     /* row values pointer → slot (open addressing, 0 = empty) */
     uintptr_t *mkey;
     uint32_t *mval;

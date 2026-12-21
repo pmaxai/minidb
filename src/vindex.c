@@ -298,11 +298,13 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         if (!ix) return false;
         *name = vi->name;
         *method = vi->method;
-        /* the column's int8 copy, if scans built one (none is built here) */
-        VCache *vc = vcache_peek((Table *)t, col, l2);
+        IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
+        /* the column's int8 copy, if scans built one (none is built here;
+         * an approximate search has better codes, and bringing the copy up
+         * to date after a DELETE takes long) */
+        VCache *vc = ivf_estimates(ix, &mode) ? NULL : vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (have) vcache_query_free(&vq);
         return ok;

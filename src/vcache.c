@@ -13,6 +13,7 @@
 #include "bigmem.h"
 #include "neon.h"
 #include "util.h"
+#include "rowslots.h"
 #include "vcache_kern.h"
 
 
@@ -215,10 +216,45 @@ static void resize(VCache *vc, size_t n) {
     vc->cap = cap;
 }
 
-/* Rows that moved or changed are coded again; bad rows are counted. */
+/* The copies of rows from … from + n − 1 move down to to. */
+static void move_rows(VCache *vc, size_t to, size_t from, size_t n) {
+#define MOVE(a, w) \
+    if (vc->a) memmove(vc->a + to * (size_t)(w), vc->a + from * (size_t)(w), sizeof *vc->a * n * (size_t)(w))
+    MOVE(codes, vc->dims);
+    MOVE(inv, 1);
+    MOVE(err, 1);
+    MOVE(norm2, 1);
+    MOVE(csum, 1);
+    MOVE(codes4, vc->pad4 / 2);
+    MOVE(inv4, 1);
+    MOVE(err4, 1);
+    MOVE(rows, 1);
+#undef MOVE
+}
+
+/* Closes the gaps where rows were deleted since the last time. */
+static void close_gaps(VCache *vc, const Table *t) {
+    const RowSlots had = {.row = vc->rows, .n = vc->n, .live = vc->n};
+    RowDiff d = {0};
+    if (slots_diff(&had, t, vc->n / 8 + 16, &d) && d.gone.len) {
+        size_t to = d.gone.items[0];
+        for (size_t i = 0; i < d.gone.len; i++) row_unref(vc->rows[d.gone.items[i]]);
+        for (size_t i = 0; i < d.gone.len; i++) {
+            size_t from = (size_t)d.gone.items[i] + 1, end = i + 1 < d.gone.len ? d.gone.items[i + 1] : vc->n;
+            move_rows(vc, to, from, end - from);
+            to += end - from;
+        }
+        for (size_t i = to; i < vc->n; i++) vc->rows[i] = NULL; /* (moved, with their references) */
+        vc->n = to;
+    }
+    rowdiff_free(&d);
+}
+
+/* Rows that are new or changed are coded; bad rows are counted. */
 static void vc_sync(VCache *vc, const Table *t) {
     size_t n = t->rows.len;
     resize(vc, n);
+    if (vc->n) close_gaps(vc, t);
     for (size_t i = n; i < vc->n; i++) {
         if (vc->rows[i]) row_unref(vc->rows[i]);
         vc->rows[i] = NULL;
@@ -230,12 +266,8 @@ static void vc_sync(VCache *vc, const Table *t) {
     for (int k = 0; k < nt; k++) jobs[k] = (CodeJob){vc, t, n * (size_t)k / (size_t)nt, n * (size_t)(k + 1) / (size_t)nt, 0};
     threads_run(jobs, sizeof *jobs, nt, code_run);
     free(jobs);
-    /* bad rows stay uncoded (rows[i] set): count them all again */
     size_t bad = 0;
-    for (size_t i = 0; i < n; i++) {
-        Value v = t->rows.items[i]->vals[vc->col];
-        if (v.type != VT_VECTOR || v.n != vc->dims || vc->inv[i] == 0) bad++;
-    }
+    for (size_t i = 0; i < n; i++) bad += vc->inv[i] == 0;
     vc->nbad = bad;
     vc->n = n;
     vc->version = t->version;

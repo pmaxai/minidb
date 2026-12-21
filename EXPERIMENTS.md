@@ -203,6 +203,22 @@ changed compares the row pointers (0.15 ms for 200,000). Search after an
 UPDATE or DELETE 550 -> 0.65 ms, alone 0.25 as before; loading the same.
 The index is packed when a sixteenth of its slots are gaps.
 
+## caches kept up to date by slots (2026-12-21 18:00 UTC)
+A vector search after one changed row in 200,000 x 384 took 9 to 12 ms, after
+a DELETE 160 ms: the inverted file renumbered all entries, the int8 copy
+coded every row behind the deleted one again. Now rowslots.c compares the
+row pointers (0.15 ms) and says which rows are gone, changed and new; the
+inverted file (ivf_sync.c) and the keyword index number rows by slots that
+stay when others are deleted. An approximate search no longer brings the
+int8 copy up to date, which it does not use.
+| search after one | before | now | now, recall 1 | now, no index |
+|---|---|---|---|---|
+| INSERT | 9.7 ms | 0.80 | 3.0 | 5.9 |
+| UPDATE | 8.9 | 0.84 | 2.2 | 5.7 |
+| DELETE | 162 | 0.64 | 13.7 | 18.7 |
+(alone 0.47, 0.37, 2.6 ms.) Left: the int8 copy moves its rows down by
+memmove, positions instead of slots because scans read it in order.
+
 ## Ideas
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is

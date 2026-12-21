@@ -133,7 +133,7 @@ bool ivf_exact(const Ivf *ix, const IvfEntry *e, int col, const float *q, double
     return true;
 }
 
-/* Rows pend[0 .. np) (entry = position) through keep and their exact
+/* The rows of the entries pend[0 .. np) through keep and their exact
  * distances into top. With several, their row headers and then their
  * vectors are prefetched first, so the misses overlap. */
 static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top,
@@ -147,16 +147,17 @@ static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfK
     }
     for (int i = 0; i < np; i++) {
         const IvfEntry *e = &ix->ent[pend[i]];
+        const uint32_t pos = slots_pos(&ix->slots, pend[i]);
         if (keep) {
             bool err = false;
-            if (!keep(ud, e->pos, &err)) {
+            if (!keep(ud, pos, &err)) {
                 if (err) return false;
                 continue;
             }
         }
         double d;
         if (!ivf_exact(ix, e, col, q, &d)) return false;
-        ivf_top_add(top, d, e->pos);
+        ivf_top_add(top, d, pos);
     }
     return true;
 }
@@ -252,12 +253,16 @@ void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
     for (int c = 0; c < ix->nlist; c++) d2[c] = qq + ix->cnorm[c] - 2.0 * qc[c];
 }
 
+bool ivf_estimates(const Ivf *ix, const IvfMode *mode) {
+    return mode && mode->miss > 0 && mode->share > 0 && ix->est;
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
     ivf_sync(ix, t, col);
     const int nprobe = mode ? mode->nprobe : 0;
-    const bool est = mode && mode->miss > 0 && mode->share > 0 && ix->est;
+    const bool est = ivf_estimates(ix, mode);
     st->nprobe = nprobe;
     if (est) st->miss = mode->miss * (double)k;
     if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
@@ -326,13 +331,13 @@ walk:
             const IvfList *L = &ix->lists[ord[c].list];
             if (L->n >= k && ord[c].dhi + L->r[k - 1] < u) u = ord[c].dhi + L->r[k - 1];
         }
-        if (u < INFINITY && annulus_rows(ix, ord, ix->nlist, ix->l2 ? u : u * u / 2) > ix->nent / 4) {
+        if (u < INFINITY && annulus_rows(ix, ord, ix->nlist, ix->l2 ? u : u * u / 2) > ix->slots.live / 4) {
             return false;
         }
     }
     IvfTop top;
     ivf_top_init(&top, k, a);
-    size_t cap_rows = ix->nent * 2 / 5; /* past this a parallel scan is faster */
+    size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH];
     while (nord > 0) {
@@ -340,12 +345,12 @@ walk:
         double kth = top.hn == k ? top.h[0] : INFINITY;
         if (nprobe > 0) { /* approximate: nprobe lists, more only while a filter kept fewer than k */
             if ((int)st->lists_scanned >= nprobe && top.hn == k) break;
-        } else if (!estimated && top.hn == k && st->rows_tested > ix->nent / 16) {
+        } else if (!estimated && top.hn == k && st->rows_tested > ix->slots.live / 16) {
             /* many rows tested already: how many could still be closer?
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
             estimated = true;
-            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->nent / 4) return false;
+            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->slots.live / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
         if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
@@ -354,7 +359,7 @@ walk:
         st->lists_scanned++;
         if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
             if (ix->cset) cache_build_lock(ix->cset);
-            if (!L->cok) ivf_list_copy(L, vq->vc, dims);
+            if (!L->cok) ivf_list_copy(ix, L, vq->vc);
             if (ix->cset) cache_build_unlock(ix->cset);
         }
         /* only members whose distance to the centroid is within the k-th
@@ -375,9 +380,7 @@ walk:
         }
         int np = 0;
         for (uint32_t m = m0; m < m1; m++) {
-            /* entry e is row position e (ent[e].pos == e, ivf_sync): the
-             * bound needs no read of ent, a miss per member otherwise */
-            uint32_t epos = L->ent[m];
+            const uint32_t epos = L->ent[m];
             st->rows_tested++;
             if (vq) { /* the int8 bound first (the list's copy, read in sequence): most members never touch their row */
                 if (m + 8 < m1) { /* (the processor's own prefetching is slow to start on each list) */

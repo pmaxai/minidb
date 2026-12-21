@@ -234,13 +234,7 @@ static void clear(FtsIndex *ix) {
     ix->ntok = 0;
     vec_free(&ix->ids);
     vec_free(&ix->cs);
-    for (size_t s = 0; s < ix->nslots; s++) {
-        if (ix->rows[s]) row_unref(ix->rows[s]);
-    }
-    free(ix->rows);
-    ix->rows = NULL;
-    ix->rows_cap = 0;
-    vec_free(&ix->dead);
+    slots_free(&ix->slots);
     free(ix->mkey);
     free(ix->mval);
     ix->mkey = NULL;
@@ -256,7 +250,6 @@ static void clear(FtsIndex *ix) {
     ix->pkey = NULL;
     ix->pval = NULL;
     ix->pcap = ix->pn = 0;
-    ix->nslots = ix->nlive = 0;
 }
 
 void fts_index_free(FtsIndex *ix) {
@@ -282,8 +275,7 @@ static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a)
         for (size_t k = first + 1; k < ix->ids.len; k++) pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], s);
     }
     cs[f->ncols] = ix->ids.len;
-    row_ref(row);
-    ix->rows[s] = row;
+    slots_put(&ix->slots, s, row);
     map_put(ix, (uintptr_t)row->vals, s);
 }
 
@@ -303,153 +295,89 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
             if (p) list_drop(p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, s);
         }
     }
-    map_drop(ix, (uintptr_t)ix->rows[s]->vals);
-    row_unref(ix->rows[s]);
-    ix->rows[s] = NULL;
+    map_drop(ix, (uintptr_t)ix->slots.row[s]->vals);
+    slots_drop(&ix->slots, s);
 }
 
 /* The rows from position from on into new slots. */
 static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a) {
-    const size_t n = t->rows.len - from, end = ix->nslots + n;
-    if (end > ix->rows_cap) {
-        ix->rows_cap = end + end / 2 + 16;
-        ix->rows = xrealloc(ix->rows, sizeof *ix->rows * ix->rows_cap);
-    }
+    const size_t n = t->rows.len - from, w = (size_t)ix->ncols + 1, end = ix->slots.n + n;
+    slots_reserve(&ix->slots, end);
     map_reserve(ix, end);
-    ix->cs.len = ix->nslots * ((size_t)ix->ncols + 1);
-    vec_reserve(&ix->cs, end * ((size_t)ix->ncols + 1));
-    for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->nslots + i), t->rows.items[from + i], a);
-    ix->cs.len = end * ((size_t)ix->ncols + 1);
-    ix->nslots = end;
-    ix->nlive += n;
+    ix->cs.len = ix->slots.n * w;
+    vec_reserve(&ix->cs, end * w);
+    for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->slots.n + i), t->rows.items[from + i], a);
+    ix->cs.len = end * w;
+    ix->slots.n = end;
+    ix->slots.live += n;
 }
 
 /* Slots numbered anew without the dead ones, whose entries may still be in
  * the lists, and ids without what no row uses. */
 static void pack(FtsIndex *ix) {
-    const size_t w = (size_t)ix->ncols + 1;
-    uint32_t *map = xmalloc(sizeof *map * (ix->nslots + 1)), n = 0;
+    const size_t w = (size_t)ix->ncols + 1, old = ix->slots.n;
+    const bool gaps = ix->slots.dead.len > 0;
+    uint32_t *map = slots_pack(&ix->slots);
     VEC(uint32_t) ids = {0};
     vec_reserve(&ids, (size_t)ix->ntok + 1);
     memset(ix->mkey, 0, sizeof *ix->mkey * ix->mcap);
-    for (size_t s = 0; s < ix->nslots; s++) {
-        map[s] = UINT32_MAX;
-        if (!ix->rows[s]) continue;
+    for (size_t s = 0; s < old; s++) {
+        const uint32_t n = map[s];
+        if (n == UINT32_MAX) continue;
         const size_t *from = ix->cs.items + s * w, start = from[0], len = from[ix->ncols] - start;
         size_t *to = ix->cs.items + n * w;
         if (len) memcpy(ids.items + ids.len, ix->ids.items + start, sizeof *ids.items * len);
         for (size_t c = 0; c < w; c++) to[c] = ids.len + (from[c] - start);
         ids.len += len;
-        ix->rows[n] = ix->rows[s];
-        map_put(ix, (uintptr_t)ix->rows[n]->vals, n);
-        map[s] = n++;
+        map_put(ix, (uintptr_t)ix->slots.row[n]->vals, n);
     }
-    for (size_t i = 0; ix->dead.len && i < ix->byid.len; i++) {
+    for (size_t i = 0; gaps && i < ix->byid.len; i++) {
         Posting *p = ix->byid.items[i];
         list_map(p->pos, p->tf, &p->n, map);
     }
-    for (size_t i = 0; ix->dead.len && i < ix->pairs.len; i++) {
+    for (size_t i = 0; gaps && i < ix->pairs.len; i++) {
         PairPost *p = &ix->pairs.items[i];
         list_map(p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, map);
     }
     free(ix->ids.items);
     ix->ids.items = ids.items, ix->ids.len = ids.len, ix->ids.cap = ids.cap;
-    ix->nslots = n;
-    ix->cs.len = n * w;
-    vec_clear(&ix->dead);
+    ix->cs.len = ix->slots.n * w;
     free(map);
 }
 
 /* ---- bringing it up to date ---- */
 
-/* How t's rows differ from the live slots. */
-typedef struct Diff {
-    VEC(uint32_t) gone;    /* slots, ascending */
-    VEC(uint32_t) changed; /* slots whose row has another content now, … */
-    VEC(uint32_t) pos;     /* … and where that is in the table */
-    size_t from;           /* the table's rows from here on are new */
-} Diff;
-
-static void diff_free(Diff *d) {
-    vec_free(&d->gone);
-    vec_free(&d->changed);
-    vec_free(&d->pos);
-}
-
-/* The index's rows cannot have been freed, so equal pointers are the same
- * (immutable) rows. False: a row was put between others, or more than most
- * changed. */
-static bool find_diff(const FtsIndex *ix, const Table *t, size_t most, Diff *d) {
-    enum { RUN = 512 };
-    Row *const *now = t->rows.items;
-    const size_t n = t->rows.len;
-    size_t i = 0, s = 0, k = 0; /* the next row of the table, slot, entry of dead */
-    while (s < ix->nslots) {
-        size_t end = k < ix->dead.len ? ix->dead.items[k] : ix->nslots; /* (live up to here) */
-        while (s < end) {
-            size_t m = end - s < n - i ? end - s : n - i;
-            if (m > RUN) m = RUN;
-            if (m && memcmp(ix->rows + s, now + i, sizeof *now * m) == 0) {
-                s += m, i += m;
-                continue;
-            }
-            while (m && ix->rows[s] == now[i]) s++, i++, m--;
-            if (i < n && ix->rows[s]->rowid > now[i]->rowid) return false;
-            if (d->gone.len + d->changed.len >= most) return false;
-            if (i < n && ix->rows[s]->rowid == now[i]->rowid) {
-                vec_push(&d->changed, (uint32_t)s);
-                vec_push(&d->pos, (uint32_t)i);
-                i++;
-            } else {
-                vec_push(&d->gone, (uint32_t)s);
-            }
-            s++;
-        }
-        s = end + 1, k++; /* (past the dead one) */
-    }
-    d->from = i;
-    return true;
-}
-
 /* One row's entries cost about as much as making 200 rows' (in 200,000
  * documents; the lists of frequent words are long), or as packing 1000. */
 static bool update(FtsIndex *ix, const Table *t, Arena *a) {
-    Diff d = {0};
-    bool ok = find_diff(ix, t, ix->nlive / 2 + 16, &d) && (d.changed.len <= 16 || d.changed.len < ix->nlive / 200);
+    RowDiff d = {0};
+    const size_t live = ix->slots.live;
+    bool ok = slots_diff(&ix->slots, t, live / 2 + 16, &d) && (d.changed.len <= 16 || d.changed.len < live / 200);
     if (ok) {
-        const bool lists = d.gone.len <= 16 || d.gone.len < ix->nlive / 1000;
+        const bool lists = d.gone.len <= 16 || d.gone.len < live / 1000;
         for (size_t i = 0; i < d.changed.len; i++) {
             row_out(ix, d.changed.items[i], true);
             row_in(ix, t, d.changed.items[i], t->rows.items[d.pos.items[i]], a);
         }
         for (size_t i = 0; i < d.gone.len; i++) row_out(ix, d.gone.items[i], lists);
-        if (d.gone.len) { /* merged from the end */
-            size_t x = ix->dead.len, y = d.gone.len;
-            vec_reserve(&ix->dead, x + y);
-            ix->dead.len = x + y;
-            for (size_t o = x + y; y > 0; o--) {
-                if (x && ix->dead.items[x - 1] > d.gone.items[y - 1]) ix->dead.items[o - 1] = ix->dead.items[--x];
-                else ix->dead.items[o - 1] = d.gone.items[--y];
-            }
-            ix->nlive -= d.gone.len;
-        }
-        if (!lists || ix->dead.len > ix->nlive / 16 + 64 || ix->ids.len > (size_t)ix->ntok * 2 + 4096) pack(ix);
+        slots_bury(&ix->slots, d.gone.items, d.gone.len);
+        if (!lists || slots_sparse(&ix->slots) || ix->ids.len > (size_t)ix->ntok * 2 + 4096) pack(ix);
         if (d.from < t->rows.len) add_rows(ix, t, d.from, a);
     }
-    diff_free(&d);
+    rowdiff_free(&d);
     return ok;
 }
 
 FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a) {
     FtsIndex *ix = cs->fts;
-    if (ix && ix->ver == t->version && ix->nlive == t->rows.len) return ix;
+    if (ix && ix->ver == t->version && ix->slots.live == t->rows.len) return ix;
     if (!ix) {
         ix = cs->fts = xcalloc(1, sizeof *ix);
         ix->cset = cs;
         hm_init(&ix->terms, false);
     }
     ix->ncols = t->fts->ncols;
-    if (!ix->nslots || !update(ix, t, a)) {
+    if (!ix->slots.n || !update(ix, t, a)) {
         clear(ix);
         hm_init(&ix->terms, false);
         add_rows(ix, t, 0, a);

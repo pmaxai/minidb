@@ -429,9 +429,7 @@ static void *assign_run(void *arg) {
 
 static int ncpu(void) { return threads_max(); }
 
-/* Places the entries todo[0..n) in their nearest lists' numbers (e->list)
- * and widens the radii; codes (may be NULL): room for their short codes. */
-static void assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
+void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
     if (!n) return;
     float *cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     cent_norms(ix, cnorm);
@@ -603,8 +601,8 @@ Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
 }
 
 void ivf_place(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, const VCache *vc) {
-    uint8_t *codes = ix->stride && n == ix->nent ? mem_alloc(n * (ix->stride + ix->stride2) + 1) : NULL;
-    assign(ix, t, col, todo, n, codes); /* (while the vectors are in the processor's cache) */
+    uint8_t *codes = ix->stride && n == ix->slots.n ? mem_alloc(n * (ix->stride + ix->stride2) + 1) : NULL;
+    ivf_assign(ix, t, col, todo, n, codes); /* (while the vectors are in the processor's cache) */
     ivf_lists_make(ix, col, codes, vc);
     mem_free(codes);
 }
@@ -699,21 +697,13 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
     free(lab);
     free(sample);
     finish_centroids(ix);
-    ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
-    ix->nent = n;
+    ivf_entries(ix, t);
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
-    for (size_t i = 0; i < n; i++) {
-        Row *r = t->rows.items[i];
-        row_ref(r);
-        ix->ent[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
-        todo[i] = (uint32_t)i;
-    }
+    for (size_t i = 0; i < n; i++) todo[i] = (uint32_t)i;
     /* (with the lists' copies of the int8 codes: a scattered pass over the
      * column's copy, as the first query of every list would make) */
     ivf_place(ix, t, col, todo, n, vcache_peek((Table *)t, col, l2));
     free(todo);
-    ix->version = t->version;
-    ix->nrows = n;
     return ix;
 }
 
@@ -732,56 +722,8 @@ void ivf_free(Ivf *ix) {
     free(ix->curve);
     ivf_est_free(ix->est);
     free_coarse(ix);
-    for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
+    slots_free(&ix->slots);
     mem_free(ix->ent);
+    mem_free(ix->posof);
     free(ix);
 }
-
-/* ---- upkeep ---- */
-
-bool ivf_in_sync(const Ivf *ix, const Table *t) { return ix->version == t->version && ix->nrows == t->rows.len; }
-
-void ivf_sync(Ivf *ix, const Table *t, int col) {
-    if (ivf_in_sync(ix, t)) return;
-    size_t n = t->rows.len;
-    bool ordered = true;
-    for (size_t i = 1; i < n && ordered; i++) ordered = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
-    IvfEntry *ne = mem_alloc(sizeof(IvfEntry) * (n + 1));
-    uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
-    /* old entry → its new index (UINT32_MAX: gone or changed) */
-    uint32_t *map = xmalloc(sizeof(uint32_t) * (ix->nent + 1));
-    for (size_t e = 0; e < ix->nent; e++) map[e] = UINT32_MAX;
-    size_t ntodo = 0, j = 0;
-    for (size_t i = 0; i < n; i++) {
-        Row *r = t->rows.items[i];
-        ne[i] = (IvfEntry){r->rowid, r, (uint32_t)i, UINT32_MAX, 0};
-        if (ordered) {
-            while (j < ix->nent && ix->ent[j].rowid < r->rowid) j++;
-            if (j < ix->nent && ix->ent[j].rowid == r->rowid && ix->ent[j].row == r &&
-                ix->ent[j].list != UINT32_MAX) {
-                ne[i].list = ix->ent[j].list; /* unchanged row: stays (its reference too) */
-                ne[i].r = ix->ent[j].r;
-                map[j] = (uint32_t)i;
-                continue;
-            }
-        }
-        row_ref(r);
-        todo[ntodo++] = (uint32_t)i;
-    }
-    ivf_lists_keep(ix, map);
-    for (size_t e = 0; e < ix->nent; e++) {
-        if (map[e] == UINT32_MAX) row_unref(ix->ent[e].row);
-    }
-    free(map);
-    mem_free(ix->ent);
-    ix->ent = ne;
-    ix->nent = n;
-    uint8_t *codes = ix->stride ? mem_alloc(ntodo * (ix->stride + ix->stride2) + 1) : NULL;
-    assign(ix, t, col, todo, ntodo, codes);
-    ivf_lists_add(ix, col, todo, ntodo, codes);
-    mem_free(codes);
-    free(todo);
-    ix->version = t->version;
-    ix->nrows = n;
-}
-

@@ -77,6 +77,8 @@ typedef struct IvfMode {
  * whose lower bound exceeds the current k-th distance is skipped without
  * reading its row. */
 /* mode NULL: exact; else the answer is the best of the rows read. */
+/* Whether a search of this mode stops by estimates (it does not use vq). */
+bool ivf_estimates(const Ivf *ix, const IvfMode *mode);
 struct VcQuery;
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode);

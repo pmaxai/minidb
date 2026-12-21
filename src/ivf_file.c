@@ -232,16 +232,8 @@ Ivf *ivf_file_load(const IvfFile *f, Pager *p, const Table *t, int col, const in
     Ivf *ix = NULL;
     if (ok) {
         ix = ivf_shell(f->dims, f->l2, f->nlist, f->cent);
-        ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
-        ix->nent = ix->nrows = n;
-        ix->version = t->version;
+        ivf_entries(ix, t);
         if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims), ix->stride2 = bits_stride2(f->dims);
-        for (size_t i = 0; i < n; i++) {
-            if (i + 16 < n) __builtin_prefetch(t->rows.items[i + 16], 1);
-            Row *row = t->rows.items[i];
-            row_ref(row);
-            ix->ent[i] = (IvfEntry){row->rowid, row, (uint32_t)i, UINT32_MAX, 0};
-        }
         for (int c = 0; c < f->nlist; c++) {
             for (uint32_t m = f->start[c]; m < f->start[c + 1]; m++) {
                 if (nchanged && in_sorted(changed, nchanged, ids[m])) continue;

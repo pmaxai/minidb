@@ -225,10 +225,10 @@ static void *tail_run(void *arg) {
     for (size_t i = j->lo; i < j->hi;) {
         int T = 0;
         for (; T < BLOCK && i < j->hi; i++) {
-            const IvfEntry *en = &ix->ent[i * ix->nent / j->rows];
-            if (i + 6 < j->hi) __builtin_prefetch(ix->ent[(i + 6) * ix->nent / j->rows].row);
+            const IvfEntry *en = &ix->ent[i * ix->slots.n / j->rows];
+            if (i + 6 < j->hi) __builtin_prefetch(ix->ent[(i + 6) * ix->slots.n / j->rows].row);
             if (i + 3 < j->hi) { /* (rows all over memory) */
-                const Value *v = &ix->ent[(i + 3) * ix->nent / j->rows].row->vals[j->col];
+                const Value *v = &ix->ent[(i + 3) * ix->slots.n / j->rows].row->vals[j->col];
                 for (uint32_t o = 0; v->type == VT_VECTOR && o < dims * 4; o += 64) __builtin_prefetch((const char *)v->u.v + o);
             }
             if (en->list == UINT32_MAX || ix->lists[en->list].n < LIST_MIN) continue;
@@ -297,7 +297,7 @@ static void kin_query(const Ivf *ix, const float *a, const float *b, float *q) {
 }
 
 static uint32_t tail_query(const Ivf *ix, int i) { /* (+ 1: none of the rows counted) */
-    return (uint32_t)(((size_t)i * 2 + 1) * ix->nent / (2 * TAIL_QUERIES) + 1);
+    return (uint32_t)(((size_t)i * 2 + 1) * ix->slots.n / (2 * TAIL_QUERIES) + 1);
 }
 
 static void count_kin(const TailJob *j, IvfEst *e, const float *least) {
@@ -337,7 +337,7 @@ static void count_kin(const TailJob *j, IvfEst *e, const float *least) {
 }
 
 static void count_tail(const Ivf *ix, IvfEst *e, int col) {
-    const size_t nl = (size_t)ix->nlist, rows = ix->nent < TAIL_ROWS ? ix->nent : TAIL_ROWS;
+    const size_t nl = (size_t)ix->nlist, rows = ix->slots.n < TAIL_ROWS ? ix->slots.n : TAIL_ROWS;
     const uint32_t d = ix->dims;
     float *q = xcalloc((size_t)ALL_QUERIES * d, sizeof(float)), *qc = xcalloc(ALL_QUERIES * nl, sizeof(float));
     float qq[ALL_QUERIES] = {0}, isv[ALL_QUERIES] = {0};
@@ -410,7 +410,7 @@ static void measure_errors(const Ivf *ix, IvfEst *e, int col) {
     Arena a;
     arena_init(&a, 16 * 1024);
     for (size_t i = 0; i < QUERIES; i++) {
-        const uint32_t at = (uint32_t)((i * 2 + 1) * ix->nent / (2 * QUERIES)), l = ix->ent[at].list;
+        const uint32_t at = (uint32_t)((i * 2 + 1) * ix->slots.n / (2 * QUERIES)), l = ix->ent[at].list;
         if (l == UINT32_MAX || !ivf_row_vec(ix->ent[at].row, col, dims, ix->l2, q)) continue;
         const IvfList *L = &ix->lists[l];
         double d2 = pow(distance_l2(q, ix->cent + (size_t)l * dims, dims), 2);
@@ -447,8 +447,9 @@ static void measure_errors(const Ivf *ix, IvfEst *e, int col) {
 void ivf_est_make(Ivf *ix, int col) {
     ivf_est_free(ix->est);
     ix->est = NULL;
-    ix->est_rows = ix->nent;
-    if (ix->nbad || ix->nent < IVF_EST_ROWS) return;
+    ivf_pack(ix);
+    ix->est_rows = ix->slots.n;
+    if (ix->nbad || ix->slots.n < IVF_EST_ROWS) return;
     const uint32_t dims = ix->dims;
     const size_t nl = (size_t)ix->nlist, w = (size_t)est_padded(ix->nlist);
     IvfEst *e = xcalloc(1, sizeof *e);
@@ -461,7 +462,7 @@ void ivf_est_make(Ivf *ix, int col) {
     e->norm2 = xmalloc(sizeof(float) * SPREAD_ROWS);
     e->list = xmalloc(sizeof(uint32_t) * SPREAD_ROWS);
     for (size_t i = 0; i < SPREAD_ROWS; i++) {
-        const IvfEntry *en = &ix->ent[i * ix->nent / SPREAD_ROWS];
+        const IvfEntry *en = &ix->ent[i * ix->slots.n / SPREAD_ROWS];
         float *x = e->vec + (size_t)e->ns * dims;
         if (en->list == UINT32_MAX || !ivf_row_vec(en->row, col, dims, ix->l2, x)) continue;
         ivf_minus(x, ix->from, dims);
@@ -481,6 +482,7 @@ void ivf_est_make(Ivf *ix, int col) {
 }
 
 void ivf_est_ready(Ivf *ix, int col) {
-    if (ix->est_rows && ix->nent <= ix->est_rows + ix->est_rows / 4 && ix->nent >= ix->est_rows - ix->est_rows / 4) return;
+    const size_t n = ix->slots.live;
+    if (ix->est_rows && n <= ix->est_rows + ix->est_rows / 4 && n >= ix->est_rows - ix->est_rows / 4) return;
     ivf_est_make(ix, col);
 }

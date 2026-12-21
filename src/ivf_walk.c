@@ -23,13 +23,15 @@ typedef struct Walk {
     int nwait;
 } Walk;
 
+static uint32_t pos_of(const Walk *w, const IvfEntry *e) { return slots_pos(&w->ix->slots, (uint32_t)(e - w->ix->ent)); }
+
 static bool flush(Walk *w) {
     int n = w->nwait, m = 0;
     w->nwait = 0;
     for (int i = 0; i < n; i++) __builtin_prefetch(w->wait[i]->row);
     for (int i = 0; i < n; i++) {
         bool err = false;
-        if (!w->ask[i] || w->keep(w->ud, w->wait[i]->pos, &err)) w->wait[m++] = w->wait[i];
+        if (!w->ask[i] || w->keep(w->ud, pos_of(w, w->wait[i]), &err)) w->wait[m++] = w->wait[i];
         else if (err) return false;
     }
     n = m;
@@ -42,7 +44,7 @@ static bool flush(Walk *w) {
     for (int i = 0; i < n; i++) {
         double d;
         if (!ivf_exact(w->ix, w->wait[i], w->col, w->q, &d)) return false;
-        ivf_top_add(w->top, d, w->wait[i]->pos);
+        ivf_top_add(w->top, d, pos_of(w, w->wait[i]));
     }
     return true;
 }
@@ -67,6 +69,7 @@ typedef struct ListView {
     float base, slack, slack2; /* see ivf_bits.h */
     const uint8_t *codes, *codes2;
     const uint32_t *ent;
+    const uint32_t *posof; /* the positions of entries (NULL: the same) */
     uint32_t n;
 } ListView;
 
@@ -95,6 +98,7 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
         if (!tests) return;
         /* the filter's terms for those left */
         for (uint32_t i = 0; i < c->n; i++) tmp[i] = v->ent[c->pick[i]];
+        for (uint32_t i = 0; v->posof && i < c->n; i++) tmp[i] = v->posof[tmp[i]];
         uint32_t *pass = tmp + v->n;
         uint32_t n = (uint32_t)colcache_pass(tests, tmp, c->n, pass);
         for (uint32_t i = 0; i < n; i++) {
@@ -106,7 +110,12 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
         return;
     }
     /* few rows pass: the terms first, then both codes at once */
-    uint32_t n = (uint32_t)colcache_pass(tests, v->ent, v->n, c->pick), o = 0;
+    const uint32_t *pos = v->ent;
+    if (v->posof) {
+        for (uint32_t i = 0; i < v->n; i++) tmp[i] = v->posof[v->ent[i]];
+        pos = tmp;
+    }
+    uint32_t n = (uint32_t)colcache_pass(tests, pos, v->n, c->pick), o = 0;
     for (uint32_t i = 0; i < n; i++) {
         if (i + AHEAD < n) {
             size_t next = c->pick[i + AHEAD] & ~CC_UNDECIDED;
@@ -125,7 +134,7 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
  * this search is likely to be; the k-th nearest is within D (squared). In
  * nanoseconds per row: tested and, if it passes, looked at. */
 static bool scan_better(const Ivf *ix, const IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
-    double rows = (double)ivf_est_rows(e, D), all = (double)ix->nent;
+    double rows = (double)ivf_est_rows(e, D), all = (double)ix->slots.live;
     return tests ? rows * (8 + mode->share * 100) > all * (0.1 + mode->share * 60) : rows > all / 4;
 }
 
@@ -145,6 +154,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     const double errs = ivf_est_errors(&e, &errs2);
     const ColTests *tests = ix->stride ? mode->tests : NULL;
     const bool ask = keep && !(tests && tests->all);
+    const uint32_t *posof = tests ? ivf_positions((Ivf *)ix) : NULL;
     uint32_t *tmp = arena_alloc_raw(a, sizeof(uint32_t) * PART * 2);
     Cands c = {arena_alloc_raw(a, sizeof(uint32_t) * PART), arena_alloc_raw(a, sizeof(float) * PART),
                arena_alloc_raw(a, sizeof(float) * PART), 0};
@@ -181,7 +191,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
         const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
         const float more = (float)(ivf_d2_error(rr, cc) + 1e-7 * (qq + 1)); /* the rounding of the numbers themselves */
         ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
-                      .slack2 = (float)(errs2 * sqrt(d2 + bq.round2))};
+                      .slack2 = (float)(errs2 * sqrt(d2 + bq.round2)), .posof = posof};
         for (uint32_t from = 0; from < L->n; from += PART) {
             v.n = L->n - from < PART ? L->n - from : PART;
             v.codes = L->bits + (size_t)from * ix->stride, v.codes2 = L->bits2 + (size_t)from * ix->stride2;

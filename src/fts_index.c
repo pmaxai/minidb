@@ -91,54 +91,14 @@ size_t fts_index_row_len(const FtsIndex *ix, size_t r) {
     return cs[ix->ncols] - cs[0];
 }
 
-size_t fts_index_nslots(const FtsIndex *ix) { return ix->nslots; }
-bool fts_index_live(const FtsIndex *ix, size_t r) { return ix->rows[r] != NULL; }
-
-/* How many dead slots are before the i-th live one (by_live), or before
- * slot x; from: known to be at least so many. */
-static size_t dead_before(const FtsIndex *ix, uint32_t x, bool by_live, size_t from, bool walk) {
-    const uint32_t *d = ix->dead.items;
-    size_t lo = from, hi = ix->dead.len;
-#define BEFORE(j) (by_live ? d[j] - (j) <= x : d[j] < x)
-    if (walk) {
-        while (lo < hi && BEFORE(lo)) lo++;
-        return lo;
-    }
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (BEFORE(mid)) lo = mid + 1;
-        else hi = mid;
-    }
-#undef BEFORE
-    return lo;
-}
-
-/* (n numbers in ascending order: from one to the next is a short walk if
- * they are many) */
-static bool walks(const FtsIndex *ix, size_t n) { return n * 16 > ix->dead.len; }
+size_t fts_index_nslots(const FtsIndex *ix) { return ix->slots.n; }
+bool fts_index_live(const FtsIndex *ix, size_t r) { return ix->slots.row[r] != NULL; }
 
 const uint32_t *fts_index_slots(const FtsIndex *ix, const uint32_t *pos, size_t n, Arena *a) {
-    if (!ix->dead.len) return pos;
-    uint32_t *o = arena_alloc_raw(a, sizeof *o * (n + 1));
-    size_t d = 0;
-    for (size_t i = 0; i < n; i++) {
-        d = dead_before(ix, pos[i], true, i && pos[i] >= pos[i - 1] ? d : 0, walks(ix, n));
-        o[i] = pos[i] + (uint32_t)d;
-    }
-    return o;
+    return slots_of_positions(&ix->slots, pos, n, a);
 }
 
-void fts_index_positions(const FtsIndex *ix, uint32_t *slots, size_t n) {
-    if (!ix->dead.len) return;
-    size_t d = 0;
-    uint32_t last = 0;
-    for (size_t i = 0; i < n; i++) {
-        const uint32_t s = slots[i];
-        d = dead_before(ix, s, false, s >= last ? d : 0, walks(ix, n));
-        last = s;
-        slots[i] = s - (uint32_t)d;
-    }
-}
+void fts_index_positions(const FtsIndex *ix, uint32_t *slots, size_t n) { slots_to_positions(&ix->slots, slots, n); }
 
 static int cmp_post(const void *x, const void *y) {
     const Posting *a = *(Posting *const *)x, *b = *(Posting *const *)y;
@@ -281,9 +241,9 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     if (hi - lo <= 1) return hi > lo ? (FtsCand){ix->sorted[lo]->pos, ix->sorted[lo]->n, false} : none();
     size_t w = hi - lo, total = 0;
     for (size_t i = lo; i < hi; i++) total += ix->sorted[i]->n;
-    if (total * 64 >= ix->nslots) {
+    if (total * 64 >= ix->slots.n) {
         /* many rows: a bitmap of the table's rows, read back in order */
-        size_t nw = (ix->nslots + 63) / 64, k = 0;
+        size_t nw = (ix->slots.n + 63) / 64, k = 0;
         uint64_t *bm = arena_alloc(a, sizeof *bm * (nw + 1));
         for (size_t i = lo; i < hi; i++) {
             const Posting *p = ix->sorted[i];

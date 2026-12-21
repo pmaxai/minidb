@@ -41,7 +41,8 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col) {
     free(ix->curve);
     ix->curve = NULL;
     ix->cal_rows = t->rows.len;
-    size_t n = ix->nent;
+    ivf_pack(ix); /* (positions and slots are the same then) */
+    size_t n = ix->slots.n;
     if (ix->nbad || n < 64 || ix->nlist < 2) return;
     int cmax = ix->nlist < CAL_MAX ? ix->nlist : CAL_MAX;
     uint32_t dims = ix->dims;
