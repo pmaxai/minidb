@@ -17,6 +17,8 @@ The keyword index of a table that is read into memory is made from the
 stored one (fts_file.c), not by tokenizing.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 22:30 UTC: number columns of a table with vectors copied with
+  its bulk load: first filtered searches (bench f1, f01) 45-60 -> 10-16 ms.
 - 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
   JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
   embed() of a process 18 -> 14 ms (bench open_embed).

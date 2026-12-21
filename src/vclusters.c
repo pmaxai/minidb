@@ -1,5 +1,6 @@
 /* Automatic clusters: see exec_int.h. */
 #include "cacheset.h"
+#include "colcache.h"
 #include "exec_int.h"
 #include "ivf.h"
 #include "methods.h"
@@ -59,7 +60,8 @@ void vclusters_grow(Db *db, Table *t, int col) {
  * the int8 copy of its vector columns (cosine) right away, as part of
  * storing the vectors: exact searches then start from it instead of the
  * first one coding every row (vcache.h). And large tables get their
- * vectors clustered. */
+ * vectors clustered, and copies of their number columns (colcache.h),
+ * which filtered searches test. */
 void vectors_loaded(Db *db) {
     Table *t = catalog_find(&db->catalog, db->loaded);
     const size_t n = t ? t->rows.len : 0, added = db->loaded_rows;
@@ -68,11 +70,14 @@ void vectors_loaded(Db *db) {
     db->loaded = NULL;
     if (db->over && db->over(db->over_ud)) return; /* (nobody will search) */
     const bool bulk = n >= MIN_ROWS && (added >= MIN_ROWS || added * 8 >= n);
+    bool vectors = false;
     for (int c = 0; n && c < t->ncols; c++) {
         if (t->cols[c].vec_dims <= 0) continue;
         if (bulk && vector_scan_codes() && !t->partial && !t->origin) vcache_get(t, c, false);
         vclusters_grow(db, t, c);
+        vectors = true;
     }
+    if (vectors && bulk && !t->partial && !t->origin) colcache_loaded(t); /* (searches filter by them) */
     cache_end();
 }
 

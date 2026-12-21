@@ -502,6 +502,59 @@ static void cc_first_fill(ColCache *c, const Table *t) {
     cache_build_unlock(c->cs);
 }
 
+/* Blocks b0 … b1 of several never-read copies, each row visited once. */
+typedef struct LoadJob {
+    ColCache **c;
+    int n;
+    const Table *t;
+    size_t b0, b1;
+} LoadJob;
+
+static void *cc_load_run(void *arg) {
+    const LoadJob *j = arg;
+    Row *const *items = j->t->rows.items;
+    for (size_t b = j->b0; b < j->b1; b++) {
+        const size_t lo = b * CC_B, hi = lo + CC_B < j->c[0]->n ? lo + CC_B : j->c[0]->n;
+        bool fresh = true;
+        for (int k = 0; k < j->n; k++) fresh &= j->c[k]->bver[b] == j->t->version;
+        if (fresh) continue;
+        for (size_t i = lo; i < hi; i++) {
+            if (i + 24 < hi) __builtin_prefetch(items[i + 24], 1);
+            for (int k = 0; k < j->n; k++) {
+                if (j->c[k]->rows[i] != items[i]) cc_read(j->c[k], i, items[i]);
+            }
+        }
+        for (int k = 0; k < j->n; k++) cc_block_done(j->c[k], j->t, b);
+    }
+    return NULL;
+}
+
+void colcache_loaded(Table *t) {
+    enum { MAXC = 8 };
+    if (!colcache_on() || t->rows.len >= CC_UNDECIDED) return;
+    int cols[MAXC], n = 0;
+    for (int c = 0; c < t->ncols && n < MAXC; c++) {
+        const Affinity a = t->cols[c].aff;
+        if (c != t->ipk && t->cols[c].vec_dims <= 0 && (a == AFF_INTEGER || a == AFF_REAL || a == AFF_NUMERIC)) cols[n++] = c;
+    }
+    ColCache *cs[MAXC];
+    for (int k = 0; k < n; k++) {
+        if (!(cs[k] = cc_get(t, cols[k]))) return;
+    }
+    if (!n) return;
+    cache_build_lock(cs[0]->cs);
+    const size_t nb = nblocks(t->rows.len);
+    int nt = threads_max();
+    if ((size_t)nt > nb) nt = (int)nb;
+    if (nt >= 1) {
+        LoadJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
+        for (int k = 0; k < nt; k++) jobs[k] = (LoadJob){cs, n, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
+        threads_run(jobs, sizeof *jobs, nt, cc_load_run);
+        free(jobs);
+    }
+    cache_build_unlock(cs[0]->cs);
+}
+
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
     enum { MAXT = 8 };
