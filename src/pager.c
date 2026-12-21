@@ -51,6 +51,7 @@ typedef struct FreeEnt {
 typedef struct Pin {
     uint64_t gen;
     int n;
+    bool told; /* other processes see it (a reader lock) */
 } Pin;
 
 struct Pager {
@@ -58,6 +59,7 @@ struct Pager {
     uint8_t *seg[SEGS]; /* mapped pieces (NULL = not yet) */
     pthread_mutex_t mu; /* seg, pins */
     VEC(Pin) pins;      /* generations this process reads */
+    bool writer;        /* holds the write lock: nobody else needs to know them */
     uint64_t synced;    /* newest generation known to be on disk: made by this process */
     uint32_t limit;     /* pages of the newest generation seen: the file is at least this long */
     /* the running commit */
@@ -78,6 +80,8 @@ struct Pager {
     size_t npend;
     uint32_t *pend_slot;    /* open addressing: buffer + 1 by page */
     bool flushed;           /* pages went to the file before the commit: not listed */
+    PageNo root_chain;      /* of the generation it builds on */
+    uint64_t meta_gen;      /* generation in meta: the last commit's, while it is the newest */
     uint8_t meta[PAGE_SIZE];
 };
 
@@ -261,8 +265,8 @@ static bool pin(Pager *p, uint64_t gen) {
     bool ok = true;
     if (i < p->pins.len) {
         p->pins.items[i].n++;
-    } else if ((ok = fl_reader_add(p->fd, gen))) {
-        vec_push(&p->pins, ((Pin){gen, 1}));
+    } else if ((ok = p->writer || fl_reader_add(p->fd, gen))) {
+        vec_push(&p->pins, ((Pin){gen, 1, !p->writer}));
     }
     pthread_mutex_unlock(&p->mu);
     return ok;
@@ -273,7 +277,7 @@ void pager_unpin(Pager *p, uint64_t gen) {
     for (size_t i = 0; i < p->pins.len; i++) {
         if (p->pins.items[i].gen != gen) continue;
         if (--p->pins.items[i].n == 0) {
-            fl_reader_remove(p->fd, gen);
+            if (p->pins.items[i].told) fl_reader_remove(p->fd, gen);
             p->pins.items[i] = p->pins.items[--p->pins.len];
         }
         break;
@@ -314,8 +318,24 @@ bool pager_read_newest(Pager *p, PagerView *v) {
     return newest_meta(p, m) && view_from(p, m, v);
 }
 
-bool pager_lock(Pager *p, int timeout_ms) { return fl_wait(p->fd, FL_WRITE, true, timeout_ms); }
-void pager_unlock(Pager *p) { fl_release(p->fd, FL_WRITE); }
+bool pager_lock(Pager *p, int timeout_ms) {
+    if (!fl_wait(p->fd, FL_WRITE, true, timeout_ms)) return false;
+    pthread_mutex_lock(&p->mu);
+    p->writer = true;
+    pthread_mutex_unlock(&p->mu);
+    return true;
+}
+
+void pager_unlock(Pager *p) {
+    pthread_mutex_lock(&p->mu);
+    p->writer = false;
+    for (size_t i = 0; i < p->pins.len; i++) {
+        Pin *x = &p->pins.items[i];
+        if (!x->told) x->told = fl_reader_add(p->fd, x->gen);
+    }
+    pthread_mutex_unlock(&p->mu);
+    fl_release(p->fd, FL_WRITE);
+}
 bool pager_lock_wanted(Pager *p) { return fl_write_wanted(p->fd); }
 
 /* ---- open ---- */
@@ -488,9 +508,14 @@ static uint64_t oldest_reader(Pager *p, uint64_t limit) {
 }
 
 bool pager_begin(Pager *p, const PagerView *v) {
-    uint8_t m[PAGE_SIZE];
-    if (!newest_meta(p, m) || pg_u64(m + 16) != v->gen) return false;
+    uint8_t copy[PAGE_SIZE];
+    const uint8_t *m = p->meta; /* this process made it: nothing to check */
+    if (!v->gen || p->meta_gen != v->gen || pager_newer(p, v->gen)) {
+        if (!newest_meta(p, copy) || pg_u64(copy + 16) != v->gen) return false;
+        m = copy;
+    }
     p->running = true;
+    p->root_chain = pg_u32(m + 28);
     p->next_gen = v->gen + 1;
     p->base_count = p->next_count = v->page_count;
     /* a page freed by commit f is used by readers of generations before f */
@@ -799,11 +824,10 @@ bool pager_commit(Pager *p, PagerView *v, const void *root, uint32_t root_len) {
     PageNo chain = 0;
     if (root_len > ROOT_INLINE_MAX && !(chain = pager_write_chain(p, root, root_len))) return false;
     /* the previous root record's chain goes with it */
-    uint8_t old[PAGE_SIZE];
-    if (!newest_meta(p, old)) return false;
-    if (pg_u32(old + 28) && !pager_free_chain(p, pg_u32(old + 28))) return false;
+    if (p->root_chain && !pager_free_chain(p, p->root_chain)) return false;
     if (!spill_free(p)) return false;
     bool listed;
+    p->meta_gen = 0;
     build_meta(p, p->meta, root, root_len, chain, &listed);
     /* one sync when the meta lists every page written (checked at open)
      * and the commit before it is on disk: this process synced it; what
@@ -818,7 +842,7 @@ bool pager_commit(Pager *p, PagerView *v, const void *root, uint32_t root_len) {
         if (full_pwrite(p->fd, zero, PAGE_SIZE, at)) file_sync(p->fd);
         return false;
     }
-    p->synced = p->next_gen;
+    p->synced = p->meta_gen = p->next_gen;
     p->running = false;
     raise_limit(p, p->next_count);
     uint8_t *copy = root_len ? xmalloc(root_len) : NULL;
