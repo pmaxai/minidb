@@ -7,6 +7,7 @@
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | default (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
+| vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
@@ -22,8 +23,7 @@
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
-| join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
-| join | plain nested loops | kept (levels without a usable term) | join3 > 60 s | main |
+| join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | access path | range terms on rowid / indexed column (BETWEEN, <, >, …) narrow one-table scans | default | quick range 0.59 → 0.45 s | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
@@ -43,6 +43,39 @@
 | aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c (one or two keys) / a text column, over an exact index or rowid slice (index slices read copies kept in the index's order), a WHERE of numeric column terms, or a whole table read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
 
 Status is one of: default, kept, dropped, in progress.
+
+## vector_index: ivf_probe (exploration 2026-12-20 23:45 - 2026-12-21, exp/vector_index-probe)
+Idea: stage 11 recall targets by searching less of the ivf index: lists
+in order of centroid distance, stop after nprobe(target) lists; nprobe
+from a recall curve measured at build (128 table rows as queries, their
+exact neighbours at depths 10/100/1000, share found within the first p
+lists; target + 0.015 margin); a filter deepens the depth to k / share.
+Later: only the centroids of the 6 nearest coarse groups are scored
+(and calibrated on the same candidates), a filter that keeps fewer
+than k rows there falls back to the exact scan.
+Results (2026-12-21, 2 cores Xeon 2.3 GHz, AVX-512/AMX, vec1m full,
+50 queries): ivf exact r95 0.021-0.024 s; ivf_probe r95 0.019-0.021 s,
+recall 0.98 (target 0.95), r90 recall 0.946; with 4000 lists instead of
+2000: slower (0.027 s) and build 3.5 s. Random (unclustered) 100k x 384:
+both fall back to the scan (no list structure to exploit).
+Why no gain: on the bench's clustered data the exact walk already
+tests only ~3300 rows (6 of 2000 lists, triangle bounds on members'
+distances to their centroid); nprobe 4 lists test as many. Per query:
+~12 us parse, ~130 us scoring 2000 centroids (bf16), ~365 us member
+int8 bounds (~110 ns each) + exact re-rank; the approximate method
+saves part of the centroid pass only.
+Found on the way (merged to main): the int8 copy must exist before the
+ivf build so lists get their code copies (after reopening: walk 1288 ->
+365 us); filtered top-k through the index from 5% kept rows (10%
+filter 0.121 -> 0.043 s); 16-bit column copies (0.1% filter 0.035 ->
+0.011 s); parallel first fill of a column copy (41 -> 25 ms).
+Tried and dropped: building every numeric column's copy in one pass on
+the first filter (r95_f1 0.056 -> 0.095 s: the pass costs about the
+sum of the columns); 4000 lists for ivf_probe.
+Decision: keep ivf_probe as a switchable method (correct, as fast);
+ivf stays the default. Next levers: member bounds from 4-bit list copies
+(half the bytes), fewer centroids scored in exact mode via coarse-group
+bounds (d(q, group) - group radius), persisting the ivf and codes.
 
 ## Ideas
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
