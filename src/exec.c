@@ -10,6 +10,7 @@
 #include "func_json.h"
 #include "fts_index.h"
 #include "parser.h"
+#include "prep.h"
 #include "pragma.h"
 #include "reader.h"
 #include "rows.h"
@@ -1181,22 +1182,22 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     return ok;
 }
 
-void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
-    db_execute_params(db, text, len, line, col, NULL, out);
-}
-
-void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
-                       Output *out) {
+/* Runs st, or the statement in text. */
+static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, int col, const Params *params,
+                    Output *out) {
     if (db->hub) hub_statement(db, true);
     DbError err = {0};
     datetime_statement_start();
     json_statement_start();
     bool commit_failed = false;
-    Stmt *st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
+    if (!st) st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;
     bool ok = false;
     bool writes = st && stmt_writes(st);
+    if (writes) out_sync(out); /* (it may wait for the write lock) */
     if (st && !begin_for(db, st, &err)) st = NULL;
+    if (st && keyed_select(db, st, out)) st = NULL, ok = out->brief = true;
+    else out_sync(out);
     if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */
     bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
     if (rows_change && db->hub && !db->in_txn) hub_implicit(db);
@@ -1279,4 +1280,26 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
     cache_end();
     arena_reset(&db->stmt_arena);
     if (db->hub) hub_statement(db, false);
+}
+
+void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
+    execute(db, NULL, text, len, line, col, NULL, out);
+}
+
+void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,
+                       Output *out) {
+    execute(db, NULL, text, len, line, col, params, out);
+}
+
+void db_execute_prep(Db *db, Prep *prep, const char *text, size_t len, const Params *params, Output *out) {
+    execute(db, prep ? prep_bind(prep, params) : NULL, text, len, 1, 1, params, out);
+}
+
+bool db_execute_rows(Db *db, Prep *prep, const char *text, size_t len, const Params *sets, int n, Output *out) {
+    Arena a;
+    arena_init(&a, 1 << 18);
+    Stmt *st = prep_bind_rows(prep, sets, n, &a);
+    if (st) execute(db, st, text, len, 1, 1, NULL, out);
+    arena_free(&a);
+    return st && !out->failed;
 }

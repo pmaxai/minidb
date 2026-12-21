@@ -36,10 +36,16 @@ void out_flush(Output *o) {
         sb_append(o->sink, o->line.buf, o->line.len);
     } else {
         fwrite(o->line.buf, 1, o->line.len, o->fp);
-        fflush(o->fp);
+        o->held = o->lazy && o->brief;
+        if (!o->held) fflush(o->fp);
     }
     sb_clear(&o->line);
-    o->pending = false;
+    o->pending = o->brief = false;
+}
+
+void out_sync(Output *o) {
+    if (o->held) fflush(o->fp);
+    o->held = false;
 }
 
 void out_ok(Output *o) {
@@ -124,6 +130,7 @@ void out_error(Output *o, const DbError *e, int line, int col) {
     sb_clear(&o->line);
     o->failed = true;
     const char *code = e->code ? e->code : "internal_error";
+    o->code = code;
     if (o->json) {
         sb_puts(&o->line, "{\"ok\": false, \"error\": {\"code\": ");
         sb_json_string(&o->line, code, strlen(code));

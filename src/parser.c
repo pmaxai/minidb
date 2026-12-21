@@ -846,7 +846,7 @@ Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params
         db_error_hint(err, "write the values into the CREATE or ALTER statement itself");
         return NULL;
     }
-    if (params && !params->names && !params->all_null && params->n != p.param_max) {
+    if (params && !params->names && !params->all_null && !params->sites && params->n != p.param_max) {
         db_error(err, "wrong_argument_count", st->off, "the statement has %d parameter%s, %d value%s given",
                  p.param_max, p.param_max == 1 ? "" : "s", params->n, params->n == 1 ? "" : "s");
         db_error_hint(err, "expected %d value%s in \"params\"", p.param_max, p.param_max == 1 ? "" : "s");

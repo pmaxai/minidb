@@ -28,5 +28,12 @@ void *arena_realloc(Arena *a, void *old, size_t old_n, size_t new_n);
 /* Free all blocks but keep the first one for reuse. */
 void arena_reset(Arena *a);
 void arena_free(Arena *a);
+/* What everything allocated so far holds, as one malloc'd buffer of *n
+ * bytes; arena_restore puts it back (nothing may have been allocated or
+ * freed in between): pointers into the arena stay valid. */
+void *arena_save(const Arena *a, size_t *n);
+void arena_restore(Arena *a, const void *image);
+/* Calls fn for each allocated 8-byte word. */
+void arena_words(const Arena *a, void (*fn)(void *ud, void *word), void *ud);
 
 #endif

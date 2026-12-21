@@ -1,0 +1,20 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.n", "line": 1, "column": 1, "hint": "table t already has a row with t.n = 10"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true}
+{"ok": true, "columns": ["id"], "rows": [[3], [2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 1, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found NULL"}}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "no value for parameter ? (1 given)", "line": 1, "column": 52, "hint": "expected a value for each parameter; this one is number 2"}}
+{"ok": true}
+{"ok": true, "columns": ["name", "k"], "rows": [["b", 20]]}
+{"ok": true, "columns": ["name", "k"], "rows": [["b", 20]]}
+{"ok": true, "columns": ["name", "k"], "rows": [["b", 20]]}
+{"ok": true, "columns": ["name", "k"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: NAME", "line": 1, "column": 8, "hint": "columns of t: id, title, n"}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "title", "n"], "rows": [[8, "Y", 80]]}
+{"ok": true, "columns": ["id", "title", "n"], "rows": [[7, "X", 70]]}
+{"ok": true, "columns": ["id", "title", "n"], "rows": [[1, "a", 10]]}

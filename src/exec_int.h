@@ -461,6 +461,11 @@ void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err);
 /* SELECT as a statement: rows go to out. */
 bool exec_select(Db *db, Select *s, Output *out, DbError *err);
 
+/* ---- keyed.c ---- */
+/* Answers a SELECT of plain columns by rowid from the one row; false: not
+ * such a statement (nothing was written). */
+bool keyed_select(Db *db, const struct Stmt *st, Output *out);
+
 /* ---- tablefunc.c ---- */
 /* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */

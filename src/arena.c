@@ -106,3 +106,29 @@ void arena_free(Arena *a) {
     a->head = NULL;
     a->total = 0;
 }
+
+void *arena_save(const Arena *a, size_t *n) {
+    size_t total = 0;
+    for (const ArenaBlock *b = a->head; b; b = b->next) total += b->used;
+    unsigned char *image = xmalloc(total), *p = image;
+    for (const ArenaBlock *b = a->head; b; b = b->next) {
+        memcpy(p, b->data, b->used);
+        p += b->used;
+    }
+    *n = total;
+    return image;
+}
+
+void arena_restore(Arena *a, const void *image) {
+    const unsigned char *p = image;
+    for (ArenaBlock *b = a->head; b; b = b->next) {
+        memcpy(b->data, p, b->used);
+        p += b->used;
+    }
+}
+
+void arena_words(const Arena *a, void (*fn)(void *ud, void *word), void *ud) {
+    for (ArenaBlock *b = a->head; b; b = b->next) {
+        for (size_t i = 0; i + 8 <= b->used; i += 8) fn(ud, b->data + i);
+    }
+}

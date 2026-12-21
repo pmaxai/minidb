@@ -39,6 +39,13 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
 struct Params;
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const struct Params *params,
                        Output *out);
+/* The same with the statement kept parsed (prep.h; NULL: parse text). */
+struct Prep;
+void db_execute_prep(Db *db, struct Prep *prep, const char *text, size_t len, const struct Params *params, Output *out);
+/* An INSERT of one row run for n sets of values as one statement; false:
+ * it cannot be, or failed (nothing was changed): run them one by one. */
+bool db_execute_rows(Db *db, struct Prep *prep, const char *text, size_t len, const struct Params *sets, int n,
+                     Output *out);
 /* Checks one statement for --requests "prepare" without running it:
  * parses it (parameters as NULL), runs a query dry (names bound, no
  * rows), checks the table of INSERT/UPDATE/DELETE. Prints {"ok": true}

@@ -580,6 +580,8 @@ Expr *parse_param(Parser *p) {
     Value v;
     if (pv->all_null) {
         v = v_null();
+    } else if (pv->sites) {
+        v = v_int(PARAM_MARK + idx);
     } else if (pv->names) {
         bool found = false;
         if (t.p[0] != '?') {
@@ -617,6 +619,7 @@ Expr *parse_param(Parser *p) {
     Expr *e = new_expr(p, EX_LITERAL, t.off);
     e->lit = v;
     e->bound = true;
+    if (pv->sites) vec_push(&pv->sites->v, ((ParamSite){e, idx, t.p, t.n}));
     advance(p);
     return e;
 }

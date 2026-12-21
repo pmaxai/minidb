@@ -1,0 +1,20 @@
+{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER UNIQUE)"}
+{"sql": "INSERT INTO t VALUES (?, ?, ?)", "many": [[1, "a", 10], [2, "b", 20], [3, "c", 30]]}
+{"sql": "INSERT INTO t VALUES (?, ?, ?)", "many": [[4, "d", 40], [5, "e", 10]]}
+{"sql": "SELECT count(*) FROM t"}
+{"prepare": "top", "sql": "SELECT id FROM t WHERE n > ? ORDER BY n DESC LIMIT ?"}
+{"run": "top", "params": [5, 2]}
+{"run": "top", "params": [5, null]}
+{"run": "top", "params": [5, "1"]}
+{"run": "top", "params": [5]}
+{"prepare": "one", "sql": "SELECT NAME, n AS k FROM t WHERE ID = ?"}
+{"run": "one", "params": [2]}
+{"run": "one", "params": ["2"]}
+{"run": "one", "params": [2.0]}
+{"run": "one", "params": [9]}
+{"sql": "ALTER TABLE t RENAME COLUMN name TO title"}
+{"run": "one", "params": [2]}
+{"sql": "INSERT INTO t VALUES (?, upper(?), abs(?))", "many": [[7, "x", -70], [8, "y", -80]]}
+{"sql": "SELECT * FROM t WHERE id = ?", "params": [8]}
+{"sql": "SELECT * FROM t WHERE id = ?", "params": [7]}
+{"sql": "SELECT * FROM t WHERE id = ?", "params": [1]}

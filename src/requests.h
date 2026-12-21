@@ -29,7 +29,7 @@ void requests_line(Req *r, const char *line, size_t n);
 void requests_auth(Req *r, bool (*check)(void *ud, const char *token, size_t n), void *ud);
 /* Is the request in line one that takes no time (a prepared statement
  * whose last run took none)? */
-bool requests_quick(const Req *r, const char *line, size_t n);
+bool requests_quick(Req *r, const char *line, size_t n);
 /* An error answer that is not about a statement. */
 void requests_refuse(Output *out, const char *code, const char *message, const char *hint);
 

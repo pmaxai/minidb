@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "util.h"
 #include "value.h"
 
 typedef enum {
@@ -460,7 +461,20 @@ typedef struct Params {
     const char *const *names; /* named: NULL = positional */
     const uint32_t *name_lens;
     bool all_null;            /* every parameter is NULL (checking a statement at prepare) */
+    struct ParamSites *sites; /* prep.c: every parameter becomes PARAM_MARK + its index here */
 } Params;
+
+/* Where the parser put a statement's parameters. */
+typedef struct ParamSite {
+    Expr *e;
+    int idx;
+    const char *name; /* with its prefix; '?' ones are positional */
+    uint32_t n;
+} ParamSite;
+typedef struct ParamSites {
+    VEC(ParamSite) v;
+} ParamSites;
+#define PARAM_MARK 0x5E17A1B2C3D40000LL
 
 /* PRAGMA [schema.]name [= value | (value)]: the value is a bare name
  * (kept as text, `is_name`) or a constant expression. */

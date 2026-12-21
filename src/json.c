@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "util.h"
+#include "value.h"
 
 typedef struct JP {
     Arena *a;
@@ -226,14 +227,9 @@ static JNode *parse_value(JP *p) {
         }
         j = p->i;
         while (j < p->n && strchr("+-0123456789.eE", p->s[j])) j++;
-        char buf[64];
-        if (j - p->i >= sizeof buf) return fail(p);
-        memcpy(buf, p->s + p->i, j - p->i);
-        buf[j - p->i] = 0;
-        char *end;
+        if (j - p->i >= 64) return fail(p);
         JNode *nd = new_node(p, J_NUM);
-        nd->num = strtod(buf, &end);
-        if (*end) return fail(p);
+        if (parse_double(p->s + p->i, j - p->i, &nd->num) != j - p->i) return fail(p);
         nd->raw = p->s + p->i;
         nd->raw_len = j - p->i;
         p->i = j;

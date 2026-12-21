@@ -22,8 +22,14 @@ typedef struct Output {
     int ncols;
     long nrows;
     bool pending;     /* a finished line waits for out_flush */
-    bool failed;      /* the last result was an error */
+    bool failed;      /* the last result was an error … */
+    const char *code; /* … with this code */
     long long changes; /* the last result's changes (out_changes) */
+    /* Lines are handed to the system one by one, unless lazy: then those of
+     * statements that took no time (brief, set per statement) wait for the
+     * next others or for out_sync. */
+    bool lazy;        /* the caller calls out_sync before it waits for input */
+    bool brief, held;
 } Output;
 
 void out_init(Output *o, FILE *fp, bool json);
@@ -42,6 +48,8 @@ void out_take(Output *dst, Output *src);
 /* Prints the finished line (after the statement was committed); an
  * Output without a FILE (scratch) keeps it (out_take). */
 void out_flush(Output *o);
+/* Hands over the lines held back (before anything that may take time). */
+void out_sync(Output *o);
 /* Forget a partly built result (before printing an error). */
 void out_discard(Output *o);
 

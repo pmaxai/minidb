@@ -59,6 +59,18 @@ static int serve(int argc, char **argv) {
     return o.path ? server_run(&o) : usage();
 }
 
+typedef struct Session {
+    Db *db;
+    Output *out;
+} Session;
+
+/* Before waiting for input. */
+static void idle(void *ud) {
+    Session *s = ud;
+    out_sync(s->out);
+    db_idle(s->db);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "serve") == 0) return serve(argc, argv);
     bool json = false;
@@ -121,14 +133,17 @@ int main(int argc, char **argv) {
     }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
-    rd.idle = (void (*)(void *))db_idle;
-    rd.idle_ud = db;
+    Session session = {db, &out};
+    rd.idle = idle;
+    rd.idle_ud = &session;
+    out.lazy = true;
     const char *text;
     size_t len;
     int line, col;
     while (reader_next(&rd, &text, &len, &line, &col)) {
         db_execute(db, text, len, line, col, &out);
     }
+    out_sync(&out);
     reader_free(&rd);
     out_free(&out);
 #if FREE_AT_EXIT

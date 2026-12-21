@@ -1055,6 +1055,7 @@ bool eval_limit(EvalCtx *ctx, Expr *e, int64_t *out) {
     if (v.type == VT_REAL && v.u.r == floor(v.u.r) && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0) {
         v = v_int((int64_t)v.u.r);
     }
+    if (v.type != VT_INT && ctx->db && ((Db *)ctx->db)->dry) v = v_int(0); /* (no values yet: prepare, LIMIT ?) */
     if (v.type != VT_INT) {
         db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "datatype mismatch"); /* found while running */
         db_error_hint(ctx->err, "expected an integer for LIMIT or OFFSET, found %s",
