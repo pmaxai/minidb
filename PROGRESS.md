@@ -17,6 +17,9 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 00:05 UTC: clones share their table's column indexes
+  (refcounted positions; a rebuild makes a new node when threads run):
+  server lookup after an INSERT on 300k rows 2.1 ms -> 63 us. TSan clean.
 - 2026-12-21 23:05 UTC: column indexes stay in use through appended rows
   (1M rows: lookup after an INSERT 4.6 ms -> 40 us). probe_index_tail.py.
 - 2026-12-21 23:00 UTC: keyword index of a table read into memory made from
@@ -55,13 +58,9 @@ vector_index exploration (Next 0).
    centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
    statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
 2. Column indexes after writes (1M rows, lookup 25 us): kept through
-   appends and UPDATEs of other columns (40-80 us after them); still a
-   scan after a DELETE (20 ms: positions shift, column copies re-read too)
-   and after writes in a transaction: the clone has no column indexes, so
-   in the server (every write is one) a lookup after an INSERT on 300k rows
-   takes 2.1 ms (52 us without). Plan: clones share built ColIndex data
-   (refcounted); a rebuild makes a new node, never changes one that other
-   threads may read (with_tail reads indexes that are not fresh).
+   appends, UPDATEs of other columns and clones (transactions, every server
+   write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us); still a scan
+   after a DELETE (20 ms: positions shift, column copies re-read too).
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their

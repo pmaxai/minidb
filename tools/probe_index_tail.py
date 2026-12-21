@@ -64,7 +64,7 @@ def change(r, n):
                          f"UPDATE t SET {col} = {v} WHERE id BETWEEN {r.randint(1, n)} AND {r.randint(1, n)}"])
     if k < 0.96:
         return f"DELETE FROM t WHERE id = {r.randint(1, n)}"
-    return r.choice(["BEGIN", "COMMIT", "SELECT 1"])
+    return r.choice(["BEGIN", "COMMIT", "ROLLBACK", "SELECT 1"])
 
 
 def main():
@@ -101,7 +101,7 @@ def main():
                 if depth:
                     continue
                 depth = 1
-            if st == "COMMIT":
+            if st in ("COMMIT", "ROLLBACK"):
                 if not depth:
                     continue
                 depth = 0

@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "colindex.h"
 #include "bigmem.h"
 #include "cacheset.h"
 #include "fts.h"
@@ -30,13 +31,7 @@ void table_free(Table *t) {
     cte_gen_free(t->gen);
     free(t->view_sql);
     rows_free(t);
-    for (ColIndex *ci = t->colidx, *next; ci; ci = next) {
-        next = ci->next;
-        mem_free(ci->pos);
-        mem_free(ci->pfx);
-        free(ci->key);
-        free(ci);
-    }
+    colidx_free_all(t->colidx);
     for (int i = 0; i < t->nkeyidx; i++) hm_free(&t->keyidx[i].map);
     free(t->keyidx);
     cacheset_release(t->caches);
@@ -219,6 +214,7 @@ Table *table_clone(Table *t) {
     Table *c = copy_def(t);
     rows_share(t, c);
     c->caches = cacheset_share(t);
+    colidx_clone(c, t);
     if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
         c->ord = t->ord;
         c->ord_version = c->version;

@@ -56,6 +56,10 @@ uint64_t colidx_prefix(Value v);
  * leads with it; and that data, if it is in memory and up to date. */
 const TableKey *colidx_of(const Table *t, int col);
 const ColIndex *colidx_built(const Table *t, const TableKey *k);
+/* The built indexes of t, for its clone c (same rows): they share their
+ * positions (table_clone). */
+void colidx_clone(Table *c, const Table *t);
+void colidx_free_all(ColIndex *first);
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);

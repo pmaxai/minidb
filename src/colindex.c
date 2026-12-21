@@ -137,6 +137,81 @@ bool colidx_made(void) {
     return m;
 }
 
+/* ci lets go of its positions (the last one frees them). */
+static void data_release(ColIndex *ci) {
+    if (ci->refs && __atomic_sub_fetch(ci->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        mem_free(ci->pos);
+        mem_free(ci->pfx);
+        free(ci->refs);
+    }
+    ci->pos = NULL;
+    ci->pfx = NULL;
+    ci->refs = NULL;
+}
+
+void colidx_free_all(ColIndex *first) {
+    for (ColIndex *ci = first, *next; ci; ci = next) {
+        next = ci->next;
+        data_release(ci);
+        free(ci->key);
+        free(ci);
+    }
+}
+
+/* A node for col in front of t's others (the first one counts). */
+static ColIndex *new_node(Table *t, int col) {
+    ColIndex *ci = xcalloc(1, sizeof *ci);
+    ci->col = col;
+    ci->version = UINT64_MAX;
+    ci->next = t->colidx;
+    __atomic_store_n(&t->colidx, ci, __ATOMIC_RELEASE);
+    return ci;
+}
+
+static void build(Table *t, ColIndex *ci, const TableKey *k);
+
+/* The index of col built now. With other threads about (the server), a
+ * node in the list is never changed but its version: they read it without
+ * a lock (also one whose rows were appended to since, with_tail, and
+ * table_clone), so a new node is built and put in front; the old ones go
+ * with the table. */
+static ColIndex *build_node(Table *t, ColIndex *ci, int col, const TableKey *k) {
+    if (!rows_threaded) {
+        build(t, ci, k);
+        return ci;
+    }
+    ColIndex *n = xcalloc(1, sizeof *n);
+    n->col = col;
+    build(t, n, k);
+    n->next = t->colidx;
+    __atomic_store_n(&t->colidx, n, __ATOMIC_RELEASE);
+    return n;
+}
+
+void colidx_clone(Table *c, const Table *t) {
+    ColIndex **tail = &c->colidx;
+    for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
+        bool seen = false; /* (only the first node of a column counts) */
+        for (const ColIndex *x = c->colidx; x && !seen; x = x->next) seen = x->col == ci->col;
+        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows > t->rows.len) {
+            continue;
+        }
+        ColIndex *n = xcalloc(1, sizeof *n);
+        n->col = ci->col;
+        n->key = xmalloc(sizeof(int) * (size_t)ci->nkey);
+        memcpy(n->key, ci->key, sizeof(int) * (size_t)ci->nkey);
+        n->nkey = ci->nkey;
+        n->nrows = ci->nrows;
+        n->pos = ci->pos;
+        n->pfx = ci->pfx;
+        n->refs = ci->refs;
+        __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
+        n->version = c->version; /* (the same rows at its version) */
+        *tail = n;
+        tail = &n->next;
+    }
+}
+
 static void build(Table *t, ColIndex *ci, const TableKey *k) {
     if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && colidx_of(t, k->cols[0]) == k) made = true;
     size_t n = t->rows.len;
@@ -148,10 +223,11 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     }
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
-    mem_free(ci->pos);
-    mem_free(ci->pfx);
+    data_release(ci);
     ci->pos = mem_alloc(sizeof(uint32_t) * (n + 1));
     ci->pfx = mem_alloc(sizeof(uint64_t) * (n + 1));
+    ci->refs = xmalloc(sizeof *ci->refs);
+    *ci->refs = 1;
     for (size_t i = 0; i < n; i++) {
         ci->pos[i] = items[i].pos;
         ci->pfx[i] = items[i].p;
@@ -179,20 +255,13 @@ static ColIndex *fresh_index(const Table *t, int col, const TableKey *k) {
 static ColIndex *make_index(Table *t, int col, const TableKey *k) {
     ColIndex *ci = t->colidx;
     while (ci && ci->col != col) ci = ci->next;
-    if (!ci) {
-        ci = xcalloc(1, sizeof *ci);
-        ci->col = col;
-        ci->version = UINT64_MAX;
-        ci->next = t->colidx;
-        __atomic_store_n(&t->colidx, ci, __ATOMIC_RELEASE);
-    }
+    if (!ci) ci = new_node(t, col);
     if ((!ci->wanted || ci->wanted_at != t->version) && t->rows.len > COLIDX_EAGER) {
         ci->wanted = true;
         ci->wanted_at = t->version;
         return NULL;
     }
-    build(t, ci, k);
-    return ci;
+    return build_node(t, ci, col, k);
 }
 
 /* The valid index of col, built now if it was wanted before at this
@@ -254,7 +323,7 @@ static ColIndex *with_tail(Table *t, int col) {
     if (t->rows.len - ci->nrows <= 1024 + ci->nrows / 1024) return ci;
     CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
     if (cs) cache_build_lock(cs);
-    if (__atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version && ci->nrows < t->rows.len) build(t, ci, k);
+    if (__atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version && ci->nrows < t->rows.len) ci = build_node(t, ci, col, k);
     if (cs) cache_build_unlock(cs);
     cacheset_release(cs);
     return ci;
@@ -321,10 +390,10 @@ const int *colidx_key(const Table *t, int col, int *n) {
 }
 
 bool colidx_rowid_ordered(Table *t) {
-    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) return t->ord;
+    if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) return __atomic_load_n(&t->ord, __ATOMIC_RELAXED);
     bool ord = true;
     for (size_t i = 1; i < t->rows.len && ord; i++) ord = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
-    t->ord = ord;
+    __atomic_store_n(&t->ord, ord, __ATOMIC_RELAXED); /* (threads that check at once write the same) */
     __atomic_store_n(&t->ord_version, t->version, __ATOMIC_RELEASE);
     return ord;
 }

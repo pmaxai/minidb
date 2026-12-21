@@ -1,6 +1,7 @@
 #include "colidx_file.h"
 
 #include "blob.h"
+#include "cacheset.h"
 #include "colindex.h"
 
 #include <string.h>
@@ -8,7 +9,23 @@
 #define COLIDX_FILE_MAGIC 0x31584943u /* "CIX1" */
 enum { HEAD = 16 };
 
+static bool encode(const Table *t, const TableKey *k, StrBuf *sb);
+
 bool colidx_encode(const Table *t, const TableKey *k, StrBuf *sb) {
+    /* not while another thread reads the table's rows from the file into
+     * it (store_ready holds the build lock), and without waiting: whoever
+     * holds it may wait for this commit */
+    CacheSet *cs = rows_threaded ? cacheset_share((Table *)t) : NULL;
+    bool ok = false;
+    if (!cs || cache_build_trylock(cs)) {
+        ok = encode(t, k, sb);
+        if (cs) cache_build_unlock(cs);
+    }
+    cacheset_release(cs);
+    return ok;
+}
+
+static bool encode(const Table *t, const TableKey *k, StrBuf *sb) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
     (void)t, (void)k, (void)sb;
     return false;
