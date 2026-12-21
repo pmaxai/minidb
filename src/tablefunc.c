@@ -2,6 +2,7 @@
 #include "exec_int.h"
 #include "jsonv.h"
 #include "func_json.h"
+#include "rows.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +57,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     table_add_column(t, "v", "");
     float *buf = xmalloc(row_bytes);
     size_t count = (size_t)size / row_bytes;
-    vec_reserve(&t->rows, count);
+    rows_reserve(t, count);
     for (size_t i = 0; i < count; i++) {
         if (fread(buf, 1, row_bytes, f) != row_bytes) break;
         Value vals[2];

@@ -2,9 +2,11 @@
  * them the first time, later only the leaves other processes rewrote. */
 #include "store.h"
 
+#include "bigmem.h"
 #include "btree.h"
 #include "codec.h"
 #include "exec_int.h"
+#include "rowmem.h"
 #include "rows.h"
 
 #include <string.h>
@@ -33,6 +35,7 @@ typedef struct Loader {
     VEC(Row *) dropped; /* old rows no longer in the table */
     bool all_new;       /* nothing was in memory: tail holds only new rows */
     VEC(Row *) fresh;   /* else: the new rows in tail (let go of on failure) */
+    RowBulk bulk;
 } Loader;
 
 static bool decode_row(Loader *l, const uint8_t *data, uint32_t len) {
@@ -87,18 +90,18 @@ static bool load_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len)
     if (!decode_row(l, data, len)) return false;
     bool here = l->i < t->rows.len && t->rows.items[l->i]->rowid == rowid;
     if (here && same_row(l, t->rows.items[l->i])) {
-        if (l->moved) vec_push(&l->tail, t->rows.items[l->i]);
+        if (l->moved) big_vec_push(&l->tail, t->rows.items[l->i]);
         l->i++;
     } else {
-        Row *r = row_new(t, l->vals, rowid);
+        Row *r = row_new_bulk(&l->bulk, t, l->vals, rowid);
         if (here) {
             vec_push(&l->dropped, t->rows.items[l->i]);
-            if (l->moved) vec_push(&l->tail, r);
+            if (l->moved) big_vec_push(&l->tail, r);
             else vec_push(&l->patches, ((Patch){l->i, r}));
             l->i++;
         } else {
             start_tail(l);
-            vec_push(&l->tail, r);
+            big_vec_push(&l->tail, r);
         }
         if (l->moved && !l->all_new) vec_push(&l->fresh, r);
     }
@@ -126,7 +129,7 @@ static bool keep_rows(void *ud, uint64_t n, int64_t max) {
     }
     drop_until(l, end + 1 - (size_t)n);
     if (l->moved) {
-        vec_reserve(&l->tail, l->tail.len + (size_t)n);
+        big_vec_reserve(&l->tail, l->tail.len + (size_t)n);
         memcpy(l->tail.items + l->tail.len, t->rows.items + l->i, sizeof(Row *) * (size_t)n);
         l->tail.len += (size_t)n;
     }
@@ -209,10 +212,11 @@ bool store_read_rows(Db *db, Table *t) {
         cb.same = in_base;
         cb.same_ud = &sh;
     } else if (!since) {
-        vec_reserve(&l.tail, t->root_rows < (1u << 26) ? (size_t)t->root_rows : 0);
+        big_vec_reserve(&l.tail, t->root_rows < (1u << 26) ? (size_t)t->root_rows : 0);
     }
     bool ok = (base && base->root == t->root) || bt_delta(db->pager, &tree, since, &cb);
     if (base && base->root == t->root) l.i = t->rows.len;
+    row_bulk_end(&l.bulk);
     if (ok) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
@@ -226,7 +230,7 @@ bool store_read_rows(Db *db, Table *t) {
     }
     vec_free(&l.fresh);
     vec_free(&l.patches);
-    vec_free(&l.tail);
+    big_vec_free(&l.tail);
     vec_free(&l.dropped);
     free(l.vals);
     arena_free(&l.a);

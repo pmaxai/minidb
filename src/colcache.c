@@ -1,5 +1,6 @@
 /* Numeric column copies for filters: see colcache.h. */
 #include "colcache.h"
+#include "bigmem.h"
 #include "cacheset.h"
 #include "threads.h"
 
@@ -61,16 +62,16 @@ static size_t nblocks(size_t n) { return (n + CC_B - 1) / CC_B; }
 static void cc_resize(ColCache *c, size_t n) {
     if (n <= c->cap) return;
     size_t cap = n + n / 4 + 16, ob = nblocks(c->cap), nb = nblocks(cap);
-    c->kind = xrealloc(c->kind, cap);
-    c->iv = xrealloc(c->iv, sizeof(int64_t) * cap);
-    c->i8 = xrealloc(c->i8, cap);
-    c->i16 = xrealloc(c->i16, sizeof(int16_t) * cap);
-    c->rows = xrealloc(c->rows, sizeof(Row *) * cap);
+    c->kind = mem_realloc(c->kind, cap);
+    c->iv = mem_realloc(c->iv, sizeof(int64_t) * cap);
+    c->i8 = mem_realloc(c->i8, cap);
+    c->i16 = mem_realloc(c->i16, sizeof(int16_t) * cap);
+    c->rows = mem_realloc(c->rows, sizeof(Row *) * cap);
     for (size_t i = c->cap; i < cap; i++) c->rows[i] = NULL;
-    c->bver = xrealloc(c->bver, sizeof(uint64_t) * (nb + 1));
-    c->bnonint = xrealloc(c->bnonint, sizeof(uint32_t) * (nb + 1));
-    c->bsmall = xrealloc(c->bsmall, nb + 1);
-    c->bmed = xrealloc(c->bmed, nb + 1);
+    c->bver = mem_realloc(c->bver, sizeof(uint64_t) * (nb + 1));
+    c->bnonint = mem_realloc(c->bnonint, sizeof(uint32_t) * (nb + 1));
+    c->bsmall = mem_realloc(c->bsmall, nb + 1);
+    c->bmed = mem_realloc(c->bmed, nb + 1);
     for (size_t b = ob; b <= nb; b++) c->bver[b] = UINT64_MAX, c->bsmall[b] = 0, c->bmed[b] = 0;
     c->cap = cap;
 }
@@ -271,18 +272,18 @@ void colcache_free_all(struct ColCache *first) {
         for (size_t i = 0; i < c->cap; i++) {
             if (c->rows[i]) row_unref(c->rows[i]);
         }
-        free(c->kind);
-        free(c->iv);
-        free(c->rows);
-        free(c->bver);
-        free(c->bnonint);
-        free(c->i8);
-        free(c->bsmall);
-        free(c->i16);
-        free(c->bmed);
+        mem_free(c->kind);
+        mem_free(c->iv);
+        mem_free(c->rows);
+        mem_free(c->bver);
+        mem_free(c->bnonint);
+        mem_free(c->i8);
+        mem_free(c->bsmall);
+        mem_free(c->i16);
+        mem_free(c->bmed);
         for (int k = 0; k < c->nord; k++) {
-            free(c->ord[k].kind);
-            free(c->ord[k].iv);
+            mem_free(c->ord[k].kind);
+            mem_free(c->ord[k].iv);
         }
         free(c->ord);
         free(c);
@@ -316,8 +317,8 @@ static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint
             return false;
         }
         size_t n = ci->nrows;
-        o->kind = xrealloc(o->kind, n + 1);
-        o->iv = xrealloc(o->iv, sizeof(int64_t) * (n + 1));
+        o->kind = mem_realloc(o->kind, n + 1);
+        o->iv = mem_realloc(o->iv, sizeof(int64_t) * (n + 1));
         for (size_t j = 0; j < n; j++) {
             if (j + 16 < n) __builtin_prefetch(&c->iv[ci->pos[j + 16]]);
             o->kind[j] = c->kind[ci->pos[j]];

@@ -2,6 +2,7 @@
  * generation a statement works on, its branch list and catalog. */
 #include "store.h"
 
+#include "bigmem.h"
 #include "btree.h"
 #include "cacheset.h"
 #include "catrec.h"
@@ -265,6 +266,7 @@ static bool refresh(Db *db) {
 bool store_open(Db *db, char *errbuf, size_t errlen) {
     db->pager = pager_open(db->path, errbuf, errlen);
     if (!db->pager) return false;
+    mem_set_path(db->path);
     current(db)->mem_gen = NO_CATALOG;
     db->branches_gen = 0;
     bool ok = pager_pin_newest(db->pager, &db->view);

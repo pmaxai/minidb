@@ -1,5 +1,7 @@
 #include "textutil.h"
 
+#include <string.h>
+
 uint32_t utf8_next(const char *str, size_t n, size_t *i) {
     const unsigned char *s = (const unsigned char *)str;
     unsigned char c = s[*i];
@@ -21,18 +23,41 @@ uint32_t utf8_next(const char *str, size_t n, size_t *i) {
     return cp;
 }
 
+/* The end of the ASCII run at s[i], up to 7 bytes short: whole words. */
+static size_t ascii_run(const char *s, size_t n, size_t i) {
+    const uint64_t HIGH = 0x8080808080808080ULL;
+    uint64_t w[4];
+    for (; i + 32 <= n; i += 32) {
+        memcpy(w, s + i, 32);
+        if ((w[0] | w[1] | w[2] | w[3]) & HIGH) break;
+    }
+    for (; i + 8 <= n; i += 8) {
+        memcpy(w, s + i, 8);
+        if (w[0] & HIGH) break;
+    }
+    return i;
+}
+
 size_t utf8_length(const char *s, size_t n) {
     size_t count = 0;
     for (size_t i = 0; i < n;) {
-        utf8_next(s, n, &i);
-        count++;
+        if ((unsigned char)s[i] < 0x80) {
+            size_t to = ascii_run(s, n, i);
+            count += to - i;
+            i = to;
+            for (; i < n && (unsigned char)s[i] < 0x80; i++) count++;
+        } else {
+            utf8_next(s, n, &i);
+            count++;
+        }
     }
     return count;
 }
 
 size_t utf8_offset(const char *s, size_t n, size_t cp) {
     if (n <= cp) return n; /* (every character takes at least one byte) */
-    size_t i = 0;
+    size_t i = ascii_run(s, cp, 0); /* (within the first cp bytes) */
+    cp -= i;
     while (cp > 0 && i < n) {
         utf8_next(s, n, &i);
         cp--;

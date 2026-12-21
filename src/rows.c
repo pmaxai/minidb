@@ -1,5 +1,7 @@
 #include "rows.h"
 
+#include "bigmem.h"
+
 #include <pthread.h>
 #include <string.h>
 
@@ -39,7 +41,7 @@ static void buf_destroy(RowBuf *b) {
     } else {
         for (size_t i = 0; i < b->used; i++) row_unref(b->items[i]);
     }
-    free(b->items);
+    mem_free(b->items);
     free(b);
 }
 
@@ -70,7 +72,7 @@ static void buf_release(RowBuf *b, const Table *t) {
         b = p;
     }
     pthread_mutex_unlock(&mu);
-    free(items);
+    mem_free(items);
     for (size_t i = 0; i < ntail; i++) row_unref(tail[i]);
     free(tail);
     for (size_t i = 0; i < dead.len; i++) buf_destroy(dead.items[i]);
@@ -98,7 +100,7 @@ static void rows_fork(Table *t, size_t cap) {
     RowBuf *b = t->rb;
     size_t n = t->rows.len;
     if (cap < n) cap = n;
-    Row **items = xmalloc(sizeof(Row *) * (cap + 1));
+    Row **items = mem_alloc(sizeof(Row *) * (cap + 1));
     if (n) memcpy(items, t->rows.items, sizeof(Row *) * n);
     if (b->depth >= MAX_DEPTH || b->chain_own > n / 2 + 1024) {
         for (size_t i = 0; i < n; i++) {
@@ -159,7 +161,7 @@ void rows_gone(Table *t, Row *r) {
 
 void rows_reserve(Table *t, size_t n) {
     if (n <= t->rows.cap) return;
-    vec_reserve(&t->rows, n);
+    big_vec_reserve(&t->rows, n);
     if (t->rb) {
         t->rb->items = t->rows.items;
         t->rb->cap = t->rows.cap;
@@ -169,7 +171,7 @@ void rows_reserve(Table *t, size_t n) {
 void rows_push(Table *t, Row *r) {
     RowBuf *b = t->rb;
     if (!b) {
-        vec_push(&t->rows, r);
+        big_vec_push(&t->rows, r);
         return;
     }
     if (b->used != t->rows.len || b->used == b->cap) {
@@ -180,7 +182,7 @@ void rows_push(Table *t, Row *r) {
         }
         b = t->rb;
         if (!b) {
-            vec_push(&t->rows, r);
+            big_vec_push(&t->rows, r);
             return;
         }
         b->used = t->rows.len; /* (alone now; rows may have been removed) */
@@ -203,7 +205,7 @@ void rows_free(Table *t) {
         t->rb = NULL;
     } else {
         for (size_t i = 0; i < t->rows.len; i++) row_unref(t->rows.items[i]);
-        free(t->rows.items);
+        mem_free(t->rows.items);
     }
     memset(&t->rows, 0, sizeof t->rows);
 }

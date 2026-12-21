@@ -1,6 +1,8 @@
 #include "catalog.h"
+#include "bigmem.h"
 #include "cacheset.h"
 #include "fts.h"
+#include "rowmem.h"
 #include "rows.h"
 
 #include <math.h>
@@ -30,8 +32,8 @@ void table_free(Table *t) {
     rows_free(t);
     for (ColIndex *ci = t->colidx, *next; ci; ci = next) {
         next = ci->next;
-        free(ci->pos);
-        free(ci->pfx);
+        mem_free(ci->pos);
+        mem_free(ci->pfx);
         free(ci->key);
         free(ci);
     }
@@ -274,11 +276,11 @@ static size_t payload_size(Value v) {
     return 0;
 }
 
-Row *row_new(const Table *t, const Value *vals, int64_t rowid) {
+Row *row_new_bulk(RowBulk *b, const Table *t, const Value *vals, int64_t rowid) {
     size_t head = sizeof(Row) + sizeof(Value) * (size_t)t->ncols;
     size_t total = head;
     for (int i = 0; i < t->ncols; i++) total += payload_size(vals[i]) + 8;
-    Row *r = xmalloc(total);
+    Row *r = b ? row_bulk_space(b, total) : row_space(total);
     char *p = (char *)r + head;
     for (int i = 0; i < t->ncols; i++) {
         Value v = vals[i];
@@ -297,6 +299,8 @@ Row *row_new(const Table *t, const Value *vals, int64_t rowid) {
     r->refs = 1;
     return r;
 }
+
+Row *row_new(const Table *t, const Value *vals, int64_t rowid) { return row_new_bulk(NULL, t, vals, rowid); }
 
 void table_insert(Table *t, const Value *vals) {
     table_insert_rowid(t, vals, t->last_rowid + 1);

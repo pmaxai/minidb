@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "bigmem.h"
 #include "util.h"
 #include "vcache_kern.h"
 
@@ -193,17 +194,17 @@ int vc_ncpu(void) { return threads_max(); }
 static void resize(VCache *vc, size_t n) {
     if (n <= vc->cap) return;
     size_t cap = n + n / 4 + 16;
-    vc->codes = xrealloc(vc->codes, cap * vc->dims);
-    vc->inv = xrealloc(vc->inv, sizeof(float) * cap);
-    vc->err = xrealloc(vc->err, sizeof(float) * cap);
-    if (vc->l2) vc->norm2 = xrealloc(vc->norm2, sizeof(double) * cap);
-    if (vc_use_vnni && vc->dims <= 512) vc->csum = xrealloc(vc->csum, sizeof(int32_t) * cap);
+    vc->codes = mem_realloc(vc->codes, cap * vc->dims);
+    vc->inv = mem_realloc(vc->inv, sizeof(float) * cap);
+    vc->err = mem_realloc(vc->err, sizeof(float) * cap);
+    if (vc->l2) vc->norm2 = mem_realloc(vc->norm2, sizeof(double) * cap);
+    if (vc_use_vnni && vc->dims <= 512) vc->csum = mem_realloc(vc->csum, sizeof(int32_t) * cap);
     if (vc->pad4) {
-        vc->codes4 = xrealloc(vc->codes4, cap * (vc->pad4 / 2));
-        vc->inv4 = xrealloc(vc->inv4, sizeof(float) * cap);
-        vc->err4 = xrealloc(vc->err4, sizeof(float) * cap);
+        vc->codes4 = mem_realloc(vc->codes4, cap * (vc->pad4 / 2));
+        vc->inv4 = mem_realloc(vc->inv4, sizeof(float) * cap);
+        vc->err4 = mem_realloc(vc->err4, sizeof(float) * cap);
     }
-    vc->rows = xrealloc(vc->rows, sizeof(Row *) * cap);
+    vc->rows = mem_realloc(vc->rows, sizeof(Row *) * cap);
     for (size_t i = vc->cap; i < cap; i++) vc->rows[i] = NULL;
     vc->cap = cap;
 }
@@ -275,18 +276,18 @@ VCache *vcache_get(Table *t, int col, bool l2) {
 void vcache_free_all(VCache *first) {
     for (VCache *vc = first, *next; vc; vc = next) {
         next = vc->next;
-        free(vc->codes);
-        free(vc->inv);
-        free(vc->err);
-        free(vc->norm2);
-        free(vc->csum);
-        free(vc->codes4);
-        free(vc->inv4);
-        free(vc->err4);
+        mem_free(vc->codes);
+        mem_free(vc->inv);
+        mem_free(vc->err);
+        mem_free(vc->norm2);
+        mem_free(vc->csum);
+        mem_free(vc->codes4);
+        mem_free(vc->inv4);
+        mem_free(vc->err4);
         for (size_t i = 0; i < vc->cap; i++) {
             if (vc->rows[i]) row_unref(vc->rows[i]);
         }
-        free(vc->rows);
+        mem_free(vc->rows);
         free(vc);
     }
 }

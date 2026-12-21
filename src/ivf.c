@@ -10,6 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "bigmem.h"
 #include "distance.h"
 #include "util.h"
 
@@ -547,9 +548,9 @@ static void fill_lists(Ivf *ix) {
 void ivf_list_copy(IvfList *L, const VCache *vc, uint32_t d) {
     if (L->n > L->ccap) {
         L->ccap = L->n + L->n / 4 + 8;
-        free(L->cc);
-        L->cc = xmalloc((size_t)L->ccap * d);
-        L->crow = xrealloc(L->crow, sizeof(CopyRow) * L->ccap);
+        mem_free(L->cc);
+        L->cc = mem_alloc((size_t)L->ccap * d);
+        L->crow = mem_realloc(L->crow, sizeof(CopyRow) * L->ccap);
     }
     for (uint32_t m = 0; m < L->n; m++) {
         if (m + 8 < L->n) vcache_prefetch(vc, L->ent[m + 8]);
@@ -722,7 +723,7 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist) {
     cent_norms(ix, ix->cnorm);
     cent_bf16(ix);
     ix->lists = xcalloc((size_t)nlist, sizeof(IvfList));
-    ix->ent = xmalloc(sizeof(IvfEntry) * (n + 1));
+    ix->ent = mem_alloc(sizeof(IvfEntry) * (n + 1));
     ix->nent = n;
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
     for (size_t i = 0; i < n; i++) {
@@ -750,8 +751,8 @@ void ivf_free(Ivf *ix) {
     for (int c = 0; c < ix->nlist; c++) {
         free(ix->lists[c].ent);
         free(ix->lists[c].r);
-        free(ix->lists[c].cc);
-        free(ix->lists[c].crow);
+        mem_free(ix->lists[c].cc);
+        mem_free(ix->lists[c].crow);
     }
     free(ix->lists);
     free(ix->cent);
@@ -761,7 +762,7 @@ void ivf_free(Ivf *ix) {
     free(ix->curve);
     free_coarse(ix);
     for (size_t e = 0; e < ix->nent; e++) row_unref(ix->ent[e].row);
-    free(ix->ent);
+    mem_free(ix->ent);
     free(ix);
 }
 
@@ -793,7 +794,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
     size_t n = t->rows.len;
     bool ordered = true;
     for (size_t i = 1; i < n && ordered; i++) ordered = t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid;
-    IvfEntry *ne = xmalloc(sizeof(IvfEntry) * (n + 1));
+    IvfEntry *ne = mem_alloc(sizeof(IvfEntry) * (n + 1));
     uint32_t *todo = xmalloc(sizeof(uint32_t) * (n + 1));
     /* old entry → its new index (UINT32_MAX: gone or changed) */
     uint32_t *map = xmalloc(sizeof(uint32_t) * (ix->nent + 1));
@@ -832,7 +833,7 @@ void ivf_sync(Ivf *ix, const Table *t, int col) {
         if (map[e] == UINT32_MAX) row_unref(ix->ent[e].row);
     }
     free(map);
-    free(ix->ent);
+    mem_free(ix->ent);
     ix->ent = ne;
     ix->nent = n;
     assign(ix, t, col, todo, ntodo);

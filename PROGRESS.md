@@ -1,13 +1,13 @@
 # Progress
-Updated: 2026-12-21 07:35 UTC
+Updated: 2026-12-21 09:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC (explore session ended 15 min early: stages 15/16 arrived) | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: exp/storage-shared (started 2026-12-21; a build task, see Current task)
+Experiment in progress: none (exp/storage-shared merged; work goes on on main)
 Last run: unfinished: stages 15, 16 and stage 14 memory, on branch exp/storage-shared (merge to main when all stages pass)
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6388/6388 | checking build: no errors | stage15 135/135 | stage16 92/92 | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6388/6388 | checking build: no errors | stage15 135/135 | stage16 92/92 | stage14 tests/edge.py: portable, threads, memory ok (also --gb 4), baseline/arm64 skipped (no qemu)
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next
@@ -30,11 +30,16 @@ copy). SPEC: r95 10x, r99 3x faster than exact (vs the scan: yes; vs exact
 ivf: no, both use the same walk); f01 now faster than unfiltered.
 
 ## Current task
-Stage 14 memory, on branch exp/storage-shared: open + lookup of a 4 GB
-file < 100 MB (works: nothing is read at open), full scan with
-MINIDB_MEMORY=64 (missing: tables are read whole into memory).
+Tables, indexes and vectors read from the file when needed: (1) lazy rows
+(a table's leaves read when their rows are touched), (2) indexes and
+int8 vector codes stored in the file, so that a fresh process answers
+an index lookup or a vector search without reading the table.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 09:20 UTC: stage 14 memory: MINIDB_MEMORY limit (bigmem.c,
+  rowmem.c): rows and cache arrays beyond it live in an unlinked, mapped
+  temporary file. 5.5 GB file: open + lookup 3 ms / 16 MB, full scan with
+  MINIDB_MEMORY=64 63 MB of own memory. length() 8x faster on ASCII.
 - 2026-12-21 08:45 UTC: stage 16 (./minidb serve): hub.c, server.c,
   rows.c (row arrays shared by table versions), cacheset.c, store_write.c
   (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8

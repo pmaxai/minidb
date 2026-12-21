@@ -1,5 +1,7 @@
 #include "colindex.h"
 
+#include "bigmem.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,7 +111,7 @@ static bool same_cols(const ColIndex *ci, const TableKey *k) {
 
 static void build(Table *t, ColIndex *ci, const TableKey *k) {
     size_t n = t->rows.len;
-    SortItem *items = xmalloc(sizeof(SortItem) * (n + 1));
+    SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
     for (size_t i = 0; i < n; i++) {
         items[i].r = t->rows.items[i];
         items[i].pos = (uint32_t)i;
@@ -117,15 +119,15 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     }
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
-    free(ci->pos);
-    free(ci->pfx);
-    ci->pos = xmalloc(sizeof(uint32_t) * (n + 1));
-    ci->pfx = xmalloc(sizeof(uint64_t) * (n + 1));
+    mem_free(ci->pos);
+    mem_free(ci->pfx);
+    ci->pos = mem_alloc(sizeof(uint32_t) * (n + 1));
+    ci->pfx = mem_alloc(sizeof(uint64_t) * (n + 1));
     for (size_t i = 0; i < n; i++) {
         ci->pos[i] = items[i].pos;
         ci->pfx[i] = items[i].p;
     }
-    free(items);
+    mem_free(items);
     free(ci->key);
     ci->key = xmalloc(sizeof(int) * (size_t)k->n);
     memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);

@@ -2,7 +2,7 @@
  *
  * Ownership: the Catalog owns its Tables (catalog_free / catalog_drop free
  * them). A Table owns its column names and its rows; each row is one
- * malloc'd block holding the Value array and all payload bytes. Constraint
+ * block (rowmem.h) holding the Value array and all payload bytes. Constraint
  * texts and key column arrays are owned by the Table too. */
 #ifndef MINIDB_CATALOG_H
 #define MINIDB_CATALOG_H
@@ -57,6 +57,7 @@ typedef struct TableKey {
 typedef struct Row {
     int64_t rowid;
     uint32_t refs;     /* (row_ref, row_unref) */
+    uint32_t chunked;  /* lies in a chunk (rowmem.h) */
     Value vals[];      /* ncols values; payload bytes follow */
 } Row;
 
@@ -205,6 +206,10 @@ int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);
 /* A new row block holding copies of vals, refs = 1 (release: row_unref). */
 Row *row_new(const Table *t, const Value *vals, int64_t rowid);
+struct RowBulk;
+/* The same for many rows at once (rowmem.h). */
+Row *row_new_bulk(struct RowBulk *b, const Table *t, const Value *vals, int64_t rowid);
+void row_free(Row *r);
 /* With several threads (the server) the counts are atomic. */
 extern bool rows_threaded;
 static inline void row_ref(Row *r) {
@@ -213,9 +218,9 @@ static inline void row_ref(Row *r) {
 }
 static inline void row_unref(Row *r) {
     if (rows_threaded) {
-        if (__atomic_sub_fetch(&r->refs, 1, __ATOMIC_ACQ_REL) == 0) free(r);
+        if (__atomic_sub_fetch(&r->refs, 1, __ATOMIC_ACQ_REL) == 0) row_free(r);
     } else if (--r->refs == 0) {
-        free(r);
+        row_free(r);
     }
 }
 /* Comparison affinity of column c: its Affinity, or -1 for none. */
