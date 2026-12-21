@@ -5,6 +5,7 @@ target and filter, on a database file kept between runs (stage 11 work).
 usage: tools/vec_recall.py [--bin ./minidb] [--n 1000000] [--queries 50]
                            [--db /tmp/vec_recall_N.db] [--rebuild]
                            [--targets 0.95,0.99,1] [--env K=V ...]
+                           [--base F --qfile Q]  (other data: n x 384 f32)
 
 The data comes from tests/bench.py's generator files in
 /tmp/minidb-bench-data (scale_<N>x384_s42_21.f32 and the query file;
@@ -60,9 +61,11 @@ def main():
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--targets", default="0.95,0.99,1")
     ap.add_argument("--env", action="append", default=[])
+    ap.add_argument("--base", help="other vectors (f32 file of n x 384), e.g. unclustered random ones")
+    ap.add_argument("--qfile", help="other queries (f32 file)")
     a = ap.parse_args()
-    base = os.path.join(DATA, f"scale_{a.n}x{DIMS}_s42_21.f32")
-    qfile = os.path.join(DATA, f"scale_queries_200x{DIMS}_s42_22.f32")
+    base = a.base or os.path.join(DATA, f"scale_{a.n}x{DIMS}_s42_21.f32")
+    qfile = a.qfile or os.path.join(DATA, f"scale_queries_200x{DIMS}_s42_22.f32")
     if not os.path.exists(base) or not os.path.exists(qfile):
         sys.exit(f"missing {base} or {qfile}: run tests/bench.py (vec1m group, --quick for 100k) once")
     db = a.db or f"/tmp/vec_recall_{a.n}.db"

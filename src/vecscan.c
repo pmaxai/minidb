@@ -217,7 +217,8 @@ static bool keep_row(void *ud, uint32_t pos, bool *err) {
  * spread over the table) the filter-first scan below is faster (1M x 384,
  * clustered: 10% kept 1.77 -> 0.68 ms through the index, 1% about even,
  * 0.1% slower; tools/vec_recall.py, 2026-12-21). */
-static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where) {
+static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where, double *sel) {
+    *sel = 1.0;
     if (!where) return true;
     enum { SAMPLE = 128 };
     size_t n = t->rows.len, kept = 0;
@@ -232,6 +233,7 @@ static bool index_pays(EvalCtx *ctx, const Table *t, const Expr *where) {
     }
     ctx->row = row0;
     ctx->rowid = rowid0;
+    *sel = (double)kept / SAMPLE;
     return ok && kept * 20 >= SAMPLE; /* ≥ 5% */
 }
 
@@ -259,16 +261,17 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     /* through a vector index of this column and metric (exact candidates,
      * vindex_topk), unless WHERE already narrowed the scan */
     const char *why = NULL; /* why the vector index (if any) is not used */
-    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, t, s->where)) {
+    double sel = 1.0;
+    if (!sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, t, s->where, &sel)) {
         KeepCtx kc = {ctx, t, s->where};
         uint32_t *ipos;
         size_t in;
-        const char *iname = NULL;
+        const char *iname = NULL, *imethod = "ivf";
         IvfStats st;
         const Value *row0 = ctx->row;
         int64_t rowid0 = ctx->rowid;
         bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, s->where ? keep_row : NULL, &kc,
-                               ctx->arena, &ipos, &in, &iname, &st);
+                               sel, ctx->arena, &ipos, &in, &iname, &imethod, &st);
         ctx->row = row0;
         ctx->rowid = rowid0;
         if (hit) {
@@ -276,12 +279,18 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             sc->ix_n = in;
             sc->next = 0;
             sc->narrowed = true;
-            char rb[32];
+            char rb[32], how[96];
+            if (st.nprobe > 0) {
+                snprintf(how, sizeof how, "approximate search: nprobe %d (from the build's recall curve)", st.nprobe);
+            } else {
+                snprintf(how, sizeof how, "exact search");
+            }
             plan_note(ctx->db,
-                      "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method ivf, recall target %s; exact "
-                      "search: %zu of %zu lists, %zu rows)",
+                      "VECTOR TOP %lld BY %s ON %s.%s USING VECTOR INDEX %s (method %s, recall target %s; %s: %zu of "
+                      "%zu lists, %zu rows)",
                       (long long)k, metric ? "vec_distance_l2" : "vec_distance_cosine", src->name, t->cols[col].name,
-                      iname, vector_recall_text(rb, sizeof rb), st.lists_scanned, st.lists, st.rows_tested);
+                      iname, imethod, vector_recall_text(rb, sizeof rb), how, st.lists_scanned, st.lists,
+                      st.rows_tested);
             return true;
         }
         why = "the index cannot bound this query well (it is far from every list): a scan is faster";
