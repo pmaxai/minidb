@@ -437,14 +437,16 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         text_position(text, off, line, col, &l, &c);
         out_error(out, &err, l, c);
     }
+    /* (before the answer: a large one, as from read_vectors(), takes longer
+     * to free than the statement that follows may take) */
+    for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
+    db->temps.len = 0;
     out_flush(out);
     if (colidx_made()) db->index_built = true;
     if (db->index_built && !db->in_txn) {
         out_sync(out);
         store_save_indexes(db);
     }
-    for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
-    db->temps.len = 0;
     db->ctes.len = 0;
     embed_prefetch_clear();
     cold_end(db);
