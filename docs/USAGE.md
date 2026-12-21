@@ -778,8 +778,8 @@ When a session keeps asking, the table is read into memory, which makes
 the following statements faster.
 
 Column, vector and keyword indexes of such tables are stored in the file
-after they were made (when no statement has come for 1 s, or at the end of
-the run), and again when an eighth of the rows has changed. A keyword index
+after they were made (when no statement has come for 0.1 s, or at the end
+of the run), and again when an eighth of the rows has changed. A keyword index
 takes about half as much room there as the rows.
 
 What the program keeps in memory (rows, indexes, copies of columns and

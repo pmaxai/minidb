@@ -30,6 +30,8 @@ typedef struct StoreCommit {
     uint64_t next_uid;
     uint32_t nblobs;     /* index data written (names them) */
     bool *index_later;   /* not NULL: no index data is written, but *index_later set if some should be */
+    bool (*stop)(void *ud); /* not NULL: index data is given up, and the commit with it, when it says so */
+    void *stop_ud;
 } StoreCommit;
 
 /* False when the file could not be written; then the branches name the

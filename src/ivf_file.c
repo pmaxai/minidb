@@ -49,14 +49,14 @@ bool ivf_encode(const Ivf *ix, BlobOut *o) {
         blob_put(o, &radius, 4);
     }
     blob_put(o, ix->cent, sizeof(float) * (size_t)ix->nlist * ix->dims);
-    for (int c = 0; c < ix->nlist; c++) {
+    for (int c = 0; c < ix->nlist && blob_ok(o); c++) {
         const IvfList *L = &ix->lists[c];
         for (uint32_t m = 0; m < L->n; m++) blob_put(o, &ix->ent[L->ent[m]].rowid, 8);
     }
     for (int c = 0; c < ix->nlist; c++) blob_put(o, ix->lists[c].r, sizeof(float) * ix->lists[c].n);
     if (!est) return true;
     ivf_est_put(ix, o);
-    for (int c = 0; c < ix->nlist; c++) {
+    for (int c = 0; c < ix->nlist && blob_ok(o); c++) {
         const IvfList *L = &ix->lists[c];
         blob_put(o, L->bits, ix->stride * L->n);
         blob_put(o, L->bits2, ix->stride2 * L->n);

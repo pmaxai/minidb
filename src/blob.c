@@ -17,6 +17,8 @@ struct BlobOut {
     size_t len;     /* bytes in it */
     uint64_t total;
     bool ok;
+    bool (*stop)(void *ud);
+    void *ud;
 };
 
 BlobOut *blob_begin(Pager *p) {
@@ -27,6 +29,13 @@ BlobOut *blob_begin(Pager *p) {
     o->ok = true;
     return o;
 }
+
+void blob_ask(BlobOut *o, bool (*stop)(void *ud), void *ud) {
+    o->stop = stop;
+    o->ud = ud;
+}
+
+bool blob_ok(const BlobOut *o) { return o->ok; }
 
 static void flush(BlobOut *o) {
     BtChange ch[BATCH];
@@ -42,7 +51,9 @@ static void flush(BlobOut *o) {
 
 void blob_put(BlobOut *o, const void *data, size_t len) {
     const uint8_t *d = data;
+    if (o->stop && (o->total + len) >> 20 != o->total >> 20) o->ok = o->ok && !o->stop(o->ud); /* (once per MB) */
     o->total += len;
+    if (!o->ok) return;
     while (len) {
         size_t n = (size_t)BATCH * PIECE - o->len;
         if (n > len) n = len;

@@ -110,7 +110,7 @@ bool fts_encode(const FtsIndex *ix, BlobOut *o) {
             }
         }
         ok = words.len + p->len < UINT32_MAX && rows.len < UINT32_MAX && spots.len < UINT32_MAX &&
-             x == places + first[p->id + 1];
+             x == places + first[p->id + 1] && blob_ok(o);
         const uint32_t r[4] = {p->n, (uint32_t)rows.len, (uint32_t)spots.len, (uint32_t)words.len};
         sb_append(&records, (const char *)&at, 8);
         sb_append(&records, (const char *)r, 16);

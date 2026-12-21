@@ -292,6 +292,7 @@ static void write_index(IndexJob *j, size_t i, uint64_t seq, bool (*encode)(cons
         if (e.uid && !of_use) e.uid = 0, j->changed = true;
     } else if (wanted) {
         BlobOut *o = blob_begin(j->c->pager);
+        blob_ask(o, j->c->stop, j->c->stop_ud);
         BtTree tree;
         uint64_t len;
         const bool there = rows >= STORED_INDEX_ROWS && encode(t, seq, o);

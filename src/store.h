@@ -87,8 +87,9 @@ bool store_delta_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,
                       bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len),
                       bool (*keep)(void *ud, uint64_t rows, int64_t max_rowid), void *ud);
 /* After a statement that built an index the file does not have yet: tries
- * to store it (not when somebody else writes). */
-void store_save_indexes(Db *db);
+ * to store it (not when somebody else writes; stop, if not NULL, can make
+ * it give up: then again the next time). */
+void store_save_indexes(Db *db, bool (*stop)(void *ud), void *ud);
 
 /* ---- shared with hub.c ---- */
 struct Pager;

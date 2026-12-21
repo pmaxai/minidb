@@ -138,8 +138,9 @@ of an fts5 table: `ivf_file.h`, `colidx_file.h`, `fts_file.h`) is stored once it
 data is in memory and up to date, and again when more than an eighth of the
 rows changed. That can take a while, so the statement or commit that made
 it only notes that it is to be done (`Db.index_built`); it happens when no
-input comes for 1 s, or at the end of the run (`db_idle`, `db_done`), if
-nobody else writes. In the server the commit does it. The stored data is
+input comes for 0.1 s, or at the end of the run (`db_idle`, `db_done`), if
+nobody else writes; input that comes meanwhile ends it within a
+millisecond or so (`blob_ask`), and it is tried again later. In the server the commit does it. The stored data is
 never changed. What changed in the table since then is not recorded
 anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed

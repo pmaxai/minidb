@@ -1188,10 +1188,12 @@ stored in the file already. Choices:
   statements against method scan, 0 differ).
 - `count(*)` and lists of rowids do not read the rows at all: 55,000
   matches 10 ms.
-Cost: writing the index 0.12 s once (after 1 s without input or at the end
-of the run), the file grows from 21 to 32 MB. While it is written a
-statement waits: with 0.1 s instead of 1 s, the benchmark's pauses fell
-into that (hybrid 0.064 → 0.084 s).
+Cost: writing the index 0.12 s once (after 0.1 s without input or at the
+end of the run), the file grows from 21 to 32 MB. A statement that came
+while index data was written had to wait (hybrid 0.064 → 0.084 s: the
+benchmark's pauses fell into it; 0.28 s for an index of 1M vectors): now
+input is looked for once per MB, and writing given up when some is there
+(at most 5 ms).
 
 
 ## sql_text: the INSERT load path (2026-12-20)

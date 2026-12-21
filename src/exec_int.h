@@ -82,6 +82,8 @@ struct Db {
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
+    bool (*stop)(void *ud);       /* store_save_indexes: give up? */
+    void *stop_ud;
     struct FtsFile *fts_file;     /* the same for keyword indexes (fts_cold.c) */
     uint64_t fts_file_uid;
     bool load_failed;             /* the file is damaged: a table could not be read */

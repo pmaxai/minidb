@@ -17,7 +17,7 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
-- 2026-12-21 20:55 UTC: keyword index in the file (fts_file.c, fts_cold.c):
+- 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
   one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
   process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
 - 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's

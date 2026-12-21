@@ -189,18 +189,21 @@ void db_set_over(Db *db, bool (*over)(void *ud), void *ud) {
 }
 
 void db_done(Db *db) {
-    if (db->index_built && !db->in_txn) store_save_indexes(db);
+    if (db->index_built && !db->in_txn) store_save_indexes(db, NULL, NULL);
 }
 
+/* Input has come (ud: the struct pollfd). */
+static bool input_waits(void *ud) { return poll(ud, 1, 0) != 0; }
+
 void db_idle(Db *db, int fd) {
-    enum { MOMENT = 100, WHILE = 900 }; /* ms: for a millisecond's work, and for more than that */
+    enum { MOMENT = 100 }; /* ms */
     store_idle(db);
     if (!db->behind && !db->index_built) return;
     if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
     if (poll(&p, 1, MOMENT) != 0) return;
     if (db->behind) vectors_idle(db);
-    if (db->index_built && !db->in_txn && poll(&p, 1, WHILE) == 0) store_save_indexes(db);
+    if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db, input_waits, &p);
 }
 
 void db_close(Db *db) {

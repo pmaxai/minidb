@@ -18,6 +18,10 @@
 typedef struct BlobOut BlobOut;
 BlobOut *blob_begin(Pager *p);
 void blob_put(BlobOut *o, const void *data, size_t len);
+/* From now on stop(ud) is asked now and then whether to give up; then
+ * blob_ok is false (as after an error), and blob_end will be. */
+void blob_ask(BlobOut *o, bool (*stop)(void *ud), void *ud);
+bool blob_ok(const BlobOut *o);
 bool blob_end(BlobOut *o, BtTree *out, uint64_t *len);
 /* len bytes from off on into out; false when the tree is damaged or has
  * fewer. */

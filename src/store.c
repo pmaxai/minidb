@@ -470,7 +470,7 @@ static bool write_state(Db *db, bool changed, Branch *dropped, bool indexes) {
     ch[db->cur_branch] = changed;
     StoreCommit c = {.pager = db->pager, .view = &db->view, .branches = db->branches.items, .n = db->branches.len,
                      .changed = changed ? ch : NULL, .dropped = dropped, .next_uid = db->next_uid,
-                     .index_later = indexes ? NULL : &db->index_built};
+                     .index_later = indexes ? NULL : &db->index_built, .stop = db->stop, .stop_ud = db->stop_ud};
     put_aside(db);
     bool ok = store_write(&c);
     take_up(db);
@@ -547,10 +547,13 @@ bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
     return store_delta_rows(db, t, gen, max, row, NULL, ud);
 }
 
-void store_save_indexes(Db *db) {
+void store_save_indexes(Db *db, bool (*stop)(void *ud), void *ud) {
     db->index_built = false;
     if (!db->pager || db->hub || db->in_txn || db->locked || db->dirty || !pager_lock_aside(db->pager)) return;
-    if (!pager_newer(db->pager, db->view.gen)) write_state(db, true, NULL, true); /* (if it fails, nothing is lost) */
+    db->stop = stop;
+    db->stop_ud = ud;
+    if (!pager_newer(db->pager, db->view.gen) && !write_state(db, true, NULL, true)) db->index_built = stop && stop(ud);
+    db->stop = NULL;
     pager_unlock(db->pager);
 }
 
