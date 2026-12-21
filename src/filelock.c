@@ -59,14 +59,19 @@ bool fl_wait(int fd, int which, bool exclusive, int timeout_ms) {
     return got;
 }
 
-bool fl_write_wanted(int fd) {
+/* Does another process hold the byte, shared or not? */
+static bool held(int fd, int which) {
     struct flock fl = {0};
     fl.l_type = F_WRLCK;
     fl.l_whence = SEEK_SET;
-    fl.l_start = LOCK_BASE + FL_WAITING;
+    fl.l_start = LOCK_BASE + which;
     fl.l_len = 1;
     return fcntl(fd, F_GETLK, &fl) == 0 && fl.l_type != F_UNLCK;
 }
+
+bool fl_write_wanted(int fd) { return held(fd, FL_WAITING); }
+
+bool fl_aside(int fd) { return held(fd, FL_ASIDE); }
 
 void fl_release(int fd, int which) { set_lock(fd, LOCK_BASE + which, F_UNLCK); }
 

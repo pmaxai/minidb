@@ -540,8 +540,7 @@ bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
 
 void store_save_indexes(Db *db) {
     db->index_built = false;
-    if (!db->pager || db->hub || db->in_txn || db->locked || db->dirty || pager_lock_wanted(db->pager)) return;
-    if (!pager_lock(db->pager, 0)) return;
+    if (!db->pager || db->hub || db->in_txn || db->locked || db->dirty || !pager_lock_aside(db->pager)) return;
     if (!pager_newer(db->pager, db->view.gen)) write_state(db, true, NULL); /* (if it fails, nothing is lost) */
     pager_unlock(db->pager);
 }

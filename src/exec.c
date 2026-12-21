@@ -2,6 +2,7 @@
 #include "aggregate.h"
 #include "cacheset.h"
 #include "cold.h"
+#include "cold_write.h"
 #include "colindex.h"
 #include "fts.h"
 #include "embed.h"
@@ -534,6 +535,8 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     if (!insert_fill(b, &cs, err)) return false;
     size_t n = b->rows.len;
+    int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
+    if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, err)) return false;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
     bool *gone = arena_alloc(b->a, t->rows.len + 1);
@@ -818,6 +821,12 @@ static bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
+    uint64_t all = !d->where && !db->ret ? cold_delete_all(t) : 0;
+    if (all) {
+        out_changes(out, (long long)all);
+        return true;
+    }
+    if (!cold_write_rows(t, &sl, d->where, &ctx, !d->where)) return false;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
@@ -869,6 +878,16 @@ static bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbErr
     if (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err)) return false;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
+    bool keyed = rowid_set; /* (a changed key must be compared with every row's) */
+    for (int i = 0; i < u->n; i++) {
+        for (size_t k = 0; k < t->keys.len; k++) {
+            for (int c = 0; c < t->keys.items[k].n; c++) {
+                int kc = t->keys.items[k].cols[c];
+                keyed |= kc == target[i] || (kc >= 0 && t->cols[kc].gen_sql);
+            }
+        }
+    }
+    if (!cold_write_rows(t, &sl, u->where, &ctx, keyed || !u->where)) return false;
     bool *sel = arena_alloc(a, t->rows.len + 1);
     size_t n;
     size_t *order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
@@ -1210,6 +1229,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         st = NULL; /* nothing to commit */
     }
+    Table *cold = st && writes ? cold_write_begin(db, st) : NULL;
     if (st) {
         for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
         switch (st->kind) {
@@ -1252,6 +1272,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
             txn_end(db, ok || partial); /* (does nothing after OR ROLLBACK) */
             db->implicit_txn = false;
         }
+        if (cold && ok) cold_write_settle(db, cold);
         if (partial && !db->in_txn) {
             DbError cerr = {0};
             if (!store_commit(db, &cerr)) commit_failed = true;
@@ -1262,6 +1283,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
             err.off = st->off; /* (errors while running point to the statement's start) */
         }
     }
+    if (cold) cold_write_end(db, cold, ok);
     if (db->load_failed && !ok) file_damaged(&err, stmt_start);
     db->load_failed = false; /* (a later statement may use other tables) */
     if (commit_failed) store_reset(db); /* the rows in memory are not what the file has */

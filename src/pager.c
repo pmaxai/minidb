@@ -60,6 +60,7 @@ struct Pager {
     pthread_mutex_t mu; /* seg, pins */
     VEC(Pin) pins;      /* generations this process reads */
     bool writer;        /* holds the write lock: nobody else needs to know them */
+    bool aside;         /* … taken with pager_lock_aside */
     uint64_t synced;    /* newest generation known to be on disk: made by this process */
     uint32_t limit;     /* pages of the newest generation seen: the file is at least this long */
     /* the running commit */
@@ -319,11 +320,21 @@ bool pager_read_newest(Pager *p, PagerView *v) {
 }
 
 bool pager_lock(Pager *p, int timeout_ms) {
-    if (!fl_wait(p->fd, FL_WRITE, true, timeout_ms)) return false;
+    bool got = fl_wait(p->fd, FL_WRITE, true, timeout_ms);
+    for (int i = 0; i < 10 && !got && fl_aside(p->fd); i++) got = fl_wait(p->fd, FL_WRITE, true, 1000);
+    /* (it may have been given up between the two looks) */
+    if (!got && !fl_try(p->fd, FL_WRITE, true)) return false;
     pthread_mutex_lock(&p->mu);
     p->writer = true;
     pthread_mutex_unlock(&p->mu);
     return true;
+}
+
+bool pager_lock_aside(Pager *p) {
+    if (pager_lock_wanted(p) || !fl_try(p->fd, FL_ASIDE, true)) return false;
+    p->aside = fl_try(p->fd, FL_WRITE, true) && pager_lock(p, 0); /* (it has the lock then) */
+    if (!p->aside) fl_release(p->fd, FL_ASIDE);
+    return p->aside;
 }
 
 void pager_unlock(Pager *p) {
@@ -335,7 +346,10 @@ void pager_unlock(Pager *p) {
     }
     pthread_mutex_unlock(&p->mu);
     fl_release(p->fd, FL_WRITE);
+    if (p->aside) fl_release(p->fd, FL_ASIDE);
+    p->aside = false;
 }
+
 bool pager_lock_wanted(Pager *p) { return fl_write_wanted(p->fd); }
 
 /* ---- open ---- */

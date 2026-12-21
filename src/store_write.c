@@ -185,6 +185,7 @@ static bool write_table(StoreCommit *c, const Branch *b, const Table *t, BtTree 
     uint64_t end = t->log_from + t->log.len;
     if (file->flushed >= end) return true;
     bool whole = file->flushed < t->log_all;
+    if (whole && t->partial) return false; /* (its rows are not all here) */
     ShareCtx s = {0};
     BtShare sh = {page_shared, &s};
     if (file->root && c->n > 1 && !other_trees(c, b, t->uid, &s)) return false;

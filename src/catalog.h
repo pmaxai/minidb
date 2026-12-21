@@ -140,6 +140,8 @@ typedef struct Table {
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
     struct ColdStream *stream; /* a stand-in whose rows pass through in blocks (cold.c) */
+    bool partial;       /* … for a write (cold_write.h): rows are missing, the others matter */
+    bool last_unsure;   /* … and last_rowid is to be found again */
     struct Table *origin; /* this is a stand-in for a cold table, with only the rows a statement
                            needs (cold.h) */
     uint64_t cold_work; /* rows read from the tree for single statements since (cold_charge) */

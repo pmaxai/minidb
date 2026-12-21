@@ -88,7 +88,7 @@ bool table_changed(const Table *t) {
 
 void table_log_(Table *t, int64_t rowid) {
     vec_push(&t->log, rowid);
-    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16) table_log_all(t);
+    if (t->log.len > 1024 && t->log.len > t->rows.len / 4 + 16 && !t->partial) table_log_all(t);
 }
 
 void table_log_all(Table *t) {
@@ -357,6 +357,10 @@ void table_insert_rowid(Table *t, const Value *vals, int64_t rowid) {
 }
 
 void table_reset_last_rowid(Table *t) {
+    if (t->partial) {
+        t->last_unsure = true;
+        return;
+    }
     int64_t m = 0;
     for (size_t r = 0; r < t->rows.len; r++) {
         if (r == 0 || t->rows.items[r]->rowid > m) m = t->rows.items[r]->rowid;

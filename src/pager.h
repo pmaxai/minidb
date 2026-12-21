@@ -81,6 +81,9 @@ bool pager_read_newest(Pager *p, PagerView *v);
 
 /* The write lock over all processes. Waits up to timeout_ms; false = busy. */
 bool pager_lock(Pager *p, int timeout_ms);
+/* Takes it at once or not at all, for work after a statement was answered:
+ * others wait for it whatever their timeout is, not as for a writer. */
+bool pager_lock_aside(Pager *p);
 void pager_unlock(Pager *p);
 /* Does another process wait for the write lock? */
 bool pager_lock_wanted(Pager *p);

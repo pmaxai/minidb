@@ -87,6 +87,18 @@ static int child_lock(void) {
     return busy;
 }
 
+/* Holds the lock aside for 50 ms after a byte in the pipe. */
+static int aside_pipe[2];
+static int child_aside(void) {
+    Pager *p = pager_open(path, err, sizeof err);
+    bool ok = p && pager_lock_aside(p);
+    if (write(aside_pipe[1], ok ? "y" : "n", 1) != 1) return 9;
+    usleep(50000);
+    if (ok) pager_unlock(p);
+    pager_close(p);
+    return ok ? 1 : 2;
+}
+
 int main(void) {
     int fd = mkstemp(path);
     CHECK(fd >= 0);
@@ -116,6 +128,19 @@ int main(void) {
     CHECK(in_child(child_commit) == (int)a && val(p, a) == 0x77);
     CHECK(pager_pin_newest(p, &v) && v.gen == 5 && root_is(&v, "child"));
     pager_unpin(p, 5);
+
+    /* a lock held aside is waited for, whatever the timeout */
+    CHECK(pipe(aside_pipe) == 0);
+    pid_t side = fork();
+    if (side == 0) _exit(child_aside());
+    char got = 0;
+    int st = 0;
+    CHECK(read(aside_pipe[0], &got, 1) == 1 && got == 'y');
+    CHECK(!pager_lock_aside(p) && pager_lock(p, 0));
+    waitpid(side, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 1);
+    CHECK(in_child(child_aside) == 2);
+    pager_unlock(p);
 
     /* one writer at a time */
     CHECK(pager_lock(p, 0));

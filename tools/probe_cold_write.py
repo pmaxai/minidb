@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Changing a table still in the file must do what changing one in memory does.
+
+A database file with tables of 4500 to 7000 rows (rowids given or not,
+unique columns, indexes of several kinds, a CHECK, a generated column).
+Random INSERT, UPDATE and DELETE statements run once each on their own
+in a fresh process, where only the rows they need are read
+(cold_write.c), and once inside BEGIN and COMMIT, where the whole table
+is. Both answers and both files must be equal afterwards, and pass
+integrity_check.
+
+  tools/probe_cold_write.py [--bin ./minidb] [--rounds N] [--seed N]
+"""
+import argparse
+import os
+import random
+import re
+import shutil
+import sys
+import tempfile
+
+from probe_cold import ROOT, run
+
+
+def setup(r):
+    n = [r.randint(4500, 7000) for _ in range(5)]
+    gen = lambda k: f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[k]}) "
+    s = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT, r REAL CHECK (r IS NULL OR r > -5))",
+         "CREATE TABLE b (k INTEGER, v TEXT NOT NULL DEFAULT 'dflt', x)",
+         "CREATE TABLE u (id INTEGER PRIMARY KEY, code TEXT UNIQUE, n INTEGER, m, UNIQUE (n, m))",
+         "CREATE TABLE w (name TEXT PRIMARY KEY, n INTEGER, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)",
+         "CREATE TABLE d (id INTEGER PRIMARY KEY, n INTEGER, t TEXT COLLATE NOCASE UNIQUE)",
+         gen(0) + f"INSERT INTO a SELECT x * {r.choice([1, 1, 3])} - {r.choice([0, 100])}, x * 7919 % 1000, 't' || (x % 91), x / 8.0 FROM s",
+         gen(1) + "INSERT INTO b SELECT x % 50, 'v' || x, CASE x % 3 WHEN 0 THEN x WHEN 1 THEN x / 2.0 ELSE NULL END FROM s",
+         gen(2) + "INSERT INTO u SELECT x, CASE WHEN x % 11 = 0 THEN NULL ELSE 'code' || (x * 7) END, x % 40, x / 40 FROM s",
+         gen(3) + "INSERT INTO w (name, n) SELECT 'name-long-' || x, x % 300 FROM s",
+         gen(4) + "INSERT INTO d SELECT x, x % 13, CASE WHEN x % 2 THEN 'Word' ELSE 'word' END || x FROM s"]
+    s += [i for i in ["CREATE INDEX a_n ON a (n)", "CREATE INDEX a_t ON a (t, n)", "CREATE INDEX b_k ON b (k, x)", "CREATE INDEX u_n ON u (n)",
+                      "CREATE UNIQUE INDEX b_v ON b (v)", "CREATE UNIQUE INDEX a_id ON a (r)"] if r.random() < 0.6]
+    return s
+
+
+TABLES = {"a": ["id", "n", "t", "r"], "b": ["rowid", "k", "v", "x"], "u": ["id", "code", "n", "m"], "w": ["rowid", "name", "n"],
+          "d": ["id", "n", "t"]}
+
+
+def rowid(r, top=7000):
+    return r.choice([str(r.randint(-120, top)), str(r.randint(1, 4500)), str(r.randint(1, 4500)), str(r.randint(4400, 7100))])
+
+
+def value(r, col):
+    if r.random() < 0.06:
+        return r.choice(["NULL", "'text'", "1.5", "-9", "x'00'", "9223372036854775807", "1/0"])
+    if col in ("id", "rowid"):
+        return r.choice([rowid(r), rowid(r), "NULL", str(r.randint(7000, 30000))])
+    if col == "code":
+        return r.choice([f"'code{r.randint(1, 8000)}'", f"'code{r.randint(1, 5000) * 7}'", f"'new{r.randint(1, 99999)}'"])
+    if col == "v":
+        return r.choice([f"'v{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
+    if col == "name":
+        return r.choice([f"'name-long-{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
+    if col == "t":
+        return r.choice([f"'word{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
+    if col == "m":
+        return str(r.randint(0, 200))
+    if col == "r":
+        return f"{r.randint(-6 * 8, 900 * 8) / 8}"
+    return str(r.randint(0, 60))
+
+
+def where(r, t):
+    cols = TABLES[t]
+    key = cols[0]
+    k = r.random()
+    if k < 0.3:
+        s = f"{key} = {rowid(r)}"
+    elif k < 0.4:
+        s = f"{key} IN ({', '.join(rowid(r) for _ in range(r.randint(1, 5)))})"
+    elif k < 0.6:
+        lo = r.randint(-120, 7000)
+        s = f"{key} BETWEEN {lo} AND {lo + r.choice([0, 3, 60, 900])}"
+    elif k < 0.7:
+        s = f"{key} > {r.randint(4000, 7100)}"
+    elif k < 0.9:
+        c = r.choice(cols[1:])
+        s = f"{c} = {value(r, c)}"
+    else:
+        c = r.choice(cols[1:])
+        s = r.choice([f"{c} IS NULL", f"{c} > {value(r, c)}", f"{c} LIKE '%7'", f"{key} < 40 OR {c} = {value(r, c)}"])
+    if r.random() < 0.2:
+        c = r.choice(cols[1:])
+        s += f" AND {c} {r.choice(['>', '<', '<>'])} {value(r, c)}"
+    return s
+
+
+def ret(r, t):
+    return r.choice(["", "", "", f" RETURNING {TABLES[t][0]}", " RETURNING rowid, *"])
+
+
+def write(r):
+    t = r.choice(list(TABLES))
+    cols = TABLES[t]
+    how = r.choice(["", "", "", " OR IGNORE", " OR REPLACE", " OR REPLACE", " OR ABORT", " OR FAIL", " OR ROLLBACK"])
+    k = r.random()
+    if k < 0.45:
+        use = [c for c in cols if r.random() < 0.8] or cols[:2]
+        rows = r.choice([1, 1, 1, 2, 5, 30])
+        s = f"INSERT{how} INTO {t} ({', '.join(use)}) VALUES " + ", ".join(
+            f"({', '.join(value(r, c) for c in use)})" for _ in range(rows))
+        if r.random() < 0.05 and "id" in use:
+            s += " ON CONFLICT DO NOTHING"
+        return s + ret(r, t)
+    if k < 0.75:
+        use = r.sample(cols, r.choice([1, 1, 2]))
+        sets = ", ".join(f"{c} = " + r.choice([value(r, c), f"{c} + 1" if c not in ("code", "v", "t", "name") else f"{c} || 'x'", value(r, c)])
+                         for c in use)
+        s = f"UPDATE{how} {t} SET {sets}" + (f" WHERE {where(r, t)}" if r.random() < 0.95 else "")
+        return s + ret(r, t)
+    return f"DELETE FROM {t}" + (f" WHERE {where(r, t)}" if r.random() < 0.98 else "") + ret(r, t)
+
+
+def read(r):
+    t = r.choice(list(TABLES))
+    c = r.choice(TABLES[t])
+    return r.choice([f"SELECT count(*), max(rowid), min({c}) FROM {t}", f"SELECT rowid, * FROM {t} WHERE {where(r, t)} ORDER BY rowid LIMIT 50",
+                     f"SELECT rowid, {c} FROM {t} ORDER BY rowid DESC LIMIT 5", f"SELECT rowid FROM {t} ORDER BY {c}, rowid LIMIT 5"])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
+    ap.add_argument("--rounds", type=int, default=20)
+    ap.add_argument("--batches", type=int, default=60)
+    ap.add_argument("--seed", type=int, default=1)
+    a = ap.parse_args()
+    total = errors = 0
+    dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES]
+    with tempfile.TemporaryDirectory() as tmp:
+        for seed in range(a.seed, a.seed + a.rounds):
+            r = random.Random(seed)
+            one, two = os.path.join(tmp, "one.db"), os.path.join(tmp, "two.db")
+            for f in (one, two):
+                if os.path.exists(f):
+                    os.unlink(f)
+            out = run(a.bin, one, setup(r))
+            if not out or any('"ok": false' in x[:12] for x in out):
+                print(f"seed {seed}: setup failed:", [x for x in out or [] if '"ok": false' in x])
+                return 1
+            shutil.copy(one, two)
+            for batch in range(a.batches):
+                sql = [write(r) if r.random() < 0.75 else read(r) for _ in range(r.choice([1, 1, 1, 2, 4]))]
+                x = run(a.bin, one, sql)
+                y = run(a.bin, two, [q for s in sql for q in ("BEGIN", s, "COMMIT")])
+                if x is None or y is None:
+                    print(f"seed {seed} batch {batch}: {sql}")
+                    return 1
+                for q, p, s in zip(sql, x, y[1::3]):
+                    p, s = (re.sub(r'"line": \d+', "", o) for o in (p, s))
+                    total += 1
+                    errors += p.startswith('{"ok": false')
+                    if p != s:
+                        print(f"seed {seed} batch {batch}: {q}\n  cold {p[:400]}\n  warm {s[:400]}")
+                        return 1
+                if batch % 6 == 5 or batch == a.batches - 1:
+                    x, y = (run(a.bin, f, dump + ["PRAGMA integrity_check"]) for f in (one, two))
+                    if x != y or '["ok"]' not in x[-1]:
+                        print(f"seed {seed} batch {batch}: files differ, integrity {x[-1]} {y[-1]}")
+                        for t, p, s in zip(TABLES, x, y):
+                            if p != s:
+                                i = next((i for i in range(min(len(p), len(s))) if p[i] != s[i]), 0)
+                                print(f"  {t}: cold …{p[max(0, i - 60):i + 80]}…\n  {t}: warm …{s[max(0, i - 60):i + 80]}…")
+                        return 1
+    print(f"{total} statements ({errors} errors), 0 differ")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

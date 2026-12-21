@@ -65,6 +65,8 @@ need no file and vanish with their process.
   statement to its end. Waiting is polling (20 µs … 1 ms) up to
   `MINIDB_BUSY_TIMEOUT` ms, then `database_busy`.
 - byte 2, shared: "somebody waits for the write lock".
+- byte 3, exclusive: "the write lock is only held to store an index, after
+  the statement was answered"; others wait for it whatever their timeout.
 - byte 2^20 + g, shared: "this process reads generation g" (a **pin**).
   A commit asks for the oldest one (`F_GETLK`) and reuses only pages freed
   up to it. A reader pins, then checks that g is still the newest; if not,
@@ -112,11 +114,21 @@ that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
 for a LIMIT in rowid order, by an indexed column (the same terms, or
 `ORDER BY col LIMIT k`) or a vector search through the index stored in the
 file (`colidx_file.c`, `vec_cold.c`), or in a join those the other side's
-few rows name. A query
-that needs all rows once gets them in blocks that are not kept, texts read
-in place in the mapping. When this has cost about as much as reading the
-table (`cold_charge`), or the query needs more (joins on other columns,
-windows), the table is read into memory as above.
+few rows name. A query that needs all rows once gets them in blocks that
+are not kept, texts read in place in the mapping. When this has cost about
+as much as reading the table (`cold_charge`), or the query needs more
+(joins on other columns, windows), the table is read into memory as above.
+
+### Changing a table that was not read (`cold_write.c`)
+
+A single INSERT ... VALUES, UPDATE or DELETE on such a table works on a
+stand-in too, which takes the table's place in the catalog for the
+statement. It gets the rows WHERE can keep; an UPDATE of a key column needs
+all rows. For an INSERT it gets those that could collide: with rowids
+given that are not above the largest one, or by unique keys through their
+stored index, and the last rows (the next rowid follows them). The commit
+applies the change log to the tree as ever, then the table comes back with
+the new root, still not read. `DELETE` without WHERE needs no rows at all.
 
 ### Indexes in the file
 
@@ -162,4 +174,6 @@ sweep is needed.
 
 - Keyword indexes and the copies of columns are built in memory after
   opening, not stored; a keyword search reads the table.
-- Changing a row (INSERT, UPDATE, DELETE) reads its table first.
+- Changing rows reads the table first inside a transaction, in the server,
+  with ON CONFLICT or subqueries in the statement, and if the rows cannot be
+  found by rowid or a stored index.
