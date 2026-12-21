@@ -81,6 +81,11 @@ bool store_pin_view(Db *db);
  * damaged. row returning false stops too. */
 bool store_changed_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,
                         bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud);
+/* The same, and keep for the runs of rows between them that are as they
+ * were (how many, the last one's rowid; in rowid order with the others). */
+bool store_delta_rows(Db *db, const struct Table *t, uint64_t gen, size_t max,
+                      bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len),
+                      bool (*keep)(void *ud, uint64_t rows, int64_t max_rowid), void *ud);
 /* After a statement that built an index the file does not have yet: tries
  * to store it (not when somebody else writes). */
 void store_save_indexes(Db *db);

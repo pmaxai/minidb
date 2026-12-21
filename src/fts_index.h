@@ -35,6 +35,18 @@ typedef struct FtsIndex FtsIndex;
  * table. */
 FtsIndex *fts_index_get(const Table *t, Arena *a);
 void fts_index_free(FtsIndex *ix);
+/* Is the method on? */
+bool fts_index_on(void);
+/* Is ix up to date with t? */
+bool fts_index_is(const FtsIndex *ix, const Table *t);
+/* Whether one was made for a large table of the file since the last call:
+ * worth storing there. */
+bool fts_index_made(void);
+/* It finds the rows of a table that was not read (fts_cold.h): slots are
+ * not positions, and most of its rows are not there. */
+bool fts_index_is_cold(const FtsIndex *ix);
+/* Rows of the table. */
+int64_t fts_index_nrows(const FtsIndex *ix);
 /* Tokens in all indexed columns of all rows (bm25's avgdl). */
 int64_t fts_index_tokens(const FtsIndex *ix);
 

@@ -164,7 +164,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         if (b->ins->conflict == OC_FAIL && is_constraint_error(err)) { /* the rows before the failing one stay */
             for (size_t r = 0; r < cs.done_rows && r < n; r++) table_insert_rowid(t, b->rows.items[r], rowids[r]);
-            if (cs.done_rows && t->fts) fts_index_get(t, &db->stmt_arena);
+            if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
             db->partial |= cs.done_rows > 0;
         }
         return false;
@@ -196,7 +196,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (b->ins->conflict != OC_REPLACE) changes++;
     }
     /* keyword index: new rows are indexed now, not at the next query */
-    if (t->fts) fts_index_get(t, &db->stmt_arena);
+    if (t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
     out_changes(out, changes);
     return true;
 }

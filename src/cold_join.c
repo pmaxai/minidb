@@ -1,6 +1,7 @@
 #include "cold_int.h"
 
 #include "colindex.h"
+#include "fts_cold.h"
 #include "store.h"
 
 #include <string.h>
@@ -121,6 +122,12 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             if (!open[k]) continue;
             if (first < 0) first = k;
             Table *to = sc->sl->src[k].t, *t = to->origin;
+            if (to->matched) {
+                bool ok = true;
+                if (!fts_cold_fill(sc, k, t, to, where, &ok) && !(ok && cold_give_way(sc, k))) return ok ? false : cold_unreadable(sc);
+                got = k;
+                break;
+            }
             JoinFill f = {sc, k, t, open};
             Need need;
             if (!join_need(&f, where, &need) || !cold_charge(t, (uint64_t)need.nids * cold_descent(db, t))) continue;
@@ -128,9 +135,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             got = k;
         }
         if (got < 0) {
-            Table *t = sc->sl->src[first].t->origin;
-            if (!store_ready(db, t)) return cold_unreadable(sc);
-            sc->sl->src[first].t = t;
+            if (!cold_give_way(sc, first)) return false;
             got = first;
         }
         open[got] = false;

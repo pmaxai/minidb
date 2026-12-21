@@ -12,6 +12,10 @@
 
 typedef struct FtsMatchCache FtsMatchCache; /* in ast.h (Expr.fts_store) */
 
+/* The table it searches: a stand-in bound to it may have given way to the
+ * table itself (cold.h). */
+static inline const Table *fts_match_table(const FtsMatchCache *fc) { return fc->t->replaced ? fc->t->origin : fc->t; }
+
 /* The parsed query q of fc (parsed once per text and kept in fc, so the
  * scan's narrowing and the scoring share its remembered phrase rows);
  * NULL with ctx->err set if q does not parse. */

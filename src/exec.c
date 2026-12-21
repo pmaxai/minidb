@@ -8,6 +8,8 @@
 #include "func_json.h"
 #include "func_more.h"
 #include "hub.h"
+#include "fts_file.h"
+#include "fts_index.h"
 #include "ivf_file.h"
 #include "parser.h"
 #include "pragma.h"
@@ -191,14 +193,14 @@ void db_done(Db *db) {
 }
 
 void db_idle(Db *db, int fd) {
-    enum { MOMENT = 100 }; /* ms */
+    enum { MOMENT = 100, WHILE = 900 }; /* ms: for a millisecond's work, and for more than that */
     store_idle(db);
     if (!db->behind && !db->index_built) return;
     if (db->hub) hub_settle(db);
     struct pollfd p = {.fd = fd, .events = POLLIN};
     if (poll(&p, 1, MOMENT) != 0) return;
     if (db->behind) vectors_idle(db);
-    if (db->index_built && !db->in_txn && poll(&p, 1, 0) == 0) store_save_indexes(db);
+    if (db->index_built && !db->in_txn && poll(&p, 1, WHILE) == 0) store_save_indexes(db);
 }
 
 void db_close(Db *db) {
@@ -215,6 +217,7 @@ void db_close(Db *db) {
     if (db->point) table_free(db->point);
     cold_free(db);
     ivf_file_free(db->ivf_file);
+    fts_file_free(db->fts_file);
     row_bulk_end(&db->bulk);
     free(db->loaded);
     free(db->behind);
@@ -479,7 +482,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         vectors_loaded(db);
     }
     out_flush(out);
-    if (colidx_made()) db->index_built = true; /* (stored when there is time: db_idle) */
+    const bool words = fts_index_made();
+    if (colidx_made() || words) db->index_built = true; /* (stored when there is time: db_idle) */
     db->ctes.len = 0;
     embed_prefetch_clear();
     cold_end(db);

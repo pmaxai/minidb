@@ -82,6 +82,8 @@ struct Db {
     bool index_built;             /* an index was made that the file does not have (store_save_indexes) */
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
+    struct FtsFile *fts_file;     /* the same for keyword indexes (fts_cold.c) */
+    uint64_t fts_file_uid;
     bool load_failed;             /* the file is damaged: a table could not be read */
     /* the file given could not be opened (db_open_failed): every
      * statement answers internal_error with this message; owned */
@@ -377,6 +379,8 @@ bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids,
 typedef struct KeyRange {
     uint64_t lo, hi;
 } KeyRange;
+/* A `t MATCH constant` term of the AND chain w; NULL: none. */
+const Expr *fts_match_term(const Expr *w, const Table *t);
 bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);

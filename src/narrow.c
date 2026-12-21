@@ -549,24 +549,24 @@ bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyR
 }
 
 /* A `t MATCH constant` term of an AND chain on this fts5 table. */
-static const Expr *match_term(const Expr *w, const Table *t) {
+const Expr *fts_match_term(const Expr *w, const Table *t) {
     if (!w) return NULL;
     if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *e = match_term(w->a, t);
-        return e ? e : match_term(w->b, t);
+        const Expr *e = fts_match_term(w->a, t);
+        return e ? e : fts_match_term(w->b, t);
     }
-    if (w->kind != EX_MATCH || !w->fts || w->fts->t != t || !w->b || !w->b->konst) return NULL;
+    if (w->kind != EX_MATCH || !w->fts || fts_match_table(w->fts) != t || !w->b || !w->b->konst) return NULL;
     return w;
 }
 
 /* `t MATCH q`: only the rows the posting index finds for q (a superset of
  * the matching rows, in row order); WHERE still tests each exactly. */
 static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
-    const Expr *w = match_term(where, t);
+    const Expr *w = fts_match_term(where, t);
     if (!w) return false;
     EvalCtx *ctx = sc->ctx;
     FtsIndex *ix = fts_index_get(t, ctx->arena);
-    if (!ix) return false;
+    if (!ix || fts_index_is_cold(ix)) return false; /* (the stand-in has only rows that match) */
     Value q;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;

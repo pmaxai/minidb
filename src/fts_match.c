@@ -151,7 +151,7 @@ static bool ensure_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
     if (q.type == VT_NULL) q = v_text("", 0); /* SQLite: a syntax error */
     if (q.type != VT_TEXT) q = value_to_text(ctx->arena, q);
     if (!fc->q || fc->qlen != q.n || memcmp(fc->qtext, q.u.s, q.n) != 0) {
-        fc->q = fts_query_parse(ctx->arena, q.u.s, q.n, fc->t, fc->off, ctx->err);
+        fc->q = fts_query_parse(ctx->arena, q.u.s, q.n, fts_match_table(fc), fc->off, ctx->err);
         if (!fc->q) return false;
         fc->qtext = arena_strndup(ctx->arena, q.u.s, q.n);
         fc->qlen = q.n;
@@ -166,7 +166,7 @@ FqNode *fts_match_query(EvalCtx *ctx, FtsMatchCache *fc, Value q) {
 /* Tokenizes the row's indexed columns into fc's scratch; fc->cols[c]
  * then holds column c's tokens and fc->ntok their total. */
 static ColToks *tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row) {
-    const FtsTable *f = fc->t->fts;
+    const FtsTable *f = fts_match_table(fc)->fts;
     if (!fc->cols) fc->cols = arena_alloc(ctx->arena, sizeof(ColToks) * ((size_t)f->ncols + 1));
     ColToks *cols = fc->cols;
     fc->buf_len = fc->ntok = 0;
@@ -205,7 +205,7 @@ static void resolve_tree(FqNode *n, const FtsIndex *ix, Arena *a) {
 /* Row r of the index's table from the forward index into fc->cols (no
  * tokenizing); fc->ntok = its tokens. The query must be resolved. */
 static ColToks *forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, size_t r) {
-    const FtsTable *f = fc->t->fts;
+    const FtsTable *f = fts_match_table(fc)->fts;
     if (!fc->cols) fc->cols = arena_alloc(ctx->arena, sizeof(ColToks) * ((size_t)f->ncols + 1));
     ColToks *cols = fc->cols;
     fc->ntok = 0;
@@ -221,7 +221,7 @@ static ColToks *forward_row(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix,
  * row is one of the table's stored rows (not a copy, e.g. in a join),
  * else tokenized. */
 static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value *row) {
-    const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
+    const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (ix) {
         long r = fts_index_row_of(ix, row);
         if (r >= 0) {
@@ -235,7 +235,7 @@ static ColToks *row_toks(EvalCtx *ctx, FtsMatchCache *fc, FqNode *q, const Value
 bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, Value *out) {
     if (!ensure_query(ctx, fc, q)) return false;
     ColToks *cols = row_toks(ctx, fc, fc->q, row);
-    *out = v_int(node_match(fc->q, cols, fc->t->fts, fc->only_col));
+    *out = v_int(node_match(fc->q, cols, fts_match_table(fc)->fts, fc->only_col));
     return true;
 }
 
@@ -304,7 +304,7 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
         }
         return (int64_t)pn;
     }
-    const Table *t = fc->t;
+    const Table *t = fts_match_table(fc);
     size_t m = c.all ? fts_index_nslots(ix) : c.n;
     int64_t hits = 0;
     keep = keep && m <= UINT32_MAX;
@@ -334,9 +334,13 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
 /* Phrase list, rows containing each phrase (IDF) and the average row
  * size in tokens, once per query and table version. */
 static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
-    const Table *t = fc->t;
+    const Table *t = fts_match_table(fc);
     const FtsTable *f = t->fts;
-    if (fc->st_q == fc->q && fc->st_ver == t->version && fc->st_rows == t->rows.len) return true;
+    FtsIndex *ix = fts_index_get(t, ctx->arena);
+    /* (one from the file stays the same while rows are put into the stand-in) */
+    const uint64_t ver = ix && fts_index_is_cold(ix) ? UINT64_MAX : t->version;
+    const size_t rows = ix && fts_index_is_cold(ix) ? 0 : t->rows.len;
+    if (fc->st_q == fc->q && fc->st_ver == ver && fc->st_rows == rows) return true;
     int np = count_phrases(fc->q), k = 0;
     fc->hit_q = NULL;
     fc->phr = arena_alloc(ctx->arena, sizeof(struct FqRef) * ((size_t)np + 1));
@@ -345,8 +349,7 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     fc->idf = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
     fc->freq = arena_alloc(ctx->arena, sizeof(double) * ((size_t)np + 1));
     int64_t *nhit = xcalloc((size_t)np + 1, sizeof(int64_t));
-    int64_t ntok = 0, nrow = (int64_t)t->rows.len;
-    FtsIndex *ix = fts_index_get(t, ctx->arena);
+    int64_t ntok = 0, nrow = ix ? fts_index_nrows(ix) : (int64_t)t->rows.len;
     if (ix) {
         ntok = fts_index_tokens(ix);
         resolve_tree(fc->q, ix, ctx->arena);
@@ -368,8 +371,8 @@ static bool bm25_stats(EvalCtx *ctx, FtsMatchCache *fc) {
     }
     free(nhit);
     fc->st_q = fc->q;
-    fc->st_ver = t->version;
-    fc->st_rows = t->rows.len;
+    fc->st_ver = ver;
+    fc->st_rows = rows;
     return true;
 }
 
@@ -591,7 +594,7 @@ static void tree_hits(const FqNode *n, bool at, const HitCtx *h, int *next) {
 static double bm25_row(FtsMatchCache *fc, const ColToks *cols, const double *w, bool matched) {
     double D = (double)fc->ntok;
     for (int j = 0; j < fc->nphr; j++) fc->freq[j] = 0.0;
-    HitCtx h = {cols, fc->t->fts, fc->only_col, w, fc->freq, -1, NULL};
+    HitCtx h = {cols, fts_match_table(fc)->fts, fc->only_col, w, fc->freq, -1, NULL};
     int next = 0;
     tree_hits(fc->q, matched, &h, &next);
     const double k1 = 1.2, b = 0.75;
@@ -702,7 +705,7 @@ static bool highlight_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value
     PosList inst = {0};
     int *psize = NULL;
     if (fc && fc->q) {
-        const FtsTable *f = fc->t->fts;
+        const FtsTable *f = fts_match_table(fc)->fts;
         ColToks *cols = tokenize_row(ctx, fc, row);
         HitCtx h = {cols, f, fc->only_col, NULL, NULL, (int)icol, &inst};
         int next = 0;
@@ -740,7 +743,7 @@ struct FtsComb {
 static FqNode *baked(EvalCtx *ctx, FtsMatchCache *fc) {
     if (fc->only_col < 0 || !fc->q) return fc->q;
     if (!fc->qcol || fc->qcol_src != fc->q) {
-        fc->qcol = fts_query_restrict(ctx->arena, fc->q, fc->t->fts->ncols, fc->only_col);
+        fc->qcol = fts_query_restrict(ctx->arena, fc->q, fts_match_table(fc)->fts->ncols, fc->only_col);
         fc->qcol_src = fc->q;
     }
     return fc->qcol;
@@ -791,7 +794,7 @@ static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out)
         *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
         return true;
     }
-    const FtsTable *f = fc->t->fts;
+    const FtsTable *f = fts_match_table(fc)->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) {
         w[c] = 1.0;
@@ -910,7 +913,7 @@ static void bag_hits(const FqNode *n, bool at, const double *tf, double *freq, i
  * row's token ids (instead of one search per phrase and column); the same
  * frequencies (each instance adds weight 1), the same arithmetic. */
 static double bm25_bag(FtsMatchCache *fc, const ColToks *cols, const FqTerm *const *terms, double *tf) {
-    const FtsTable *f = fc->t->fts;
+    const FtsTable *f = fts_match_table(fc)->fts;
     int np = fc->nphr;
     for (int j = 0; j < np; j++) tf[j] = 0.0;
     for (int c = 0; c < f->ncols; c++) {
@@ -1012,11 +1015,11 @@ static bool bag_counts(const FtsIndex *ix, const FqTerm *const *terms, int np, c
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
                     bool cands_exact, const uint32_t **out, size_t *nout) {
     if (!ensure_query(ctx, fc, q)) return false;
-    const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
+    const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (!ix || !bm25_stats(ctx, fc)) return false;
     resolve_tree(fc->q, ix, ctx->arena);
     pos = fts_index_slots(ix, pos, n, ctx->arena);
-    const FtsTable *f = fc->t->fts;
+    const FtsTable *f = fts_match_table(fc)->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
     size_t kk = k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */

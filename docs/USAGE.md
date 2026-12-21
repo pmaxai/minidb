@@ -769,17 +769,18 @@ free pages) and returns the row `ok`, or one row per problem.
 Opening a file reads two pages, whatever its size. Of a table with more
 than 4096 rows a statement reads only what it needs, if that can be told
 by rowid (`INTEGER PRIMARY KEY`) terms, an index, a vector index, a `LIMIT`
-in rowid or index order, or a join by one of these from few rows: the
+in rowid or index order, a `MATCH`, or a join by one of these from few rows: the
 first query of a new process on a table of 1,000,000 rows (1.4 GB) takes
 about 5 ms for a range of ids, an indexed lookup or an `INSERT`, `UPDATE`
-or `DELETE` of single rows, and 0.4 s for an aggregate over all rows.
+or `DELETE` of single rows, and 0.4 s for an aggregate over all rows; a
+keyword search with `ORDER BY rank LIMIT 10` in 200,000 documents 5–10 ms.
 When a session keeps asking, the table is read into memory, which makes
 the following statements faster.
 
-Column and vector indexes of such tables are stored in the file after they
-were made (when no statement has come for 0.1 s, or at the end of the run),
-and again when an eighth of the rows has changed; keyword indexes are made
-in memory on the first `MATCH`.
+Column, vector and keyword indexes of such tables are stored in the file
+after they were made (when no statement has come for 1 s, or at the end of
+the run), and again when an eighth of the rows has changed. A keyword index
+takes about half as much room there as the rows.
 
 What the program keeps in memory (rows, indexes, copies of columns and
 vectors) is limited by `MINIDB_MEMORY` (megabytes; default half of the

@@ -46,7 +46,7 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
     if (!db->pager || db->hub || db->in_txn) return NULL;
     const char *name = target_table(st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->fts || t->view_sql || t->last_rowid == INT64_MAX ||
+    if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
         t->refs != 1 || table_changed(t) || !cold_charge(t, 0)) {
         return NULL;
     }

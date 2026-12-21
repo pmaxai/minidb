@@ -5,11 +5,12 @@
 #include <string.h>
 
 #include "fts.h"
+#include "fts_cold.h"
 #include "methods.h"
 
 int64_t fts_index_tokens(const FtsIndex *ix) { return ix->ntok; }
 
-static bool enabled(void) {
+bool fts_index_on(void) {
     static _Thread_local int on = -1;
     if (on < 0) on = strcmp(default_method("text_index"), "scan") != 0;
     return on;
@@ -22,7 +23,7 @@ bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint3
     *pos = no_rows;
     *tf = no_tf;
     *n = 0;
-    if (ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !fts_pairs_on()) return false;
+    if (ix->cold || ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !fts_pairs_on()) return false;
     if (a == FQ_ID_NONE || b == FQ_ID_NONE || !ix->pcap) return true; /* (a word no row holds) */
     uint64_t key = ((uint64_t)a << 32 | b) + 1;
     for (size_t i = fts_pair_slot(ix, key); ix->pkey[i]; i = (i + 1) & (ix->pcap - 1)) {
@@ -44,7 +45,7 @@ static uint32_t plain_id(const FtsIndex *ix, const FqTerm *t) {
 }
 
 FtsIndex *fts_index_get(const Table *t, Arena *a) {
-    if (!t->fts || !enabled()) return NULL;
+    if (!t->fts || !fts_index_on()) return NULL;
     CacheSet *cs = cache_use(t);
     if (!cs) return NULL;
     cache_build_lock(cs);
@@ -63,12 +64,14 @@ long fts_index_row_of(const FtsIndex *ix, const Value *vals) {
 }
 
 void fts_index_prefetch(const FtsIndex *ix, size_t r, bool ids) {
+    if (ix->cold) return;
     const size_t *k = ix->cs.items + r * ((size_t)ix->ncols + 1);
     if (ids) __builtin_prefetch(ix->ids.items + *k);
     else __builtin_prefetch(k);
 }
 
 const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n) {
+    if (ix->cold) return fts_cold_row_col(ix, r, c, n);
     size_t k = r * ((size_t)ix->ncols + 1) + (size_t)c;
     *n = ix->cs.items[k + 1] - ix->cs.items[k];
     return ix->ids.items + ix->cs.items[k];
@@ -87,18 +90,23 @@ bool fts_index_has_tf(const FtsIndex *ix) { return !ix->tf_full; }
 size_t fts_index_nterms(const FtsIndex *ix) { return ix->byid.len; }
 
 size_t fts_index_row_len(const FtsIndex *ix, size_t r) {
+    if (ix->cold) return fts_cold_row_len(ix, r);
     const size_t *cs = ix->cs.items + r * ((size_t)ix->ncols + 1);
     return cs[ix->ncols] - cs[0];
 }
 
-size_t fts_index_nslots(const FtsIndex *ix) { return ix->slots.n; }
-bool fts_index_live(const FtsIndex *ix, size_t r) { return ix->slots.row[r] != NULL; }
+size_t fts_index_nslots(const FtsIndex *ix) { return ix->cold ? fts_cold_nslots(ix) : ix->slots.n; }
+bool fts_index_live(const FtsIndex *ix, size_t r) { return ix->cold ? fts_cold_live(ix, r) : ix->slots.row[r] != NULL; }
+int64_t fts_index_nrows(const FtsIndex *ix) { return ix->cold ? fts_cold_nrows(ix) : (int64_t)ix->slots.live; }
+bool fts_index_is_cold(const FtsIndex *ix) { return ix->cold != NULL; }
 
 const uint32_t *fts_index_slots(const FtsIndex *ix, const uint32_t *pos, size_t n, Arena *a) {
-    return slots_of_positions(&ix->slots, pos, n, a);
+    return ix->cold ? pos : slots_of_positions(&ix->slots, pos, n, a);
 }
 
-void fts_index_positions(const FtsIndex *ix, uint32_t *slots, size_t n) { slots_to_positions(&ix->slots, slots, n); }
+void fts_index_positions(const FtsIndex *ix, uint32_t *slots, size_t n) {
+    if (!ix->cold) slots_to_positions(&ix->slots, slots, n);
+}
 
 static int cmp_post(const void *x, const void *y) {
     const Posting *a = *(Posting *const *)x, *b = *(Posting *const *)y;
@@ -148,6 +156,7 @@ void fts_index_resolve(const FtsIndex *cix, FqTerm *t, Arena *a) {
         t->id = FQ_ID_ANY;
         return;
     }
+    if (ix->cold) fts_cold_need(ix, t->text, t->len, t->prefix);
     if (!t->prefix) {
         void *v;
         t->id = hm_get(&ix->terms, t->text, t->len, &v) ? ((Posting *)v)->id : FQ_ID_NONE;
@@ -230,6 +239,7 @@ bool fts_cands_exact(const FqNode *q) {
 
 /* Rows containing the term (for a prefix: any term starting with it). */
 static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
+    if (ix->cold && t->len) fts_cold_need(ix, t->text, t->len, t->prefix);
     if (!t->prefix) {
         void *v;
         if (!hm_get(&ix->terms, t->text, t->len, &v)) return none();
@@ -241,9 +251,10 @@ static FtsCand term_rows(FtsIndex *ix, const FqTerm *t, Arena *a) {
     if (hi - lo <= 1) return hi > lo ? (FtsCand){ix->sorted[lo]->pos, ix->sorted[lo]->n, false} : none();
     size_t w = hi - lo, total = 0;
     for (size_t i = lo; i < hi; i++) total += ix->sorted[i]->n;
-    if (total * 64 >= ix->slots.n) {
+    const size_t nslots = fts_index_nslots(ix);
+    if (total * 64 >= nslots) {
         /* many rows: a bitmap of the table's rows, read back in order */
-        size_t nw = (ix->slots.n + 63) / 64, k = 0;
+        size_t nw = (nslots + 63) / 64, k = 0;
         uint64_t *bm = arena_alloc(a, sizeof *bm * (nw + 1));
         for (size_t i = lo; i < hi; i++) {
             const Posting *p = ix->sorted[i];
@@ -275,7 +286,7 @@ FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
     /* the scan's narrowing and bm25's phrase count ask for the same rows */
     if (ph->cix == ix && ph->cserial == ix->serial) return (FtsCand){ph->cpos, ph->cn, ph->call};
     FtsCand r = {NULL, 0, true};
-    bool plain = ph->nterms >= 2 && !ix->tf_full && fts_pairs_on();
+    bool plain = ph->nterms >= 2 && !ix->cold && !ix->tf_full && fts_pairs_on();
     for (int j = 0; j < ph->nterms && plain; j++) plain = !ph->terms[j].prefix;
     if (plain) {
         /* rows where each word stands right before the next: a superset

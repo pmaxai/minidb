@@ -25,6 +25,7 @@ for b in fast check; do
     python3 tools/probe_server.py --bin "$tmp/$b" --clients 8 --seconds "$secs" | tail -n 3
     python3 tools/probe_vec_cold.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3
     python3 tools/probe_cold_write.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3
+    python3 tools/probe_fts_change.py --file --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
 done
 echo "== threads"
 python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$secs" --seed 5 | tail -n 40

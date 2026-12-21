@@ -7,6 +7,7 @@
 #include "codec.h"
 #include "colidx_file.h"
 #include "colindex.h"
+#include "fts_cold.h"
 #include "rowmem.h"
 #include "rows.h"
 #include "store.h"
@@ -37,7 +38,7 @@ uint64_t cold_descent(Db *db, const Table *t) {
 }
 
 Table *cold_source(Db *db, Table *t) {
-    if (!db->pager || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->root_rows < COLD_MIN || t->fts || t->view_sql) {
+    if (!db->pager || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->root_rows < COLD_MIN || t->view_sql) {
         return NULL;
     }
     struct ColdTable *c = NULL;
@@ -64,17 +65,23 @@ Table *cold_source(Db *db, Table *t) {
     }
     c->busy = true;
     c->t->origin = t;
+    c->t->matched = c->t->replaced = false;
     return c->t;
 }
 
-typedef struct Fill {
-    Table *to;
-    Arena a;
-    Value *vals;
-    RowBulk bulk;
-} Fill;
+void cold_fill_begin(Fill *f, Table *to) {
+    *f = (Fill){.to = to};
+    arena_init(&f->a, 16 * 1024);
+    f->vals = xcalloc((size_t)to->ncols + 1, sizeof(Value));
+}
 
-static bool fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+void cold_fill_end(Fill *f) {
+    row_bulk_end(&f->bulk);
+    free(f->vals);
+    arena_free(&f->a);
+}
+
+bool cold_fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Fill *f = ud;
     Dec d = {data, data + len, true};
     for (int c = 0; c < f->to->ncols; c++) {
@@ -87,24 +94,21 @@ static bool fill_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len)
 }
 
 bool cold_read(Db *db, const Table *t, Table *to, const Need *need) {
-    Fill f = {.to = to};
-    arena_init(&f.a, 16 * 1024);
-    f.vals = xcalloc((size_t)to->ncols + 1, sizeof(Value));
+    Fill f;
+    cold_fill_begin(&f, to);
     bool ok = true;
     if (need->ids) {
-        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], fill_row, &f);
+        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], cold_fill_row, &f);
     } else if (need->ends) {
-        ok = bt_slice(db->pager, t->root, 0, 1, fill_row, &f) &&
-             bt_slice(db->pager, t->root, t->root_rows - 1, 1, fill_row, &f);
+        ok = bt_slice(db->pager, t->root, 0, 1, cold_fill_row, &f) &&
+             bt_slice(db->pager, t->root, t->root_rows - 1, 1, cold_fill_row, &f);
     } else {
-        ok = bt_slice(db->pager, t->root, need->from, need->n, fill_row, &f);
+        ok = bt_slice(db->pager, t->root, need->from, need->n, cold_fill_row, &f);
     }
-    row_bulk_end(&f.bulk);
+    cold_fill_end(&f);
     to->cold_work = 1; /* filled */
     table_touch(to);
     to->last_rowid = t->last_rowid;
-    free(f.vals);
-    arena_free(&f.a);
     return ok;
 }
 
@@ -330,6 +334,14 @@ static bool index_missing(Scan *sc, const Table *t) { /* a vector index */
     return vindex_for_topk(sc, t, &col, &l2, &q, &seq, &e, &name, &method) && !e && make_index(db, t);
 }
 
+bool cold_give_way(Scan *sc, int k) {
+    Table *to = sc->sl->src[k].t, *t = to->origin;
+    if (!store_ready(sc->ctx->db, t)) return cold_unreadable(sc);
+    to->replaced = true;
+    sc->sl->src[k].t = t;
+    return true;
+}
+
 bool cold_fill(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) return cold_fill_join(sc, where);
     Table *to = sc->sl->n ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
@@ -337,6 +349,10 @@ bool cold_fill(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
     Need need;
     bool ok = true;
+    if (to->matched) { /* (bm25 needs the whole table's statistics) */
+        if (fts_cold_fill(sc, 0, t, to, where, &ok)) return true;
+        return ok ? cold_give_way(sc, 0) : cold_unreadable(sc);
+    }
     bool known = cold_find_need(sc, t, where, &need, &ok);
     if (known && ok && need.n <= t->root_rows / 4 &&
         cold_charge(t, need.ids ? (uint64_t)need.nids * cold_descent(db, t) : need.n + 2 * cold_descent(db, t))) {
@@ -344,16 +360,14 @@ bool cold_fill(Scan *sc, const Expr *where) {
     } else if (ok && vector_search(sc, t, to, where)) {
         to->cold_work = 1;
     } else if (ok && need.col >= 0 && make_index(db, t)) {
-        ok = store_ready(db, t);
-        if (ok) colidx_build_now(t, need.col); /* (stored after the statement) */
-        sc->sl->src[0].t = t;
+        if (!cold_give_way(sc, 0)) return false;
+        colidx_build_now(t, need.col); /* (stored after the statement) */
     } else if (ok && sc->can_stream && !(known && need.ids) && cold_stream_pays(db, t) && !index_missing(sc, t)) {
         to->cold_work = 1;
         to->last_rowid = t->last_rowid;
         ok = cold_stream_start(sc, t, to, known ? need.from : 0, known ? need.n : t->root_rows);
     } else if (ok) {
-        ok = store_ready(db, t);
-        sc->sl->src[0].t = t;
+        return cold_give_way(sc, 0);
     }
     return ok || cold_unreadable(sc);
 }
@@ -365,6 +379,7 @@ void cold_end(Db *db) {
         c->busy = false;
         c->t->origin = NULL;
         c->t->cold_work = 0;
+        fts_cold_end(c->t);
         cold_stream_end(c->t);
         rows_free(c->t);
         table_touch(c->t);

@@ -8,8 +8,20 @@
 #include <string.h>
 
 #include "fts.h"
+#include "fts_cold.h"
 
-static uint64_t next_serial;
+uint64_t fts_new_serial(void) {
+    static uint64_t last;
+    return __atomic_add_fetch(&last, 1, __ATOMIC_RELAXED);
+}
+
+static _Thread_local bool made; /* fts_index_made */
+
+bool fts_index_made(void) {
+    const bool m = made;
+    made = false;
+    return m;
+}
 
 /* ---- lists of slots with counts ---- */
 
@@ -173,7 +185,7 @@ static void pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s) {
 
 /* ---- rows ---- */
 
-static void map_put(FtsIndex *ix, uintptr_t key, uint32_t val) {
+void fts_map_put(FtsIndex *ix, uintptr_t key, uint32_t val) {
     size_t i = fts_map_slot(ix, key);
     while (ix->mkey[i]) i = (i + 1) & (ix->mcap - 1);
     ix->mkey[i] = key;
@@ -202,7 +214,7 @@ static void map_drop(FtsIndex *ix, uintptr_t key) {
 }
 
 /* Room for n rows in the pointer map (load at most 1/2). */
-static void map_reserve(FtsIndex *ix, size_t n) {
+void fts_map_reserve(FtsIndex *ix, size_t n) {
     if (n * 2 <= ix->mcap) return;
     size_t cap = ix->mcap ? ix->mcap : 64;
     while (n * 2 > cap) cap *= 2;
@@ -213,7 +225,7 @@ static void map_reserve(FtsIndex *ix, size_t n) {
     ix->mval = xcalloc(cap, sizeof *ix->mval);
     ix->mcap = cap;
     for (size_t i = 0; i < ocap; i++) {
-        if (ok[i]) map_put(ix, ok[i], ov[i]);
+        if (ok[i]) fts_map_put(ix, ok[i], ov[i]);
     }
     free(ok);
     free(ov);
@@ -254,6 +266,7 @@ static void clear(FtsIndex *ix) {
 
 void fts_index_free(FtsIndex *ix) {
     if (!ix) return;
+    fts_cold_free(ix);
     clear(ix);
     free(ix);
 }
@@ -276,7 +289,7 @@ static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a)
     }
     cs[f->ncols] = ix->ids.len;
     slots_put(&ix->slots, s, row);
-    map_put(ix, (uintptr_t)row->vals, s);
+    fts_map_put(ix, (uintptr_t)row->vals, s);
 }
 
 /* The row of slot s goes; lists: out of the lists of its terms, too (else
@@ -303,7 +316,7 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
 static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a) {
     const size_t n = t->rows.len - from, w = (size_t)ix->ncols + 1, end = ix->slots.n + n;
     slots_reserve(&ix->slots, end);
-    map_reserve(ix, end);
+    fts_map_reserve(ix, end);
     ix->cs.len = ix->slots.n * w;
     vec_reserve(&ix->cs, end * w);
     for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->slots.n + i), t->rows.items[from + i], a);
@@ -329,7 +342,7 @@ static void pack(FtsIndex *ix) {
         if (len) memcpy(ids.items + ids.len, ix->ids.items + start, sizeof *ids.items * len);
         for (size_t c = 0; c < w; c++) to[c] = ids.len + (from[c] - start);
         ids.len += len;
-        map_put(ix, (uintptr_t)ix->slots.row[n]->vals, n);
+        fts_map_put(ix, (uintptr_t)ix->slots.row[n]->vals, n);
     }
     for (size_t i = 0; gaps && i < ix->byid.len; i++) {
         Posting *p = ix->byid.items[i];
@@ -368,8 +381,13 @@ static bool update(FtsIndex *ix, const Table *t, Arena *a) {
     return ok;
 }
 
+bool fts_index_is(const FtsIndex *ix, const Table *t) {
+    return !ix->cold && ix->ver == t->version && ix->slots.live == t->rows.len;
+}
+
 FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a) {
     FtsIndex *ix = cs->fts;
+    if (ix && ix->cold) return ix;
     if (ix && ix->ver == t->version && ix->slots.live == t->rows.len) return ix;
     if (!ix) {
         ix = cs->fts = xcalloc(1, sizeof *ix);
@@ -381,8 +399,9 @@ FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a) {
         clear(ix);
         hm_init(&ix->terms, false);
         add_rows(ix, t, 0, a);
+        if (t->uid && t->rows.len >= STORED_INDEX_ROWS) made = true;
     }
     ix->ver = t->version;
-    ix->serial = __atomic_add_fetch(&next_serial, 1, __ATOMIC_RELAXED);
+    ix->serial = fts_new_serial();
     return ix;
 }

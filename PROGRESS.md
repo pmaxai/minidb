@@ -17,6 +17,9 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 (ivf.c nearest_amx) to make loading cheaper.
 
 ## Done (latest 10, newest first)
+- 2026-12-21 20:55 UTC: keyword index in the file (fts_file.c, fts_cold.c):
+  one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
+  process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
 - 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
   thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
   tools/probe_server_full.py (disk full under a server).
@@ -65,8 +68,8 @@ Speed steps after vector_scan clusters: two-level assignment on AMX tiles
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
-1. Keyword index stored in the file (a first MATCH in 200,000 documents
-   takes 0.55 s in every process).
+1. A table read into memory makes its keyword index by tokenizing (0.45 s for
+   200,000 documents): make it from the stored one.
 2. ivf_file_load: take codes and statistics from the file, too; NEON for
    ivf_bits.c and ivf_bytes.c; column indexes kept up to date row by row
    (colindex.c: a lookup after a write scans).

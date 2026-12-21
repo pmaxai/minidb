@@ -31,7 +31,14 @@ typedef struct PairPost {
     uint16_t *tf;
 } PairPost;
 
+/* An index whose words are read from the file as they are asked for
+ * (fts_cold.h). */
+typedef struct FtsCold FtsCold;
+/* The id of words nobody asked for in its rows (no term's). */
+#define FTS_OTHER (UINT32_MAX - 2)
+
 struct FtsIndex {
+    FtsCold *cold;     /* not NULL: such a one (terms, byid, sorted, ntok, the pointer map; the rest is empty) */
     uint64_t ver;
     RowSlots slots;    /* the indexed rows */
     uint64_t serial;   /* changes whenever terms or rows change */
@@ -68,6 +75,11 @@ static inline size_t fts_pair_slot(const FtsIndex *ix, uint64_t key) {
 }
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 bool fts_pairs_on(void);
+/* The pointer map: room for n rows, one more. */
+void fts_map_reserve(FtsIndex *ix, size_t n);
+void fts_map_put(FtsIndex *ix, uintptr_t key, uint32_t val);
+/* A number for FtsIndex.serial that no index had yet. */
+uint64_t fts_new_serial(void);
 /* The set's index, brought up to date with t. */
 FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a);
 

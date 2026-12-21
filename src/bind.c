@@ -292,6 +292,7 @@ static bool bind_match(Expr *e, const BindScope *sc, DbError *err) {
     e->a->depth = 0;
     e->fts = &e->fts_store;
     e->fts->t = s->t;
+    if (s->t->origin) s->t->matched = true;
     e->fts->off = e->b->off;
     e->fts->only_col = col;
     e->konst = false;

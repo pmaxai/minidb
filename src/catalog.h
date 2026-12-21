@@ -143,7 +143,9 @@ typedef struct Table {
     bool partial;       /* … for a write (cold_write.h): rows are missing, the others matter */
     bool last_unsure;   /* … and last_rowid is to be found again */
     struct Table *origin; /* this is a stand-in for a cold table, with only the rows a statement
-                           needs (cold.h) */
+                           needs (cold.h); */
+    bool matched;       /* … with a MATCH on it, */
+    bool replaced;      /* … that uses origin itself after all */
     uint64_t cold_work; /* rows read from the tree for single statements since (cold_charge) */
     uint64_t def_hash;  /* of its definition's bytes in the catalog record */
     /* The changes since the file's tree: rowids inserted, replaced or

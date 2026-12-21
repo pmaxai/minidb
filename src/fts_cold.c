@@ -1,0 +1,459 @@
+/* Keyword search in tables that were not read: see fts_cold.h. */
+#include "fts_cold.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "btree.h"
+#include "catrec.h"
+#include "cold_int.h"
+#include "fts.h"
+#include "fts_file.h"
+#include "fts_index_int.h"
+#include "fts_match.h"
+#include "rows.h"
+#include "store.h"
+
+/* Queries that need the words' places build each candidate row from all
+ * loaded words. */
+enum { WORDS_FOR_PLACES = 64 };
+
+/* A loaded word's places in the row of each of its entries: start (of
+ * p->n + 1); entries of changed rows have none (their words are in over). */
+typedef struct WordPlaces {
+    FtsWord w; /* (key: NULL) */
+    uint32_t *start, *place;
+} WordPlaces;
+
+struct FtsCold {
+    const FtsFile *f;
+    int64_t nrow;       /* rows of the table */
+    uint64_t *dead;     /* a bit per row of the file: deleted or changed since */
+    size_t ndead;
+    Table *over_t;      /* the rows changed since, */
+    const FtsIndex *over; /* and their index; NULL: none */
+    VEC(WordPlaces) words; /* by term id */
+    VEC(char *) prefixes;  /* loaded ones */
+    /* the row whose words were asked for last */
+    size_t row, row_words;
+    uint32_t *ids, *start;
+    size_t cap;
+    bool failed;        /* the file's bytes made no sense */
+};
+
+static bool is_dead(const FtsCold *c, size_t r) { return c->dead && (c->dead[r >> 6] >> (r & 63)) & 1; }
+
+size_t fts_cold_nslots(const FtsIndex *ix) {
+    return ix->cold->f->nrows + (ix->cold->over ? fts_index_nslots(ix->cold->over) : 0);
+}
+
+bool fts_cold_live(const FtsIndex *ix, size_t r) { return r >= ix->cold->f->nrows || !is_dead(ix->cold, r); }
+
+int64_t fts_cold_nrows(const FtsIndex *ix) { return ix->cold->nrow; }
+
+size_t fts_cold_row_len(const FtsIndex *ix, size_t r) {
+    const FtsCold *c = ix->cold;
+    return r < c->f->nrows ? c->f->len[r] : fts_index_row_len(c->over, r - c->f->nrows);
+}
+
+void fts_cold_free(FtsIndex *ix) {
+    FtsCold *c = ix->cold;
+    if (!c) return;
+    for (size_t i = 0; i < c->words.len; i++) {
+        free(c->words.items[i].start);
+        free(c->words.items[i].place);
+    }
+    vec_free(&c->words);
+    for (size_t i = 0; i < c->prefixes.len; i++) free(c->prefixes.items[i]);
+    vec_free(&c->prefixes);
+    if (c->over_t) table_free(c->over_t);
+    free(c->dead);
+    free(c->ids);
+    free(c->start);
+    free(c);
+    ix->cold = NULL;
+}
+
+/* ---- words ---- */
+
+/* The word key as a term of ix: its rows in the file (word no) without the
+ * dead ones, then those among the changed rows. */
+static void add_word(FtsIndex *ix, const char *key, size_t len, FtsWord *w) {
+    FtsCold *c = ix->cold;
+    void *v;
+    const Posting *o = c->over && hm_get(&c->over->terms, key, len, &v) ? v : NULL;
+    const uint32_t most = (w ? w->rows : 0) + (o ? o->n : 0);
+    Posting *p = xcalloc(1, sizeof *p + len + 1);
+    memcpy(p->key, key, len);
+    p->len = (uint32_t)len;
+    p->cap = most + 1;
+    p->pos = xmalloc(sizeof *p->pos * p->cap);
+    p->tf = xmalloc(sizeof *p->tf * p->cap);
+    if (w && !fts_file_rows(c->f, w, p->pos, p->tf)) c->failed = true;
+    else if (w) p->n = w->rows;
+    if (c->dead) {
+        uint32_t n = 0;
+        for (uint32_t i = 0; i < p->n; i++) {
+            p->pos[n] = p->pos[i], p->tf[n] = p->tf[i];
+            n += !is_dead(c, p->pos[i]);
+        }
+        p->n = n;
+    }
+    for (uint32_t i = 0; o && i < o->n; i++) {
+        p->pos[p->n] = c->f->nrows + o->pos[i];
+        p->tf[p->n++] = o->tf[i];
+    }
+    p->id = (uint32_t)ix->byid.len;
+    hm_put(&ix->terms, key, len, p);
+    vec_push(&ix->byid, p);
+    vec_push(&c->words, ((WordPlaces){.w = w ? *w : (FtsWord){0}}));
+    c->words.items[p->id].w.key = NULL;
+    free(ix->sorted); /* (made again when a prefix is asked for) */
+    ix->sorted = NULL;
+    ix->nsorted = 0;
+}
+
+static bool begins(const char *word, size_t n, const char *with, size_t len) { return n >= len && memcmp(word, with, len) == 0; }
+
+/* All words beginning with word[0 … len). */
+static void need_prefix(FtsIndex *ix, const char *word, size_t len) {
+    FtsCold *c = ix->cold;
+    for (size_t i = 0; i < c->prefixes.len; i++) {
+        if (begins(word, len, c->prefixes.items[i], strlen(c->prefixes.items[i]))) return;
+    }
+    if (!memchr(word, 0, len)) vec_push(&c->prefixes, xstrndup(word, len));
+    uint32_t no;
+    void *v;
+    if (!fts_file_find(c->f, word, len, &no)) c->failed = true;
+    for (; !c->failed && no < c->f->nterms; no++) {
+        FtsWord w;
+        if (!fts_file_word(c->f, no, &w)) {
+            c->failed = true;
+            break;
+        }
+        const bool more = begins(w.key, w.len, word, len);
+        if (more && !hm_get(&ix->terms, w.key, w.len, &v)) add_word(ix, w.key, w.len, &w);
+        free(w.key);
+        if (!more) break;
+    }
+    for (size_t i = 0; c->over && i < c->over->byid.len; i++) {
+        const Posting *p = c->over->byid.items[i];
+        if (p->n && begins(p->key, p->len, word, len) && !hm_get(&ix->terms, p->key, p->len, &v)) add_word(ix, p->key, p->len, NULL);
+    }
+}
+
+void fts_cold_need(FtsIndex *ix, const char *word, size_t len, bool prefix) {
+    FtsCold *c = ix->cold;
+    void *v;
+    if (c->failed) return;
+    if (prefix) {
+        need_prefix(ix, word, len);
+        return;
+    }
+    if (hm_get(&ix->terms, word, len, &v)) return;
+    uint32_t no;
+    FtsWord w;
+    bool there = false;
+    if (!fts_file_find(c->f, word, len, &no) || (no < c->f->nterms && !fts_file_word(c->f, no, &w))) {
+        c->failed = true;
+        return;
+    }
+    if (no < c->f->nterms) {
+        there = w.len == len && memcmp(w.key, word, len) == 0;
+        free(w.key);
+    }
+    if (there || (c->over && hm_get(&c->over->terms, word, len, &v))) add_word(ix, word, len, there ? &w : NULL);
+}
+
+/* ---- a row's words ---- */
+
+/* The places of word id in the rows of its entries. */
+static bool places(const FtsIndex *ix, uint32_t id) {
+    FtsCold *c = ix->cold;
+    WordPlaces *x = &c->words.items[id];
+    const Posting *p = ix->byid.items[id];
+    if (x->start) return true;
+    const FtsWord *w = &x->w;
+    uint32_t *rows = xmalloc(sizeof *rows * ((size_t)w->rows + 1)), *first = xmalloc(sizeof *first * ((size_t)w->rows + 2));
+    uint16_t *often = xmalloc(sizeof *often * ((size_t)w->rows + 1));
+    x->start = xcalloc((size_t)p->n + 1, sizeof *x->start);
+    bool ok = !w->rows || (fts_file_rows(c->f, w, rows, often) && fts_file_places(c->f, w, often, first, &x->place));
+    for (uint32_t i = 0, k = 0; i < w->rows && ok; i++) {
+        if (!is_dead(c, rows[i])) x->start[k++] = first[i];
+    }
+    free(rows);
+    free(first);
+    free(often);
+    if (!ok) c->failed = true;
+    return ok;
+}
+
+/* The entry of slot r in p, p->n if there is none. */
+static uint32_t entry_of(const Posting *p, uint32_t r) {
+    uint32_t lo = 0, hi = p->n;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (p->pos[mid] < r) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < p->n && p->pos[lo] == r ? lo : p->n;
+}
+
+static void make_row(const FtsIndex *ix, size_t r) {
+    FtsCold *c = ix->cold;
+    const uint32_t base = c->f->nrows;
+    const size_t n = fts_cold_row_len(ix, r);
+    if (n > c->cap || !c->ids) {
+        c->cap = 2 * n + 64;
+        c->ids = xrealloc(c->ids, sizeof *c->ids * c->cap);
+    }
+    if (!c->start) c->start = xmalloc(sizeof *c->start * ((size_t)ix->ncols + 1));
+    c->row = r;
+    c->row_words = ix->byid.len;
+    c->start[0] = 0;
+    if (r >= base) {
+        size_t o = 0;
+        for (int k = 0; k < ix->ncols; k++) {
+            size_t m;
+            const uint32_t *id = fts_index_row_col(c->over, r - base, k, &m);
+            for (size_t i = 0; i < m; i++) {
+                const Posting *p = c->over->byid.items[id[i]];
+                void *v;
+                c->ids[o++] = hm_get(&ix->terms, p->key, p->len, &v) ? ((const Posting *)v)->id : FTS_OTHER;
+            }
+            c->start[k + 1] = (uint32_t)o;
+        }
+        return;
+    }
+    for (int k = 0; k < ix->ncols; k++) c->start[k + 1] = c->start[k] + fts_file_len(c->f, (uint32_t)r, (uint32_t)k);
+    for (size_t i = 0; i < n; i++) c->ids[i] = FTS_OTHER;
+    for (uint32_t id = 0; id < ix->byid.len; id++) {
+        const Posting *p = ix->byid.items[id];
+        const uint32_t e = entry_of(p, (uint32_t)r);
+        if (e == p->n || !places(ix, id)) continue;
+        const uint32_t *at = c->words.items[id].place + c->words.items[id].start[e];
+        for (uint32_t i = 0; i < p->tf[e]; i++) {
+            if (at[i] < n) c->ids[at[i]] = id;
+            else c->failed = true;
+        }
+    }
+}
+
+const uint32_t *fts_cold_row_col(const FtsIndex *ix, size_t r, int col, size_t *n) {
+    const FtsCold *c = ix->cold;
+    if (!c->start || c->row != r || c->row_words != ix->byid.len) make_row(ix, r);
+    *n = c->start[col + 1] - c->start[col];
+    return c->ids + c->start[col];
+}
+
+/* ---- opening: what changed since the index was stored ---- */
+
+typedef struct Since {
+    FtsIndex *ix;
+    Fill *fill;
+    uint32_t next; /* the file's rows before it are looked at */
+    int64_t lost;  /* words in dead rows */
+} Since;
+
+static void bury(Since *s, uint32_t to) {
+    FtsCold *c = s->ix->cold;
+    if (s->next < to && !c->dead) c->dead = xcalloc((size_t)c->f->nrows / 64 + 1, sizeof *c->dead);
+    for (; s->next < to; s->next++) {
+        c->dead[s->next >> 6] |= 1ull << (s->next & 63);
+        c->ndead++;
+        s->lost += c->f->len[s->next];
+    }
+}
+
+/* A run of n rows that are as they were, the last one's rowid max. */
+static bool kept(void *ud, uint64_t n, int64_t max) {
+    Since *s = ud;
+    const FtsFile *f = s->ix->cold->f;
+    uint32_t end = f->nrows;
+    int64_t last;
+    if (!n) return true;
+    if (n < f->nrows && !fts_file_rank(f, max, &end)) return false;
+    if (n < f->nrows) end++;
+    if (end > f->nrows || end < n || end - n < s->next || !fts_file_rowid(f, end - 1, &last) || last != max) return false;
+    bury(s, end - (uint32_t)n);
+    s->next = end;
+    return true;
+}
+
+static bool new_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    return cold_fill_row(((Since *)ud)->fill, rowid, data, len);
+}
+
+/* The index of the stand-in; NULL if the file has none that is of use. */
+static FtsIndex *open_index(Db *db, Arena *a, Table *t, Table *to, CacheSet *cs) {
+    const DirEntry *e = store_index(db, t, FTS_FILE_SEQ);
+    if (!e || !fts_index_on()) return NULL;
+    if (!db->fts_file || db->fts_file_uid != e->uid) { /* (the data of a uid never changes) */
+        fts_file_free(db->fts_file);
+        db->fts_file = fts_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
+        db->fts_file_uid = e->uid;
+    }
+    const FtsFile *f = db->fts_file;
+    if (!f || f->ncols != (uint32_t)t->ncols) return NULL;
+    FtsIndex *ix = xcalloc(1, sizeof *ix);
+    ix->cset = cs;
+    ix->ncols = t->ncols;
+    hm_init(&ix->terms, false);
+    FtsCold *c = ix->cold = xcalloc(1, sizeof *c);
+    c->f = f;
+    c->nrow = (int64_t)t->root_rows;
+    c->over_t = table_shell(to);
+    Fill fill;
+    cold_fill_begin(&fill, c->over_t);
+    Since s = {ix, &fill, 0, 0};
+    bool ok = store_delta_rows(db, t, e->src_gen, (size_t)(t->root_rows / 16) + 1000, new_row, kept, &s);
+    cold_fill_end(&fill);
+    if (ok) bury(&s, f->nrows);
+    ix->ntok = (int64_t)f->ntok - s.lost;
+    const size_t changed = c->over_t->rows.len;
+    if (ok && changed) {
+        table_touch(c->over_t);
+        c->over = fts_index_get(c->over_t, a);
+        ok = c->over != NULL && fts_index_has_tf(c->over);
+        if (ok) ix->ntok += fts_index_tokens(c->over);
+    }
+    if (ok && f->nrows - c->ndead + changed == t->root_rows) {
+        ix->serial = fts_new_serial();
+        return ix;
+    }
+    fts_index_free(ix);
+    return NULL;
+}
+
+void fts_cold_end(Table *to) {
+    CacheSet *cs = to->fts ? cache_peek(to) : NULL;
+    if (!cs || !cs->fts || !cs->fts->cold) return;
+    fts_index_free(cs->fts);
+    cs->fts = NULL;
+}
+
+/* ---- the rows ---- */
+
+/* The slots of the rows that may match (*exact: they all do), or of those
+ * that can be among the first k by rank; false: not to be found this way. */
+static bool find_slots(Scan *sc, const FtsIndex *ix, const Expr *m, bool rank, const uint32_t **slots, size_t *n, bool *exact) {
+    EvalCtx *ctx = sc->ctx;
+    Value q;
+    FqNode *tree = eval_expr(ctx, m->b, &q) ? fts_match_query(ctx, m->fts, q) : NULL;
+    if (!tree) return false;
+    if (m->fts->only_col >= 0) tree = fts_query_restrict(ctx->arena, tree, ix->ncols, m->fts->only_col);
+    const FtsCand c = fts_index_candidates(ix, tree, ctx->arena);
+    if (c.all || ix->cold->failed || (!fts_cands_exact(tree) && ix->byid.len > WORDS_FOR_PLACES)) return false;
+    *slots = c.pos;
+    *n = c.n;
+    *exact = m->fts->only_col < 0 && fts_cands_exact(tree);
+    return !rank || fts_match_topk(ctx, m->fts, q, c.pos, c.n, (size_t)sc->topk_k, false, true, slots, n);
+}
+
+typedef struct Found {
+    int64_t rowid;
+    uint32_t slot;
+} Found;
+
+static int by_id(const void *a, const void *b) {
+    const int64_t x = ((const Found *)a)->rowid, y = ((const Found *)b)->rowid;
+    return (x > y) - (x < y);
+}
+
+/* Does e read the values of the one source's rows? (Not their rowids, nor
+ * what MATCH and bm25 say about them.) */
+static bool reads_values(const Expr *e, int ncols) {
+    if (!e || e->konst) return false;
+    if (e->kind == EX_COLUMN) return e->depth == 0 && e->col >= 0 && e->col < ncols;
+    if (e->sub || e->win || e->kind == EX_STAR) return true;
+    if (e->kind == EX_MATCH) return reads_values(e->b, ncols);
+    if (e->kind == EX_FTS_AUX && e->fts_fn == FTS_FN_HIGHLIGHT) return true;
+    bool r = reads_values(e->a, ncols) || reads_values(e->b, ncols) || reads_values(e->c, ncols);
+    for (int i = e->kind == EX_FTS_AUX; i < e->nargs; i++) r = r || reads_values(e->args[i], ncols);
+    for (int i = 0; i < e->nagg_order; i++) r = r || reads_values(e->agg_order[i].e, ncols);
+    return r;
+}
+
+static bool select_reads_values(const Select *s, int ncols) {
+    bool r = reads_values(s->where, ncols) || reads_values(s->having, ncols);
+    for (int i = 0; i < s->ncols; i++) r = r || reads_values(s->cols[i].e, ncols);
+    for (int i = 0; i < s->norder; i++) r = r || reads_values(s->order[i].e, ncols);
+    for (int i = 0; i < s->ngroup; i++) r = r || reads_values(s->group[i], ncols);
+    return r;
+}
+
+/* The rows of the slots into the stand-in; values: with their values, else
+ * all NULL. */
+static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uint32_t *slots, size_t n, bool values, Arena *a) {
+    const FtsCold *c = ix->cold;
+    const uint32_t base = c->f->nrows;
+    Found *f = arena_alloc_raw(a, sizeof *f * (n + 1));
+    int64_t *ids = arena_alloc_raw(a, sizeof *ids * (n + 1)), *all = NULL;
+    if (n > base / 64) { /* (each one alone costs as much as 100 in passing) */
+        all = arena_alloc_raw(a, sizeof *all * ((size_t)base + 1));
+        if (!fts_file_rowids(c->f, all)) return false;
+    }
+    bool sorted = true;
+    for (size_t i = 0; i < n; i++) {
+        f[i].slot = slots[i];
+        if (slots[i] >= base) f[i].rowid = c->over_t->rows.items[slots[i] - base]->rowid;
+        else if (all) f[i].rowid = all[slots[i]];
+        else if (!fts_file_rowid(c->f, slots[i], &f[i].rowid)) return false;
+        sorted = sorted && (i == 0 || f[i - 1].rowid < f[i].rowid);
+    }
+    if (!sorted) qsort(f, n, sizeof *f, by_id);
+    for (size_t i = 0; i < n; i++) ids[i] = f[i].rowid;
+    if (values) {
+        const Need need = {.n = n, .ids = ids, .nids = (int)n, .col = -1};
+        if (!cold_read(db, t, to, &need) || to->rows.len != n) return false;
+    } else {
+        Fill fill;
+        cold_fill_begin(&fill, to);
+        rows_reserve(to, n);
+        for (size_t i = 0; i < n; i++) rows_push(to, row_new_bulk(&fill.bulk, to, fill.vals, ids[i]));
+        cold_fill_end(&fill);
+        to->cold_work = 1; /* filled */
+        table_touch(to);
+        to->last_rowid = t->last_rowid;
+    }
+    fts_map_reserve(ix, n);
+    for (size_t i = 0; i < n; i++) fts_map_put(ix, (uintptr_t)to->rows.items[i]->vals, f[i].slot);
+    return true;
+}
+
+bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool *ok) {
+    Db *db = sc->ctx->db;
+    Arena *a = sc->ctx->arena;
+    const Expr *m = fts_match_term(where, to);
+    CacheSet *cs = m && cold_charge(t, 0) ? cache_use(to) : NULL;
+    if (!cs) return false;
+    fts_cold_end(to);
+    FtsIndex *ix = open_index(db, a, t, to, cs);
+    if (!ix) return false;
+    cs->fts = ix;
+    /* `WHERE t MATCH q ORDER BY rank LIMIT k` and nothing else */
+    const Expr *e = sc->topk_e;
+    const bool rank = sc->sl->n == 1 && m == where && e && e->kind == EX_FTS_AUX && e->fts_slot && *e->fts_slot == m->fts &&
+                      !m->fts->and_prev && (e->fts_fn == FTS_FN_RANK || (e->fts_fn == FTS_FN_BM25 && e->nargs == 1));
+    DbError *saved = sc->ctx->err, scratch = {0};
+    sc->ctx->err = &scratch;
+    const uint32_t *slots;
+    size_t n = 0;
+    bool exact, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
+    sc->ctx->err = saved;
+    const bool values = sc->sl->n > 1 || select_reads_values(sc->ctx->sel, to->ncols);
+    uint64_t work = fts_cold_nslots(ix) / 64;
+    for (size_t i = 0; i < ix->byid.len; i++) work += ix->byid.items[i]->n / 32;
+    found = found && (!values || n <= t->root_rows / 4) && cold_charge(t, work + (values ? n * cold_descent(db, t) : n / 4));
+    if (found && !ix->cold->failed) *ok = read_rows(db, ix, t, to, slots, n, values, a);
+    if (!found || !*ok || ix->cold->failed) {
+        fts_cold_end(to);
+        return false;
+    }
+    if (sc->sl->n == 1 && m == where && exact) sc->exact = true;
+    plan_note(db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[k].name);
+    if (rank) {
+        plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
+    }
+    return true;
+}

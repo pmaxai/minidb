@@ -112,8 +112,8 @@ A table of more than 4096 rows that was not read yet enters FROM as a
 stand-in without rows. When the scan starts, the stand-in gets the rows
 that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
 for a LIMIT in rowid order, by an indexed column (the same terms, or
-`ORDER BY col LIMIT k`) or a vector search through the index stored in the
-file (`colidx_file.c`, `vec_cold.c`), or in a join those the other side's
+`ORDER BY col LIMIT k`), a vector search or a `MATCH` through the index
+stored in the file (`colidx_file.c`, `vec_cold.c`, `fts_cold.c`), or in a join those the other side's
 few rows name. A query that needs all rows once gets them in blocks that
 are not kept, texts read in place in the mapping. When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more
@@ -132,19 +132,28 @@ the new root, still not read. `DELETE` without WHERE needs no rows at all.
 
 ### Indexes in the file
 
-An index on a large table (a vector index `ivf`, or a column index or
-unique key as prefixes of its first column with rowids) is stored once its
+An index on a large table (a vector index `ivf`, a column index or
+unique key as prefixes of its first column with rowids, the keyword index
+of an fts5 table: `ivf_file.h`, `colidx_file.h`, `fts_file.h`) is stored once its
 data is in memory and up to date, and again when more than an eighth of the
 rows changed. That can take a while, so the statement or commit that made
 it only notes that it is to be done (`Db.index_built`); it happens when no
-input comes for 0.1 s, or at the end of the run (`db_idle`, `db_done`), if
+input comes for 1 s, or at the end of the run (`db_idle`, `db_done`), if
 nobody else writes. In the server the commit does it. The stored data is
 never changed. What changed in the table since then is not recorded
 anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed
 into the lists anew when the index is taken into memory. A writer that
-does not have the index in memory thus need not know about it. Keyword
-indexes and int8 copies are still made in memory.
+does not have the index in memory thus need not know about it.
+
+A keyword search needs more than the rows it finds: bm25 counts rows and
+words of the whole table. So the stand-in gets a posting index of its own
+(`FtsIndex.cold`), which has the words of the query with their rows and
+places from the file, without the rows that are gone since and with those
+that came (tokenized), and the numbers of the whole table. Everything else
+works on it as on an index in memory; only the rows of the answer are
+read. The first `MATCH` of a process that reads the table after all, and
+int8 copies, are still made in memory.
 
 ## The server (stage 16, `hub.c`, `hub_commit.c`)
 
@@ -178,8 +187,8 @@ sweep is needed.
 
 ## Not done yet
 
-- Keyword indexes and the copies of columns are built in memory after
-  opening, not stored; a keyword search reads the table.
+- The copies of columns are built in memory after opening, not stored, and
+  a table read into memory gets its keyword index by tokenizing it.
 - Changing rows reads the table first inside a transaction, in the server,
   with ON CONFLICT or subqueries in the statement, and if the rows cannot be
   found by rowid or a stored index.

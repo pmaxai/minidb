@@ -518,6 +518,7 @@ bool store_pin_view(Db *db) {
 
 typedef struct Changed {
     bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len);
+    bool (*keep)(void *ud, uint64_t rows, int64_t max); /* NULL: not asked for */
     void *ud;
     size_t left;
 } Changed;
@@ -527,17 +528,23 @@ static bool changed_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t l
     return c->left && c->left-- && c->row(c->ud, rowid, data, len);
 }
 
-static bool pass_over(void *ud, uint64_t n, int64_t max) {
-    (void)ud, (void)n, (void)max;
-    return true;
+static bool keep_rows(void *ud, uint64_t n, int64_t max) {
+    const Changed *c = ud;
+    return !c->keep || c->keep(c->ud, n, max);
+}
+
+bool store_delta_rows(Db *db, const Table *t, uint64_t gen, size_t max,
+                      bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len),
+                      bool (*keep)(void *ud, uint64_t rows, int64_t max_rowid), void *ud) {
+    Changed c = {row, keep, ud, max};
+    BtTree tree = {t->root, t->root_gen, t->root_rows};
+    BtDelta cb = {.row = changed_row, .keep = keep_rows, .ud = &c};
+    return bt_delta(db->pager, &tree, gen, &cb);
 }
 
 bool store_changed_rows(Db *db, const Table *t, uint64_t gen, size_t max,
                         bool (*row)(void *ud, int64_t rowid, const uint8_t *data, uint32_t len), void *ud) {
-    Changed c = {row, ud, max};
-    BtTree tree = {t->root, t->root_gen, t->root_rows};
-    BtDelta cb = {.row = changed_row, .keep = pass_over, .ud = &c};
-    return bt_delta(db->pager, &tree, gen, &cb);
+    return store_delta_rows(db, t, gen, max, row, NULL, ud);
 }
 
 void store_save_indexes(Db *db) {

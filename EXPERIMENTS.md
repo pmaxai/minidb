@@ -33,6 +33,7 @@
 | storage_read | partial (cold.c, 2026-12-21): a table still in the file enters FROM as a stand-in that gets only the rows that can matter (rowid terms, LIMIT, joins by rowid of few rows, min/max of the rowid), or passes the whole table through in blocks once without keeping it (unused columns not decoded, texts used in place in the mapping) | default | fresh process, 1M rows / 1.4 GB file: `WHERE id BETWEEN` 800 -> 5 ms (process start included), join by rowid 2.1 s -> 5 ms, full aggregate 0.95 -> 0.36 s and 1061 -> 0 MB own memory, GROUP BY 0.13 s; first vector search over 1M x 384 (no stored index) 4.2 -> 0.59 s; single INSERT / UPDATE / DELETE by rowid (cold_write.c) 750-930 -> 6-9 ms | main |
 | text_index | scan: MATCH tokenizes each row's indexed columns per query and tests the query tree (fts_match.c; token scratch reused per row); bm25/rank add one more tokenizing pass per query (IDF) | kept (MINIDB_TEXT_INDEX=scan) | quick keyword bench (50 × ORDER BY rank LIMIT 10, 20k docs): 1.50 s → 1.08 s with the ASCII fast path in unicode61 (2026-12-19, 2.10 GHz); ~70% of the time is tokenizing | main |
 | text_index | postings: term → ascending row positions (any column) + forward index (each row's tokens as term ids; rows pinned by refs; new rows appended at INSERT) (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
+| text_index | postings stored in the file (fts_file.c, fts_cold.c, 2026-12-21): per word varints of row gaps, counts and places, row lengths, rowids; a search in a process that did not read the table loads the query's words into a small index with the whole table's statistics and reads only the rows of the answer | default for tables not in memory | one process per query, 200,000 documents: `ORDER BY rank LIMIT 3` 554 → 8 ms, a phrase 485 → 9, `count(*)` of 55,000 matches 542 → 10; one INSERT per process 0.8 s → 2 ms; the file grows by 50% | main |
 | text_index | forward index: MATCH/bm25 test candidate rows from term ids instead of tokenizing them (twice) | default (with postings) | full keyword (200k docs, 200 q) 2.17 → 0.85 s (medians of 3, 2026-12-19, 2.30 GHz) | main |
 | text_index | top-k: `MATCH const ORDER BY rank LIMIT k` scores candidates in one loop (fts_match_topk), executor sees only rows that can reach the first k; bag-of-terms queries (single words, prefixes, AND/OR/NOT, no column filter/NEAR/^): candidates are exact (NOT subtracts the right side's rows) and bm25 comes from per-row counts kept in the postings, no row tokens read; pair postings for phrases (21:20) | default | 21:30: pair postings + prefix bitmap + one-term scoring: full keyword 0.103 → 0.032 s (phrase 1.27 ms → 50 µs); full keyword 0.85 → 0.31 s (SQLite in-process 1.12 s); bag scoring (2026-12-19): 0.22/0.25 → 0.13/0.14 s; per kind (99 q): term 244 → 73 µs, OR 555 → 155, NOT 2.6 → 0.59 ms, prefix 1.8 → 0.98 → 0.55 ms (a prefix's IDF row count = its candidates, no row pass), phrase unchanged 1.3 ms (a one-pass phrase-bag scorer was slower: dropped) | main |
 | join | semi-join filter on level 0 for `WHERE a.x IS NOT NULL OR b.y IS NOT NULL` over `colk = col0` levels (hash sets of numeric keys, access.c) | default | full hybrid 4.19 → 2.75 s; outer join 200k × two 50-row CTEs 48 → 9.5 ms/query | main |
@@ -1164,6 +1165,33 @@ sync of 32–60 µs. strace: 3.6 futex calls per commit, 4 rows per sync.
   commits/s, 2.5 → 3.0 times one client (medians of 9). A lost commit's
   answer becomes the error there (tools/probe_server_full.py). What is
   left in the server: read 20%, send 14%, fdatasync 15% of its time.
+
+
+## text_index: the index in the file (2026-12-21)
+A process that asks one keyword question read the whole table and
+tokenized it: 0.55 s for 200,000 documents. The vector index had been
+stored in the file already. Choices:
+- Not the arrays in memory as they are (32 MB, and the pair index, for a
+  17 MB table): varints per word, 10.5 MB; decoding 60,000 postings takes
+  0.2 ms, and only the query's words are read.
+- Places of the words in their rows are stored, too (a third of it): with
+  them, phrases, NEAR, ^ and column filters need no row of the table.
+  Rows are built from them as the forward index would give them, with
+  "another word" where no word of the query stands.
+- What changed since is found as for the other indexes, by the births of
+  the table's pages. bm25 needs exact counts of rows, words and rows per
+  word: the runs of unchanged rows between the rewritten leaves say which
+  rows of the index still exist (all others are dead), the rows of the
+  rewritten leaves are tokenized into an index of their own.
+- The code that answers queries in memory runs on this index unchanged; so
+  the scores are the same bits (tools/probe_fts_change.py --file, 60,000
+  statements against method scan, 0 differ).
+- `count(*)` and lists of rowids do not read the rows at all: 55,000
+  matches 10 ms.
+Cost: writing the index 0.12 s once (after 1 s without input or at the end
+of the run), the file grows from 21 to 32 MB. While it is written a
+statement waits: with 0.1 s instead of 1 s, the benchmark's pauses fell
+into that (hybrid 0.064 → 0.084 s).
 
 
 ## sql_text: the INSERT load path (2026-12-20)

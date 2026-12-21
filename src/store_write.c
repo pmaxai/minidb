@@ -3,7 +3,10 @@
 #include "blob.h"
 #include "btree.h"
 #include "codec.h"
+#include "cacheset.h"
 #include "colidx_file.h"
+#include "fts_file.h"
+#include "fts_index.h"
 #include "colindex.h"
 
 #include <stdlib.h>
@@ -239,7 +242,7 @@ static void new_catalog(NewCatalog *nc, Branch *b) {
     nc->t = xmalloc(sizeof(Table *) * (b->cat.tables.len + 1));
     while (hm_next(&b->cat.tables, &it, &he)) nc->t[nc->n++] = he->value;
     if (nc->n > 1) qsort(nc->t, nc->n, sizeof *nc->t, by_table_seq);
-    size_t most = nc->n + b->vindexes.len;
+    size_t most = 2 * nc->n + b->vindexes.len; /* (one keyword index per table) */
     for (size_t i = 0; i < nc->n; i++) most += nc->t[i]->keys.len + nc->t[i]->indexes.len;
     nc->e = xcalloc(most + 1, sizeof *nc->e);
     nc->hash = xcalloc(nc->n + 1, sizeof *nc->hash);
@@ -343,6 +346,18 @@ static void write_column_indexes(IndexJob *j, size_t i) {
     }
 }
 
+static bool encode_words(const Table *t, uint64_t seq, BlobOut *o) {
+    (void)seq;
+    CacheSet *cs = cacheset_share((Table *)t); /* (without waiting for who uses it: they may wait for this commit) */
+    bool ok = false;
+    if (cs && cache_build_trylock(cs)) {
+        ok = cs->fts && fts_index_is(cs->fts, t) && fts_encode(cs->fts, o);
+        cache_build_unlock(cs);
+    }
+    if (cs) cacheset_release(cs);
+    return ok;
+}
+
 /* The changed tables' trees, and the trees of dropped tables freed. */
 static bool write_trees(StoreCommit *c, NewCatalog *nc, bool *changed) {
     Branch *b = nc->b;
@@ -360,7 +375,10 @@ static bool write_trees(StoreCommit *c, NewCatalog *nc, bool *changed) {
     }
     if (ok) {
         IndexJob j = {c, nc, rows_new, false, true};
-        for (size_t i = 0; i < nc->n; i++) write_column_indexes(&j, i);
+        for (size_t i = 0; i < nc->n; i++) {
+            write_column_indexes(&j, i);
+            if (nc->t[i]->fts) write_index(&j, i, FTS_FILE_SEQ, encode_words);
+        }
         vindex_each(&b->vindexes, write_vector_index, &j);
         ok = j.ok;
         *changed |= j.changed;
