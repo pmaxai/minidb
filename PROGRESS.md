@@ -69,6 +69,14 @@ stored one (fts_file.c), not by tokenizing.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
+0. EXPLORATION 2026-12-22 (vector_index): SPEC stage 11 wants r95 10x and
+   r99 3x faster than an exact search. Bench-like 1M (in-process, 22:40
+   UTC): per query r95 236 us, exact (recall 1) 418 us, scan 900 us; f10
+   r95 174 us vs exact 561; f1 144 vs 594. r95, r99 and exact read the
+   SAME lists (6 of 2000, ~3370 rows: the data's clusters are split over
+   5-7 lists), so stopping earlier cannot help; the cost inside is
+   centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
+   statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
 1. A table read into memory makes its keyword index by tokenizing (0.45 s for
    200,000 documents): make it from the stored one.
 2. ivf_file_load: take codes and statistics from the file, too; NEON for

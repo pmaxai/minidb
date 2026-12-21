@@ -282,6 +282,19 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **r95 far below exact (SPEC stage 11, 2026-12-21 22:40 UTC)**: the
+  bench's 1M clustered vectors put a query's top 10 into one data cluster
+  of ~3300 rows that k-means split into 5-7 lists, and exact search proves
+  them after those lists: r95 236 us vs exact 418 us vs scan 900 us per
+  query, need 10x. Approaches: (a) within the lists, rank by 1-bit codes
+  and stop by the estimate of what the unread *rows* (not lists) can hold,
+  re-ranking only ~20; (b) a small graph per list or over the centroids
+  (HNSW-like) to reach the right rows without scanning 3300 codes; (c) 4-bit
+  centroid means or a two-level coarse quantizer for the 49 us centroid
+  pass; (d) a faster literal parser (13 us per 384-float literal) and less
+  statement overhead (~50 us around vindex_topk). Measure with
+  /tmp-style per-phase rdtsc counters (walk: begin, candidates, refine,
+  flush, next) and tools/ab.py --bench vec1m_r95,vec1m_exact.
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
   clustered; exact ivf reads ~6 of 2000 lists (~3300 rows) per query:
