@@ -8,6 +8,7 @@ All examples below were run against `./minidb` and show its real output.
 ./minidb [--json] [--branch NAME] [PATH]
 ./minidb --describe PATH
 ./minidb --requests [--branch NAME] [PATH]
+./minidb serve PATH [--socket FILE] [--listen HOST:PORT] [--max-connections N]
 ```
 
 - `PATH` is the database file; it is created if missing. Without it the
@@ -446,6 +447,59 @@ $ printf '%s\n' '{"sql": "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, emb
 {"ok": true, "columns": ["id"], "rows": [[1]]}
 ```
 
+## Server (`./minidb serve`)
+
+`./minidb serve PATH` makes one database file available to many clients
+at once. It listens on the Unix socket `PATH.sock` (or `--socket FILE`;
+only its owner may connect, mode 0600) and with `--listen HOST:PORT`
+(`[::1]:5000` for IPv6, port 0 = a free one) also on TCP. When it is ready
+it prints one line:
+
+```
+$ MINIDB_TOKEN=s3cret ./minidb serve shop.db --listen 127.0.0.1:0
+{"ok": true, "listening": ["shop.db.sock", "127.0.0.1:44623"]}
+```
+
+Clients send the requests of the previous section, one JSON object per
+line, and get one answer line each; several requests may be sent without
+waiting. TCP clients first send `{"auth": "<token>"}` with the value of the
+server's environment variable `MINIDB_TOKEN` (`--listen` is refused
+without it); any other first request gets `not_authorized` and the
+connection is closed. There is no encryption: use an SSH tunnel or a TLS
+proxy.
+
+```
+{"prepare": "find", "sql": "SELECT name FROM users WHERE id = ?"}
+{"ok": true}
+{"run": "find", "params": [2]}
+{"ok": true, "columns": ["name"], "rows": [["Linus"]]}
+```
+
+- Each connection is a session of its own, like a separate program (see
+  "Several programs on one file"): its own transaction, branch, prepared
+  statements and `PRAGMA vector_recall`. A connection that closes in the
+  middle of a transaction has it rolled back.
+- Statements of different connections run in parallel. Tables, column
+  copies, vector and keyword indexes, the text models and recent
+  `embed()` results are in memory once, for all connections.
+- Commits that arrive at the same time are made durable together (one
+  sync); each is confirmed only when it is durable.
+- Other programs (`./minidb --json PATH`) may use the same file while the
+  server runs.
+- `SELECT * FROM minidb_sessions;` lists the open connections:
+
+```
+{"sql": "SELECT * FROM minidb_sessions"}
+{"ok": true, "columns": ["id", "branch", "in_transaction", "statements", "idle_ms"], "rows": [[1, "main", 1, 3, 3], [2, "main", 0, 2, 0]]}
+```
+
+- Connections beyond `--max-connections` (default 64) get the error
+  `too_many_connections` and are closed.
+- `SIGTERM` (or Ctrl-C) stops the server: running statements finish, open
+  transactions are rolled back, the socket file is removed, exit code 0.
+  A socket file left behind by a killed server is replaced at the next
+  start.
+
 ## Vectors
 
 `VECTOR(n)` columns hold n 32-bit floats. Write them as JSON text
@@ -830,6 +884,7 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method; default `models/` next to the program, else `models/` in the current folder) |
 | `MINIDB_BUSY_TIMEOUT` | milliseconds a write waits for another program's write lock before `database_busy` (not a method; default 5000, 0 = don't wait) |
+| `MINIDB_TOKEN` | the token TCP clients of `./minidb serve --listen` must send (not a method) |
 | `MINIDB_THREADS` | the most threads the program uses at once: vector search, index builds and the text models (not a method; default: every core this process may use, no fixed limit) |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 | `MINIDB_EMBED_BATCH_ROWS` | rows per forward pass when an `INSERT`/`UPDATE` embeds several texts (default 512: texts are stacked until a pass has that many tokens; `0`: one text per pass); the vectors are the same either way (not a method) |
@@ -874,7 +929,8 @@ PRIMARY KEY` that is not an integer), `check_violation`,
 `generated_column`, `transaction_error` (also an unknown savepoint),
 `no_such_branch`,
 `branch_exists`, `vector_dimension_mismatch`, `database_busy`,
-`write_conflict` (see "Several programs on one file"), `internal_error` (also a
+`write_conflict` (see "Several programs on one file"), `not_authorized`,
+`too_many_connections` (see "Server"), `internal_error` (also a
 database file that cannot be opened or written, and a `read_vectors()`
 file that cannot be read). `too_complex` covers
 expressions taller than 1000 levels (as SQLite: nesting and operator

@@ -7,7 +7,7 @@ Experiment in progress: exp/storage-shared (started 2026-12-21; a build task, se
 Last run: unfinished: stages 15, 16 and stage 14 memory, on branch exp/storage-shared (merge to main when all stages pass)
 
 ## Status
-stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6306/6388 | checking build: no errors | stage15 135/135 | stage16 10/92 | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
+stage1 507/507 | stage2 563/563 | stage3 335/335 | stage4 307/307 | stage5 432/432 | stage6 288/288 | stage7 147/147 | stage8 1221/1221 | stage9 101/101 | stage10 469/469 | stage11 426/426 | stage12 210/210 | stage13 1155/1155 | full run 6388/6388 | checking build: no errors | stage15 135/135 | stage16 92/92 | stage14 tests/edge.py: portable ok, threads ok, memory not yet (needs on-demand storage), baseline/arm64 skipped (no qemu)
 (SPEC stages 11-14 and public tests for stages 8-13 arrived 2026-12-20.
 Stage 11: PRAGMA done, but the ivf search is still exact at every
 target: approximate search with recall-driven settings is the next
@@ -30,20 +30,16 @@ copy). SPEC: r95 10x, r99 3x faster than exact (vs the scan: yes; vs exact
 ivf: no, both use the same walk); f01 now faster than unfiltered.
 
 ## Current task
-Stage 15 (several processes), then 16 (server), then 14 memory, on branch
-exp/storage-shared. Design (docs/STORAGE.md on that branch):
-1. Pager format 2: free list in the file (entries with the generation that
-   freed them), page birth generations, meta page with the branch list
-   inline, mmap reads, fcntl locks beyond EOF (open, write, one byte per
-   read generation), nothing walked at open.
-2. Store: tables loaded on first use; after another process's commit only
-   changed leaves are read (births > the generation in memory); commits
-   from a per-table change log (no more snapshot arrays); branches share
-   pages, freed when no other branch's tree has them.
-3. Server: a thread per connection, committed tables as shared immutable
-   versions, group commit.
+Stage 14 memory, on branch exp/storage-shared: open + lookup of a 4 GB
+file < 100 MB (works: nothing is read at open), full scan with
+MINIDB_MEMORY=64 (missing: tables are read whole into memory).
 
 ## Done (latest 10, newest first)
+- 2026-12-21 08:45 UTC: stage 16 (./minidb serve): hub.c, server.c,
+  rows.c (row arrays shared by table versions), cacheset.c, store_write.c
+  (docs/STORAGE.md "The server"). Bench quick: lookup 50 us median, 8
+  clients 2-3x of one, commits 8 clients 1.8-3.5x. tools/probe_server.py
+  clean with the thread and address sanitizers.
 - 2026-12-21 08:15 UTC: stage 15 (several processes) on a new storage
   layer: file format 2 (free list in the file, page births, fcntl locks,
   mmap reads, nothing walked at open), tables read when first used, only

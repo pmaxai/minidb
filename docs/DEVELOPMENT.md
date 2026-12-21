@@ -24,6 +24,7 @@ perf/results.csv     benchmark history (bench.py --csv)
 | `./build.sh` | `./minidb`: `-std=c17 -O2 -march=native -Wall -Wextra -Werror` |
 | `./build.sh check` | `./minidb-check`: `-O1 -g -fsanitize=address,undefined`; stops at the first memory error, reports leaks |
 | `./build.sh portable` | `./minidb` for `-march=x86-64-v2` (or `armv8-a`): SIMD code is in functions with `__attribute__((target(…)))` chosen at run time (`__builtin_cpu_supports`), so this build loses nothing measurable; no `#ifdef __AVX2__` in the sources |
+| `./build.sh threads` | `./minidb-threads`: `-fsanitize=thread`, reports data races (run `tools/probe_server.py --bin ./minidb-threads`) |
 | `./build.sh unit` | builds and runs `unittests/test_*.c` against the engine (sanitizers on) |
 
 `build.sh` compiles every file on all cores into `build/<mode>/` and links.
@@ -65,6 +66,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/datediff.py [--n N] [--seed S]` | random time values and modifiers through the date/time functions vs sqlite3 |
 | `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
 | `tools/probe_procs.py [--bin B] [--seed N] [--rounds N] [--steps N]` | several processes on one file taking turns: random statements, transactions, branches, `kill -9`, against a model of stage 15 (snapshots, `database_busy`, `write_conflict`), with `PRAGMA integrity_check` in between |
+| `tools/probe_server.py [--bin B] [--clients N] [--seconds S] [--seed N] [--alone]` | `./minidb serve` under concurrent clients (transfers, inserts, lookups, GROUP BY, vector and keyword search, schema changes, branches, broken requests, disconnects) and another process on the file: totals, own rows, snapshots, `integrity_check`, exit code |
 | `tools/vec_recall.py [--n N] [--queries Q] [--targets 0.95,0.99,1] [--rebuild] [--env K=V]` | stage 11 work: a kept database file of N bench vectors (bench.py's data files) with an ivf index; per recall target and filter (none, 10%, 1%, 0.1%): first, median and mean ms per query (one statement at a time) and recall against minidb's exact answer, with the plan line |
 | `tools/keydiff.py [--bin B] [--seed S] [--n N] [--file]` | UNIQUE keys (also COLLATE NOCASE, two-column) on a 300-row table (past the size of the cached key lookups): random INSERT / OR REPLACE / OR IGNORE, upserts, UPDATE (OR …), DELETE, BEGIN/SAVEPOINT … COMMIT/ROLLBACK vs sqlite3, answers and the final table (0 differ on seeds 1-12) |
 | `tools/collatediff.py [--bin B] [--n N] [--seed S]` | NOCASE/RTRIM columns, explicit `COLLATE` in comparisons, IN, BETWEEN, GROUP BY, DISTINCT, ORDER BY (also `ORDER BY 1 COLLATE x`), min/max, count(DISTINCT), joins; odd seeds add indexes (a collated covering walk); UNIQUE/index key collations with upserts, vs sqlite3 |
