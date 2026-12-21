@@ -380,6 +380,11 @@ walk:
             uint32_t epos = L->ent[m];
             st->rows_tested++;
             if (vq) { /* the int8 bound first (the list's copy, read in sequence): most members never touch their row */
+                if (m + 8 < m1) { /* (the processor's own prefetching is slow to start on each list) */
+                    const char *next = (const char *)L->cc + (size_t)(m + 8) * dims;
+                    for (uint32_t o = 0; o < dims; o += 64) __builtin_prefetch(next + o);
+                    __builtin_prefetch(&L->crow[m + 8]);
+                }
                 if (top.hn == k) {
                     float lb, ub;
                     const CopyRow *cr = &L->crow[m];
