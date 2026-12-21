@@ -1,13 +1,16 @@
 /* Posting index of an fts5 table (stage 8 step f, text_index method
- * "postings"): term → ascending row positions of the rows whose indexed
- * columns contain the term (any column), plus a forward index: every
- * row's tokens as term ids, column by column, so MATCH and bm25 test a
- * row without tokenizing it again (fts_match.c). Built lazily from
- * Table.rows; when the table only gained rows at the end since the last
- * build, only the new rows are added (exec.c also calls fts_index_get
- * after INSERT, so the work happens at insert time); any other change
- * rebuilds it. Candidate sets only narrow: MATCH still tests each row
- * exactly, so a candidate set is a superset of the matching rows.
+ * "postings"): term → ascending rows whose indexed columns contain the term
+ * (any column), plus a forward index: every row's tokens as term ids,
+ * column by column, so MATCH and bm25 test a row without tokenizing it
+ * again (fts_match.c). Built lazily from Table.rows, then kept up to date
+ * with them (fts_build.c; dml_insert.c also calls fts_index_get after
+ * INSERT, so the work happens at insert time). Candidate sets only narrow:
+ * MATCH still tests each row exactly, so a candidate set is a superset of
+ * the matching rows.
+ *
+ * Rows are numbered by slots, which keep the order of the table's rows
+ * but leave gaps where rows were deleted: fts_index_slots and
+ * fts_index_positions translate at the borders of the fts modules.
  *
  * Ownership: the FtsIndex belongs to its FtsTable (fts_table_free frees
  * it; clones start without one). It holds a reference (Row.refs) on every
@@ -36,7 +39,7 @@ void fts_index_free(FtsIndex *ix);
 int64_t fts_index_tokens(const FtsIndex *ix);
 
 /* Candidate rows of a query tree or of one phrase: *all = true means no
- * narrowing (every row); else pos[0..n) ascending. */
+ * narrowing (every row); else slots pos[0..n) ascending. */
 typedef struct FtsCand {
     const uint32_t *pos;
     size_t n;
@@ -50,13 +53,21 @@ FtsCand fts_index_candidates(const FtsIndex *ix, const FqNode *q, Arena *a);
 bool fts_cands_exact(const FqNode *q);
 FtsCand fts_index_phrase(const FtsIndex *ix, const FqPhrase *ph, Arena *a);
 
-/* Forward index. The position of the row whose values array is vals (a
+/* Slots of the rows at positions pos (in a, or pos itself), and the other
+ * way round in place. Quick for ascending numbers. */
+const uint32_t *fts_index_slots(const FtsIndex *ix, const uint32_t *pos, size_t n, Arena *a);
+void fts_index_positions(const FtsIndex *ix, uint32_t *slots, size_t n);
+/* All slots are below this; those of deleted rows are not live. */
+size_t fts_index_nslots(const FtsIndex *ix);
+bool fts_index_live(const FtsIndex *ix, size_t r);
+
+/* Forward index. The slot of the row whose values array is vals (a
  * row of the indexed table, not a copy), or -1. */
 long fts_index_row_of(const FtsIndex *ix, const Value *vals);
 /* Prefetch of row r's forward data: its column offsets (ids false), or
  * its term ids (ids true: the offsets should be in cache by then). */
 void fts_index_prefetch(const FtsIndex *ix, size_t r, bool ids);
-/* Column c of row r as term ids: *n ids. */
+/* Column c of row (slot) r as term ids: *n ids. */
 const uint32_t *fts_index_row_col(const FtsIndex *ix, size_t r, int c, size_t *n);
 /* Postings with counts: the rows (ascending) holding term id and how
  * often each holds it (indexed columns); 0 rows when counts are not

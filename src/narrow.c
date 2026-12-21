@@ -582,6 +582,7 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     /* copied: a later statement step may rebuild the index */
     uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (c.n + 1));
     if (c.n) memcpy(pos, c.pos, sizeof *pos * c.n);
+    fts_index_positions(ix, pos, c.n);
     sc->ix = pos;
     sc->ix_n = c.n;
     sc->narrowed = true;

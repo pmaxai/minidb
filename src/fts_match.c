@@ -305,12 +305,13 @@ static int64_t phrase_rows(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, 
         return (int64_t)pn;
     }
     const Table *t = fc->t;
-    size_t m = c.all ? t->rows.len : c.n;
+    size_t m = c.all ? fts_index_nslots(ix) : c.n;
     int64_t hits = 0;
     keep = keep && m <= UINT32_MAX;
     uint32_t *rows = keep ? arena_alloc_raw(ctx->arena, sizeof(uint32_t) * (m + 1)) : NULL;
     for (size_t k = 0; k < m; k++) {
         size_t r = c.all ? k : c.pos[k];
+        if (c.all && !fts_index_live(ix, r)) continue;
         /* candidates are scattered rows: their offsets 32 ahead, their
          * term ids 16 ahead */
         if (k + 32 < m) fts_index_prefetch(ix, c.all ? k + 32 : c.pos[k + 32], false);
@@ -936,8 +937,9 @@ static double bm25_bag(FtsMatchCache *fc, const ColToks *cols, const FqTerm *con
  * the postings' counts (a prefix: all its terms), without reading rows.
  * False when the counts are not usable. */
 static bool bag_counts(const FtsIndex *ix, const FqTerm *const *terms, int np, const uint32_t *cand, size_t n,
-                       double *tfm, Arena *a, size_t nrows) {
+                       double *tfm, Arena *a) {
     if (!fts_index_has_tf(ix)) return false;
+    const size_t nrows = fts_index_nslots(ix);
     memset(tfm, 0, sizeof(double) * (size_t)np * n);
     size_t lg = 1;
     while (lg < 63 && ((size_t)1 << lg) < n) lg++;
@@ -1013,6 +1015,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     const FtsIndex *ix = fts_index_get(fc->t, ctx->arena);
     if (!ix || !bm25_stats(ctx, fc)) return false;
     resolve_tree(fc->q, ix, ctx->arena);
+    pos = fts_index_slots(ix, pos, n, ctx->arena);
     const FtsTable *f = fc->t->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
     for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
@@ -1030,7 +1033,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
         for (int j = 0; j < fc->nphr; j++) terms[j] = &fc->phr[j].node->phrases[fc->phr[j].i].terms[0];
     }
     double *tfm = exact ? arena_alloc_raw(ctx->arena, sizeof(double) * ((size_t)fc->nphr * n + 1)) : NULL;
-    if (exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm, ctx->arena, fc->t->rows.len)) {
+    if (exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm, ctx->arena)) {
         /* counts from the postings, row lengths from the forward index:
          * bm25_bag's arithmetic without reading the rows' tokens */
         const double k1 = 1.2, b = 0.75;
@@ -1119,6 +1122,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     for (size_t i = 0; i < tk.m; i++) {
         if (tk.nh < tk.k || tk.all[i].s <= tk.h[0]) o[no++] = tk.all[i].r;
     }
+    fts_index_positions(ix, o, no);
     *out = o;
     *nout = no;
     return true;

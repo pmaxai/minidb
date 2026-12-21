@@ -194,6 +194,15 @@ low-rank covariance (4 directions: 15% fewer rows, 5 times the centroid
 work); its exact value halves the rows read, so a cheap way to get it
 would be worth it.
 
+## text_index: postings kept up to date (2026-12-21 17:00 UTC)
+A keyword search after one UPDATE or DELETE in 200,000 documents took 550
+ms: the posting index was made again. Rows now have slots (their numbers
+when the index was made, gaps where rows were deleted), so that a changed
+row only touches the lists of its own terms and word pairs. Finding what
+changed compares the row pointers (0.15 ms for 200,000). Search after an
+UPDATE or DELETE 550 -> 0.65 ms, alone 0.25 as before; loading the same.
+The index is packed when a sixteenth of its slots are gaps.
+
 ## Ideas
 - **Stage 11 recall targets (exploration from 2026-12-21 00:05 UTC)**.
   Facts (full vec1m, 1M x 384, 2026-12-20 23:22 UTC): the bench data is
