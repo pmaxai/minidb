@@ -1013,3 +1013,59 @@ build session).
   tokens + SSE2 statement splitting (load 0.70 -> 0.51 s); 4-bit vector
   pass 16 rows at a time; ivf gather prefetch; SQLite's GROUP BY tie
   order; length() stops at NUL. Five measured tries not kept.
+
+## Done entries moved from PROGRESS.md (2026-12-21 11:35 UTC)
+- Explore session (2026-12-20 23:45 UTC-): stage 11 approximate search
+  (ivf_probe: build-time recall curve, nprobe per target/filter depth,
+  coarse-group candidates) kept as a method but no faster than the
+  exact bounded walk on clustered data (EXPERIMENTS). Merged on the way:
+  int8 copy before the ivf build (reopen walk 1288 -> 365 us), filtered
+  top-k through the index from 5% (10% filter 0.121 -> 0.043 s), 16-bit
+  column copies (0.1% filter 0.035 -> 0.011 s), parallel first fill of
+  column copies (41 -> 25 ms); tools/vec_recall.py.
+- Build session (2026-12-20 22:10-23:00 UTC): stage 13 collations done
+  (NOCASE/RTRIM on columns, expressions, index and UNIQUE key columns;
+  SQLite's collation rules in bind; collated covering walks in SQLite's
+  index order; tools/collatediff.py 0 differ) -> stage13 1155/1155;
+  stage 14: ./build.sh portable and MINIDB_THREADS (threads.c, no 8-thread
+  cap) pass tests/edge.py; printf NULL when nothing appended. Speed
+  steps: no-WHERE vector top-k skips per-row branches (scans ~6.5%);
+  two tries not kept (4-bit seeded cut, Clinger fast path).
+- Build session (2026-12-20 20:46-22:10 UTC), the new stages 11-13
+  (SPEC and public tests arrived 2026-12-20): PRAGMA vector_recall +
+  EXPLAIN naming index/method/target; parameters (literals at parse)
+  and ./minidb --requests (params/many/prepare/run/close); savepoints
+  (stack of catalog snapshots, Table.txn_level); printf/format (SQLite's
+  digit generation and tie quirk reverse-engineered vs sqlite3), math,
+  char/unicode/concat…; date/time functions (SQLite's julian-ms model);
+  JSON functions + json_each/json_tree (also lateral FROM t,
+  json_each(t.col)); RETURNING; upserts; views (catalog tables with
+  view_sql, persisted). stage9 reserved words + table hints. New tools
+  printfdiff/datediff/jsondiff: 0 differ. Stages 1-12 100%, stage13
+  96.6% (COLLATE left). Speed: reserved-word check made cheap after a
+  strlen regression; pk text path +2% instructions (parser state).
+
+## Reflection 29 (moved from PROGRESS.md)
+2026-12-20 23:00 UTC, reflection 29 (29 commits after reflection 28:
+stages 11-14 build session).
+- Deep checks: full checking run 6161/6161, fuzzer 600 s (16541 runs, 0
+  problems), unit tests 11/11; mutdiff stages 1,2,4,5,6 and 13 0 differ
+  (except sqlite-only/minidb-only names); collatediff, jsondiff,
+  datediff, printfdiff 0 real differences; edge.py portable + threads ok.
+- Gains: the new stages 11-13 went from 0 to 100% of the public tests in
+  one session by rebuilding SQLite's behaviour per area with a
+  differential tool each (printf, date, json, collate): every tool found
+  bugs the public tests did not. Waste: two speed steps with nothing
+  measurable (the 2-core machine's noise is ~10%, so <5% gains need
+  callgrind or in-process A/B, not wall time).
+- Recurring: SQLite's plan-dependent choices (which row represents a
+  group, covering-index walk order) came back with collations; the
+  collated walk now sorts by the key's collation like SQLite's index.
+- Design: stage 14 memory (open 4 GB without reading it) conflicts with
+  "load every table at open": tables must become B-tree pages read on
+  demand (an mmap'd page cache with row decode on access), a storage
+  exploration of its own; stage 11 needs approximate ivf (next session).
+- Next: 1. explore session from 00:05 UTC: stage 11 approximate search
+  (ivf nprobe from the target, calibrated at build; filters); 2. then a
+  storage exploration for stage 14 memory; 3. prepared statements
+  without parsing.

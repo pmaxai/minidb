@@ -427,8 +427,11 @@ each with one line, as `--json` does:
 - `{"prepare": "name", "sql": "…"}` checks the statement now (names are
   bound, a query is run without rows; answer `{"ok": true}`);
   `{"run": "name", "params"|"many": …}` runs it; `{"close": "name"}`
-  forgets it. A prepared statement is read again at each run, so schema
-  changes are picked up (a dropped table gives its error).
+  forgets it. A prepared statement is parsed once; its names are looked up
+  at each run, so schema changes are picked up (a dropped table gives its
+  error). 300,000 lookups by key take about 0.3 s this way and 0.5 s with
+  the SQL text in each request; an `INSERT` of one row with `many` sets
+  runs as one statement (100,000 rows: 0.05 s).
 - A line that is not a valid request answers `syntax_error`.
 
 A statement with parameters but without values (also in SQL text) fails
@@ -530,8 +533,11 @@ removes it. Methods:
 - `ivf` (default): the vectors are clustered (k-means, about 2·√n lists;
   from 16,384 rows an 8-bit copy of the column is kept with it, whose
   distance bounds let a query skip most rows of the lists it reads)
-  when the index is created (200,000 × 384: about 0.6 s; after reopening
-  a file, on the first query that uses it). A query `ORDER BY
+  when the index is created (200,000 × 384: about 0.2 s, 1,000,000: 1.4 s
+  on 2 cores with AMX). In a database file the clusters are stored: the
+  first search of a new process reads the lists it needs from the file
+  (1,000,000 × 384: 25 ms) and the table is only read into memory when many
+  searches follow. A query `ORDER BY
   vec_distance_cosine|l2(col, constant) LIMIT k` (the index's column and
   metric, ascending) reads the lists nearest the query first and stops
   when no list can hold a closer row (a triangle-inequality bound per
@@ -758,6 +764,27 @@ B SELECT sum(v) FROM t;
 `PRAGMA integrity_check;` checks the whole file (row trees, branches,
 free pages) and returns the row `ok`, or one row per problem.
 
+## Large databases
+
+Opening a file reads two pages, whatever its size. Of a table with more
+than 4096 rows a statement reads only what it needs, if that can be told
+by rowid (`INTEGER PRIMARY KEY`) terms, an index, a vector index, a `LIMIT`
+in rowid or index order, or a join by one of these from few rows: the
+first query of a new process on a table of 1,000,000 rows (1.4 GB) takes
+about 5 ms for a range of ids, an indexed lookup or an `INSERT`, `UPDATE`
+or `DELETE` of single rows, and 0.4 s for an aggregate over all rows.
+When a session keeps asking, the table is read into memory, which makes
+the following statements faster.
+
+Column and vector indexes of such tables are stored in the file when they
+are created, and again when an eighth of the rows has changed; keyword
+indexes are made in memory on the first `MATCH`.
+
+What the program keeps in memory (rows, indexes, copies of columns and
+vectors) is limited by `MINIDB_MEMORY` (megabytes; default half of the
+machine's memory or of the container's limit). What goes beyond it is
+kept in an unnamed temporary file, which the system can write out.
+
 A table's rows are read into memory when a statement first uses the
 table; `SELECT … FROM t WHERE id = 5` (by rowid or `INTEGER PRIMARY KEY`)
 on a table not in memory reads just that row. After another program's
@@ -879,13 +906,14 @@ SELECT area, name, is_default FROM minidb_methods;
 | `MINIDB_VECTOR_INDEX` | `ivf` (default: clustered lists searched exactly with distance bounds, at every recall target), `ivf_probe` (the same lists; below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
 | `MINIDB_VECTOR_SCAN` | `sq8` (default: scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
-| `MINIDB_DISTANCE` | `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
+| `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_amx` (default: on processors with AMX-BF16 the matrix products, attention included, run on AMX tiles in bf16 with f32 sums, the weights converted once when the model loads; ~8x faster than `bert_f32`, vectors within cosine 0.99997 of the reference; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps` (~1.6x faster than `bert_f32`); elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (`MINIDB_THREADS`), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
 | `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method; default `models/` next to the program, else `models/` in the current folder) |
 | `MINIDB_BUSY_TIMEOUT` | milliseconds a write waits for another program's write lock before `database_busy` (not a method; default 5000, 0 = don't wait) |
 | `MINIDB_TOKEN` | the token TCP clients of `./minidb serve --listen` must send (not a method) |
 | `MINIDB_THREADS` | the most threads the program uses at once: vector search, index builds and the text models (not a method; default: every core this process may use, no fixed limit) |
+| `MINIDB_MEMORY` | megabytes of rows, indexes and copies kept in memory (not a method; default half of the machine's memory, or of the container's limit); what goes beyond it is kept in an unnamed temporary file next to the database (else in `TMPDIR` or `/tmp`) that disappears with the process |
 | `MINIDB_EMBED_COPY` | `1`: copy F32 weights at load instead of reading them from the file mapping until the first batch (not a method) |
 | `MINIDB_EMBED_BATCH_ROWS` | rows per forward pass when an `INSERT`/`UPDATE` embeds several texts (default 512: texts are stacked until a pass has that many tokens; `0`: one text per pass); the vectors are the same either way (not a method) |
 
@@ -946,8 +974,8 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-A vector index search that trades recall for speed (every recall target
-is answered exactly today); opening a database without reading all of it
-into memory (`mmap`, `MINIDB_MEMORY`, stage 14); NEON code for ARM64;
-a keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
-lookups.
+A vector index search that trades recall for speed on data without
+clusters (every recall target is answered exactly today); keyword indexes
+stored in the file (they are made on the first `MATCH` after opening); a
+keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
+lookups; `TEMP` tables.
