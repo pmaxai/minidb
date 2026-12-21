@@ -530,49 +530,58 @@ INSERT INTO items VALUES (4, 'd', '[1, 2]');
 method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
 removes it. Methods:
 
-- `ivf` (default): the vectors are clustered (k-means, about 2·√n lists;
-  from 16,384 rows an 8-bit copy of the column is kept with it, whose
-  distance bounds let a query skip most rows of the lists it reads)
-  when the index is created (200,000 × 384: about 0.2 s, 1,000,000: 1.4 s
-  on 2 cores with AMX). In a database file the clusters are stored: the
-  first search of a new process reads the lists it needs from the file
-  (1,000,000 × 384: 25 ms) and the table is only read into memory when many
-  searches follow. A query `ORDER BY
-  vec_distance_cosine|l2(col, constant) LIMIT k` (the index's column and
-  metric, ascending) reads the lists nearest the query first and stops
-  when no list can hold a closer row (a triangle-inequality bound per
-  list and per member), so the answer is exactly the flat scan's. `WHERE`
-  is tested on each candidate; a filter keeping under ~5% of the rows
-  (estimated on 128 rows) uses the scan below instead, and so does a
-  query far from every cluster (the bounds prune little). Inserts,
-  updates and deletes are picked up on the next query.
-- `ivf_probe` (`MINIDB_VECTOR_INDEX=ivf_probe`, or `METRIC cosine USING
-  ivf_probe` in CREATE VECTOR INDEX): the same lists; below recall 1 a query reads only the nearest
-  nprobe lists, nprobe chosen from a recall curve the build measures on
-  128 of the table's rows (per target, and deeper when a filter keeps
-  few rows); `EXPLAIN QUERY PLAN` shows `approximate search: nprobe N`.
-  On clustered data it is about as fast as `ivf`'s exact walk.
+- `ivf_est` (default): the vectors are clustered (about 2·√n lists). A
+  query `ORDER BY vec_distance_cosine|l2(col, constant) LIMIT k` (the
+  index's column and metric, ascending) reads the lists in the order of
+  what may be in them, first short codes of 1 and 3 bits per dimension,
+  then the vectors of the rows still in the race. At recall target 1 it
+  stops when no list can hold a closer row, so the answer is exactly the
+  full scan's; below, as soon as the number of the k nearest rows expected
+  in the lists left out is small enough for the target. `WHERE` terms are
+  tested on the way. A filter that keeps under ~5% of the rows of a
+  smaller table is applied first instead. Creating the index takes
+  20–70 ms for 200,000 to 1,000,000 vectors that were loaded by large
+  `INSERT`s (these cluster them, see below), else about 0.2 s and 1.4 s.
+  Inserts, updates and deletes are picked up row by row by the next query.
+- `ivf` (`METRIC cosine USING ivf`): the same lists, always read until no
+  other can hold a closer row: exact at every target, slower when a query
+  is far from all clusters.
+- `ivf_probe`: below recall 1 a query reads only the nearest nprobe lists,
+  nprobe chosen from a recall curve measured when the index is made.
 - `flat`: no index data; every query scans.
 
 `PRAGMA vector_recall = r;` (0.5 to 1, or `'exact'` = 1; at start
-`MINIDB_VECTOR_RECALL`, default 0.95) sets the recall target of the rest
-of the run; `PRAGMA vector_recall;` returns it (other pragmas are
-accepted and do nothing, as in SQLite). With the default method `ivf`
-every target is answered exactly, so the target only shows in
-`EXPLAIN QUERY PLAN`, which names the index, its method and the target
-on every vector search, also when the index is not used and why:
+`MINIDB_VECTOR_RECALL`, default 0.95) sets the share of the true nearest
+rows that searches with an index find on average, for the rest of the run;
+`PRAGMA vector_recall;` returns it. `EXPLAIN QUERY PLAN` names the index,
+its method, the target and what was read, also when the index is not used
+and why:
 
 ```
 CREATE TABLE items (id INTEGER PRIMARY KEY, grp INTEGER, emb VECTOR(3));
-WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000) INSERT INTO items SELECT x, x % 100, vector('[' || (x % 17) || ', ' || (x % 5) || ', 1]') FROM c;
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000) INSERT INTO items SELECT x, x % 100, vector('[' || (x % 1009) || ', ' || (x % 877) || ', ' || (x % 97) || ']') FROM c;
 CREATE VECTOR INDEX items_emb ON items (emb) METRIC cosine;
-PRAGMA vector_recall = 0.99;
-EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp = 7 ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact distances (distance method avx2_f32b); VECTOR INDEX items_emb (method ivf, recall target 0.99) not used: the filter keeps under 5% of the rows: filtering first is faster"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp > 7 ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_est, recall target 0.95; approximate search: at most 0.0833 of the 10 nearest expected in the lists left out: 8 of 447 lists, 300 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+PRAGMA vector_recall = 'exact';
+EXPLAIN QUERY PLAN SELECT id FROM items ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_est, recall target 1 (exact); exact search: 1 of 447 lists, 42 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+DROP INDEX items_emb;
+EXPLAIN QUERY PLAN SELECT id FROM items ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact search in clusters made while loading, no vector index: 1 of 447 lists, 42 rows"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
 ```
 
-Without an index (or when the index is not used), `ORDER BY distance
-LIMIT k` keeps the best k rows without sorting the whole table. With
+Without an index, a table that got 16,384 or more vectors by `INSERT`s of
+many rows has clusters anyway (method `clusters`: made at the end of such
+an `INSERT`, which takes 12–30% longer for it), and exact searches read
+only those that can hold a closer row: about 0.3 ms instead of 2.5 ms for
+200,000 × 384. A vector index made later takes them over. (So an index is
+hardly faster than no index here; it matters for the metric L2, for
+queries far from the data, and for new processes, which find it in the
+file.)
+
+Other scans keep the best k rows without sorting the whole table: `ORDER BY distance
+LIMIT k` with
 16,384 or more candidate rows it first reads an 8-bit copy of the column
 (method `sq8`: a quarter of the vector bytes in memory, kept up to date
 row by row; built by an `INSERT` of 16,384+ rows, or else on the first
@@ -900,17 +909,17 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf", 1], ["vector_index", "flat", 0], ["vector_scan", "sq8", 1], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx", 1], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf_est", 1], ["vector_index", "ivf", 0], ["vector_index", "ivf_probe", 0], ["vector_index", "flat", 0], ["vector_scan", "clusters", 1], ["vector_scan", "sq8", 0], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx8", 1], ["embed", "bert_amx", 0], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
-| `MINIDB_VECTOR_INDEX` | `ivf` (default: clustered lists searched exactly with distance bounds, at every recall target), `ivf_probe` (the same lists; below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
+| `MINIDB_VECTOR_INDEX` | `ivf_est` (default: clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
-| `MINIDB_VECTOR_SCAN` | `sq8` (default: scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
+| `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_amx8` (default: on processors with AMX the matrix products run on AMX tiles in 8 bits, attention in bf16; vectors within cosine 0.997 of the reference, 0.9996 on average; a model for which 8 bits are too coarse runs as `bert_amx`), `bert_amx` (all products in bf16 with f32 sums: half as fast, cosine 0.99997; ~8x faster than `bert_f32`; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps`, ~1.6x faster than `bert_f32`; elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (`MINIDB_THREADS`), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |
-| `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, built on first use after a change; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
+| `MINIDB_TEXT_INDEX` | `postings` (default: fts5 tables keep a word → rows index, kept up to date row by row and stored in the file; `MATCH` reads only the rows that hold the query's words, `bm25` takes its word statistics from it), `scan` (every `MATCH` tokenizes every row) |
 | `MINIDB_MODELS` | the models folder (not a method; default `models/` next to the program, else `models/` in the current folder) |
 | `MINIDB_BUSY_TIMEOUT` | milliseconds a write waits for another program's write lock before `database_busy` (not a method; default 5000, 0 = don't wait) |
 | `MINIDB_TOKEN` | the token TCP clients of `./minidb serve --listen` must send (not a method) |
@@ -976,8 +985,6 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-A vector index search that trades recall for speed on data without
-clusters (every recall target is answered exactly today); keyword indexes
-stored in the file (they are made on the first `MATCH` after opening); a
-keyword top-k that skips hopeless rows (stage 8); `IN (SELECT …)`
-lookups; `TEMP` tables.
+Making the keyword index of a table read into memory from the stored one;
+a keyword top-k that skips hopeless rows; `IN (SELECT …)` lookups through
+indexes; `TEMP` tables; `json_patch` and `json_pretty`.
