@@ -92,7 +92,6 @@ stored one (fts_file.c), not by tokenizing.
 5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
    WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
 6. INSERT ... SELECT buffers all rows before storing them.
-7. pager.c is about 900 lines: split.
 
 ## Parked (tried 3 times)
 
