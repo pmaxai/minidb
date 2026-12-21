@@ -6,6 +6,7 @@
 #include "exec_int.h"
 #include "colcache.h"
 #include "fts.h"
+#include "fts_cold.h"
 #include "fts_index.h"
 #include "fts_match.h"
 #include "fts_query.h"
@@ -574,6 +575,7 @@ static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
     const Expr *w = fts_match_term(where, t);
     if (!w) return false;
     EvalCtx *ctx = sc->ctx;
+    fts_index_offer(ctx->db, t);
     FtsIndex *ix = fts_index_get(t, ctx->arena);
     if (!ix || fts_index_is_cold(ix)) return false; /* (the stand-in has only rows that match) */
     Value q;

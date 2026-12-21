@@ -42,5 +42,9 @@ void fts_cold_free(FtsIndex *ix);
  * false: the file is damaged. */
 bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool *ok);
 void fts_cold_end(Table *to);
+/* A table read into memory whose keyword index is stored in the file, and
+ * unchanged since: its index in memory is made from that (a pass over the
+ * stored words) instead of tokenizing every row. Before fts_index_get. */
+void fts_index_offer(Db *db, Table *t);
 
 #endif

@@ -343,16 +343,22 @@ static bool new_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) 
     return cold_fill_row(((Since *)ud)->fill, rowid, data, len);
 }
 
-/* The index of the stand-in; NULL if the file has none that is of use. */
-static FtsIndex *open_index(Db *db, Arena *a, Table *t, Table *to, CacheSet *cs) {
-    const DirEntry *e = store_index(db, t, FTS_FILE_SEQ);
-    if (!e || !fts_index_on()) return NULL;
-    if (!db->fts_file || db->fts_file_uid != e->uid) { /* (the data of a uid never changes) */
+/* db's FtsFile for the stored index e (kept: the data of a uid never
+ * changes). */
+static const FtsFile *file_of(Db *db, const DirEntry *e) {
+    if (!db->fts_file || db->fts_file_uid != e->uid) {
         fts_file_free(db->fts_file);
         db->fts_file = fts_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
         db->fts_file_uid = e->uid;
     }
-    const FtsFile *f = db->fts_file;
+    return db->fts_file;
+}
+
+/* The index of the stand-in; NULL if the file has none that is of use. */
+static FtsIndex *open_index(Db *db, Arena *a, Table *t, Table *to, CacheSet *cs) {
+    const DirEntry *e = store_index(db, t, FTS_FILE_SEQ);
+    if (!e || !fts_index_on()) return NULL;
+    const FtsFile *f = file_of(db, e);
     if (!f || f->ncols != (uint32_t)t->ncols) return NULL;
     FtsIndex *ix = xcalloc(1, sizeof *ix);
     ix->cset = cs;
@@ -382,6 +388,38 @@ static FtsIndex *open_index(Db *db, Arena *a, Table *t, Table *to, CacheSet *cs)
     }
     fts_index_free(ix);
     return NULL;
+}
+
+static bool any_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)ud, (void)rowid, (void)data, (void)len;
+    return false;
+}
+
+void fts_index_offer(Db *db, Table *t) {
+    if (!db->pager || !t->fts || !t->uid || t->origin || t->partial || t->unsorted || t->rows.len < STORED_INDEX_ROWS ||
+        !fts_index_on()) {
+        return;
+    }
+    CacheSet *cs = cache_use(t);
+    if (!cs) return;
+    cache_build_lock(cs);
+    const DirEntry *e = cs->fts ? NULL : store_index(db, t, FTS_FILE_SEQ);
+    bool ok = e && store_pin_view(db);
+    if (ok) { /* nothing changed since it was stored, in the file or after */
+        table_tree_lock();
+        ok = t->tree && t->tree->flushed >= t->log_all && t->log.len == 0 && t->tree->root == t->root;
+        table_tree_unlock();
+        ok = ok && store_changed_rows(db, t, e->src_gen, 0, any_row, NULL);
+    }
+    const FtsFile *f = ok ? file_of(db, e) : NULL;
+    if (f) {
+        FtsIndex *ix = xcalloc(1, sizeof *ix);
+        ix->cset = cs;
+        hm_init(&ix->terms, false);
+        if (fts_build_from(ix, t, f)) cs->fts = ix;
+        else fts_index_free(ix);
+    }
+    cache_build_unlock(cs);
 }
 
 void fts_cold_end(Table *to) {

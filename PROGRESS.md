@@ -13,10 +13,12 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-The keyword index of a table that is read into memory is made from the
-stored one (fts_file.c), not by tokenizing.
+Build session until 07:30 UTC: speed steps and probes; then the
+vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-21 23:00 UTC: keyword index of a table read into memory made from
+  the stored one; pair postings sorted at once: 0.45 -> 0.21 s (200k docs).
 - 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
   vector search with a 0.1% filter 16 -> 7 ms (50 queries, 1M rows).
   substr() at the ends of 64 bits as SQLite (funcdiff).
@@ -82,8 +84,6 @@ stored one (fts_file.c), not by tokenizing.
    5-7 lists), so stopping earlier cannot help; the cost inside is
    centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
    statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
-1. A table read into memory makes its keyword index by tokenizing (0.45 s for
-   200,000 documents): make it from the stored one.
 2. ivf_file_load: take codes and statistics from the file, too; NEON for
    ivf_bits.c and ivf_bytes.c; column indexes kept up to date row by row
    (colindex.c: a lookup after a write scans).

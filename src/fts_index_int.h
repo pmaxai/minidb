@@ -88,6 +88,11 @@ void fts_map_reserve(FtsIndex *ix, size_t n);
 void fts_map_put(FtsIndex *ix, uintptr_t key, uint32_t val);
 /* A number for FtsIndex.serial that no index had yet. */
 uint64_t fts_new_serial(void);
+/* ix (new, empty) made from the index stored in the file, f, whose rows
+ * are t's (it was stored at t's generation); false: not so, or the data
+ * is damaged (ix stays empty). */
+struct FtsFile;
+bool fts_build_from(FtsIndex *ix, const Table *t, const struct FtsFile *f);
 /* The set's index, brought up to date with t. */
 FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a);
 
