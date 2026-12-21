@@ -36,6 +36,7 @@ struct Bert {
  * floats, into its place there. */
 void *bert8_room(const Bert *m);
 void bert8_pack(Bert *m, int l);
+bool bert8_exact_enough(const Bert *m);
 void bert8_free(BertLayer *L);
 
 /* All layers for texts whose rows (lens[b] each, rows in all) follow each

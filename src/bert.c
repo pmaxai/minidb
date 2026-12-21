@@ -179,6 +179,24 @@ static void pack_run(void *arg) {
     }
 }
 
+static void pack(Bert *m, bool bytes) {
+    PackJob job = {.m = m, .bytes = bytes};
+    atomic_init(&job.next, 0);
+    if (!pool_nosplit && pool_ready()) pool_run(pack_run, &job);
+    else pack_run(&job);
+}
+
+/* The weights in 8 bits; false if they are too coarse for this model. */
+static bool pack8(Bert *m) {
+    m->tiles8 = bert8_room(m);
+    pack(m, true);
+    if (bert8_exact_enough(m)) return true;
+    for (int l = 0; l < m->layers; l++) bert8_free(&m->L[l]);
+    free(m->tiles8);
+    m->tiles8 = NULL;
+    return false;
+}
+
 Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char *err, size_t errlen) {
     bert_ops_init();
     Bert *m = xcalloc(1, sizeof *m);
@@ -215,14 +233,7 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
     const bool bytes = strcmp(default_method("embed"), "bert_amx8") == 0;
     if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
-        PackJob job = {.m = m, .bytes = bytes && amx8_ready()};
-        if (job.bytes) m->tiles8 = bert8_room(m);
-        atomic_init(&job.next, 0);
-        if (!pool_nosplit && pool_ready()) {
-            pool_run(pack_run, &job);
-        } else {
-            pack_run(&job);
-        }
+        if (!bytes || !amx8_ready() || !pack8(m)) pack(m, false);
     }
     if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
     else st_close(&st);

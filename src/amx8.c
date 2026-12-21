@@ -20,6 +20,7 @@ struct Amx8Mat {
     int8_t *tiles;  /* (not owned) tile (o, k) at (o·kb + k)·1024: row r, byte 4n + i holds W[16o + n][64k + 4r + i] */
     float *scale;   /* per output (padded to 16): W = number · scale */
     float *sum;     /* per output: its numbers' sum · scale */
+    float noise;    /* amx8_noise */
 };
 
 /* What number j of row t was cut off by, in units of the row's scale. */
@@ -193,9 +194,14 @@ bool amx8_ready(void) {
 
 A8_FN static inline __mmask16 first16(int n) { return n >= 16 ? (__mmask16)0xffff : n > 0 ? (__mmask16)((1u << n) - 1u) : 0; }
 
-A8_FN static float largest(const float *x, int n) {
-    __m512 m = _mm512_setzero_ps();
-    for (int i = 0; i < n; i += 16) m = _mm512_max_ps(m, _mm512_abs_ps(_mm512_maskz_loadu_ps(first16(n - i), x + i)));
+A8_FN static float largest(const float *x, int n, float *squares) {
+    __m512 m = _mm512_setzero_ps(), s = m;
+    for (int i = 0; i < n; i += 16) {
+        const __m512 v = _mm512_maskz_loadu_ps(first16(n - i), x + i);
+        m = _mm512_max_ps(m, _mm512_abs_ps(v));
+        s = _mm512_fmadd_ps(v, v, s);
+    }
+    *squares = _mm512_reduce_add_ps(s);
     return _mm512_reduce_max_ps(m);
 }
 
@@ -222,8 +228,10 @@ A8_FN static void pack(Amx8Mat *m, const float *W) {
         __m512 inv[16];
         for (int j = 0; j < 16; j++) {
             const int o = 16 * ob + j;
-            const float s = o < m->out ? largest(W + (size_t)o * in, m->in) / 127 : 0;
+            float squares = 0;
+            const float s = o < m->out ? largest(W + (size_t)o * in, m->in, &squares) / 127 : 0;
             m->scale[o] = s;
+            if (squares > 0) m->noise += s * s / 12 * (float)in / squares / (float)m->out;
             inv[j] = _mm512_set1_ps(s > 0 ? 1 / s : 0);
         }
         __m512i sum = _mm512_setzero_si512();
@@ -471,6 +479,8 @@ A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o
     if (before) put_block(m, a, before, b, o);
 }
 
+float amx8_noise(const Amx8Mat *m) { return m->noise; }
+
 size_t amx8_room(int out, int in) { return (size_t)((out + 15) / 16) * (size_t)((in + 63) / 64) * TILE; }
 
 Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) {
@@ -514,6 +524,7 @@ bool amx8_ready(void) { return false; }
 size_t amx8_room(int out, int in) { return (void)out, (void)in, 0; }
 Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) { return (void)W, (void)out, (void)in, (void)room, NULL; }
 void amx8_free(Amx8Mat *m) { (void)m; }
+float amx8_noise(const Amx8Mat *m) { return (void)m, 1; }
 Act8 *act8_make(int T, int in, bool gelu) { return (void)T, (void)in, (void)gelu, NULL; }
 void act8_free(Act8 *a) { (void)a; }
 void act8_fill(Act8 *a, const float *X, int rows) { (void)a, (void)X, (void)rows; }

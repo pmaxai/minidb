@@ -47,6 +47,21 @@ void bert8_pack(Bert *m, int l) {
     L->o28 = amx8_pack(L->o2w, H, I, at + 4 * h2 + amx8_room(I, H));
 }
 
+/* Rounding errors add up from product to product. As noise (its share of
+ * the squares): about 2e-4 for the inputs of each of a layer's 6 products,
+ * whatever the model, and what amx8_noise says for the weights. minilm has
+ * 0.011 in all, and its vectors' worst cosine to those in f32 is 0.997; a
+ * model with three times that, because it has more layers or a few weights
+ * far larger than the rest, is better off in bf16. */
+bool bert8_exact_enough(const Bert *m) {
+    float noise = 0;
+    for (const BertLayer *L = m->L; L < m->L + m->layers; L++) {
+        const Amx8Mat *all[] = {L->q8, L->k8, L->v8, L->o8, L->i8, L->o28};
+        for (int i = 0; i < 6; i++) noise += 2.2e-4f + amx8_noise(all[i]);
+    }
+    return noise < 0.03f;
+}
+
 void bert8_free(BertLayer *L) {
     amx8_free(L->q8);
     amx8_free(L->k8);
@@ -54,6 +69,7 @@ void bert8_free(BertLayer *L) {
     amx8_free(L->o8);
     amx8_free(L->i8);
     amx8_free(L->o28);
+    L->q8 = L->k8 = L->v8 = L->o8 = L->i8 = L->o28 = NULL;
 }
 
 /* Rows of a group: attention (whole texts), feed-forward; and the text

@@ -34,6 +34,9 @@ typedef struct Amx8Mat Amx8Mat;
 size_t amx8_room(int out, int in);
 Amx8Mat *amx8_pack(const float *W, int out, int in, void *room);
 void amx8_free(Amx8Mat *m);
+/* The rounding of W, as noise: its share of the squares, an average over
+ * the outputs. */
+float amx8_noise(const Amx8Mat *m);
 
 /* Rows of inputs in 8 bits, with room for T of them. */
 typedef struct Act8 Act8;
