@@ -571,6 +571,14 @@ bool scan_next(Scan *sc, bool *ok) {
             /* listed rows are spread over memory: fetch the list entry's
              * row pointer 16 ahead and the row block 8 ahead */
             size_t nx = sc->next;
+            if (!nx && sc->ix_n > 1) { /* the first ones at once */
+                size_t few = sc->ix_n < 16 ? sc->ix_n : 16;
+                for (size_t x = 0; x < few; x++) __builtin_prefetch(&t->rows.items[sc->ix[x]]);
+                if (few > 8) few = 8;
+                for (size_t x = 0; x < few; x++) {
+                    if (sc->ix[x] < t->rows.len) __builtin_prefetch(t->rows.items[sc->ix[x]]);
+                }
+            }
             if (nx + 16 < sc->ix_n) __builtin_prefetch(&t->rows.items[sc->ix[nx + 16]]);
             if (nx + 8 < sc->ix_n && sc->ix[nx + 8] < t->rows.len) __builtin_prefetch(t->rows.items[sc->ix[nx + 8]]);
             i = nx < sc->ix_n ? sc->ix[nx] : SIZE_MAX;
