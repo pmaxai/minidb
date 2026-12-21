@@ -39,7 +39,22 @@ typedef struct ColCache {
     size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
+    struct Memo *memo;   /* answers of colcache_filter whose first term is on this column */
 } ColCache;
+
+/* The last answers of colcache_filter: a search that filters the same way
+ * again (another query vector, the same WHERE) takes its rows from here
+ * instead of a pass over the column. Only selective filters are kept. */
+enum { MEMOS = 4, MEMO_TERMS = 8 };
+typedef struct Memo {
+    uint64_t version;   /* Table.version (0: empty) */
+    Row *const *items;  /* and the table's row array, as a check */
+    size_t len, lo, hi, m;
+    bool nulls;
+    int n;
+    NumTerm nt[MEMO_TERMS];
+    uint32_t *out;
+} Memo;
 
 /* Column c's copy permuted into the order of the ColIndex on icol (its
  * positions array base, n rows, at Table.version version). */
@@ -282,6 +297,8 @@ void colcache_free_all(struct ColCache *first) {
         mem_free(c->bsmall);
         mem_free(c->i16);
         mem_free(c->bmed);
+        for (int k = 0; c->memo && k < MEMOS; k++) free(c->memo[k].out);
+        free(c->memo);
         for (int k = 0; k < c->nord; k++) {
             mem_free(c->ord[k].kind);
             mem_free(c->ord[k].iv);
@@ -555,6 +572,39 @@ void colcache_loaded(Table *t) {
     cache_build_unlock(cs[0]->cs);
 }
 
+static bool same_term(const NumTerm *a, const NumTerm *b) {
+    return a->col == b->col && a->op == b->op && a->k.type == b->k.type &&
+           (a->k.type == VT_INT ? a->k.u.i == b->k.u.i : memcmp(&a->k.u.r, &b->k.u.r, sizeof a->k.u.r) == 0);
+}
+
+static Memo *memo_find(ColCache *c, const Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls) {
+    for (int k = 0; c->memo && k < MEMOS; k++) {
+        Memo *x = &c->memo[k];
+        bool same = x->version == t->version && x->items == t->rows.items && x->len == t->rows.len && x->lo == lo &&
+                    x->hi == hi && x->nulls == nulls && x->n == n;
+        for (int j = 0; same && j < n; j++) same = same_term(&x->nt[j], &nt[j]);
+        if (same) return x;
+    }
+    return NULL;
+}
+
+static void memo_put(ColCache *c, const Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls,
+                     const uint32_t *out, size_t m) {
+    if (n > MEMO_TERMS || m > (hi - lo) / 8 + 64) return;
+    if (!c->memo) c->memo = xcalloc(MEMOS, sizeof *c->memo);
+    Memo *x = &c->memo[0]; /* the oldest goes */
+    for (int k = 1; k < MEMOS; k++) {
+        if (c->memo[k].version < x->version) x = &c->memo[k];
+    }
+    free(x->out);
+    *x = (Memo){t->version, t->rows.items, t->rows.len, lo, hi, m, nulls, n, {{0}}, xmalloc(sizeof *out * (m + 1))};
+    memcpy(x->nt, nt, sizeof *nt * (size_t)n);
+    if (m) memcpy(x->out, out, sizeof *out * m);
+}
+
+static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
+                     uint32_t *out);
+
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out) {
     enum { MAXT = 8 };
@@ -562,8 +612,23 @@ size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi,
     ColCache *cs[MAXT];
     for (int j = 0; j < n; j++) {
         if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
-        cc_first_fill(cs[j], t);
     }
+    cache_build_lock(cs[0]->cs);
+    const Memo *x = memo_find(cs[0], t, nt, n, lo, hi, nulls_undecided);
+    size_t m = x ? x->m : 0;
+    if (m) memcpy(out, x->out, sizeof *out * m);
+    cache_build_unlock(cs[0]->cs);
+    if (x) return m;
+    for (int j = 0; j < n; j++) cc_first_fill(cs[j], t);
+    m = filter(t, cs, nt, n, lo, hi, nulls_undecided, out);
+    cache_build_lock(cs[0]->cs);
+    memo_put(cs[0], t, nt, n, lo, hi, nulls_undecided, out, m);
+    cache_build_unlock(cs[0]->cs);
+    return m;
+}
+
+static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
+                     uint32_t *out) {
     size_t m = 0;
     for (size_t b0 = lo; b0 < hi;) { /* block by block */
         size_t b = b0 / CC_B, b1 = (b + 1) * CC_B < hi ? (b + 1) * CC_B : hi;
