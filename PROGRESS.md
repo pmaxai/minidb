@@ -17,10 +17,10 @@ The keyword index of a table that is read into memory is made from the
 stored one (fts_file.c), not by tokenizing.
 
 ## Done (latest 10, newest first)
-- 2026-12-21 23:00 UTC: column-copy filter answers kept per table version:
+- 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
   vector search with a 0.1% filter 16 -> 7 ms (50 queries, 1M rows).
   substr() at the ends of 64 bits as SQLite (funcdiff).
-- 2026-12-21 22:30 UTC: number columns of a table with vectors copied with
+- 2026-12-21 22:20 UTC: number columns of a table with vectors copied with
   its bulk load: first filtered searches (bench f1, f01) 45-60 -> 10-16 ms.
 - 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
   JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
