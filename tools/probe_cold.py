@@ -111,9 +111,29 @@ def by_index(r):
         f"SELECT c.id, a.t, b.k FROM c JOIN a ON a.id = c.aid JOIN b ON b.aid = a.id WHERE c.id = {r.randint(1, 5000)} ORDER BY b.rowid"])
 
 
+def fused(r):
+    """Rows of a named only by an OR over tables joined to it, as in the
+    hybrid search of SPEC; also ORs that do not name them."""
+    few = lambda: r.choice([
+        f"(SELECT id, n AS s FROM a WHERE id BETWEEN {r.randint(1, 4000)} AND {r.randint(1, 4000)} ORDER BY id LIMIT {r.randint(0, 40)})",
+        f"(SELECT aid AS id, k AS s FROM b WHERE rowid < {r.randint(1, 60)})", "(SELECT aid AS id, id AS s FROM small)",
+        f"(SELECT DISTINCT n AS id, 1 AS s FROM a WHERE id < {r.randint(1, 60)})"])
+    test = lambda t: r.choice([f"{t}.id IS NOT NULL"] * 4 + [f"{t}.s > 2", f"{t}.id = a.id", f"3 < {t}.s AND a.n > 5", f"a.id = {r.randint(1, 5000)}",
+                                                             f"{t}.s IS NULL", f"{t}.id + 1 > 3", f"a.n = {r.randint(1, 900)}"])
+    on = lambda t: r.choice([f"{t}.id = a.id"] * 4 + [f"a.id = {t}.id AND a.n > 100", f"{t}.id = a.n", f"{t}.id = a.id + 1", f"{t}.id = a.r"])
+    j = lambda: r.choice(["LEFT JOIN", "LEFT JOIN", "LEFT JOIN", "JOIN"])
+    w = r.choice([f"{test('x')} OR {test('y')}"] * 4 + [f"({test('x')} OR {test('y')}) AND a.t IS NOT NULL", test("x"),
+                                                         f"{test('x')} OR {test('y')} OR {test('x')}", f"NOT ({test('x')} OR {test('y')})"])
+    if r.random() < 0.8:
+        return f"SELECT a.id, x.s, y.s, a.n FROM a {j()} {few()} x ON {on('x')} {j()} {few()} y ON {on('y')} WHERE {w} ORDER BY a.id, x.s, y.s LIMIT 300"
+    return f"SELECT a.id, x.s, y.s, a.n FROM {few()} x {j()} a ON {on('x')} {j()} {few()} y ON {on('y')} WHERE {w} ORDER BY a.id, x.s, y.s LIMIT 300"
+
+
 def query(r):
     if r.random() < 0.35:
         return by_index(r)
+    if r.random() < 0.15:
+        return fused(r)
     k = r.random()
     if k < 0.25:
         cols = r.choice(["*", "id, n", "count(*), sum(n), min(t)", "rowid, t", "DISTINCT t", "max(id)", "n, count(*)"])

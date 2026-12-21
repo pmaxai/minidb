@@ -166,6 +166,13 @@ static PairPost *pair_get(FtsIndex *ix, uint32_t a, uint32_t b, bool make) {
     return &ix->pairs.items[ix->pval[i]];
 }
 
+void fts_pair_put(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t *pos, uint16_t *tf, uint32_t n) {
+    PairPost *p = pair_get(ix, a, b, true);
+    free(p->pos);
+    free(p->tf);
+    *p = (PairPost){.n = n, .cap = n + 1, .pos = pos, .tf = tf};
+}
+
 /* One more occurrence of a right before b in slot s. */
 static void pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s) {
     PairPost *p = pair_get(ix, a, b, true);

@@ -11,7 +11,7 @@
  * A term `k.id = expression of one other source j` (ON or WHERE), once j
  * has few rows in memory, names the only rows of k that can join: the
  * expression's values. A LEFT JOIN's ON says nothing about the tables
- * before it. */
+ * before it, unless WHERE wants a row of the joined table. */
 
 /* The one source e reads, -1 for none (a constant), -2 for others or a
  * node that is not computed from its row alone. */
@@ -96,9 +96,46 @@ static bool join_term(const JoinFill *f, const Expr *w, Need *need) {
     return false;
 }
 
+/* Can w be true only for rows in which source x takes part (a LEFT JOIN's
+ * ON matched)? */
+static bool wants_source(const SourceList *sl, const Expr *w, int x) {
+    if (w->kind != EX_BINARY) return false;
+    switch (w->op) {
+    case OP_AND: return wants_source(sl, w->a, x) || wants_source(sl, w->b, x);
+    case OP_ISNOT:
+        return w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL && access_level_col(sl, x, w->a) >= 0;
+    case OP_EQ: case OP_NE: case OP_LT: case OP_LE: case OP_GT: case OP_GE:
+        return access_level_col(sl, x, w->a) >= 0 || access_level_col(sl, x, w->b) >= 0;
+    default: return false;
+    }
+}
+
+/* The rows of k that w, a term of WHERE, can be true for: `k.id = …`; or by
+ * the ON of a source that w wants; or, if w is an OR, those of each side
+ * (kw.id IS NOT NULL OR mv.id IS NOT NULL: the hybrid search of SPEC). */
+static bool where_term(const JoinFill *f, const Expr *w, Need *need) {
+    if (!w || w->kind != EX_BINARY) return false;
+    if (w->op == OP_OR) {
+        Need a = {0}, b = {0};
+        if (!where_term(f, w->a, &a) || !where_term(f, w->b, &b)) return false;
+        int64_t *ids = arena_alloc_raw(f->sc->ctx->arena, sizeof *ids * ((size_t)a.nids + (size_t)b.nids + 1));
+        if (a.nids) memcpy(ids, a.ids, sizeof *ids * (size_t)a.nids);
+        if (b.nids) memcpy(ids + a.nids, b.ids, sizeof *ids * (size_t)b.nids);
+        need->ids = ids;
+        need->nids = cold_unique_ids(ids, (size_t)a.nids + (size_t)b.nids);
+        return true;
+    }
+    if (join_term(f, w, need)) return true;
+    if (w->op == OP_AND && (where_term(f, w->a, need) || where_term(f, w->b, need))) return true;
+    for (int x = 1; x < f->sc->sl->n; x++) {
+        if (x != f->k && wants_source(f->sc->sl, w, x) && join_term(f, f->sc->items[x].on, need)) return true;
+    }
+    return false;
+}
+
 static bool join_need(const JoinFill *f, const Expr *where, Need *need) {
     memset(need, 0, sizeof *need);
-    if (join_term(f, where, need)) return true;
+    if (where_term(f, where, need)) return true;
     for (int j = f->k ? f->k : 1; j < f->sc->sl->n; j++) {
         const FromItem *it = &f->sc->items[j];
         if ((j == f->k || it->join != JOIN_LEFT) && join_term(f, it->on, need)) return true;

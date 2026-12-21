@@ -23,8 +23,10 @@ bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint3
     *pos = no_rows;
     *tf = no_tf;
     *n = 0;
-    if (ix->cold || ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !fts_pairs_on()) return false;
-    if (a == FQ_ID_NONE || b == FQ_ID_NONE || !ix->pcap) return true; /* (a word no row holds) */
+    if (ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !fts_pairs_on()) return false;
+    if (a == FQ_ID_NONE || b == FQ_ID_NONE) return true; /* (a word no row holds) */
+    if (ix->cold) fts_cold_need_pair((FtsIndex *)ix, a, b); /* (lazily, as its words) */
+    if (!ix->pcap) return true;
     uint64_t key = ((uint64_t)a << 32 | b) + 1;
     for (size_t i = fts_pair_slot(ix, key); ix->pkey[i]; i = (i + 1) & (ix->pcap - 1)) {
         if (ix->pkey[i] != key) continue;
@@ -32,14 +34,15 @@ bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint3
         *pos = p->cap ? p->pos : p->r;
         *tf = p->cap ? p->tf : p->t;
         *n = p->n;
-        break;
+        return true;
     }
-    return true;
+    return !ix->cold; /* (cold: the file's bytes made no sense) */
 }
 
 /* The id of a plain (not prefix) term, FQ_ID_NONE if no row holds it. */
-static uint32_t plain_id(const FtsIndex *ix, const FqTerm *t) {
+static uint32_t plain_id(FtsIndex *ix, const FqTerm *t) {
     void *v;
+    if (ix->cold && t->len) fts_cold_need(ix, t->text, t->len, false);
     if (!hm_get(&ix->terms, t->text, t->len, &v)) return FQ_ID_NONE;
     return ((const Posting *)v)->id;
 }
@@ -301,7 +304,7 @@ FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
     /* the scan's narrowing and bm25's phrase count ask for the same rows */
     if (ph->cix == ix && ph->cserial == ix->serial) return (FtsCand){ph->cpos, ph->cn, ph->call};
     FtsCand r = {NULL, 0, true};
-    bool plain = ph->nterms >= 2 && !ix->cold && !ix->tf_full && fts_pairs_on();
+    bool plain = ph->nterms >= 2 && !ix->tf_full && fts_pairs_on();
     for (int j = 0; j < ph->nterms && plain; j++) plain = !ph->terms[j].prefix;
     if (plain) {
         /* rows where each word stands right before the next: a superset
@@ -310,7 +313,7 @@ FtsCand fts_index_phrase(const FtsIndex *cix, const FqPhrase *cph, Arena *a) {
             const uint32_t *pos;
             const uint16_t *tf;
             size_t n;
-            fts_index_pair_rows(ix, plain_id(ix, &ph->terms[j]), plain_id(ix, &ph->terms[j + 1]), &pos, &tf, &n);
+            if (!fts_index_pair_rows(ix, plain_id(ix, &ph->terms[j]), plain_id(ix, &ph->terms[j + 1]), &pos, &tf, &n)) break;
             r = intersect(r, (FtsCand){pos, n, false}, a);
         }
     } else {

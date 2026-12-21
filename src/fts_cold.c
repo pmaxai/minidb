@@ -34,6 +34,7 @@ struct FtsCold {
     const FtsIndex *over; /* and their index; NULL: none */
     VEC(WordPlaces) words; /* by term id */
     VEC(char *) prefixes;  /* loaded ones */
+    VEC(uint64_t) pairs;   /* loaded ones: a << 32 | b */
     /* the row whose words were asked for last */
     size_t row, row_words;
     uint32_t *ids, *start;
@@ -66,6 +67,7 @@ void fts_cold_free(FtsIndex *ix) {
     vec_free(&c->words);
     for (size_t i = 0; i < c->prefixes.len; i++) free(c->prefixes.items[i]);
     vec_free(&c->prefixes);
+    vec_free(&c->pairs);
     if (c->over_t) table_free(c->over_t);
     free(c->dead);
     free(c->ids);
@@ -186,6 +188,63 @@ static bool places(const FtsIndex *ix, uint32_t id) {
     free(often);
     if (!ok) c->failed = true;
     return ok;
+}
+
+/* How often a place of x is right before one of y, in the same column of
+ * row r (both ascending). */
+static uint32_t adjacent(const FtsFile *f, uint32_t r, const uint32_t *x, uint32_t nx, const uint32_t *y, uint32_t ny) {
+    uint32_t found = 0;
+    for (uint32_t i = 0, j = 0; i < nx; i++) {
+        while (j < ny && y[j] <= x[i]) j++;
+        if (j == ny) break;
+        if (y[j] != x[i] + 1) continue;
+        uint32_t begin = 0; /* … of the column y[j] is in */
+        for (uint32_t c = 0; c < f->ncols && f->ncols > 1; c++) {
+            const uint32_t end = begin + fts_file_len(f, r, c);
+            if (y[j] < end) break;
+            begin = end;
+        }
+        found += y[j] != begin;
+    }
+    return found;
+}
+
+/* The id word w of ix has in the changed rows' index. */
+static uint32_t over_id(const FtsIndex *ix, uint32_t w) {
+    void *v;
+    const Posting *p = ix->byid.items[w];
+    return hm_get(&ix->cold->over->terms, p->key, p->len, &v) ? ((const Posting *)v)->id : FQ_ID_NONE;
+}
+
+void fts_cold_need_pair(FtsIndex *ix, uint32_t a, uint32_t b) {
+    FtsCold *c = ix->cold;
+    const uint64_t pair = (uint64_t)a << 32 | b;
+    for (size_t i = 0; i < c->pairs.len; i++) {
+        if (c->pairs.items[i] == pair) return;
+    }
+    if (c->failed || !places(ix, a) || !places(ix, b)) return;
+    const Posting *p = ix->byid.items[a], *q = ix->byid.items[b];
+    const WordPlaces *x = &c->words.items[a], *y = &c->words.items[b];
+    const uint32_t *more = NULL, base = c->f->nrows;
+    const uint16_t *often = NULL;
+    size_t nmore = 0;
+    if (c->over) fts_index_pair_rows(c->over, over_id(ix, a), over_id(ix, b), &more, &often, &nmore);
+    const size_t most = (p->n < q->n ? p->n : q->n) + nmore + 1;
+    uint32_t *pos = xmalloc(sizeof *pos * most), n = 0;
+    uint16_t *tf = xmalloc(sizeof *tf * most);
+    for (uint32_t i = 0, j = 0; i < p->n && j < q->n && p->pos[i] < base;) {
+        if (p->pos[i] != q->pos[j]) {
+            const bool less = p->pos[i] < q->pos[j];
+            i += less, j += !less;
+            continue;
+        }
+        const uint32_t k = adjacent(c->f, p->pos[i], x->place + x->start[i], p->tf[i], y->place + y->start[j], q->tf[j]);
+        if (k) pos[n] = p->pos[i], tf[n++] = (uint16_t)k;
+        i++, j++;
+    }
+    for (size_t i = 0; i < nmore; i++) pos[n] = base + more[i], tf[n++] = often[i];
+    fts_pair_put(ix, a, b, pos, tf, n);
+    vec_push(&c->pairs, pair);
 }
 
 /* The entry of slot r in p, p->n if there is none. */

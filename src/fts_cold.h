@@ -25,6 +25,8 @@ struct FtsWord;
 
 /* The words of t[0 … len) (a prefix: all that begin so) into ix. */
 void fts_cold_need(FtsIndex *ix, const char *word, size_t len, bool prefix);
+/* The rows that hold word a (an id) right before b, into ix's pairs. */
+void fts_cold_need_pair(FtsIndex *ix, uint32_t a, uint32_t b);
 /* fts_index_row_col, fts_index_row_len for ix. */
 const uint32_t *fts_cold_row_col(const FtsIndex *ix, size_t r, int c, size_t *n);
 size_t fts_cold_row_len(const FtsIndex *ix, size_t r);

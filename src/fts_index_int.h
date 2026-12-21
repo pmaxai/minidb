@@ -77,6 +77,9 @@ static inline size_t fts_pair_slot(const FtsIndex *ix, uint64_t key) {
 }
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 bool fts_pairs_on(void);
+/* The rows of a right before b, all at once: pos and tf (malloc'd, room for
+ * n + 1) are the index's from here on. */
+void fts_pair_put(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t *pos, uint16_t *tf, uint32_t n);
 /* The postings of the words a term stands for: *n of them at the
  * returned place (a prefix: in the order of their bytes). */
 Posting *const *fts_term_postings(FtsIndex *ix, const FqTerm *t, size_t *n, Arena *a);
