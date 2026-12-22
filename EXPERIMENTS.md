@@ -2035,7 +2035,7 @@ the exact search's list ordering (bounds of all 2000 lists, heapify, the
 far-query check reading every list's r[k-1]) costs 125-167k cycles of a
 ~600k-cycle exact search: approach F.
 
-## exact search: order only the lists that can matter (10:12-10:30 UTC, exp/vector_index-xorder, merged)
+## exact search: order only the lists that can matter (10:12-10:28 UTC, exp/vector_index-xorder, merged)
 Idea (F, found while measuring E): before its walk the exact search
 (recall 1) computed bounds for all 2000 lists (3 square roots each),
 heapified all 2000 (32-byte entries) and, without a filter, looked at
@@ -2061,7 +2061,7 @@ _vec_topk, _filter_scan 0 differ; gate ok.
 Steps that did not help on the way: the 32 nearest lists by insertion
 (46k cycles: too many replacements), argmin with a dependent load (10k).
 Decision: merged (no switch: same answers, less work).
-Follow-up (10:40-10:55 UTC, exp/vector_index-xorder2, not merged): with
+Follow-up (10:30-10:35 UTC, exp/vector_index-xorder2, not merged): with
 a filter every list is still ordered; walks pop few (400 filtered queries:
 131 popped 5-8 lists, 40 popped 9-16, none more). Lists taken in growing
 batches (32, 64, ...: the batch's keys by quickselect, a heap of those,
