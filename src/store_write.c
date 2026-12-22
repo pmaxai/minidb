@@ -240,7 +240,9 @@ static void new_catalog(NewCatalog *nc, Branch *b) {
     const HmEntry *he;
     *nc = (NewCatalog){.b = b, .old_root = b->cat_root, .old_len = b->cat_len, .old_gen = b->cat_gen};
     nc->t = xmalloc(sizeof(Table *) * (b->cat.tables.len + 1));
-    while (hm_next(&b->cat.tables, &it, &he)) nc->t[nc->n++] = he->value;
+    while (hm_next(&b->cat.tables, &it, &he)) {
+        if (!((const Table *)he->value)->temp) nc->t[nc->n++] = he->value; /* (TEMP tables stay out) */
+    }
     if (nc->n > 1) qsort(nc->t, nc->n, sizeof *nc->t, by_table_seq);
     size_t most = 2 * nc->n + b->vindexes.len; /* (one keyword index per table) */
     for (size_t i = 0; i < nc->n; i++) most += nc->t[i]->keys.len + nc->t[i]->indexes.len;

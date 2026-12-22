@@ -43,6 +43,7 @@ typedef struct CtasSink {
 static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
     CtasSink *cs = k->ud;
     cs->t = catalog_create(&cs->db->catalog, cs->c->name);
+    cs->t->temp = cs->c->temp;
     txn_mark_new(cs->db, cs->t);
     for (int i = 0; i < ncols; i++) {
         const char *name = names[i];
@@ -106,6 +107,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
         }
     }
     Table *t = catalog_create(&db->catalog, c->name);
+    t->temp = c->temp;
     txn_mark_new(db, t);
     if (c->module) {
         if (!fts_table_create(t, c, false, err)) {

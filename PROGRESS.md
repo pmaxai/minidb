@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 05:30 UTC
+Updated: 2026-12-22 05:34 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -70,7 +70,7 @@ vector_index exploration (Next 0).
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
    RIGHT / FULL JOIN not as the last join, CREATE TRIGGER, WITHOUT ROWID tables (rows in key order),
-   TEMP tables, FILTER on json_group_*,
+   FILTER on json_group_*, the temp. prefix,
    PRAGMA table_xinfo, DESC of plain index columns (index_xinfo); GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
@@ -113,10 +113,10 @@ vector_index exploration (Next 0).
   just reported (the command went on to commit): tools/gate.sh now stops
   before the commit.
 - Still missing (Next 4; UPDATE … FROM, RIGHT/FULL joins, STRICT done since): triggers, WITHOUT
-  ROWID tables, TEMP tables, FILTER on
+  ROWID tables, FILTER on
   json_group_*, DESC of plain index columns.
 - Design: fits; new index kinds as their own list (Table.xindexes) kept
   the other paths untouched.
 - Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
-  3. triggers; 4. TEMP tables; 5. correlated subquery runs
+  3. triggers; 4. correlated subquery runs
   (1.2 us each vs SQLite's 0.13).

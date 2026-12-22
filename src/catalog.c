@@ -223,6 +223,7 @@ static Table *copy_def(Table *t) {
     c->view_sql = dup_or_null(t->view_sql);
     if (t->strict) table_set_strict(c, NULL);
     c->autoinc = t->autoinc;
+    c->temp = t->temp;
     return c;
 }
 

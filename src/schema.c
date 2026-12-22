@@ -153,7 +153,9 @@ Table *schema_table(Db *db) {
     size_t n = db->catalog.tables.len, it = 0, k = 0;
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
-    while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
+    while (k < n && hm_next(&db->catalog.tables, &it, &e)) {
+        if (!((const Table *)e->value)->temp) ts[k++] = e->value; /* (TEMP tables: not in the schema, as SQLite's sqlite_schema) */
+    }
     qsort(ts, k, sizeof *ts, by_seq);
     /* every table's index list, merged by seq with the tables */
     Listed **lists = xmalloc(sizeof *lists * (k + 1));

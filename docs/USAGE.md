@@ -109,6 +109,9 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
   generated columns; `INTEGER PRIMARY KEY AUTOINCREMENT` (rowids never
   used again, also after a `DELETE`; `sqlite_sequence` lists the largest);
+  `CREATE TEMP TABLE` (also `AS SELECT`: the process's own table, never
+  written to the file, not in `minidb_schema`, gone when the process ends;
+  no `temp.` prefix and no TEMP table under a name a table already has);
   `STRICT` tables (types `INT`, `INTEGER`, `REAL`,
   `TEXT`, `BLOB`, `ANY`; a value of another type is a `check_violation`
   "cannot store TEXT value in INT column t.a", as SQLite);
@@ -236,8 +239,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
   ```
   Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
-  a `RIGHT`/`FULL` join that is not the last, triggers, `TEMP` tables,
-  `WITHOUT ROWID` tables.
+  a `RIGHT`/`FULL` join that is not the last, triggers, `WITHOUT ROWID`
+  tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
@@ -1088,5 +1091,7 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-Making the keyword index of a table read into memory from the stored one;
-a keyword top-k that skips hopeless rows; `TEMP` tables.
+Triggers; `WITHOUT ROWID` tables; a `RIGHT` or `FULL JOIN` before other
+joins; indexes on expressions as access paths; a keyword top-k that skips
+hopeless rows; a vector search at recall 0.95 ten times faster than the
+exact one (SPEC stage 11; about twice now on the benchmark's data).

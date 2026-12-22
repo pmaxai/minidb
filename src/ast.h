@@ -306,6 +306,7 @@ typedef struct KeyDef {
 typedef struct CreateTable {
     const char *name;
     uint32_t name_off;
+    bool temp;             /* CREATE TEMP TABLE: never written to the file */
     bool strict;           /* … ) STRICT: column types enforced */
     bool if_not_exists;
     ColumnDef *cols;

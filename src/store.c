@@ -228,7 +228,14 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
         hm_init(&b->vindexes, true);
     }
     it = 0;
-    while (hm_next(&old, &it, &he)) table_free(he->value); /* (those that stay were counted again) */
+    while (hm_next(&old, &it, &he)) {
+        Table *t = he->value;
+        if (t->temp && ok && !catalog_find(&b->cat, t->name)) { /* (TEMP tables are not in the file: they stay) */
+            catalog_put(&b->cat, t);
+            continue;
+        }
+        table_free(t); /* (those that stay were counted again) */
+    }
     hm_free(&old);
     hm_free(&by_uid);
     if (ok) {

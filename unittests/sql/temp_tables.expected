@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["x", "y"], "rows": [[5, 10], [6, 10]]}
+{"ok": true, "columns": ["name"], "rows": [["keep"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: tt", "line": 13, "column": 22, "hint": "did you mean 't2'? tables: keep, t2, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}

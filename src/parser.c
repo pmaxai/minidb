@@ -1016,10 +1016,12 @@ static Stmt *parse_statement_p(Parser *p) {
             goto done;
         }
         if (unique) return syntax_error(p, "INDEX");
+        bool temp = accept_kw(p, "TEMP") || accept_kw(p, "TEMPORARY");
         if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE or INDEX");
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(p);
         if (!st->create) return NULL;
+        st->create->temp = temp;
     } else if (accept_kw(p, "BEGIN")) {
         st->kind = ST_BEGIN;
         if (!accept_kw(p, "DEFERRED") && !accept_kw(p, "IMMEDIATE")) accept_kw(p, "EXCLUSIVE");
