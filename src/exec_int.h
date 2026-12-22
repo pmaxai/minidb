@@ -190,6 +190,14 @@ typedef struct Cons {
     OnConflict failed; /* cons_check returned false: what the constraint asked for, */
     size_t at;         /* and the new row that broke it */
     bool taken;        /* UPDATE: a row was gone (REPLACE) when its turn came */
+    /* UPDATE: the columns that change (keys of other columns need no check:
+     * same_key, set by cons_check) */
+    const bool *changed;
+    bool *same_key;
+    int64_t auto_max;  /* the largest rowid ever, also of new rows that are ignored or
+                        * replaced (AUTOINCREMENT counts on from there) */
+    size_t *gone;      /* the table rows REPLACE deleted, by position (statement arena) */
+    size_t ngone, gone_cap;
     struct KeyHash *kh; /* cons_check only: key hash for big statements */
     struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
     int nxkeys;
@@ -242,10 +250,6 @@ int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a
 struct SourceList;
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
-/* The row of t whose unique key equals vals' (under the key's
- * collations), from the table's cached key lookup; *used = false when
- * the table is too small for one (the caller scans). */
-Row *cons_key_find(Table *t, const TableKey *key, const Value *vals, bool *used);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
 /* The value of generated column col for a row (vals, rowid), before
@@ -399,7 +403,8 @@ typedef struct Scan {
     size_t cur;       /* one source: index of the row scan_next returned */
     size_t end;       /* one source: stop before this index (narrowed scans) */
     bool narrowed;
-    bool exact;         /* one source: every row the narrowed scan yields passes WHERE (no need to test it) */
+    bool exact;         /* one source: every row the narrowed scan yields passes WHERE (no need to test it);
+                         * set per row when they come from column copies (cc_on) */
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
@@ -407,6 +412,7 @@ typedef struct Scan {
     int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
+    bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
     int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none) */
     const uint32_t *cover_ix;
     size_t cover_n;
@@ -418,9 +424,11 @@ typedef struct Scan {
     size_t semi_n;
     const struct NumTerm *cc_terms; /* one source: WHERE's leading numeric terms, tested on column copies block by block (colcache.h) */
     int cc_n;
+    bool cc_all;        /* … they are all of WHERE */
     bool cc_on;         /* … in use: rows come from cc_buf */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
+    size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */
@@ -453,6 +461,15 @@ bool scan_next(Scan *sc, bool *ok);
  * it to the rows a column index (colindex.h) finds. WHERE is still applied
  * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
+/* Goes past the next n rows of a scan that yields only rows WHERE keeps
+ * (none, or Scan.exact), before its first scan_next: how many it could
+ * (OFFSET; 0 for joins and tables whose rows come in on demand). */
+int64_t scan_skip(Scan *sc, int64_t n);
+/* The rows a narrowed one-table scan found, in the order of index k. */
+void scan_by_key(Scan *sc, const TableKey *k);
+/* A join whose rows come by the rowid of its outermost table: is e that
+ * rowid? desc: the outermost table is walked backwards from now on. */
+bool scan_join_by(Scan *sc, const Expr *e, bool desc);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
  * source): bounds (lo > hi: none), or a sorted list from an IN; false if
  * there is no such term. */

@@ -290,7 +290,8 @@ typedef struct Select {
     size_t ncache;
     /* EXISTS correlated only through `inner = outer` (select.c
      * exists_by_set): 0 not tried, 1 answered by xset (the inner column's
-     * values of the rows that pass the rest of WHERE), -1 not so */
+     * values of the rows that pass the rest of WHERE; NULL: by the inner
+     * column's index), -1 not so */
     signed char xstate;
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */

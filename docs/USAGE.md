@@ -123,17 +123,19 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   the results, `a:1` for a repeated name, declared types `INT`, `REAL`,
   `TEXT`, `NUM` or none from each result's affinity, as SQLite; `changes`
   counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
-  RENAME COLUMN / DROP COLUMN`. `CREATE [UNIQUE] INDEX`, `DROP INDEX`
+  RENAME COLUMN / DROP COLUMN` (views that use the table follow a new
+  name; a column that a view reads cannot be dropped). `CREATE [UNIQUE]
+  INDEX`, `DROP INDEX`
   (unique indexes are enforced). See "Indexes and query plans" below.
   Collations `BINARY`, `NOCASE` (ASCII letters fold) and `RTRIM`
   (trailing spaces ignored) on columns, in index and `UNIQUE` key
   columns, and after any expression (see "More SQL (stage 13)").
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
   `NATURAL`, `ON`, `USING`, joins in brackets: `a LEFT JOIN (b JOIN c ON …)
-  ON …`; `RIGHT` and `FULL [OUTER]`:
+  ON …`; `RIGHT` and `FULL [OUTER]` anywhere in the chain:
   the matched rows, then the right table's unmatched rows with NULLs, a
   `USING` column being `coalesce(left, right)` as in SQLite), subqueries (scalar, `IN`, `EXISTS`,
-  correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
+  correlated, also from inside `ON`, a `FROM` subquery or a `WITH` table), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`. As in SQLite, `UNION`, `INTERSECT` and `EXCEPT` return
   their rows sorted by all columns when there is no `ORDER BY` (texts
@@ -157,6 +159,15 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   integer literal within 32 bits; larger integers, reals and
   `TRUE`/`FALSE` are constants; a number past the last column is a
   `syntax_error`).
+- Literals and operators in addition: `x IS [NOT] TRUE|FALSE`, digits
+  grouped with `_`, and window definitions built on a named one:
+
+```
+CREATE TABLE sales (region TEXT, month INTEGER, amount INTEGER);
+INSERT INTO sales VALUES ('n', 1, 1_000), ('n', 2, 500), ('s', 1, 700);
+SELECT region, month, sum(amount) OVER (w ORDER BY month) AS running, amount > 600 IS TRUE AS big FROM sales WINDOW w AS (PARTITION BY region);
+{"ok": true, "columns": ["region", "month", "running", "big"], "rows": [["n", 1, 1000, 1], ["n", 2, 1500, 0], ["s", 1, 700, 1]]}
+```
 - Row values, as SQLite: `(a, b)` or a subquery with several columns,
   compared with `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS [NOT]`, `BETWEEN`,
   `CASE (a, b) WHEN (x, y)`, tested with `IN (SELECT x, y …)`, `IN (VALUES
@@ -457,7 +468,7 @@ mod pi`, trigonometric and hyperbolic, `degrees radians`), `char`,
 `unicode`, `concat`, `concat_ws`, `sign`, `octet_length`, `unhex`,
 `zeroblob`, `random`, `randomblob`, and about the connection
 `last_insert_rowid()`, `changes()` (rows of the last `INSERT`, `UPDATE`
-or `DELETE`; 0 after a failed one), `total_changes()`, `sqlite_version()`
+or `DELETE`; 0 after a failed one, but `OR FAIL` counts the rows it kept), `total_changes()`, `sqlite_version()`
 (the SQLite minidb follows). `WITH x AS [NOT] MATERIALIZED (…)`, `FROM t
 INDEXED BY i` (the index must exist) and `NOT INDEXED` are accepted as
 hints; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
@@ -478,7 +489,9 @@ JSON (text, JSON5 input accepted): `json`, `json_valid`, `json_type`,
 `json_extract`, `->` (JSON) and `->>` (SQL value), `json_array`,
 `json_object`, `json_array_length`, `json_set`/`json_insert`/
 `json_replace`/`json_remove`, `json_quote`, `json_patch` (RFC 7396 merge),
-`json_pretty` (indent 4 spaces or the second argument), `json_group_array`,
+`json_pretty` (indent 4 spaces or the second argument),
+`json_error_position` (0 = valid, else the character where it goes wrong),
+`json_group_array`,
 `json_group_object`, and the table functions `json_each`/`json_tree`
 (also next to a table: `FROM t, json_each(t.doc, '$.tags')`). Values made
 by a JSON function stay JSON inside another one, as in SQLite:
@@ -493,7 +506,7 @@ SELECT key, value, type FROM json_each('{"x": 1, "y": [2, 3]}');
 ```
 
 `RETURNING` on `INSERT`/`UPDATE`/`DELETE` (the statement then answers
-rows), upserts (`ON CONFLICT [(cols)] DO NOTHING | DO UPDATE SET … [WHERE
+rows; if an expression in it fails, the statement changes nothing), upserts (`ON CONFLICT [(cols)] DO NOTHING | DO UPDATE SET … [WHERE
 …]` with `excluded.col`, several clauses; also `INSERT OR REPLACE/IGNORE`,
 `REPLACE INTO`), views (`CREATE [TEMP] VIEW [IF NOT EXISTS] v [(cols)] AS
 …`, `DROP VIEW`; listed in `minidb_schema` with type `view`) and

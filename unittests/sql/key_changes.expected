@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 4, "column": 1, "hint": "table t already has a row with t.a = 7"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 7, "column": 1, "hint": "table t already has a row with t.b = \"NEW\""}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 10, "column": 1, "hint": "table t already has a row with t.a = 5000"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)", "sum(id)", "sum(a)"], "rows": [[302, 91503, 56100]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "id", "a", "b"], "rows": [[2, 2, 1, "k1"], [4, 4, 2, "k2"], [5, 5, 5001, "five"], [8, 8, 4, "k4"], [9, 9, 100, "k100"], [10, 10, 5, "k5"], [12, 12, 6, "k6"], [14, 14, 5000, "new"], [16, 16, 8, "k8"], [18, 18, 9, "k9"], [21, 21, 10, "k10"], [22, 22, 11, "k11"], [25, 25, 12, "k12"], [26, 26, 13, "k13"], [29, 29, 14, "k14"], [30, 30, 15, "k15"], [32, 32, 16, "k16"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[40, -20, "k20"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 25, "column": 1, "hint": "table t already has a row with t.a = 300"}}
+{"ok": true, "changes": 8}
+{"ok": true, "columns": ["changes()", "id", "a", "b"], "rows": [[8, 586, 293, "k293"], [8, 588, 294, "k294"], [8, 591, 295, "k295"], [8, 593, 296, "k296"], [8, 595, 297, "k297"], [8, 597, 298, "k298"], [8, 599, 299, "k299"], [8, 602, 300, "k300"], [8, 604, 7, "seven"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "a"], "rows": [[5, 1], [101, 2]]}

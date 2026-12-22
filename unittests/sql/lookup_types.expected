@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 400}
+{"ok": true, "changes": 400}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [4], [5]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.k = a.k)"], "rows": [[1, 0], [2, 18], [3, 44], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[30]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[8]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[8]]}
+{"ok": true, "columns": ["id", "count(d.id)"], "rows": [[1, 0], [2, 0], [3, 0], [4, 30], [5, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[4]]}
+{"ok": true, "changes": 30}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["count(*)"], "rows": [[53]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[79]]}

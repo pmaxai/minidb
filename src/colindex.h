@@ -46,6 +46,11 @@ bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, 
 bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
                   const uint32_t **pos, size_t *n);
 
+/* Of the built index of col: how many entries from its start (back: its
+ * end) hold its first `keys` values; SIZE_MAX if more than most (or it
+ * has fewer values). */
+size_t colidx_first_keys(const Table *t, int col, bool back, size_t keys, size_t most);
+
 /* The columns the built index of col is sorted by (then rowid), valid
  * until the table changes; NULL if none is built. */
 const int *colidx_key(const Table *t, int col, int *n);
@@ -65,10 +70,10 @@ const ColIndex *colidx_built(const Table *t, const TableKey *k);
  * positions (table_clone). */
 void colidx_clone(Table *c, const Table *t);
 void colidx_free_all(ColIndex *first);
-/* A DELETE took the rows del[r] out of t's old_len rows; the indexes valid
- * at v_start (before it) note them and stay valid: the next lookup takes
- * them out in one pass. */
-void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const bool *del, size_t n);
+/* A DELETE took the rows at pos[0..n) (ascending) out of t's old_len rows;
+ * the indexes valid at v_start (before it) note them and stay valid: the
+ * next lookup takes them out in one pass. */
+void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *pos, size_t n);
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);

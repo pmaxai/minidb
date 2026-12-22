@@ -86,7 +86,7 @@ static bool num_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out,
     if (col_cmp_aff(t, c->col) == AFF_TEXT) return false;
     Value v;
     if (!eval_silent(ctx, k, &v) || (v.type != VT_INT && v.type != VT_REAL)) return false;
-    out[(*n)++] = (NumTerm){c->col, op, v};
+    out[(*n)++] = (NumTerm){.col = c->col, .op = op, .k = v};
     return true;
 }
 
@@ -267,7 +267,7 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
         (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
                              : strncmp(method, "ivf", 3) == 0)) {
-        f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
+        f->n = colcache_terms(ctx, where, t, f->nt, 8, false, &f->all);
         if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);
     }
     if (f->tests && f->all) return many_kept(ctx, t, f);
@@ -329,7 +329,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
          * copies too, before each member's int8 bound (made here only once
          * the index was chosen, so the choice stays as it was) */
         if (s->where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
-            f.n = colcache_terms(ctx, s->where, src->t, f.nt, 8, &f.all);
+            f.n = colcache_terms(ctx, s->where, src->t, f.nt, 8, false, &f.all);
             if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
         }
         KeepCtx kc = {ctx, t, s->where, f.asked};

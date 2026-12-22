@@ -1,0 +1,34 @@
+-- rows at the ends of an index: ranges with both bounds, OFFSET, min and max
+-- with other columns, ORDER BY sorted only by its first term, compounds' ties
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b TEXT, c REAL, d INT);
+CREATE INDEX ta ON t (a);
+CREATE INDEX tbc ON t (b, c);
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 300) INSERT INTO t SELECT i, CASE WHEN i % 7 = 0 THEN NULL ELSE (i * 37) % 5 END, CASE WHEN i % 5 = 0 THEN NULL ELSE 'w' || (i % 4) END, (i * 7) % 3, i % 6 FROM s;
+CREATE TABLE u (id INTEGER PRIMARY KEY, n TEXT);
+INSERT INTO u VALUES (0, 'zero'), (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four');
+SELECT max(a), id FROM t;
+SELECT min(b), a, id FROM t;
+SELECT max(b), c, id FROM t WHERE d = 1;
+SELECT max(a), max(a), id FROM t WHERE a < 3;
+SELECT max(a), count(*), id FROM t;
+SELECT max(id), min(id) FROM t WHERE id > 10 AND id < 20 AND id > 12;
+SELECT count(*) FROM t WHERE a > 1 AND a < 4;
+SELECT count(*) FROM t WHERE a > 1 AND 3 >= a AND a > 2.5 AND a < 'x';
+SELECT count(*) FROM t WHERE a > 1 AND a < NULL;
+SELECT id FROM t ORDER BY id LIMIT 3 OFFSET 150;
+SELECT id FROM t LIMIT 2 OFFSET 299;
+SELECT id FROM t WHERE id > 100 ORDER BY id DESC LIMIT 3 OFFSET 197;
+SELECT id FROM t WHERE d = 3 ORDER BY id LIMIT 3 OFFSET 20;
+SELECT id, a FROM t ORDER BY a, id LIMIT 3 OFFSET 41;
+SELECT id, b FROM t WHERE (b, id) > ('w2', 280) ORDER BY b, id LIMIT 6;
+SELECT id, b, a FROM t WHERE b >= 'w3' ORDER BY b DESC, a DESC, id LIMIT 4;
+SELECT t.id, u.n FROM t, u WHERE u.id = t.a ORDER BY t.id DESC LIMIT 4;
+SELECT t.id, u.n FROM t LEFT JOIN u ON u.id = t.a ORDER BY t.id DESC, u.n LIMIT 4 OFFSET 3;
+SELECT t.id, u.id FROM t JOIN u ON u.id < t.a ORDER BY t.id, u.id DESC LIMIT 5;
+SELECT b, id, d FROM t GROUP BY b;
+SELECT b, id FROM t GROUP BY b ORDER BY b DESC;
+SELECT b, id FROM t WHERE a > 1 GROUP BY b;
+SELECT b, max(a), id FROM t GROUP BY b;
+SELECT d, b FROM u, t WHERE t.id = u.id UNION SELECT id, n FROM u UNION ALL SELECT 2, n FROM u ORDER BY 1 DESC;
+SELECT id, n FROM u WHERE id > 2 EXCEPT SELECT 9, 'x' UNION ALL SELECT id, n FROM u;
+EXPLAIN QUERY PLAN SELECT id FROM t WHERE a > 1 AND a < 4 ORDER BY a, d LIMIT 2;

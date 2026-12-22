@@ -100,7 +100,7 @@ static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value 
     ctx->err = saved;
     if (!ok) return false; /* WHERE reports it */
     if (numeric_aff(col->aff) && !numeric_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-    else if (col->aff == AFF_TEXT && no_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+    else if (col->aff == AFF_TEXT && kaff == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT); /* (not for a column without a type) */
     *colno = col->col;
     *key = v;
     *term = w;
@@ -175,47 +175,74 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
     return true;
 }
 
+/* A bound that the column's index order compares as SQL does: a number for
+ * a column with numeric affinity, a text for one with TEXT affinity (its
+ * other values, blobs, are greater than any text in both). */
+static bool plain_bound(const Value *v, int aff) {
+    if (!v) return true;
+    return numeric_aff(aff) ? v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r) : aff == AFF_TEXT && v->type == VT_TEXT;
+}
+
 static bool plain_number(const Value *v) { return !v || v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r); }
 
-/* The range's rows are exactly WHERE's: WHERE is this one term, on a
- * column with numeric affinity, with number bounds. Index order
+/* The range's rows are exactly WHERE's: WHERE is only terms on this one
+ * column, with bounds of its kind (plain_bound). For numbers: index order
  * (value_compare) puts NULL first, then the numbers (compared as the term
  * compares them), then text and blobs, which the term finds greater than
  * any number (true for > and >=, false for < and <=): the same rows as
  * the slice. Only NULL (the term is never true) sits in a slice without
  * a lower bound, so an indexed column needs one (rowids are never NULL). */
-static bool range_exact(const Expr *where, const RangeTerm *r) {
-    return where == r->term && numeric_aff(r->aff) && plain_number(r->lo) && plain_number(r->hi) &&
-           (r->lo || r->col < 0);
+static bool range_exact(const RangeTerm *r, bool only_terms) { return only_terms && (r->lo || r->col < 0); }
+
+/* The other range terms of the AND chain w on r's column make r narrower.
+ * True if w is only such terms, on numbers (range_exact). */
+static bool range_tighten(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const bool a = range_tighten(w->a, t, ctx, r), b = range_tighten(w->b, t, ctx, r);
+        return a && b;
+    }
+    RangeTerm x;
+    if (!range_term(w, t, ctx, &x) || x.col != r->col) return false;
+    const int lo = !x.lo ? -1 : !r->lo ? 1 : value_compare(*x.lo, *r->lo);
+    if (lo > 0 || (lo == 0 && x.lo_strict)) r->lov = *x.lo, r->lo = &r->lov, r->lo_strict = x.lo_strict;
+    const int hi = !x.hi ? 1 : !r->hi ? -1 : value_compare(*x.hi, *r->hi);
+    if (hi < 0 || (hi == 0 && x.hi_strict)) r->hiv = *x.hi, r->hi = &r->hiv, r->hi_strict = x.hi_strict;
+    return plain_bound(x.lo, x.aff) && plain_bound(x.hi, x.aff);
 }
 
-/* EXPLAIN QUERY PLAN text of a range's bounds, as SQLite writes them. */
-static const char *range_text(const RangeTerm *r) {
-    if (r->lo && r->hi) return ">? AND <?";
-    return r->lo ? ">?" : "<?";
+/* EXPLAIN QUERY PLAN text of a range's bounds on column col, as SQLite
+ * writes them. */
+static const char *range_text(const RangeTerm *r, const char *col, Arena *a) {
+    StrBuf sb = {0};
+    if (r->lo) sb_printf(&sb, "%s>?", col);
+    if (r->hi) sb_printf(&sb, "%s%s<?", r->lo ? " AND " : "", col);
+    const char *s = arena_strndup(a, sb_cstr(&sb), sb.len);
+    sb_free(&sb);
+    return s;
 }
 
 static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
     RangeTerm r;
     if (!range_term(where, t, sc->ctx, &r)) return false;
+    const bool only_terms = range_tighten(where, t, sc->ctx, &r);
     if (r.col < 0) {
         size_t from, to;
         if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
         sc->next = from;
         sc->end = to;
-        plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", sc->sl->src[0].name,
-                  range_text(&r));
+        plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (%s)", sc->sl->src[0].name,
+                  range_text(&r, "rowid", sc->ctx->arena));
     } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
         sc->ix_key = colidx_key(t, r.col, &sc->ix_nkey);
         char ix[160];
         colidx_describe(t, r.col, ix, sizeof ix);
-        plan_note(sc->ctx->db, "SEARCH %s USING %s (%s%s)", sc->sl->src[0].name, ix, t->cols[r.col].name,
-                  range_text(&r));
+        plan_note(sc->ctx->db, "SEARCH %s USING %s (%s)", sc->sl->src[0].name, ix,
+                  range_text(&r, t->cols[r.col].name, sc->ctx->arena));
     } else {
         return false;
     }
     sc->narrowed = true;
-    sc->exact = range_exact(where, &r);
+    sc->exact = range_exact(&r, only_terms);
     return true;
 }
 
@@ -227,6 +254,16 @@ bool scan_index_order(Scan *sc, int col) {
     sc->narrowed = true;
     sc->order_col = col;
     return true;
+}
+
+int64_t scan_skip(Scan *sc, int64_t n) {
+    if (sc->done || sc->failed || sc->started || sc->sl->n != 1 || sc->cc_n || n <= 0) return 0;
+    const Table *t = sc->sl->src[0].t;
+    if (t->gen || t->stream) return 0;
+    const size_t end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->narrowed ? sc->end : t->rows.len;
+    const size_t left = end > sc->next ? end - sc->next : 0, k = (uint64_t)n < left ? (size_t)n : left;
+    sc->next += k;
+    return (int64_t)k;
 }
 
 void scan_reverse(Scan *sc) {
@@ -677,8 +714,9 @@ static void cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
-    int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, &all);
+    int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, true, &all);
     if (n > 0) {
+        sc->cc_all = all;
         sc->cc_terms = nt;
         sc->cc_n = n;
     }
@@ -688,33 +726,76 @@ static void cc_prepare(Scan *sc, const Table *t, const Expr *where) {
 enum { CC_BLOCK = 4096 };
 
 void scan_cc_start(Scan *sc, Table *t) {
+    enum { FEW = 512 };
     size_t n = t->rows.len;
-    if (n < CC_MIN_ROWS || n >= CC_UNDECIDED) return;
-    sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK);
-    sc->cc_on = true;
+    if (n < CC_MIN_ROWS || n >= CC_UNDECIDED || sc->exact || sc->covering) return;
     sc->cc_lo = sc->cc_bn = sc->cc_bi = 0;
+    sc->cc_end = n;
+    sc->cc_step = 64;
+    if (sc->ix || sc->narrowed || sc->reverse) {
+        /* rows an index or a range of rowids found, or from the end on:
+         * worth it for many, with copies at hand */
+        sc->cc_lo = sc->next;
+        sc->cc_end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->end < n ? sc->end : n;
+        const size_t rows = sc->cc_end > sc->cc_lo ? sc->cc_end - sc->cc_lo : 0;
+        if (rows < FEW || !colcache_worth(t, sc->cc_terms, sc->cc_n, rows)) return;
+    }
+    sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK * 2);
+    sc->cc_on = true;
+}
+
+/* The next block's rows into cc_buf; false: the copies cannot be read. */
+static bool cc_fill(Scan *sc, Table *t) {
+    size_t m, step = CC_BLOCK;
+    if (sc->ix || sc->reverse) { /* (small blocks first: a LIMIT may need few) */
+        step = sc->cc_step;
+        if (sc->cc_step < CC_BLOCK) sc->cc_step *= 2;
+    }
+    const size_t hi = sc->cc_end - sc->cc_lo > step ? sc->cc_lo + step : sc->cc_end;
+    if (!sc->ix && sc->reverse) {
+        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->rev_hi - hi, sc->rev_hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
+        for (size_t i = 0; m != (size_t)-1 && i < m / 2; i++) {
+            const uint32_t x = sc->cc_buf[i];
+            sc->cc_buf[i] = sc->cc_buf[m - 1 - i];
+            sc->cc_buf[m - 1 - i] = x;
+        }
+    } else if (sc->ix) {
+        const uint32_t *pos = sc->ix + sc->cc_lo;
+        if (sc->reverse) {
+            uint32_t *back = sc->cc_buf + CC_BLOCK;
+            for (size_t i = sc->cc_lo; i < hi; i++) back[i - sc->cc_lo] = sc->ix[sc->ix_n - 1 - i];
+            pos = back;
+        }
+        m = colcache_filter_at(t, sc->cc_terms, sc->cc_n, pos, hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
+    } else {
+        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->cc_lo, hi, !sc->cc_all, sc->cc_buf);
+    }
+    if (m == (size_t)-1) return false;
+    sc->cc_lo = hi;
+    sc->cc_bn = m;
+    sc->cc_bi = 0;
+    return true;
 }
 
 /* The next row position of a cc scan, or SIZE_MAX at the end (or when
  * the copies cannot be read: then the rest is scanned row by row). */
 size_t scan_cc_next(Scan *sc, Table *t) {
     while (sc->cc_bi >= sc->cc_bn) {
-        size_t n = t->rows.len;
-        if (sc->cc_lo >= n) return SIZE_MAX;
-        size_t hi = n - sc->cc_lo > CC_BLOCK ? sc->cc_lo + CC_BLOCK : n;
-        size_t m = n < CC_UNDECIDED ? colcache_filter(t, sc->cc_terms, sc->cc_n, sc->cc_lo, hi, true, sc->cc_buf)
-                                    : (size_t)-1;
-        if (m == (size_t)-1) { /* fall back: the remaining rows one by one */
-            sc->cc_on = false;
-            sc->next = sc->cc_lo;
-            return sc->next < n ? sc->next++ : SIZE_MAX;
+        if (sc->cc_lo >= sc->cc_end) return SIZE_MAX;
+        if (!cc_fill(sc, t)) {
+            sc->cc_on = sc->exact = false;
+            sc->next = sc->cc_lo + 1;
+            if (!sc->ix) return sc->reverse ? sc->rev_hi - 1 - sc->cc_lo : sc->cc_lo;
+            return sc->ix[sc->reverse ? sc->ix_n - 1 - sc->cc_lo : sc->cc_lo];
         }
-        for (size_t i = 0; i < m; i++) sc->cc_buf[i] &= ~CC_UNDECIDED;
-        sc->cc_lo = hi;
-        sc->cc_bn = m;
-        sc->cc_bi = 0;
     }
-    return sc->cc_buf[sc->cc_bi++];
+    if (sc->cc_bi + 16 < sc->cc_bn) { /* (rows are spread over memory) */
+        __builtin_prefetch(&t->rows.items[sc->cc_buf[sc->cc_bi + 16] & ~CC_UNDECIDED]);
+        __builtin_prefetch(t->rows.items[sc->cc_buf[sc->cc_bi + 8] & ~CC_UNDECIDED]);
+    }
+    const uint32_t p = sc->cc_buf[sc->cc_bi++];
+    sc->exact = sc->cc_all && !(p & CC_UNDECIDED); /* (decided by the copies: WHERE need not run) */
+    return p & ~CC_UNDECIDED;
 }
 
 void scan_narrow(Scan *sc, const Expr *where) {
@@ -736,7 +817,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (t->rows.len == 0 || t->gen) return; /* (a recursive CTE whose rows come on demand: plain scan) */
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
-        if (!sc->ix && !sc->narrowed) cc_prepare(sc, t, where);
+        if (!sc->exact) cc_prepare(sc, t, where);
         return;
     }
     size_t lo = 0, hi = t->rows.len;

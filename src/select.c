@@ -77,7 +77,7 @@ static bool any_desc(const Select *s) {
 static bool fixed_col(const Expr *w, int col) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false; /* (NOCASE: 'a' and 'A' pass) */
     const Expr *a = w->a, *b = w->b;
     return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
            (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
@@ -126,6 +126,102 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     if (!scan_sorted_by(sc, cols, n)) return false;
     if (ndesc) scan_reverse(sc);
     return nfirst == 0;
+}
+
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys) {
+    if (sc->sl->n != 1 || n < 1 || keys < 1 || sc->done || sc->failed || sc->covering || sc->reverse) return false;
+    Table *t = sc->sl->src[0].t;
+    if (t->stream || t->gen || t->origin || t->rows.len < 1024) return false;
+    int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        const Expr *e = cols[i];
+        if (e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false;
+        c[i] = e->col;
+    }
+    if (sc->narrowed || c[0] < 0 || c[0] == t->ipk) {
+        if (!scan_sorted_by(sc, c, n)) return false;
+    } else {
+        if (!scan_index_order(sc, c[0])) return false;
+        if (!scan_sorted_by(sc, c, n) || colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX) {
+            sc->ix = NULL; /* back to a plain scan */
+            sc->ix_n = 0;
+            sc->ix_key = NULL;
+            sc->narrowed = false;
+            sc->order_col = -1;
+            return false;
+        }
+    }
+    if (desc) scan_reverse(sc);
+    return true;
+}
+
+/* SELECT DISTINCT of plain columns that ORDER BY names all of, in one
+ * direction, with a LIMIT: the rows come in that order, so the first
+ * different ones are the answer (scan_first_keys). */
+static bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int *ref, Scan *sc, int64_t keep) {
+    if (!s->distinct || !s->norder || (s->where && !sc->narrowed)) return false;
+    const Expr **cols = arena_alloc(sc->ctx->arena, sizeof *cols * (size_t)s->norder);
+    const bool desc = s->order[0].desc;
+    for (int i = 0; i < s->norder; i++) {
+        if (s->order[i].desc != desc || s->order[i].nulls) return false;
+        cols[i] = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+    }
+    for (int k = 0; k < ncols; k++) {
+        bool named = false;
+        for (int i = 0; i < s->norder; i++) named = named || ref[i] == k || (rcs[k].e->kind == EX_COLUMN && cols[i]->kind == EX_COLUMN && cols[i]->col == rcs[k].e->col && !cols[i]->depth && !rcs[k].e->depth);
+        if (!named) return false;
+    }
+    return scan_first_keys(sc, cols, s->norder, desc, keep);
+}
+
+/* How many of the first ORDER BY terms the scan's rows come sorted by, when
+ * not by all of them (presorted_scan): ORDER BY day, id over an index on
+ * day (0: none). With a LIMIT the scan can end once the first term has
+ * gone past the rows kept. An unnarrowed scan is switched to an index on
+ * the first term when its first rows are few enough. Joins: 1 when the
+ * first term is the outermost table's rowid (the only term: *all). */
+static int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
+                         const EvalCtx *ctx, int64_t keep, bool *all) {
+    *all = false;
+    if (s->distinct || !s->norder || !sl->n) return 0;
+    const bool desc = s->order[0].desc;
+    int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder), n = 0, m = 0;
+    if (sl->n > 1) {
+        const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc)) return 0;
+        *all = s->norder == 1;
+        return 1;
+    }
+    Table *t = sl->src[0].t;
+    if (t->stream || t->gen) return 0;
+    for (; m < s->norder; m++) {
+        const Expr *e = ref[m] >= 0 ? rcs[ref[m]].e : s->order[m].e;
+        if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
+        if (fixed_col(s->where, e->col)) continue;
+        cols[n++] = e->col;
+        if (!m && !sc->narrowed && !s->where && scan_index_order(sc, e->col)) {
+            /* (rows are read in the index's order, all over memory: worth it for a small part) */
+            const uint32_t *run;
+            size_t nrun = 0;
+            const size_t at = (uint64_t)keep < sc->ix_n ? (size_t)keep : sc->ix_n;
+            const Row *r = at ? t->rows.items[sc->ix[desc ? sc->ix_n - at : at - 1]] : NULL;
+            if (!r || !colidx_equal(t, e->col, r->vals[e->col], ctx->arena, &run, &nrun) || (at + nrun) * 16 > sc->ix_n) {
+                sc->ix = NULL; /* back to a plain scan */
+                sc->ix_n = 0;
+                sc->ix_key = NULL;
+                sc->narrowed = false;
+                sc->order_col = -1;
+                return 0;
+            }
+        }
+        if (!scan_sorted_by(sc, cols, n)) {
+            n--;
+            break;
+        }
+    }
+    if (!n) return 0; /* (nothing, or only terms WHERE fixes) */
+    if (desc) scan_reverse(sc);
+    return m;
 }
 
 /* Rows of a SELECT whose result (or ORDER BY) calls embed(): they wait in
@@ -244,29 +340,49 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     }
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
-    int64_t keep = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
-    if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, keep)) ok = false;
-    if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, keep)) ok = false;
-    if (ok && limit >= 0 && !scan_col_topk(&sc, s, rcs, ref, keep)) ok = false;
+    const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
+    if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
+    if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, most)) ok = false;
+    if (ok && limit >= 0 && !scan_col_topk(&sc, s, rcs, ref, most)) ok = false;
     /* DESC also without LIMIT: ties then come as from SQLite's index walk */
     bool presorted = ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx);
-    if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
-    if (s->norder && !presorted) plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
-    int64_t kept = 0;
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, true, ctx);
+    bool all = false;
+    const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
+    presorted = presorted || all;
+    const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
+    if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
+    if (s->norder && !presorted) {
+        const int rest = s->norder - prefix;
+        if (!prefix) plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
+        else if (rest == 1) plan_note(ctx->db, "USE TEMP B-TREE FOR LAST TERM OF ORDER BY");
+        else plan_note(ctx->db, "USE TEMP B-TREE FOR LAST %d TERMS OF ORDER BY", rest);
+    }
+    int64_t kept = 0;
+    if (presorted && limit >= 0) { /* the rows before OFFSET need no values */
+        kept = -offset;
+        offset = 0;
+        if (!s->where || sc.exact) kept += scan_skip(&sc, -kept);
+    }
     while (ok && scan_next(&sc, &ok)) {
         bool keep = true;
         if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (ok && keep) {
+            if (kept < 0) {
+                kept++;
+                continue;
+            }
             if (er.on) {
                 er_push(&er, ctx);
                 if (er.n == EMBED_ROWS) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
             } else {
                 ok = collect_row(&c);
             }
-            /* rows arrive in ORDER BY order: the first offset + limit are the answer */
-            if (presorted && limit >= 0 && ++kept - offset >= limit) break;
+            /* rows arrive in ORDER BY order: the first ones are the answer */
+            if (presorted && limit >= 0 && ++kept >= limit) break;
+            if (prefix && ok && collector_past(&c, prefix)) break;
+            if (first && (int64_t)c.rows.len >= most) break;
         }
     }
     if (ok) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);
@@ -378,6 +494,28 @@ static void and_terms(Expr *w, Expr **out, int *n, int max) {
     }
 }
 
+/* EXISTS (SELECT … FROM t WHERE t.col = outer), col indexed: a lookup per
+ * outer row, when those are few beside t's rows. The two columns compare
+ * without a conversion (their affinities are alike). */
+static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *in, const Expr *out, int coll) {
+    const FromItem *it = &sub->from[0];
+    Db *db = ctx->db;
+    const SourceList *outer = ctx->scope;
+    if (coll || in->col < 0 || it->sub || it->is_func || it->schema || !outer || outer->n != 1) return false;
+    if (in->aff != out->aff && !(in->aff >= AFF_NUMERIC && out->aff >= AFF_NUMERIC)) return false;
+    for (size_t i = 0; i < db->ctes.len; i++) {
+        const char *name = ((const Cte *)db->ctes.items[i])->name;
+        if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return false;
+    }
+    Table *t = catalog_find(&db->catalog, it->name);
+    if (!t || t->view_sql || t->fts || t->cold || t->stream || t->origin || in->col == t->ipk || !colidx_covers(t, in->col)) return false;
+    if (outer->src[0].t->rows.len >= t->rows.len / 8) return false;
+    colidx_build_now(t, in->col);
+    const uint32_t *pos;
+    size_t n;
+    return colidx_equal(t, in->col, v_int(0), ctx->arena, &pos, &n);
+}
+
 /* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
  * outer side a column of the query one level up and rest local: the
  * inner values of the rows that pass rest, found once (a query of their
@@ -412,6 +550,12 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
         eq = i;
     }
     if (eq < 0) return false;
+    if (nt == 1 && exists_by_index(ctx, sub, in, out, t[eq]->coll)) {
+        sub->xouter = out;
+        sub->xinner = in;
+        sub->xset = NULL;
+        return true;
+    }
     Expr *rest = NULL; /* the other terms, as an AND chain */
     for (int i = 0; i < nt; i++) {
         if (i == eq) continue;
@@ -473,6 +617,13 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
     ctx->err = saved;
     if (!ok) return false;
     *vals = &one;
+    if (!sub->xset) { /* (exists_by_index) */
+        Table *t = v.type == VT_NULL ? NULL : catalog_find(&((Db *)ctx->db)->catalog, sub->from[0].name);
+        const uint32_t *pos;
+        *n = 0;
+        if (t && !colidx_equal(t, sub->xinner->col, v, ctx->arena, &pos, n)) return false;
+        return true;
+    }
     *n = v.type != VT_NULL && in_set_has(ctx, sub->xset, &o, sub->xinner, v, sub->xcoll);
     return true;
 }
@@ -933,6 +1084,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, false, &ctx);
     EmitRow em = {&ctx, rcs, ncols, row, sink};
+    if (offset > 0 && (!s->where || sc.exact)) offset -= scan_skip(&sc, offset);
     while (limit != 0 && scan_next(&sc, &ok)) {
         if (s->where && !sc.exact) {
             Value w;

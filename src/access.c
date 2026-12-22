@@ -498,6 +498,10 @@ const Row *access_level_next(Scan *sc, int k) {
     size_t i = (size_t)++sc->pos[k];
     if (p->mode == LM_LIST) {
         if (i >= p->n) return NULL;
+        if (i + 8 < p->n) { /* (rows are spread over memory) */
+            __builtin_prefetch(&t->rows.items[p->list[i + 8]]);
+            if (p->list[i + 4] < t->rows.len) __builtin_prefetch(t->rows.items[p->list[i + 4]]);
+        }
         i = p->list[i];
     } else if (p->mode == LM_RANGE) {
         i += p->from;

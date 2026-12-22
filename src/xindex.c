@@ -1,5 +1,6 @@
 /* Indexes on expressions or with a WHERE: see xindex.h. */
 #include "xindex.h"
+#include "keyidx.h"
 
 #include "aggregate.h"
 #include "exec_int.h"
@@ -146,23 +147,6 @@ static KeyIdx *table_keys(EvalCtx *ctx, XKey *k, Table *t, DbError *err) {
     }
     ki->nrows = t->rows.len;
     return ki;
-}
-
-/* The position of row in t (rows in rowid order: a binary search). */
-static long row_position(const Table *t, const Row *row) {
-    if (!t->unsorted) {
-        size_t lo = 0, hi = t->rows.len;
-        while (lo < hi) {
-            size_t mid = lo + (hi - lo) / 2;
-            if (t->rows.items[mid]->rowid < row->rowid) lo = mid + 1;
-            else hi = mid;
-        }
-        if (lo < t->rows.len && t->rows.items[lo] == row) return (long)lo;
-    }
-    for (size_t r = 0; r < t->rows.len; r++) {
-        if (t->rows.items[r] == row) return (long)r;
-    }
-    return -1;
 }
 
 bool xkey_clash(EvalCtx *ctx, XKey *k, Table *t, const Value *vals, int64_t rowid, const bool *gone,

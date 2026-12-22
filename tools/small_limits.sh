@@ -1,9 +1,9 @@
-#!/bin/sh
+#!/bin/bash
 # Builds programs in which what is done for large tables only (reading them
 # in part, indexes stored in the file) starts at 40 rows, and runs the
 # tests with many processes and connections on them.
 #   tools/small_limits.sh [SECONDS per test, default 15]
-set -e
+set -eo pipefail
 cd "$(dirname "$0")/.."
 secs=${1:-15}
 tmp=$(mktemp -d)

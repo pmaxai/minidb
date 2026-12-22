@@ -68,6 +68,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/jsondiff.py [--n N] [--seed S]` | random documents, paths and edits through the JSON functions, `json_each`/`json_tree` (all columns) vs sqlite3 |
 | `tools/probe_procs.py [--bin B] [--seed N] [--rounds N] [--steps N]` | several processes on one file taking turns: random statements, transactions, branches, `kill -9`, against a model of stage 15 (snapshots, `database_busy`, `write_conflict`), with `PRAGMA integrity_check` in between |
 | `tools/probe_server.py [--bin B] [--clients N] [--seconds S] [--seed N] [--alone]` | `./minidb serve` under concurrent clients (transfers, inserts, lookups, GROUP BY, vector and keyword search, schema changes, branches, broken requests, disconnects) and another process on the file: totals, own rows, snapshots, `integrity_check`, exit code |
+| `tools/probe_server_reads.py [--bin B] [--clients N] [--rounds N] [--rows N] [--seed S]` | many clients of the server run the same reading statement at the same moment right after a change, so all build column indexes, automatic indexes, column copies and key sets at once: answers vs sqlite3, data races with `./minidb-threads` |
 | `tools/probe_server_full.py [--bin B] [--rounds N] [--seed S]` | the server on a small tmpfs until commits fail, with clients that send one request, many, or thousands without reading: an insert is in the file if and only if its answer was ok, answers come in order (root only, else skipped) |
 | `tools/vec_recall.py [--n N] [--queries Q] [--targets 0.95,0.99,1] [--rebuild] [--env K=V]` | stage 11 work: a kept database file of N bench vectors (bench.py's data files) with an ivf index; per recall target and filter (none, 10%, 1%, 0.1%): first, median and mean ms per query (one statement at a time) and recall against minidb's exact answer, with the plan line |
 | `tools/keydiff.py [--bin B] [--seed S] [--n N] [--file]` | UNIQUE keys (also COLLATE NOCASE, two-column) on a 300-row table (past the size of the cached key lookups): random INSERT / OR REPLACE / OR IGNORE, upserts, UPDATE (OR …), DELETE, BEGIN/SAVEPOINT … COMMIT/ROLLBACK vs sqlite3, answers and the final table (0 differ on seeds 1-12) |
@@ -132,6 +133,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_cold_write.py` | random INSERT, UPDATE and DELETE statements (unique keys, REPLACE / IGNORE, RETURNING, failing ones) each in a fresh process on a table that was not read (cold_write.c) and inside BEGIN/COMMIT, where the whole table is: answers and files must be equal, integrity_check |
 | `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
 | `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
+| `tools/everyday.py [--rows N] [--bin B] [--all] [--only TEXT]` | 84 everyday statements on tables of 1,000,000 and 10,000 rows, timed next to sqlite3 (same machine, same data): lists those where minidb is slower, and compares the answers |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; one run in five uses a database file in two sessions (the second reopens it, branches included); crashes and 30 s timeouts saved in `fuzz-crashes/` |
 | `tools/fuzz_file.py [--bin B] [--rounds N] [--seed S]` | damaged database files (flipped bits, zeroed/random/swapped pages, cut-off end, damaged header) opened with queries and writes: an error is fine, a signal, sanitizer report or hang is a problem (file kept in `fuzz-crashes/`) |
 | `tools/probe_disk_full.py [--bin B]` | mounts a 1 MB tmpfs (root only, else skipped) and writes until commits fail: failed writes answer `internal_error` and change nothing (same session and after reopening, on main and on a branch) |
@@ -145,6 +147,10 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/vec_parts.py [--bin B[,B2]] [--rounds R] [--parts exact,index,filter50,filter1] [--plan]` | in-process timing of the bench's vector searches (200k x 384, ivf index), one process per binary, rounds alternated, medians and recall; `--plan` prints each part's EXPLAIN QUERY PLAN |
 | `tools/probe_recursive.py [--bin B] [--seed S] [--queries N]` | random WITH RECURSIVE queries (initial/recursive cores, UNION [ALL], ORDER BY/LIMIT/OFFSET inside, outer LIMIT on endless recursions, joins with a tree) vs sqlite3, rows in order where SQLite's order is defined |
 | `tools/probe_update_sub.py [--bin B] [--seed S] [--statements N]` | UPDATEs whose SET subqueries read the table being updated (correlated and not) vs sqlite3: whole table after each |
+| `tools/probe_affinity_lookup.py [SEED] [BIN] [ROUNDS]` | equality between columns of all pairs of types through indexes, sets, joins, `IN`, `EXISTS` and scalar subqueries, vs sqlite3 |
+| `tools/probe_first_groups.py [--bin B] [--seed S] [--rounds N]` | `SELECT DISTINCT … ORDER BY … LIMIT`, `GROUP BY … LIMIT` and running totals with LIMIT, answered from the first rows of an index, over random tables, indexes and WHERE terms, vs sqlite3, in order |
+| `tools/probe_text_filter.py [--bin B] [--seed S] [--rounds N]` | WHERE terms decided by the column copies (texts by their first 8 bytes, numbers, `IS NULL`) on full, index, rowid-range and backward scans of a table that changes, vs sqlite3 and vs `MINIDB_FILTER_SCAN=rows` (same order) |
+| `tools/probe_keyidx.py [SEED] [BIN] [ROUNDS]` | the kept unique-key lookups: tables of 60–3000 rows with keys of one and two columns and unique expression indexes under every kind of change (many rows, REPLACE, upserts, moved rowids, rollbacks), a file opened again and again, vs sqlite3 |
 | `tools/probe_conflict.py [SEED] [BIN] [ROUNDS]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE, upserts and constraints with ON CONFLICT actions of their own, with transactions, `changes()` and files reopened half way, vs sqlite3 |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
@@ -263,8 +269,13 @@ without AMX).
 - Never crash on any input: report an error (`internal_error` at worst).
 - Every change of a table's rows calls `table_touch(t)` (catalog.h): it
   invalidates the cached column indexes, rowid-order check and unique-key
-  lookups (`Table.keyidx`; only `table_insert_rowid` and
-  `table_for_write` keep those valid, since they know what changed).
+  lookups (`Table.keyidx`). Code that knows what changed carries them
+  over: `table_insert_rowid`, `table_for_write`, and INSERT, UPDATE and
+  DELETE through the functions of keyidx.h.
+- A change of one row must not cost a pass over the table: no loop over
+  `t->rows`, no array as long as the table that is cleared (few places
+  used: `arena_alloc_sparse`). Rows out of rowid order go to the end and
+  are merged in when the statement ends (`table_mark_unsorted`).
 - Portability (stage 14: Linux x86-64/ARM64, macOS ARM64): SIMD code only
   in functions with `__attribute__((target(...)))` behind `HAVE_X86`
   (or `__x86_64__`) and chosen at run time; sort with a context via

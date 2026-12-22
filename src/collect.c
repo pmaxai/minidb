@@ -86,6 +86,13 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     sb_init(&c->key);
     if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
         c->k = (size_t)(limit + offset);
+        c->plain = true;
+        for (int i = 0; i < ncols; i++) c->plain = c->plain && (rcs[i].e->kind == EX_COLUMN || rcs[i].e->kind == EX_LITERAL);
+        for (int i = 0; i < s->norder; i++) {
+            const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+            c->plain = c->plain && (e->kind == EX_COLUMN || e->kind == EX_LITERAL);
+        }
+        if (c->plain) c->keys = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(s->norder + 1));
     }
 }
 
@@ -155,6 +162,17 @@ static void heap_sort_out(Collector *c) {
 bool collect_row(Collector *c) {
     Arena *a = c->ctx->arena;
     SortRow sr;
+    if (c->plain && c->rows.len == c->k && c->k) {
+        const SortSpec sp = {c->s->order, c->s->norder};
+        for (int i = 0; i < c->s->norder; i++) {
+            if (!eval_expr(c->ctx, c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e, &c->keys[i])) return false;
+        }
+        c->last = c->keys;
+        if (compare_keys(&sp, c->keys, c->rows.items[0].keys) >= 0) {
+            c->seq++;
+            return true;
+        }
+    }
     sr.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
     for (int i = 0; i < c->ncols; i++) {
         if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
@@ -190,9 +208,15 @@ bool collect_row(Collector *c) {
         if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
         else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
     }
+    c->last = sr.keys;
     if (c->k) heap_add(c, sr);
     else vec_push(&c->rows, sr);
     return true;
+}
+
+bool collector_past(const Collector *c, int n) {
+    const SortSpec sp = {c->s->order, n};
+    return c->k && c->rows.len == c->k && compare_keys(&sp, c->last, c->rows.items[0].keys) > 0;
 }
 
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {

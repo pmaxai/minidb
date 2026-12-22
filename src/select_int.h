@@ -38,7 +38,15 @@ typedef struct Collector {
     size_t k;              /* 0 = collect everything */
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;
+    const Value *last;     /* the sort keys of the row collected last */
+    bool plain;            /* every result and sort key is a column or a constant: a row that
+                            * is not among the best k is left before its results are computed */
+    Value *keys;           /* room for one row's sort keys then */
 } Collector;
+/* The last row comes after every row kept in the first n ORDER BY terms,
+ * and the k best are together: rows sorted by those terms bring no better
+ * one any more. */
+bool collector_past(const Collector *c, int n);
 
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
                     int64_t offset);
@@ -48,6 +56,13 @@ bool collect_row(Collector *c);
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink);
 /* *keep: the current row passes where (NULL: no WHERE). False on an error. */
 bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
+
+/* select.c: a one-table scan that nothing but a range on the same index
+ * narrowed is made to yield its rows sorted by the plain columns cols (all
+ * ascending, or all descending), when the first `keys` values of the first
+ * one are in few of its rows: a query that needs only the first groups can
+ * stop early. Leaves the scan as it was otherwise (false). */
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys);
 
 /* group.c: an aggregate call in e (not one inside a window function's
  * own arguments only); the query with GROUP BY or aggregates. */

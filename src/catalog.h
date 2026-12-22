@@ -98,6 +98,8 @@ typedef struct ColIndex {
     uint32_t *refs;          /* how many ColIndex nodes (clones of the table) share pos and pfx */
     uint64_t *pfx;           /* per position: an order-keeping 8-byte prefix of the
                                 first key column (colindex.c key_prefix) */
+    bool ints;               /* every number in the first key column is an integer the prefix
+                                holds in full: equal prefixes are equal numbers (colindex.c) */
     bool wanted;             /* a lookup wanted it at version wanted_at */
     uint64_t wanted_at;
     uint32_t *gone;          /* rows deleted since (DELETE), as numbered in pos, ascending: */
@@ -194,6 +196,7 @@ typedef struct Table {
     VEC(int64_t) log;
     uint64_t log_from, log_all;
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
+    size_t sorted_len;  /* … only from this position on */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */
@@ -310,7 +313,7 @@ static inline bool table_grown_since(const Table *t, uint64_t v) {
 /* Rows out of rowid order (a smaller explicit rowid, OR REPLACE, UPDATE of
  * the rowid): a SQLite table scan returns rowid order, so the statement's
  * end sorts them (table_sort_rows) before anything reads the table again. */
-void table_mark_unsorted(Table *t);
+void table_mark_unsorted(Table *t, size_t sorted); /* sorted: the first rows that are not */
 /* Whether a table was marked since the last call (resets it). */
 bool table_sort_pending(void);
 /* Sorts t's rows by rowid if marked (and touches it). */

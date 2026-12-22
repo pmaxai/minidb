@@ -1,14 +1,24 @@
 #include "arena.h"
 #include "util.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+
+/* (the address sanitizer does not watch mapped memory) */
+#if defined(__SANITIZE_ADDRESS__)
+#define SPARSE_MIN SIZE_MAX
+#else
+#define SPARSE_MIN ((size_t)256 << 10)
+#endif
 
 struct ArenaBlock {
     ArenaBlock *next;
     size_t cap;
     size_t used;
+    bool mapped; /* mmap'd (arena_alloc_sparse) */
     /* data follows, aligned to 16 */
     _Alignas(16) unsigned char data[];
 };
@@ -24,7 +34,27 @@ static ArenaBlock *new_block(size_t cap) {
     b->next = NULL;
     b->cap = cap;
     b->used = 0;
+    b->mapped = false;
     return b;
+}
+
+static void free_block(ArenaBlock *b) {
+    if (b->mapped) munmap(b, sizeof(ArenaBlock) + b->cap);
+    else free(b);
+}
+
+/* A block of its own, linked behind the current one so that the current
+ * one keeps serving small allocations. */
+static void *own_block(Arena *a, ArenaBlock *big) {
+    a->total += big->cap;
+    big->used = big->cap;
+    if (a->head) {
+        big->next = a->head->next;
+        a->head->next = big;
+    } else {
+        a->head = big;
+    }
+    return big->data;
 }
 
 void *arena_alloc_raw(Arena *a, size_t n) {
@@ -32,20 +62,7 @@ void *arena_alloc_raw(Arena *a, size_t n) {
     if (need < n) die("arena: allocation too large");
     ArenaBlock *b = a->head;
     if (!b || b->cap - b->used < need) {
-        if (need > a->block_size / 4) {
-            /* Big allocation: own block, linked behind the current one so
-             * the current block keeps serving small allocations. */
-            ArenaBlock *big = new_block(need);
-            a->total += need;
-            big->used = need;
-            if (b) {
-                big->next = b->next;
-                b->next = big;
-            } else {
-                a->head = big;
-            }
-            return big->data;
-        }
+        if (need > a->block_size / 4) return own_block(a, new_block(need));
         b = new_block(a->block_size);
         a->total += a->block_size;
         b->next = a->head;
@@ -60,6 +77,17 @@ void *arena_alloc(Arena *a, size_t n) {
     void *p = arena_alloc_raw(a, n);
     memset(p, 0, n);
     return p;
+}
+
+void *arena_alloc_sparse(Arena *a, size_t n) {
+    if (n < SPARSE_MIN) return arena_alloc(a, n);
+    const size_t cap = (n + 15) & ~(size_t)15;
+    ArenaBlock *b = mmap(NULL, sizeof(ArenaBlock) + cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (b == MAP_FAILED) return arena_alloc(a, n);
+    b->next = NULL;
+    b->cap = cap;
+    b->mapped = true;
+    return own_block(a, b);
 }
 
 char *arena_strndup(Arena *a, const char *s, size_t n) {
@@ -81,10 +109,10 @@ void arena_reset(Arena *a) {
     ArenaBlock *b = a->head;
     while (b) {
         ArenaBlock *next = b->next;
-        if (!keep && b->cap == a->block_size) {
+        if (!keep && b->cap == a->block_size && !b->mapped) {
             keep = b;
         } else {
-            free(b);
+            free_block(b);
         }
         b = next;
     }
@@ -100,7 +128,7 @@ void arena_free(Arena *a) {
     ArenaBlock *b = a->head;
     while (b) {
         ArenaBlock *next = b->next;
-        free(b);
+        free_block(b);
         b = next;
     }
     a->head = NULL;

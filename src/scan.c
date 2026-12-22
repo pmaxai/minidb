@@ -483,11 +483,26 @@ static const Row *level_next(Scan *sc, int k) {
     }
     if (k == 0 && sc->semi_ix && access_level_scans(sc, 0)) { /* rows the semi-join filter listed */
         size_t i = (size_t)++sc->pos[0];
-        return i < sc->semi_n ? t->rows.items[sc->semi_ix[i]] : NULL;
+        return i < sc->semi_n ? t->rows.items[sc->semi_ix[sc->rev0 ? sc->semi_n - 1 - i : i]] : NULL;
+    }
+    if (sc->rev0 && k == (sc->ord ? sc->ord[0] : 0)) {
+        size_t i = (size_t)++sc->pos[k];
+        return i < t->rows.len ? t->rows.items[t->rows.len - 1 - i] : NULL;
     }
     if (sc->paths) return access_level_next(sc, k);
     size_t i = (size_t)++sc->pos[k];
     return i < t->rows.len ? t->rows.items[i] : NULL;
+}
+
+bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
+    if (sc->sl->n < 2 || sc->rj || sc->cover_src >= 0 || sc->started || sc->done || sc->failed) return false;
+    const int k = sc->ord ? sc->ord[0] : 0;
+    Table *t = sc->sl->src[k].t;
+    if (sc->sl->src[k].lateral || t->stream || t->gen || !access_level_scans(sc, k)) return false;
+    const int c = access_level_col(sc->sl, k, e);
+    if ((c != t->ncols && (c < 0 || c != t->ipk)) || !colidx_rowid_ordered(t)) return false;
+    sc->rev0 = desc;
+    return true;
 }
 
 /* The ON of every item, once all levels are filled (a reordered inner
@@ -640,7 +655,7 @@ bool scan_next(Scan *sc, bool *ok) {
             sc->started = true;
             const Db *db = sc->ctx->db;
             if (db && db->plan) plan_scan(sc);
-            if (sc->cc_n && !sc->ix && !sc->narrowed && !sc->reverse && !sc->covering) scan_cc_start(sc, t);
+            if (sc->cc_n) scan_cc_start(sc, t);
         }
         size_t i = sc->next;
         if (sc->cc_on) {

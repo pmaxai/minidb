@@ -2,10 +2,12 @@
 #include "dml.h"
 #include "cold_write.h"
 #include "fts_index.h"
+#include "keyidx.h"
 #include "rows.h"
 #include "store.h"
 #include "vcache.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* Rows to insert, built completely before any is stored, so a failing
@@ -149,24 +151,64 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
     return true;
 }
 
-/* Rows that REPLACE deletes (marked in gone) leave the table. */
-static void take_replaced(Table *t, const bool *gone) {
-    const size_t n = t->rows.len;
-    const bool *first = memchr(gone, true, n);
-    if (!first) return;
-    rows_writable(t);
-    size_t o = (size_t)(first - gone);
-    for (size_t r = o; r < n; r++) {
-        Row *row = t->rows.items[r];
-        if (gone[r]) {
-            table_log(t, row->rowid);
-            rows_gone(t, row);
-            continue;
+static int by_pos(const void *a, const void *b) {
+    const size_t x = *(const size_t *)a, y = *(const size_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* The rows that REPLACE deletes (cs->gone) leave the table. A new row with
+ * the rowid of one of them (as nearly always) takes its place at once:
+ * placed[j] = its Row (NULL: new row j is still to be added). */
+static void take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowids, const bool *skip, size_t n,
+                          Row **placed) {
+    Arena *a = cs->ctx.arena;
+    const size_t m = cs->ngone;
+    if (!m) return;
+    size_t *pos = cs->gone;
+    qsort(pos, m, sizeof *pos, by_pos);
+    Row **old = arena_alloc(a, sizeof(Row *) * m), **fresh = arena_alloc(a, sizeof(Row *) * m);
+    for (size_t i = 0; i < m; i++) old[i] = t->rows.items[pos[i]];
+    size_t left = m;
+    for (size_t j = 0; j < n && !t->unsorted; j++) {
+        if (skip[j]) continue;
+        size_t lo = 0, hi = m; /* (rows in rowid order: so are those of pos) */
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (old[mid]->rowid < rowids[j]) lo = mid + 1;
+            else hi = mid;
         }
-        t->rows.items[o++] = row;
+        if (lo == m || old[lo]->rowid != rowids[j]) continue;
+        fresh[lo] = placed[j] = row_new(t, vals[j], rowids[j]);
+        left--;
+    }
+    const uint64_t v0 = t->version;
+    rows_writable(t);
+    if (left == 0) keys_out(t, v0, pos, old, fresh, m);
+    else keys_deleted(t, v0, pos, old, m);
+    for (size_t i = 0; i < m; i++) {
+        table_log(t, old[i]->rowid);
+        rows_gone(t, old[i]);
+        if (!fresh[i]) continue;
+        rows_put(t, fresh[i]);
+        t->rows.items[pos[i]] = fresh[i];
+    }
+    if (left == 0) {
+        table_touch_ordered(t);
+        keys_in(t, v0, pos, fresh, m);
+        return;
+    }
+    size_t o = 0, r = 0;
+    for (size_t i = 0; i <= m; i++) { /* the rows between two deleted ones at once */
+        if (i < m && fresh[i]) continue;
+        const size_t end = i < m ? pos[i] : t->rows.len;
+        if (o != r) memmove(t->rows.items + o, t->rows.items + r, sizeof(Row *) * (end - r));
+        o += end - r;
+        r = end + 1;
     }
     t->rows.len = o;
+    for (size_t i = m; t->unsorted && i-- > 0;) t->sorted_len -= !fresh[i] && pos[i] < t->sorted_len;
     table_touch_ordered(t);
+    if (left == m) keys_carry(t, v0);
     table_reset_last_rowid(t);
 }
 
@@ -183,14 +225,17 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, err)) return false;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
-    bool *gone = arena_alloc(b->a, t->rows.len + 1);
+    /* (only REPLACE deletes rows) */
+    const bool replaces = b->ins->conflict == OC_REPLACE || (b->ins->conflict == OC_NONE && t->conflicts);
+    bool *gone = replaces ? arena_alloc_sparse(b->a, t->rows.len + 1) : NULL;
+    Row **placed = arena_alloc(b->a, sizeof(Row *) * (n + 1));
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
-            take_replaced(t, gone);
+            take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
             for (size_t r = 0; r < cs.at; r++) {
                 if (skip[r]) continue;
-                table_insert_rowid(t, b->rows.items[r], rowids[r]);
+                if (!placed[r]) table_insert_rowid(t, b->rows.items[r], rowids[r]);
                 db->last_insert_rowid = rowids[r];
             }
             if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
@@ -199,16 +244,17 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         return false;
     }
-    take_replaced(t, gone);
+    take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
     /* changes = rows inserted, also new rows a later one replaced */
     const long long changes = (long long)cs.done_rows;
     RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
     for (size_t r = 0; r < n; r++) {
         if (skip[r]) continue;
-        table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
-        ret_add(db, t->rows.items[t->rows.len - 1]);
+        if (!placed[r]) table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
+        ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
     }
+    if (t->autoinc && cs.auto_max > t->last_rowid) t->last_rowid = cs.auto_max;
     /* keyword index: new rows are indexed now, not at the next query */
     if (t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
     out_changes(out, changes);
@@ -223,7 +269,10 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const Insert *ins = b->ins;
     Arena *a = b->a;
     const char *tname = b->t->name;
-    txn_stmt_begin(db);
+    /* (a single row fails or not as a whole: nothing to undo, and no copy
+     * of the table's row pointers for it) */
+    const bool undo = b->rows.len > 1;
+    if (undo) txn_stmt_begin(db);
     long long changes = 0;
     bool ok = true, stay = false; /* stay: FAIL keeps the rows before the failing one */
     for (size_t r = 0; r < b->rows.len && ok; r++) {
@@ -285,6 +334,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
             stay = !ok && db->failed == OC_FAIL;
             continue;
         }
+        if (t->autoinc && own > t->last_rowid) t->last_rowid = own; /* (the number is used up) */
         if (!u->do_update) continue; /* DO NOTHING */
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;
@@ -341,7 +391,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         changes += scratch.changes;
         out_free(&scratch);
     }
-    txn_stmt_end(db, ok || stay);
+    if (undo) txn_stmt_end(db, ok || stay);
     db->partial |= stay && changes > 0;
     if (ok) out_changes(out, changes);
     else out->changes = changes;

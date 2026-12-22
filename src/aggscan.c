@@ -191,14 +191,12 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         if (!sc->cc_n || sc->ix || sc->narrowed || t->rows.len >= CC_UNDECIDED) return false;
         NumTerm nt[8];
         bool every;
-        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
+        int k = colcache_terms(sc->ctx, s->where, t, nt, 8, true, &every);
         if (k <= 0 || !every) return false;
         uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (t->rows.len + 1));
         size_t m = colcache_filter(t, nt, k, 0, t->rows.len, false, pos);
         if (m == (size_t)-1) return false;
-        for (size_t x = 0; x < m; x++) {
-            if (pos[x] & CC_UNDECIDED) return false;
-        }
+        if (!colcache_settle(sc->ctx, s->where, t, pos, &m)) return false;
         *ixp = pos;
         *hi = m;
     } else if (sc->ix) {
@@ -227,10 +225,10 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
      * query builds them all) */
     bool all = true;
     for (int i = 0; i < nagg; i++) {
-        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], &view[i])) all = false;
+        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], *hi - *lo, &view[i])) all = false;
     }
     for (int k = 0; k < nk; k++) {
-        if (!colcache_view_cheap(t, kcols[k], &kviews[k])) all = false;
+        if (!colcache_view_cheap(t, kcols[k], *hi - *lo, &kviews[k])) all = false;
     }
     return all;
 }
@@ -256,7 +254,7 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     bool ordered = ix && ix == sc->ix;
     for (int i = 0; i < nagg && ordered; i++) {
         size_t o;
-        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, &ord[i], &o)) ordered = false;
+        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, hi - lo, &ord[i], &o)) ordered = false;
         else if (cols[i] >= 0) off = o; /* (the same for every column: one index slice) */
     }
     if (ordered) {
@@ -675,14 +673,12 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (s->where) {
         NumTerm nt[8];
         bool every;
-        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, &every);
+        int nk = colcache_terms(sc->ctx, s->where, t, nt, 8, true, &every);
         if (nk <= 0 || !every) return true;
         uint32_t *fp = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
         m = colcache_filter(t, nt, nk, 0, n, false, fp);
         if (m == (size_t)-1) return true;
-        for (size_t x = 0; x < m; x++) {
-            if (fp[x] & CC_UNDECIDED) return true;
-        }
+        if (!colcache_settle(sc->ctx, s->where, t, fp, &m)) return true;
         pos = fp;
         if (m <= (size_t)k) return true;
     }

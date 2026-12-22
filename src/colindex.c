@@ -129,7 +129,18 @@ uint64_t colidx_prefix(Value v) {
  * no row needs reading to compare them. */
 static bool prefix_whole(uint64_t p) { return (p >> 62) == 1 && (p & 31) < 8; }
 
+/* An integer whose double has nothing in the 3 bits the prefix leaves out. */
+static bool small_int(Value v) {
+    const int64_t most = (int64_t)1 << 50;
+    if (v.type == VT_INT) return v.u.i >= -most && v.u.i <= most;
+    return v.type == VT_REAL && v.u.r >= (double)-most && v.u.r <= (double)most && v.u.r == (double)(int64_t)v.u.r;
+}
+
+/* The prefix of key decides alone which entries of ci are equal to it. */
+static bool key_whole(const ColIndex *ci, Value key, uint64_t kp) { return prefix_whole(kp) || (ci->ints && small_int(key)); }
+
 static _Thread_local const TableKey *sort_key; /* for cmp_item (qsort has no context) */
+static _Thread_local bool sort_ints, sort_by_pos; /* (ColIndex.ints; the rows are in rowid order) */
 
 /* Index order: all index columns, then rowid, as SQLite's index lookups
  * return rows. */
@@ -137,7 +148,12 @@ static int cmp_item(const void *a, const void *b) {
     uint64_t pa = ((const SortItem *)a)->p, pb = ((const SortItem *)b)->p;
     if (pa != pb) return pa < pb ? -1 : 1;
     const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
-    for (int j = prefix_whole(pa) ? 1 : 0; j < sort_key->n; j++) {
+    const bool whole = prefix_whole(pa) || (sort_ints && (pa >> 61) <= 1); /* (NULL, a number) */
+    if (whole && sort_key->n == 1 && sort_by_pos) { /* (no row is read) */
+        const uint32_t i = ((const SortItem *)a)->pos, k = ((const SortItem *)b)->pos;
+        return (i > k) - (i < k);
+    }
+    for (int j = whole ? 1 : 0; j < sort_key->n; j++) {
         int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
         if (c) return c;
     }
@@ -190,17 +206,16 @@ void colidx_free_all(ColIndex *first) {
     }
 }
 
-void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const bool *del, size_t n) {
+void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *pos, size_t n) {
     for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
         if (!ci->pos || ci->version != v_start || ci->nrows - ci->ngone != old_len || ci->ngone + n > 1024 + ci->nrows / 256) {
             continue; /* (stale, rows appended since, or so many that building it again pays) */
         }
         uint32_t *g = xmalloc(sizeof *g * (ci->ngone + n + 1));
         size_t m = 0, k = 0, idx = 0, cur = 0;
-        for (size_t r = 0; r < old_len; r++) { /* the deleted ones, numbered as in pos, merged with those before */
-            if (!del[r]) continue;
-            idx += r - cur; /* (the positions between, which are no gone ones) */
-            cur = r;
+        for (size_t i = 0; i < n; i++) { /* the deleted ones, numbered as in ci->pos, merged with those before */
+            idx += pos[i] - cur; /* (the positions between, which are no gone ones) */
+            cur = pos[i];
             while (k < ci->ngone && ci->gone[k] <= idx) g[m++] = ci->gone[k++], idx++;
             g[m++] = (uint32_t)idx;
         }
@@ -294,6 +309,7 @@ void colidx_clone(Table *c, const Table *t) {
         n->pos = ci->pos;
         n->pfx = ci->pfx;
         n->refs = ci->refs;
+        n->ints = ci->ints;
         __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
         n->version = c->version; /* (the same rows at its version) */
         *tail = n;
@@ -305,11 +321,17 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && colidx_of(t, k->cols[0]) == k) made = true;
     size_t n = t->rows.len;
     SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
+    bool ints = true, ordered = true;
     for (size_t i = 0; i < n; i++) {
+        const Value v = t->rows.items[i]->vals[k->cols[0]];
         items[i].r = t->rows.items[i];
         items[i].pos = (uint32_t)i;
-        items[i].p = colidx_prefix(items[i].r->vals[k->cols[0]]);
+        items[i].p = colidx_prefix(v);
+        ints = ints && ((v.type != VT_INT && v.type != VT_REAL) || small_int(v));
+        ordered = ordered && (!i || items[i - 1].r->rowid < items[i].r->rowid);
     }
+    ci->ints = sort_ints = ints;
+    sort_by_pos = ordered;
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
     data_release(ci);
@@ -379,7 +401,7 @@ static ColIndex *usable(Table *t, int col) {
             memcpy(n->key, x->key, sizeof(int) * (size_t)x->nkey);
             n->nkey = x->nkey;
             n->nrows = x->nrows;
-            n->pos = x->pos, n->pfx = x->pfx, n->refs = x->refs;
+            n->pos = x->pos, n->pfx = x->pfx, n->refs = x->refs, n->ints = x->ints;
             __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
             n->gone = xmalloc(sizeof *n->gone * (x->ngone + 1));
             memcpy(n->gone, x->gone, sizeof *n->gone * x->ngone);
@@ -412,12 +434,13 @@ void colidx_build_now(Table *t, int col) {
 static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     size_t lo = 0, hi = ci->nrows;
     uint64_t kp = colidx_prefix(key);
+    const bool whole = key_whole(ci, key, kp);
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
         uint64_t p = ci->pfx[mid];
-        int c = p != kp           ? (p < kp ? -1 : 1)
-                : prefix_whole(p) ? 0
-                                  : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
+        int c = p != kp ? (p < kp ? -1 : 1)
+                : whole ? 0
+                : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
         if (c < 0 || (after && c == 0)) lo = mid + 1;
         else hi = mid;
     }
@@ -444,18 +467,32 @@ static ColIndex *with_tail(Table *t, int col) {
     return ci;
 }
 
+/* The first entry from lo on (the first that may have it) without the
+ * prefix kp: steps that double, then a binary search in the last one. */
+static size_t prefix_end(const ColIndex *ci, size_t lo, uint64_t kp) {
+    const size_t n = ci->nrows;
+    if (lo >= n || ci->pfx[lo] != kp) return lo;
+    size_t a = lo, step = 1; /* entry a has it */
+    while (a + step < n && ci->pfx[a + step] == kp) a += step, step *= 2;
+    size_t b = a + step < n ? a + step : n; /* entry b (or the end) does not */
+    while (b - a > 1) {
+        const size_t mid = a + (b - a) / 2;
+        if (ci->pfx[mid] == kp) a = mid;
+        else b = mid;
+    }
+    return b;
+}
+
 bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n) {
     ColIndex *ci = usable(t, col);
     if (!ci) ci = with_tail(t, col);
     if (!ci) return false;
-    /* the matches follow the lower bound: walking them costs no more than
-     * the caller visiting them, and saves a second binary search (each
-     * step is several cache misses: position, row, value) */
     size_t lo = bound(t, ci, key, false), hi = lo;
     uint64_t kp = colidx_prefix(key);
-    bool whole = prefix_whole(kp);
-    while (hi < ci->nrows && ci->pfx[hi] == kp &&
-           (whole || value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0)) {
+    const bool ends = key_whole(ci, key, kp), whole = prefix_whole(kp); /* (whole: also for rows appended since) */
+    if (ends) hi = prefix_end(ci, lo, kp);
+    while (!ends && hi < ci->nrows && ci->pfx[hi] == kp &&
+           value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) {
         hi++;
     }
     *pos = ci->pos + lo;
@@ -492,6 +529,19 @@ bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Valu
         *n = to - from;
     }
     return true;
+}
+
+size_t colidx_first_keys(const Table *t, int col, bool back, size_t keys, size_t most) {
+    const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
+    while (ci && ci->col != col) ci = ci->next;
+    if (!ci || !ci->pfx || keys > 4096 || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version) return SIZE_MAX;
+    size_t i = 0; /* entries gone past, all of whole keys */
+    for (size_t k = 0; k < keys; k++) {
+        if (i >= ci->nrows || i > most) return SIZE_MAX;
+        const Value v = t->rows.items[ci->pos[back ? ci->nrows - 1 - i : i]]->vals[ci->col];
+        i = back ? ci->nrows - bound(t, ci, v, false) : bound(t, ci, v, true);
+    }
+    return i <= most ? i : SIZE_MAX;
 }
 
 const int *colidx_key(const Table *t, int col, int *n) {

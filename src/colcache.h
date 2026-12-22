@@ -21,11 +21,16 @@
 
 /* `column op constant number` (op = < <= > >= = <>), as vecscan's WHERE
  * fast path and colcache_filter test it: a NULL value fails, a stored
- * value that is not a number is undecided. */
+ * value that is not a number is undecided. For colcache_filter also
+ * (colcache_terms with texts): a text constant, compared through the
+ * texts' first 8 bytes (undecided when those are equal and one of the
+ * texts is longer), and IS (OP_EQ) / IS NOT (OP_NE) NULL (k is NULL). */
 typedef struct NumTerm {
     int col;
     OpKind op;
     Value k;
+    uint64_t prefix; /* a text's first 8 bytes (text_prefix) */
+    bool whole;      /* … and they are all of it (text_whole) */
 } NumTerm;
 
 enum { CC_UNDECIDED = 0x80000000u }; /* flag on an output position */
@@ -41,6 +46,10 @@ bool colcache_on(void);
  * was written). Needs t->rows.len < 2^31. */
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out);
+
+/* The same for the m rows at pos, in any order (which stays); every copy
+ * is brought up to date for the whole table first. */
+size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *pos, size_t m, bool nulls_undecided, uint32_t *out);
 
 /* The same terms for single rows in any order: the copies are brought up to
  * date for the whole table, and the narrowest one that holds the column
@@ -72,7 +81,11 @@ size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t 
  * whose leading terms are false never evaluates the rest (AND stops), so
  * skipping it skips nothing; with NULL the rest still runs. */
 struct EvalCtx;
-int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all);
+int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool texts, bool *all);
+/* The rows at pos (colcache_filter's output) that WHERE keeps: undecided
+ * ones are tested in full, *m = how many are left. False on an error
+ * (ctx->err is not set). */
+bool colcache_settle(struct EvalCtx *ctx, Expr *w, const Table *t, uint32_t *pos, size_t *m);
 
 /* The kinds and numbers of column col (NULL if it cannot be cached):
  * kind[i] 0 NULL, 1 integer (iv[i]), 2 real (rv[i] = the double's bits
@@ -92,6 +105,9 @@ static inline uint64_t text_prefix(const char *s, uint32_t n) {
 #endif
 }
 
+/* The prefix tells the text from every other one of at most 8 bytes. */
+static inline bool text_whole(const char *s, uint32_t n) { return n <= 8 && (n == 0 || s[n - 1] != 0); }
+
 typedef struct ColView {
     const uint8_t *kind;
     const int64_t *iv;
@@ -110,19 +126,20 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out);
  * first filtered search does not wait for them (vclusters.c). */
 void colcache_loaded(Table *t);
 /* colcache_view only when that reads few rows: the copy is up to date,
- * or this is the second call that wants it without a change of the table
- * in between (then it is brought up to date), as column indexes are
- * built; false otherwise (nothing read). For lookups that touch a part of
+ * or calls without a change of the table in between have wanted it for an
+ * eighth of the rows (then it is brought up to date); false otherwise
+ * (nothing read). For lookups that touch a part of
  * the table: a table that changes between them never pays a full sync. */
-bool colcache_view_cheap(Table *t, int col, ColView *v);
+bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v);
 
 /* For slice, a pointer into the positions of one of t's column indexes
  * (colidx_equal / colidx_range), column col's copy in that index's order
  * (out) and the slice's offset in it (entry off + i belongs to row
  * slice[i]): ranges of an index read the copy contiguously. False when
  * that is not cheap now: col's copy must be fresh; the ordered copy is
- * built when wanted twice at one table version. */
-bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off);
+ * built when wanted again at one table version for an eighth of the rows
+ * in all (rows: the slice's length). */
+bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, size_t rows, ColView *out, size_t *off);
 
 struct ColCache;
 void colcache_free_all(struct ColCache *first); /* (a set's list) */
