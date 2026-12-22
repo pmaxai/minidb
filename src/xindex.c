@@ -424,3 +424,31 @@ bool xindex_items(Db *db, Table *t, const XIndex *x, int *n, int **cids, int **c
     *desc = d->desc;
     return true;
 }
+
+void xkeys_rows_replaced(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v_before, Row *const *old, Row *const *fresh,
+                         size_t m) {
+    StrBuf sb;
+    sb_init(&sb);
+    DbError scratch = {0};
+    for (int x = 0; x < n; x++) {
+        KeyIdx *ki = NULL;
+        for (int i = 0; i < t->nkeyidx && !ki; i++) {
+            if (t->keyidx[i].seq == k[x].x->seq) ki = &t->keyidx[i];
+        }
+        if (!ki || ki->version != v_before || ki->nrows != t->rows.len) continue;
+        bool ok = true, in;
+        for (size_t j = 0; ok && j < m; j++) { /* the old keys out first (a row may take another's) */
+            void *hit = NULL;
+            if (!fresh[j]) continue;
+            ok = xkey_bytes(ctx, &k[x], old[j]->vals, old[j]->rowid, &sb, &in, &scratch);
+            if (ok && in && hm_get(&ki->map, sb.buf, sb.len, &hit) && hit == old[j]) hm_remove(&ki->map, sb.buf, sb.len, NULL);
+        }
+        for (size_t j = 0; ok && j < m; j++) {
+            if (!fresh[j]) continue;
+            ok = xkey_bytes(ctx, &k[x], fresh[j]->vals, fresh[j]->rowid, &sb, &in, &scratch);
+            if (ok && in) hm_put(&ki->map, sb.buf, sb.len, fresh[j]);
+        }
+        ki->version = ok ? t->version : UINT64_MAX;
+    }
+    sb_free(&sb);
+}

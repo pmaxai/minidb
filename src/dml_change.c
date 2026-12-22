@@ -1,4 +1,5 @@
 /* DELETE and UPDATE, and what they share with INSERT. */
+#include "xindex.h"
 #include "dml.h"
 #include "colindex.h"
 #include "astwalk.h"
@@ -292,8 +293,10 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (j = 0; j < n; j++) gone[order[j]] = false; /* (their old versions) */
     bool in_place = !memchr(gone, true, t->rows.len + 1);
     for (j = 0; j < keep && in_place; j++) in_place = fresh[j] || oc == OC_IGNORE;
+    Row **olds = in_place && cs.nxkeys ? arena_alloc(a, sizeof(Row *) * (keep + 1)) : NULL;
     for (j = 0; j < keep && in_place; j++) { /* no row is deleted (as nearly always) */
         Row *row = t->rows.items[order[j]];
+        if (olds) olds[j] = row;
         if (!fresh[j]) continue;
         table_log(t, row->rowid);
         if (fresh[j]->rowid != row->rowid) table_log(t, fresh[j]->rowid);
@@ -339,6 +342,9 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (int i = 0; i < ci->nkey; i++) keys |= changed[ci->key[i]];
         if (ci->version == v_start && !keys) ci->version = t->version;
     }
+    /* the keys of unique indexes on expressions / partial ones follow the
+     * replaced rows (no pass over the others) */
+    if (olds && !rowid_set) xkeys_rows_replaced(&cs.ctx, cs.xkeys, cs.nxkeys, t, v_start, olds, fresh, keep);
     for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;

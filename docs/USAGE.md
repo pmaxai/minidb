@@ -273,8 +273,8 @@ subqueries, aggregates or non-deterministic functions; kept as written in
 `minidb_schema`, rewritten by `ALTER TABLE … RENAME`); they are no access
 path yet. A `UNIQUE` one is enforced for the rows its `WHERE` keeps, also
 with `OR IGNORE`, `OR REPLACE` and `ON CONFLICT DO NOTHING` (the rows'
-keys are kept through appends; an `UPDATE` or `DELETE` makes them again
-at the next write):
+keys are kept through appends and `UPDATE`s; after a `DELETE` the next
+write makes them again):
 
 ```
 CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT, deleted INTEGER DEFAULT 0);
