@@ -273,7 +273,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         } else if (k > 0) {
             find_terms(sl, k, sc->items[k].on, p);
         }
-        if (sc->items[k].join != JOIN_LEFT || sc->lvl) find_terms(sl, k, where, p);
+        if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) find_terms(sl, k, where, p); /* (RIGHT / FULL: every row is wanted) */
         any = any || p->kind != LP_SCAN;
     }
     plan_lvl = NULL;
@@ -745,7 +745,7 @@ void access_plan_semi(Scan *sc, const Expr *where) {
     sc->semi = NULL;
     sc->semi_ix = NULL;
     sc->semi_n = 0;
-    if (sc->ord) return; /* level 0 is not the first table */
+    if (sc->ord || sc->rj) return; /* level 0 is not the first table; RIGHT / FULL: every row is wanted */
     if (sl->n < 2 || sl->src[0].t->rows.len < 256) return;
     if (!where) return;
     size_t others = 0;

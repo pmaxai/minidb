@@ -220,6 +220,16 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
         }
         if (!r->hidden) r->hidden = arena_alloc(a, sizeof(bool) * (size_t)(r->t->ncols + 1));
         r->hidden[rc] = true;
+        if (it->join == JOIN_RIGHT || it->join == JOIN_FULL) {
+            Source *l = &sl->src[lk];
+            if (!l->using_k) {
+                l->using_k = arena_alloc(a, sizeof(int) * (size_t)(l->t->ncols + 1));
+                l->using_c = arena_alloc(a, sizeof(int) * (size_t)(l->t->ncols + 1));
+            }
+            l->using_k[lc] = k + 1;
+            l->using_c[lc] = rc;
+            l->a = a;
+        }
         if (!build) continue;
         Expr *eq = arena_alloc(a, sizeof(Expr));
         eq->kind = EX_BINARY;
@@ -374,6 +384,8 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
         sc->pos = arena_alloc(ctx->arena, sizeof(long) * (size_t)sl->n);
         sc->matched = arena_alloc(ctx->arena, sizeof(bool) * (size_t)sl->n);
         ctx->row = sc->wide;
+        JoinKind last = sc->items[sl->n - 1].join;
+        sc->rj = last == JOIN_RIGHT || last == JOIN_FULL;
     }
 }
 
@@ -450,10 +462,34 @@ static int ons_pass(Scan *sc) {
     return 1;
 }
 
+/* After the loops of a RIGHT / FULL JOIN: the last item's rows that
+ * matched nothing, each with NULLs for the items before it. */
+static bool right_unmatched(Scan *sc) {
+    int n = sc->sl->n;
+    const Table *t = sc->sl->src[n - 1].t;
+    if (!sc->rj_phase) {
+        sc->rj_phase = true;
+        sc->rj_pos = 0;
+    }
+    while (sc->rj_pos < t->rows.len) {
+        const Row *r = t->rows.items[sc->rj_pos++];
+        if (sc->rj_hit && hm_get(sc->rj_hit, (const char *)&r->rowid, 8, NULL)) continue;
+        for (int j = 0; j < n - 1; j++) scan_fill(sc, j, NULL);
+        scan_fill(sc, n - 1, r);
+        return true;
+    }
+    if (sc->rj_hit) {
+        hm_free(sc->rj_hit);
+        sc->rj_hit = NULL;
+    }
+    return false;
+}
+
 static bool scan_next_join(Scan *sc, bool *ok) {
     const SourceList *sl = sc->sl;
     int n = sl->n;
     int L; /* loop level; its source is k */
+    if (sc->rj_phase) return right_unmatched(sc);
     if (!sc->started) {
         sc->started = true;
         const Db *db = sc->ctx->db;
@@ -489,10 +525,17 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             sc->matched[k] = true;
             produced = true;
-        } else if (sc->items[k].join == JOIN_LEFT && !sc->matched[k] && !sc->ord) {
+        } else if ((sc->items[k].join == JOIN_LEFT || sc->items[k].join == JOIN_FULL) && !sc->matched[k] && !sc->ord) {
             sc->matched[k] = true;
             scan_fill(sc, k, NULL);
             produced = true;
+        }
+        if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
+            if (!sc->rj_hit) {
+                sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof(HashMap));
+                hm_init(sc->rj_hit, false);
+            }
+            hm_put(sc->rj_hit, (const char *)&r->rowid, 8, NULL);
         }
         if (produced) {
             if (L == n - 1) return true;
@@ -504,7 +547,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             continue;
         }
-        if (L == 0) return false;
+        if (L == 0) return sc->rj && right_unmatched(sc);
         L--;
     }
 }

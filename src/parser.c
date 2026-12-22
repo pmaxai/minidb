@@ -58,8 +58,9 @@ static bool parse_using(Parser *p, FromItem *it) {
 }
 
 static bool is_join_word(const Token *t) {
-    return tok_is_kw(t, "JOIN") || tok_is_kw(t, "LEFT") || tok_is_kw(t, "INNER") ||
-           tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING") || tok_is_kw(t, "NATURAL");
+    return tok_is_kw(t, "JOIN") || tok_is_kw(t, "LEFT") || tok_is_kw(t, "INNER") || tok_is_kw(t, "RIGHT") ||
+           tok_is_kw(t, "FULL") || tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING") ||
+           tok_is_kw(t, "NATURAL");
 }
 
 /* One FROM item: name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
@@ -136,6 +137,14 @@ static bool parse_from(Parser *p, Select *s) {
                     break;
                 }
                 it.join = JOIN_LEFT;
+            } else if (tok_is_kw(&p->tok, "RIGHT") || tok_is_kw(&p->tok, "FULL")) {
+                it.join = tok_is_kw(&p->tok, "RIGHT") ? JOIN_RIGHT : JOIN_FULL;
+                advance(p);
+                accept_kw(p, "OUTER");
+                if (!accept_kw(p, "JOIN")) {
+                    syntax_error(p, "JOIN");
+                    break;
+                }
             } else if (accept_kw(p, "CROSS")) {
                 if (!accept_kw(p, "JOIN")) {
                     syntax_error(p, "JOIN");
@@ -159,6 +168,12 @@ static bool parse_from(Parser *p, Select *s) {
             if (!parse_using(p, &it)) break;
         }
         vec_push(&items, it);
+    }
+    for (size_t i = 0; i + 1 < items.len && !failed(p); i++) { /* (the unmatched rows come last: one such join, at the end) */
+        if (items.items[i].join == JOIN_RIGHT || items.items[i].join == JOIN_FULL) {
+            db_error(p->err, "syntax_error", items.items[i].off, "RIGHT and FULL JOIN work only as the last join here");
+            db_error_hint(p->err, "put the RIGHT or FULL JOIN last, or turn it around into a LEFT JOIN");
+        }
     }
     s->nfrom = (int)items.len;
     s->from = arena_alloc(p->a, sizeof(FromItem) * (items.len + 1));

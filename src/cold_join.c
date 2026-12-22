@@ -153,6 +153,10 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         const Table *to = sc->sl->src[k].t;
         left += open[k] = to->origin && !to->cold_work;
     }
+    for (int k = 0; sc->rj && k < n; k++) { /* RIGHT / FULL JOIN: every row of every item */
+        if (open[k] && !cold_give_way(sc, k)) return false;
+        if (open[k]) open[k] = false, left--;
+    }
     while (left) {
         int got = -1, first = -1;
         for (int k = 0; k < n && got < 0; k++) {

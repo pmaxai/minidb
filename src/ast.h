@@ -192,7 +192,7 @@ typedef struct OrderTerm {
     int nulls;             /* 0 default, 1 NULLS FIRST, 2 NULLS LAST */
 } OrderTerm;
 
-typedef enum { JOIN_INNER = 0, JOIN_LEFT, JOIN_CROSS } JoinKind;
+typedef enum { JOIN_INNER = 0, JOIN_LEFT, JOIN_CROSS, JOIN_RIGHT, JOIN_FULL } JoinKind;
 
 /* One table in FROM, and how it joins to the items before it. */
 typedef struct FromItem {

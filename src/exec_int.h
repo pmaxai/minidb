@@ -270,6 +270,11 @@ typedef struct Source {
                          not for unqualified names); NULL = none */
     struct FtsMatchCache *match; /* fts5 source: its `t MATCH q` (bm25/rank) */
     const FromItem *lateral; /* a table function run again for each row of the levels before it */
+    /* per column: merged by a RIGHT / FULL JOIN's USING with column
+     * using_c of source using_k - 1 (0: not): the column is then SQLite's
+     * coalesce(left, right) (unqualified names, *); made in arena a */
+    int *using_k, *using_c;
+    Arena *a;
 } Source;
 
 typedef struct SourceList {
@@ -362,6 +367,12 @@ typedef struct Scan {
     bool can_stream;    /* … a row and its values are not used after the next scan_next (only
                          * values computed from them: cold.c) */
     bool failed;        /* ctx->err is set: a table could not be read */
+    /* joins whose last item is a RIGHT or FULL JOIN: rowids of its rows
+     * that matched; after the loops, the others with NULLs before them */
+    bool rj;
+    struct HashMap *rj_hit;
+    bool rj_phase;
+    size_t rj_pos;
     bool started, done;
     bool lateral_failed; /* a lateral table function failed (ctx->err set) */
 } Scan;

@@ -616,7 +616,7 @@ static void expand_source(Arena *a, const SourceList *sl, int k, bool all, uint3
         x.e->kind = EX_COLUMN;
         x.e->off = off;
         x.e->name = src->t->cols[c].name;
-        x.e->table = src->name;
+        x.e->table = !all && src->using_k && src->using_k[c] ? NULL : src->name; /* (RIGHT / FULL USING: the coalesce) */
         x.text = src->t->cols[c].name;
         vec_push(cols, x);
     }

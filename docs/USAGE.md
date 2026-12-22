@@ -117,7 +117,9 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   (trailing spaces ignored) on columns, in index and `UNIQUE` key
   columns, and after any expression (see "More SQL (stage 13)").
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
-  `NATURAL`, `ON`, `USING`), subqueries (scalar, `IN`, `EXISTS`,
+  `NATURAL`, `ON`, `USING`; `RIGHT` and `FULL [OUTER]` as the last join:
+  the matched rows, then the right table's unmatched rows with NULLs, a
+  `USING` column being `coalesce(left, right)` as in SQLite), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`. As in SQLite, `UNION`, `INTERSECT` and `EXCEPT` return
@@ -229,8 +231,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
   ```
   Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
-  `RIGHT`/`FULL` joins, triggers, `TEMP` tables, `STRICT` and `WITHOUT
-  ROWID` tables.
+  a `RIGHT`/`FULL` join that is not the last, triggers, `TEMP` tables,
+  `STRICT` and `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.

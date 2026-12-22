@@ -138,6 +138,27 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
 
 static bool bind_rank(Expr *e, const BindScope *sc);
 
+/* The USING column of a RIGHT / FULL JOIN named without a table: e
+ * becomes coalesce(left, right), as in SQLite. */
+static void using_coalesce(Expr *e, const SourceList *sl, int k, int c) {
+    const Source *s = &sl->src[k];
+    int rk = s->using_k[c] - 1, rc = s->using_c[c];
+    Expr *l = arena_alloc(s->a, sizeof(Expr)), *r = arena_alloc(s->a, sizeof(Expr));
+    *l = *e;
+    bind_to(l, sl, k, c);
+    *r = *e;
+    bind_to(r, sl, rk, rc);
+    e->kind = EX_FUNC;
+    e->name = "coalesce";
+    e->args = arena_alloc(s->a, sizeof(Expr *) * 3);
+    e->args[0] = l;
+    e->args[1] = r;
+    e->nargs = 2;
+    e->fdef = find_function("coalesce");
+    e->konst = false;
+    e->coll = l->coll;
+}
+
 static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int k, c;
     if (e->table && bind_rank(e, sc)) return true;
@@ -145,6 +166,10 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     if (r < 0) return false;
     if (r > 0) {
         e->depth = 0;
+        if (!e->table && c >= 0 && sc->sl->src[k].using_k && sc->sl->src[k].using_k[c]) {
+            using_coalesce(e, sc->sl, k, c);
+            return true;
+        }
         bind_to(e, sc->sl, k, c);
         return true;
     }

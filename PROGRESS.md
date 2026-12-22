@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 05:14 UTC
+Updated: 2026-12-22 05:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -69,7 +69,7 @@ vector_index exploration (Next 0).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   RIGHT and FULL joins, CREATE TRIGGER, STRICT and WITHOUT ROWID tables,
+   RIGHT / FULL JOIN not as the last join, CREATE TRIGGER, STRICT and WITHOUT ROWID tables,
    AUTOINCREMENT's sqlite_sequence, TEMP tables, FILTER on json_group_*,
    PRAGMA table_xinfo, DESC of plain index columns (index_xinfo); GROUP
    BY DESC-reversal quirk with a key collation differing from the
@@ -117,5 +117,6 @@ vector_index exploration (Next 0).
   json_group_*, DESC of plain index columns.
 - Design: fits; new index kinds as their own list (Table.xindexes) kept
   the other paths untouched.
-- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. RIGHT / FULL
-  joins; 3. STRICT / WITHOUT ROWID; 4. triggers; 5. TEMP tables.
+- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. STRICT / WITHOUT
+  ROWID; 3. triggers; 4. TEMP tables; 5. correlated subquery runs
+  (1.2 us each vs SQLite's 0.13).

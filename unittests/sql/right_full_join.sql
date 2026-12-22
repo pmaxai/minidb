@@ -1,0 +1,17 @@
+CREATE TABLE a(x, p); CREATE TABLE b(y, q);
+INSERT INTO a VALUES(1,'a1'),(2,'a2'),(2,'a2b'),(4,'a4');
+INSERT INTO b VALUES(2,'b2'),(3,'b3'),(NULL,'bn'),(4,'b4'),(4,'b4b');
+SELECT * FROM a RIGHT JOIN b ON a.x = b.y;
+SELECT * FROM a RIGHT OUTER JOIN b ON a.x = b.y WHERE a.x IS NULL;
+SELECT * FROM a FULL OUTER JOIN b ON a.x = b.y;
+SELECT * FROM a FULL JOIN b ON a.x = b.y WHERE b.q IS NOT NULL ORDER BY 1, 2, 3, 4;
+SELECT count(*) FROM a FULL JOIN b ON a.x = b.y;
+SELECT * FROM a RIGHT JOIN b USING (x);
+CREATE TABLE c(z); INSERT INTO c VALUES(1),(4);
+SELECT * FROM a JOIN c ON a.x = c.z RIGHT JOIN b ON b.y = a.x;
+SELECT a.p, b.q FROM a FULL JOIN b ON a.x = b.y AND b.q LIKE '%b';
+SELECT * FROM a NATURAL RIGHT JOIN b;
+SELECT * FROM (SELECT 1 AS k) AS s RIGHT JOIN b ON s.k = b.y;
+SELECT x FROM a RIGHT JOIN c USING (x);
+SELECT * FROM a FULL JOIN c USING (x);
+SELECT x FROM a NATURAL FULL JOIN c WHERE x > 1;

@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["x", "p", "y", "q"], "rows": [[2, "a2", 2, "b2"], [2, "a2b", 2, "b2"], [4, "a4", 4, "b4"], [4, "a4", 4, "b4b"], [null, null, 3, "b3"], [null, null, null, "bn"]]}
+{"ok": true, "columns": ["x", "p", "y", "q"], "rows": [[null, null, 3, "b3"], [null, null, null, "bn"]]}
+{"ok": true, "columns": ["x", "p", "y", "q"], "rows": [[1, "a1", null, null], [2, "a2", 2, "b2"], [2, "a2b", 2, "b2"], [4, "a4", 4, "b4"], [4, "a4", 4, "b4b"], [null, null, 3, "b3"], [null, null, null, "bn"]]}
+{"ok": true, "columns": ["x", "p", "y", "q"], "rows": [[null, null, null, "bn"], [null, null, 3, "b3"], [2, "a2", 2, "b2"], [2, "a2b", 2, "b2"], [4, "a4", 4, "b4"], [4, "a4", 4, "b4b"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[7]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "cannot join using column x - column not present in both tables", "line": 9, "column": 37, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x", "p", "z", "y", "q"], "rows": [[4, "a4", 4, 4, "b4"], [4, "a4", 4, 4, "b4b"], [null, null, null, 2, "b2"], [null, null, null, 3, "b3"], [null, null, null, null, "bn"]]}
+{"ok": true, "columns": ["p", "q"], "rows": [["a1", null], ["a2", null], ["a2b", null], ["a4", "b4b"], [null, "b2"], [null, "b3"], [null, "bn"], [null, "b4"]]}
+{"ok": true, "columns": ["x", "p", "y", "q"], "rows": [[1, "a1", 2, "b2"], [1, "a1", 3, "b3"], [1, "a1", null, "bn"], [1, "a1", 4, "b4"], [1, "a1", 4, "b4b"], [2, "a2", 2, "b2"], [2, "a2", 3, "b3"], [2, "a2", null, "bn"], [2, "a2", 4, "b4"], [2, "a2", 4, "b4b"], [2, "a2b", 2, "b2"], [2, "a2b", 3, "b3"], [2, "a2b", null, "bn"], [2, "a2b", 4, "b4"], [2, "a2b", 4, "b4b"], [4, "a4", 2, "b2"], [4, "a4", 3, "b3"], [4, "a4", null, "bn"], [4, "a4", 4, "b4"], [4, "a4", 4, "b4b"]]}
+{"ok": true, "columns": ["k", "y", "q"], "rows": [[null, 2, "b2"], [null, 3, "b3"], [null, null, "bn"], [null, 4, "b4"], [null, 4, "b4b"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "cannot join using column x - column not present in both tables", "line": 15, "column": 37, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "cannot join using column x - column not present in both tables", "line": 16, "column": 36, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "columns": ["x"], "rows": [[2], [2], [2], [2], [4], [4]]}
