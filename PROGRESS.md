@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 01:37 UTC
+Updated: 2026-12-22 01:52 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,9 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 01:50 UTC: `col IN (SELECT ...)` on an indexed column or the
+  rowid becomes lookups (subquery run once unless correlated): 1M rows
+  66 ms -> 36 us; probe_in_set.py --index.
 - 2026-12-22 01:20 UTC: hybrid search: the LEFT JOIN semi-join list finds
   few keys in a column of ascending integers by binary search (checked
   once per version): hybrid bench 0.043-0.062 -> 0.034-0.036 s.
@@ -43,9 +46,6 @@ vector_index exploration (Next 0).
 - 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
   JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
   embed() of a process 18 -> 14 ms (bench open_embed).
-- 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
-  a SIMD pass over count bytes and row lengths (fts_topk.c
-  fts_rank_one_word): keyword bench 0.035 -> 0.016 s.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -70,8 +70,9 @@ vector_index exploration (Next 0).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
    pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.
-5. Lookups: IN (SELECT ...) index lookups; UPDATE ... SET id = id + 1000
-   WHERE a > 0 (index on a): SQLite can hit a UNIQUE error midway.
+5. Lookups: EXISTS (SELECT ... WHERE s.x = t.a) scans t (1M rows 0.6 s);
+   UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a): SQLite can hit
+   a UNIQUE error midway.
 6. INSERT ... SELECT buffers all rows before storing them (read_vectors
    makes a whole table first: 1M x 384 peaks at 3.3 GB).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53

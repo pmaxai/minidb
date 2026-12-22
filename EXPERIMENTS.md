@@ -25,6 +25,7 @@
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | columns made with a bulk load of vectors (colcache_loaded, 2026-12-21 22:20 UTC): the number columns of a table with vectors are copied in one pass on all cores right after the load, not by the first filtered search | default | 1M bench data, first 50 searches at recall 0.95 (later ones): f10 30–35 → 11.6 ms (11), f1 41–67 → 10.5 (10), f01 44–59 → 16.1 (15.5); load of 1M rows 8.0 s either way | main |
 | filter_scan | the last answers of a column-copy filter kept (colcache.c Memo, 2026-12-21 22:40 UTC): the same WHERE again at the same table version (another query vector) copies the rows instead of a pass over the column | default | 1M bench data, 50 searches `WHERE sub = 7` (0.1%): r95 16 → 7–8 ms, r99 15 → 6, exact 11 → 5.5; now half the time of no filter (SPEC: at least as fast) | main |
+| access path | `col IN (SELECT …)` on an indexed column or the rowid: the subquery (not a correlated one: a dry run binds it first) runs once, its values converted as the comparison would, and become lookups like an IN list (narrow.c in_list; also for tables in the file); not when the comparison would convert the column, or for more values than rows/32 (2026-12-22 01:50 UTC) | default | 1M rows, 5 values: 66 ms → 36 us in memory; fresh process on 200k rows 26-31 → 2.9 ms | main |
 | hybrid / semi-join | the semi-join list of `a.k IS NOT NULL OR b.k IS NOT NULL` over LEFT JOINs: when the first table's key column holds ascending integers (ids, checked once per table version: `colcache_view_sorted`) and the keys are few, a binary search per key instead of a pass over the column copy (2026-12-22 01:20 UTC) | default | hybrid bench (full, 30 queries) 0.043-0.062 → 0.034-0.036 s; 200k docs: 1.7 → 1.2 ms per query | main |
 | caches after writes | appends keep caches (Table.grow_from, `table_grown_since`: column copies, vcache and ivf skip the rows they had); column copies close the gaps of a DELETE (`cc_close_gaps`); blocks re-read only when a Row changed; ivf keeps its centroids' tiles for placing rows (made once; without AMX a few rows try every centroid) (2026-12-22 00:45-01:00 UTC) | default | 200k x 384, an INSERT then a search: 0.57 → 0.37 ms, with `WHERE cat = 7` 1.43 → 0.58 ms; a DELETE then the filtered search 2.86 → 0.96 ms; 1M: filtered DELETE then search 23.8 → 3.4 ms, INSERT then search 8.5 → 1.1 ms; kept tiles: 1480 INSERT+search pairs (200k) 0.51 → 0.45 s; closing gaps marks every block it compared fresh: 1480 DELETE + filtered search pairs 2.05 → 1.70 s. Tried and dropped: after a DELETE, the first search finding its members' positions by binary search over the dead slots instead of making the position map (13.7% of the time in dead_before vs 5% for the map) | main |
 | access | column index kept through DELETE (colidx_deleted, 2026-12-22 00:20 UTC): the deleted rows are noted as pending positions (up to 1024 + n/256); the next lookup makes new arrays without them (one O(n) pass) | default | 1M rows, a DELETE then `WHERE k = ?`: 14.8 ms (scan) → 3.1 ms; the DELETE itself 1.3-1.5 ms | main |
@@ -290,6 +291,15 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Vector literal parsing (tried 2026-12-22 01:45 UTC, dropped)**: a
+  query with a 384-float literal costs ~19.6 us on a 1-row table against
+  1.4 us for `SELECT n` (5-8 us of it parsing the floats, 13-20 ns each;
+  the reader, lexer copy and the rest the remainder). Tried: commas found
+  first 16 bytes at a time, then every number read on its own (no number
+  waits for the previous one's end): 5.3 vs 5.5 us per literal (5 runs
+  each, alternating), too little for 45 more lines. The per-number SSE
+  conversion itself (~27 cycles) is what costs; a statement path of
+  ~10 us would need a parser of ~5 ns per number and less around it.
 - **r95 far below exact (SPEC stage 11, 2026-12-21 21:40 UTC)**: the
   bench's 1M clustered vectors put a query's top 10 into one data cluster
   of ~3300 rows that k-means split into 5-7 lists, and exact search proves

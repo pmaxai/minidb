@@ -1226,3 +1226,8 @@ search, keyword index from the file, column indexes through writes).
 - Next: 1. exploration 07:30 UTC (r95 vs exact); 2. column indexes in
   clones (server); 3. DELETE without position shifts for caches; 4.
   real -> text as SQLite 3.53 (5% of random doubles differ).
+
+## Done entries moved 2026-12-22 01:52 UTC
+- 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
+  a SIMD pass over count bytes and row lengths (fts_topk.c
+  fts_rank_one_word): keyword bench 0.035 -> 0.016 s.

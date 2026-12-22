@@ -285,13 +285,54 @@ static const Expr *in_term(const Expr *w, const Table *t) {
         const Expr *e = in_term(w->a, t);
         return e ? e : in_term(w->b, t);
     }
-    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1 || w->coll) return NULL;
+    if (w->kind != EX_IN || w->negated || (!w->sub && w->nargs < 1) || w->coll) return NULL;
     const Expr *c = w->a;
     if (c->kind != EX_COLUMN || c->depth != 0) return NULL;
     if (!(c->col == -1 || c->col == t->ipk || (c->col >= 0 && colidx_covers(t, c->col)))) return NULL;
     for (int i = 0; i < w->nargs; i++)
         if (!w->args[i]->konst) return NULL;
     return w;
+}
+
+/* The values of the IN term w on a column of affinity caff, as the
+ * comparison converts them, NULLs left out: a list's take the column's
+ * affinity (they have none); a subquery (not one that depends on the row:
+ * a dry run binds it first, as check_unrun) runs once for the statement
+ * and its column's affinity counts too (eval.c compare_affinity). False
+ * when the comparison would convert the column's side, the values are not
+ * to be had now (the WHERE reports errors), or a subquery gives more than
+ * max of them (lookups would cost more than a scan). */
+static bool in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **vals, int *n) {
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    const Value *src = NULL;
+    size_t m = (size_t)w->nargs;
+    int fb = -1; /* the other side's affinity */
+    bool ok = true;
+    if (w->sub) {
+        Select *sub = w->sub;
+        ok = ctx->subquery && (sub->ran || check_unrun(ctx, (Expr *)w)) && !sub->correlated &&
+             ctx->subquery(ctx, w, 0, &src, &m) && m <= max && m < INT32_MAX;
+        const Expr *r0 = ok ? sub->res0 : NULL;
+        if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */
+        fb = !r0 ? caff : r0->kind == EX_COLUMN ? r0->aff : r0->kind == EX_CAST ? r0->cast_aff : -1;
+    }
+    Value *vk = ok ? arena_alloc(ctx->arena, (m + 1) * sizeof *vk) : NULL;
+    int o = 0;
+    for (size_t i = 0; ok && i < m; i++) {
+        Value v;
+        if (src) v = src[i];
+        else if (!eval_expr(ctx, w->args[i], &v)) ok = false;
+        if (!ok || v.type == VT_NULL) continue; /* (NULL matches nothing) */
+        if (numeric_aff(caff) && !numeric_aff(fb)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+        else if (caff == AFF_TEXT && fb == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+        vk[o++] = v;
+    }
+    ctx->err = saved;
+    if (!ok || (numeric_aff(fb) && !numeric_aff(caff))) return false; /* (the column's side would become a number) */
+    *vals = vk;
+    *n = o;
+    return true;
 }
 
 static int cmp_i64(const void *a, const void *b) {
@@ -302,18 +343,14 @@ static int cmp_i64(const void *a, const void *b) {
 static int cmp_value(const void *a, const void *b) { return value_compare(*(const Value *)a, *(const Value *)b); }
 
 /* The rowids of an IN list on the rowid, sorted, each once. */
-static bool rowid_in(EvalCtx *ctx, const Expr *w, int64_t **ids, int *n) {
-    int64_t *ik = arena_alloc_raw(ctx->arena, ((size_t)w->nargs + 1) * sizeof *ik);
+static bool rowid_in(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *n) {
+    Value *vals;
+    int nv;
+    if (!in_list(ctx, w, AFF_INTEGER, max, &vals, &nv)) return false;
+    int64_t *ik = arena_alloc_raw(ctx->arena, ((size_t)nv + 1) * sizeof *ik);
     int m = 0;
-    for (int i = 0; i < w->nargs; i++) {
-        Value v;
-        DbError *saved = ctx->err, scratch = {0};
-        ctx->err = &scratch;
-        bool ok = eval_expr(ctx, w->args[i], &v);
-        ctx->err = saved;
-        if (!ok) return false; /* WHERE reports it */
-        if (v.type == VT_NULL) continue; /* matches nothing */
-        v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
+    for (int i = 0; i < nv; i++) {
+        Value v = apply_affinity(ctx->arena, vals[i], AFF_NUMERIC); /* (3.0 is rowid 3) */
         if (v.type == VT_INT) ik[m++] = v.u.i; /* (2.5, 1e300, 'x', x'00' equal no rowid) */
     }
     qsort(ik, (size_t)m, sizeof *ik, cmp_i64);
@@ -326,27 +363,14 @@ static bool rowid_in(EvalCtx *ctx, const Expr *w, int64_t **ids, int *n) {
     return true;
 }
 
-/* The values of an IN list on an indexed column, converted as the
- * comparison converts them (NULLs left out). */
-static bool in_values(EvalCtx *ctx, const Expr *w, Value **vals, int *n) {
-    Value *vk = arena_alloc(ctx->arena, ((size_t)w->nargs + 1) * sizeof *vk);
-    int m = 0;
-    for (int i = 0; i < w->nargs; i++) {
-        Value v;
-        DbError *saved = ctx->err, scratch = {0};
-        ctx->err = &scratch;
-        bool ok = eval_expr(ctx, w->args[i], &v);
-        ctx->err = saved;
-        if (!ok) return false; /* WHERE reports it */
-        if (v.type == VT_NULL) continue; /* matches nothing */
-        int aff = w->a->aff;
-        if (numeric_aff(aff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-        else if (aff == AFF_TEXT) v = apply_affinity(ctx->arena, v, AFF_TEXT);
-        vk[m++] = v;
-    }
-    *vals = vk;
-    *n = m;
-    return true;
+/* The values of an IN list on an indexed column (in_list). */
+static bool in_values(EvalCtx *ctx, const Expr *w, size_t max, Value **vals, int *n) {
+    return in_list(ctx, w, w->a->aff, max, vals, n);
+}
+
+/* Lookups beat a scan for at most this many values of a subquery. */
+static size_t lookups_max(const Table *t) {
+    return (size_t)((t->rows.len > t->root_rows ? t->rows.len : t->root_rows) / 32 + 64);
 }
 
 /* `col IN (list)`: the positions of the rows whose key is in the list, in
@@ -361,9 +385,9 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
     if (rowid && !colidx_rowid_ordered(t)) return false;
     int n = 0;
     int64_t *ik = NULL;
-    if (rowid && !rowid_in(ctx, w, &ik, &n)) return false;
+    if (rowid && !rowid_in(ctx, w, lookups_max(t), &ik, &n)) return false;
     Value *vk = NULL;
-    if (!rowid && !in_values(ctx, w, &vk, &n)) return false;
+    if (!rowid && !in_values(ctx, w, lookups_max(t), &vk, &n)) return false;
     size_t cap = 0, len = 0;
     uint32_t *pos = NULL;
     if (rowid) {
@@ -475,7 +499,7 @@ static const Expr *rowid_in_term(const Expr *w, const Table *t) {
 bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n) {
     const Expr *w = rowid_in_term(where, t);
     int64_t *ik;
-    if (!w || !rowid_in(sc->ctx, w, &ik, n)) return false;
+    if (!w || !rowid_in(sc->ctx, w, lookups_max(t), &ik, n)) return false;
     *ids = ik;
     return true;
 }
@@ -529,7 +553,7 @@ bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyR
     const Expr *w = index_in_term(where, t);
     if (w) {
         Value *vals;
-        if (!in_values(ctx, w, &vals, n)) return false;
+        if (!in_values(ctx, w, lookups_max(t), &vals, n)) return false;
         r = arena_alloc(ctx->arena, sizeof *r * ((size_t)*n + 1));
         for (int i = 0; i < *n; i++) r[i].lo = r[i].hi = colidx_prefix(vals[i]);
         qsort(r, (size_t)*n, sizeof *r, cmp_range);
