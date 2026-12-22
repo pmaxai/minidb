@@ -1391,3 +1391,25 @@ search, keyword index from the file, column indexes through writes).
 - 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
   ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
 - Older entries: docs/history.md ("Done entries moved ...").
+
+## Reflections
+
+2026-12-22 06:08 UTC, reflection 38 (SQL breadth, end of the build day).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10076 runs, 0
+  problems; a first try died when the checking build was made while it
+  ran: never build `check` during a fuzz run); gate after every commit.
+- Gains: features SQLite users reach for daily (UPDATE ... FROM,
+  RIGHT/FULL JOIN, STRICT, AUTOINCREMENT, TEMP, schema names), each
+  compared statement by statement with sqlite3; correlated rowid lookups
+  2226 -> 25 ms; the query bit planes halved (r95 -8% CPU).
+- Waste: a probe script committed without its import (the gate does not
+  run tools/); one fuzz run lost (above); timing A/B by wall clock with a
+  fuzzer on the other core (use callgrind instruction counts, then CPU).
+- Recurring: features meeting the server's shared catalog (TEMP) and
+  the access paths that bypass open_source (keyed.c) need their own
+  checks; a new FROM property must be checked in keyed.c too.
+- Design: fits. The per-query vector path still spends ~half outside the
+  lists (centroids, planes, statement): the exploration should measure
+  that split first.
+- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
+  3. triggers; 4. correlated subquery bound state; 5. TEMP in the server.

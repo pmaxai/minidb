@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 11:12 UTC
+Updated: 2026-12-22 11:25 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
@@ -13,10 +13,9 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
-(first version measured: no clear gain, filtered searches slower), then B
-(a level above the centroids). Measure in one process (tools/vq.py) and
-with rdtsc phase counters in a scratch build (/tmp/exp1 style).
+Exploration (vector_index, then short-text embed()) until 15:05 UTC:
+approaches D-I and two embed tweaks measured; one merged (exact ordering).
+Nothing in progress.
 
 ## Done (latest 10, newest first)
 - 2026-12-22 10:30 UTC: exact vector search orders only the ~45 lists
@@ -52,14 +51,11 @@ with rdtsc phase counters in a scratch build (/tmp/exp1 style).
   total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
 
 ## Next (at most 10)
-0. EXPLORATION 2026-12-22 (vector_index): SPEC stage 11 wants r95 10x and
-   r99 3x faster than an exact search. Bench-like 1M (in-process, 21:40
-   UTC): per query r95 236 us, exact (recall 1) 418 us, scan 900 us; f10
-   r95 174 us vs exact 561; f1 144 vs 594. r95, r99 and exact read the
-   SAME lists (6 of 2000, ~3370 rows: the data's clusters are split over
-   5-7 lists), so stopping earlier cannot help; the cost inside is
-   centroids 49 us, sign-code scans 64, refine ~50, exact distances 50,
-   statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
+0. Next exploration: embed() of a short text (0.55 ms; 2x off its weight
+   bandwidth bound): a tensor-parallel split (heads per thread, output and
+   second feed-forward products split by inputs, one sum of partials);
+   EXPERIMENTS "embed: where a short query's time goes". Vector search:
+   4-bit list means for the r95 centroid pass (~8%).
 2. Column indexes after writes (1M rows, lookup 25 us): kept through
    appends, UPDATEs of other columns and clones (transactions, every server
    write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us) and DELETEs
@@ -101,22 +97,28 @@ with rdtsc phase counters in a scratch build (/tmp/exp1 style).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 06:08 UTC, reflection 38 (SQL breadth, end of the build day).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (10076 runs, 0
-  problems; a first try died when the checking build was made while it
-  ran: never build `check` during a fuzz run); gate after every commit.
-- Gains: features SQLite users reach for daily (UPDATE ... FROM,
-  RIGHT/FULL JOIN, STRICT, AUTOINCREMENT, TEMP, schema names), each
-  compared statement by statement with sqlite3; correlated rowid lookups
-  2226 -> 25 ms; the query bit planes halved (r95 -8% CPU).
-- Waste: a probe script committed without its import (the gate does not
-  run tools/); one fuzz run lost (above); timing A/B by wall clock with a
-  fuzzer on the other core (use callgrind instruction counts, then CPU).
-- Recurring: features meeting the server's shared catalog (TEMP) and
-  the access paths that bypass open_source (keyed.c) need their own
-  checks; a new FROM property must be checked in keyed.c too.
-- Design: fits. The per-query vector path still spends ~half outside the
-  lists (centroids, planes, statement): the exploration should measure
-  that split first.
-- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
-  3. triggers; 4. correlated subquery bound state; 5. TEMP in the server.
+2026-12-22 11:25 UTC, reflection 39 (end of the vector_index exploration).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (11045 runs, 0
+  problems); gate after every merge; answers compared on 1M exact and
+  filtered queries for every exact-path change.
+- Gains: ivf_rank default (r95 -30%), filters on column copies in the
+  exact walk (f10/f1 -50%), 8-bit centroids, only ~45 of 2000 lists
+  ordered by an exact search (1M exact 0.025 -> 0.019 s).
+- Waste: ivf_pq took an hour to show its estimate needs twice the bytes;
+  two cores per search, pipelined row fetch and a second pivot each
+  died on a fact a 5-minute measurement shows (wake-up cost, the int8
+  bound pass dominating, distance concentration): measure the premise
+  first. Notes carried clock times guessed ahead of `date -u`.
+- Recurring: wall-clock A/B between processes is noise (+-25%); only
+  in-process alternation (rdtsc per variant) decides 5-10% changes.
+- Design: vector search now reads the query's whole data cluster (big
+  lists, 1500-2800 rows; nearest rows spread through it) with no rigorous
+  bound left to split it; the approximate side is near its 1/3-bit
+  limits. The short-text embed() (0.55 ms, 4x a vector search) is 2x off
+  its weight-bandwidth bound: that is where search by meaning has most
+  to gain.
+- Next: 1. build session from 15:05 UTC (Next 4: triggers, WITHOUT
+  ROWID, RIGHT/FULL not last, TEMP in the server); 2. next exploration:
+  embed() of short texts split as tensor-parallel inference (heads per
+  thread, partial sums), EXPERIMENTS "embed: where a short query's time
+  goes"; 3. 4-bit list means for the r95 centroid pass.
