@@ -1482,3 +1482,22 @@ search, keyword index from the file, column indexes through writes).
   that split first.
 - Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
   3. triggers; 4. correlated subquery bound state; 5. TEMP in the server.
+
+## Done entries moved 2026-12-22 22:50 UTC
+- 18:08 UTC speed: single-row changes cost no pass over the table any more
+  (1M rows: UPDATE by id 16 -> 0.03 ms, OR REPLACE 80 -> 0.1, upsert 17 ->
+  0.02; on a file 14-85 -> 0.1 ms): keyidx.c. tools/probe_keyidx.py.
+- 16:52 UTC ON CONFLICT actions of constraints are applied (were ignored);
+  upserts test NOT NULL / CHECK first; OR FAIL in upserts and changes().
+- 16:41 UTC snippet(), INSERT INTO t(t) commands of fts5, NEAR groups that
+  do not match count nothing (SQLite 3.55); tools/fts_textdiff.py.
+- 16:23 UTC tools/probe_nested.py (random queries of everything): ON reads
+  outer queries; collations and affinities through subqueries and views.
+- 16:12 UTC views: view.column, renames rewritten in their text; a
+  statement whose RETURNING fails changes nothing.
+- 16:01 UTC speed: softmax of the tile attention without a maximum pass
+  (400 texts of 100 words 0.597 -> 0.570 s).
+- 15:55 UTC wrong answers in correlated subqueries through FROM / WITH,
+  duplicate names, brackets, RIGHT/FULL JOIN anywhere, IS TRUE, 1_000.
+- 15:33 UTC embed method bert_int8: the 8-bit text model without AMX
+  (VNNI, AVX2, NEON): 400 long texts 11.4 s (f32) -> 1.4-3.4 s.

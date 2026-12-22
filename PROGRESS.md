@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-22 18:26 UTC
+Updated: 2026-12-22 22:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none ready (exp/statements-parallel is in progress: src/exec.c, vindex.c and threads.c change there)
-Last run: finished (2026-12-22 18:26 UTC, gate ok)
+Proposals: none waiting (exp/statements-parallel merged at 3cd9d78, new default)
+Last run: unfinished: this run is still working (22:50 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,23 +21,27 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
-- 18:08 UTC speed: single-row changes cost no pass over the table any more
-  (1M rows: UPDATE by id 16 -> 0.03 ms, OR REPLACE 80 -> 0.1, upsert 17 ->
-  0.02; on a file 14-85 -> 0.1 ms): keyidx.c. tools/probe_keyidx.py.
-- 16:52 UTC ON CONFLICT actions of constraints are applied (were ignored);
-  upserts test NOT NULL / CHECK first; OR FAIL in upserts and changes().
-- 16:41 UTC snippet(), INSERT INTO t(t) commands of fts5, NEAR groups that
-  do not match count nothing (SQLite 3.55); tools/fts_textdiff.py.
-- 16:23 UTC tools/probe_nested.py (random queries of everything): ON reads
-  outer queries; collations and affinities through subqueries and views.
-- 16:12 UTC views: view.column, renames rewritten in their text; a
-  statement whose RETURNING fails changes nothing.
-- 16:01 UTC speed: softmax of the tile attention without a maximum pass
-  (400 texts of 100 words 0.597 -> 0.570 s).
-- 15:55 UTC wrong answers in correlated subqueries through FROM / WITH,
-  duplicate names, brackets, RIGHT/FULL JOIN anywhere, IS TRUE, 1_000.
-- 15:33 UTC embed method bert_int8: the 8-bit text model without AMX
-  (VNNI, AVX2, NEON): 400 long texts 11.4 s (f32) -> 1.4-3.4 s.
+- 22:43 UTC reviewed exp/statements-parallel (area statements: waiting
+  SELECTs on all cores): new default; statements that wait for a column
+  copy help to make it (threads_shared).
+- 22:09 UTC wrong answer of 21:05 fixed: t LEFT JOIN o WHERE o.id > 5
+  kept rows without a match (carried-over conditions, joinplan.c).
+- 21:46 UTC speed: range 0.048 -> 0.029 s: ordcopy.c (running sums in
+  index order), answers of quick statements handed over together
+  (output.h out_next), realtext.c (doubles to text, exact, 60 ns).
+- 21:05 UTC speed: join3 0.028-0.039 -> 0.010 s: joinplan.c, hashjoin.c,
+  the outermost table read as a one-table scan. tools/probe_join_plans.py.
+- 20:11 UTC wrong answer (older): BETWEEN on another table's column with a
+  table without INTEGER PRIMARY KEY outermost.
+- 20:04 UTC speed: area commits (grouped): waiting single changes share a
+  sync, single_inserts 0.96 -> 0.041 s. tools/probe_commit_groups.py.
+- 19:25 UTC server: two readers that need an automatic index at once no
+  longer crash. tools/probe_server_reads.py.
+- 19:17 UTC speed: first groups, DISTINCT and running totals with LIMIT
+  from the start of an index. tools/probe_first_groups.py.
+- 19:08 UTC speed (three commits): pages and ends of tables, texts and
+  NULLs in WHERE on column copies, lookups. tools/everyday.py (84
+  statements against sqlite3 on 1M rows).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
