@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9}
+{"ok": true, "columns": ["s", "s IN (SELECT v FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 1], ["ABC", 1], ["aBc", 1], ["abc  ", 0]]}
+{"ok": true, "columns": ["p", "p COLLATE NOCASE IN (SELECT v FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 1], ["ABC", 1], ["aBc", 1], ["abc  ", 0]]}
+{"ok": true, "columns": ["p", "p IN (SELECT v COLLATE NOCASE FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 1], ["ABC", 1], ["aBc", 1], ["abc  ", 0]]}
+{"ok": true, "columns": ["p", "p IN (SELECT n FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 0], ["ABC", 1], ["aBc", 0], ["abc  ", 0]]}
+{"ok": true, "columns": ["p", "p || '' IN (SELECT n FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 1], ["ABC", 1], ["aBc", 1], ["abc  ", 0]]}
+{"ok": true, "columns": ["p", "p || '' IN (SELECT w FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 1], ["ABC", 0], ["aBc", 0], ["abc  ", 1]]}
+{"ok": true, "columns": ["p", "p IN (SELECT v FROM u)"], "rows": [["x", 0], ["y", 0], ["abc", 0], ["ABC", 1], ["aBc", 0], ["abc  ", 0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}
+{"ok": true, "columns": ["1 IN (SELECT w COLLATE NOCASE FROM u)", "1 IN (SELECT w FROM u)", "1 = ('1' COLLATE NOCASE)"], "rows": [[1, 1, 0]]}

@@ -2,7 +2,8 @@
 """x [NOT] IN (SELECT …) probe against Python's sqlite3: the subquery
 values go into a hash set (eval.c in_set_*) once tested twice, so the
 comparison affinities (numeric / text / blob / none columns and
-expressions), NULLs on either side, 1 = 1.0, and correlated subqueries
+expressions), collations (NOCASE and RTRIM columns, COLLATE on either
+side), NULLs on either side, 1 = 1.0, and correlated subqueries
 must give the same answers as the plain loop. Long constant lists too. Outputs compared in order.
 With --index, t has an index on every column, so `col IN (SELECT …)` and
 `rowid IN (SELECT …)` are answered by lookups (narrow.c in_list: not for
@@ -33,24 +34,26 @@ def val():
     if k == 4:
         return "'" + str(random.randint(-2, 12) / 2) + "'"
     if k == 5:
-        return "'" + random.choice(["a", "b", " 3", "3x", ""]) + "'"
+        return "'" + random.choice(["a", "b", " 3", "3x", "", "A", "B", "a ", "A  "]) + "'"
     if k == 6:
         return "x'" + random.choice(["33", "61", "00"]) + "'"
     return str(random.randint(0, 12))
 
 
-stmts = ["CREATE TABLE t (i INTEGER, r REAL, s TEXT, n NUMERIC, b BLOB, x);",
-         "CREATE TABLE u (i INTEGER, r REAL, s TEXT, n NUMERIC, b BLOB, x);"]
+stmts = ["CREATE TABLE t (i INTEGER, r REAL, s TEXT, n NUMERIC, b BLOB, x, c TEXT COLLATE NOCASE, w TEXT COLLATE RTRIM);",
+         "CREATE TABLE u (i INTEGER, r REAL, s TEXT, n NUMERIC, b BLOB, x, c TEXT COLLATE NOCASE, w TEXT COLLATE RTRIM);"]
 for tab, cnt in (("t", 80), ("u", 40)):
     stmts.append(f"INSERT INTO {tab} VALUES " + ",".join(
-        "(" + ", ".join(val() for _ in range(6)) + ")" for _ in range(cnt)) + ";")
-COLS = ["i", "r", "s", "n", "b", "x"]
+        "(" + ", ".join(val() for _ in range(8)) + ")" for _ in range(cnt)) + ";")
+COLS = ["i", "r", "s", "n", "b", "x", "c", "w"]
 if INDEXED:
     stmts += [f"CREATE INDEX t_{c} ON t ({c});" for c in COLS]
-LEFT = COLS + ["i + 0", "s || ''", "CAST(x AS TEXT)", "CAST(s AS INTEGER)", "-r", "1", "'3'", "NULL"]
+LEFT = COLS + ["i + 0", "s || ''", "CAST(x AS TEXT)", "CAST(s AS INTEGER)", "-r", "1", "'3'", "NULL",
+               "s COLLATE NOCASE", "c COLLATE BINARY", "w COLLATE NOCASE"]
 for _ in range(300):
     left = random.choice(LEFT)
-    right = random.choice(COLS + ["i * 1", "s || ''", "CAST(r AS TEXT)", "NULL", "x + 0"])
+    right = random.choice(COLS + ["i * 1", "s || ''", "CAST(r AS TEXT)", "NULL", "x + 0", "s COLLATE NOCASE",
+                                  "c COLLATE RTRIM", "upper(s)"])
     neg = random.choice(["", "NOT "])
     where = random.choice(["", " WHERE u.i > 3", " WHERE u.x IS NOT NULL", " WHERE u.s < 'b'"])
     if random.random() < 0.25:
@@ -73,6 +76,8 @@ db = sqlite3.connect(":memory:")
 bad = 0
 for st, line in zip(stmts, out):
     m = json.loads(line)
+    if st.startswith("CREATE INDEX"):  # (the reference has none: sqlite3 answers some collated INs by a
+        continue                       # BINARY index differently from a scan)
     try:
         got = [[{"blob": v.hex()} if isinstance(v, bytes) else v for v in r] for r in db.execute(st).fetchall()]
         mine = m.get("rows")

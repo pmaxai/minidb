@@ -1231,3 +1231,8 @@ search, keyword index from the file, column indexes through writes).
 - 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
   a SIMD pass over count bytes and row lengths (fts_topk.c
   fts_rank_one_word): keyword bench 0.035 -> 0.016 s.
+
+## Done entries moved 2026-12-22 02:35 UTC
+- 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
+  JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
+  embed() of a process 18 -> 14 ms (bench open_embed).

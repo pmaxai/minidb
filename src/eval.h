@@ -42,6 +42,9 @@ static inline int expr_collation(const Expr *e) {
 /* The collation comparing bound l and r (SQLite's
  * sqlite3BinaryCompareCollSeq; bind.c). */
 int compare_collation(const Expr *l, const Expr *r);
+/* The collation of `x IN (SELECT y …)` once the subquery ran: as for
+ * x = y (explicit x, explicit y, x's column, y's column). */
+int in_select_coll(const Expr *e);
 
 /* Binary/unary operators on values (shared with the executor). */
 Value op_binary(EvalCtx *ctx, OpKind op, Value a, Value b);

@@ -162,10 +162,12 @@ Value op_unary(OpKind op, Value a) {
 #define NO_AFFINITY (-1)
 
 /* Affinity of an expression: a column's affinity (a column without a type
- * has BLOB affinity, AFF_NONE), CAST's target, else NO_AFFINITY. */
+ * has BLOB affinity, AFF_NONE), CAST's target, COLLATE's operand's, else
+ * NO_AFFINITY. */
 static int expr_affinity(const Expr *e) {
     if (e->kind == EX_COLUMN) return e->aff;
     if (e->kind == EX_CAST) return e->cast_aff;
+    if (e->kind == EX_COLLATE) return expr_affinity(e->a); /* (SQLite: COLLATE keeps its operand's) */
     /* (SELECT …): its first result column's, known once it ran */
     if (e->kind == EX_SUBQUERY && e->sub && e->sub->res0) return expr_affinity(e->sub->res0);
     return NO_AFFINITY;
@@ -267,7 +269,7 @@ static uint64_t value_hash(Value v) {
 }
 
 static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals,
-                         size_t n) {
+                         size_t n, int coll) {
     size_t cap = 16;
     while (cap < n * 2) cap *= 2;
     c->mask = cap - 1;
@@ -281,6 +283,7 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
     for (size_t i = 0; i < n; i++) {
         Value dummy = v_null(), k = vals[i];
         compare_affinity(ctx, &pair, &dummy, &k);
+        k = value_coll_key(ctx->arena, k, coll); /* (texts equal under the collation are the same key) */
         c->keys[i] = k;
         if (k.type == VT_NULL) {
             c->has_null = true;
@@ -294,17 +297,24 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
 }
 
 /* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
-static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a) {
+static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a,
+                          int coll) {
     Expr pair = {0};
     pair.a = (Expr *)left;
     pair.b = (Expr *)col;
     Value dummy = v_null();
     compare_affinity(ctx, &pair, &a, &dummy);
+    a = value_coll_key(ctx->arena, a, coll);
     for (size_t s = value_hash(a) & c->mask; c->slots[s] >= 0; s = (s + 1) & c->mask) {
         Value r = op_binary(ctx, OP_EQ, a, c->keys[c->slots[s]]);
         if (r.type == VT_INT && r.u.i) return v_int(1);
     }
     return c->has_null ? v_null() : v_int(0);
+}
+
+int in_select_coll(const Expr *e) {
+    const Expr *r0 = e->sub ? e->sub->res0 : NULL;
+    return r0 ? compare_collation(e->a, r0) : e->coll;
 }
 
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
@@ -323,11 +333,12 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     }
     /* the first result column as run (through SELECT * and compounds) */
     const Expr *col = e->sub->res0 ? e->sub->res0 : e->a;
+    const int coll = in_select_coll(e);
     struct InCache *c = e->in;
     if (c && n >= 8) {
-        if (!c->built && c->src == vals && c->n == n) in_set_build(ctx, c, e->a, col, vals, n);
+        if (!c->built && c->src == vals && c->n == n) in_set_build(ctx, c, e->a, col, vals, n, coll);
         if (c->built && c->src == vals && c->n == n) {
-            *out = negate_if(in_set_probe(ctx, c, e->a, col, a), e->negated);
+            *out = negate_if(in_set_probe(ctx, c, e->a, col, a, coll), e->negated);
             return true;
         }
         c->src = vals;
@@ -336,7 +347,7 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     }
     bool saw_null = false;
     for (size_t i = 0; i < n; i++) {
-        Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i], e->coll);
+        Value r = compare_exprs(ctx, OP_EQ, e->a, a, col, vals[i], coll);
         if (r.type == VT_NULL) saw_null = true;
         else if (r.u.i) {
             *out = v_int(e->negated ? 0 : 1);
@@ -376,9 +387,9 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
             for (int i = 0; i < e->nargs; i++) {
                 if (!eval_expr(ctx, e->args[i], &vals[i])) return false;
             }
-            in_set_build(ctx, c, e->a, &no_affinity, vals, (size_t)e->nargs);
+            in_set_build(ctx, c, e->a, &no_affinity, vals, (size_t)e->nargs, COLL_BINARY);
         }
-        *out = negate_if(in_set_probe(ctx, c, e->a, &no_affinity, a), e->negated);
+        *out = negate_if(in_set_probe(ctx, c, e->a, &no_affinity, a, COLL_BINARY), e->negated);
         return true;
     }
     bool saw_null = false;

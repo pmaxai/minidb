@@ -315,6 +315,7 @@ static bool in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
              ctx->subquery(ctx, w, 0, &src, &m) && m <= max && m < INT32_MAX;
         const Expr *r0 = ok ? sub->res0 : NULL;
         if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */
+        if (ok && in_select_coll(w) != COLL_BINARY) ok = false; /* (the index is in BINARY order) */
         fb = !r0 ? caff : r0->kind == EX_COLUMN ? r0->aff : r0->kind == EX_CAST ? r0->cast_aff : -1;
     }
     Value *vk = ok ? arena_alloc(ctx->arena, (m + 1) * sizeof *vk) : NULL;

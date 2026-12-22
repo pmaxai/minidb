@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 01:52 UTC
+Updated: 2026-12-22 02:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,10 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 02:35 UTC: stage13 fix: x IN (SELECT y) uses x = y's
+  collation (y's explicit or column one too) also in its hash set (it
+  compared texts in BINARY from the second row on); COLLATE keeps its
+  operand's affinity. probe_in_set.py: NOCASE/RTRIM columns, COLLATE.
 - 2026-12-22 01:50 UTC: `col IN (SELECT ...)` on an indexed column or the
   rowid becomes lookups (subquery run once unless correlated): 1M rows
   66 ms -> 36 us; probe_in_set.py --index.
@@ -43,9 +47,6 @@ vector_index exploration (Next 0).
   substr() at the ends of 64 bits as SQLite (funcdiff).
 - 2026-12-21 22:20 UTC: number columns of a table with vectors copied with
   its bulk load: first filtered searches (bench f1, f01) 45-60 -> 10-16 ms.
-- 2026-12-21 21:25 UTC: hybrid search in a fresh process (ORs over LEFT
-  JOINs name the rows; phrases from stored places) 160 -> 5 ms; first
-  embed() of a process 18 -> 14 ms (bench open_embed).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -75,7 +76,7 @@ vector_index exploration (Next 0).
    a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows
    1.5 GB, then the int8 copies and the clusters made after the load);
-   read_vectors maps its file since 02:10 UTC (load 4.5 -> 3.8 s).
+   read_vectors maps its file since 02:00 UTC (load 4.5 -> 3.8 s).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
    (tools/realtext.py: 17 digits where 15 read back, or another 17th digit).
 
