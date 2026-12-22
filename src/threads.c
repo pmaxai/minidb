@@ -23,10 +23,12 @@ int threads_max(void) {
     return n;
 }
 
+_Thread_local bool threads_alone;
+
 void threads_run(void *jobs, size_t job_size, int n, void *(*fn)(void *)) {
     char *base = jobs;
-    if (n <= 1) {
-        if (n == 1) fn(base);
+    if (n <= 1 || threads_alone) {
+        for (int k = 0; k < n; k++) fn(base + (size_t)k * job_size);
         return;
     }
     pthread_t *tid = xmalloc(sizeof *tid * (size_t)n);

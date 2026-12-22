@@ -204,7 +204,9 @@ Table *table_function(FromItem *s, EvalCtx *ctx) {
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
     int kind = pragma_kind_of(s->name);
-    if (kind >= 0) return table_info_fn(s, ctx, kind);
+    if (kind >= 0) { /* (some of the listings are the main session's own) */
+        return db_serial_only(ctx->db, ctx->err, s->off) ? NULL : table_info_fn(s, ctx, kind);
+    }
     if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) != 0) {
         db_error(ctx->err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
         return NULL;

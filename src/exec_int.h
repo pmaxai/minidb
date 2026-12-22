@@ -101,7 +101,14 @@ struct Db {
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;
     size_t cur_branch;
+    /* a session that only reads, beside the main one (exec.h "Sessions
+     * that only read"); need_serial: the running statement is not for it */
+    bool reader, need_serial;
 };
+
+/* In a session that only reads: the running statement must be given back
+ * (true, with an error set that ends it). Else false. */
+bool db_serial_only(Db *db, DbError *err, uint32_t off);
 
 /* EXPLAIN QUERY PLAN (exec.c): one line per decision, each text once. */
 void plan_note(Db *db, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

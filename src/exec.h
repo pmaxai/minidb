@@ -62,4 +62,24 @@ bool db_execute_rows(Db *db, struct Prep *prep, const char *text, size_t len, co
 void db_prepare_check(Db *db, const char *text, size_t len, Output *out);
 bool db_in_transaction(const Db *db);
 
+/* ---- Sessions that only read (pipeline.h) ----
+ * A reader is a session in memory whose catalog holds references to the
+ * tables of a main session for a while (attach … detach); meanwhile the
+ * main session runs nothing, so the tables stay as they are, and several
+ * readers on threads of their own answer SELECTs over them as the
+ * server's sessions do (rows_threaded, cacheset.h). */
+Db *db_reader_open(void);
+/* May readers work on main's tables now? Not in a transaction, and only
+ * when its tables are all in memory as the file has them. */
+bool db_reader_ok(const Db *main_db);
+/* The statement read now still sees what the readers were given (no other
+ * process has committed since). */
+bool db_reader_fresh(const Db *main_db);
+void db_reader_attach(Db *reader, Db *main_db);
+void db_reader_detach(Db *reader, Db *main_db);
+/* Runs a SELECT and appends its answer to out's sink. False: the statement
+ * is not one a reader may run (it writes, or needs the main session's own
+ * state): nothing was done, out's sink is as before. */
+bool db_execute_read(Db *reader, const char *text, size_t len, int line, int col, Output *out);
+
 #endif

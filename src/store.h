@@ -55,6 +55,10 @@ bool schema_mismatch(const struct Table *t, char schema);
 const char *schema_prefix(char schema);
 bool store_ready(Db *db, struct Table *t);
 bool store_table_ready(const struct Table *t);
+/* Is what the session has in memory all of the current branch as the file
+ * has it now: its catalog, the rows of every table, no newer commit of
+ * another process? (Always true without a file.) */
+bool store_all_ready(const Db *db);
 /* The rows of t, also when they were not read yet. */
 uint64_t store_count(const Db *db, const struct Table *t);
 

@@ -74,7 +74,19 @@ No change to the file format, build.sh or the core types.
 - Tiny statements (lookups by key, ~2 us): must stay serial (cost gate).
 
 ## Log (newest first)
-2026-12-22 15:35 UTC: first explorer run. Read SPEC, ARCHITECTURE,
+2026-12-22 15:50 UTC: first version works (src/pipeline.c, reader_more /
+reader_next_ready, reader sessions in exec.c). Full tests 6388/6388 with
+MINIDB_STATEMENTS_MIN_US=0 (fast build). First numbers, 1M x 384 on a
+file, tools/statements_bench.py (the bench's way of sending, 50 queries a
+batch, medians of 18 batches a method, 2 engine starts each): scan 20.0 ->
+9.2 ms, r95 11.4 -> 5.6, r95_f10 10.4 -> 5.3, r99 9.7 -> 6.8, exact 17.9
+-> 8.7, exact_f10 13.6 -> 6.2 (1.4-2.3x). Found on the way: in a process
+that made its own tables on a file, Db.all_ready never becomes true (it is
+only set after a table was read from the file), so store_begin pins and
+refreshes for every read statement; the gate here asks the tables
+themselves (store_all_ready). Next: differential tool over all test files
+(serial against forced parallel, memory and file), ./build.sh threads,
+checking build, the other benchmark groups and the cost gate.
+2026-12-22 15:10 UTC: first explorer run. Read SPEC, ARCHITECTURE,
 EXPERIMENTS (table, ideas). Premise measured with the server (above).
-Branch made. Next: pipeline.c with one helper per core, forced on, the
-quick tests; then the bench.
+Branch made.

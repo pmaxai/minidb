@@ -12,6 +12,7 @@
 
 #include "exec.h"
 #include "output.h"
+#include "pipeline.h"
 #include "reader.h"
 #include "requests.h"
 #include "server.h"
@@ -143,14 +144,31 @@ int main(int argc, char **argv) {
     const char *text;
     size_t len;
     int line, col;
-    while (reader_next(&rd, &text, &len, &line, &col)) {
-        db_execute(db, text, len, line, col, &out);
+    /* (area statements: waiting SELECTs on all cores, pipeline.h) */
+    Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
+    bool have = reader_next(&rd, &text, &len, &line, &col);
+    while (have) {
+        bool cand = pl && pipeline_candidate(text, len);
+        if (cand && pipeline_wants(pl) && reader_more(&rd)) {
+            have = pipeline_run(pl, &rd, &text, &len, &line, &col);
+            continue;
+        }
+        if (cand && pipeline_times(pl)) {
+            int64_t t0 = pipeline_now();
+            db_execute(db, text, len, line, col, &out);
+            pipeline_note(pl, pipeline_now() - t0);
+        } else {
+            db_execute(db, text, len, line, col, &out);
+        }
+        have = reader_next(&rd, &text, &len, &line, &col);
     }
     out_sync(&out);
     db_done(db);
+    pipeline_trace(pl);
     reader_free(&rd);
     out_free(&out);
 #if FREE_AT_EXIT
+    pipeline_free(pl);
     db_close(db);
 #else
     /* Every statement is committed (or, in an unfinished transaction,
@@ -158,6 +176,7 @@ int main(int argc, char **argv) {
      * database only delays the exit. The checking build frees everything
      * so that its leak report stays meaningful. */
     (void)db;
+    (void)pl;
     fflush(stdout);
 #endif
     return 0;
