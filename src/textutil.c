@@ -59,7 +59,8 @@ size_t utf8_offset(const char *s, size_t n, size_t cp) {
     size_t i = ascii_run(s, cp, 0); /* (within the first cp bytes) */
     cp -= i;
     while (cp > 0 && i < n) {
-        utf8_next(s, n, &i);
+        if ((unsigned char)s[i] < 0x80) i++; /* (short texts: no call per character) */
+        else utf8_next(s, n, &i);
         cp--;
     }
     return i;

@@ -175,7 +175,7 @@ static bool fn_substr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     if (p1 < 0 || p1 > len) p1 = len;
     if (p2 < 0 || p2 > len - p1) p2 = len - p1;
     size_t b0, b1;
-    if (blob) {
+    if (blob || (size_t)len == x.n) { /* (as many characters as bytes: ASCII) */
         b0 = (size_t)p1;
         b1 = (size_t)(p1 + p2);
     } else {
