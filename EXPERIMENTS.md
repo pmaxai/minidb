@@ -306,7 +306,7 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- embed: **the encoder sideways** (2026-12-22 16:55 UTC, from the phase
+- embed: **the encoder sideways** (2026-12-22 15:55 UTC, from the phase
   times below): TDPBSSD of W's rows with X in the interleaved layout gives
   dims x tokens instead of tokens x dims. Queries as columns and values as
   rows of dims are what attention wants anyway, layernorm and GELU work on
@@ -1274,7 +1274,7 @@ Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
 unchanged (worst 0.99997).
 
 
-## embed: softmax without the largest score (speed step, 2026-12-22 16:40-17:00 UTC)
+## embed: softmax without the largest score (speed step, 2026-12-22 15:50-16:00 UTC)
 Phases of tile attention (12 heads, 128 tokens, k TSC cycles; the other
 products of a layer 441): keys and values 42, queries turned 16, K x Q' 34,
 softmax 88, P x V 15-45, result turned back 29. The softmax took the

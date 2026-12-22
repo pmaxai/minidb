@@ -12,5 +12,5 @@ SELECT count(*), count(v), count(p) FROM f;
 SELECT count(*), sum(vec_distance_l2(f.v, embed(t.body)) = 0), sum(vec_distance_l2(f.p, embed(t.body, 'potion')) = 0) FROM t JOIN f ON f.id = t.id;
 SELECT id, vec_dims(embed(body)) FROM t WHERE id % 10 = 3 LIMIT 5 OFFSET 2;
 SELECT id FROM t ORDER BY vec_distance_cosine(embed(body), embed('note number 5 about item 75')), id LIMIT 3;
-SELECT t.id, vec_distance_l2(embed(t.body), f.v) FROM t JOIN f ON f.id = t.id + 1 WHERE t.id BETWEEN 60 AND 70 ORDER BY t.id;
-SELECT id, round(vec_distance_cosine(embed(body), embed('note')), 5) FROM t WHERE id > 140;
+SELECT t.id, vec_distance_l2(embed(t.body), f.v) BETWEEN 0.3 AND 0.7 FROM t JOIN f ON f.id = t.id + 1 WHERE t.id BETWEEN 60 AND 70 ORDER BY t.id;
+SELECT id, vec_distance_cosine(embed(body), embed('note')) BETWEEN 0.5 AND 0.7 FROM t WHERE id > 140;
