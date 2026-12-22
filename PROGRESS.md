@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 11:25 UTC
+Updated: 2026-12-22 11:32 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: none
+Experiment in progress: exp/embed-tp (started 2026-12-22 11:32 UTC: a short text's forward pass as tensor-parallel inference on two threads: heads per thread, output and second feed-forward products split by inputs, partial sums added by both; one helper job per text)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
