@@ -1,6 +1,6 @@
-/* What the terms of a join on constants say about its outermost table and
- * about other tables' columns (access_derive, access_plan_outer in
- * exec_int.h). */
+/* A join's conditions: which hold by the way the rows were found, what they
+ * say about other tables' columns, and about the outermost table alone
+ * (access_terms, access_derive, access_plan_outer in exec_int.h). */
 #include "colcache.h"
 #include "colindex.h"
 #include "exec_int.h"
@@ -9,19 +9,75 @@
 
 enum { TERMS = 32, MORE = 16, BIG_ROWS = 2048 };
 
-typedef struct Terms {
-    const Expr *w[TERMS];
-    int n;
-} Terms;
+/* ---- the conditions one by one ---- */
 
-static void split(const Expr *w, Terms *t) {
-    if (!w) return;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        split(w->a, t);
-        split(w->b, t);
-    } else if (t->n < TERMS) {
-        t->w[t->n++] = w;
+struct JoinTerms {
+    const Expr *w[TERMS]; /* the AND terms of WHERE, then those of each ON */
+    int from[TERMS + 1];  /* 0: WHERE, else the number of the FROM item */
+    int n;
+    const Expr *more[MORE]; /* terms that follow from w[of[i]] and equalities (access_derive) */
+    int of[MORE], nmore;
+};
+
+static bool split(struct JoinTerms *t, const Expr *w, int from) {
+    if (!w) return true;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return split(t, w->a, from) && split(t, w->b, from);
+    if (t->n == TERMS) return false;
+    t->from[t->n] = from;
+    t->w[t->n++] = w;
+    return true;
+}
+
+void access_terms(Scan *sc, const Expr *where) {
+    struct JoinTerms *t = arena_alloc(sc->ctx->arena, sizeof *t);
+    bool all = sc->sl->n <= 64 && split(t, where, 0);
+    for (int j = 1; j < sc->sl->n && all; j++) all = split(t, sc->items[j].on, j);
+    sc->terms = all ? t : NULL;
+}
+
+uint32_t access_term_bit(const Scan *sc, const Expr *w) {
+    const struct JoinTerms *t = sc->terms;
+    if (!t || !w) return 0;
+    for (int i = 0; i < t->n; i++) {
+        if (t->w[i] == w) return 1u << i;
     }
+    for (int i = 0; i < t->nmore; i++) {
+        if (t->more[i] == w) return 1u << t->of[i];
+    }
+    return 0;
+}
+
+/* The conditions that hold for the current rows because of how they were
+ * found. */
+static uint32_t held(const Scan *sc) {
+    return (sc->unsure ? 0 : sc->by_paths) | (sc->outer && sc->outer->exact ? sc->by_outer : 0);
+}
+
+bool access_where_holds(const Scan *sc) {
+    const struct JoinTerms *t = sc->terms;
+    if (!t || sc->rj) return false;
+    const uint32_t h = held(sc);
+    for (int i = 0; i < t->n && t->from[i] == 0; i++) {
+        if (!(h >> i & 1)) return false;
+    }
+    return true;
+}
+
+int access_on_passes(Scan *sc, int item) {
+    const struct JoinTerms *t = sc->terms;
+    Value v;
+    if (!t) {
+        if (!sc->items[item].on) return 1;
+        if (!eval_expr(sc->ctx, sc->items[item].on, &v)) return -1;
+        return value_truth(v) == 1;
+    }
+    const uint32_t h = held(sc);
+    for (int i = 0; i < t->n; i++) {
+        if (t->from[i] != item || (h >> i & 1)) continue;
+        if (!eval_expr(sc->ctx, t->w[i], &v)) return -1;
+        if (value_truth(v) != 1) return 0;
+    }
+    return 1;
 }
 
 static Expr *and_also(Arena *a, Expr *chain, Expr *w) {
@@ -80,41 +136,41 @@ static bool can_look_up(const SourceList *sl, const Expr *col) {
     return c == t->ncols || c == t->ipk || colidx_of(t, c);
 }
 
-void access_derive(Scan *sc, const Expr *where) {
+void access_derive(Scan *sc) {
     const SourceList *sl = sc->sl;
+    struct JoinTerms *t = sc->terms;
     sc->derived = NULL;
-    Terms all = {.n = 0}, eq = {.n = 0};
-    split(where, &all);
-    for (int j = 1; j < sl->n; j++) split(sc->items[j].on, &all);
-    int consts = 0;
-    for (int i = 0; i < all.n; i++) {
-        if (equal_cols(sl, all.w[i])) eq.w[eq.n++] = all.w[i];
-        else if (const_term(all.w[i])) consts++;
+    if (!t) return;
+    const Expr *eq[TERMS];
+    int neq = 0, consts = 0;
+    for (int i = 0; i < t->n; i++) {
+        if (equal_cols(sl, t->w[i])) eq[neq++] = t->w[i];
+        else if (const_term(t->w[i])) consts++;
     }
-    if (!eq.n || !consts) return;
+    if (!neq || !consts) return;
     Arena *a = sc->ctx->arena;
     Expr *chain = NULL;
-    int more = 0;
-    for (int i = 0; i < all.n; i++) {
-        Expr *const *at = equal_cols(sl, all.w[i]) ? NULL : const_term(all.w[i]);
+    for (int i = 0; i < t->n; i++) {
+        Expr *const *at = equal_cols(sl, t->w[i]) ? NULL : const_term(t->w[i]);
         if (!at) continue;
         const Expr *reach[TERMS + 1] = {*at}; /* the columns equal to it */
         int n = 1;
         for (int r = 0; r < n; r++) {
-            for (int j = 0; j < eq.n; j++) {
+            for (int j = 0; j < neq; j++) {
                 for (int side = 0; side < 2; side++) {
-                    const Expr *from = side ? eq.w[j]->b : eq.w[j]->a, *to = side ? eq.w[j]->a : eq.w[j]->b;
+                    const Expr *from = side ? eq[j]->b : eq[j]->a, *to = side ? eq[j]->a : eq[j]->b;
                     bool known = from->col != reach[r]->col;
                     for (int x = 0; x < n && !known; x++) known = reach[x]->col == to->col;
-                    if (known || n > TERMS || more == MORE) continue;
+                    if (known || n > TERMS || t->nmore == MORE) continue;
                     reach[n++] = to;
                     if (!can_look_up(sl, to)) continue;
                     Expr *w = arena_alloc(a, sizeof *w);
-                    *w = *all.w[i];
-                    if (at == &all.w[i]->a) w->a = (Expr *)to;
+                    *w = *t->w[i];
+                    if (at == &t->w[i]->a) w->a = (Expr *)to;
                     else w->b = (Expr *)to;
                     chain = and_also(a, chain, w);
-                    more++;
+                    t->of[t->nmore] = i;
+                    t->more[t->nmore++] = w;
                 }
             }
         }
@@ -145,25 +201,38 @@ static Expr *rebased(Arena *a, const Expr *w, const Source *s) {
     return e;
 }
 
+/* A term an index of source s may find rows by, though the source is small:
+ * also IN (SELECT …), which a scan of one table looks up by its result. */
+static bool finds(const SourceList *sl, const Expr *w) {
+    Expr *const *at = const_term(w);
+    if (!at && w->kind == EX_IN && w->sub && !w->negated && !w->coll && !w->rown && plain_col(w->a)) at = &w->a;
+    return at && can_look_up(sl, *at);
+}
+
+static bool own_term(const SourceList *sl, int k, const Expr *w) {
+    if (w->konst) return false;
+    if (w->kind == EX_IN && w->sub && !w->sub->correlated && !w->rown) return access_local_to(sl, k, w->a) && finds(sl, w);
+    return access_local_to(sl, k, w);
+}
+
 void access_plan_outer(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     const int k = sc->ord ? sc->ord[0] : 0;
     const Source *s = &sl->src[k];
     const Table *t = s->t;
+    const struct JoinTerms *jt = sc->terms;
     sc->outer = NULL;
-    if (sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 16 || !access_level_scans(sc, k)) return;
-    Terms all = {.n = 0};
-    split(where, &all);
-    split(sc->derived, &all);
-    for (int j = 1; j < sl->n && access_all_inner(sc, where); j++) split(sc->items[j].on, &all);
+    sc->by_outer = 0;
+    if (!jt || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 16) return;
     Arena *a = sc->ctx->arena;
     Expr *own = NULL;
-    const bool big = t->rows.len >= BIG_ROWS && colcache_on();
-    for (int i = 0; i < all.n; i++) {
-        const Expr *w = all.w[i];
-        if (w->konst || !access_local_to(sl, k, w)) continue;
-        Expr *const *at = big ? NULL : const_term(w); /* (small: only what an index can find) */
-        if (big || (at && can_look_up(sl, *at))) own = and_also(a, own, rebased(a, w, s));
+    const bool big = t->rows.len >= BIG_ROWS && colcache_on(), inner = access_all_inner(sc, where);
+    for (int i = 0; i < jt->n + jt->nmore; i++) {
+        const bool more = i >= jt->n;
+        const Expr *w = more ? jt->more[i - jt->n] : jt->w[i];
+        if ((!more && jt->from[i] && !inner) || !own_term(sl, k, w) || (!big && !finds(sl, w))) continue;
+        own = and_also(a, own, rebased(a, w, s));
+        sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
     if (!own) return;
     Source *src = arena_alloc(a, sizeof *src);

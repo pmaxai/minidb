@@ -3,7 +3,7 @@
  * WHERE, unless the level is a LEFT JOIN) is used:
  *   rowid / INTEGER PRIMARY KEY = key   → binary search (rows in rowid order)
  *   indexed column = key                → column index (colindex.h)
- *   level 0 only: rowid range with constant bounds (BETWEEN, <, <=, >, >=)
+ *   any other equality                 → a hash table (hashjoin.h)
  * where key is a constant, an outer query's column, or a column of an
  * earlier level. The key is evaluated each time the level restarts and
  * converted as SQLite's comparison affinity converts it. ON and WHERE are
@@ -18,7 +18,7 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_HASH, LP_RANGE, LP_IN, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -26,9 +26,7 @@ struct LevelPath {
     int col;                  /* LP_INDEX: column of the level's table */
     const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
     bool to_num, to_text;     /* convert the key as the comparison does */
-    const Expr *lo, *hi;      /* LP_RANGE: constant rowid bounds (NULL = none) */
-    const Expr *in;           /* LP_IN: `col IN (constants)` on the rowid or an indexed column */
-    bool lo_strict, hi_strict;
+    const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     JoinHash *hash;           /* LP_HASH */
     /* candidates of the level's current round */
     RoundMode mode;
@@ -131,15 +129,13 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
              * (SQLite builds a transient automatic index here); it is
              * sorted the second time a lookup wants it */
             if (t->rows.len < 256) continue;
-            /* (the outermost table by a constant: column copies find its
-             * rows without sorting it, access_plan_outer) */
-            if (key->konst && t->rows.len >= 2048 && colcache_on() && (plan_lvl ? plan_lvl[k] == 0 : k == 0)) continue;
             colidx_auto_add(t, col);
         }
         memset(p, 0, sizeof *p);
         p->kind = rowid ? LP_ROWID : LP_INDEX;
         p->col = col;
         p->key = key;
+        p->term = w;
         p->to_num = num_aff(fa) && !num_aff(fb);
         p->to_text = fa == AFF_TEXT && fb == -1;
         return true;
@@ -170,104 +166,6 @@ static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
     }
 }
 
-/* The outermost level (source k0): rowid BETWEEN c1 AND c2, rowid < c, … */
-static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p) {
-    const Table *t = sl->src[k0].t;
-    memset(p, 0, sizeof *p);
-    if (w->kind == EX_BETWEEN) {
-        int col = access_level_col(sl, k0, w->a);
-        /* (col < 0: another table's column; ipk is -1, too, without an INTEGER PRIMARY KEY) */
-        if (w->negated || col < 0 || !(col == t->ncols || col == t->ipk) || !w->b->konst || !w->c->konst) return false;
-        p->lo = w->b;
-        p->hi = w->c;
-    } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
-        OpKind op = w->op;
-        const Expr *c = w->a, *k = w->b; /* (k: the constant side) */
-        if (access_level_col(sl, k0, c) < 0) { /* c op k with the column on the right: flip */
-            c = w->b;
-            k = w->a;
-            op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : OP_LE;
-        }
-        int col = access_level_col(sl, k0, c);
-        if (col < 0 || !(col == t->ncols || col == t->ipk) || !k->konst) return false;
-        if (op == OP_LT || op == OP_LE) p->hi = k, p->hi_strict = op == OP_LT;
-        else p->lo = k, p->lo_strict = op == OP_GT;
-    } else {
-        return false;
-    }
-    p->kind = LP_RANGE;
-    return true;
-}
-
-/* The outermost level (source k0): `col IN (constant, …)` on its rowid or
- * an indexed column. */
-static bool in_list_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p) {
-    if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return false;
-    const Table *t = sl->src[k0].t;
-    int col = access_level_col(sl, k0, w->a);
-    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_of(t, col))) return false;
-    for (int i = 0; i < w->nargs; i++) {
-        if (!w->args[i]->konst) return false;
-    }
-    memset(p, 0, sizeof *p);
-    p->kind = LP_IN;
-    p->col = col;
-    p->in = w;
-    return true;
-}
-
-static int cmp_val(const void *a, const void *b) { return value_compare(*(const Value *)a, *(const Value *)b); }
-
-static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v);
-
-/* LP_IN: the positions of the listed keys' rows, keys sorted, each once
- * (as SQLite walks a sorted IN list); values converted by the column's
- * affinity as the comparison converts them. False: scan instead. */
-static bool in_list_rows(Scan *sc, int k, LevelPath *p) {
-    Table *t = sc->sl->src[k].t;
-    EvalCtx *ctx = sc->ctx;
-    const Expr *w = p->in;
-    bool rowid = p->col == t->ncols || p->col == t->ipk;
-    if (rowid && !colidx_rowid_ordered(t)) return false;
-    Value *v = arena_alloc(ctx->arena, sizeof(Value) * (size_t)w->nargs);
-    int n = 0;
-    for (int i = 0; i < w->nargs; i++) {
-        Value x;
-        if (!eval_quiet(ctx, w->args[i], &x)) return false;
-        if (x.type == VT_NULL) continue;
-        int aff = rowid ? AFF_INTEGER : w->a->aff; /* as eval_in and scan.c narrow_by_in */
-        if (num_aff(aff)) x = apply_affinity(ctx->arena, x, AFF_NUMERIC);
-        else if (aff == AFF_TEXT) x = apply_affinity(ctx->arena, x, AFF_TEXT);
-        if (rowid && x.type != VT_INT) continue; /* (a REAL like 2.5 matches no rowid) */
-        v[n++] = x;
-    }
-    qsort(v, (size_t)n, sizeof *v, cmp_val);
-    size_t cap = 16, len = 0;
-    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * cap);
-    for (int i = 0; i < n; i++) {
-        if (i && value_compare(v[i], v[i - 1]) == 0) continue;
-        const uint32_t *run = NULL;
-        size_t m = 0, from, to;
-        uint32_t one;
-        if (rowid) {
-            if (!colidx_rowid_span(t, &v[i], false, &v[i], false, &from, &to)) return false;
-            if (to > from) one = (uint32_t)from, run = &one, m = 1;
-        } else if (!colidx_equal(t, p->col, v[i], ctx->arena, &run, &m)) {
-            return false;
-        }
-        if (len + m > cap) {
-            size_t nc = (len + m) * 2;
-            pos = arena_realloc(ctx->arena, pos, sizeof *pos * cap, sizeof *pos * nc);
-            cap = nc;
-        }
-        if (m) memcpy(pos + len, run, sizeof *pos * m);
-        len += m;
-    }
-    p->list = pos;
-    p->n = len;
-    return true;
-}
-
 /* Keeps in *best the most selective usable term of the AND chain w. */
 static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *best) {
     if (!w) return;
@@ -277,10 +175,7 @@ static void find_terms(const SourceList *sl, int k, const Expr *w, LevelPath *be
         return;
     }
     LevelPath p;
-    bool first = plan_lvl ? plan_lvl[k] == 0 : k == 0;
     if (eq_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
-    else if (first && in_list_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
-    else if (first && range_term(sl, k, w, &p) && p.kind > best->kind) *best = p;
 }
 
 void access_plan_join(Scan *sc, const Expr *where) {
@@ -291,11 +186,9 @@ void access_plan_join(Scan *sc, const Expr *where) {
     for (int k = 0; k < sl->n; k++) {
         LevelPath *p = &paths[k];
         p->kind = LP_SCAN;
-        /* a small table: scanned when it is the outer loop (its order as
-         * before), looked up when inner (a scan per outer row costs its
-         * size in ON tests; rows change for lateral ones) */
-        const bool outer = sc->lvl ? sc->lvl[k] == 0 : k == 0;
-        if (sl->src[k].t->rows.len < (outer ? 16u : 4u) || sl->src[k].lateral) continue;
+        /* (the outermost table: access_plan_outer; a scan per outer row
+         * costs a small table's size in ON tests; lateral rows change) */
+        if ((sc->lvl ? sc->lvl[k] == 0 : k == 0) || sl->src[k].t->rows.len < 4 || sl->src[k].lateral) continue;
         if (sc->lvl) { /* reordered inner join: every ON is a WHERE term */
             for (int j = 1; j < sl->n; j++) find_terms(sl, k, sc->items[j].on, p);
         } else if (k > 0) {
@@ -303,7 +196,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         }
         if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) find_terms(sl, k, where, p); /* (RIGHT / FULL: every row is wanted) */
         find_terms(sl, k, sc->derived, p);
-        if (p->kind == LP_SCAN && !outer && sl->src[k].t->rows.len >= 16 && !sl->src[k].t->gen && !sl->src[k].t->stream) {
+        if (p->kind == LP_SCAN && sl->src[k].t->rows.len >= 16 && !sl->src[k].t->gen && !sl->src[k].t->stream) {
             if (sc->lvl) {
                 for (int j = 1; j < sl->n; j++) hash_term(sc, k, sc->items[j].on, p);
             } else {
@@ -315,6 +208,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
     }
     plan_lvl = NULL;
     sc->paths = any ? paths : NULL;
+    for (int k = 0; k < sl->n; k++) sc->by_paths |= access_term_bit(sc, paths[k].term);
 }
 
 /* ---- loop order of a two-table inner join ----
@@ -350,16 +244,24 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
     return 0;
 }
 
-/* Only columns of source k and constants. */
+/* Only columns of source k, constants and enclosing queries' columns. */
 bool access_local_to(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
-    if (e->kind == EX_COLUMN) return e->depth == 0 && access_src_of_col(sl, e->col) == k;
+    if (e->kind == EX_COLUMN) return e->depth > 0 || access_src_of_col(sl, e->col) == k;
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
     if (!access_local_to(sl, k, e->a) || !access_local_to(sl, k, e->b) || !access_local_to(sl, k, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!access_local_to(sl, k, e->args[i])) return false;
     }
     return true;
+}
+
+/* The column of source k that e is, if it is the rowid or leads an index
+ * (else -1). */
+static int declared_col(const SourceList *sl, int k, const Expr *e) {
+    const Table *t = sl->src[k].t;
+    const int col = access_level_col(sl, k, e);
+    return col >= 0 && (col == t->ncols || col == t->ipk || colidx_of(t, col)) ? col : -1;
 }
 
 /* The rowid or indexed column of source k that w bounds by constants (-1:
@@ -379,9 +281,8 @@ static int bound_col(const SourceList *sl, int k, const Expr *w, bool *lo, bool 
     } else {
         return -1;
     }
-    const Table *t = sl->src[k].t;
-    const int col = access_level_col(sl, k, c);
-    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_of(t, col))) return -1;
+    const int col = declared_col(sl, k, c);
+    if (col < 0) return -1;
     if (lo && below) *lo = true;
     if (hi && above) *hi = true;
     return col;
@@ -417,9 +318,11 @@ static double outer_rows(const SourceList *sl, int k, const Expr *w, const Expr 
         if (q >= 2) return 1;
         if (q == 1) return 10;
     }
-    LevelPath p;
-    if (in_list_term(sl, k, w, &p)) return (p.col == sl->src[k].t->ncols || p.col == sl->src[k].t->ipk ? 1.0 : 10.0) * w->nargs;
-    const int col = bound_col(sl, k, w, NULL, NULL);
+    int col;
+    if (w->kind == EX_IN && !w->negated && !w->sub && !w->coll && (col = declared_col(sl, k, w->a)) >= 0) {
+        return (col == sl->src[k].t->ncols || col == sl->src[k].t->ipk ? 1.0 : 10.0) * w->nargs;
+    }
+    col = bound_col(sl, k, w, NULL, NULL);
     if (col >= 0) {
         bool lo = false, hi = false;
         bound_col(sl, k, w, &lo, &hi);
@@ -541,8 +444,9 @@ void access_plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     sc->lvl = NULL;
     int n = sl->n;
+    access_terms(sc, where);
     if (!access_all_inner(sc, where)) return;
-    access_derive(sc, where);
+    access_derive(sc);
     if (n < 2 || n > 4) return;
     for (int j = 1; j < n; j++) {
         const FromItem *it = &sc->items[j];
@@ -575,12 +479,6 @@ static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
     return ok;
 }
 
-static bool range_bound(EvalCtx *ctx, const Expr *e, Value *v) {
-    if (!eval_quiet(ctx, e, v)) return false;
-    if (!num_aff(expr_aff(e))) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
-    return true;
-}
-
 bool access_level_scans(const Scan *sc, int k) {
     if (sc->outer && sc->outer->narrowed && k == (sc->ord ? sc->ord[0] : 0)) return false;
     return !sc->paths || sc->paths[k].kind == LP_SCAN;
@@ -591,33 +489,35 @@ void access_level_start(Scan *sc, int k) {
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
     p->mode = LM_ALL;
-    if (p->kind == LP_RANGE) {
-        Value lo, hi;
-        if ((p->lo && !range_bound(ctx, p->lo, &lo)) || (p->hi && !range_bound(ctx, p->hi, &hi))) return;
-        if (colidx_rowid_span(t, p->lo ? &lo : NULL, p->lo_strict, p->hi ? &hi : NULL, p->hi_strict, &p->from,
-                              &p->to)) {
-            p->mode = LM_RANGE;
-        }
-        return;
-    }
     if (p->kind == LP_SCAN) return;
     if (p->kind == LP_HASH) {
         if (join_hash_rows(sc, k, p->hash, &p->list, &p->n)) p->mode = LM_LIST;
         return;
     }
-    if (p->kind == LP_IN) {
-        if (in_list_rows(sc, k, p)) p->mode = LM_LIST;
-        return;
-    }
     Value key;
-    if (!eval_quiet(ctx, p->key, &key)) return; /* ON / WHERE reports it */
-    if (p->to_num) key = apply_affinity(ctx->arena, key, AFF_NUMERIC);
+    sc->unsure |= 1ull << (k & 63); /* (until the rows of exactly this key are found) */
+    if (p->key->kind == EX_COLUMN && p->key->depth == 0) key = sc->wide[p->key->col];
+    else if (!eval_quiet(ctx, p->key, &key)) return; /* ON / WHERE reports it */
+    if (p->to_num && key.type == VT_TEXT) key = apply_affinity(ctx->arena, key, AFF_NUMERIC);
     else if (p->to_text) key = apply_affinity(ctx->arena, key, AFF_TEXT);
-    if (p->kind == LP_ROWID) {
-        if (colidx_rowid_span(t, &key, false, &key, false, &p->from, &p->to)) p->mode = LM_RANGE;
+    if (key.type == VT_NULL) { /* equal to nothing */
+        p->mode = LM_LIST;
+        p->n = 0;
+    } else if (p->kind == LP_ROWID) {
+        const uint64_t at = key.type == VT_INT && t->rows.len ? (uint64_t)key.u.i - (uint64_t)t->rows.items[0]->rowid : UINT64_MAX;
+        if (at < t->rows.len && t->rows.items[at]->rowid == key.u.i) { /* (rowids without gaps) */
+            p->from = at;
+            p->to = at + 1;
+        } else if (!colidx_rowid_span(t, &key, false, &key, false, &p->from, &p->to)) {
+            return;
+        }
+        p->mode = LM_RANGE;
     } else if (colidx_equal(t, p->col, key, ctx->arena, &p->list, &p->n)) {
         p->mode = LM_LIST;
+    } else {
+        return;
     }
+    sc->unsure &= ~(1ull << (k & 63));
 }
 
 const Row *access_level_next(Scan *sc, int k) {
@@ -658,14 +558,6 @@ void access_plan_note(Scan *sc) {
         } else if (p->kind == LP_HASH) {
             const char *own = p->col < 0 ? "expression" : p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name;
             plan_note(sc->ctx->db, "%sSEARCH %s USING AUTOMATIC HASH INDEX (%s=?)", outer, src->name, own);
-        } else if (p->kind == LP_IN) {
-            char ix[160] = "INTEGER PRIMARY KEY";
-            if (!(p->col == src->t->ncols || p->col == src->t->ipk)) colidx_describe(src->t, p->col, ix, sizeof ix);
-            plan_note(sc->ctx->db, "%sSEARCH %s USING %s (%s=?) FOR IN-LIST", outer, src->name, ix,
-                      p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name);
-        } else if (p->kind == LP_RANGE) {
-            plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", outer, src->name,
-                      p->lo && p->hi ? ">? AND rowid<?" : p->lo ? ">?" : "<?");
         } else {
             char ix[160];
             colidx_describe(src->t, p->col, ix, sizeof ix);
