@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 05:36 UTC
+Updated: 2026-12-22 06:15 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,21 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 06:09 UTC: speed: the query's bit planes (3/6-bit codes)
+  gathered 8 dimensions per multiply: planes 19.8k -> 9.7k instructions,
+  r95 query (20k x 384) 47.0 -> 43.2 us CPU, same answers.
+- 2026-12-22 05:52 UTC: schema names main.t / temp.t (also main.t.col,
+  CREATE TABLE temp.t; errors as SQLite). unittests/sql/schema_prefix.sql.
+- 2026-12-22 05:36 UTC: CREATE TEMP TABLE (not in the server yet);
+  AUTOINCREMENT; STRICT tables; RIGHT / FULL JOIN as the last join.
+- 2026-12-22 05:14 UTC: UPDATE ... FROM (last join row wins; 80 -> 40 ms);
+  correlated subqueries keyed on a rowid look it up (2226 -> 25 ms).
+- 2026-12-22 04:52 UTC: aggregate FILTER; last_insert_rowid(), changes(),
+  total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
+- 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
+  ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
+- 2026-12-22 04:10 UTC: compounds compare with column collations; row
+  value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
 - 2026-12-22 03:43 UTC: row values as SQLite ((a, b) and multi-column
   subqueries in comparisons, BETWEEN, CASE, IN, UPDATE/DO UPDATE SET
   (a, b) = ...); x IN (VALUES / compound) with SQLite's affinities (old
@@ -24,29 +39,6 @@ vector_index exploration (Next 0).
 - 2026-12-22 03:22 UTC: json_patch(), json_pretty(); json_tree's top row
   key and path as SQLite derives them from the path text.
 - 2026-12-22 03:14 UTC: PRAGMA table_info / pragma_table_info().
-- 2026-12-22 02:57 UTC: windows on 1-2 integer keys sort fixed records
-  (22 -> 10 ms); substr() of ASCII texts by byte offsets (20 -> 17 ms).
-- 2026-12-22 02:14 UTC: EXISTS correlated through one equality: the inner
-  values of rows passing the rest of WHERE become a hash set once (1M
-  rows 600 -> 47 ms; SQLite 50 ms). tools/probe_exists.py.
-- 2026-12-22 02:08 UTC: stage13 fix: x IN (SELECT y) uses x = y's
-  collation (y's explicit or column one too) also in its hash set (it
-  compared texts in BINARY from the second row on); COLLATE keeps its
-  operand's affinity. probe_in_set.py: NOCASE/RTRIM columns, COLLATE.
-- 2026-12-22 01:50 UTC: `col IN (SELECT ...)` on an indexed column or the
-  rowid becomes lookups (subquery run once unless correlated): 1M rows
-  66 ms -> 36 us; probe_in_set.py --index.
-- 2026-12-22 01:20 UTC: hybrid search: the LEFT JOIN semi-join list finds
-  few keys in a column of ascending integers by binary search (checked
-  once per version): hybrid bench 0.043-0.062 -> 0.034-0.036 s.
-- 2026-12-22 00:45 UTC: caches after writes: appends keep the column
-  copies, int8 copies and ivf entries without a pass over the other rows
-  (table_grown_since); column copies close DELETE gaps. 200k x 384: INSERT
-  then search 0.57 -> 0.37 ms (filtered 1.43 -> 0.58), DELETE then
-  filtered search 2.86 -> 0.96 ms (2 cores, Xeon 2.1 GHz).
-- 2026-12-22 00:20 UTC: column indexes kept through DELETE (rows noted as
-  pending, taken out at the next lookup): 1M rows, lookup after a DELETE
-  14.8 -> 3.1 ms. probe_index_tail.py now also deletes ranges and matches.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -99,24 +91,22 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 05:05 UTC, reflection 37 (SQLite features found missing).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (10692 runs, 0
-  problems); sql_regress and new probes (rowvalue, xindex,
-  filter, compound --coll) after each change, also the checking build.
-- Gains: trying a list of everyday SQLite statements found gaps no probe
-  could (probes only vary what minidb parses): last_insert_rowid(),
-  changes(), FILTER, indexes on expressions / partial (unique ones
-  enforced, keys kept: INSERT 43 -> 0.03 ms), index pragmas, MATERIALIZED
-  / INDEXED BY / ANALYZE / VACUUM; keyset pages through an index 9.9 ->
-  0.3 ms; compounds with collations.
-- Waste: one commit carried a use-after-free that the checking build had
-  just reported (the command went on to commit): tools/gate.sh now stops
-  before the commit.
-- Still missing (Next 4; UPDATE … FROM, RIGHT/FULL joins, STRICT done since): triggers, WITHOUT
-  ROWID tables, FILTER on
-  json_group_*, DESC of plain index columns.
-- Design: fits; new index kinds as their own list (Table.xindexes) kept
-  the other paths untouched.
+2026-12-22 06:15 UTC, reflection 38 (SQL breadth, end of the build day).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10076 runs, 0
+  problems; a first try died when the checking build was made while it
+  ran: never build `check` during a fuzz run); gate after every commit.
+- Gains: features SQLite users reach for daily (UPDATE ... FROM,
+  RIGHT/FULL JOIN, STRICT, AUTOINCREMENT, TEMP, schema names), each
+  compared statement by statement with sqlite3; correlated rowid lookups
+  2226 -> 25 ms; the query bit planes halved (r95 -8% CPU).
+- Waste: a probe script committed without its import (the gate does not
+  run tools/); one fuzz run lost (above); timing A/B by wall clock with a
+  fuzzer on the other core (use callgrind instruction counts, then CPU).
+- Recurring: features meeting the server's shared catalog (TEMP) and
+  the access paths that bypass open_source (keyed.c) need their own
+  checks; a new FROM property must be checked in keyed.c too.
+- Design: fits. The per-query vector path still spends ~half outside the
+  lists (centroids, planes, statement): the exploration should measure
+  that split first.
 - Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
-  3. triggers; 4. correlated subquery runs
-  (1.2 us each vs SQLite's 0.13).
+  3. triggers; 4. correlated subquery bound state; 5. TEMP in the server.

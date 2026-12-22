@@ -1323,3 +1323,51 @@ search, keyword index from the file, column indexes through writes).
 - Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. keyset pages
   through an index on the first column; 3. compound collations; 4. window
   text keys; 5. real -> text.
+
+## Done entries moved 2026-12-22 06:15 UTC
+- 2026-12-22 02:57 UTC: windows on 1-2 integer keys sort fixed records
+  (22 -> 10 ms); substr() of ASCII texts by byte offsets (20 -> 17 ms).
+- 2026-12-22 02:14 UTC: EXISTS correlated through one equality: the inner
+  values of rows passing the rest of WHERE become a hash set once (1M
+  rows 600 -> 47 ms; SQLite 50 ms). tools/probe_exists.py.
+- 2026-12-22 02:08 UTC: stage13 fix: x IN (SELECT y) uses x = y's
+  collation (y's explicit or column one too) also in its hash set (it
+  compared texts in BINARY from the second row on); COLLATE keeps its
+  operand's affinity. probe_in_set.py: NOCASE/RTRIM columns, COLLATE.
+- 2026-12-22 01:50 UTC: `col IN (SELECT ...)` on an indexed column or the
+  rowid becomes lookups (subquery run once unless correlated): 1M rows
+  66 ms -> 36 us; probe_in_set.py --index.
+- 2026-12-22 01:20 UTC: hybrid search: the LEFT JOIN semi-join list finds
+  few keys in a column of ascending integers by binary search (checked
+  once per version): hybrid bench 0.043-0.062 -> 0.034-0.036 s.
+- 2026-12-22 00:45 UTC: caches after writes: appends keep the column
+  copies, int8 copies and ivf entries without a pass over the other rows
+  (table_grown_since); column copies close DELETE gaps. 200k x 384: INSERT
+  then search 0.57 -> 0.37 ms (filtered 1.43 -> 0.58), DELETE then
+  filtered search 2.86 -> 0.96 ms (2 cores, Xeon 2.1 GHz).
+- 2026-12-22 00:20 UTC: column indexes kept through DELETE (rows noted as
+  pending, taken out at the next lookup): 1M rows, lookup after a DELETE
+  14.8 -> 3.1 ms. probe_index_tail.py now also deletes ranges and matches.
+
+## Reflection 37
+2026-12-22 05:05 UTC, reflection 37 (SQLite features found missing).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10692 runs, 0
+  problems); sql_regress and new probes (rowvalue, xindex,
+  filter, compound --coll) after each change, also the checking build.
+- Gains: trying a list of everyday SQLite statements found gaps no probe
+  could (probes only vary what minidb parses): last_insert_rowid(),
+  changes(), FILTER, indexes on expressions / partial (unique ones
+  enforced, keys kept: INSERT 43 -> 0.03 ms), index pragmas, MATERIALIZED
+  / INDEXED BY / ANALYZE / VACUUM; keyset pages through an index 9.9 ->
+  0.3 ms; compounds with collations.
+- Waste: one commit carried a use-after-free that the checking build had
+  just reported (the command went on to commit): tools/gate.sh now stops
+  before the commit.
+- Still missing (Next 4; UPDATE … FROM, RIGHT/FULL joins, STRICT done since): triggers, WITHOUT
+  ROWID tables, FILTER on
+  json_group_*, DESC of plain index columns.
+- Design: fits; new index kinds as their own list (Table.xindexes) kept
+  the other paths untouched.
+- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
+  3. triggers; 4. correlated subquery runs
+  (1.2 us each vs SQLite's 0.13).
