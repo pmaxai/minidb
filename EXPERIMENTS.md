@@ -296,6 +296,22 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Finer lists do not split a query's data cluster (measured 2026-12-22
+  06:50 UTC, 1M bench data, tools/vq.py, nlist set by a temporary
+  MINIDB_IVF_LISTS in a scratch build)**: nlist 2000 / 8000 / 16000: r95
+  362 / 753 / 1173 us, exact 558 / 1063 / 1491 us per query (the centroid
+  pass grows with nlist). EXPLAIN: at 8000 lists r95 and exact both read
+  22-29 lists and the same ~3300 rows as at 2000 (6 lists); ivf_probe's 8
+  nearest lists already hold 2600-3100 of them (k-means keeps a data
+  cluster in a few big lists). So the plan "sublists inside lists" cannot
+  cut the rows of r95: every partition of the 384-d blob is about as near
+  as the others. What r95 can cut is the work per row (1-bit scan of
+  ~3300 rows, 3-bit refine of ~1000, ~118 exact distances) and the fixed
+  costs (the centroid pass over 2000 lists; the statement path is ~18 us
+  of which the 384-float literal is 5.2 us, fast build, measured with a
+  100-row table). Next: per-phase times at 1M in the fast build, then
+  (1) r95 ranking by int8 (VNNI) over the cluster's rows with exact
+  distances only for the best ~2k, (2) a level above the centroids.
 - **Where an r95 query's instructions go (2026-12-22 06:25 UTC,
   callgrind, portable build, 20k x 384, 2000 queries)**: per query ~370k
   in scan_vec_topk: centroid and spread dots (ivf_dots x2, float: the
