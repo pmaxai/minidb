@@ -306,6 +306,13 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- storage: **rows without gaps to close** (2026-12-22 18:00 UTC): deleting a
+  row, or inserting one in the middle, moves the pointers of all rows
+  after it (8 MB for 1M rows: 0.3-0.4 ms, the largest cost left of a
+  single-row change). Blocks of some hundred pointers with a small table
+  of their first positions, or deleted rows left as marks until enough
+  have come together (the column indexes do this already), would make it
+  a few microseconds; every reader of Table.rows by position is touched.
 - embed: **the encoder sideways** (2026-12-22 15:55 UTC, from the phase
   times below): TDPBSSD of W's rows with X in the interleaved layout gives
   dims x tokens instead of tokens x dims. Queries as columns and values as
@@ -2235,3 +2242,29 @@ Speed step after the compound view types (11:47 UTC): a short text's
 attention as one job instead of split by heads over the helper
 (parts_for on T*T*h): in-process A/B 1096-1132k vs 1122-1204k cycles an
 encode: no gain, undone.
+
+## single-row changes: nothing that grows with the table (17:05-18:05 UTC, speed step, main)
+Found by timing one-row statements after the fact: on 1M rows in memory
+(id INTEGER PRIMARY KEY, a INT with an index, u TEXT UNIQUE) an UPDATE by
+id took 16 ms, OR REPLACE of a row 80 ms; SQLite 5-10 us. Causes: an UPDATE
+compared its row with every other for each unique key, also keys it did
+not change; every UPDATE, DELETE and REPLACE made the key lookup
+(Table.keyidx) stale; REPLACE put the new row last and sorted the table; an
+INSERT of 16+ rows hashed the whole table first; upserts took a savepoint
+(a copy of all row pointers) for one row; flag arrays as long as the table
+were cleared and searched. Now the lookup follows the changed rows
+(keyidx.c), a replaced row stays where it is, rows out of order are merged
+in, and the flags come as untouched zero pages (arena_alloc_sparse).
+Microseconds per statement, 1M rows, 2 cores Xeon 2.30 GHz (before: medians
+of 60 statements; now of 3000, building the lookup once, ~250 ms, included):
+
+| | insert in the middle | OR REPLACE, new row | OR REPLACE, same row | upsert by id | upsert by key | UPDATE by id | UPDATE of the key | DELETE by id |
+|---|---|---|---|---|---|---|---|---|
+| before | 74136 | 14754 | 80133 | 17354 | 16874 | 16061 | 16352 | 732 |
+| now | 510 | 95 | 105 | 19 | 108 | 23-30 | 139 | 380 |
+
+On a file, each statement a commit: OR REPLACE 85042 -> 94, upsert 13548 ->
+93, UPDATE of the key 14597 -> 99, UPDATE by id 97 -> 95 us. 10,000 rows in
+memory: 80-430 -> 5-11 us. Benchmarks of tests/bench.py unchanged (medians
+of 7: single_inserts 0.096 -> 0.095 s, load_rows 0.057 -> 0.054 s).
+Checked with tools/probe_keyidx.py (6,000 seeds).

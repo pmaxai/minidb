@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "keyidx.h"
 #include "error.h"
 #include "colindex.h"
 #include "bigmem.h"
@@ -337,7 +338,8 @@ void table_insert(Table *t, const Value *vals) {
 
 static _Thread_local bool sort_pending;
 
-void table_mark_unsorted(Table *t) {
+void table_mark_unsorted(Table *t, size_t sorted) {
+    if (!t->unsorted || sorted < t->sorted_len) t->sorted_len = sorted;
     t->unsorted = true;
     sort_pending = true;
 }
@@ -353,16 +355,44 @@ static int cmp_rowid(const void *x, const void *y) {
     return (a > b) - (a < b);
 }
 
+/* The rows from position m on, a few in any order, into the sorted ones
+ * before them. */
+static void merge_tail(Row **rows, size_t m, size_t n) {
+    const size_t k = n - m;
+    Row **tail = xmalloc(sizeof(Row *) * k);
+    memcpy(tail, rows + m, sizeof(Row *) * k);
+    qsort(tail, k, sizeof(Row *), cmp_rowid);
+    size_t end = m; /* rows [0, end) are not moved yet */
+    for (size_t i = k; i-- > 0;) {
+        size_t lo = 0, hi = end;
+        while (lo < hi) {
+            const size_t mid = lo + (hi - lo) / 2;
+            if (rows[mid]->rowid < tail[i]->rowid) lo = mid + 1;
+            else hi = mid;
+        }
+        memmove(rows + lo + i + 1, rows + lo, sizeof(Row *) * (end - lo));
+        rows[lo + i] = tail[i];
+        end = lo;
+    }
+    free(tail);
+}
+
 void table_sort_rows(Table *t) {
     if (!t->unsorted) return;
     t->unsorted = false;
-    for (size_t i = 1; i < t->rows.len; i++) {
-        if (t->rows.items[i - 1]->rowid > t->rows.items[i]->rowid) {
-            rows_writable(t);
-            qsort(t->rows.items, t->rows.len, sizeof(Row *), cmp_rowid); /* rowids are unique */
-            table_touch(t);
-            break;
-        }
+    const size_t n = t->rows.len;
+    size_t m = t->sorted_len < n ? t->sorted_len : 0;
+    if (m > 0 && (n - m) * 16 > m) m = 0; /* (not few) */
+    size_t i = m ? m : 1;
+    while (i < n && t->rows.items[i - 1]->rowid < t->rows.items[i]->rowid) i++;
+    if (i < n) {
+        const uint64_t v0 = t->version;
+        keys_settle(t);
+        rows_writable(t);
+        if (m) merge_tail(t->rows.items, m, n);
+        else qsort(t->rows.items, n, sizeof(Row *), cmp_rowid); /* rowids are unique */
+        table_touch(t);
+        keys_carry(t, v0);
     }
     t->ord = true;
     t->ord_version = t->version;
@@ -374,7 +404,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     bool first = t->rows.len == 0;
     uint64_t v0 = t->version;
     bool last = !t->rows.len || t->rows.items[t->rows.len - 1]->rowid < rowid;
-    if (!last) table_mark_unsorted(t);
+    if (!last) table_mark_unsorted(t, t->rows.len);
     rows_push(t, row_new_bulk(b, t, vals, rowid));
     table_log(t, rowid);
     if (last) table_touch_grown(t, 1);
@@ -387,21 +417,20 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     }
     /* the largest rowid in use, also when negative (SQLite: next = largest
      * + 1, 1 in an empty table) */
-    if (first || rowid > t->last_rowid) t->last_rowid = rowid;
+    if ((first && !t->autoinc) || rowid > t->last_rowid) t->last_rowid = rowid;
 }
 
 void table_reset_last_rowid(Table *t) {
-    if (t->autoinc) return; /* (AUTOINCREMENT: the largest ever, never used again) */
     if (t->partial) {
-        t->last_unsure = true;
+        t->last_unsure |= !t->autoinc;
         return;
     }
-    const size_t n = t->rows.len;
-    int64_t m = n ? t->rows.items[n - 1]->rowid : 0; /* (rows are in rowid order) */
-    for (size_t r = 0; t->unsorted && r < n; r++) {
+    const size_t n = t->rows.len, m0 = t->unsorted ? t->sorted_len : n; /* rows [0, m0) are in rowid order */
+    int64_t m = m0 ? t->rows.items[m0 - 1]->rowid : 0;
+    for (size_t r = m0; r < n; r++) {
         if (r == 0 || t->rows.items[r]->rowid > m) m = t->rows.items[r]->rowid;
     }
-    t->last_rowid = m;
+    if (!t->autoinc || m > t->last_rowid) t->last_rowid = m; /* (AUTOINCREMENT: the largest ever, never used again) */
 }
 
 static bool contains_ci(const char *s, const char *sub) {

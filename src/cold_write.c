@@ -42,6 +42,16 @@ static const char *target_table(const Stmt *st) {
     return ins->table;
 }
 
+/* UPDATE OR REPLACE t SET <its rowid>: may go on row by row, in a savepoint
+ * (dml_change.c update_by_rowid), which needs the table itself. */
+static bool replaces_rowids(const Table *t, const Update *u) {
+    for (int i = 0; u->conflict == OC_REPLACE && i < u->n; i++) {
+        const int c = table_find_column(t, u->cols[i]);
+        if (c < 0 || c == t->ipk) return true;
+    }
+    return false;
+}
+
 Table *cold_write_begin(Db *db, const Stmt *st) {
     if (!db->pager || db->hub || db->in_txn) return NULL;
     const char *name = target_table(st);
@@ -50,6 +60,7 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
         t->refs != 1 || table_changed(t) || t->conflicts || !cold_charge(t, 0)) {
         return NULL;
     }
+    if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;
     Table *to = table_shell(t);
     to->cold = false;
     to->mem_gen = to->root_gen;

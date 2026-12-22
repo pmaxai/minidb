@@ -183,6 +183,14 @@ typedef struct Cons {
     OnConflict failed; /* cons_check returned false: what the constraint asked for, */
     size_t at;         /* and the new row that broke it */
     bool taken;        /* UPDATE: a row was gone (REPLACE) when its turn came */
+    /* UPDATE: the columns that change (keys of other columns need no check:
+     * same_key, set by cons_check) */
+    const bool *changed;
+    bool *same_key;
+    int64_t auto_max;  /* the largest rowid ever, also of new rows that are ignored or
+                        * replaced (AUTOINCREMENT counts on from there) */
+    size_t *gone;      /* the table rows REPLACE deleted, by position (statement arena) */
+    size_t ngone, gone_cap;
     struct KeyHash *kh; /* cons_check only: key hash for big statements */
     struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
     int nxkeys;
@@ -235,10 +243,6 @@ int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a
 struct SourceList;
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
-/* The row of t whose unique key equals vals' (under the key's
- * collations), from the table's cached key lookup; *used = false when
- * the table is too small for one (the caller scans). */
-Row *cons_key_find(Table *t, const TableKey *key, const Value *vals, bool *used);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
 /* The value of generated column col for a row (vals, rowid), before

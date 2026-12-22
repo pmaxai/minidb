@@ -145,6 +145,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/vec_parts.py [--bin B[,B2]] [--rounds R] [--parts exact,index,filter50,filter1] [--plan]` | in-process timing of the bench's vector searches (200k x 384, ivf index), one process per binary, rounds alternated, medians and recall; `--plan` prints each part's EXPLAIN QUERY PLAN |
 | `tools/probe_recursive.py [--bin B] [--seed S] [--queries N]` | random WITH RECURSIVE queries (initial/recursive cores, UNION [ALL], ORDER BY/LIMIT/OFFSET inside, outer LIMIT on endless recursions, joins with a tree) vs sqlite3, rows in order where SQLite's order is defined |
 | `tools/probe_update_sub.py [--bin B] [--seed S] [--statements N]` | UPDATEs whose SET subqueries read the table being updated (correlated and not) vs sqlite3: whole table after each |
+| `tools/probe_keyidx.py [SEED] [BIN] [ROUNDS]` | the kept unique-key lookups: tables of 60–3000 rows with keys of one and two columns and unique expression indexes under every kind of change (many rows, REPLACE, upserts, moved rowids, rollbacks), a file opened again and again, vs sqlite3 |
 | `tools/probe_conflict.py [SEED] [BIN] [ROUNDS]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE, upserts and constraints with ON CONFLICT actions of their own, with transactions, `changes()` and files reopened half way, vs sqlite3 |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
@@ -263,8 +264,13 @@ without AMX).
 - Never crash on any input: report an error (`internal_error` at worst).
 - Every change of a table's rows calls `table_touch(t)` (catalog.h): it
   invalidates the cached column indexes, rowid-order check and unique-key
-  lookups (`Table.keyidx`; only `table_insert_rowid` and
-  `table_for_write` keep those valid, since they know what changed).
+  lookups (`Table.keyidx`). Code that knows what changed carries them
+  over: `table_insert_rowid`, `table_for_write`, and INSERT, UPDATE and
+  DELETE through the functions of keyidx.h.
+- A change of one row must not cost a pass over the table: no loop over
+  `t->rows`, no array as long as the table that is cleared (few places
+  used: `arena_alloc_sparse`). Rows out of rowid order go to the end and
+  are merged in when the statement ends (`table_mark_unsorted`).
 - Portability (stage 14: Linux x86-64/ARM64, macOS ARM64): SIMD code only
   in functions with `__attribute__((target(...)))` behind `HAVE_X86`
   (or `__x86_64__`) and chosen at run time; sort with a context via

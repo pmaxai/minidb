@@ -159,17 +159,16 @@ void colidx_free_all(ColIndex *first) {
     }
 }
 
-void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const bool *del, size_t n) {
+void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *pos, size_t n) {
     for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
         if (!ci->pos || ci->version != v_start || ci->nrows - ci->ngone != old_len || ci->ngone + n > 1024 + ci->nrows / 256) {
             continue; /* (stale, rows appended since, or so many that building it again pays) */
         }
         uint32_t *g = xmalloc(sizeof *g * (ci->ngone + n + 1));
         size_t m = 0, k = 0, idx = 0, cur = 0;
-        for (size_t r = 0; r < old_len; r++) { /* the deleted ones, numbered as in pos, merged with those before */
-            if (!del[r]) continue;
-            idx += r - cur; /* (the positions between, which are no gone ones) */
-            cur = r;
+        for (size_t i = 0; i < n; i++) { /* the deleted ones, numbered as in ci->pos, merged with those before */
+            idx += pos[i] - cur; /* (the positions between, which are no gone ones) */
+            cur = pos[i];
             while (k < ci->ngone && ci->gone[k] <= idx) g[m++] = ci->gone[k++], idx++;
             g[m++] = (uint32_t)idx;
         }

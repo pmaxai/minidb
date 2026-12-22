@@ -2,6 +2,7 @@
  * exec_int.h): finding the row a new row conflicts with, the DO UPDATE
  * values (with excluded.*), and the RETURNING rows. The INSERT loop that
  * uses them is dml_insert.c's insert_upsert. */
+#include "keyidx.h"
 #include "xindex.h"
 #include "exec_int.h"
 #include "store.h"
@@ -161,7 +162,7 @@ static Row *same_key(Table *t, const TableKey *k, const Value *row) {
         if (row[k->cols[i]].type == VT_NULL) return NULL;
     }
     bool used;
-    Row *hit = cons_key_find(t, k, row, &used);
+    Row *hit = key_find(t, k, row, false, &used);
     if (used) return hit;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *e = t->rows.items[r];
@@ -173,6 +174,8 @@ static Row *same_key(Table *t, const TableKey *k, const Value *row) {
 }
 
 static Row *same_rowid(const Table *t, int64_t rowid) {
+    const long at = t->unsorted ? -1 : rowid_position(t, rowid);
+    if (!t->unsorted) return at >= 0 ? t->rows.items[at] : NULL;
     for (size_t r = 0; r < t->rows.len; r++) {
         if (t->rows.items[r]->rowid == rowid) return t->rows.items[r];
     }
