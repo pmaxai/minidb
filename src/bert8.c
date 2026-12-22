@@ -248,10 +248,126 @@ static void encode_text(const Bert *m, float *X, int T, int parts) {
     free(room);
 }
 
+/* ---- one short text on two threads, as tensor-parallel inference ----
+ * (exploration) A short text's time goes into reading the weights; split
+ * by outputs, every product's halves crossed between the cores and every
+ * product was a helper job. Here each thread has its own copy of the
+ * rows and its half of the heads: queries, keys, values and attention for
+ * them, then the output product of its half of the inputs (sums of half,
+ * one thread adds the bias); the first feed-forward product makes its half
+ * of the outputs, the second reads them as its half of the inputs. Both
+ * add the two halves' sums and do the layer norm themselves: two meetings
+ * a layer, one helper job a text. */
+typedef struct TpLane {
+    float *x, *q, *k, *v, *c, *sum; /* T × hidden each (q, k, v, c: this half's columns) */
+    Act8 *ax, *ac, *mid;
+} TpLane;
+
+typedef struct TpJob {
+    const Bert *m;
+    float *X;    /* in: the rows; out: lane 0's */
+    float *y[2][2]; /* [lane][meeting]: sums over half the inputs */
+    const float *zeros;
+    TpLane lane[2];
+    Parts parts;
+    atomic_int arrived, round;
+    int T;
+} TpJob;
+
+static void tp_meet(TpJob *j, int *round) {
+    const int want = ++*round;
+    if (atomic_fetch_add(&j->arrived, 1) == 1) {
+        atomic_store(&j->arrived, 0);
+        atomic_store(&j->round, want);
+        return;
+    }
+    while (atomic_load(&j->round) != want) {
+#if defined(__x86_64__)
+        __builtin_ia32_pause();
+#endif
+    }
+}
+
+/* x = layernorm(x + a + b) for the rows. */
+static void tp_norm(const Bert *m, float *x, float *sum, const float *a, const float *b, int T, const float *w,
+                    const float *bias) {
+    const size_t n = (size_t)T * (size_t)m->hidden;
+    for (size_t i = 0; i < n; i++) sum[i] = a[i] + b[i];
+    residual(m, x, sum, T, w, bias);
+}
+
+static void tp_run(void *arg) {
+    TpJob *j = arg;
+    int tried = 0;
+    const int me = part_take(&j->parts, &tried);
+    if (me < 0) return;
+    const Bert *m = j->m;
+    const int T = j->T, H = m->hidden, I = m->inter, H2 = H / 2, I2 = I / 2, h0 = m->heads / 2 * me;
+    TpLane *ln = &j->lane[me];
+    int round = 0;
+    memcpy(ln->x, j->X, sizeof(float) * (size_t)T * (size_t)H);
+    for (const BertLayer *L = m->L; L < m->L + m->layers; L++) {
+        act8_fill(ln->ax, ln->x, T);
+        amx8_linear(L->q8, ln->ax, L->qb, me * H2, me * H2 + H2, ln->q);
+        amx8_linear(L->k8, ln->ax, L->kb, me * H2, me * H2 + H2, ln->k);
+        amx8_linear(L->v8, ln->ax, L->vb, me * H2, me * H2 + H2, ln->v);
+        const Attention at = {ln->q, ln->k, ln->v, NULL, ln->c, T, H, m->heads};
+        amx_attention(&at, h0, h0 + m->heads / 2, 0, T);
+        act8_fill(ln->ac, ln->c, T); /* (the other half's columns stay 0) */
+        amx8_linear(L->o8, ln->ac, me ? j->zeros : L->ob, 0, H, j->y[me][0]);
+        tp_meet(j, &round);
+        tp_norm(m, ln->x, ln->sum, j->y[0][0], j->y[1][0], T, L->ln1w, L->ln1b);
+        act8_fill(ln->ax, ln->x, T);
+        act8_begin(ln->mid, T);
+        amx8_linear_gelu(L->i8, ln->ax, L->ib, me * I2, me * I2 + I2, ln->mid);
+        act8_end(ln->mid);
+        amx8_linear(L->o28, ln->mid, me ? j->zeros : L->o2b, 0, H, j->y[me][1]);
+        tp_meet(j, &round);
+        tp_norm(m, ln->x, ln->sum, j->y[0][1], j->y[1][1], T, L->ln2w, L->ln2b);
+    }
+    if (me == 0) memcpy(j->X, ln->x, sizeof(float) * (size_t)T * (size_t)H);
+}
+
+static bool tp_fits(const Bert *m, int T) {
+    static int on = -1;
+    if (on < 0) on = getenv("MINIDB_EMBED_TP") ? atoi(getenv("MINIDB_EMBED_TP")) : 0; /* (exploration: off, no gain) */
+    return on && T <= 32 && m->heads % 2 == 0 && m->hidden % 128 == 0 && m->inter % 128 == 0 && !pool_nosplit &&
+           pool_ready() && pool_threads() >= 2;
+}
+
+static void encode_tp(const Bert *m, float *X, int T) {
+    const int H = m->hidden, I = m->inter;
+    const size_t n = (size_t)T * (size_t)H;
+    float *room = xaligned(sizeof(float) * (n * 16 + (size_t)H), 0);
+    memset(room, 0, sizeof(float) * (n * 16 + (size_t)H));
+    TpJob j = {.m = m, .X = X, .T = T, .zeros = room + 16 * n, .parts = {.n = 2}};
+    for (int l = 0; l < 2; l++) {
+        float *r = room + (size_t)l * 6 * n;
+        j.lane[l] = (TpLane){r, r + n, r + 2 * n, r + 3 * n, r + 4 * n, r + 5 * n, act8_make(T, H, false),
+                             act8_make(T, H, false), act8_make(T, I, true)};
+        act8_inputs(j.lane[l].ac, l * (H / 2), (l + 1) * (H / 2));
+        act8_inputs(j.lane[l].mid, l * (I / 2), (l + 1) * (I / 2));
+        j.y[l][0] = room + (12 + 2 * (size_t)l) * n, j.y[l][1] = room + (13 + 2 * (size_t)l) * n;
+    }
+    atomic_init(&j.arrived, 0);
+    atomic_init(&j.round, 0);
+    pool_run(tp_run, &j);
+    for (int l = 0; l < 2; l++) {
+        act8_free(j.lane[l].ax);
+        act8_free(j.lane[l].ac);
+        act8_free(j.lane[l].mid);
+    }
+    free(room);
+}
+
 /* ---- any texts ---- */
 
 void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows) {
     const size_t h = (size_t)m->hidden;
+    if (nb == 1 && tp_fits(m, rows)) {
+        encode_tp(m, X, rows);
+        return;
+    }
     if (nb == 1 && rows >= SPLIT_ROWS) {
         const int parts = parts_for((size_t)rows * h * h, rows / 24);
         if (parts > 1) {

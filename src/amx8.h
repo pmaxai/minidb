@@ -49,6 +49,10 @@ void act8_fill(Act8 *a, const float *X, int rows);
  * act8_end. */
 void act8_begin(Act8 *a, int rows);
 void act8_end(Act8 *a);
+/* Products read only inputs i0 ≤ i < i1 of a's rows (multiples of 64;
+ * GELU'd rows: the first or the second half, as split at kb / 2): sums
+ * over part of the inputs, to be added up with the others' (no bias). */
+void act8_inputs(Act8 *a, int i0, int i1);
 
 /* Y[t][o] = b[o] + X[t]·W[o] for all rows of a and o0 ≤ o < o1 (o0 a
  * multiple of 16; rows of Y are out floats apart). */

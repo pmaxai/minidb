@@ -20,6 +20,7 @@ struct Amx8Mat {
     int8_t *tiles;  /* (not owned) tile (o, k) at (o·kb + k)·1024: row r, byte 4n + i holds W[16o + n][64k + 4r + i] */
     float *scale;   /* per output (padded to 16): W = number · scale */
     float *sum;     /* per output: its numbers' sum · scale */
+    float *sum_lo;  /* … over the first kb / 2 blocks of inputs (products of half the inputs) */
     float noise;    /* amx8_noise */
 };
 
@@ -39,6 +40,7 @@ struct Act8 {
     int T, in;
     bool gelu;    /* 0 … 255 for −GELU_LOW … GELU_CUT, else −128 … 127 */
     int kb;       /* blocks of 64 inputs */
+    int kb0, kb1; /* the blocks products read (act8_inputs; all at first) */
     uint8_t *x;   /* tile (r, k) at (r·kb + k)·1024: rows 16r … (zeros past the last), inputs 64k … */
     float *scale; /* per row (gelu: all the same) */
     VEC(Extra) found;     /* in any order */
@@ -66,6 +68,7 @@ void amx8_free(Amx8Mat *m) {
     if (!m) return;
     free(m->scale);
     free(m->sum);
+    free(m->sum_lo);
     free(m);
 }
 
@@ -102,6 +105,7 @@ Act8 *act8_make(int T, int in, bool gelu) {
     a->in = in;
     a->gelu = gelu;
     a->kb = (in + 63) / 64;
+    a->kb0 = 0, a->kb1 = a->kb;
     a->x = xaligned(((size_t)T + 15) / 16 * (size_t)a->kb * TILE + 64, 0);
     a->scale = xmalloc(sizeof(float) * (size_t)(T + 1));
     a->first = xmalloc(sizeof(int) * (size_t)(T + 1));
@@ -243,6 +247,7 @@ A8_FN static void pack(Amx8Mat *m, const float *W) {
         }
         __m512i sum = _mm512_setzero_si512();
         for (int k = 0; k < m->kb; k++) {
+            if (k == m->kb / 2) _mm512_storeu_ps(m->sum_lo + 16 * ob, _mm512_mul_ps(_mm512_cvtepi32_ps(sum), _mm512_loadu_ps(m->scale + 16 * ob)));
             __m512i r[16];
             for (int j = 0; j < 16; j++) {
                 const int o = 16 * ob + j;
@@ -344,7 +349,14 @@ A8_FN static inline __attribute__((always_inline)) void put_rows(const Amx8Mat *
     const __mmask16 mk = whole ? (__mmask16)0xffff : first16(m->out - c0);
     const __m512 sw = _mm512_loadu_ps(m->scale + c0);
     __m512 bias = _mm512_maskz_loadu_ps(mk, b + c0);
-    if (a->gelu) bias = _mm512_fnmadd_ps(_mm512_loadu_ps(m->sum + c0), _mm512_set1_ps(GELU_LOW), bias);
+    if (a->gelu) {
+        __m512 sm = _mm512_loadu_ps(m->sum + c0);
+        if (a->kb0 > 0 || a->kb1 < m->kb) { /* half the inputs (act8_inputs: at kb / 2) */
+            const __m512 lo = _mm512_loadu_ps(m->sum_lo + c0);
+            sm = a->kb0 == 0 ? lo : _mm512_sub_ps(sm, lo);
+        }
+        bias = _mm512_fnmadd_ps(sm, _mm512_set1_ps(GELU_LOW), bias);
+    }
     __m512i hot[HOT / 2];
     const int8_t *w = m->tiles + (size_t)cb * (size_t)m->kb * TILE;
     for (int p = 0; p < pairs; p++) {
@@ -415,7 +427,7 @@ A8_FN static void put(const Amx8Mat *m, const Act8 *a, int32_t *s, int t0, int c
 /* The sums of one or two blocks of 16 rows (x0, x1) with one or two of 16
  * outputs (w0, w1). */
 #define SUMS(DP) \
-    for (int k = 0; k < kb; k++) { \
+    for (int k = a->kb0; k < a->kb1; k++) { \
         _tile_loadd(4, x0 + (size_t)k * TILE, 64); \
         _tile_loadd(6, w0 + (size_t)k * TILE, 64); \
         DP(0, 4, 6); \
@@ -500,8 +512,14 @@ Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) {
     m->tiles = room;
     m->scale = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
     m->sum = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
+    m->sum_lo = xcalloc(16 * (size_t)m->ob, sizeof(float));
     pack(m, W);
     return m;
+}
+
+void act8_inputs(Act8 *a, int i0, int i1) {
+    a->kb0 = i0 / 64;
+    a->kb1 = (i1 + 63) / 64;
 }
 
 void act8_fill(Act8 *a, const float *X, int rows) {
@@ -537,6 +555,7 @@ void act8_free(Act8 *a) { (void)a; }
 void act8_fill(Act8 *a, const float *X, int rows) { (void)a, (void)X, (void)rows; }
 void act8_begin(Act8 *a, int rows) { (void)a, (void)rows; }
 void act8_end(Act8 *a) { (void)a; }
+void act8_inputs(Act8 *a, int i0, int i1) { (void)a, (void)i0, (void)i1; }
 void amx8_linear(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, float *Y) {
     (void)m, (void)a, (void)b, (void)o0, (void)o1, (void)Y;
 }
