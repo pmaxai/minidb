@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 06:35 UTC
+Updated: 2026-12-22 07:05 UTC
 
 ## Session
-Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
-Experiment in progress: none
+Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
+Experiment in progress: exp/vector_index-rank (started 2026-12-22 07:05 UTC; plan: EXPERIMENTS.md Ideas, first entries)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
@@ -13,8 +13,10 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Build session until 07:30 UTC: speed steps and probes; then the
-vector_index exploration (Next 0).
+Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
+(first version measured: no clear gain, filtered searches slower), then B
+(a level above the centroids). Measure in one process (tools/vq.py) and
+with rdtsc phase counters in a scratch build (/tmp/exp1 style).
 
 ## Done (latest 10, newest first)
 - 2026-12-22 06:34 UTC: PRAGMA table_xinfo (VIRTUAL/STORED kept in the
