@@ -30,6 +30,7 @@ typedef struct Column {
                           comparisons (SQLite's "none", unlike a BLOB column) */
     int vec_dims;      /* > 0 for VECTOR(n) columns */
     bool not_null;
+    unsigned char nn_conflict; /* NOT NULL ON CONFLICT … (OnConflict; OC_NONE: none) */
     char *default_sql; /* DEFAULT expression text (re-parsed per statement), NULL = none */
     char *gen_sql;     /* generated column: expression text, NULL = an ordinary column */
     bool gen_stored;   /* … written STORED (table_xinfo: hidden 3, else 2; both are stored here) */
@@ -47,6 +48,7 @@ typedef struct TableKey {
     bool *desc;        /* per column: written DESC (index_xinfo, the schema text; lookups ignore it); NULL: none */
     int n;
     bool primary;
+    unsigned char conflict; /* ON CONFLICT … of the constraint (OnConflict; OC_NONE: none) */
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
@@ -143,6 +145,8 @@ typedef struct Table {
     uint64_t ord_version;
     int64_t last_rowid; /* largest rowid in use, 0 when empty (next = +1) */
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
+    unsigned char ipk_conflict; /* … ON CONFLICT … (OnConflict) */
+    bool conflicts;     /* a constraint has an ON CONFLICT action of its own */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */

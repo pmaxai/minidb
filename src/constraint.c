@@ -18,6 +18,8 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
     for (int i = 0; i < c->ncols; i++) {
         const ColumnDef *cd = &c->cols[i];
         t->cols[i].not_null = cd->not_null;
+        t->cols[i].nn_conflict = cd->nn_conflict;
+        t->conflicts |= cd->nn_conflict != OC_NONE;
         if (cd->default_sql) t->cols[i].default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
         if (cd->gen_sql) {
             if (cd->default_sql) {
@@ -43,7 +45,8 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             have_pk = true;
         }
         TableKey key = {.cols = xmalloc(sizeof(int) * (size_t)kd->n), .colls = key_colls_dup(kd->colls, kd->n),
-                        .n = kd->n, .primary = kd->primary, .seq = catalog_next_seq()};
+                        .n = kd->n, .primary = kd->primary, .conflict = kd->conflict, .seq = catalog_next_seq()};
+        t->conflicts |= kd->conflict != OC_NONE;
         for (int j = 0; j < kd->n; j++) {
             key.cols[j] = table_find_column(t, kd->cols[j]);
             if (key.cols[j] < 0) {
@@ -54,6 +57,7 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
         const char *ty = t->cols[key.cols[0]].decl_type;
         if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
             t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
+            t->ipk_conflict = kd->conflict;
             table_key_free(&key);
             continue;
         }
@@ -642,23 +646,31 @@ static void kh_free(KeyHash *h) {
     free(h);
 }
 
+/* The constraints find_among looks at: all, or those (not) written ON
+ * CONFLICT REPLACE. */
+typedef enum { KEYS_ALL, KEYS_STRICT, KEYS_REPLACE } Among;
+
 /* Finds a row that new row i clashes with: a row that stays (*r) or an
  * earlier new row that is kept (*j); *key = the key (NULL = rowid).
  * check_rowid = false when its rowid is known to be unique. Keys are
- * tried in SQLite's order (the rowid, then the newest key first), so
- * the error names the same constraint; per key, table rows come first. */
-static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone,
-                       const bool *skip, bool check_rowid, long *r_out, long *j_out, const TableKey **key,
-                       int *xk, DbError *err) {
+ * tried in SQLite's order (the rowid, then the newest key first; among
+ * the REPLACE ones the rowid last), so the error names the same
+ * constraint; per key, table rows come first. */
+static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone, const bool *skip,
+                       bool check_rowid, Among which, long *r_out, long *j_out, const TableKey **key, int *xk,
+                       DbError *err) {
     Table *t = cs->t;
     KeyHash *h = cs->kh;
     int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
     *key = NULL;
     *xk = -1;
-    int xi = cs->nxkeys - 1; /* the next unique XIndex to try (newest first, as SQLite's index list) */
-    for (int ki = check_rowid ? -1 : 0; ki < nkeys; ki++) {
-        int k = ki < 0 ? -1 : nkeys - 1 - ki;
+    /* the next unique XIndex to try (newest first, as SQLite's index list) */
+    int xi = which == KEYS_REPLACE ? -1 : cs->nxkeys - 1;
+    const int first = check_rowid && which != KEYS_REPLACE ? -1 : 0;
+    const int end = check_rowid && which == KEYS_REPLACE ? nkeys + 1 : nkeys;
+    for (int ki = first; ki < end; ki++) {
+        int k = ki < 0 || ki == nkeys ? -1 : nkeys - 1 - ki;
         for (; k >= 0 && xi >= 0 && cs->xkeys[xi].x->seq > t->keys.items[k].seq; xi--) {
             bool found;
             if (!xkey_clash(&cs->ctx, &cs->xkeys[xi], t, vals[i], rowids[i], gone, skip, r_out, j_out, &found, err)) {
@@ -672,6 +684,7 @@ static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
             }
         }
         *key = k < 0 ? NULL : &t->keys.items[k];
+        if (which != KEYS_ALL && ((k < 0 ? t->ipk_conflict : (*key)->conflict) == OC_REPLACE) != (which == KEYS_REPLACE)) continue;
         if (h) {
             if (!kh_probe(h, t, k, vals[i], rowids[i])) continue;
             void *head = NULL;
@@ -744,12 +757,27 @@ static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
     return false;
 }
 
-/* NOT NULL and CHECK for new row i. Returns 1 = ok, 0 = error, -1 = the
- * row is dropped (OR IGNORE). OR REPLACE puts the DEFAULT into a NULL. */
-static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint32_t off, DbError *err) {
+/* With the constraints' own actions (stmt = OC_NONE), REPLACE comes last:
+ * a row that breaks another constraint deletes nothing. */
+static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone, const bool *skip,
+                       bool check_rowid, OnConflict stmt, long *r, long *j, const TableKey **key, int *xk, DbError *err) {
+    if (stmt != OC_NONE || !cs->t->conflicts) {
+        return find_among(cs, vals, rowids, i, gone, skip, check_rowid, KEYS_ALL, r, j, key, xk, err);
+    }
+    return find_among(cs, vals, rowids, i, gone, skip, check_rowid, KEYS_STRICT, r, j, key, xk, err) ||
+           find_among(cs, vals, rowids, i, gone, skip, check_rowid, KEYS_REPLACE, r, j, key, xk, err);
+}
+
+/* What a violated constraint does: OR … of the statement, else its own. */
+static OnConflict action_of(OnConflict stmt, int own) {
+    return stmt != OC_NONE ? stmt : own != OC_NONE ? (OnConflict)own : OC_ABORT;
+}
+
+int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint32_t off, DbError *err) {
     Table *t = cs->t;
     for (int c = 0; c < t->ncols; c++) {
         if (!t->cols[c].not_null || vals[c].type != VT_NULL) continue;
+        const OnConflict oc = cs->failed = action_of(stmt, t->cols[c].nn_conflict);
         if (oc == OC_IGNORE) return -1;
         if (oc == OC_REPLACE && cs->defaults[c]) {
             Value d;
@@ -765,6 +793,7 @@ static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint3
     }
     cs->ctx.row = vals;
     cs->ctx.rowid = rowid;
+    const OnConflict oc = cs->failed = action_of(stmt, OC_NONE);
     for (int k = 0; k < t->nchecks; k++) {
         Value r;
         if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return 0;
@@ -788,7 +817,7 @@ static int row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint3
     return 1;
 }
 
-static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
+static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict stmt,
                        bool assign, bool rowid_set, uint32_t off, DbError *err) {
     Table *t = cs->t;
     int64_t next = t->last_rowid; /* largest rowid in use so far (for the no-scan shortcut) */
@@ -800,9 +829,10 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
     bool eany = false, nany = false, edirty = true, ndirty = false, any_gone = false;
     for (size_t i = 0; i < n; i++) {
         int64_t max_before = next;
+        cs->at = i;
         if (src) {
             if (gone[src[i]]) { /* deleted by an earlier OR REPLACE */
-                skip[i] = true;
+                skip[i] = cs->taken = true;
                 continue;
             }
             gone[src[i]] = true; /* its old version is being replaced */
@@ -827,7 +857,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             }
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;
         }
-        int ok = row_checks(cs, vals[i], rowids[i], oc, off, err);
+        int ok = cons_row_checks(cs, vals[i], rowids[i], stmt, off, err);
         if (ok == 0) return false;
         if (ok < 0) {
             skip[i] = true;
@@ -846,8 +876,9 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         long r, j;
         const TableKey *key;
         int xk;
-        while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, &r, &j, &key, &xk, err)) {
+        while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, stmt, &r, &j, &key, &xk, err)) {
             if (xk == -2) return false;
+            const OnConflict oc = cs->failed = action_of(stmt, xk >= 0 ? OC_NONE : key ? key->conflict : t->ipk_conflict);
             if (oc == OC_IGNORE) {
                 skip[i] = true;
                 if (src) gone[src[i]] = false; /* the old row stays */

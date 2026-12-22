@@ -302,6 +302,7 @@ typedef struct ColumnDef {
     uint32_t off;
     const char *type;      /* declared type text, "" if none */
     bool not_null;
+    unsigned char nn_conflict; /* NOT NULL ON CONFLICT … (OnConflict) */
     const char *default_sql; /* DEFAULT expression source text, NULL = none */
     const char *gen_sql;     /* GENERATED ALWAYS AS (expr): expr text, NULL = none */
     uint32_t gen_off;
@@ -319,6 +320,7 @@ typedef struct KeyDef {
     int n;
     bool primary;
     bool desc;               /* a column's PRIMARY KEY DESC: no rowid alias, even on an INTEGER */
+    unsigned char conflict;  /* ON CONFLICT … (OnConflict) */
 } KeyDef;
 
 typedef struct CreateTable {
@@ -372,10 +374,13 @@ typedef struct DropTable {
 } DropTable;
 
 /* INSERT OR …: ROLLBACK and FAIL act as ABORT (one statement = one change). */
-/* OR … of INSERT/UPDATE (lang_conflict.html): ABORT undoes the statement,
- * FAIL keeps the rows done before the failing one, ROLLBACK also ends an
- * open transaction (rolled back); IGNORE skips, REPLACE deletes. */
-typedef enum { OC_ABORT = 0, OC_IGNORE, OC_REPLACE, OC_FAIL, OC_ROLLBACK } OnConflict;
+/* OR … of INSERT/UPDATE and ON CONFLICT of a constraint
+ * (lang_conflict.html): ABORT undoes the statement, FAIL keeps the rows
+ * done before the failing one, ROLLBACK also ends an open transaction
+ * (rolled back); IGNORE skips, REPLACE deletes. NONE = not written: the
+ * constraint's own action counts, then ABORT. (Values are stored in
+ * files: catrec.c.) */
+typedef enum { OC_NONE = 0, OC_ABORT, OC_IGNORE, OC_REPLACE, OC_FAIL, OC_ROLLBACK } OnConflict;
 
 /* INSERT … ON CONFLICT [(target) [WHERE …]] DO NOTHING | DO UPDATE SET
  * cols = exprs [WHERE where] (lang_upsert.html). */
@@ -394,6 +399,7 @@ typedef struct Upsert {
 
 typedef struct Insert {
     OnConflict conflict;
+    bool batch;            /* the rows are INSERTs of their own (prep_bind_rows) */
     Upsert *ups;           /* ON CONFLICT clauses, tried in order */
     int nups;
     const char *table;

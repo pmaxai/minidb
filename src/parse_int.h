@@ -92,6 +92,8 @@ typedef struct QualName {
     uint32_t qual_off; /* where "schema." starts (off when there is none) */
 } QualName;
 bool parse_qualified(Parser *p, QualName *q, const char *what, bool create);
+/* IGNORE, REPLACE, ABORT, FAIL or ROLLBACK; OC_NONE with the error set. */
+OnConflict parse_conflict_action(Parser *p);
 /* parse_ddl.c: the schema statements, after their leading keywords. */
 IndexDef *parse_index(Parser *p, bool unique, uint32_t start);
 CreateTable *parse_create_table(Parser *p);

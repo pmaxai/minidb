@@ -219,6 +219,8 @@ static Table *copy_def(Table *t) {
     c->seq = t->seq;
     copy_file_state(c, t);
     c->ipk = t->ipk;
+    c->ipk_conflict = t->ipk_conflict;
+    c->conflicts = t->conflicts;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
     clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);
     for (size_t i = 0; i < t->xindexes.len; i++) {

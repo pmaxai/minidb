@@ -41,6 +41,11 @@ static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n, const i
     sb_putc(sb, ')');
 }
 
+static void put_conflict(StrBuf *sb, int oc) {
+    static const char *const word[] = {"", "ABORT", "IGNORE", "REPLACE", "FAIL", "ROLLBACK"};
+    if (oc != OC_NONE) sb_printf(sb, " ON CONFLICT %s", word[oc]);
+}
+
 void schema_table_sql(StrBuf *sb, const Table *t) {
     if (t->fts) {
         sb_puts(sb, t->fts->sql);
@@ -55,8 +60,15 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         sb_name(sb, c->name);
         if (c->decl_type && c->decl_type[0]) sb_printf(sb, " %s", c->decl_type);
         if (c->coll) sb_printf(sb, " COLLATE %s", collation_name(c->coll));
-        if (i == t->ipk) sb_puts(sb, t->autoinc ? " PRIMARY KEY AUTOINCREMENT" : " PRIMARY KEY");
-        if (c->not_null) sb_puts(sb, " NOT NULL");
+        if (i == t->ipk) {
+            sb_puts(sb, " PRIMARY KEY");
+            put_conflict(sb, t->ipk_conflict);
+            if (t->autoinc) sb_puts(sb, " AUTOINCREMENT");
+        }
+        if (c->not_null) {
+            sb_puts(sb, " NOT NULL");
+            put_conflict(sb, c->nn_conflict);
+        }
         if (c->default_sql) sb_printf(sb, " DEFAULT %s", c->default_sql);
         if (c->gen_sql) sb_printf(sb, " GENERATED ALWAYS AS (%s) STORED", c->gen_sql);
     }
@@ -65,6 +77,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         if (key->name) continue; /* a unique index: its own row */
         sb_puts(sb, key->primary ? ", PRIMARY KEY" : ", UNIQUE");
         put_cols(sb, t, key->cols, key->n, key->colls, key->desc);
+        put_conflict(sb, key->conflict);
     }
     for (int i = 0; i < t->nchecks; i++) sb_printf(sb, ", CHECK (%s)", t->checks[i]);
     sb_putc(sb, ')');

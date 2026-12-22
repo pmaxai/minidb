@@ -252,8 +252,18 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT * FROM t;
   {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
   ```
-  Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
-  triggers, `WITHOUT ROWID` tables.
+- `PRIMARY KEY`, `UNIQUE` and `NOT NULL` take an `ON CONFLICT` action
+  (`ABORT`, `FAIL`, `ROLLBACK`, `IGNORE`, `REPLACE`), which holds for every
+  statement without an `OR …` of its own:
+  ```sql
+  CREATE TABLE seen (url TEXT UNIQUE ON CONFLICT IGNORE, hits INT NOT NULL ON CONFLICT REPLACE DEFAULT 1);
+  {"ok": true, "changes": 0}
+  INSERT INTO seen VALUES ('/a', 5), ('/a', 9), ('/b', NULL);
+  {"ok": true, "changes": 2}
+  SELECT * FROM seen;
+  {"ok": true, "columns": ["url", "hits"], "rows": [["/a", 5], ["/b", 1]]}
+  ```
+  Not yet: triggers, `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.

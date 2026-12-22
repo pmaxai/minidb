@@ -1,6 +1,7 @@
 /* DELETE and UPDATE, and what they share with INSERT. */
 #include "xindex.h"
 #include "dml.h"
+#include "prep.h"
 #include "colindex.h"
 #include "astwalk.h"
 #include "cold_write.h"
@@ -204,6 +205,46 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     return run_select(db, q, &sink, err, NULL);
 }
 
+static Expr **copy_exprs(Arena *a, Expr *const *e, int n) {
+    Expr **c = arena_alloc(a, sizeof *c * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        if (!copy_expr(a, e[i], &c[i])) return NULL;
+    }
+    return c;
+}
+
+/* UPDATE OR REPLACE t SET rowid = rowid + 1: as SQLite, the rows found are
+ * taken by their rowids one after another. A row moved onto the rowid of a
+ * later one (which REPLACE deletes) is there when that rowid's turn comes,
+ * and is changed again. set: the SET expressions as parsed. */
+static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int64_t *rowids, size_t n, uint32_t off,
+                            Output *out, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    long long changes = 0;
+    bool ok = true;
+    txn_stmt_begin(db);
+    for (size_t j = 0; j < n && ok; j++) {
+        Update one = *u;
+        one.exprs = copy_exprs(a, set, u->n);
+        Expr *rid = arena_alloc(a, sizeof *rid), *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
+        *rid = (Expr){.kind = EX_COLUMN, .name = "_rowid_", .off = off};
+        *key = (Expr){.kind = EX_LITERAL, .lit = v_int(rowids[j]), .off = off};
+        *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rid, .b = key, .off = off};
+        one.where = eq;
+        Output scratch;
+        out_init(&scratch, NULL, true);
+        ok = exec_update(db, &one, off, &scratch, err);
+        changes += scratch.changes;
+        out_free(&scratch);
+    }
+    const bool stay = !ok && db->failed == OC_FAIL; /* (the rows before the failing one) */
+    txn_stmt_end(db, ok || stay);
+    db->partial |= stay && changes > 0;
+    if (ok) out_changes(out, changes);
+    else out->changes = changes;
+    return ok;
+}
+
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -227,7 +268,12 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (target[i] < t->ncols && t->cols[target[i]].gen_sql) {
             return generated_write_error(t, target[i], u->col_offs[i], err);
         }
-        if (!u->from && !bind_expr(u->exprs[i], &sl, err)) return false;
+    }
+    /* (the rowid's REPLACE: the SET expressions as parsed, for update_by_rowid) */
+    Expr **raw = rowid_set && !u->from && (u->conflict == OC_NONE ? t->ipk_conflict : u->conflict) == OC_REPLACE
+                     ? copy_exprs(a, u->exprs, u->n) : NULL;
+    for (int i = 0; i < u->n && !u->from; i++) {
+        if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
     if (!u->from && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
@@ -286,6 +332,12 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * holds a changed column, WHERE has a subquery, the rowid changes or
      * OR REPLACE may delete rows */
     bool two_pass = rowid_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
+    for (size_t k = 0; t->conflicts && u->conflict == OC_NONE && k < t->keys.len; k++) {
+        const TableKey *own = &t->keys.items[k]; /* (UNIQUE … ON CONFLICT REPLACE) */
+        for (int i = 0; own->conflict == OC_REPLACE && i < u->n; i++) {
+            for (int j = 0; j < own->n; j++) two_pass |= own->cols[j] == target[i];
+        }
+    }
     for (int k = 0; k < nkey && !two_pass; k++) {
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
     }
@@ -403,19 +455,29 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     cs.src_rows = src_rows;
     size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
     if (!cons_check(&cs, vals, rowids, n, gone, skip, oc, false, rowid_set, stmt_off, err)) {
-        if (oc != OC_FAIL || !is_constraint_error(err) || cs.done_rows == 0) return false;
-        keep = cs.done_rows;
-        memset(gone, 0, t->rows.len + 1);
+        if (!is_constraint_error(err)) return false;
+        db->failed = cs.failed;
+        if (cs.failed != OC_FAIL || cs.done_rows == 0) return false;
+        keep = cs.at;
+        gone[order[keep]] = false;
         db->partial = true;
+    }
+    if (cs.taken && raw) {
+        for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+        return update_by_rowid(db, u, raw, rowids, n, stmt_off, out, err);
     }
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
     for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
     bool deleted = false;
     size_t o = 0;
     if (n) rows_writable(t);
+    /* rows without a new version: IGNORE left them (and FAIL never came to
+     * them), or REPLACE deleted them */
+    bool *stays = arena_alloc(a, n + 1);
+    for (j = 0; j < n; j++) stays[j] = !fresh[j] && !gone[order[j]];
     for (j = 0; j < n; j++) gone[order[j]] = false; /* (their old versions) */
     bool in_place = !memchr(gone, true, t->rows.len + 1);
-    for (j = 0; j < keep && in_place; j++) in_place = fresh[j] || oc == OC_IGNORE;
+    for (j = 0; j < n && in_place; j++) in_place = fresh[j] || stays[j];
     /* the keys of unique indexes on expressions / partial ones follow the
      * replaced rows (no pass over the others): the old ones out while the
      * old rows live */
@@ -437,9 +499,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (in_place) o = t->rows.len;
     for (size_t r = 0; r < t->rows.len && !in_place; r++) {
         Row *row = t->rows.items[r];
-        if (sel[r] && jof[r] >= keep) {
-            t->rows.items[o++] = row; /* (OR FAIL: not reached) */
-        } else if (sel[r]) {
+        if (sel[r]) {
             Row *nr = fresh[jof[r]];
             if (nr) {
                 table_log(t, row->rowid);
@@ -447,8 +507,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
                 rows_gone(t, row);
                 rows_put(t, nr);
                 t->rows.items[o++] = nr;
-            } else if (oc == OC_IGNORE) {
-                t->rows.items[o++] = row; /* left as it was */
+            } else if (stays[jof[r]]) {
+                t->rows.items[o++] = row;
             } else {
                 table_log(t, row->rowid);
                 rows_gone(t, row); /* OR REPLACE: deleted by a later row */
@@ -477,7 +537,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (rowid_set) table_mark_unsorted(t);
     n = cs.done_rows;
     if (rowid_set || deleted) table_reset_last_rowid(t);
-    if (keep < n || db->partial) return false; /* (OR FAIL: the error stands) */
+    out->changes = (long long)n;
+    if (db->partial) return false; /* (OR FAIL: the error stands) */
     out_changes(out, (long long)n);
     return true;
 }
