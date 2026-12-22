@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 09:03 UTC
+Updated: 2026-12-22 09:55 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-pq (started 2026-12-22 09:16 UTC: product quantization with 4-bit codes scanned by in-register tables (fast-scan) inside the ivf lists, ranking for exact re-rank)
+Experiment in progress: exp/vector_index-par (started 2026-12-22 09:55 UTC: approach E, one search on two cores: the centroid pass split over the text models' helper pool, each core keeping its half of the means in its L2; then the lists)
 Last run: unfinished: this run is still going; see Next
 
 ## Status

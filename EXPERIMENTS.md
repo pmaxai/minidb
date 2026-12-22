@@ -11,6 +11,7 @@
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
+| vector_index | ivf_pq: PQ codes of the rows' offsets from their list centroid (4 bits per 2 dims, 96 B a row; 4 bits per 4 dims too coarse), scanned 32 rows at a time with per-list byte tables in registers (FAISS fast-scan, AVX-512), best R by them exact | dropped (2026-12-22) | 1M r95 CPU/search: 240 us (recall 0.975, 110 exact) vs ivf_rank 147 us (0.977, 40 exact); scan memory-bound (96 B a row); build +7 s, +96 MB | exp/vector_index-pq |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
 | vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
@@ -300,17 +301,6 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- **Approach D (2026-12-22 09:25 UTC): ivf_pq**. What is left of an r95
-  search at 1M (ivf_rank, ~150 us CPU): centroid pass ~45 us, 1-bit scan
-  of ~3300 rows ~40 us (25 cycles a row, memory and arithmetic), refine
-  ~470 rows ~20 us, 30-40 exact distances ~10 us. Product quantization of
-  the rows' residuals (x - list centroid) in 4-dimension pieces with 16
-  centroids each (4 bits: 48 B per row for 384 dims), scanned 32 rows at a
-  time with the per-list tables in registers (vpshufb: ~3-4 cycles a row,
-  as FAISS's fast-scan), would replace both the 1-bit scan and the refine;
-  the best R by the PQ estimate get exact distances (R calibrated as
-  ivf_rank's slack). Costs: codebooks trained at CREATE (16 centroids per
-  piece, fast), every row encoded (~2-3 s for 1M on 2 cores), 48 MB.
 - **Plan for the vector_index exploration (2026-12-22 07:30 UTC)**. Facts
   above: r95 must look at the ~3300 rows of the query's data cluster
   whatever the lists; its time goes to the centroid pass (95k cycles),
@@ -1978,3 +1968,39 @@ cycles for the pass; the looser bounds read 6.29 lists instead of 6.12
 (~+12k cycles of int8 bounds): ~7% of an exact search. Identical answers
 (200 exact and 400 exact filtered queries), probe_recall 0 below target,
 probe_vec_cold 0 differ. MINIDB_IVF_BF16_CENTROIDS=1 keeps the bf16 pass.
+
+## vector_index: ivf_pq, product quantization with fast-scan (09:16-09:50 UTC, exp/vector_index-pq, dropped)
+Idea (D): what is left of an r95 search at 1M (ivf_rank, ~150 us CPU) is
+the centroid pass, the 1-bit scan of ~3300 rows (25 cycles a row), the
+3-bit refine of ~470 and ~40 exact distances. Product quantization of
+the rows' offsets from their list's centroid (16 centroids per piece,
+4-bit codes), laid out in blocks of 32 rows and scanned with each piece's
+16 byte-sized distances in a register (vpshufb, as FAISS's fast-scan),
+would replace the 1-bit scan and the refine; the best R by the PQ
+estimate get exact distances. Method ivf_pq: codebooks trained on 32768
+offsets (12 k-means rounds a piece), every row coded at CREATE on all
+cores; per list read the query's offset gives the tables (AVX-512: 16
+centroids a register), the scan sums them in 16-bit lanes (FAISS's
+even/odd trick, 4 pieces a 512-bit register), rows below the R-th
+estimate so far kept (branchless), the best R exact; lists as ivf_est
+reads them, stopping on the k-th estimate.
+Results (1M bench data, 2 cores Xeon 2.1 GHz, MINIDB_VTIME, r95):
+- 4-dimension pieces (48 B a row): too coarse: recall 0.65 with R = 10k
+  + 10, 0.855 with 30k, 0.987 with 100k (1000 exact distances).
+- 2-dimension pieces (96 B a row): recall 0.975 with R = 10k + 10 (110
+  exact), 0.999 with 30k; all quick tests pass with R 10k.
+- CPU per search: 391 us first (scalar tables, widening sums), then
+  AVX-512 tables 140k -> 28k cycles a query, scan 146k -> 111k, finally
+  240 us vs ivf_rank 147 us in the same tools/vq.py run (wall 363 vs
+  201 us). Phases (kcycles a query): centroid pass 55-70, tables 28,
+  scan 110-120 (32 when the codes are in cache: memory-bound, 96 B a
+  row), candidates 60, exact 113 (110 rows).
+- prefetching a list's codes while its tables are made: no gain (the
+  stall moves into the prefetches).
+- build: 1M rows 3.8 s with ivf_rank, 10.7 s with ivf_pq; +96 MB.
+Strengths and weaknesses: a strong estimate per byte for fast-scan, but
+at the accuracy the recall needs it reads twice the bytes of the 1-bit
+codes for every row; ivf_rank's 1-bit filter plus 3-bit refine on a few
+hundred rows reads less.
+Decision: dropped (1.6x slower in CPU at r95, a fixed R is no use for
+0.99, +7 s build, +96 MB). Branch kept.
