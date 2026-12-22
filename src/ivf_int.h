@@ -132,6 +132,8 @@ uint32_t ivf_pq_pieces(const IvfPq *p);
 void ivf_pq_table(const IvfPq *p, const float *off, uint8_t *lut, float *bias, float *scale);
 /* Σ of the table over each member's codes of list (out: room for n rounded up to 32). */
 void ivf_pq_scan(const IvfPq *p, int list, const uint8_t *lut, uint16_t *out);
+/* The list's codes on their way to the cache (while its tables are made). */
+void ivf_pq_prefetch(const IvfPq *p, int list);
 enum { IVF_RANK_CALS = 4 };
 enum { IVF_DEPTHS = 3 };
 extern const size_t ivf_depths[IVF_DEPTHS];

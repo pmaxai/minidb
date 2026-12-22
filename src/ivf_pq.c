@@ -1,9 +1,10 @@
 /* Method ivf_pq (exploration): product quantization of the rows' offsets
- * from their list's centroid, in pieces of 4 dimensions with 16
- * centroids each (4 bits a piece: dims / 4 bytes a row with 2-dimension pieces), the lists' codes
- * laid out for scanning 32 rows at a time with each piece's table of 16
- * byte-sized distances in a register (vpshufb), as FAISS's fast-scan. A
- * query's tables are made per list from its offset to the centroid. */
+ * from their list's centroid, in pieces of PIECE dimensions with 16
+ * centroids each (4 bits a piece: dims / 4 bytes a row with 2-dimension
+ * pieces), the lists' codes laid out for scanning 32 rows at a time with
+ * each piece's table of 16 byte-sized distances in a register (vpshufb),
+ * as FAISS's fast-scan. A query's tables are made per list from its
+ * offset to the centroid. */
 #include "ivf_int.h"
 
 #include <math.h>
@@ -23,6 +24,7 @@ enum { PIECE = 2, CENTS = 16, BLOCK = 32, TRAIN = 32768, ROUNDS = 12 };
 struct IvfPq {
     uint32_t dims, m;      /* m pieces of PIECE dimensions (the last padded with zeros) */
     float *book;           /* m × CENTS × PIECE */
+    float *bookt;          /* the same as m × PIECE × CENTS (the tables' loop runs over the centroids) */
     uint8_t **codes;       /* per list: ceil(n / BLOCK) blocks of m × 16 bytes */
     uint32_t *n;           /* per list: the members coded */
     int nlist;
@@ -35,6 +37,7 @@ void ivf_pq_free(IvfPq *p) {
     free(p->codes);
     free(p->n);
     free(p->book);
+    free(p->bookt);
     free(p);
 }
 
@@ -149,6 +152,12 @@ IvfPq *ivf_pq_make(const Ivf *ix, int col) {
     free(x);
     for (uint32_t q = 0; q < p->m; q++) train_piece(off, got ? got : 1, dims, q, p->book + (size_t)q * CENTS * PIECE);
     free(off);
+    p->bookt = xmalloc(sizeof(float) * p->m * CENTS * PIECE);
+    for (uint32_t q = 0; q < p->m; q++) {
+        for (int j = 0; j < CENTS; j++) {
+            for (int i = 0; i < PIECE; i++) p->bookt[(q * PIECE + (uint32_t)i) * CENTS + (uint32_t)j] = p->book[(q * CENTS + (uint32_t)j) * PIECE + (uint32_t)i];
+        }
+    }
     int nth = threads_max();
     if (nth > 8) nth = 8;
     CodeJob jobs[8];
@@ -168,31 +177,86 @@ bool ivf_pq_fresh(const IvfPq *p, const Ivf *ix) {
 /* The query's table for list c: lut[q * 16 + j] in bytes, the distance²
  * of the query's offset piece q to centroid j as min_q + scale · byte;
  * returns Σ min_q in *bias. */
-void ivf_pq_table(const IvfPq *p, const float *off, uint8_t *lut, float *bias, float *scale) {
-    float *d = xmalloc(sizeof(float) * p->m * CENTS);
-    float *lo = xmalloc(sizeof(float) * p->m);
-    float span = 0, sum = 0;
+/* The distances² of each piece's 16 centroids from the query's piece:
+ * d[q * 16 + j], the least per piece in lo[q]; returns the widest span. */
+static float piece_d2(const IvfPq *p, const float *off, float *d, float *lo) {
+    float span = 0;
     for (uint32_t q = 0; q < p->m; q++) {
         float v[PIECE];
         piece(off, p->dims, q, v);
-        const float *bk = p->book + (size_t)q * CENTS * PIECE;
-        float mn = INFINITY, mx = 0;
-        for (int j = 0; j < CENTS; j++) {
-            float s = 0;
-            for (int i = 0; i < PIECE; i++) s += (v[i] - bk[j * PIECE + i]) * (v[i] - bk[j * PIECE + i]);
-            d[q * CENTS + j] = s;
-            mn = s < mn ? s : mn;
-            mx = s > mx ? s : mx;
+        const float *bt = p->bookt + (size_t)q * PIECE * CENTS;
+        float *dq = d + (size_t)q * CENTS;
+        for (int j = 0; j < CENTS; j++) dq[j] = 0;
+        for (int i = 0; i < PIECE; i++) {
+            for (int j = 0; j < CENTS; j++) {
+                float t = v[i] - bt[i * CENTS + j];
+                dq[j] += t * t;
+            }
+        }
+        float mn = dq[0], mx = dq[0];
+        for (int j = 1; j < CENTS; j++) {
+            mn = dq[j] < mn ? dq[j] : mn;
+            mx = dq[j] > mx ? dq[j] : mx;
         }
         lo[q] = mn;
-        sum += mn;
         span = mx - mn > span ? mx - mn : span;
     }
-    float s = span > 0 ? span / 255 : 1, inv = 1 / s;
+    return span;
+}
+
+#if defined(__x86_64__)
+__attribute__((target("avx512f"))) static float piece_d2_avx512(const IvfPq *p, const float *off, float *d, float *lo) {
+    __m512 span = _mm512_setzero_ps();
     for (uint32_t q = 0; q < p->m; q++) {
-        for (int j = 0; j < CENTS; j++) {
-            float u = (d[q * CENTS + j] - lo[q]) * inv + 0.5f;
-            lut[q * 16 + j] = (uint8_t)(u > 255 ? 255 : u);
+        const float *bt = p->bookt + (size_t)q * PIECE * CENTS;
+        __m512 acc = _mm512_setzero_ps();
+        for (int i = 0; i < PIECE; i++) {
+            uint32_t at = q * PIECE + (uint32_t)i;
+            __m512 t = _mm512_sub_ps(_mm512_set1_ps(at < p->dims ? off[at] : 0), _mm512_loadu_ps(bt + i * CENTS));
+            acc = _mm512_fmadd_ps(t, t, acc);
+        }
+        _mm512_storeu_ps(d + (size_t)q * CENTS, acc);
+        float mn = _mm512_reduce_min_ps(acc);
+        lo[q] = mn;
+        span = _mm512_max_ps(span, _mm512_sub_ps(acc, _mm512_set1_ps(mn)));
+    }
+    return _mm512_reduce_max_ps(span);
+}
+
+__attribute__((target("avx512f,avx512bw"))) static void bytes_avx512(const float *d, const float *lo, uint32_t m,
+                                                                     float inv, uint8_t *lut) {
+    for (uint32_t q = 0; q < m; q++) {
+        __m512 u = _mm512_mul_ps(_mm512_sub_ps(_mm512_loadu_ps(d + (size_t)q * CENTS), _mm512_set1_ps(lo[q])),
+                                 _mm512_set1_ps(inv));
+        __m512i b = _mm512_cvtps_epi32(_mm512_min_ps(u, _mm512_set1_ps(255))); /* (rounds to nearest) */
+        _mm_storeu_si128((__m128i *)(void *)(lut + (size_t)q * 16), _mm512_cvtusepi32_epi8(b));
+    }
+}
+#endif
+
+void ivf_pq_table(const IvfPq *p, const float *off, uint8_t *lut, float *bias, float *scale) {
+    float *d = xmalloc(sizeof(float) * p->m * CENTS);
+    float *lo = xmalloc(sizeof(float) * p->m);
+#if defined(__x86_64__)
+    const bool wide = __builtin_cpu_supports("avx512bw");
+    const float span = wide ? piece_d2_avx512(p, off, d, lo) : piece_d2(p, off, d, lo);
+#else
+    const float span = piece_d2(p, off, d, lo);
+#endif
+    float sum = 0;
+    for (uint32_t q = 0; q < p->m; q++) sum += lo[q];
+    const float s = span > 0 ? span / 255 : 1, inv = 1 / s;
+#if defined(__x86_64__)
+    if (wide) {
+        bytes_avx512(d, lo, p->m, inv, lut);
+    } else
+#endif
+    {
+        for (uint32_t q = 0; q < p->m; q++) {
+            for (int j = 0; j < CENTS; j++) {
+                float u = (d[q * CENTS + j] - lo[q]) * inv + 0.5f;
+                lut[q * 16 + j] = (uint8_t)(int)(u < 255 ? u : 255);
+            }
         }
     }
     *bias = sum;
@@ -201,34 +265,80 @@ void ivf_pq_table(const IvfPq *p, const float *off, uint8_t *lut, float *bias, f
     free(lo);
 }
 
+/* The sums of a block's 32 rows from the 16-bit accumulators: a (bytes in
+ * pairs: even + 256 · odd, wrapping) and b (the odd bytes alone), for rows
+ * 0-15 (low nibbles) and 16-31 (high), as FAISS does to add bytes without
+ * widening them. */
 #if defined(__x86_64__)
+__attribute__((target("avx2"))) static void block_sums(__m128i a0, __m128i b0, __m128i a1, __m128i b1, uint16_t *out) {
+    __m128i e0 = _mm_sub_epi16(a0, _mm_slli_epi16(b0, 8)), e1 = _mm_sub_epi16(a1, _mm_slli_epi16(b1, 8));
+    _mm_storeu_si128((__m128i *)(void *)out, _mm_unpacklo_epi16(e0, b0));
+    _mm_storeu_si128((__m128i *)(void *)(out + 8), _mm_unpackhi_epi16(e0, b0));
+    _mm_storeu_si128((__m128i *)(void *)(out + 16), _mm_unpacklo_epi16(e1, b1));
+    _mm_storeu_si128((__m128i *)(void *)(out + 24), _mm_unpackhi_epi16(e1, b1));
+}
+
+__attribute__((target("avx2"))) static __m128i halves(__m256i x) {
+    return _mm_add_epi16(_mm256_castsi256_si128(x), _mm256_extracti128_si256(x, 1));
+}
+
+__attribute__((target("avx512f,avx512bw"))) static void scan_avx512(const uint8_t *codes, uint32_t m, uint32_t nb,
+                                                                    const uint8_t *lut, uint16_t *out) {
+    const __m512i low4 = _mm512_set1_epi8(0x0F);
+    const uint32_t whole = m / 4 * 4;
+    const __mmask64 rest = (m - whole) ? (~0ULL >> (64 - 16 * (m - whole))) : 0;
+    for (uint32_t b = 0; b < nb; b++, codes += (size_t)m * 16) {
+        __m512i a0 = _mm512_setzero_si512(), b0 = a0, a1 = a0, b1 = a0;
+        for (uint32_t q = 0; q <= whole; q += 4) { /* four pieces a register, one per 128-bit lane */
+            __m512i c, t;
+            if (q < whole) {
+                c = _mm512_loadu_si512((const void *)(codes + q * 16));
+                t = _mm512_loadu_si512((const void *)(lut + q * 16));
+            } else if (rest) {
+                c = _mm512_maskz_loadu_epi8(rest, codes + q * 16);
+                t = _mm512_maskz_loadu_epi8(rest, lut + q * 16); /* zero tables: nothing added */
+            } else {
+                break;
+            }
+            __m512i lo = _mm512_shuffle_epi8(t, _mm512_and_si512(c, low4));
+            __m512i hi = _mm512_shuffle_epi8(t, _mm512_and_si512(_mm512_srli_epi16(c, 4), low4));
+            a0 = _mm512_add_epi16(a0, lo);
+            b0 = _mm512_add_epi16(b0, _mm512_srli_epi16(lo, 8));
+            a1 = _mm512_add_epi16(a1, hi);
+            b1 = _mm512_add_epi16(b1, _mm512_srli_epi16(hi, 8));
+        }
+#define LANES(x) halves(_mm256_add_epi16(_mm512_castsi512_si256(x), _mm512_extracti64x4_epi64(x, 1)))
+        block_sums(LANES(a0), LANES(b0), LANES(a1), LANES(b1), out + (size_t)b * BLOCK);
+#undef LANES
+    }
+}
+
 __attribute__((target("avx2"))) static void scan_avx2(const uint8_t *codes, uint32_t m, uint32_t nb, const uint8_t *lut,
                                                       uint16_t *out) {
     const __m256i low4 = _mm256_set1_epi8(0x0F);
     for (uint32_t b = 0; b < nb; b++, codes += (size_t)m * 16) {
-        __m256i acc0 = _mm256_setzero_si256(), acc1 = acc0; /* rows 0-15 / 16-31, 16-bit sums */
+        __m256i a0 = _mm256_setzero_si256(), b0 = a0, a1 = a0, b1 = a0;
         uint32_t q = 0;
-        for (; q + 2 <= m; q += 2) { /* two pieces per 256-bit register (one per 128-bit half) */
+        for (; q + 2 <= m; q += 2) { /* two pieces a register, one per 128-bit lane */
             __m256i c = _mm256_loadu_si256((const __m256i *)(const void *)(codes + q * 16));
             __m256i t = _mm256_loadu_si256((const __m256i *)(const void *)(lut + q * 16));
             __m256i lo = _mm256_shuffle_epi8(t, _mm256_and_si256(c, low4));
             __m256i hi = _mm256_shuffle_epi8(t, _mm256_and_si256(_mm256_srli_epi16(c, 4), low4));
-            /* each half holds 16 rows of one piece: add both halves into the sums */
-            acc0 = _mm256_add_epi16(acc0, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(lo)));
-            acc0 = _mm256_add_epi16(acc0, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(lo, 1)));
-            acc1 = _mm256_add_epi16(acc1, _mm256_cvtepu8_epi16(_mm256_castsi256_si128(hi)));
-            acc1 = _mm256_add_epi16(acc1, _mm256_cvtepu8_epi16(_mm256_extracti128_si256(hi, 1)));
+            a0 = _mm256_add_epi16(a0, lo);
+            b0 = _mm256_add_epi16(b0, _mm256_srli_epi16(lo, 8));
+            a1 = _mm256_add_epi16(a1, hi);
+            b1 = _mm256_add_epi16(b1, _mm256_srli_epi16(hi, 8));
         }
-        for (; q < m; q++) {
+        __m128i x0 = halves(a0), y0 = halves(b0), x1 = halves(a1), y1 = halves(b1);
+        if (q < m) {
             __m128i c = _mm_loadu_si128((const __m128i *)(const void *)(codes + q * 16));
             __m128i t = _mm_loadu_si128((const __m128i *)(const void *)(lut + q * 16));
             __m128i lo = _mm_shuffle_epi8(t, _mm_and_si128(c, _mm_set1_epi8(0x0F)));
             __m128i hi = _mm_shuffle_epi8(t, _mm_and_si128(_mm_srli_epi16(c, 4), _mm_set1_epi8(0x0F)));
-            acc0 = _mm256_add_epi16(acc0, _mm256_cvtepu8_epi16(lo));
-            acc1 = _mm256_add_epi16(acc1, _mm256_cvtepu8_epi16(hi));
+            x0 = _mm_add_epi16(x0, lo), y0 = _mm_add_epi16(y0, _mm_srli_epi16(lo, 8));
+            x1 = _mm_add_epi16(x1, hi), y1 = _mm_add_epi16(y1, _mm_srli_epi16(hi, 8));
         }
-        _mm256_storeu_si256((__m256i *)(void *)(out + (size_t)b * BLOCK), acc0);
-        _mm256_storeu_si256((__m256i *)(void *)(out + (size_t)b * BLOCK + 16), acc1);
+        block_sums(x0, y0, x1, y1, out + (size_t)b * BLOCK);
     }
 }
 #endif
@@ -237,6 +347,10 @@ void ivf_pq_scan(const IvfPq *p, int list, const uint8_t *lut, uint16_t *out) {
     const uint32_t n = p->n[list], nb = (n + BLOCK - 1) / BLOCK;
     const uint8_t *codes = p->codes[list];
 #if defined(__x86_64__)
+    if (__builtin_cpu_supports("avx512bw")) {
+        scan_avx512(codes, p->m, nb, lut, out);
+        return;
+    }
     if (__builtin_cpu_supports("avx2")) {
         scan_avx2(codes, p->m, nb, lut, out);
         return;
@@ -262,6 +376,12 @@ bool ivf_pq_ready(Ivf *ix, int col) {
         if (getenv("MINIDB_VTIME")) fprintf(stderr, "pq made\n");
     }
     return ix->pq != NULL;
+}
+
+void ivf_pq_prefetch(const IvfPq *p, int list) {
+    const char *c = (const char *)p->codes[list];
+    const size_t bytes = (size_t)(p->n[list] + BLOCK - 1) / BLOCK * p->m * 16;
+    for (size_t o = 0; o < bytes; o += 64) __builtin_prefetch(c + o, 0, 2);
 }
 
 uint32_t ivf_pq_pieces(const IvfPq *p) { return p->m; }

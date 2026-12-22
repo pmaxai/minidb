@@ -452,9 +452,10 @@ static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, Ivf
     uint8_t *lut = arena_alloc_raw(a, (size_t)ivf_pq_pieces(p) * 16 + 32);
     uint32_t acap = 0;
     uint16_t *acc = NULL;
+    uint32_t *pick = NULL;
     const uint32_t k = (uint32_t)top->k, R = (uint32_t)mode->rank > k ? (uint32_t)mode->rank : k;
-    float *kth = arena_alloc_raw(a, sizeof(float) * (k + 1)), *rth = arena_alloc_raw(a, sizeof(float) * (R + 1));
-    uint32_t nkth = 0, nrth = 0, nall = 0, cap = 1024;
+    float *kth = arena_alloc_raw(a, sizeof(float) * (k + 1)), cut = INFINITY;
+    uint32_t nkth = 0, nall = 0, cap = 1024;
     Ranked *all = arena_alloc_raw(a, sizeof(Ranked) * cap);
     size_t look = 1;
     for (;;) {
@@ -468,6 +469,7 @@ static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, Ivf
         st->lists_scanned++;
         st->rows_tested += L->n;
         if (!L->n) continue;
+        ivf_pq_prefetch(p, at);
         const float *cent = ix->cent + (size_t)at * dims;
         for (uint32_t d = 0; d < dims; d++) off[d] = qn[d] - cent[d];
         float bias, scale;
@@ -475,6 +477,7 @@ static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, Ivf
         if (L->n + 32 > acap) {
             acap = (L->n + 32) * 2;
             acc = arena_alloc_raw(a, sizeof(uint16_t) * acap);
+            pick = arena_alloc_raw(a, sizeof(uint32_t) * acap);
         }
         ivf_pq_scan(p, at, lut, acc);
         ivf_walk_refined += L->n;
@@ -484,14 +487,25 @@ static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, Ivf
             all = arena_realloc(a, all, sizeof(Ranked) * cap, sizeof(Ranked) * nc);
             cap = nc;
         }
-        /* in units of the sums: kept while below the R-th so far */
-        const float hb = bias / 2, hs = scale / 2;
-        for (uint32_t m = 0; m < L->n; m++) {
-            float est = hb + hs * acc[m];
-            if (nrth == R && est >= rth[0]) continue;
-            kth_add(rth, &nrth, R, est);
-            kth_add(kth, &nkth, k, est);
+        /* (estimates: half the squared distance) kept while below the R-th
+         * so far, which a selection makes known now and then */
+        const float hb = bias / 2, hs = scale / 2, lim = (cut - hb) / hs;
+        uint32_t np = 0;
+        for (uint32_t m = 0; m < L->n; m++) { /* (without branches: half may pass) */
+            pick[np] = m;
+            np += acc[m] < lim;
+        }
+        for (uint32_t i = 0; i < np; i++) {
+            const uint32_t m = pick[i];
+            const float est = hb + hs * acc[m];
+            if (nkth < k || est < kth[0]) kth_add(kth, &nkth, k, est);
             all[nall++] = (Ranked){est, est, L->ent[m]};
+        }
+        if (nall >= 2 * R) {
+            best_first(all, nall, R);
+            nall = R;
+            cut = all[0].est;
+            for (uint32_t i = 1; i < R; i++) cut = all[i].est > cut ? all[i].est : cut;
         }
     }
     const uint32_t r = R < nall ? R : nall;

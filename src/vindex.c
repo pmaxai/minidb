@@ -273,6 +273,18 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
     cache_build_unlock(cs);
 }
 
+/* ivf_pq (exploration): the codes made with the index. */
+static void pq_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
+    CacheSet *cs = cache_use(t);
+    if (!cs) return;
+    cache_build_lock(cs);
+    double T0 = thread_ns();
+    ivf_est_ready(ix, vi->col);
+    ivf_pq_ready(ix, vi->col);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "pq_ready %.1f ms\n", (thread_ns() - T0) / 1e6);
+    cache_build_unlock(cs);
+}
+
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
@@ -353,6 +365,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
         Ivf *ix = index_data(db, vi, t);
         if (ix) search_mode(vi, ix, t, 10, 1, NULL);
         if (ix && strcmp(method, "ivf_rank") == 0) rank_prepare(vi, ix, t);
+        if (ix && strcmp(method, "ivf_pq") == 0) pq_prepare(vi, ix, t);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
