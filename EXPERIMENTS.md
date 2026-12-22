@@ -2160,3 +2160,14 @@ meeting), first and second feed-forward 261-278k / 200-226k. Lines that
 cross cores are dear on this machine; the per-16-output-block work for
 5-9 rows (tiles of 16 rows, sums stored and read back) is what the
 products spend beyond the weights.
+VNNI for few rows (11:29-11:31 UTC, exp/embed-vnni, not merged): a
+product of up to 16 rows as vpdpbusd sums of each row's 4 input bytes
+against a row of the packed weight tiles (16 outputs x 4 inputs; signed
+inputs as x + 128, 128 times the weights' integer sum taken off), all
+rows' sums in registers, put out as the tiles' are: bit-identical
+vectors, but 300 short texts 168 -> 398 ms. The tiles' multiply is not
+the cost (16 cycles per 1 KB of weights); VNNI's 2 x 64 multiply-adds a
+cycle are. Also measured (11:32 UTC): 1000 instead of 2000 lists at 1M
+(nlist = sqrt(n)): r95 CPU 144-147 vs 152-158 us (recall 0.988 vs 0.977),
+r99 174-194 vs 202-229 us, exact 300-402 vs 291-313 us: within noise,
+the exact search maybe slower; not changed.

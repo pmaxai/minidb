@@ -1388,6 +1388,8 @@ search, keyword index from the file, column indexes through writes).
   value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
 
 ## Done (older)
+- 2026-12-22 04:52 UTC: aggregate FILTER; last_insert_rowid(), changes(),
+  total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
 - 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
   ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
 - Older entries: docs/history.md ("Done entries moved ...").

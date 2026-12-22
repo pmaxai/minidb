@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 11:32 UTC
+Updated: 2026-12-22 11:35 UTC
 
 ## Session
-Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/embed-vnni (started 2026-12-22 11:30 UTC: short texts' products as AVX-512 VNNI row-times-matrix sums from the same packed weights instead of 16-row tiles)
+Focus: build | since: 2026-12-22 11:35 UTC (the exploration from 07:05 measured all its approaches: vector_index D-I, five embed() variants; ended 3.5 h early) | next: explore from 2026-12-23 11:35 UTC
+Experiment in progress: none
 Last run: unfinished: this run is still going; see Next
 
 ## Status
@@ -13,11 +13,13 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Exploration (vector_index, then short-text embed()) until 15:05 UTC:
-approaches D-I and two embed tweaks measured; one merged (exact ordering).
-Nothing in progress.
+Build: Next 4 (SQL not done yet), lowest first: CREATE TRIGGER.
 
 ## Done (latest 10, newest first)
+- 2026-12-22 11:35 UTC: exploration ended. Measured and dropped: ivf_pq,
+  one search on two cores, pipelined row fetch, a second pivot per list,
+  batched list ordering; embed(): short attention in f32, weight prefetch,
+  tensor-parallel short texts, VNNI for few rows (EXPERIMENTS.md).
 - 2026-12-22 10:30 UTC: exact vector search orders only the ~45 lists
   within its first bound of the k-th distance (ordering 137-169k -> 33-44k
   cycles a query at 1M, answers identical). Dropped: ivf_pq (PQ fast-scan,
@@ -47,8 +49,6 @@ Nothing in progress.
   AUTOINCREMENT; STRICT tables; RIGHT / FULL JOIN as the last join.
 - 2026-12-22 05:14 UTC: UPDATE ... FROM (last join row wins; 80 -> 40 ms);
   correlated subqueries keyed on a rowid look it up (2226 -> 25 ms).
-- 2026-12-22 04:52 UTC: aggregate FILTER; last_insert_rowid(), changes(),
-  total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
 
 ## Next (at most 10)
 0. Next exploration: embed() of a short text (0.55 ms; 2x off its weight
