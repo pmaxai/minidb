@@ -188,7 +188,9 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
         db->ivf_file_uid = e->uid;
         if (!f) return false;
     }
-    const IvfMode mode = {.miss = strcmp(method, "ivf_est") == 0 ? ivf_est_miss(vector_recall()) : 0, .share = 1};
+    /* (ivf_rank searches a file's lists as ivf_est does) */
+    const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
+    const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
     const bool est = mode.miss > 0 && ivf_file_has_est(f);
     Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n};
     s.x = arena_alloc_raw(ctx->arena, sizeof(float) * ((size_t)q.n + 1));
