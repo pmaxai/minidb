@@ -274,6 +274,11 @@ void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows) {
             step_qkv(m, L, x, n, &s, Q, K, V);
             for (size_t at = 0; b < e; at += (size_t)lens[b++] * h) {
                 AttJob j = {.a = {Q + at, K + at, V + at, NULL, C + at, lens[b], m->hidden, m->heads}};
+                const int dh = m->hidden / m->heads;
+                if (lens[b] <= 16 && dh % 16 == 0 && dh <= ATT_SHORT_DH) { /* (one thread: the work is T²) */
+                    amx_attention_short(&j.a);
+                    continue;
+                }
                 j.parts.n = parts_for((size_t)lens[b] * h * h, m->heads);
                 run(att_run, &j, j.parts.n);
             }

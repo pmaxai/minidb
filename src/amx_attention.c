@@ -216,10 +216,50 @@ void amx_keys(void *room, const float *K, const float *V, int T, int H, int head
 void amx_attention(const Attention *a, int h0, int h1, int q0, int q1) {
     if (h0 < h1 && q0 < q1) attention(a, h0, h1, q0, q1);
 }
+
+/* A short text in f32: each head's keys turned sideways, one register lane
+ * a key, so a query's scores are dh multiply-adds and its softmax one
+ * register (no tiles, no bf16, nothing allocated). */
+ATT_FN void amx_attention_short(const Attention *a) {
+    const int T = a->T, H = a->H, dh = H / a->heads;
+    const __mmask16 live = (__mmask16)((1u << T) - 1);
+    const __m512 scale = _mm512_set1_ps((float)(1.4426950408889634 / sqrt((double)dh))); /* (exp2 of log2(e) · x) */
+    _Alignas(64) float kt[ATT_SHORT_DH * 16], p[16];
+    memset(kt, 0, sizeof kt); /* (the lanes past T are masked off, but read) */
+    for (int h = 0; h < a->heads; h++) {
+        const size_t off = (size_t)h * (size_t)dh;
+        for (int j = 0; j < T; j++) {
+            const float *k = a->K + (size_t)j * (size_t)H + off;
+            for (int d = 0; d < dh; d++) kt[d * 16 + j] = k[d];
+        }
+        for (int i = 0; i < T; i++) {
+            const float *q = a->Q + (size_t)i * (size_t)H + off;
+            __m512 s0 = _mm512_setzero_ps(), s1 = s0, s2 = s0, s3 = s0; /* (four chains: dh multiply-adds in a row would wait) */
+            for (int d = 0; d < dh; d += 4) {
+                s0 = _mm512_fmadd_ps(_mm512_set1_ps(q[d]), _mm512_load_ps(kt + d * 16), s0);
+                s1 = _mm512_fmadd_ps(_mm512_set1_ps(q[d + 1]), _mm512_load_ps(kt + (d + 1) * 16), s1);
+                s2 = _mm512_fmadd_ps(_mm512_set1_ps(q[d + 2]), _mm512_load_ps(kt + (d + 2) * 16), s2);
+                s3 = _mm512_fmadd_ps(_mm512_set1_ps(q[d + 3]), _mm512_load_ps(kt + (d + 3) * 16), s3);
+            }
+            const __m512 s = _mm512_mul_ps(_mm512_add_ps(_mm512_add_ps(s0, s1), _mm512_add_ps(s2, s3)), scale);
+            const float mx = _mm512_mask_reduce_max_ps(live, s);
+            const __m512 e = _mm512_maskz_mov_ps(live, exp2_neg(_mm512_sub_ps(s, _mm512_set1_ps(mx))));
+            _mm512_store_ps(p, e);
+            const __m512 inv = _mm512_set1_ps(1.0f / _mm512_reduce_add_ps(e));
+            float *out = a->ctx + (size_t)i * (size_t)H + off;
+            for (int c = 0; c < dh; c += 16) {
+                __m512 acc = _mm512_setzero_ps();
+                for (int j = 0; j < T; j++) acc = _mm512_fmadd_ps(_mm512_set1_ps(p[j]), _mm512_loadu_ps(a->V + (size_t)j * (size_t)H + off + (size_t)c), acc);
+                _mm512_storeu_ps(out + c, _mm512_mul_ps(acc, inv));
+            }
+        }
+    }
+}
 #else
 size_t amx_keys_room(int T, int H, int heads) { return (void)T, (void)H, (void)heads, 0; }
 void amx_keys(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1) {
     (void)room, (void)K, (void)V, (void)T, (void)H, (void)heads, (void)t0, (void)t1;
 }
 void amx_attention(const Attention *a, int h0, int h1, int q0, int q1) { (void)a, (void)h0, (void)h1, (void)q0, (void)q1; }
+void amx_attention_short(const Attention *a) { (void)a; }
 #endif

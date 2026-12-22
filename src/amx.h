@@ -64,6 +64,10 @@ typedef struct Attention {
     int T, H, heads;
 } Attention;
 void amx_attention(const Attention *a, int h0, int h1, int q0, int q1);
+/* The same for a whole short text in f32 (T ≤ 16, heads of dh ≤
+ * ATT_SHORT_DH columns, a multiple of 16; K and V all there, no room). */
+enum { ATT_SHORT_DH = 64 };
+void amx_attention_short(const Attention *a);
 size_t amx_keys_room(int T, int H, int heads);
 void amx_keys(void *room, const float *K, const float *V, int T, int H, int heads, int t0, int t1);
 
