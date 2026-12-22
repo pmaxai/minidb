@@ -910,17 +910,48 @@ static void walk_kids_at(Walk *w, const Jv *v, uint64_t vid, int64_t pid) {
     w->full.len = me;
 }
 
+/* SQLite's json_tree top row shows the path only up to the longest prefix
+ * (cut before a '.' or '[') whose node has v as its first member, else "$",
+ * and reads the key from the rest of the path text. */
+static size_t tree_top_path(Jv *root, const char *path, size_t n, const Jv *v) {
+    size_t k = n;
+    while (k > 1) {
+        k--;
+        if (path[k] != '.' && path[k] != '[') continue;
+        Jv *c;
+        if (find_rec(root, path + 1, path + k, &c) != JV_FOUND) continue;
+        bool obj = c->t == JV_OBJECT;
+        if ((obj || c->t == JV_ARRAY) && c->nk > (obj ? 1u : 0u) && c->kids[obj ? 1 : 0] == v) break;
+    }
+    return k;
+}
+
+static Value tree_top_key(Arena *a, const char *path, size_t n, size_t j) {
+    size_t m = n - j;
+    if (n <= 1 || m == 0) return v_null();
+    if (path[j] == '[') { /* the digits after '[' (sqlite3Atoi64) */
+        const char *p = path + j + 1, *e = path + n;
+        while (p < e && *p == ' ') p++;
+        bool neg = p < e && *p == '-';
+        if (p < e && (*p == '-' || *p == '+')) p++;
+        uint64_t x = 0;
+        for (; p < e && *p >= '0' && *p <= '9'; p++) x = x > UINT64_MAX / 10 ? UINT64_MAX : x * 10 + (uint64_t)(*p - '0');
+        if (neg) return v_int(x > (uint64_t)INT64_MAX ? INT64_MIN : -(int64_t)x);
+        return v_int(x > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)x);
+    }
+    if (m >= 3 && path[j + 1] == '"') return v_text(arena_strndup(a, path + j + 2, m - 3), m - 3);
+    return v_text(arena_strndup(a, path + j + 1, m - 1), m - 1);
+}
+
 JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn fn, void *ud) {
     if (!n || path[0] != '$') return JV_PATHERR;
-    /* find the start node, its offset, key, and where its last step starts */
-    const char *p = path + 1, *end = path + n, *last = p;
+    /* find the start node and its offset */
+    const char *p = path + 1, *end = path + n;
     Jv *v = root;
     uint64_t id = 0, vid = 0; /* the row's id (an object member's label) and the node's own offset */
-    Value key = v_null();
     while (p < end) {
         const char *next;
         uint64_t off = vid + hdr_size(payload_size(v));
-        last = p;
         if (*p == '.') {
             const char *k;
             size_t klen;
@@ -930,7 +961,6 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
             for (uint32_t i = 0; i + 1 < v->nk; i += 2) {
                 if (key_eq(v->kids[i], k, klen)) {
                     f = v->kids[i + 1];
-                    key = jv_unescape(a, v->kids[i]->s, v->kids[i]->n);
                     id = off;
                     vid = off + node_size(v->kids[i]);
                     break;
@@ -945,7 +975,6 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
             if (!index_step(p, end, v->nk, &ix, &next)) return JV_PATHERR;
             if (ix >= v->nk) return JV_NOTFOUND;
             for (uint64_t i = 0; i < ix; i++) off += node_size(v->kids[i]);
-            key = v_int(p[1] == '#' ? 0 : (int64_t)ix); /* (SQLite reads the key's digits: none in [#-n]) */
             id = vid = off;
             v = v->kids[ix];
         } else {
@@ -958,9 +987,9 @@ JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn 
     sb_append(&w.full, path, n);
     bool container = v->t == JV_ARRAY || v->t == JV_OBJECT;
     if (tree) {
-        /* the top row: its key, the path as given, the path up to its last step */
-        size_t plen = n > 1 ? (size_t)(last - path) : 1;
-        fn(ud, v, key, (int64_t)id, -1, path, n, path, plen);
+        /* the top row: key and path as SQLite derives them from the path text */
+        size_t plen = tree_top_path(root, path, n, v);
+        fn(ud, v, tree_top_key(a, path, n, plen), (int64_t)id, -1, path, n, path, plen);
         if (container) walk_kids_at(&w, v, vid, (int64_t)id);
     } else if (container) {
         walk_kids_at(&w, v, vid, -1);

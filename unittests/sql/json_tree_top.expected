@@ -1,0 +1,24 @@
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a.c", "$", "$.a.c"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["b", "$.a", "$.a.b"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a[1]", "$", "$.a[1]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$.a", "$.a[0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$", "$[#-1]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$.a.b", "$.a.b[#-3]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a.b[#-1]", "$", "$.a.b[#-1]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a.b", "$", "$.\"a.b\""], ["c", "$.\"a.b\"", "$.\"a.b\".c"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["c", "$.\"a.b\"", "$.\"a.b\".c"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a.b\".", "$", "$.\"a.b\".c"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[1, "$", "$[1][1]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$[1]", "$[1][0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$[0]", "$[0][0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["c", "$.a.b", "$.a.b.c"], ["d", "$.a.b.c", "$.a.b.c.d"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["c", "$.a.b", "$.a.b.c"], ["d", "$.a.b.c", "$.a.b.c.d"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[null, "$", "$"], ["a", "$", "$.a"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[null, "$", "$"], ["a", "$", "$.a"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["b", "$", "$.b"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["k", "$.a[1]", "$.a[1].k"], [0, "$.a[1].k", "$.a[1].k[0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$.a[1].k", "$.a[1].k[0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[null, "$.a[1].k[0]", "$.a[1].k[0]"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["a", "$.a.a", "$.a.a.a"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [["x", "$.\"\"", "$.\"\".x"]]}
+{"ok": true, "columns": ["key", "path", "fullkey"], "rows": [[0, "$.a[#-1]", "$.a[#-1][0]"]]}
