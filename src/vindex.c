@@ -12,6 +12,7 @@
 #include "pragma.h"
 #include "vcache.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -246,10 +247,27 @@ void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
     }
 }
 
+/* ivf_rank: the rows of the best estimates that get an exact distance first. */
+static int rank_rows(double target, size_t k) { return (int)(target >= 0.99 ? 5 * k + 20 : 3 * k + 10); }
+
+/* ivf_rank at CREATE VECTOR INDEX: the slacks of the usual targets for 10
+ * rows are measured then, not by the first searches. */
+static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
+    CacheSet *cs = cache_use(t);
+    if (!cs) return;
+    cache_build_lock(cs);
+    ivf_est_ready(ix, vi->col);
+    static const double targets[] = {0.95, 0.99};
+    for (int i = 0; i < 2; i++) {
+        ivf_rank_slack(ix, t, vi->col, targets[i], 10, rank_rows(targets[i], 10), ivf_est_miss(targets[i]));
+    }
+    cache_build_unlock(cs);
+}
+
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
-    IvfMode m = {0, 0, sel, tests, 0};
+    IvfMode m = {0, 0, sel, tests, 0, 0};
     double miss = 1 - vector_recall();
     bool est = has_codes(vi->method);
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
@@ -262,7 +280,11 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
         /* ivf_rank: exact distances for so many of the best by the codes
          * (on the bench's data the 3-bit estimate puts 95% of the true
          * 10 nearest among its best 20, 99% among 40) */
-        if (strcmp(vi->method, "ivf_rank") == 0) m.rank = (int)(k * (vector_recall() >= 0.99 ? 5 : 3));
+        if (strcmp(vi->method, "ivf_rank") == 0) {
+            m.rank = rank_rows(vector_recall(), k);
+            /* (measured without filters: with one the bounds stay as they are) */
+            if (!tests) m.slack = ivf_rank_slack(ix, t, vi->col, vector_recall(), k, m.rank, m.miss);
+        }
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }
@@ -317,6 +339,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe, ivf_rank */
         Ivf *ix = index_data(db, vi, t);
         if (ix) search_mode(vi, ix, t, 10, 1, NULL);
+        if (ix && strcmp(method, "ivf_rank") == 0) rank_prepare(vi, ix, t);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
@@ -328,7 +351,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
 #include <time.h>
 typedef struct VTime {
     const char *method;
-    double target, ns;
+    double target, sel, ns;
     long n, refined, exact;
 } VTime;
 extern long ivf_walk_refined, ivf_walk_exact;
@@ -336,18 +359,19 @@ static VTime vtimes[32];
 static int nvt;
 static void vtime_dump(void) {
     for (int i = 0; i < nvt; i++) {
-        fprintf(stderr, "vtime %s %.2f: %ld searches, %.1f us each, refined %.0f, exact %.0f\n", vtimes[i].method,
-                vtimes[i].target, vtimes[i].n, vtimes[i].ns / 1e3 / (double)vtimes[i].n,
+        fprintf(stderr, "vtime %s %.2f sel %.3f: %ld searches, %.1f us each, refined %.0f, exact %.0f\n", vtimes[i].method,
+                vtimes[i].target, vtimes[i].sel, vtimes[i].n, vtimes[i].ns / 1e3 / (double)vtimes[i].n,
                 (double)vtimes[i].refined / (double)vtimes[i].n, (double)vtimes[i].exact / (double)vtimes[i].n);
     }
 }
-static void vtime_add(const char *method, double target, double ns) {
+static void vtime_add(const char *method, double target, double sel, double ns) {
     int i = 0;
-    while (i < nvt && !(vtimes[i].method == method && vtimes[i].target == target)) i++;
+    sel = round(sel * 1000) / 1000;
+    while (i < nvt && !(vtimes[i].method == method && vtimes[i].target == target && vtimes[i].sel == sel)) i++;
     if (i == nvt) {
         if (nvt == 32) return;
         if (!nvt) atexit(vtime_dump);
-        vtimes[nvt++] = (VTime){method, target, 0, 0, 0, 0};
+        vtimes[nvt++] = (VTime){method, target, sel, 0, 0, 0, 0};
     }
     vtimes[i].ns += ns;
     vtimes[i].n++;
@@ -386,7 +410,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
         double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
-        if (timing) vtime_add(vi->method, vector_recall(), thread_ns() - t0);
+        if (timing) vtime_add(vi->method, vector_recall(), sel, thread_ns() - t0);
         if (have) vcache_query_free(&vq);
         return ok;
     }

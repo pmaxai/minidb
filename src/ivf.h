@@ -71,7 +71,8 @@ typedef struct IvfMode {
                      that most rows it rejects are never looked at; keep decides about the others, unless they
                      are all of it */
     int rank;     /* > 0 (method ivf_rank, with miss): the lists as ivf_est, but exact distances only for the rank
-                     rows of the best estimates by the short codes (ivf_walk.c ivf_rank_walk) */
+                     rows of the best estimates by the short codes (ivf_walk.c rank_walk) */
+    float slack;  /* ivf_rank: the codes' error bounds are trusted times this (ivf_rank_slack; 0: 1) */
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at
@@ -101,6 +102,10 @@ int ivf_nprobe(Ivf *ix, const Table *t, int col, double target, size_t k, double
  * queries unlike the rows are harder to judge: questions to 76,000 text
  * passages then reach about the target, passages themselves more. */
 static inline double ivf_est_miss(double recall) { return recall < 1 ? (1 - recall) / 6 : 0; }
+/* Method ivf_rank: IvfMode.slack for a recall target, measured on rows of
+ * t used as queries when not done yet for about as many rows (ivf_rank.c;
+ * the est statistics must be ready). */
+float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss);
 /* Measures what its searches need, if that was not done
  * for about as many rows as ix has now. Until then they are exact. */
 void ivf_est_ready(Ivf *ix, int col);
