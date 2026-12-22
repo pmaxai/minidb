@@ -1940,3 +1940,16 @@ exact_f1 0.037 -> 0.014, exact_f01 0.010 -> 0.008, unfiltered and the
 approximate ones equal (noise +-20% in the r95 rows, bests equal).
 Identical answers on 400 exact filtered queries; probe_recall,
 probe_filter_scan, probe_vec_cold clean. Decision: default.
+
+## exact search: bounds first, nearest bound first, 8 at a time (2026-12-22 09:00 UTC, exp/vector_index-exact2, not merged)
+Phase times of an exact search (recall 1, 1M bench data, rdtsc): the bf16
+centroid pass 166k cycles, the walk 557k: exact distances 161k (177 rows,
+~900 cycles each: entry -> row -> vector), int8 bounds of 3329 members
+~120 cycles each. Tried: every member's int8 bound first (8 rows at a
+time), then exact distances in the order of the bounds (the k-th is tight
+after ~k of them: 51 -> 23 rows within the k-th). Interleaved A/B (one
+process, walks alternating): 413k -> 417k cycles unfiltered, 311k -> 287k
+with WHERE cat < 10. The walk waits for the 1.3 MB of int8 copies it reads,
+not for arithmetic. Not merged (no gain where it matters); the branch has
+it. Ideas left for exact: int8 centroids with rigorous error bounds for the
+centroid pass (half the bytes of bf16: ~80k cycles), a 4-bit first bound.
