@@ -296,6 +296,25 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Plan for the vector_index exploration (2026-12-22 07:30 UTC)**. Facts
+  above: r95 must look at the ~3300 rows of the query's data cluster
+  whatever the lists; its time goes to the centroid pass (95k cycles),
+  the 1-bit scan (109k), 3-bit refine and its loop (~200k) and exact
+  distances (100k). Approaches: (A) **ivf_rank** (new method): below
+  recall 1, the lists chosen as now, rows ranked by their 1-bit estimate
+  alone (no 3-bit stage, no bound tests), exact distances for the best R
+  only, R per target from a curve measured at build on sample queries
+  (as ivf_probe's nprobe); expected ~2.5x on r95, exact unchanged.
+  (B) **a level above the centroids** (ivf2): ~64 groups of lists, a
+  query scores the groups, then the lists of its nearest groups only;
+  the estimate takes unscored lists from their group's bound; saves most
+  of the 95k for every target (also exact, which then needs group bounds
+  for its proof). (C, unusual) **sign-code graph**: within the lists read,
+  no scan at all: a small kNN graph over each list's members by Hamming
+  distance, walked from the members nearest the query's projection;
+  likely poor in a 384-d blob where distances concentrate. Start with A
+  (exp/vector_index-rank), then B; C only if A and B leave the rows as
+  the main cost.
 - **Finer lists do not split a query's data cluster (measured 2026-12-22
   06:50 UTC, 1M bench data, tools/vq.py, nlist set by a temporary
   MINIDB_IVF_LISTS in a scratch build)**: nlist 2000 / 8000 / 16000: r95
