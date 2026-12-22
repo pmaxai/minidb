@@ -82,7 +82,7 @@ between runs and hours); compare only runs made together.
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.021–0.025 s |
 | hybrid search (keyword + vector, rank fusion), 30 queries | 0.023–0.030 s, overlap with the exact result 1.0 |
 | start + first query / start + first `embed()` | 0.002 s / 0.012–0.015 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.44–0.53 s; 1.0–1.2 s (one `fdatasync` each) |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.44–0.53 s; 0.041 s (they wait in the input and share syncs; 1.0 s with a sync each, `MINIDB_COMMITS=single`) |
 | 50,000 lookups by primary key / by indexed column / prepared | 0.18 / 0.41–0.47 / 0.23 s (bound by the client) |
 | 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.03–0.05; 0.03; 0.09 s |
 | server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 49–61 µs; 1.1–1.3 million/s (pipelined); 5,500–6,600 / 16,700–19,100 per second |

@@ -52,12 +52,17 @@ static bool replaces_rowids(const Table *t, const Update *u) {
     return false;
 }
 
+/* A change through a stand-in is a commit of its own; with others waiting,
+ * a table in memory would take part in a group (commits.h). What a sync
+ * takes, 60-100 us, in rows read while the whole table is. */
+enum { SYNC_ROWS = 500 };
+
 Table *cold_write_begin(Db *db, const Stmt *st) {
     if (!db->pager || db->hub || db->in_txn) return NULL;
     const char *name = target_table(st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
-        t->refs != 1 || table_changed(t) || t->conflicts || !cold_charge(t, 0)) {
+        t->refs != 1 || table_changed(t) || t->conflicts || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
         return NULL;
     }
     if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;

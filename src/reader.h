@@ -23,12 +23,19 @@ typedef struct StmtReader {
     int line, col;      /* position of buf[start] in the whole input (1-based) */
     void (*idle)(void *); /* called before waiting for more input (NULL: nothing) */
     void *idle_ud;
+    size_t ahead;       /* end of the statement after the one handed out, if
+                           reader_more found it (0: not looked for) */
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);
 void reader_free(StmtReader *r);
 /* Returns false at end of input. line and col give the position of text[0]. */
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col);
+/* While a statement runs: is the next one in memory already, complete?
+ * Reads nothing; the text handed out stays valid. */
+bool reader_more(StmtReader *r);
+/* … and its text. */
+bool reader_peek(StmtReader *r, const char **text, size_t *len);
 /* While a statement runs: whether it is known to be the last one (a script
  * from a file or a closed pipe that ends with it). */
 bool reader_over(const StmtReader *r);

@@ -54,6 +54,18 @@ list, or whose predecessor was made by another process (which may have
 died between writing and syncing), syncs its data before the meta page.
 If the last sync fails, the meta page is cleared again.
 
+**Statements that wait together** (`commits.c`, area `commits`): when the
+input already holds another `INSERT`, `UPDATE` or `DELETE`, a short change
+outside a transaction leaves its commit to a later one: the write lock and
+the view stay, the changes stay noted in the tables' logs, the answer is
+held back (`Db.group`). The group is written as one generation when no such
+statement follows, 2 ms after its first one, or when a statement took over
+1 ms; then the lock is given back, and only then the answers are printed
+(their reader may be waiting for another process). If the write fails, all
+of the group's changes are gone and their answers say so. Changes through
+stand-ins (`cold_write.c`) commit by themselves; while others wait, such a
+table is read whole sooner.
+
 ## Several processes (stage 15)
 
 Locks are POSIX record locks on bytes from 2^61 on (`filelock.h`): they

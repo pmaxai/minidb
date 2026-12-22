@@ -50,6 +50,12 @@ void db_execute_params(Db *db, const char *text, size_t len, int line, int col, 
 struct Prep;
 /* For the next statement: its commit may be confirmed later (hub.h). */
 void db_may_defer(Db *db);
+/* Before a statement runs: the one after it, when that has arrived already
+ * (NULL: no). Short changes that wait together are written together, their
+ * answers printed after that (commits.h). */
+void db_next_is(Db *db, const char *text, size_t len);
+/* … is there any use in telling (a file, method grouped)? */
+bool db_groups_commits(const Db *db);
 void db_execute_prep(Db *db, struct Prep *prep, const char *text, size_t len, const struct Params *params, Output *out);
 /* An INSERT of one row run for n sets of values as one statement; false:
  * it cannot be, or failed (nothing was changed): run them one by one. */

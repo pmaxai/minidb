@@ -191,8 +191,35 @@ static size_t scan(StmtReader *r) {
     return 0;
 }
 
+/* Hands out buf[start, end). */
+static bool hand_out(StmtReader *r, size_t end, const char **text, size_t *len, int *line, int *col) {
+    r->taken = end - r->start;
+    *text = r->buf.buf + r->start;
+    *len = r->taken;
+    *line = r->line;
+    *col = r->col;
+    return true;
+}
+
+bool reader_more(StmtReader *r) {
+    if (!r->ahead) r->ahead = scan(r);
+    return r->ahead != 0;
+}
+
+bool reader_peek(StmtReader *r, const char **text, size_t *len) {
+    if (!reader_more(r)) return false;
+    *text = r->buf.buf + r->start + r->taken;
+    *len = r->ahead - r->start - r->taken;
+    return true;
+}
+
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col) {
     drop_taken(r);
+    if (r->ahead) {
+        size_t end = r->ahead;
+        r->ahead = 0;
+        return hand_out(r, end, text, len, line, col);
+    }
     for (;;) {
         size_t end = scan(r);
         if (end) {

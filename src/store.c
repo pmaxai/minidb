@@ -348,6 +348,7 @@ static bool pin_newest(Db *db) {
 bool store_begin(Db *db, bool write, uint32_t off, DbError *err) {
     if (!db->pager) return true;
     if (db->hub) return hub_begin(db, write, off, err);
+    if (db->group.open) return true; /* (the lock is held, the view stays) */
     if (db->in_txn && db->snap_fixed) {
         if (!write || db->locked) return true;
         if (!lock_or_busy(db, off, err)) return false;
@@ -378,7 +379,7 @@ bool store_begin(Db *db, bool write, uint32_t off, DbError *err) {
 }
 
 void store_end(Db *db) {
-    if (!db->pager || db->in_txn) return;
+    if (!db->pager || db->in_txn || db->group.open) return;
     db->snap_fixed = false;
     if (db->hub) hub_end(db);
     else unlock(db);

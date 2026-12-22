@@ -143,7 +143,12 @@ int main(int argc, char **argv) {
     const char *text;
     size_t len;
     int line, col;
+    const bool groups = db_groups_commits(db);
     while (reader_next(&rd, &text, &len, &line, &col)) {
+        const char *next = NULL;
+        size_t next_len = 0;
+        if (groups && !reader_peek(&rd, &next, &next_len)) next = NULL;
+        if (groups) db_next_is(db, next, next_len);
         db_execute(db, text, len, line, col, &out);
     }
     out_sync(&out);
