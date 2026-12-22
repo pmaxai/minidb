@@ -1,6 +1,6 @@
 # Proposal: statements parallel
 Status: ready
-Checked at: 3cd9d78 (merged with main at bb06756; the commit after it changes only this file, a comment in src/pipeline.h and tools/statements_stress.py)
+Checked at: 7964a52 (merged with main at 0aa35f0; the commit after it changes only this file)
 Switch: MINIDB_STATEMENTS=parallel (the other method: serial = the behaviour before); asks to become the default: yes (on this branch it is: listed first in methods.c)
 
 ## Idea
@@ -17,6 +17,9 @@ first, it runs alone on the main session as before, and what follows sees
 its effect.
 
 How (src/pipeline.h has the full description):
+- (With 7 or more worker threads the main thread only hands statements
+  out: while it ran a long one the others would run dry. Not measurable
+  on this machine; MINIDB_THREADS=9 and 24 pass the tools.)
 - Reader sessions (exec.h "Sessions that only read"): a `Db` in memory
   whose catalog holds references to the main session's tables for the
   length of a run, as the server's sessions hold them (rows_threaded on
@@ -173,7 +176,16 @@ vec_exact,vec_index_query,vec_filter50,vec_filter1,embed_query_minilm,keyword,hy
 `python3 tests/bench.py --only vec1m_scan` once).
 
 ## Tests
-At 3cd9d78 (main bb06756 merged) unless a commit is named. Three settings:
+At 7964a52 (main 0aa35f0 merged): `tools/gate.sh` ok with the method on, off and
+forced, and forced with MINIDB_THREADS=9 (one commit earlier);
+statements_stress.py 30 seeds 0 differ; thread sanitizer: 8 + 4 stress
+seeds (the 4 with MINIDB_THREADS=9), 19 unit scripts about joins, ranges
+and indexes, probe_index_agg and probe_nested forced: 0 reports;
+`CC=clang ./build.sh` passes; tools/probe_commit_groups.py forced: 0
+problems. The fuller list below was run at 3cd9d78 (main bb06756 merged)
+unless a commit is named; since then only main's range speed-up (0aa35f0)
+and the last change here (the main thread only hands out when there are 7
+or more workers) came. Three settings:
 the method on (the default here), off (MINIDB_STATEMENTS=serial), and
 forced (MINIDB_STATEMENTS_MIN_US=0: every pair of waiting SELECTs is a
 run; with the default gate the tests' statements are too short to start
@@ -201,6 +213,10 @@ one, so "forced" is the setting that tests the method):
   there; at cd110e5); and again at 3cd9d78: the 18 unit scripts about
   joins, indexes and subqueries, 6 stress seeds, probe_join_plans,
   probe_nested, probe_semi.
+- `python3 tests/bench.py --quick` through the thread sanitizer build
+  (all groups but the server's, the openings and the write-only ones),
+  with the default gate and forced: 32 benchmarks ok both times, 0
+  reports (c61e47f).
 - tools/probe_commit_groups.py (main's, area commits) with the method on,
   off and forced: 100 rounds, 24860 lines, 0 problems (cd110e5);
   tools/probe_join_plans.py forced: 2000 joins, 0 wrong.
@@ -305,6 +321,10 @@ Nothing in the file format, build.sh, the core value types, tests/, docs/.
   costs 1-2 ms a batch whatever the method (README's "warm-up").
 
 ## Log (newest first)
+2026-12-22 22:12 UTC: main moved again (0aa35f0: ranges; its loop now tells
+the output whether a statement waits: kept in the merged loop). With 7 or
+more workers the main thread only hands out. tests/bench.py --quick
+through the thread sanitizer build: 0 reports. Ready at 7964a52.
 2026-12-22 21:38 UTC: after the proposal was marked ready: the store_begin
 finding measured (Found on the way), and a trace of a run next to
 bench.py's own time (Results, the limit on 2 cores). No code change.
