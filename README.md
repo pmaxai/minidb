@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 06:40 UTC)
+## State (2026-12-22 07:05 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -56,14 +56,16 @@ about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).
 Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
-approximate one (about 0.47 ms against 0.24 ms per query), so the ratio
-is about 2 (4 with filters keeping 10% or 1%); this is the next
-exploration. (`python3 tools/spec_ratios.py` checks these rules on
+approximate one (about 0.42 ms against 0.24-0.36 ms per query), so the
+ratio is 1.2-2 (2.5-4 with filters keeping 10% or 1%); finer lists do not
+help (a query's nearest rows are spread over its whole data cluster, see
+EXPERIMENTS.md); the exploration from 2026-12-22 07:30 UTC works on the
+cost per row and the centroid pass. (`python3 tools/spec_ratios.py` checks these rules on
 benchmark results; a filter keeping 0.1% is faster than none, and at 0.99
 a filter keeping 1% is 3.4 times faster than exact.)
 
-Latest full-size benchmarks (`python3 tests/bench.py`, runs at 21:00 and
-01:20 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
+Latest full-size benchmarks (`python3 tests/bench.py`, runs at 21:00,
+01:20 and 07:00 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
 database file; also in `perf/results.csv`). The machine is noisy (±25%
 between runs and hours); compare only runs made together.
 
@@ -73,8 +75,8 @@ between runs and hours); compare only runs made together.
 | building the vector index; inserting 10,000 vectors into it | 0.022–0.027 s (the load already clustered them); 0.065–0.076 s |
 | top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.011–0.021 s, recall 0.998; 0.007–0.012 / 0.007–0.017 s |
 | 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.021–0.040 s; 0.034–0.066 s |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.012 / 0.009 / 0.009 / 0.007 s (01:20; 0.018 / 0.035 / 0.038 / 0.040 at 21:40), recall 0.998–1 |
-| … target 0.99 / exact, no filter; filters 10% / 1%, 0.99 and exact | 0.017–0.024 / 0.023–0.028 s; 0.015 / 0.011 and 0.040 / 0.037 s |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.012–0.018 / 0.009–0.013 / 0.009–0.010 / 0.007–0.009 s, recall 0.998–1 |
+| … target 0.99 / exact, no filter; filters 10% / 1%, 0.99 and exact | 0.017–0.024 / 0.021–0.028 s; 0.015–0.018 / 0.009–0.011 and 0.033–0.040 / 0.037–0.038 s |
 | `embed()` of a new short text, minilm / potion | 0.5–0.6 ms / < 0.1 ms |
 | 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.8–3.9 s / 0.04–0.05 s |
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.020 s |
