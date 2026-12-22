@@ -228,8 +228,16 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   substr substring trim ltrim rtrim replace instr round hex quote min max`,
   aggregates `count sum total avg min max group_concat string_agg` (with
   `DISTINCT`, and `ORDER BY` inside the call as in SQLite 3.44+:
-  `group_concat(x, ', ' ORDER BY y DESC)`; argument counts are checked
-  before the statement runs), vector and model functions below.
+  `group_concat(x, ', ' ORDER BY y DESC)`, and `FILTER (WHERE …)`, also
+  on aggregate window functions, not yet on `json_group_array`/`object`;
+  argument counts are checked before the statement runs), vector and
+  model functions below:
+  ```
+  CREATE TABLE s (d TEXT, amt INTEGER);
+  INSERT INTO s VALUES ('a', 5), ('a', -2), ('b', 7);
+  SELECT d, count(*) FILTER (WHERE amt > 0), sum(amt) FILTER (WHERE amt < 0) FROM s GROUP BY d;
+  {"ok": true, "columns": ["d", "count(*) FILTER (WHERE amt > 0)", "sum(amt) FILTER (WHERE amt < 0)"], "rows": [["a", 1, -2], ["b", 1, null]]}
+  ```
 
 ```
 SELECT dept, count(*) AS n, avg(salary) AS avg_salary FROM emp GROUP BY dept HAVING n > 1;

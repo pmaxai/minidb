@@ -1,4 +1,5 @@
 /* Expression parser (Pratt, SQLite precedence) and shared helpers. */
+#include "aggregate.h"
 #include "parse_int.h"
 #include "parser.h"
 #include "catalog.h"
@@ -393,6 +394,61 @@ WindowSpec *parse_window_spec(Parser *p) {
     return failed(p) ? NULL : w;
 }
 
+static bool is_window_function_name(const char *n) {
+    static const char *const names[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist", "ntile",
+                                        "lag", "lead", "first_value", "last_value", "nth_value", NULL};
+    for (int i = 0; names[i]; i++) {
+        if (ascii_casecmp_n(n, strlen(n), names[i], strlen(names[i])) == 0) return true;
+    }
+    return false;
+}
+
+/* agg(x) FILTER (WHERE c): for aggregates that skip NULLs this is
+ * agg(CASE WHEN c THEN x END) (count(*): count(CASE WHEN c THEN 1 END)),
+ * so the call is rewritten so. */
+static bool parse_filter(Parser *p, Expr *e) {
+    uint32_t at = p->tok.off;
+    advance(p); /* FILTER */
+    if (!expect_op(p, "(") || !accept_kw(p, "WHERE")) {
+        if (!failed(p)) syntax_error(p, "WHERE");
+        return false;
+    }
+    Expr *c = parse_expr(p, 0);
+    if (!c || !expect_op(p, ")")) return false;
+    AggKind k = aggregate_kind(e);
+    if (k == AGG_NONE) {
+        if (is_window_function_name(e->name)) {
+            db_error(p->err, "syntax_error", at, "FILTER clause may only be used with aggregate window functions");
+        } else {
+            db_error(p->err, "syntax_error", at, "FILTER may not be used with non-aggregate %s()", e->name);
+        }
+        return false;
+    }
+    if (k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT) { /* (they keep NULLs: no rewrite) */
+        db_error(p->err, "syntax_error", at, "FILTER is not supported with %s() yet", e->name);
+        db_error_hint(p->err, "filter in a subquery: SELECT %s(…) FROM (SELECT … WHERE …)", e->name);
+        return false;
+    }
+    Expr *w = new_expr(p, EX_CASE, c->off);
+    w->nargs = 2;
+    w->args = arena_alloc(p->a, sizeof(Expr *) * 3);
+    w->args[0] = c;
+    if (k == AGG_COUNT_STAR) {
+        Expr *one = new_expr(p, EX_LITERAL, at);
+        one->lit = v_int(1);
+        one->end = at;
+        w->args[1] = fin(p, one);
+        e->star_arg = false;
+        e->nargs = 1;
+        e->args = arena_alloc(p->a, sizeof(Expr *) * 2);
+    } else {
+        w->args[1] = e->args[0];
+    }
+    w->end = p->prev.off + p->prev.n;
+    e->args[0] = fin(p, w);
+    return true;
+}
+
 static Expr *parse_function(Parser *p, const Token *name_tok) {
     Expr *e = new_expr(p, EX_FUNC, name_tok->off);
     e->name = tok_name(p, name_tok);
@@ -420,6 +476,11 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
     e->args = arena_alloc(p->a, sizeof(Expr *) * (args.len + 1));
     if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
+    if (tok_is_kw(&p->tok, "FILTER")) { /* (only before "(": else an alias) */
+        Lexer ahead = p->lx;
+        Token next = lexer_next(&ahead);
+        if (tok_is_op(&next, "(") && !parse_filter(p, e)) return NULL;
+    }
     /* OVER starts a window only before "(" or a window name (not a
      * clause keyword): `abs(x) over FROM t` has the alias over */
     if (tok_is_kw(&p->tok, "OVER")) {

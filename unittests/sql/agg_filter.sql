@@ -1,0 +1,12 @@
+create table t(a,b,c);
+insert into t values(1,2,'x'),(2,NULL,'y'),(3,5,NULL),(NULL,1,'z');
+select abs(a) filter (where a > 1) from t;
+select row_number() filter (where a>1) over () from t;
+select count(*) filter (where a > 1), count(b) filter (where a > 1), sum(a) filter (where b > 1), avg(a) filter (where 0), total(a) filter (where 0), min(c) filter (where a < 3), max(a) filter (where c is null) from t;
+select group_concat(c, '-') filter (where a > 1), count(distinct b) filter (where a > 0) from t;
+select a, sum(a) filter (where b > 1) over (order by a) from t order by a;
+select count(*) filter from t;
+select max(a) filter (where b < 3), c from t;
+select group_concat(c order by a desc) filter (where a > 1) from t;
+select c, count() filter (where a is not null) from t group by c is null order by 1;
+select count(*) filter (where a > 1) as n from t having count(*) filter (where b > 0) > 1;
