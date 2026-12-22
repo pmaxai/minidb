@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 07:47 UTC
+Updated: 2026-12-22 08:10 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: none (exp/vector_index-groups dropped; see EXPERIMENTS)
+Experiment in progress: none
 Last run: unfinished: this run is still going; see Next
 
 ## Status
@@ -19,6 +19,10 @@ Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
 with rdtsc phase counters in a scratch build (/tmp/exp1 style).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 08:10 UTC: ivf_rank is the default vector_index method
+  (vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014; build +30-85 ms); the
+  1-bit scan 8 rows at a time (34 -> 25 cycles a row). Dropped: groups for
+  the centroid pass (hybrid 5x slower).
 - 2026-12-22 07:34 UTC: exploration vector_index: method ivf_rank (codes'
   bounds trusted to a calibrated scale below recall 1, rows ranked, exact
   distances for the best first): vec1m_r95 0.019 -> 0.014 s, build +0.27
