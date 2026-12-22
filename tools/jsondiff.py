@@ -2,7 +2,7 @@
 """Differential test of the JSON functions against Python's sqlite3 (SPEC
 hard rule 2): random documents (also JSON5 forms and broken ones), paths
 and edits through json, json_valid, json_type, json_extract, ->, ->>,
-json_array, json_object, json_array_length, json_set/insert/replace/
+json_array, json_object, json_array_length, json_patch, json_pretty, json_set/insert/replace/
 remove, json_quote, json_each and json_tree (key, value, type, atom, id,
 parent, fullkey, path), json_group_array/object.
 
@@ -56,8 +56,13 @@ def rand_val(r):
 
 def expr(r):
     doc = sq(json.dumps(rand_json(r), ensure_ascii=r.random() < 0.5)) if r.random() < 0.9 else sq(r.choice(DOCS5))
-    k = r.randint(0, 14)
+    k = r.randint(0, 16)
     p = sq(rand_path(r))
+    if k == 15:
+        doc2 = sq(json.dumps(rand_json(r))) if r.random() < 0.9 else sq(r.choice(DOCS5))
+        return f"json_patch({doc}, {doc2})"
+    if k == 16:
+        return f"json_pretty({doc}{r.choice(['', ', NULL', ', ' + sq('  '), ', ' + sq(' x')])})"
     if k == 0:
         return f"json({doc})"
     if k == 1:

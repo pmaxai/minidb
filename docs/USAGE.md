@@ -360,7 +360,8 @@ SELECT printf('%5.2f|%-6s|%05d|%x', 3.14159, 'ab', 42, 255), sqrt(2), pow(2, 10)
 JSON (text, JSON5 input accepted): `json`, `json_valid`, `json_type`,
 `json_extract`, `->` (JSON) and `->>` (SQL value), `json_array`,
 `json_object`, `json_array_length`, `json_set`/`json_insert`/
-`json_replace`/`json_remove`, `json_quote`, `json_group_array`,
+`json_replace`/`json_remove`, `json_quote`, `json_patch` (RFC 7396 merge),
+`json_pretty` (indent 4 spaces or the second argument), `json_group_array`,
 `json_group_object`, and the table functions `json_each`/`json_tree`
 (also next to a table: `FROM t, json_each(t.doc, '$.tags')`). Values made
 by a JSON function stay JSON inside another one, as in SQLite:
@@ -368,6 +369,8 @@ by a JSON function stay JSON inside another one, as in SQLite:
 ```
 SELECT json_extract('{"a": [1, {"b": "x"}]}', '$.a[1].b'), '{"a": 5}' ->> 'a', json_set('{"a": 1}', '$.b', json_array(1, 2));
 {"ok": true, "columns": ["json_extract('{\"a\": [1, {\"b\": \"x\"}]}', '$.a[1].b')", "'{\"a\": 5}' ->> 'a'", "json_set('{\"a\": 1}', '$.b', json_array(1, 2))"], "rows": [["x", 5, "{\"a\":1,\"b\":[1,2]}"]]}
+SELECT json_patch('{"a": 1, "b": {"c": 2}}', '{"b": {"c": null, "d": 3}}'), json_pretty('[1, {"x": 2}]', ' ');
+{"ok": true, "columns": ["json_patch('{\"a\": 1, \"b\": {\"c\": 2}}', '{\"b\": {\"c\": null, \"d\": 3}}')", "json_pretty('[1, {\"x\": 2}]', ' ')"], "rows": [["{\"a\":1,\"b\":{\"d\":3}}", "[\n 1,\n {\n  \"x\": 2\n }\n]"]]}
 SELECT key, value, type FROM json_each('{"x": 1, "y": [2, 3]}');
 {"ok": true, "columns": ["key", "value", "type"], "rows": [["x", 1, "integer"], ["y", "[2,3]", "array"]]}
 ```
@@ -996,5 +999,4 @@ built in memory first; add a `LIMIT`).
 ## Planned (not done yet)
 
 Making the keyword index of a table read into memory from the stored one;
-a keyword top-k that skips hopeless rows; `IN (SELECT …)` lookups through
-indexes; `TEMP` tables; `json_patch` and `json_pretty`.
+a keyword top-k that skips hopeless rows; `TEMP` tables.

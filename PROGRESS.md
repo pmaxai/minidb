@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 02:55 UTC
+Updated: 2026-12-22 03:19 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -69,7 +69,7 @@ vector_index exploration (Next 0).
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
-4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
+4. SQL not done: TEMP tables, SQLite's other
    pragmas (table_info and pragma_table_info() since 03:14 UTC; not
    table_xinfo, index_list), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.

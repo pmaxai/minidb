@@ -314,6 +314,96 @@ static bool fn_json_remove(EvalCtx *ctx, const Expr *call, int argc, Value *argv
     return edit_fn(ctx, call, argc, argv, out, JV_EDIT_REMOVE);
 }
 
+/* Two object keys equal (escapes compared by what they stand for). */
+static bool same_key(Arena *a, const Jv *x, const Jv *y) {
+    if (x->n == y->n && memcmp(x->s, y->s, x->n) == 0) return true;
+    if (!memchr(x->s, '\\', x->n) && !memchr(y->s, '\\', y->n)) return false;
+    Value u = jv_unescape(a, x->s, x->n), v = jv_unescape(a, y->s, y->n);
+    return u.n == v.n && memcmp(u.u.s, v.u.s, u.n) == 0;
+}
+
+/* RFC 7396 merge patch of target by patch, as SQLite's json_patch: an
+ * object patches key by key (null removes the first key of that name),
+ * anything else replaces. */
+static Jv *merge_patch(Arena *a, Jv *target, const Jv *patch) {
+    if (patch->t != JV_OBJECT) return (Jv *)patch;
+    if (!target || target->t != JV_OBJECT) target = jv_new(a, JV_OBJECT);
+    for (uint32_t i = 0; i + 1 < patch->nk; i += 2) {
+        const Jv *key = patch->kids[i], *val = patch->kids[i + 1];
+        uint32_t at = UINT32_MAX;
+        for (uint32_t j = 0; j + 1 < target->nk && at == UINT32_MAX; j += 2) {
+            if (same_key(a, target->kids[j], key)) at = j;
+        }
+        if (val->t == JV_NULL) {
+            if (at == UINT32_MAX) continue;
+            memmove(target->kids + at, target->kids + at + 2, sizeof *target->kids * (target->nk - at - 2));
+            target->nk -= 2;
+        } else if (at == UINT32_MAX) {
+            jv_push(a, target, (Jv *)key);
+            jv_push(a, target, merge_patch(a, NULL, val));
+        } else {
+            target->kids[at + 1] = merge_patch(a, target->kids[at + 1], val);
+        }
+    }
+    return target;
+}
+
+static bool fn_json_patch(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)argc;
+    bool n0, n1;
+    Jv *target = arg_json(ctx, call, argv[0], &n0);
+    if (!n0 && !target) return false;
+    Jv *patch = arg_json(ctx, call, argv[1], &n1);
+    if (!n1 && !patch) return false;
+    if (n0 || n1) {
+        *out = v_null();
+        return true;
+    }
+    *out = json_result(ctx, merge_patch(ctx->arena, target, patch));
+    return true;
+}
+
+static void pretty(StrBuf *sb, const Jv *v, const char *ind, size_t indn, int depth) {
+    if ((v->t != JV_ARRAY && v->t != JV_OBJECT) || v->nk == 0) {
+        jv_write(sb, v);
+        return;
+    }
+    const bool obj = v->t == JV_OBJECT;
+    sb_putc(sb, obj ? '{' : '[');
+    for (uint32_t i = 0; i < v->nk; i += obj ? 2 : 1) {
+        sb_puts(sb, i ? ",\n" : "\n");
+        for (int d = 0; d <= depth; d++) sb_append(sb, ind, indn);
+        if (obj) {
+            jv_write(sb, v->kids[i]);
+            sb_puts(sb, ": ");
+        }
+        pretty(sb, v->kids[obj ? i + 1 : i], ind, indn, depth + 1);
+    }
+    sb_putc(sb, '\n');
+    for (int d = 0; d < depth; d++) sb_append(sb, ind, indn);
+    sb_putc(sb, obj ? '}' : ']');
+}
+
+/* json_pretty(json [, indent]): one element per line, each level indented
+ * by indent (default four spaces), as SQLite. */
+static bool fn_json_pretty(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    bool isnull;
+    Jv *j = arg_json(ctx, call, argv[0], &isnull);
+    if (isnull) {
+        *out = v_null();
+        return true;
+    }
+    if (!j) return false;
+    Value ind = argc > 1 && argv[1].type != VT_NULL ? value_to_text(ctx->arena, argv[1]) : v_text("    ", 4);
+    StrBuf sb;
+    sb_init(&sb);
+    pretty(&sb, j, ind.u.s, ind.n, 0);
+    *out = v_text(arena_strndup(ctx->arena, sb.buf ? sb.buf : "", sb.len), (uint32_t)sb.len);
+    sb_free(&sb);
+    json_mark(out->u.s);
+    return true;
+}
+
 static bool fn_json_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     (void)argc;
     Jv *j = value_json(ctx, call, argv[0]);
@@ -388,5 +478,7 @@ const FuncDef json_functions[] = {
     {"json_replace", 1, -1, fn_json_replace, false},
     {"json_remove", 1, -1, fn_json_remove, false},
     {"json_quote", 1, 1, fn_json_quote, false},
+    {"json_patch", 2, 2, fn_json_patch, false},
+    {"json_pretty", 1, 2, fn_json_pretty, false},
 };
 const size_t n_json_functions = sizeof json_functions / sizeof json_functions[0];

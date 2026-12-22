@@ -1,0 +1,17 @@
+{"ok": true, "columns": ["json_patch('{\"a\":1,\"b\":{\"c\":2,\"d\":3}}', '{\"b\":{\"c\":null,\"e\":[1,2]},\"f\":\"x\"}')"], "rows": [["{\"a\":1,\"b\":{\"d\":3,\"e\":[1,2]},\"f\":\"x\"}"]]}
+{"ok": true, "columns": ["json_patch('[1,2]', '{\"a\":1}')"], "rows": [["{\"a\":1}"]]}
+{"ok": true, "columns": ["json_patch('{\"a\":1}', '[9]')"], "rows": [["[9]"]]}
+{"ok": true, "columns": ["json_patch(NULL, '{}')"], "rows": [[null]]}
+{"ok": true, "columns": ["json_patch('{}', NULL)"], "rows": [[null]]}
+{"ok": true, "columns": ["json_patch('{\"a\":1,\"a\":2}', '{\"a\":3}')"], "rows": [["{\"a\":3,\"a\":2}"]]}
+{"ok": true, "columns": ["json_patch('{\"a\":{\"b\":1}}', '{\"a\":null}')"], "rows": [["{}"]]}
+{"ok": true, "columns": ["json_patch('5', '{\"a\":null}')"], "rows": [["{}"]]}
+{"ok": true, "columns": ["json_patch('{\"a\":1}', '{\"b\":{\"c\":null}}')"], "rows": [["{\"a\":1,\"b\":{}}"]]}
+{"ok": true, "columns": ["json_patch('{\"\\u0061\":1}', '{\"a\":2}')"], "rows": [["{\"\\u0061\":2}"]]}
+{"ok": true, "columns": ["json_patch(' { \"x\" : [1, {\"y\": 2}] } ', '{\"x\": {\"z\": 3}}')"], "rows": [["{\"x\":{\"z\":3}}"]]}
+{"ok": true, "columns": ["json_pretty('{\"a\":[1,2,{\"b\":null}],\"c\":{},\"d\":[]}')"], "rows": [["{\n    \"a\": [\n        1,\n        2,\n        {\n            \"b\": null\n        }\n    ],\n    \"c\": {},\n    \"d\": []\n}"]]}
+{"ok": true, "columns": ["json_pretty('[1,[2,3]]', '  ')"], "rows": [["[\n  1,\n  [\n    2,\n    3\n  ]\n]"]]}
+{"ok": true, "columns": ["json_pretty('3')"], "rows": [["3"]]}
+{"ok": true, "columns": ["json_pretty(NULL)"], "rows": [[null]]}
+{"ok": true, "columns": ["json_pretty('{\"a\":\"x\\ty\",\"b\":1.50}', NULL)"], "rows": [["{\n    \"a\": \"x\\ty\",\n    \"b\": 1.50\n}"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 17, "column": 8, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}

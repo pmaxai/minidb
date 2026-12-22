@@ -1,0 +1,17 @@
+SELECT json_patch('{"a":1,"b":{"c":2,"d":3}}', '{"b":{"c":null,"e":[1,2]},"f":"x"}');
+SELECT json_patch('[1,2]', '{"a":1}');
+SELECT json_patch('{"a":1}', '[9]');
+SELECT json_patch(NULL, '{}');
+SELECT json_patch('{}', NULL);
+SELECT json_patch('{"a":1,"a":2}', '{"a":3}');
+SELECT json_patch('{"a":{"b":1}}', '{"a":null}');
+SELECT json_patch('5', '{"a":null}');
+SELECT json_patch('{"a":1}', '{"b":{"c":null}}');
+SELECT json_patch('{"\u0061":1}', '{"a":2}');
+SELECT json_patch(' { "x" : [1, {"y": 2}] } ', '{"x": {"z": 3}}');
+SELECT json_pretty('{"a":[1,2,{"b":null}],"c":{},"d":[]}');
+SELECT json_pretty('[1,[2,3]]', '  ');
+SELECT json_pretty('3');
+SELECT json_pretty(NULL);
+SELECT json_pretty('{"a":"x\ty","b":1.50}', NULL);
+SELECT json_patch('{"a":1}', 'x');
