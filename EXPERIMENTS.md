@@ -296,6 +296,16 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Where an r95 query's instructions go (2026-12-22 06:25 UTC,
+  callgrind, portable build, 20k x 384, 2000 queries)**: per query ~370k
+  in scan_vec_topk: centroid and spread dots (ivf_dots x2, float: the
+  fast build uses bytes) 72k, ivf_est_begin itself 21k, bits_refine 57k
+  (46 calls), query bit planes 39k (after the 06:09 change, was 83k),
+  exact distances of candidates (flush/ivf_exact, 36 a query) 37k, sign
+  scans 28k, argmin 12k, est_enough 11k, literal parsing (decimal_quick)
+  33k. Small: ivf_est_begin zeroes 7 x nlist floats (only qc's padding
+  needs it: ~2 us at nlist 2000). The time table for the 1M case is
+  Next 0 in PROGRESS.md.
 - **Correlated subquery runs (tried 2026-12-22 05:40 UTC, not kept)**: a
   run of `(SELECT x FROM s WHERE s.k = t.k)` costs ~6.2k instructions
   (callgrind, portable build; SQLite ~130 ns a run, minidb ~0.5-1.2 us)
