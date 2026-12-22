@@ -200,7 +200,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     }
     q->where = u->where;
     FromSink fs = {a, map, t, pre, 0};
-    RowSink sink = {from_begin, from_row, &fs, err, NULL, NULL, NULL};
+    RowSink sink = {.begin = from_begin, .row = from_row, .ud = &fs, .err = err};
     return run_select(db, q, &sink, err, NULL);
 }
 
@@ -383,12 +383,13 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     for (int i = 0; i < u->n; i++) cs.rowid_given |= target[i] == t->ncols;
-    /* generated columns reading a changed column (in table order, so one
-     * may read another recomputed before it) */
+    /* generated columns reading a changed column (each after the ones it
+     * reads itself) */
     bool *changed = arena_alloc(a, (size_t)t->ncols + 1);
     for (int i = 0; i < u->n; i++) changed[target[i]] = true;
-    for (int c = 0; c < t->ncols; c++) {
-        if (!cs.gens[c] || !cons_gen_reads(&cs, c, changed)) continue;
+    for (int g = 0; g < cs.ngens; g++) {
+        const int c = cs.gen_order[g];
+        if (!cons_gen_reads(&cs, c, changed)) continue;
         changed[c] = true;
         if (n && !cons_model_ok(t, c, stmt_off, err)) return false;
         cons_embed_prefetch(&cs, c, vals, rowids, n);

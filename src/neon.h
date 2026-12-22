@@ -4,7 +4,8 @@
  *    the blocks' sums in f64, as avx2_f32b),
  *  - ivf.c, vcache.c, vcache_kern.c: products and coding of the vector
  *    index and the int8 copies,
- *  - bert_ops.c, embed.c: the text models,
+ *  - bert_ops.c, embed.c: the text models (their 8-bit products are in
+ *    mat8_neon.c),
  *  - reader.c: the next special byte of the input,
  *  - fts_topk.c: rows that can be among the first k by rank.
  * Pure functions on caller memory. On other processors this module is
@@ -33,6 +34,16 @@ void neon_add_f32(float *a, const float *x, uint32_t n);
 
 /* q·c for n ≤ 4096, |q| ≤ 32767 */
 int64_t neon_dot_i16_i8(const int16_t *q, const int8_t *c, uint32_t n);
+/* NEON_SDOT: this compiler can make the ARMv8.2 dot product instructions,
+ * in functions marked NEON_SDOT_FN. */
+#if defined(NEON_MODEL) || defined(__ARM_FEATURE_DOTPROD)
+#define NEON_SDOT 1 /* the whole program is built for it */
+#define NEON_SDOT_FN
+#elif defined(__apple_build_version__) ? __clang_major__ >= 15 : defined(__clang__) ? __clang_major__ >= 16 : 1
+#define NEON_SDOT 2 /* (older compilers do not know the attribute) */
+#define NEON_SDOT_FN __attribute__((target("arch=armv8.2-a+dotprod")))
+#endif
+
 /* The same for q = 256·h + l, both arrays padded with zeros to 16, with
  * the ARMv8.2 dot product instructions, where the processor has them. */
 bool neon_has_sdot(void);

@@ -48,7 +48,8 @@ still missing allows, with filters tested on the way. Keyword searches
 score candidates from an index of words. All of these are stored in the
 file: a new process answers from the pages it needs, without reading the
 table. The text model runs in 8 bits on AMX tiles where the processor has
-them. What is made from a table (column copies, int8 copies, the index's
+them, else with AVX-512 VNNI, AVX2 or NEON (texts of 100 words then take
+2-5 times as long, short ones about as long). What is made from a table (column copies, int8 copies, the index's
 lists) keeps the rows it had through appends and closes the gaps of
 deleted ones: on 1,000,000 vectors a search right after an INSERT takes
 about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).

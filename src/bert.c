@@ -1,7 +1,7 @@
 /* BERT encoder forward pass: see bert.h. One text or a batch of texts
- * per pass (their rows stacked), products on AMX tiles in 8 bits
- * (bert_amx8, bert8.c) or bf16 (bert_amx), or in f32 with an AVX2+FMA dot
- * product when the processor has it. */
+ * per pass (their rows stacked), products in 8 bits (bert_amx8,
+ * bert_int8: bert8.c, mat8.h), on AMX tiles in bf16 (bert_amx), or in f32
+ * with an AVX2+FMA dot product when the processor has it. */
 #include "bert_int.h"
 
 #include <limits.h>
@@ -151,7 +151,7 @@ static bool load_layer(Bert *m, const SafeTensors *st, int l, char *err, size_t 
     return true;
 }
 
-/* methods bert_amx8 and bert_amx: the layers' weights as tiles, packed on
+/* methods bert_amx8, bert_int8 and bert_amx: the layers' weights, packed on
  * all cores. */
 typedef struct PackJob {
     Bert *m;
@@ -234,10 +234,9 @@ Bert *bert_load(const char *dir, const JNode *config, BertPooling pooling, char 
               (m->elnb = tensor(m, &st, "embeddings.LayerNorm.bias", H, err, errlen, &m->elnb));
     for (int l = 0; ok && l < m->layers; l++) ok = load_layer(m, &st, l, err, errlen);
     if (m->mapped) m->st = st; /* weights point into the mapping: bert_free unmaps */
-    const bool bytes = strcmp(default_method("embed"), "bert_amx8") == 0;
-    if (ok && (bytes || strcmp(default_method("embed"), "bert_amx") == 0) && amx_ready()) {
-        if (!bytes || !amx8_ready() || !pack8(m)) pack(m, false);
-    }
+    const char *method = default_method("embed");
+    const bool tiles = strcmp(method, "bert_amx8") == 0, bytes = tiles || strcmp(method, "bert_int8") == 0;
+    if (ok && !(bytes && mat8_ready(tiles) && pack8(m)) && (bytes || strcmp(method, "bert_amx") == 0) && amx_ready()) pack(m, false);
     if (!m->mapped) st_close(&st);
     if (!ok) {
         bert_free(m);

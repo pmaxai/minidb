@@ -30,15 +30,8 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     if (c->nkeys) {
         return db_error(err, "syntax_error", cd->off, "cannot add a PRIMARY KEY or UNIQUE column");
     }
-    Value dflt = {0};
-    if (cd->default_sql) {
-        if (cd->default_sql[0] == '(') {
-            return db_error(err, "syntax_error", cd->off, "cannot add a column with non-constant default");
-        }
-        Expr *e = parse_expression(a, cd->default_sql, strlen(cd->default_sql), err);
-        EvalCtx ctx = {.arena = a, .err = err};
-        if (!e || !bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &dflt)) return false;
-    }
+    Value dflt;
+    if (!added_default(t, cd, a, &dflt, err)) return false;
     if (cd->gen_sql && cd->gen_stored) {
         return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
     }
@@ -117,10 +110,12 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
 }
 
 static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
+    if (!name_allowed(al->new_name, al->new_name_off, err)) return false;
     if (catalog_find(&db->catalog, al->new_name) || index_name_used(db, al->new_name)) {
         return db_error(err, "table_exists", al->new_name_off,
                         "there is already another table or index with this name: %s", al->new_name);
     }
+    if (!views_rename(db, t, -1, al->new_name, err)) return false;
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);
@@ -137,7 +132,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
     return true;
 }
 
-bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
+static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     Table *t = db_table_in(db, al->table, al->schema);
     if (!t) {
         db_error(err, "no_such_table", al->table_off, "no such table: %s%s", schema_prefix(al->schema), al->table);
@@ -155,4 +150,12 @@ bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     if (al->rename) return rename_table(db, t, al, out, err);
     if (al->drop_column) return alter_drop_column(db, t, al, out, err);
     return add_column(db, t, al->add, out, err);
+}
+
+bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
+    if (!al->rename || !views_exist(db)) return alter_table(db, al, out, err);
+    txn_stmt_begin(db); /* (a view may stop working through another one) */
+    const bool ok = alter_table(db, al, out, err) && views_bind(db, " after rename", err);
+    txn_stmt_end(db, ok);
+    return ok;
 }

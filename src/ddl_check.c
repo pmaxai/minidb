@@ -1,0 +1,155 @@
+/* What CREATE TABLE, CREATE INDEX and ADD COLUMN refuse before anything is
+ * made, as SQLite does: see exec_int.h. */
+#include <string.h>
+
+#include "dml.h"
+#include "exec_int.h"
+#include "functions.h"
+#include "parser.h"
+
+bool name_allowed(const char *name, uint32_t off, DbError *err) {
+    if (ascii_casecmp_n(name, strlen(name) < 7 ? strlen(name) : 7, "sqlite_", 7) != 0) return true;
+    db_error(err, "syntax_error", off, "object name reserved for internal use: %s", name);
+    db_error_hint(err, "names may not start with sqlite_; choose another one");
+    return false;
+}
+
+bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err) {
+    if (!e) return true;
+    if (e->sub) return db_error(err, "syntax_error", e->off, "subqueries prohibited in %s", what);
+    if (e->kind == EX_FUNC && (e->win || aggregate_kind(e) != AGG_NONE)) {
+        return db_error(err, "misuse_of_aggregate", e->off, "misuse of %s function %s()", e->win ? "window" : "aggregate", e->name);
+    }
+    if ((refuse & NO_NONDET) && e->kind == EX_FUNC && e->fdef && e->fdef->nondet) {
+        return db_error(err, "syntax_error", e->off, "non-deterministic functions prohibited in %s", what);
+    }
+    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || ((refuse & NO_ROWS) && (e->kind == EX_ROW || e->kind == EX_ROWCMP))) {
+        return db_error(err, "syntax_error", e->off, "this expression is not supported in %s", what);
+    }
+    if (!expr_restricted_ok(e->a, what, refuse, err) || !expr_restricted_ok(e->b, what, refuse, err) ||
+        !expr_restricted_ok(e->c, what, refuse, err)) {
+        return false;
+    }
+    for (int i = 0; i < e->nargs; i++) {
+        if (!expr_restricted_ok(e->args[i], what, refuse, err)) return false;
+    }
+    return true;
+}
+
+/* A CHECK's or generated column's text, whose errors are `at` further on
+ * in the statement; NULL if something is wrong with it. */
+static Expr *bound_text(Db *db, const SourceList *sl, const char *text, uint32_t at, const char *what, int refuse, DbError *err) {
+    Expr *e = parse_expression(&db->stmt_arena, text, strlen(text), err);
+    if (e && bind_expr(e, sl, err) && agg_check_where(e, err) && expr_restricted_ok(e, what, refuse, err)) return e;
+    err->off += at;
+    return NULL;
+}
+
+/* Whether e reads no row (functions are fine, unknown ones are an error
+ * when the DEFAULT is used). */
+static bool reads_nothing(const Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN || e->sub) return false;
+    if (!reads_nothing(e->a) || !reads_nothing(e->b) || !reads_nothing(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!reads_nothing(e->args[i])) return false;
+    }
+    return true;
+}
+
+static Expr *default_text(const ColumnDef *cd, Arena *a, DbError *err) {
+    Expr *e = parse_expression(a, cd->default_sql, strlen(cd->default_sql), err);
+    if (e && reads_nothing(e)) return e;
+    if (e) db_error(err, "syntax_error", cd->off, "default value of column [%s] is not constant", cd->name);
+    else err->off = cd->off;
+    return NULL;
+}
+
+static void mark_read(const Expr *e, bool *read, int n) {
+    if (!e) return;
+    if (e->kind == EX_COLUMN && e->depth == 0 && e->col >= 0 && e->col < n) read[e->col] = true;
+    mark_read(e->a, read, n);
+    mark_read(e->b, read, n);
+    mark_read(e->c, read, n);
+    for (int i = 0; i < e->nargs; i++) mark_read(e->args[i], read, n);
+}
+
+int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a) {
+    const int nc = t->ncols;
+    int n = 0, want = 0;
+    *loop = -1;
+    for (int c = 0; c < nc; c++) want += gens[c] != NULL;
+    if (!want) return 0;
+    bool *done = arena_alloc(a, (size_t)nc + 1), *read = arena_alloc(a, (size_t)nc + 1);
+    while (n < want) {
+        const int before = n;
+        for (int c = 0; c < nc; c++) {
+            if (!gens[c] || done[c]) continue;
+            memset(read, 0, (size_t)nc);
+            mark_read(gens[c], read, nc);
+            bool ready = true;
+            for (int k = 0; k < nc && ready; k++) ready = !read[k] || !gens[k] || done[k];
+            if (!ready) continue;
+            order[n++] = c;
+            done[c] = true;
+        }
+        if (n > before) continue;
+        for (int c = 0; c < nc; c++) { /* a circle: these wait for each other */
+            if (!gens[c] || done[c]) continue;
+            *loop = c;
+            order[n++] = c;
+            done[c] = true;
+        }
+    }
+    return n;
+}
+
+bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    SourceList sl;
+    Source src;
+    if (!single_source(db, t->name, 0, c->name_off, &sl, &src, err)) return false;
+    for (int i = 0; i < c->nchecks; i++) {
+        if (!bound_text(db, &sl, c->checks[i], c->check_offs[i], "CHECK constraints", 0, err)) return false;
+    }
+    Expr **gens = arena_alloc(a, sizeof(Expr *) * (size_t)(c->ncols + 1));
+    for (int i = 0; i < c->ncols; i++) {
+        const ColumnDef *cd = &c->cols[i];
+        if (cd->default_sql && !default_text(cd, a, err)) return false;
+        if (cd->gen_sql && !(gens[i] = bound_text(db, &sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET, err))) return false;
+    }
+    int loop, *order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
+    gen_order(t, gens, order, &loop, a);
+    if (loop >= 0) return db_error(err, "syntax_error", c->cols[loop].gen_off, "generated column loop on \"%s\"", c->cols[loop].name);
+    for (int k = 0; k < c->nkeys; k++) {
+        for (int j = 0; j < c->keys[k].n && c->keys[k].primary; j++) {
+            const int col = table_find_column(t, c->keys[k].cols[j]);
+            if (col >= 0 && gens[col]) {
+                return db_error(err, "syntax_error", c->keys[k].offs[j], "generated columns cannot be part of the PRIMARY KEY");
+            }
+        }
+    }
+    return true;
+}
+
+/* What SQLite finds out without running it (sqlite3ValueFromExpr): the
+ * value rows that are there already get. */
+static bool plain_value(const Expr *e) {
+    while (e->kind == EX_CAST || (e->kind == EX_UNARY && (e->op == OP_NEG || e->op == OP_POS))) e = e->a;
+    return e->kind == EX_LITERAL;
+}
+
+bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, DbError *err) {
+    *out = v_null();
+    if (!cd->default_sql) return true;
+    Expr *e = default_text(cd, a, err);
+    if (!e) return false;
+    if (!t->rows.len) return true;
+    if (!plain_value(e)) {
+        db_error(err, "syntax_error", cd->off, "cannot add a column with non-constant default");
+        db_error_hint(err, "the rows the table has need one value; add the column without DEFAULT and UPDATE it");
+        return false;
+    }
+    EvalCtx ctx = {.arena = a, .err = err};
+    return bind_expr(e, NULL, err) && eval_expr(&ctx, e, out);
+}

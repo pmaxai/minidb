@@ -52,7 +52,7 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             }
         }
         const char *ty = t->cols[key.cols[0]].decl_type;
-        if (kd->primary && kd->n == 1 && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
+        if (kd->primary && kd->n == 1 && !kd->desc && ascii_casecmp_n(ty, strlen(ty), "INTEGER", 7) == 0) {
             t->ipk = key.cols[0]; /* rowid alias: unique through the rowid */
             table_key_free(&key);
             continue;
@@ -154,6 +154,9 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
         cs->gens[i] = parse_expression(a, g, strlen(g), err);
         if (!cs->gens[i] || !bind_expr(cs->gens[i], sl, err)) return false;
     }
+    int loop;
+    cs->gen_order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
+    cs->ngens = gen_order(t, cs->gens, cs->gen_order, &loop, a);
     eval_ctx_for(&cs->ctx, db, sl, err);
     return xkeys_prepare(db, t, sl, &cs->xkeys, &cs->nxkeys, err);
 }

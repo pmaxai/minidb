@@ -15,6 +15,7 @@ typedef struct InsertBuf {
     Table *t;
     const Insert *ins;
     const int *target; /* value i goes to column target[i] */
+    const bool *again; /* value i's column was named before: it is not used (NULL: none was) */
     int ntarget;
     uint32_t off;      /* error position */
     VEC(Value *) rows;
@@ -48,6 +49,7 @@ static bool insert_sink_begin(RowSink *k, int ncols, const char *const *names) {
  * rowid (integer affinity; checked in cons_check). */
 static bool convert_target(InsertBuf *b, int i, Value v, Value *vals, DbError *err, uint32_t off) {
     int c = b->target[i];
+    if (b->again && b->again[i]) return true;
     if (c == b->t->ncols) {
         vals[c] = apply_affinity(b->a, v, AFF_INTEGER);
         return true;
@@ -133,8 +135,8 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
             if (!convert_for_column(b->a, t, c, v, &b->rows.items[r][c], err, b->off)) return false;
         }
     }
-    for (int c = 0; c < t->ncols; c++) {
-        if (!cs->gens[c]) continue;
+    for (int g = 0; g < cs->ngens; g++) {
+        const int c = cs->gen_order[g];
         if (b->rows.len && !cons_model_ok(t, c, b->off, err)) return false;
         cons_embed_prefetch(cs, c, b->rows.items, NULL, b->rows.len);
         for (size_t r = 0; r < b->rows.len; r++) {
@@ -241,6 +243,8 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
                 rowid = v.u.i;
             }
         }
+        /* excluded's rowid if the row brings none: the one it would get */
+        const int64_t own = rowid_known ? rowid : (t->rows.len || t->autoinc) && t->last_rowid < INT64_MAX ? t->last_rowid + 1 : 1;
         Row *hit = NULL;
         const Upsert *u = NULL;
         for (int k = 0; ok && k < ins->nups && !hit; k++) {
@@ -279,10 +283,11 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
             memcpy(excl, full, sizeof(Value) * (size_t)(t->ncols + 1));
             for (int i = 0; i < b->ntarget; i++) {
                 int c = b->target[i];
-                if (c != t->ncols && c != t->ipk) excl[c] = b->given.items[r][i];
+                if (c != t->ncols && c != t->ipk && !(b->again && b->again[i])) excl[c] = b->given.items[r][i];
             }
         }
-        ok = upsert_values(db, t, u, hit, excl, rowid_known ? rowid : 0, nv, &apply, err);
+        if (t->ipk >= 0 && !rowid_known) excl[t->ipk] = v_int(own);
+        ok = upsert_values(db, t, u, hit, excl, own, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};
@@ -357,11 +362,20 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         }
         if (t->cols[target[i]].gen_sql) return generated_write_error(t, target[i], ins->col_offs[i], err);
     }
-    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .ntarget = ntarget, .off = st->off};
+    bool *again = NULL; /* INSERT INTO t (a, a): the first counts, as in SQLite */
+    for (int i = 1; i < ntarget && ins->cols; i++) {
+        if (target[i] == t->ncols || target[i] == t->ipk) continue;
+        for (int j = 0; j < i; j++) {
+            if (target[j] != target[i]) continue;
+            if (!again) again = arena_alloc(a, (size_t)ntarget);
+            again[i] = true;
+        }
+    }
+    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off};
     bool ok;
     if (ins->select) {
         b.off = ins->select_off;
-        RowSink sink = {insert_sink_begin, insert_sink_row, &b, err, NULL, NULL, NULL};
+        RowSink sink = {.begin = insert_sink_begin, .row = insert_sink_row, .ud = &b, .err = err};
         ok = run_select(db, ins->select, &sink, err, NULL);
     } else {
         ok = insert_values(db, &b, err);

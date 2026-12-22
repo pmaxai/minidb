@@ -1,0 +1,23 @@
+-- brackets in FROM, RIGHT/FULL JOIN anywhere (tools/probe_join_shapes.py)
+CREATE TABLE a(id INTEGER PRIMARY KEY, k INT, s TEXT, r REAL);
+CREATE TABLE b(id INTEGER PRIMARY KEY, aid INT, v TEXT, n INT);
+INSERT INTO a VALUES (1,10,'x',1.5),(2,20,'y',2.5),(3,20,'z',NULL),(4,NULL,'x',4),(5,30,'',0);
+INSERT INTO b VALUES (1,1,'p',5),(2,1,'q',NULL),(3,2,'p',7),(4,9,'r',1),(5,NULL,'p',2),(6,3,'q',5);
+SELECT * FROM a LEFT JOIN (b JOIN (SELECT 5 AS five) f ON b.n = f.five) ON a.id = b.aid ORDER BY a.id, b.id;
+SELECT * FROM (a JOIN b ON a.id = b.aid) ORDER BY b.id;
+SELECT a.id FROM (a) ORDER BY 1;
+SELECT x.k, b.rowid FROM a AS x LEFT JOIN ((b JOIN a AS y ON y.id = b.aid)) ON x.id = y.id ORDER BY 1, 2;
+SELECT b.*, k FROM (SELECT 1 AS one) JOIN (a JOIN b USING (id)) ON one = id;
+SELECT * FROM (SELECT 1 AS one) JOIN (a JOIN b USING (id)) ORDER BY 2;
+SELECT id FROM (SELECT 1 AS one) JOIN (a JOIN b ON a.id = b.aid);
+SELECT g.k, g.v FROM (a JOIN b ON a.id = b.aid) AS g ORDER BY 1, 2;
+SELECT x.a, y.b, z.c FROM (SELECT 1 a) x RIGHT JOIN (SELECT 2 b) y ON x.a = y.b JOIN (SELECT 3 c) z;
+SELECT a.id, b.id, c.id FROM a FULL JOIN b ON a.id = b.aid LEFT JOIN a AS c ON c.id = b.n ORDER BY a.id, b.id;
+SELECT a.id, b.id, c.id FROM a RIGHT JOIN b ON a.id = b.aid FULL JOIN a AS c ON c.id = b.id ORDER BY b.id, c.id;
+SELECT count(*) FROM a FULL JOIN b USING (id) RIGHT JOIN a AS c USING (id);
+SELECT * FROM (SELECT * FROM a JOIN b ON a.id = b.aid WHERE b.id < 3) ORDER BY 5;
+SELECT * FROM (SELECT 1 a, 2 a, 3 a);
+SELECT "a:1" FROM (SELECT 1 a, 2 a);
+SELECT * FROM (a JOIN b;
+SELECT * FROM ();
+SELECT * FROM (a, b) LIMIT 1;

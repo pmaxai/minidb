@@ -1,5 +1,5 @@
-/* The encoder in 8 bits (embed method bert_amx8): see bert_int.h and
- * amx8.h. The rows of a batch pass in groups that fit the second-level
+/* The encoder in 8 bits (embed methods bert_amx8, bert_int8): see bert_int.h and
+ * mat8.h. The rows of a batch pass in groups that fit the second-level
  * cache together with the weights they meet: whole texts up to ATT_ROWS
  * rows for attention, FF_ROWS rows for the feed-forward part, whose
  * numbers in between are 4 × as wide. A batch is one thread's (bert.c
@@ -17,7 +17,7 @@
 #include "bert_pool.h"
 
 static size_t layer_room(const Bert *m) {
-    return 4 * amx8_room(m->hidden, m->hidden) + amx8_room(m->inter, m->hidden) + amx8_room(m->hidden, m->inter);
+    return 4 * mat8_room(m->hidden, m->hidden) + mat8_room(m->inter, m->hidden) + mat8_room(m->hidden, m->inter);
 }
 
 /* In 2 MB pages where the system gives them: with small ones, whose
@@ -36,39 +36,39 @@ void *bert8_room(const Bert *m) {
 /* The matrices one behind the other as they are used. */
 void bert8_pack(Bert *m, int l) {
     const int H = m->hidden, I = m->inter;
-    const size_t h2 = amx8_room(H, H);
+    const size_t h2 = mat8_room(H, H);
     BertLayer *L = &m->L[l];
     char *at = (char *)m->tiles8 + layer_room(m) * (size_t)l;
-    L->q8 = amx8_pack(L->qw, H, H, at);
-    L->k8 = amx8_pack(L->kw, H, H, at + h2);
-    L->v8 = amx8_pack(L->vw, H, H, at + 2 * h2);
-    L->o8 = amx8_pack(L->ow, H, H, at + 3 * h2);
-    L->i8 = amx8_pack(L->iw, I, H, at + 4 * h2);
-    L->o28 = amx8_pack(L->o2w, H, I, at + 4 * h2 + amx8_room(I, H));
+    L->q8 = mat8_pack(L->qw, H, H, at);
+    L->k8 = mat8_pack(L->kw, H, H, at + h2);
+    L->v8 = mat8_pack(L->vw, H, H, at + 2 * h2);
+    L->o8 = mat8_pack(L->ow, H, H, at + 3 * h2);
+    L->i8 = mat8_pack(L->iw, I, H, at + 4 * h2);
+    L->o28 = mat8_pack(L->o2w, H, I, at + 4 * h2 + mat8_room(I, H));
 }
 
 /* Rounding errors add up from product to product. As noise (its share of
  * the squares): about 2e-4 for the inputs of each of a layer's 6 products,
- * whatever the model, and what amx8_noise says for the weights. minilm has
+ * whatever the model, and what mat8_noise says for the weights. minilm has
  * 0.011 in all, and its vectors' worst cosine to those in f32 is 0.997; a
  * model with three times that, because it has more layers or a few weights
  * far larger than the rest, is better off in bf16. */
 bool bert8_exact_enough(const Bert *m) {
     float noise = 0;
     for (const BertLayer *L = m->L; L < m->L + m->layers; L++) {
-        const Amx8Mat *all[] = {L->q8, L->k8, L->v8, L->o8, L->i8, L->o28};
-        for (int i = 0; i < 6; i++) noise += 2.2e-4f + amx8_noise(all[i]);
+        const Mat8 *all[] = {L->q8, L->k8, L->v8, L->o8, L->i8, L->o28};
+        for (int i = 0; i < 6; i++) noise += 2.2e-4f + mat8_noise(all[i]);
     }
     return noise < 0.03f;
 }
 
 void bert8_free(BertLayer *L) {
-    amx8_free(L->q8);
-    amx8_free(L->k8);
-    amx8_free(L->v8);
-    amx8_free(L->o8);
-    amx8_free(L->i8);
-    amx8_free(L->o28);
+    mat8_free(L->q8);
+    mat8_free(L->k8);
+    mat8_free(L->v8);
+    mat8_free(L->o8);
+    mat8_free(L->i8);
+    mat8_free(L->o28);
     L->q8 = L->k8 = L->v8 = L->o8 = L->i8 = L->o28 = NULL;
 }
 
@@ -99,7 +99,7 @@ static void scratch_free(Scratch *s) {
  * of them: whoever makes a head's queries has its keys and values in its
  * cache too when it takes the same part of the heads. */
 typedef struct Prod8 {
-    const Amx8Mat *A;
+    const Mat8 *A;
     const float *b;
     float *Y;
 } Prod8;
@@ -119,8 +119,8 @@ static void prod_run(void *arg) {
         const int n = j->parts.n, o0 = (int)(((long long)j->out * k / n) & ~31LL);
         const int o1 = k + 1 == n ? j->out : (int)(((long long)j->out * (k + 1) / n) & ~31LL);
         for (const Prod8 *p = j->p; p < j->p + j->np; p++) {
-            if (j->next) amx8_linear_gelu(p->A, j->X, p->b, o0, o1, j->next);
-            else amx8_linear(p->A, j->X, p->b, o0, o1, p->Y);
+            if (j->next) mat8_linear_gelu(p->A, j->X, p->b, o0, o1, j->next);
+            else mat8_linear(p->A, j->X, p->b, o0, o1, p->Y);
         }
     }
 }
@@ -155,7 +155,7 @@ static void att_run(void *arg) {
     for (int k; (k = part_take(&j->parts, &tried)) >= 0;) {
         const Attention *a = &j->a;
         const int h0 = a->heads * k / j->parts.n, h1 = a->heads * (k + 1) / j->parts.n;
-        amx_attention(a, h0, h1, 0, a->T);
+        mat8_attention(a, h0, h1, 0, a->T);
     }
 }
 
@@ -218,13 +218,13 @@ static void text_run(void *arg) {
         const size_t at = (size_t)r0 * (size_t)m->hidden;
         if (l > 0) {
             const Attention a = {j->Q + at, NULL, NULL, j->keys[(l - 1) & 1], j->C + at, j->T, m->hidden, m->heads};
-            amx_attention(&a, 0, m->heads, r0, r1);
+            mat8_attention(&a, 0, m->heads, r0, r1);
             step_out(m, &m->L[l - 1], j->X + at, j->C + at, r1 - r0, &j->s[k]);
             step_feed_forward(m, &m->L[l - 1], j->X + at, r1 - r0, &j->s[k]);
         }
         if (l == m->layers) continue;
         step_qkv(m, &m->L[l], j->X + at, r1 - r0, &j->s[k], j->Q + at, j->K + at, j->V + at);
-        amx_keys(j->keys[l & 1], j->K + at, j->V + at, j->T, m->hidden, m->heads, r0, r1);
+        mat8_keys(j->keys[l & 1], j->K + at, j->V + at, j->T, m->hidden, m->heads, r0, r1);
     }
     pool_nosplit = before;
 }
@@ -233,7 +233,7 @@ static void encode_text(const Bert *m, float *X, int T, int parts) {
     const size_t size = (size_t)T * (size_t)m->hidden;
     float *room = xaligned(sizeof(float) * size * 4, 0);
     TextJob j = {.m = m, .X = X, .Q = room, .K = room + size, .V = room + 2 * size, .C = room + 3 * size, .T = T};
-    for (int i = 0; i < 2; i++) j.keys[i] = xaligned(amx_keys_room(T, m->hidden, m->heads), 0);
+    for (int i = 0; i < 2; i++) j.keys[i] = xaligned(mat8_keys_room(T, m->hidden, m->heads), 0);
     j.s = xmalloc(sizeof *j.s * (size_t)parts);
     for (int k = 0; k < parts; k++) j.s[k] = scratch_make(m, T / parts + 16);
     for (j.step = 0; j.step <= m->layers; j.step++) {

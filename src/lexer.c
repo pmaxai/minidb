@@ -78,27 +78,34 @@ static Token quoted(Lexer *lx, char close, TokKind kind, size_t start, size_t sk
     return make(lx, TK_ERROR, start, n);
 }
 
+/* A run of digits, a single _ between any two of them (1_000; SQLite 3.46). */
+static size_t digits(const char *s, size_t n, size_t i, unsigned char cls) {
+    size_t e = run(s, n, i, cls);
+    while (e > i && e + 1 < n && s[e] == '_' && is_a(s[e + 1], cls)) e = run(s, n, e + 1, cls);
+    return e;
+}
+
 static Token number(Lexer *lx, size_t start) {
     const char *s = lx->src;
     size_t n = lx->len, i = start;
     if (s[i] == '0' && i + 1 < n && (s[i + 1] == 'x' || s[i + 1] == 'X')) {
         size_t h = i + 2;
-        i = run(s, n, h, C_HEX);
+        i = digits(s, n, h, C_HEX);
         if (i == h || (i < n && is_a(s[i], C_IDENT))) return make(lx, TK_ERROR, start, run(s, n, i, C_IDENT));
         return make(lx, TK_INTEGER, start, i);
     }
     TokKind k = TK_INTEGER;
-    i = run(s, n, i, C_DIGIT);
+    i = digits(s, n, i, C_DIGIT);
     if (i < n && s[i] == '.') {
         k = TK_FLOAT;
-        i = run(s, n, i + 1, C_DIGIT);
+        i = digits(s, n, i + 1, C_DIGIT);
     }
     if (i < n && (s[i] == 'e' || s[i] == 'E')) {
         size_t j = i + 1;
         if (j < n && (s[j] == '+' || s[j] == '-')) j++;
         if (j < n && is_a(s[j], C_DIGIT)) {
             k = TK_FLOAT;
-            i = run(s, n, j, C_DIGIT);
+            i = digits(s, n, j, C_DIGIT);
         } else {
             return make(lx, TK_ERROR, start, run(s, n, i + 1, C_IDENT));
         }

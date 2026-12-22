@@ -34,16 +34,9 @@ static bool buf_begin(RowSink *k, int ncols, const char *const *names) {
         b->decl0 = arena_alloc(b->a, sizeof(char *) * (size_t)(ncols + 1));
         for (int i = 0; i < ncols; i++) b->decl0[i] = k->decl[i];
     }
-    /* SQLite: a compound's column has the affinity all its cores share
-     * (numeric ones of different kinds: NUMERIC), else none */
-    if (!b->aff) {
+    if (!b->aff) { /* (the compound's are known when all cores ran: compound_types) */
         b->aff = arena_alloc(b->a, sizeof(int) * (size_t)(ncols + 1));
         for (int i = 0; i < ncols; i++) b->aff[i] = k->aff ? k->aff[i] : -1;
-    } else {
-        for (int i = 0; i < ncols; i++) {
-            int x = b->aff[i], y = k->aff ? k->aff[i] : -1;
-            b->aff[i] = x == y ? x : num_aff(x) && num_aff(y) ? AFF_NUMERIC : -1;
-        }
     }
     return true;
 }
@@ -150,8 +143,47 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
     if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
 }
 
-/* ORDER BY terms of a compound name result columns: a number, or a name
- * of the first core's result. */
+static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
+/* Whether an ORDER BY term is written like a result expression (a column's
+ * table may be left out on either side). */
+static bool expr_alike(const Expr *x, const Expr *y) {
+    if (!x || !y) return x == y;
+    if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff ||
+        x->nargs != y->nargs || x->distinct != y->distinct || x->star_arg != y->star_arg || x->sub || y->sub || x->win || y->win ||
+        x->nagg_order || y->nagg_order) {
+        return false;
+    }
+    if (x->kind == EX_LITERAL) return x->lit.type == y->lit.type && value_compare(x->lit, y->lit) == 0;
+    if (x->kind == EX_COLUMN && x->table && y->table && !alike(x->table, y->table)) return false;
+    if ((x->name || y->name) && (!x->name || !y->name || !alike(x->name, y->name))) return false;
+    if (!expr_alike(x->a, y->a) || !expr_alike(x->b, y->b) || !expr_alike(x->c, y->c)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!expr_alike(x->args[i], y->args[i])) return false;
+    }
+    return true;
+}
+
+/* The result column of core c that an ORDER BY term names, as SQLite
+ * looks for it: by an alias, then by the same expression; -1: none. */
+static int core_column(const Select *c, const Expr *e) {
+    for (int i = 0; i < c->ncols && i < c->nres && e->kind == EX_COLUMN && !e->table; i++) {
+        if (c->cols[i].e->kind == EX_STAR) break; /* (numbers differ from here on; no alias before it matched) */
+        if (c->cols[i].alias && alike(c->cols[i].alias, e->name)) return i;
+    }
+    for (int i = c->ncols - 1, k = c->nres - 1; i >= 0 && k >= 0 && e->kind == EX_COLUMN && !e->table; i--, k--) {
+        if (c->cols[i].e->kind == EX_STAR) break; /* (those after the last * from the end) */
+        if (c->cols[i].alias && alike(c->cols[i].alias, e->name)) return k;
+    }
+    for (int i = 0; c->res && i < c->nres; i++) {
+        if (expr_alike(e, c->res[i])) return i;
+    }
+    return -1;
+}
+
+/* ORDER BY terms of a compound name result columns: a number, a name of
+ * the first core's result, or what a core (the leftmost that has it) calls
+ * or computes it. */
 static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError *err) {
     for (int i = 0; i < w->norder; i++) {
         const Expr *e = w->order[i].e;
@@ -168,9 +200,11 @@ static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError 
         } else if (e->kind == EX_COLUMN) {
             for (int c = 0; c < acc->ncols && ref[i] < 0; c++) {
                 const char *n = acc->names[c];
-                if (ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
+                if (!e->table && ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
             }
         }
+        for (const Select *c = w->compound; c && ref[i] < 0; c = c->next) ref[i] = core_column(c, e);
+        if (ref[i] >= acc->ncols) ref[i] = -1;
         if (ref[i] < 0) {
             return db_error(err, "syntax_error", e->off,
                             "%d%s ORDER BY term does not match any column in the result set", i + 1,
@@ -254,12 +288,13 @@ static int data_kinds(const Expr *e) {
     return 0;
 }
 
-/* A view's column types over a compound, as SQLite gives them
+/* A subquery's or view's column types over a compound, as SQLite gives them
  * (sqlite3SubqueryColumnTypes): the first core's column affinity (or of
  * the first core with one), BLOB when another core can give numbers to a
  * text column or text to a numeric one; the type the first core's column
- * was declared with when its affinity is that one, else a name for it. */
-static const char **compound_types(const Select *first, const char *const *decl0, int ncols, Arena *a) {
+ * was declared with when its affinity is that one, else a name for it.
+ * affs: the affinities. */
+static const char **compound_types(const Select *first, const char *const *decl0, int ncols, int *affs, Arena *a) {
     const char **types = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         const Select *s = first;
@@ -277,6 +312,7 @@ static const char **compound_types(const Select *first, const char *const *decl0
             else if (num_aff(aff) && (m & 2)) aff = AFF_NONE;
             flex = num_aff(aff) && e0 && e0->kind == EX_CAST;
         }
+        affs[i] = aff;
         const char *t = decl0 && decl0[i] && *decl0[i] ? decl0[i] : NULL;
         if (!t || aff < 0 || (int)affinity_of_type(t) != aff || flex) {
             t = aff == AFF_NUMERIC || flex ? "NUM" : aff == AFF_NONE ? "BLOB" : aff == AFF_INTEGER ? "INT"
@@ -290,7 +326,7 @@ static const char **compound_types(const Select *first, const char *const *decl0
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION"};
-    RowSink ask = {buf_begin, buf_row, &acc, err, NULL, NULL, NULL};
+    RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
     Select *core = w->compound;
     bool ok = run_select(db, core, &ask, err, outer);
     w->correlated |= core->correlated;
@@ -300,7 +336,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     for (Select *c = core; ok && c->next; c = c->next) {
         Select *right = c->next;
         RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff};
-        RowSink rsk = {buf_begin, buf_row, &rb, err, NULL, NULL, NULL};
+        RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
         ok = run_select(db, right, &rsk, err, outer);
         w->correlated |= right->correlated;
         vec_push(&bufs, rb);
@@ -315,7 +351,12 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
             }
         }
     }
-    const char **types = ok && acc.ncols > 0 ? compound_types(w->compound, acc.decl0, acc.ncols, a) : NULL;
+    const char **types = NULL;
+    int *own = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1)); /* the columns' collations outside: the first core's */
+    if (ok && acc.ncols > 0) {
+        types = compound_types(w->compound, acc.decl0, acc.ncols, acc.aff, a);
+        for (int i = 0; i < acc.ncols; i++) own[i] = core->res && i < core->nres ? expr_own_collation(core->res[i]) : -1;
+    }
     size_t b = 0;
     for (; core->next && b < bufs.len; core = core->next, b++) {
         if (ok) combine(&acc, &bufs.items[b], core->next_op, colls);
@@ -327,8 +368,10 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     w->res = core->res;
     w->nres = core->nres;
     sink->types = types;
+    sink->colls = own;
     if (ok) ok = finish(db, w, &acc, colls, sink, err);
     sink->types = NULL;
+    sink->colls = NULL;
     vec_free(&acc.rows);
     return ok;
 }

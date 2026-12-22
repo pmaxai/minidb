@@ -31,6 +31,9 @@ struct Jv {
 /* Parses JSON text (JSON5 accepted); NULL if malformed. *json5 (if
  * given) tells whether a JSON5-only form was used. */
 Jv *jv_parse(Arena *a, const char *s, size_t n, bool *json5);
+/* Where the text stops being JSON, as the number of a character from 1 on;
+ * 0 if it is JSON. */
+size_t jv_error(Arena *a, const char *s, size_t n);
 /* Minified canonical JSON. */
 void jv_write(StrBuf *sb, const Jv *v);
 /* The SQL value json_extract gives: NULL, 1/0, integer, real, unescaped

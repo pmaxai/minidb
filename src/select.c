@@ -445,7 +445,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     d->xstate = -1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
-    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL, NULL, NULL};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
@@ -494,7 +494,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -576,7 +576,7 @@ static bool run_select_in(Db *db, Select *s, RowSink *sink, DbError *err, EvalCt
     s->ran = true;
     if (!s->nctes) return run_query(db, s, sink, err, outer);
     size_t depth = db->ctes.len;
-    for (int i = 0; i < s->nctes; i++) vec_push(&db->ctes, &s->ctes[i]);
+    ctes_push(db, s->ctes, s->nctes, outer);
     bool ok = run_query(db, s, sink, err, outer);
     db->ctes.len = depth;
     return ok;
@@ -605,21 +605,108 @@ static bool run_query(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *o
     return select_on(db, s, &sl, sink, &ctx);
 }
 
-/* Appends one result column per column of source k (* or t.*). */
-static void expand_source(Arena *a, const SourceList *sl, int k, bool all, uint32_t off, void *vcols) {
+/* Column c of source k as a result column; merged: as `*` shows it if a
+ * RIGHT / FULL JOIN's USING merged it (the coalesce), not itself. */
+static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool merged, uint32_t off) {
+    const Source *src = &sl->src[k];
+    ResultCol x = {0};
+    x.e = arena_alloc(a, sizeof(Expr));
+    x.e->kind = EX_COLUMN;
+    x.e->off = off;
+    x.e->star = 1 + c;
+    x.e->star_src = k;
+    x.e->name = src->t->cols[c].name;
+    x.e->table = merged && src->using_k && src->using_k[c] ? NULL : src->name;
+    x.text = src->t->cols[c].name;
+    return x;
+}
+
+/* Appends one result column per column of source k: for * (table NULL),
+ * or table.* */
+static void expand_source(Arena *a, const SourceList *sl, int k, const char *table, uint32_t off, void *vcols) {
     VEC(ResultCol) *cols = vcols;
     const Source *src = &sl->src[k];
     for (int c = 0; c < src->t->ncols; c++) {
-        if (!all && src->hidden && src->hidden[c]) continue;
-        ResultCol x = {0};
-        x.e = arena_alloc(a, sizeof(Expr));
-        x.e->kind = EX_COLUMN;
-        x.e->off = off;
-        x.e->name = src->t->cols[c].name;
-        x.e->table = !all && src->using_k && src->using_k[c] ? NULL : src->name; /* (RIGHT / FULL USING: the coalesce) */
-        x.text = src->t->cols[c].name;
-        vec_push(cols, x);
+        if (!table && src->hidden && src->hidden[c]) continue;
+        if (table && src->from &&
+            (src->kind[c] == NEST_ROWID || !src->from[c] || ascii_casecmp_n(table, strlen(table), src->from[c], strlen(src->from[c])))) {
+            continue;
+        }
+        vec_push(cols, star_column(a, sl, k, c, !table, off));
     }
+}
+
+static bool uses_name(const FromItem *it, const char *name) {
+    for (int u = 0; u < it->nusing; u++) {
+        if (ascii_casecmp_n(it->using_cols[u], strlen(it->using_cols[u]), name, strlen(name)) == 0) return true;
+    }
+    return false;
+}
+
+/* The result columns of a bracketed join: everything a name can reach,
+ * with the table it is reached by (Select.nest_from, nest_kind). As
+ * SQLite's `*` shows them, columns merged by USING or NATURAL come before
+ * the others of the table on its left. */
+static void expand_nested(Arena *a, Select *s, const SourceList *sl, uint32_t off, void *vcols) {
+    VEC(ResultCol) *cols = vcols;
+    VEC(const char *) from = {0};
+    VEC(unsigned char) kind = {0};
+    for (int k = 0; k < sl->n; k++) {
+        const Source *src = &sl->src[k];
+        const FromItem *next = s->brackets && k + 1 < sl->n ? &s->from[k + 1] : NULL;
+        for (int u = 0; next && u < next->nusing; u++) {
+            bool before = false;
+            for (int j = 1; j <= k && !before; j++) before = uses_name(&s->from[j], next->using_cols[u]);
+            for (int j = 0; j <= k && !before; j++) {
+                const int c = source_column(&sl->src[j], NULL, next->using_cols[u], 0);
+                if (c < 0) continue;
+                vec_push(cols, star_column(a, sl, j, c, true, off));
+                vec_push(&from, NULL);
+                vec_push(&kind, NEST_SEEN);
+                break;
+            }
+        }
+        for (int c = 0; c < src->t->ncols; c++) {
+            const char *table = src->from ? src->from[c] : *src->name ? src->name : NULL;
+            unsigned char as = src->from ? src->kind[c] : NEST_SEEN;
+            if (as == NEST_SEEN && s->brackets &&
+                ((next && uses_name(next, src->t->cols[c].name)) || (k > 0 && uses_name(&s->from[k], src->t->cols[c].name)))) {
+                as = NEST_NAMED;
+            }
+            if (as == NEST_SEEN && src->hidden && src->hidden[c]) as = NEST_NAMED;
+            if (as == NEST_SEEN && src->using_k && src->using_k[c]) {
+                vec_push(cols, star_column(a, sl, k, c, true, off));
+                vec_push(&from, NULL);
+                vec_push(&kind, NEST_SEEN);
+                as = NEST_NAMED;
+            }
+            if (as == NEST_NAMED && !table) continue; /* (nothing can name it) */
+            vec_push(cols, star_column(a, sl, k, c, false, off));
+            vec_push(&from, table);
+            vec_push(&kind, as);
+        }
+        if (!src->from && !src->t->auto_index) { /* a table's rowid */
+            ResultCol x = {0};
+            x.e = arena_alloc(a, sizeof(Expr));
+            x.e->kind = EX_COLUMN;
+            x.e->off = off;
+            x.e->name = "rowid";
+            x.e->star = 0;
+            x.e->table = src->name;
+            x.text = "rowid";
+            vec_push(cols, x);
+            vec_push(&from, src->name);
+            vec_push(&kind, NEST_ROWID);
+        }
+    }
+    s->nest_from = arena_alloc(a, sizeof(char *) * (from.len + 1));
+    s->nest_kind = arena_alloc(a, kind.len + 1);
+    if (from.len) {
+        memcpy(s->nest_from, from.items, sizeof(char *) * from.len);
+        memcpy(s->nest_kind, kind.items, kind.len);
+    }
+    vec_free(&from);
+    vec_free(&kind);
 }
 
 static bool out_sink_begin(RowSink *k, int ncols, const char *const *names) {
@@ -644,7 +731,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
-    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL, NULL, NULL};
+    RowSink sink = {.begin = out_sink_begin, .row = out_sink_row, .ud = out, .err = err};
     if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
@@ -669,7 +756,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
         Db *db = ctx->db;
         const int want = e->kind == EX_EXISTS ? 0 : e->rown;
         ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
+        RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
         db->dry++;
         bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
         db->dry--;
@@ -738,11 +825,15 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
             vec_free(&cols);
             return db_error(err, "syntax_error", rc.e->off, "no tables specified");
         }
-        bool found = false;
-        for (int k = 0; k < sl->n; k++) {
+        bool found = s->nested;
+        if (s->nested) expand_nested(a, s, sl, rc.e->off, &cols);
+        for (int k = 0; k < sl->n && !s->nested; k++) {
             const char *q = rc.e->table;
-            if (q && ascii_casecmp_n(q, strlen(q), sl->src[k].name, strlen(sl->src[k].name))) continue;
-            expand_source(a, sl, k, q != NULL, rc.e->off, &cols);
+            if (q && !source_named(&sl->src[k], q)) continue;
+            if (name_probe && q && name_probe->col < 0 && sl->src[k].t == name_probe->t && !ascii_casecmp_n(q, strlen(q), sl->src[k].t->name, strlen(sl->src[k].t->name))) {
+                vec_push(&name_probe->places, rc.e->off);
+            }
+            expand_source(a, sl, k, q, rc.e->off, &cols);
             found = true;
         }
         if (!found) {
@@ -771,6 +862,9 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     int *affs = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         const Expr *e = rcs[i].e;
+        while (sink->typed && e->kind == EX_COLLATE) e = e->a;
+        if (sink->typed && e->kind == EX_SUBQUERY && !check_unrun(&ctx, (Expr *)e)) return false;
+        e = rcs[i].e;
         affs[i] = expr_affinity_of(e);
     }
     s->res0 = ncols > 0 ? rcs[0].e : NULL;
@@ -787,10 +881,14 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
             if (c >= 0 && c < sl->src[k].t->ncols && sl->src[k].t->cols[c].decl_type) decl[i] = sl->src[k].t->cols[c].decl_type;
         }
     }
+    int *colls = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) colls[i] = expr_own_collation(rcs[i].e);
     sink->aff = affs;
+    sink->colls = colls;
     sink->decl = decl;
     bool begun = sink->begin(sink, ncols, names);
     sink->aff = NULL;
+    sink->colls = NULL;
     sink->decl = NULL;
     if (!begun) return false;
 

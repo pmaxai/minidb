@@ -83,6 +83,7 @@ struct Expr {
     int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
+    int star, star_src;    /* EX_COLUMN from a *: 1 + the column's number and its place in FROM (else 0) */
     /* Row values (parser): on EX_ROWCMP, EX_IN, EX_BETWEEN and EX_CASE the
      * size of the row values compared (operands may then be EX_ROW, or row
      * subqueries); on EX_SUBQUERY the columns it must have, subcol the one
@@ -174,6 +175,9 @@ typedef struct WindowSpec {
     int norder;
     const char *ref;       /* OVER name: a WINDOW clause entry, copied in at bind */
     uint32_t ref_off;
+    const char *base;      /* (name …): the entry this one starts from; added at bind, then based */
+    uint32_t base_off;
+    bool based;
     /* frame of aggregate window functions; FR_NONE = SQLite's default
      * (RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) */
     int frame, fstart, fend, exclude;
@@ -228,11 +232,18 @@ typedef struct Cte {
     int ncols;
     struct Select *sel;
     bool recursive;        /* WITH RECURSIVE */
-    /* set while running */
+    /* set while running (ctes_push) */
+    const struct EvalCtx *outer; /* what the select sees besides its own FROM: the query around the one with the WITH */
+    size_t scope;          /* and the WITH tables in sight there (Db.ctes) */
     struct Table *table;   /* materialized result */
     struct Table *working; /* recursive step: rows of the last round */
     bool busy;             /* being materialized */
 } Cte;
+
+/* Result columns of a bracketed join (Select.nested): NEST_SEEN are its *,
+ * NEST_NAMED only `table.column` reaches (merged by USING), NEST_ROWID are
+ * its tables' rowids. */
+enum { NEST_SEEN, NEST_NAMED, NEST_ROWID };
 
 typedef struct Select {
     ResultCol *cols;
@@ -262,10 +273,14 @@ typedef struct Select {
     struct Select *next;
     CompoundOp next_op;    /* operator between this core and next */
     int height;            /* parser: tallest expression inside, nested queries included */
+    bool nested;           /* a bracketed join in FROM: SELECT * whose columns keep their tables' names */
+    bool brackets;         /* … as written (else the parser's: what comes before a RIGHT / FULL JOIN's end) */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
+    const char **nest_from; /* nested: per result column its table's name in the join (NULL: none) */
+    unsigned char *nest_kind; /* … and NEST_* */
     const struct Expr *const *res; /* all result columns as last run (row subqueries), or NULL */
     int nres;
     bool ran;              /* run (so bound) at least once in this statement, or
@@ -303,6 +318,7 @@ typedef struct KeyDef {
     int *colls;              /* per column: an explicit COLLATE (Collation) or -1; NULL: none */
     int n;
     bool primary;
+    bool desc;               /* a column's PRIMARY KEY DESC: no rowid alias, even on an INTEGER */
 } KeyDef;
 
 typedef struct CreateTable {

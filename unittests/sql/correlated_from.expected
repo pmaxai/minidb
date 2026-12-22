@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT 1 FROM b WHERE b.aid = a.id))"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT DISTINCT v FROM b WHERE b.aid = a.id LIMIT 1) x)"], "rows": [[1, 1], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(WITH x AS (SELECT v FROM b WHERE aid = a.id) SELECT count(*) FROM x)"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(WITH x AS (SELECT v FROM b WHERE aid = a.id), y AS (SELECT * FROM x) SELECT count(*) FROM y)"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(q) FROM (SELECT v AS q FROM b WHERE aid = a.id UNION ALL SELECT s))"], "rows": [[1, "p,q,x"], [2, "p,y"], [3, "q,z"], [4, "x"], [5, ""]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(q) FROM (SELECT s AS q UNION SELECT v FROM b WHERE aid = a.id))"], "rows": [[1, "p,q,x"], [2, "p,y"], [3, "q,z"], [4, "x"], [5, ""]]}
+{"ok": true, "columns": ["id", "(SELECT sum(m) FROM (SELECT (SELECT n FROM b WHERE b.id = c.id AND b.aid = a.id) AS m FROM b c))"], "rows": [[1, 5], [2, 7], [3, 5], [4, null], [5, null]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[3]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b x JOIN (SELECT id FROM b WHERE aid = a.id) y ON x.id = y.id)"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM (SELECT * FROM (SELECT * FROM b WHERE aid = a.id)))"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE id IN (SELECT id FROM (SELECT id FROM b WHERE aid = a.id)))"], "rows": [[1, 2], [2, 1], [3, 1], [4, 0], [5, 0]]}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["id", "r"], "rows": [[1, 5.0], [2, 7.0], [3, 5.0], [4, null], [5, null]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < a.id) SELECT sum(i) FROM c)"], "rows": [[1, 1], [2, 3], [3, 6], [4, 10], [5, 15]]}
+{"ok": true, "columns": ["id", "(SELECT value FROM json_each('[5,6,7,8,9]') WHERE key = a.id - 1)"], "rows": [[1, 5], [2, 6], [3, 7], [4, 8], [5, 9]]}
+{"ok": true, "columns": ["id", "(SELECT sum(value) FROM json_each('[1,' || a.id || ']'))"], "rows": [[1, 2], [2, 3], [3, 4], [4, 5], [5, 6]]}
+{"ok": true, "columns": ["id", "(SELECT rn FROM (SELECT b.id, row_number() OVER (ORDER BY id DESC) rn FROM b WHERE aid = a.id) LIMIT 1)"], "rows": [[1, 1], [2, 1], [3, 1], [4, null], [5, null]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}

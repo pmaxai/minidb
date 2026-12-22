@@ -22,14 +22,12 @@
 #define ATT_FN __attribute__((target("amx-tile,amx-bf16,avx512f,avx512bw,avx512vl,avx512dq,avx512bf16")))
 enum { TILE = AMX_TILE_BYTES / 2 }; /* bf16 numbers per tile */
 
-/* 2^y for y ≤ 0, relative error ≤ 8e-5 (a cubic for 2^f, f in [0, 1);
- * bf16 rounds to 2^-9). */
-ATT_FN static inline __m512 exp2_neg(__m512 y) {
-    y = _mm512_max_ps(y, _mm512_set1_ps(-126.0f));
+/* 2^y, relative error ≤ 1.8e-3 (a quadratic for 2^f, f in [0, 1); bf16
+ * rounds to 2^-9 = 2e-3). */
+ATT_FN static inline __m512 exp2_ps(__m512 y) {
     const __m512 f = _mm512_reduce_ps(y, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
-    __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(0.07802449f), f, _mm512_set1_ps(0.22606727f));
-    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.69583344f));
-    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.99992526f));
+    __m512 p = _mm512_fmadd_ps(_mm512_set1_ps(0.33718353f), f, _mm512_set1_ps(0.65763219f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.00172792f));
     return _mm512_scalef_ps(p, y); /* (takes y rounded down) */
 }
 
@@ -62,24 +60,38 @@ ATT_FN static inline void product(const uint16_t *x0, const uint16_t *x1, size_t
     if (x1 && w1) _tile_stored(3, s1 + 256, 64);
 }
 
-/* e^(scale · s) of 16 queries' scores for T keys (a row each) over their
- * largest, as the tiles P (T / 32 of them, a tile row per two keys; what
- * lies past T is left as it is). Returns 1 / the sums. */
-ATT_FN static __m512 softmax16(const float *s, int T, float scale, uint16_t *P) {
-    __m512 mx = _mm512_load_ps(s);
-    for (int t = 1; t < T; t++) mx = _mm512_max_ps(mx, _mm512_load_ps(s + 16 * (size_t)t));
-    const __m512 k = _mm512_set1_ps(scale * 1.44269504088896341f), top = _mm512_mul_ps(mx, k);
+/* 2^(k · s − top) of 16 queries' scores for T keys (a row each) as the
+ * tiles P (T / 32 of them, a tile row per two keys; what lies past T is
+ * left as it is). Returns the sums. */
+ATT_FN static inline __attribute__((always_inline)) __m512 exponentials(const float *s, int T, __m512 k, __m512 top, uint16_t *P) {
     const __m512i mix = _mm512_set_epi16(31, 15, 30, 14, 29, 13, 28, 12, 27, 11, 26, 10, 25, 9, 24, 8, 23, 7, 22, 6, 21, 5,
                                          20, 4, 19, 3, 18, 2, 17, 1, 16, 0);
-    __m512 sum = _mm512_setzero_ps();
+    __m512 s0 = _mm512_setzero_ps(), s1 = s0;
     for (int t = 0; t < T; t += 2) {
-        const __m512 a = exp2_neg(_mm512_fmsub_ps(_mm512_load_ps(s + 16 * (size_t)t), k, top));
+        const __m512 a = exp2_ps(_mm512_fmsub_ps(_mm512_load_ps(s + 16 * (size_t)t), k, top));
         __m512 b = _mm512_setzero_ps();
-        if (t + 1 < T) b = exp2_neg(_mm512_fmsub_ps(_mm512_load_ps(s + 16 * (size_t)(t + 1)), k, top));
-        sum = _mm512_add_ps(sum, _mm512_add_ps(a, b));
+        if (t + 1 < T) b = exp2_ps(_mm512_fmsub_ps(_mm512_load_ps(s + 16 * (size_t)(t + 1)), k, top));
+        s0 = _mm512_add_ps(s0, a);
+        s1 = _mm512_add_ps(s1, b);
         _mm512_store_si512((void *)(P + 16 * (size_t)t), _mm512_permutexvar_epi16(mix, (__m512i)_mm512_cvtne2ps_pbh(b, a)));
     }
-    return _mm512_div_ps(_mm512_set1_ps(1), sum);
+    return _mm512_add_ps(s0, s1);
+}
+
+/* e^(scale · s) as P, each query's all times the same number; returns 1 /
+ * the sums. Usually that number is 1: only if a sum is so large or small
+ * that something overflowed or got lost, the largest score is taken off
+ * first. */
+ATT_FN static __m512 softmax16(const float *s, int T, float scale, uint16_t *P) {
+    const __m512 k = _mm512_set1_ps(scale * 1.44269504088896341f), one = _mm512_set1_ps(1);
+    __m512 sum = exponentials(s, T, k, _mm512_setzero_ps(), P);
+    const __mmask16 fine = _mm512_cmp_ps_mask(sum, _mm512_set1_ps(0x1p-80f), _CMP_GT_OQ) & _mm512_cmp_ps_mask(sum, _mm512_set1_ps(0x1p80f), _CMP_LT_OQ);
+    if (fine != 0xffff) {
+        __m512 most = _mm512_load_ps(s);
+        for (int t = 1; t < T; t++) most = _mm512_max_ps(most, _mm512_load_ps(s + 16 * (size_t)t));
+        sum = exponentials(s, T, k, _mm512_mul_ps(most, k), P);
+    }
+    return _mm512_div_ps(one, sum);
 }
 
 /* The first n numbers of a row. */

@@ -90,6 +90,7 @@ static bool rows_unique(Db *db, Table *t, const TableKey *k, uint32_t off, DbErr
 }
 
 bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
+    if (!name_allowed(d->name, d->name_off, err)) return false;
     if (index_name_used(db, d->name)) {
         if (d->if_not_exists) {
             out_changes(out, 0);

@@ -22,6 +22,7 @@ bool view_write_error(const Table *t, uint32_t off, DbError *err) {
 
 bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *out, DbError *err) {
     ViewDef *v = st->view;
+    if (!name_allowed(v->name, v->name_off, err)) return false;
     Table *old = catalog_find(&db->catalog, v->name);
     if (old) {
         if (v->if_not_exists) {
@@ -36,14 +37,6 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
         db_error(err, "index_exists", v->name_off, "there is already an index named %s", v->name);
         return false;
     }
-    /* the query must bind now (as SQLite checks a view when it is made) */
-    Output scratch;
-    out_init(&scratch, NULL, true);
-    db->dry++;
-    bool ok = exec_select(db, v->select, &scratch, err);
-    db->dry--;
-    out_free(&scratch);
-    if (!ok) return false;
     size_t s = v->sql_off, e = len;
     while (e > s && (text[e - 1] == ';' || text[e - 1] == ' ' || text[e - 1] == '\n' || text[e - 1] == '\t' ||
                      text[e - 1] == '\r')) {
@@ -107,10 +100,15 @@ Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx) {
         return NULL;
     }
     Table *t = NULL;
+    NameProbe *probe = name_probe; /* (another text) */
+    name_probe = NULL;
     view_depth++;
     bool ok = view_run(db, st->view->select, &t, err);
     view_depth--;
+    name_probe = probe;
     if (!ok) return NULL;
+    free(t->name); /* (v.column) */
+    t->name = xstrndup(view->name, strlen(view->name));
     if (view->ncols) {
         if (t->ncols != view->ncols) {
             db_error(err, "syntax_error", off, "expected %d columns for '%s' but got %d", view->ncols, view->name,

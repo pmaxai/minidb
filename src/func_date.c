@@ -164,6 +164,7 @@ static int parse_hhmmss(const char *z, DateTime *p) {
     } else {
         s = 0;
     }
+    if (h == 24 && (m || s || ms > 0)) return 1; /* (24:00:00 is the end of the day, the only time past 23:59:59.999) */
     p->validJD = false;
     p->rawS = false;
     p->validHMS = true;
@@ -281,8 +282,13 @@ static bool streq_nocase(const char *a, const char *b) {
 
 static int parse_date_or_time(const char *z, DateTime *p) {
     double r;
-    if (parse_ymd(z, p) == 0) return 0;
-    if (parse_hhmmss(z, p) == 0) return 0;
+    if (parse_ymd(z, p) == 0 || parse_hhmmss(z, p) == 0) {
+        if (p->validHMS && p->h == 24) { /* the next day's 00:00 */
+            compute_jd(p);
+            clear_ymd_hms_tz(p);
+        }
+        return p->isError;
+    }
     if (streq_nocase(z, "now")) return set_now(p);
     if (atof_whole(z, strlen(z), &r)) {
         set_raw_number(p, r);
@@ -585,6 +591,7 @@ static int parse_modifier(const char *z, DateTime *p, int idx) {
             tx.iJD -= 43200000;
             int64_t day = tx.iJD / 86400000;
             tx.iJD -= day * 86400000;
+            if (tx.validHMS && tx.h == 24) tx.iJD += 86400000;
             if (z0 == '-') tx.iJD = -tx.iJD;
             compute_jd(p);
             clear_ymd_hms_tz(p);

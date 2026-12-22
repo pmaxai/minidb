@@ -1,5 +1,6 @@
-/* The NEON intrinsics neon.c uses, in plain C, so that its kernels can be
- * tested on other processors (test_neon.c). */
+/* The NEON intrinsics neon.c and mat8_neon.c use, in plain C, so that
+ * their kernels can be tested on other processors (test_neon.c,
+ * test_mat8.c). */
 #ifndef NEON_MODEL_H
 #define NEON_MODEL_H
 
@@ -113,6 +114,53 @@ M float32x4_t vbslq_f32(uint32x4_t m, float32x4_t a, float32x4_t b) {
     memcpy(&a, x, 16);
     return a;
 }
+
+/* mat8_neon.c */
+typedef struct { uint16_t v[4]; } uint16x4_t;
+LOAD(vld1q_s32, int32x4_t, int32_t)
+M void vst1q_s32(int32_t *p, int32x4_t a) { memcpy(p, &a, sizeof a); }
+M void vst1q_s8(int8_t *p, int8x16_t a) { memcpy(p, &a, sizeof a); }
+M void vst1q_u8(uint8_t *p, uint8x16_t a) { memcpy(p, &a, sizeof a); }
+OP2(veorq_u8, uint8x16_t, 16, a.v[i] ^ b.v[i])
+OP2(vzip1q_f32, float32x4_t, 4, i % 2 ? b.v[i / 2] : a.v[i / 2])
+OP2(vzip2q_f32, float32x4_t, 4, i % 2 ? b.v[2 + i / 2] : a.v[2 + i / 2])
+OP2(vshlq_s32, int32x4_t, 4, (int32_t)((uint32_t)a.v[i] << b.v[i])) /* (shifts to the left only) */
+M int8x16_t vreinterpretq_s8_u8(uint8x16_t a) { int8x16_t r; memcpy(&r, &a, 16); return r; }
+M int16x8_t vreinterpretq_s16_s32(int32x4_t a) { int16x8_t r; memcpy(&r, &a, 16); return r; }
+#define vshrq_n_s32(a, k) shr_model(a, k)
+M int32x4_t shr_model(int32x4_t a, int k) { EACH(4) a.v[i] >>= k; return a; }
+#define vsliq_n_s32(a, b, k) sli_model(a, b, k)
+M int32x4_t sli_model(int32x4_t a, int32x4_t b, int k) {
+    EACH(4) a.v[i] = (int32_t)(((uint32_t)b.v[i] << k) | ((uint32_t)a.v[i] & ((1u << k) - 1)));
+    return a;
+}
+M int32x4_t vmull_s16(int16x4_t a, int16x4_t b) { int32x4_t r; EACH(4) r.v[i] = (int32_t)a.v[i] * b.v[i]; return r; }
+M int32x4_t vmull_high_s16(int16x8_t a, int16x8_t b) { int32x4_t r; EACH(4) r.v[i] = (int32_t)a.v[4 + i] * b.v[4 + i]; return r; }
+M int32x4_t vpaddq_s32(int32x4_t a, int32x4_t b) {
+    int32x4_t r = {{a.v[0] + a.v[1], a.v[2] + a.v[3], b.v[0] + b.v[1], b.v[2] + b.v[3]}};
+    return r;
+}
+M int32_t held(int32_t x, int32_t lo, int32_t hi) { return x < lo ? lo : x > hi ? hi : x; }
+M int16x4_t vqmovn_s32(int32x4_t a) { int16x4_t r; EACH(4) r.v[i] = (int16_t)held(a.v[i], -32768, 32767); return r; }
+M int16x8_t vqmovn_high_s32(int16x4_t l, int32x4_t a) { return vcombine_s16(l, vqmovn_s32(a)); }
+M int8x8_t vqmovn_s16(int16x8_t a) { int8x8_t r; EACH(8) r.v[i] = (int8_t)held(a.v[i], -128, 127); return r; }
+M int8x16_t vqmovn_high_s16(int8x8_t l, int16x8_t a) {
+    int8x16_t r;
+    EACH(16) r.v[i] = i < 8 ? l.v[i] : (int8_t)held(a.v[i - 8], -128, 127);
+    return r;
+}
+M uint16x4_t vqmovun_s32(int32x4_t a) { uint16x4_t r; EACH(4) r.v[i] = (uint16_t)held(a.v[i], 0, 65535); return r; }
+M uint16x8_t vqmovun_high_s32(uint16x4_t l, int32x4_t a) {
+    uint16x8_t r;
+    EACH(8) r.v[i] = i < 4 ? l.v[i] : (uint16_t)held(a.v[i - 4], 0, 65535);
+    return r;
+}
+M uint8x8_t vqmovn_u16(uint16x8_t a) { uint8x8_t r; EACH(8) r.v[i] = (uint8_t)held(a.v[i], 0, 255); return r; }
+M uint8x16_t vqmovn_high_u16(uint8x8_t l, uint16x8_t a) { return vcombine_u8(l, vqmovn_u16(a)); }
+M uint32x4_t vcgtq_f32(float32x4_t a, float32x4_t b) { uint32x4_t r; EACH(4) r.v[i] = a.v[i] > b.v[i] ? 0xffffffffu : 0; return r; }
+M uint32_t vmaxvq_u32(uint32x4_t a) { uint32_t r = 0; EACH(4) r = a.v[i] > r ? a.v[i] : r; return r; }
+#define vdotq_laneq_s32(a, b, c, k) dot_lane_model(a, b, c, k)
+M int32x4_t dot_lane_model(int32x4_t a, int8x16_t b, int8x16_t c, int k) { EACH(16) a.v[i / 4] += b.v[i] * c.v[4 * k + i % 4]; return a; }
 
 #undef M
 #undef EACH

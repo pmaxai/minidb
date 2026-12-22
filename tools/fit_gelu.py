@@ -4,16 +4,18 @@ degree 8 (odd degree 17), least squares on 600 Chebyshev nodes of
 [0, 3.2] (z is clamped to +-3.2 before), and prints the coefficients as
 f32 plus the worst errors of erf and of GELU over x in [-8, 8].
 
-usage: python3 tools/fit_gelu.py [terms] [zmax]"""
+usage: python3 tools/fit_gelu.py [terms] [zmax]
+       python3 tools/fit_gelu.py phi    Phi(x) ~ 0.5 + x * P(x^2) for 8-bit
+                                        results (mat8_kern.h)"""
 import math
 import struct
 import sys
 
 
-def fit(n, zmax, npts=600):
+def fit(n, zmax, npts=600, f=math.erf, weight=lambda x: 1.0):
     xs = [zmax * (1 - math.cos(math.pi * (i + 0.5) / npts)) / 2 for i in range(npts)]
-    a = [[x * x ** (2 * k) for k in range(n)] for x in xs]
-    b = [math.erf(x) for x in xs]
+    a = [[weight(x) * x * x ** (2 * k) for k in range(n)] for x in xs]
+    b = [weight(x) * f(x) for x in xs]
     m = [[sum(a[r][i] * a[r][j] for r in range(npts)) for j in range(n)] for i in range(n)]
     v = [sum(a[r][i] * b[r] for r in range(npts)) for i in range(n)]
     for i in range(n):  # Gaussian elimination with partial pivoting
@@ -31,7 +33,30 @@ def fit(n, zmax, npts=600):
     return c
 
 
+def phi():
+    """|error of x * Phi(x)| counts, so x near 0 matters less; beyond
+    +-3.2 x is clamped (below) or only its factor Phi (above)."""
+    def half(x):
+        return 0.5 * math.erf(x / math.sqrt(2))
+    top, unit = 3.2, 255 / 3.17
+    cf = [struct.unpack('f', struct.pack('f', x))[0] for x in fit(5, top, f=half, weight=lambda x: x + 0.02)]
+    worst = 0.0
+    for i in range(30001):
+        x = -12 + 15 * i / 30000
+        near = max(-top, min(top, x))
+        t = near * near
+        p = cf[-1]
+        for k in range(3, -1, -1):
+            p = p * t + cf[k]
+        worst = max(worst, abs(max(x, -top) * (0.5 + near * p) - x * (0.5 + half(x))))
+    print("error of x * Phi(x) for x <= 3: %.2e = %.3f of an 8-bit step" % (worst, worst * unit))
+    print(", ".join("%.9e" % x for x in cf))
+
+
 def main():
+    if sys.argv[1:] == ["phi"]:
+        phi()
+        return
     n = int(sys.argv[1]) if len(sys.argv) > 1 else 9
     zmax = float(sys.argv[2]) if len(sys.argv) > 2 else 3.2
     cf = [struct.unpack('f', struct.pack('f', x))[0] for x in fit(n, zmax)]

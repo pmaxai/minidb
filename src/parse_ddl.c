@@ -4,6 +4,7 @@
 #include "parser.h"
 #include "parse_int.h"
 #include "catalog.h"
+#include "strbuf.h"
 #include "util.h"
 
 #include <stdio.h>
@@ -54,6 +55,24 @@ static const char *parse_default(Parser *p) {
     if (accept_op(p, "(")) {
         if (!parse_expr(p, 0) || !expect_op(p, ")")) return NULL;
         return span_text(p, start);
+    }
+    /* a bare name is text: DEFAULT hello */
+    if (p->tok.kind == TK_QIDENT || (p->tok.kind == TK_IDENT && !tok_is_kw(&p->tok, "TRUE") && !tok_is_kw(&p->tok, "FALSE") &&
+                                     !tok_is_kw(&p->tok, "NULL") && !tok_is_kw(&p->tok, "CURRENT_DATE") &&
+                                     !tok_is_kw(&p->tok, "CURRENT_TIME") && !tok_is_kw(&p->tok, "CURRENT_TIMESTAMP"))) {
+        if (is_reserved_word(&p->tok)) return syntax_error(p, "a default value");
+        StrBuf q;
+        sb_init(&q);
+        sb_putc(&q, '\'');
+        for (const char *s = tok_name(p, &p->tok); *s; s++) {
+            if (*s == '\'') sb_putc(&q, '\'');
+            sb_putc(&q, *s);
+        }
+        sb_putc(&q, '\'');
+        const char *text = arena_strndup(p->a, q.buf, q.len);
+        sb_free(&q);
+        advance(p);
+        return text;
     }
     if (!accept_op(p, "-")) accept_op(p, "+");
     if (p->tok.kind == TK_EOF || tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")")) {
@@ -147,10 +166,11 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
                 syntax_error(p, "KEY");
                 return;
             }
-            if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+            KeyDef k = single_key(p, cd, true);
+            if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
             skip_conflict_clause(p);
             if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
-            vec_push(keys, single_key(p, cd, true));
+            vec_push(keys, k);
         } else if (accept_kw(p, "NOT")) {
             if (!accept_kw(p, "NULL")) {
                 syntax_error(p, "NULL");
@@ -324,9 +344,12 @@ CreateTable *parse_create_table(Parser *p) {
     KeyVec keys = {0};
     TextVec checks = {0};
     OffVec check_offs = {0};
-    for (;;) {
+    for (bool constraints = false;;) {
         if (is_table_constraint(&p->tok)) {
-            parse_table_constraint(p, &keys, &checks, &check_offs);
+            constraints = true;
+            while (!failed(p) && is_table_constraint(&p->tok)) parse_table_constraint(p, &keys, &checks, &check_offs); /* (commas between them may be left out) */
+        } else if (constraints) {
+            syntax_error(p, "a table constraint (columns come first)");
         } else {
             ColumnDef cd = {0};
             if (!parse_name(p, &cd.name, &cd.off, "a column name")) break;

@@ -4,7 +4,7 @@ CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT UNIQUE NOT NULL, name TEX
 CREATE INDEX users_name ON users(name);
 CREATE UNIQUE INDEX "odd name" ON users(name, email);
 CREATE VECTOR INDEX users_v ON users(v) METRIC cosine;
-CREATE TABLE a (x, y, PRIMARY KEY (x, y), z AS (x + y));
+CREATE TABLE a (x, y, z AS (x + y), PRIMARY KEY (x, y));
 SELECT * FROM minidb_schema;
 SELECT type, name, table_name FROM minidb_schema WHERE type = 'index' ORDER BY name;
 ALTER TABLE a ADD COLUMN w TEXT;

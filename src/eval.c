@@ -179,32 +179,39 @@ static bool is_numeric_aff(int a) {
     return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
 }
 
-/* SQLite's comparison affinity: a numeric column side converts the other
- * side to a number; a text column side converts a side without affinity
- * to text. */
-static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b);
+/* SQLite's affinity of a comparison (sqlite3CompareAffinity): numeric if
+ * both sides have one and either is numeric, none if both have another,
+ * else the one side's. */
+static int in_affinity(int fa, int fb) {
+    if (fa != NO_AFFINITY && fb != NO_AFFINITY) return is_numeric_aff(fa) || is_numeric_aff(fb) ? AFF_NUMERIC : AFF_NONE;
+    return fa != NO_AFFINITY ? fa : fb;
+}
+
+/* What it does to the values (as OP_Eq): numbers alone stay as they are;
+ * if one is a text, a numeric affinity makes texts numbers and a text
+ * affinity makes numbers texts, on both sides. */
+static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b) {
+    if (a->type != VT_TEXT && b->type != VT_TEXT) return;
+    const int aff = in_affinity(fa, fb);
+    if (is_numeric_aff(aff)) {
+        if (a->type == VT_TEXT) *a = apply_affinity(ctx->arena, *a, AFF_NUMERIC);
+        if (b->type == VT_TEXT) *b = apply_affinity(ctx->arena, *b, AFF_NUMERIC);
+    } else if (aff == AFF_TEXT) {
+        *a = apply_affinity(ctx->arena, *a, AFF_TEXT);
+        *b = apply_affinity(ctx->arena, *b, AFF_TEXT);
+    }
+}
 
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
     compare_affinity_of(ctx, expr_affinity(e->a), expr_affinity(e->b), a, b);
 }
 
-static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b) {
-    /* two numbers compare as numbers whatever the numeric affinities
-     * would do to them (an integral real becoming an integer compares
-     * the same); only a TEXT side turns a number into text */
-    if ((a->type == VT_INT || a->type == VT_REAL) && (b->type == VT_INT || b->type == VT_REAL) && fa != AFF_TEXT &&
-        fb != AFF_TEXT) {
-        return;
-    }
-    if (is_numeric_aff(fa) && !is_numeric_aff(fb)) {
-        *b = apply_affinity(ctx->arena, *b, AFF_NUMERIC);
-    } else if (is_numeric_aff(fb) && !is_numeric_aff(fa)) {
-        *a = apply_affinity(ctx->arena, *a, AFF_NUMERIC);
-    } else if (fa == AFF_TEXT && fb == NO_AFFINITY) {
-        *b = apply_affinity(ctx->arena, *b, AFF_TEXT);
-    } else if (fb == AFF_TEXT && fa == NO_AFFINITY) {
-        *a = apply_affinity(ctx->arena, *a, AFF_TEXT);
-    }
+/* A value of an IN set, or tested against one: SQLite keeps the set's with
+ * the comparison's affinity. */
+static Value in_value(EvalCtx *ctx, const Expr *left, const Expr *col, Value v) {
+    const int aff = in_affinity(expr_affinity(left), expr_affinity(col));
+    if (is_numeric_aff(aff)) return v.type == VT_TEXT ? apply_affinity(ctx->arena, v, AFF_NUMERIC) : v;
+    return aff == AFF_TEXT ? apply_affinity(ctx->arena, v, AFF_TEXT) : v;
 }
 
 /* Compares a and b (with comparison affinity from their expressions). */
@@ -283,10 +290,8 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
     for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
     c->keys = arena_alloc_raw(ctx->arena, sizeof *c->keys * (n + 1));
     c->has_null = false;
-    const int fa = expr_affinity(left), fb = expr_affinity(col);
     for (size_t i = 0; i < n; i++) {
-        Value dummy = v_null(), k = vals[i];
-        compare_affinity_of(ctx, fa, fb, &dummy, &k);
+        Value k = in_value(ctx, left, col, vals[i]);
         k = value_coll_key(ctx->arena, k, coll); /* (texts equal under the collation are the same key) */
         c->keys[i] = k;
         if (k.type == VT_NULL) {
@@ -303,8 +308,7 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
 /* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
 static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a,
                           int coll) {
-    Value dummy = v_null();
-    compare_affinity_of(ctx, expr_affinity(left), expr_affinity(col), &a, &dummy);
+    a = in_value(ctx, left, col, a);
     a = value_coll_key(ctx->arena, a, coll);
     for (size_t s = value_hash(a) & c->mask; c->slots[s] >= 0; s = (s + 1) & c->mask) {
         Value r = op_binary(ctx, OP_EQ, a, c->keys[c->slots[s]]);
@@ -410,14 +414,6 @@ static bool row_value(EvalCtx *ctx, const RowSide *s, int i, const Expr **x, Val
     *x = q->res && i < q->nres ? q->res[i] : &no_affinity_expr;
     *v = s->vals ? s->vals[i] : v_null();
     return true;
-}
-
-/* SQLite's affinity of an IN test (sqlite3CompareAffinity): numeric if
- * both sides have one and either is numeric, none if both have another,
- * else the one side's. */
-static int in_affinity(int fa, int fb) {
-    if (fa != NO_AFFINITY && fb != NO_AFFINITY) return is_numeric_aff(fa) || is_numeric_aff(fb) ? AFF_NUMERIC : AFF_NONE;
-    return fa != NO_AFFINITY ? fa : fb;
 }
 
 /* x IN (VALUES …) or a compound: the values of earlier rows or cores need

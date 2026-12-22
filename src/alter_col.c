@@ -26,17 +26,6 @@ static char *tok_name(Arena *a, const Token *tk) {
     return s;
 }
 
-static bool plain_ident(const char *s) {
-    if (!*s || (*s >= '0' && *s <= '9')) return false;
-    for (; *s; s++) {
-        char c = *s;
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-            return false;
-        }
-    }
-    return true;
-}
-
 /* Walks the names in a CHECK text: counts references to column col of t
  * (*hits) and to its other columns (*others). With new_name, returns the
  * text with references to col renamed (malloc'd), else NULL. */
@@ -61,16 +50,7 @@ static char *scan_check(Arena *a, const Table *t, const char *text, int col, con
         (*hits)++;
         if (!new_name) continue;
         sb_append(&sb, text + done, tk.off - done);
-        if (plain_ident(new_name)) {
-            sb_puts(&sb, new_name);
-        } else {
-            sb_putc(&sb, '"');
-            for (const char *q = new_name; *q; q++) {
-                if (*q == '"') sb_putc(&sb, '"');
-                sb_putc(&sb, *q);
-            }
-            sb_putc(&sb, '"');
-        }
+        sb_name(&sb, new_name);
         done = tk.off + tk.n;
     }
     if (!new_name) {
@@ -99,6 +79,7 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         db_error_hint(err, "expected a name no other column of %s has, found '%s'", t->name, al->new_name);
         return false;
     }
+    if (!views_rename(db, t, col, al->new_name, err)) return false;
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
         char *fresh = scan_check(&db->stmt_arena, t, t->checks[i], col, al->new_name, &hits, &others);
@@ -203,6 +184,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
         }
         return false;
     }
+    if (!views_drop_ok(db, t, col, al->column_off, err)) return false;
     /* a CHECK that names only this column goes with it (a column CHECK) */
     int keep = 0;
     for (int i = 0; i < t->nchecks; i++) {

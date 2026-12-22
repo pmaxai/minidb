@@ -41,11 +41,52 @@ typedef struct CteGen {
     int *ref;
     /* the loop's state (kept between calls when rows come on demand) */
     EvalCtx *parent;
+    EvalCtx *reader;        /* the query that asks for the rows */
     Select *first_step;
     Table *work;
     int64_t limit, offset, added, skipped;
     bool done;
 } Rec;
+
+void ctes_push(Db *db, Cte *ctes, int n, const EvalCtx *outer) {
+    for (int i = 0; i < n; i++) {
+        Cte *c = &ctes[i];
+        vec_push(&db->ctes, c);
+        c->outer = outer;
+        /* its rows were for another row of an enclosing query */
+        if (c->table && cte_correlated(c)) c->table = NULL;
+    }
+    for (int i = 0; i < n; i++) ctes[i].scope = db->ctes.len; /* (each sees all of the list) */
+}
+
+CtesHidden ctes_hide(Db *db, size_t n) {
+    CtesHidden h = {n, db->ctes.len - n, NULL};
+    if (h.rest) {
+        h.kept = arena_alloc(&db->stmt_arena, sizeof(Cte *) * h.rest);
+        memcpy(h.kept, db->ctes.items + n, sizeof(Cte *) * h.rest);
+    }
+    db->ctes.len = n;
+    return h;
+}
+
+void ctes_show(Db *db, CtesHidden h) {
+    for (size_t i = 0; i < h.rest; i++) db->ctes.items[h.n + i] = h.kept[i];
+    db->ctes.len = h.n + h.rest;
+}
+
+bool cte_correlated(const Cte *c) {
+    if (c->sel->correlated) return true;
+    for (const Select *s = c->sel->compound; s; s = s->next) { /* (a recursive one's selects run one by one) */
+        if (s->correlated) return true;
+    }
+    return false;
+}
+
+void cte_reader_correlated(const Cte *c, const EvalCtx *reader) {
+    for (const EvalCtx *m = reader; m && m != c->outer; m = m->parent) {
+        if (m->sel) m->sel->correlated = true;
+    }
+}
 
 static bool refs_cte(const Select *core, const char *name) {
     for (int i = 0; i < core->nfrom; i++) {
@@ -210,16 +251,17 @@ static bool resolve_order(Rec *rc, const Select *w, const char *const *names) {
 
 /* Runs the initial select: the cores before `first_step` (a compound of
  * them when there are several). */
-static bool run_anchor(Db *db, Select *w, Select *first_step, RowSink *sink, EvalCtx *ctx) {
-    Select *core = w->compound;
-    if (core->next == first_step) return run_select(db, core, sink, ctx->err, ctx->parent);
+static bool run_anchor(Db *db, const Cte *c, Select *first_step, RowSink *sink, EvalCtx *ctx) {
+    Select *core = c->sel->compound;
+    EvalCtx *outer = (EvalCtx *)c->outer;
+    if (core->next == first_step) return run_select(db, core, sink, ctx->err, outer);
     Select *last = core;
     while (last->next != first_step) last = last->next;
     Select aw;
     memset(&aw, 0, sizeof aw);
     aw.compound = core;
     last->next = NULL;
-    bool ok = run_select(db, &aw, sink, ctx->err, ctx->parent);
+    bool ok = run_select(db, &aw, sink, ctx->err, outer);
     last->next = first_step;
     return ok;
 }
@@ -272,13 +314,16 @@ static bool gen_one(Rec *rc) {
     work->last_rowid = 0;
     table_insert(work, r->vals);
     row_unref(r);
-    RowSink step_sink = {step_begin, step_row, rc, rc->err, NULL, NULL, NULL};
+    RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
     bool ok = true;
     c->working = work;
+    CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
     for (Select *s = rc->first_step; s && ok; s = s->next) {
         ok = run_select(rc->db, s, &step_sink, rc->err, rc->parent);
+        if (s->correlated) cte_reader_correlated(c, rc->reader);
     }
     c->working = NULL;
+    ctes_show(rc->db, hidden);
     return ok;
 }
 
@@ -306,7 +351,8 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     rc->db = db;
     rc->c = c;
     rc->err = ctx->err;
-    rc->parent = ctx->parent;
+    rc->parent = (EvalCtx *)c->outer;
+    rc->reader = ctx;
     rc->first_step = before->next;
     rc->distinct = before->next_op == CO_UNION;
     rc->limit = -1;
@@ -315,9 +361,9 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     bool ok = (!w->limit || eval_limit(ctx, w->limit, &rc->limit)) &&
               (!w->offset || eval_limit(ctx, w->offset, &rc->offset));
     if (rc->offset < 0) rc->offset = 0;
-    AnchorSink as = {{db, NULL, c}, NULL, 0};
-    RowSink sink = {anchor_begin, anchor_row, &as, ctx->err, NULL, NULL, NULL};
-    if (ok) ok = run_anchor(db, w, rc->first_step, &sink, ctx);
+    AnchorSink as = {{db, NULL, c, false}, NULL, 0};
+    RowSink sink = {.begin = anchor_begin, .row = anchor_row, .ud = &as, .err = ctx->err, .typed = true};
+    if (ok) ok = run_anchor(db, c, rc->first_step, &sink, ctx);
     Table *result = as.ts.t;
     if (ok) {
         rc->result = result;

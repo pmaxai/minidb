@@ -356,7 +356,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     }
     if (st) ok = begin_for(db, st, &err);
     if (ok && st->kind == ST_SELECT) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         Output scratch;
         out_init(&scratch, NULL, true);
         db->dry++;
@@ -405,7 +405,12 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     RetRows rr = {0};
     Output scratch;
     Output *o = out;
+    const char *table = st->kind == ST_INSERT ? st->insert->table : st->kind == ST_UPDATE ? st->update->table : st->del->table;
+    bool undo = false; /* RETURNING may fail when the changes are made */
     if (st->nret) {
+        if (!returning_check(db, st, table, err)) return false;
+        undo = returning_may_fail(st);
+        if (undo) txn_stmt_begin(db);
         db->ret = &rr;
         out_init(&scratch, NULL, true);
         o = &scratch;
@@ -414,19 +419,18 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     bool ok = st->kind == ST_INSERT   ? exec_insert(db, st, o, err)
               : st->kind == ST_UPDATE ? exec_update(db, st->update, st->off, o, err)
                                       : exec_delete(db, st->del, o, err);
-    /* changes(), total_changes(): a statement failing while it ran (a
-     * constraint) leaves 0, one refused before it ran leaves them */
-    if (ok || is_constraint_error(err)) db->last_changes = ok ? o->changes : 0;
-    if (ok) db->total_changes += o->changes;
+    const long long changes = o->changes;
     if (st->nret) {
         db->ret = NULL;
         out_free(&scratch);
-        const char *table = st->kind == ST_INSERT   ? st->insert->table
-                            : st->kind == ST_UPDATE ? st->update->table
-                                                    : st->del->table;
         if (ok) ok = returning_emit(db, st, table, &rr, out, err);
         ret_free(&rr);
+        if (undo) txn_stmt_end(db, ok);
     }
+    /* changes(), total_changes(): a statement failing while it ran (a
+     * constraint) leaves 0, one refused before it ran leaves them */
+    if (ok || is_constraint_error(err)) db->last_changes = ok ? changes : 0;
+    if (ok) db->total_changes += changes;
     return ok;
 }
 
@@ -451,14 +455,14 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
     if (rows_change && db->hub && !db->in_txn) hub_implicit(db);
     if (st && st->explain) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         ok = exec_explain(db, st, out, &err);
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         st = NULL; /* nothing to commit */
     }
     Table *cold = st && writes ? cold_write_begin(db, st) : NULL;
     if (st) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         switch (st->kind) {
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;

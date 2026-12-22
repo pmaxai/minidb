@@ -181,6 +181,15 @@ static bool fn_json_valid(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
     return true;
 }
 
+static bool fn_json_error_position(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)call, (void)argc;
+    *out = v_null();
+    if (argv[0].type == VT_NULL) return true;
+    const Value t = value_to_text(ctx->arena, argv[0]);
+    *out = v_int(argv[0].type == VT_BLOB ? 1 : (int64_t)jv_error(ctx->arena, t.u.s, t.n));
+    return true;
+}
+
 static bool fn_json_type(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     bool isnull;
     *out = v_null();
@@ -468,6 +477,7 @@ Value json_agg_result(EvalCtx *ctx, const char *body, size_t n, bool object) {
 const FuncDef json_functions[] = {
     {"json", 1, 1, fn_json, false},
     {"json_valid", 1, 2, fn_json_valid, false},
+    {"json_error_position", 1, 1, fn_json_error_position, false},
     {"json_type", 1, 2, fn_json_type, false},
     {"json_extract", 1, -1, fn_json_extract, false},
     {"json_array", 0, -1, fn_json_array, false},

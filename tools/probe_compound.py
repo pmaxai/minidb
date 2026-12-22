@@ -62,7 +62,7 @@ def main():
         con.execute(s)
     out = subprocess.run([args.bin, "--json"], input="\n".join(setup + queries) + "\n", capture_output=True,
                          text=True).stdout.splitlines()[len(setup):]
-    bad = errs = 0
+    bad = errs = order = 0
     for q, line in zip(queries, out):
         got = json.loads(line)
         try:
@@ -73,11 +73,15 @@ def main():
         rows = got.get("rows")
         if rows is not None:
             rows = [[(v["blob"] if isinstance(v, dict) and "blob" in v else v) for v in r] for r in rows]
+        if rows != exp and rows is not None and (" EXCEPT " in q or " INTERSECT " in q) and " LIMIT " not in q and "ORDER BY" not in q:
+            order += sorted(rows, key=str) == sorted(exp, key=str)  # (3.55 merges UNION ALL after them in key order)
+            if sorted(rows, key=str) == sorted(exp, key=str):
+                continue
         if rows != exp:
             bad += 1
             if bad <= 5:
                 print("DIFF", q, "\n  minidb", str(got)[:240], "\n  sqlite", str(exp)[:240])
-    print(f"queries {len(queries)} outputs {len(out)} sqlite errors {errs} bad {bad}")
+    print(f"queries {len(queries)} outputs {len(out)} sqlite errors {errs} bad {bad}, other order {order}")
     sys.exit(1 if bad or len(out) != len(queries) else 0)
 
 

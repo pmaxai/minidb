@@ -1,0 +1,24 @@
+-- digit separators, named windows as a start, count(ALL x), aliases in quotes, compound ORDER BY, VALUES
+CREATE TABLE a(id INTEGER PRIMARY KEY, k INT, s TEXT);
+INSERT INTO a VALUES (1,10,'x'),(2,20,'y'),(3,20,'z'),(4,NULL,'x');
+SELECT 1_000, 1.5_5, 1e1_0, 0x1_f, .5_5, -1_0;
+SELECT 1__0;
+SELECT 1_;
+SELECT 0x_1;
+INSERT INTO a VALUES (1_0, 1_1, 'big');
+SELECT * FROM a WHERE id = 1_0;
+SELECT count(*), count(ALL k), sum(ALL k) FROM a;
+SELECT 'x' 'y', 1 'one' FROM a LIMIT 1;
+SELECT id, sum(k) OVER w1, sum(id) OVER (w1 ORDER BY id) FROM a WINDOW w1 AS (PARTITION BY s) ORDER BY id;
+SELECT id, sum(id) OVER (b) FROM a WINDOW c AS (PARTITION BY s), b AS (c ORDER BY id) ORDER BY id;
+SELECT sum(1) OVER (w PARTITION BY id) FROM a WINDOW w AS (ORDER BY id);
+SELECT sum(1) OVER (w ORDER BY id) FROM a WINDOW w AS (ORDER BY id);
+SELECT sum(1) OVER (w) FROM a WINDOW w AS (ORDER BY id ROWS 1 PRECEDING);
+SELECT sum(1) OVER (nosuch ORDER BY id) FROM a WINDOW w AS ();
+SELECT id AS q FROM a UNION SELECT k AS w FROM a ORDER BY w DESC;
+SELECT id, s FROM a UNION SELECT k + 1, s FROM a ORDER BY k + 1;
+SELECT id AS q FROM a UNION SELECT k FROM a ORDER BY a.k;
+SELECT id FROM a UNION SELECT k FROM a ORDER BY s;
+VALUES (1), (2) ORDER BY 1;
+SELECT 1 UNION ALL VALUES (2) LIMIT 1;
+SELECT json_error_position('{"a":[1,2}'), json_error_position('[1]'), json_error_position(NULL);
