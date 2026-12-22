@@ -337,6 +337,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         return false;
     }
     if (t->view_sql) return view_write_error(t, ins->table_off, err);
+    if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
     int ntarget = 0;

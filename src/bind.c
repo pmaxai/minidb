@@ -423,14 +423,25 @@ static bool bind_rank(Expr *e, const BindScope *sc) {
     return false;
 }
 
-/* bm25(t [, weight per column…]) and highlight(t, col, open, close): t
- * names an fts5 source of this query. */
+/* FTS_FN_* of a function over an fts5 table, 0 = not one. */
+static int fts_function(const char *name) {
+    return same_name(name, "bm25") ? FTS_FN_BM25 : same_name(name, "highlight") ? FTS_FN_HIGHLIGHT
+           : same_name(name, "snippet") ? FTS_FN_SNIPPET : 0;
+}
+
+/* bm25(t [, weight per column…]), highlight(t, col, open, close) and
+ * snippet(t, col, open, close, ellipsis, tokens): t names an fts5 source
+ * of this query. */
 static bool bind_fts_func(Expr *e, const BindScope *sc, DbError *err) {
-    bool hl = same_name(e->name, "highlight");
-    if (e->star_arg || (hl ? e->nargs != 4 : e->nargs < 1)) {
+    int fn = fts_function(e->name);
+    int nargs = fn == FTS_FN_HIGHLIGHT ? 4 : fn == FTS_FN_SNIPPET ? 6 : 0;
+    if (e->star_arg || (nargs ? e->nargs != nargs : e->nargs < 1)) {
         db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
-        if (hl) db_error_hint(err, "highlight(t, column_number, open_text, close_text) takes 4 arguments");
-        else db_error_hint(err, "bm25(t [, w1, w2, …]) takes an fts5 table's name, then optional column weights");
+        db_error_hint(err, "%s",
+                      fn == FTS_FN_HIGHLIGHT ? "highlight(t, column_number, open_text, close_text) takes 4 arguments"
+                      : fn == FTS_FN_SNIPPET ? "snippet(t, column_number, open_text, close_text, ellipsis, max_tokens) "
+                                               "takes 6 arguments; column -1 = any column"
+                                             : "bm25(t [, w1, w2, …]) takes an fts5 table's name, then optional column weights");
         return false;
     }
     int k = sc->sl ? fts_source(e->args[0], sc->sl, NULL) : -1;
@@ -446,7 +457,7 @@ static bool bind_fts_func(Expr *e, const BindScope *sc, DbError *err) {
         if (!bind_scoped(e->args[i], sc, err)) return false;
     }
     e->kind = EX_FTS_AUX;
-    e->fts_fn = hl ? FTS_FN_HIGHLIGHT : FTS_FN_BM25;
+    e->fts_fn = fn;
     e->fts_slot = &s->match;
     e->fts_table = s->t;
     e->col = sc->sl->n == 1 ? 0 : s->base;
@@ -583,7 +594,7 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         e->kind = EX_MATCH; /* t = 'query' is t MATCH 'query' */
     }
     if (e->kind == EX_MATCH) return bind_match(e, sc, err);
-    if (e->kind == EX_FUNC && !e->win && (same_name(e->name, "bm25") || same_name(e->name, "highlight"))) {
+    if (e->kind == EX_FUNC && !e->win && fts_function(e->name)) {
         return bind_fts_func(e, sc, err);
     }
     AggKind akind = e->kind == EX_FUNC ? aggregate_kind(e) : AGG_NONE;

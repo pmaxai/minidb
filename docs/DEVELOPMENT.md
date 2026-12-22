@@ -79,6 +79,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` and `IN (list)` on indexed columns and the rowid (affinity, mixed types, NULLs, duplicates) before/after changes vs sqlite3 |
 | `tools/fts_tokdiff.py [N] [SEED]` | the keyword search tokenizers (`unicode61` with its options, `trigram`) vs SQLite FTS5's tokens (from an `fts5vocab` instance table) on N random lines of Latin, Greek, Cyrillic, CJK, combining marks and punctuation (characters assigned in Unicode 3.2) |
 | `tools/fts_matchdiff.py [--bin B] [--seed S] [--queries N] [--tokenize SPEC] [--bm25]` | `t MATCH q` row sets vs SQLite FTS5 on random rows and random queries (phrases, `+`, `*`, `^`, NEAR, column filters, AND/OR/NOT, brackets, empty phrases, some broken queries); `--bm25` also compares `bm25` (random weights), `rank` and `highlight` per row and uses `x MATCH q` for some queries (scores to 1e-12; prints how many are bit-equal); exit 1 on a difference |
+| `tools/fts_textdiff.py [--bin B] [--seed S] [--rounds N]` | `snippet()` and `highlight()` vs SQLite: random texts (sentences, NULLs, UNINDEXED columns), queries, columns, lengths and tokenizers |
 | `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |

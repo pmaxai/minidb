@@ -423,7 +423,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         VCache *vc = ivf_estimates(ix, &mode) ? NULL : vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
-        static int timing = -1;
+        static _Thread_local int timing = -1; /* (per thread: sessions search at the same time) */
         if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
         double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);

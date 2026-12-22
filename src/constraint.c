@@ -654,6 +654,7 @@ static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
     KeyHash *h = cs->kh;
     int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
+    *key = NULL;
     *xk = -1;
     int xi = cs->nxkeys - 1; /* the next unique XIndex to try (newest first, as SQLite's index list) */
     for (int ki = check_rowid ? -1 : 0; ki < nkeys; ki++) {

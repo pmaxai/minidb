@@ -464,7 +464,7 @@ static bool reads_values(const Expr *e, int ncols) {
     if (e->kind == EX_COLUMN) return e->depth == 0 && e->col >= 0 && e->col < ncols;
     if (e->sub || e->win || e->kind == EX_STAR) return true;
     if (e->kind == EX_MATCH) return reads_values(e->b, ncols);
-    if (e->kind == EX_FTS_AUX && e->fts_fn == FTS_FN_HIGHLIGHT) return true;
+    if (e->kind == EX_FTS_AUX && e->fts_fn >= FTS_FN_HIGHLIGHT) return true; /* (snippet too) */
     bool r = reads_values(e->a, ncols) || reads_values(e->b, ncols) || reads_values(e->c, ncols);
     for (int i = e->kind == EX_FTS_AUX; i < e->nargs; i++) r = r || reads_values(e->args[i], ncols);
     for (int i = 0; i < e->nagg_order; i++) r = r || reads_values(e->agg_order[i].e, ncols);

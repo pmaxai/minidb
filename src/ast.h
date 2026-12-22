@@ -33,7 +33,7 @@ typedef enum {
 } ExprKind;
 
 /* EX_FTS_AUX functions */
-enum { FTS_FN_BM25 = 1, FTS_FN_RANK, FTS_FN_HIGHLIGHT };
+enum { FTS_FN_BM25 = 1, FTS_FN_RANK, FTS_FN_HIGHLIGHT, FTS_FN_SNIPPET };
 
 typedef enum {
     OP_NONE = 0,

@@ -2,9 +2,10 @@
 """Fuzzer for minidb: feeds ./minidb-check randomly mutated SQL taken from
 the public test files and saves every input that crashes it or makes the
 sanitizers report an error. One run in five uses a database file in two
-sessions (the second reopens what the first stored, branches included).
+sessions (the second reopens what the first stored, branches included);
+two in five keep a test file's statements in their order and change some.
 
-  python3 tools/fuzz.py [SECONDS] [--seed N]
+  python3 tools/fuzz.py [SECONDS] [--seed N] [--bin ./minidb-check]
 
 Crashing inputs go to fuzz-crashes/<hash>.sql (git-ignored). Fix the
 cause, then turn the input into a regression test in unittests/.
@@ -57,9 +58,38 @@ ACCESS = ["SELECT id FROM fa WHERE g = 5", "SELECT id, v FROM fa WHERE v > 3 ORD
           "INSERT INTO fa (g, v, s) VALUES (5, 2.5, 'w3')", "INSERT OR REPLACE INTO fa (id, g) VALUES (8, 99)"]
 
 
-def load_statements():
-    stmts = []
+def load_scripts():
+    """The same files as whole scripts: each statement finds its tables."""
+    scripts = []
     for path in glob.glob(os.path.join(REPO, "tests", "stage*", "*.test")):
+        got = load_statements([path], [])
+        if len(got) > 2:
+            scripts.append(got)
+    for path in glob.glob(os.path.join(REPO, "unittests", "sql", "*.sql")):
+        if os.path.getsize(path) < 40000:
+            scripts.append(load_statements([], [path]))
+    return scripts
+
+
+def script_batch(rng, script):
+    """Up to 60 statements of one script in their order, some of them
+    changed (and some run again after others)."""
+    lo = 0 if len(script) <= 60 else rng.randrange(0, len(script) - 50)
+    head = script[:10] if lo > 10 else []
+    out = []
+    for st in head + script[lo:lo + 60]:
+        k = rng.random()
+        out.append(mutate(rng, st, repeat=False) if k < 0.25 else st)
+        if k > 0.92:
+            out.append(rng.choice(script))
+    return out
+
+
+def load_statements(tests=None, files=None):
+    stmts = []
+    tests = glob.glob(os.path.join(REPO, "tests", "stage*", "*.test")) if tests is None else tests
+    files = glob.glob(os.path.join(REPO, "unittests", "sql", "*.sql")) if files is None else files
+    for path in tests:
         with open(path, encoding="utf-8", errors="replace") as f:
             block = []
             for line in f:
@@ -75,7 +105,7 @@ def load_statements():
                 else:
                     block.append(line)
     # regression files (incl. branches): one statement ends at a line ending in ';'
-    for path in glob.glob(os.path.join(REPO, "unittests", "sql", "*.sql")):
+    for path in files:
         with open(path, encoding="utf-8", errors="replace") as f:
             cur = []
             for line in f:
@@ -126,22 +156,28 @@ def run_once(sql, path=None):
 
 
 def main():
+    global BIN
+    if "--bin" in sys.argv:
+        BIN = os.path.abspath(sys.argv[sys.argv.index("--bin") + 1])
     seconds = float(sys.argv[1]) if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else 600
     seed = int(sys.argv[sys.argv.index("--seed") + 1]) if "--seed" in sys.argv else int(time.time())
     rng = random.Random(seed)
     stmts = load_statements()
+    scripts = load_scripts()
     os.makedirs(OUT, exist_ok=True)
     end = time.time() + seconds
     runs = found = 0
     while time.time() < end:
-        batch = []
-        while len(batch) < 40:
+        batch, prelude = [], PRELUDE
+        if rng.random() < 0.4:
+            batch, prelude = script_batch(rng, rng.choice(scripts)), ""
+        while prelude and len(batch) < 40:
             if rng.random() < 0.5:
                 batch.append(mutate(rng, rng.choice(stmts)))
             else:
                 q = rng.choice(ACCESS)
                 batch += [q, q] if rng.random() < 0.5 else [mutate(rng, q, repeat=False)]
-        sql = PRELUDE + ";\n".join(batch) + ";\n"
+        sql = prelude + ";\n".join(batch) + ";\n"
         if rng.random() < 0.2:
             # a database file, in two sessions (the second reopens it, with
             # the branches the first one stored)
@@ -149,7 +185,7 @@ def main():
             if os.path.exists(path):
                 os.unlink(path)
             half = len(batch) // 2
-            first = PRELUDE + ";\n".join(batch[:half]) + ";\n"
+            first = prelude + ";\n".join(batch[:half]) + ";\n"
             problem = run_once(first, path) or run_once(";\n".join(batch[half:]) + ";\n", path)
             if problem:
                 problem = "file sessions (split after statement %d of the batch)\n%s" % (half, problem)
@@ -166,7 +202,7 @@ def main():
                 f.write(problem)
             found += 1
             print(f"problem saved: fuzz-crashes/{name}.sql")
-    print(f"fuzz: seed {seed}, {runs} runs of 40 statements, {found} problem inputs")
+    print(f"fuzz: seed {seed}, {runs} runs of about 40 statements, {found} problem inputs")
     return 1 if found else 0
 
 
