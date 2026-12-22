@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 05:50 UTC)
+## State (2026-12-22 06:40 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:

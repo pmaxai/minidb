@@ -1371,3 +1371,8 @@ search, keyword index from the file, column indexes through writes).
 - Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
   3. triggers; 4. correlated subquery runs
   (1.2 us each vs SQLite's 0.13).
+
+## Done entries moved 2026-12-22 06:40 UTC
+- 2026-12-22 03:22 UTC: json_patch(), json_pretty(); json_tree's top row
+  key and path as SQLite derives them from the path text.
+- 2026-12-22 03:14 UTC: PRAGMA table_info / pragma_table_info().

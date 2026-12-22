@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 06:15 UTC
+Updated: 2026-12-22 06:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,10 +17,14 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
-- 2026-12-22 06:09 UTC: speed: the query's bit planes (3/6-bit codes)
+- 2026-12-22 06:34 UTC: PRAGMA table_xinfo (VIRTUAL/STORED kept in the
+  file); listing pragmas read the file first (no rows as a first
+  statement before); FILTER and DISTINCT on json_group_*; sum(count(*))
+  is SQLite's prepare error; DESC kept on plain index columns.
+- 2026-12-22 06:00 UTC: speed: the query's bit planes (3/6-bit codes)
   gathered 8 dimensions per multiply: planes 19.8k -> 9.7k instructions,
   r95 query (20k x 384) 47.0 -> 43.2 us CPU, same answers.
-- 2026-12-22 05:52 UTC: schema names main.t / temp.t (also main.t.col,
+- 2026-12-22 05:51 UTC: schema names main.t / temp.t (also main.t.col,
   CREATE TABLE temp.t; errors as SQLite). unittests/sql/schema_prefix.sql.
 - 2026-12-22 05:36 UTC: CREATE TEMP TABLE (not in the server yet);
   AUTOINCREMENT; STRICT tables; RIGHT / FULL JOIN as the last join.
@@ -36,9 +40,6 @@ vector_index exploration (Next 0).
   subqueries in comparisons, BETWEEN, CASE, IN, UPDATE/DO UPDATE SET
   (a, b) = ...); x IN (VALUES / compound) with SQLite's affinities (old
   build: 1715 of 3600 probe queries differed, now 1). probe_rowvalue.py.
-- 2026-12-22 03:22 UTC: json_patch(), json_pretty(); json_tree's top row
-  key and path as SQLite derives them from the path text.
-- 2026-12-22 03:14 UTC: PRAGMA table_info / pragma_table_info().
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -61,8 +62,9 @@ vector_index exploration (Next 0).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   RIGHT / FULL JOIN not as the last join, CREATE TRIGGER, WITHOUT ROWID tables (rows in key order),
-   GROUP
+   CREATE TRIGGER, WITHOUT ROWID tables (rows in key order), RIGHT /
+   FULL JOIN not as the last join, TEMP tables in the server, a view's
+   column type from a typeless generated column (SQLite: BLOB); GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). Indexes on
@@ -90,7 +92,7 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 06:15 UTC, reflection 38 (SQL breadth, end of the build day).
+2026-12-22 06:08 UTC, reflection 38 (SQL breadth, end of the build day).
 - Deep checks: full checking run 6388/6388; fuzzer 600 s (10076 runs, 0
   problems; a first try died when the checking build was made while it
   ran: never build `check` during a fuzz run); gate after every commit.

@@ -107,7 +107,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_right_join.py [BIN] [ROUNDS]` | RIGHT / FULL [OUTER] JOIN (ON, USING, NATURAL, WHERE IS NULL, aggregates, subqueries, indexes) vs sqlite3 |
 | `tools/probe_corr_rowid.py [BIN]` | correlated subqueries keyed on the inner rowid by outer columns of every affinity (rowid lookups per run) vs sqlite3 |
 | `tools/probe_update_from.py [BIN] [ROUNDS]` | `UPDATE … FROM` (tables, a grouped subquery, self-joins, OR IGNORE/REPLACE, RETURNING, changes()) vs sqlite3 |
-| `tools/probe_filter.py [BIN] [ROUNDS]` | aggregate `FILTER (WHERE …)` over tables, groups, HAVING and windows vs sqlite3 |
+| `tools/probe_filter.py [BIN] [ROUNDS]` | aggregate `FILTER (WHERE …)` (also `json_group_array`/`object`, DISTINCT, ORDER BY) over tables, groups, HAVING and windows vs sqlite3 |
 | `tools/probe_xindex.py [BIN] [ROUNDS]` | indexes on expressions / partial indexes (UNIQUE ones enforced) under INSERT [OR …], upserts, UPDATE, DELETE, CREATE/DROP INDEX, a file reopened on odd seeds, vs sqlite3 |
 | `tools/probe_rowvalue.py [BIN] [ROUNDS]` | row values: comparisons, IN (SELECT / VALUES / row lists), BETWEEN, CASE, keyset pages, UPDATE SET (a, b) = …, mixed affinities, NULLs, collations, errors, vs sqlite3 |
 | `tools/probe_exists.py [BIN] [ROUNDS]` | correlated EXISTS / NOT EXISTS through one equality (the hash-set path) with mixed affinities, NULLs, NOCASE, extra inner and outer terms, LIMIT, aggregates, vs sqlite3 |
