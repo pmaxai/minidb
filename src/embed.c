@@ -419,6 +419,16 @@ bool embed_text(LoadedModel *m, const char *text, size_t n, float *out, DbError 
     const float *seen = recent_get(m, text, n);
     if (seen) {
         memcpy(out, seen, sizeof(float) * (size_t)m->info->dims);
+    } else if (threads_alone) {
+        /* one of several threads that each run a whole statement
+         * (pipeline.c): it computes on its own, without the helpers, so
+         * the others need not wait for it (as the threads of
+         * bert_embed_many and of static_run compute side by side) */
+        leave();
+        if (m->bert) embed_transformer(m, text, n, out);
+        else embed_static(m, text, n, out);
+        enter();
+        recent_put(m, text, n, out);
     } else {
         if (m->bert) embed_transformer(m, text, n, out);
         else embed_static(m, text, n, out);

@@ -398,6 +398,18 @@ static bool is_ready(const Table *t) {
 
 bool store_table_ready(const Table *t) { return is_ready(t); }
 
+bool store_all_ready(const Db *db) {
+    if (!db->pager) return true;
+    const Branch *b = current(db);
+    if (b->mem_gen != b->cat_gen || pager_newer(db->pager, db->view.gen)) return false;
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        if (!is_ready(e->value)) return false;
+    }
+    return true;
+}
+
 /* (With a hub, other threads may want the same rows of the same table
  * version: one of them reads them.) */
 bool store_ready(Db *db, Table *t) {

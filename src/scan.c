@@ -154,10 +154,12 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         vec_push(&db->temps, t);
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_branches", 15) == 0) {
+        if (db_serial_only(db, ctx->err, it->off)) return NULL; /* (the main session's list) */
         t = branches_table(db);
         vec_push(&db->temps, t);
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_sessions", 15) == 0) {
+        if (db_serial_only(db, ctx->err, it->off)) return NULL;
         t = hub_sessions_table(db);
         vec_push(&db->temps, t);
     }

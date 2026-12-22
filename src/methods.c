@@ -40,6 +40,8 @@ static const MethodInfo methods[] = {
     {"commits", "single", "a sync for every such statement"},
     {"text_index", "postings", "fts5 tables: term -> rows posting lists built on first use per table version; MATCH reads only candidate rows, bm25 statistics from the postings"},
     {"text_index", "scan", "fts5 tables: MATCH and bm25 tokenize every row per query"},
+    {"statements", "parallel", "SELECTs that wait in the input together (a client that does not wait for each answer) run on all cores at once, each on a session of its own over the same tables; answers in input order; anything else runs alone, after all before it (--json; statements shorter than MINIDB_STATEMENTS_MIN_US, default 20, stay serial)"},
+    {"statements", "serial", "one statement after the other on one thread"},
 };
 #define NMETHODS (sizeof methods / sizeof *methods)
 

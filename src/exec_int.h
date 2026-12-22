@@ -118,7 +118,14 @@ struct Db {
      * tables and vector indexes are catalog and vindexes above */
     VEC(struct Branch *) branches;
     size_t cur_branch;
+    /* a session that only reads, beside the main one (exec.h "Sessions
+     * that only read"); need_serial: the running statement is not for it */
+    bool reader, need_serial;
 };
+
+/* In a session that only reads: the running statement must be given back
+ * (true, with an error set that ends it). Else false. */
+bool db_serial_only(Db *db, DbError *err, uint32_t off);
 
 /* EXPLAIN QUERY PLAN (exec.c): one line per decision, each text once. */
 void plan_note(Db *db, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -750,6 +757,7 @@ const char *vindex_on_column(Db *db, const char *table, int col);
 void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
 void vindex_map_copy(HashMap *dst, const HashMap *src);
+void vindex_map_copy_same(HashMap *dst, const HashMap *src); /* (dst: an empty map) */
 void vindex_map_free(HashMap *m);
 /* ROLLBACK TO: the vector indexes become a copy of snap (built index
  * data moves over from the current ones). */

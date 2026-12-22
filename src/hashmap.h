@@ -35,6 +35,11 @@ void *hm_put(HashMap *m, const char *key, size_t n, void *value);
 /* Removes; returns true if the key was there (old value in *value if given). */
 bool hm_remove(HashMap *m, const char *key, size_t n, void **value);
 
+/* dst (emptied first) becomes a copy of src that hm_next walks in the same
+ * order: the same slots, keys copied, each value passed through value()
+ * (NULL: the same pointers). */
+void hm_copy(HashMap *dst, const HashMap *src, void *(*value)(void *v, void *ud), void *ud);
+
 /* Iteration: for (size_t i = 0; hm_next(m, &i, &e);) { ... } */
 bool hm_next(const HashMap *m, size_t *iter, const HmEntry **entry);
 

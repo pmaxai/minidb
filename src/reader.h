@@ -25,6 +25,7 @@ typedef struct StmtReader {
     void *idle_ud;
     size_t ahead;       /* end of the statement after the one handed out, if
                            reader_more found it (0: not looked for) */
+    bool ended;         /* reader_next_ready saw the end of the input */
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);
@@ -36,6 +37,13 @@ bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *
 bool reader_more(StmtReader *r);
 /* … and its text. */
 bool reader_peek(StmtReader *r, const char **text, size_t *len);
+/* reader_next that never waits: false when no complete statement is in
+ * memory and none has arrived (the caller then waits with reader_next;
+ * the end of the input is found there too). Does not call idle. */
+bool reader_next_ready(StmtReader *r, const char **text, size_t *len, int *line, int *col);
+/* After reader_next_ready returned false: nothing more will arrive (what
+ * is left, if anything, is reader_next's last statement). */
+static inline bool reader_ended(const StmtReader *r) { return r->ended; }
 /* While a statement runs: whether it is known to be the last one (a script
  * from a file or a closed pipe that ends with it). */
 bool reader_over(const StmtReader *r);

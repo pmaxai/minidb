@@ -430,7 +430,7 @@ bool hub_catalog(Db *db) { /* USE BRANCH: the list is up to date */
 
 /* Function pointers and settings that are chosen on first use: now, by
  * the only thread. */
-static void choose_kernels(void) {
+void hub_choose_kernels(void) {
     threads_max();
     distance_method();
     vc_pick();
@@ -439,7 +439,7 @@ static void choose_kernels(void) {
 
 Hub *hub_open(const char *path, char *errbuf, size_t errlen) {
     rows_threaded = true;
-    choose_kernels();
+    hub_choose_kernels();
     Hub *h = xcalloc(1, sizeof *h);
     pthread_mutex_init(&h->mu, NULL);
     pthread_cond_init(&h->work, NULL);

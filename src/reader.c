@@ -191,6 +191,11 @@ static size_t scan(StmtReader *r) {
     return 0;
 }
 
+bool reader_more(StmtReader *r) {
+    if (!r->ahead) r->ahead = scan(r);
+    return r->ahead != 0;
+}
+
 /* Hands out buf[start, end). */
 static bool hand_out(StmtReader *r, size_t end, const char **text, size_t *len, int *line, int *col) {
     r->taken = end - r->start;
@@ -201,9 +206,32 @@ static bool hand_out(StmtReader *r, size_t end, const char **text, size_t *len, 
     return true;
 }
 
-bool reader_more(StmtReader *r) {
-    if (!r->ahead) r->ahead = scan(r);
-    return r->ahead != 0;
+/* What has arrived, without waiting (at most one read). */
+static bool fill_ready(StmtReader *r) {
+    struct pollfd p = {.fd = r->fd, .events = POLLIN};
+    if (r->eof || r->ended) return false;
+    int n = poll(&p, 1, 0);
+    if (n < 0 && errno == EINTR) return false; /* (the caller looks again) */
+    if (n == 0) return false;
+    if (n < 0 || !(p.revents & POLLIN)) { /* closed, or not something to wait for */
+        r->ended = true;
+        return false;
+    }
+    void (*idle)(void *) = r->idle;
+    r->idle = NULL;
+    bool got = fill(r);
+    r->idle = idle;
+    /* (the end of the input is for reader_next to find, with what is left) */
+    if (!got) r->eof = false, r->ended = true;
+    return got;
+}
+
+bool reader_next_ready(StmtReader *r, const char **text, size_t *len, int *line, int *col) {
+    drop_taken(r);
+    size_t end = r->ahead ? r->ahead : scan(r);
+    r->ahead = 0;
+    if (!end && fill_ready(r)) end = scan(r);
+    return end && hand_out(r, end, text, len, line, col);
 }
 
 bool reader_peek(StmtReader *r, const char **text, size_t *len) {

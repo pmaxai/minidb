@@ -42,6 +42,10 @@ typedef struct Db Db;
 typedef struct Hub Hub;
 struct Table;
 
+/* Before the first further thread works on tables: what is chosen on first
+ * use (function pointers, settings) is chosen now. */
+void hub_choose_kernels(void);
+
 Hub *hub_open(const char *path, char *errbuf, size_t errlen);
 void hub_close(Hub *h);
 

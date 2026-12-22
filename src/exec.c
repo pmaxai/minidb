@@ -12,6 +12,7 @@
 #include "fts_file.h"
 #include "fts_index.h"
 #include "ivf_file.h"
+#include "pager.h"
 #include "parser.h"
 #include "pragma.h"
 #include "prep.h"
@@ -209,7 +210,7 @@ void db_idle(Db *db, int fd) {
 
 void db_close(Db *db) {
     if (!db) return;
-    bool shared = db->hub != NULL; /* (the models stay for the other sessions) */
+    bool shared = db->hub != NULL || db->reader; /* (the models stay for the other sessions) */
     txn_end(db, false); /* input ended inside a transaction */
     vec_free(&db->savepoints);
     json_free_marks();
@@ -235,6 +236,55 @@ void db_close(Db *db) {
 }
 
 void db_may_defer(Db *db) { db->may_defer = db->hub != NULL; }
+
+/* ---- sessions that only read ---- */
+
+Db *db_reader_open(void) {
+    char none[1];
+    Db *db = db_open(NULL, none, sizeof none);
+    if (db) db->reader = true;
+    return db;
+}
+
+bool db_serial_only(Db *db, DbError *err, uint32_t off) {
+    if (!db || !db->reader) return false;
+    db->need_serial = true;
+    db_error(err, "internal_error", off, "statement must run alone");
+    return true;
+}
+
+bool db_reader_fresh(const Db *m) { return !m->pager || !pager_newer(m->pager, m->view.gen); }
+
+bool db_reader_ok(const Db *m) {
+    if (m->hub || m->in_txn || m->open_error || m->branch_gone || m->load_failed || m->colds.len) return false;
+    if (m->group.open) return false; /* (changes that wait for their commit: commits.h) */
+    return store_all_ready(m);
+}
+
+static void *reader_table(void *t, void *ud) {
+    (void)ud;
+    return table_ref(t);
+}
+
+void db_reader_attach(Db *r, Db *m) {
+    /* (copies that are walked in the same order: lists of names in hints,
+     * the first vector index that fits a search) */
+    hm_copy(&r->catalog.tables, &m->catalog.tables, reader_table, NULL);
+    vindex_free_all(r);
+    vindex_map_copy_same(&r->vindexes, &m->vindexes);
+    r->last_insert_rowid = m->last_insert_rowid;
+    r->last_changes = m->last_changes;
+    r->total_changes = m->total_changes;
+}
+
+void db_reader_detach(Db *r, Db *m) {
+    catalog_free(&r->catalog);
+    catalog_init(&r->catalog);
+    vindex_free_all(r);
+    hm_init(&r->vindexes, true);
+    if (r->index_built) m->index_built = true; /* (stored when there is time: db_idle) */
+    r->index_built = false;
+}
 
 bool db_in_transaction(const Db *db) {
     return db->in_txn;
@@ -399,6 +449,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     bool commit_failed = false;
     if (!st) st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;
+    if (db->reader && st && (st->kind != ST_SELECT || st->explain)) db->need_serial = true, st = NULL;
     commits_enter(db, st, out);
     bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
@@ -510,6 +561,18 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
 
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     execute(db, NULL, text, len, line, col, NULL, out);
+}
+
+bool db_execute_read(Db *db, const char *text, size_t len, int line, int col, Output *out) {
+    size_t was = out->sink->len;
+    db->need_serial = false;
+    execute(db, NULL, text, len, line, col, NULL, out);
+    if (!db->need_serial) return true;
+    db->need_serial = false;
+    out_discard(out);
+    out->sink->len = was;
+    if (out->sink->buf) out->sink->buf[was] = 0;
+    return false;
 }
 
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const Params *params,

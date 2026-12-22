@@ -12,6 +12,7 @@
 
 #include "exec.h"
 #include "output.h"
+#include "pipeline.h"
 #include "reader.h"
 #include "requests.h"
 #include "server.h"
@@ -62,6 +63,8 @@ static int serve(int argc, char **argv) {
 typedef struct Session {
     Db *db;
     Output *out;
+    Pipeline *pl;
+    const StmtReader *rd;
 } Session;
 
 static bool over(void *ud) { return reader_over(ud); }
@@ -71,6 +74,7 @@ static void idle(void *ud) {
     Session *s = ud;
     out_sync(s->out);
     db_idle(s->db, STDIN_FILENO);
+    if (s->pl) pipeline_idle(s->pl, s->rd);
 }
 
 int main(int argc, char **argv) {
@@ -137,7 +141,7 @@ int main(int argc, char **argv) {
     }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
-    Session session = {db, &out};
+    Session session = {db, &out, NULL, &rd};
     rd.idle = idle;
     rd.idle_ud = &session;
     out.lazy = true;
@@ -145,20 +149,35 @@ int main(int argc, char **argv) {
     const char *text;
     size_t len;
     int line, col;
+    /* (area statements: waiting SELECTs on all cores, pipeline.h; area
+     * commits: the statement that waits next is told to the session) */
+    Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
+    session.pl = pl;
     const bool groups = db_groups_commits(db);
-    while (reader_next(&rd, &text, &len, &line, &col)) {
+    bool have = reader_next(&rd, &text, &len, &line, &col);
+    while (have) {
+        const PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;
+        if (look == PL_RUN && reader_more(&rd) && pipeline_ready(pl)) {
+            have = pipeline_run(pl, &rd, &text, &len, &line, &col);
+            continue;
+        }
         const char *next = NULL;
         size_t next_len = 0;
         if (!reader_peek(&rd, &next, &next_len)) next = NULL;
         if (groups) db_next_is(db, next, next_len);
         out_next(&out, next != NULL);
+        const int64_t t0 = look == PL_PLAIN ? 0 : pipeline_now();
         db_execute(db, text, len, line, col, &out);
+        if (t0) pipeline_note(pl, pipeline_now() - t0);
+        have = reader_next(&rd, &text, &len, &line, &col);
     }
     out_sync(&out);
     db_done(db);
+    pipeline_trace(pl);
     reader_free(&rd);
     out_free(&out);
 #if FREE_AT_EXIT
+    pipeline_free(pl);
     db_close(db);
 #else
     /* Every statement is committed (or, in an unfinished transaction,
@@ -166,6 +185,7 @@ int main(int argc, char **argv) {
      * database only delays the exit. The checking build frees everything
      * so that its leak report stays meaningful. */
     (void)db;
+    (void)pl;
     fflush(stdout);
 #endif
     return 0;

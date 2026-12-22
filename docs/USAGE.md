@@ -68,7 +68,9 @@ them at a time, and their lines are written after that; each is still a
 transaction of its own. Many small changes in one transaction, or in one
 script, therefore take about the same time. While at least eight
 statements in a row have each taken less than 0.1 ms and more are waiting,
-lines are handed over together, too, 0.3 ms of them at a time.)
+lines are handed over together, too, 0.3 ms of them at a time. Several
+waiting `SELECT`s may run at the same time: "Switchable methods",
+`MINIDB_STATEMENTS`.)
 
 ```
 {"ok": true, "changes": 0}
@@ -1095,6 +1097,7 @@ SELECT area, name, is_default FROM minidb_methods;
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `ivf_rank` (default: the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `ivf_est` (clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
+| `MINIDB_STATEMENTS` | `parallel` (default, `--json` with 2 or more threads: `SELECT`s that wait in the input one after the other run on all cores at once when the recent ones took 20 µs or more; answers are printed in input order, any other statement runs alone after all before it; `MINIDB_STATEMENTS_MIN_US` changes the 20, 0 = always; `MINIDB_STATEMENTS_TRACE=1` prints at the end what was done), `serial` (one statement after the other) |
 | `MINIDB_COMMITS` | `grouped` (default: waiting short changes share a sync, see "JSON output"; in the server commits of all connections do, whatever the method), `single` (a sync for each) |
 | `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
