@@ -133,6 +133,19 @@ static bool blob_literal(Parser *p, const Token *t, Value *out) {
     return true;
 }
 
+/* A number's token without the _ between its digits. */
+static Token no_separators(Parser *p, Token t) {
+    if (t.n < 3 || !memchr(t.p, '_', t.n)) return t;
+    char *s = arena_alloc_raw(p->a, t.n);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < t.n; i++) {
+        if (t.p[i] != '_') s[n++] = t.p[i];
+    }
+    t.p = s;
+    t.n = n;
+    return t;
+}
+
 static bool integer_literal(const Token *t, Value *out) {
     if (t->n > 2 && t->p[0] == '0' && (t->p[1] == 'x' || t->p[1] == 'X')) {
         if (t->n - 2 > 16) return false;
@@ -175,6 +188,7 @@ bool parse_plain_literal(Parser *p, Value *out) {
     }
     Value v;
     bool pow63 = false;
+    if (t.kind == TK_INTEGER || t.kind == TK_FLOAT) t = no_separators(p, t);
     switch (t.kind) {
     case TK_INTEGER:
         if (!integer_literal(&t, &v)) return false;
@@ -374,6 +388,13 @@ WindowSpec *parse_window_spec(Parser *p) {
     if (!expect_op(p, "(")) return NULL;
     WindowSpec *w = arena_alloc(p->a, sizeof *w);
     VEC(Expr *) part = {0};
+    const Token *t = &p->tok;
+    if (t->kind == TK_QIDENT || (t->kind == TK_IDENT && !tok_is_kw(t, "PARTITION") && !tok_is_kw(t, "ORDER") && !tok_is_kw(t, "ROWS") &&
+                                 !tok_is_kw(t, "RANGE") && !tok_is_kw(t, "GROUPS"))) {
+        w->base = tok_name(p, t);
+        w->base_off = t->off;
+        advance(p);
+    }
     if (accept_kw(p, "PARTITION")) {
         if (!accept_kw(p, "BY")) syntax_error(p, "BY");
         while (!failed(p)) {
@@ -461,6 +482,7 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
         e->star_arg = true;
     } else if (!tok_is_op(&p->tok, ")")) {
         if (accept_kw(p, "DISTINCT")) e->distinct = true;
+        else accept_kw(p, "ALL");
         for (;;) {
             Expr *arg = parse_expr(p, 0);
             if (!arg) break;
@@ -780,6 +802,7 @@ static Expr *parse_primary(Parser *p) {
     case TK_INTEGER:
     case TK_FLOAT:
         e = new_expr(p, EX_LITERAL, t.off);
+        t = no_separators(p, t);
         if (t.kind == TK_FLOAT) {
             e->lit = float_literal(&t);
         } else if (!integer_literal(&t, &e->lit)) {
@@ -1172,6 +1195,13 @@ Expr *parse_expr(Parser *p, int min_prec) {
             }
             Expr *r = parse_expr(p, PREC_EQ + 1);
             if (!r) return NULL;
+            if (r->kind == EX_LITERAL && r->truefalse && left->kind != EX_ROW) { /* x IS TRUE: (x AND 1) IS 1 */
+                Expr *one = new_expr(p, EX_LITERAL, left->off);
+                one->lit = v_int(1);
+                one->truefalse = true;
+                left = make_binary(p, OP_AND, left, one);
+                if (!left) return NULL;
+            }
             left = make_binary(p, op, left, r);
             continue;
         }

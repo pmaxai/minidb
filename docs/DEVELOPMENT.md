@@ -104,6 +104,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_txn_big.py [--bin B] [--seed S] [--steps N]` | transactions and savepoints over a 6000-row indexed table (copies sharing column indexes, appends, DELETEs) with a query after each change, on a file (odd seeds) or in memory, vs sqlite3 |
 | `tools/probe_collate_big.py BIN [SEED]` | collations on a 9000-row table (column copies, indexes kept through writes, top-k, text GROUP BY) with a random subset of indexes and INSERT/DELETE/UPDATE between queries, vs sqlite3 without indexes |
 | `tools/probe_like.py BIN [SEED]` | LIKE patterns with `%` at the ends (compared byte by byte), `_` and inner `%`, letters in both cases and accents, vs sqlite3 |
+| `tools/probe_join_shapes.py [BIN] [ROUNDS] [FIRST_SEED]` | FROM clauses of random shape (2–5 tables, views, subqueries; every kind of join with ON / USING / NATURAL; brackets at any place, with aliases; `*`, `t.*`, rowids) vs sqlite3 (exit 1 on a difference; 4 of 6000 differ: names SQLite finds unambiguous in a NATURAL JOIN with a bracket) |
 | `tools/probe_right_join.py [BIN] [ROUNDS]` | RIGHT / FULL [OUTER] JOIN (ON, USING, NATURAL, WHERE IS NULL, aggregates, subqueries, indexes) vs sqlite3 |
 | `tools/probe_corr_rowid.py [BIN]` | correlated subqueries keyed on the inner rowid by outer columns of every affinity (rowid lookups per run) vs sqlite3 |
 | `tools/probe_update_from.py [BIN] [ROUNDS]` | `UPDATE … FROM` (tables, a grouped subquery, self-joins, OR IGNORE/REPLACE, RETURNING, changes()) vs sqlite3 |

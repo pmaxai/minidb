@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["1_000", "1.5_5", "1e1_0", "0x1_f", ".5_5", "-1_0"], "rows": [[1000, 1.55, 10000000000.0, 31, 0.55, -10]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "unrecognized token: '1__0'", "line": 5, "column": 8, "hint": "expected an expression, found '1__0'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "unrecognized token: '1_'", "line": 6, "column": 8, "hint": "expected an expression, found '1_'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "unrecognized token: '0x_1'", "line": 7, "column": 8, "hint": "expected an expression, found '0x_1'"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "k", "s"], "rows": [[10, 11, "big"]]}
+{"ok": true, "columns": ["count(*)", "count(ALL k)", "sum(ALL k)"], "rows": [[5, 4, 61]]}
+{"ok": true, "columns": ["y", "one"], "rows": [["x", 1]]}
+{"ok": true, "columns": ["id", "sum(k) OVER w1", "sum(id) OVER (w1 ORDER BY id)"], "rows": [[1, 10, 1], [2, 20, 2], [3, 20, 3], [4, 10, 5], [10, 11, 10]]}
+{"ok": true, "columns": ["id", "sum(id) OVER (b)"], "rows": [[1, 1], [2, 2], [3, 3], [4, 5], [10, 10]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override PARTITION clause of window: w", "line": 14, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override ORDER BY clause of window: w", "line": 15, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override frame specification of window: w", "line": 16, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such window: nosuch", "line": 17, "column": 21, "hint": "define it after HAVING: WINDOW nosuch AS (PARTITION BY … ORDER BY …)"}}
+{"ok": true, "columns": ["q"], "rows": [[20], [11], [10], [4], [3], [2], [1], [null]]}
+{"ok": true, "columns": ["id", "s"], "rows": [[null, "x"], [1, "x"], [2, "y"], [3, "z"], [4, "x"], [10, "big"], [11, "x"], [12, "big"], [21, "y"], [21, "z"]]}
+{"ok": true, "columns": ["q"], "rows": [[null], [1], [2], [3], [4], [10], [11], [20]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 21, "column": 49, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 22, "column": 17, "hint": "VALUES takes no ORDER BY here: write SELECT * FROM (VALUES …) ORDER BY …"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'LIMIT': syntax error", "line": 23, "column": 31, "hint": "VALUES takes no LIMIT here: write SELECT * FROM (VALUES …) LIMIT …"}}
+{"ok": true, "columns": ["json_error_position('{\"a\":[1,2}')", "json_error_position('[1]')", "json_error_position(NULL)"], "rows": [[10, 0, null]]}

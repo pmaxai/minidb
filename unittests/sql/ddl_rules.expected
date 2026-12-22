@@ -1,0 +1,52 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a column with non-constant default", "line": 4, "column": 26, "hint": "the rows the table has need one value; add the column without DEFAULT and UPDATE it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a column with non-constant default", "line": 5, "column": 26, "hint": "the rows the table has need one value; add the column without DEFAULT and UPDATE it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a column with non-constant default", "line": 6, "column": 26, "hint": "the rows the table has need one value; add the column without DEFAULT and UPDATE it"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a column with non-constant default", "line": 12, "column": 26, "hint": "the rows the table has need one value; add the column without DEFAULT and UPDATE it"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "default value of column [s] is not constant", "line": 14, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["a", "g", "h", "i", "k", "o", "r"], "rows": [[1, 5, -5, "x", null, 5, "hello"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "default value of column [a] is not constant", "line": 16, "column": 17, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "default value of column [a] is not constant", "line": 17, "column": 17, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "default value of column [a] is not constant", "line": 18, "column": 17, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 20, "column": 1, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b"], "rows": [["it's", "foo"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "must have at least one non-generated column", "line": 24, "column": 14, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated columns cannot be part of the PRIMARY KEY", "line": 25, "column": 17, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in generated columns", "line": 26, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in generated columns", "line": 27, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function sum()", "line": 28, "column": 30, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated column loop on \"c\"", "line": 29, "column": 36, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated column loop on \"b\"", "line": 30, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[5, 7, 6, "76"], [null, null, null, null]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in CHECK constraints", "line": 35, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'b': syntax error", "line": 37, "column": 36, "hint": "expected a table constraint (columns come first), found 'b'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: k7.a", "line": 41, "column": 1, "hint": "table k7 already has a row with k7.a = \"x\""}}
+{"ok": true, "columns": ["rowid", "a", "b"], "rows": [[1, null, 1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "object name reserved for internal use: sqlite_x", "line": 43, "column": 14, "hint": "names may not start with sqlite_; choose another one"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "object name reserved for internal use: sqlite_i", "line": 44, "column": 14, "hint": "names may not start with sqlite_; choose another one"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "object name reserved for internal use: sqlite_v", "line": 45, "column": 13, "hint": "names may not start with sqlite_; choose another one"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "object name reserved for internal use: sqlite_t", "line": 46, "column": 25, "hint": "names may not start with sqlite_; choose another one"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b"], "rows": [[null, 1], [1, 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "b"], "rows": [[6, 7]]}

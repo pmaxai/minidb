@@ -30,15 +30,8 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     if (c->nkeys) {
         return db_error(err, "syntax_error", cd->off, "cannot add a PRIMARY KEY or UNIQUE column");
     }
-    Value dflt = {0};
-    if (cd->default_sql) {
-        if (cd->default_sql[0] == '(') {
-            return db_error(err, "syntax_error", cd->off, "cannot add a column with non-constant default");
-        }
-        Expr *e = parse_expression(a, cd->default_sql, strlen(cd->default_sql), err);
-        EvalCtx ctx = {.arena = a, .err = err};
-        if (!e || !bind_expr(e, NULL, err) || !eval_expr(&ctx, e, &dflt)) return false;
-    }
+    Value dflt;
+    if (!added_default(t, cd, a, &dflt, err)) return false;
     if (cd->gen_sql && cd->gen_stored) {
         return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
     }
@@ -117,6 +110,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
 }
 
 static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err) {
+    if (!name_allowed(al->new_name, al->new_name_off, err)) return false;
     if (catalog_find(&db->catalog, al->new_name) || index_name_used(db, al->new_name)) {
         return db_error(err, "table_exists", al->new_name_off,
                         "there is already another table or index with this name: %s", al->new_name);

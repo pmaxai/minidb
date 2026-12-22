@@ -21,7 +21,7 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in index expressions", "line": 21, "column": 22, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in partial index WHERE clauses", "line": 22, "column": 31, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 23, "column": 22, "hint": "columns of t: id, a, b, c, deleted"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "misuse of aggregate function max()", "line": 24, "column": 22, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function max()", "line": 24, "column": 22, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 26, "column": 21, "hint": "table t already has a row with t.b = \"n\" in the partial index ul"}}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'um'", "line": 27, "column": 21, "hint": "table t already has a row with the same values of the index um: CREATE UNIQUE INDEX um on t(lower(b))"}}

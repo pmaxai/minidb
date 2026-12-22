@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 6}
+{"ok": true, "columns": ["id", "k", "s", "r", "id", "aid", "v", "n", "five"], "rows": [[1, 10, "x", 1.5, 1, 1, "p", 5, 5], [2, 20, "y", 2.5, null, null, null, null, null], [3, 20, "z", null, 6, 3, "q", 5, 5], [4, null, "x", 4.0, null, null, null, null, null], [5, 30, "", 0.0, null, null, null, null, null]]}
+{"ok": true, "columns": ["id", "k", "s", "r", "id", "aid", "v", "n"], "rows": [[1, 10, "x", 1.5, 1, 1, "p", 5], [1, 10, "x", 1.5, 2, 1, "q", null], [2, 20, "y", 2.5, 3, 2, "p", 7], [3, 20, "z", null, 6, 3, "q", 5]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3], [4], [5]]}
+{"ok": true, "columns": ["k", "rowid"], "rows": [[null, null], [10, 1], [10, 2], [20, 3], [20, 6], [30, null]]}
+{"ok": true, "columns": ["id", "aid", "v", "n", "k"], "rows": [[1, 1, "p", 5, 10]]}
+{"ok": true, "columns": ["one", "id", "k", "s", "r", "aid", "v", "n"], "rows": [[1, 1, 10, "x", 1.5, 1, "p", 5], [1, 2, 20, "y", 2.5, 1, "q", null], [1, 3, 20, "z", null, 2, "p", 7], [1, 4, null, "x", 4.0, 9, "r", 1], [1, 5, 30, "", 0.0, null, "p", 2]]}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: id", "line": 12, "column": 8, "hint": "qualify the name: a.id, b.id"}}
+{"ok": true, "columns": ["k", "v"], "rows": [[10, "p"], [10, "q"], [20, "p"], [20, "q"]]}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[null, 2, 3]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[null, 4, 1], [null, 5, 2], [1, 1, 5], [1, 2, null], [2, 3, null], [3, 6, 5], [4, null, null], [5, null, null]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[1, 1, 1], [1, 2, 2], [2, 3, 3], [null, 4, 4], [null, 5, 5], [3, 6, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[5]]}
+{"ok": true, "columns": ["id", "k", "s", "r", "id:1", "aid", "v", "n"], "rows": [[1, 10, "x", 1.5, 1, 1, "p", 5], [1, 10, "x", 1.5, 2, 1, "q", null]]}
+{"ok": true, "columns": ["a", "a:1", "a:2"], "rows": [[1, 2, 3]]}
+{"ok": true, "columns": ["a:1"], "rows": [[2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ';': syntax error", "line": 21, "column": 24, "hint": "expected ')', found ';'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ')': syntax error", "line": 22, "column": 16, "hint": "expected SELECT or a table name, found ')'"}}
+{"ok": true, "columns": ["id", "k", "s", "r", "id", "aid", "v", "n"], "rows": [[1, 10, "x", 1.5, 1, 1, "p", 5]]}

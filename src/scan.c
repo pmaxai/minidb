@@ -26,7 +26,9 @@ bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
     ts->t->auto_index = true;
     vec_push(&ts->db->temps, ts->t);
     for (int i = 0; i < ncols; i++) {
-        table_add_column(ts->t, ts->cte && ts->cte->cols ? ts->cte->cols[i] : names[i], "");
+        const char *name = ts->cte && ts->cte->cols ? ts->cte->cols[i] : names[i];
+        if (!ts->same_names && !(ts->cte && ts->cte->cols)) name = unique_column_name(ts->t, name, &ts->db->stmt_arena);
+        table_add_column(ts->t, name, "");
         /* SQLite: a result column compares with its expression's affinity */
         if (k->aff && k->aff[i] < 0) ts->t->cols[i].no_aff = true;
         else if (k->aff) ts->t->cols[i].aff = (Affinity)k->aff[i];
@@ -40,7 +42,7 @@ bool table_sink_row(RowSink *k, const Value *vals) {
     return true;
 }
 
-static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
+static Table *cte_table(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
     if (c->table && c->table->gen) { /* read again: the rows the first reader has not asked for yet too */
         bool ok = true;
@@ -56,15 +58,23 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     }
     c->busy = true;
     Table *t;
+    CtesHidden hidden = ctes_hide(db, c->scope);
     if (cte_is_recursive(c)) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
-        TableSink ts = {db, NULL, c};
+        TableSink ts = {db, NULL, c, false};
         RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
-        t = run_select(db, w, &sink, ctx->err, ctx->parent) ? ts.t : NULL;
+        t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
     }
+    ctes_show(db, hidden);
     c->busy = false;
     if (!db->dry) c->table = t; /* a dry run's empty result is not the CTE's */
+    return t;
+}
+
+static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
+    Table *t = cte_table(db, c, ctx, lazy);
+    if (cte_correlated(c)) cte_reader_correlated(c, ctx);
     return t;
 }
 
@@ -94,20 +104,24 @@ static bool streams_alone(const Select *s, const FromItem *it) {
 }
 
 bool view_run(Db *db, Select *s, Table **out, DbError *err) {
-    TableSink ts = {db, NULL, NULL};
+    TableSink ts = {db, NULL, NULL, false};
     RowSink sink = {table_sink_begin, table_sink_row, &ts, err, NULL, NULL, NULL};
-    if (!run_select(db, s, &sink, err, NULL)) return false; /* (a view sees no enclosing query) */
+    CtesHidden hidden = ctes_hide(db, 0); /* (a view sees no enclosing query and none of its WITH tables) */
+    const bool ok = run_select(db, s, &sink, err, NULL);
+    ctes_show(db, hidden);
+    if (!ok) return false;
     *out = ts.t;
     return ts.t != NULL;
 }
 
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
-        TableSink ts = {db, NULL, NULL};
+        TableSink ts = {db, NULL, NULL, it->sub->nested};
         RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
         /* a FROM subquery sees the enclosing queries, not its siblings */
-        if (!run_select(db, it->sub, &sink, ctx->err, ctx->parent)) return NULL;
-        return ts.t;
+        const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+        if (it->sub->correlated && ctx->sel) ctx->sel->correlated = true; /* (and so does this query, through it) */
+        return ok ? ts.t : NULL;
     }
     if (it->is_func) {
         Table *t = table_function(it, ctx);
@@ -190,6 +204,8 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
 
 /* JOIN … USING (cols) → ON left.col = right.col AND …; the right columns
  * are hidden from * and from unqualified names. */
+static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
 /* NATURAL JOIN: the right table's columns that a visible column of an
  * earlier table also has, as a USING list. */
 static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {
@@ -198,10 +214,10 @@ static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {
     it->using_offs = arena_alloc(a, sizeof(uint32_t) * (size_t)(r->ncols + 1));
     for (int c = 0; c < r->ncols; c++) {
         bool common = false;
-        for (int j = 0; j < k && !common; j++) {
-            int lc = table_find_column(sl->src[j].t, r->cols[c].name);
-            common = lc >= 0 && !(sl->src[j].hidden && sl->src[j].hidden[lc]);
-        }
+        if (sl->src[k].hidden && sl->src[k].hidden[c]) continue;
+        for (int u = 0; u < it->nusing && !common; u++) common = same_text(it->using_cols[u], r->cols[c].name);
+        if (common) continue; /* (a bracketed join's second column of the name) */
+        for (int j = 0; j < k && !common; j++) common = source_column(&sl->src[j], NULL, r->cols[c].name, 0) >= 0;
         if (!common) continue;
         it->using_cols[it->nusing] = r->cols[c].name;
         it->using_offs[it->nusing++] = it->off;
@@ -214,11 +230,11 @@ static bool apply_using(Arena *a, SourceList *sl, FromItem *items, int k, DbErro
     bool build = it->on == NULL; /* a re-run subquery keeps its ON from the first run */
     for (int u = 0; u < it->nusing; u++) {
         const char *name = it->using_cols[u];
-        int rc = table_find_column(r->t, name);
+        int rc = r->from ? source_column(r, NULL, name, 0) : table_find_column(r->t, name);
         int lk = -1, lc = -1;
         for (int j = 0; j < k && lk < 0; j++) {
-            int c = table_find_column(sl->src[j].t, name);
-            if (c >= 0 && !(sl->src[j].hidden && sl->src[j].hidden[c])) {
+            int c = source_column(&sl->src[j], NULL, name, 0);
+            if (c >= 0) {
                 lk = j;
                 lc = c;
             }
@@ -363,6 +379,17 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
         if (it->sub && !it->alias) sl->src[k].name = "";
+        if (it->sub && it->sub->nested) {
+            sl->src[k].from = it->sub->nest_from;
+            sl->src[k].kind = it->sub->nest_kind;
+            sl->src[k].hidden = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
+            for (int c = 0; c < t->ncols; c++) sl->src[k].hidden[c] = it->sub->nest_kind[c] != NEST_SEEN;
+            if (it->alias) { /* (a JOIN b) AS x: what * shows is x's */
+                const char **from = arena_alloc(a, sizeof(char *) * (size_t)(t->ncols + 1));
+                for (int c = 0; c < t->ncols; c++) from[c] = sl->src[k].hidden[c] ? NULL : it->alias;
+                sl->src[k].from = from;
+            }
+        }
         sl->src[k].base = sl->width;
         sl->width += t->ncols + 1;
     }

@@ -6,29 +6,17 @@
 
 #include <string.h>
 
-/* SQLite checks CHECK and generated-column expressions when the table is
- * created (unknown columns and functions; DEFAULTs only when used): parse
- * and bind each against the new table, errors at their place in the
- * statement. */
-static bool expr_text_ok(Db *db, const SourceList *sl, const char *text, uint32_t at, DbError *err) {
-    Expr *e = parse_expression(&db->stmt_arena, text, strlen(text), err);
-    if (e && bind_expr(e, sl, err) && agg_check_where(e, err)) return true;
-    err->off += at;
-    return false;
-}
-
-static bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
-    SourceList sl;
-    Source src;
-    if (!single_source(db, t->name, 0, c->name_off, &sl, &src, err)) return false;
-    for (int i = 0; i < c->nchecks; i++) {
-        if (!expr_text_ok(db, &sl, c->checks[i], c->check_offs[i], err)) return false;
+const char *unique_column_name(const Table *t, const char *want, Arena *a) {
+    const char *name = want;
+    const size_t nl = strlen(want);
+    char *nm = NULL;
+    for (int n = 1; table_find_column(t, name) >= 0; n++) {
+        if (!nm) nm = arena_alloc_raw(a, nl + 16);
+        memcpy(nm, want, nl);
+        snprintf(nm + nl, 16, ":%d", n);
+        name = nm;
     }
-    for (int i = 0; i < c->ncols; i++) {
-        const ColumnDef *cd = &c->cols[i];
-        if (cd->gen_sql && !expr_text_ok(db, &sl, cd->gen_sql, cd->gen_expr_off, err)) return false;
-    }
-    return true;
+    return name;
 }
 
 /* CREATE TABLE name AS query: the table takes the result columns (names
@@ -47,22 +35,7 @@ static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
     cs->t->temp = cs->c->temp;
     txn_mark_new(cs->db, cs->t);
     for (int i = 0; i < ncols; i++) {
-        const char *name = names[i];
-        for (int n = 1;; n++) {
-            bool taken = false;
-            for (int j = 0; j < i && !taken; j++) {
-                const char *o = cs->t->cols[j].name;
-                taken = ascii_casecmp_n(o, strlen(o), name, strlen(name)) == 0;
-            }
-            if (!taken) break;
-            char buf[32];
-            int bn = snprintf(buf, sizeof buf, ":%d", n);
-            size_t nl = strlen(names[i]);
-            char *nm = arena_alloc_raw(&cs->db->stmt_arena, nl + (size_t)bn + 1);
-            memcpy(nm, names[i], nl);
-            memcpy(nm + nl, buf, (size_t)bn + 1);
-            name = nm;
-        }
+        const char *name = unique_column_name(cs->t, names[i], &cs->db->stmt_arena);
         int aff = k->aff ? k->aff[i] : -1;
         const char *type = aff == AFF_INTEGER ? "INT" : aff == AFF_REAL ? "REAL" : aff == AFF_TEXT ? "TEXT"
                          : aff == AFF_NUMERIC ? "NUM" : "";
@@ -87,6 +60,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
         db_error_hint(err, "create a table with a name of the session's own and drop it at the end");
         return false;
     }
+    if (!name_allowed(c->name, c->name_off, err)) return false;
     if (catalog_find(&db->catalog, c->name)) {
         if (c->if_not_exists) {
             out_changes(out, 0);
@@ -112,6 +86,9 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
             }
         }
     }
+    int plain = 0;
+    for (int i = 0; i < c->ncols; i++) plain += !c->cols[i].gen_sql;
+    if (!plain && !c->module) return db_error(err, "syntax_error", c->name_off, "must have at least one non-generated column");
     Table *t = catalog_create(&db->catalog, c->name);
     t->temp = c->temp;
     txn_mark_new(db, t);

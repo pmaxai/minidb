@@ -422,6 +422,16 @@ static Jv *parse_value(JP *p) {
     return v;
 }
 
+size_t jv_error(Arena *a, const char *s, size_t n) {
+    JP p = {a, s, n, 0, 0, false};
+    const Jv *v = parse_value(&p);
+    if (v) ws(&p);
+    if (v && p.i == p.n) return 0;
+    size_t at = 1;
+    for (size_t i = 0; i < p.i && i < n; i++) at += ((unsigned char)s[i] & 0xC0) != 0x80;
+    return at;
+}
+
 Jv *jv_parse(Arena *a, const char *s, size_t n, bool *json5) {
     JP p = {a, s, n, 0, 0, false};
     Jv *v = parse_value(&p);

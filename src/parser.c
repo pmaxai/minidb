@@ -108,14 +108,49 @@ static bool parse_from_name(Parser *p, FromItem *it) {
     return true;
 }
 
-/* One FROM item: [schema.]name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
+static bool parse_from(Parser *p, Select *s);
+static bool room_for_query(Parser *p);
+
+/* The first n items of s's FROM as one item: a bracketed join. */
+static FromItem nested_item(Parser *p, const FromItem *items, int n) {
+    Select *s = arena_alloc(p->a, sizeof(Select));
+    s->cols = arena_alloc(p->a, sizeof(ResultCol));
+    s->cols[0].e = new_expr(p, EX_STAR, items[0].off);
+    s->cols[0].text = "*";
+    s->ncols = 1;
+    s->nested = true;
+    s->nfrom = n;
+    s->from = arena_alloc(p->a, sizeof(FromItem) * (size_t)(n + 1));
+    memcpy(s->from, items, sizeof(FromItem) * (size_t)n);
+    return (FromItem){.name = "(join)", .off = items[0].off, .sub = s};
+}
+
+/* One FROM item: [schema.]name [(args)] [[AS] alias], (SELECT …) [[AS]
+ * alias] or (item JOIN item …). */
 static bool parse_from_item(Parser *p, FromItem *it) {
     if (tok_is_op(&p->tok, "(")) {
-        it->off = p->tok.off;
+        const uint32_t off = p->tok.off;
         advance(p);
-        it->sub = parse_query(p);
-        if (!it->sub || !expect_op(p, ")")) return false;
-        it->name = "(subquery)";
+        if (tok_is_kw(&p->tok, "SELECT") || tok_is_kw(&p->tok, "VALUES") || tok_is_kw(&p->tok, "WITH")) {
+            it->sub = parse_query(p);
+            if (!it->sub || !expect_op(p, ")")) return false;
+            it->name = "(subquery)";
+        } else {
+            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT && !tok_is_op(&p->tok, "(")) return syntax_error(p, "SELECT or a table name");
+            if (!room_for_query(p)) return false;
+            Select in = {0};
+            p->qdepth++;
+            const bool ok = parse_from(p, &in) && expect_op(p, ")");
+            p->qdepth--;
+            if (!ok) return false;
+            const FromItem how = *it; /* how it joins what is before it */
+            *it = in.nfrom == 1 ? in.from[0] : nested_item(p, in.from, in.nfrom);
+            if (in.nfrom > 1) it->sub->brackets = true;
+            it->join = how.join;
+            it->comma = how.comma;
+            it->natural = how.natural;
+        }
+        it->off = off;
     } else if (!parse_from_name(p, it)) {
         return false;
     } else if (accept_op(p, "(")) {
@@ -214,11 +249,25 @@ static bool parse_from(Parser *p, Select *s) {
         }
         vec_push(&items, it);
     }
-    for (size_t i = 0; i + 1 < items.len && !failed(p); i++) { /* (the unmatched rows come last: one such join, at the end) */
-        if (items.items[i].join == JOIN_RIGHT || items.items[i].join == JOIN_FULL) {
-            db_error(p->err, "syntax_error", items.items[i].off, "RIGHT and FULL JOIN work only as the last join here");
-            db_error_hint(p->err, "put the RIGHT or FULL JOIN last, or turn it around into a LEFT JOIN");
-        }
+    /* a bracketed join in front is just the first joins */
+    if (!failed(p) && items.len && items.items[0].sub && items.items[0].sub->nested && !items.items[0].alias) {
+        const Select *in = items.items[0].sub;
+        VEC(FromItem) all = {0};
+        for (int i = 0; i < in->nfrom; i++) vec_push(&all, in->from[i]);
+        for (size_t i = 1; i < items.len; i++) vec_push(&all, items.items[i]);
+        vec_free(&items);
+        items.items = all.items;
+        items.len = all.len;
+        items.cap = all.cap;
+    }
+    /* the rows a RIGHT / FULL JOIN left unmatched come after all others:
+     * one such join, at the end; what is before another one is bracketed */
+    for (size_t i = 1; i + 1 < items.len && !failed(p); i++) {
+        if (items.items[i].join != JOIN_RIGHT && items.items[i].join != JOIN_FULL) continue;
+        items.items[0] = nested_item(p, items.items, (int)i + 1);
+        for (size_t k = i + 1; k < items.len; k++) items.items[k - i] = items.items[k];
+        items.len -= i;
+        i = 0;
     }
     s->nfrom = (int)items.len;
     s->from = arena_alloc(p->a, sizeof(FromItem) * (items.len + 1));
@@ -271,11 +320,11 @@ static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
             rc.alias = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
             advance(p);
         } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_reserved_word(&p->tok)) ||
-                   p->tok.kind == TK_QIDENT) {
+                   p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING) {
             /* `SELECT a FORM t`: an alias that looks like a misspelled FROM
              * and is followed by a name is reported as that typo */
             Token alias = p->tok;
-            rc.alias = tok_name(p, &p->tok);
+            rc.alias = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
             advance(p);
             if (alias.kind == TK_IDENT && (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) &&
                 !is_reserved_after_expr(&p->tok) && name_distance(rc.alias, "FROM", 2) <= 2 &&
@@ -492,13 +541,16 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
 
 static Select *parse_query_in(Parser *p);
 
+static bool room_for_query(Parser *p) {
+    if (p->qdepth < PARSER_MAX_QUERY_DEPTH) return true;
+    db_error(p->err, "too_complex", p->tok.off, "subqueries nested too deeply");
+    db_error_hint(p->err, "the limit is %d queries inside each other; split the query", PARSER_MAX_QUERY_DEPTH);
+    return false;
+}
+
 /* SELECT, VALUES or WITH … SELECT (nothing consumed yet). */
 Select *parse_query(Parser *p) {
-    if (p->qdepth >= PARSER_MAX_QUERY_DEPTH) {
-        db_error(p->err, "too_complex", p->tok.off, "subqueries nested too deeply");
-        db_error_hint(p->err, "the limit is %d queries inside each other; split the query", PARSER_MAX_QUERY_DEPTH);
-        return NULL;
-    }
+    if (!room_for_query(p)) return NULL;
     p->qdepth++;
     int outer = p->qheight;
     p->qheight = 0;
@@ -527,7 +579,7 @@ static Select *parse_query_in(Parser *p) {
 }
 
 static Select *parse_compound(Parser *p, Select *s) {
-    Select *tail = s;
+    Select *tail = s; /* (its last core in the end) */
     for (;;) {
         CompoundOp op;
         if (accept_kw(p, "UNION")) op = accept_kw(p, "ALL") ? CO_UNION_ALL : CO_UNION;
@@ -542,6 +594,12 @@ static Select *parse_compound(Parser *p, Select *s) {
         tail->next = n;
         tail->next_op = op;
         tail = n;
+    }
+    if (tail->values && (tok_is_kw(&p->tok, "ORDER") || tok_is_kw(&p->tok, "LIMIT"))) { /* (as in SQLite's grammar) */
+        syntax_error(p, "the end of the query");
+        db_error_hint(p->err, "VALUES takes no %s here: write SELECT * FROM (VALUES …) %s …", tok_is_kw(&p->tok, "ORDER") ? "ORDER BY" : "LIMIT",
+                      tok_is_kw(&p->tok, "ORDER") ? "ORDER BY" : "LIMIT");
+        return NULL;
     }
     if (s->next) {
         /* the compound's ORDER BY and LIMIT apply to the combined rows */

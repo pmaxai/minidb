@@ -300,6 +300,7 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
+    if (!name_allowed(d->name, d->name_off, err)) return false;
     if (index_name_used(db, d->name)) {
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }

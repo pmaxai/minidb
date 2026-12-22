@@ -307,7 +307,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     }
     if (st) ok = begin_for(db, st, &err);
     if (ok && st->kind == ST_SELECT) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         Output scratch;
         out_init(&scratch, NULL, true);
         db->dry++;
@@ -401,14 +401,14 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
     if (rows_change && db->hub && !db->in_txn) hub_implicit(db);
     if (st && st->explain) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         ok = exec_explain(db, st, out, &err);
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
         st = NULL; /* nothing to commit */
     }
     Table *cold = st && writes ? cold_write_begin(db, st) : NULL;
     if (st) {
-        for (int i = 0; i < st->nctes; i++) vec_push(&db->ctes, &st->ctes[i]);
+        ctes_push(db, st->ctes, st->nctes, NULL);
         switch (st->kind) {
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
         case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;

@@ -1,0 +1,40 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["column1"], "rows": [[5]]}
+{"ok": true, "columns": ["column1"], "rows": [[5]]}
+{"ok": true, "columns": ["column1", "column2"], "rows": [[5, 6], [7, 8]]}
+{"ok": true, "columns": ["(WITH b AS (SELECT 1) SELECT c FROM x)"], "rows": [[4]]}
+{"ok": true, "columns": ["n"], "rows": [[42]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: b", "line": 11, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["c", "(SELECT count(*) FROM b)"], "rows": [[4, 2]]}
+{"ok": true, "columns": ["q"], "rows": [[3]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: a.id", "line": 15, "column": 19, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "columns": ["id", "(SELECT x.id FROM x WHERE x.id = a.id)"], "rows": [[1, 1], [2, null], [3, null]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM x y WHERE y.k = x.k)"], "rows": [[1, 1], [2, 2], [3, 2]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE r(i) AS (SELECT a.id UNION ALL SELECT i+1 FROM r) SELECT group_concat(i) FROM (SELECT i FROM r LIMIT 3))"], "rows": [[1, "1,2,3"], [2, "2,3,4"], [3, "3,4,5"]]}
+{"ok": true, "columns": ["id", "(WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i+a.id FROM r) SELECT i FROM r LIMIT 1 OFFSET 2)"], "rows": [[1, 3], [2, 5], [3, 7]]}
+{"ok": true, "columns": ["id", "(WITH r AS (SELECT n FROM b WHERE aid = a.id) SELECT (SELECT max(n) FROM r) || '/' || (SELECT count(*) FROM r))"], "rows": [[1, "5/2"], [2, "7/1"], [3, null]]}
+{"ok": true, "columns": ["id", "(WITH r AS (SELECT n FROM b) SELECT (SELECT count(*) FROM r WHERE n > a.id))"], "rows": [[1, 2], [2, 2], [3, 2]]}
+{"ok": true, "columns": ["id", "(SELECT (SELECT (SELECT count(*) FROM (SELECT * FROM b WHERE aid = a.id))))"], "rows": [[1, 2], [2, 1], [3, 0]]}
+{"ok": true, "columns": ["id", "(SELECT sum(z.n) FROM (SELECT * FROM (SELECT * FROM b WHERE aid = a.id) q WHERE q.n > 1) z JOIN (SELECT a.k AS kk) w)"], "rows": [[1, 5], [2, 7], [3, null]]}
+{"ok": true, "columns": ["id", "EXISTS (WITH r AS (SELECT 1 FROM b WHERE aid = a.id) SELECT * FROM r)"], "rows": [[1, 1], [2, 1], [3, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["k", "sum((SELECT count(*) FROM (SELECT 1 FROM b WHERE aid = a.id)))"], "rows": [[10, 2], [20, 1]]}
+{"ok": true, "columns": ["id", "c"], "rows": [[1, 2], [2, 1]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["aid", "n"], "rows": [[1, 2], [2, 1], [3, 0]]}
+{"ok": true, "columns": ["n", "(SELECT s FROM (SELECT s FROM a WHERE id = t.n))"], "rows": [[1, "x"], [2, "y"], [3, "z"]]}
+{"ok": true, "columns": ["n"], "rows": [[1], [2], [3], [4]]}
+{"ok": true, "columns": ["(SELECT x FROM (SELECT a.id AS x UNION ALL SELECT 100) ORDER BY x DESC LIMIT 1 OFFSET 1)"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["(SELECT max(id) OVER () FROM (SELECT id FROM b WHERE aid = a.id) LIMIT 1)"], "rows": [[5], [6], [7]]}
+{"ok": true, "columns": ["2 IS TRUE", "2 IS FALSE", "0.5 IS TRUE", "0 IS NOT TRUE", "NULL IS TRUE", "NULL IS FALSE", "NULL IS NOT FALSE", "'1' IS TRUE", "'a' IS NOT TRUE", "5 IS NOT FALSE"], "rows": [[1, 0, 1, 1, 0, 0, 1, 1, 1, 1]]}
+{"ok": true, "columns": ["TRUE IS 2", "2 = TRUE", "TRUE = 1", "TRUE + 1", "(2) IS (TRUE)", "2 IS NOT DISTINCT FROM TRUE", "2 IS DISTINCT FROM TRUE"], "rows": [[0, 0, 1, 2, 1, 1, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["3 ISNULL", "3 NOTNULL", "NULL ISNULL", "3 NOT NULL"], "rows": [[0, 1, 1, 1]]}
+{"ok": true, "columns": ["x'01' IS TRUE", "x'31' IS TRUE", "'0.0' IS FALSE", "'' IS FALSE"], "rows": [[0, 1, 1, 1]]}

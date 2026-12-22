@@ -129,7 +129,8 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   (trailing spaces ignored) on columns, in index and `UNIQUE` key
   columns, and after any expression (see "More SQL (stage 13)").
 - Queries: `SELECT [DISTINCT]`, joins (`INNER`, `LEFT`, `CROSS`, comma,
-  `NATURAL`, `ON`, `USING`; `RIGHT` and `FULL [OUTER]` as the last join:
+  `NATURAL`, `ON`, `USING`, joins in brackets: `a LEFT JOIN (b JOIN c ON …)
+  ON …`; `RIGHT` and `FULL [OUTER]`:
   the matched rows, then the right table's unmatched rows with NULLs, a
   `USING` column being `coalesce(left, right)` as in SQLite), subqueries (scalar, `IN`, `EXISTS`,
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
@@ -252,8 +253,7 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
   ```
   Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
-  a `RIGHT`/`FULL` join that is not the last, triggers, `WITHOUT ROWID`
-  tables.
+  triggers, `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
@@ -1116,7 +1116,6 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-Triggers; `WITHOUT ROWID` tables; a `RIGHT` or `FULL JOIN` before other
-joins; indexes on expressions as access paths; a keyword top-k that skips
+Triggers; `WITHOUT ROWID` tables; indexes on expressions as access paths; a keyword top-k that skips
 hopeless rows; a vector search at recall 0.95 ten times faster than the
 exact one (SPEC stage 11; about twice now on the benchmark's data).

@@ -172,6 +172,7 @@ typedef struct Cons {
     Expr **defaults;  /* per column, NULL = no DEFAULT */
     Expr **checks;    /* t->nchecks */
     Expr **gens;      /* per column: generated column expression, else NULL */
+    int *gen_order, ngens; /* those columns, each after the ones it reads */
     EvalCtx ctx;
     /* UPDATE: the table row each new row replaces. Rows are then checked
      * one after another as SQLite does (row i sees the new values of the
@@ -188,6 +189,24 @@ typedef struct Cons {
 
 /* rowid, oid or _rowid_ (any case). */
 bool is_rowid_name(const char *n);
+/* Names starting with sqlite_ are not for tables, indexes and views. */
+bool name_allowed(const char *name, uint32_t off, DbError *err);
+/* ---- ddl_check.c ---- */
+/* False (with an error) for what SQLite does not take in the expressions of
+ * `what`, e.g. "index expressions": subqueries and aggregates, also
+ * NO_NONDET functions that are not deterministic, NO_ROWS row values. */
+enum { NO_NONDET = 1, NO_ROWS = 2 };
+bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err);
+/* CREATE TABLE's expressions (CHECK, DEFAULT, generated columns), parsed
+ * and bound against the new table, errors at their place in the
+ * statement. */
+bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err);
+/* An ADD COLUMN's DEFAULT, and its value for the rows there are. */
+bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, DbError *err);
+/* The generated columns of t in an order in which each reads only ones
+ * before it (order[0 … return)); *loop: a column that needs itself, else
+ * -1 (then in table order from there on). */
+int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a);
 
 struct SourceList;
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
@@ -199,8 +218,8 @@ Row *cons_key_find(Table *t, const TableKey *key, const Value *vals, bool *used)
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
 /* The value of generated column col for a row (vals, rowid), before
- * affinity. Columns are computed in table order, so a generated column
- * may read the generated columns before it. */
+ * affinity. Computed in Cons.gen_order, a generated column may read
+ * others. */
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
 /* Before cons_generated over n rows: computes the texts of the embed()
  * calls of generated column col for all rows at once (embed_prefetch, on
@@ -275,6 +294,8 @@ typedef struct Source {
      * coalesce(left, right) (unqualified names, *); made in arena a */
     int *using_k, *using_c;
     Arena *a;
+    const char *const *from;   /* a bracketed join: per column its table's name there (Select.nest_from) */
+    const unsigned char *kind; /* … and NEST_* */
 } Source;
 
 typedef struct SourceList {
@@ -290,6 +311,12 @@ typedef struct BindScope {
     const EvalCtx *outer;     /* enclosing queries (ctx->scope), or NULL */
     Select *sel;              /* marked correlated on outer references */
 } BindScope;
+
+/* The first column of s from number `at` on that `name` (with a table:
+ * `table.name`, also a bracketed join's rowids) reaches, or -1. */
+int source_column(const Source *s, const char *table, const char *name, int at);
+/* Whether `table.` names s, or a table of the bracketed join s is. */
+bool source_named(const Source *s, const char *table);
 
 /* Resolves column references against sl (may be NULL). */
 bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
@@ -307,7 +334,10 @@ typedef struct TableSink {
     Db *db;
     Table *t;
     const Cte *cte;   /* column names from the CTE, if it lists them */
+    bool same_names;  /* columns of one name keep it (a bracketed join) */
 } TableSink;
+/* The name of t's next column: want, with ":1", ":2" … if t has it. */
+const char *unique_column_name(const Table *t, const char *want, Arena *a);
 bool table_sink_begin(RowSink *k, int ncols, const char *const *names);
 bool table_sink_row(RowSink *k, const Value *vals);
 
@@ -720,6 +750,22 @@ bool cte_is_recursive(const Cte *c);
  * lazy, the table starts empty and its rows come when a scan asks
  * (cte_gen_more): SQLite's outer LIMIT then ends a recursion that would
  * not end by itself. */
+/* The n tables of a WITH come in sight; outer: the query around the one
+ * that has it (Cte.outer). */
+void ctes_push(Db *db, Cte *ctes, int n, const EvalCtx *outer);
+/* Only the first n WITH tables are in sight from ctes_hide to ctes_show:
+ * a WITH table's select or a view does not see those of its reader. */
+typedef struct CtesHidden {
+    size_t n, rest;
+    Cte **kept;
+} CtesHidden;
+CtesHidden ctes_hide(Db *db, size_t n);
+void ctes_show(Db *db, CtesHidden h);
+/* Whether its rows depend on a row of a query around the WITH (known once
+ * it ran); then so do the results of every query that reads it, up to the
+ * one with the WITH. */
+bool cte_correlated(const Cte *c);
+void cte_reader_correlated(const Cte *c, const EvalCtx *reader);
 Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy);
 /* More rows for t (a lazy recursive CTE result): true if at least one
  * was added; false at its end or on an error (*ok = false). */

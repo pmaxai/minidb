@@ -12,28 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The first thing SQLite refuses in an index expression or WHERE (what:
- * "index expressions" / "partial index WHERE clauses"), or NULL. */
-static bool refuse(const Expr *e, const char *what, DbError *err) {
-    if (!e) return true;
-    if (e->sub) return db_error(err, "syntax_error", e->off, "subqueries prohibited in %s", what);
-    if (e->kind == EX_FUNC && (e->win || aggregate_kind(e) != AGG_NONE)) {
-        return db_error(err, "syntax_error", e->off, "misuse of %s function %s()", e->win ? "window" : "aggregate",
-                        e->name);
-    }
-    if (e->kind == EX_FUNC && e->fdef && e->fdef->nondet) {
-        return db_error(err, "syntax_error", e->off, "non-deterministic functions prohibited in %s", what);
-    }
-    if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_ROW || e->kind == EX_ROWCMP) {
-        return db_error(err, "syntax_error", e->off, "this expression is not supported in %s", what);
-    }
-    if (!refuse(e->a, what, err) || !refuse(e->b, what, err) || !refuse(e->c, what, err)) return false;
-    for (int i = 0; i < e->nargs; i++) {
-        if (!refuse(e->args[i], what, err)) return false;
-    }
-    return true;
-}
-
 static void one_source(Table *t, SourceList *sl, Source *src) {
     memset(src, 0, sizeof *src);
     src->t = t;
@@ -56,7 +34,7 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
     bool plain = true;
     for (int i = 0; i < d->nexprs; i++) {
         Expr *e = d->exprs[i];
-        if (!bind_expr(e, sl, err) || !refuse(e, "index expressions", err)) return false;
+        if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS, err)) return false;
         int c = expr_own_collation(e);
         k->colls[i] = c >= 0 ? c : COLL_BINARY;
         const Expr *x = e->kind == EX_COLLATE ? e->a : e;
@@ -64,7 +42,7 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
         plain = plain && cols[i] >= 0;
     }
     k->cols = plain ? cols : NULL;
-    if (d->where && (!bind_expr(d->where, sl, err) || !refuse(d->where, "partial index WHERE clauses", err))) return false;
+    if (d->where && (!bind_expr(d->where, sl, err) || !expr_restricted_ok(d->where, "partial index WHERE clauses", NO_NONDET | NO_ROWS, err))) return false;
     return true;
 }
 

@@ -150,8 +150,47 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
     if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
 }
 
-/* ORDER BY terms of a compound name result columns: a number, or a name
- * of the first core's result. */
+static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
+/* Whether an ORDER BY term is written like a result expression (a column's
+ * table may be left out on either side). */
+static bool expr_alike(const Expr *x, const Expr *y) {
+    if (!x || !y) return x == y;
+    if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff ||
+        x->nargs != y->nargs || x->distinct != y->distinct || x->star_arg != y->star_arg || x->sub || y->sub || x->win || y->win ||
+        x->nagg_order || y->nagg_order) {
+        return false;
+    }
+    if (x->kind == EX_LITERAL) return x->lit.type == y->lit.type && value_compare(x->lit, y->lit) == 0;
+    if (x->kind == EX_COLUMN && x->table && y->table && !alike(x->table, y->table)) return false;
+    if ((x->name || y->name) && (!x->name || !y->name || !alike(x->name, y->name))) return false;
+    if (!expr_alike(x->a, y->a) || !expr_alike(x->b, y->b) || !expr_alike(x->c, y->c)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!expr_alike(x->args[i], y->args[i])) return false;
+    }
+    return true;
+}
+
+/* The result column of core c that an ORDER BY term names, as SQLite
+ * looks for it: by an alias, then by the same expression; -1: none. */
+static int core_column(const Select *c, const Expr *e) {
+    for (int i = 0; i < c->ncols && i < c->nres && e->kind == EX_COLUMN && !e->table; i++) {
+        if (c->cols[i].e->kind == EX_STAR) break; /* (numbers differ from here on; no alias before it matched) */
+        if (c->cols[i].alias && alike(c->cols[i].alias, e->name)) return i;
+    }
+    for (int i = c->ncols - 1, k = c->nres - 1; i >= 0 && k >= 0 && e->kind == EX_COLUMN && !e->table; i--, k--) {
+        if (c->cols[i].e->kind == EX_STAR) break; /* (those after the last * from the end) */
+        if (c->cols[i].alias && alike(c->cols[i].alias, e->name)) return k;
+    }
+    for (int i = 0; c->res && i < c->nres; i++) {
+        if (expr_alike(e, c->res[i])) return i;
+    }
+    return -1;
+}
+
+/* ORDER BY terms of a compound name result columns: a number, a name of
+ * the first core's result, or what a core (the leftmost that has it) calls
+ * or computes it. */
 static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError *err) {
     for (int i = 0; i < w->norder; i++) {
         const Expr *e = w->order[i].e;
@@ -168,9 +207,11 @@ static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError 
         } else if (e->kind == EX_COLUMN) {
             for (int c = 0; c < acc->ncols && ref[i] < 0; c++) {
                 const char *n = acc->names[c];
-                if (ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
+                if (!e->table && ascii_casecmp_n(n, strlen(n), e->name, strlen(e->name)) == 0) ref[i] = c;
             }
         }
+        for (const Select *c = w->compound; c && ref[i] < 0; c = c->next) ref[i] = core_column(c, e);
+        if (ref[i] >= acc->ncols) ref[i] = -1;
         if (ref[i] < 0) {
             return db_error(err, "syntax_error", e->off,
                             "%d%s ORDER BY term does not match any column in the result set", i + 1,

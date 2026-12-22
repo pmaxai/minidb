@@ -26,6 +26,27 @@ void column_list_hint(DbError *err, const Table *t, const char *want) {
     name_hint_set(&h, err, what);
 }
 
+bool source_named(const Source *s, const char *table) {
+    if (!s->from) return same_name(s->name, table);
+    for (int c = 0; c < s->t->ncols; c++) {
+        if (s->from[c] && same_name(s->from[c], table)) return true;
+    }
+    return false;
+}
+
+int source_column(const Source *s, const char *table, const char *name, int at) {
+    if (!s->from) {
+        if (at > 0 || (table && !same_name(s->name, table))) return -1;
+        const int c = table_find_column(s->t, name);
+        return c >= 0 && !table && s->hidden && s->hidden[c] ? -1 : c;
+    }
+    for (int c = at; c < s->t->ncols; c++) {
+        if (table ? !s->from[c] || !same_name(s->from[c], table) : s->hidden[c]) continue;
+        if (s->kind[c] == NEST_ROWID ? is_rowid_name(name) : same_name(s->t->cols[c].name, name)) return c;
+    }
+    return -1;
+}
+
 /* Every column visible in the FROM list (several tables). */
 static void source_columns_hint(DbError *err, const SourceList *sl, const char *want) {
     NameHint h;
@@ -77,8 +98,15 @@ static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
     char buf[300];
     size_t o = 0;
     for (int k = 0; k < sl->n && o < sizeof buf - 80; k++) {
-        if (table_find_column(sl->src[k].t, e->name) < 0 && !is_rowid_name(e->name)) continue;
-        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", sl->src[k].name, e->name);
+        const Source *s = &sl->src[k];
+        if (s->from) {
+            for (int c = -1; (c = source_column(s, NULL, e->name, c + 1)) >= 0 && o < sizeof buf - 80;) {
+                if (s->from[c]) o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", s->from[c], e->name);
+            }
+            continue;
+        }
+        if (table_find_column(s->t, e->name) < 0 && !is_rowid_name(e->name)) continue;
+        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", s->name, e->name);
     }
     buf[o < sizeof buf ? o : sizeof buf - 1] = 0;
     db_error_hint(err, "qualify the name: %s", buf);
@@ -92,9 +120,9 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
     if (e->table) {
         for (int k = 0; k < n; k++) {
             const Source *s = &sl->src[k];
-            if (!same_name(s->name, e->table)) continue;
-            int c = table_find_column(s->t, e->name);
-            if (c < 0 && !is_rowid_name(e->name)) {
+            if (!source_named(s, e->table)) continue;
+            int c = source_column(s, e->table, e->name, 0);
+            if (c < 0 && (s->from || !is_rowid_name(e->name))) {
                 db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
                 column_list_hint(err, s->t, e->name);
                 return -1;
@@ -103,8 +131,8 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
              * unless USING merged x into the first */
             for (int k2 = k + 1; k2 < n; k2++) {
                 const Source *s2 = &sl->src[k2];
-                if (!same_name(s2->name, e->table)) continue;
-                int c2 = table_find_column(s2->t, e->name);
+                if (!source_named(s2, e->table)) continue;
+                int c2 = source_column(s2, e->table, e->name, 0);
                 if (c2 >= 0 && s2->hidden && s2->hidden[c2]) continue;
                 db_error(err, "ambiguous_column", e->off, "ambiguous column name: %s.%s", e->table, e->name);
                 db_error_hint(err, "%s appears more than once in FROM; give each an alias (%s AS a, %s AS b)",
@@ -120,9 +148,9 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
     int hit_k = -1, hit_c = -1;
     for (int k = 0; k < n; k++) {
         const Source *s = &sl->src[k];
-        int c = table_find_column(s->t, e->name);
-        if (c < 0 || (s->hidden && s->hidden[c])) continue;
-        if (hit_k >= 0) return ambiguous(e, sl, err) ? 1 : -1;
+        int c = source_column(s, NULL, e->name, 0);
+        if (c < 0) continue;
+        if (hit_k >= 0 || (s->from && source_column(s, NULL, e->name, c + 1) >= 0)) return ambiguous(e, sl, err) ? 1 : -1;
         hit_k = k;
         hit_c = c;
     }
@@ -161,6 +189,14 @@ static void using_coalesce(Expr *e, const SourceList *sl, int k, int c) {
 
 static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int k, c;
+    if (e->star) {
+        k = e->star_src;
+        c = e->star - 1;
+        e->depth = 0;
+        if (!e->table && sc->sl->src[k].using_k && sc->sl->src[k].using_k[c]) using_coalesce(e, sc->sl, k, c);
+        else bind_to(e, sc->sl, k, c);
+        return true;
+    }
     if (e->table && bind_rank(e, sc)) return true;
     int r = lookup(sc->sl, e, &k, &c, err);
     if (r < 0) return false;
@@ -194,6 +230,38 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     if (sc->sl && sc->sl->n == 1) column_list_hint(err, sc->sl->src[0].t, e->name);
     else if (sc->sl && sc->sl->n > 1) source_columns_hint(err, sc->sl, e->name);
     return false;
+}
+
+static bool no_such_window(const char *name, uint32_t off, DbError *err) {
+    db_error(err, "syntax_error", off, "no such window: %s", name);
+    db_error_hint(err, "define it after HAVING: WINDOW %s AS (PARTITION BY … ORDER BY …)", name);
+    return false;
+}
+
+static const WindowSpec *named_window(const Select *q, const char *name) {
+    for (int i = q ? q->nwin : 0; i-- > 0;) {
+        if (same_name(q->win_names[i], name)) return q->win_specs[i];
+    }
+    return NULL;
+}
+
+/* (name …): w gets PARTITION BY and ORDER BY of the window it starts from. */
+static bool window_base(const Select *q, WindowSpec *w, int depth, DbError *err) {
+    if (!w->base || w->based) return true;
+    const WindowSpec *found = named_window(q, w->base);
+    if (!found || depth > q->nwin) return no_such_window(w->base, w->base_off, err); /* (or a circle of them) */
+    WindowSpec b = *found;
+    if (!window_base(q, &b, depth + 1, err)) return false;
+    const char *what = w->npart ? "PARTITION clause" : b.norder && w->norder ? "ORDER BY clause" : b.frame ? "frame specification" : NULL;
+    if (what) return db_error(err, "syntax_error", w->base_off, "cannot override %s of window: %s", what, w->base);
+    w->part = b.part;
+    w->npart = b.npart;
+    if (b.norder) {
+        w->order = b.order;
+        w->norder = b.norder;
+    }
+    w->based = true;
+    return true;
 }
 
 /* Window functions OVER (…) (names[]: ranking and value functions); the
@@ -236,22 +304,15 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
         if (!bind_scoped(e->args[i], sc, err)) return false;
     }
     if (e->win->ref) { /* OVER name: the query's WINDOW clause entry */
-        const Select *q = sc->sel;
-        int found = -1;
-        for (int i = 0; q && i < q->nwin; i++) {
-            if (ascii_casecmp_n(q->win_names[i], strlen(q->win_names[i]), e->win->ref, strlen(e->win->ref)) == 0) found = i;
-        }
-        if (found < 0) {
-            db_error(err, "syntax_error", e->win->ref_off, "no such window: %s", e->win->ref);
-            db_error_hint(err, "define it after HAVING: WINDOW %s AS (PARTITION BY … ORDER BY …)", e->win->ref);
-            return false;
-        }
+        const WindowSpec *found = named_window(sc->sel, e->win->ref);
+        if (!found) return no_such_window(e->win->ref, e->win->ref_off, err);
         const char *ref = e->win->ref;
         uint32_t ref_off = e->win->ref_off;
-        *e->win = *q->win_specs[found];
+        *e->win = *found;
         e->win->ref = ref; /* stays a reference: a re-bind copies again */
         e->win->ref_off = ref_off;
     }
+    if (!window_base(sc->sel, e->win, 0, err)) return false;
     for (int i = 0; i < e->win->npart; i++) {
         if (!bind_scoped(e->win->part[i], sc, err)) return false;
     }

@@ -22,6 +22,7 @@ bool view_write_error(const Table *t, uint32_t off, DbError *err) {
 
 bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *out, DbError *err) {
     ViewDef *v = st->view;
+    if (!name_allowed(v->name, v->name_off, err)) return false;
     Table *old = catalog_find(&db->catalog, v->name);
     if (old) {
         if (v->if_not_exists) {
