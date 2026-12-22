@@ -41,7 +41,8 @@ typedef struct ColCache {
     uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
     uint64_t sorted_at; /* Table.version + 1 at which sorted was found (0: never) */
     bool sorted;       /* every value an integer, in ascending order (colcache_view_sorted) */
-    bool long_text;    /* a text was read whose prefix is not all of it (text_whole) */
+    bool long_text;    /* a text was read whose prefix is not all of it (text_whole); atomic: other sessions
+                        * may read other blocks meanwhile, a block's own texts are in before its bver */
     size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
@@ -112,6 +113,10 @@ static void cc_len(ColCache *c, const Table *t) {
     size_t from = (n < c->n ? n : c->n) / CC_B, to = nblocks(n > c->n ? n : c->n);
     for (size_t b = from; b < to; b++) c->bver[b] = UINT64_MAX;
     c->n = n;
+}
+
+static inline bool has_long_text(const ColCache *c) {
+    return __atomic_load_n(&c->long_text, __ATOMIC_RELAXED);
 }
 
 static void cc_read(ColCache *c, size_t i, Row *r) {
@@ -504,7 +509,7 @@ static int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu) {
         if (k != 4) return k || nu ? -1 : 0;
         const uint64_t p = (uint64_t)c->iv[i];
         if (p != t->prefix) return op_holds(t->op, p < t->prefix ? -1 : 1);
-        return t->whole && !c->long_text ? op_holds(t->op, 0) : -1;
+        return t->whole && !has_long_text(c) ? op_holds(t->op, 0) : -1;
     }
     if (k == 0) return nu ? -1 : 0;
     if (k >= 3) return -1;
@@ -793,7 +798,7 @@ static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t l
             } else
 #endif
                 m += first_int(cs[0], &nt[0], b0, b1, out + m);
-        } else if (nt[0].k.type == VT_TEXT && nt[0].op == OP_EQ && nt[0].whole && !cs[0]->long_text && !nulls_undecided) {
+        } else if (nt[0].k.type == VT_TEXT && nt[0].op == OP_EQ && nt[0].whole && !has_long_text(cs[0]) && !nulls_undecided) {
             m += first_text(cs[0], &nt[0], b0, b1, out + m);
         } else {
             for (size_t i = b0; i < b1; i++) {

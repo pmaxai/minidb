@@ -26,6 +26,11 @@ void colidx_build_now(Table *t, int col);
 
 /* Whether col is the first column of an index or key of t. */
 bool colidx_covers(const Table *t, int col);
+/* An automatic index on col for lookups that found none (Table.auto_keys:
+ * never stored or listed; built the second time it is wanted). Safe while
+ * other sessions read the table; with them about, a table whose columns
+ * were added to since its first automatic index may get no further one. */
+void colidx_auto_add(Table *t, int col);
 
 /* Positions (into t->rows, in index order: index columns, then rowid) of the rows whose
  * column col compares equal to key under value_compare. False when no
