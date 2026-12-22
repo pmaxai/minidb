@@ -16,7 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The integer a `rowid = constant` term of an AND chain compares with. */
+static bool outer_fixed(const Expr *e);
+
+/* The integer a `rowid = constant` term of an AND chain compares with
+ * (also a correlated subquery's `rowid = outer.col`: fixed per run). */
 static bool rowid_term(const Expr *w, const Table *t, EvalCtx *ctx, int64_t *key) {
     if (!w || w->kind != EX_BINARY) return false;
     if (w->op == OP_AND) return rowid_term(w->a, t, ctx, key) || rowid_term(w->b, t, ctx, key);
@@ -26,7 +29,7 @@ static bool rowid_term(const Expr *w, const Table *t, EvalCtx *ctx, int64_t *key
         col = w->b;
         k = w->a;
     }
-    if (col->kind != EX_COLUMN || col->depth != 0 || !(col->col == -1 || col->col == t->ipk) || !k->konst) {
+    if (col->kind != EX_COLUMN || col->depth != 0 || !(col->col == -1 || col->col == t->ipk) || !outer_fixed(k)) {
         return false;
     }
     Value v;
