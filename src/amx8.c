@@ -20,6 +20,7 @@ struct Amx8Mat {
     int8_t *tiles;  /* (not owned) tile (o, k) at (o·kb + k)·1024: row r, byte 4n + i holds W[16o + n][64k + 4r + i] */
     float *scale;   /* per output (padded to 16): W = number · scale */
     float *sum;     /* per output: its numbers' sum · scale */
+    int32_t *isum;  /* … and as an integer (VNNI sums of signed inputs) */
     float noise;    /* amx8_noise */
 };
 
@@ -66,6 +67,7 @@ void amx8_free(Amx8Mat *m) {
     if (!m) return;
     free(m->scale);
     free(m->sum);
+    free(m->isum);
     free(m);
 }
 
@@ -255,6 +257,7 @@ A8_FN static void pack(Amx8Mat *m, const float *W) {
             }
         }
         _mm512_storeu_ps(m->sum + 16 * ob, _mm512_mul_ps(_mm512_cvtepi32_ps(sum), _mm512_loadu_ps(m->scale + 16 * ob)));
+        _mm512_storeu_si512((void *)(m->isum + 16 * ob), sum);
     }
 }
 
@@ -444,10 +447,55 @@ A8_FN static void put_block(const Amx8Mat *m, const Act8 *a, Block *k, const flo
     if (k->two_r && k->two_c) put(m, a, k->s[3], (k->rb + 1) * 16, k->cb + 1, b, o);
 }
 
+/* Few rows (a short text's): the sums by VNNI, each row's 4 input bytes
+ * at a time against a row of a weight tile (16 outputs × 4 inputs, the
+ * same packed weights), every row's sums in a register, no tiles stored
+ * and read back. vpdpbusd multiplies unsigned by signed bytes: signed
+ * inputs go in as x + 128, and 128 · Σw comes off. */
+A8_FN static inline __attribute__((always_inline)) void few_block(const Amx8Mat *m, const Act8 *a, int cb, int32_t *s,
+                                                                  const int rows) {
+    __m512i acc[16];
+    for (int t = 0; t < rows; t++) acc[t] = _mm512_setzero_si512();
+    const int8_t *w = m->tiles + (size_t)cb * (size_t)m->kb * TILE;
+    const uint32_t flip = a->gelu ? 0 : 0x80808080u;
+    for (int k = 0; k < m->kb; k++) {
+        const uint8_t *x = a->x + (size_t)k * TILE; /* rows 0-15 of input block k, 64 bytes apart */
+        for (int r = 0; r < 16; r++) {
+            const __m512i wv = _mm512_load_si512((const void *)(w + (size_t)k * TILE + 64 * (size_t)r));
+            for (int t = 0; t < rows; t++) {
+                uint32_t x4;
+                memcpy(&x4, x + 64 * (size_t)t + 4 * (size_t)r, 4);
+                acc[t] = _mm512_dpbusd_epi32(acc[t], _mm512_set1_epi32((int)(x4 ^ flip)), wv);
+            }
+        }
+    }
+    const __m512i off = a->gelu ? _mm512_setzero_si512() : _mm512_slli_epi32(_mm512_loadu_si512((const void *)(m->isum + 16 * cb)), 7);
+    for (int t = 0; t < rows; t++) _mm512_store_si512((void *)(s + 16 * t), _mm512_sub_epi32(acc[t], off));
+}
+
+A8_FN static void product_few(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Out *o) {
+    _Alignas(64) int32_t s[16 * 16];
+    for (int cb = o0 / 16; cb < (o1 + 15) / 16; cb++) {
+        if (a->T <= 8) few_block(m, a, cb, s, 8); /* (rows past T: sums nobody reads) */
+        else few_block(m, a, cb, s, 16);
+        put(m, a, s, 0, cb, b, o);
+    }
+}
+
 /* A block's sums are put out while the tiles are busy with the next block:
  * right after the tiles stored them, vector instructions would wait for
  * them (16 rows or fewer: a quarter faster than at once). */
+int amx8_few_now = 16; /* (exploration: rows up to which products use VNNI; A/B) */
 A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o0, int o1, Out *o) {
+    static int env = -1;
+    if (env < 0) {
+        env = getenv("A8_FEW") != NULL;
+        if (env) amx8_few_now = atoi(getenv("A8_FEW"));
+    }
+    if (a->T <= amx8_few_now) {
+        product_few(m, a, b, o0, o1, o);
+        return;
+    }
     enum { CHUNK = 4 }; /* row blocks that pass while a pair of output blocks stays in the cache (amx.c) */
     const int nrb = (a->T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16, kb = m->kb;
     const size_t block = (size_t)kb * TILE;
@@ -500,6 +548,7 @@ Amx8Mat *amx8_pack(const float *W, int out, int in, void *room) {
     m->tiles = room;
     m->scale = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
     m->sum = xmalloc(sizeof(float) * 16 * (size_t)m->ob);
+    m->isum = xmalloc(sizeof(int32_t) * 16 * (size_t)m->ob);
     pack(m, W);
     return m;
 }
