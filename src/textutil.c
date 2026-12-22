@@ -67,8 +67,49 @@ size_t utf8_offset(const char *s, size_t n, size_t cp) {
 
 static uint32_t fold(uint32_t c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
+/* ASCII bytes equal with letters folded (pattern side lower-cased by the caller's fold). */
+static bool ascii_ieq(const char *p, const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char x = (unsigned char)p[i], y = (unsigned char)s[i];
+        if (fold(x) != fold(y)) return false;
+    }
+    return true;
+}
+
+static bool all_ascii(const char *s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)s[i] >= 0x80) return false;
+    }
+    return true;
+}
+
+/* A pattern of ASCII characters without '_' whose '%' are only at its
+ * ends (`abc`, `abc%`, `%abc`, `%abc%`), compared byte by byte: 1 or 0, -1
+ * for any other pattern (or, where texts would be searched, a text with
+ * other characters: their bytes are the general matcher's). */
+static int like_simple(const char *pat, size_t pn, const char *s, size_t sn) {
+    const bool lead = pn > 0 && pat[0] == '%', trail = pn > (size_t)lead && pat[pn - 1] == '%';
+    const size_t a = lead, b = pn - trail;
+    for (size_t i = a; i < b; i++) {
+        unsigned char c = (unsigned char)pat[i];
+        if (c >= 0x80 || c == '%' || c == '_') return -1;
+    }
+    const char *m = pat + a;
+    const size_t k = b - a;
+    if (!lead && !trail) return sn == k && ascii_ieq(m, s, k); /* (a byte >= 0x80 in s: no match either way) */
+    if (!lead) return sn >= k && ascii_ieq(m, s, k);
+    if (!all_ascii(s, sn)) return -1;
+    if (!trail) return sn >= k && ascii_ieq(m, s + sn - k, k);
+    for (size_t i = 0; i + k <= sn; i++) {
+        if (ascii_ieq(m, s + i, k)) return 1;
+    }
+    return 0;
+}
+
 /* Iterative matcher with backtracking to the last '%' (linear-ish, no recursion). */
 bool like_match(const char *pat, size_t pn, const char *s, size_t sn, uint32_t esc) {
+    const int simple = esc ? -1 : like_simple(pat, pn, s, sn);
+    if (simple >= 0) return simple;
     size_t p = 0, i = 0;
     size_t star_p = (size_t)-1, star_i = 0;
     while (i < sn) {
