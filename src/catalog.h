@@ -150,6 +150,10 @@ typedef struct Table {
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
     struct ColdStream *stream; /* a stand-in whose rows pass through in blocks (cold.c) */
     bool partial;       /* … for a write (cold_write.h): rows are missing, the others matter */
+    /* a file mapped for the rows' vectors, which point into it instead of
+     * having copies (read_vectors): unmapped when the table goes */
+    void *mapped;
+    size_t mapped_len;
     bool last_unsure;   /* … and last_rowid is to be found again */
     struct Table *origin; /* this is a stand-in for a cold table, with only the rows a statement
                            needs (cold.h); */

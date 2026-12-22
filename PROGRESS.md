@@ -73,8 +73,9 @@ vector_index exploration (Next 0).
 5. Lookups: EXISTS (SELECT ... WHERE s.x = t.a) scans t (1M rows 0.6 s);
    UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a): SQLite can hit
    a UNIQUE error midway.
-6. INSERT ... SELECT buffers all rows before storing them (read_vectors
-   makes a whole table first: 1M x 384 peaks at 3.3 GB).
+6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows
+   1.5 GB, then the int8 copies and the clusters made after the load);
+   read_vectors maps its file since 02:10 UTC (load 4.5 -> 3.8 s).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
    (tools/realtext.py: 17 digits where 15 read back, or another 17th digit).
 

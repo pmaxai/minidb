@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 int *key_colls_dup(const int *colls, int n) {
     if (!colls || n <= 0) return NULL;
@@ -55,6 +56,7 @@ void table_free(Table *t) {
     fts_table_free(t->fts);
     vec_free(&t->log);
     if (t->tree && __atomic_sub_fetch(&t->tree->refs, 1, __ATOMIC_ACQ_REL) == 0) free(t->tree);
+    if (t->mapped) munmap(t->mapped, t->mapped_len); /* (after the caches, which held its rows) */
     free(t->name);
     free(t);
 }
@@ -275,13 +277,15 @@ static size_t payload_size(Value v) {
 Row *row_new_bulk(RowBulk *b, const Table *t, const Value *vals, int64_t rowid) {
     size_t head = sizeof(Row) + sizeof(Value) * (size_t)t->ncols;
     size_t total = head;
-    for (int i = 0; i < t->ncols; i++) total += payload_size(vals[i]) + 8;
+    for (int i = 0; i < t->ncols; i++) { /* (a mapped table's vectors stay in the mapping: read_vectors) */
+        if (!(t->mapped && vals[i].type == VT_VECTOR)) total += payload_size(vals[i]) + 8;
+    }
     Row *r = b ? row_bulk_space(b, total) : row_space(total);
     char *p = (char *)r + head;
     for (int i = 0; i < t->ncols; i++) {
         Value v = vals[i];
         size_t n = payload_size(v);
-        if (v.type == VT_TEXT || v.type == VT_BLOB || v.type == VT_VECTOR) {
+        if (v.type == VT_TEXT || v.type == VT_BLOB || (v.type == VT_VECTOR && !t->mapped)) {
             /* keep floats aligned */
             p = (char *)(((uintptr_t)p + 7) & ~(uintptr_t)7);
             if (n) memcpy(p, v.type == VT_VECTOR ? (const void *)v.u.v : (const void *)v.u.s, n);

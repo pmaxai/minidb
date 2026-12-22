@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 /* read_vectors('file.f32', dims): rows (n, v) from raw little-endian
  * float32 data. Returns a temporary table the caller frees. */
@@ -55,17 +56,25 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
     Table *t = table_new("read_vectors");
     table_add_column(t, "n", "INTEGER");
     table_add_column(t, "v", "");
-    float *buf = xmalloc(row_bytes);
     size_t count = (size_t)size / row_bytes;
     rows_reserve(t, count);
+    /* the rows' vectors point into the file mapped (no copy of them all
+     * besides the one an INSERT makes: half the memory of a large load) */
+    void *map = size > 0 ? mmap(NULL, (size_t)size, PROT_READ, MAP_PRIVATE, fileno(f), 0) : MAP_FAILED;
+    if (map != MAP_FAILED) {
+        madvise(map, (size_t)size, MADV_SEQUENTIAL);
+        t->mapped = map;
+        t->mapped_len = (size_t)size;
+    }
+    float *buf = map == MAP_FAILED ? xmalloc(row_bytes) : NULL;
     RowBulk bulk = {0};
     for (size_t i = 0; i < count; i++) {
-        if (fread(buf, 1, row_bytes, f) != row_bytes) break;
         Value vals[2];
         vals[0] = v_int((int64_t)i);
         vals[1].type = VT_VECTOR;
         vals[1].n = (uint32_t)d;
-        vals[1].u.v = buf;
+        if (buf && fread(buf, 1, row_bytes, f) != row_bytes) break;
+        vals[1].u.v = buf ? buf : (const float *)(const void *)((const char *)map + i * row_bytes);
         table_insert_bulk(&bulk, t, vals, (int64_t)i + 1);
     }
     row_bulk_end(&bulk);
