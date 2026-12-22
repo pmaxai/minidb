@@ -172,6 +172,8 @@ static void *worker_main(void *arg) {
         }
     }
     pthread_mutex_unlock(&p->mu);
+    db_close(w->db); /* (here: it frees what this thread keeps for its statements) */
+    w->db = NULL;
     return NULL;
 }
 
@@ -247,10 +249,7 @@ void pipeline_free(Pipeline *p) {
     p->quit = true;
     pthread_cond_broadcast(&p->work);
     pthread_mutex_unlock(&p->mu);
-    for (int i = 0; p->started && i < p->nworkers; i++) {
-        pthread_join(p->w[i].th, NULL);
-        db_close(p->w[i].db);
-    }
+    for (int i = 0; p->started && i < p->nworkers; i++) pthread_join(p->w[i].th, NULL);
     for (int i = 0; i < WINDOW; i++) {
         sb_free(&p->jobs[i].text);
         sb_free(&p->jobs[i].out);

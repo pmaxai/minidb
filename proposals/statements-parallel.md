@@ -74,7 +74,22 @@ No change to the file format, build.sh or the core types.
 - Tiny statements (lookups by key, ~2 us): must stay serial (cost gate).
 
 ## Log (newest first)
-2026-12-22 15:50 UTC: first version works (src/pipeline.c, reader_more /
+2026-12-22 15:38 UTC: tools/statements_diff.py (every public test file's SQL
+as one script, serial against parallel with every pair of waiting SELECTs
+in a run, in memory and on a file: 178 scripts, 12016 lines, 0 differ; 489
+runs, 7233 statements in them, 20 given back). The same with the checking
+build (0 reports) and the thread sanitizer build (0 reports after one fix).
+Fixed on the way: a statement given back before anything was printed
+(WITH … INSERT) wrote to a NULL buffer; each worker closes its own session
+(json marks are per thread: a leak report); vindex.c's `timing` switch
+(MINIDB_VTIME, read on first use) was a plain static that two sessions
+searching at once both write: now per thread (the server had the same
+race). `./build.sh threads` fails on main with gcc 13 (constraint.c:855
+'key' may be used uninitialized, at -O1 with -fsanitize=thread): built here
+with -Wno-error=maybe-uninitialized, not changed. Next: the other
+benchmark groups and the cost gate, a stress script for lazy builds under
+two readers, another process committing meanwhile.
+2026-12-22 15:22 UTC: first version works (src/pipeline.c, reader_more /
 reader_next_ready, reader sessions in exec.c). Full tests 6388/6388 with
 MINIDB_STATEMENTS_MIN_US=0 (fast build). First numbers, 1M x 384 on a
 file, tools/statements_bench.py (the bench's way of sending, 50 queries a

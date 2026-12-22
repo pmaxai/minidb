@@ -557,7 +557,7 @@ bool db_execute_read(Db *db, const char *text, size_t len, int line, int col, Ou
     db->need_serial = false;
     out_discard(out);
     out->sink->len = was;
-    out->sink->buf[was] = 0;
+    if (out->sink->buf) out->sink->buf[was] = 0;
     return false;
 }
 
