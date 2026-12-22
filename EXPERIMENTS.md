@@ -2327,7 +2327,7 @@ outermost table's when its scan is exact) are not evaluated again: the
 engine's own time per join of the benchmark 360 -> 90 -> 31 us (SQLite 135). 12,000 random joins (8000 with mixed types)
 agree with sqlite3.
 
-## range queries: what a short statement costs (21:10-22:05 UTC, main)
+## range queries: what a short statement costs (21:05-21:45 UTC, main)
 1000 range queries of the benchmark took 67 ms at a plain client, the
 engine's own work 10: handing over each line woke the reader (about 10 us),
 30 ms went into the copy of a column (every row referenced) and its second
