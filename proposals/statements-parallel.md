@@ -21,8 +21,8 @@ that takes much longer than the others, the window of statements in
 flight (8 per thread) runs empty and the workers sleep. So with 7 or more
 workers (`HELP_BELOW`; 8 threads or more) the main thread only hands out
 and waits for half of the window to be answered before it fills it again,
-as it did before it ran statements itself (the version of 17:20 UTC,
-measured then on 2 cores: 1M batches x1.5-2.4).
+as it did before it ran statements itself (that version, c5dfc28,
+measured on 2 cores at 18:15 UTC: 1M batches x1.54-2.39).
 
 ## Results (2026-12-22, 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz)
 No numbers for the change itself: this machine has 2 cores, where nothing
