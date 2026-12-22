@@ -29,6 +29,9 @@ typedef struct VecIndex {
                            the cache set */
 } VecIndex;
 
+/* Methods whose lists carry the short codes (ivf_est and ivf_rank read them). */
+static bool has_codes(const char *method) { return strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0; }
+
 static void vindex_free(VecIndex *vi) {
     free(vi->name);
     free(vi->table);
@@ -132,7 +135,7 @@ static Ivf *stored_data(Db *db, const VecIndex *vi, const Table *t) {
         if (changed.len > 1) qsort(changed.items, changed.len, sizeof(int64_t), cmp_rowid);
         IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
         if (f) ix = ivf_file_load(f, db->pager, t, vi->col, changed.items, changed.len,
-                                   strcmp(vi->method, "ivf_est") == 0);
+                                   has_codes(vi->method));
         ivf_file_free(f);
     }
     vec_free(&changed);
@@ -199,7 +202,7 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
         if (!*slot) *slot = vclusters_take(cs, vi->col, vi->l2);
         if (*slot && !ivf_in_sync(*slot, t)) ivf_sync(*slot, t, vi->col);
         if (!*slot) {
-            *slot = ivf_build(t, vi->col, vi->l2, 0, strcmp(vi->method, "ivf_est") == 0);
+            *slot = ivf_build(t, vi->col, vi->l2, 0, has_codes(vi->method));
             if (*slot && t->uid && t->rows.len >= STORED_INDEX_ROWS) db->index_built = true;
         }
         if (*slot) ivf_in_set(*slot, cs);
@@ -230,7 +233,7 @@ bool vindex_grow(Db *db, CacheSet *cs, const Table *t, int col) {
     for (const VecIndex *vi; (vi = next_on(db, t, col, &it));) {
         Ivf **slot = cache_ivf(cs, vi->seq);
         any |= *slot != NULL;
-        ivf_grow(cs, slot, t, col, vi->l2, strcmp(vi->method, "ivf_est") == 0);
+        ivf_grow(cs, slot, t, col, vi->l2, has_codes(vi->method));
     }
     return any;
 }
@@ -246,9 +249,9 @@ void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
-    IvfMode m = {0, 0, sel, tests};
+    IvfMode m = {0, 0, sel, tests, 0};
     double miss = 1 - vector_recall();
-    bool est = strcmp(vi->method, "ivf_est") == 0;
+    bool est = has_codes(vi->method);
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
     CacheSet *cs = cache_use(t);
     if (!cs) return m;
@@ -256,6 +259,10 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     if (est) {
         ivf_est_ready(ix, vi->col);
         m.miss = ivf_est_miss(vector_recall());
+        /* ivf_rank: exact distances for so many of the best by the codes
+         * (on the bench's data the 3-bit estimate puts 95% of the true
+         * 10 nearest among its best 20, 99% among 40) */
+        if (strcmp(vi->method, "ivf_rank") == 0) m.rank = (int)(k * (vector_recall() >= 0.99 ? 5 : 3));
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }
@@ -297,7 +304,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe");
+        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe, ivf_rank");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));
@@ -307,7 +314,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
-    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe */
+    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe, ivf_rank */
         Ivf *ix = index_data(db, vi, t);
         if (ix) search_mode(vi, ix, t, 10, 1, NULL);
     }

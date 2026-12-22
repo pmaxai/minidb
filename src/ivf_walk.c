@@ -138,9 +138,16 @@ static bool scan_better(const Ivf *ix, const IvfEstQuery *e, const IvfMode *mode
     return tests ? rows * (8 + mode->share * 100) > all * (0.1 + mode->share * 60) : rows > all / 4;
 }
 
+static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
+                      const IvfMode *mode, IvfTop *top, IvfStats *st);
+
 bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                   const IvfMode *mode, IvfTop *top, IvfStats *st) {
     enum { PART = 2048, AHEAD = 8 };
+    /* method ivf_rank: when the filter's terms decide alone (rows keep
+     * would turn down must not take the places of the ranked ones) */
+    if (mode->rank > 0 && ix->stride && !(keep && !(mode->tests && mode->tests->all)))
+        return rank_walk(ix, col, q, qn, qq, keep, ud, mode, top, st);
     Arena *a = top->a;
     float *rel = arena_alloc_raw(a, sizeof(float) * (ix->dims + 1)); /* the query from ix->from */
     memcpy(rel, qn, sizeof(float) * ix->dims);
@@ -230,3 +237,158 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
         }
     }
 }
+
+/* ---- method ivf_rank ---- */
+
+/* A row in the race: its estimate (half its squared distance, by the
+ * short codes) and entry. */
+typedef struct Ranked {
+    float est;
+    uint32_t ent;
+} Ranked;
+
+static void ranked_down(Ranked *h, uint32_t n, uint32_t i) { /* max-heap on est */
+    for (;;) {
+        uint32_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < n && h[l].est > h[m].est) m = l;
+        if (r < n && h[r].est > h[m].est) m = r;
+        if (m == i) return;
+        Ranked t = h[i];
+        h[i] = h[m], h[m] = t, i = m;
+    }
+}
+
+static void ranked_add(Ranked *h, uint32_t *n, uint32_t cap, Ranked x) {
+    if (*n < cap) {
+        uint32_t i = (*n)++;
+        h[i] = x;
+        while (i > 0 && h[(i - 1) / 2].est < h[i].est) {
+            Ranked t = h[i];
+            h[i] = h[(i - 1) / 2], h[(i - 1) / 2] = t, i = (i - 1) / 2;
+        }
+    } else if (x.est < h[0].est) {
+        h[0] = x;
+        ranked_down(h, *n, 0);
+    }
+}
+
+static void float_down(float *h, uint32_t n, uint32_t i) { /* max-heap */
+    for (;;) {
+        uint32_t l = 2 * i + 1, r = l + 1, m = i;
+        if (l < n && h[l] > h[m]) m = l;
+        if (r < n && h[r] > h[m]) m = r;
+        if (m == i) return;
+        float t = h[i];
+        h[i] = h[m], h[m] = t, i = m;
+    }
+}
+
+/* The k smallest of the rows' upper bounds so far: h[0] once there are k. */
+static void upper_add(float *h, uint32_t *n, uint32_t k, float x) {
+    if (*n < k) {
+        uint32_t i = (*n)++;
+        h[i] = x;
+        while (i > 0 && h[(i - 1) / 2] < h[i]) {
+            float t = h[i];
+            h[i] = h[(i - 1) / 2], h[(i - 1) / 2] = t, i = (i - 1) / 2;
+        }
+    } else if (x < h[0]) {
+        h[0] = x;
+        float_down(h, *n, 0);
+    }
+}
+
+static int by_est(const void *a, const void *b) {
+    float x = ((const Ranked *)a)->est, y = ((const Ranked *)b)->est;
+    return (x > y) - (x < y);
+}
+
+/* Below recall 1: the lists in the order and as far as ivf_est reads them,
+ * the k-th distance taken from the codes' upper bounds instead of exact
+ * distances; the rows whose lower bounds stay within it are ranked by their
+ * estimates from both codes, and only the best mode->rank of them get an
+ * exact distance, at the end. */
+static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
+                      const IvfMode *mode, IvfTop *top, IvfStats *st) {
+    enum { PART = 2048, AHEAD = 8 };
+    Arena *a = top->a;
+    float *rel = arena_alloc_raw(a, sizeof(float) * (ix->dims + 1));
+    memcpy(rel, qn, sizeof(float) * ix->dims);
+    ivf_minus(rel, ix->from, ix->dims);
+    const double rr = ivf_dotf(rel, rel, ix->dims);
+    IvfEstQuery e;
+    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a);
+    BitQuery bq;
+    bits_query(&bq, rel, ix->dims, a);
+    double errs2;
+    const double errs = ivf_est_errors(&e, &errs2);
+    const ColTests *tests = mode->tests;
+    const uint32_t *posof = tests ? ivf_positions((Ivf *)ix) : NULL;
+    uint32_t *tmp = arena_alloc_raw(a, sizeof(uint32_t) * PART * 2);
+    Cands c = {arena_alloc_raw(a, sizeof(uint32_t) * PART), arena_alloc_raw(a, sizeof(float) * PART),
+               arena_alloc_raw(a, sizeof(float) * PART), 0};
+    const uint32_t R = (uint32_t)mode->rank, k = (uint32_t)top->k;
+    Ranked *best = arena_alloc_raw(a, sizeof(Ranked) * (R + 1));
+    float *up = arena_alloc_raw(a, sizeof(float) * (k + 1));
+    uint32_t nbest = 0, nup = 0;
+    bool asked = false;
+    if (tests && mode->share < 0.02) {
+        asked = true;
+        if (scan_better(ix, &e, mode, true, INFINITY)) return false;
+    }
+    size_t look = 1;
+    for (;;) {
+        if (nup == k && st->lists_scanned >= look) {
+            double D = 2.0 * up[0];
+            if (ivf_est_enough(&e, D)) break;
+            if (!asked && st->lists_scanned >= 8) {
+                asked = true;
+                if (scan_better(ix, &e, mode, tests != NULL, D)) return false;
+            }
+            look = st->lists_scanned + 1 + st->lists_scanned / 8;
+        }
+        int at = ivf_est_next(&e);
+        if (at < 0) break;
+        const IvfList *L = &ix->lists[at];
+        st->lists_scanned++;
+        st->rows_tested += L->n;
+        const double p = ivf_dotf(rel, ix->rel + (size_t)at * ix->dims, ix->dims), cc = ix->rnorm[at];
+        const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
+        const float more = (float)(ivf_d2_error(rr, cc) + 1e-7 * (qq + 1));
+        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
+                      .slack2 = (float)(errs2 * sqrt(d2 + bq.round2)), .posof = posof};
+        for (uint32_t from = 0; from < L->n; from += PART) {
+            v.n = L->n - from < PART ? L->n - from : PART;
+            v.codes = L->bits + (size_t)from * ix->stride, v.codes2 = L->bits2 + (size_t)from * ix->stride2;
+            v.ent = L->ent + from;
+            float lim = (nup == k ? up[0] : INFINITY) + more;
+            bool fine;
+            candidates(ix, &bq, &v, tests, mode->share < 0.25, lim, tmp, &c, &fine);
+            for (uint32_t i = 0; i < c.n; i++) {
+                if (c.low[i] > lim) continue;
+                const uint32_t m = c.pick[i] & ~CC_UNDECIDED;
+                float est = c.est[i], low = c.low[i];
+                if (!fine) {
+                    if (i + AHEAD < c.n) {
+                        const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
+                        __builtin_prefetch(next);
+                        __builtin_prefetch(next + 64);
+                    }
+                    est = refine(ix, &bq, &v, m, &low);
+                    if (low > lim) continue;
+                }
+                upper_add(up, &nup, k, est);
+                ranked_add(best, &nbest, R, (Ranked){est, v.ent[m]});
+                if (nup == k) lim = up[0] + more;
+            }
+        }
+    }
+    /* exact distances for the best, nearest first (their rows read together) */
+    qsort(best, nbest, sizeof *best, by_est);
+    Walk w = {ix, col, q, keep, ud, top, {0}, {0}, 0};
+    for (uint32_t i = 0; i < nbest; i++) {
+        if (!want(&w, best[i].ent, false)) return false;
+    }
+    return flush(&w);
+}
+

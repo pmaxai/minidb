@@ -70,6 +70,8 @@ typedef struct IvfMode {
     const struct ColTests *tests; /* ivf_est: the filter's `column op number` terms (colcache.h; NULL: none), so
                      that most rows it rejects are never looked at; keep decides about the others, unless they
                      are all of it */
+    int rank;     /* > 0 (method ivf_rank, with miss): the lists as ivf_est, but exact distances only for the rank
+                     rows of the best estimates by the short codes (ivf_walk.c ivf_rank_walk) */
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at
