@@ -535,7 +535,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     sc->ctx->err = &scratch;
     const uint32_t *slots;
     size_t n = 0;
-    bool exact, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
+    bool exact = false, found = find_slots(sc, ix, m, rank, &slots, &n, &exact);
     sc->ctx->err = saved;
     const bool values = sc->sl->n > 1 || select_reads_values(sc->ctx->sel, to->ncols);
     uint64_t work = fts_cold_nslots(ix) / 64;

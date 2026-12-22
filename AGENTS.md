@@ -51,6 +51,7 @@ One iteration is one small, finished change, usually 15–45 minutes.
 4. **Test.**
    - Fast build: `./build.sh && python3 tests/run.py --quick`, then the full run, `python3 tests/run.py`.
    - Checking build: `./build.sh check && python3 tests/run.py --check --quick`.
+   - Other compilers, before every push that changes C files: `CC=gcc-12 ./build.sh` and `CC=clang ./build.sh`, if they are installed (`command -v gcc-12 clang`). The organizer builds with gcc 12; a warning there breaks its build.
    - If the change touches code that runs for every row, vector or token, also run `python3 tests/bench.py --quick` and check that nothing got much slower.
 5. **Decide.**
    - If nothing got worse (no stage lost passing tests, no crash, no memory error in the checking build), commit.

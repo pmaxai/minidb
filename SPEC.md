@@ -40,6 +40,7 @@ Besides working correctly, the project has two goals that matter in every sessio
 - `python3 tests/run.py --check` runs the tests against `./minidb-check`.
 - `python3 tests/edge.py` runs the stage 14 checks (portable build, threads, memory).
 - Warnings are errors in both builds. Never hide a warning or a report from the checking build instead of fixing its cause.
+- Both builds must succeed with gcc 12 and newer and with clang 14 and newer. The organizer builds on Debian 12 (gcc 12), and compilers differ in what they warn about: gcc 12, for example, reports variables that "may be used uninitialized" where newer versions don't.
 - The engine must never crash, whatever its input: broken SQL, very long strings, deeply nested expressions, huge numbers. It reports an error instead. SQL nested too deeply may be refused with `too_complex`.
 - Hand-written assembly (inline or in `.S` files) is allowed only for small, hot functions, as a separate method (see "Alternatives") with a C version kept next to it.
 
