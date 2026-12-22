@@ -312,6 +312,14 @@ memmove, positions instead of slots because scans read it in order.
   100-row table). Next: per-phase times at 1M in the fast build, then
   (1) r95 ranking by int8 (VNNI) over the cluster's rows with exact
   distances only for the best ~2k, (2) a level above the centroids.
+  Phase times of an r95 query (06:55 UTC, rdtsc in a scratch build of
+  ivf_walk.c, 1M bench data, 410 queries, fast build, 2.1 GHz TSC): the
+  walk 646k cycles (308 us): ivf_est_begin (centroid pass) 95k, bits_query
+  12k, 1-bit candidates of 3350 rows 109k (32 cycles a row), refine of
+  1075 rows by 3 bits ~90-130k, 115 exact distances ~100k (870 cycles
+  each: the rows' f32 vectors are scattered), the loop over ~2000
+  candidates besides those ~100k, first-k pick 18k, est_enough 13k. With
+  WHERE cat = 7 (1%): 249k cycles (begin 65k, candidates 54k, 22 exact).
 - **Where an r95 query's instructions go (2026-12-22 06:25 UTC,
   callgrind, portable build, 20k x 384, 2000 queries)**: per query ~370k
   in scan_vec_topk: centroid and spread dots (ivf_dots x2, float: the
