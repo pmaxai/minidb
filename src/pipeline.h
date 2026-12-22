@@ -24,7 +24,12 @@
  * (pipeline_note); a run starts when two wait and the recent ones took
  * MINIDB_STATEMENTS_MIN_US microseconds or more (default 20; 0 = always,
  * for tests), and ends when its statements turn out shorter than half of
- * that. MINIDB_STATEMENTS=serial switches the method off.
+ * that, or wait for each other (one lock they all need). Never inside a
+ * transaction, with changes that wait for their commit (commits.h), or
+ * while a table is not in memory as the file has it.
+ * MINIDB_STATEMENTS=serial switches the method off;
+ * MINIDB_STATEMENTS_TRACE=1 prints what was done at the end (2: also the
+ * statements given back).
  *
  * Ownership: pipeline_new's object is freed by pipeline_free (which stops
  * the threads); the Db and the Output stay the caller's. */

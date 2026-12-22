@@ -75,8 +75,14 @@ def script(seed, size, embed):
             else f"SELECT round(vec_distance_cosine(embed('{w}'), embed('{r.choice(WORDS)} {w}')), 3);"
 
     def write():
-        k = r.randrange(16)
+        k = r.randrange(18)
         a, b, w = r.randrange(97), r.randrange(1000), r.choice(WORDS)
+        if k >= 16:  # single changes one after the other (on a file their commits are grouped: area commits)
+            return [r.choice([f"INSERT INTO t (a, b, c, d) VALUES ({r.randrange(97)}, {r.randrange(1000)}, 'w{a}', 0.5);",
+                              f"UPDATE t SET b = b + 1 WHERE id = {r.randrange(1, 3000)};",
+                              f"DELETE FROM t WHERE id = {r.randrange(1, 3000)};",
+                              f"INSERT INTO u VALUES ({a + 1}, 1, 'dup');",
+                              f"UPDATE u SET a = a + 1 WHERE k = {r.randrange(1, 98)};"]) for _ in range(r.randrange(2, 14))]
         if k == 0: return [f"INSERT INTO t (a, b, c, d) VALUES ({a}, {b}, 'w{a}', {b / 3.0});"]
         if k == 1: return [f"UPDATE t SET b = b + 1 WHERE a = {a};"]
         if k == 2: return [f"DELETE FROM t WHERE id = {b + 1};"]
