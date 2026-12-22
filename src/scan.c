@@ -32,6 +32,7 @@ bool table_sink_begin(RowSink *k, int ncols, const char *const *names) {
         /* SQLite: a result column compares with its expression's affinity */
         if (k->aff && k->aff[i] < 0) ts->t->cols[i].no_aff = true;
         else if (k->aff) ts->t->cols[i].aff = (Affinity)k->aff[i];
+        if (k->colls && k->colls[i] > 0) ts->t->cols[i].coll = k->colls[i];
     }
     return true;
 }
@@ -63,7 +64,7 @@ static Table *cte_table(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
         TableSink ts = {db, NULL, c, false};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
+        RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
     }
     ctes_show(db, hidden);
@@ -105,7 +106,7 @@ static bool streams_alone(const Select *s, const FromItem *it) {
 
 bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     TableSink ts = {db, NULL, NULL, false};
-    RowSink sink = {table_sink_begin, table_sink_row, &ts, err, NULL, NULL, NULL};
+    RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = err, .typed = true};
     CtesHidden hidden = ctes_hide(db, 0); /* (a view sees no enclosing query and none of its WITH tables) */
     const bool ok = run_select(db, s, &sink, err, NULL);
     ctes_show(db, hidden);
@@ -117,7 +118,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         TableSink ts = {db, NULL, NULL, it->sub->nested};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
+        RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
         if (it->sub->correlated && ctx->sel) ctx->sel->correlated = true; /* (and so does this query, through it) */
@@ -400,7 +401,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (s->from[k].natural && !s->from[k].nusing && !s->from[k].on) natural_using(a, sl, &s->from[k], k);
         if (s->from[k].nusing && !apply_using(a, sl, s->from, k, ctx->err)) return false;
         if (s->from[k].nusing) continue; /* ON built from USING is bound */
-        if (!bind_expr(s->from[k].on, sl, ctx->err)) return false;
+        const BindScope scope = {sl, NULL, 0, ctx->parent, s};
+        if (!bind_scoped(s->from[k].on, &scope, ctx->err)) return false;
     }
     return true;
 }

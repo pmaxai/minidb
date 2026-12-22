@@ -445,7 +445,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     d->xstate = -1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
-    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL, NULL, NULL};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
@@ -494,7 +494,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -731,7 +731,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
-    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL, NULL, NULL};
+    RowSink sink = {.begin = out_sink_begin, .row = out_sink_row, .ud = out, .err = err};
     if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
@@ -756,7 +756,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
         Db *db = ctx->db;
         const int want = e->kind == EX_EXISTS ? 0 : e->rown;
         ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
+        RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
         db->dry++;
         bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
         db->dry--;
@@ -862,6 +862,9 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     int *affs = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         const Expr *e = rcs[i].e;
+        while (sink->typed && e->kind == EX_COLLATE) e = e->a;
+        if (sink->typed && e->kind == EX_SUBQUERY && !check_unrun(&ctx, (Expr *)e)) return false;
+        e = rcs[i].e;
         affs[i] = expr_affinity_of(e);
     }
     s->res0 = ncols > 0 ? rcs[0].e : NULL;
@@ -878,10 +881,14 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
             if (c >= 0 && c < sl->src[k].t->ncols && sl->src[k].t->cols[c].decl_type) decl[i] = sl->src[k].t->cols[c].decl_type;
         }
     }
+    int *colls = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) colls[i] = expr_own_collation(rcs[i].e);
     sink->aff = affs;
+    sink->colls = colls;
     sink->decl = decl;
     bool begun = sink->begin(sink, ncols, names);
     sink->aff = NULL;
+    sink->colls = NULL;
     sink->decl = NULL;
     if (!begun) return false;
 

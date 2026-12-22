@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM t2 JOIN t3 ON t3.a = t1.a)"], "rows": [[1, 0], [2, 2], [3, 2]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM t2 LEFT JOIN t3 ON t2.a = t1.a AND t3.d = t1.s)"], "rows": [[1, 2], [2, 2], [3, 2]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[1, 1.0], [2, 2.0], [3, null]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [3]]}
+{"ok": true, "columns": ["s = 'a'"], "rows": [[1], [0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["3 = (SELECT 3 UNION SELECT s FROM t1 WHERE 0)", "'3' = (SELECT 3 UNION SELECT s FROM t1 WHERE 0)"], "rows": [[1, 1]]}
+{"ok": true, "columns": ["3 = (SELECT '3' UNION SELECT a FROM t1 WHERE 0)", "'3' IN (SELECT a FROM t1 UNION SELECT '3')"], "rows": [[1, 1]]}
+{"ok": true, "columns": ["a"], "rows": [["2"], [3]]}
+{"ok": true, "columns": ["a"], "rows": [["2"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}

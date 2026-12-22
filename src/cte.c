@@ -314,7 +314,7 @@ static bool gen_one(Rec *rc) {
     work->last_rowid = 0;
     table_insert(work, r->vals);
     row_unref(r);
-    RowSink step_sink = {step_begin, step_row, rc, rc->err, NULL, NULL, NULL};
+    RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
     bool ok = true;
     c->working = work;
     CtesHidden hidden = ctes_hide(rc->db, c->scope); /* (also when the rows are made on demand) */
@@ -362,7 +362,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
               (!w->offset || eval_limit(ctx, w->offset, &rc->offset));
     if (rc->offset < 0) rc->offset = 0;
     AnchorSink as = {{db, NULL, c, false}, NULL, 0};
-    RowSink sink = {anchor_begin, anchor_row, &as, ctx->err, NULL, NULL, NULL};
+    RowSink sink = {.begin = anchor_begin, .row = anchor_row, .ud = &as, .err = ctx->err, .typed = true};
     if (ok) ok = run_anchor(db, c, rc->first_step, &sink, ctx);
     Table *result = as.ts.t;
     if (ok) {

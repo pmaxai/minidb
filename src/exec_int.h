@@ -567,9 +567,12 @@ struct RowSink {
     bool (*row)(RowSink *k, const Value *vals);
     void *ud;
     DbError *err;
+    bool typed; /* the columns' affinities and collations matter (a temporary table): scalar subqueries among them are bound first */
     /* set by the query for begin(): per result column its comparison
      * affinity (-1 = none); NULL = unknown (compounds) */
     const int *aff;
+    /* … and its collation (Collation; NULL = unknown) */
+    const int *colls;
     /* … and the declared type of a column it is ("" for others; NULL =
      * unknown): PRAGMA table_info of a view */
     const char *const *decl;

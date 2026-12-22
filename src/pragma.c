@@ -229,7 +229,7 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
         DbError perr = {0};
         Stmt *st = parse_statement(&db->stmt_arena, t->view_sql, strlen(t->view_sql), &perr);
         ViewCols vc = {emit, ud, t};
-        RowSink sink = {view_cols_begin, view_cols_row, &vc, err, NULL, NULL, NULL};
+        RowSink sink = {.begin = view_cols_begin, .row = view_cols_row, .ud = &vc, .err = err};
         if (!st || st->kind != ST_CREATE_VIEW || (!run_select(db, st->view->select, &sink, err, NULL) && err->set)) return false;
         t = NULL;
     }

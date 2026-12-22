@@ -1,0 +1,24 @@
+-- found by tools/probe_nested.py: ON that reads the outer query, collations and affinities of subquery, view and WITH columns
+CREATE TABLE t1(id INTEGER PRIMARY KEY, a INT, b REAL, s TEXT);
+CREATE TABLE t2(id INTEGER PRIMARY KEY, a INT, c, s TEXT COLLATE NOCASE);
+CREATE TABLE t3(a, d);
+CREATE VIEW v2(id, s, x) AS SELECT t1.id, t2.s, t1.a FROM t1 LEFT JOIN t2 ON t1.a = t2.a;
+INSERT INTO t1 VALUES (1, 0, 2.5, 'a'), (2, 2, NULL, '2'), (3, 3, 0.5, 'b');
+INSERT INTO t2 VALUES (1, 0, 1.5, 'A'), (2, 2, 'A', 'B');
+INSERT INTO t3 VALUES ('2', NULL), ('A', 2), (3, 'b');
+SELECT id, (SELECT count(*) FROM t2 JOIN t3 ON t3.a = t1.a) FROM t1 ORDER BY id;
+SELECT id, (SELECT count(*) FROM t2 LEFT JOIN t3 ON t2.a = t1.a AND t3.d = t1.s) FROM t1 ORDER BY id;
+UPDATE t1 SET b = (SELECT max(t2.id) FROM t2 JOIN t3 ON t2.a = t1.a) RETURNING id, b;
+SELECT id FROM v2 WHERE s = 'a';
+SELECT id FROM (SELECT id, s FROM t2) WHERE s = 'a';
+SELECT id FROM (SELECT id, s || '' AS s FROM t2) WHERE s = 'a';
+SELECT id FROM (SELECT id, s COLLATE NOCASE AS s FROM t1) WHERE s = 'A';
+WITH w AS (SELECT s, id FROM t2) SELECT id FROM w WHERE s IN ('b', 'x');
+SELECT q.id FROM (SELECT s, id FROM t2 UNION ALL SELECT s, id FROM t1) q WHERE q.s = 'B' ORDER BY 1;
+SELECT DISTINCT s = 'a' FROM (SELECT s FROM t2);
+SELECT count(*) FROM v2 JOIN json_each('["a","b"]') j ON v2.s = j.value;
+SELECT 3 = (SELECT 3 UNION SELECT s FROM t1 WHERE 0), '3' = (SELECT 3 UNION SELECT s FROM t1 WHERE 0);
+SELECT 3 = (SELECT '3' UNION SELECT a FROM t1 WHERE 0), '3' IN (SELECT a FROM t1 UNION SELECT '3');
+SELECT a FROM t3 WHERE a IN (SELECT c0 FROM (SELECT (SELECT t1.id) AS c0 FROM t1));
+SELECT a FROM t3 WHERE a = (SELECT c0 FROM (SELECT (SELECT x.a FROM t1 AS x WHERE x.id = y.id) AS c0 FROM t1 AS y) WHERE c0 = 2);
+SELECT count(*) FROM t1 WHERE s < (SELECT c1 FROM (SELECT NULL AS c1 UNION ALL SELECT value FROM json_each('[1]')) WHERE c1 IS NOT NULL);
