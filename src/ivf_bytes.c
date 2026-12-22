@@ -145,6 +145,26 @@ static void dots_plain(const uint8_t *q, const int8_t *c, uint32_t pad, int n, i
     }
 }
 
+double ivf_bytes_err(const IvfBytes *b, int i, const float *x) {
+    const int8_t *c = b->code + (size_t)i * b->pad;
+    double s = 0;
+    for (uint32_t k = 0; k < b->dims; k++) {
+        double d = (double)x[k] - (double)c[k] * (double)b->scale[i];
+        s += d * d;
+    }
+    return sqrt(s) * (1 + 1e-9) + 1e-12;
+}
+
+void ivf_bytes_query_err(const float *q, uint32_t dims, const uint8_t *q8, float step, double *err, double *norm) {
+    double e = 0, n = 0;
+    for (uint32_t k = 0; k < dims; k++) {
+        double v = ((double)q8[k] - 128) * (double)step, d = (double)q[k] - v;
+        e += d * d, n += v * v;
+    }
+    *err = sqrt(e) * (1 + 1e-9) + 1e-12;
+    *norm = sqrt(n) * (1 + 1e-9);
+}
+
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out) {
     int32_t *s = arena_alloc_raw(a, sizeof(int32_t) * (size_t)(b->n + 1));
 #ifdef HAVE_X86

@@ -343,6 +343,13 @@ static void cent_bf16(Ivf *ix) {
         ivf_bf16_row(ix->cent + (size_t)c * ix->dims, ix->dims, ix->dpad, ix->cent16 + (size_t)c * ix->dpad, &e, &nn);
         ix->cerr[c] = nextafterf((float)e, INFINITY);
     }
+    if (getenv("MINIDB_IVF_BF16_CENTROIDS")) return; /* (the bf16 pass, for measurements) */
+    ix->cent8 = ivf_bytes_make(ix->cent, ix->nlist, ix->dims, false);
+    if (!ix->cent8) return;
+    ix->cerr8 = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    for (int c = 0; c < ix->nlist; c++) {
+        ix->cerr8[c] = nextafterf((float)ivf_bytes_err(ix->cent8, c, ix->cent + (size_t)c * ix->dims), INFINITY);
+    }
 #else
     (void)ix;
 #endif
@@ -733,6 +740,8 @@ void ivf_free(Ivf *ix) {
     free(ix->rnorm);
     free(ix->cent16);
     free(ix->cerr);
+    ivf_bytes_free(ix->cent8);
+    free(ix->cerr8);
     free(ix->curve);
     ivf_est_free(ix->est);
     free_coarse(ix);

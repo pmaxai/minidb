@@ -77,6 +77,11 @@ struct Ivf {
      * centroids is bound by reading them (L3), and they now stay in L2 */
     uint16_t *cent16;
     float *cerr;
+    /* … and in 8 bits (with AVX-512 VNNI): half the bytes again, each
+     * one's rounding error |c − c̃| (rounded up) in cerr8; the exact search's
+     * pass over all centroids uses these when there are both */
+    struct IvfBytes *cent8;
+    float *cerr8;
     uint32_t dpad;
     IvfList *lists;
     /* coarse groups of centroids, to place rows quickly: a row goes to the
@@ -179,6 +184,10 @@ IvfBytes *ivf_bytes_get(Pager *p, PageNo root, uint64_t at, int n, uint32_t dims
 const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
 /* out[i] ≈ q · vector i. */
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out);
+/* |x − vector i as stored| (rounded up), for bounds. */
+double ivf_bytes_err(const IvfBytes *b, int i, const float *x);
+/* |q − q as ivf_bytes_query stored it| and |that|, rounded up. */
+void ivf_bytes_query_err(const float *q, uint32_t dims, const uint8_t *q8, float step, double *err, double *norm);
 
 /* One query's view of the lists (arrays by list, in the caller's arena). */
 typedef struct IvfEstQuery {
@@ -283,6 +292,10 @@ void ivf_dots(const float *x, const float *m, uint32_t dims, int n, float *out);
  * returns it in bf16 if that was used (NULL: f32), with its rounding
  * error and norm in *err and *norm (may be NULL). */
 const uint16_t *ivf_center_dots(const Ivf *ix, const float *qn, Arena *a, float *qc, double *err, double *norm);
+/* The exact search's pass: as ivf_center_dots, in 8 bits when the index has
+ * them; *cerr: each centroid's rounding error for the bounds (NULL: the f32
+ * products, exact up to their rounding). */
+void ivf_center_bounds(const Ivf *ix, const float *qn, Arena *a, float *qc, double *err, double *norm, const float **cerr);
 /* The row's vector as the index sees it (unit length for cosine) in out;
  * false if it has none usable. */
 bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out);

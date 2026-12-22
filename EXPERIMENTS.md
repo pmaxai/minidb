@@ -12,6 +12,7 @@
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
+| vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
@@ -1953,3 +1954,16 @@ with WHERE cat < 10. The walk waits for the 1.3 MB of int8 copies it reads,
 not for arithmetic. Not merged (no gain where it matters); the branch has
 it. Ideas left for exact: int8 centroids with rigorous error bounds for the
 centroid pass (half the bytes of bf16: ~80k cycles), a 4-bit first bound.
+
+## exact search: 8-bit centroids (09:02 UTC, exp/vector_index-cent8)
+The exact search's pass over all centroids read the bf16 copy (1.5 MB for
+2000 x 384) and waited for it (166k cycles of a ~720k search). The
+centroids now also have an 8-bit copy (ivf_bytes, as the est means; built
+with the bf16 one, 768 KB) with each one's rounding error computed exactly
+at build and the query's at search, so the bounds stay rigorous:
+|q.c - q~.c~| <= |q - q~||c| + |q~||c - c~| (+ float scaling slack).
+Interleaved A/B in one process (alternating per search): 139k -> 71k
+cycles for the pass; the looser bounds read 6.29 lists instead of 6.12
+(~+12k cycles of int8 bounds): ~7% of an exact search. Identical answers
+(200 exact and 400 exact filtered queries), probe_recall 0 below target,
+probe_vec_cold 0 differ. MINIDB_IVF_BF16_CENTROIDS=1 keeps the bf16 pass.
