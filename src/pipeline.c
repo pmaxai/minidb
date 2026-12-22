@@ -24,6 +24,7 @@
 enum {
     WINDOW_LEAST = 32, /* statements handed out and not answered, at most: this, */
     WINDOW_EACH = 8,   /* or so many for each worker */
+    HELP_BELOW = 7,    /* with fewer workers than this the main thread runs statements too */
     LIGHT_AFTER = 16,  /* a run is judged after this many statements */
     PROBE_FIRST = 12,  /* the first statements of a run are asked what they waited for, */
     PROBE = 8,         /* later one in so many, */
@@ -477,6 +478,11 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     bool have = true;  /* *text is a statement not handed out */
     bool stop = false; /* no more are handed out in this run */
     bool held = false; /* … because its statements wait for each other */
+    /* With few threads this one runs statements too (after a pause the
+     * others take 0.05-1.6 ms to wake, and it is a large share of them);
+     * with many it only hands out: while it ran a long statement the
+     * others would run out of statements. */
+    const bool helps = p->nworkers < HELP_BELOW;
     for (;;) {
         if (p->back) {
             if (p->running == 0) break;
@@ -515,12 +521,12 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             if (have) continue;
         }
         /* nothing to hand out right now: a statement for this thread */
-        if (job_waits(p)) {
+        if (helps && job_waits(p)) {
             run_next(p, p->own);
             continue;
         }
-        if (have && !stop) { /* the window is full, all begun: room in it */
-            wait_for(p, p->head + 1, -1);
+        if (have && !stop) { /* the window is full: room in it */
+            wait_for(p, p->head + (helps ? 1 : p->window / 2), -1);
             continue;
         }
         if (p->head == p->tail) break; /* all answered */
