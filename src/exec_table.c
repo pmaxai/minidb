@@ -119,7 +119,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
         table_add_column(t, c->cols[i].name, c->cols[i].type);
         t->cols[i].coll = c->cols[i].coll;
     }
-    if (!table_set_constraints(t, c, err) || !create_exprs_ok(db, t, c, err)) {
+    if (!table_set_constraints(t, c, err) || !create_exprs_ok(db, t, c, err) || (c->strict && !table_set_strict(t, err))) {
         catalog_drop(&db->catalog, c->name);
         return false;
     }

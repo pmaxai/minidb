@@ -52,7 +52,7 @@ static bool convert_target(InsertBuf *b, int i, Value v, Value *vals, DbError *e
         vals[c] = apply_affinity(b->a, v, AFF_INTEGER);
         return true;
     }
-    return convert_for_column(b->a, &b->t->cols[c], v, &vals[c], err, off);
+    return convert_for_column(b->a, b->t, c, v, &vals[c], err, off);
 }
 
 static bool insert_sink_row(RowSink *k, const Value *src) {
@@ -130,7 +130,7 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
         for (size_t r = 0; r < b->rows.len; r++) {
             Value v;
             if (!cons_default(cs, c, &v)) return false;
-            if (!convert_for_column(b->a, &t->cols[c], v, &b->rows.items[r][c], err, b->off)) return false;
+            if (!convert_for_column(b->a, t, c, v, &b->rows.items[r][c], err, b->off)) return false;
         }
     }
     for (int c = 0; c < t->ncols; c++) {
@@ -141,7 +141,7 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
             Value v, *row = b->rows.items[r];
             int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
             if (!cons_generated(cs, c, row, rowid, &v)) return false;
-            if (!convert_for_column(b->a, &t->cols[c], v, &row[c], err, b->off)) return false;
+            if (!convert_for_column(b->a, t, c, v, &row[c], err, b->off)) return false;
         }
     }
     return true;

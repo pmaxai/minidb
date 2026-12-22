@@ -13,7 +13,26 @@ bool is_constraint_error(const DbError *err) {
     return err->set && strstr(err->message, "constraint failed") != NULL;
 }
 
-bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err, uint32_t off) {
+/* A STRICT column's check of a value after its affinity (SQLite's
+ * messages). */
+static bool strict_ok(const Table *t, const Column *c, Value v, DbError *err) {
+    if (v.type == VT_NULL || c->strict == 'a') return true;
+    bool ok = c->strict == 'i' ? v.type == VT_INT : c->strict == 'r' ? v.type == VT_REAL || v.type == VT_INT
+              : c->strict == 't' ? v.type == VT_TEXT : v.type == VT_BLOB;
+    if (ok) return true;
+    const char *vt = v.type == VT_INT ? "INT" : v.type == VT_REAL ? "REAL" : v.type == VT_TEXT ? "TEXT" : v.type == VT_BLOB ? "BLOB" : "VECTOR";
+    char ty[32];
+    size_t n = strlen(c->decl_type ? c->decl_type : "");
+    if (n >= sizeof ty) n = sizeof ty - 1;
+    for (size_t i = 0; i < n; i++) ty[i] = (char)(c->decl_type[i] >= 'a' && c->decl_type[i] <= 'z' ? c->decl_type[i] - 32 : c->decl_type[i]);
+    ty[n] = 0;
+    db_error(err, "check_violation", ERR_AT_STATEMENT, "cannot store %s value in %s column %s.%s", vt, ty, t->name, c->name);
+    db_error_hint(err, "%s is a STRICT table: column %s takes %s values (or NULL)", t->name, c->name, ty);
+    return false;
+}
+
+bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, DbError *err, uint32_t off) {
+    const Column *c = &t->cols[col];
     (void)off;
     off = ERR_AT_STATEMENT;
     if (c->vec_dims > 0 && v.type == VT_TEXT) {
@@ -26,7 +45,8 @@ bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError 
         return false;
     }
     *out = apply_affinity(a, v, c->aff);
-    return true;
+    if (c->strict == 'r' && out->type == VT_INT) *out = v_real((double)out->u.i); /* (REAL: integers stored as reals) */
+    return !c->strict || strict_ok(t, c, *out, err);
 }
 
 bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err) {
@@ -319,7 +339,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
                 nv[t->ncols] = apply_affinity(a, v, AFF_INTEGER);
                 continue;
             }
-            if (!convert_for_column(a, &t->cols[target[i]], v, &nv[target[i]], err, u->exprs[i]->off)) {
+            if (!convert_for_column(a, t, target[i], v, &nv[target[i]], err, u->exprs[i]->off)) {
                 vals_ok = false;
             }
         }
@@ -376,7 +396,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             Value v;
             int64_t rowid = t->ipk >= 0 && vals[j][t->ipk].type == VT_INT ? vals[j][t->ipk].u.i : rowids[j];
             if (!cons_generated(&cs, c, vals[j], rowid, &v)) return false;
-            if (!convert_for_column(a, &t->cols[c], v, &vals[j][c], err, stmt_off)) return false;
+            if (!convert_for_column(a, t, c, v, &vals[j][c], err, stmt_off)) return false;
         }
     }
     cs.src_rows = src_rows;

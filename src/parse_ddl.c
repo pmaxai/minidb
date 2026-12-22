@@ -333,6 +333,22 @@ CreateTable *parse_create_table(Parser *p) {
         if (failed(p) || !accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
+    while (!failed(p) && (tok_is_kw(&p->tok, "STRICT") || tok_is_kw(&p->tok, "WITHOUT"))) { /* table options */
+        if (accept_kw(p, "STRICT")) {
+            c->strict = true;
+        } else {
+            uint32_t at = p->tok.off;
+            advance(p);
+            if (!tok_is_kw(&p->tok, "ROWID")) {
+                syntax_error(p, "ROWID");
+                break;
+            }
+            db_error(p->err, "syntax_error", at, "WITHOUT ROWID tables are not supported yet");
+            db_error_hint(p->err, "leave out WITHOUT ROWID: the PRIMARY KEY stays unique (rows then come in rowid order)");
+            break;
+        }
+        if (!accept_op(p, ",")) break;
+    }
     if (!failed(p)) {
         c->ncols = (int)cols.len;
         c->cols = arena_alloc(p->a, sizeof(ColumnDef) * (cols.len + 1));

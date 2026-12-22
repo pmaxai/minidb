@@ -62,6 +62,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
     }
     for (int i = 0; i < t->nchecks; i++) sb_printf(sb, ", CHECK (%s)", t->checks[i]);
     sb_putc(sb, ')');
+    if (t->strict) sb_puts(sb, " STRICT");
 }
 
 static void add_row(Table *out, const char *type, const char *name, const char *table, StrBuf *sql) {

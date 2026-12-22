@@ -51,6 +51,14 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     Column *col = &t->cols[t->ncols - 1];
     col->not_null = cd->not_null;
     col->coll = cd->coll;
+    if (t->strict) { /* the new column's type must be one STRICT knows */
+        DbError e2 = {0};
+        if (!table_set_strict(t, &e2)) {
+            undo_add(t, t->nchecks);
+            db_error(err, "syntax_error", cd->off, "error in table %s after add column: %s", t->name, e2.message);
+            return false;
+        }
+    }
     if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
     if (cd->gen_sql) {
         col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));

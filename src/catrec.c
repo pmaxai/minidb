@@ -43,7 +43,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
-    if (t->xindexes.len) { /* (a later addition: older records end before it) */
+    if (t->xindexes.len || t->strict) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -52,6 +52,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
             enc_u8(sb, (uint8_t)(x->unique | x->partial << 1));
             enc_i64(sb, (int64_t)x->seq);
         }
+        enc_u8(sb, t->strict); /* table flags: 1 = STRICT */
     }
 }
 
@@ -157,6 +158,8 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
             catalog_seen_seq(seq);
             vec_push(&t->xindexes, x);
         }
+        if (ok && d->p < d->end && (dec_u8(d) & 1)) table_set_strict(t, NULL);
+        ok = ok && d->ok;
     }
     if (ok) return t;
     table_free(t);

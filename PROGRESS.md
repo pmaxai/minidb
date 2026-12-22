@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 05:20 UTC
+Updated: 2026-12-22 05:26 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -117,6 +117,6 @@ vector_index exploration (Next 0).
   json_group_*, DESC of plain index columns.
 - Design: fits; new index kinds as their own list (Table.xindexes) kept
   the other paths untouched.
-- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. STRICT / WITHOUT
-  ROWID; 3. triggers; 4. TEMP tables; 5. correlated subquery runs
+- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. WITHOUT ROWID;
+  3. triggers; 4. TEMP tables; 5. correlated subquery runs
   (1.2 us each vs SQLite's 0.13).

@@ -19,7 +19,7 @@ bool is_constraint_error(const DbError *err);
  * vectors (with a dimension check) for VECTOR(n) columns. Its errors are
  * found while running: they point to the start of the statement (SPEC
  * stage 9), whatever off says. */
-bool convert_for_column(Arena *a, const Column *c, Value v, Value *out, DbError *err, uint32_t off);
+bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, DbError *err, uint32_t off);
 /* The one-table SourceList of a statement that writes to the table. */
 bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err);
 

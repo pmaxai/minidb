@@ -1,4 +1,5 @@
 #include "catalog.h"
+#include "error.h"
 #include "colindex.h"
 #include "bigmem.h"
 #include "cacheset.h"
@@ -220,6 +221,7 @@ static Table *copy_def(Table *t) {
     for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
     c->fts = fts_table_clone(t->fts);
     c->view_sql = dup_or_null(t->view_sql);
+    if (t->strict) table_set_strict(c, NULL);
     return c;
 }
 
@@ -470,4 +472,30 @@ Value value_cast(Arena *a, Value v, Affinity aff) {
     }
     }
     return v;
+}
+
+bool table_set_strict(Table *t, DbError *err) {
+    t->strict = true;
+    for (int i = 0; i < t->ncols; i++) {
+        Column *c = &t->cols[i];
+        const char *ty = c->decl_type ? c->decl_type : "";
+        size_t n = strlen(ty);
+        static const struct { const char *name; char code; } kinds[] = {
+            {"INT", 'i'}, {"INTEGER", 'i'}, {"REAL", 'r'}, {"TEXT", 't'}, {"BLOB", 'b'}, {"ANY", 'a'}};
+        c->strict = 0;
+        for (size_t k = 0; k < sizeof kinds / sizeof kinds[0] && !c->strict; k++) {
+            if (n == strlen(kinds[k].name) && ascii_casecmp_n(ty, n, kinds[k].name, n) == 0) c->strict = kinds[k].code;
+        }
+        if (!c->strict) {
+            if (err && !n) return db_error(err, "syntax_error", ERR_AT_STATEMENT, "missing datatype for %s.%s", t->name, c->name);
+            if (err) {
+                db_error(err, "syntax_error", ERR_AT_STATEMENT, "unknown datatype for %s.%s: \"%s\"", t->name, c->name, ty);
+                db_error_hint(err, "a STRICT table takes INT, INTEGER, REAL, TEXT, BLOB or ANY");
+                return false;
+            }
+            c->strict = 'a';
+        }
+        if (c->strict == 'a') c->aff = AFF_NONE; /* (ANY keeps every value as it is) */
+    }
+    return true;
 }

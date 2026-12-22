@@ -35,6 +35,7 @@ typedef struct Column {
     char *gen_model;   /* generated column calling embed(): the model's name and */
     char *gen_fp;      /* weights fingerprint when the column was made (else NULL) */
     int coll;          /* COLLATE of the column (Collation) */
+    char strict;       /* STRICT table: 'i' INT/INTEGER, 'r' REAL, 't' TEXT, 'b' BLOB, 'a' ANY; 0 not strict */
 } Column;
 
 /* PRIMARY KEY / UNIQUE: no two rows with equal, non-NULL values in all of
@@ -143,6 +144,7 @@ typedef struct Table {
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
+    bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
     /* automatic single-column indexes that joins added (access.c), as
      * SQLite's transient automatic indexes: never stored, listed or
      * cloned; dropped when columns change */
@@ -328,6 +330,10 @@ void table_reset_last_rowid(Table *t);
 Affinity affinity_of_type(const char *decl_type);
 /* Converts v as storing it in a column of affinity aff would. */
 Value apply_affinity(Arena *a, Value v, Affinity aff);
+/* STRICT: the columns' types (Column.strict; ANY keeps values as they
+ * are); false with the error for a type STRICT does not know. */
+struct DbError;
+bool table_set_strict(Table *t, struct DbError *err);
 /* CAST(v AS type) where the type has affinity aff (BLOB type = AFF_NONE). */
 Value value_cast(Arena *a, Value v, Affinity aff);
 

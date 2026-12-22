@@ -107,7 +107,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
 
 - Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
-  generated columns; `CREATE TABLE name AS SELECT …` (columns named after
+  generated columns; `STRICT` tables (types `INT`, `INTEGER`, `REAL`,
+  `TEXT`, `BLOB`, `ANY`; a value of another type is a `check_violation`
+  "cannot store TEXT value in INT column t.a", as SQLite);
+  `CREATE TABLE name AS SELECT …` (columns named after
   the results, `a:1` for a repeated name, declared types `INT`, `REAL`,
   `TEXT`, `NUM` or none from each result's affinity, as SQLite; `changes`
   counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
@@ -232,7 +235,7 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   ```
   Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
   a `RIGHT`/`FULL` join that is not the last, triggers, `TEMP` tables,
-  `STRICT` and `WITHOUT ROWID` tables.
+  `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
