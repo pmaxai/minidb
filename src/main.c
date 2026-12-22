@@ -156,7 +156,7 @@ int main(int argc, char **argv) {
     const bool groups = db_groups_commits(db);
     bool have = reader_next(&rd, &text, &len, &line, &col);
     while (have) {
-        PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;
+        const PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;
         if (look == PL_RUN && reader_more(&rd) && pipeline_ready(pl)) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
@@ -166,13 +166,9 @@ int main(int argc, char **argv) {
         if (!reader_peek(&rd, &next, &next_len)) next = NULL;
         if (groups) db_next_is(db, next, next_len);
         out_next(&out, next != NULL);
-        if (look == PL_PLAIN) {
-            db_execute(db, text, len, line, col, &out);
-        } else {
-            int64_t t0 = pipeline_now();
-            db_execute(db, text, len, line, col, &out);
-            pipeline_note(pl, pipeline_now() - t0);
-        }
+        const int64_t t0 = look == PL_PLAIN ? 0 : pipeline_now();
+        db_execute(db, text, len, line, col, &out);
+        if (t0) pipeline_note(pl, pipeline_now() - t0);
         have = reader_next(&rd, &text, &len, &line, &col);
     }
     out_sync(&out);

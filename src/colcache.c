@@ -544,7 +544,7 @@ static void *cc_fill_run(void *arg) {
 static void cc_first_fill(ColCache *c, const Table *t) {
     enum { MIN_BLOCKS = 32 };
     size_t nb = cc_nblocks(c->n);
-    int nt = threads_max();
+    int nt = threads_shared_jobs();
     if ((size_t)nt > nb / 8) nt = (int)(nb / 8);
     if (nb < MIN_BLOCKS || nt < 2) return;
     if (__atomic_load_n(&c->bver[0], __ATOMIC_ACQUIRE) != UINT64_MAX) return; /* (read before) */
@@ -557,7 +557,7 @@ static void cc_first_fill(ColCache *c, const Table *t) {
     }
     FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) jobs[k] = (FillJob){c, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
-    threads_run(jobs, sizeof *jobs, nt, cc_fill_run);
+    threads_shared(jobs, sizeof *jobs, nt, cc_fill_run);
     free(jobs);
     cache_build_unlock(c->cs);
 }
@@ -604,12 +604,12 @@ void colcache_loaded(Table *t) {
     if (!n) return;
     cache_build_lock(cs[0]->cs);
     const size_t nb = cc_nblocks(t->rows.len);
-    int nt = threads_max();
+    int nt = threads_shared_jobs();
     if ((size_t)nt > nb) nt = (int)nb;
     if (nt >= 1) {
         LoadJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
         for (int k = 0; k < nt; k++) jobs[k] = (LoadJob){cs, n, t, nb * (size_t)k / (size_t)nt, nb * (size_t)(k + 1) / (size_t)nt};
-        threads_run(jobs, sizeof *jobs, nt, cc_load_run);
+        threads_shared(jobs, sizeof *jobs, nt, cc_load_run);
         free(jobs);
     }
     cache_build_unlock(cs[0]->cs);

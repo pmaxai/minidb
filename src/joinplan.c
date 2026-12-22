@@ -35,13 +35,22 @@ void access_terms(Scan *sc, const Expr *where) {
     sc->terms = all ? t : NULL;
 }
 
+/* What follows from an equality holds for rows that satisfy it, but not
+ * for one that a LEFT JOIN fills with NULLs (which WHERE is to drop). */
+static bool filled_up(const Scan *sc) {
+    for (int j = 1; j < sc->sl->n && !sc->ord; j++) {
+        if (sc->items[j].join == JOIN_LEFT) return true;
+    }
+    return false;
+}
+
 uint32_t access_term_bit(const Scan *sc, const Expr *w) {
     const struct JoinTerms *t = sc->terms;
     if (!t || !w) return 0;
     for (int i = 0; i < t->n; i++) {
         if (t->w[i] == w) return 1u << i;
     }
-    for (int i = 0; i < t->nmore; i++) {
+    for (int i = 0; i < t->nmore && !filled_up(sc); i++) {
         if (t->more[i] == w) return 1u << t->of[i];
     }
     return 0;
@@ -232,7 +241,7 @@ void access_plan_outer(Scan *sc, const Expr *where) {
         const Expr *w = more ? jt->more[i - jt->n] : jt->w[i];
         if ((!more && jt->from[i] && !inner) || !own_term(sl, k, w) || (!big && !finds(sl, w))) continue;
         own = and_also(a, own, rebased(a, w, s));
-        sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
+        if (!more || !filled_up(sc)) sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
     if (!own) return;
     Source *src = arena_alloc(a, sizeof *src);

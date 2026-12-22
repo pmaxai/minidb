@@ -515,6 +515,7 @@ bool store_commit(Db *db, DbError *err) {
     store_name_tables(&db->catalog, &db->next_uid);
     if (write_state(db, true, NULL, false)) {
         db->dirty = false;
+        if (!db->all_ready) db->all_ready = store_all_ready(db); /* (tables this process made were never read) */
         return true;
     }
     db->next_uid = next_uid; /* (the tables in memory go: store_reset) */

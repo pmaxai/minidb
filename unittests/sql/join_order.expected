@@ -30,3 +30,8 @@
 {"ok": true, "columns": ["count(*)", "sum(c.id)", "count(o.id)"], "rows": [[226, 10155, 196]]}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM o JOIN t ON t.oid = o.id AND t.tag + 0 = c.id WHERE o.cust < 20)"], "rows": [[0, 19], [1, 19], [2, 19], [3, 19], [4, 19]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[28]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["oid", "id"], "rows": [[896, 896], [904, 904]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 7]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[50]]}

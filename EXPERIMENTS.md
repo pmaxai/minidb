@@ -12,21 +12,20 @@
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
-| sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
 | embed | bert_amx8 (mat8_avx512.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
 | embed | bert_int8 (mat8_avx512.c, mat8_avx2.c, mat8_neon.c; 2026-12-22): bert_amx8's 8-bit products without tiles: AVX-512 VNNI, AVX-VNNI, AVX2 (weights scaled by their largest pair of neighbours, so 16 bits never overflow), NEON dot products; attention in f32, queries as columns | kept; what bert_amx8 is on processors without AMX (before: bf16 or f32) | one machine, 400 texts of 100 words / of 3-8 words (whole process, medians of 7): tiles 638 / 218 ms, VNNI 1402 / 185, AVX-VNNI 2093 / 245, AVX2 3365 / 323, bf16 without tiles 7882 / 984, f32 11373 / 1161; worst cosine 0.9978 / 0.9973 / 0.9969 (VNNI / AVX-VNNI / AVX2) | main |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
-| embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
 | embed | static (model2vec mean of rows); 2026-12-20: an INSERT's texts on two threads (prefetch), f32 row sums (AVX-512/AVX2), word-wise hash_bytes | default for potion | embed_docs_potion 0.01 s; 2026-12-20: full embed_docs_potion medians of 3 alternated 0.042 -> 0.033 s (+ SQL text speedups: 0.027 s in the full run) | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | access path | column index stored in the file (colidx_file.c, 2026-12-21): 8-byte prefix of the first column + rowid per row, sorted; written once, later changes found by page births; `=`, IN, ranges, ORDER BY … LIMIT and joins on cold tables | default for tables not in memory | 1M rows / 1.4 GB, fresh process: rows by an indexed value 0.8 s -> 5-45 ms (10k rows found), ORDER BY indexed LIMIT 6 ms; 16 MB per 1M rows | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
-| join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
+| statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | default | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
+| statements | serial: one statement after the other | kept (default before 2026-12-22) | see above | main |
 | commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | default | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
 | commits | single: a sync for every statement outside a transaction | kept (default before 2026-12-22) | see above | main |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
@@ -47,6 +46,9 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
+| embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
+| join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | distance | cosine with the constant query's b·b computed once per statement (cos2: a·b, a·a per row) | dropped (no clear gain) | quick vec_index_query pairs 0.266/0.252/0.241 → 0.232/0.217/0.261 s; 10 queries over 20k×384 equal; results bit-identical | not committed (2026-12-18) |
 | sort | top-k: ORDER BY keys computed first; a row that cannot enter the full heap is dropped before its result columns are computed or anything allocated (only when all result columns are plain columns) | dropped (no gain) | 200 exact searches over 20k×384 (2 cores Xeon @ 2.30GHz, 2026-12-19), 6 alternations: before 0.66–0.80 s, after 0.68–0.96 s; quick vec_index_query medians 0.091 → 0.097 s (noise); outputs identical. The scan is memory-bound (30 MB of f32 per query), per-row overhead is not the limit | not committed (2026-12-19) |
 | embed | fast AVX2 GELU (A&S 7.1.26 erf + polynomial exp, max diff 1.2e-7 vs erff) | default | 100 texts, medians of 3: 3.24 → 2.80 s real, 6.30 → 5.39 s CPU | main |
@@ -2327,7 +2329,7 @@ outermost table's when its scan is exact) are not evaluated again: the
 engine's own time per join of the benchmark 360 -> 90 -> 31 us (SQLite 135). 12,000 random joins (8000 with mixed types)
 agree with sqlite3.
 
-## range queries: what a short statement costs (21:10-22:05 UTC, main)
+## range queries: what a short statement costs (21:05-21:45 UTC, main)
 1000 range queries of the benchmark took 67 ms at a plain client, the
 engine's own work 10: handing over each line woke the reader (about 10 us),
 30 ms went into the copy of a column (every row referenced) and its second
@@ -2345,3 +2347,45 @@ copy in the index's order, 3.5 ms into formatting doubles by printf.
   library's digits): ORDER BY val, id LIMIT 10 13 -> 4.2 us.
 Benchmark range 0.048 -> 0.029 s (medians of 7), 0.067 -> 0.033 s at the
 plain client.
+
+## statements: waiting SELECTs on all cores (proposal exp/statements-parallel at 3cd9d78, reviewed 21:46-22:40 UTC)
+Idea (the explorer's): a client that does not wait for answers leaves
+several statements in the input while one runs on one core. For SELECTs
+the order they run in shows only in the order of the answers, so a run of
+them is worked on by several sessions over the same tables; anything else
+is a barrier. Reader sessions hold references to the main session's
+tables, as the server's do; the main thread runs statements too (waking a
+sleeping thread takes 0.05-1.6 ms here); a run starts when the recent
+SELECTs took 20 us or more and ends when they turn out short or wait for
+one lock; a reader gives back what is not for it. How it works and when is
+in src/pipeline.h.
+Considered with it: (B) one pass for several searches of the same shape
+(the centroid pass as one matrix product; only for vector searches, not
+built); (C) preparing the next statements on the idle core (parsing,
+literals, embed(); gains only the constant part, not built).
+Numbers at the review (main against the merge, medians
+of 3-5 alternated runs, seconds, 2 cores Xeon 2.30 GHz):
+
+| benchmark | serial | parallel | | benchmark | serial | parallel |
+|---|---|---|---|---|---|---|
+| vec_index_query | 0.011-0.014 | 0.008-0.010 | | vec1m_scan | 0.020 | 0.011 |
+| vec_filter50 | 0.007-0.009 | 0.005 | | vec1m_r95 | 0.009 | 0.010 (best 0.006) |
+| vec_filter1 | 0.010-0.011 | 0.006-0.007 | | vec1m_r99, _f10, _f1, _f01 | 0.014, 0.012, 0.010, 0.008 | 0.010, 0.008, 0.007, 0.004 |
+| keyword | 0.022-0.024 | 0.018-0.019 | | vec1m_exact, _f10 | 0.020, 0.014 | 0.013, 0.008 |
+| hybrid | 0.030 | 0.015 | | group_by | 0.126 | 0.093 |
+
+The explorer's own, three views, are in the merged branch
+(proposals/statements-parallel.md at 3cd9d78): x1.3-2.3. One loss at the
+review: range 0.031 -> 0.044, because a copy made on all cores since
+today (ordcopy.c) is made by one thread inside a run while the other
+waits for it. Fixed after the merge (22:40 UTC): statements that wait for
+a cache set's build lock take jobs of the thread that builds
+(threads_shared, threads_lock): range 0.034 with it, 0.032 serial.
+Checked at the review: full tests in the three settings (on, off, every
+pair side by side), the gate, statements_check.sh, 14 probes with every
+pair side by side in the fast build and under the thread sanitizer.
+Strengths: every read that takes 20 us or more, for any client that does
+not wait. Weaknesses: the read path must stay safe for threads (it had to
+for the server); nothing for key lookups, for tables not in memory yet,
+for `--requests` and for the server's connections.
+Decision: new default.

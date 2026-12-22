@@ -35,3 +35,9 @@ SELECT count(*), sum(a.id) FROM c a LEFT JOIN c b ON a.num = b.num AND a.id <> b
 SELECT count(*), sum(c.id), count(o.id) FROM o RIGHT JOIN c ON c.half * 2 = o.cust + 30 AND o.id < 300;
 SELECT c.id, (SELECT count(*) FROM o JOIN t ON t.oid = o.id AND t.tag + 0 = c.id WHERE o.cust < 20) FROM c WHERE c.id < 5;
 SELECT count(*) FROM c a JOIN c b ON a.half = b.id JOIN c d ON d.half = b.half WHERE a.name || '' > 'c2';
+-- a row of t without one in o: what o.id > 890 says about t.oid does not hold for its NULLs
+DELETE FROM o WHERE id IN (892, 900);
+SELECT t.oid, o.id FROM t LEFT JOIN o ON t.oid = o.id WHERE o.id > 890 AND o.id < 906;
+SELECT count(*) FROM t LEFT JOIN o ON t.oid = o.id WHERE o.id BETWEEN 890 AND 906;
+SELECT o.id, c.id FROM o LEFT JOIN c ON c.id = o.cust WHERE c.id = 7 AND o.id < 60;
+SELECT count(*) FROM o LEFT JOIN c ON c.id = o.cust WHERE o.cust = 7;
