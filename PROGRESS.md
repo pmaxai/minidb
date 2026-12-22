@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 02:35 UTC
+Updated: 2026-12-22 02:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,7 +17,7 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
-- 2026-12-22 02:35 UTC: stage13 fix: x IN (SELECT y) uses x = y's
+- 2026-12-22 02:08 UTC: stage13 fix: x IN (SELECT y) uses x = y's
   collation (y's explicit or column one too) also in its hash set (it
   compared texts in BINARY from the second row on); COLLATE keeps its
   operand's affinity. probe_in_set.py: NOCASE/RTRIM columns, COLLATE.
