@@ -425,30 +425,45 @@ bool xindex_items(Db *db, Table *t, const XIndex *x, int *n, int **cids, int **c
     return true;
 }
 
-void xkeys_rows_replaced(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v_before, Row *const *old, Row *const *fresh,
-                         size_t m) {
+static KeyIdx *kept_keys(Table *t, const XKey *k, uint64_t v) {
+    for (int i = 0; i < t->nkeyidx; i++) {
+        KeyIdx *ki = &t->keyidx[i];
+        if (ki->seq == k->x->seq) return ki->version == v && ki->nrows == t->rows.len ? ki : NULL;
+    }
+    return NULL;
+}
+
+void xkeys_rows_out(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v, Row *const *old, Row *const *fresh, size_t m) {
     StrBuf sb;
     sb_init(&sb);
     DbError scratch = {0};
     for (int x = 0; x < n; x++) {
-        KeyIdx *ki = NULL;
-        for (int i = 0; i < t->nkeyidx && !ki; i++) {
-            if (t->keyidx[i].seq == k[x].x->seq) ki = &t->keyidx[i];
-        }
-        if (!ki || ki->version != v_before || ki->nrows != t->rows.len) continue;
+        KeyIdx *ki = kept_keys(t, &k[x], v);
         bool ok = true, in;
-        for (size_t j = 0; ok && j < m; j++) { /* the old keys out first (a row may take another's) */
+        for (size_t j = 0; ki && ok && j < m; j++) { /* (all old keys out first: a row may take another's) */
             void *hit = NULL;
             if (!fresh[j]) continue;
             ok = xkey_bytes(ctx, &k[x], old[j]->vals, old[j]->rowid, &sb, &in, &scratch);
             if (ok && in && hm_get(&ki->map, sb.buf, sb.len, &hit) && hit == old[j]) hm_remove(&ki->map, sb.buf, sb.len, NULL);
         }
-        for (size_t j = 0; ok && j < m; j++) {
+        if (ki && !ok) ki->version = UINT64_MAX;
+    }
+    sb_free(&sb);
+}
+
+void xkeys_rows_in(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v, Row *const *fresh, size_t m) {
+    StrBuf sb;
+    sb_init(&sb);
+    DbError scratch = {0};
+    for (int x = 0; x < n; x++) {
+        KeyIdx *ki = kept_keys(t, &k[x], v);
+        bool ok = true, in;
+        for (size_t j = 0; ki && ok && j < m; j++) {
             if (!fresh[j]) continue;
             ok = xkey_bytes(ctx, &k[x], fresh[j]->vals, fresh[j]->rowid, &sb, &in, &scratch);
             if (ok && in) hm_put(&ki->map, sb.buf, sb.len, fresh[j]);
         }
-        ki->version = ok ? t->version : UINT64_MAX;
+        if (ki) ki->version = ok ? t->version : UINT64_MAX;
     }
     sb_free(&sb);
 }

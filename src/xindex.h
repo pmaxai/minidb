@@ -52,11 +52,12 @@ bool xkey_bytes(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, StrBuf 
 bool xkey_clash(EvalCtx *ctx, XKey *k, Table *t, const Value *vals, int64_t rowid, const bool *gone,
                 const bool *skip, long *r, long *j, bool *found, DbError *err);
 void xkey_add(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, size_t j);
-/* After an UPDATE replaced rows old[j] by fresh[j] (NULL: kept) in place,
- * no row deleted, rowids kept: the rows' keys kept on t for the n unique
- * XIndexes k, valid at v_before, follow to t's version. */
-void xkeys_rows_replaced(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v_before, Row *const *old, Row *const *fresh,
-                         size_t m);
+/* An UPDATE replacing rows old[j] by fresh[j] (NULL: kept) in place, no
+ * row deleted, rowids kept: the rows' keys kept on t for the n unique
+ * XIndexes k (valid at version v) lose the old rows' keys before the old
+ * rows go, and take the new rows' after (t at its new version). */
+void xkeys_rows_out(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v, Row *const *old, Row *const *fresh, size_t m);
+void xkeys_rows_in(EvalCtx *ctx, XKey *k, int n, Table *t, uint64_t v, Row *const *fresh, size_t m);
 void xkeys_free(XKey *k, int n);
 /* The UNIQUE error of k for the new row vals. */
 bool xkey_error(const Table *t, const XKey *k, const Value *vals, uint32_t off, DbError *err);
