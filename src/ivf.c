@@ -432,20 +432,24 @@ static int ncpu(void) { return threads_max(); }
 
 void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
     if (!n) return;
-    /* a few rows (INSERTs into an indexed table): every centroid tried, in
-     * less time than packing them as tiles would take */
-    const bool few = n < 64 && ix->cnorm;
-    float *cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
-    if (few) memcpy(cnorm, ix->cnorm, sizeof(float) * (size_t)ix->nlist);
-    else cent_norms(ix, cnorm);
+    /* the centroids are final once their norms are kept: so are their tiles
+     * (an INSERT into an indexed table does not pack them again) */
+    const bool kept = ix->cnorm != NULL;
+    float *cnorm = kept ? ix->cnorm : xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    if (!kept) cent_norms(ix, cnorm);
+    if (kept && !ix->ctiles_made) {
+        ix->ctiles = cent_tiles(ix, cnorm, &ix->cbias);
+        ix->ctiles_made = true;
+    }
+    float *bias = kept ? ix->cbias : NULL;
+    AmxMat *C = kept ? ix->ctiles : cent_tiles(ix, cnorm, &bias);
+    const bool few = !C && n < 64; /* (without tiles: every centroid tried for a few rows) */
     float *gnorm = xmalloc(sizeof(float) * (size_t)(ix->ncoarse + 1));
     for (int g = 0; g < ix->ncoarse && !few; g++) {
         const float *p = ix->coarse + (size_t)g * ix->dims;
         gnorm[g] = ivf_dotf(p, p, ix->dims);
     }
     double *dist = xmalloc(sizeof(double) * (n + 1));
-    float *bias = NULL;
-    AmxMat *C = few ? NULL : cent_tiles(ix, cnorm, &bias);
     int nt = ncpu();
     if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
     if (nt < 1) nt = 1;
@@ -461,10 +465,12 @@ void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n
         if (e->list != UINT32_MAX && dist[i] > ix->lists[e->list].radius) ix->lists[e->list].radius = dist[i];
     }
     free(dist);
-    amx_free(C);
-    free(bias);
+    if (!kept) {
+        amx_free(C);
+        free(bias);
+        free(cnorm);
+    }
     free(gnorm);
-    free(cnorm);
 }
 
 /* Groups the centroids under about √nlist coarse centroids (k-means on
@@ -720,6 +726,8 @@ void ivf_free(Ivf *ix) {
     ivf_lists_free(ix);
     free(ix->cent);
     free(ix->cnorm);
+    amx_free(ix->ctiles);
+    free(ix->cbias);
     free(ix->from);
     free(ix->rel);
     free(ix->rnorm);

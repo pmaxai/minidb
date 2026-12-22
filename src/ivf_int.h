@@ -63,6 +63,9 @@ struct Ivf {
     int nlist;
     float *cent;     /* nlist × dims (unit length for cosine) */
     float *cnorm;    /* |c|² per centroid */
+    struct AmxMat *ctiles; /* placing rows: the centroids as tiles, made when first needed */
+    float *cbias;    /* … with −|c|²/2 for L2 (ivf.c cent_tiles) */
+    bool ctiles_made;
     /* the centroids' mean, and each one relative to it, with |rel|²: what
      * ivf_est reckons with. Distances are the same from there, and the
      * products of short vectors lose less in few bits (the embeddings of a
