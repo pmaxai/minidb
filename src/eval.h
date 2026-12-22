@@ -49,6 +49,10 @@ int expr_own_collation(const Expr *e);
  * CAST's target, COLLATE's operand's, a scalar subquery's first column's
  * once it ran; -1: none. */
 int expr_affinity_of(const Expr *e);
+/* A hash of v, a value of either side of left = right: sides that compare
+ * equal (after the comparison's conversions, under coll) have the same
+ * hash. False for NULL, which equals nothing. */
+bool equal_hash(EvalCtx *ctx, const Expr *left, const Expr *right, Value v, int coll, uint64_t *h);
 /* x IN (VALUES …) / a compound subquery: its values (n rows of x's size)
  * take the IN's affinity, as SQLite stores them (select.c, when made). */
 void in_values_affinity(EvalCtx *ctx, const Expr *e, Value *vals, size_t n);

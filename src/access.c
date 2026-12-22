@@ -12,12 +12,13 @@
 #include "colcache.h"
 #include "colindex.h"
 #include "exec_int.h"
+#include "hashjoin.h"
 #include "util.h"
 
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_RANGE, LP_IN, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_HASH, LP_RANGE, LP_IN, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -28,6 +29,7 @@ struct LevelPath {
     const Expr *lo, *hi;      /* LP_RANGE: constant rowid bounds (NULL = none) */
     const Expr *in;           /* LP_IN: `col IN (constants)` on the rowid or an indexed column */
     bool lo_strict, hi_strict;
+    JoinHash *hash;           /* LP_HASH */
     /* candidates of the level's current round */
     RoundMode mode;
     size_t from, to;          /* LM_RANGE: row positions [from, to) */
@@ -109,13 +111,14 @@ static bool auto_index_add(Table *t, int col, int key_aff, bool conv) {
 }
 
 static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
-    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false;
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
     Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
         int col = access_level_col(sl, k, c);
         if (col < 0 || !key_ok(sl, k, key)) continue;
         bool rowid = col == t->ncols || col == t->ipk;
+        if (w->coll && !rowid) continue; /* (indexes are in BINARY order; a rowid is no text) */
         int fa = rowid ? AFF_INTEGER : c->aff, fb = expr_aff(key);
         /* the comparison would convert the column side */
         bool conv = (num_aff(fb) && !num_aff(fa)) || (fa == -1 && fb == AFF_TEXT);
@@ -128,6 +131,9 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
              * (SQLite builds a transient automatic index here); it is
              * sorted the second time a lookup wants it */
             if (t->rows.len < 256) continue;
+            /* (the outermost table by a constant: column copies find its
+             * rows without sorting it, access_plan_outer) */
+            if (key->konst && t->rows.len >= 2048 && colcache_on() && (plan_lvl ? plan_lvl[k] == 0 : k == 0)) continue;
             colidx_auto_add(t, col);
         }
         memset(p, 0, sizeof *p);
@@ -139,6 +145,29 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
         return true;
     }
     return false;
+}
+
+/* An equality that no index looks up: level k's side goes into a hash table
+ * (hashjoin.h). With a key from earlier levels rather than a constant one. */
+static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        hash_term(sc, k, w->a, p);
+        hash_term(sc, k, w->b, p);
+        return;
+    }
+    if (w->kind != EX_BINARY || w->op != OP_EQ || (p->kind == LP_HASH && !p->key->konst)) return;
+    for (int side = 0; side < 2; side++) {
+        const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
+        if (!access_local_to(sc->sl, k, own) || !key_ok(sc->sl, k, key) || !join_hash_usable(own, key)) continue;
+        if (p->kind == LP_HASH && key->konst) continue;
+        memset(p, 0, sizeof *p);
+        p->kind = LP_HASH;
+        p->col = access_level_col(sc->sl, k, own);
+        p->key = key;
+        p->hash = join_hash_new(sc->ctx->arena, own, key, w->coll);
+        return;
+    }
 }
 
 /* The outermost level (source k0): rowid BETWEEN c1 AND c2, rowid < c, … */
@@ -176,7 +205,7 @@ static bool in_list_term(const SourceList *sl, int k0, const Expr *w, LevelPath 
     if (w->kind != EX_IN || w->negated || w->sub || w->nargs < 1) return false;
     const Table *t = sl->src[k0].t;
     int col = access_level_col(sl, k0, w->a);
-    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_covers(t, col))) return false;
+    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_of(t, col))) return false;
     for (int i = 0; i < w->nargs; i++) {
         if (!w->args[i]->konst) return false;
     }
@@ -273,6 +302,15 @@ void access_plan_join(Scan *sc, const Expr *where) {
             find_terms(sl, k, sc->items[k].on, p);
         }
         if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) find_terms(sl, k, where, p); /* (RIGHT / FULL: every row is wanted) */
+        find_terms(sl, k, sc->derived, p);
+        if (p->kind == LP_SCAN && !outer && sl->src[k].t->rows.len >= 16 && !sl->src[k].t->gen && !sl->src[k].t->stream) {
+            if (sc->lvl) {
+                for (int j = 1; j < sl->n; j++) hash_term(sc, k, sc->items[j].on, p);
+            } else {
+                hash_term(sc, k, sc->items[k].on, p);
+            }
+            if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) hash_term(sc, k, where, p);
+        }
         any = any || p->kind != LP_SCAN;
     }
     plan_lvl = NULL;
@@ -294,13 +332,14 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
         int a = lookup_quality(sl, k, w->a), b = lookup_quality(sl, k, w->b);
         return a > b ? a : b;
     }
-    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return 0;
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return 0;
     const Table *t = sl->src[k].t;
     for (int side = 0; side < 2; side++) {
         const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
         int col = access_level_col(sl, k, c);
         if (col < 0 || !key_ok(sl, k, key)) continue;
         if (col == t->ncols || col == t->ipk) return 3;
+        if (w->coll) continue;
         for (size_t i = 0; i < t->keys.len; i++) {
             if (t->keys.items[i].cols[0] == col) return t->keys.items[i].n == 1 ? 2 : 1;
         }
@@ -312,27 +351,62 @@ static int lookup_quality(const SourceList *sl, int k, const Expr *w) {
 }
 
 /* Only columns of source k and constants. */
-static bool local_to(const SourceList *sl, int k, const Expr *e) {
+bool access_local_to(const SourceList *sl, int k, const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN) return e->depth == 0 && access_src_of_col(sl, e->col) == k;
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
-    if (!local_to(sl, k, e->a) || !local_to(sl, k, e->b) || !local_to(sl, k, e->c)) return false;
+    if (!access_local_to(sl, k, e->a) || !access_local_to(sl, k, e->b) || !access_local_to(sl, k, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
-        if (!local_to(sl, k, e->args[i])) return false;
+        if (!access_local_to(sl, k, e->args[i])) return false;
     }
     return true;
 }
 
+/* The rowid or indexed column of source k that w bounds by constants (-1:
+ * none), and from which sides. */
+static int bound_col(const SourceList *sl, int k, const Expr *w, bool *lo, bool *hi) {
+    const Expr *c = w->a;
+    bool below = true, above = true; /* w is a lower, an upper bound */
+    if (w->kind == EX_BETWEEN) {
+        if (w->negated || !w->b->konst || !w->c->konst) return -1;
+    } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
+        const bool flip = access_level_col(sl, k, c) < 0;
+        if (flip) c = w->b;
+        if (!(flip ? w->a : w->b)->konst) return -1;
+        const bool less = w->op == OP_LT || w->op == OP_LE;
+        above = less != flip;
+        below = !above;
+    } else {
+        return -1;
+    }
+    const Table *t = sl->src[k].t;
+    const int col = access_level_col(sl, k, c);
+    if (col < 0 || !(col == t->ncols || col == t->ipk || colidx_of(t, col))) return -1;
+    if (lo && below) *lo = true;
+    if (hi && above) *hi = true;
+    return col;
+}
+
+static void find_bounds(const SourceList *sl, int k, const Expr *w, int col, bool *lo, bool *hi) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        find_bounds(sl, k, w->a, col, lo, hi);
+        find_bounds(sl, k, w->b, col, lo, hi);
+    } else if (bound_col(sl, k, w, NULL, NULL) == col) {
+        bound_col(sl, k, w, lo, hi);
+    }
+}
+
 /* Estimated rows of source k as the outermost loop, from its local WHERE
- * terms: rowid / unique key = constant 1, index = constant 10, a rowid
- * range N/64, any other local term N/4, none N. */
-static double outer_rows(const SourceList *sl, int k, const Expr *w) {
+ * terms: rowid / unique key = constant 1, index = constant 10, rowid or
+ * index between two bounds N/64, with one bound and for column = constant
+ * N/4, else N (all: the whole AND chain that w is in). */
+static double outer_rows(const SourceList *sl, int k, const Expr *w, const Expr *all) {
     if (!w) return EST_N;
     if (w->kind == EX_BINARY && w->op == OP_AND) {
-        double a = outer_rows(sl, k, w->a), b = outer_rows(sl, k, w->b);
+        double a = outer_rows(sl, k, w->a, all), b = outer_rows(sl, k, w->b, all);
         return a < b ? a : b;
     }
-    if (!local_to(sl, k, w) || w->konst) return EST_N;
+    if (!access_local_to(sl, k, w) || w->konst) return EST_N;
     if (w->kind == EX_BINARY && w->op == OP_EQ) {
         int lvl[4] = {1, 1, 1, 1};
         lvl[k] = 1;
@@ -344,9 +418,36 @@ static double outer_rows(const SourceList *sl, int k, const Expr *w) {
         if (q == 1) return 10;
     }
     LevelPath p;
-    if (in_list_term(sl, k, w, &p)) return 10.0 * w->nargs;
-    if (range_term(sl, k, w, &p)) return EST_N / 64.0;
-    return EST_N / 4.0;
+    if (in_list_term(sl, k, w, &p)) return (p.col == sl->src[k].t->ncols || p.col == sl->src[k].t->ipk ? 1.0 : 10.0) * w->nargs;
+    const int col = bound_col(sl, k, w, NULL, NULL);
+    if (col >= 0) {
+        bool lo = false, hi = false;
+        bound_col(sl, k, w, &lo, &hi);
+        find_bounds(sl, k, all, col, &lo, &hi);
+        return lo && hi ? EST_N / 64.0 : EST_N / 4.0;
+    }
+    return w->kind == EX_BINARY && w->op == OP_EQ ? EST_N / 4.0 : EST_N;
+}
+
+/* How many AND terms of w are conditions on source k alone: each is
+ * expected to drop 7% of the rows. */
+static int local_terms(const SourceList *sl, int k, const Expr *w) {
+    if (!w || w->konst) return 0;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return local_terms(sl, k, w->a) + local_terms(sl, k, w->b);
+    return access_local_to(sl, k, w);
+}
+
+/* Does an equality of w tie source k to those placed before it (at least a
+ * hash table can look it up)? */
+static bool tied(const SourceList *sl, int k, const Expr *w) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return tied(sl, k, w->a) || tied(sl, k, w->b);
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
+        if (!key->konst && access_local_to(sl, k, own) && key_ok(sl, k, key) && join_hash_usable(own, key)) return true;
+    }
+    return false;
 }
 
 /* Cost of looping the sources in order perm (SQLite-like estimates): per
@@ -368,17 +469,28 @@ static double perm_cost(Scan *sc, const int *perm, int n, const Expr *where) {
             int qj = lookup_quality(sl, s, sc->items[j].on);
             if (qj > q) q = qj;
         }
+        const int qd = lookup_quality(sl, s, sc->derived);
+        if (qd > q) q = qd;
+        bool any = q > 0 || tied(sl, s, where);
+        for (int j = 1; j < n && !any; j++) any = tied(sl, s, sc->items[j].on);
         plan_lvl = saved;
+        int terms = local_terms(sl, s, where);
+        for (int j = 1; j < n; j++) terms += local_terms(sl, s, sc->items[j].on);
         if (L == 0) {
             cost += EST_N;
-            rows = outer_rows(sl, s, where);
+            rows = outer_rows(sl, s, where, where);
+            const double more = outer_rows(sl, s, sc->derived, sc->derived);
+            if (more < rows) rows = more;
+            if (terms && rows < EST_N) terms--; /* (counted already) */
         } else if (q >= 2) {
             cost += rows * EST_LOG;
         } else {
             cost += rows * (EST_LOG + 10);
             if (q == 0) cost += (double)EST_N * EST_LOG; /* automatic index */
-            rows *= 10;
+            if (!any) cost += rows * EST_N, rows *= EST_N; /* every row with every row */
+            else rows *= 10;
         }
+        while (terms-- > 0) rows *= 0.93;
     }
     return cost;
 }
@@ -412,19 +524,29 @@ static int perms(int n, int out[][4]) {
     }
 }
 
+bool access_all_inner(const Scan *sc, const Expr *where) {
+    const SourceList *sl = sc->sl;
+    for (int j = 0; j < sl->n; j++) {
+        if (sl->src[j].lateral) return false; /* it reads the items before it */
+    }
+    for (int j = 1; j < sl->n; j++) {
+        const FromItem *it = &sc->items[j];
+        bool inner = it->join == JOIN_INNER || it->join == JOIN_CROSS || (sl->n == 2 && it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
+        if (!inner) return false;
+    }
+    return true;
+}
+
 void access_plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     sc->lvl = NULL;
     int n = sl->n;
+    if (!access_all_inner(sc, where)) return;
+    access_derive(sc, where);
     if (n < 2 || n > 4) return;
-    for (int j = 0; j < n; j++) {
-        if (sl->src[j].lateral) return; /* it reads the items before it */
-    }
     for (int j = 1; j < n; j++) {
         const FromItem *it = &sc->items[j];
-        bool inner = it->join == JOIN_INNER || (it->join == JOIN_CROSS && it->comma) ||
-                     (n == 2 && it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
-        if (!inner || it->natural) return;
+        if (it->natural || (it->join == JOIN_CROSS && !it->comma)) return; /* (CROSS JOIN fixes the order) */
     }
     int all[24][4];
     int np = perms(n, all), best = 0;
@@ -460,6 +582,7 @@ static bool range_bound(EvalCtx *ctx, const Expr *e, Value *v) {
 }
 
 bool access_level_scans(const Scan *sc, int k) {
+    if (sc->outer && sc->outer->narrowed && k == (sc->ord ? sc->ord[0] : 0)) return false;
     return !sc->paths || sc->paths[k].kind == LP_SCAN;
 }
 
@@ -478,6 +601,10 @@ void access_level_start(Scan *sc, int k) {
         return;
     }
     if (p->kind == LP_SCAN) return;
+    if (p->kind == LP_HASH) {
+        if (join_hash_rows(sc, k, p->hash, &p->list, &p->n)) p->mode = LM_LIST;
+        return;
+    }
     if (p->kind == LP_IN) {
         if (in_list_rows(sc, k, p)) p->mode = LM_LIST;
         return;
@@ -511,263 +638,6 @@ const Row *access_level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
-/* ---- semi-join filter on level 0 (access_plan_semi) ----
- * A level-0 row passes when, for some part, its column col0 holds a value
- * that the part's level holds in its ON column. Used only when that
- * equality is plain numeric equality: col0 has numeric affinity (so
- * `colk = col0` converts nothing that is a number, and a TEXT value in
- * col0 never equals a number) and every value of the level's column is
- * INTEGER, REAL or NULL. Numbers hash by value: integral reals as their
- * integer, so 5 and 5.0 meet. */
-
-typedef struct SemiPart {
-    int col0;          /* level-0 column, -1 = rowid */
-    uint64_t *keys;    /* open addressing, mask + 1 slots */
-    uint8_t *tag;      /* 0 empty, 1 integer key, 2 bits of a non-integral real */
-    size_t mask;
-} SemiPart;
-
-struct SemiFilter {
-    SemiPart *parts;
-    int n;
-};
-
-typedef VEC(SemiPart) SemiParts;
-
-/* The hashed form of a number: false for anything else (never equal). */
-static bool semi_key(Value v, uint64_t *key, uint8_t *tag) {
-    if (v.type == VT_INT) {
-        *key = (uint64_t)v.u.i;
-        *tag = 1;
-        return true;
-    }
-    if (v.type != VT_REAL) return false;
-    double r = v.u.r;
-    if (r >= -9223372036854775808.0 && r < 9223372036854775808.0) {
-        int64_t i = (int64_t)r;
-        if ((double)i == r) {
-            *key = (uint64_t)i;
-            *tag = 1;
-            return true;
-        }
-    }
-    memcpy(key, &r, sizeof r);
-    *tag = 2;
-    return true;
-}
-
-static size_t semi_slot(const SemiPart *p, uint64_t key, uint8_t tag) {
-    return (size_t)(((key ^ tag) * 0x9E3779B97F4A7C15ull) >> 17) & p->mask;
-}
-
-static bool semi_has(const SemiPart *p, uint64_t key, uint8_t tag) {
-    for (size_t i = semi_slot(p, key, tag); p->tag[i]; i = (i + 1) & p->mask) {
-        if (p->keys[i] == key && p->tag[i] == tag) return true;
-    }
-    return false;
-}
-
-static void semi_add(SemiPart *p, uint64_t key, uint8_t tag) {
-    size_t i = semi_slot(p, key, tag);
-    for (; p->tag[i]; i = (i + 1) & p->mask) {
-        if (p->keys[i] == key && p->tag[i] == tag) return;
-    }
-    p->keys[i] = key;
-    p->tag[i] = tag;
-}
-
-static Value row_col(const Row *r, const Table *t, int c) {
-    return c == t->ncols ? v_int(r->rowid) : r->vals[c];
-}
-
-/* Column c (rowid = ncols) of level k for an `IS NOT NULL` operand. */
-static int notnull_level(const SourceList *sl, const Expr *e) {
-    if (e->kind != EX_BINARY || e->op != OP_ISNOT || e->b->kind != EX_LITERAL || e->b->lit.type != VT_NULL) return -1;
-    for (int k = 1; k < sl->n; k++) {
-        if (access_level_col(sl, k, e->a) >= 0) return k;
-    }
-    return -1;
-}
-
-static bool numeric_col0(const SourceList *sl, const Expr *e, int c0) {
-    const Table *t = sl->src[0].t;
-    return c0 == t->ncols || c0 == t->ipk || num_aff(e->aff);
-}
-
-/* The part for level k: an AND-term `colk = col0` of its ON. */
-static bool semi_part(Scan *sc, int k, const Expr *on, SemiPart *out) {
-    if (!on) return false;
-    if (on->kind == EX_BINARY && on->op == OP_AND) {
-        return semi_part(sc, k, on->a, out) || semi_part(sc, k, on->b, out);
-    }
-    if (on->kind != EX_BINARY || on->op != OP_EQ || on->coll) return false;
-    const SourceList *sl = sc->sl;
-    for (int side = 0; side < 2; side++) {
-        const Expr *ek = side ? on->b : on->a, *e0 = side ? on->a : on->b;
-        int ck = access_level_col(sl, k, ek), c0 = access_level_col(sl, 0, e0);
-        if (ck < 0 || c0 < 0 || !numeric_col0(sl, e0, c0)) continue;
-        const Table *t = sl->src[k].t;
-        size_t cap = 16;
-        while (cap < t->rows.len * 2 + 2) cap *= 2;
-        SemiPart p = {c0 == sl->src[0].t->ncols ? -1 : c0, arena_alloc_raw(sc->ctx->arena, cap * sizeof(uint64_t)), arena_alloc(sc->ctx->arena, cap),
-                      cap - 1};
-        for (size_t i = 0; i < t->rows.len; i++) {
-            Value v = row_col(t->rows.items[i], t, ck);
-            uint64_t key;
-            uint8_t tag;
-            if (v.type == VT_NULL) continue;
-            if (!semi_key(v, &key, &tag)) return false; /* not only numbers */
-            semi_add(&p, key, tag);
-        }
-        *out = p;
-        return true;
-    }
-    return false;
-}
-
-/* Adds a part per disjunct of the OR chain w; false if one is unusable. */
-static bool semi_or(Scan *sc, const Expr *w, SemiParts *parts) {
-    if (w->kind == EX_BINARY && w->op == OP_OR) return semi_or(sc, w->a, parts) && semi_or(sc, w->b, parts);
-    int k = notnull_level(sc->sl, w);
-    SemiPart p;
-    if (k < 0 || !semi_part(sc, k, sc->items[k].on, &p)) return false;
-    vec_push(parts, p);
-    return true;
-}
-
-/* The first AND-term of w that gives a filter. */
-static bool semi_terms(Scan *sc, const Expr *w, SemiParts *parts) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return semi_terms(sc, w->a, parts) || semi_terms(sc, w->b, parts);
-    parts->len = 0;
-    return semi_or(sc, w, parts) && parts->len;
-}
-
-static int cmp_u32(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return (x > y) - (x < y);
-}
-
-/* semi_list for few keys on columns of ascending integers (ids, as
- * often): each key is a binary search in the column's copy. */
-static bool semi_sorted(Scan *sc, const struct SemiFilter *f, ColView *v) {
-    Table *t = sc->sl->src[0].t;
-    size_t keys = 0;
-    for (int i = 0; i < f->n; i++) {
-        for (size_t j = 0; j <= f->parts[i].mask; j++) keys += f->parts[i].tag[j] != 0;
-    }
-    if (keys * 32 > t->rows.len) return false;
-    for (int i = 0; i < f->n; i++) {
-        if (!colcache_view_sorted(t, f->parts[i].col0, &v[i])) return false;
-    }
-    VEC(uint32_t) at = {0};
-    for (int i = 0; i < f->n; i++) {
-        const SemiPart *p = &f->parts[i];
-        for (size_t j = 0; j <= p->mask; j++) {
-            if (p->tag[j] != 1) continue; /* (a non-integral real equals no integer) */
-            const int64_t key = (int64_t)p->keys[j];
-            size_t lo = 0, hi = v[i].n;
-            while (lo < hi) {
-                size_t mid = lo + (hi - lo) / 2;
-                if (v[i].iv[mid] < key) lo = mid + 1;
-                else hi = mid;
-            }
-            for (; lo < v[i].n && v[i].iv[lo] == key; lo++) vec_push(&at, (uint32_t)lo);
-        }
-    }
-    qsort(at.items, at.len, sizeof *at.items, cmp_u32); /* (level 0 walks them in row order) */
-    uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (at.len + 1));
-    size_t m = 0;
-    for (size_t k = 0; k < at.len; k++) {
-        if (!m || ix[m - 1] != at.items[k]) ix[m++] = at.items[k];
-    }
-    vec_free(&at);
-    sc->semi_ix = ix;
-    sc->semi_n = m;
-    return true;
-}
-
-/* filter_scan columns: when level 0 scans all rows and every part keys
- * on a column, the rows that pass are found in the columns' contiguous
- * copies (colcache.h) and level 0 walks only those (sc->semi_ix). */
-static bool semi_list(Scan *sc, const struct SemiFilter *f) {
-    Table *t = sc->sl->src[0].t;
-    if (!colcache_on() || !access_level_scans(sc, 0) || f->n > 8) return false;
-    for (int i = 0; i < f->n; i++) {
-        if (f->parts[i].col0 < 0) return false;
-    }
-    ColView v[8];
-    if (semi_sorted(sc, f, v)) return true;
-    for (int i = 0; i < f->n; i++) {
-        if (!colcache_view(t, f->parts[i].col0, &v[i])) return false;
-    }
-    size_t n = t->rows.len, m = 0;
-    uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));
-    /* the parts' integer keys as an 8192-bit filter (1 KB, in L1): most
-     * rows fail it with one bit test, before any hash probe */
-    uint64_t bloom[128] = {0};
-    for (int i = 0; i < f->n; i++) {
-        const SemiPart *p = &f->parts[i];
-        for (size_t j = 0; j <= p->mask; j++) {
-            if (p->tag[j] != 1) continue;
-            uint64_t h = (p->keys[j] * 0x9E3779B97F4A7C15ull) >> 51;
-            bloom[h >> 6] |= 1ull << (h & 63);
-        }
-    }
-    for (size_t r = 0; r < n; r++) {
-        for (int i = 0; i < f->n; i++) {
-            uint8_t k = v[i].kind[r];
-            if (k == 1) {
-                uint64_t h = ((uint64_t)v[i].iv[r] * 0x9E3779B97F4A7C15ull) >> 51;
-                if (!((bloom[h >> 6] >> (h & 63)) & 1)) continue;
-            }
-            if (k != 1 && k != 2) continue;
-            Value x;
-            if (k == 1) {
-                x = v_int(v[i].iv[r]);
-            } else {
-                double d;
-                memcpy(&d, &v[i].iv[r], sizeof d);
-                x = v_real(d);
-            }
-            uint64_t key;
-            uint8_t tag;
-            if (semi_key(x, &key, &tag) && semi_has(&f->parts[i], key, tag)) {
-                ix[m++] = (uint32_t)r;
-                break;
-            }
-        }
-    }
-    sc->semi_ix = ix;
-    sc->semi_n = m;
-    return true;
-}
-
-void access_plan_semi(Scan *sc, const Expr *where) {
-    const SourceList *sl = sc->sl;
-    sc->semi = NULL;
-    sc->semi_ix = NULL;
-    sc->semi_n = 0;
-    if (sc->ord || sc->rj) return; /* level 0 is not the first table; RIGHT / FULL: every row is wanted */
-    if (sl->n < 2 || sl->src[0].t->rows.len < 256) return;
-    if (!where) return;
-    size_t others = 0;
-    for (int k = 1; k < sl->n; k++) others += sl->src[k].t->rows.len;
-    if (others * 4 > sl->src[0].t->rows.len) return; /* sets cost more than they save */
-    SemiParts parts = {0};
-    if (semi_terms(sc, where, &parts)) {
-        struct SemiFilter *f = arena_alloc(sc->ctx->arena, sizeof *f);
-        f->n = (int)parts.len;
-        f->parts = arena_alloc(sc->ctx->arena, sizeof(SemiPart) * parts.len);
-        memcpy(f->parts, parts.items, sizeof(SemiPart) * parts.len);
-        sc->semi = f;
-        bool listed = semi_list(sc, f);
-        plan_note(sc->ctx->db, "SEMI-JOIN FILTER ON %s (rows of the other tables' join keys%s)", sl->src[0].name,
-                  listed ? ", from column copies" : "");
-    }
-    vec_free(&parts);
-}
-
 void access_plan_note(Scan *sc) {
     const SourceList *sl = sc->sl;
     for (int level = 0; level < sl->n; level++) {
@@ -779,10 +649,15 @@ void access_plan_note(Scan *sc) {
             char ix[160];
             colidx_describe(src->t, sc->order_col, ix, sizeof ix);
             plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
+        } else if (level == 0 && sc->outer && sc->outer->narrowed) {
+            continue; /* (scan_narrow said how) */
         } else if (!p || p->kind == LP_SCAN) {
             plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
         } else if (p->kind == LP_ROWID) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
+        } else if (p->kind == LP_HASH) {
+            const char *own = p->col < 0 ? "expression" : p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name;
+            plan_note(sc->ctx->db, "%sSEARCH %s USING AUTOMATIC HASH INDEX (%s=?)", outer, src->name, own);
         } else if (p->kind == LP_IN) {
             char ix[160] = "INTEGER PRIMARY KEY";
             if (!(p->col == src->t->ncols || p->col == src->t->ipk)) colidx_describe(src->t, p->col, ix, sizeof ix);
@@ -797,15 +672,4 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING %s (%s=?)", outer, src->name, ix, src->t->cols[p->col].name);
         }
     }
-}
-
-bool access_semi_pass(const struct SemiFilter *f, const Row *r) {
-    for (int i = 0; i < f->n; i++) {
-        const SemiPart *p = &f->parts[i];
-        Value v = p->col0 < 0 ? v_int(r->rowid) : r->vals[p->col0];
-        uint64_t key;
-        uint8_t tag;
-        if (semi_key(v, &key, &tag) && semi_has(p, key, tag)) return true;
-    }
-    return false;
 }

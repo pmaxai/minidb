@@ -113,7 +113,7 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     if (ndesc && ndesc != n) return false;
     Table *t = sl->src[0].t;
     /* a DESC walk needs the index now (its tie order is SQLite's) */
-    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_covers(t, cols[0])) {
+    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_of(t, cols[0])) {
         colidx_build_now(t, cols[0]);
     }
     if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, n)) {
@@ -323,7 +323,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
         } else if (e->kind == EX_COLUMN && e->depth == 0 && !e->coll && !s->order[0].nulls &&
-                   colidx_covers(sl->src[0].t, e->col)) {
+                   colidx_of(sl->src[0].t, e->col)) {
             sc.first_rows = limit + offset;
             sc.last_rows = s->order[0].desc;
             sc.order_by = e->col;
@@ -508,7 +508,7 @@ static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *i
         if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return false;
     }
     Table *t = catalog_find(&db->catalog, it->name);
-    if (!t || t->view_sql || t->fts || t->cold || t->stream || t->origin || in->col == t->ipk || !colidx_covers(t, in->col)) return false;
+    if (!t || t->view_sql || t->fts || t->cold || t->stream || t->origin || in->col == t->ipk || !colidx_of(t, in->col)) return false;
     if (outer->src[0].t->rows.len >= t->rows.len / 8) return false;
     colidx_build_now(t, in->col);
     const uint32_t *pos;

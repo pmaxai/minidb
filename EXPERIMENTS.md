@@ -2299,3 +2299,27 @@ charged 500 rows more when others wait, so the table is read after ~200.
 Checked with tools/probe_commit_groups.py (360 scripts, 100,000 lines, 72
 x 6 kills), crash tests and probe_procs. Not done: pipelined requests
 (`--requests`), which commit one by one ("many" exists for them).
+
+## joins: conditions carried over, and hash tables (20:05-20:55 UTC, main)
+The benchmark's join (big.id BETWEEN a AND a + 2000, tags.big_id = big.id
+for every tenth id) looked up tags once for each of 2000 rows; SQLite was
+twice as fast because it reads the range from tags' index. A comparison of
+plans over random joins (tools/probe_join_plans.py) showed SQLite's plan in
+48% of 3000 queries, and a wrong answer in 2.5% (BETWEEN on another table
+taken for a rowid range: fixed first).
+- Conditions follow equalities (access_derive); estimates closer to
+  SQLite's: a range with one bound a quarter of the rows, with two 1/64, a
+  rowid list one row each, 7% dropped per other condition. Same plan now
+  84%, same loop order 95%, same row order without ORDER BY 98.6%.
+- The outermost table is read by a scan of that table alone with WHERE's
+  terms on it, so everything one-table scans can do (index ranges, texts
+  and numbers tested on column copies) works in joins.
+- An equality no index can look up (NOCASE columns, TEXT = INT, an
+  expression, a small table without an index) was a scan of the level for
+  every outer row; now a hash table made the second time the level starts.
+  200 random joins over 600-1200 row tables of mixed types: 6.65 -> 0.06 s.
+- Of several usable indexes the one with fewer rows is taken (WHERE status
+  = 'open' AND cust = 5 took the first named).
+join3 0.028-0.039 -> 0.010-0.011 s (medians of 5, 2 cores Xeon 2.30 GHz);
+other benchmarks unchanged. 12,000 random joins (8000 with mixed types)
+agree with sqlite3.

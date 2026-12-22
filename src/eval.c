@@ -281,6 +281,13 @@ static uint64_t value_hash(Value v) {
     }
 }
 
+bool equal_hash(EvalCtx *ctx, const Expr *left, const Expr *right, Value v, int coll, uint64_t *h) {
+    if (v.type == VT_NULL) return false;
+    v = in_value(ctx, left, right, v);
+    *h = value_hash(value_coll_key(ctx->arena, v, coll));
+    return true;
+}
+
 static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals,
                          size_t n, int coll) {
     size_t cap = 16;

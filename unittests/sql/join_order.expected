@@ -1,9 +1,32 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "changes": 3}
-{"ok": true, "changes": 5}
-{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["cy", 5.0], ["ann", 7.0]]}
-{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["cy", 5.0], ["ann", 7.0]]}
-{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0]]}
-{"ok": true, "columns": ["name", "group_concat(o.amount)"], "rows": [["ann", "20.0,7.0"], ["bob", "10.0,30.0"], ["cy", "5.0"]]}
-{"ok": true, "columns": ["name", "amount"], "rows": [["bob", 10.0], ["ann", 20.0], ["bob", 30.0], ["ann", 7.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 70}
+{"ok": true, "changes": 900}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX t_oid (oid>? AND oid<?)"], [3, 0, 0, "SEARCH o USING INTEGER PRIMARY KEY (rowid=?)"], [4, 0, 0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"]]}
+{"ok": true, "columns": ["count(*)", "sum(t.tag)"], "rows": [[24, 133]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[50, 73550]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[100, 149550]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[3000, 4501500]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[150, 222750]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH o USING INDEX o_day (day>? AND day<?)"], [3, 0, 0, "SEARCH c USING INTEGER PRIMARY KEY (rowid=?)"]]}
+{"ok": true, "columns": ["count(*)", "min(c.name)"], "rows": [[30, "c37"]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[947, 1468317]]}
+{"ok": true, "columns": ["count(*)", "sum(o.id)"], "rows": [[980, 1471000]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[2998, "c46"], [2995, "c25"], [2992, "c4"], [2989, "c43"]]}
+{"ok": true, "columns": ["id", "name"], "rows": [[2143, "c1"], [2146, "c22"], [2149, "c43"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING AUTOMATIC HASH INDEX (code=?)"]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)"], "rows": [[2340, 80160]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)"], "rows": [[399, 10440]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)", "sum(o.id)"], "rows": [[880, 26200, 439600]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)", "sum(o.id)"], "rows": [[576, 19584, 288000]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)", "sum(o.id)"], "rows": [[999, 19540, 499500]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[70, 2415]]}
+{"ok": true, "columns": ["count(*)", "sum(c.id)", "count(o.id)"], "rows": [[226, 10155, 196]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM o JOIN t ON t.oid = o.id AND t.tag + 0 = c.id WHERE o.cust < 20)"], "rows": [[0, 19], [1, 19], [2, 19], [3, 19], [4, 19]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[28]]}
