@@ -82,6 +82,7 @@ struct Ivf {
      * pass over all centroids uses these when there are both */
     struct IvfBytes *cent8;
     float *cerr8;
+    struct IvfPq *pq; /* method ivf_pq (exploration): the members' PQ codes (ivf_pq.c), NULL: none */
     uint32_t dpad;
     IvfList *lists;
     /* coarse groups of centroids, to place rows quickly: a row goes to the
@@ -120,6 +121,17 @@ struct Ivf {
 };
 
 typedef struct IvfRankCal IvfRankCal;
+/* ivf_pq.c (exploration): product-quantized offsets of the members from
+ * their list's centroid, 4 bits per 4 dimensions, scanned 32 at a time. */
+typedef struct IvfPq IvfPq;
+IvfPq *ivf_pq_make(const Ivf *ix, int col);
+void ivf_pq_free(IvfPq *p);
+bool ivf_pq_fresh(const IvfPq *p, const Ivf *ix); /* coded for the lists as they are */
+uint32_t ivf_pq_pieces(const IvfPq *p);
+/* The query offset's tables (pieces × 16 bytes): distance² ≈ *bias + *scale · Σ. */
+void ivf_pq_table(const IvfPq *p, const float *off, uint8_t *lut, float *bias, float *scale);
+/* Σ of the table over each member's codes of list (out: room for n rounded up to 32). */
+void ivf_pq_scan(const IvfPq *p, int list, const uint8_t *lut, uint16_t *out);
 enum { IVF_RANK_CALS = 4 };
 enum { IVF_DEPTHS = 3 };
 extern const size_t ivf_depths[IVF_DEPTHS];

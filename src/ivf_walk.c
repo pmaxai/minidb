@@ -146,6 +146,8 @@ static bool scan_better(const Ivf *ix, const IvfEstQuery *e, const IvfMode *mode
 
 static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                       const IvfMode *mode, IvfTop *top, IvfStats *st);
+static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, IvfKeep keep, void *ud,
+                    const IvfMode *mode, IvfTop *top, IvfStats *st);
 
 bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                   const IvfMode *mode, IvfTop *top, IvfStats *st) {
@@ -154,6 +156,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
      * would turn down must not take the places of the ranked ones) */
     if (mode->rank > 0 && mode->slack > 0 && mode->slack < 1 && ix->stride && !(keep && !(mode->tests && mode->tests->all)))
         return rank_walk(ix, col, q, qn, qq, keep, ud, mode, top, st);
+    if (mode->pq && mode->rank > 0 && ix->pq && !keep) return pq_walk(ix, col, q, qn, keep, ud, mode, top, st);
     Arena *a = top->a;
     float *rel = arena_alloc_raw(a, sizeof(float) * (ix->dims + 1)); /* the query from ix->from */
     memcpy(rel, qn, sizeof(float) * ix->dims);
@@ -427,4 +430,82 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     IvfMode plain = *mode;
     plain.rank = 0;
     return ivf_est_walk(ix, col, q, qn, qq, keep, ud, &plain, top, st);
+}
+
+/* ---- method ivf_pq (exploration) ---- */
+
+/* Below recall 1 without a filter: the lists in the order and as far as
+ * ivf_est reads them, the k-th distance taken from the members' PQ
+ * estimates (ivf_pq.c); the best mode->rank by those get exact distances. */
+static bool pq_walk(const Ivf *ix, int col, const float *q, const float *qn, IvfKeep keep, void *ud,
+                    const IvfMode *mode, IvfTop *top, IvfStats *st) {
+    Arena *a = top->a;
+    const uint32_t dims = ix->dims;
+    float *rel = arena_alloc_raw(a, sizeof(float) * (dims + 1));
+    memcpy(rel, qn, sizeof(float) * dims);
+    ivf_minus(rel, ix->from, dims);
+    const double rr = ivf_dotf(rel, rel, dims);
+    IvfEstQuery e;
+    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a);
+    const IvfPq *p = ix->pq;
+    float *off = arena_alloc_raw(a, sizeof(float) * (dims + 4));
+    uint8_t *lut = arena_alloc_raw(a, (size_t)ivf_pq_pieces(p) * 16 + 32);
+    uint32_t acap = 0;
+    uint16_t *acc = NULL;
+    const uint32_t k = (uint32_t)top->k, R = (uint32_t)mode->rank > k ? (uint32_t)mode->rank : k;
+    float *kth = arena_alloc_raw(a, sizeof(float) * (k + 1)), *rth = arena_alloc_raw(a, sizeof(float) * (R + 1));
+    uint32_t nkth = 0, nrth = 0, nall = 0, cap = 1024;
+    Ranked *all = arena_alloc_raw(a, sizeof(Ranked) * cap);
+    size_t look = 1;
+    for (;;) {
+        if (nkth == k && st->lists_scanned >= look) {
+            if (ivf_est_enough(&e, 2.0 * kth[0])) break;
+            look = st->lists_scanned + 1 + st->lists_scanned / 8;
+        }
+        int at = ivf_est_next(&e);
+        if (at < 0) break;
+        const IvfList *L = &ix->lists[at];
+        st->lists_scanned++;
+        st->rows_tested += L->n;
+        if (!L->n) continue;
+        const float *cent = ix->cent + (size_t)at * dims;
+        for (uint32_t d = 0; d < dims; d++) off[d] = qn[d] - cent[d];
+        float bias, scale;
+        ivf_pq_table(p, off, lut, &bias, &scale);
+        if (L->n + 32 > acap) {
+            acap = (L->n + 32) * 2;
+            acc = arena_alloc_raw(a, sizeof(uint16_t) * acap);
+        }
+        ivf_pq_scan(p, at, lut, acc);
+        ivf_walk_refined += L->n;
+        if (nall + L->n > cap) {
+            uint32_t nc = cap;
+            while (nall + L->n > nc) nc *= 2;
+            all = arena_realloc(a, all, sizeof(Ranked) * cap, sizeof(Ranked) * nc);
+            cap = nc;
+        }
+        /* in units of the sums: kept while below the R-th so far */
+        const float hb = bias / 2, hs = scale / 2;
+        for (uint32_t m = 0; m < L->n; m++) {
+            float est = hb + hs * acc[m];
+            if (nrth == R && est >= rth[0]) continue;
+            kth_add(rth, &nrth, R, est);
+            kth_add(kth, &nkth, k, est);
+            all[nall++] = (Ranked){est, est, L->ent[m]};
+        }
+    }
+    const uint32_t r = R < nall ? R : nall;
+    best_first(all, nall, r);
+    qsort(all, r, sizeof *all, by_est);
+    Walk w = {ix, col, q, keep, ud, top, {0}, {0}, 0};
+    for (uint32_t i = 0; i < r; i++) {
+        if (!want(&w, all[i].ent, false)) return false;
+    }
+    if (!flush(&w)) return false;
+    if (top->hn >= top->k) return true;
+    top->hn = top->nc = 0;
+    IvfMode plain = *mode;
+    plain.rank = 0;
+    plain.pq = false;
+    return ivf_est_walk(ix, col, q, qn, 0, keep, ud, &plain, top, st);
 }

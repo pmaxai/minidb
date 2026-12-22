@@ -265,7 +265,7 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     if (!where) return true;
     const char *name, *method;
     if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
-        (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
+        (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0 || strcmp(method, "ivf_pq") == 0
                              : strncmp(method, "ivf", 3) == 0)) {
         f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
         if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);

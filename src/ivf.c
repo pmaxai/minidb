@@ -744,6 +744,7 @@ void ivf_free(Ivf *ix) {
     free(ix->cerr8);
     free(ix->curve);
     ivf_est_free(ix->est);
+    ivf_pq_free(ix->pq);
     free_coarse(ix);
     slots_free(&ix->slots);
     mem_free(ix->ent);

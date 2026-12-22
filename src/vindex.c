@@ -31,7 +31,9 @@ typedef struct VecIndex {
 } VecIndex;
 
 /* Methods whose lists carry the short codes (ivf_est and ivf_rank read them). */
-static bool has_codes(const char *method) { return strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0; }
+static bool has_codes(const char *method) {
+    return strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0 || strcmp(method, "ivf_pq") == 0;
+}
 
 static void vindex_free(VecIndex *vi) {
     free(vi->name);
@@ -274,7 +276,7 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
-    IvfMode m = {0, 0, sel, tests, 0, 0};
+    IvfMode m = {0, 0, sel, tests, 0, 0, false};
     double miss = 1 - vector_recall();
     bool est = has_codes(vi->method);
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
@@ -287,6 +289,10 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
         /* ivf_rank: exact distances for so many of the best by the codes
          * (on the bench's data the 3-bit estimate puts 95% of the true
          * 10 nearest among its best 20, 99% among 40) */
+        if (strcmp(vi->method, "ivf_pq") == 0 && !tests) { /* (exploration: PQ_R = rows re-ranked per k) */
+            m.pq = ivf_pq_ready(ix, vi->col);
+            m.rank = (int)(k * (getenv("PQ_R") ? atof(getenv("PQ_R")) : 10) + 10);
+        }
         if (strcmp(vi->method, "ivf_rank") == 0) {
             m.rank = rank_rows(vector_recall(), k);
             /* (measured without filters: with one the bounds stay as they are) */
@@ -333,7 +339,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe, ivf_rank");
+        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe, ivf_rank, ivf_pq");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));

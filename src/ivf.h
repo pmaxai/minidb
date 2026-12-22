@@ -73,6 +73,7 @@ typedef struct IvfMode {
     int rank;     /* > 0 (method ivf_rank, with miss): the lists as ivf_est, but exact distances only for the rank
                      rows of the best estimates by the short codes (ivf_walk.c rank_walk) */
     float slack;  /* ivf_rank: the codes' error bounds are trusted times this (ivf_rank_slack; 0: 1) */
+    bool pq;      /* ivf_pq (exploration): rows ranked by their PQ codes, exact distances for the best rank */
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at
@@ -113,5 +114,8 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
 /* Measures what its searches need, if that was not done
  * for about as many rows as ix has now. Until then they are exact. */
 void ivf_est_ready(Ivf *ix, int col);
+/* Method ivf_pq (exploration): the members' PQ codes made or brought up to
+ * date (caller holds the cache build lock); false: none to be had. */
+bool ivf_pq_ready(Ivf *ix, int col);
 
 #endif

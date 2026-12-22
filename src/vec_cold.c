@@ -189,7 +189,7 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
         if (!f) return false;
     }
     /* (ivf_rank searches a file's lists as ivf_est does) */
-    const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
+    const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0 || strcmp(method, "ivf_pq") == 0;
     const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
     const bool est = mode.miss > 0 && ivf_file_has_est(f);
     Search s = {.db = db, .ctx = ctx, .t = t, .to = to, .where = where, .col = col, .l2 = l2, .q = q.u.v, .dims = q.n};
