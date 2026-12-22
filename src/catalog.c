@@ -222,6 +222,7 @@ static Table *copy_def(Table *t) {
     c->fts = fts_table_clone(t->fts);
     c->view_sql = dup_or_null(t->view_sql);
     if (t->strict) table_set_strict(c, NULL);
+    c->autoinc = t->autoinc;
     return c;
 }
 
@@ -375,6 +376,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
 }
 
 void table_reset_last_rowid(Table *t) {
+    if (t->autoinc) return; /* (AUTOINCREMENT: the largest ever, never used again) */
     if (t->partial) {
         t->last_unsure = true;
         return;

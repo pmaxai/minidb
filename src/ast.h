@@ -290,6 +290,7 @@ typedef struct ColumnDef {
     uint32_t gen_off;
     uint32_t gen_expr_off;   /* where gen_sql starts in the statement */
     bool gen_stored;         /* STORED (VIRTUAL columns are stored too) */
+    bool autoinc;            /* PRIMARY KEY AUTOINCREMENT */
     int coll;                /* COLLATE (Collation) */
 } ColumnDef;
 

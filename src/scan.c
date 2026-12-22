@@ -144,6 +144,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         t = schema_table(db);
         vec_push(&db->temps, t);
     }
+    if (!t && strlen(it->name) == 15 && ascii_casecmp_n(it->name, 15, "sqlite_sequence", 15) == 0) {
+        t = sequence_table(db);
+        vec_push(&db->temps, t);
+    }
     if (!t) {
         db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
         table_list_hint(db, ctx->err, it->name);

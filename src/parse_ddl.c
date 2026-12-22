@@ -149,7 +149,7 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
             }
             if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
             skip_conflict_clause(p);
-            accept_kw(p, "AUTOINCREMENT");
+            if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
             vec_push(keys, single_key(p, cd, true));
         } else if (accept_kw(p, "NOT")) {
             if (!accept_kw(p, "NULL")) {

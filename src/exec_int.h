@@ -694,6 +694,8 @@ bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, co
  * indexes. The sql is rebuilt from the catalog (so ALTER TABLE shows).
  * Caller frees the table. */
 Table *schema_table(Db *db);
+/* sqlite_sequence (schema.c): the AUTOINCREMENT tables' largest rowids. */
+Table *sequence_table(Db *db);
 /* CREATE TABLE text of t (appended to sb). */
 void schema_table_sql(StrBuf *sb, const Table *t);
 

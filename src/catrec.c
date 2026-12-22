@@ -43,7 +43,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
-    if (t->xindexes.len || t->strict) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -52,7 +52,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
             enc_u8(sb, (uint8_t)(x->unique | x->partial << 1));
             enc_i64(sb, (int64_t)x->seq);
         }
-        enc_u8(sb, t->strict); /* table flags: 1 = STRICT */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1)); /* table flags: 1 = STRICT, 2 = AUTOINCREMENT */
     }
 }
 
@@ -158,7 +158,9 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
             catalog_seen_seq(seq);
             vec_push(&t->xindexes, x);
         }
-        if (ok && d->p < d->end && (dec_u8(d) & 1)) table_set_strict(t, NULL);
+        uint8_t flags = ok && d->p < d->end ? dec_u8(d) : 0;
+        if (flags & 1) table_set_strict(t, NULL);
+        t->autoinc = (flags & 2) != 0;
         ok = ok && d->ok;
     }
     if (ok) return t;

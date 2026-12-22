@@ -28,6 +28,9 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             if (!column_track_model(&t->cols[i], cd->gen_off, err)) return false;
         }
     }
+    for (int i = 0; i < c->ncols; i++) { /* AUTOINCREMENT: only on the INTEGER PRIMARY KEY (checked below) */
+        t->autoinc = t->autoinc || c->cols[i].autoinc;
+    }
     bool have_pk = false;
     for (int k = 0; k < c->nkeys; k++) {
         const KeyDef *kd = &c->keys[k];
@@ -54,6 +57,11 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
             continue;
         }
         vec_push(&t->keys, key);
+    }
+    for (int i = 0; i < c->ncols; i++) {
+        if (c->cols[i].autoinc && i != t->ipk) {
+            return db_error(err, "syntax_error", c->cols[i].off, "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY");
+        }
     }
     if (c->nchecks) {
         t->checks = xmalloc(sizeof(char *) * (size_t)c->nchecks);
@@ -809,6 +817,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                     ndirty = false;
                 }
                 int64_t m = eany && nany ? (emax > nmax ? emax : nmax) : eany ? emax : nany ? nmax : 0;
+                if (t->autoinc && t->last_rowid > m) m = t->last_rowid; /* (AUTOINCREMENT: past every rowid ever) */
                 auto_id = m == INT64_MAX ? random_free_rowid(t, gone, rowids, skip, i) : m + 1;
             }
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;

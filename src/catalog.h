@@ -145,6 +145,8 @@ typedef struct Table {
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
     bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
+    bool autoinc;          /* INTEGER PRIMARY KEY AUTOINCREMENT: last_rowid never goes back (the
+                            * largest rowid ever used: rowids are not used again; sqlite_sequence) */
     /* automatic single-column indexes that joins added (access.c), as
      * SQLite's transient automatic indexes: never stored, listed or
      * cloned; dropped when columns change */

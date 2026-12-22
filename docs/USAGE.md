@@ -107,7 +107,9 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
 
 - Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
-  generated columns; `STRICT` tables (types `INT`, `INTEGER`, `REAL`,
+  generated columns; `INTEGER PRIMARY KEY AUTOINCREMENT` (rowids never
+  used again, also after a `DELETE`; `sqlite_sequence` lists the largest);
+  `STRICT` tables (types `INT`, `INTEGER`, `REAL`,
   `TEXT`, `BLOB`, `ANY`; a value of another type is a `check_violation`
   "cannot store TEXT value in INT column t.a", as SQLite);
   `CREATE TABLE name AS SELECT …` (columns named after

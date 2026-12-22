@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 05:26 UTC
+Updated: 2026-12-22 05:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -69,8 +69,8 @@ vector_index exploration (Next 0).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   RIGHT / FULL JOIN not as the last join, CREATE TRIGGER, STRICT and WITHOUT ROWID tables,
-   AUTOINCREMENT's sqlite_sequence, TEMP tables, FILTER on json_group_*,
+   RIGHT / FULL JOIN not as the last join, CREATE TRIGGER, WITHOUT ROWID tables (rows in key order),
+   TEMP tables, FILTER on json_group_*,
    PRAGMA table_xinfo, DESC of plain index columns (index_xinfo); GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
@@ -112,8 +112,8 @@ vector_index exploration (Next 0).
 - Waste: one commit carried a use-after-free that the checking build had
   just reported (the command went on to commit): tools/gate.sh now stops
   before the commit.
-- Still missing (Next 4): RIGHT/FULL joins (UPDATE … FROM done since), triggers, STRICT and WITHOUT
-  ROWID tables, AUTOINCREMENT's sqlite_sequence, TEMP tables, FILTER on
+- Still missing (Next 4; UPDATE … FROM, RIGHT/FULL joins, STRICT done since): triggers, WITHOUT
+  ROWID tables, TEMP tables, FILTER on
   json_group_*, DESC of plain index columns.
 - Design: fits; new index kinds as their own list (Table.xindexes) kept
   the other paths untouched.

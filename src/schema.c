@@ -49,7 +49,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         put_name(sb, c->name);
         if (c->decl_type && c->decl_type[0]) sb_printf(sb, " %s", c->decl_type);
         if (c->coll) sb_printf(sb, " COLLATE %s", collation_name(c->coll));
-        if (i == t->ipk) sb_puts(sb, " PRIMARY KEY");
+        if (i == t->ipk) sb_puts(sb, t->autoinc ? " PRIMARY KEY AUTOINCREMENT" : " PRIMARY KEY");
         if (c->not_null) sb_puts(sb, " NOT NULL");
         if (c->default_sql) sb_printf(sb, " DEFAULT %s", c->default_sql);
         if (c->gen_sql) sb_printf(sb, " GENERATED ALWAYS AS (%s) STORED", c->gen_sql);
@@ -317,4 +317,26 @@ bool db_describe(Db *db, FILE *f) {
     fflush(f);
     sb_free(&sb);
     return true;
+}
+
+/* sqlite_sequence: an AUTOINCREMENT table's largest rowid ever, once it
+ * had a row (read only here), in creation order. */
+Table *sequence_table(Db *db) {
+    Table *out = table_new("sqlite_sequence");
+    table_add_column(out, "name", "");
+    table_add_column(out, "seq", "");
+    VEC(Table *) ts = {0};
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        if (t->autoinc && (t->last_rowid != 0 || t->rows.len)) vec_push(&ts, t);
+    }
+    if (ts.len > 1) qsort(ts.items, ts.len, sizeof *ts.items, by_seq);
+    for (size_t i = 0; i < ts.len; i++) {
+        Value vals[2] = {v_text(ts.items[i]->name, (uint32_t)strlen(ts.items[i]->name)), v_int(ts.items[i]->last_rowid)};
+        table_insert(out, vals);
+    }
+    vec_free(&ts);
+    return out;
 }
