@@ -3,6 +3,8 @@
  * the same order, so that a search reads each list in one go. */
 #include "ivf_int.h"
 
+#include <math.h>
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -69,7 +71,23 @@ void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc) {
         VcRow r;
         vcache_row(vc, slots_pos(&ix->slots, L->ent[m]), &r);
         memcpy(L->cc + (size_t)m * d, r.codes, d);
-        L->crow[m] = (CopyRow){r.inv, r.err, r.csum, r.norm2};
+        L->crow[m] = (CopyRow){.inv = r.inv, .err = r.err, .csum = r.csum, .norm2 = r.norm2};
+    }
+    if (L->n) {
+        if (!L->pivot) L->pivot = xmalloc(sizeof(float) * d);
+        const int8_t *pc = L->cc + (size_t)(L->n - 1) * d;
+        const float pinv = L->crow[L->n - 1].inv;
+        for (uint32_t i = 0; i < d; i++) L->pivot[i] = (float)pc[i] * pinv;
+        for (uint32_t m = 0; m < L->n; m++) {
+            const int8_t *c = L->cc + (size_t)m * d;
+            const double inv = L->crow[m].inv;
+            double s = 0;
+            for (uint32_t i = 0; i < d; i++) {
+                const double t = (double)c[i] * inv - (double)L->pivot[i];
+                s += t * t;
+            }
+            L->crow[m].dp = (float)sqrt(s);
+        }
     }
     __atomic_store_n(&L->cok, true, __ATOMIC_RELEASE);
 }
@@ -362,6 +380,7 @@ void ivf_lists_free(Ivf *ix) {
         free(ix->lists[c].ent);
         free(ix->lists[c].r);
         mem_free(ix->lists[c].cc_mem);
+        free(ix->lists[c].pivot);
         mem_free(ix->lists[c].bits_mem);
     }
     free(ix->lists);

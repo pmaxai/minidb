@@ -464,13 +464,31 @@ walk:
             sel = arena_alloc_raw(a, sizeof(uint32_t) * (nsel + 1));
             for (uint32_t i = 0; i < nsel; i++) posm[i] = slots_pos(&ix->slots, L->ent[m0 + i]);
             nsel = (uint32_t)colcache_pass(tests, posm, nsel, sel);
-            st->rows_tested += nsel; /* (what costs: the terms are cheap) */
         }
+        /* the second reference point: members whose distance to the list's
+         * pivot differs from the query's by more than the k-th (and their
+         * codes' error) cannot be within it (triangle inequality): dropped
+         * before their int8 bound, reading only their numbers */
+        if (vq && L->pivot && top.hn == k && nsel) {
+            double s2 = 0;
+            for (uint32_t i = 0; i < dims; i++) {
+                const double t = (double)qn[i] - (double)L->pivot[i];
+                s2 += t * t;
+            }
+            const double dqp = sqrt(s2), reach = ivf_reach(ix->l2, top.h[0], dqp);
+            uint32_t *kept = sel ? sel : arena_alloc_raw(a, sizeof(uint32_t) * (nsel + 1)), o = 0;
+            for (uint32_t si = 0; si < nsel; si++) {
+                const uint32_t at = sel ? sel[si] : si;
+                const CopyRow *cr = &L->crow[m0 + (at & ~CC_UNDECIDED)];
+                if (fabs(dqp - (double)cr->dp) - (double)cr->err <= reach) kept[o++] = at;
+            }
+            sel = kept, nsel = o;
+        }
+        st->rows_tested += nsel; /* (what costs: the terms are cheap) */
         for (uint32_t si = 0; si < nsel; si++) {
             const uint32_t m = sel ? m0 + (sel[si] & ~CC_UNDECIDED) : m0 + si;
-            const bool asks = !sel || !tests->all || (sel[si] & CC_UNDECIDED);
+            const bool asks = !tests || !tests->all || (sel[si] & CC_UNDECIDED);
             const uint32_t epos = L->ent[m];
-            if (!sel) st->rows_tested++;
             if (vq) { /* the int8 bound first (the list's copy, read in sequence): most members never touch their row */
                 const uint32_t ahead = sel ? (si + 8 < nsel ? m0 + (sel[si + 8] & ~CC_UNDECIDED) : m1) : m + 8;
                 if (ahead < m1) { /* (the processor's own prefetching is slow to start on each list) */

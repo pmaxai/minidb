@@ -31,6 +31,7 @@ typedef struct IvfEntry {
 typedef struct CopyRow {
     float inv, err;
     int32_t csum;
+    float dp; /* distance of its codes' vector to the list's pivot */
     double norm2;
 } CopyRow;
 
@@ -46,6 +47,11 @@ typedef struct IvfList {
      * or order changed), rebuilt when a query next reads the list */
     int8_t *cc;
     CopyRow *crow;
+    /* a second reference point (made with the copy): the vector of the
+     * last member's codes (the farthest from the centroid); a query at
+     * D from it is only within K of members with dp in [D − K, D + K],
+     * give or take their codes' error. NULL: none */
+    float *pivot;
     void *cc_mem;    /* its own memory for them (else they are in cc_block) */
     uint32_t ccap;
     bool cok;
