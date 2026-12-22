@@ -305,6 +305,10 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- embed (short queries, measured 2026-12-22 11:10 UTC): ~2x off the weight
+  bandwidth bound; attention (T*T*h, not T*h*h) and the 384x384 output
+  product on one thread for short texts; the helper waits 2-7k cycles a
+  job (30 jobs an encode): fuse a layer's products into fewer jobs.
 - **Plan for the vector_index exploration (2026-12-22 07:30 UTC)**. Facts
   above: r95 must look at the ~3300 rows of the query's data cluster
   whatever the lists; its time goes to the centroid pass (95k cycles),
@@ -2087,7 +2091,7 @@ fewer members need their int8 bound (a numpy model of 200k rows / 400
 lists: members in the annuli 8642 a query -> 4376 with the farthest
 member as a second pivot, 3768 with a random one too).
 
-## exact search: a second reference point per list (10:45-11:05 UTC, exp/vector_index-pivot, dropped)
+## exact search: a second reference point per list (10:40-10:46 UTC, exp/vector_index-pivot, dropped)
 Idea (I): members of the annulus still all get their int8 bound (384 B
 each). A second pivot per list (the vector of the farthest member's
 codes, made with the list's copy) and each member's distance to it (in a
@@ -2102,3 +2106,24 @@ all but the pivot. The lists of the query's cluster are big (1490-2787
 members, average 500) and its nearest rows are spread through them.
 Decision: dropped. The exact walk reads the int8 copies of the query's
 whole data cluster; no rigorous bound tried today splits it.
+
+## embed: where a short query's time goes (10:50-11:10 UTC, measured, nothing merged)
+A 3-7 word embed() with bert_amx8 takes ~0.55 ms (300 distinct texts:
+~185 ms). rdtsc per encode (kcycles, 2 threads / 1 thread): qkv 237-270
+/ 320, attention 135-158 / 104, out 139-155 / 124, feed-forward 540-594 /
+799, total 1050-1190 / 1355. The weights are 10.6 MB per pass; a plain
+read of 8-64 MB runs at ~25 GB/s on one core and ~40 GB/s on two here
+(256 MB: 13 / 23), so the pass could take ~265 us (~560k cycles): it
+takes twice that. The helper pool: 30 jobs an encode, the helper in
+1.3-2.3k cycles after the post, the caller then waits 2-7k cycles a job
+for the helper's half (~200k an encode). Attention and the 384x384
+output product are slower split than alone. Splitting products into 2,
+4, 6 parts a thread: 1095-1129 / 1048-1111 / 1254-1349 / 1290-1296 (2
+parts a thread within noise, more parts worse).
+4-bit feed-forward weights (simulated: rounded to 16 levels in groups of
+32 or 64 inputs, then packed as now; tools/stage7_cos.py): both FFN
+matrices worst 0.944 / 0.919 avg 0.988 / 0.984; the first alone worst
+0.962 / 0.954; the second alone 0.975 / 0.964 (int8 now: worst 0.9974,
+avg 0.9996; SPEC needs 0.99 / 0.995): not usable.
+Left (speed steps, see Ideas): attention and the output product on one
+thread for short texts, fewer pool jobs per layer.
