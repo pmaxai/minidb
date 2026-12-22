@@ -3,7 +3,7 @@ Updated: 2026-12-22 07:34 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: none (ivf_rank merged 07:40 UTC as a kept method; next: B, a level above the centroids)
+Experiment in progress: exp/vector_index-groups (started 2026-12-22 07:36 UTC: B, the query's pass over the list means only for the lists of its nearest groups, bounds for the rest)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
