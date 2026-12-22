@@ -156,6 +156,15 @@ are slower here (a batch of 100 searches after 0.2 s of nothing: serial
 each come after one, and the second core takes 0.05-1.6 ms to wake (which
 is why the main thread runs statements too).
 
+Where the limit on 2 cores is: a trace of a run of 100 index searches
+shows the two threads busy without gaps, 70-90 us a statement (4 ms for
+the batch), while bench.py measures 6-7.5 ms: its own threads (the write
+of 500 KB of statements, a read and json.loads per answer, about 25 us a
+statement) need a core too, which serial leaves them and a run does not.
+So with a statement of 80 us the most to gain here is about 1.5x, with
+one of 300 us (the 1M searches) about 1.85x; on more cores than 2 the
+client has one to itself and the readers scale with the rest.
+
 Commands to repeat them: `python3 tools/statements_ab.py -n 3`,
 `python3 tools/statements_ab.py -n 5 --reps 9 --only
 vec_exact,vec_index_query,vec_filter50,vec_filter1,embed_query_minilm,keyword,hybrid,range,join3,group_by`,
@@ -286,11 +295,19 @@ Nothing in the file format, build.sh, the core value types, tests/, docs/.
   file), so store_begin never takes its early return for read statements
   (`!in_txn && !write && all_ready && !pager_newer`) and pins and
   refreshes every time. store_all_ready() (added here for the gate) is
-  the test it would need. Not measured.
+  the test it would need. Measured in a scratch copy (all_ready set from
+  store_all_ready in store_begin when no lock is held; full tests pass):
+  300,000 key lookups piped in on a file, engine alone, medians of 9
+  alternating runs: 842 -> 799 ms, by indexed column 834 -> 793 ms (about
+  0.13 us a statement, 5%; the best runs 724 -> 719 and 780 -> 733: small
+  next to the noise). In memory the same lookups take 628 ms.
 - tests/bench.py's batches come after pauses; on this machine that alone
   costs 1-2 ms a batch whatever the method (README's "warm-up").
 
 ## Log (newest first)
+2026-12-22 21:38 UTC: after the proposal was marked ready: the store_begin
+finding measured (Found on the way), and a trace of a run next to
+bench.py's own time (Results, the limit on 2 cores). No code change.
 2026-12-22 21:35 UTC: ready at 3cd9d78. Since 19:26 main moved five times
 (455cf84, af40df1, 395100f, 97f9e15, bb06756), each merged and checked
 again. af40df1 (area commits: single changes that wait share a sync)
