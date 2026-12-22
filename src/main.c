@@ -125,6 +125,8 @@ int main(int argc, char **argv) {
         db_close(db);
         return ok ? 0 : 1;
     }
+    static char lines[1 << 16]; /* (answers that wait for others: output.h) */
+    setvbuf(stdout, lines, _IOFBF, sizeof lines);
     Output out;
     out_init(&out, stdout, json || requests);
     if (requests) {
@@ -159,12 +161,11 @@ int main(int argc, char **argv) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
         }
-        if (groups) {
-            const char *next = NULL;
-            size_t next_len = 0;
-            if (!reader_peek(&rd, &next, &next_len)) next = NULL;
-            db_next_is(db, next, next_len);
-        }
+        const char *next = NULL;
+        size_t next_len = 0;
+        if (!reader_peek(&rd, &next, &next_len)) next = NULL;
+        if (groups) db_next_is(db, next, next_len);
+        out_next(&out, next != NULL);
         if (look == PL_PLAIN) {
             db_execute(db, text, len, line, col, &out);
         } else {

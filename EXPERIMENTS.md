@@ -2321,8 +2321,27 @@ taken for a rowid range: fixed first).
 - Of several usable indexes the one with fewer rows is taken (WHERE status
   = 'open' AND cust = 5 took the first named).
 join3 0.028-0.039 -> 0.010-0.011 s (medians of 5, 2 cores Xeon 2.30 GHz);
-other benchmarks unchanged. Then (21:15 UTC) conditions that hold by the
+other benchmarks unchanged. Then (21:00 UTC) conditions that hold by the
 way a row was found (the equality of a rowid or index lookup, all of the
 outermost table's when its scan is exact) are not evaluated again: the
 engine's own time per join of the benchmark 360 -> 90 -> 31 us (SQLite 135). 12,000 random joins (8000 with mixed types)
 agree with sqlite3.
+
+## range queries: what a short statement costs (21:10-22:05 UTC, main)
+1000 range queries of the benchmark took 67 ms at a plain client, the
+engine's own work 10: handing over each line woke the reader (about 10 us),
+30 ms went into the copy of a column (every row referenced) and its second
+copy in the index's order, 3.5 ms into formatting doubles by printf.
+- Lines wait while quick statements follow each other (output.h out_next:
+  after 8 under 0.1 ms, at most 0.3 ms): 50,000 index lookups at that
+  client 600-830 -> 260-360 ms; in the benchmark, whose Python client is
+  the slower side, no change.
+- The copy in the index's order is made straight from the rows on all
+  cores (12-15 ms for 1M rows instead of 30-38 for both), and keeps
+  running sums of integer columns: count(*), sum(grp) over 3500 rows of an
+  index 28 -> 5.6 us, whatever the range's length.
+- Rows that arrive sorted need no sort keys and no heap, and a double is
+  printed in 50-70 ns (realtext.c; 36 million values equal to the C
+  library's digits): ORDER BY val, id LIMIT 10 13 -> 4.2 us.
+Benchmark range 0.048 -> 0.029 s (medians of 7), 0.067 -> 0.033 s at the
+plain client.

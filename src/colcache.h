@@ -132,14 +132,37 @@ void colcache_loaded(Table *t);
  * the table: a table that changes between them never pays a full sync. */
 bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v);
 
+/* What a copy keeps of a value: its kind (0 NULL, 1 integer, 2 real, 3
+ * other, 4 text) and in *iv the integer, the real's bits or the text's
+ * prefix. */
+static inline uint8_t colcache_kind(Value v, int64_t *iv) {
+    *iv = 0;
+    switch (v.type) {
+    case VT_NULL: return 0;
+    case VT_INT: *iv = v.u.i; return 1;
+    case VT_REAL: memcpy(iv, &v.u.r, sizeof(double)); return 2;
+    case VT_TEXT: *iv = (int64_t)text_prefix(v.u.s, v.n); return 4;
+    default: return 3;
+    }
+}
+
 /* For slice, a pointer into the positions of one of t's column indexes
- * (colidx_equal / colidx_range), column col's copy in that index's order
- * (out) and the slice's offset in it (entry off + i belongs to row
- * slice[i]): ranges of an index read the copy contiguously. False when
- * that is not cheap now: col's copy must be fresh; the ordered copy is
- * built when wanted again at one table version for an eighth of the rows
- * in all (rows: the slice's length). */
-bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, size_t rows, ColView *out, size_t *off);
+ * (colidx_equal / colidx_range), column col's values in that index's order
+ * from the slice on (ordcopy.c): entry i belongs to row slice[i]. Made when
+ * wanted again at one table version for an eighth of the rows in all (rows:
+ * the slice's length). With sums, also the running sums of a column that
+ * holds only integers and NULLs (else sum stays NULL): entries a up to b
+ * add up to sum[b] - sum[a], nulls[b] - nulls[a] of them are NULL (nulls
+ * NULL: none is). 1 there it is, 0 not yet, -1 no slice of an index. */
+typedef struct OrdView {
+    const uint8_t *kind;
+    const int64_t *iv;
+    const int64_t *sum;
+    const uint32_t *nulls;
+} OrdView;
+int colcache_ordered(Table *t, int col, const uint32_t *slice, size_t rows, bool sums, OrdView *out);
+/* The copy in table order if it is up to date; nothing is read. */
+bool colcache_view_fresh(Table *t, int col, ColView *v);
 
 struct ColCache;
 void colcache_free_all(struct ColCache *first); /* (a set's list) */

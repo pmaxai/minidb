@@ -352,6 +352,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
     const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
+    if (presorted && !s->distinct) collector_sorted(&c);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) {
         const int rest = s->norder - prefix;
