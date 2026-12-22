@@ -209,7 +209,7 @@ static bool view_cols_begin(RowSink *k, int ncols, const char *const *names) {
     ViewCols *vc = k->ud;
     for (int i = 0; i < ncols; i++) {
         const char *name = vc->view->ncols == ncols ? vc->view->cols[i].name : names[i];
-        const char *type = view_col_type(k->decl ? k->decl[i] : "", k->aff ? k->aff[i] : -1);
+        const char *type = k->types ? k->types[i] : view_col_type(k->decl ? k->decl[i] : "", k->aff ? k->aff[i] : -1);
         Value row[7] = {v_int(i), v_text(name, (uint32_t)strlen(name)), v_text(type, (uint32_t)strlen(type)), v_int(0),
                         v_null(), v_int(0), v_int(0)};
         vc->emit(vc->ud, row);
@@ -229,7 +229,7 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
         DbError perr = {0};
         Stmt *st = parse_statement(&db->stmt_arena, t->view_sql, strlen(t->view_sql), &perr);
         ViewCols vc = {emit, ud, t};
-        RowSink sink = {view_cols_begin, view_cols_row, &vc, err, NULL, NULL};
+        RowSink sink = {view_cols_begin, view_cols_row, &vc, err, NULL, NULL, NULL};
         if (!st || st->kind != ST_CREATE_VIEW || (!run_select(db, st->view->select, &sink, err, NULL) && err->set)) return false;
         t = NULL;
     }

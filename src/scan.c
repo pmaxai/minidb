@@ -60,7 +60,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
         TableSink ts = {db, NULL, c};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
         t = run_select(db, w, &sink, ctx->err, ctx->parent) ? ts.t : NULL;
     }
     c->busy = false;
@@ -95,7 +95,7 @@ static bool streams_alone(const Select *s, const FromItem *it) {
 
 bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     TableSink ts = {db, NULL, NULL};
-    RowSink sink = {table_sink_begin, table_sink_row, &ts, err, NULL, NULL};
+    RowSink sink = {table_sink_begin, table_sink_row, &ts, err, NULL, NULL, NULL};
     if (!run_select(db, s, &sink, err, NULL)) return false; /* (a view sees no enclosing query) */
     *out = ts.t;
     return ts.t != NULL;
@@ -104,7 +104,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
         TableSink ts = {db, NULL, NULL};
-        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL};
+        RowSink sink = {table_sink_begin, table_sink_row, &ts, ctx->err, NULL, NULL, NULL};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         if (!run_select(db, it->sub, &sink, ctx->err, ctx->parent)) return NULL;
         return ts.t;

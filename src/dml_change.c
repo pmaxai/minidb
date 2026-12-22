@@ -200,7 +200,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     }
     q->where = u->where;
     FromSink fs = {a, map, t, pre, 0};
-    RowSink sink = {from_begin, from_row, &fs, err, NULL, NULL};
+    RowSink sink = {from_begin, from_row, &fs, err, NULL, NULL, NULL};
     return run_select(db, q, &sink, err, NULL);
 }
 

@@ -13,9 +13,16 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Build: Next 4 (SQL not done yet), lowest first: CREATE TRIGGER.
+Build: Next 4 (SQL not done yet): compound view column types done;
+next CREATE TRIGGER (no public test uses it: weigh first).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 11:58 UTC: a view over a compound gets SQLite's column types
+  (first core's affinity, BLOB when another core can give text to a
+  numeric column or numbers to a text one; declared type or INT/REAL/
+  TEXT/NUM/BLOB). unittests/sql/view_compound_types.sql (13 of 14 equal
+  to SQLite; a column through a FROM subquery still loses its declared
+  type).
 - 2026-12-22 11:35 UTC: exploration ended. Measured and dropped: ivf_pq,
   one search on two cores, pipelined row fetch, a second pivot per list,
   batched list ordering; embed(): short attention in f32, weight prefetch,
@@ -47,8 +54,6 @@ Build: Next 4 (SQL not done yet), lowest first: CREATE TRIGGER.
   CREATE TABLE temp.t; errors as SQLite). unittests/sql/schema_prefix.sql.
 - 2026-12-22 05:36 UTC: CREATE TEMP TABLE (not in the server yet);
   AUTOINCREMENT; STRICT tables; RIGHT / FULL JOIN as the last join.
-- 2026-12-22 05:14 UTC: UPDATE ... FROM (last join row wins; 80 -> 40 ms);
-  correlated subqueries keyed on a rowid look it up (2226 -> 25 ms).
 
 ## Next (at most 10)
 0. Next exploration: embed() of a short text (0.55 ms; 2x off its weight
@@ -68,8 +73,7 @@ Build: Next 4 (SQL not done yet), lowest first: CREATE TRIGGER.
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
    CREATE TRIGGER, WITHOUT ROWID tables (rows in key order), RIGHT /
-   FULL JOIN not as the last join, TEMP tables in the server, a compound
-   view's column types (SQLite: BLOB when the arms differ); GROUP
+   FULL JOIN not as the last join, TEMP tables in the server; GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). Indexes on

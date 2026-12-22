@@ -6,10 +6,10 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "BLOB", 0, null, 0], [1, "b", "INT", 0, null, 0]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "", 0, null, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "BLOB", 0, null, 0]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "p", "BLOB", 0, null, 0], [1, "q", "INT", 0, null, 0]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "b", "", 0, null, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "b", "BLOB", 0, null, 0]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["x"], "rows": []}

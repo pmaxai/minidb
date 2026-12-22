@@ -445,7 +445,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     d->xstate = -1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
-    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL, NULL};
+    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL, NULL, NULL};
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
@@ -494,7 +494,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
+    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -644,7 +644,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
-    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL, NULL};
+    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL, NULL, NULL};
     if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
@@ -669,7 +669,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
         Db *db = ctx->db;
         const int want = e->kind == EX_EXISTS ? 0 : e->rown;
         ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
+        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL, NULL};
         db->dry++;
         bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
         db->dry--;

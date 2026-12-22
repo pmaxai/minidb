@@ -523,6 +523,9 @@ struct RowSink {
     /* … and the declared type of a column it is ("" for others; NULL =
      * unknown): PRAGMA table_info of a view */
     const char *const *decl;
+    /* compounds: the column types SQLite gives a view of them (as they
+     * are; NULL: from decl and aff) */
+    const char *const *types;
 };
 
 /* outer: the enclosing query's context for subqueries, else NULL. */

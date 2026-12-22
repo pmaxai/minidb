@@ -16,6 +16,7 @@ typedef struct RowBuf {
     uint32_t off;
     VEC(Value *) rows;
     int *aff;                 /* the compound's column affinities so far (-1 none) */
+    const char **decl0;       /* the first core's declared types (NULL: unknown) */
 } RowBuf;
 
 static bool num_aff(int a) { return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL; }
@@ -29,6 +30,10 @@ static bool buf_begin(RowSink *k, int ncols, const char *const *names) {
     }
     b->ncols = ncols;
     if (!b->names) b->names = names;
+    if (!b->decl0 && k->decl) {
+        b->decl0 = arena_alloc(b->a, sizeof(char *) * (size_t)(ncols + 1));
+        for (int i = 0; i < ncols; i++) b->decl0[i] = k->decl[i];
+    }
     /* SQLite: a compound's column has the affinity all its cores share
      * (numeric ones of different kinds: NUMERIC), else none */
     if (!b->aff) {
@@ -216,10 +221,76 @@ static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *si
     return true;
 }
 
+/* What kinds of values an expression gives, as SQLite's
+ * sqlite3ExprDataType: 1 numbers, 2 text, 4 blobs. */
+static int data_kinds(const Expr *e) {
+    while (e) {
+        switch (e->kind) {
+        case EX_COLLATE: e = e->a; continue;
+        case EX_UNARY:
+            if (e->op != OP_POS) return 1;
+            e = e->a;
+            continue;
+        case EX_LITERAL:
+            if (e->bound) return 7; /* (a parameter) */
+            return e->lit.type == VT_NULL ? 0 : e->lit.type == VT_TEXT ? 2 : e->lit.type == VT_BLOB ? 4 : 1;
+        case EX_BINARY: return e->op == OP_CONCAT ? 6 : e->op == OP_PTR || e->op == OP_PTR2 ? 7 : 1;
+        case EX_FUNC:
+        case EX_FTS_AUX: return 7;
+        case EX_COLUMN:
+        case EX_SUBQUERY:
+        case EX_CAST: {
+            const int aff = expr_affinity_of(e);
+            return num_aff(aff) ? 5 : aff == AFF_TEXT ? 6 : 7;
+        }
+        case EX_CASE: {
+            int r = 0;
+            for (int i = 1; i < e->nargs; i += 2) r |= data_kinds(e->args[i]);
+            return r | data_kinds(e->b);
+        }
+        default: return 1;
+        }
+    }
+    return 0;
+}
+
+/* A view's column types over a compound, as SQLite gives them
+ * (sqlite3SubqueryColumnTypes): the first core's column affinity (or of
+ * the first core with one), BLOB when another core can give numbers to a
+ * text column or text to a numeric one; the type the first core's column
+ * was declared with when its affinity is that one, else a name for it. */
+static const char **compound_types(const Select *first, const char *const *decl0, int ncols, Arena *a) {
+    const char **types = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) {
+        const Select *s = first;
+        const Expr *e0 = s->res && i < s->nres ? s->res[i] : NULL;
+        int aff = e0 ? expr_affinity_of(e0) : -1, m = 0;
+        while (aff < 0 && s->next && s->res && i < s->nres) {
+            m |= data_kinds(s->res[i]);
+            s = s->next;
+            aff = s->res && i < s->nres ? expr_affinity_of(s->res[i]) : -1;
+        }
+        bool flex = false;
+        if ((aff == AFF_TEXT || num_aff(aff)) && (s->next || s != first)) {
+            for (const Select *r = s->next; r; r = r->next) m |= r->res && i < r->nres ? data_kinds(r->res[i]) : 7;
+            if (aff == AFF_TEXT && (m & 1)) aff = AFF_NONE;
+            else if (num_aff(aff) && (m & 2)) aff = AFF_NONE;
+            flex = num_aff(aff) && e0 && e0->kind == EX_CAST;
+        }
+        const char *t = decl0 && decl0[i] && *decl0[i] ? decl0[i] : NULL;
+        if (!t || aff < 0 || (int)affinity_of_type(t) != aff || flex) {
+            t = aff == AFF_NUMERIC || flex ? "NUM" : aff == AFF_NONE ? "BLOB" : aff == AFF_INTEGER ? "INT"
+                : aff == AFF_REAL ? "REAL" : aff == AFF_TEXT ? "TEXT" : "";
+        }
+        types[i] = t;
+    }
+    return types;
+}
+
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION"};
-    RowSink ask = {buf_begin, buf_row, &acc, err, NULL, NULL};
+    RowSink ask = {buf_begin, buf_row, &acc, err, NULL, NULL, NULL};
     Select *core = w->compound;
     bool ok = run_select(db, core, &ask, err, outer);
     w->correlated |= core->correlated;
@@ -229,7 +300,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     for (Select *c = core; ok && c->next; c = c->next) {
         Select *right = c->next;
         RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff};
-        RowSink rsk = {buf_begin, buf_row, &rb, err, NULL, NULL};
+        RowSink rsk = {buf_begin, buf_row, &rb, err, NULL, NULL, NULL};
         ok = run_select(db, right, &rsk, err, outer);
         w->correlated |= right->correlated;
         vec_push(&bufs, rb);
@@ -244,6 +315,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
             }
         }
     }
+    const char **types = ok && acc.ncols > 0 ? compound_types(w->compound, acc.decl0, acc.ncols, a) : NULL;
     size_t b = 0;
     for (; core->next && b < bufs.len; core = core->next, b++) {
         if (ok) combine(&acc, &bufs.items[b], core->next_op, colls);
@@ -254,7 +326,9 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     w->res0 = core->res0;
     w->res = core->res;
     w->nres = core->nres;
+    sink->types = types;
     if (ok) ok = finish(db, w, &acc, colls, sink, err);
+    sink->types = NULL;
     vec_free(&acc.rows);
     return ok;
 }
