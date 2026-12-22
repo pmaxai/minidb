@@ -14,6 +14,7 @@
 | vector_index | ivf_pq: PQ codes of the rows' offsets from their list centroid (4 bits per 2 dims, 96 B a row; 4 bits per 4 dims too coarse), scanned 32 rows at a time with per-list byte tables in registers (FAISS fast-scan, AVX-512), best R by them exact | dropped (2026-12-22) | 1M r95 CPU/search: 240 us (recall 0.975, 110 exact) vs ivf_rank 147 us (0.977, 40 exact); scan memory-bound (96 B a row); build +7 s, +96 MB | exp/vector_index-pq |
 | vector_index | two cores per search: the centroid pass, the rank walk and the exact walk shared with the text models' helper thread (pool_try_run), lanes taking the next list, k-th shared | dropped (2026-12-22) | interleaved A/B, 1M: means pass 55k -> 105k cycles with the pool's 100 us spin (wake-ups), 30k with a 2 ms spin; r95 walk -10% only with 2 ms spin; exact walk -5..-12%, total equal | exp/vector_index-par |
 | vector_index | exact walk: rows that pass their int8 bound fetched in a 3-stage pipeline (entry, row, vector, a survivor apart) | dropped (2026-12-22) | in-process A/B, 1M exact: exact distances 92-96k -> 61-71k cycles, walk 445-539k either way (the int8 bound pass is the cost) | exp/vector_index-pipe |
+| vector_index | exact walk: a second reference point per list (the farthest member's codes) and each member's distance to it, tested before the int8 bound | dropped (2026-12-22) | 1M: 3331 -> 3322 members int8-tested a query (the k-th, ~0.55, is as far as the pivot: distances concentrate) | exp/vector_index-pivot |
 | vector_index | exact search orders only the lists within its first upper bound u of the k-th distance (no filter; u = least dhi + r[k-1], from the lists nearer than the best so far), bounds squared (no roots) in 8-wide blocks, radii side by side | default (2026-12-22 10:30 UTC) | 1M exact, in-process A/B: ordering 137-169k -> 33-44k cycles a query (~45 of 2000 lists ordered), walk the same, answers identical; filtered 135k -> 105k | main (exp/vector_index-xorder) |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
 | vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
@@ -2085,3 +2086,19 @@ Decision: dropped. Next (I): a second reference point per list, so that
 fewer members need their int8 bound (a numpy model of 200k rows / 400
 lists: members in the annuli 8642 a query -> 4376 with the farthest
 member as a second pivot, 3768 with a random one too).
+
+## exact search: a second reference point per list (10:45-11:05 UTC, exp/vector_index-pivot, dropped)
+Idea (I): members of the annulus still all get their int8 bound (384 B
+each). A second pivot per list (the vector of the farthest member's
+codes, made with the list's copy) and each member's distance to it (in a
+spare 4 bytes of CopyRow) drop members with |d(q,p) − d(x,p)| − err > k-th
+before their bound. A numpy model (200k rows, 400 fresh k-means lists,
+final k-th from the start) promised half the members.
+Results (1M, the engine's lists, in-process A/B): 3331 -> 3322 members
+int8-tested, the walk no faster. Per list (debug): the L2 k-th is 0.52-
+0.61, the query 0.37-0.43 from the centroid and ~0.6 from the pivot, the
+members 0.6-0.85 from it: |d(q,p) − d(x,p)| stays below the k-th for
+all but the pivot. The lists of the query's cluster are big (1490-2787
+members, average 500) and its nearest rows are spread through them.
+Decision: dropped. The exact walk reads the int8 copies of the query's
+whole data cluster; no rigorous bound tried today splits it.

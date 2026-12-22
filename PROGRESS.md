@@ -3,7 +3,7 @@ Updated: 2026-12-22 10:50 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-pivot (started 2026-12-22 10:50 UTC: approach I, a second reference point per list (its farthest member) and each member's distance to it, so the exact walk skips members before their int8 bound)
+Experiment in progress: none
 Last run: unfinished: this run is still going; see Next
 
 ## Status
