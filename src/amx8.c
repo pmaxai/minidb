@@ -31,6 +31,7 @@ typedef struct Extra {
 /* Inputs cut off in many rows (`HOT` of them at most) are multiplied for
  * every row, as pairs; the others from a list per row. */
 enum { TILE = 1024, HOT = 4 };
+int amx8_pf_now;
 /* Up to so many rows are multiplied in tiles of just as many rows; with
  * more, the last block is filled up with zeros. */
 enum { FEW = 32 };
@@ -416,6 +417,14 @@ A8_FN static void put(const Amx8Mat *m, const Act8 *a, int32_t *s, int t0, int c
  * outputs (w0, w1). */
 #define SUMS(DP) \
     for (int k = 0; k < kb; k++) { \
+        if (ahead) { /* (the weights a few tiles on: tile loads wait for each other) */ \
+            const int8_t *f0 = w0 + (size_t)(k + ahead) * TILE; \
+            for (int l = 0; l < TILE; l += 64) _mm_prefetch((const char *)f0 + l, _MM_HINT_T0); \
+            if (two_c) { \
+                const int8_t *f1 = w1 + (size_t)(k + ahead) * TILE; \
+                for (int l = 0; l < TILE; l += 64) _mm_prefetch((const char *)f1 + l, _MM_HINT_T0); \
+            } \
+        } \
         _tile_loadd(4, x0 + (size_t)k * TILE, 64); \
         _tile_loadd(6, w0 + (size_t)k * TILE, 64); \
         DP(0, 4, 6); \
@@ -452,6 +461,8 @@ A8_FN static void product(const Amx8Mat *m, const Act8 *a, const float *b, int o
     const int nrb = (a->T + 15) / 16, cb0 = o0 / 16, cb1 = (o1 + 15) / 16, kb = m->kb;
     const size_t block = (size_t)kb * TILE;
     Block blocks[2], *now = &blocks[0], *before = NULL;
+    extern int amx8_pf_now;
+    const int ahead = a->T <= 16 ? amx8_pf_now : 0; /* (rows few: the weights are the work) */
     if (a->T <= FEW) amx_tiles_on(a->T < 16 ? a->T : 16, a->T > 16 ? a->T - 16 : 16);
     else amx_tiles_on(16, 16);
     for (int rc = 0; rc < nrb; rc += CHUNK) {

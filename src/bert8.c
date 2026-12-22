@@ -250,7 +250,23 @@ static void encode_text(const Bert *m, float *X, int T, int parts) {
 
 /* ---- any texts ---- */
 
+#include <stdio.h>
+#include <x86intrin.h>
+static unsigned long long ETT[2], ENN[2], ECALL;
+static void ett_print(void) { for (int v = 0; v < 2; v++) if (ENN[v]) fprintf(stderr, "encode v%d (%s): %.1f kcycles, %llu\n", v, v ? "prefetch" : "plain", ETT[v] / 1e3 / ENN[v], ENN[v]); }
+static void bert8_encode2(const Bert *m, float *X, const int *lens, int nb, int rows);
 void bert8_encode(const Bert *m, float *X, const int *lens, int nb, int rows) {
+    static int once, pf = -1;
+    if (!once++) atexit(ett_print);
+    if (pf < 0) pf = getenv("A8_PF") ? atoi(getenv("A8_PF")) : 2;
+    extern int amx8_pf_now;
+    const int v = (int)(ECALL++ & 1);
+    amx8_pf_now = v ? pf : 0;
+    unsigned long long t0 = __rdtsc();
+    bert8_encode2(m, X, lens, nb, rows);
+    ETT[v] += __rdtsc() - t0, ENN[v]++;
+}
+static void bert8_encode2(const Bert *m, float *X, const int *lens, int nb, int rows) {
     const size_t h = (size_t)m->hidden;
     if (nb == 1 && rows >= SPLIT_ROWS) {
         const int parts = parts_for((size_t)rows * h * h, rows / 24);
