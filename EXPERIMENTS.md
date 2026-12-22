@@ -306,6 +306,16 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- embed: **the encoder sideways** (2026-12-22 16:55 UTC, from the phase
+  times below): TDPBSSD of W's rows with X in the interleaved layout gives
+  dims x tokens instead of tokens x dims. Queries as columns and values as
+  rows of dims are what attention wants anyway, layernorm and GELU work on
+  16 tokens at once (no adding up across a register), and the next
+  product's input is 4 dims interleaved: no transposes. Only the keys need
+  one. Now attention turns Q, V and its result, ~480 blocks of 16 x 16 a
+  layer at 128 tokens (~60k of ~750k cycles a layer), and the layernorms
+  and input scales add up across registers. Expected ~10% on long texts;
+  the write-back, the cut-off numbers and the row scales all change.
 - embed without AMX (bert_int8): attention scores as 16-bit integers
   (vpdpwssd, twice the products of f32; attention is a quarter of a long
   text there); a kernel for ARMv8.0 without dot products (SMULL/SADALP).
@@ -1263,6 +1273,19 @@ wise functions only need ~1e-4.
 Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
 unchanged (worst 0.99997).
 
+
+## embed: softmax without the largest score (speed step, 2026-12-22 16:40-17:00 UTC)
+Phases of tile attention (12 heads, 128 tokens, k TSC cycles; the other
+products of a layer 441): keys and values 42, queries turned 16, K x Q' 34,
+softmax 88, P x V 15-45, result turned back 29. The softmax took the
+largest score off first, so that e^x cannot overflow. Now it runs without
+(scores are small numbers in practice), and only if a query's sum is not
+between 2^-80 and 2^80 again with it; 2^f by a quadratic (1.8e-3, as fine
+as bf16) instead of a cubic; two sums side by side: 88 -> 45. On random
+input P x V fell from 45 to 15 too: the clamp at 2^-126 had made
+denormals. 400 texts of 100 words, alternating: 2 threads 0.597 -> 0.570 s
+(15 runs), 1 thread 1.125 -> 1.007 s (9 runs); worst cosine 0.9974 ->
+0.9978. Prefetching the rows a transpose reads next: no gain.
 
 ## embed: bert_int8, the 8-bit products without AMX (2026-12-22 15:05-15:30 UTC)
 Why: a scratch build that hides instruction sets from the engine
