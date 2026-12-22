@@ -422,6 +422,15 @@ Table *db_table(Db *db, const char *name) {
     return t && store_ready(db, t) ? t : NULL;
 }
 
+bool schema_mismatch(const Table *t, char schema) { return t && schema && t->temp != (schema == 't'); }
+
+Table *db_table_in(Db *db, const char *name, char schema) {
+    Table *t = db_table(db, name);
+    return schema_mismatch(t, schema) ? NULL : t;
+}
+
+const char *schema_prefix(char schema) { return schema == 'm' ? "main." : schema == 't' ? "temp." : ""; }
+
 uint64_t store_count(const Db *db, const Table *t) { return db->pager && !is_ready(t) ? t->root_rows : t->rows.len; }
 
 typedef struct PointCtx {

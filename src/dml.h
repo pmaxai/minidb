@@ -21,6 +21,6 @@ bool is_constraint_error(const DbError *err);
  * stage 9), whatever off says. */
 bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, DbError *err, uint32_t off);
 /* The one-table SourceList of a statement that writes to the table. */
-bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err);
+bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err);
 
 #endif

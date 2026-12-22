@@ -114,7 +114,12 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         if (t) vec_push(&db->temps, t);
         return t;
     }
-    for (size_t i = db->ctes.len; i-- > 0;) {
+    if (schema_mismatch(catalog_find(&db->catalog, it->name), it->schema)) {
+        db_error(ctx->err, "no_such_table", it->off, "no such table: %s%s", schema_prefix(it->schema), it->name);
+        table_list_hint(db, ctx->err, it->name);
+        return NULL;
+    }
+    for (size_t i = it->schema ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
             return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
@@ -149,7 +154,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         vec_push(&db->temps, t);
     }
     if (!t) {
-        db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
+        db_error(ctx->err, "no_such_table", it->off, "no such table: %s%s", schema_prefix(it->schema), it->name);
         table_list_hint(db, ctx->err, it->name);
     }
     if (t && it->indexed_by && !index_name_used(db, it->indexed_by)) {

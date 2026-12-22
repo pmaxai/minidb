@@ -31,6 +31,42 @@ bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what) {
     return true;
 }
 
+/* [schema.]name. The schemas are SQLite's main (the file's tables) and
+ * temp (the process's own); they share one name space here, so the
+ * schema is only checked where the table is found. Another schema: with
+ * create set it is SQLite's "unknown database x"; else the name becomes
+ * "x.name", which no lookup finds, so the error reads as SQLite's. */
+bool parse_qualified(Parser *p, QualName *q, const char *what, bool create) {
+    memset(q, 0, sizeof *q);
+    bool bare = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT;
+    if (!parse_name(p, &q->name, &q->off, what)) return false;
+    q->qual_off = q->off;
+    if (!bare || !tok_is_op(&p->tok, ".")) return true;
+    const char *sch = q->name;
+    uint32_t soff = q->off;
+    size_t n = strlen(sch);
+    advance(p);
+    if (!parse_name(p, &q->name, &q->off, what)) return false;
+    if (n == 4 && ascii_casecmp_n(sch, 4, "main", 4) == 0) {
+        q->schema = 'm';
+    } else if (n == 4 && ascii_casecmp_n(sch, 4, "temp", 4) == 0) {
+        q->schema = 't';
+    } else if (create) {
+        db_error(p->err, "syntax_error", soff, "unknown database %s", sch);
+        db_error_hint(p->err, "the schemas are main and temp, or leave the name unqualified");
+        return false;
+    } else {
+        size_t m = strlen(q->name);
+        char *full = arena_alloc(p->a, n + m + 2);
+        memcpy(full, sch, n);
+        full[n] = '.';
+        memcpy(full + n + 1, q->name, m + 1);
+        q->name = full;
+        q->off = soff;
+    }
+    return true;
+}
+
 /* Name list "(a, b, ...)" after USING. */
 static bool parse_using(Parser *p, FromItem *it) {
     if (!expect_op(p, "(")) return false;
@@ -63,7 +99,16 @@ static bool is_join_word(const Token *t) {
            tok_is_kw(t, "NATURAL");
 }
 
-/* One FROM item: name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
+static bool parse_from_name(Parser *p, FromItem *it) {
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return false;
+    it->name = q.name;
+    it->off = q.off;
+    it->schema = q.schema;
+    return true;
+}
+
+/* One FROM item: [schema.]name [(args)] [[AS] alias], or (SELECT …) [[AS] alias]. */
 static bool parse_from_item(Parser *p, FromItem *it) {
     if (tok_is_op(&p->tok, "(")) {
         it->off = p->tok.off;
@@ -71,7 +116,7 @@ static bool parse_from_item(Parser *p, FromItem *it) {
         it->sub = parse_query(p);
         if (!it->sub || !expect_op(p, ")")) return false;
         it->name = "(subquery)";
-    } else if (!parse_name(p, &it->name, &it->off, "a table name")) {
+    } else if (!parse_from_name(p, it)) {
         return false;
     } else if (accept_op(p, "(")) {
         it->is_func = true;
@@ -587,7 +632,9 @@ static Update *parse_update(Parser *p) {
             return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
         }
     }
-    if (!parse_name(p, &u->table, &u->table_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    u->table = q.name, u->table_off = q.off, u->schema = q.schema;
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
     if ((u->n = parse_assignments(p, &u->cols, &u->col_offs, &u->exprs)) < 0) return NULL;
     if (accept_kw(p, "FROM")) { /* UPDATE … FROM (SQLite 3.33+) */
@@ -604,7 +651,9 @@ static Update *parse_update(Parser *p) {
 static Delete *parse_delete(Parser *p) {
     Delete *d = arena_alloc(p->a, sizeof(Delete));
     if (!accept_kw(p, "FROM")) return syntax_error(p, "FROM");
-    if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    d->table = q.name, d->table_off = q.off, d->schema = q.schema;
     if (accept_kw(p, "WHERE")) {
         d->where = row_implied_terms(p, parse_expr(p, 0));
         if (!d->where) return NULL;
@@ -627,7 +676,9 @@ static Insert *parse_insert(Parser *p, bool replace) {
         }
     }
     if (!accept_kw(p, "INTO")) return syntax_error(p, "INTO");
-    if (!parse_name(p, &ins->table, &ins->table_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    ins->table = q.name, ins->table_off = q.off, ins->schema = q.schema;
     if (accept_op(p, "(")) {
         VEC(const char *) names = {0};
         VEC(uint32_t) offs = {0};
@@ -955,7 +1006,10 @@ static Stmt *parse_statement_p(Parser *p) {
             if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "NOT EXISTS");
             v->if_not_exists = true;
         }
-        if (!parse_name(p, &v->name, &v->name_off, "a view name")) return NULL;
+        QualName q;
+        if (!parse_qualified(p, &q, "a view name", true)) return NULL;
+        v->name = q.name, v->name_off = q.off;
+        v->cut_off = q.qual_off, v->cut_len = q.off - q.qual_off;
         if (accept_op(p, "(")) {
             VEC(const char *) names = {0};
             VEC(uint32_t) offs = {0};
@@ -1021,7 +1075,12 @@ static Stmt *parse_statement_p(Parser *p) {
         st->kind = ST_CREATE_TABLE;
         st->create = parse_create_table(p);
         if (!st->create) return NULL;
-        st->create->temp = temp;
+        if (temp && st->create->schema == 'm') {
+            db_error(p->err, "syntax_error", st->create->name_off, "temporary table name must be unqualified");
+            db_error_hint(p->err, "CREATE TEMP TABLE name, or CREATE TABLE temp.name");
+            return NULL;
+        }
+        st->create->temp |= temp;
     } else if (accept_kw(p, "BEGIN")) {
         st->kind = ST_BEGIN;
         if (!accept_kw(p, "DEFERRED") && !accept_kw(p, "IMMEDIATE")) accept_kw(p, "EXCLUSIVE");
@@ -1062,7 +1121,9 @@ static Stmt *parse_statement_p(Parser *p) {
                 if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
                 v->if_exists = true;
             }
-            if (!parse_name(p, &v->name, &v->name_off, "a view name")) return NULL;
+            QualName q;
+            if (!parse_qualified(p, &q, "a view name", false)) return NULL;
+            v->name = q.name, v->name_off = q.off;
             goto done;
         }
         if (accept_kw(p, "BRANCH")) {
@@ -1082,9 +1143,9 @@ static Stmt *parse_statement_p(Parser *p) {
                 if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
                 st->drop_index->if_exists = true;
             }
-            if (!parse_name(p, &st->drop_index->name, &st->drop_index->name_off, "an index name")) {
-                return NULL;
-            }
+            QualName q;
+            if (!parse_qualified(p, &q, "an index name", false)) return NULL;
+            st->drop_index->name = q.name, st->drop_index->name_off = q.off;
             goto done;
         }
         if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE");

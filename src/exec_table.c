@@ -2,6 +2,7 @@
 #include "dml.h"
 #include "fts_index.h"
 #include "parser.h"
+#include "store.h"
 
 #include <string.h>
 
@@ -19,7 +20,7 @@ static bool expr_text_ok(Db *db, const SourceList *sl, const char *text, uint32_
 static bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
     SourceList sl;
     Source src;
-    if (!single_source(db, t->name, c->name_off, &sl, &src, err)) return false;
+    if (!single_source(db, t->name, 0, c->name_off, &sl, &src, err)) return false;
     for (int i = 0; i < c->nchecks; i++) {
         if (!expr_text_ok(db, &sl, c->checks[i], c->check_offs[i], err)) return false;
     }
@@ -141,12 +142,13 @@ bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
         db_error_hint(err, "%s is a view, not a table", d->name);
         return false;
     }
-    if (!catalog_find(&db->catalog, d->name)) {
+    Table *found = catalog_find(&db->catalog, d->name);
+    if (!found || schema_mismatch(found, d->schema)) {
         if (d->if_exists) {
             out_changes(out, 0);
             return true;
         }
-        db_error(err, "no_such_table", d->name_off, "no such table: %s", d->name);
+        db_error(err, "no_such_table", d->name_off, "no such table: %s%s", schema_prefix(d->schema), d->name);
         table_list_hint(db, err, d->name);
         return false;
     }

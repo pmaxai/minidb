@@ -49,10 +49,10 @@ bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, 
     return !c->strict || strict_ok(t, c, *out, err);
 }
 
-bool single_source(Db *db, const char *name, uint32_t off, SourceList *sl, Source *src, DbError *err) {
-    Table *t = db_table(db, name);
+bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err) {
+    Table *t = db_table_in(db, name, schema);
     if (!t) {
-        db_error(err, "no_such_table", off, "no such table: %s", name);
+        db_error(err, "no_such_table", off, "no such table: %s%s", schema_prefix(schema), name);
         table_list_hint(db, err, name);
         return false;
     }
@@ -98,7 +98,7 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     SourceList sl;
     Source src;
-    if (!single_source(db, d->table, d->table_off, &sl, &src, err)) return false;
+    if (!single_source(db, d->table, d->schema, d->table_off, &sl, &src, err)) return false;
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
@@ -208,7 +208,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Arena *a = &db->stmt_arena;
     SourceList sl;
     Source src;
-    if (!single_source(db, u->table, u->table_off, &sl, &src, err)) return false;
+    if (!single_source(db, u->table, u->schema, u->table_off, &sl, &src, err)) return false;
     Table *t = src.t;
     const uint64_t v_start = t->version; /* (column indexes valid now, table_for_write) */
     int *target = arena_alloc(a, sizeof(int) * (size_t)(u->n + 1));

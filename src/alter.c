@@ -138,9 +138,9 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
 }
 
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
-    Table *t = db_table(db, al->table);
+    Table *t = db_table_in(db, al->table, al->schema);
     if (!t) {
-        db_error(err, "no_such_table", al->table_off, "no such table: %s", al->table);
+        db_error(err, "no_such_table", al->table_off, "no such table: %s%s", schema_prefix(al->schema), al->table);
         table_list_hint(db, err, al->table);
         return false;
     }

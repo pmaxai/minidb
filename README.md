@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 03:55 UTC)
+## State (2026-12-22 05:50 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -28,7 +28,7 @@ All public tests pass, in the fast build and in the checking build
 | 10 | branches | 469/469 |
 | 11 | vector search at scale, recall targets | 426/426 |
 | 12 | parameters, `--requests`, prepared statements | 210/210 |
-| 13 | SQL that applications need (dates, JSON, upserts, views, savepoints, collations …) | 1155/1155 |
+| 13 | SQL that applications need (dates, JSON, upserts, views, savepoints, collations, row values, UPDATE … FROM, RIGHT/FULL joins, STRICT tables …) | 1155/1155 |
 | 14 | edge machines (`tests/edge.py`) | portable build, thread limit and memory limit pass; the ARM64 code is only checked on a model of its instructions (`tools/arm64.sh`): no such machine here |
 | 15 | several programs on one file | 135/135 |
 | 16 | server (`./minidb serve`) | 92/92 |

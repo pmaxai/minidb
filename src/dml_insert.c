@@ -152,7 +152,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     SourceList sl;
     Source src;
     Cons cs;
-    if (!single_source(db, t->name, b->off, &sl, &src, err)) return false;
+    if (!single_source(db, t->name, 0, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     if (!insert_fill(b, &cs, err)) return false;
     size_t n = b->rows.len;
@@ -229,7 +229,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         SourceList sl;
         Source src;
         Cons cs;
-        ok = single_source(db, tname, b->off, &sl, &src, err) && cons_prepare(db, t, &sl, &cs, err) &&
+        ok = single_source(db, tname, 0, b->off, &sl, &src, err) && cons_prepare(db, t, &sl, &cs, err) &&
              insert_fill(&one, &cs, err);
         bool rowid_known = false;
         int64_t rowid = 0;
@@ -325,9 +325,9 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
 bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
-    Table *t = db_table(db, ins->table);
+    Table *t = db_table_in(db, ins->table, ins->schema);
     if (!t) {
-        db_error(err, "no_such_table", ins->table_off, "no such table: %s", ins->table);
+        db_error(err, "no_such_table", ins->table_off, "no such table: %s%s", schema_prefix(ins->schema), ins->table);
         table_list_hint(db, err, ins->table);
         return false;
     }

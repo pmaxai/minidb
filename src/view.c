@@ -51,7 +51,16 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
     }
     Table *t = catalog_create(&db->catalog, v->name);
     txn_mark_new(db, t);
-    t->view_sql = xstrndup(text + s, e - s);
+    if (v->cut_len && v->cut_off > s && v->cut_off + v->cut_len <= e) { /* CREATE VIEW main.v: kept as v */
+        size_t head = v->cut_off - s, tail = e - v->cut_off - v->cut_len;
+        char *sql = xmalloc(head + tail + 1);
+        memcpy(sql, text + s, head);
+        memcpy(sql + head, text + v->cut_off + v->cut_len, tail);
+        sql[head + tail] = 0;
+        t->view_sql = sql;
+    } else {
+        t->view_sql = xstrndup(text + s, e - s);
+    }
     for (int i = 0; i < v->ncols; i++) table_add_column(t, v->cols[i], "");
     out_changes(out, 0);
     return true;

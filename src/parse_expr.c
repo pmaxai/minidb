@@ -852,6 +852,22 @@ static Expr *parse_primary(Parser *p) {
             e->table = e->name;
             e->name = tok_name(p, &p->tok);
             advance(p);
+            if (accept_op(p, ".")) { /* schema.table.column: the schema as in FROM (main/temp) */
+                if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "a column name");
+                const char *sch = e->table;
+                size_t n = strlen(sch);
+                e->table = e->name;
+                e->name = tok_name(p, &p->tok);
+                advance(p);
+                if (!(n == 4 && (ascii_casecmp_n(sch, 4, "main", 4) == 0 || ascii_casecmp_n(sch, 4, "temp", 4) == 0))) {
+                    size_t m = strlen(e->table); /* another schema: a table name nothing has */
+                    char *full = arena_alloc(p->a, n + m + 2);
+                    memcpy(full, sch, n);
+                    full[n] = '.';
+                    memcpy(full + n + 1, e->table, m + 1);
+                    e->table = full;
+                }
+            }
         }
         return e;
     }

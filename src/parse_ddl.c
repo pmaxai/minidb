@@ -240,8 +240,10 @@ CreateTable *parse_create_virtual(Parser *p) {
         if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
         c->if_not_exists = true;
     }
-    uint32_t start = p->tok.off;
-    if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", true)) return NULL;
+    c->name = q.name, c->name_off = q.off, c->schema = q.schema, c->temp = q.schema == 't';
+    uint32_t start = q.off; /* (the kept text leaves "main." out, as SQLite) */
     c->vsql_name_len = p->prev.off + p->prev.n - start;
     if (!accept_kw(p, "USING")) return syntax_error(p, "USING");
     if (!parse_name(p, &c->module, &c->module_off, "a module name, e.g. fts5")) return NULL;
@@ -307,7 +309,9 @@ CreateTable *parse_create_table(Parser *p) {
         if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
         c->if_not_exists = true;
     }
-    if (!parse_name(p, &c->name, &c->name_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", true)) return NULL;
+    c->name = q.name, c->name_off = q.off, c->schema = q.schema, c->temp = q.schema == 't';
     if (accept_kw(p, "AS")) {
         if (!tok_is_kw(&p->tok, "SELECT") && !tok_is_kw(&p->tok, "VALUES") && !tok_is_kw(&p->tok, "WITH")) {
             return syntax_error(p, "SELECT, VALUES or WITH after AS");
@@ -375,7 +379,9 @@ DropTable *parse_drop_table(Parser *p) {
         if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
         d->if_exists = true;
     }
-    if (!parse_name(p, &d->name, &d->name_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    d->name = q.name, d->name_off = q.off, d->schema = q.schema;
     return d;
 }
 
@@ -410,7 +416,9 @@ VecIndexDef *parse_vector_index(Parser *p) {
 /* After ALTER TABLE. */
 AlterTable *parse_alter(Parser *p) {
     AlterTable *al = arena_alloc(p->a, sizeof(AlterTable));
-    if (!parse_name(p, &al->table, &al->table_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    al->table = q.name, al->table_off = q.off, al->schema = q.schema;
     if (accept_kw(p, "RENAME")) {
         al->rename = true;
         if (accept_kw(p, "TO")) {
@@ -463,7 +471,9 @@ IndexDef *parse_index(Parser *p, bool unique, uint32_t start) {
         if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "IF NOT EXISTS");
         d->if_not_exists = true;
     }
-    if (!parse_name(p, &d->name, &d->name_off, "an index name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "an index name", true)) return NULL;
+    d->name = q.name, d->name_off = q.off;
     if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
     if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
     d->key.primary = false;

@@ -47,6 +47,12 @@ bool store_catalog(Db *db);
  * date; NULL if there is none, or if the file is damaged
  * (db->load_failed). */
 struct Table *db_table(Db *db, const char *name);
+/* db_table for a name written with a schema (main.t / temp.t:
+ * FromItem.schema 'm' / 't', 0 none): NULL when the table is in the
+ * other one; schema_prefix gives "main." / "temp." / "" for messages. */
+struct Table *db_table_in(Db *db, const char *name, char schema);
+bool schema_mismatch(const struct Table *t, char schema);
+const char *schema_prefix(char schema);
 bool store_ready(Db *db, struct Table *t);
 bool store_table_ready(const struct Table *t);
 /* The rows of t, also when they were not read yet. */

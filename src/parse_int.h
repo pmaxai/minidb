@@ -84,6 +84,14 @@ const char *parse_type_name(Parser *p);
 
 /* parser.c: a table or column name (bare, quoted or a string). */
 bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what);
+/* [schema.]name of a table, view or index (parser.c parse_qualified). */
+typedef struct QualName {
+    const char *name;
+    uint32_t off;
+    char schema;       /* 'm' main., 't' temp., else 0 */
+    uint32_t qual_off; /* where "schema." starts (off when there is none) */
+} QualName;
+bool parse_qualified(Parser *p, QualName *q, const char *what, bool create);
 /* parse_ddl.c: the schema statements, after their leading keywords. */
 IndexDef *parse_index(Parser *p, bool unique, uint32_t start);
 CreateTable *parse_create_table(Parser *p);

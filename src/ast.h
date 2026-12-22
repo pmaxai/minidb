@@ -198,6 +198,7 @@ typedef enum { JOIN_INNER = 0, JOIN_LEFT, JOIN_CROSS, JOIN_RIGHT, JOIN_FULL } Jo
 typedef struct FromItem {
     const char *name;      /* table or table-function name */
     uint32_t off;
+    char schema;           /* written main.name ('m') / temp.name ('t'), else 0 */
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */
     const char *indexed_by; /* INDEXED BY name (checked to exist), or NULL */
@@ -306,7 +307,8 @@ typedef struct KeyDef {
 typedef struct CreateTable {
     const char *name;
     uint32_t name_off;
-    bool temp;             /* CREATE TEMP TABLE: never written to the file */
+    bool temp;             /* CREATE TEMP TABLE / temp.name: never written to the file */
+    char schema;           /* as FromItem.schema */
     bool strict;           /* … ) STRICT: column types enforced */
     bool if_not_exists;
     ColumnDef *cols;
@@ -335,6 +337,7 @@ typedef struct CreateTable {
 typedef struct AlterTable {
     const char *table;
     uint32_t table_off;
+    char schema;           /* as FromItem.schema */
     bool rename;           /* RENAME TO, or RENAME COLUMN when column is set */
     bool drop_column;
     const char *column;    /* RENAME COLUMN / DROP COLUMN target */
@@ -347,6 +350,7 @@ typedef struct AlterTable {
 typedef struct DropTable {
     const char *name;
     uint32_t name_off;
+    char schema;           /* as FromItem.schema */
     bool if_exists;
 } DropTable;
 
@@ -377,6 +381,7 @@ typedef struct Insert {
     int nups;
     const char *table;
     uint32_t table_off;
+    char schema;           /* as FromItem.schema */
     const char **cols;     /* NULL = all columns in order */
     uint32_t *col_offs;
     int ncols;
@@ -393,6 +398,7 @@ typedef struct Update {
     int conflict;          /* OnConflict: UPDATE OR IGNORE / REPLACE */
     const char *table;
     uint32_t table_off;
+    char schema;           /* as FromItem.schema */
     const char **cols;
     uint32_t *col_offs;
     Expr **exprs;
@@ -405,6 +411,7 @@ typedef struct Update {
 typedef struct Delete {
     const char *table;
     uint32_t table_off;
+    char schema;           /* as FromItem.schema */
     Expr *where;
 } Delete;
 
@@ -481,6 +488,7 @@ typedef struct ViewDef {
     int ncols;
     struct Select *select;
     uint32_t sql_off;      /* where the CREATE text starts */
+    uint32_t cut_off, cut_len; /* "main." / "temp." before the name: left out of the kept text */
 } ViewDef;
 
 /* Values for the parameters of a statement (?, ?NNN, :name, @name,
