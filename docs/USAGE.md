@@ -665,6 +665,13 @@ removes it. Methods:
   is far from all clusters.
 - `ivf_probe`: below recall 1 a query reads only the nearest nprobe lists,
   nprobe chosen from a recall curve measured when the index is made.
+- `ivf_rank`: the lists of `ivf_est`, read as far; below recall 1 and
+  without a filter the codes' error bounds are trusted only to a scale
+  measured on rows of the table used as queries (when the index is made,
+  for targets 0.95 and 0.99 and 10 rows; other targets at their first
+  search), the rows are ranked by their codes and the best few get exact
+  distances first: on the benchmark's 1,000,000 vectors a search at 0.95
+  takes about a quarter less time; making the index takes ~0.3 s more.
 - `flat`: no index data; every query scans.
 
 `PRAGMA vector_recall = r;` (0.5 to 1, or `'exact'` = 1; at start
@@ -1027,12 +1034,12 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf_est", 1], ["vector_index", "ivf", 0], ["vector_index", "ivf_probe", 0], ["vector_index", "flat", 0], ["vector_scan", "clusters", 1], ["vector_scan", "sq8", 0], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx8", 1], ["embed", "bert_amx", 0], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf_est", 1], ["vector_index", "ivf_rank", 0], ["vector_index", "ivf", 0], ["vector_index", "ivf_probe", 0], ["vector_index", "flat", 0], ["vector_scan", "clusters", 1], ["vector_scan", "sq8", 0], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx8", 1], ["embed", "bert_amx", 0], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
-| `MINIDB_VECTOR_INDEX` | `ivf_est` (default: clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
+| `MINIDB_VECTOR_INDEX` | `ivf_est` (default: clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `ivf_rank` (the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
 | `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |

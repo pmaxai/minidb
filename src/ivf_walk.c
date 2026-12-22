@@ -12,8 +12,8 @@
 
 enum { BATCH = 4 }; /* rows read together: their misses overlap */
 
-/* (exploration: counts for MINIDB_VTIME, read and reset by vindex.c) */
-long ivf_walk_refined, ivf_walk_exact;
+/* Counts for MINIDB_VTIME (per thread; read and reset by vindex.c). */
+_Thread_local long ivf_walk_refined, ivf_walk_exact;
 
 typedef struct Walk {
     const Ivf *ix;

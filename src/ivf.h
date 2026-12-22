@@ -106,6 +106,10 @@ static inline double ivf_est_miss(double recall) { return recall < 1 ? (1 - reca
  * t used as queries when not done yet for about as many rows (ivf_rank.c;
  * the est statistics must be ready). */
 float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss);
+/* … measured for n targets at once (their ranks and misses), the sample
+ * queries' exact answers found once for all. */
+void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double *targets, const int *ranks,
+                        const double *misses, int n);
 /* Measures what its searches need, if that was not done
  * for about as many rows as ix has now. Until then they are exact. */
 void ivf_est_ready(Ivf *ix, int col);

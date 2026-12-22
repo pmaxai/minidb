@@ -247,6 +247,8 @@ void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
     }
 }
 
+static double thread_ns(void);
+
 /* ivf_rank: the rows of the best estimates that get an exact distance first. */
 static int rank_rows(double target, size_t k) { return (int)(target >= 0.99 ? 5 * k + 20 : 3 * k + 10); }
 
@@ -256,11 +258,16 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
     CacheSet *cs = cache_use(t);
     if (!cs) return;
     cache_build_lock(cs);
+    double T0 = thread_ns();
     ivf_est_ready(ix, vi->col);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "est_ready %.1f ms\n", (thread_ns() - T0) / 1e6);
     static const double targets[] = {0.95, 0.99};
-    for (int i = 0; i < 2; i++) {
-        ivf_rank_slack(ix, t, vi->col, targets[i], 10, rank_rows(targets[i], 10), ivf_est_miss(targets[i]));
-    }
+    int ranks[2];
+    double misses[2];
+    for (int i = 0; i < 2; i++) ranks[i] = rank_rows(targets[i], 10), misses[i] = ivf_est_miss(targets[i]);
+    T0 = thread_ns();
+    ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "calibrate %.1f ms\n", (thread_ns() - T0) / 1e6);
     cache_build_unlock(cs);
 }
 
@@ -346,15 +353,18 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     return true;
 }
 
-/* (exploration: MINIDB_VTIME=1 prints the thread CPU time of the index
- * searches per method and recall target at exit) */
+/* MINIDB_VTIME=1 (for measuring methods): the thread CPU time of the index
+ * searches per method, recall target and filter share, with the rows
+ * refined and the exact distances, printed to stderr at exit. */
+#include <pthread.h>
 #include <time.h>
+static pthread_mutex_t vtime_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct VTime {
     const char *method;
     double target, sel, ns;
     long n, refined, exact;
 } VTime;
-extern long ivf_walk_refined, ivf_walk_exact;
+extern _Thread_local long ivf_walk_refined, ivf_walk_exact;
 static VTime vtimes[32];
 static int nvt;
 static void vtime_dump(void) {
@@ -364,7 +374,13 @@ static void vtime_dump(void) {
                 (double)vtimes[i].refined / (double)vtimes[i].n, (double)vtimes[i].exact / (double)vtimes[i].n);
     }
 }
+static void vtime_put(const char *method, double target, double sel, double ns);
 static void vtime_add(const char *method, double target, double sel, double ns) {
+    pthread_mutex_lock(&vtime_lock);
+    vtime_put(method, target, sel, ns);
+    pthread_mutex_unlock(&vtime_lock);
+}
+static void vtime_put(const char *method, double target, double sel, double ns) {
     int i = 0;
     sel = round(sel * 1000) / 1000;
     while (i < nvt && !(vtimes[i].method == method && vtimes[i].target == target && vtimes[i].sel == sel)) i++;

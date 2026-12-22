@@ -9,6 +9,7 @@
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | default (2026-12-21) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
+| vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | kept (2026-12-22) | 1M bench, A/B medians of 3: vec1m_r95 0.019 -> 0.014 s, r99 0.018 -> 0.018, filters equal, build 0.046 -> 0.31 s (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
@@ -1839,3 +1840,37 @@ Results (2 cores Xeon 2.10 GHz, alternating): bench open_embed medians 18
 CPU), reading 42 MB once, 1 ms for the first forward pass, 1.3 ms to start
 and leave the process.
 Decision: default (no other way kept: same results, bit for bit).
+
+## vector_index: ivf_rank (exploration 2026-12-22 07:05 UTC, exp/vector_index-rank)
+Idea: on the bench's clustered 1M data a query's top 10 lie in one data
+cluster of ~3300 rows that no finer partition splits (EXPERIMENTS Ideas),
+so r95 cannot read fewer rows than exact; it can trust the codes more.
+Prototype counts (scratch build, 210 queries): the true top 10 among the
+best R rows by the 1-bit estimate: R=320 for 96% (too weak alone); by the
+3-bit estimate: R=20 for 95%, 40 for 99%.
+Versions (1M, tools/vq.py in one process, MINIDB_VTIME CPU per search):
+1. k-th distance from the codes' upper bounds, exact distances for the
+   best 3k by 3-bit estimate: no gain; with a 1% filter 3x slower (it got
+   no column-copy filter terms: fixed by accepting ivf_rank there).
+2. k-th from estimates: r95 200 vs 216 us (exact 115 -> 30); a heap of
+   the best 1-bit estimates to skip refining (R1 = 50k) cost more than it
+   saved (234 us): dropped.
+3. error bounds scaled by RF: RF 0.7 172 us (recall 0.98), 0.5 140 us
+   (0.9625); r99 196 / 161 us (0.9975 / 0.991).
+4. RF calibrated per target on rows as queries (bisection over a ladder
+   0.3-1.0, goal target + min(0.025, (1 - target) / 2)); recall_probe found
+   k=1 filtered groups below target with the ranking cut alone (R = 3k):
+   a second pass now gives an exact distance to every ranked row whose
+   bound is within the exact k-th, the rank walk runs only calibrated
+   (slack < 1) and without a filter, the safe mode is ivf_est's walk.
+   probe_recall 120 groups 0 below target (ivf_est 0).
+Results (07:30 UTC, 2 cores Xeon 2.1 GHz): A/B of the bench (medians of
+3, 50 queries): vec1m_r95 0.019 -> 0.014 s, r99 0.018 -> 0.018, f10/f1/
+f01 equal, exact equal, vec1m_build 0.046 -> 0.31 s (calibration: 40
+sample truths and 3 bisection sweeps per target, ~155 ms CPU).
+Strengths: r95 a quarter faster with the recall the target asks; the
+calibration adapts the trust to the data. Weaknesses: build time; r99
+gains little on the bench; filtered searches unchanged.
+Decision: kept as a method (not default: the build cost, and r95 alone).
+What is left of an r95 search: the centroid pass (~45 us), the 1-bit
+scan of ~3300 rows (~50 us), ~470 refines: next approach B.

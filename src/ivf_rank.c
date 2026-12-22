@@ -8,14 +8,14 @@
 
 #include "util.h"
 
-enum { SAMPLES = 64 };
+enum { SAMPLES = 40 };
 
 /* The scales tried, smallest first: the codes' error bounds times this. */
 static const float LADDER[] = {0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.85f, 1.0f};
 enum { NLADDER = sizeof LADDER / sizeof *LADDER };
 
-/* Recall margin over the target (64 queries x 10 neighbours: the mean's
- * standard error is ~0.004 at 0.95; other queries than rows sit farther). */
+/* Recall margin over the target (40 queries x 10 neighbours: the mean's
+ * standard error is ~0.005 at 0.95; other queries than rows sit farther). */
 static const double MARGIN = 0.025;
 
 static bool found(const uint32_t *pos, size_t n, uint32_t p) {
@@ -73,30 +73,50 @@ static double recall_at(Ivf *ix, const Table *t, int col, size_t k, int rank, do
     return ns ? sum / (double)ns : 0;
 }
 
-float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss) {
-    size_t rows = t->rows.len;
+static bool cached(const Ivf *ix, double target, size_t k, size_t rows, float *slack) {
     for (int i = 0; i < ix->nrank_cal; i++) {
-        IvfRankCal *c = &ix->rank_cal[i];
-        if (c->target == target && c->k == k && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4)
-            return c->slack;
+        const IvfRankCal *c = &ix->rank_cal[i];
+        if (c->target == target && c->k == k && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
+            *slack = c->slack;
+            return true;
+        }
     }
+    return false;
+}
+
+void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double *targets, const int *ranks,
+                        const double *misses, int n) {
+    size_t rows = t->rows.len;
     Arena a;
     arena_init(&a, 1 << 20);
     Sample sm[SAMPLES];
-    size_t ns = samples_make(ix, t, col, k, &a, sm);
-    /* (at 0.99 the margin is half of what may be missed) */
-    double goal = target + (MARGIN < (1 - target) / 2 ? MARGIN : (1 - target) / 2);
-    /* the smallest step that reaches the goal, by bisection (recall grows
-     * with the step); the last step means the bounds as they are */
-    int lo = 0, hi = NLADDER - 1;
-    while (ns && lo < hi) {
-        int mid = (lo + hi) / 2;
-        if (recall_at(ix, t, col, k, rank, miss, sm, ns, mid) >= goal) hi = mid;
-        else lo = mid + 1;
+    size_t ns = 0;
+    bool made = false;
+    for (int j = 0; j < n; j++) {
+        float have;
+        if (cached(ix, targets[j], k, rows, &have)) continue;
+        if (!made) ns = samples_make(ix, t, col, k, &a, sm), made = true; /* (once for all targets) */
+        /* (at 0.99 the margin is half of what may be missed) */
+        double goal = targets[j] + (MARGIN < (1 - targets[j]) / 2 ? MARGIN : (1 - targets[j]) / 2);
+        /* the smallest step that reaches the goal, by bisection (recall
+         * grows with the step); the last step means the bounds as they are */
+        int lo = 0, hi = NLADDER - 1;
+        while (ns && lo < hi) {
+            int mid = (lo + hi) / 2;
+            if (recall_at(ix, t, col, k, ranks[j], misses[j], sm, ns, mid) >= goal) hi = mid;
+            else lo = mid + 1;
+        }
+        if (ix->nrank_cal == IVF_RANK_CALS) ix->nrank_cal = 0; /* (a few targets at a time) */
+        ix->rank_cal[ix->nrank_cal++] = (IvfRankCal){targets[j], k, rows, ns ? LADDER[lo] : 1};
     }
     arena_free(&a);
-    float slack = ns ? LADDER[lo] : 1;
-    if (ix->nrank_cal == IVF_RANK_CALS) ix->nrank_cal = 0; /* (a few targets at a time) */
-    ix->rank_cal[ix->nrank_cal++] = (IvfRankCal){target, k, rows, slack};
+}
+
+float ivf_rank_slack(Ivf *ix, const Table *t, int col, double target, size_t k, int rank, double miss) {
+    float slack;
+    if (!cached(ix, target, k, t->rows.len, &slack)) {
+        ivf_rank_calibrate(ix, t, col, k, &target, &rank, &miss, 1);
+        if (!cached(ix, target, k, t->rows.len, &slack)) slack = 1;
+    }
     return slack;
 }
