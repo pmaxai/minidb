@@ -46,10 +46,6 @@ with rdtsc phase counters in a scratch build (/tmp/exp1 style).
   ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
 - 2026-12-22 04:10 UTC: compounds compare with column collations; row
   value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
-- 2026-12-22 03:43 UTC: row values as SQLite ((a, b) and multi-column
-  subqueries in comparisons, BETWEEN, CASE, IN, UPDATE/DO UPDATE SET
-  (a, b) = ...); x IN (VALUES / compound) with SQLite's affinities (old
-  build: 1715 of 3600 probe queries differed, now 1). probe_rowvalue.py.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

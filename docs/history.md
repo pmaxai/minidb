@@ -1376,3 +1376,9 @@ search, keyword index from the file, column indexes through writes).
 - 2026-12-22 03:22 UTC: json_patch(), json_pretty(); json_tree's top row
   key and path as SQLite derives them from the path text.
 - 2026-12-22 03:14 UTC: PRAGMA table_info / pragma_table_info().
+
+## Done entries moved 2026-12-22 08:12 UTC
+- 2026-12-22 03:43 UTC: row values as SQLite ((a, b) and multi-column
+  subqueries in comparisons, BETWEEN, CASE, IN, UPDATE/DO UPDATE SET
+  (a, b) = ...); x IN (VALUES / compound) with SQLite's affinities (old
+  build: 1715 of 3600 probe queries differed, now 1). probe_rowvalue.py.
