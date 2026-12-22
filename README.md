@@ -56,16 +56,16 @@ about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).
 Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
-approximate one (about 0.5 ms against 0.28 ms per query at 0.95 with the
-default method `ivf_rank` since 2026-12-22), so the ratio is about 1.8
-(1.4 with filters keeping 10% or 1%, as exact searches with filters got
-2-2.6 times faster that day); finer lists do not help (a query's nearest
+approximate one (about 0.38 ms against 0.22 ms per query at 0.95 with the
+default method `ivf_rank` since 2026-12-22), so the ratio is about 1.7
+(1.0-1.3 with filters keeping 10% or 1%, as exact searches got 1.2-2.6
+times faster that day); finer lists do not help (a query's nearest
 rows are spread over its whole data cluster, see EXPERIMENTS.md). (`python3 tools/spec_ratios.py` checks these rules on
 benchmark results; a filter keeping 0.1% is faster than none, and at 0.99
 a filter keeping 1% is 3.4 times faster than exact.)
 
 Latest full-size benchmarks (`python3 tests/bench.py`, runs at 21:00,
-01:20, 07:00 and 09:12 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
+01:20, 07:00, 09:12 and 10:53 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
 database file; also in `perf/results.csv`). The machine is noisy (±25%
 between runs and hours); compare only runs made together.
 
@@ -74,9 +74,9 @@ between runs and hours); compare only runs made together.
 | 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.003–0.005 s |
 | building the vector index; inserting 10,000 vectors into it | 0.022–0.027 s (the load already clustered them); 0.065–0.076 s |
 | top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.011–0.021 s, recall 0.998; 0.007–0.012 / 0.007–0.017 s |
-| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.021–0.040 s; 0.13 s (09:12, with ivf_rank's calibration) |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.012–0.014 / 0.009–0.014 / 0.009–0.010 / 0.007–0.009 s, recall 0.98–1 |
-| … target 0.99 / exact, no filter; filters 10% / 1%, 0.99 and exact | 0.015 / 0.025 s; 0.015 / 0.013 and 0.019 / 0.014 s (09:12) |
+| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.021–0.040 s; 0.10–0.13 s (with ivf_rank's calibration) |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.011–0.014 / 0.009–0.014 / 0.009–0.013 / 0.007–0.009 s, recall 0.97–1 |
+| … target 0.99 / exact, no filter; filters 10% / 1%, 0.99 and exact | 0.015 / 0.019 s; 0.014 / 0.014 and 0.015 / 0.012 s (10:53) |
 | `embed()` of a new short text, minilm / potion | 0.5–0.6 ms / < 0.1 ms |
 | 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.8–3.9 s / 0.04–0.05 s |
 | keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.020 s |
