@@ -14,7 +14,8 @@
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
-| embed | bert_amx8 (amx8.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
+| embed | bert_amx8 (mat8_avx512.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
+| embed | bert_int8 (mat8_avx512.c, mat8_avx2.c, mat8_neon.c; 2026-12-22): bert_amx8's 8-bit products without tiles: AVX-512 VNNI, AVX-VNNI, AVX2 (weights scaled by their largest pair of neighbours, so 16 bits never overflow), NEON dot products; attention in f32, queries as columns | kept; what bert_amx8 is on processors without AMX (before: bf16 or f32) | one machine, 400 texts of 100 words / of 3-8 words (whole process, medians of 7): tiles 638 / 218 ms, VNNI 1402 / 185, AVX-VNNI 2093 / 245, AVX2 3365 / 323, bf16 without tiles 7882 / 984, f32 11373 / 1161; worst cosine 0.9978 / 0.9973 / 0.9969 (VNNI / AVX-VNNI / AVX2) | main |
 | embed | bert_f32 (AVX2 4×2-blocked matmul, big products split over 2 threads) | kept (default before 2026-12-19) | quick embed_docs_minilm 13.0 → 8.0 s (200 texts), embed_query 5 ms | main |
 | embed | bert_f32_1thread (same, one thread); bert_f32_erff (GELU with libm erff) | kept | quick embed_docs_minilm 13.0 s; 18.4 s before blocking; erff: see the fast GELU row | main |
 | embed | static (model2vec mean of rows); 2026-12-20: an INSERT's texts on two threads (prefetch), f32 row sums (AVX-512/AVX2), word-wise hash_bytes | default for potion | embed_docs_potion 0.01 s; 2026-12-20: full embed_docs_potion medians of 3 alternated 0.042 -> 0.033 s (+ SQL text speedups: 0.027 s in the full run) | main |
@@ -305,6 +306,9 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- embed without AMX (bert_int8): attention scores as 16-bit integers
+  (vpdpwssd, twice the products of f32; attention is a quarter of a long
+  text there); a kernel for ARMv8.0 without dot products (SMULL/SADALP).
 - embed (short queries, measured 2026-12-22 10:51 UTC): ~2x off the weight
   bandwidth bound; attention (T*T*h, not T*h*h) and the 384x384 output
   product on one thread for short texts; the helper waits 2-7k cycles a
@@ -1259,6 +1263,39 @@ wise functions only need ~1e-4.
 Bench (alternated): embed_docs_minilm 5.38 -> 4.65 s; stage7 cosines
 unchanged (worst 0.99997).
 
+
+## embed: bert_int8, the 8-bit products without AMX (2026-12-22 15:05-15:30 UTC)
+Why: a scratch build that hides instruction sets from the engine
+(`-include` of a header that redefines `__builtin_cpu_supports`; levels
+AVX2, AVX-512 with VNNI, with bf16) ran the quick benchmarks within a
+factor of 1-2 of the full processor everywhere but in the text model:
+embed_docs_minilm 0.27 s with AMX, 3.3 with bf16, 6.3-7.1 without;
+embed_query 1 -> 3-8 ms. The scoring machine may have no AMX.
+What: mat8.h has the packed weights (4 inputs of 16 outputs per 64-byte
+line, what TDPBUSD, VPDPBUSD, VPMADDUBSW and SDOT all read), the cutting
+off of large inputs and the sums as before; the kernels differ:
+- AVX-512 VNNI: 12 rows x 32 outputs in registers, inputs 128 higher
+  (unsigned) with the weights' sums taken off: 131-157 multiply-adds per
+  TSC cycle (tiles 280-550), whatever the size.
+- AVX-VNNI: 6 rows x 16 outputs, 63-96. AVX2: the same with
+  vpmaddubsw + vpmaddwd + vpaddd, 38-48 (f32: ~10).
+- vpmaddubsw adds two products in 16 bits: with inputs of 0 ... 255 the
+  usual way out is weights of 7 bits (-63 ... 63): worst cosine 0.9927
+  (average 0.9987), too near the limit of 0.99. The overflow needs two
+  large weights next to each other; scaling an output so that no pair
+  (0-1, 2-3 ...) adds up to more than 128 costs nearly nothing, as the
+  largest weights are few: 0.9969 (average 0.9995), like 8 bits.
+- NEON: 4 rows x 16 outputs with SDOT by lane, inputs flipped to signed
+  ones; clang's code for it has no spills (160 sdot for 1-4 rows); not
+  measured (no such machine).
+- Attention: f32, K x Q' with 32 queries as columns, softmax down the
+  columns, then P x V: 24 multiply-adds per cycle (AVX-512), a quarter of
+  the time of a long text.
+- GELU without vpermi2ps: x * Phi(x) with a polynomial of 5 terms in x^2
+  on |x| <= 3.2, an eighth of an 8-bit step off (tools/fit_gelu.py phi).
+Strengths: 3.5-8 times faster than f32 on processors without AMX, a
+quarter of the memory. Weaknesses: as bert_amx8's.
+Next: scores in 16-bit integers (vpdpwssd: twice the products of f32).
 
 ## embed: bert_amx8, 8 bits with the large numbers cut off (2026-12-21)
 Idea: TDPBSSD makes twice as many products per instruction as TDPBF16PS on

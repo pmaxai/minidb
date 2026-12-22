@@ -50,7 +50,14 @@ unit)
     exit $status
     ;;
 "" | fast)
-    compile build/fast "$COMMON -O2 -march=native"
+    # What this compiler takes without a complaint on this processor (clang
+    # 18 warns about its own reading of newer ones, others have no native).
+    ARCH=""
+    for a in "-march=native" "-march=native -mno-avx10.1-256" "-march=x86-64-v2"; do
+        # shellcheck disable=SC2086
+        if echo 'int x;' | $CC $COMMON $a -x c -c -o /dev/null - 2>/dev/null; then ARCH=$a; break; fi
+    done
+    compile build/fast "$COMMON -O2 $ARCH"
     # shellcheck disable=SC2086
     $CC -o minidb build/fast/*.o $LIBS
     ;;

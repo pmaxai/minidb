@@ -1,4 +1,4 @@
-/* Small pieces the tile kernels share (amx.c, amx8.c, amx_attention.c). */
+/* Small pieces the tile kernels share (amx.c, mat8_avx512.c, amx_attention.c). */
 #ifndef MINIDB_AMX_SIMD_H
 #define MINIDB_AMX_SIMD_H
 

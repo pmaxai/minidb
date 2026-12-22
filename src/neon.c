@@ -145,18 +145,10 @@ int64_t neon_dot_i16_i8(const int16_t *q, const int8_t *c, uint32_t n) {
     return s;
 }
 
-#if defined(NEON_MODEL) || defined(__ARM_FEATURE_DOTPROD)
-#define SDOT 1 /* the whole program is built for it */
-#define SDOT_FN
-#elif defined(__apple_build_version__) ? __clang_major__ >= 15 : defined(__clang__) ? __clang_major__ >= 16 : 1
-#define SDOT 2 /* (older compilers do not know the attribute) */
-#define SDOT_FN __attribute__((target("arch=armv8.2-a+dotprod")))
-#endif
-
 bool neon_has_sdot(void) {
-#if !defined(SDOT)
+#if !defined(NEON_SDOT)
     return false;
-#elif SDOT == 1 || defined(__APPLE__)
+#elif NEON_SDOT == 1 || defined(__APPLE__)
     return true;
 #elif defined(__linux__)
     return (getauxval(AT_HWCAP) & (1u << 20)) != 0; /* HWCAP_ASIMDDP */
@@ -165,7 +157,7 @@ bool neon_has_sdot(void) {
 #endif
 }
 
-#ifndef SDOT
+#ifndef NEON_SDOT
 int64_t neon_dot_split(const int8_t *h, const int8_t *l, const int8_t *c, uint32_t n) {
     int64_t s = 0;
     for (uint32_t i = 0; i < n; i++) s += (256 * (int32_t)h[i] + l[i]) * c[i];
@@ -173,7 +165,7 @@ int64_t neon_dot_split(const int8_t *h, const int8_t *l, const int8_t *c, uint32
 }
 #else
 /* (a lane adds up at most 4096 / 16 · 4 products of 128 × 127) */
-SDOT_FN int64_t neon_dot_split(const int8_t *h, const int8_t *l, const int8_t *c, uint32_t n) {
+NEON_SDOT_FN int64_t neon_dot_split(const int8_t *h, const int8_t *l, const int8_t *c, uint32_t n) {
     int32x4_t h0 = vdupq_n_s32(0), h1 = h0, l0 = h0, l1 = h0;
     uint32_t i = 0;
     for (; i + 32 <= n; i += 32) {

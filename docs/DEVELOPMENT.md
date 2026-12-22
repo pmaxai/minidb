@@ -21,7 +21,7 @@ perf/results.csv     benchmark history (bench.py --csv)
 
 | Command | Result |
 |---|---|
-| `./build.sh` | `./minidb`: `-std=c17 -O2 -march=native -Wall -Wextra -Werror` |
+| `./build.sh` | `./minidb`: `-std=c17 -O2 -march=native -Wall -Wextra -Werror` (another `-march` if the compiler complains about native: clang 18 on newer Intel processors) |
 | `./build.sh check` | `./minidb-check`: `-O1 -g -fsanitize=address,undefined`; stops at the first memory error, reports leaks |
 | `./build.sh portable` | `./minidb` for `-march=x86-64-v2` (or `armv8-a`): SIMD code is in functions with `__attribute__((target(…)))` chosen at run time (`__builtin_cpu_supports`), so this build loses nothing measurable; no `#ifdef __AVX2__` in the sources |
 | `./build.sh threads` | `./minidb-threads`: `-fsanitize=thread`, reports data races (run `tools/probe_server.py --bin ./minidb-threads`) |
@@ -191,7 +191,9 @@ no 4-bit copy), `MINIDB_SQ8_NO_4BIT=1` (no 4-bit first filter),
 f32 instead of on AMX tiles), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
 query's pass over the centroids in f32 instead of 8 bits / bf16 with
 error bounds), `MINIDB_IVF_BF16_CENTROIDS=1` (the exact search's pass in
-bf16 instead of 8 bits), `MINIDB_AMX_NO_TILES=1` (bf16 products
+bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2` (the vector instructions
+`bert_int8` uses, else the best there are; `unittests/test_mat8.c`
+compares all of them, NEON on its model), `MINIDB_AMX_NO_TILES=1` (bf16 products
 with the AVX-512 BF16 kernel instead of AMX tiles, as on processors
 without AMX).
 
