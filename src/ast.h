@@ -219,6 +219,7 @@ typedef struct FromItem {
     const char **using_cols; /* JOIN … USING (cols) */
     uint32_t *using_offs;
     int nusing;
+    bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
 } FromItem;
 
 typedef enum { CO_UNION, CO_UNION_ALL, CO_INTERSECT, CO_EXCEPT } CompoundOp;

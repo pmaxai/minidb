@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["name", "group_concat(o.item)"], "rows": [["ann", "apple,pear,pear"], ["bob", "apple,date,fig"], ["cid", null]]}
+{"ok": true, "columns": ["name", "group_concat(o.id)"], "rows": [["ann", "1,3,4,6"], ["bob", "2,5,7"], ["cid", null]]}
+{"ok": true, "columns": ["name", "group_concat(o.qty)", "json_group_array(o.item)"], "rows": [["ann", "4,9,1,3", "[null,\"apple\",\"pear\",\"pear\"]"], ["bob", "2,2,1", "[\"apple\",\"date\",\"fig\"]"], ["cid", null, "[null]"]]}
+{"ok": true, "columns": ["name", "item"], "rows": [["ann", null], ["ann", "apple"], ["ann", "pear"], ["ann", "pear"], ["bob", "apple"], ["bob", "date"], ["bob", "fig"], ["cid", null]]}
+{"ok": true, "columns": ["name", "item"], "rows": [["ann", null], ["ann", "apple"], ["ann", "pear"]]}
+{"ok": true, "columns": ["name", "item"], "rows": [["ann", "pear"], ["ann", "apple"], ["ann", "pear"], ["ann", null]]}
+{"ok": true, "columns": ["name", "id", "(SELECT o.item || '!')"], "rows": [["ann", 6, null], ["ann", 3, "apple!"], ["ann", 1, "pear!"], ["ann", 4, "pear!"], ["bob", 7, "apple!"], ["bob", 5, "date!"], ["bob", 2, "fig!"], ["cid", null, null]]}
+{"ok": true, "columns": ["name", "(SELECT group_concat(x.item) FROM c d LEFT JOIN o x ON x.cust = d.id WHERE d.id <= c.id)"], "rows": [["ann", "apple,pear,pear"], ["bob", "apple,pear,pear,apple,date,fig"], ["cid", "apple,pear,pear,apple,date,fig"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "group_concat(o.item)"], "rows": [["ann", "pear,apple,pear"], ["bob", "fig,date,apple"], ["cid", null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 40}
+{"ok": true, "columns": ["name", "group_concat(o.item)"], "rows": [["ann", "apple,i0,i1,i10,i10,i2,i3,i4,i5,i6,i7,i8,i9,i9,pear,pear"], ["bob", "apple,date,fig,i0,i1,i10,i2,i3,i4,i5,i5,i6,i6,i7,i7,i8,i9"], ["cid", "i0,i1,i10,i2,i2,i3,i3,i4,i5,i6,i7,i8,i9"]]}
+{"ok": true, "columns": ["name", "group_concat(o.id)"], "rows": [["ann", "22,37"], ["bob", "5,7,17,32,47"], ["cid", "12,27,42"]]}

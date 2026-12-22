@@ -951,6 +951,14 @@ static bool check_unrun_select(EvalCtx *ctx, Select *s) {
     return true;
 }
 
+void bind_unrun(EvalCtx *ctx) {
+    DbError *saved = ctx->err, scratch = {0};
+    if (!ctx->sel) return;
+    ctx->err = &scratch;
+    check_unrun_select(ctx, ctx->sel);
+    ctx->err = saved;
+}
+
 static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 
 static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {

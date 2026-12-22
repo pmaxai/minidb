@@ -32,6 +32,7 @@ struct JoinHash {
     size_t mask;
     uint32_t *start;        /* bucket b: pos[start[b] .. start[b + 1]), ascending */
     uint32_t *pos;
+    const uint32_t *order;  /* … or in the order of this list (NULL: table order) */
 };
 
 JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll) {
@@ -41,6 +42,8 @@ JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll) {
     h->coll = coll;
     return h;
 }
+
+void join_hash_ordered(JoinHash *h, const uint32_t *order) { h->order = order; }
 
 static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
     DbError *saved = ctx->err, scratch = {0};
@@ -89,7 +92,8 @@ static bool build(Scan *sc, int k, JoinHash *h) {
     arena_free(&tmp);
     if (!ok) return false;
     for (size_t b = 0; b < cap; b++) h->start[b + 1] += h->start[b];
-    for (size_t i = n; i-- > 0;) { /* (from the back: start[b + 1] walks down to the bucket's first) */
+    for (size_t x = n; x-- > 0;) { /* (from the back: start[b + 1] walks down to the bucket's first) */
+        const size_t i = h->order ? h->order[x] : x;
         if (at[i] != UINT32_MAX) h->pos[--h->start[at[i] + 1]] = (uint32_t)i;
     }
     memmove(h->start, h->start + 1, sizeof *h->start * cap); /* start[b + 1] is bucket b's begin now */

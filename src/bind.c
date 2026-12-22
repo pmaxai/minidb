@@ -90,6 +90,7 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
         e->aff = AFF_INTEGER;
         return;
     }
+    if (s->used && c != s->t->ipk) s->used[c] = true;
     e->col = sl->n == 1 ? c : s->base + c;
     e->aff = col_cmp_aff(s->t, c);
     e->coll = s->t->cols[c].coll;
