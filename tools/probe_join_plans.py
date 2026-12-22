@@ -121,7 +121,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=4)
     ap.add_argument("--queries", type=int, default=500)
-    ap.add_argument("--left", type=float, default=0.15)
+    ap.add_argument("--left", type=float, default=0.3)
     ap.add_argument("--mixed", action="store_true")
     ap.add_argument("--big", action="store_true")
     ap.add_argument("--plans", action="store_true", help="list the plans that differ")
