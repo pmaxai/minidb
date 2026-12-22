@@ -124,7 +124,9 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
  * Collected into map: rowid (8 bytes) -> Value[1 + n] in the arena. */
 typedef struct FromSink {
     Arena *a;
-    HashMap *map;
+    HashMap *map;    /* rowid -> values (a table not in rowid order) */
+    const Table *t;  /* else: values by row position, found by binary search */
+    Value **pre;
     int ncols;
 } FromSink;
 
@@ -139,11 +141,22 @@ static bool from_row(RowSink *k, const Value *vals) {
     if (vals[0].type != VT_INT) return true;
     Value *copy = arena_alloc_raw(fs->a, sizeof(Value) * (size_t)fs->ncols); /* (a later row wins, as in SQLite) */
     for (int i = 0; i < fs->ncols; i++) copy[i] = value_copy(fs->a, vals[i]);
+    if (fs->pre) {
+        const int64_t rid = vals[0].u.i;
+        size_t lo = 0, hi = fs->t->rows.len;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (fs->t->rows.items[mid]->rowid < rid) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < fs->t->rows.len && fs->t->rows.items[lo]->rowid == rid) fs->pre[lo] = copy;
+        return true;
+    }
     hm_put(fs->map, (const char *)&vals[0].u.i, 8, copy);
     return true;
 }
 
-static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, DbError *err) {
+static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value **pre, DbError *err) {
     Arena *a = &db->stmt_arena;
     Select *q = arena_alloc(a, sizeof(Select));
     q->ncols = 1 + u->n;
@@ -166,7 +179,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, DbErro
         q->from[1].comma = true;
     }
     q->where = u->where;
-    FromSink fs = {a, map, 0};
+    FromSink fs = {a, map, t, pre, 0};
     RowSink sink = {from_begin, from_row, &fs, err, NULL, NULL};
     return run_select(db, q, &sink, err, NULL);
 }
@@ -199,9 +212,12 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (!u->from && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
+    Value **from_pre = NULL; /* (rows in rowid order: values by position) */
     if (u->from) {
         hm_init(&from_vals, false);
-        bool ok = update_from_values(db, u, t, &from_vals, err);
+        bool sorted = !t->unsorted && !t->cold;
+        if (sorted) from_pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
+        bool ok = update_from_values(db, u, t, &from_vals, from_pre, err);
         if (!ok) {
             hm_free(&from_vals);
             return false;
@@ -231,11 +247,12 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     int nkey = 0;
     Value **pre = NULL; /* UPDATE … FROM: per selected row, its values from the join */
     if (u->from) {
-        pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
+        pre = from_pre ? from_pre : arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
         for (size_t r = 0; r < t->rows.len; r++) {
-            void *v = NULL;
+            void *v = from_pre ? from_pre[r] : NULL;
             int64_t rid = t->rows.items[r]->rowid;
-            if (!hm_get(&from_vals, (const char *)&rid, 8, &v)) continue;
+            if (!from_pre && !hm_get(&from_vals, (const char *)&rid, 8, &v)) continue;
+            if (!v) continue;
             sel[r] = true;
             pre[r] = v;
             order[n++] = r;
