@@ -13,6 +13,7 @@
 | vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
 | vector_index | ivf_pq: PQ codes of the rows' offsets from their list centroid (4 bits per 2 dims, 96 B a row; 4 bits per 4 dims too coarse), scanned 32 rows at a time with per-list byte tables in registers (FAISS fast-scan, AVX-512), best R by them exact | dropped (2026-12-22) | 1M r95 CPU/search: 240 us (recall 0.975, 110 exact) vs ivf_rank 147 us (0.977, 40 exact); scan memory-bound (96 B a row); build +7 s, +96 MB | exp/vector_index-pq |
 | vector_index | two cores per search: the centroid pass, the rank walk and the exact walk shared with the text models' helper thread (pool_try_run), lanes taking the next list, k-th shared | dropped (2026-12-22) | interleaved A/B, 1M: means pass 55k -> 105k cycles with the pool's 100 us spin (wake-ups), 30k with a 2 ms spin; r95 walk -10% only with 2 ms spin; exact walk -5..-12%, total equal | exp/vector_index-par |
+| vector_index | exact search orders only the lists within its first upper bound u of the k-th distance (no filter; u = least dhi + r[k-1], from the lists nearer than the best so far), bounds squared (no roots) in 8-wide blocks, radii side by side | default (2026-12-22 10:30 UTC) | 1M exact, in-process A/B: ordering 137-169k -> 33-44k cycles a query (~45 of 2000 lists ordered), walk the same, answers identical; filtered 135k -> 105k | main (exp/vector_index-xorder) |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
 | vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
@@ -2033,3 +2034,30 @@ Decision: dropped (no gain with an idle-friendly spin; a helper spinning
 the exact search's list ordering (bounds of all 2000 lists, heapify, the
 far-query check reading every list's r[k-1]) costs 125-167k cycles of a
 ~600k-cycle exact search: approach F.
+
+## exact search: order only the lists that can matter (10:12-10:30 UTC, exp/vector_index-xorder, merged)
+Idea (F, found while measuring E): before its walk the exact search
+(recall 1) computed bounds for all 2000 lists (3 square roots each),
+heapified all 2000 (32-byte entries) and, without a filter, looked at
+every list's r[k-1] (2000 scattered cache lines) for the upper bound u of
+the k-th distance and counted annulus rows over all lists. Measured
+(1M bench data, rdtsc, 145 queries): centroid pass 64-84k cycles, bounds
+45-49k, heapify 48-55k, far check 56-59k, walk 400-500k.
+Change: (1) squared intervals [d2lo, d2hi] for all lists in 8-wide blocks
+(the compiler makes vector code) with |c| precomputed (Ivf.cnr); (2) u
+from the list with the least d2hi, then only lists with d2hi < u² can
+lower it (exact least sum, a handful of lists touched); (3) without a
+filter only lists with key <= u (tested as d2lo <= (reach + radius')²,
+radii side by side in Ivf.rad, raised with lists' radius by ivf_raise)
+go into the order: ~45 of 2000 at 1M; any row of another list is farther
+than u >= the final k-th; (4) annuli are counted only when the candidate
+lists hold more than a quarter of the rows. With a filter all lists are
+still ordered (the k-th passing row may be beyond u).
+Results (in-process A/B, alternating per search, 3 runs): ordering
+137-169k -> 33-44k cycles (walk unchanged): about -110k cycles (~50 us)
+of a ~300 us exact search; filtered (xf.sql) 135k -> 105k. Answers
+identical on 1M exact and filtered queries; probe_vec_cold, _vec_index,
+_vec_topk, _filter_scan 0 differ; gate ok.
+Steps that did not help on the way: the 32 nearest lists by insertion
+(46k cycles: too many replacements), argmin with a dependent load (10k).
+Decision: merged (no switch: same answers, less work).

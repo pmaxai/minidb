@@ -1386,3 +1386,8 @@ search, keyword index from the file, column indexes through writes).
 ## Done entries moved 2026-12-22 09:05 UTC
 - 2026-12-22 04:10 UTC: compounds compare with column collations; row
   value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
+
+## Done (older)
+- 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
+  ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
+- Older entries: docs/history.md ("Done entries moved ...").

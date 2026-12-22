@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 10:12 UTC
+Updated: 2026-12-22 10:32 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-xorder (started 2026-12-22 10:12 UTC: approach F, the exact search orders only the lists its first upper bound of the k-th distance leaves, instead of all 2000)
+Experiment in progress: none
 Last run: unfinished: this run is still going; see Next
 
 ## Status
@@ -19,6 +19,10 @@ Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
 with rdtsc phase counters in a scratch build (/tmp/exp1 style).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 10:30 UTC: exact vector search orders only the ~45 lists
+  within its first bound of the k-th distance (ordering 137-169k -> 33-44k
+  cycles a query at 1M, answers identical). Dropped: ivf_pq (PQ fast-scan,
+  1.6x slower than ivf_rank), one search on two cores (wake-ups eat it).
 - 2026-12-22 09:03 UTC: exact vector search: filters tested on the column
   copies before int8 bounds (vec1m_exact_f10 0.037 -> 0.019 s, f1 0.037
   -> 0.014); the centroid pass in 8 bits with rigorous bounds (139k ->
@@ -46,9 +50,6 @@ with rdtsc phase counters in a scratch build (/tmp/exp1 style).
   correlated subqueries keyed on a rowid look it up (2226 -> 25 ms).
 - 2026-12-22 04:52 UTC: aggregate FILTER; last_insert_rowid(), changes(),
   total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
-- 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
-  ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
-- Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
 0. EXPLORATION 2026-12-22 (vector_index): SPEC stage 11 wants r95 10x and
