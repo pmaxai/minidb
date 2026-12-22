@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 03:43 UTC
+Updated: 2026-12-22 03:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,15 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 03:43 UTC: row values as SQLite ((a, b) and multi-column
+  subqueries in comparisons, BETWEEN, CASE, IN, UPDATE/DO UPDATE SET
+  (a, b) = ...); x IN (VALUES / compound) with SQLite's affinities (old
+  build: 1715 of 3600 probe queries differed, now 1). probe_rowvalue.py.
+- 2026-12-22 03:22 UTC: json_patch(), json_pretty(); json_tree's top row
+  key and path as SQLite derives them from the path text.
+- 2026-12-22 03:14 UTC: PRAGMA table_info / pragma_table_info().
+- 2026-12-22 02:57 UTC: windows on 1-2 integer keys sort fixed records
+  (22 -> 10 ms); substr() of ASCII texts by byte offsets (20 -> 17 ms).
 - 2026-12-22 02:14 UTC: EXISTS correlated through one equality: the inner
   values of rows passing the rest of WHERE become a hash set once (1M
   rows 600 -> 47 ms; SQLite 50 ms). tools/probe_exists.py.
@@ -38,16 +47,6 @@ vector_index exploration (Next 0).
 - 2026-12-22 00:20 UTC: column indexes kept through DELETE (rows noted as
   pending, taken out at the next lookup): 1M rows, lookup after a DELETE
   14.8 -> 3.1 ms. probe_index_tail.py now also deletes ranges and matches.
-- 2026-12-21 23:55 UTC: clones share their table's column indexes
-  (refcounted positions; a rebuild makes a new node when threads run):
-  server lookup after an INSERT on 300k rows 2.1 ms -> 63 us. TSan clean.
-- 2026-12-21 23:05 UTC: column indexes stay in use through appended rows
-  (1M rows: lookup after an INSERT 4.6 ms -> 40 us). probe_index_tail.py.
-- 2026-12-21 23:00 UTC: keyword index of a table read into memory made from
-  the stored one; pair postings sorted at once: 0.45 -> 0.21 s (200k docs).
-- 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
-  vector search with a 0.1% filter 16 -> 7 ms (50 queries, 1M rows).
-  substr() at the ends of 64 bits as SQLite (funcdiff).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -97,24 +96,24 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 02:55 UTC, reflection 35 (SQL paths after the first row; writes).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (10815 runs, 1
-  problem: nested replace() 25 s on its way to the size limit: fixed,
-  0.25 s); differential probes after each change; 30 query shapes on
-  300k rows against sqlite3 (minidb faster in 22).
-- Gains: a probe made to reach the hash-set path (8+ values, second row)
-  found x IN (SELECT y) comparing texts in BINARY whatever the collation
-  (~150 of 2069 collatediff statements in the old build). Speed: IN
-  (SELECT) as lookups 66 ms -> 36 us, correlated EXISTS 600 -> 47 ms,
-  small inner tables looked up, LIKE 'abc%' 17 -> 12 ms, hybrid 1.5x.
-- Waste: UTC times guessed twice more: now always T=$(date -u +%H:%M) in
-  the command that writes; a measuring script deadlocked on a pipe.
-- Recurring: fast paths that start after the first row or second want
-  (IN sets, automatic indexes, column copies, gaps closed) are where the
-  probes did not reach: each probe must be checked to cross the switch.
-- Design: fits. Weak spots: window PARTITION BY sorts with the generic
-  comparator (2x SQLite); after a DELETE every cache compares all Row
-  pointers once; real -> text digits (SQLite 3.53 makes 18-19 digits with
-  its own arithmetic: EXPERIMENTS Ideas).
-- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. window
-  sort keys; 3. real -> text; 4. hub sessions storing index data.
+2026-12-22 03:56 UTC, reflection 36 (SQL breadth: rows, JSON, pragmas).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (12579 runs, 0
+  problems; unittests/sql/row_values.sql is in its corpus); sql_regress
+  103/103; differential probes after each change.
+- Gains: row values (none before: 'row value misused' for every (a, b));
+  a probe of x IN (VALUES / compound) found the old build differing from
+  sqlite in 1715 of 3600 queries (affinities of VALUES and compound
+  columns are their last row's / core's, and SQLite converts both sides),
+  now 1. json_patch/json_pretty, json_tree top row, table_info; window
+  integer keys 22 -> 10 ms.
+- Waste: little; a commit message gave the VALUES numbers wrongly (here
+  correct). Python sqlite3 executes one statement per call (scripts).
+- Recurring: SQLite's 'affinity of a subquery column' rules (scalar,
+  compound, VALUES, IN) keep surfacing: Select.res now keeps every result
+  expression of the last run, so new paths should use it.
+- Design: fits. Row comparisons are evaluated per row (no index range for
+  (a, b) > (x, y) yet: keyset pages scan); compound UNION dedup ignores
+  column collations (Next 4).
+- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. keyset pages
+  through an index on the first column; 3. compound collations; 4. window
+  text keys; 5. real -> text.

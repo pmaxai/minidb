@@ -1265,3 +1265,38 @@ search, keyword index from the file, column indexes through writes).
   r99 3x (now 1.3x); 2. DELETE itself (1.3 ms on 1M rows) and the memcmp
   passes after one (a journal of deleted positions); 3. INSERT ... SELECT
   memory; 4. real -> text.
+
+## Done entries moved 2026-12-22 03:56 UTC
+- 2026-12-21 23:55 UTC: clones share their table's column indexes
+  (refcounted positions; a rebuild makes a new node when threads run):
+  server lookup after an INSERT on 300k rows 2.1 ms -> 63 us. TSan clean.
+- 2026-12-21 23:05 UTC: column indexes stay in use through appended rows
+  (1M rows: lookup after an INSERT 4.6 ms -> 40 us). probe_index_tail.py.
+- 2026-12-21 23:00 UTC: keyword index of a table read into memory made from
+  the stored one; pair postings sorted at once: 0.45 -> 0.21 s (200k docs).
+- 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
+  vector search with a 0.1% filter 16 -> 7 ms (50 queries, 1M rows).
+  substr() at the ends of 64 bits as SQLite (funcdiff).
+
+## Reflection 35
+2026-12-22 02:55 UTC, reflection 35 (SQL paths after the first row; writes).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10815 runs, 1
+  problem: nested replace() 25 s on its way to the size limit: fixed,
+  0.25 s); differential probes after each change; 30 query shapes on
+  300k rows against sqlite3 (minidb faster in 22).
+- Gains: a probe made to reach the hash-set path (8+ values, second row)
+  found x IN (SELECT y) comparing texts in BINARY whatever the collation
+  (~150 of 2069 collatediff statements in the old build). Speed: IN
+  (SELECT) as lookups 66 ms -> 36 us, correlated EXISTS 600 -> 47 ms,
+  small inner tables looked up, LIKE 'abc%' 17 -> 12 ms, hybrid 1.5x.
+- Waste: UTC times guessed twice more: now always T=$(date -u +%H:%M) in
+  the command that writes; a measuring script deadlocked on a pipe.
+- Recurring: fast paths that start after the first row or second want
+  (IN sets, automatic indexes, column copies, gaps closed) are where the
+  probes did not reach: each probe must be checked to cross the switch.
+- Design: fits. Weak spots: window PARTITION BY sorts with the generic
+  comparator (2x SQLite); after a DELETE every cache compares all Row
+  pointers once; real -> text digits (SQLite 3.53 makes 18-19 digits with
+  its own arithmetic: EXPERIMENTS Ideas).
+- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. window
+  sort keys; 3. real -> text; 4. hub sessions storing index data.
