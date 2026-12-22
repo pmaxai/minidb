@@ -323,7 +323,8 @@ exact distances`,
 `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)` (or `rowid>?`, `rowid<?`),
 `SEARCH t USING INDEX i (col=?)` (`AUTOMATIC INDEX` for automatic ones,
 `sqlite_autoindex_t_N` for `PRIMARY KEY`/`UNIQUE` keys, `FOR IN-LIST`
-for `IN` lists), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS
+for `IN` lists and for `IN (SELECT …)` of a subquery that does not read
+the outer row, whose own lines follow), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS
 (MATCH)`, `TOP k BY rank FROM THE POSTINGS`, `VECTOR TOP k BY …`,
 `SEMI-JOIN FILTER ON t`, `USE TEMP B-TREE FOR ORDER BY` / `DISTINCT` and
 `USE HASH TABLE FOR GROUP BY`. Queries without a table list nothing.
