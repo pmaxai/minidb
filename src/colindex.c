@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 #include <string.h>
 
 #include "cacheset.h"
@@ -25,10 +26,39 @@ static const TableKey *key_for(const Table *t, int col) {
     for (size_t i = 0; i < t->indexes.len; i++) {
         if (t->indexes.items[i].n > 0 && t->indexes.items[i].cols[0] == col) return &t->indexes.items[i];
     }
-    for (size_t i = 0; i < t->auto_keys.len; i++) {
+    /* (auto_keys: other threads may add entries meanwhile, colidx_auto_add) */
+    size_t n = __atomic_load_n(&t->auto_keys.len, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < n; i++) {
         if (t->auto_keys.items[i].cols[0] == col) return &t->auto_keys.items[i];
     }
     return NULL;
+}
+
+/* Several sessions may read a table at once and each may want an automatic
+ * index: one adds at a time, the array has room for every column from its
+ * first entry on and so never moves while others walk it or hold a key of
+ * it, and an entry is complete before the count says it is there. */
+static pthread_mutex_t auto_mu = PTHREAD_MUTEX_INITIALIZER;
+
+void colidx_auto_add(Table *t, int col) {
+    pthread_mutex_lock(&auto_mu);
+    size_t n = t->auto_keys.len;
+    bool have = false;
+    for (size_t i = 0; i < n && !have; i++) have = t->auto_keys.items[i].cols[0] == col;
+    if (!have && n == t->auto_keys.cap && (n == 0 || !rows_threaded)) {
+        /* (empty: nobody looks at it; else only when this is the one thread) */
+        size_t cap = t->ncols > 0 ? (size_t)t->ncols : 1;
+        if (cap <= n) cap = n + 1;
+        t->auto_keys.items = xrealloc(t->auto_keys.items, sizeof(TableKey) * cap);
+        t->auto_keys.cap = cap;
+    }
+    if (!have && n < t->auto_keys.cap) {
+        TableKey k = {.cols = xmalloc(sizeof(int)), .n = 1}; /* automatic: never listed */
+        k.cols[0] = col;
+        t->auto_keys.items[n] = k;
+        __atomic_store_n(&t->auto_keys.len, n + 1, __ATOMIC_RELEASE);
+    }
+    pthread_mutex_unlock(&auto_mu);
 }
 
 bool colidx_covers(const Table *t, int col) {
@@ -37,7 +67,8 @@ bool colidx_covers(const Table *t, int col) {
 
 const TableKey *colidx_of(const Table *t, int col) {
     const TableKey *k = key_for(t, col);
-    for (size_t i = 0; i < t->auto_keys.len; i++) {
+    size_t n = __atomic_load_n(&t->auto_keys.len, __ATOMIC_ACQUIRE);
+    for (size_t i = 0; i < n; i++) {
         if (&t->auto_keys.items[i] == k) return NULL;
     }
     return k;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Area statements: the method parallel must print what serial prints. Every public test file's SQL is
-sent as one script (so its SELECTs wait together) to ./minidb --json twice, MINIDB_STATEMENTS=serial
+"""Area statements: the method parallel must print what serial prints. Every public test file's SQL
+and every script in unittests/sql is sent as one script (so its SELECTs wait together) to ./minidb --json twice, MINIDB_STATEMENTS=serial
 and =parallel with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run), in memory
 and on a new database file, and the outputs are compared line by line.
 
@@ -66,15 +66,21 @@ def main():
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("files", nargs="*")
     args = ap.parse_args()
-    files = args.files or sorted(glob.glob(os.path.join(ROOT, "tests", "stage*", "*.test")))
+    files = args.files or (sorted(glob.glob(os.path.join(ROOT, "tests", "stage*", "*.test"))) +
+                           sorted(glob.glob(os.path.join(ROOT, "unittests", "sql", "*.sql"))))
     bad = 0
     total = [0, 0, 0]
     checked = lines = 0
     for path in files:
-        stmts = statements(path)
-        if not stmts:
-            continue
-        script = "\n".join(stmts) + "\n"
+        if path.endswith(".sql"):  # a plain script (unittests/sql): its lines are not told apart
+            with open(path, encoding="utf-8") as f:
+                script = f.read()
+            stmts = [script] * (script.count("\n") + 2)
+        else:
+            stmts = statements(path)
+            if not stmts:
+                continue
+            script = "\n".join(stmts) + "\n"
         for where in ("memory", "file"):
             if (where == "file" and args.memory_only) or (where == "memory" and args.file_only):
                 continue

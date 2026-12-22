@@ -128,9 +128,7 @@ static bool eq_term(const SourceList *sl, int k, const Expr *w, LevelPath *p) {
              * (SQLite builds a transient automatic index here); it is
              * sorted the second time a lookup wants it */
             if (t->rows.len < 256) continue;
-            TableKey ak = {.cols = xmalloc(sizeof(int)), .n = 1}; /* automatic: never listed */
-            ak.cols[0] = col;
-            vec_push(&t->auto_keys, ak);
+            colidx_auto_add(t, col);
         }
         memset(p, 0, sizeof *p);
         p->kind = rowid ? LP_ROWID : LP_INDEX;
