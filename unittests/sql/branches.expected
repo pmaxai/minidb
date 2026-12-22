@@ -33,7 +33,7 @@
 {"ok": false, "error": {"code": "transaction_error", "message": "cannot drop branch exp: it is the current branch", "line": 33, "column": 13, "hint": "USE BRANCH main (or another branch) first, then DROP BRANCH exp"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["name", "sql"], "rows": [["vi", "CREATE VECTOR INDEX vi ON t (v) METRIC cosine USING ivf_est"]]}
+{"ok": true, "columns": ["name", "sql"], "rows": [["vi", "CREATE VECTOR INDEX vi ON t (v) METRIC cosine USING ivf_rank"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name"], "rows": []}
 {"ok": true, "changes": 0}

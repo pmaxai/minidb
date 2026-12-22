@@ -647,7 +647,18 @@ INSERT INTO items VALUES (4, 'd', '[1, 2]');
 method] [WITH (option = value, …)]` creates a vector index; `DROP INDEX`
 removes it. Methods:
 
-- `ivf_est` (default): the vectors are clustered (about 2·√n lists). A
+- `ivf_rank` (default since 2026-12-22): the lists of `ivf_est` (below),
+  read as far; below recall 1 and without a filter the codes' error
+  bounds are trusted only to a scale measured on 40 rows of the table used
+  as queries (when the index is made, for targets 0.95 and 0.99; other
+  targets at their first search; again when the table has changed by a
+  quarter), the rows are ranked by their codes and the best few get exact
+  distances first, then those whose bounds could still beat the k-th: on
+  the benchmark's 1,000,000 vectors searches at 0.95 and 0.99 take about a
+  quarter less time than `ivf_est`'s; making the index takes 30–90 ms
+  more (200,000–1,000,000 rows). With a filter, or at target 1, it
+  searches as `ivf_est`.
+- `ivf_est`: the vectors are clustered (about 2·√n lists). A
   query `ORDER BY vec_distance_cosine|l2(col, constant) LIMIT k` (the
   index's column and metric, ascending) reads the lists in the order of
   what may be in them, first short codes of 1 and 3 bits per dimension,
@@ -665,13 +676,6 @@ removes it. Methods:
   is far from all clusters.
 - `ivf_probe`: below recall 1 a query reads only the nearest nprobe lists,
   nprobe chosen from a recall curve measured when the index is made.
-- `ivf_rank`: the lists of `ivf_est`, read as far; below recall 1 and
-  without a filter the codes' error bounds are trusted only to a scale
-  measured on rows of the table used as queries (when the index is made,
-  for targets 0.95 and 0.99 and 10 rows; other targets at their first
-  search), the rows are ranked by their codes and the best few get exact
-  distances first: on the benchmark's 1,000,000 vectors a search at 0.95
-  takes about a quarter less time; making the index takes ~0.3 s more.
 - `flat`: no index data; every query scans.
 
 `PRAGMA vector_recall = r;` (0.5 to 1, or `'exact'` = 1; at start
@@ -686,10 +690,10 @@ CREATE TABLE items (id INTEGER PRIMARY KEY, grp INTEGER, emb VECTOR(3));
 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 50000) INSERT INTO items SELECT x, x % 100, vector('[' || (x % 1009) || ', ' || (x % 877) || ', ' || (x % 97) || ']') FROM c;
 CREATE VECTOR INDEX items_emb ON items (emb) METRIC cosine;
 EXPLAIN QUERY PLAN SELECT id FROM items WHERE grp > 7 ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_est, recall target 0.95; approximate search: at most 0.0833 of the 10 nearest expected in the lists left out: 8 of 447 lists, 300 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_rank, recall target 0.95; approximate search: at most 0.0833 of the 10 nearest expected in the lists left out: 8 of 447 lists, 300 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
 PRAGMA vector_recall = 'exact';
 EXPLAIN QUERY PLAN SELECT id FROM items ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_est, recall target 1 (exact); exact search: 1 of 447 lists, 42 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb USING VECTOR INDEX items_emb (method ivf_rank, recall target 1 (exact); exact search: 1 of 447 lists, 42 rows)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
 DROP INDEX items_emb;
 EXPLAIN QUERY PLAN SELECT id FROM items ORDER BY vec_distance_cosine(emb, vector('[1, 2, 3]')) LIMIT 10;
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "VECTOR TOP 10 BY vec_distance_cosine ON items.emb: exact search in clusters made while loading, no vector index: 1 of 447 lists, 42 rows"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
@@ -1034,12 +1038,12 @@ picks one for a run; `minidb_methods` lists them.
 
 ```
 SELECT area, name, is_default FROM minidb_methods;
-{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf_est", 1], ["vector_index", "ivf_rank", 0], ["vector_index", "ivf", 0], ["vector_index", "ivf_probe", 0], ["vector_index", "flat", 0], ["vector_scan", "clusters", 1], ["vector_scan", "sq8", 0], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx8", 1], ["embed", "bert_amx", 0], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
+{"ok": true, "columns": ["area", "name", "is_default"], "rows": [["vector_index", "ivf_rank", 1], ["vector_index", "ivf_est", 0], ["vector_index", "ivf", 0], ["vector_index", "ivf_probe", 0], ["vector_index", "flat", 0], ["vector_scan", "clusters", 1], ["vector_scan", "sq8", 0], ["vector_scan", "f32", 0], ["filter_scan", "columns", 1], ["filter_scan", "rows", 0], ["distance", "scalar_f64", 0], ["distance", "avx2_f64", 0], ["distance", "avx512_f32b", 0], ["distance", "avx2_f32b", 1], ["embed", "bert_amx8", 1], ["embed", "bert_amx", 0], ["embed", "bert_f32", 0], ["embed", "bert_f32_1thread", 0], ["embed", "bert_f32_erff", 0], ["text_index", "postings", 1], ["text_index", "scan", 0]]}
 ```
 
 | Variable | Methods |
 |---|---|
-| `MINIDB_VECTOR_INDEX` | `ivf_est` (default: clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `ivf_rank` (the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `flat` (exact scan) |
+| `MINIDB_VECTOR_INDEX` | `ivf_rank` (default: the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `ivf_est` (clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
 | `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |

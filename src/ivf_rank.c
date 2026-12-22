@@ -35,6 +35,9 @@ typedef struct Sample {
 
 static size_t samples_make(Ivf *ix, const Table *t, int col, size_t k, Arena *a, Sample *out) {
     size_t n = ix->slots.n, want = n < SAMPLES ? n : SAMPLES, m = 0;
+    /* the column's int8 copy, if there is one, bounds the exact searches
+     * (without it a row as query costs ~3 ms on 1M rows, with it ~0.5) */
+    VCache *vc = vcache_peek((Table *)t, col, ix->l2);
     for (size_t s = 0; s < want; s++) {
         uint32_t qpos = (uint32_t)((s * n + n / 3) / want);
         const IvfEntry *qe = &ix->ent[qpos];
@@ -43,7 +46,11 @@ static size_t samples_make(Ivf *ix, const Table *t, int col, size_t k, Arena *a,
         x->q = qe->row->vals[col].u.v;
         x->self = slots_pos(&ix->slots, qpos);
         IvfStats st;
-        if (!ivf_search(ix, t, col, x->q, ix->dims, k + 1, NULL, NULL, a, &x->truth, &x->nt, &st, NULL, NULL)) continue;
+        VcQuery vq;
+        bool have = vc && vcache_query(vc, x->q, ix->dims, &vq);
+        bool ok = ivf_search(ix, t, col, x->q, ix->dims, k + 1, NULL, NULL, a, &x->truth, &x->nt, &st, have ? &vq : NULL, NULL);
+        if (have) vcache_query_free(&vq);
+        if (!ok) continue;
         x->want = 0;
         for (size_t i = 0; i < x->nt; i++) x->want += x->truth[i] != x->self;
         m += x->want > 0;
@@ -76,7 +83,10 @@ static double recall_at(Ivf *ix, const Table *t, int col, size_t k, int rank, do
 static bool cached(const Ivf *ix, double target, size_t k, size_t rows, float *slack) {
     for (int i = 0; i < ix->nrank_cal; i++) {
         const IvfRankCal *c = &ix->rank_cal[i];
-        if (c->target == target && c->k == k && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
+        /* (one scale per target, whatever k it was measured with: the
+         * ranking keeps 3k + 10 or 5k + 20 rows, so it scales with k) */
+        (void)k;
+        if (c->target == target && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
             *slack = c->slack;
             return true;
         }
