@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 01:20 UTC
+Updated: 2026-12-22 01:37 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -61,7 +61,8 @@ vector_index exploration (Next 0).
    appends, UPDATEs of other columns and clones (transactions, every server
    write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us) and DELETEs
    (3.1 ms on 1M rows: one pass making the arrays again; a DELETE of one
-   row costs 1.3 ms itself; column copies are still re-read after one).
+   row costs 1.3 ms itself). After a DELETE the caches still compare all
+   Row pointers once (memcmp; a journal of deleted positions would skip it).
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
@@ -87,24 +88,26 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-21 23:25 UTC, reflection 33 (first-use costs, filtered vector
-search, keyword index from the file, column indexes through writes).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (11359 runs, 0
-  problems);
-  sweep of every differential probe with a new seed: substr() at the ends
-  of 64 bits (fixed), real -> text (known), group_concat order (known).
-- Gains: spec_ratios.py turned two SPEC rules from "fail" to "pass"
-  (f01 at least as fast as none: column copies made with the load, filter
-  answers kept); measuring the plain user pattern (INSERT then lookup on
-  1M rows) found 5-8 ms scans after every write.
-- Waste: a test whose setup used generate_series (not in SQLite or SPEC)
-  and failed silently: always print a count after a setup.
-- Recurring: costs that only show after a write or on first use; the
-  caches assume a version changes on any write, which throws away
-  indexes that are still right (appends, UPDATEs of other columns).
-- Design: fits. Weak spots: positions shift on DELETE (every
-  position-keyed cache is rebuilt), and clones (every server write) start
-  without column indexes.
-- Next: 1. exploration 07:30 UTC (r95 vs exact); 2. column indexes in
-  clones (server); 3. DELETE without position shifts for caches; 4.
-  real -> text as SQLite 3.53 (5% of random doubles differ).
+2026-12-22 01:37 UTC, reflection 34 (caches through writes, hybrid).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (11524 runs, 0
+  problems); probes after each change (index_tail, filter_scan with
+  sqlite, vec_index, colagg, txn, cold, semi; TSan server 0 problems).
+- Gains: measuring the plain pattern "write, then search" again: 1M
+  vectors, DELETE then filtered search 23.8 -> 3.4 ms, INSERT then
+  search 8.5 -> 1.1 ms; hybrid 1.7 -> 1.2 ms per query (ascending ids
+  found by binary search). Full bench: r95_f10 and r95_f1 now 4x faster
+  than exact, r99_f1 3.4x (pass), f01 faster than none (pass).
+- Waste: UTC times written from memory (wrong twice: always `date -u`);
+  a measuring script that sent all statements before reading answers
+  hung again (read per statement); a lazy position map was slower.
+- Recurring: a cache that keeps state across versions is wrong in the
+  one transition its probe did not make (a rebuilt index kept its pending
+  deletes): extend the probe with each new transition first.
+- Design: fits; new invariant: only table_touch_grown keeps the append
+  window (catalog.h), every other change must touch. The full benchmark
+  history shows no slowdown (pk_lookup 0.15 -> 0.24 s was the machine:
+  the 12-20 build measures the same today).
+- Next: 1. exploration 07:30 UTC: r95 must be 10x exact (now 2x),
+  r99 3x (now 1.3x); 2. DELETE itself (1.3 ms on 1M rows) and the memcmp
+  passes after one (a journal of deleted positions); 3. INSERT ... SELECT
+  memory; 4. real -> text.

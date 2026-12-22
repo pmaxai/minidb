@@ -1203,3 +1203,26 @@ ranking, hybrid search in a fresh process, first embed()).
 - 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
   one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
   process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
+
+## Reflection 33
+2026-12-21 23:25 UTC, reflection 33 (first-use costs, filtered vector
+search, keyword index from the file, column indexes through writes).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (11359 runs, 0
+  problems);
+  sweep of every differential probe with a new seed: substr() at the ends
+  of 64 bits (fixed), real -> text (known), group_concat order (known).
+- Gains: spec_ratios.py turned two SPEC rules from "fail" to "pass"
+  (f01 at least as fast as none: column copies made with the load, filter
+  answers kept); measuring the plain user pattern (INSERT then lookup on
+  1M rows) found 5-8 ms scans after every write.
+- Waste: a test whose setup used generate_series (not in SQLite or SPEC)
+  and failed silently: always print a count after a setup.
+- Recurring: costs that only show after a write or on first use; the
+  caches assume a version changes on any write, which throws away
+  indexes that are still right (appends, UPDATEs of other columns).
+- Design: fits. Weak spots: positions shift on DELETE (every
+  position-keyed cache is rebuilt), and clones (every server write) start
+  without column indexes.
+- Next: 1. exploration 07:30 UTC (r95 vs exact); 2. column indexes in
+  clones (server); 3. DELETE without position shifts for caches; 4.
+  real -> text as SQLite 3.53 (5% of random doubles differ).

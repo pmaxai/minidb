@@ -6,7 +6,8 @@
 catalog, storage and models. No separate planner: access paths are chosen
 when a scan starts (`scan_narrow`: rowid, column-index and range lookups;
 `access.c`: per join level; `access_plan_semi`: level-0 semi-join filter
-for `a.x IS NOT NULL OR b.y IS NOT NULL`) and WHERE/ON still run on every
+for `a.x IS NOT NULL OR b.y IS NOT NULL`, from the column copies, by binary
+search when the column holds ascending integers) and WHERE/ON still run on every
 row found. Top-k pushdowns in `select_buffered`: `scan_rank_topk` (fts5
 `ORDER BY rank LIMIT k`) and `scan_vec_topk` (vecscan.c) shrink the
 scan to the rows that can reach the first k. Each decision calls
