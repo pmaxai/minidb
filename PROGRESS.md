@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-22 11:35 UTC
+Updated: 2026-12-22 11:47 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 11:35 UTC (the exploration from 07:05 measured all its approaches: vector_index D-I, five embed() variants; ended 3.5 h early) | next: explore from 2026-12-23 11:35 UTC
 Experiment in progress: none
-Last run: unfinished: this run is still going; see Next
+Last run: finished (2026-12-22 11:47 UTC: exploration ended, compound view types done; gate ok)
 
 ## Status
 All public tests pass: stages 1-16, full run 6388/6388, also with the
@@ -13,8 +13,9 @@ checking build (stage14: tests/edge.py portable, threads, memory ok, also
 Benchmarks: README.md has the table of the latest full run.
 
 ## Current task
-Build: Next 4 (SQL not done yet): compound view column types done;
-next CREATE TRIGGER (no public test uses it: weigh first).
+None open. Next 4's items (CREATE TRIGGER, WITHOUT ROWID, RIGHT/FULL
+JOIN not last) appear in no public test: weigh them against speed steps
+(EXPERIMENTS Ideas) and new differential probes before starting one.
 
 ## Done (latest 10, newest first)
 - 2026-12-22 11:45 UTC: a view over a compound gets SQLite's column types
