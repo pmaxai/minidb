@@ -413,7 +413,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
         ivf_place(ix, t, col, todo, ntodo, NULL);
         free(todo);
         for (int c = 0; c < f->nlist; c++) { /* (placing raises a radius for the new members only) */
-            if (f->radius[c] > ix->lists[c].radius) ix->lists[c].radius = f->radius[c];
+            ivf_raise(ix, (uint32_t)c, f->radius[c]);
         }
     }
     mem_free(ids);

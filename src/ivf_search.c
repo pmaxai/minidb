@@ -271,6 +271,60 @@ bool ivf_estimates(const Ivf *ix, const IvfMode *mode) {
     return mode && mode->miss > 0 && mode->share > 0 && ix->est;
 }
 
+/* The squared L2 distances from the query to the centroids, as intervals:
+ * |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
+ * bf16: q·c = q̃·c̃ + (q − q̃)·c + q̃·(c − c̃), so |q·c − q̃·c̃| ≤
+ * |q − q̃||c| + |q̃||c − c̃| (Cauchy–Schwarz), plus the f32 sums' rounding
+ * of q̃·c̃ (< 64 · 2^-24 · |q̃||c̃|); 8 bits: the products of integers are
+ * exact, the scaling rounds. Returns the list with the least d2hi. */
+static int center_d2(const Ivf *ix, double qq, const float *restrict qc, const float *restrict cerr, double eq,
+                     double nqb, double *restrict d2lo, double *restrict d2hi) {
+    const float *restrict cnorm = ix->cnorm, *restrict cnr = ix->cnr;
+    const int n = ix->nlist;
+    if (cerr && cnr) {
+        enum { W = 8 }; /* (blocks of a fixed size: the compiler makes them vector code) */
+        int c = 0;
+        for (; c + W <= n; c += W) {
+            for (int i = 0; i < W; i++) {
+                const double nc = cnr[c + i], ce = cerr[c + i], cn = cnorm[c + i];
+                const double e = 2.0 * (eq * nc + nqb * ce + 4e-6 * nqb * (nc + ce)) + ivf_d2_error(qq, cn);
+                const double d2 = qq + cn - 2.0 * qc[c + i];
+                d2lo[c + i] = d2 - e, d2hi[c + i] = d2 + e;
+            }
+        }
+        for (; c < n; c++) {
+            const double err = eq * cnr[c] + nqb * cerr[c] + 4e-6 * nqb * (cnr[c] + cerr[c]);
+            const double e = 2.0 * err + ivf_d2_error(qq, cnorm[c]), d2 = qq + cnorm[c] - 2.0 * qc[c];
+            d2lo[c] = d2 - e, d2hi[c] = d2 + e;
+        }
+    } else {
+        for (int c = 0; c < n; c++) {
+            double err = 0;
+            if (cerr) {
+                const double nc = sqrt((double)cnorm[c]) * (1 + 1e-6);
+                err = eq * nc + nqb * cerr[c] + 4e-6 * nqb * (nc + cerr[c]);
+            }
+            const double e = 2.0 * err + ivf_d2_error(qq, cnorm[c]), d2 = qq + cnorm[c] - 2.0 * qc[c];
+            d2lo[c] = d2 - e, d2hi[c] = d2 + e;
+        }
+    }
+    int best = 0;
+    double least = d2hi[0];
+    for (int c = 1; c < n; c++) {
+        if (d2hi[c] < least) least = d2hi[c], best = c;
+    }
+    return best;
+}
+
+/* List c's place in the order: its least member distance (in the metric:
+ * cosine = |x̂ − q̂|² / 2) and the bounds of its centroid's distance. */
+static IvfOrder list_order(const Ivf *ix, int c, double d2lo, double d2hi) {
+    const double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
+    double lb = dlo - ix->lists[c].radius * (1 + 1e-6) - 1e-4;
+    if (lb < 0) lb = 0;
+    return (IvfOrder){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
@@ -314,42 +368,48 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     double eq = 0, nqb = 0;
     const float *cerr;
     ivf_center_bounds(ix, qn, a, qc, &eq, &nqb, &cerr);
-    for (int c = 0; c < ix->nlist; c++) {
-        /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
-         * bf16: q·c = q̃·c̃ + (q − q̃)·c + q̃·(c − c̃), so |q·c − q̃·c̃| ≤
-         * |q − q̃||c| + |q̃||c − c̃| (Cauchy–Schwarz), plus the f32 sums'
-         * rounding of q̃·c̃ (< 64 · 2^-24 · |q̃||c̃|) */
-        double err = 0;
-        if (cerr) { /* (8 bits: the products of integers are exact; the scaling rounds) */
-            double nc = sqrt((double)ix->cnorm[c]) * (1 + 1e-6);
-            err = eq * nc + nqb * cerr[c] + 4e-6 * nqb * (nc + cerr[c]);
+    /* each list's squared L2 distance from the query to its centroid is in
+     * [d2lo, d2hi] (square roots only for the lists that need them) */
+    double *d2lo = arena_alloc_raw(a, sizeof(double) * (size_t)(ix->nlist + 1));
+    double *d2hi = arena_alloc_raw(a, sizeof(double) * (size_t)(ix->nlist + 1));
+    const int best = center_d2(ix, qq, qc, cerr, eq, nqb, d2lo, d2hi);
+    nord = 0;
+    /* Before reading any row: each list's k members nearest its centroid
+     * are within dhi + r[k−1] of the query, so the k-th distance is at
+     * most the least such sum u (only lists nearer than the best so far can
+     * lower it), and no list whose bound is beyond u is ever read: only
+     * those within go into the order (~45 of 2000 lists at 1M rows). If
+     * even the rows that bound leaves (annuli) are many, the query is far
+     * from every cluster: scan. With a filter the k-th may be farther. */
+    if (!keep) {
+        double u = ix->lists[best].n >= k ? sqrt(d2hi[best]) + ix->lists[best].r[k - 1] : INFINITY;
+        for (int c = 0; c < ix->nlist; c++) {
+            if (!(d2hi[c] < u * u)) continue;
+            const IvfList *L = &ix->lists[c];
+            const double dhi = sqrt(d2hi[c]);
+            if (L->n >= k && dhi + L->r[k - 1] < u) u = dhi + L->r[k - 1];
         }
-        double e = 2.0 * err + ivf_d2_error(qq, ix->cnorm[c]), d2 = qq + ix->cnorm[c] - 2.0 * qc[c];
-        double d2lo = d2 - e, d2hi = d2 + e;
-        double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
-        double lb = dlo - ix->lists[c].radius * (1 + 1e-6) - 1e-4;
-        if (lb < 0) lb = 0;
-        /* as a distance of the metric: cosine = |x̂ − q̂|² / 2; approximate:
-         * nearest centroid first (the order ivf_calibrate measured) */
-        double key = nprobe > 0 ? qq + ix->cnorm[c] - 2.0 * qc[c] : ix->l2 ? lb : lb * lb / 2;
-        ord[c] = (IvfOrder){key, dlo, dhi, c};
+        if (u < INFINITY) {
+            const double um = ix->l2 ? u : u * u / 2, lim = um + 1e-6 + 1e-6 * um;
+            /* key ≤ lim, where key = max(0, dlo − radius') (squared and halved
+             * for cosine): dlo ≤ reach + radius', with some room for rounding */
+            const double reach = (ix->l2 ? lim : sqrt(2 * lim)) * (1 + 1e-9) + 1e-12;
+            size_t rows = 0;
+            const float *restrict rad = ix->rad;
+            for (int c = 0; c < ix->nlist; c++) {
+                const double w = reach + rad[c] * (1 + 1e-6) + 1e-4;
+                if (d2lo[c] <= w * w) ord[nord++] = list_order(ix, c, d2lo[c], d2hi[c]), rows += ix->lists[c].n;
+            }
+            /* (the annuli hold at most all the rows of these lists) */
+            if (rows > ix->slots.live / 4 && annulus_rows(ix, ord, nord, um) > ix->slots.live / 4) return false;
+        }
+    }
+    if (!nord) {
+        for (int c = 0; c < ix->nlist; c++) ord[c] = list_order(ix, c, d2lo[c], d2hi[c]);
+        nord = ix->nlist;
     }
 walk:
     ivf_ord_heapify(ord, nord);
-    /* Before reading any row: each list's k members nearest its centroid
-     * are within dqc + r[k−1] of the query, so the k-th distance is at
-     * most the smallest such sum; if even the rows that bound leaves
-     * (annuli) are many, the query is far from every cluster: scan. */
-    if (!keep && !nprobe) {
-        double u = INFINITY;
-        for (int c = 0; c < ix->nlist; c++) {
-            const IvfList *L = &ix->lists[ord[c].list];
-            if (L->n >= k && ord[c].dhi + L->r[k - 1] < u) u = ord[c].dhi + L->r[k - 1];
-        }
-        if (u < INFINITY && annulus_rows(ix, ord, ix->nlist, ix->l2 ? u : u * u / 2) > ix->slots.live / 4) {
-            return false;
-        }
-    }
     IvfTop top;
     ivf_top_init(&top, k, a);
     size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */

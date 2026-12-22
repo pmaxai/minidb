@@ -82,8 +82,11 @@ struct Ivf {
      * pass over all centroids uses these when there are both */
     struct IvfBytes *cent8;
     float *cerr8;
+    float *cnr;      /* |c| per centroid, rounded up (with cerr: the exact search's error bounds) */
     uint32_t dpad;
     IvfList *lists;
+    float *rad;      /* lists[c].radius rounded up to a float, side by side: the
+                        exact search's pass over all lists (set with radius: ivf_raise) */
     /* coarse groups of centroids, to place rows quickly: a row goes to the
      * nearest centroid of its PROBE nearest groups (any list is correct:
      * the radii cover whatever lands in a list) */
@@ -148,6 +151,13 @@ static inline double ivf_reach(bool l2, double kth, double dhi) {
 }
 /* The error of |q|² + |c|² − 2 q·c computed from f32 products. */
 static inline double ivf_d2_error(double qq, double cc) { return 1e-6 * (qq + cc); }
+/* List c's radius raised to r (never lowered), with its float copy. */
+static inline void ivf_raise(Ivf *ix, uint32_t c, double r) {
+    if (r <= ix->lists[c].radius) return;
+    ix->lists[c].radius = r;
+    float f = (float)r;
+    ix->rad[c] = (double)f < r ? nextafterf(f, INFINITY) : f;
+}
 /* The estimate (method ivf_est, ivf_est.c): how many of the nearest rows
  * are likely to be in lists not read yet. A search reads the most
  * promising lists first and stops when that is below the share its recall

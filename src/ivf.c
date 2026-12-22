@@ -336,6 +336,8 @@ static void cent_bf16(Ivf *ix) {
 #ifdef HAVE_X86
     if (!__builtin_cpu_supports("avx512bf16") || getenv("MINIDB_IVF_F32_CENTROIDS")) return;
     ix->dpad = (ix->dims + 31) / 32 * 32;
+    ix->cnr = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
+    for (int c = 0; c < ix->nlist; c++) ix->cnr[c] = nextafterf((float)(sqrt((double)ix->cnorm[c]) * (1 + 1e-6)), INFINITY);
     ix->cent16 = xmalloc(sizeof(uint16_t) * (size_t)ix->nlist * ix->dpad);
     ix->cerr = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
     for (int c = 0; c < ix->nlist; c++) {
@@ -469,7 +471,7 @@ void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n
     free(jobs);
     for (size_t i = 0; i < n; i++) {
         const IvfEntry *e = &ix->ent[todo[i]];
-        if (e->list != UINT32_MAX && dist[i] > ix->lists[e->list].radius) ix->lists[e->list].radius = dist[i];
+        if (e->list != UINT32_MAX) ivf_raise(ix, e->list, dist[i]);
     }
     free(dist);
     if (!kept) {
@@ -603,6 +605,7 @@ static void finish_centroids(Ivf *ix) {
     cent_bf16(ix);
     centre(ix);
     ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
+    ix->rad = xcalloc((size_t)ix->nlist + 1, sizeof(float));
 }
 
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
@@ -731,6 +734,7 @@ void ivf_in_set(Ivf *ix, struct CacheSet *cs) { ix->cset = cs; }
 void ivf_free(Ivf *ix) {
     if (!ix) return;
     ivf_lists_free(ix);
+    free(ix->rad);
     free(ix->cent);
     free(ix->cnorm);
     amx_free(ix->ctiles);
@@ -742,6 +746,7 @@ void ivf_free(Ivf *ix) {
     free(ix->cerr);
     ivf_bytes_free(ix->cent8);
     free(ix->cerr8);
+    free(ix->cnr);
     free(ix->curve);
     ivf_est_free(ix->est);
     free_coarse(ix);
