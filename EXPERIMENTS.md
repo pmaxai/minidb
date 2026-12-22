@@ -296,6 +296,16 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Correlated subquery runs (tried 2026-12-22 05:40 UTC, not kept)**: a
+  run of `(SELECT x FROM s WHERE s.k = t.k)` costs ~6.2k instructions
+  (callgrind, portable build; SQLite ~130 ns a run, minidb ~0.5-1.2 us)
+  after the rowid lookup (2226 -> 25 ms for 20k runs): binding again
+  ~1.5k (name lookups, strlen, ascii_casecmp_n), check_unrun ~0.5k,
+  select_on_rows set-up ~0.5k, arena/malloc. Skipping check_unrun after
+  the first run: 14.2 -> 13.7 ms median (5 alternations, 3.5%: below the
+  5% rule). Next: keep a run's bound result columns, names and
+  affinities on the Select when its sources are the same tables (no
+  CTE, lateral or fts5 source), so later runs skip binding and set-up.
 - **REAL -> text as SQLite 3.53 (studied 2026-12-22 02:55 UTC)**: with
   Python's sqlite3 (3.53.1) as the oracle, `printf('%!.30g', r)` shows
   the digits SQLite makes: a u64 of 18 or 19 significant digits, the
