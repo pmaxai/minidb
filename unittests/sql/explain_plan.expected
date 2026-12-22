@@ -14,6 +14,6 @@
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "LEFT-JOIN SEARCH u USING AUTOMATIC INDEX (w=?)"]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": []}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "only SELECT statements are planned; this one was not run"]]}
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN t"], [3, 0, 0, "SEARCH u USING AUTOMATIC INDEX (w=?)"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INTEGER PRIMARY KEY (rowid=?) FOR IN-LIST"], [3, 0, 0, "SEARCH u USING AUTOMATIC INDEX (w=?)"]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[300]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "near ';': syntax error", "line": 19, "column": 14, "hint": "expected PLAN, found ';'"}}

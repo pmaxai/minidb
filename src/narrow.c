@@ -383,6 +383,8 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
     EvalCtx *ctx = sc->ctx;
     bool rowid = w->a->col == -1 || w->a->col == t->ipk;
     if (rowid && !colidx_rowid_ordered(t)) return false;
+    Db *db = ctx->db;
+    const size_t plan_at = db && db->plan ? db->plan->len : 0; /* (a subquery's notes go after this search's) */
     int n = 0;
     int64_t *ik = NULL;
     if (rowid && !rowid_in(ctx, w, lookups_max(t), &ik, &n)) return false;
@@ -418,6 +420,7 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
         }
         sc->ix_key = colidx_key(t, w->a->col, &sc->ix_nkey);
     }
+    const size_t plan_len = db && db->plan ? db->plan->len : 0;
     if (rowid) {
         plan_note(ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid=?) FOR IN-LIST", sc->sl->src[0].name);
     } else {
@@ -425,6 +428,11 @@ static bool narrow_by_in(Scan *sc, Table *t, const Expr *where) {
         colidx_describe(t, w->a->col, ix, sizeof ix);
         plan_note(ctx->db, "SEARCH %s USING %s (%s=?) FOR IN-LIST", sc->sl->src[0].name, ix,
                   t->cols[w->a->col].name);
+    }
+    if (db && db->plan && db->plan->len == plan_len + 1 && plan_len > plan_at) {
+        const char *last = db->plan->items[db->plan->len - 1];
+        memmove(db->plan->items + plan_at + 1, db->plan->items + plan_at, sizeof *db->plan->items * (db->plan->len - 1 - plan_at));
+        db->plan->items[plan_at] = last;
     }
     static const uint32_t none = 0;
     sc->ix = pos ? pos : &none;
