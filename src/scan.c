@@ -477,6 +477,10 @@ static void level_start(Scan *sc, int k) {
 
 static const Row *level_next(Scan *sc, int k) {
     const Table *t = sc->sl->src[k].t;
+    if (sc->outer && k == (sc->ord ? sc->ord[0] : 0)) {
+        bool ok;
+        return scan_next(sc->outer, &ok) ? t->rows.items[sc->outer->cur] : NULL;
+    }
     if (k == sc->cover_src) { /* the outermost table in covering index order */
         size_t i = (size_t)++sc->pos[k];
         return i < sc->cover_n ? t->rows.items[sc->cover_ix[i]] : NULL;
@@ -501,6 +505,7 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
     if (sc->sl->src[k].lateral || t->stream || t->gen || !access_level_scans(sc, k)) return false;
     const int c = access_level_col(sc->sl, k, e);
     if ((c != t->ncols && (c < 0 || c != t->ipk)) || !colidx_rowid_ordered(t)) return false;
+    if (sc->outer && desc) scan_reverse(sc->outer); /* (rows by their column copies, in rowid order) */
     sc->rev0 = desc;
     return true;
 }

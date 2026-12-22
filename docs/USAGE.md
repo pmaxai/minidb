@@ -454,6 +454,7 @@ all, rows tested)`, `VECTOR TOP k: int8 bounds kept m of n rows for
 exact distances`,
 `SEARCH t USING INTEGER PRIMARY KEY (rowid=?)` (or `rowid>?`, `rowid<?`),
 `SEARCH t USING INDEX i (col=?)` (`AUTOMATIC INDEX` for automatic ones,
+`AUTOMATIC HASH INDEX` for a join's hash table,
 `sqlite_autoindex_t_N` for `PRIMARY KEY`/`UNIQUE` keys, `FOR IN-LIST`
 for `IN` lists and for `IN (SELECT …)` of a subquery that does not read
 the outer row, whose own lines follow), `LEFT-JOIN SEARCH …`, `SEARCH t USING FTS5 POSTINGS

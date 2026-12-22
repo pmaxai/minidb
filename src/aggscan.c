@@ -666,7 +666,7 @@ bool scan_col_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     if (n < 4096 || (size_t)k > n / 16 || n >= CC_UNDECIDED) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->col < 0 || e->col >= t->ncols || e->col == t->ipk || e->coll) return true;
-    if (colidx_covers(t, e->col)) return true; /* (an index walk gives the order) */
+    if (colidx_of(t, e->col)) return true; /* (an index walk gives the order) */
     /* the rows WHERE keeps: all, or those a WHERE of numeric terms passes */
     const uint32_t *pos = NULL;
     size_t m = n;

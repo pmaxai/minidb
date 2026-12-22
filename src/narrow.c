@@ -5,11 +5,6 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "colcache.h"
-#include "fts.h"
-#include "fts_cold.h"
-#include "fts_index.h"
-#include "fts_match.h"
-#include "fts_query.h"
 #include "vcache.h"
 
 #include <math.h>
@@ -121,7 +116,7 @@ typedef struct {
 static bool range_col(const Expr *c, const Table *t, int *col) {
     if (c->kind != EX_COLUMN || c->depth != 0) return false;
     if (c->col == -1 || c->col == t->ipk) *col = -1;
-    else if (c->col >= 0 && colidx_covers(t, c->col)) *col = c->col;
+    else if (c->col >= 0 && colidx_of(t, c->col)) *col = c->col;
     else return false;
     return true;
 }
@@ -221,10 +216,60 @@ static const char *range_text(const RangeTerm *r, const char *col, Arena *a) {
     return s;
 }
 
+enum { AND_TERMS = 16 };
+
+/* The terms of an AND chain (the first ones). */
+static int and_terms(const Expr *w, const Expr **out, int n) {
+    if (!w || n == AND_TERMS) return n;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return and_terms(w->b, out, and_terms(w->a, out, n));
+    out[n] = w;
+    return n + 1;
+}
+
+/* How many rows the range holds, SIZE_MAX if that cannot be told. */
+static size_t range_rows(Table *t, const RangeTerm *r) {
+    size_t from, to;
+    const uint32_t *pos;
+    if (r->col < 0) return colidx_rowid_span(t, r->lo, r->lo_strict, r->hi, r->hi_strict, &from, &to) ? to - from : SIZE_MAX;
+    return colidx_range(t, r->col, r->lo, r->lo_strict, r->hi, r->hi_strict, &pos, &to) ? to : SIZE_MAX;
+}
+
+/* The range to use if WHERE bounds several columns: one with both bounds
+ * (what SQLite takes, not knowing the rows) before one with one, then the
+ * one with fewer rows. */
+static bool best_range(Scan *sc, Table *t, const Expr *where, RangeTerm *best, bool *only_terms) {
+    const Expr *w[AND_TERMS];
+    const int n = and_terms(where, w, 0);
+    int found = 0;
+    size_t rows = SIZE_MAX;
+    int seen[AND_TERMS];
+    for (int i = 0; i < n; i++) {
+        RangeTerm r;
+        if (!range_term(w[i], t, sc->ctx, &r)) continue;
+        bool again = false;
+        for (int j = 0; j < found; j++) again = again || seen[j] == r.col;
+        if (again) continue;
+        seen[found++] = r.col;
+        const bool only = range_tighten(where, t, sc->ctx, &r);
+        if (found > 1) {
+            if (found == 2) rows = range_rows(t, best);
+            const size_t m = range_rows(t, &r);
+            const bool two = r.lo && r.hi, btwo = best->lo && best->hi;
+            if (m == SIZE_MAX || (two == btwo ? m >= rows : btwo)) continue;
+            rows = m;
+        }
+        *best = r;
+        if (best->lo) best->lo = &best->lov;
+        if (best->hi) best->hi = &best->hiv;
+        *only_terms = only;
+    }
+    return found > 0;
+}
+
 static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
     RangeTerm r;
-    if (!range_term(where, t, sc->ctx, &r)) return false;
-    const bool only_terms = range_tighten(where, t, sc->ctx, &r);
+    bool only_terms = false;
+    if (!best_range(sc, t, where, &r, &only_terms)) return false;
     if (r.col < 0) {
         size_t from, to;
         if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
@@ -294,6 +339,16 @@ bool scan_sorted_by(Scan *sc, const int *cols, int n) {
     return true;
 }
 
+/* col = … on a column that leads a declared index? */
+static bool declared_eq(const Expr *w, const Table *t) {
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    for (int side = 0; side < 2; side++) {
+        const Expr *c = side ? w->b : w->a;
+        if (c->kind == EX_COLUMN && c->depth == 0 && c->col >= 0 && colidx_of(t, c->col)) return true;
+    }
+    return false;
+}
+
 static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     int col;
     Value key;
@@ -301,6 +356,22 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
     size_t n;
     const Expr *term;
     if (!index_term(where, t, sc->ctx, &col, &key, &term) || !colidx_equal(t, col, key, sc->ctx->arena, &pos, &n)) return false;
+    if (where != term && n > 16) { /* another one may have fewer rows */
+        const Expr *w[AND_TERMS];
+        const int nw = and_terms(where, w, 0);
+        for (int i = 0; i < nw; i++) {
+            const uint32_t *p;
+            size_t m;
+            int c;
+            Value k;
+            const Expr *x;
+            if (w[i] == term || !declared_eq(w[i], t) || !index_term(w[i], t, sc->ctx, &c, &k, &x)) continue;
+            if (colidx_equal(t, c, k, sc->ctx->arena, &p, &m) && m < n) pos = p, n = m, col = c, key = k, term = x;
+        }
+        RangeTerm r;
+        bool only;
+        if (n > 64 && best_range(sc, t, where, &r, &only) && range_rows(t, &r) < n / 8) return false;
+    }
     sc->ix = pos;
     sc->ix_n = n;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
@@ -326,7 +397,7 @@ static const Expr *in_term(const Expr *w, const Table *t) {
     if (w->kind != EX_IN || w->negated || (!w->sub && w->nargs < 1) || w->coll) return NULL;
     const Expr *c = w->a;
     if (c->kind != EX_COLUMN || c->depth != 0) return NULL;
-    if (!(c->col == -1 || c->col == t->ipk || (c->col >= 0 && colidx_covers(t, c->col)))) return NULL;
+    if (!(c->col == -1 || c->col == t->ipk || (c->col >= 0 && colidx_of(t, c->col)))) return NULL;
     for (int i = 0; i < w->nargs; i++)
         if (!w->args[i]->konst) return NULL;
     return w;
@@ -620,184 +691,6 @@ bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyR
     return true;
 }
 
-/* A `t MATCH constant` term of an AND chain on this fts5 table. */
-const Expr *fts_match_term(const Expr *w, const Table *t) {
-    if (!w) return NULL;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *e = fts_match_term(w->a, t);
-        return e ? e : fts_match_term(w->b, t);
-    }
-    if (w->kind != EX_MATCH || !w->fts || fts_match_table(w->fts) != t || !w->b || !w->b->konst) return NULL;
-    return w;
-}
-
-bool fts_by_rank(const Expr *e, const FtsMatchCache *fc) {
-    return e && e->kind == EX_FTS_AUX && e->fts_slot && *e->fts_slot == fc && !fc->and_prev &&
-           (e->fts_fn == FTS_FN_RANK || (e->fts_fn == FTS_FN_BM25 && e->nargs == 1));
-}
-
-static void note_ranked(Db *db, int64_t k, const Expr *e) {
-    plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
-}
-
-/* `t MATCH q`: only the rows the posting index finds for q (a superset of
- * the matching rows, in row order); WHERE still tests each exactly. */
-static bool narrow_by_match(Scan *sc, Table *t, const Expr *where) {
-    const Expr *w = fts_match_term(where, t);
-    if (!w) return false;
-    EvalCtx *ctx = sc->ctx;
-    fts_index_offer(ctx->db, t);
-    FtsIndex *ix = fts_index_get(t, ctx->arena);
-    if (!ix || fts_index_is_cold(ix)) return false; /* (the stand-in has only rows that match) */
-    Value q;
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    bool ok = eval_expr(ctx, w->b, &q);
-    FqNode *tree = ok ? fts_match_query(ctx, w->fts, q) : NULL;
-    size_t n;
-    if (tree && w == where && fts_by_rank(sc->topk_e, w->fts) && sc->topk_k > 0 &&
-        fts_rank_one_word(ctx, w->fts, q, (size_t)sc->topk_k, &sc->ix, &n)) {
-        ctx->err = saved;
-        sc->ix_n = n;
-        sc->narrowed = true;
-        plan_note(ctx->db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[0].name);
-        note_ranked(ctx->db, sc->topk_k, sc->topk_e);
-        return true;
-    }
-    ctx->err = saved;
-    if (!tree) return false; /* WHERE reports it */
-    /* `col MATCH q`: q's NOT must not drop rows whose other columns hold
-     * its right side (the restricted tree is not exact: no subtraction) */
-    if (w->fts->only_col >= 0) tree = fts_query_restrict(ctx->arena, tree, t->fts->ncols, w->fts->only_col);
-    FtsCand c = fts_index_candidates(ix, tree, ctx->arena);
-    if (c.all) return false;
-    /* copied: a later statement step may rebuild the index */
-    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (c.n + 1));
-    if (c.n) memcpy(pos, c.pos, sizeof *pos * c.n);
-    fts_index_positions(ix, pos, c.n);
-    sc->ix = pos;
-    sc->ix_n = c.n;
-    sc->narrowed = true;
-    sc->match = w;
-    plan_note(ctx->db, "SEARCH %s USING FTS5 POSTINGS (MATCH)", sc->sl->src[0].name);
-    return true;
-}
-
-bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
-    const Expr *w = sc->match;
-    if (!w || !sc->ix || w != s->where || s->distinct || s->norder < 1 || k < 0) return true;
-    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-    FtsMatchCache *fc = w->fts;
-    if (!fts_by_rank(e, fc)) return true;
-    EvalCtx *ctx = sc->ctx;
-    Value q;
-    if (!eval_expr(ctx, w->b, &q)) return false;
-    const uint32_t *pos;
-    size_t n;
-    /* sc->ix: the candidates of this very MATCH (narrow_by_match) */
-    if (!fts_match_topk(ctx, fc, q, sc->ix, sc->ix_n, (size_t)k, s->order[0].desc, true, &pos, &n)) {
-        return ctx->err->code == NULL; /* unusable without an error: scan all candidates */
-    }
-    sc->ix = pos;
-    sc->ix_n = n;
-    note_ranked(ctx->db, k, e);
-    return true;
-}
-
-/* filter_scan columns: a full scan of a big table whose WHERE starts
- * with `column op number` terms walks only the rows those terms do not
- * reject (found in contiguous column copies when the scan starts, after
- * the other access decisions); WHERE still runs on each row. */
-enum { CC_MIN_ROWS = 2048, CC_TERMS = 8 };
-
-static void cc_prepare(Scan *sc, const Table *t, const Expr *where) {
-    if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
-    NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
-    bool all;
-    int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, true, &all);
-    if (n > 0) {
-        sc->cc_all = all;
-        sc->cc_terms = nt;
-        sc->cc_n = n;
-    }
-}
-
-/* Blocks keep an early stop (LIMIT without ORDER BY) cheap. */
-enum { CC_BLOCK = 4096 };
-
-void scan_cc_start(Scan *sc, Table *t) {
-    enum { FEW = 512 };
-    size_t n = t->rows.len;
-    if (n < CC_MIN_ROWS || n >= CC_UNDECIDED || sc->exact || sc->covering) return;
-    sc->cc_lo = sc->cc_bn = sc->cc_bi = 0;
-    sc->cc_end = n;
-    sc->cc_step = 64;
-    if (sc->ix || sc->narrowed || sc->reverse) {
-        /* rows an index or a range of rowids found, or from the end on:
-         * worth it for many, with copies at hand */
-        sc->cc_lo = sc->next;
-        sc->cc_end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->end < n ? sc->end : n;
-        const size_t rows = sc->cc_end > sc->cc_lo ? sc->cc_end - sc->cc_lo : 0;
-        if (rows < FEW || !colcache_worth(t, sc->cc_terms, sc->cc_n, rows)) return;
-    }
-    sc->cc_buf = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * CC_BLOCK * 2);
-    sc->cc_on = true;
-}
-
-/* The next block's rows into cc_buf; false: the copies cannot be read. */
-static bool cc_fill(Scan *sc, Table *t) {
-    size_t m, step = CC_BLOCK;
-    if (sc->ix || sc->reverse) { /* (small blocks first: a LIMIT may need few) */
-        step = sc->cc_step;
-        if (sc->cc_step < CC_BLOCK) sc->cc_step *= 2;
-    }
-    const size_t hi = sc->cc_end - sc->cc_lo > step ? sc->cc_lo + step : sc->cc_end;
-    if (!sc->ix && sc->reverse) {
-        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->rev_hi - hi, sc->rev_hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
-        for (size_t i = 0; m != (size_t)-1 && i < m / 2; i++) {
-            const uint32_t x = sc->cc_buf[i];
-            sc->cc_buf[i] = sc->cc_buf[m - 1 - i];
-            sc->cc_buf[m - 1 - i] = x;
-        }
-    } else if (sc->ix) {
-        const uint32_t *pos = sc->ix + sc->cc_lo;
-        if (sc->reverse) {
-            uint32_t *back = sc->cc_buf + CC_BLOCK;
-            for (size_t i = sc->cc_lo; i < hi; i++) back[i - sc->cc_lo] = sc->ix[sc->ix_n - 1 - i];
-            pos = back;
-        }
-        m = colcache_filter_at(t, sc->cc_terms, sc->cc_n, pos, hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
-    } else {
-        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->cc_lo, hi, !sc->cc_all, sc->cc_buf);
-    }
-    if (m == (size_t)-1) return false;
-    sc->cc_lo = hi;
-    sc->cc_bn = m;
-    sc->cc_bi = 0;
-    return true;
-}
-
-/* The next row position of a cc scan, or SIZE_MAX at the end (or when
- * the copies cannot be read: then the rest is scanned row by row). */
-size_t scan_cc_next(Scan *sc, Table *t) {
-    while (sc->cc_bi >= sc->cc_bn) {
-        if (sc->cc_lo >= sc->cc_end) return SIZE_MAX;
-        if (!cc_fill(sc, t)) {
-            sc->cc_on = sc->exact = false;
-            sc->next = sc->cc_lo + 1;
-            if (!sc->ix) return sc->reverse ? sc->rev_hi - 1 - sc->cc_lo : sc->cc_lo;
-            return sc->ix[sc->reverse ? sc->ix_n - 1 - sc->cc_lo : sc->cc_lo];
-        }
-    }
-    if (sc->cc_bi + 16 < sc->cc_bn) { /* (rows are spread over memory) */
-        __builtin_prefetch(&t->rows.items[sc->cc_buf[sc->cc_bi + 16] & ~CC_UNDECIDED]);
-        __builtin_prefetch(t->rows.items[sc->cc_buf[sc->cc_bi + 8] & ~CC_UNDECIDED]);
-    }
-    const uint32_t p = sc->cc_buf[sc->cc_bi++];
-    sc->exact = sc->cc_all && !(p & CC_UNDECIDED); /* (decided by the copies: WHERE need not run) */
-    return p & ~CC_UNDECIDED;
-}
-
 void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->done) return;
     if (!cold_fill(sc, where)) {
@@ -807,17 +700,18 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) {
         access_plan_order(sc, where);
         access_plan_join(sc, where);
+        access_plan_outer(sc, where);
         access_plan_semi(sc, where);
     }
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;
     if (t->stream) return;
     int64_t key;
-    if (t->fts && narrow_by_match(sc, t, where)) return;
+    if (t->fts && scan_narrow_match(sc, t, where)) return;
     if (t->rows.len == 0 || t->gen) return; /* (a recursive CTE whose rows come on demand: plain scan) */
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
-        if (!sc->exact) cc_prepare(sc, t, where);
+        if (!sc->exact) scan_cc_prepare(sc, t, where);
         return;
     }
     size_t lo = 0, hi = t->rows.len;

@@ -226,7 +226,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     if (!sc->narrowed) {
         if (s->where && !bare) return false;
         if (!rowid) {
-            if (bare && colidx_covers(t, x->col)) colidx_build_now(t, x->col);
+            if (bare && colidx_of(t, x->col)) colidx_build_now(t, x->col);
             if (!scan_index_order(sc, x->col)) return false;
         }
     }
@@ -252,7 +252,7 @@ static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const in
         const Expr *o = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
         back = o->kind == EX_COLUMN && o->depth == 0 && o->col == g->col;
     }
-    if (g->col == -1 || g->col == t->ipk || !colidx_covers(t, g->col)) return;
+    if (g->col == -1 || g->col == t->ipk || !colidx_of(t, g->col)) return;
     const TableKey *k = colidx_of(t, g->col);
     if (!k || (k->n < 2 && !back)) return;
     if (!sc->narrowed) {

@@ -435,6 +435,8 @@ typedef struct Scan {
     size_t rev_lo, rev_hi; /* reverse without ix: positions [rev_lo, rev_hi) */
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
+    const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
+    struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
     size_t semi_n;
@@ -509,11 +511,14 @@ void scan_fill(Scan *sc, int k, const Row *r);
  * rowid; -1: none of it), and the source a wide-row column belongs to. */
 int access_level_col(const SourceList *sl, int k, const Expr *e);
 int access_src_of_col(const SourceList *sl, int col);
-/* narrow.c: rows by their column copies, block by block (Scan.cc_*): a
+/* scan_cc.c: rows by their column copies, block by block (Scan.cc_*): a
  * scan starts so if scan_narrow prepared it; the next row position, or
  * SIZE_MAX at the end. */
+void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where);
 void scan_cc_start(Scan *sc, Table *t);
 size_t scan_cc_next(Scan *sc, Table *t);
+/* fts_narrow.c: `t MATCH constant` in WHERE: only rows the posting index finds. */
+bool scan_narrow_match(Scan *sc, Table *t, const Expr *where);
 /* After scan_narrow, for SELECT … FROM t WHERE t MATCH const ORDER BY
  * rank [, …] LIMIT k (no other WHERE terms, no DISTINCT; rank or bm25(t)
  * without weights, also through a result alias): the scan visits only the
@@ -565,6 +570,16 @@ void access_plan_join(Scan *sc, const Expr *where);
 /* Before access_plan_join: a two-table inner join may loop the second
  * table outside (Scan.ord), as SQLite's planner would. */
 void access_plan_order(Scan *sc, const Expr *where);
+/* Are all items joined by inner joins (or a LEFT JOIN that WHERE makes one)
+ * without lateral functions, and does e read no table but source k? */
+bool access_all_inner(const Scan *sc, const Expr *where);
+bool access_local_to(const SourceList *sl, int k, const Expr *e);
+/* joinplan.c, for such joins: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
+void access_derive(Scan *sc, const Expr *where);
+/* joinplan.c, after access_plan_join: if the outermost table has no path yet,
+ * WHERE's terms on it alone may find its rows as in a query of one table
+ * (indexed ranges, column copies): Scan.outer. */
+void access_plan_outer(Scan *sc, const Expr *where);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
@@ -581,7 +596,7 @@ void scan_reverse(Scan *sc);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
 const Row *access_level_next(Scan *sc, int k);
-/* Joins: a WHERE AND-term `a.x IS NOT NULL OR b.y IS NOT NULL OR …` over
+/* Joins (semijoin.c): a WHERE AND-term `a.x IS NOT NULL OR b.y IS NOT NULL OR …` over
  * levels whose ON has `level_col = level0_col` lets a level-0 row through
  * only if one of those levels holds its key (hash sets of their values,
  * built once per scan; exact only for numeric keys, else not used): the
