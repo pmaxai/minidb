@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 04:27 UTC
+Updated: 2026-12-22 04:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -75,8 +75,8 @@ vector_index exploration (Next 0).
    in ORDER BY, or 4+ cores of mixed collations (SQLite's merge dedups and
    orders its own way: probe_compound --coll 2 of 6400). Row values and
    compound collations since 04:00-04:30 UTC. Indexes on expressions /
-   partial ones (04:25 UTC) are no access path, and a unique one makes
-   each writing statement read all rows' keys (cache them on the table).
+   partial ones (04:25 UTC) are no access path; a unique one's keys are kept
+   on the table through appends, made again after an UPDATE or DELETE.
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows

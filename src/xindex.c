@@ -128,51 +128,107 @@ static void chain_add(XKey *k, const StrBuf *key, size_t pos) {
     hm_put(&k->map, key->buf, key->len, (void *)(uintptr_t)k->pos.len);
 }
 
-static bool build(EvalCtx *ctx, XKey *k, const Table *t, DbError *err) {
-    hm_init(&k->map, false);
-    sb_init(&k->sb);
-    k->built = true;
-    k->nrows = t->rows.len;
-    for (size_t r = 0; r < t->rows.len; r++) {
-        const Row *row = t->rows.items[r];
-        bool in;
-        if (!xkey_bytes(ctx, k, row->vals, row->rowid, &k->sb, &in, err)) return false;
-        if (in) chain_add(k, &k->sb, r);
+/* The table rows' keys of k as a lookup kept on the table (Table.keyidx,
+ * under the XIndex's seq: carried through appends and table copies as the
+ * unique keys' are), caught up with the table or made again; key bytes ->
+ * Row* (the rows of a unique index have distinct keys). NULL after an
+ * error. */
+static KeyIdx *table_keys(EvalCtx *ctx, XKey *k, Table *t, DbError *err) {
+    KeyIdx *ki = NULL;
+    for (int i = 0; i < t->nkeyidx && !ki; i++) {
+        if (t->keyidx[i].seq == k->x->seq) ki = &t->keyidx[i];
     }
-    return true;
+    if (!ki) {
+        t->keyidx = xrealloc(t->keyidx, sizeof(KeyIdx) * (size_t)(t->nkeyidx + 1));
+        ki = &t->keyidx[t->nkeyidx++];
+        memset(ki, 0, sizeof *ki);
+        hm_init(&ki->map, false);
+        ki->seq = k->x->seq;
+        ki->version = UINT64_MAX; /* (not valid yet) */
+    }
+    if (ki->version != t->version || ki->nrows > t->rows.len) {
+        hm_free(&ki->map);
+        hm_init(&ki->map, false);
+        ki->nrows = 0;
+        ki->version = t->version;
+    }
+    StrBuf sb;
+    sb_init(&sb);
+    bool ok = true;
+    for (size_t r = ki->nrows; ok && r < t->rows.len; r++) {
+        Row *row = t->rows.items[r];
+        bool in;
+        ok = xkey_bytes(ctx, k, row->vals, row->rowid, &sb, &in, err);
+        if (ok && in) hm_put(&ki->map, sb.buf, sb.len, row);
+    }
+    sb_free(&sb);
+    if (!ok) {
+        ki->version = UINT64_MAX;
+        return NULL;
+    }
+    ki->nrows = t->rows.len;
+    return ki;
 }
 
-bool xkey_clash(EvalCtx *ctx, XKey *k, const Table *t, const Value *vals, int64_t rowid, const bool *gone,
+/* The position of row in t (rows in rowid order: a binary search). */
+static long row_position(const Table *t, const Row *row) {
+    if (!t->unsorted) {
+        size_t lo = 0, hi = t->rows.len;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (t->rows.items[mid]->rowid < row->rowid) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < t->rows.len && t->rows.items[lo] == row) return (long)lo;
+    }
+    for (size_t r = 0; r < t->rows.len; r++) {
+        if (t->rows.items[r] == row) return (long)r;
+    }
+    return -1;
+}
+
+bool xkey_clash(EvalCtx *ctx, XKey *k, Table *t, const Value *vals, int64_t rowid, const bool *gone,
                 const bool *skip, long *r, long *j, bool *found, DbError *err) {
     *found = false;
     *r = *j = -1;
-    if (!k->built && !build(ctx, k, t, err)) return false;
+    if (!k->built) { /* the statement's new rows (positions j) */
+        hm_init(&k->map, false);
+        sb_init(&k->sb);
+        k->built = true;
+        k->nrows = 0;
+    }
+    KeyIdx *ki = table_keys(ctx, k, t, err);
+    if (!ki) return false;
     bool in;
     if (!xkey_bytes(ctx, k, vals, rowid, &k->sb, &in, err)) return false;
     if (!in) return true;
-    void *head = NULL;
-    if (!hm_get(&k->map, k->sb.buf, k->sb.len, &head)) return true;
-    size_t best_r = SIZE_MAX, best_j = SIZE_MAX;
-    for (size_t e = (size_t)(uintptr_t)head; e; e = k->next.items[e - 1]) {
-        size_t p = k->pos.items[e - 1];
-        if (p < k->nrows) {
-            if (!(gone && gone[p]) && p < best_r) best_r = p;
-        } else if (!(skip && skip[p - k->nrows]) && p - k->nrows < best_j) {
-            best_j = p - k->nrows;
+    void *hit = NULL;
+    if (hm_get(&ki->map, k->sb.buf, k->sb.len, &hit)) {
+        long p = row_position(t, hit);
+        if (p >= 0 && !(gone && gone[p])) {
+            *r = p;
+            *found = true;
+            return true;
         }
     }
-    if (best_r != SIZE_MAX) *r = (long)best_r;
-    else if (best_j != SIZE_MAX) *j = (long)best_j;
-    else return true;
+    void *head = NULL;
+    if (!hm_get(&k->map, k->sb.buf, k->sb.len, &head)) return true;
+    size_t best_j = SIZE_MAX;
+    for (size_t e = (size_t)(uintptr_t)head; e; e = k->next.items[e - 1]) {
+        size_t p = k->pos.items[e - 1];
+        if (!(skip && skip[p]) && p < best_j) best_j = p;
+    }
+    if (best_j == SIZE_MAX) return true;
+    *j = (long)best_j;
     *found = true;
     return true;
 }
 
 void xkey_add(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, size_t j) {
-    if (!k->built) return; /* (built at its first clash test, which every new row has) */
+    if (!k->built) return; /* (made at its first clash test, which every new row has) */
     bool in;
     DbError scratch = {0};
-    if (xkey_bytes(ctx, k, vals, rowid, &k->sb, &in, &scratch) && in) chain_add(k, &k->sb, k->nrows + j);
+    if (xkey_bytes(ctx, k, vals, rowid, &k->sb, &in, &scratch) && in) chain_add(k, &k->sb, j);
 }
 
 bool xkey_error(const Table *t, const XKey *k, const Value *vals, uint32_t off, DbError *err) {

@@ -27,8 +27,7 @@ typedef struct XKey {
     Expr *where;       /* NULL: every row */
     int *colls;        /* per item: the collation equality uses */
     const int *cols;   /* per item: the column when all items are plain columns, else NULL */
-    /* clash index: key bytes -> chain of positions (< nrows: table rows,
-     * else nrows + new row) */
+    /* the statement's new rows: key bytes -> chain of their positions */
     bool built;
     HashMap map;
     VEC(size_t) pos;
@@ -47,9 +46,10 @@ bool xkeys_prepare(struct Db *db, Table *t, const struct SourceList *sl, XKey **
 /* The key bytes of a row in k (false: the row is not in the index: WHERE
  * not true, or a NULL part). */
 bool xkey_bytes(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, StrBuf *out, bool *in, DbError *err);
-/* A clash of new row (vals, rowid) in k: a table row not gone (*r), or an
- * earlier new row added with xkey_add and not skipped (*j). */
-bool xkey_clash(EvalCtx *ctx, XKey *k, const Table *t, const Value *vals, int64_t rowid, const bool *gone,
+/* A clash of new row (vals, rowid) in k: a table row not gone (*r: through
+ * a lookup of the rows' keys kept on t), or an earlier new row added with
+ * xkey_add and not skipped (*j). */
+bool xkey_clash(EvalCtx *ctx, XKey *k, Table *t, const Value *vals, int64_t rowid, const bool *gone,
                 const bool *skip, long *r, long *j, bool *found, DbError *err);
 void xkey_add(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, size_t j);
 void xkeys_free(XKey *k, int n);
