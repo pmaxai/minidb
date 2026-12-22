@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 10:40 UTC
+Updated: 2026-12-22 10:56 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-xorder2 (started 2026-12-22 10:40 UTC: F continued, filtered exact searches order the lists in growing batches instead of all 2000)
+Experiment in progress: none
 Last run: unfinished: this run is still going; see Next
 
 ## Status
