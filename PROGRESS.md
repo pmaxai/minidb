@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 07:05 UTC
+Updated: 2026-12-22 07:34 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-rank (started 2026-12-22 07:05 UTC; plan: EXPERIMENTS.md Ideas, first entries)
+Experiment in progress: none (ivf_rank merged 07:40 UTC as a kept method; next: B, a level above the centroids)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
@@ -19,6 +19,10 @@ Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
 with rdtsc phase counters in a scratch build (/tmp/exp1 style).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 07:34 UTC: exploration vector_index: method ivf_rank (codes'
+  bounds trusted to a calibrated scale below recall 1, rows ranked, exact
+  distances for the best first): vec1m_r95 0.019 -> 0.014 s, build +0.27
+  s; kept, not default. tools/vq.py, MINIDB_VTIME.
 - 2026-12-22 06:34 UTC: PRAGMA table_xinfo (VIRTUAL/STORED kept in the
   file); listing pragmas read the file first (no rows as a first
   statement before); FILTER and DISTINCT on json_group_*; sum(count(*))
