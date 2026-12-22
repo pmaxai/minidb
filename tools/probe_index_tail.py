@@ -5,8 +5,10 @@ built are looked at one by one, its matches put last): single INSERTs
 between lookups by an indexed column (one and two column indexes, IN
 lists, joins, ORDER BY the second index column, NULLs, reals equal to
 integers, texts), sometimes an INSERT with a rowid in the middle, an
-UPDATE of an indexed column or a DELETE (the index is then made again),
-or an UPDATE of other columns (it stays). Every answer is
+UPDATE of an indexed column (the index is then made again),
+or an UPDATE of other columns (it stays). DELETEs of one row, a range or
+the matches of an indexed column are kept as pending (colidx_deleted)
+and taken out at the next lookup; a large DELETE drops the index. Every answer is
 compared with SQLite's, in order where the query has ORDER BY.
 
   tools/probe_index_tail.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
@@ -63,7 +65,14 @@ def change(r, n):
         return r.choice([f"UPDATE t SET {col} = {v} WHERE id = {r.randint(1, n)}",
                          f"UPDATE t SET {col} = {v} WHERE id BETWEEN {r.randint(1, n)} AND {r.randint(1, n)}"])
     if k < 0.96:
-        return f"DELETE FROM t WHERE id = {r.randint(1, n)}"
+        lo = r.randint(1, n)
+        return r.choice([f"DELETE FROM t WHERE id = {lo}",
+                         f"DELETE FROM t WHERE id = {lo}",
+                         f"DELETE FROM t WHERE id BETWEEN {lo} AND {lo + r.randint(0, 300)}",
+                         f"DELETE FROM t WHERE a = {value(r)}",
+                         f"DELETE FROM t WHERE b = {value(r)} AND c > {r.randint(0, 40)}"])
+    if k < 0.962:
+        return f"DELETE FROM t WHERE id % {r.randint(3, 9)} = 0"
     return r.choice(["BEGIN", "COMMIT", "ROLLBACK", "SELECT 1"])
 
 

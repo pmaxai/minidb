@@ -154,8 +154,65 @@ void colidx_free_all(ColIndex *first) {
         next = ci->next;
         data_release(ci);
         free(ci->key);
+        free(ci->gone);
         free(ci);
     }
+}
+
+void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const bool *del, size_t n) {
+    for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
+        if (!ci->pos || ci->version != v_start || ci->nrows - ci->ngone != old_len || ci->ngone + n > 1024 + ci->nrows / 256) {
+            continue; /* (stale, rows appended since, or so many that building it again pays) */
+        }
+        uint32_t *g = xmalloc(sizeof *g * (ci->ngone + n + 1));
+        size_t m = 0, k = 0, idx = 0, cur = 0;
+        for (size_t r = 0; r < old_len; r++) { /* the deleted ones, numbered as in pos, merged with those before */
+            if (!del[r]) continue;
+            idx += r - cur; /* (the positions between, which are no gone ones) */
+            cur = r;
+            while (k < ci->ngone && ci->gone[k] <= idx) g[m++] = ci->gone[k++], idx++;
+            g[m++] = (uint32_t)idx;
+        }
+        while (k < ci->ngone) g[m++] = ci->gone[k++];
+        free(ci->gone);
+        ci->gone = g;
+        ci->ngone = m;
+        ci->version = t->version;
+    }
+}
+
+/* ci with its deleted rows taken out (new arrays: the old ones may be
+ * shared). */
+static void take_out(ColIndex *ci) {
+    uint32_t *to = xmalloc(sizeof *to * (ci->nrows + 1)); /* old position → new one */
+    for (size_t p = 0, k = 0, shift = 0; p < ci->nrows; p++) {
+        if (k < ci->ngone && ci->gone[k] == p) {
+            to[p] = UINT32_MAX;
+            k++, shift++;
+        } else {
+            to[p] = (uint32_t)(p - shift);
+        }
+    }
+    const size_t n = ci->nrows - ci->ngone;
+    uint32_t *pos = mem_alloc(sizeof *pos * (n + 1));
+    uint64_t *pfx = mem_alloc(sizeof *pfx * (n + 1));
+    size_t m = 0;
+    for (size_t i = 0; i < ci->nrows; i++) {
+        const uint32_t p = to[ci->pos[i]];
+        if (p == UINT32_MAX) continue;
+        pos[m] = p;
+        pfx[m++] = ci->pfx[i];
+    }
+    free(to);
+    data_release(ci);
+    ci->pos = pos;
+    ci->pfx = pfx;
+    ci->refs = xmalloc(sizeof *ci->refs);
+    *ci->refs = 1;
+    ci->nrows = n;
+    free(ci->gone);
+    ci->gone = NULL;
+    ci->ngone = 0;
 }
 
 /* A node for col in front of t's others (the first one counts). */
@@ -193,7 +250,8 @@ void colidx_clone(Table *c, const Table *t) {
     for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
         bool seen = false; /* (only the first node of a column counts) */
         for (const ColIndex *x = c->colidx; x && !seen; x = x->next) seen = x->col == ci->col;
-        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows > t->rows.len) {
+        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows > t->rows.len ||
+            ci->ngone) {
             continue;
         }
         ColIndex *n = xcalloc(1, sizeof *n);
@@ -224,6 +282,9 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
     data_release(ci);
+    free(ci->gone); /* (a node made again: rows deleted before are in no position now) */
+    ci->gone = NULL;
+    ci->ngone = 0;
     ci->pos = mem_alloc(sizeof(uint32_t) * (n + 1));
     ci->pfx = mem_alloc(sizeof(uint64_t) * (n + 1));
     ci->refs = xmalloc(sizeof *ci->refs);
@@ -246,7 +307,7 @@ static ColIndex *fresh_index(const Table *t, int col, const TableKey *k) {
     for (; ci; ci = ci->next) {
         if (ci->col == col) break;
     }
-    if (!ci || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version) return NULL;
+    if (!ci || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->ngone) return NULL;
     return ci->nrows == t->rows.len && same_cols(ci, k) ? ci : NULL;
 }
 
@@ -278,6 +339,29 @@ static ColIndex *usable(Table *t, int col) {
     CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
     if (cs) cache_build_lock(cs);
     ci = fresh_index(t, col, k);
+    ColIndex *x = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
+    while (!ci && x && x->col != col) x = x->next;
+    if (!ci && x && x->pos && x->ngone && x->version == t->version && x->nrows - x->ngone <= t->rows.len && same_cols(x, k)) {
+        if (rows_threaded) { /* (a node others may read is not changed) */
+            ColIndex *n = new_node(t, col);
+            n->key = xmalloc(sizeof(int) * (size_t)x->nkey);
+            memcpy(n->key, x->key, sizeof(int) * (size_t)x->nkey);
+            n->nkey = x->nkey;
+            n->nrows = x->nrows;
+            n->pos = x->pos, n->pfx = x->pfx, n->refs = x->refs;
+            __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
+            n->gone = xmalloc(sizeof *n->gone * (x->ngone + 1));
+            memcpy(n->gone, x->gone, sizeof *n->gone * x->ngone);
+            n->ngone = x->ngone;
+            x = n;
+        }
+        take_out(x);
+        __atomic_store_n(&x->version, t->version, __ATOMIC_RELEASE);
+        ci = fresh_index(t, col, k); /* (NULL with rows appended since: with_tail) */
+        if (cs) cache_build_unlock(cs);
+        cacheset_release(cs);
+        return ci;
+    }
     if (!ci) ci = make_index(t, col, k);
     if (cs) cache_build_unlock(cs);
     cacheset_release(cs);
@@ -317,7 +401,7 @@ static ColIndex *with_tail(Table *t, int col) {
     ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
     while (ci && ci->col != col) ci = ci->next;
     if (!k || !ci || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows >= t->rows.len ||
-        !same_cols(ci, k) || t->rows.len > UINT32_MAX) {
+        ci->ngone || !same_cols(ci, k) || t->rows.len > UINT32_MAX) {
         return NULL;
     }
     if (t->rows.len - ci->nrows <= 1024 + ci->nrows / 1024) return ci;

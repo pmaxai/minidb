@@ -60,6 +60,10 @@ const ColIndex *colidx_built(const Table *t, const TableKey *k);
  * positions (table_clone). */
 void colidx_clone(Table *c, const Table *t);
 void colidx_free_all(ColIndex *first);
+/* A DELETE took the rows del[r] out of t's old_len rows; the indexes valid
+ * at v_start (before it) note them and stay valid: the next lookup takes
+ * them out in one pass. */
+void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const bool *del, size_t n);
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);

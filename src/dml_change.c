@@ -1,5 +1,6 @@
 /* DELETE and UPDATE, and what they share with INSERT. */
 #include "dml.h"
+#include "colindex.h"
 #include "astwalk.h"
 #include "cold_write.h"
 #include "rows.h"
@@ -87,6 +88,8 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
         return true;
     }
     if (!cold_write_rows(t, &sl, d->where, &ctx, !d->where)) return false;
+    const uint64_t v_start = t->version;
+    const size_t old_len = t->rows.len;
     bool *del = arena_alloc(&db->stmt_arena, t->rows.len + 1);
     size_t n;
     if (!match_rows(&ctx, &sl, d->where, del, &n, NULL, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
@@ -107,6 +110,7 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
         t->rows.len = o;
         table_touch_ordered(t);
         table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
+        colidx_deleted(t, v_start, old_len, del, n);
     }
     out_changes(out, (long long)n);
     return true;

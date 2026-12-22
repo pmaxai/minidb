@@ -1186,3 +1186,10 @@ ranking, hybrid search in a fresh process, first embed()).
   filtered vector search; 3. prepared requests faster in the engine; 4.
   keyword index from the stored one; 5. edge-case SQL against sqlite3.
 
+
+## Done entries moved 2026-12-22 00:50 UTC
+- 2026-12-21 19:20 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
+  amx_attention.c; bert_pool.c split off): 8-bit weights and inputs, large
+  inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
+  8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
+  samples.py (profiles without perf), ab.py, probe_embed_same.py.

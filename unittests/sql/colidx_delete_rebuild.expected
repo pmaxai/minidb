@@ -1,0 +1,24 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "columns": ["count(*)"], "rows": [[5000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[122]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[122]]}
+{"ok": true, "changes": 19}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 55}
+{"ok": true, "columns": ["count(*)"], "rows": [[119]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[121, 305011]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[240, 602019]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[240, 602019]]}
+{"ok": true, "changes": 80}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[119, 301035]]}
+{"ok": true, "changes": 119}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[235, 592374]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[1, 5002]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[354, 895044]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[97, 245335]]}

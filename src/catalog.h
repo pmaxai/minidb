@@ -84,6 +84,8 @@ typedef struct ColIndex {
                                 first key column (colindex.c key_prefix) */
     bool wanted;             /* a lookup wanted it at version wanted_at */
     uint64_t wanted_at;
+    uint32_t *gone;          /* rows deleted since (DELETE), as numbered in pos, ascending: */
+    size_t ngone;            /* … the next lookup takes them out (colindex.c) */
 } ColIndex;
 
 /* A unique key's rows by key value, for single-row uniqueness checks

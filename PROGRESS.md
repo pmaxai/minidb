@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-21 23:25 UTC
+Updated: 2026-12-22 00:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,9 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 00:50 UTC: column indexes kept through DELETE (rows noted as
+  pending, taken out at the next lookup): 1M rows, lookup after a DELETE
+  14.8 -> 3.1 ms. probe_index_tail.py now also deletes ranges and matches.
 - 2026-12-21 23:55 UTC: clones share their table's column indexes
   (refcounted positions; a rebuild makes a new node when threads run):
   server lookup after an INSERT on 300k rows 2.1 ms -> 63 us. TSan clean.
@@ -41,11 +44,6 @@ vector_index exploration (Next 0).
 - 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
   thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
   tools/probe_server_full.py (disk full under a server).
-- 2026-12-21 19:20 UTC: embed method bert_amx8, default (amx8.c, bert8.c,
-  amx_attention.c; bert_pool.c split off): 8-bit weights and inputs, large
-  inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
-  8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
-  samples.py (profiles without perf), ab.py, probe_embed_same.py.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -59,8 +57,9 @@ vector_index exploration (Next 0).
    statement ~50. Ideas: EXPERIMENTS.md "Ideas", first entry.
 2. Column indexes after writes (1M rows, lookup 25 us): kept through
    appends, UPDATEs of other columns and clones (transactions, every server
-   write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us); still a scan
-   after a DELETE (20 ms: positions shift, column copies re-read too).
+   write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us) and DELETEs
+   (3.1 ms on 1M rows: one pass making the arrays again; a DELETE of one
+   row costs 1.3 ms itself; column copies are still re-read after one).
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
