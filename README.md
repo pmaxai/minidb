@@ -4,12 +4,12 @@ minidb is a small SQL database engine for AI agents, written in C17 with
 no libraries beyond libc and POSIX. One program keeps a whole database in
 one file and understands SQL the way SQLite does. On top of that it has
 search by meaning (vectors, exact or with a recall target), keyword search
-(FTS5 tables, `MATCH`, `bm25`, `highlight`) and both together, built-in
+(FTS5 tables, `MATCH`, `bm25`, `highlight`, `snippet`) and both together, built-in
 text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 09:20 UTC)
+## State (2026-12-22 18:35 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -42,7 +42,7 @@ tall, queries nested 200 deep, 256 MiB texts, 1.5 GB of statement memory,
 
 How searches work: vectors of a large load are clustered while they are
 inserted, so also searches without an index read only the clusters that
-can hold a closer row, exactly; a vector index (`ivf_est`) with a recall
+can hold a closer row, exactly; a vector index (`ivf_rank`) with a recall
 target below 1 (default 0.95) stops as soon as its estimate of what is
 still missing allows, with filters tested on the way. Keyword searches
 score candidates from an index of words. All of these are stored in the
@@ -57,36 +57,39 @@ about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).
 Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
-approximate one (about 0.38 ms against 0.22 ms per query at 0.95 with the
-default method `ivf_rank` since 2026-12-22), so the ratio is about 1.7
-(1.0-1.3 with filters keeping 10% or 1%, as exact searches got 1.2-2.6
-times faster that day); finer lists do not help (a query's nearest
-rows are spread over its whole data cluster, see EXPERIMENTS.md). (`python3 tools/spec_ratios.py` checks these rules on
-benchmark results; a filter keeping 0.1% is faster than none, and at 0.99
-a filter keeping 1% is 3.4 times faster than exact.)
+approximate one (about 0.36 ms against 0.18 ms per query at 0.95, 0.24 ms
+at 0.99), so the ratio is about 2 (1.3–2 with filters keeping 10% or 1%);
+finer lists do not help (a query's nearest rows are spread over its whole
+data cluster, see EXPERIMENTS.md). `python3 tools/spec_ratios.py` checks
+these rules on benchmark results.
 
-Latest full-size benchmarks (`python3 tests/bench.py`, runs at 21:00,
-01:20, 07:00, 09:12 and 10:53 UTC, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and AMX,
-database file; also in `perf/results.csv`). The machine is noisy (±25%
+Latest full-size benchmarks (`python3 tests/bench.py`, runs at 18:17 and
+18:27 UTC on 2026-12-22, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and
+AMX, database file; also in `perf/results.csv`). The machine is noisy (±25%
 between runs and hours); compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
-| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.003–0.005 s |
-| building the vector index; inserting 10,000 vectors into it | 0.022–0.027 s (the load already clustered them); 0.065–0.076 s |
-| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.011–0.021 s, recall 0.998; 0.007–0.012 / 0.007–0.017 s |
-| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.021–0.040 s; 0.10–0.13 s (with ivf_rank's calibration) |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.011–0.014 / 0.009–0.014 / 0.009–0.013 / 0.007–0.009 s, recall 0.97–1 |
-| … target 0.99 / exact, no filter; filters 10% / 1%, 0.99 and exact | 0.015 / 0.019 s; 0.014 / 0.014 and 0.015 / 0.012 s (10:53) |
+| 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.002 s |
+| building the vector index; inserting 10,000 vectors into it | 0.040–0.047 s (the load already clustered them); 0.049–0.052 s |
+| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.010–0.012 s, recall 0.979; 0.006–0.008 / 0.008–0.010 s |
+| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.018 s; 0.096 s |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.009 / 0.008 / 0.010 / 0.005 s, recall 0.97–1 |
+| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.012 / 0.011 / 0.010 / 0.006 s, recall 0.998–1 |
+| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.018 / 0.016 / 0.013 / 0.005 s |
 | `embed()` of a new short text, minilm / potion | 0.5–0.6 ms / < 0.1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.8–3.9 s / 0.04–0.05 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.020 s |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.028–0.036 s, overlap with the exact result 1.0 |
-| start + first query / start + first `embed()` | 0.002 s / 0.013–0.014 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.54–0.65 s; 1.0–1.2 s (one `fdatasync` each) |
-| 50,000 lookups by primary key / by indexed column / prepared | 0.25 / 0.53 / 0.25 s (bound by the client) |
-| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.05; 0.035; 0.10 s |
-| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 45–60 µs; 1.1–1.6 million/s (pipelined); 5,300–6,900 / 15,000–18,800 per second |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.5–2.6 s / 0.03 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.021–0.025 s |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.023–0.030 s, overlap with the exact result 1.0 |
+| start + first query / start + first `embed()` | 0.002 s / 0.012–0.015 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.44–0.53 s; 1.0–1.2 s (one `fdatasync` each) |
+| 50,000 lookups by primary key / by indexed column / prepared | 0.18 / 0.41–0.47 / 0.23 s (bound by the client) |
+| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.03–0.05; 0.03; 0.09 s |
+| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 49–61 µs; 1.1–1.3 million/s (pipelined); 5,500–6,600 / 16,700–19,100 per second |
+
+Changing one row of 1,000,000 by its key (`UPDATE`, `INSERT OR REPLACE`,
+upserts) takes 0.02–0.15 ms in memory and about 0.1 ms with its commit to a
+file; a `DELETE` 0.4 ms.
 
 A new process with one question on a large file: a row by key or an
 indexed value about 2–5 ms in 1,000,000 rows, a vector search 4 ms, a
