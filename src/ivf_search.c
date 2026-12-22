@@ -1,5 +1,6 @@
 /* Vector index method `ivf`: the exact clustered search (see ivf.h). */
 #include "ivf_int.h"
+#include "bert_pool.h"
 #include "colcache.h"
 
 #include <math.h>
@@ -121,7 +122,8 @@ void ivf_top_add(IvfTop *t, double d, uint32_t pos) {
         return;
     }
     if (t->nc == t->cap) {
-        t->cand = arena_realloc(t->a, t->cand, sizeof(IvfCand) * t->cap, sizeof(IvfCand) * t->cap * 2);
+        if (t->a) t->cand = arena_realloc(t->a, t->cand, sizeof(IvfCand) * t->cap, sizeof(IvfCand) * t->cap * 2);
+        else t->cand = xrealloc(t->cand, sizeof(IvfCand) * t->cap * 2); /* (a helper thread's) */
         t->cap *= 2;
     }
     t->cand[t->nc++] = (IvfCand){d, pos};
@@ -271,6 +273,175 @@ bool ivf_estimates(const Ivf *ix, const IvfMode *mode) {
     return mode && mode->miss > 0 && mode->share > 0 && ix->est;
 }
 
+/* ---- the exact walk on two cores (exploration, MINIDB_PAR) ----
+ * Without a filter: the caller and a helper (bert_pool.h) each pop the
+ * next list (nearest bound first) and keep their own k nearest; members
+ * are cut with the least of the two k-th distances (at least the k-th of
+ * all, so nothing nearer is lost) and the walk stops when the next list's
+ * bound is beyond it, as alone. The two answers merge at the end. */
+typedef struct ExactPar {
+    const Ivf *ix;
+    int col;
+    const float *q;
+    uint32_t dims;
+    const struct VcQuery *vq;
+    IvfOrder *ord;
+    int nord;
+    size_t k, cap_rows, live;
+    atomic_flag lock;
+    bool done, give_up, estimated;
+    size_t lists;
+    _Atomic size_t tested;
+    _Atomic double kbest;
+    IvfTop top[2];
+    Parts parts;
+} ExactPar;
+
+static double kth_now(const IvfTop *t, _Atomic double *share) {
+    double mine = t->hn == t->k ? t->h[0] : INFINITY, s = atomic_load_explicit(share, memory_order_relaxed);
+    return mine < s ? mine : s;
+}
+
+static void share_least(_Atomic double *x, double v) {
+    double cur = atomic_load_explicit(x, memory_order_relaxed);
+    while (v < cur && !atomic_compare_exchange_weak_explicit(x, &cur, v, memory_order_relaxed, memory_order_relaxed)) {
+    }
+}
+
+/* One list's members into top (no filter, the int8 copies' bounds first). */
+static bool exact_list(ExactPar *xp, IvfTop *top, IvfOrder cur) {
+    const Ivf *ix = xp->ix;
+    const uint32_t dims = xp->dims;
+    IvfList *L = &ix->lists[cur.list];
+    /* the list's int8 copy: made by the caller only (it may hold the build
+     * lock already, which is recursive for it alone); without it a helper
+     * takes every member's exact distance */
+    bool copy = __atomic_load_n(&L->cok, __ATOMIC_ACQUIRE);
+    if (!copy && !pool_me) {
+        if (ix->cset) cache_build_lock(ix->cset);
+        if (!L->cok) ivf_list_copy((Ivf *)ix, L, xp->vq->vc);
+        if (ix->cset) cache_build_unlock(ix->cset);
+        copy = true;
+    }
+    double kth = kth_now(top, &xp->kbest);
+    uint32_t m0 = 0, m1 = L->n;
+    if (kth < INFINITY) {
+        double kl2 = ivf_reach(ix->l2, kth, cur.dhi);
+        double lo = cur.dlo - kl2, hi = cur.dhi + kl2;
+        uint32_t a0 = 0, b0 = L->n;
+        while (a0 < b0) {
+            uint32_t mid = (a0 + b0) / 2;
+            if (L->r[mid] < lo) a0 = mid + 1;
+            else b0 = mid;
+        }
+        m0 = a0;
+        while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
+    }
+    atomic_fetch_add_explicit(&xp->tested, m1 - m0, memory_order_relaxed);
+    uint32_t plain[IVF_BATCH];
+    int nq = 0;
+    for (uint32_t m = m0; m < m1; m++) {
+        const uint32_t ahead = m + 8;
+        if (copy && ahead < m1) {
+            const char *next = (const char *)L->cc + (size_t)ahead * dims;
+            for (uint32_t o = 0; o < dims; o += 64) __builtin_prefetch(next + o);
+            __builtin_prefetch(&L->crow[ahead]);
+        }
+        if (copy && kth < INFINITY) {
+            float lb, ub;
+            const CopyRow *cr = &L->crow[m];
+            VcRow r = {NULL, cr->inv, cr->err, cr->csum, cr->norm2};
+            vcache_bound_copy(xp->vq, L->cc + (size_t)m * dims, &r, &lb, &ub);
+            if ((double)lb > kth) continue;
+        }
+        const uint32_t epos = L->ent[m];
+        __builtin_prefetch(&ix->ent[epos]);
+        plain[nq++] = epos;
+        if (nq == IVF_BATCH) {
+            if (!top_rows(ix, xp->col, xp->q, dims, NULL, NULL, top, plain, nq)) return false;
+            nq = 0;
+            if (top->hn == top->k) share_least(&xp->kbest, top->h[0]);
+            kth = kth_now(top, &xp->kbest);
+        }
+    }
+    if (nq && !top_rows(ix, xp->col, xp->q, dims, NULL, NULL, top, plain, nq)) return false;
+    if (top->hn == top->k) share_least(&xp->kbest, top->h[0]);
+    return true;
+}
+
+static void exact_lanes(void *arg) {
+    ExactPar *xp = arg;
+    int tried = 0, me = part_take(&xp->parts, &tried);
+    if (me < 0) return;
+    IvfTop *top = &xp->top[me];
+    for (;;) {
+        while (atomic_flag_test_and_set_explicit(&xp->lock, memory_order_acquire)) {
+#if defined(__x86_64__) || defined(__i386__)
+            __builtin_ia32_pause();
+#endif
+        }
+        bool have = false;
+        IvfOrder cur;
+        if (!xp->done) {
+            const double kth = atomic_load_explicit(&xp->kbest, memory_order_relaxed);
+            const size_t tested = atomic_load_explicit(&xp->tested, memory_order_relaxed);
+            if (tested > xp->cap_rows) xp->done = xp->give_up = true;
+            else if (!xp->estimated && kth < INFINITY && tested > xp->live / 16) {
+                xp->estimated = true;
+                if (tested + annulus_rows(xp->ix, xp->ord, xp->nord, kth) > xp->live / 4) xp->done = xp->give_up = true;
+            }
+            if (!xp->done && (xp->nord == 0 || xp->ord[0].lb > kth + 1e-6 + 1e-6 * kth)) xp->done = true;
+            if (!xp->done) {
+                cur = ivf_ord_pop(xp->ord, &xp->nord);
+                xp->lists++;
+                have = true;
+            }
+        }
+        atomic_flag_clear_explicit(&xp->lock, memory_order_release);
+        if (!have) return;
+        if (!exact_list(xp, top, cur)) { /* (a row without its vector: give the search up) */
+            while (atomic_flag_test_and_set_explicit(&xp->lock, memory_order_acquire)) {
+            }
+            xp->done = xp->give_up = true;
+            atomic_flag_clear_explicit(&xp->lock, memory_order_release);
+            return;
+        }
+    }
+}
+
+/* -1: not on two cores; 0: give up (scan); 1: the answer in *top. */
+static int exact_par(const Ivf *ix, int col, const float *q, uint32_t dims, size_t k, const struct VcQuery *vq,
+                     IvfOrder *ord, int nord, IvfTop *top, IvfStats *st, Arena *a) {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("MINIDB_PAR") ? atoi(getenv("MINIDB_PAR")) : 1;
+    extern int ivf_dots_serial;
+    if (!mode || (mode == 2 && ivf_dots_serial) || pool_me || pool_nosplit || !pool_ready() || pool_threads() < 2) return -1;
+    ExactPar *xp = arena_alloc(a, sizeof *xp);
+    *xp = (ExactPar){.ix = ix, .col = col, .q = q, .dims = dims, .vq = vq, .ord = ord, .nord = nord, .k = k,
+                     .cap_rows = ix->slots.live * 2 / 5, .live = ix->slots.live, .lock = ATOMIC_FLAG_INIT,
+                     .parts = {.n = 2}};
+    atomic_init(&xp->tested, 0);
+    atomic_init(&xp->kbest, INFINITY);
+    for (int l = 0; l < 2; l++) {
+        xp->top[l] = (IvfTop){arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, xmalloc(sizeof(IvfCand) * 64), 0, 64, NULL};
+    }
+    bool ran = pool_try_run(exact_lanes, xp);
+    int r = !ran ? -1 : xp->give_up ? 0 : 1;
+    if (r == 1) {
+        st->lists_scanned += xp->lists;
+        st->rows_tested += atomic_load(&xp->tested);
+        for (int l = 0; l < 2; l++) {
+            const IvfTop *t = &xp->top[l];
+            const double kth = t->hn == t->k ? t->h[0] : INFINITY;
+            for (size_t i = 0; i < t->nc; i++) {
+                if (t->cand[i].d <= kth) ivf_top_add(top, t->cand[i].d, t->cand[i].pos);
+            }
+        }
+    }
+    free(xp->top[0].cand), free(xp->top[1].cand);
+    return r;
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
@@ -352,6 +523,11 @@ walk:
     }
     IvfTop top;
     ivf_top_init(&top, k, a);
+    if (!keep && vq && !nprobe && !(mode && mode->tests)) {
+        int r = exact_par(ix, col, q, dims, k, vq, ord, nord, &top, st, a);
+        if (r == 0) return false;
+        if (r > 0) return top_out(&top, a, pos, n);
+    }
     size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
