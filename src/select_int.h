@@ -39,6 +39,7 @@ typedef struct Collector {
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;
     const Value *last;     /* the sort keys of the row collected last */
+    bool sorted; /* the rows come in ORDER BY order: no keys, no sort (collector_sorted) */
     bool plain;            /* every result and sort key is a column or a constant: a row that
                             * is not among the best k is left before its results are computed */
     Value *keys;           /* room for one row's sort keys then */
@@ -53,6 +54,9 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
 void collector_free(Collector *c);
 /* Evaluates the result columns and sort keys for the current row. */
 bool collect_row(Collector *c);
+/* Before the first row, no DISTINCT: they come in ORDER BY order, only as
+ * many as are wanted. */
+void collector_sorted(Collector *c);
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink);
 /* *keep: the current row passes where (NULL: no WHERE). False on an error. */
 bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);

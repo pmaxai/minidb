@@ -158,10 +158,23 @@ static void heap_sort_out(Collector *c) {
     }
 }
 
+void collector_sorted(Collector *c) {
+    c->sorted = true;
+    c->k = 0;
+}
+
 /* Evaluates the result columns and sort keys for the current row. */
 bool collect_row(Collector *c) {
     Arena *a = c->ctx->arena;
     SortRow sr;
+    if (c->sorted) {
+        sr = (SortRow){.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1))};
+        for (int i = 0; i < c->ncols; i++) {
+            if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
+        }
+        vec_push(&c->rows, sr);
+        return true;
+    }
     if (c->plain && c->rows.len == c->k && c->k) {
         const SortSpec sp = {c->s->order, c->s->norder};
         for (int i = 0; i < c->s->norder; i++) {
@@ -221,7 +234,7 @@ bool collector_past(const Collector *c, int n) {
 
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
     if (c->k) heap_sort_out(c);
-    else if (c->s->norder && c->rows.len > 1) sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
+    else if (!c->sorted && c->s->norder && c->rows.len > 1) sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {
         if (!sink->row(sink, c->rows.items[i].vals)) return false;

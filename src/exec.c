@@ -402,10 +402,11 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     commits_enter(db, st, out);
     bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
-    if (writes) out_sync(out); /* (it may wait for the write lock) */
+    const bool waits = writes && db->pager && !(db->in_txn && db->locked) && !db->group.open;
+    if (waits) out_sync(out); /* (it may wait for the write lock) */
     if (st && !begin_for(db, st, &err)) st = NULL;
     if (st && keyed_select(db, st, out)) st = NULL, ok = out->brief = true;
-    else out_sync(out);
+    else if (!out->streak) out_sync(out);
     if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */
     bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
     if (rows_change && db->hub && !db->in_txn) hub_implicit(db);

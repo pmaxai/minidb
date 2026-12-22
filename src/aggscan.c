@@ -171,7 +171,7 @@ static inline __attribute__((always_inline)) void prefetch_copies(const ColView 
  * as lo … hi (positions, or indexes into *ixp). */
 static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int *cols,
                        ColView *view, const int *kcols, int nk, ColView *kviews, const uint32_t **ixp, size_t *lo,
-                       size_t *hi) {
+                       size_t *hi, OrdView *ord, bool *ordered) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || nagg > AGG_COPIES_MAX || !colcache_on()) return false;
     if (sc->reverse || sc->started || sc->done) return false;
@@ -221,9 +221,21 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
         }
         return true;
     }
+    bool all = true;
+    if (ord && *ixp && *ixp == sc->ix) { /* a slice of a column index: in that index's order, if it is worth that now */
+        int r = 1;
+        for (int i = 0; i < nagg && r >= 0; i++) {
+            if (cols[i] < 0) continue;
+            const bool sums = kinds[i] != AGG_MIN && kinds[i] != AGG_MAX;
+            const int one = colcache_ordered(t, cols[i], *ixp + *lo, *hi - *lo, sums, &ord[i]);
+            r = one < 0 ? -1 : one == 0 ? 0 : r;
+        }
+        if (r > 0) return *ordered = true;
+        for (int i = 0; i < nagg && r == 0 && all; i++) all = cols[i] < 0 || colcache_view_fresh(t, cols[i], &view[i]);
+        if (r == 0) return all;
+    }
     /* every copy asked for (a refusal counts as wanting it: the next such
      * query builds them all) */
-    bool all = true;
     for (int i = 0; i < nagg; i++) {
         if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], *hi - *lo, &view[i])) all = false;
     }
@@ -241,39 +253,41 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     ColView view[AGG_COPIES_MAX];
     size_t lo, hi;
     const uint32_t *ix;
-    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, NULL, 0, NULL, &ix, &lo, &hi))
+    OrdView ord[AGG_COPIES_MAX];
+    bool ordered = false;
+    if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, NULL, 0, NULL, &ix, &lo, &hi, ord, &ordered))
         return false;
     Table *t = sc->sl->src[0].t;
     EvalCtx *ctx = sc->ctx;
     size_t n = t->rows.len, rp = 0;
     bool first = true;
-    /* a slice of a column index: the copies in that index's order, read
-     * contiguously (entry off + x is row ix[x]) */
-    ColView ord[AGG_COPIES_MAX];
-    size_t off = 0;
-    bool ordered = ix && ix == sc->ix;
-    for (int i = 0; i < nagg && ordered; i++) {
-        size_t o;
-        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, hi - lo, &ord[i], &o)) ordered = false;
-        else if (cols[i] >= 0) off = o; /* (the same for every column: one index slice) */
-    }
-    if (ordered) {
-        for (size_t x = lo; x < hi; x++) {
-            size_t p = ix[x];
-            if (p >= n) break;
-            for (int i = 0; i < nagg; i++) {
-                if (cols[i] < 0) states[i].count++;
-                else if (!step_one_at(&states[i], kinds[i], calls[i], &ord[i], off + x, t, cols[i], p, ctx, NULL)) {
+    if (ordered) { /* one aggregate after the other */
+        const size_t m = hi - lo;
+        rp = ix[lo];
+        for (int i = 0; i < nagg; i++) {
+            AggState *st = &states[i];
+            const OrdView *o = &ord[i];
+            if (cols[i] < 0) {
+                st->count += (int64_t)m;
+                continue;
+            }
+            if (o->sum && kinds[i] != AGG_MIN && kinds[i] != AGG_MAX) { /* (as int_step for each: no sum overflows) */
+                if (kinds[i] != AGG_COUNT) st->isum += o->sum[m] - o->sum[0];
+                st->count += (int64_t)m - (o->nulls ? o->nulls[m] - o->nulls[0] : 0);
+                continue;
+            }
+            const ColView v = {o->kind, o->iv, m};
+            for (size_t x = 0; x < m; x++) {
+                if (!step_one_at(st, kinds[i], calls[i], &v, x, t, cols[i], ix[lo + x], ctx, NULL)) {
                     *ok = false;
                     sc->done = true;
                     return true;
                 }
+                if (i == bare_agg && st->hit) rp = ix[lo + x];
             }
-            if (first || (bare_agg >= 0 && states[bare_agg].hit)) rp = p;
-            first = false;
         }
         sc->done = true;
-        *any = !first;
+        *any = true;
         *rowpos = rp;
         return true;
     }
@@ -520,7 +534,7 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
         if (!key_form(s->group[k], sc->sl->src[0].t, &kcols[k], &ops[k], &cs[k])) return false;
     }
     const uint32_t *ix;
-    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, s->ngroup, kvs, &ix, &lo, &hi)) return false;
+    if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, s->ngroup, kvs, &ix, &lo, &hi, NULL, NULL)) return false;
     Table *t = sc->sl->src[0].t;
     size_t n = t->rows.len;
     int kcol = kcols[0], op = ops[0];

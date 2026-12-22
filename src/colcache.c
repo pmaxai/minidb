@@ -1,7 +1,6 @@
 /* Numeric column copies for filters: see colcache.h. */
-#include "colcache.h"
+#include "colcache_int.h"
 #include "bigmem.h"
-#include "cacheset.h"
 #include "threads.h"
 
 #include <stdlib.h>
@@ -16,76 +15,15 @@
 #define HAVE_X86 1
 #endif
 
-/* Blocks of CC_B rows are brought up to date on their own, when a filter
- * first reads them after a change: a scan that stops early (LIMIT) reads
- * only the blocks it reached. */
-enum { CC_B = 4096 };
-
-typedef struct ColCache {
-    struct ColCache *next;
-    CacheSet *cs;      /* whose build lock guards bringing blocks up to date */
-    int col;
-    size_t n, cap;     /* rows covered (t->rows.len when last matched), allocated */
-    uint8_t *kind;     /* 0 NULL, 1 integer, 2 real, 3 other, 4 text */
-    int64_t *iv;       /* the integer, or the real's bits */
-    Row **rows;        /* the row each position held when read (a reference) */
-    uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never, or
-                          its summaries are to be made again: its rows changed) */
-    uint32_t *bnonint; /* per block: rows whose kind is not 1 */
-    int8_t *i8;        /* the integer when it fits in a byte (else 0) */
-    uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
-    int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
-    uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
-    uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
-    size_t want_rows;  /* … wanted for so many rows since */
-    uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
-    uint64_t sorted_at; /* Table.version + 1 at which sorted was found (0: never) */
-    bool sorted;       /* every value an integer, in ascending order (colcache_view_sorted) */
-    bool long_text;    /* a text was read whose prefix is not all of it (text_whole); atomic: other sessions
-                        * may read other blocks meanwhile, a block's own texts are in before its bver */
-    size_t owed;       /* rows tested without the copy (colcache_worth) */
-    struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
-    int nord;
-    struct Memo *memo;   /* answers of colcache_filter whose first term is on this column */
-} ColCache;
-
-/* The last answers of colcache_filter: a search that filters the same way
- * again (another query vector, the same WHERE) takes its rows from here
- * instead of a pass over the column. Only selective filters are kept. */
-enum { MEMOS = 4, MEMO_TERMS = 8 };
-typedef struct Memo {
-    uint64_t version;   /* Table.version (0: empty) */
-    Row *const *items;  /* and the table's row array, as a check */
-    size_t len, lo, hi, m;
-    bool nulls;
-    int n;
-    NumTerm nt[MEMO_TERMS];
-    uint32_t *out;
-} Memo;
-
-/* Column c's copy permuted into the order of the ColIndex on icol (its
- * positions array base, n rows, at Table.version version). */
-typedef struct OrdCopy {
-    int icol;
-    const uint32_t *base;
-    size_t n;
-    uint64_t version, want;
-    size_t want_rows; /* … wanted for so many rows at that version */
-    uint8_t *kind;
-    int64_t *iv;
-} OrdCopy;
-
 bool colcache_on(void) {
     static _Thread_local int on = -1;
     if (on < 0) on = strcmp(default_method("filter_scan"), "columns") == 0;
     return on == 1;
 }
 
-static size_t nblocks(size_t n) { return (n + CC_B - 1) / CC_B; }
-
 static void cc_resize(ColCache *c, size_t n) {
     if (n <= c->cap) return;
-    size_t cap = n + n / 4 + 16, ob = nblocks(c->cap), nb = nblocks(cap);
+    size_t cap = n + n / 4 + 16, ob = cc_nblocks(c->cap), nb = cc_nblocks(cap);
     c->kind = mem_realloc(c->kind, cap);
     c->iv = mem_realloc(c->iv, sizeof(int64_t) * cap);
     c->i8 = mem_realloc(c->i8, cap);
@@ -110,7 +48,7 @@ static void cc_len(ColCache *c, const Table *t) {
         if (c->rows[i]) row_unref(c->rows[i]);
         c->rows[i] = NULL;
     }
-    size_t from = (n < c->n ? n : c->n) / CC_B, to = nblocks(n > c->n ? n : c->n);
+    size_t from = (n < c->n ? n : c->n) / CC_B, to = cc_nblocks(n > c->n ? n : c->n);
     for (size_t b = from; b < to; b++) c->bver[b] = UINT64_MAX;
     c->n = n;
 }
@@ -244,9 +182,9 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
         /* fewer than a block gone: a block's rows come from it and the next,
          * whose summaries together still hold (version 0: Row pointers are
          * checked, the summaries kept); else they are made again */
-        const size_t nb = nblocks(c->n), b0 = gone.items[0] / CC_B;
+        const size_t nb = cc_nblocks(c->n), b0 = gone.items[0] / CC_B;
         for (size_t b = b0; b < nb; b++) {
-            const bool two = b + 1 < nb, redo = gone.len >= CC_B || b >= nblocks(to) || c->bver[b] == UINT64_MAX ||
+            const bool two = b + 1 < nb, redo = gone.len >= CC_B || b >= cc_nblocks(to) || c->bver[b] == UINT64_MAX ||
                                               (two && c->bver[b + 1] == UINT64_MAX);
             if (!redo && two) {
                 c->bnonint[b] += c->bnonint[b + 1];
@@ -259,20 +197,20 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
     }
     /* the blocks before: their rows were all compared (cc_len marks a block
      * the table's end moved in) */
-    const size_t upto = ok && exact ? (gone.len ? gone.items[0] / CC_B : nblocks(c->n)) : 0;
+    const size_t upto = ok && exact ? (gone.len ? gone.items[0] / CC_B : cc_nblocks(c->n)) : 0;
     for (size_t b = 0; b < upto; b++) {
         if (c->bver[b] != UINT64_MAX) c->bver[b] = t->version;
     }
     vec_free(&gone);
 }
 
-static ColCache *cc_find(CacheSet *cs, int col) {
+ColCache *cc_find(CacheSet *cs, int col) {
     ColCache *c = cs->colcache;
     while (c && c->col != col) c = c->next;
     return c;
 }
 
-static ColCache *cc_new(CacheSet *cs, int col) {
+ColCache *cc_new(CacheSet *cs, int col) {
     ColCache *c = xcalloc(1, sizeof *c);
     c->cs = cs;
     c->col = col;
@@ -298,7 +236,7 @@ static ColCache *cc_get(Table *t, int col) {
 bool colcache_view(Table *t, int col, ColView *v) {
     ColCache *c = cc_get(t, col);
     if (!c) return false;
-    for (size_t b = 0; b < nblocks(c->n); b++) cc_block(c, t, b);
+    for (size_t b = 0; b < cc_nblocks(c->n); b++) cc_block(c, t, b);
     *v = (ColView){c->kind, c->iv, c->n};
     return true;
 }
@@ -309,7 +247,7 @@ bool colcache_view_sorted(Table *t, int col, ColView *v) {
     if (__atomic_load_n(&c->sorted_at, __ATOMIC_ACQUIRE) != t->version + 1) {
         cache_build_lock(c->cs);
         bool ok = true;
-        for (size_t b = 0; b < nblocks(c->n) && ok; b++) ok = c->bnonint[b] == 0; /* (a quick no for most columns) */
+        for (size_t b = 0; b < cc_nblocks(c->n) && ok; b++) ok = c->bnonint[b] == 0; /* (a quick no for most columns) */
         for (size_t i = 1; i < c->n && ok; i++) ok = c->iv[i - 1] <= c->iv[i];
         c->sorted = ok;
         __atomic_store_n(&c->sorted_at, t->version + 1, __ATOMIC_RELEASE);
@@ -333,7 +271,7 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
     Row *const *items = t->rows.items;
     size_t len = t->rows.len;
     if (m) cache_build_lock(cs[0]->cs);
-    for (size_t b = 0; b < nblocks(len); b++) {
+    for (size_t b = 0; b < cc_nblocks(len); b++) {
         ColCache *need[MAXC];
         int nn = 0;
         for (int k = 0; k < m; k++) {
@@ -378,27 +316,38 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
     return true;
 }
 
-/* A copy is worth making for the second query at one table version, once
- * the queries have wanted an eighth of the rows. */
-static bool pays(uint64_t *want, size_t *want_rows, const Table *t, size_t rows) {
+bool cc_pays(uint64_t *want, size_t *want_rows, const Table *t, size_t rows) {
     const bool again = *want == t->version + 1;
     *want = t->version + 1;
     *want_rows = (again ? *want_rows : 0) + rows;
     return again && *want_rows >= t->rows.len / 8;
 }
 
-static bool view_cheap(CacheSet *cs, Table *t, int col, size_t rows, ColView *v) {
-    ColCache *c = cc_find(cs, col);
-    if (c && c->n == t->rows.len) {
-        bool fresh = true;
-        for (size_t b = 0; b < nblocks(c->n) && fresh; b++) fresh = c->bver[b] == t->version;
-        if (fresh) {
-            *v = (ColView){c->kind, c->iv, c->n};
-            return true;
-        }
+static bool view_fresh(CacheSet *cs, const Table *t, int col, ColView *v) {
+    const ColCache *c = cc_find(cs, col);
+    if (!c || c->n != t->rows.len) return false;
+    for (size_t b = 0; b < cc_nblocks(c->n); b++) {
+        if (c->bver[b] != t->version) return false;
     }
+    *v = (ColView){c->kind, c->iv, c->n};
+    return true;
+}
+
+bool colcache_view_fresh(Table *t, int col, ColView *v) {
+    if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return false;
+    CacheSet *cs = cache_use(t);
+    if (!cs) return false;
+    cache_build_lock(cs);
+    const bool ok = view_fresh(cs, t, col, v);
+    cache_build_unlock(cs);
+    return ok;
+}
+
+static bool view_cheap(CacheSet *cs, Table *t, int col, size_t rows, ColView *v) {
+    if (view_fresh(cs, t, col, v)) return true;
+    ColCache *c = cc_find(cs, col);
     if (!c) c = cc_new(cs, col);
-    return pays(&c->want, &c->want_rows, t, rows) && colcache_view(t, col, v);
+    return cc_pays(&c->want, &c->want_rows, t, rows) && colcache_view(t, col, v);
 }
 
 bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v) {
@@ -428,63 +377,9 @@ void colcache_free_all(struct ColCache *first) {
         mem_free(c->bmed);
         for (int k = 0; c->memo && k < MEMOS; k++) free(c->memo[k].out);
         free(c->memo);
-        for (int k = 0; k < c->nord; k++) {
-            mem_free(c->ord[k].kind);
-            mem_free(c->ord[k].iv);
-        }
-        free(c->ord);
+        ordcopy_free(c);
         free(c);
     }
-}
-
-static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint32_t *slice, size_t rows, ColView *out,
-                         size_t *off) {
-    const ColIndex *ci = NULL;
-    for (const ColIndex *x = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); x && !ci; x = x->next) {
-        if (x->pos && __atomic_load_n(&x->version, __ATOMIC_ACQUIRE) == t->version && x->nrows == t->rows.len && slice >= x->pos && slice < x->pos + x->nrows)
-            ci = x;
-    }
-    ColCache *c = cc_find((CacheSet *)cs, col);
-    if (!ci || !c || c->n != t->rows.len) return false;
-    for (size_t b = 0; b < nblocks(c->n); b++) {
-        if (c->bver[b] != t->version) return false; /* (the caller's view is fresh: this is a check) */
-    }
-    OrdCopy *o = NULL;
-    for (int k = 0; k < c->nord && !o; k++) {
-        if (c->ord[k].icol == ci->col) o = &c->ord[k];
-    }
-    if (!o) {
-        c->ord = xrealloc(c->ord, sizeof(OrdCopy) * (size_t)(c->nord + 1));
-        o = &c->ord[c->nord++];
-        memset(o, 0, sizeof *o);
-        o->icol = ci->col;
-    }
-    if (!(o->kind && o->version == t->version && o->base == ci->pos && o->n == ci->nrows)) {
-        if (!pays(&o->want, &o->want_rows, t, rows)) return false;
-        size_t n = ci->nrows;
-        o->kind = mem_realloc(o->kind, n + 1);
-        o->iv = mem_realloc(o->iv, sizeof(int64_t) * (n + 1));
-        for (size_t j = 0; j < n; j++) {
-            if (j + 16 < n) __builtin_prefetch(&c->iv[ci->pos[j + 16]]);
-            o->kind[j] = c->kind[ci->pos[j]];
-            o->iv[j] = c->iv[ci->pos[j]];
-        }
-        o->base = ci->pos;
-        o->n = n;
-        o->version = t->version;
-    }
-    *out = (ColView){o->kind, o->iv, o->n};
-    *off = (size_t)(slice - ci->pos);
-    return true;
-}
-
-bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, size_t rows, ColView *out, size_t *off) {
-    CacheSet *cs = cache_use(t);
-    if (!cs) return false;
-    cache_build_lock(cs);
-    bool ok = view_ordered(cs, t, col, slice, rows, out, off);
-    cache_build_unlock(cs);
-    return ok;
 }
 
 /* ---- filtering ---- */
@@ -648,7 +543,7 @@ static void *cc_fill_run(void *arg) {
 
 static void cc_first_fill(ColCache *c, const Table *t) {
     enum { MIN_BLOCKS = 32 };
-    size_t nb = nblocks(c->n);
+    size_t nb = cc_nblocks(c->n);
     int nt = threads_max();
     if ((size_t)nt > nb / 8) nt = (int)(nb / 8);
     if (nb < MIN_BLOCKS || nt < 2) return;
@@ -708,7 +603,7 @@ void colcache_loaded(Table *t) {
     }
     if (!n) return;
     cache_build_lock(cs[0]->cs);
-    const size_t nb = nblocks(t->rows.len);
+    const size_t nb = cc_nblocks(t->rows.len);
     int nt = threads_max();
     if ((size_t)nt > nb) nt = (int)nb;
     if (nt >= 1) {
@@ -828,7 +723,7 @@ size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *po
     for (int j = 0; j < n; j++) {
         if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
         cc_first_fill(cs[j], t);
-        for (size_t b = 0; b < nblocks(cs[j]->n); b++) cc_block(cs[j], t, b);
+        for (size_t b = 0; b < cc_nblocks(cs[j]->n); b++) cc_block(cs[j], t, b);
     }
     size_t o = 0;
     for (size_t x = 0; x < m; x++) {
@@ -852,7 +747,7 @@ bool colcache_worth(Table *t, const NumTerm *nt, int n, size_t rows) {
     for (int j = 0; j < n; j++) {
         ColCache *c = cc_get(t, nt[j].col);
         if (!c) return false;
-        size_t nb = nblocks(c->n), unread = 0;
+        size_t nb = cc_nblocks(c->n), unread = 0;
         for (size_t b = 0; b < nb; b++) unread += __atomic_load_n(&c->bver[b], __ATOMIC_RELAXED) == UINT64_MAX;
         if (unread * 4 <= nb) continue;
         size_t owed = __atomic_add_fetch(&c->owed, rows, __ATOMIC_RELAXED);
@@ -869,7 +764,7 @@ bool colcache_tests(Table *t, const NumTerm *nt, int n, ColTests *out) {
         if (!c) return false;
         cc_first_fill(c, t);
         bool ints = true, small = true, medium = true;
-        for (size_t b = 0; b < nblocks(c->n); b++) {
+        for (size_t b = 0; b < cc_nblocks(c->n); b++) {
             cc_block(c, t, b);
             ints &= c->bnonint[b] == 0;
             small &= c->bsmall[b] != 0;

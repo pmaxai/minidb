@@ -66,7 +66,9 @@ printed line is committed and on disk. (When short `INSERT`, `UPDATE` or
 other, as in a script, they are made durable together, up to about 2 ms of
 them at a time, and their lines are written after that; each is still a
 transaction of its own. Many small changes in one transaction, or in one
-script, therefore take about the same time.)
+script, therefore take about the same time. While at least eight
+statements in a row have each taken less than 0.1 ms and more are waiting,
+lines are handed over together, too, 0.3 ms of them at a time.)
 
 ```
 {"ok": true, "changes": 0}

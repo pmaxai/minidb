@@ -1,6 +1,7 @@
 #include "output.h"
 
 #include <string.h>
+#include <time.h>
 
 void out_init(Output *o, FILE *fp, bool json) {
     memset(o, 0, sizeof *o);
@@ -30,14 +31,35 @@ static void flush_line(Output *o) {
     o->pending = true;
 }
 
+/* Lines wait at most about HOLD_US and one statement, and only after
+ * STREAK statements that took QUICK_US or less. */
+enum { STREAK = 8, QUICK_US = 100, HOLD_US = 300 };
+
+static int64_t now_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+}
+
+void out_next(Output *o, bool more) {
+    const int64_t now = now_us();
+    o->quick = o->start && now - o->start <= QUICK_US ? o->quick + (o->quick < STREAK) : 0;
+    o->start = now;
+    o->more = more;
+}
+
 void out_flush(Output *o) {
     if (!o->pending || (!o->fp && !o->sink)) return; /* (a scratch Output keeps its line for out_take) */
     if (o->sink) {
         sb_append(o->sink, o->line.buf, o->line.len);
     } else {
         fwrite(o->line.buf, 1, o->line.len, o->fp);
-        o->held = o->lazy && o->brief;
+        const bool was = o->held;
+        const int64_t now = o->more && o->quick >= STREAK ? now_us() : 0;
+        o->streak = o->lazy && now && now - o->start <= QUICK_US && (!was || now - o->since <= HOLD_US);
+        o->held = (o->lazy && o->brief) || o->streak;
         if (!o->held) fflush(o->fp);
+        else if (!was) o->since = now;
     }
     sb_clear(&o->line);
     o->pending = o->brief = false;
@@ -51,7 +73,7 @@ void out_lines(Output *o, const char *lines, size_t n) {
 
 void out_sync(Output *o) {
     if (o->held) fflush(o->fp);
-    o->held = false;
+    o->held = o->streak = false;
 }
 
 void out_ok(Output *o) {

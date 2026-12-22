@@ -27,9 +27,15 @@ typedef struct Output {
     long long changes; /* the last result's changes (out_changes) */
     /* Lines are handed to the system one by one, unless lazy: then those of
      * statements that took no time (brief, set per statement) wait for the
-     * next others or for out_sync. */
+     * next others or for out_sync. So do lines while quick statements
+     * follow each other in the input (out_next): handing over each costs
+     * more than such a statement does. */
     bool lazy;        /* the caller calls out_sync before it waits for input */
     bool brief, held;
+    bool more;        /* another statement waits in memory */
+    bool streak;      /* held because of that: the next statement does not hand them over first */
+    int quick;        /* statements in a row that took no more than QUICK_US */
+    int64_t start, since; /* of the running statement, of the first line held (us) */
 } Output;
 
 void out_init(Output *o, FILE *fp, bool json);
@@ -50,6 +56,8 @@ void out_take(Output *dst, Output *src);
 void out_flush(Output *o);
 /* Prints finished lines (made by out_flush with a sink). */
 void out_lines(Output *o, const char *lines, size_t n);
+/* A statement begins (more: the one after it has arrived already). */
+void out_next(Output *o, bool more);
 /* Hands over the lines held back (before anything that may take time). */
 void out_sync(Output *o);
 /* Forget a partly built result (before printing an error). */

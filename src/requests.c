@@ -671,6 +671,7 @@ void requests_run(Db *db, int fd, Output *out) {
         size_t i = 0;
         while (i < n && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) i++;
         if (i == n && !nl) break; /* (only spaces after the last newline) */
+        out_next(out, start < buf.len && memchr(buf.buf + start, '\n', buf.len - start));
         requests_line(r, line, n);
     }
     out_sync(out);
