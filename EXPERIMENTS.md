@@ -300,6 +300,17 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **Approach D (2026-12-22 09:25 UTC): ivf_pq**. What is left of an r95
+  search at 1M (ivf_rank, ~150 us CPU): centroid pass ~45 us, 1-bit scan
+  of ~3300 rows ~40 us (25 cycles a row, memory and arithmetic), refine
+  ~470 rows ~20 us, 30-40 exact distances ~10 us. Product quantization of
+  the rows' residuals (x - list centroid) in 4-dimension pieces with 16
+  centroids each (4 bits: 48 B per row for 384 dims), scanned 32 rows at a
+  time with the per-list tables in registers (vpshufb: ~3-4 cycles a row,
+  as FAISS's fast-scan), would replace both the 1-bit scan and the refine;
+  the best R by the PQ estimate get exact distances (R calibrated as
+  ivf_rank's slack). Costs: codebooks trained at CREATE (16 centroids per
+  piece, fast), every row encoded (~2-3 s for 1M on 2 cores), 48 MB.
 - **Plan for the vector_index exploration (2026-12-22 07:30 UTC)**. Facts
   above: r95 must look at the ~3300 rows of the query's data cluster
   whatever the lists; its time goes to the centroid pass (95k cycles),
