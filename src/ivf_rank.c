@@ -83,7 +83,10 @@ static double recall_at(Ivf *ix, const Table *t, int col, size_t k, int rank, do
 static bool cached(const Ivf *ix, double target, size_t k, size_t rows, float *slack) {
     for (int i = 0; i < ix->nrank_cal; i++) {
         const IvfRankCal *c = &ix->rank_cal[i];
-        if (c->target == target && c->k == k && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
+        /* (one scale per target, whatever k it was measured with: the
+         * ranking keeps 3k + 10 or 5k + 20 rows, so it scales with k) */
+        (void)k;
+        if (c->target == target && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
             *slack = c->slack;
             return true;
         }

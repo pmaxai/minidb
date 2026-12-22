@@ -59,7 +59,7 @@ scan to the rows that can reach the first k. Each decision calls
 
 Each area: one small interface, a method registry (methods.c), `MINIDB_<AREA>` selection, listed by `minidb_methods`.
 
-- `vector_index`: `ivf_est` (default) / `ivf` / `ivf_probe` / `flat`; the first three share lists, building and upkeep.
+- `vector_index`: `ivf_rank` (default) / `ivf_est` / `ivf` / `ivf_probe` / `flat`; the first four share lists, building and upkeep.
 - `vector_scan`: `clusters` (default) / `sq8` (int8 copy, rigorous bounds, a 4-bit copy read first on VNNI processors) / `f32`.
 - `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64 by default).
 - `embed`: `bert_amx8` (default with AMX) / `bert_amx` / `bert_f32` / `_1thread` / `_erff`.

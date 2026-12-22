@@ -15,8 +15,8 @@ typedef struct MethodInfo {
 } MethodInfo;
 
 static const MethodInfo methods[] = {
-    {"vector_index", "ivf_est", "the ivf lists, read in order of how likely they hold near rows; below recall 1 the search stops when few of the nearest rows can be expected in the rest (statistics of the rows' spread around their centroids, measured at build); exact at recall 1"},
     {"vector_index", "ivf_rank", "the ivf_est lists read as far as ivf_est reads them below recall 1, but the k-th distance taken from the short codes' bounds and exact distances only for the best few rows by the codes' estimates (3k, 5k at 0.99+); exact at recall 1"},
+    {"vector_index", "ivf_est", "the ivf lists, read in order of how likely they hold near rows; below recall 1 the search stops when few of the nearest rows can be expected in the rest (statistics of the rows' spread around their centroids, measured at build); exact at recall 1"},
     {"vector_index", "ivf", "inverted file: about sqrt(n) k-means lists searched nearest first with a triangle-inequality bound, so answers stay exact; much faster on clustered data, as slow as flat when the query is far from every cluster"},
     {"vector_index", "ivf_probe", "the ivf lists, searched approximately below recall 1: only the nearest nprobe lists, nprobe chosen per recall target and filter from a recall curve measured at build on sample rows; exact at recall 1"},
     {"vector_index", "flat", "exact scan of every vector on all cores; no build time; best for small tables and for queries far from every cluster"},
