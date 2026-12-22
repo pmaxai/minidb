@@ -180,8 +180,13 @@ static bool is_numeric_aff(int a) {
 /* SQLite's comparison affinity: a numeric column side converts the other
  * side to a number; a text column side converts a side without affinity
  * to text. */
+static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b);
+
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
-    int fa = expr_affinity(e->a), fb = expr_affinity(e->b);
+    compare_affinity_of(ctx, expr_affinity(e->a), expr_affinity(e->b), a, b);
+}
+
+static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b) {
     /* two numbers compare as numbers whatever the numeric affinities
      * would do to them (an integral real becoming an integer compares
      * the same); only a TEXT side turns a number into text */
@@ -219,10 +224,7 @@ static Value compare_coll(EvalCtx *ctx, OpKind op, Value a, Value b, int coll) {
 }
 
 static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, const Expr *eb, Value b, int coll) {
-    Expr tmp = {0};
-    tmp.a = (Expr *)ea;
-    tmp.b = (Expr *)eb;
-    compare_affinity(ctx, &tmp, &a, &b);
+    compare_affinity_of(ctx, expr_affinity(ea), expr_affinity(eb), &a, &b);
     return compare_coll(ctx, op, a, b, coll);
 }
 
@@ -279,12 +281,10 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
     for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
     c->keys = arena_alloc_raw(ctx->arena, sizeof *c->keys * (n + 1));
     c->has_null = false;
-    Expr pair = {0};
-    pair.a = (Expr *)left;
-    pair.b = (Expr *)col;
+    const int fa = expr_affinity(left), fb = expr_affinity(col);
     for (size_t i = 0; i < n; i++) {
         Value dummy = v_null(), k = vals[i];
-        compare_affinity(ctx, &pair, &dummy, &k);
+        compare_affinity_of(ctx, fa, fb, &dummy, &k);
         k = value_coll_key(ctx->arena, k, coll); /* (texts equal under the collation are the same key) */
         c->keys[i] = k;
         if (k.type == VT_NULL) {
@@ -301,11 +301,8 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
 /* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
 static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a,
                           int coll) {
-    Expr pair = {0};
-    pair.a = (Expr *)left;
-    pair.b = (Expr *)col;
     Value dummy = v_null();
-    compare_affinity(ctx, &pair, &a, &dummy);
+    compare_affinity_of(ctx, expr_affinity(left), expr_affinity(col), &a, &dummy);
     a = value_coll_key(ctx->arena, a, coll);
     for (size_t s = value_hash(a) & c->mask; c->slots[s] >= 0; s = (s + 1) & c->mask) {
         Value r = op_binary(ctx, OP_EQ, a, c->keys[c->slots[s]]);

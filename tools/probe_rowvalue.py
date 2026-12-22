@@ -2,7 +2,9 @@
 """Row values against sqlite3: (a, b) compared with =, <>, <, <=, >, >=,
 IS [NOT] (rows of columns, literals, CASTs, COLLATE, row subqueries),
 IN (SELECT …) / IN (VALUES …) / IN ((…), (…)), BETWEEN, CASE (a, b) WHEN,
-keyset pages (WHERE (a, b) > (x, y) ORDER BY a, b LIMIT n), and
+keyset pages (WHERE (a, b) > (x, y) ORDER BY a, b LIMIT n; odd seeds
+with indexes, so implied first-column ranges are used), joins ON (a, b) =
+(x, y), and
 UPDATE … SET (a, b) = (…) / (SELECT …) with a check of the table after.
 Mixed affinities, NULLs and a NOCASE column; errors compared by message.
 
@@ -23,6 +25,8 @@ for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
     setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c TEXT, d TEXT COLLATE NOCASE, e REAL)",
              "CREATE TABLE s (x, y INTEGER, z TEXT, w TEXT COLLATE NOCASE)"]
     setup.append("INSERT INTO t VALUES " + ", ".join(f"({i}, {val()}, {val()}, {val()}, {val()}, {val()})" for i in range(1, 40)))
+    if seed % 2:  # odd seeds: indexes, so implied first-column ranges and pair equalities can use them
+        setup += ["CREATE INDEX t_ab ON t(a, b)", "CREATE INDEX t_c ON t(c)", "CREATE INDEX t_de ON t(d, e)", "CREATE INDEX s_xy ON s(x, y)"]
     ns = r.randint(0, 15)
     if ns: setup.append("INSERT INTO s VALUES " + ", ".join(f"({val()}, {val()}, {val()}, {val()})" for i in range(ns)))
     tcols = ['a', 'b', 'c', 'd', 'e', 'id']
@@ -68,6 +72,12 @@ for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
             qs.append(f"SELECT id, {cond()} FROM t ORDER BY id")
         elif k < 0.75:
             qs.append(f"SELECT id FROM t WHERE {cond()} ORDER BY id")
+        elif k < 0.8:
+            p, q = r.sample(['a', 'b', 'c', 'd', 'e'], 2)
+            op = r.choice(['>', '>=', '<', '<='])
+            qs.append(f"SELECT {p}, {q}, id FROM t WHERE ({p}, {q}) {op} ({val()}, {val()}) ORDER BY {p}, {q}, id LIMIT {r.randint(1, 8)}")
+            qs.append(f"SELECT id FROM t WHERE ({val()}, {val()}) {op} ({p}, {q}) AND id > {r.randint(0, 20)} ORDER BY id")
+            qs.append(f"SELECT t.id, s.rowid FROM t JOIN s ON (t.{p}, t.{q}) = (s.x, s.y) ORDER BY 1, 2")
         elif k < 0.85:
             p, q = r.sample(['a', 'b', 'c', 'd', 'e'], 2)
             qs.append(f"SELECT {p}, {q}, id FROM t WHERE ({p}, {q}, id) > ({val()}, {val()}, {r.randint(0, 40)}) ORDER BY {p}, {q}, id LIMIT {r.randint(1, 8)}")

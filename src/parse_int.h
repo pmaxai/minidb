@@ -73,6 +73,7 @@ Expr *parse_expr(Parser *p, int min_prec);
  * size of operands compared with each other (see there). */
 void *row_misused(Parser *p, uint32_t off);
 int row_operands(Parser *p, Expr *const *xs, int n, uint32_t off);
+Expr *row_implied_terms(Parser *p, Expr *w);
 /* SELECT body after the SELECT keyword (parser.c). */
 Select *parse_select(Parser *p);
 /* SELECT …, VALUES … or WITH … SELECT, nothing consumed yet. */

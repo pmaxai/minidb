@@ -228,7 +228,7 @@ static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
 static Select *parse_core_rest(Parser *p, Select *s) {
     if (accept_kw(p, "FROM") && !parse_from(p, s)) return NULL;
     if (accept_kw(p, "WHERE")) {
-        s->where = parse_expr(p, 0);
+        s->where = row_implied_terms(p, parse_expr(p, 0));
         if (!s->where) return NULL;
     }
     if (accept_kw(p, "GROUP")) {
@@ -557,7 +557,7 @@ static Update *parse_update(Parser *p) {
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
     if ((u->n = parse_assignments(p, &u->cols, &u->col_offs, &u->exprs)) < 0) return NULL;
     if (accept_kw(p, "WHERE")) {
-        u->where = parse_expr(p, 0);
+        u->where = row_implied_terms(p, parse_expr(p, 0));
         if (!u->where) return NULL;
     }
     return u;
@@ -568,7 +568,7 @@ static Delete *parse_delete(Parser *p) {
     if (!accept_kw(p, "FROM")) return syntax_error(p, "FROM");
     if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
     if (accept_kw(p, "WHERE")) {
-        d->where = parse_expr(p, 0);
+        d->where = row_implied_terms(p, parse_expr(p, 0));
         if (!d->where) return NULL;
     }
     return d;

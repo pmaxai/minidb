@@ -639,6 +639,9 @@ static Expr *parse_row(Parser *p, Expr *first, uint32_t off) {
         if (!x) break;
         vec_push(&xs, x);
     }
+    for (size_t i = 0; i < xs.len && !failed(p); i++) {
+        if (xs.items[i]->kind == EX_ROW) row_misused(p, xs.items[i]->off); /* (no rows inside rows) */
+    }
     if (!failed(p)) expect_op(p, ")");
     if (failed(p)) {
         vec_free(&xs);
@@ -860,6 +863,20 @@ static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
         Expr *xs[2] = {l, r};
         int n = row_operands(p, xs, 2, l->off);
         if (n < 0) return NULL;
+        if (l->kind == EX_ROW && r->kind == EX_ROW && (op == OP_EQ || op == OP_NE || op == OP_IS || op == OP_ISNOT)) {
+            /* (a, b) = (x, y) is exactly a = x AND b = y (<>: a <> x OR b <> y),
+             * NULLs included: plain terms that joins and indexes can use */
+            Expr *t = NULL;
+            for (int i = 0; i < n; i++) {
+                Expr *pair = make_binary(p, op, l->args[i], r->args[i]);
+                if (!pair) return NULL;
+                t = t ? make_binary(p, op == OP_EQ || op == OP_IS ? OP_AND : OP_OR, t, pair) : pair;
+                if (!t) return NULL;
+            }
+            t->off = l->off;
+            t->end = r->end;
+            return t;
+        }
         e->kind = EX_ROWCMP;
         e->rown = n;
     }
@@ -1008,6 +1025,50 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         if ((e->rown = row_operands(p, xs, 3, e->off)) < 0) return NULL;
     }
     return e;
+}
+
+/* WHERE (a, b) > (x, y) [AND …]: a >= x holds too (<, <=: a <= x) when
+ * the row comparison does, so it is added as a term of its own for index
+ * ranges (keyset pages); only a column against a constant first. */
+Expr *row_implied_terms(Parser *p, Expr *w) {
+    Expr *add = NULL;
+    VEC(Expr *) stack = {0};
+    if (w) vec_push(&stack, w);
+    while (stack.len && !failed(p)) {
+        Expr *e = stack.items[--stack.len];
+        if (e->kind == EX_BINARY && e->op == OP_AND) {
+            vec_push(&stack, e->a);
+            vec_push(&stack, e->b);
+            continue;
+        }
+        if (e->kind != EX_ROWCMP || e->op < OP_LT || e->a->kind != EX_ROW || e->b->kind != EX_ROW) continue;
+        const Expr *c = e->a->args[0], *k = e->b->args[0];
+        bool flip = false;
+        if (c->kind != EX_COLUMN) {
+            const Expr *x = c;
+            c = k;
+            k = x;
+            flip = true;
+        }
+        if (c->kind != EX_COLUMN || k->kind != EX_LITERAL) continue;
+        bool less = e->op == OP_LT || e->op == OP_LE;
+        if (flip) less = !less;
+        Expr *cc = new_expr(p, EX_COLUMN, c->off), *kk = new_expr(p, EX_LITERAL, k->off);
+        *cc = *c;
+        *kk = *k;
+        Expr *t = make_binary(p, less ? OP_LE : OP_GE, cc, kk);
+        if (!t) break;
+        add = add ? make_binary(p, OP_AND, add, t) : t;
+    }
+    vec_free(&stack);
+    if (failed(p)) return NULL;
+    if (!add) return w;
+    Expr *r = make_binary(p, OP_AND, add, w); /* (the cheap test first) */
+    if (r) {
+        r->off = w->off;
+        r->end = w->end;
+    }
+    return r;
 }
 
 Expr *parse_expr(Parser *p, int min_prec) {
