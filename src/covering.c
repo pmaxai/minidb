@@ -65,6 +65,20 @@ static int cw_cmp(const void *a, const void *b) {
     return (x->rowid > y->rowid) - (x->rowid < y->rowid);
 }
 
+void scan_by_key(Scan *sc, const TableKey *k) {
+    const Table *t = sc->sl->src[0].t;
+    const size_t n = sc->ix ? sc->ix_n : sc->end - sc->next;
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (n + 1));
+    for (size_t i = 0; i < n; i++) pos[i] = sc->ix ? sc->ix[i] : (uint32_t)(sc->next + i);
+    cw_table = t;
+    cw_key = k;
+    qsort(pos, n, sizeof *pos, cw_cmp);
+    sc->ix = pos;
+    sc->ix_n = n;
+    sc->ix_key = NULL;
+    sc->next = 0;
+}
+
 /* The rows in the order of SQLite's index under its collation (equal
  * keys by rowid), for a covering walk of one table: the first row of a
  * DISTINCT or GROUP BY group then is SQLite's. */

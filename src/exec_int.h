@@ -404,6 +404,7 @@ typedef struct Scan {
     int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
+    bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
     int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none) */
     const uint32_t *cover_ix;
     size_t cover_n;
@@ -450,6 +451,15 @@ bool scan_next(Scan *sc, bool *ok);
  * it to the rows a column index (colindex.h) finds. WHERE is still applied
  * to every row. */
 void scan_narrow(Scan *sc, const Expr *where);
+/* Goes past the next n rows of a scan that yields only rows WHERE keeps
+ * (none, or Scan.exact), before its first scan_next: how many it could
+ * (OFFSET; 0 for joins and tables whose rows come in on demand). */
+int64_t scan_skip(Scan *sc, int64_t n);
+/* The rows a narrowed one-table scan found, in the order of index k. */
+void scan_by_key(Scan *sc, const TableKey *k);
+/* A join whose rows come by the rowid of its outermost table: is e that
+ * rowid? desc: the outermost table is walked backwards from now on. */
+bool scan_join_by(Scan *sc, const Expr *e, bool desc);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
  * source): bounds (lo > hi: none), or a sorted list from an IN; false if
  * there is no such term. */

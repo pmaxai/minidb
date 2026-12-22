@@ -179,45 +179,64 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
 
 static bool plain_number(const Value *v) { return !v || v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r); }
 
-/* The range's rows are exactly WHERE's: WHERE is this one term, on a
- * column with numeric affinity, with number bounds. Index order
+/* The range's rows are exactly WHERE's: WHERE is only terms on this one
+ * column, which has numeric affinity, with number bounds. Index order
  * (value_compare) puts NULL first, then the numbers (compared as the term
  * compares them), then text and blobs, which the term finds greater than
  * any number (true for > and >=, false for < and <=): the same rows as
  * the slice. Only NULL (the term is never true) sits in a slice without
  * a lower bound, so an indexed column needs one (rowids are never NULL). */
-static bool range_exact(const Expr *where, const RangeTerm *r) {
-    return where == r->term && numeric_aff(r->aff) && plain_number(r->lo) && plain_number(r->hi) &&
-           (r->lo || r->col < 0);
+static bool range_exact(const RangeTerm *r, bool only_terms) { return only_terms && (r->lo || r->col < 0); }
+
+/* The other range terms of the AND chain w on r's column make r narrower.
+ * True if w is only such terms, on numbers (range_exact). */
+static bool range_tighten(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const bool a = range_tighten(w->a, t, ctx, r), b = range_tighten(w->b, t, ctx, r);
+        return a && b;
+    }
+    RangeTerm x;
+    if (!range_term(w, t, ctx, &x) || x.col != r->col) return false;
+    const int lo = !x.lo ? -1 : !r->lo ? 1 : value_compare(*x.lo, *r->lo);
+    if (lo > 0 || (lo == 0 && x.lo_strict)) r->lov = *x.lo, r->lo = &r->lov, r->lo_strict = x.lo_strict;
+    const int hi = !x.hi ? 1 : !r->hi ? -1 : value_compare(*x.hi, *r->hi);
+    if (hi < 0 || (hi == 0 && x.hi_strict)) r->hiv = *x.hi, r->hi = &r->hiv, r->hi_strict = x.hi_strict;
+    return numeric_aff(x.aff) && plain_number(x.lo) && plain_number(x.hi);
 }
 
-/* EXPLAIN QUERY PLAN text of a range's bounds, as SQLite writes them. */
-static const char *range_text(const RangeTerm *r) {
-    if (r->lo && r->hi) return ">? AND <?";
-    return r->lo ? ">?" : "<?";
+/* EXPLAIN QUERY PLAN text of a range's bounds on column col, as SQLite
+ * writes them. */
+static const char *range_text(const RangeTerm *r, const char *col, Arena *a) {
+    StrBuf sb = {0};
+    if (r->lo) sb_printf(&sb, "%s>?", col);
+    if (r->hi) sb_printf(&sb, "%s%s<?", r->lo ? " AND " : "", col);
+    const char *s = arena_strndup(a, sb_cstr(&sb), sb.len);
+    sb_free(&sb);
+    return s;
 }
 
 static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
     RangeTerm r;
     if (!range_term(where, t, sc->ctx, &r)) return false;
+    const bool only_terms = range_tighten(where, t, sc->ctx, &r);
     if (r.col < 0) {
         size_t from, to;
         if (!colidx_rowid_span(t, r.lo, r.lo_strict, r.hi, r.hi_strict, &from, &to)) return false;
         sc->next = from;
         sc->end = to;
-        plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (rowid%s)", sc->sl->src[0].name,
-                  range_text(&r));
+        plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (%s)", sc->sl->src[0].name,
+                  range_text(&r, "rowid", sc->ctx->arena));
     } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
         sc->ix_key = colidx_key(t, r.col, &sc->ix_nkey);
         char ix[160];
         colidx_describe(t, r.col, ix, sizeof ix);
-        plan_note(sc->ctx->db, "SEARCH %s USING %s (%s%s)", sc->sl->src[0].name, ix, t->cols[r.col].name,
-                  range_text(&r));
+        plan_note(sc->ctx->db, "SEARCH %s USING %s (%s)", sc->sl->src[0].name, ix,
+                  range_text(&r, t->cols[r.col].name, sc->ctx->arena));
     } else {
         return false;
     }
     sc->narrowed = true;
-    sc->exact = range_exact(where, &r);
+    sc->exact = range_exact(&r, only_terms);
     return true;
 }
 
@@ -229,6 +248,16 @@ bool scan_index_order(Scan *sc, int col) {
     sc->narrowed = true;
     sc->order_col = col;
     return true;
+}
+
+int64_t scan_skip(Scan *sc, int64_t n) {
+    if (sc->done || sc->failed || sc->started || sc->sl->n != 1 || sc->cc_n || n <= 0) return 0;
+    const Table *t = sc->sl->src[0].t;
+    if (t->gen || t->stream) return 0;
+    const size_t end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->narrowed ? sc->end : t->rows.len;
+    const size_t left = end > sc->next ? end - sc->next : 0, k = (uint64_t)n < left ? (size_t)n : left;
+    sc->next += k;
+    return (int64_t)k;
 }
 
 void scan_reverse(Scan *sc) {

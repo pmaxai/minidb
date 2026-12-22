@@ -1,5 +1,6 @@
 /* GROUP BY and aggregates. */
 #include "select_int.h"
+#include "colindex.h"
 
 #include <string.h>
 
@@ -179,6 +180,85 @@ static bool rowid_ends(Expr *const *calls, const AggKind *kinds, int n, int ipk)
     return n > 0;
 }
 
+/* A column of the query's tables read outside aggregate calls. */
+static bool bare_column(const Expr *e) {
+    if (!e || aggregate_kind(e) != AGG_NONE) return false;
+    if ((e->kind == EX_COLUMN && e->depth == 0) || e->kind == EX_STAR || e->sub) return true;
+    if (bare_column(e->a) || bare_column(e->b) || bare_column(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (bare_column(e->args[i])) return true;
+    }
+    return false;
+}
+
+static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
+    bool bare = bare_column(s->having);
+    for (int i = 0; i < ncols; i++) bare = bare || bare_column(rcs[i].e);
+    for (int i = 0; i < s->norder; i++) bare = bare || (ref[i] < 0 && bare_column(s->order[i].e));
+    return bare;
+}
+
+/* The only aggregate is min() or max() of a column whose order the scan
+ * can follow (the rowid, or an index; no index narrowed it for WHERE, or
+ * the same one with a range): as in SQLite, the scan goes in that order
+ * (max: backwards), and the first row with a value is the answer. That
+ * also decides which of several equal rows gives the other columns (bare),
+ * so the index is made then; else only one that is there is used, and
+ * WHERE is left to the faster ways of a whole scan. */
+static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool bare) {
+    if (!nagg || s->ngroup || (kinds[0] != AGG_MIN && kinds[0] != AGG_MAX) || sc->sl->n != 1 || sc->done || sc->failed) return false;
+    const Expr *x = calls[0]->nargs == 1 ? calls[0]->args[0] : NULL;
+    if (!x || x->kind != EX_COLUMN || x->depth != 0 || x->coll) return false;
+    for (int i = 0; i < nagg; i++) { /* (max(a), max(a) is one) */
+        const Expr *y = calls[i]->nargs == 1 ? calls[i]->args[0] : NULL;
+        if (kinds[i] != kinds[0] || calls[i]->agg_filter || !y || y->kind != EX_COLUMN || y->col != x->col || y->depth != 0) return false;
+    }
+    Table *t = sc->sl->src[0].t;
+    if (t->stream || t->gen || t->origin || (t->rows.len < 64 && !bare)) return false;
+    const bool rowid = x->col == -1 || x->col == t->ipk;
+    if (!sc->narrowed) {
+        if (s->where && !bare) return false;
+        if (!rowid) {
+            if (bare && colidx_covers(t, x->col)) colidx_build_now(t, x->col);
+            if (!scan_index_order(sc, x->col)) return false;
+        }
+    }
+    if (!scan_sorted_by(sc, &x->col, 1)) return false;
+    if (kinds[0] == AGG_MAX) scan_reverse(sc);
+    return true;
+}
+
+/* GROUP BY a column that SQLite walks an index for (group_by_index): the
+ * rows of a group then come in the index's order, or backwards for ORDER
+ * BY that column DESC. Followed when it shows: a bare column or an
+ * aggregate that depends on the order, over an index of several columns
+ * or backwards. */
+static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, const AggKind *kinds, int nagg,
+                       bool bare, Arena *a) {
+    if (s->ngroup != 1 || sc->sl->n != 1 || sc->done || sc->failed) return;
+    for (int i = 0; i < nagg; i++) bare = bare || kinds[i] == AGG_GROUP_CONCAT;
+    const Expr *g = s->group[0];
+    Table *t = sc->sl->src[0].t;
+    if (!bare || g->kind != EX_COLUMN || g->depth != 0 || g->coll || t->stream || t->gen || t->origin || !group_by_index(s, sc->sl, a)) return;
+    bool back = false;
+    if (s->norder == 1 && s->order[0].desc) {
+        const Expr *o = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+        back = o->kind == EX_COLUMN && o->depth == 0 && o->col == g->col;
+    }
+    if (g->col == -1 || g->col == t->ipk || !colidx_covers(t, g->col)) return;
+    const TableKey *k = colidx_of(t, g->col);
+    if (!k || (k->n < 2 && !back)) return;
+    if (!sc->narrowed) {
+        colidx_build_now(t, g->col);
+        if (!scan_index_order(sc, g->col)) return;
+    } else if (!sc->covering) {
+        scan_by_key(sc, k); /* (SQLite leaves a one-sided range on another index alone) */
+    } else if (!sc->ix_key || sc->ix_key[0] != g->col) {
+        return;
+    }
+    if (back) scan_reverse(sc);
+}
+
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Arena *a = ctx->arena;
@@ -261,8 +341,11 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
+    const bool bare = reads_bare(s, rcs, ncols, ref);
+    const bool one_end = !wins->len && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
+    group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
-    if (!wins->len) { /* aggregates of a whole slice from column copies */
+    if (!wins->len && !one_end) { /* aggregates of a whole slice from column copies */
         AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         size_t rowpos;
         bool any;
@@ -371,6 +454,10 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
                 groups.items[g].row = ctx->row;
             }
             groups.items[g].rowid = ctx->rowid;
+        }
+        if (one_end) { /* (NULLs come first: before the smallest value, after the largest) */
+            const int c = calls.items[0]->args[0]->col;
+            if (sc.reverse || c < 0 || ctx->row[c].type != VT_NULL) break;
         }
     }
     sb_free(&key);

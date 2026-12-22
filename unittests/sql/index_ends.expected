@@ -1,0 +1,32 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["max(a)", "id"], "rows": [[4, 297]]}
+{"ok": true, "columns": ["min(b)", "a", "id"], "rows": [["w0", 4, 12]]}
+{"ok": true, "columns": ["max(b)", "c", "id"], "rows": [["w3", 1.0, 283]]}
+{"ok": true, "columns": ["max(a)", "max(a)", "id"], "rows": [[2, 2, 296]]}
+{"ok": true, "columns": ["max(a)", "count(*)", "id"], "rows": [[4, 300, 2]]}
+{"ok": true, "columns": ["max(id)", "min(id)"], "rows": [[19, 13]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[103]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[51]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id"], "rows": [[151], [152], [153]]}
+{"ok": true, "columns": ["id"], "rows": [[300]]}
+{"ok": true, "columns": ["id"], "rows": [[103], [102], [101]]}
+{"ok": true, "columns": ["id"], "rows": [[123], [129], [135]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[294, null], [5, 0], [10, 0]]}
+{"ok": true, "columns": ["id", "b"], "rows": [[282, "w2"], [286, "w2"], [294, "w2"], [298, "w2"], [3, "w3"], [7, "w3"]]}
+{"ok": true, "columns": ["id", "b", "a"], "rows": [[27, "w3", 4], [47, "w3", 4], [67, "w3", 4], [87, "w3", 4]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[300, "zero"], [299, "three"], [298, "one"], [297, "four"]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[297, "four"], [296, "two"], [295, "zero"], [294, null]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 1], [1, 0], [2, 3], [2, 2], [2, 1]]}
+{"ok": true, "columns": ["b", "id", "d"], "rows": [[null, 15, 3], ["w0", 12, 0], ["w1", 9, 3], ["w2", 6, 0], ["w3", 3, 3]]}
+{"ok": true, "columns": ["b", "id"], "rows": [["w3", 299], ["w2", 278], ["w1", 293], ["w0", 296], [null, 290]]}
+{"ok": true, "columns": ["b", "id"], "rows": [["w0", 12], ["w1", 9], ["w2", 6], ["w3", 27]]}
+{"ok": true, "columns": ["b", "max(a)", "id"], "rows": [[null, 0, 15], ["w0", 4, 12], ["w1", 4, 57], ["w2", 4, 102], ["w3", 4, 27]]}
+{"ok": true, "columns": ["d", "b"], "rows": [[4, "four"], [4, "w0"], [3, "three"], [3, "w3"], [2, "four"], [2, "one"], [2, "three"], [2, "two"], [2, "two"], [2, "w2"], [2, "zero"], [1, "one"], [1, "w1"], [0, "zero"]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[0, "zero"], [1, "one"], [2, "two"], [3, "three"], [3, "three"], [4, "four"], [4, "four"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX ta (a>? AND a<?)"], [3, 0, 0, "USE TEMP B-TREE FOR LAST TERM OF ORDER BY"]]}

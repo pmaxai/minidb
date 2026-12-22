@@ -38,7 +38,12 @@ typedef struct Collector {
     size_t k;              /* 0 = collect everything */
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;
+    const Value *last;     /* the sort keys of the row collected last */
 } Collector;
+/* The last row comes after every row kept in the first n ORDER BY terms,
+ * and the k best are together: rows sorted by those terms bring no better
+ * one any more. */
+bool collector_past(const Collector *c, int n);
 
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
                     int64_t offset);

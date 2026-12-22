@@ -83,6 +83,13 @@ static void row_key(StrBuf *key, Arena *a, const Value *r, int ncols, const int 
     distinct_key(key, k, ncols);
 }
 
+/* The rows in ascending order of all columns. */
+static void sort_all(RowBuf *acc, const int *colls) {
+    sort_ncols = acc->ncols;
+    sort_colls = colls;
+    if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
+}
+
 /* acc = acc op rb. UNION, INTERSECT and EXCEPT give distinct rows, in
  * ascending order of all columns as SQLite's (it collects them in an
  * index); UNION ALL appends. */
@@ -138,9 +145,7 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
     hm_free(&right);
     hm_free(&seen);
     sb_free(&key);
-    sort_ncols = acc->ncols;
-    sort_colls = colls;
-    if (acc->rows.len > 1) qsort(acc->rows.items, acc->rows.len, sizeof *acc->rows.items, cmp_rows);
+    sort_all(acc, colls);
 }
 
 static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -358,11 +363,17 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
         for (int i = 0; i < acc.ncols; i++) own[i] = core->res && i < core->nres ? expr_own_collation(core->res[i]) : -1;
     }
     size_t b = 0;
+    bool distinct = false, appended = false; /* a UNION, INTERSECT or EXCEPT; a UNION ALL after it */
     for (; core->next && b < bufs.len; core = core->next, b++) {
         if (ok) combine(&acc, &bufs.items[b], core->next_op, colls);
         vec_free(&bufs.items[b].rows);
+        appended = distinct && core->next_op == CO_UNION_ALL;
+        distinct = distinct || core->next_op != CO_UNION_ALL;
     }
     vec_free(&bufs);
+    /* with any of them SQLite merges sorted inputs: all rows come in order
+     * of all columns, also as the ties of an ORDER BY (3.55) */
+    if (ok && appended) sort_all(&acc, colls);
     /* SQLite: a compound subquery compares with its rightmost core's affinity */
     w->res0 = core->res0;
     w->res = core->res;

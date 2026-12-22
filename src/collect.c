@@ -190,9 +190,15 @@ bool collect_row(Collector *c) {
         if (c->ref[i] >= 0) sr.keys[i] = sr.vals[c->ref[i]];
         else if (!eval_expr(c->ctx, c->s->order[i].e, &sr.keys[i])) return false;
     }
+    c->last = sr.keys;
     if (c->k) heap_add(c, sr);
     else vec_push(&c->rows, sr);
     return true;
+}
+
+bool collector_past(const Collector *c, int n) {
+    const SortSpec sp = {c->s->order, n};
+    return c->k && c->rows.len == c->k && compare_keys(&sp, c->last, c->rows.items[0].keys) > 0;
 }
 
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
