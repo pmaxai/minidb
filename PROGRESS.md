@@ -79,8 +79,8 @@ vector_index exploration (Next 0).
    read_vectors maps its file since 02:00 UTC (load 4.5 -> 3.8 s).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
    (tools/realtext.py; what SQLite does: EXPERIMENTS.md Ideas).
-8. Window functions: PARTITION BY sorts all rows with compare_keys (50k
-   rows 22 ms vs SQLite 11): sort precomputed keys (integers: radix).
+8. Window functions with text or 3+ keys still sort with compare_keys
+   (integer keys: records since 03:00 UTC, 22 -> 10 ms on 50k rows).
 
 ## Parked (tried 3 times)
 
