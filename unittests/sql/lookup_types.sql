@@ -1,0 +1,24 @@
+-- a column without a type against a TEXT column: no conversion, also through
+-- an index; numbers that share 8 bytes of prefix; EXISTS through the index
+CREATE TABLE a (id INTEGER PRIMARY KEY, k);
+CREATE TABLE b (id INTEGER PRIMARY KEY, k TEXT);
+CREATE TABLE d (id INTEGER PRIMARY KEY, k REAL);
+CREATE INDEX bk ON b (k);
+CREATE INDEX dk ON d (k);
+INSERT INTO a (k) VALUES (46), ('46'), ('x7'), (5), (NULL);
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 400) INSERT INTO b (k) SELECT CASE i % 9 WHEN 0 THEN 'x7' ELSE 40 + i % 20 END FROM s;
+WITH RECURSIVE s(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM s WHERE i < 400) INSERT INTO d (k) SELECT CASE WHEN i % 50 = 7 THEN 5.000000000000001 ELSE i % 13 END FROM s;
+SELECT id FROM a WHERE EXISTS (SELECT 1 FROM b WHERE b.k = a.k) ORDER BY id;
+SELECT id FROM a WHERE NOT EXISTS (SELECT 1 FROM b WHERE a.k = b.k) ORDER BY id;
+SELECT DISTINCT a.id FROM a, b WHERE b.k = a.k ORDER BY 1;
+SELECT id, (SELECT count(*) FROM b WHERE b.k = a.k) FROM a ORDER BY id;
+SELECT id FROM a WHERE k IN (SELECT k FROM b) ORDER BY id;
+SELECT count(*) FROM d WHERE k = 5;
+SELECT count(*) FROM d WHERE k = 5.000000000000001;
+SELECT count(*) FROM d WHERE k > 5 AND k < 6;
+SELECT a.id, count(d.id) FROM a LEFT JOIN d ON d.k = a.k GROUP BY a.id ORDER BY a.id;
+SELECT id FROM a WHERE EXISTS (SELECT 1 FROM d WHERE d.k = a.k);
+DELETE FROM d WHERE k = 5;
+SELECT id FROM a WHERE EXISTS (SELECT 1 FROM d WHERE d.k = a.k);
+SELECT count(*) FROM b WHERE k BETWEEN '45' AND '47';
+SELECT count(*) FROM b WHERE k >= '58' AND k < 'x8';

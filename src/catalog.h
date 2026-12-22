@@ -98,6 +98,8 @@ typedef struct ColIndex {
     uint32_t *refs;          /* how many ColIndex nodes (clones of the table) share pos and pfx */
     uint64_t *pfx;           /* per position: an order-keeping 8-byte prefix of the
                                 first key column (colindex.c key_prefix) */
+    bool ints;               /* every number in the first key column is an integer the prefix
+                                holds in full: equal prefixes are equal numbers (colindex.c) */
     bool wanted;             /* a lookup wanted it at version wanted_at */
     uint64_t wanted_at;
     uint32_t *gone;          /* rows deleted since (DELETE), as numbered in pos, ascending: */

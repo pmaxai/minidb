@@ -102,7 +102,7 @@ static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value 
     ctx->err = saved;
     if (!ok) return false; /* WHERE reports it */
     if (numeric_aff(col->aff) && !numeric_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-    else if (col->aff == AFF_TEXT && no_aff(kaff)) v = apply_affinity(ctx->arena, v, AFF_TEXT);
+    else if (col->aff == AFF_TEXT && kaff == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT); /* (not for a column without a type) */
     *colno = col->col;
     *key = v;
     *term = w;
@@ -177,10 +177,18 @@ static bool range_term(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm *r
     return true;
 }
 
+/* A bound that the column's index order compares as SQL does: a number for
+ * a column with numeric affinity, a text for one with TEXT affinity (its
+ * other values, blobs, are greater than any text in both). */
+static bool plain_bound(const Value *v, int aff) {
+    if (!v) return true;
+    return numeric_aff(aff) ? v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r) : aff == AFF_TEXT && v->type == VT_TEXT;
+}
+
 static bool plain_number(const Value *v) { return !v || v->type == VT_INT || (v->type == VT_REAL && v->u.r == v->u.r); }
 
 /* The range's rows are exactly WHERE's: WHERE is only terms on this one
- * column, which has numeric affinity, with number bounds. Index order
+ * column, with bounds of its kind (plain_bound). For numbers: index order
  * (value_compare) puts NULL first, then the numbers (compared as the term
  * compares them), then text and blobs, which the term finds greater than
  * any number (true for > and >=, false for < and <=): the same rows as
@@ -201,7 +209,7 @@ static bool range_tighten(const Expr *w, const Table *t, EvalCtx *ctx, RangeTerm
     if (lo > 0 || (lo == 0 && x.lo_strict)) r->lov = *x.lo, r->lo = &r->lov, r->lo_strict = x.lo_strict;
     const int hi = !x.hi ? 1 : !r->hi ? -1 : value_compare(*x.hi, *r->hi);
     if (hi < 0 || (hi == 0 && x.hi_strict)) r->hiv = *x.hi, r->hi = &r->hiv, r->hi_strict = x.hi_strict;
-    return numeric_aff(x.aff) && plain_number(x.lo) && plain_number(x.hi);
+    return plain_bound(x.lo, x.aff) && plain_bound(x.hi, x.aff);
 }
 
 /* EXPLAIN QUERY PLAN text of a range's bounds on column col, as SQLite

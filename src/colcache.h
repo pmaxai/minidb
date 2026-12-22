@@ -126,19 +126,20 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out);
  * first filtered search does not wait for them (vclusters.c). */
 void colcache_loaded(Table *t);
 /* colcache_view only when that reads few rows: the copy is up to date,
- * or this is the second call that wants it without a change of the table
- * in between (then it is brought up to date), as column indexes are
- * built; false otherwise (nothing read). For lookups that touch a part of
+ * or calls without a change of the table in between have wanted it for an
+ * eighth of the rows (then it is brought up to date); false otherwise
+ * (nothing read). For lookups that touch a part of
  * the table: a table that changes between them never pays a full sync. */
-bool colcache_view_cheap(Table *t, int col, ColView *v);
+bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v);
 
 /* For slice, a pointer into the positions of one of t's column indexes
  * (colidx_equal / colidx_range), column col's copy in that index's order
  * (out) and the slice's offset in it (entry off + i belongs to row
  * slice[i]): ranges of an index read the copy contiguously. False when
  * that is not cheap now: col's copy must be fresh; the ordered copy is
- * built when wanted twice at one table version. */
-bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off);
+ * built when wanted again at one table version for an eighth of the rows
+ * in all (rows: the slice's length). */
+bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, size_t rows, ColView *out, size_t *off);
 
 struct ColCache;
 void colcache_free_all(struct ColCache *first); /* (a set's list) */

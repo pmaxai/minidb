@@ -225,10 +225,10 @@ static bool copy_setup(Scan *sc, const Select *s, Expr *const *calls, const AggK
      * query builds them all) */
     bool all = true;
     for (int i = 0; i < nagg; i++) {
-        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], &view[i])) all = false;
+        if (cols[i] >= 0 && !colcache_view_cheap(t, cols[i], *hi - *lo, &view[i])) all = false;
     }
     for (int k = 0; k < nk; k++) {
-        if (!colcache_view_cheap(t, kcols[k], &kviews[k])) all = false;
+        if (!colcache_view_cheap(t, kcols[k], *hi - *lo, &kviews[k])) all = false;
     }
     return all;
 }
@@ -254,7 +254,7 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     bool ordered = ix && ix == sc->ix;
     for (int i = 0; i < nagg && ordered; i++) {
         size_t o;
-        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, &ord[i], &o)) ordered = false;
+        if (cols[i] >= 0 && !colcache_view_ordered(t, cols[i], ix, hi - lo, &ord[i], &o)) ordered = false;
         else if (cols[i] >= 0) off = o; /* (the same for every column: one index slice) */
     }
     if (ordered) {

@@ -446,6 +446,28 @@ static void and_terms(Expr *w, Expr **out, int *n, int max) {
     }
 }
 
+/* EXISTS (SELECT … FROM t WHERE t.col = outer), col indexed: a lookup per
+ * outer row, when those are few beside t's rows. The two columns compare
+ * without a conversion (their affinities are alike). */
+static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *in, const Expr *out, int coll) {
+    const FromItem *it = &sub->from[0];
+    Db *db = ctx->db;
+    const SourceList *outer = ctx->scope;
+    if (coll || in->col < 0 || it->sub || it->is_func || it->schema || !outer || outer->n != 1) return false;
+    if (in->aff != out->aff && !(in->aff >= AFF_NUMERIC && out->aff >= AFF_NUMERIC)) return false;
+    for (size_t i = 0; i < db->ctes.len; i++) {
+        const char *name = ((const Cte *)db->ctes.items[i])->name;
+        if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return false;
+    }
+    Table *t = catalog_find(&db->catalog, it->name);
+    if (!t || t->view_sql || t->fts || t->cold || t->stream || t->origin || in->col == t->ipk || !colidx_covers(t, in->col)) return false;
+    if (outer->src[0].t->rows.len >= t->rows.len / 8) return false;
+    colidx_build_now(t, in->col);
+    const uint32_t *pos;
+    size_t n;
+    return colidx_equal(t, in->col, v_int(0), ctx->arena, &pos, &n);
+}
+
 /* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
  * outer side a column of the query one level up and rest local: the
  * inner values of the rows that pass rest, found once (a query of their
@@ -480,6 +502,12 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
         eq = i;
     }
     if (eq < 0) return false;
+    if (nt == 1 && exists_by_index(ctx, sub, in, out, t[eq]->coll)) {
+        sub->xouter = out;
+        sub->xinner = in;
+        sub->xset = NULL;
+        return true;
+    }
     Expr *rest = NULL; /* the other terms, as an AND chain */
     for (int i = 0; i < nt; i++) {
         if (i == eq) continue;
@@ -541,6 +569,13 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
     ctx->err = saved;
     if (!ok) return false;
     *vals = &one;
+    if (!sub->xset) { /* (exists_by_index) */
+        Table *t = v.type == VT_NULL ? NULL : catalog_find(&((Db *)ctx->db)->catalog, sub->from[0].name);
+        const uint32_t *pos;
+        *n = 0;
+        if (t && !colidx_equal(t, sub->xinner->col, v, ctx->arena, &pos, n)) return false;
+        return true;
+    }
     *n = v.type != VT_NULL && in_set_has(ctx, sub->xset, &o, sub->xinner, v, sub->xcoll);
     return true;
 }

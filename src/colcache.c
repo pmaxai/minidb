@@ -37,6 +37,7 @@ typedef struct ColCache {
     int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
     uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
+    size_t want_rows;  /* … wanted for so many rows since */
     uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
     uint64_t sorted_at; /* Table.version + 1 at which sorted was found (0: never) */
     bool sorted;       /* every value an integer, in ascending order (colcache_view_sorted) */
@@ -68,6 +69,7 @@ typedef struct OrdCopy {
     const uint32_t *base;
     size_t n;
     uint64_t version, want;
+    size_t want_rows; /* … wanted for so many rows at that version */
     uint8_t *kind;
     int64_t *iv;
 } OrdCopy;
@@ -371,7 +373,16 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
     return true;
 }
 
-static bool view_cheap(CacheSet *cs, Table *t, int col, ColView *v) {
+/* A copy is worth making for the second query at one table version, once
+ * the queries have wanted an eighth of the rows. */
+static bool pays(uint64_t *want, size_t *want_rows, const Table *t, size_t rows) {
+    const bool again = *want == t->version + 1;
+    *want = t->version + 1;
+    *want_rows = (again ? *want_rows : 0) + rows;
+    return again && *want_rows >= t->rows.len / 8;
+}
+
+static bool view_cheap(CacheSet *cs, Table *t, int col, size_t rows, ColView *v) {
     ColCache *c = cc_find(cs, col);
     if (c && c->n == t->rows.len) {
         bool fresh = true;
@@ -381,18 +392,16 @@ static bool view_cheap(CacheSet *cs, Table *t, int col, ColView *v) {
             return true;
         }
     }
-    if (c && c->want == t->version + 1) return colcache_view(t, col, v);
     if (!c) c = cc_new(cs, col);
-    c->want = t->version + 1;
-    return false;
+    return pays(&c->want, &c->want_rows, t, rows) && colcache_view(t, col, v);
 }
 
-bool colcache_view_cheap(Table *t, int col, ColView *v) {
+bool colcache_view_cheap(Table *t, int col, size_t rows, ColView *v) {
     if (col < 0 || col >= t->ncols || t->rows.len >= CC_UNDECIDED) return false;
     CacheSet *cs = cache_use(t);
     if (!cs) return false;
     cache_build_lock(cs);
-    bool ok = view_cheap(cs, t, col, v);
+    bool ok = view_cheap(cs, t, col, rows, v);
     cache_build_unlock(cs);
     return ok;
 }
@@ -423,7 +432,8 @@ void colcache_free_all(struct ColCache *first) {
     }
 }
 
-static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint32_t *slice, ColView *out, size_t *off) {
+static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint32_t *slice, size_t rows, ColView *out,
+                         size_t *off) {
     const ColIndex *ci = NULL;
     for (const ColIndex *x = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); x && !ci; x = x->next) {
         if (x->pos && __atomic_load_n(&x->version, __ATOMIC_ACQUIRE) == t->version && x->nrows == t->rows.len && slice >= x->pos && slice < x->pos + x->nrows)
@@ -445,10 +455,7 @@ static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint
         o->icol = ci->col;
     }
     if (!(o->kind && o->version == t->version && o->base == ci->pos && o->n == ci->nrows)) {
-        if (o->want != t->version + 1) { /* built when wanted twice at one version */
-            o->want = t->version + 1;
-            return false;
-        }
+        if (!pays(&o->want, &o->want_rows, t, rows)) return false;
         size_t n = ci->nrows;
         o->kind = mem_realloc(o->kind, n + 1);
         o->iv = mem_realloc(o->iv, sizeof(int64_t) * (n + 1));
@@ -466,11 +473,11 @@ static bool view_ordered(const CacheSet *cs, const Table *t, int col, const uint
     return true;
 }
 
-bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, ColView *out, size_t *off) {
+bool colcache_view_ordered(Table *t, int col, const uint32_t *slice, size_t rows, ColView *out, size_t *off) {
     CacheSet *cs = cache_use(t);
     if (!cs) return false;
     cache_build_lock(cs);
-    bool ok = view_ordered(cs, t, col, slice, out, off);
+    bool ok = view_ordered(cs, t, col, slice, rows, out, off);
     cache_build_unlock(cs);
     return ok;
 }
