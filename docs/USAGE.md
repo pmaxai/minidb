@@ -185,7 +185,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   partition's first row to the current row's last peer, or the whole
   partition without `ORDER BY`). `RANGE` with an offset needs exactly one
   `ORDER BY` term. Named windows: `WINDOW w AS (…)` after `HAVING`, then
-  `OVER w`. Not yet: `OVER (w ORDER BY …)`, `FILTER (WHERE …)`.
+  `OVER w`; `FILTER (WHERE …)` on aggregate window functions. Not yet:
+  `OVER (w ORDER BY …)`.
 
   ```
   SELECT d, sum(amt) OVER (ORDER BY d) AS running,
@@ -259,7 +260,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   aggregates `count sum total avg min max group_concat string_agg` (with
   `DISTINCT`, and `ORDER BY` inside the call as in SQLite 3.44+:
   `group_concat(x, ', ' ORDER BY y DESC)`, and `FILTER (WHERE …)`, also
-  on aggregate window functions, not yet on `json_group_array`/`object`;
+  on aggregate window functions and `json_group_array`/`object`, whose
+  `DISTINCT` keeps one NULL as SQLite's;
   argument counts are checked before the statement runs), vector and
   model functions below:
   ```

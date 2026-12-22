@@ -29,7 +29,8 @@ for seed in range(rounds):
              "id % 2 = 0"]
     aggs = ["count(*)", "count()", "count(a)", "count(DISTINCT b)", "sum(a)", "total(b)", "avg(a)", "min(c)",
             "max(b)", "group_concat(c)", "group_concat(a, '|')", "group_concat(DISTINCT c)",
-            "group_concat(c ORDER BY id DESC)", "string_agg(c, ',')"]
+            "group_concat(c ORDER BY id DESC)", "string_agg(c, ',')", "json_group_array(a)",
+            "json_group_array(DISTINCT c)", "json_group_array(b ORDER BY id DESC)", "json_group_object(c, a)"]
 
     def agg():
         return f"{r.choice(aggs)} FILTER (WHERE {r.choice(conds)})"

@@ -189,6 +189,17 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     for (int i = 0; i < s->norder; i++) {
         if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
     }
+    for (size_t i = 0; i < calls.len; i++) { /* sum(count(*)): as SQLite's prepare */
+        const Expr *c = calls.items[i], *in = NULL;
+        for (int j = 0; j < c->nargs && !in; j++) in = agg_find(c->args[j]);
+        for (int j = 0; j < c->nagg_order && !in; j++) in = agg_find(c->agg_order[j].e);
+        if (in) {
+            vec_free(&calls);
+            db_error(err, "misuse_of_aggregate", in->off, "misuse of aggregate function %s()", in->name);
+            db_error_hint(err, "an aggregate cannot take another aggregate; aggregate a subquery's result instead");
+            return false;
+        }
+    }
     BindScope scope = {sl, rcs, ncols, ctx->parent, s};
     for (int i = 0; i < s->ngroup; i++) {
         int64_t num;

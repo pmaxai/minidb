@@ -43,12 +43,13 @@ bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
         takes = "2 arguments: the label and the value";
     }
     bool star_ok = kind == AGG_COUNT_STAR;
-    if (e->nargs < lo || e->nargs > hi || (e->star_arg && !star_ok)) {
+    const int n = e->nargs - e->agg_filter;
+    if (n < lo || n > hi || (e->star_arg && !star_ok)) {
         db_error(err, "wrong_argument_count", e->off, "wrong number of arguments to function %s()", e->name);
         db_error_hint(err, "%s() takes %s", e->name, takes);
         return false;
     }
-    if (e->distinct && e->nargs != 1) {
+    if (e->distinct && n != 1) {
         db_error(err, "wrong_argument_count", e->off, "DISTINCT aggregates must have exactly one argument");
         db_error_hint(err, "%s(DISTINCT x) takes one argument; drop DISTINCT to pass a separator", e->name);
         return false;
@@ -167,9 +168,42 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
     return step_value(st, kind, call, ctx, v);
 }
 
+/* DISTINCT: has a value equal to v been stepped already? Keeps the first
+ * row of each value in input order, before any ORDER BY sorting (as
+ * SQLite). */
+static bool seen_before(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
+    int64_t ik;
+    if (intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
+        if (!st->iseen) st->iseen = xcalloc(1, sizeof(IntSet));
+        return !intset_add(st->iseen, ik);
+    }
+    if (v.type == VT_TEXT) {
+        if (!st->tseen) st->tseen = xcalloc(1, sizeof(BytesSet));
+        Value k = value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
+        return !bytesset_add(st->tseen, k.u.s, k.n);
+    }
+    if (!st->seen) {
+        st->seen = xmalloc(sizeof(HashMap));
+        hm_init(st->seen, false);
+    }
+    StrBuf k;
+    sb_init(&k);
+    value_key(&k, v);
+    bool dup = hm_get(st->seen, k.buf, k.len, NULL);
+    if (!dup) hm_put(st->seen, k.buf, k.len, NULL);
+    sb_free(&k);
+    return dup;
+}
+
 static inline bool step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
     if (call->nargs) st->coll = expr_collation(call->args[0]);
-    if (kind == AGG_JSON_ARRAY || kind == AGG_JSON_OBJECT) { /* NULLs count: [1,null] */
+    if (kind == AGG_JSON_ARRAY || kind == AGG_JSON_OBJECT) { /* NULLs count: [1,null] (one with DISTINCT) */
+        Value f;
+        if (call->agg_filter) { /* FILTER (WHERE c): rows where c is not true add nothing */
+            if (!eval_expr(ctx, call->args[call->nargs - 1], &f)) return false;
+            if (value_truth(f) != 1) return true;
+        }
+        if (call->distinct && seen_before(st, call, ctx, v)) return true;
         if (call->nagg_order) return agg_keep(st, kind, call, ctx, v);
         Value val = v_null();
         if (kind == AGG_JSON_OBJECT && !eval_expr(ctx, call->args[1], &val)) return false;
@@ -177,29 +211,7 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
     }
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
-    /* DISTINCT keeps the first row of each value in input order, before
-     * any ORDER BY sorting (as SQLite) */
-    int64_t ik;
-    if (call->distinct && intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
-        if (!st->iseen) st->iseen = xcalloc(1, sizeof(IntSet));
-        if (!intset_add(st->iseen, ik)) return true; /* (a duplicate) */
-    } else if (call->distinct && v.type == VT_TEXT) {
-        if (!st->tseen) st->tseen = xcalloc(1, sizeof(BytesSet));
-        Value k = value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
-        if (!bytesset_add(st->tseen, k.u.s, k.n)) return true;
-    } else if (call->distinct) {
-        if (!st->seen) {
-            st->seen = xmalloc(sizeof(HashMap));
-            hm_init(st->seen, false);
-        }
-        StrBuf k;
-        sb_init(&k);
-        value_key(&k, v);
-        bool dup = hm_get(st->seen, k.buf, k.len, NULL);
-        if (!dup) hm_put(st->seen, k.buf, k.len, NULL);
-        sb_free(&k);
-        if (dup) return true;
-    }
+    if (call->distinct && seen_before(st, call, ctx, v)) return true;
     bool ordered = call->nagg_order && kind != AGG_COUNT && kind != AGG_MIN && kind != AGG_MAX;
     if (ordered) return agg_keep(st, kind, call, ctx, v);
     Value sep = v_null();

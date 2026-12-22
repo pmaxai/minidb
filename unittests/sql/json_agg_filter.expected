@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["json_group_array(a) FILTER (WHERE a > 1)"], "rows": [["[3,4,5]"]]}
+{"ok": true, "columns": ["json_group_array(a) FILTER (WHERE g = 1)"], "rows": [["[1,null,5]"]]}
+{"ok": true, "columns": ["g", "json_group_array(a) FILTER (WHERE a IS NOT NULL)", "json_group_object(b, a) FILTER (WHERE b IS NOT NULL)"], "rows": [[1, "[1,5]", "{\"x\":1,\"y\":null,\"w\":5}"], [2, "[3,4]", "{\"z\":4}"]]}
+{"ok": true, "columns": ["json_group_array(a ORDER BY a DESC) FILTER (WHERE a > 1)"], "rows": [["[5,4,3]"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT g) FILTER (WHERE a > 1)"], "rows": [["[2,1]"]]}
+{"ok": true, "columns": ["json_group_object(b, a) FILTER (WHERE a < 0)"], "rows": [["{}"]]}
+{"ok": true, "columns": ["json_group_array(a) FILTER (WHERE 1)"], "rows": [["[]"]]}
+{"ok": true, "columns": ["a", "json_group_array(a) FILTER (WHERE a > 1) OVER (ORDER BY a)"], "rows": [[null, "[]"], [1, "[]"], [3, "[3]"], [4, "[3,4]"], [5, "[3,4,5]"]]}
+{"ok": true, "columns": ["a", "json_group_array(a) FILTER (WHERE g = 1) OVER (ORDER BY a ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)"], "rows": [[null, "[null,1]"], [1, "[null,1]"], [3, "[1]"], [4, "[5]"], [5, "[5]"]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function json_group_array()", "line": 12, "column": 8, "hint": "json_group_array() takes 1 argument"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function json_group_object()", "line": 13, "column": 8, "hint": "json_group_object() takes 2 arguments: the label and the value"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 14, "column": 42, "hint": "columns of t: a, b, g"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function count()", "line": 15, "column": 42, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}
+{"ok": true, "columns": ["(SELECT json_group_array(x.a) FILTER (WHERE x.g = t.g) FROM t AS x)"], "rows": [["[1,null,5]"], ["[1,null,5]"], ["[3,4]"], ["[3,4]"], ["[1,null,5]"]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["json_group_array(DISTINCT a)"], "rows": [["[1,null,3,4,5]"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT b)"], "rows": [["[\"x\",\"y\",null,\"z\",\"w\",\"q\",\"X\"]"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT g ORDER BY g DESC)"], "rows": [["[2,1]"]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "DISTINCT aggregates must have exactly one argument", "line": 21, "column": 8, "hint": "json_group_object(DISTINCT x) takes one argument; drop DISTINCT to pass a separator"}}
+{"ok": true, "columns": ["g", "json_group_array(DISTINCT a)"], "rows": [[1, "[1,null,5]"], [2, "[3,4,1]"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT 1.0*g)"], "rows": [["[1.0,2.0]"]]}
+{"ok": true, "columns": ["json_group_array(DISTINCT b COLLATE NOCASE)"], "rows": [["[\"x\",\"y\",null,\"z\",\"w\",\"q\"]"]]}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function count()", "line": 25, "column": 12, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}
+{"ok": true, "columns": ["count(*)", "sum(DISTINCT a)", "group_concat(DISTINCT b)"], "rows": [[7, 13, "x,y,z,w,q,X"]]}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function min()", "line": 27, "column": 12, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}
+{"ok": true, "columns": ["sum(a) OVER ()", "count(*)"], "rows": [[1, 7]]}
+{"ok": true, "columns": ["g", "sum(count(*)) OVER ()"], "rows": [[1, 7], [2, 7]]}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function sum()", "line": 30, "column": 29, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function count()", "line": 31, "column": 25, "hint": "an aggregate cannot take another aggregate; aggregate a subquery's result instead"}}

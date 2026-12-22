@@ -424,10 +424,13 @@ static bool parse_filter(Parser *p, Expr *e) {
         }
         return false;
     }
-    if (k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT) { /* (they keep NULLs: no rewrite) */
-        db_error(p->err, "syntax_error", at, "FILTER is not supported with %s() yet", e->name);
-        db_error_hint(p->err, "filter in a subquery: SELECT %s(…) FROM (SELECT … WHERE …)", e->name);
-        return false;
+    if (k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT) { /* (they keep NULLs: the condition goes last) */
+        Expr **args = arena_alloc(p->a, sizeof(Expr *) * (size_t)(e->nargs + 2));
+        if (e->nargs) memcpy(args, e->args, sizeof(Expr *) * (size_t)e->nargs);
+        args[e->nargs++] = c;
+        e->args = args;
+        e->agg_filter = true;
+        return true;
     }
     Expr *w = new_expr(p, EX_CASE, c->off);
     w->nargs = 2;

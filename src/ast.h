@@ -78,6 +78,7 @@ struct Expr {
     int nargs;
     bool distinct;         /* f(DISTINCT x) */
     bool star_arg;         /* count(*) */
+    bool agg_filter;       /* json_group_*(…) FILTER (WHERE c): c is the last argument (the others become CASE) */
     struct OrderTerm *agg_order; /* group_concat(x ORDER BY y, …) */
     int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
