@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Differential test of collations (BINARY, NOCASE, RTRIM) against
 Python's sqlite3 (SPEC hard rule 2): a table with collated columns (and
-indexes on them, sometimes), random queries with comparisons, IN,
-BETWEEN, GROUP BY, DISTINCT, ORDER BY, min/max, count(DISTINCT), joins
+indexes on them, sometimes), random queries with comparisons, IN
+(lists, long lists, subqueries), EXISTS, BETWEEN, GROUP BY, DISTINCT, ORDER BY, min/max, count(DISTINCT), joins
 and UNIQUE inserts. Prints the differing queries and a summary.
 
 usage: tools/collatediff.py [--bin ./minidb] [--n 2000] [--seed 1]
@@ -27,7 +27,17 @@ def query(r):
     c2 = r.choice(["a", "b", "c"])
     ex = r.choice(["", "", f" COLLATE {r.choice(COLLS)}"])
     op = r.choice(["=", "<", ">", "<=", ">=", "!=", "IS"])
-    k = r.randint(0, 9)
+    k = r.randint(0, 13)
+    ex2 = r.choice(["", "", f" COLLATE {r.choice(COLLS)}"])
+    if k == 10:  # (8 values or more: a hash set)
+        return f"SELECT id FROM c WHERE {col}{ex} IN ({', '.join(lit(r) for _ in range(r.randint(8, 12)))}) ORDER BY id"
+    if k == 11:  # (the subquery's values in a hash set from the second row on)
+        return f"SELECT id, {col}{ex} IN (SELECT {c2}{ex2} FROM c WHERE id < {r.randint(9, 20)}) FROM c ORDER BY id"
+    if k == 12:
+        return f"SELECT id FROM c WHERE {col}{ex} IN (SELECT {c2}{ex2} FROM c WHERE id < {r.randint(2, 20)}) ORDER BY id"
+    if k == 13:
+        return (f"SELECT id FROM c x WHERE {r.choice(['', 'NOT '])}EXISTS (SELECT 1 FROM c y WHERE y.{c2}{ex2} = x.{col}{ex} "
+                f"AND y.id < {r.randint(2, 30)}) ORDER BY id")
     if k == 0:
         return f"SELECT id FROM c WHERE {col}{ex} {op} {lit(r)} ORDER BY id"
     if k == 1:
@@ -73,10 +83,20 @@ def main():
     out = subprocess.run([a.bin, "--json"], input="".join(s + ";\n" for s in stmts).encode(),
                          capture_output=True).stdout.decode().splitlines()
     con = sqlite3.connect(":memory:")
+    # (sqlite3 answers `x IN (SELECT y COLLATE …)` through a BINARY or
+    # NOCASE index on x by the index's collation, even with duplicate rows;
+    # those are compared with a database without the indexes)
+    plain = sqlite3.connect(":memory:")
     differ = 0
     for st, line in zip(stmts, out):
+        ref = plain if "IN (SELECT" in st else con
+        if ref is con and not st.startswith("CREATE INDEX"):
+            try:
+                plain.execute(st)
+            except Exception:
+                pass
         try:
-            want = [list(x) for x in con.execute(st).fetchall()]
+            want = [list(x) for x in ref.execute(st).fetchall()]
         except Exception:
             want = "ERROR"
         got = json.loads(line)
