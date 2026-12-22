@@ -323,6 +323,11 @@ memmove, positions instead of slots because scans read it in order.
   1-bit estimate keeps the best ~500, the 3-bit estimate ranks those, and
   exact distances only for the best ~25-40 (now 1075 refined, 115 exact),
   R1 and R2 per target from a build-time curve.
+  The centroid pass (07:00 UTC, same scratch build): of ivf_est_begin's
+  ~100k cycles, the int8 means of 2000 lists x 384 take 78k (768 KB read
+  per query: bound by memory), the 256 spread rows 10k, the query in
+  bytes 3k. B (a level above, ~250 lists scored) would save ~65k for
+  every target; 4-bit means would halve the bytes.
 - **Finer lists do not split a query's data cluster (measured 2026-12-22
   06:50 UTC, 1M bench data, tools/vq.py, nlist set by a temporary
   MINIDB_IVF_LISTS in a scratch build)**: nlist 2000 / 8000 / 16000: r95
