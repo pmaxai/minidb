@@ -12,6 +12,7 @@
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
 | vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
 | vector_index | ivf_pq: PQ codes of the rows' offsets from their list centroid (4 bits per 2 dims, 96 B a row; 4 bits per 4 dims too coarse), scanned 32 rows at a time with per-list byte tables in registers (FAISS fast-scan, AVX-512), best R by them exact | dropped (2026-12-22) | 1M r95 CPU/search: 240 us (recall 0.975, 110 exact) vs ivf_rank 147 us (0.977, 40 exact); scan memory-bound (96 B a row); build +7 s, +96 MB | exp/vector_index-pq |
+| vector_index | two cores per search: the centroid pass, the rank walk and the exact walk shared with the text models' helper thread (pool_try_run), lanes taking the next list, k-th shared | dropped (2026-12-22) | interleaved A/B, 1M: means pass 55k -> 105k cycles with the pool's 100 us spin (wake-ups), 30k with a 2 ms spin; r95 walk -10% only with 2 ms spin; exact walk -5..-12%, total equal | exp/vector_index-par |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
 | vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
@@ -2004,3 +2005,31 @@ codes for every row; ivf_rank's 1-bit filter plus 3-bit refine on a few
 hundred rows reads less.
 Decision: dropped (1.6x slower in CPU at r95, a fixed R is no use for
 0.99, +7 s build, +96 MB). Branch kept.
+
+## vector_index: one search on two cores (09:55-10:10 UTC, exp/vector_index-par, dropped)
+Idea (E): the bench runs one query at a time and the second core idles.
+The text models' helper thread (bert_pool.c: spins 100 us after a job,
+then sleeps) takes half of the work: the centroid means pass (each core
+keeps its half in its L2), and the lists of a walk (two lanes take the
+next list in order under a spinlock, each with its own k smallest; the
+least lane k-th, shared through an atomic, cuts both and decides
+stopping as alone; merged at the end). pool_try_run: a search uses the
+helper only when no embed() has it (embed.c takes turns).
+Results (1M bench data, interleaved per search in one process, wall
+cycles; MINIDB_PAR=2):
+- means pass (2000 x 384 int8): shared 104-114k vs alone 53-59k cycles
+  with the 100 us spin: the helper is asleep at each search and waking
+  it (futex, VM exit) costs more than half the pass. With a 2 ms spin:
+  28-33k vs 52-57k.
+- rank walk at r95, 2 ms spin: 266-345k vs 309-367k (about -10%); the
+  second lane starts with no k-th, so 597 -> 705-850 rows refined, 6.15
+  -> 6.4 lists. With the 100 us spin: 0 to +8%.
+- exact walk (recall 1, no filter): walk 375-443k vs 394-504k (-5..-12%),
+  centroid pass slower when shared, total equal (291 vs 283 us).
+- a deadlock found on the way: calibration holds the (recursive) cache
+  build lock while it searches; a helper must never take it.
+Decision: dropped (no gain with an idle-friendly spin; a helper spinning
+2 ms after every search would burn the second core). Found on the way:
+the exact search's list ordering (bounds of all 2000 lists, heapify, the
+far-query check reading every list's r[k-1]) costs 125-167k cycles of a
+~600k-cycle exact search: approach F.

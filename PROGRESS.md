@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 09:55 UTC
+Updated: 2026-12-22 10:12 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-par (started 2026-12-22 09:55 UTC: approach E, one search on two cores: the centroid pass split over the text models' helper pool, each core keeping its half of the means in its L2; then the lists)
+Experiment in progress: exp/vector_index-xorder (started 2026-12-22 10:12 UTC: approach F, the exact search orders only the lists its first upper bound of the k-th distance leaves, instead of all 2000)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
