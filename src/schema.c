@@ -3,15 +3,20 @@
 #include "exec_int.h"
 #include "store.h"
 #include "model.h"
+#include "parse_int.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-static void put_name(StrBuf *sb, const char *s) {
+void sb_name(StrBuf *sb, const char *s) {
     bool plain = (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z') || s[0] == '_';
     for (const char *p = s; *p && plain; p++) {
         plain = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_';
+    }
+    if (plain) { /* (keywords need quotes too) */
+        const Token t = {TK_IDENT, 0, (uint32_t)strlen(s), s};
+        plain = !is_reserved_word(&t);
     }
     if (plain) {
         sb_puts(sb, s);
@@ -29,7 +34,7 @@ static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n, const i
     sb_puts(sb, " (");
     for (int i = 0; i < n; i++) {
         if (i) sb_puts(sb, ", ");
-        put_name(sb, t->cols[cols[i]].name);
+        sb_name(sb, t->cols[cols[i]].name);
         if (colls && colls[i] >= 0) sb_printf(sb, " COLLATE %s", collation_name(colls[i]));
         if (desc && desc[i]) sb_puts(sb, " DESC");
     }
@@ -42,12 +47,12 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         return;
     }
     sb_puts(sb, "CREATE TABLE ");
-    put_name(sb, t->name);
+    sb_name(sb, t->name);
     sb_puts(sb, " (");
     for (int i = 0; i < t->ncols; i++) {
         const Column *c = &t->cols[i];
         if (i) sb_puts(sb, ", ");
-        put_name(sb, c->name);
+        sb_name(sb, c->name);
         if (c->decl_type && c->decl_type[0]) sb_printf(sb, " %s", c->decl_type);
         if (c->coll) sb_printf(sb, " COLLATE %s", collation_name(c->coll));
         if (i == t->ipk) sb_puts(sb, t->autoinc ? " PRIMARY KEY AUTOINCREMENT" : " PRIMARY KEY");
@@ -75,9 +80,9 @@ static void add_row(Table *out, const char *type, const char *name, const char *
 
 static void add_index(Table *out, const Table *t, const TableKey *k, bool unique, StrBuf *sql) {
     sb_printf(sql, "CREATE %sINDEX ", unique ? "UNIQUE " : "");
-    put_name(sql, k->name);
+    sb_name(sql, k->name);
     sb_puts(sql, " ON ");
-    put_name(sql, t->name);
+    sb_name(sql, t->name);
     put_cols(sql, t, k->cols, k->n, k->colls, k->desc);
     add_row(out, "index", k->name, t->name, sql);
 }
@@ -133,11 +138,11 @@ static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql)
         return;
     }
     sb_puts(sql, "CREATE VECTOR INDEX ");
-    put_name(sql, x->vi.name);
+    sb_name(sql, x->vi.name);
     sb_puts(sql, " ON ");
-    put_name(sql, t->name);
+    sb_name(sql, t->name);
     sb_puts(sql, " (");
-    put_name(sql, t->cols[x->vi.col].name);
+    sb_name(sql, t->cols[x->vi.col].name);
     sb_printf(sql, ") METRIC %s USING %s", x->vi.metric, x->vi.method);
     add_row(out, "index", x->vi.name, t->name, sql);
 }

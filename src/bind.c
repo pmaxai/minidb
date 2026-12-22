@@ -81,6 +81,10 @@ static bool bind_alias(Expr *e, const BindScope *sc) {
 /* Points e at column c (-1 = rowid) of source k. */
 static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
     const Source *s = &sl->src[k];
+    if (name_probe && s->t == name_probe->t && !e->star) {
+        const bool itself = e->table && same_name(s->name, s->t->name); /* (t.x, no alias) */
+        if (name_probe->col >= 0 ? c == name_probe->col : itself) vec_push(&name_probe->places, e->off);
+    }
     if (c < 0) {
         e->col = sl->n == 1 ? -1 : s->base + s->t->ncols;
         e->aff = AFF_INTEGER;

@@ -191,6 +191,26 @@ typedef struct Cons {
 bool is_rowid_name(const char *n);
 /* Names starting with sqlite_ are not for tables, indexes and views. */
 bool name_allowed(const char *name, uint32_t off, DbError *err);
+/* ---- view_rename.c ---- */
+/* While it is set, binding notes where in the statement's text the names
+ * of column col of t stand (col -1: the names of t itself; PLACE_FROM: one
+ * in FROM, else a column's qualifier). */
+typedef struct NameProbe {
+    const Table *t;
+    int col;
+    VEC(uint32_t) places;
+} NameProbe;
+#define PLACE_FROM 0x80000000u
+extern _Thread_local NameProbe *name_probe;
+/* Before column col of t (col -1: t itself) is called new_name: the views'
+ * texts say so. False if a view does not bind (nothing is changed). */
+bool views_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err);
+/* Whether every view binds; `when` goes into the error. */
+bool views_bind(Db *db, const char *when, DbError *err);
+bool views_exist(Db *db);
+/* Whether no view reads column col of t. */
+bool views_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
+
 /* ---- ddl_check.c ---- */
 /* False (with an error) for what SQLite does not take in the expressions of
  * `what`, e.g. "index expressions": subqueries and aggregates, also
@@ -616,6 +636,11 @@ typedef struct RetRows {
 /* A changed row for RETURNING (if the statement has one). */
 void ret_add(Db *db, Row *r);
 void ret_free(RetRows *rr);
+/* The names in RETURNING, checked before the statement changes anything;
+ * whether a value of it can still fail on a row (the changes are undone
+ * then). */
+bool returning_check(Db *db, const Stmt *st, const char *table, DbError *err);
+bool returning_may_fail(const Stmt *st);
 /* The RETURNING rows (st->ret over rr) as the statement's result. */
 bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err);
 /* The row of t that a new row (all columns; its rowid if known) conflicts
@@ -729,6 +754,8 @@ bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, co
 Table *schema_table(Db *db);
 /* sqlite_sequence (schema.c): the AUTOINCREMENT tables' largest rowids. */
 Table *sequence_table(Db *db);
+/* A name as SQL reads it back: in quotes if it has to be. */
+void sb_name(StrBuf *sb, const char *s);
 /* CREATE TABLE text of t (appended to sb). */
 void schema_table_sql(StrBuf *sb, const Table *t);
 

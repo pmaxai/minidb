@@ -243,6 +243,8 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
                 rowid = v.u.i;
             }
         }
+        /* excluded's rowid if the row brings none: the one it would get */
+        const int64_t own = rowid_known ? rowid : (t->rows.len || t->autoinc) && t->last_rowid < INT64_MAX ? t->last_rowid + 1 : 1;
         Row *hit = NULL;
         const Upsert *u = NULL;
         for (int k = 0; ok && k < ins->nups && !hit; k++) {
@@ -284,7 +286,8 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
                 if (c != t->ncols && c != t->ipk && !(b->again && b->again[i])) excl[c] = b->given.items[r][i];
             }
         }
-        ok = upsert_values(db, t, u, hit, excl, rowid_known ? rowid : 0, nv, &apply, err);
+        if (t->ipk >= 0 && !rowid_known) excl[t->ipk] = v_int(own);
+        ok = upsert_values(db, t, u, hit, excl, own, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};

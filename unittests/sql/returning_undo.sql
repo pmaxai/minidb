@@ -1,0 +1,27 @@
+-- RETURNING that fails changes nothing; excluded's rowid; 24:00
+SELECT date('2024-02-30'), date('2024-02-29','-1 year'), date('2023-03-31','-1 month'), date('2024-01-31','+1 month','floor'), date('2024-01-31','+1 month','ceiling'), datetime('2024-01-01T10:00:00Z'), datetime('2024-01-01 10:00+02:00'), datetime('2024-01-01 24:00:00'), time('25:00'), date('2024-1-1');
+SELECT strftime('%s','2024-01-01'), strftime('%w %u %j %U %W %V %G %g','2024-12-31'), strftime('%H%M%S','12:34:56'), strftime('%f','12:34:56.789'), strftime('%p %P %I %l','2024-01-01 00:30'), strftime('%C %y','2024-01-01'), strftime('%q','2024-01-01'), strftime('%','2024-01-01'), strftime('%%','2024-01-01'), strftime('%D','2024-01-01'), strftime('%M:%S %d.%m.%Y','2024-05-06 07:08:09');
+SELECT datetime('2024-12-31 24:00'), time('24:00'), julianday('2024-01-01 24:00'), date('2024-01-01 24:00:00.5'), datetime('2024-01-01 24:01'), unixepoch('2024-01-01 24:00:00'), strftime('%H','2024-01-01 24:00'), datetime('2024-01-01 24:00', '+1 second');
+CREATE TABLE t(a INTEGER PRIMARY KEY, b UNIQUE);
+INSERT INTO t(b) VALUES (1) RETURNING nosuch;
+SELECT count(*) FROM t;
+INSERT INTO t(b) VALUES (1);
+UPDATE t SET b = 5 RETURNING nosuch;
+SELECT * FROM t;
+DELETE FROM t RETURNING nosuch(b);
+SELECT * FROM t;
+INSERT INTO t(b) VALUES (2) RETURNING abs(-9223372036854775808);
+SELECT * FROM t;
+UPDATE t SET b = 9 RETURNING abs(-9223372036854775807 - 1);
+SELECT * FROM t;
+DELETE FROM t RETURNING json('{');
+SELECT * FROM t;
+INSERT INTO t(b) VALUES (3) RETURNING (SELECT count(*) FROM t), (SELECT max(b) FROM t);
+INSERT INTO t(b) VALUES (7) ON CONFLICT(b) DO UPDATE SET b = excluded.a;
+INSERT INTO t(b) VALUES (7) ON CONFLICT(b) DO UPDATE SET b = 100 + excluded.a RETURNING *;
+INSERT INTO t(a, b) VALUES (50, 6), (NULL, 5) ON CONFLICT(b) DO UPDATE SET b = 1000 + excluded.a RETURNING *;
+INSERT INTO t(b) VALUES (105) ON CONFLICT(b) DO UPDATE SET b = excluded.rowid * 2, a = excluded.a + 5 RETURNING *;
+CREATE TABLE nk(x UNIQUE, y);
+INSERT INTO nk VALUES (1, 1);
+INSERT INTO nk VALUES (1, 2) ON CONFLICT(x) DO UPDATE SET y = excluded.rowid RETURNING *;
+SELECT count(*) FROM nk WHERE y IN (SELECT rowid FROM nk);

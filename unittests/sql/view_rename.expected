@@ -1,0 +1,65 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["a"], "rows": [[1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["price"], "rows": []}
+{"ok": true, "columns": ["name", "price", "price"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "price", "price:1"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "the cost"], "rows": [["b", 2.5], ["a", 1.5]]}
+{"ok": true, "columns": ["the cost", "op", "name"], "rows": [[1.5, 9.5, "a"], [2.5, 8.5, "b"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 26, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
+{"ok": true, "columns": ["price", "n"], "rows": [[1.5, 1], [2.5, 1]]}
+{"ok": true, "columns": ["price"], "rows": [[1]]}
+{"ok": true, "columns": ["the cost", "p1", "lit"], "rows": [[1.5, 2.5, "price"], [2.5, 3.5, "price"], [8.5, 1, "x"], [9.5, 1, "x"]]}
+{"ok": true, "columns": ["id", "name", "the cost"], "rows": [[1, "a", 1.5], [2, "b", 2.5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "the cost"], "rows": [["b", 2.5], ["a", 1.5]]}
+{"ok": true, "columns": ["the cost", "op", "name"], "rows": [[1.5, 9.5, "a"], [2.5, 8.5, "b"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 35, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
+{"ok": true, "columns": ["price", "n"], "rows": [[1.5, 1], [2.5, 1]]}
+{"ok": true, "columns": ["price"], "rows": [[1]]}
+{"ok": true, "columns": ["the cost", "p1", "lit"], "rows": [[1.5, 2.5, "price"], [2.5, 3.5, "price"], [8.5, 1, "x"], [9.5, 1, "x"]]}
+{"ok": true, "columns": ["id", "name", "the cost"], "rows": [[1, "a", 1.5], [2, "b", 2.5]]}
+{"ok": true, "columns": ["id", "name", "the cost"], "rows": [[1, "a", 1.5], [2, "b", 2.5]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in view v4 after drop column: no such column: price", "line": 42, "column": 31, "hint": "DROP VIEW v4 first: it reads other.price"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in view v2 after drop column: no such column: name", "line": 43, "column": 33, "hint": "DROP VIEW v2 first: it reads order.name"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in view v4 after drop column: no such column: the cost", "line": 48, "column": 33, "hint": "DROP VIEW v4 first: it reads order.the cost"}}
+{"ok": true, "columns": ["id", "the cost"], "rows": [[1, 1.5], [2, 2.5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 52, "column": 19, "hint": "columns of other: id, price, item"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: missing", "line": 53, "column": 20, "hint": "tables: other, v4, o, v33, order, v7, bad2, v5, v, v11, v8, bad, v6, items0, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in view bad2: no such table: missing", "line": 54, "column": 1, "hint": "DROP VIEW bad2, or make what it reads again, before you change the tables"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ';': syntax error", "line": 61, "column": 30, "hint": "expected an expression, found ';'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}

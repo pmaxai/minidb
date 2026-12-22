@@ -20,7 +20,7 @@ static bool plain(const Expr *e) {
 }
 
 static const char *target_table(const Stmt *st) {
-    if (st->explain || st->nctes) return NULL;
+    if (st->explain || st->nctes || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
     if (st->kind == ST_DELETE) return plain(st->del->where) ? st->del->table : NULL;
     if (st->kind == ST_UPDATE) {
         const Update *u = st->update;

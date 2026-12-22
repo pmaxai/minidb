@@ -27,6 +27,55 @@ static Expr *column_expr(Arena *a, const char *name, uint32_t off) {
     return e;
 }
 
+/* Whether e can fail on a row (then the changes must be undone): anything
+ * but columns, constants and operators on them. */
+static bool may_fail(const Expr *e) {
+    if (!e) return false;
+    if (e->sub || e->kind == EX_FUNC || e->kind == EX_LIKE || e->kind == EX_MATCH) return true;
+    if (may_fail(e->a) || may_fail(e->b) || may_fail(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (may_fail(e->args[i])) return true;
+    }
+    return false;
+}
+
+bool returning_may_fail(const Stmt *st) {
+    for (int i = 0; i < st->nret; i++) {
+        if (may_fail(st->ret[i].e)) return true;
+    }
+    return false;
+}
+
+/* Binding made the names the table's, which may go away with this version
+ * of it. */
+static void own_names(Arena *a, Expr *e) {
+    if (!e) return;
+    if (e->kind == EX_COLUMN) e->name = arena_strndup(a, e->name, strlen(e->name));
+    own_names(a, e->a);
+    own_names(a, e->b);
+    own_names(a, e->c);
+    for (int i = 0; i < e->nargs; i++) own_names(a, e->args[i]);
+}
+
+bool returning_check(Db *db, const Stmt *st, const char *table, DbError *err) {
+    Table *t = db_table(db, table);
+    if (!t || t->view_sql) return true; /* (the statement itself says so) */
+    Source src = {.t = t, .name = t->name};
+    SourceList sl = {&src, 1, t->ncols + 1};
+    for (int i = 0; i < st->nret; i++) {
+        Expr *e = st->ret[i].e;
+        if (e->kind == EX_STAR) continue;
+        if (!bind_expr(e, &sl, err)) return false;
+        own_names(&db->stmt_arena, e);
+        if (agg_find(e)) {
+            db_error(err, "misuse_of_aggregate", e->off, "aggregate functions are not allowed in RETURNING");
+            db_error_hint(err, "RETURNING lists values of each changed row; aggregate them with a SELECT instead");
+            return false;
+        }
+    }
+    return true;
+}
+
 bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     Table *t = db_table(db, table);
@@ -50,10 +99,6 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
             continue;
         }
         ok = bind_expr(rc->e, &sl, err);
-        if (ok && agg_find(rc->e)) {
-            ok = db_error(err, "misuse_of_aggregate", rc->e->off, "aggregate functions are not allowed in RETURNING");
-            db_error_hint(err, "RETURNING lists values of each changed row; aggregate them with a SELECT instead");
-        }
         vec_push(&exprs, rc->e);
         vec_push(&names, rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : rc->text);
     }

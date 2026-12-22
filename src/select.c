@@ -830,6 +830,9 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         for (int k = 0; k < sl->n && !s->nested; k++) {
             const char *q = rc.e->table;
             if (q && !source_named(&sl->src[k], q)) continue;
+            if (name_probe && q && name_probe->col < 0 && sl->src[k].t == name_probe->t && !ascii_casecmp_n(q, strlen(q), sl->src[k].t->name, strlen(sl->src[k].t->name))) {
+                vec_push(&name_probe->places, rc.e->off);
+            }
             expand_source(a, sl, k, q, rc.e->off, &cols);
             found = true;
         }

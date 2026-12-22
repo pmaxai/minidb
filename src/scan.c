@@ -142,6 +142,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     Table *cold = catalog_find(&db->catalog, it->name);
     if (cold && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = db_table(db, it->name);
+    if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);
     if (t && t->view_sql) return view_open(db, t, it->off, ctx);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
