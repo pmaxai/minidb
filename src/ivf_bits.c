@@ -347,6 +347,85 @@ VP static inline __m512i load_words(const uint8_t *code, uint32_t left) {
  * up (the scan alone: 88 -> 44 µs for 3300 rows). */
 enum { AHEAD = 20 * 64 };
 
+#define VP8 __attribute__((target("avx512f,avx512vpopcntdq,avx512dq,avx512vl")))
+/* The sums of 8 vectors' 8 lanes each, in lane r for vector r. */
+VP8 static inline __m512i sum8x8(const __m512i v[8]) {
+    __m512i t0 = _mm512_add_epi64(_mm512_unpacklo_epi64(v[0], v[1]), _mm512_unpackhi_epi64(v[0], v[1]));
+    __m512i t1 = _mm512_add_epi64(_mm512_unpacklo_epi64(v[2], v[3]), _mm512_unpackhi_epi64(v[2], v[3]));
+    __m512i t2 = _mm512_add_epi64(_mm512_unpacklo_epi64(v[4], v[5]), _mm512_unpackhi_epi64(v[4], v[5]));
+    __m512i t3 = _mm512_add_epi64(_mm512_unpacklo_epi64(v[6], v[7]), _mm512_unpackhi_epi64(v[6], v[7]));
+    /* each 128-bit block of t_k: [v_2k's pair sum, v_2k+1's pair sum] */
+    __m512i u0 = _mm512_add_epi64(_mm512_shuffle_i64x2(t0, t1, _MM_SHUFFLE(2, 0, 2, 0)),
+                                  _mm512_shuffle_i64x2(t0, t1, _MM_SHUFFLE(3, 1, 3, 1)));
+    __m512i u1 = _mm512_add_epi64(_mm512_shuffle_i64x2(t2, t3, _MM_SHUFFLE(2, 0, 2, 0)),
+                                  _mm512_shuffle_i64x2(t2, t3, _MM_SHUFFLE(3, 1, 3, 1)));
+    /* u0: [v0 v1 | v0 v1 | v2 v3 | v2 v3] partial sums (blocks), likewise u1 */
+    __m512i x = _mm512_add_epi64(_mm512_shuffle_i64x2(u0, u1, _MM_SHUFFLE(2, 0, 2, 0)),
+                                 _mm512_shuffle_i64x2(u0, u1, _MM_SHUFFLE(3, 1, 3, 1)));
+    return x; /* [v0 v1 | v2 v3 | v4 v5 | v6 v7] */
+}
+
+/* scan_vpopcnt for codes of at most 8 words: 8 rows at a time, their sums
+ * found together and their estimates in vectors (the same operations as
+ * estimate(), so the same numbers). */
+VP8 static uint32_t scan8(const BitQuery *b, const uint8_t *codes, uint32_t n, Bound g, uint32_t *out, float *est,
+                          float *low) {
+    const __mmask8 wm = (__mmask8)((1u << b->words) - 1);
+    const __m512i p0 = _mm512_load_si512(b->plane), p1 = _mm512_load_si512(b->plane + b->pad),
+                  p2 = _mm512_load_si512(b->plane + 2 * b->pad), p3 = _mm512_load_si512(b->plane + 3 * b->pad);
+    const size_t st = b->stride, at = 8 * (size_t)b->words;
+    const __m256 two = _mm256_set1_ps(2.0f), fifteen = _mm256_set1_ps(15.0f), step = _mm256_set1_ps(b->step),
+                 zero = _mm256_set1_ps(b->zero), base = _mm256_set1_ps(g.base), slack = _mm256_set1_ps(g.slack),
+                 lim = _mm256_set1_ps(g.lim);
+    uint32_t o = 0, i = 0;
+    for (; i + 8 <= n; i += 8, codes += 8 * st) {
+        __m512i v[8];
+        for (int r = 0; r < 8; r++) {
+            const uint8_t *c = codes + (size_t)r * st;
+            _mm_prefetch((const char *)c + AHEAD, _MM_HINT_T0);
+            __m512i x = _mm512_maskz_loadu_epi64(wm, c);
+            __m512i s = _mm512_popcnt_epi64(_mm512_and_si512(x, p3));
+            s = _mm512_add_epi64(_mm512_add_epi64(s, s), _mm512_popcnt_epi64(_mm512_and_si512(x, p2)));
+            s = _mm512_add_epi64(_mm512_add_epi64(s, s), _mm512_popcnt_epi64(_mm512_and_si512(x, p1)));
+            v[r] = _mm512_add_epi64(_mm512_add_epi64(s, s), _mm512_popcnt_epi64(_mm512_and_si512(x, p0)));
+        }
+        __m256 u = _mm512_cvtepi64_ps(sum8x8(v));
+        /* the rows' BitNums (a, b, err, ones) transposed into 4 vectors */
+        __m256 r04 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(codes + at))),
+                                          _mm_loadu_ps((const float *)(const void *)(codes + 4 * st + at)), 1);
+        __m256 r15 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(codes + st + at))),
+                                          _mm_loadu_ps((const float *)(const void *)(codes + 5 * st + at)), 1);
+        __m256 r26 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(codes + 2 * st + at))),
+                                          _mm_loadu_ps((const float *)(const void *)(codes + 6 * st + at)), 1);
+        __m256 r37 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps((const float *)(const void *)(codes + 3 * st + at))),
+                                          _mm_loadu_ps((const float *)(const void *)(codes + 7 * st + at)), 1);
+        __m256 t01l = _mm256_unpacklo_ps(r04, r15), t01h = _mm256_unpackhi_ps(r04, r15); /* a0 a1 b0 b1 | a4 a5 b4 b5 */
+        __m256 t23l = _mm256_unpacklo_ps(r26, r37), t23h = _mm256_unpackhi_ps(r26, r37);
+        __m256 na = _mm256_castpd_ps(_mm256_unpacklo_pd(_mm256_castps_pd(t01l), _mm256_castps_pd(t23l)));
+        __m256 nb = _mm256_castpd_ps(_mm256_unpackhi_pd(_mm256_castps_pd(t01l), _mm256_castps_pd(t23l)));
+        __m256 ne = _mm256_castpd_ps(_mm256_unpacklo_pd(_mm256_castps_pd(t01h), _mm256_castps_pd(t23h)));
+        __m256 no = _mm256_castpd_ps(_mm256_unpackhi_pd(_mm256_castps_pd(t01h), _mm256_castps_pd(t23h)));
+        __m256 t = _mm256_sub_ps(_mm256_mul_ps(two, u), _mm256_mul_ps(fifteen, no));
+        t = _mm256_add_ps(_mm256_mul_ps(step, t), zero);
+        __m256 d = _mm256_sub_ps(_mm256_add_ps(base, nb), _mm256_mul_ps(na, t));
+        __m256 l = _mm256_sub_ps(d, _mm256_mul_ps(slack, ne));
+        __mmask8 keep = _mm256_cmp_ps_mask(l, lim, _CMP_LE_OQ);
+        _mm256_mask_compressstoreu_epi32(out + o, keep, _mm256_add_epi32(_mm256_set1_epi32((int)i), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)));
+        _mm256_mask_compressstoreu_ps(est + o, keep, d);
+        _mm256_mask_compressstoreu_ps(low + o, keep, l);
+        o += (uint32_t)__builtin_popcount(keep);
+    }
+    for (; i < n; i++, codes += st) {
+        __m512i u = lanes(load_words(codes, b->words), b->plane, b->pad, 4);
+        BitNum m;
+        memcpy(&m, codes + at, sizeof m);
+        float d = estimate(b, (uint32_t)_mm512_reduce_add_epi64(u), &m, g.base), l = d - g.slack * m.err;
+        out[o] = i, est[o] = d, low[o] = l;
+        o += l <= g.lim;
+    }
+    return o;
+}
+
 VP static uint32_t scan_vpopcnt(const BitQuery *b, const uint8_t *codes, uint32_t n, Bound g, uint32_t *out, float *est,
                                 float *low) {
     uint32_t o = 0;
@@ -383,7 +462,13 @@ uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float ba
                    float *est, float *low) {
     Bound g = {base, slack, lim};
 #ifdef HAVE_X86
-    if (__builtin_cpu_supports("avx512vpopcntdq")) return scan_vpopcnt(b, codes, n, g, out, est, low);
+    if (__builtin_cpu_supports("avx512vpopcntdq")) {
+        /* (8 rows at a time: 25 instead of 34 cycles a row, measured
+         * alternating with the row by row kernel in one process) */
+        if (b->words <= 8 && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl"))
+            return scan8(b, codes, n, g, out, est, low);
+        return scan_vpopcnt(b, codes, n, g, out, est, low);
+    }
     if (__builtin_cpu_supports("popcnt")) return scan_popcnt(b, codes, n, g, out, est, low);
 #endif
     return scan_words(b, codes, n, g, out, est, low);
