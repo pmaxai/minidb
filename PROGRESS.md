@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 08:10 UTC
+Updated: 2026-12-22 09:03 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
@@ -19,6 +19,10 @@ Exploration vector_index (Next 0): A ivf_rank on exp/vector_index-rank
 with rdtsc phase counters in a scratch build (/tmp/exp1 style).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 09:03 UTC: exact vector search: filters tested on the column
+  copies before int8 bounds (vec1m_exact_f10 0.037 -> 0.019 s, f1 0.037
+  -> 0.014); the centroid pass in 8 bits with rigorous bounds (139k ->
+  71k cycles). Not merged (no gain): batched refine, exact walk reorder.
 - 2026-12-22 08:10 UTC: ivf_rank is the default vector_index method
   (vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014; build +30-85 ms); the
   1-bit scan 8 rows at a time (34 -> 25 cycles a row). Dropped: groups for
@@ -44,8 +48,6 @@ with rdtsc phase counters in a scratch build (/tmp/exp1 style).
   total_changes(); MATERIALIZED, INDEXED BY, ANALYZE / VACUUM accepted.
 - 2026-12-22 04:41 UTC: indexes on expressions and partial indexes (unique
   ones enforced, keys kept: INSERT 43 -> 0.03 ms); PRAGMA index_list etc.
-- 2026-12-22 04:10 UTC: compounds compare with column collations; row
-  value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
