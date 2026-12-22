@@ -197,7 +197,7 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
     const size_t n = t->rows.len, most = c->n / 8 + 16;
     VEC(uint32_t) gone = {0};
     size_t i = 0, x = 0;
-    bool ok = true;
+    bool ok = true, exact = true; /* exact: every other copy is of the row now at its new position */
     while (x < c->n && ok) {
         size_t m = c->n - x < n - i ? c->n - x : n - i;
         if (m > RUN) m = RUN;
@@ -212,6 +212,7 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
             ok = false; /* (not read, many gone, or a row put in between) */
         } else if (i < n && r->rowid == now[i]->rowid) {
             x++, i++; /* (the same row changed: read again by its block) */
+            exact = false;
         } else {
             vec_push(&gone, (uint32_t)x++);
         }
@@ -241,9 +242,15 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
                 c->bsmall[b] = c->bsmall[b] && c->bsmall[b + 1];
                 c->bmed[b] = c->bmed[b] && c->bmed[b + 1];
             }
-            c->bver[b] = redo ? UINT64_MAX : 0;
+            c->bver[b] = redo ? UINT64_MAX : exact ? t->version : 0;
         }
         c->n = to;
+    }
+    /* the blocks before: their rows were all compared (cc_len marks a block
+     * the table's end moved in) */
+    const size_t upto = ok && exact ? (gone.len ? gone.items[0] / CC_B : nblocks(c->n)) : 0;
+    for (size_t b = 0; b < upto; b++) {
+        if (c->bver[b] != UINT64_MAX) c->bver[b] = t->version;
     }
     vec_free(&gone);
 }
