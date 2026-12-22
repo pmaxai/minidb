@@ -43,6 +43,10 @@ struct Db {
      * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
+    /* last_insert_rowid(), changes(), total_changes() (func_conn.c) */
+    int64_t last_insert_rowid;
+    int64_t last_changes;
+    int64_t total_changes;
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
     HashMap snap_vindexes; /* name → copy of each VecIndex */
     VEC(struct Savepoint *) savepoints;

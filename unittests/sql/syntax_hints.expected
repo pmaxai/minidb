@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["v"], "rows": [[1]]}
+{"ok": true, "columns": ["v", "x"], "rows": [[2, 3]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such index: nosuch", "line": 6, "column": 28, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[2, 3, 4]]}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[2, 3, 4]]}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 1, 2]]}
+{"ok": true, "columns": ["id", "a", "b", "id", "a", "b"], "rows": [[1, 1, 2, 1, 1, 2], [2, 3, 4, 2, 3, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}

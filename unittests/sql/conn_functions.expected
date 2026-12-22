@@ -1,0 +1,26 @@
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[0, 0, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[3, 3, 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[10, 1, 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[10, 0, 4]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[10, 2, 6]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[10, 1, 7]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[11, 1, 8]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[11, 1, 9]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[2, 1, 10]]}
+{"ok": true, "columns": ["id"], "rows": [[12]]}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[12, 1, 11]]}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.a", "line": 21, "column": 1, "hint": "table t already has a row with t.a = 1"}}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[12, 0, 11]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[5, 5, 16]]}
+{"ok": true, "columns": ["sqlite_version()"], "rows": [["3.53.1"]]}

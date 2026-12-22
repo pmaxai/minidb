@@ -200,6 +200,8 @@ typedef struct FromItem {
     uint32_t off;
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */
+    const char *indexed_by; /* INDEXED BY name (checked to exist), or NULL */
+    uint32_t indexed_by_off;
     bool lateral;          /* … whose args read earlier FROM items (bound to them; run per row) */
     Expr **args;
     int nargs;

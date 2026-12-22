@@ -401,13 +401,23 @@ once per statement), `printf`/`format` (SQLite's own formatting: flags
 digits), math functions (`sqrt pow exp ln log log10 log2 floor ceil trunc
 mod pi`, trigonometric and hyperbolic, `degrees radians`), `char`,
 `unicode`, `concat`, `concat_ws`, `sign`, `octet_length`, `unhex`,
-`zeroblob`, `random`, `randomblob`:
+`zeroblob`, `random`, `randomblob`, and about the connection
+`last_insert_rowid()`, `changes()` (rows of the last `INSERT`, `UPDATE`
+or `DELETE`; 0 after a failed one), `total_changes()`, `sqlite_version()`
+(the SQLite minidb follows). `WITH x AS [NOT] MATERIALIZED (…)`, `FROM t
+INDEXED BY i` (the index must exist) and `NOT INDEXED` are accepted as
+hints; `ANALYZE`, `VACUUM` and `REINDEX` do nothing (`VACUUM INTO` is
+refused):
 
 ```
 SELECT date('2024-02-29', '+1 year'), datetime(1700000000, 'unixepoch'), strftime('%Y-%W', '2024-06-15'), julianday('2000-01-01');
 {"ok": true, "columns": ["date('2024-02-29', '+1 year')", "datetime(1700000000, 'unixepoch')", "strftime('%Y-%W', '2024-06-15')", "julianday('2000-01-01')"], "rows": [["2025-03-01", "2023-11-14 22:13:20", "2024-24", 2451544.5]]}
 SELECT printf('%5.2f|%-6s|%05d|%x', 3.14159, 'ab', 42, 255), sqrt(2), pow(2, 10), char(72, 105), unicode('é');
 {"ok": true, "columns": ["printf('%5.2f|%-6s|%05d|%x', 3.14159, 'ab', 42, 255)", "sqrt(2)", "pow(2, 10)", "char(72, 105)", "unicode('é')"], "rows": [[" 3.14|ab    |00042|ff", 1.4142135623730952, 1024.0, "Hi", 233]]}
+CREATE TABLE t(id INTEGER PRIMARY KEY, a);
+INSERT INTO t(a) VALUES ('x'), ('y');
+SELECT last_insert_rowid(), changes(), total_changes();
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[2, 2, 2]]}
 ```
 
 JSON (text, JSON5 input accepted): `json`, `json_valid`, `json_type`,

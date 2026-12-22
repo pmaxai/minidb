@@ -148,6 +148,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         db_error(ctx->err, "no_such_table", it->off, "no such table: %s", it->name);
         table_list_hint(db, ctx->err, it->name);
     }
+    if (t && it->indexed_by && !index_name_used(db, it->indexed_by)) {
+        db_error(ctx->err, "syntax_error", it->indexed_by_off, "no such index: %s", it->indexed_by);
+        return NULL;
+    }
     return t;
 }
 

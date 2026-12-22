@@ -163,7 +163,10 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     bool *gone = arena_alloc(b->a, t->rows.len + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         if (b->ins->conflict == OC_FAIL && is_constraint_error(err)) { /* the rows before the failing one stay */
-            for (size_t r = 0; r < cs.done_rows && r < n; r++) table_insert_rowid(t, b->rows.items[r], rowids[r]);
+            for (size_t r = 0; r < cs.done_rows && r < n; r++) {
+                table_insert_rowid(t, b->rows.items[r], rowids[r]);
+                db->last_insert_rowid = rowids[r];
+            }
             if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
             db->partial |= cs.done_rows > 0;
         }
@@ -194,6 +197,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, t->rows.items[t->rows.len - 1]);
         if (b->ins->conflict != OC_REPLACE) changes++;
+        db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
     }
     /* keyword index: new rows are indexed now, not at the next query */
     if (t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);

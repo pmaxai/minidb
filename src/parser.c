@@ -97,10 +97,24 @@ static bool parse_from_item(Parser *p, FromItem *it) {
         }
         it->alias = tok_name(p, &p->tok);
         advance(p);
-    } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok)) ||
+    } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok) &&
+                !tok_is_kw(&p->tok, "INDEXED") && !tok_is_kw(&p->tok, "NOT")) ||
                p->tok.kind == TK_QIDENT) {
         it->alias = tok_name(p, &p->tok);
         advance(p);
+    }
+    if (accept_kw(p, "INDEXED")) { /* INDEXED BY i: the index must exist (it is a hint here) */
+        if (!accept_kw(p, "BY")) return syntax_error(p, "BY");
+        if (!parse_name(p, &it->indexed_by, &it->indexed_by_off, "an index name")) return false;
+    } else if (tok_is_kw(&p->tok, "NOT")) {
+        Lexer save = p->lx;
+        Token t = p->tok, prev = p->prev;
+        advance(p);
+        if (!accept_kw(p, "INDEXED")) { /* (not ours: put it back) */
+            p->lx = save;
+            p->tok = t;
+            p->prev = prev;
+        }
     }
     return true;
 }
@@ -398,6 +412,11 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
             syntax_error(p, "AS");
             break;
         }
+        if (accept_kw(p, "NOT") && !tok_is_kw(&p->tok, "MATERIALIZED")) { /* (a hint SQLite may follow: no effect here) */
+            syntax_error(p, "MATERIALIZED");
+            break;
+        }
+        accept_kw(p, "MATERIALIZED");
         if (!expect_op(p, "(")) break;
         c.sel = parse_query(p);
         if (!c.sel || !expect_op(p, ")")) break;
@@ -1062,6 +1081,28 @@ static Stmt *parse_statement_p(Parser *p) {
         st->kind = ST_PRAGMA;
         st->pragma = parse_pragma(p);
         if (!st->pragma) return NULL;
+    } else if (tok_is_kw(&p->tok, "ANALYZE") || tok_is_kw(&p->tok, "VACUUM") || tok_is_kw(&p->tok, "REINDEX")) {
+        /* ANALYZE [name], VACUUM [schema], REINDEX [name]: nothing to do
+         * here (no statistics; the file reuses its pages itself): a pragma
+         * that does nothing */
+        bool vacuum = tok_is_kw(&p->tok, "VACUUM");
+        advance(p);
+        st->kind = ST_PRAGMA;
+        st->pragma = arena_alloc(p->a, sizeof *st->pragma);
+        st->pragma->name = vacuum ? "vacuum" : "analyze";
+        const char *n;
+        uint32_t o;
+        if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
+            if (!tok_is_kw(&p->tok, "INTO")) {
+                if (!parse_name(p, &n, &o, "a name")) return NULL;
+                if (accept_op(p, ".") && !parse_name(p, &n, &o, "a name")) return NULL;
+            }
+        }
+        if (vacuum && tok_is_kw(&p->tok, "INTO")) {
+            db_error(p->err, "syntax_error", p->tok.off, "VACUUM INTO is not supported");
+            db_error_hint(p->err, "copy the database file instead (minidb writes it consistently at every commit)");
+            return NULL;
+        }
     } else if (accept_kw(p, "UPDATE")) {
         st->kind = ST_UPDATE;
         st->update = parse_update(p);
