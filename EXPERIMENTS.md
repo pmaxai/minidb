@@ -1915,3 +1915,13 @@ At 07:47 UTC.
 - Decision (08:09 UTC): ivf_rank is the default (A/B of the bench above;
   probe_recall in memory 120 groups and in files 24 groups, 0 below the
   target; probe_vec_cold 0 differ; all methods pass in both builds).
+
+## vector_index: refine 8 candidates at once (2026-12-22 08:20 UTC, exp/vector_index-refine8, not merged)
+Both codes of up to 8 candidates of a list refined together (sums by the
+transpose-add tree of the 1-bit scan, numbers transposed, estimates as
+vectors), the walks taking their candidates 8 at a time with the same
+decisions (identical answers). Interleaved A/B in one process (walks
+alternate between the kernels, rdtsc around each walk, 1M bench data):
+ivf_est r95 walk 433k -> 420k cycles (-3%), ivf_rank 271k -> 263k
+(-2.7%). Below the 5% rule: not merged; the branch has it. The refine is
+not where an r95 search waits.
