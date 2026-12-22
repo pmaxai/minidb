@@ -315,6 +315,14 @@ memmove, positions instead of slots because scans read it in order.
   likely poor in a 384-d blob where distances concentrate. Start with A
   (exp/vector_index-rank), then B; C only if A and B leave the rows as
   the main cost.
+  First measurement for A (06:55 UTC, scratch build, 1M bench data, 210
+  r95 queries): share of the true top 10 among the best R rows of the
+  lists read, ranked by the 1-bit estimate: R=10 0.31, 20 0.45, 40 0.61,
+  80 0.77, 160 0.89, 320 0.96 (too weak alone: ~300 exact distances); by
+  the 3-bit estimate: R=10 0.77, 20 0.95, 40 0.99, 80 1.00. So A becomes:
+  1-bit estimate keeps the best ~500, the 3-bit estimate ranks those, and
+  exact distances only for the best ~25-40 (now 1075 refined, 115 exact),
+  R1 and R2 per target from a build-time curve.
 - **Finer lists do not split a query's data cluster (measured 2026-12-22
   06:50 UTC, 1M bench data, tools/vq.py, nlist set by a temporary
   MINIDB_IVF_LISTS in a scratch build)**: nlist 2000 / 8000 / 16000: r95
