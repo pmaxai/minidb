@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 07:34 UTC
+Updated: 2026-12-22 07:47 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-groups (started 2026-12-22 07:36 UTC: B, the query's pass over the list means only for the lists of its nearest groups, bounds for the rest)
+Experiment in progress: none (exp/vector_index-groups dropped; see EXPERIMENTS)
 Last run: unfinished: this run is still going; see Next
 
 ## Status

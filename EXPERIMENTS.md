@@ -10,6 +10,7 @@
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | default (2026-12-21) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | kept (2026-12-22) | 1M bench, A/B medians of 3: vec1m_r95 0.019 -> 0.014 s, r99 0.018 -> 0.018, filters equal, build 0.046 -> 0.31 s (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
+| vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
 | vector_index | ivf_probe: the ivf lists; below recall 1 only the nearest nprobe lists among the 6 nearest coarse groups' centroids, nprobe per target and depth (k / filter share) from a recall curve measured at build on 128 rows | kept (no gain on clustered data) | vec1m (1M x 384) r95 0.019-0.021 s vs ivf 0.021-0.024 s / 50 queries, recall 0.98; r99 falls back to exact (margin); build +0.4-0.7 s | exp/vector_index-probe (merged 2026-12-21) |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | sort | top-k heap for ORDER BY … LIMIT (ties by arrival); stable merge sort of all rows kept for no LIMIT / DISTINCT | default | vec_exact 0.060 → 0.032 s, vec_index_query 0.255 → 0.151 s | main |
@@ -1874,3 +1875,24 @@ gains little on the bench; filtered searches unchanged.
 Decision: kept as a method (not default: the build cost, and r95 alone).
 What is left of an r95 search: the centroid pass (~45 us), the 1-bit
 scan of ~3300 rows (~50 us), ~470 refines: next approach B.
+
+## vector_index: groups for the centroid pass (exploration 2026-12-22, exp/vector_index-groups, dropped)
+Idea (B of the plan): an r95 query spends ~55-65k cycles multiplying the
+int8 means of all 2000 lists (768 KB; ~22k cycles when hot in a
+microbenchmark, so mostly waiting for memory in a real search). Score the
+index's ~44 coarse groups first, the lists of the nearest 6 exactly, the
+rest from their group. The est arrays need a value for every list.
+Results (1M bench data, MINIDB_VTIME, 400 searches each):
+- a bound for the rest ((|q - g| - radius)²): the radii of 384-d groups
+  are as large as the distances, so far lists look near: searches read
+  thousands of rows or fall back to scans (r95 15 ms a query).
+- the expected distance (|q - g|² + |m - g|², the cross term averaging
+  out): ivf_est r95 200 -> 189 us, ivf_rank 166 -> 157 us, r99 -10%,
+  recall equal, probe_recall 0 groups below target. But the bench's
+  hybrid search (text embeddings, queries unlike the clusters) 0.037 ->
+  0.175 s (6 groups scored exactly) and 0.154 s (12): its estimates of
+  the rows to read go wrong for such queries.
+- kernel alone: 8 rows at a time with a tree reduction, 22-28k -> 20k
+  cycles a pass in a microbenchmark (not tried in place).
+Decision: dropped (small gain, a large loss for queries unlike the data).
+At 07:47 UTC.
