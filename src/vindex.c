@@ -323,6 +323,43 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     return true;
 }
 
+/* (exploration: MINIDB_VTIME=1 prints the thread CPU time of the index
+ * searches per method and recall target at exit) */
+#include <time.h>
+typedef struct VTime {
+    const char *method;
+    double target, ns;
+    long n, refined, exact;
+} VTime;
+extern long ivf_walk_refined, ivf_walk_exact;
+static VTime vtimes[32];
+static int nvt;
+static void vtime_dump(void) {
+    for (int i = 0; i < nvt; i++) {
+        fprintf(stderr, "vtime %s %.2f: %ld searches, %.1f us each, refined %.0f, exact %.0f\n", vtimes[i].method,
+                vtimes[i].target, vtimes[i].n, vtimes[i].ns / 1e3 / (double)vtimes[i].n,
+                (double)vtimes[i].refined / (double)vtimes[i].n, (double)vtimes[i].exact / (double)vtimes[i].n);
+    }
+}
+static void vtime_add(const char *method, double target, double ns) {
+    int i = 0;
+    while (i < nvt && !(vtimes[i].method == method && vtimes[i].target == target)) i++;
+    if (i == nvt) {
+        if (nvt == 32) return;
+        if (!nvt) atexit(vtime_dump);
+        vtimes[nvt++] = (VTime){method, target, 0, 0, 0, 0};
+    }
+    vtimes[i].ns += ns;
+    vtimes[i].n++;
+    vtimes[i].refined += ivf_walk_refined, vtimes[i].exact += ivf_walk_exact;
+    ivf_walk_refined = ivf_walk_exact = 0;
+}
+static double thread_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
                  void *ud, double sel, const ColTests *tests, Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method,
                  IvfStats *st) {
@@ -345,7 +382,11 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         VCache *vc = ivf_estimates(ix, &mode) ? NULL : vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
+        static int timing = -1;
+        if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
+        double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
+        if (timing) vtime_add(vi->method, vector_recall(), thread_ns() - t0);
         if (have) vcache_query_free(&vq);
         return ok;
     }

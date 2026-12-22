@@ -5,11 +5,15 @@
 #include "ivf_int.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "colcache.h"
 
 enum { BATCH = 4 }; /* rows read together: their misses overlap */
+
+/* (exploration: counts for MINIDB_VTIME, read and reset by vindex.c) */
+long ivf_walk_refined, ivf_walk_exact;
 
 typedef struct Walk {
     const Ivf *ix;
@@ -27,6 +31,7 @@ static uint32_t pos_of(const Walk *w, const IvfEntry *e) { return slots_pos(&w->
 
 static bool flush(Walk *w) {
     int n = w->nwait, m = 0;
+    ivf_walk_exact += n;
     w->nwait = 0;
     for (int i = 0; i < n; i++) __builtin_prefetch(w->wait[i]->row);
     for (int i = 0; i < n; i++) {
@@ -82,6 +87,7 @@ typedef struct Cands {
 } Cands;
 
 static float refine(const Ivf *ix, const BitQuery *bq, const ListView *v, uint32_t m, float *low) {
+    ivf_walk_refined++;
     float err, d = bits_refine(bq, v->codes + (size_t)m * ix->stride, v->codes2 + (size_t)m * ix->stride2, v->base, &err);
     *low = d - v->slack2 * err;
     return d;
@@ -321,7 +327,9 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     BitQuery bq;
     bits_query(&bq, rel, ix->dims, a);
     double errs2;
-    const double errs = ivf_est_errors(&e, &errs2);
+    const double rf = getenv("RF") ? atof(getenv("RF")) : 1, rf2 = getenv("RF2") ? atof(getenv("RF2")) : 1;
+    const double errs = ivf_est_errors(&e, &errs2) * rf;
+    errs2 *= rf2;
     const ColTests *tests = mode->tests;
     const uint32_t *posof = tests ? ivf_positions((Ivf *)ix) : NULL;
     uint32_t *tmp = arena_alloc_raw(a, sizeof(uint32_t) * PART * 2);
@@ -331,6 +339,12 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     Ranked *best = arena_alloc_raw(a, sizeof(Ranked) * (R + 1));
     float *up = arena_alloc_raw(a, sizeof(float) * (k + 1));
     uint32_t nbest = 0, nup = 0;
+    /* the first code's best estimates so far: a row whose estimate is not
+     * among the best R1 is not refined (the 1-bit estimate puts ~96% of
+     * the true 10 nearest among its best 320 on the bench's data) */
+    const uint32_t R1 = getenv("R1") ? (uint32_t)atoi(getenv("R1")) * k : 0;
+    float *first = arena_alloc_raw(a, sizeof(float) * (R1 + 1));
+    uint32_t nfirst = 0;
     bool asked = false;
     if (tests && mode->share < 0.02) {
         asked = true;
@@ -369,6 +383,10 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
                 const uint32_t m = c.pick[i] & ~CC_UNDECIDED;
                 float est = c.est[i], low = c.low[i];
                 if (!fine) {
+                    if (R1) {
+                        if (nfirst == R1 && est >= first[0]) continue;
+                        upper_add(first, &nfirst, R1, est);
+                    }
                     if (i + AHEAD < c.n) {
                         const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
                         __builtin_prefetch(next);
