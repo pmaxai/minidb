@@ -29,6 +29,10 @@ enum {
     SAMPLE = 4,        /* the main loop times one candidate in so many */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
+/* Answers that wait for an earlier one: when they hold more than this, no
+ * further statement is begun until the earlier one is printed (a long
+ * answer is kept by every statement that finished behind a slow one). */
+#define HELD_BYTES ((size_t)64 << 20)
 
 typedef enum { J_FREE, J_QUEUED, J_RUNNING, J_DONE, J_BACK } JobState;
 
@@ -59,6 +63,8 @@ struct Pipeline {
     uint64_t next;        /* the first no worker has taken, */
     uint64_t tail;        /* one past the last handed out */
     int running;
+    size_t held_bytes;    /* answers ready and not printed */
+    int sleepers;         /* workers waiting for jobs */
     bool active;          /* a run: workers take jobs */
     bool back;            /* a job was given back: no more are taken */
     bool quit;
@@ -73,6 +79,7 @@ struct Pipeline {
     /* the main thread's own: */
     int64_t min_ns;       /* a run pays from statements this long */
     int64_t avg_ns;       /* recent candidates */
+    int64_t attach_ns;    /* what giving the readers the tables took last time */
     unsigned sample;
     uint64_t skip;        /* candidates to leave alone before the next run, */
     uint64_t backoff;     /* after the last one ended with a job given back */
@@ -104,9 +111,9 @@ static bool word(const char *s, size_t n, const char *w, size_t wn) {
     return !(c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z'));
 }
 
-bool pipeline_candidate(const char *s, size_t n) {
-    size_t i = 0;
-    for (;;) { /* spaces and comments first */
+/* Spaces and comments from i on. */
+static size_t skip_blank(const char *s, size_t n, size_t i) {
+    for (;;) {
         while (i < n && (s[i] == ' ' || s[i] == '\n' || s[i] == '\t' || s[i] == '\r' || s[i] == '\f')) i++;
         if (i + 1 < n && s[i] == '-' && s[i + 1] == '-') {
             while (i < n && s[i] != '\n') i++;
@@ -115,14 +122,69 @@ bool pipeline_candidate(const char *s, size_t n) {
             while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) i++;
             i = i + 2 < n ? i + 2 : n;
         } else {
-            break;
+            return i;
         }
     }
+}
+
+static bool name_byte(unsigned char c) {
+    return c == '_' || c == '$' || c >= 0x80 || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z');
+}
+
+/* WITH …: is the statement after the list of tables a SELECT (or VALUES)?
+ * Walks over names and what stands in parentheses (strings, quoted names
+ * and comments inside skipped) to the first of the words that begin a
+ * statement. Anything unexpected: false (the main session runs it). */
+static bool with_select(const char *s, size_t n, size_t i) {
+    int depth = 0;
+    while (i < n) {
+        i = skip_blank(s, n, i);
+        if (i >= n) return false;
+        char c = s[i];
+        if (c == '\'' || c == '"' || c == '`' || c == '[') {
+            char end = c == '[' ? ']' : c;
+            for (i++; i < n && s[i] != end; i++) {}
+            i++; /* (a doubled quote starts the next piece: the same walk) */
+        } else if (c == '(') {
+            depth++, i++;
+        } else if (c == ')') {
+            if (--depth < 0) return false;
+            i++;
+        } else if (name_byte((unsigned char)c)) {
+            size_t b = i;
+            while (i < n && name_byte((unsigned char)s[i])) i++;
+            if (depth) continue;
+            if (word(s + b, n - b, "select", 6) || word(s + b, n - b, "values", 6)) return true;
+            if (word(s + b, n - b, "insert", 6) || word(s + b, n - b, "update", 6) ||
+                word(s + b, n - b, "delete", 6) || word(s + b, n - b, "replace", 7)) {
+                return false;
+            }
+        } else {
+            i++;
+        }
+    }
+    return false;
+}
+
+bool pipeline_candidate(const char *s, size_t n) {
+    size_t i = skip_blank(s, n, 0);
     s += i, n -= i;
-    return word(s, n, "select", 6) || word(s, n, "with", 4) || word(s, n, "values", 6);
+    if (word(s, n, "select", 6) || word(s, n, "values", 6)) return true;
+    return word(s, n, "with", 4) && with_select(s, n, 4);
 }
 
 /* ---- the workers ---- */
+
+/* Empties a job's buffer; a long one is given back (32 slots would each
+ * keep the longest statement or answer they ever held). */
+static void slot_clear(StrBuf *sb) {
+    if (sb->cap > (size_t)1 << 20) {
+        sb_free(sb);
+        sb_init(sb);
+    } else {
+        sb_clear(sb);
+    }
+}
 
 /* Prints the answers that are ready, in order. Lock held. */
 static void print_ready(Pipeline *p) {
@@ -131,12 +193,16 @@ static void print_ready(Pipeline *p) {
         Job *j = &p->jobs[p->head % WINDOW];
         if (j->state != J_DONE) break;
         fwrite(j->out.buf, 1, j->out.len, p->out->fp);
-        sb_clear(&j->out);
+        p->held_bytes -= j->out.len;
+        slot_clear(&j->out);
         j->state = J_FREE;
         p->head++;
         any = true;
     }
-    if (any) fflush(p->out->fp);
+    if (any) {
+        fflush(p->out->fp);
+        if (p->sleepers) pthread_cond_broadcast(&p->work); /* (those that waited for room) */
+    }
 }
 
 /* Is what the main thread waits for there? Lock held. */
@@ -149,7 +215,13 @@ static void *worker_main(void *arg) {
     pool_nosplit = true;
     pthread_mutex_lock(&p->mu);
     for (;;) {
-        while (!p->quit && !(p->active && !p->back && p->next < p->tail)) pthread_cond_wait(&p->work, &p->mu);
+        /* (the statement whose answer is printed next is always begun) */
+        while (!p->quit && !(p->active && !p->back && p->next < p->tail &&
+                             (p->held_bytes < HELD_BYTES || p->next == p->head))) {
+            p->sleepers++;
+            pthread_cond_wait(&p->work, &p->mu);
+            p->sleepers--;
+        }
         if (p->quit) break;
         bool probe = p->next % PROBE == 0;
         Job *j = &p->jobs[p->next++ % WINDOW];
@@ -179,6 +251,7 @@ static void *worker_main(void *arg) {
         }
         if (done) {
             j->state = J_DONE;
+            p->held_bytes += j->out.len;
             print_ready(p);
         } else {
             j->state = J_BACK;
@@ -292,7 +365,9 @@ bool pipeline_times(Pipeline *p) { return p->avg_ns < p->min_ns ? p->sample++ % 
 void pipeline_note(Pipeline *p, int64_t ns) { p->avg_ns = (p->avg_ns * 3 + ns) / 4; }
 
 bool pipeline_wants(Pipeline *p) {
-    if (p->failed || p->avg_ns < p->min_ns) return false;
+    /* (with very many tables, handing them to the readers costs more than
+     * two statements side by side save) */
+    if (p->failed || p->avg_ns < p->min_ns || p->attach_ns > p->avg_ns / 2) return false;
     if (p->skip) {
         p->skip--;
         return false;
@@ -320,11 +395,14 @@ static bool wait_for(Pipeline *p, uint64_t until, int fd) {
 
 bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, int *line, int *col) {
     out_sync(p->out);
+    int64_t t0 = pipeline_now();
     for (int i = 0; i < p->nworkers; i++) db_reader_attach(p->w[i].db, p->db);
+    p->attach_ns = pipeline_now() - t0;
     pthread_mutex_lock(&p->mu);
     rows_threaded = true;
     p->recall = vector_recall();
     p->head = p->next = p->tail = 0;
+    p->held_bytes = 0;
     p->run_ns = 0;
     p->run_jobs = 0;
     p->probe_cpu = p->probe_wall = 0;
@@ -355,13 +433,13 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
                 continue;
             }
             Job *j = &p->jobs[p->tail % WINDOW];
-            sb_clear(&j->text);
+            slot_clear(&j->text);
             sb_append(&j->text, *text, *len);
             j->line = *line;
             j->col = *col;
             j->state = J_QUEUED;
             p->tail++;
-            pthread_cond_signal(&p->work);
+            if (p->sleepers) pthread_cond_signal(&p->work);
             pthread_mutex_unlock(&p->mu);
             have = reader_next_ready(rd, text, len, line, col);
             pthread_mutex_lock(&p->mu);
@@ -392,10 +470,15 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     for (int i = 0; i < p->nworkers; i++) db_reader_detach(p->w[i].db, p->db);
     rows_threaded = false;
     if (back) {
+        const char *env = getenv("MINIDB_STATEMENTS_TRACE");
+        if (env && *env == '2') {
+            const Job *j = &p->jobs[from % WINDOW];
+            fprintf(stderr, "minidb: statements parallel: given back: %.200s\n", j->text.buf);
+        }
         /* the statement given back and all after it: here, in order */
         for (uint64_t k = from; k < to; k++) {
             Job *j = &p->jobs[k % WINDOW];
-            sb_clear(&j->out);
+            slot_clear(&j->out);
             j->state = J_FREE;
             db_execute(p->db, j->text.buf, j->text.len, j->line, j->col, p->out);
         }

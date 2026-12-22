@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
     bool have = reader_next(&rd, &text, &len, &line, &col);
     while (have) {
         bool cand = pl && pipeline_candidate(text, len);
-        if (cand && pipeline_wants(pl) && reader_more(&rd)) {
+        if (cand && reader_more(&rd) && pipeline_wants(pl)) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
         }
