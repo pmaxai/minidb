@@ -63,8 +63,8 @@ vector_index exploration (Next 0).
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
    CREATE TRIGGER, WITHOUT ROWID tables (rows in key order), RIGHT /
-   FULL JOIN not as the last join, TEMP tables in the server, a view's
-   column type from a typeless generated column (SQLite: BLOB); GROUP
+   FULL JOIN not as the last join, TEMP tables in the server, a compound
+   view's column types (SQLite: BLOB when the arms differ); GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). Indexes on

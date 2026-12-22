@@ -173,6 +173,8 @@ static int expr_affinity(const Expr *e) {
     return NO_AFFINITY;
 }
 
+int expr_affinity_of(const Expr *e) { return expr_affinity(e); }
+
 static bool is_numeric_aff(int a) {
     return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
 }

@@ -190,11 +190,26 @@ typedef struct ViewCols {
     const Table *view;
 } ViewCols;
 
+/* A view column's type as SQLite gives it (sqlite3SubqueryColumnTypes):
+ * the declared type of the column it shows if that has the expression's
+ * affinity, else the affinity's own name (none: ""). */
+static const char *view_col_type(const char *decl, int aff) {
+    if (decl && *decl && aff >= 0 && (int)affinity_of_type(decl) == aff) return decl;
+    switch (aff) {
+    case AFF_NONE: return "BLOB";
+    case AFF_TEXT: return "TEXT";
+    case AFF_NUMERIC: return "NUM";
+    case AFF_INTEGER: return "INT";
+    case AFF_REAL: return "REAL";
+    default: return "";
+    }
+}
+
 static bool view_cols_begin(RowSink *k, int ncols, const char *const *names) {
     ViewCols *vc = k->ud;
     for (int i = 0; i < ncols; i++) {
         const char *name = vc->view->ncols == ncols ? vc->view->cols[i].name : names[i];
-        const char *type = k->decl ? k->decl[i] : "";
+        const char *type = view_col_type(k->decl ? k->decl[i] : "", k->aff ? k->aff[i] : -1);
         Value row[7] = {v_int(i), v_text(name, (uint32_t)strlen(name)), v_text(type, (uint32_t)strlen(type)), v_int(0),
                         v_null(), v_int(0), v_int(0)};
         vc->emit(vc->ud, row);

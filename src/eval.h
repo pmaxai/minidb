@@ -45,6 +45,10 @@ int compare_collation(const Expr *l, const Expr *r);
 /* SQLite's sqlite3ExprCollSeq of a bound expression: an explicit COLLATE,
  * else a column's (through CAST and unary +), else -1 (none). */
 int expr_own_collation(const Expr *e);
+/* SQLite's affinity of an expression (sqlite3ExprAffinity): a column's,
+ * CAST's target, COLLATE's operand's, a scalar subquery's first column's
+ * once it ran; -1: none. */
+int expr_affinity_of(const Expr *e);
 /* x IN (VALUES …) / a compound subquery: its values (n rows of x's size)
  * take the IN's affinity, as SQLite stores them (select.c, when made). */
 void in_values_affinity(EvalCtx *ctx, const Expr *e, Value *vals, size_t n);

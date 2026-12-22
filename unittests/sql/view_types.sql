@@ -1,0 +1,15 @@
+CREATE TABLE t(a, b INT, c TEXT, d REAL, e NUMERIC, f VARCHAR(10), g AS (a+1));
+CREATE VIEW v AS SELECT CAST(a AS INTEGER) AS i, CAST(a AS REAL) AS r, CAST(a AS NUMERIC) AS n, CAST(a AS BLOB) AS bl, CAST(a AS FOO) AS fo, +b AS pb, b+0 AS b0, f, c COLLATE NOCASE AS cn, (SELECT b+1 FROM t) AS sb1, coalesce(b, 1) AS co, 1 AS one, 'x' AS lit, e, a, g FROM t;
+PRAGMA table_info(v);
+CREATE VIEW v1 AS SELECT x, y, z FROM (SELECT a+1 AS x, a AS y, c AS z FROM t);
+PRAGMA table_info(v1);
+CREATE VIEW v3 AS WITH w AS (SELECT a, b FROM t) SELECT a, b FROM w;
+PRAGMA table_info(v3);
+CREATE VIEW v4 AS SELECT a FROM t UNION SELECT b FROM t;
+PRAGMA table_info(v4);
+CREATE VIEW v5(p, q) AS SELECT a, b FROM t;
+PRAGMA table_info(v5);
+CREATE VIEW v6 AS SELECT b FROM t UNION SELECT a FROM t;
+PRAGMA table_info(v6);
+CREATE TABLE u AS SELECT * FROM v;
+SELECT x FROM (SELECT c COLLATE NOCASE AS x FROM t) WHERE x = 1;

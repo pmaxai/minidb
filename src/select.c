@@ -771,7 +771,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     int *affs = arena_alloc(a, sizeof(int) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         const Expr *e = rcs[i].e;
-        affs[i] = e->kind == EX_COLUMN ? e->aff : e->kind == EX_CAST ? e->cast_aff : -1;
+        affs[i] = expr_affinity_of(e);
     }
     s->res0 = ncols > 0 ? rcs[0].e : NULL;
     const Expr **res = arena_alloc(a, sizeof(Expr *) * (size_t)(ncols + 1));
