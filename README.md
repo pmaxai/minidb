@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 18:35 UTC)
+## State (2026-12-22 18:24 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -63,8 +63,8 @@ finer lists do not help (a query's nearest rows are spread over its whole
 data cluster, see EXPERIMENTS.md). `python3 tools/spec_ratios.py` checks
 these rules on benchmark results.
 
-Latest full-size benchmarks (`python3 tests/bench.py`, runs at 18:17 and
-18:27 UTC on 2026-12-22, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and
+Latest full-size benchmarks (`python3 tests/bench.py`, two runs until
+18:21 UTC on 2026-12-22, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and
 AMX, database file; also in `perf/results.csv`). The machine is noisy (±25%
 between runs and hours); compare only runs made together.
 

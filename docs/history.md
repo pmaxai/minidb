@@ -1387,7 +1387,7 @@ search, keyword index from the file, column indexes through writes).
 - 2026-12-22 04:10 UTC: compounds compare with column collations; row
   value (a, b) > (x, y) adds a >= x for indexes (keyset 9.9 -> 0.3 ms).
 
-## Done entries moved 2026-12-22 18:35 UTC
+## Done entries moved 2026-12-22 18:24 UTC
 - 2026-12-22 11:45 UTC: a view over a compound gets SQLite's column types
   (first core's affinity, BLOB when another core can give text to a
   numeric column or numbers to a text one; declared type or INT/REAL/

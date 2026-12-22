@@ -1,16 +1,16 @@
 # Progress
-Updated: 2026-12-22 18:35 UTC
+Updated: 2026-12-22 18:26 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none ready (exp/statements-parallel is in progress: src/exec.c, vindex.c and threads.c change there)
-Last run: finished (2026-12-22 18:35 UTC, gate ok)
+Last run: finished (2026-12-22 18:26 UTC, gate ok)
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (18:27 UTC, 2 cores, Intel Xeon @ 2.30GHz, AVX-512 + AMX), full
+Benchmarks (18:21 UTC, 2 cores, Intel Xeon @ 2.30GHz, AVX-512 + AMX), full
 size, all ok: vec1m_r95 0.009 s (recall 0.972) | r99 0.012 | exact 0.018 |
 vec_index_query 0.012 (0.979) | keyword 0.021 | hybrid 0.023 |
 embed_docs_minilm 2.5-2.6 | load_rows 0.53 | single_inserts 1.04 | server
@@ -21,7 +21,7 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
-- 18:05 UTC speed: single-row changes cost no pass over the table any more
+- 18:08 UTC speed: single-row changes cost no pass over the table any more
   (1M rows: UPDATE by id 16 -> 0.03 ms, OR REPLACE 80 -> 0.1, upsert 17 ->
   0.02; on a file 14-85 -> 0.1 ms): keyidx.c. tools/probe_keyidx.py.
 - 16:52 UTC ON CONFLICT actions of constraints are applied (were ignored);
@@ -83,7 +83,7 @@ None open.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 18:35 UTC, reflection 40 (build session after 9 commits).
+2026-12-22 18:24 UTC, reflection 40 (build session after 9 commits).
 - Deep checks: full checking run 6388/6388; fuzzer 3 x 10-15 min (35,736
   runs, 0 problems), now also mutating whole scripts so that statements
   find their tables.
