@@ -22,8 +22,8 @@
 #include <unistd.h>
 
 enum {
-    WINDOW = 32,       /* statements handed out and not answered, at most */
-    MOST_WORKERS = 16,
+    WINDOW_LEAST = 32, /* statements handed out and not answered, at most: this, */
+    WINDOW_EACH = 8,   /* or so many for each worker */
     LIGHT_AFTER = 16,  /* a run is judged after this many statements */
     PROBE_FIRST = 12,  /* the first statements of a run are asked what they waited for, */
     PROBE = 8,         /* later one in so many, */
@@ -60,7 +60,8 @@ struct Pipeline {
     int wake[2];          /* a byte for the main thread waiting in poll */
     pthread_mutex_t mu;   /* everything below */
     pthread_cond_t work;  /* for the workers: jobs, or quit */
-    Job jobs[WINDOW];     /* job k is jobs[k % WINDOW] */
+    Job *jobs;            /* job k is jobs[k % window] */
+    uint64_t window;
     uint64_t head;        /* the first job not printed, */
     uint64_t next;        /* the first no worker has taken, */
     uint64_t tail;        /* one past the last handed out */
@@ -201,8 +202,8 @@ bool pipeline_candidate(const char *s, size_t n) {
 
 /* ---- the workers ---- */
 
-/* Empties a job's buffer; a long one is given back (32 slots would each
- * keep the longest statement or answer they ever held). */
+/* Empties a job's buffer; a long one is given back (every slot would
+ * keep the longest statement or answer it ever held). */
 static void slot_clear(StrBuf *sb) {
     if (sb->cap > (size_t)1 << 20) {
         sb_free(sb);
@@ -216,7 +217,7 @@ static void slot_clear(StrBuf *sb) {
 static void print_ready(Pipeline *p) {
     bool any = false;
     while (p->head < p->next) {
-        Job *j = &p->jobs[p->head % WINDOW];
+        Job *j = &p->jobs[p->head % p->window];
         if (j->state != J_DONE) break;
         fwrite(j->out.buf, 1, j->out.len, p->out->fp);
         p->held_bytes -= j->out.len;
@@ -250,7 +251,7 @@ static void *worker_main(void *arg) {
         }
         if (p->quit) break;
         bool probe = p->next < PROBE_FIRST || p->next % PROBE == 0;
-        Job *j = &p->jobs[p->next++ % WINDOW];
+        Job *j = &p->jobs[p->next++ % p->window];
         j->state = J_RUNNING;
         p->running++;
         double recall = p->recall;
@@ -305,7 +306,10 @@ static bool start(Pipeline *p) {
     if (p->started) return !p->failed;
     p->started = true;
     p->failed = true;
-    if (pipe(p->wake) != 0) return false;
+    if (pipe(p->wake) != 0) {
+        p->nworkers = 0;
+        return false;
+    }
     for (int i = 0; i < 2; i++) {
         fcntl(p->wake[i], F_SETFL, fcntl(p->wake[i], F_GETFL) | O_NONBLOCK);
         fcntl(p->wake[i], F_SETFD, FD_CLOEXEC);
@@ -339,12 +343,14 @@ Pipeline *pipeline_new(Db *db, Output *out) {
     Pipeline *p = xcalloc(1, sizeof *p);
     p->db = db;
     p->out = out;
-    p->nworkers = n > MOST_WORKERS ? MOST_WORKERS : n;
+    p->nworkers = n; /* (as many as the program may use: threads.h) */
     p->w = xcalloc((size_t)p->nworkers, sizeof *p->w);
     p->wake[0] = p->wake[1] = -1;
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->work, NULL);
-    for (int i = 0; i < WINDOW; i++) {
+    p->window = (uint64_t)n * WINDOW_EACH > WINDOW_LEAST ? (uint64_t)n * WINDOW_EACH : WINDOW_LEAST;
+    p->jobs = xcalloc(p->window, sizeof *p->jobs);
+    for (uint64_t i = 0; i < p->window; i++) {
         sb_init(&p->jobs[i].text);
         sb_init(&p->jobs[i].out);
     }
@@ -375,10 +381,11 @@ void pipeline_free(Pipeline *p) {
     pthread_cond_broadcast(&p->work);
     pthread_mutex_unlock(&p->mu);
     for (int i = 0; p->started && i < p->nworkers; i++) pthread_join(p->w[i].th, NULL);
-    for (int i = 0; i < WINDOW; i++) {
+    for (uint64_t i = 0; i < p->window; i++) {
         sb_free(&p->jobs[i].text);
         sb_free(&p->jobs[i].out);
     }
+    free(p->jobs);
     for (int i = 0; i < 2; i++) {
         if (p->wake[i] >= 0) close(p->wake[i]);
     }
@@ -451,8 +458,8 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             continue;
         }
         if (have && !stop) {
-            if (p->tail - p->head == WINDOW) {
-                wait_for(p, p->head + WINDOW / 2, -1);
+            if (p->tail - p->head == p->window) {
+                wait_for(p, p->head + p->window / 2, -1);
                 continue;
             }
             bool light = p->run_jobs >= LIGHT_AFTER && p->run_ns / (int64_t)p->run_jobs < p->min_ns / 2;
@@ -466,7 +473,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
                 stop = true;
                 continue;
             }
-            Job *j = &p->jobs[p->tail % WINDOW];
+            Job *j = &p->jobs[p->tail % p->window];
             slot_clear(&j->text);
             sb_append(&j->text, *text, *len);
             j->line = *line;
@@ -506,12 +513,12 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     if (back) {
         const char *env = getenv("MINIDB_STATEMENTS_TRACE");
         if (env && *env == '2') {
-            const Job *j = &p->jobs[from % WINDOW];
+            const Job *j = &p->jobs[from % p->window];
             fprintf(stderr, "minidb: statements parallel: given back: %.200s\n", j->text.buf);
         }
         /* the statement given back and all after it: here, in order */
         for (uint64_t k = from; k < to; k++) {
-            Job *j = &p->jobs[k % WINDOW];
+            Job *j = &p->jobs[k % p->window];
             slot_clear(&j->out);
             j->state = J_FREE;
             db_execute(p->db, j->text.buf, j->text.len, j->line, j->col, p->out);
@@ -522,7 +529,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
          * that all need will be needed by the next ones too) */
         p->backoff = p->backoff ? (p->backoff < 4096 ? p->backoff * 2 : p->backoff) : held ? 128 : 8;
         p->skip = p->backoff;
-    } else if (done >= WINDOW) {
+    } else if (done >= p->window) {
         p->backoff = 0;
     }
     if (!have) return reader_next(rd, text, len, line, col);
