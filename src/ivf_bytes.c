@@ -11,6 +11,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "bert_pool.h"
 #include "util.h"
 
 #if defined(__x86_64__)
@@ -165,11 +166,45 @@ void ivf_bytes_query_err(const float *q, uint32_t dims, const uint8_t *q8, float
     *norm = sqrt(n) * (1 + 1e-9);
 }
 
+#ifdef HAVE_X86
+/* Many rows on all cores (the text models' helpers): each thread takes
+ * the part with its own number first, so that its part of the rows stays
+ * in its cache from one query to the next. */
+typedef struct DotsJob {
+    const IvfBytes *b;
+    const uint8_t *q;
+    int32_t *s;
+    Parts parts;
+} DotsJob;
+
+static void dots_part(void *arg) {
+    DotsJob *j = arg;
+    int tried = 0;
+    for (int k; (k = part_take(&j->parts, &tried)) >= 0;) {
+        const int from = (int)((long)j->b->n * k / j->parts.n), to = (int)((long)j->b->n * (k + 1) / j->parts.n);
+        dots_vnni(j->q, j->b->code + (size_t)from * j->b->pad, j->b->pad, to - from, j->s + from);
+    }
+}
+
+int ivf_dots_serial; /* (exploration: A/B timing) */
+
+static bool dots_shared(const IvfBytes *b, const uint8_t *q, int32_t *s) {
+    static int mode = -1;
+    if (mode < 0) mode = getenv("MINIDB_PAR") ? atoi(getenv("MINIDB_PAR")) : 1; /* (exploration: 2 alternates) */
+    if (!mode || (mode == 2 && ivf_dots_serial) || b->n < 512 || pool_me || pool_nosplit || !pool_ready()) return false;
+    int n = pool_threads() < PARTS_MOST ? pool_threads() : PARTS_MOST;
+    if (n < 2) return false;
+    DotsJob j = {b, q, s, {.n = n}};
+    return pool_try_run(dots_part, &j);
+}
+#endif
+
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out) {
     int32_t *s = arena_alloc_raw(a, sizeof(int32_t) * (size_t)(b->n + 1));
 #ifdef HAVE_X86
-    if (quick()) dots_vnni(q, b->code, b->pad, b->n, s);
-    else
+    if (quick()) {
+        if (!dots_shared(b, q, s)) dots_vnni(q, b->code, b->pad, b->n, s);
+    } else
 #endif
         dots_plain(q, b->code, b->pad, b->n, s);
     for (int r = 0; r < b->n; r++) out[r] = (float)(s[r] - 128 * b->sum[r]) * (b->scale[r] * step);

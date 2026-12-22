@@ -62,7 +62,9 @@ static bool spin_until(bool (*done)(unsigned), unsigned arg) {
         if (done(arg)) return true;
         if ((i & 255) == 0) {
             long long t = now_ns();
-            if (!end) end = t + SPIN_NS;
+            static long long spin = -1; /* (exploration: POOL_SPIN_US) */
+            if (spin < 0) spin = getenv("POOL_SPIN_US") ? atoll(getenv("POOL_SPIN_US")) * 1000 : SPIN_NS;
+            if (!end) end = t + spin;
             else if (t > end) return false;
         }
         cpu_relax();
@@ -108,7 +110,18 @@ static void *pool_main(void *arg) {
     return NULL;
 }
 
+static pthread_mutex_t start_mu = PTHREAD_MUTEX_INITIALIZER;
+static bool start(void);
+
 bool pool_ready(void) {
+    if (__atomic_load_n(&pool.started, __ATOMIC_ACQUIRE)) return true;
+    pthread_mutex_lock(&start_mu);
+    bool ok = start();
+    pthread_mutex_unlock(&start_mu);
+    return ok;
+}
+
+static bool start(void) {
     if (pool.started) return true;
     if (pool.failed) return false;
     pool.failed = true;
@@ -126,7 +139,7 @@ bool pool_ready(void) {
         pool.n++;
     }
     if (pool.n == 0) return false;
-    pool.started = true;
+    __atomic_store_n(&pool.started, true, __ATOMIC_RELEASE);
     pool.failed = false;
     return true;
 }
@@ -153,10 +166,26 @@ static void pool_wait(void) {
     pthread_mutex_unlock(&pool.mu);
 }
 
+/* One job at a time: the text models take their turns (embed.c), a
+ * vector search only tries (pool_try_run). */
+static pthread_mutex_t run_mu = PTHREAD_MUTEX_INITIALIZER;
+
 void pool_run(void (*fn)(void *), void *arg) {
+    pthread_mutex_lock(&run_mu);
     pool_post(fn, arg);
     fn(arg);
     pool_wait();
+    pthread_mutex_unlock(&run_mu);
+}
+
+bool pool_try_run(void (*fn)(void *), void *arg) {
+    if (pool_me || pool_nosplit || !pool_ready()) return false;
+    if (pthread_mutex_trylock(&run_mu) != 0) return false;
+    pool_post(fn, arg);
+    fn(arg);
+    pool_wait();
+    pthread_mutex_unlock(&run_mu);
+    return true;
 }
 
 int pool_threads(void) { return pool.n + 1; }

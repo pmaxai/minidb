@@ -26,6 +26,9 @@ int pool_threads(void);
 /* Helpers that get to it run fn(arg); the caller runs fn(arg) too (it
  * takes whatever parts are left). Returns when all are done. */
 void pool_run(void (*fn)(void *), void *arg);
+/* The same when the helpers are free now and this is no helper (and not
+ * inside a job); false (fn not run) otherwise. */
+bool pool_try_run(void (*fn)(void *), void *arg);
 void pool_stop(void);
 
 /* The n parts of a job, for whoever comes. A thread takes the part with
