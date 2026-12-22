@@ -973,7 +973,7 @@ static Stmt *parse_statement_p(Parser *p) {
         bool unique = accept_kw(p, "UNIQUE");
         if (accept_kw(p, "INDEX")) {
             st->kind = ST_CREATE_INDEX;
-            st->index = parse_index(p, unique);
+            st->index = parse_index(p, unique, st->off);
             if (!st->index) return NULL;
             goto done;
         }

@@ -175,6 +175,8 @@ typedef struct Cons {
     const size_t *src_rows;
     size_t done_rows; /* new rows written (UPDATE's change count) */
     struct KeyHash *kh; /* cons_check only: key hash for big statements */
+    struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
+    int nxkeys;
     /* INSERT naming rowid (no INTEGER PRIMARY KEY): each new row's rowid is
      * vals[t->ncols]; NULL = the next free number */
     bool rowid_given;

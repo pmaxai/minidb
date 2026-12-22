@@ -2,6 +2,7 @@
  * and the INTEGER PRIMARY KEY rowid alias. INSERT and UPDATE build all
  * new rows first and check them here before anything is stored, so a
  * failing statement changes nothing. */
+#include "xindex.h"
 #include "colindex.h"
 #include "embed.h"
 #include "exec_int.h"
@@ -145,7 +146,7 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
         if (!cs->gens[i] || !bind_expr(cs->gens[i], sl, err)) return false;
     }
     eval_ctx_for(&cs->ctx, db, sl, err);
-    return true;
+    return xkeys_prepare(db, t, sl, &cs->xkeys, &cs->nxkeys, err);
 }
 
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out) {
@@ -635,13 +636,28 @@ static void kh_free(KeyHash *h) {
  * tried in SQLite's order (the rowid, then the newest key first), so
  * the error names the same constraint; per key, table rows come first. */
 static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, const bool *gone,
-                       const bool *skip, bool check_rowid, long *r_out, long *j_out, const TableKey **key) {
+                       const bool *skip, bool check_rowid, long *r_out, long *j_out, const TableKey **key,
+                       int *xk, DbError *err) {
     Table *t = cs->t;
     KeyHash *h = cs->kh;
     int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
+    *xk = -1;
+    int xi = cs->nxkeys - 1; /* the next unique XIndex to try (newest first, as SQLite's index list) */
     for (int ki = check_rowid ? -1 : 0; ki < nkeys; ki++) {
         int k = ki < 0 ? -1 : nkeys - 1 - ki;
+        for (; k >= 0 && xi >= 0 && cs->xkeys[xi].x->seq > t->keys.items[k].seq; xi--) {
+            bool found;
+            if (!xkey_clash(&cs->ctx, &cs->xkeys[xi], t, vals[i], rowids[i], gone, skip, r_out, j_out, &found, err)) {
+                *xk = -2; /* (an error evaluating it) */
+                return true;
+            }
+            if (found) {
+                *key = NULL;
+                *xk = xi;
+                return true;
+            }
+        }
         *key = k < 0 ? NULL : &t->keys.items[k];
         if (h) {
             if (!kh_probe(h, t, k, vals[i], rowids[i])) continue;
@@ -701,6 +717,17 @@ static bool find_clash(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
         }
     }
     *key = NULL;
+    for (; xi >= 0; xi--) { /* unique indexes on expressions / partial ones older than every key */
+        bool found;
+        if (!xkey_clash(&cs->ctx, &cs->xkeys[xi], t, vals[i], rowids[i], gone, skip, r_out, j_out, &found, err)) {
+            *xk = -2; /* (an error evaluating it) */
+            return true;
+        }
+        if (found) {
+            *xk = xi;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -796,7 +823,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         }
         /* a rowid above every rowid so far is unique without a scan */
         bool check_rowid = (assign || rowid_set) && rowids[i] <= max_before;
-        if (!check_rowid && t->keys.len == 0) {
+        if (!check_rowid && t->keys.len == 0 && cs->nxkeys == 0) {
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
             cs->done_rows++;
@@ -804,7 +831,9 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
         }
         long r, j;
         const TableKey *key;
-        while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, &r, &j, &key)) {
+        int xk;
+        while (find_clash(cs, vals, rowids, i, gone, skip, check_rowid, &r, &j, &key, &xk, err)) {
+            if (xk == -2) return false;
             if (oc == OC_IGNORE) {
                 skip[i] = true;
                 if (src) gone[src[i]] = false; /* the old row stays */
@@ -812,6 +841,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 break;
             }
             if (oc != OC_REPLACE) {
+                if (xk >= 0) return xkey_error(t, &cs->xkeys[xk], vals[i], off, err);
                 return key ? key_error(cs, key, vals[i], off, err) : rowid_error(cs, vals[i], off, err);
             }
             if (r >= 0) gone[r] = true, edirty = true, any_gone = true; /* REPLACE deletes the older row */
@@ -822,6 +852,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             nany = true;
             cs->done_rows++;
             if (cs->kh) kh_add(cs->kh, t, vals[i], rowids[i], cs->kh->nrows + i);
+            for (int x = 0; x < cs->nxkeys; x++) xkey_add(&cs->ctx, &cs->xkeys[x], vals[i], rowids[i], i);
         }
     }
     return true;
@@ -830,8 +861,10 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
 bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
                 bool assign, bool rowid_set, uint32_t off, DbError *err) {
     cs->kh = n >= KEYHASH_MIN_ROWS && cs->t->keys.len > 0 ? kh_build(cs->t) : NULL;
+    xkeys_free(cs->xkeys, cs->nxkeys); /* (each call starts from the table's rows) */
     bool ok = check_rows(cs, vals, rowids, n, gone, skip, oc, assign, rowid_set, off, err);
     kh_free(cs->kh);
     cs->kh = NULL;
+    xkeys_free(cs->xkeys, cs->nxkeys);
     return ok;
 }

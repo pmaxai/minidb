@@ -254,6 +254,27 @@ SELECT type, name, table_name, sql FROM minidb_schema;
 Indexes never change results; they only decide which rows a query looks
 at. The rest of `WHERE` (and `ON`) is still checked on every row found.
 
+Indexes on expressions and partial indexes (`CREATE [UNIQUE] INDEX i ON
+t (lower(email)) WHERE deleted = 0`) are accepted as SQLite's (no
+subqueries, aggregates or non-deterministic functions; kept as written in
+`minidb_schema`, rewritten by `ALTER TABLE … RENAME`); they are no access
+path yet. A `UNIQUE` one is enforced for the rows its `WHERE` keeps, also
+with `OR IGNORE`, `OR REPLACE` and `ON CONFLICT DO NOTHING` (each writing
+statement reads the keys of all rows once):
+
+```
+CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT, deleted INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX u_live ON u (lower(email)) WHERE deleted = 0;
+INSERT INTO u (email) VALUES ('Ann@x.org');
+{"ok": true, "changes": 1}
+INSERT INTO u (email) VALUES ('ann@X.org');
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'u_live'", "line": 4, "column": 1, "hint": "table u already has a row with the same values of the index u_live: CREATE UNIQUE INDEX u_live ON u (lower(email)) WHERE deleted = 0"}}
+UPDATE u SET deleted = 1;
+{"ok": true, "changes": 1}
+INSERT INTO u (email) VALUES ('ann@X.org');
+{"ok": true, "changes": 1}
+```
+
 - `WHERE rowid = 5` (or `id = 5` on an `INTEGER PRIMARY KEY`): binary
   search by rowid. Ranges on it (`BETWEEN`, `<`, `<=`, `>`, `>=`) too.
 - `WHERE col = constant` and ranges on `col`, when `col` is the first

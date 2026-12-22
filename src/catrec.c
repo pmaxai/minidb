@@ -43,6 +43,16 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
+    if (t->xindexes.len) { /* (a later addition: older records end before it) */
+        enc_u32(sb, (uint32_t)t->xindexes.len);
+        for (size_t i = 0; i < t->xindexes.len; i++) {
+            const XIndex *x = &t->xindexes.items[i];
+            enc_str(sb, x->name);
+            enc_str(sb, x->sql);
+            enc_u8(sb, (uint8_t)(x->unique | x->partial << 1));
+            enc_i64(sb, (int64_t)x->seq);
+        }
+    }
 }
 
 uint64_t catrec_hash(const void *def, size_t n) { return hash_bytes(def, n) ^ ((uint64_t)n << 40); }
@@ -131,6 +141,22 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
         t->view_sql = dup_opt(dec_str(d, a));
         const char *fts = dec_str(d, a);
         ok = d->ok && (!fts || make_fts(t, fts, a));
+    }
+    if (ok && d->p < d->end) { /* indexes on expressions or with a WHERE */
+        uint32_t n = dec_u32(d);
+        if (!d->ok || n > (uint32_t)(d->end - d->p)) ok = d->ok = false;
+        for (uint32_t i = 0; ok && i < n; i++) {
+            const char *name = dec_str(d, a), *sql = dec_str(d, a);
+            uint8_t flags = dec_u8(d);
+            uint64_t seq = (uint64_t)dec_i64(d);
+            if (!d->ok || !name || !sql) {
+                ok = false;
+                break;
+            }
+            XIndex x = {dup_opt(name), dup_opt(sql), (flags & 1) != 0, (flags & 2) != 0, seq};
+            catalog_seen_seq(seq);
+            vec_push(&t->xindexes, x);
+        }
     }
     if (ok) return t;
     table_free(t);

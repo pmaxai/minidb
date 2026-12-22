@@ -2,6 +2,7 @@
  * exec_int.h): finding the row a new row conflicts with, the DO UPDATE
  * values (with excluded.*), and the RETURNING rows. The INSERT loop that
  * uses them is dml_insert.c's insert_upsert. */
+#include "xindex.h"
 #include "exec_int.h"
 #include "store.h"
 
@@ -135,7 +136,6 @@ static Row *same_rowid(const Table *t, int64_t rowid) {
 
 bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid_known, int64_t rowid, Row **hit,
                  DbError *err) {
-    (void)db;
     *hit = NULL;
     int cols[64];
     if (u->ntarget > 64) return db_error(err, "too_complex", u->off, "too many ON CONFLICT columns (at most 64)");
@@ -154,6 +154,24 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
     for (size_t k = 0; k < t->keys.len && !*hit; k++) {
         const TableKey *key = &t->keys.items[k];
         *hit = same_key(t, key, row);
+    }
+    if (!*hit && t->xindexes.len) { /* unique indexes on expressions / partial ones */
+        Source src = {.t = t, .name = t->name};
+        SourceList sl = {&src, 1, t->ncols + 1};
+        XKey *xk;
+        int nx;
+        if (!xkeys_prepare(db, t, &sl, &xk, &nx, err)) return false;
+        EvalCtx ctx;
+        eval_ctx_for(&ctx, db, &sl, err);
+        bool ok = true;
+        for (int x = nx - 1; ok && x >= 0 && !*hit; x--) {
+            long r, j;
+            bool found;
+            ok = xkey_clash(&ctx, &xk[x], t, row, rowid_known ? rowid : 0, NULL, NULL, &r, &j, &found, err);
+            if (ok && found && r >= 0) *hit = t->rows.items[r];
+        }
+        xkeys_free(xk, nx);
+        return ok;
     }
     return true;
 }

@@ -437,8 +437,10 @@ AlterTable *parse_alter(Parser *p) {
     return failed(p) ? NULL : al;
 }
 
-/* After CREATE [UNIQUE] INDEX. */
-IndexDef *parse_index(Parser *p, bool unique) {
+/* After CREATE [UNIQUE] INDEX (the statement starts at start): plain
+ * columns [COLLATE c] [ASC|DESC] fill d->key; an expression among them
+ * or a WHERE makes it complex (all items in d->exprs, the text kept). */
+IndexDef *parse_index(Parser *p, bool unique, uint32_t start) {
     IndexDef *d = arena_alloc(p->a, sizeof(IndexDef));
     d->unique = unique;
     if (accept_kw(p, "IF")) {
@@ -449,6 +451,57 @@ IndexDef *parse_index(Parser *p, bool unique) {
     if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
     if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
     d->key.primary = false;
-    return parse_key_columns(p, &d->key) ? d : NULL;
+    if (!expect_op(p, "(")) return NULL;
+    VEC(Expr *) items = {0};
+    for (;;) {
+        Expr *e = parse_expr(p, 0);
+        if (!e) break;
+        vec_push(&items, e);
+        if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+        if (!accept_op(p, ",")) break;
+    }
+    if (!failed(p)) expect_op(p, ")");
+    if (!failed(p) && accept_kw(p, "WHERE")) d->where = parse_expr(p, 0);
+    if (failed(p)) {
+        vec_free(&items);
+        return NULL;
+    }
+    int n = (int)items.len;
+    d->exprs = arena_alloc(p->a, sizeof(Expr *) * (size_t)(n + 1));
+    memcpy(d->exprs, items.items, sizeof(Expr *) * (size_t)n);
+    d->nexprs = n;
+    vec_free(&items);
+    d->complex = d->where != NULL;
+    d->key.n = n;
+    d->key.cols = arena_alloc(p->a, sizeof(char *) * (size_t)(n + 1));
+    d->key.offs = arena_alloc(p->a, sizeof(uint32_t) * (size_t)(n + 1));
+    for (int i = 0; i < n; i++) {
+        const Expr *e = d->exprs[i], *c = e->kind == EX_COLLATE ? e->a : e;
+        if (c->kind != EX_COLUMN || c->table) {
+            d->complex = true;
+            continue;
+        }
+        d->key.cols[i] = c->name;
+        d->key.offs[i] = c->off;
+        if (e != c) {
+            if (!d->key.colls) {
+                d->key.colls = arena_alloc(p->a, sizeof(int) * (size_t)(n + 1));
+                for (int j = 0; j < n; j++) d->key.colls[j] = -1;
+            }
+            d->key.colls[i] = e->coll;
+        }
+    }
+    /* (as SQLite stores it: its own CREATE [UNIQUE] INDEX, then the text
+     * from the name on, without IF NOT EXISTS) */
+    (void)start;
+    size_t end = p->prev.off + p->prev.n;
+    const char *head = unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ";
+    size_t hn = strlen(head), tn = end - d->name_off;
+    char *sql = arena_alloc_raw(p->a, hn + tn + 1);
+    memcpy(sql, head, hn);
+    memcpy(sql + hn, p->lx.src + d->name_off, tn);
+    sql[hn + tn] = 0;
+    d->sql = sql;
+    return d;
 }
 

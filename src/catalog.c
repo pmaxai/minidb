@@ -49,6 +49,11 @@ void table_free(Table *t) {
     vec_free(&t->keys);
     for (size_t i = 0; i < t->indexes.len; i++) table_key_free(&t->indexes.items[i]);
     vec_free(&t->indexes);
+    for (size_t i = 0; i < t->xindexes.len; i++) {
+        free(t->xindexes.items[i].name);
+        free(t->xindexes.items[i].sql);
+    }
+    vec_free(&t->xindexes);
     for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
     vec_free(&t->auto_keys);
     for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
@@ -204,6 +209,12 @@ static Table *copy_def(Table *t) {
     c->ipk = t->ipk;
     clone_keys(&c->keys.items, &c->keys.len, &c->keys.cap, t->keys.items, t->keys.len);
     clone_keys(&c->indexes.items, &c->indexes.len, &c->indexes.cap, t->indexes.items, t->indexes.len);
+    for (size_t i = 0; i < t->xindexes.len; i++) {
+        XIndex x = t->xindexes.items[i];
+        x.name = dup_or_null(x.name);
+        x.sql = dup_or_null(x.sql);
+        vec_push(&c->xindexes, x);
+    }
     c->nchecks = t->nchecks;
     c->checks = t->nchecks ? xmalloc(sizeof(char *) * (size_t)t->nchecks) : NULL;
     for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);

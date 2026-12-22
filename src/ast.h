@@ -423,7 +423,14 @@ typedef struct IndexDef {
     uint32_t table_off;
     bool unique;
     bool if_not_exists;
-    KeyDef key;
+    KeyDef key;            /* plain columns [COLLATE c] (complex = false) */
+    /* an index on expressions or with a WHERE (an XIndex): its items and
+     * WHERE, and the statement's text */
+    bool complex;
+    Expr **exprs;
+    int nexprs;
+    Expr *where;
+    const char *sql;
 } IndexDef;
 
 typedef struct DropIndex {

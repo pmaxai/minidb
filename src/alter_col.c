@@ -1,6 +1,7 @@
 /* ALTER TABLE … RENAME [COLUMN] a TO b and DROP [COLUMN] a (see exec_int.h).
  * CHECK texts name columns, so renames rewrite them token by token; keys,
  * indexes and vector indexes refer to columns by number. */
+#include "xindex.h"
 #include "exec_int.h"
 #include "rows.h"
 #include "lexer.h"
@@ -111,6 +112,12 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         free(t->cols[i].gen_sql);
         t->cols[i].gen_sql = fresh;
     }
+    for (size_t i = 0; i < t->xindexes.len; i++) { /* index expressions and WHEREs, as SQLite rewrites them */
+        XIndex *x = &t->xindexes.items[i];
+        char *fresh = xindex_rename_column(x, t->cols[col].name, al->new_name);
+        free(x->sql);
+        x->sql = fresh;
+    }
     free(t->cols[col].name);
     t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
     out_changes(out, 0);
@@ -151,6 +158,13 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
         if (key_has(k, col)) {
             return db_error(err, "syntax_error", off, "error in index %s after drop column: no such column: %s",
                             k->name ? k->name : "?", name);
+        }
+    }
+    for (size_t i = 0; i < t->xindexes.len; i++) {
+        const XIndex *x = &t->xindexes.items[i];
+        if (xindex_reads(db, t, x, name)) {
+            return db_error(err, "syntax_error", off, "error in index %s after drop column: no such column: %s", x->name,
+                            name);
         }
     }
     const char *vi = vindex_on_column(db, t->name, col);

@@ -6,6 +6,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "store.h"
+#include "xindex.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,12 @@ static bool find_index(Db *db, const char *name, Table **tab, bool *unique, size
         for (size_t i = 0; i < t->indexes.len; i++) {
             if (name_eq(t->indexes.items[i].name, name)) {
                 *tab = t, *unique = false, *pos = i;
+                return true;
+            }
+        }
+        for (size_t i = 0; i < t->xindexes.len; i++) { /* (pos past both lists) */
+            if (name_eq(t->xindexes.items[i].name, name)) {
+                *tab = t, *unique = false, *pos = t->indexes.len + i;
                 return true;
             }
         }
@@ -110,6 +117,11 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
             if (ci->version == v0) ci->version = t->version;
         }
     }
+    if (d->complex) { /* on expressions or with a WHERE: an XIndex */
+        if (!xindex_create(db, t, d, err)) return false;
+        out_changes(out, 0);
+        return true;
+    }
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .colls = key_colls_dup(d->key.colls, d->key.n),
                   .n = d->key.n, .seq = catalog_next_seq()};
     for (int j = 0; j < d->key.n; j++) {
@@ -140,7 +152,13 @@ bool drop_plain_index(Db *db, const char *name) {
     size_t pos;
     if (!find_index(db, name, &t, &unique, &pos)) return false;
     t = table_for_write(db, t); /* a copy keeps the order of keys */
-    if (unique) {
+    if (!unique && pos >= t->indexes.len) {
+        size_t i = pos - t->indexes.len;
+        free(t->xindexes.items[i].name);
+        free(t->xindexes.items[i].sql);
+        memmove(&t->xindexes.items[i], &t->xindexes.items[i + 1], sizeof(XIndex) * (t->xindexes.len - i - 1));
+        t->xindexes.len--;
+    } else if (unique) {
         table_key_free(&t->keys.items[pos]);
         memmove(&t->keys.items[pos], &t->keys.items[pos + 1], sizeof(TableKey) * (t->keys.len - pos - 1));
         t->keys.len--;

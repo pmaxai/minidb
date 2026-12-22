@@ -47,6 +47,17 @@ typedef struct TableKey {
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
+/* CREATE [UNIQUE] INDEX with an expression or a WHERE (partial index):
+ * kept as its statement text (parsed again where it is needed); never an
+ * access path. A unique one is enforced (constraint.c). */
+typedef struct XIndex {
+    char *name;
+    char *sql;         /* the CREATE INDEX text as written (SQLite keeps it so) */
+    bool unique;
+    bool partial;      /* has a WHERE */
+    uint64_t seq;      /* creation order among tables and indexes */
+} XIndex;
+
 /* The collation key column j compares under (declared in the key, else
  * the column's). */
 #define key_coll(t, k, j) ((k)->colls && (k)->colls[j] >= 0 ? (k)->colls[j] : (k)->cols[j] >= 0 ? (t)->cols[(k)->cols[j]].coll : 0)
@@ -131,6 +142,7 @@ typedef struct Table {
     int ipk;            /* INTEGER PRIMARY KEY column (= rowid), -1 if none */
     VEC(TableKey) keys;    /* enforced: PRIMARY KEY, UNIQUE, unique indexes */
     VEC(TableKey) indexes; /* plain CREATE INDEX (not enforced, unused yet) */
+    VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
     /* automatic single-column indexes that joins added (access.c), as
      * SQLite's transient automatic indexes: never stored, listed or
      * cloned; dropped when columns change */

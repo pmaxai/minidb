@@ -1,4 +1,5 @@
 /* ALTER TABLE … ADD COLUMN and … RENAME TO. */
+#include "xindex.h"
 #include "fts.h"
 #include "exec_int.h"
 #include "rows.h"
@@ -116,6 +117,12 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);
     t->name = xstrndup(al->new_name, strlen(al->new_name));
+    for (size_t i = 0; i < t->xindexes.len; i++) { /* (SQLite: ON "new") */
+        XIndex *x = &t->xindexes.items[i];
+        char *fresh = xindex_rename_table(x, t->name);
+        free(x->sql);
+        x->sql = fresh;
+    }
     if (t->fts) fts_table_rename(t->fts, t->name);
     hm_put(&db->catalog.tables, t->name, strlen(t->name), t);
     out_changes(out, 0);

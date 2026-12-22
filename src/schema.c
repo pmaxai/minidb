@@ -93,6 +93,7 @@ typedef struct Listed {
     const TableKey *k;
     bool unique;
     VecIndexInfo vi;
+    const XIndex *x;
 } Listed;
 
 static int listed_by_seq(const void *a, const void *b) {
@@ -103,15 +104,16 @@ static int listed_by_seq(const void *a, const void *b) {
 /* The listed indexes of t in creation order (malloc'd; *n of them). */
 static Listed *table_indexes(Db *db, const Table *t, size_t *n) {
     size_t nv = vindex_list(db, t->name, NULL, 0);
-    Listed *l = xmalloc(sizeof *l * (t->keys.len + t->indexes.len + nv + 1));
+    Listed *l = xmalloc(sizeof *l * (t->keys.len + t->indexes.len + t->xindexes.len + nv + 1));
     size_t k = 0;
+    for (size_t j = 0; j < t->xindexes.len; j++) l[k++] = (Listed){t->xindexes.items[j].seq, NULL, false, {0}, &t->xindexes.items[j]};
     for (size_t j = 0; j < t->keys.len; j++) {
-        if (t->keys.items[j].name) l[k++] = (Listed){t->keys.items[j].seq, &t->keys.items[j], true, {0}};
+        if (t->keys.items[j].name) l[k++] = (Listed){t->keys.items[j].seq, &t->keys.items[j], true, {0}, NULL};
     }
-    for (size_t j = 0; j < t->indexes.len; j++) l[k++] = (Listed){t->indexes.items[j].seq, &t->indexes.items[j], false, {0}};
+    for (size_t j = 0; j < t->indexes.len; j++) l[k++] = (Listed){t->indexes.items[j].seq, &t->indexes.items[j], false, {0}, NULL};
     VecIndexInfo *vi = xmalloc(sizeof *vi * (nv + 1));
     vindex_list(db, t->name, vi, nv);
-    for (size_t j = 0; j < nv; j++) l[k++] = (Listed){vi[j].seq, NULL, false, vi[j]};
+    for (size_t j = 0; j < nv; j++) l[k++] = (Listed){vi[j].seq, NULL, false, vi[j], NULL};
     free(vi);
     qsort(l, k, sizeof *l, listed_by_seq);
     *n = k;
@@ -119,6 +121,11 @@ static Listed *table_indexes(Db *db, const Table *t, size_t *n) {
 }
 
 static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql) {
+    if (x->x) { /* (as written, as SQLite keeps it) */
+        sb_puts(sql, x->x->sql);
+        add_row(out, "index", x->x->name, t->name, sql);
+        return;
+    }
     if (x->k) {
         add_index(out, t, x->k, x->unique, sql);
         return;
