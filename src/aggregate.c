@@ -171,7 +171,7 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
 /* DISTINCT: has a value equal to v been stepped already? Keeps the first
  * row of each value in input order, before any ORDER BY sorting (as
  * SQLite). */
-static bool seen_before(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
+static inline __attribute__((always_inline)) bool seen_before(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
     int64_t ik;
     if (intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
         if (!st->iseen) st->iseen = xcalloc(1, sizeof(IntSet));
