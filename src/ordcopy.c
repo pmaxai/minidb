@@ -69,12 +69,12 @@ static void *fill_run(void *arg) {
 
 static void fill(OrdCopy *o, const Table *t, const ColCache *from, int col) {
     enum { MIN_ROWS = 1 << 16 };
-    int nt = threads_max();
+    int nt = threads_shared_jobs();
     if ((size_t)nt > o->n / MIN_ROWS) nt = (int)(o->n / MIN_ROWS);
     if (nt < 1) nt = 1;
     FillJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) jobs[k] = (FillJob){o, t, from, col, o->n * (size_t)k / (size_t)nt, o->n * (size_t)(k + 1) / (size_t)nt};
-    threads_run(jobs, sizeof *jobs, nt, fill_run);
+    threads_shared(jobs, sizeof *jobs, nt, fill_run);
     free(jobs);
 }
 

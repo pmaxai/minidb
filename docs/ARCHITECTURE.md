@@ -48,7 +48,7 @@ scan to the rows that can reach the first k. Each decision calls
 | `blob`, `colidx_file`, `ivf_file`, `vec_cold`, `bigmem`, `rowmem` | column indexes and ivf lists stored as immutable runs of pages (later changes found by page births); memory limit (`MINIDB_MEMORY`, else half the machine's or cgroup's): beyond it rows and cache arrays live in an unlinked mapped file |
 | `hub`, `hub_commit`, `server` | `./minidb serve`: a thread and a `Db` per connection; the hub has the committed state (immutable table versions) readers take and the head the next writer starts from, one writer at a time, group commit, `minidb_sessions`; the server accepts connections (Unix socket, TCP with a token) and runs `requests` on each |
 | `value`, `realtext` (doubles to text, exact 192-bit arithmetic) | `Value` type, text↔number (`parse_double`: exact 128-bit decimal → double for ≤ 19 digits and \|exp\| ≤ 19, strtod otherwise), comparison order, real formatting (SQLite 3.52+: 15 digits if they read back, else 17) |
-| `methods`, `threads` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods`; `threads_max` (MINIDB_THREADS, else the cores this process may use) and `threads_run` for every thread pool |
+| `methods`, `threads` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods`; `threads_max` (MINIDB_THREADS, else the cores this process may use) and `threads_run` for every thread pool; `threads_shared`: jobs that statements waiting for the same copy join |
 | `error`, `arena`, `strbuf`, `hashmap`, `util` | `DbError {code, message, hint, off}` (`off` → line/column; `NameHint`: "did you mean …?"); foundations (Vec, `sort_with`, `file_sync`), unit-tested in `unittests/` |
 
 ## Memory

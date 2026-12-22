@@ -2378,7 +2378,9 @@ The explorer's own, three views, are in the merged branch
 (proposals/statements-parallel.md at 3cd9d78): x1.3-2.3. One loss at the
 review: range 0.031 -> 0.044, because a copy made on all cores since
 today (ordcopy.c) is made by one thread inside a run while the other
-waits for it: see the next entry.
+waits for it. Fixed after the merge (22:40 UTC): statements that wait for
+a cache set's build lock take jobs of the thread that builds
+(threads_shared, threads_lock): range 0.034 with it, 0.032 serial.
 Checked at the review: full tests in the three settings (on, off, every
 pair side by side), the gate, statements_check.sh, 14 probes with every
 pair side by side in the fast build and under the thread sanitizer.
