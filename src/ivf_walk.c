@@ -93,6 +93,45 @@ static float refine(const Ivf *ix, const BitQuery *bq, const ListView *v, uint32
     return d;
 }
 
+/* Up to 8 of the candidates from i on whose lower bounds are within lim,
+ * refined together by both codes unless fine (then their numbers are
+ * those of the candidates): their member numbers, lower bounds and
+ * estimates. Returns where the next batch starts. */
+typedef struct Batch8 {
+    int n;
+    uint32_t m[8];
+    bool und[8];
+    float est[8], low[8], low1[8]; /* low1: by the first code (lim may have shrunk since) */
+} Batch8;
+
+static uint32_t batch_next(const Ivf *ix, const BitQuery *bq, const ListView *v, const Cands *c, bool fine, float lim,
+                           uint32_t i, Batch8 *b) {
+    enum { AHEAD = 16 };
+    b->n = 0;
+    uint32_t at[8];
+    for (; i < c->n && b->n < 8; i++) {
+        if (c->low[i] > lim) continue;
+        at[b->n] = i;
+        b->low1[b->n] = c->low[i];
+        b->und[b->n] = (c->pick[i] & CC_UNDECIDED) != 0;
+        b->m[b->n++] = c->pick[i] & ~CC_UNDECIDED;
+    }
+    if (fine || !b->n) {
+        for (int j = 0; j < b->n; j++) b->est[j] = c->est[at[j]], b->low[j] = c->low[at[j]];
+        return i;
+    }
+    for (uint32_t k = i; k < i + AHEAD && k < c->n; k += 2) { /* (the next ones' second codes) */
+        const uint8_t *next = v->codes2 + (size_t)(c->pick[k] & ~CC_UNDECIDED) * ix->stride2;
+        __builtin_prefetch(next);
+        __builtin_prefetch(next + 64);
+    }
+    float err[8];
+    bits_refine_n(bq, v->codes, v->codes2, b->m, b->n, v->base, b->est, err);
+    ivf_walk_refined += b->n;
+    for (int j = 0; j < b->n; j++) b->low[j] = b->est[j] - v->slack2 * err[j];
+    return i;
+}
+
 /* The members of v that pass the tests and may be within lim. fine: their
  * estimates are from both codes already. */
 static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, const ColTests *tests, bool few, float lim,
@@ -223,21 +262,14 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
             if (top->hn < top->k && !flush(&w)) return false;
             if (top->hn < top->k) continue; /* (that was all of them) */
             lim = limit(&w) + more;
-            for (uint32_t i = 0; i < c.n; i++) {
-                if (c.low[i] > lim) continue;
-                const uint32_t m = c.pick[i] & ~CC_UNDECIDED;
-                if (!fine) {
-                    if (i + AHEAD < c.n) {
-                        const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
-                        __builtin_prefetch(next);
-                        __builtin_prefetch(next + 64);
-                    }
-                    float low;
-                    refine(ix, &bq, &v, m, &low);
-                    if (low > lim) continue;
+            for (uint32_t i = 0; i < c.n;) {
+                Batch8 b8;
+                i = batch_next(ix, &bq, &v, &c, fine, lim, i, &b8);
+                for (int j = 0; j < b8.n; j++) {
+                    if (b8.low1[j] > lim || b8.low[j] > lim) continue;
+                    if (!want(&w, v.ent[b8.m[j]], ask || b8.und[j])) return false;
+                    lim = limit(&w) + more;
                 }
-                if (!want(&w, v.ent[m], ask || (c.pick[i] & CC_UNDECIDED))) return false;
-                lim = limit(&w) + more;
             }
             if (!flush(&w)) return false;
         }
@@ -386,22 +418,16 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
                 all = arena_realloc(a, all, sizeof(Ranked) * cap, sizeof(Ranked) * nc);
                 cap = nc;
             }
-            for (uint32_t i = 0; i < c.n; i++) {
-                if (c.low[i] > lim) continue;
-                const uint32_t m = c.pick[i] & ~CC_UNDECIDED;
-                float est = c.est[i], low = c.low[i];
-                if (!fine) {
-                    if (i + AHEAD < c.n) {
-                        const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
-                        __builtin_prefetch(next);
-                        __builtin_prefetch(next + 64);
-                    }
-                    est = refine(ix, &bq, &v, m, &low);
-                    if (low > lim) continue;
+            for (uint32_t i = 0; i < c.n;) {
+                Batch8 b8;
+                i = batch_next(ix, &bq, &v, &c, fine, lim, i, &b8);
+                for (int j = 0; j < b8.n; j++) {
+                    if (b8.low1[j] > lim || b8.low[j] > lim) continue;
+                    float est = b8.est[j], low = b8.low[j];
+                    kth_add(kth, &nkth, k, trust ? est : 2 * est - low);
+                    all[nall++] = (Ranked){est, low, v.ent[b8.m[j]] | (b8.und[j] ? CC_UNDECIDED : 0)};
+                    if (nkth == k) lim = kth[0] + lmore;
                 }
-                kth_add(kth, &nkth, k, trust ? est : 2 * est - low);
-                all[nall++] = (Ranked){est, low, v.ent[m] | (c.pick[i] & CC_UNDECIDED)};
-                if (nkth == k) lim = kth[0] + lmore;
             }
         }
     }

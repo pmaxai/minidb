@@ -474,6 +474,71 @@ uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float ba
     return scan_words(b, codes, n, g, out, est, low);
 }
 
+#ifdef HAVE_X86
+/* Both codes of up to 8 rows (words ≤ 8): their sums found together, the
+ * estimates as vectors with estimate2()'s operations. */
+VP8 static void refine8(const BitQuery *b, const uint8_t *codes, const uint8_t *codes2, const uint32_t *m, int n,
+                        float base, float *est, float *err) {
+    const __mmask8 wm = (__mmask8)((1u << b->words) - 1);
+    __m512i P[6];
+    for (int p = 0; p < 6; p++) P[p] = _mm512_load_si512(b->plane2 + (size_t)p * b->pad);
+    const size_t at = 16 * (size_t)b->words;
+    __m512i v[8];
+    const float *num[8];
+    for (int r = 0; r < 8; r++) {
+        if (r >= n) {
+            v[r] = _mm512_setzero_si512();
+            num[r] = num[0];
+            continue;
+        }
+        const uint8_t *c = codes + (size_t)m[r] * b->stride, *c2 = codes2 + (size_t)m[r] * b->stride2;
+        __m512i x = _mm512_maskz_loadu_epi64(wm, c), h = _mm512_maskz_loadu_epi64(wm, c2),
+                l = _mm512_maskz_loadu_epi64(wm, c2 + 8 * (size_t)b->words);
+        __m512i s = _mm512_popcnt_epi64(_mm512_and_si512(x, P[5])), hh = _mm512_popcnt_epi64(_mm512_and_si512(h, P[5])),
+                ll = _mm512_popcnt_epi64(_mm512_and_si512(l, P[5]));
+        for (int p = 4; p >= 0; p--) {
+            s = _mm512_add_epi64(_mm512_add_epi64(s, s), _mm512_popcnt_epi64(_mm512_and_si512(x, P[p])));
+            hh = _mm512_add_epi64(_mm512_add_epi64(hh, hh), _mm512_popcnt_epi64(_mm512_and_si512(h, P[p])));
+            ll = _mm512_add_epi64(_mm512_add_epi64(ll, ll), _mm512_popcnt_epi64(_mm512_and_si512(l, P[p])));
+        }
+        hh = _mm512_add_epi64(hh, _mm512_add_epi64(s, s));
+        v[r] = _mm512_add_epi64(ll, _mm512_add_epi64(hh, hh));
+        num[r] = (const float *)(const void *)(c2 + at);
+    }
+    __m256 u = _mm512_cvtepi64_ps(sum8x8(v));
+    __m256 r04 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(num[0])), _mm_loadu_ps(num[4]), 1);
+    __m256 r15 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(num[1])), _mm_loadu_ps(num[5]), 1);
+    __m256 r26 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(num[2])), _mm_loadu_ps(num[6]), 1);
+    __m256 r37 = _mm256_insertf128_ps(_mm256_castps128_ps256(_mm_loadu_ps(num[3])), _mm_loadu_ps(num[7]), 1);
+    __m256 t01l = _mm256_unpacklo_ps(r04, r15), t01h = _mm256_unpackhi_ps(r04, r15);
+    __m256 t23l = _mm256_unpacklo_ps(r26, r37), t23h = _mm256_unpackhi_ps(r26, r37);
+    __m256 na = _mm256_castpd_ps(_mm256_unpacklo_pd(_mm256_castps_pd(t01l), _mm256_castps_pd(t23l)));
+    __m256 nb = _mm256_castpd_ps(_mm256_unpackhi_pd(_mm256_castps_pd(t01l), _mm256_castps_pd(t23l)));
+    __m256 ne = _mm256_castpd_ps(_mm256_unpacklo_pd(_mm256_castps_pd(t01h), _mm256_castps_pd(t23h)));
+    __m256 no = _mm256_castpd_ps(_mm256_unpackhi_pd(_mm256_castps_pd(t01h), _mm256_castps_pd(t23h)));
+    __m256 t = _mm256_sub_ps(u, _mm256_mul_ps(_mm256_set1_ps(31.5f), no));
+    t = _mm256_add_ps(_mm256_mul_ps(_mm256_set1_ps(b->step2), t), _mm256_set1_ps(b->zero2));
+    __m256 d = _mm256_sub_ps(_mm256_add_ps(_mm256_set1_ps(base), nb), _mm256_mul_ps(na, t));
+    __mmask8 k = (__mmask8)((1u << n) - 1);
+    _mm256_mask_storeu_ps(est, k, d);
+    _mm256_mask_storeu_ps(err, k, ne);
+}
+#endif
+
+void bits_refine_n(const BitQuery *b, const uint8_t *codes, const uint8_t *codes2, const uint32_t *m, int n, float base,
+                   float *est, float *err) {
+    if (n <= 0) return;
+#ifdef HAVE_X86
+    if (b->words <= 8 && __builtin_cpu_supports("avx512vpopcntdq") && __builtin_cpu_supports("avx512dq") &&
+        __builtin_cpu_supports("avx512vl")) {
+        refine8(b, codes, codes2, m, n, base, est, err);
+        return;
+    }
+#endif
+    for (int r = 0; r < n; r++)
+        est[r] = bits_refine(b, codes + (size_t)m[r] * b->stride, codes2 + (size_t)m[r] * b->stride2, base, &err[r]);
+}
+
 float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, float base, float *err) {
     BitNum n;
     memcpy(&n, code2 + 16 * (size_t)b->words, sizeof n);

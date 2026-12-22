@@ -63,5 +63,10 @@ uint32_t bits_scan(const BitQuery *b, const uint8_t *codes, uint32_t n, float ba
 /* The estimate for one row from both codes; *err: its error for
  * √(|q − c|² + round2) = 1. */
 float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, float base, float *err);
+/* The same for n ≤ 8 rows of one list at once: member numbers m[0 .. n),
+ * their codes at codes + m·stride and codes2 + m·stride2; est and err get
+ * n values each (the same numbers as bits_refine gives). */
+void bits_refine_n(const BitQuery *b, const uint8_t *codes, const uint8_t *codes2, const uint32_t *m, int n, float base,
+                   float *est, float *err);
 
 #endif
