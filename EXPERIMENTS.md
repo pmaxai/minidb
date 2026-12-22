@@ -2143,3 +2143,20 @@ product's halves crossing cores with two threads. A split that keeps each
 thread's numbers local (heads per thread for Q, K, V and attention, the
 output and second feed-forward products split by inputs with one sum of
 partials, as tensor-parallel inference does) is the approach left.
+Tensor-parallel (11:23-11:28 UTC, exp/embed-tp, not merged; there
+behind MINIDB_EMBED_TP=1): each thread its own copy of the rows and half
+of the heads (queries, keys, values, attention), the output product over
+its half of the inputs (one thread adds the bias), the first feed-forward
+product half the outputs, the second over that half as inputs (the GELU
+offset with the weights' sum over half the inputs, Amx8Mat.sum_lo; Act8
+input ranges, act8_inputs), both add the two partial sums and normalize:
+two meetings a layer, one helper job a text. Cosines worst 0.99805, avg
+0.99962. In-process A/B: 1274-1393k vs 1209-1298k cycles an encode (no
+gain). Per lane and text: qkv 209k, attention 90-95k (6 heads cost what
+12 did: fixed costs a call), output product 158k (all outputs over half
+the inputs: the per-block work stays), meetings 44-51k each, the two
+norms 75-81k each (adding the other core's 12 KB of sums: ~13k cycles a
+meeting), first and second feed-forward 261-278k / 200-226k. Lines that
+cross cores are dear on this machine; the per-16-output-block work for
+5-9 rows (tiles of 16 rows, sums stored and read back) is what the
+products spend beyond the weights.
