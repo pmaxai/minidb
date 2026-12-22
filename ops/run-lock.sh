@@ -14,11 +14,16 @@
 # lock not renewed for MAX_AGE seconds (default 2 hours) belongs to a run that
 # stopped, and the next run takes it over.
 # Copy this script to /tmp before using it, so it works from any branch.
+#
+# RUN_LOCK_NAME=<name> selects a separate lock, on the branch claude/run-lock-<name>
+# (the explorer uses RUN_LOCK_NAME=explore). Without it: claude/run-lock, the main lock.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-branch=claude/run-lock
+name=${RUN_LOCK_NAME:-}
+[[ $name =~ ^[a-z0-9-]*$ ]] || { echo "RUN_LOCK_NAME may only hold a-z, 0-9 and -"; exit 2; }
+branch=claude/run-lock${name:+-$name}
 ref=refs/heads/$branch
-mine=.git/run-lock-mine
+mine=.git/run-lock-mine${name:+-$name}
 max_age=${MAX_AGE:-7200}
 empty_tree=4b825dc642cb6eb9a060e54bf8d69288fbee4904
 
