@@ -6,6 +6,7 @@ rowid_term: such a key is fixed per run, a lookup instead of a scan).
 
   tools/probe_corr_rowid.py [BIN]
 """
+import random, sqlite3, subprocess, json, sys
 binp=sys.argv[1] if len(sys.argv)>1 else './minidb'
 bad=tot=0
 for seed in range(30):
