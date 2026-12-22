@@ -1,0 +1,4 @@
+{"ok": true, "columns": ["replace('aaaa', 'aa', 'b')", "replace('aaa', 'aa', 'xyz')", "replace('abc', 'b', '')", "replace('', 'a', 'b')", "replace('a', 'abc', 'x')"], "rows": [["bb", "xyza", "ac", "", "a"]]}
+{"ok": true, "columns": ["replace('héllo wörld', 'ö', 'oe')", "replace('ab' || 'ab', 'ab', 'AB')", "replace(123123, 23, 'x')", "replace('x', 'x', NULL)", "replace('abc', '', 'z')"], "rows": [["héllo woerld", "ABAB", "1x1x", null, "abc"]]}
+{"ok": true, "columns": ["length(replace(replace(replace(replace(replace(replace('a', 'a', 'aaaaaaaaaa'), 'a', 'aaaaaaaaaa'), 'a', 'aaaaaaaaaa'), 'a', 'aaaaaaaaaa'), 'a', 'aaaaaaaaaa'), 'a', 'aaaaaaaaaa'))"], "rows": [[1000000]]}
+{"ok": false, "error": {"code": "too_complex", "message": "string or blob too big", "line": 7, "column": 15, "hint": "texts and blobs are limited to 268435456 bytes"}}

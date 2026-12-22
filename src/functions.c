@@ -233,6 +233,22 @@ static bool fn_rtrim(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Valu
     return do_trim(ctx, argc, argv, out, 2);
 }
 
+/* The first n-byte needle in [p, end), or NULL. (Under the address
+ * sanitizer memmem checks the whole rest at every call, which makes many
+ * matches quadratic: there it is memchr for the first byte, linear unless
+ * that byte is frequent.) */
+static const char *find_bytes(const char *p, const char *end, const char *needle, size_t n) {
+#ifdef __SANITIZE_ADDRESS__
+    while ((size_t)(end - p) >= n && (p = memchr(p, needle[0], (size_t)(end - p) - n + 1)) != NULL) {
+        if (memcmp(p + 1, needle + 1, n - 1) == 0) return p;
+        p++;
+    }
+    return NULL;
+#else
+    return memmem(p, (size_t)(end - p), needle, n);
+#endif
+}
+
 static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
     /* SQLite's order: NULL X or Y gives NULL; an empty Y returns X (as text),
@@ -252,23 +268,30 @@ static bool fn_replace(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Va
     }
     Value x = value_to_text(ctx->arena, argv[0]);
     Value z = value_to_text(ctx->arena, argv[2]);
-    StrBuf sb;
-    sb_init(&sb);
-    size_t i = 0;
-    while (i < x.n) {
-        if (i + y.n <= x.n && memcmp(x.u.s + i, y.u.s, y.n) == 0) {
-            sb_append(&sb, z.u.s, z.n);
-            i += y.n;
-            if (sb.len > MAX_TEXT_BYTES) {
-                sb_free(&sb);
-                return text_too_big(ctx, call->off);
-            }
-        } else {
-            sb_putc(&sb, x.u.s[i++]);
-        }
+    if (x.n < y.n) {
+        *out = x;
+        return true;
     }
-    *out = v_text(arena_strndup(ctx->arena, sb_cstr(&sb), sb.len), (uint32_t)sb.len);
-    sb_free(&sb);
+    /* the matches (left to right, not overlapping) counted first: the
+     * size is known (and checked) before anything is copied, and the text
+     * between matches goes over in one piece */
+    const char *end = x.u.s + x.n;
+    size_t hits = 0;
+    for (const char *p = x.u.s; (p = find_bytes(p, end, y.u.s, y.n)) != NULL; p += y.n) hits++;
+    const uint64_t len = (uint64_t)x.n - (uint64_t)hits * y.n + (uint64_t)hits * z.n;
+    if (len > MAX_TEXT_BYTES) return text_too_big(ctx, call->off);
+    char *o = arena_alloc_raw(ctx->arena, (size_t)len + 1), *w = o;
+    const char *p = x.u.s;
+    for (const char *m; hits && (m = find_bytes(p, end, y.u.s, y.n)) != NULL; p = m + y.n, hits--) {
+        memcpy(w, p, (size_t)(m - p));
+        w += m - p;
+        if (z.n) memcpy(w, z.u.s, z.n);
+        w += z.n;
+    }
+    memcpy(w, p, (size_t)(end - p));
+    w += end - p;
+    *w = 0;
+    *out = v_text(o, (uint32_t)len);
     return true;
 }
 
