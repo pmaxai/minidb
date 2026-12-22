@@ -29,13 +29,15 @@ typedef struct ColCache {
     uint8_t *kind;     /* 0 NULL, 1 integer, 2 real, 3 other, 4 text */
     int64_t *iv;       /* the integer, or the real's bits */
     Row **rows;        /* the row each position held when read (a reference) */
-    uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never) */
+    uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never, or
+                          its summaries are to be made again: its rows changed) */
     uint32_t *bnonint; /* per block: rows whose kind is not 1 */
     int8_t *i8;        /* the integer when it fits in a byte (else 0) */
     uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
     int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
     uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
+    uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
     size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
@@ -150,22 +152,31 @@ static void cc_block_done(ColCache *c, const Table *t, size_t b) {
     __atomic_store_n(&c->bver[b], t->version, __ATOMIC_RELEASE);
 }
 
-/* Block b up to date: rows whose Row pointer changed are read again.
- * (Build lock held, by this thread or the one that started it.) */
+/* Block b up to date: rows whose Row pointer changed are read again, and
+ * the block's summaries made again if any was (a write elsewhere in the
+ * table changes the version, not these rows). (Build lock held, by this
+ * thread or the one that started it.) */
 static void cc_block_read(ColCache *c, const Table *t, size_t b) {
     if (c->bver[b] == t->version) return;
+    const bool redo = c->bver[b] == UINT64_MAX;
+    if (!redo && table_grown_since(t, c->bver[b])) { /* (a block the end was in is marked by cc_len) */
+        __atomic_store_n(&c->bver[b], t->version, __ATOMIC_RELEASE);
+        return;
+    }
     size_t lo = b * CC_B, hi = lo + CC_B < c->n ? lo + CC_B : c->n;
     Row *const *items = t->rows.items;
     uint16_t changed[CC_B];
     size_t nc = 0;
-    for (size_t i = lo; i < hi; i++) {
+    const bool same = hi <= lo || memcmp(c->rows + lo, items + lo, sizeof *items * (hi - lo)) == 0; /* (mostly) */
+    for (size_t i = lo; i < hi && !same; i++) {
         if (c->rows[i] != items[i]) changed[nc++] = (uint16_t)(i - lo);
     }
     for (size_t x = 0; x < nc; x++) {
         if (x + 16 < nc) __builtin_prefetch(items[lo + changed[x + 16]]);
         cc_read(c, lo + changed[x], items[lo + changed[x]]);
     }
-    cc_block_done(c, t, b);
+    if (nc || redo) cc_block_done(c, t, b);
+    else __atomic_store_n(&c->bver[b], t->version, __ATOMIC_RELEASE);
 }
 
 static void cc_block(ColCache *c, const Table *t, size_t b) {
@@ -173,6 +184,68 @@ static void cc_block(ColCache *c, const Table *t, size_t b) {
     cache_build_lock(c->cs);
     cc_block_read(c, t, b);
     cache_build_unlock(c->cs);
+}
+
+/* The copies of rows deleted since they were read leave, those after them
+ * move down (as vcache.c's close_gaps), so a DELETE does not have every
+ * later row read again; whatever else changed is found by the blocks'
+ * Row pointer checks. Gives up on rows put in between, or many changes.
+ * (Build lock held.) */
+static void cc_close_gaps(ColCache *c, const Table *t) {
+    enum { RUN = 512 };
+    Row *const *now = t->rows.items;
+    const size_t n = t->rows.len, most = c->n / 8 + 16;
+    VEC(uint32_t) gone = {0};
+    size_t i = 0, x = 0;
+    bool ok = true;
+    while (x < c->n && ok) {
+        size_t m = c->n - x < n - i ? c->n - x : n - i;
+        if (m > RUN) m = RUN;
+        if (m && memcmp(c->rows + x, now + i, sizeof *now * m) == 0) {
+            x += m, i += m;
+            continue;
+        }
+        while (m && c->rows[x] == now[i]) x++, i++, m--;
+        if (x == c->n) break;
+        const Row *r = c->rows[x];
+        if (!r || gone.len >= most || (i < n && r->rowid > now[i]->rowid)) {
+            ok = false; /* (not read, many gone, or a row put in between) */
+        } else if (i < n && r->rowid == now[i]->rowid) {
+            x++, i++; /* (the same row changed: read again by its block) */
+        } else {
+            vec_push(&gone, (uint32_t)x++);
+        }
+    }
+    if (ok && gone.len) {
+        for (size_t k = 0; k < gone.len; k++) row_unref(c->rows[gone.items[k]]);
+        size_t to = gone.items[0];
+        for (size_t k = 0; k < gone.len; k++) {
+            const size_t from = (size_t)gone.items[k] + 1, end = k + 1 < gone.len ? gone.items[k + 1] : c->n, m = end - from;
+            memmove(c->kind + to, c->kind + from, m);
+            memmove(c->iv + to, c->iv + from, sizeof *c->iv * m);
+            memmove(c->i8 + to, c->i8 + from, m);
+            memmove(c->i16 + to, c->i16 + from, sizeof *c->i16 * m);
+            memmove(c->rows + to, c->rows + from, sizeof *c->rows * m);
+            to += m;
+        }
+        for (size_t k = to; k < c->n; k++) c->rows[k] = NULL; /* (moved, with their references) */
+        /* fewer than a block gone: a block's rows come from it and the next,
+         * whose summaries together still hold (version 0: Row pointers are
+         * checked, the summaries kept); else they are made again */
+        const size_t nb = nblocks(c->n), b0 = gone.items[0] / CC_B;
+        for (size_t b = b0; b < nb; b++) {
+            const bool two = b + 1 < nb, redo = gone.len >= CC_B || b >= nblocks(to) || c->bver[b] == UINT64_MAX ||
+                                              (two && c->bver[b + 1] == UINT64_MAX);
+            if (!redo && two) {
+                c->bnonint[b] += c->bnonint[b + 1];
+                c->bsmall[b] = c->bsmall[b] && c->bsmall[b + 1];
+                c->bmed[b] = c->bmed[b] && c->bmed[b + 1];
+            }
+            c->bver[b] = redo ? UINT64_MAX : 0;
+        }
+        c->n = to;
+    }
+    vec_free(&gone);
 }
 
 static ColCache *cc_find(CacheSet *cs, int col) {
@@ -197,6 +270,8 @@ static ColCache *cc_get(Table *t, int col) {
     cache_build_lock(cs);
     ColCache *c = cc_find(cs, col);
     if (!c) c = cc_new(cs, col);
+    if (c->n && c->aligned != t->version && !table_grown_since(t, c->aligned)) cc_close_gaps(c, t);
+    c->aligned = t->version;
     cc_len(c, t);
     cache_build_unlock(cs);
     return c;
@@ -229,11 +304,22 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
         ColCache *need[MAXC];
         int nn = 0;
         for (int k = 0; k < m; k++) {
-            if (cs[k]->bver[b] != t->version) need[nn++] = cs[k];
+            if (cs[k]->bver[b] == t->version) continue;
+            if (cs[k]->bver[b] != UINT64_MAX && table_grown_since(t, cs[k]->bver[b])) {
+                __atomic_store_n(&cs[k]->bver[b], t->version, __ATOMIC_RELEASE);
+                continue;
+            }
+            need[nn++] = cs[k];
         }
         if (!nn) continue;
         size_t lo = b * CC_B, hi = lo + CC_B < len ? lo + CC_B : len;
-        for (size_t i = lo; i < hi; i++) {
+        bool redo[MAXC], any = false;
+        for (int k = 0; k < nn; k++) { /* (a write elsewhere in the table changes no row here) */
+            redo[k] = need[k]->bver[b] == UINT64_MAX;
+            redo[k] = redo[k] || memcmp(need[k]->rows + lo, items + lo, sizeof *items * (hi - lo)) != 0;
+            any |= redo[k];
+        }
+        for (size_t i = lo; i < hi && any; i++) {
             if (i + 16 < len) { /* the row 16 ahead: its header and first values */
                 __builtin_prefetch(items[i + 16]);
                 __builtin_prefetch((const char *)items[i + 16] + 64);
@@ -243,7 +329,10 @@ bool colcache_views(Table *t, const int *cols, int n, ColView *out) {
                 if (need[k]->rows[i] != r) cc_read(need[k], i, r);
             }
         }
-        for (int k = 0; k < nn; k++) cc_block_done(need[k], t, b);
+        for (int k = 0; k < nn; k++) {
+            if (redo[k]) cc_block_done(need[k], t, b);
+            else __atomic_store_n(&need[k]->bver[b], t->version, __ATOMIC_RELEASE);
+        }
     }
     if (m) cache_build_unlock(cs[0]->cs);
     for (int i = 0; i < n; i++) {

@@ -94,12 +94,16 @@ for _ in range(args.queries):
     elif x < 0.78:
         stmts.append(f"UPDATE t SET a = {num()}, d = {num()} WHERE {where()};")
         q = f"SELECT id, a, d FROM t WHERE {where()};"
-    elif x < 0.82:
-        stmts.append(f"DELETE FROM t WHERE {term()} AND id % {rng.randint(5, 40)} = 0;")
+    elif x < 0.82:  # (the column copies close the gaps of a few deleted rows: colcache.c cc_close_gaps)
+        lo = rng.randint(1, args.rows)
+        stmts.append(rng.choice([f"DELETE FROM t WHERE {term()} AND id % {rng.randint(5, 40)} = 0;",
+                                 f"DELETE FROM t WHERE id = {lo};",
+                                 f"DELETE FROM t WHERE id BETWEEN {lo} AND {lo + rng.randint(0, 30)};"]))
         q = f"SELECT count(*) FROM t WHERE {where()};"
-    elif x < 0.86:
+    elif x < 0.86:  # (appended rows keep the copies of the others: table_grown_since)
         nid = rng.randint(args.rows + 1, args.rows * 2)
-        stmts.append(f"INSERT OR REPLACE INTO t VALUES ({nid}, {num()}, {num()}, 'n', {num()});")
+        stmts.append(rng.choice([f"INSERT OR REPLACE INTO t VALUES ({nid}, {num()}, {num()}, 'n', {num()});",
+                                 f"INSERT INTO t (a, b, c, d) VALUES ({num()}, {num()}, 'm', {num()});"]))
         q = f"SELECT id FROM t WHERE {where()};"
     elif x < 0.89:
         stmts += ["BEGIN;", f"UPDATE t SET b = {num()} WHERE {term()};", f"SELECT count(*) FROM t WHERE {where()};",

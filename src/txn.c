@@ -32,7 +32,7 @@ Table *table_for_write(Db *db, Table *t) {
     store_ready(db, t); /* (its rows are changed in memory first) */
     if (!db->in_txn || t->txn_level == depth(db)) {
         uint64_t v0 = t->version;
-        table_touch_ordered(t); /* a writer changes rows after this (and touches t again) */
+        table_touch_grown(t, 0); /* a writer changes rows after this (and touches t again) */
         for (int i = 0; i < t->nkeyidx; i++) { /* (no row changed yet: key lookups stay valid) */
             if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
         }

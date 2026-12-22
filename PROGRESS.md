@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 00:50 UTC
+Updated: 2026-12-22 02:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,11 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 02:05 UTC: caches after writes: appends keep the column
+  copies, int8 copies and ivf entries without a pass over the other rows
+  (table_grown_since); column copies close DELETE gaps. 200k x 384: INSERT
+  then search 0.57 -> 0.37 ms (filtered 1.43 -> 0.58), DELETE then
+  filtered search 2.86 -> 0.96 ms (2 cores, Xeon 2.1 GHz).
 - 2026-12-22 00:50 UTC: column indexes kept through DELETE (rows noted as
   pending, taken out at the next lookup): 1M rows, lookup after a DELETE
   14.8 -> 3.1 ms. probe_index_tail.py now also deletes ranges and matches.
@@ -41,9 +46,6 @@ vector_index exploration (Next 0).
 - 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
   one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
   process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
-- 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
-  thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
-  tools/probe_server_full.py (disk full under a server).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

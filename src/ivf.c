@@ -362,6 +362,7 @@ typedef struct AssignJob {
     size_t lo, hi;
     double *dist;         /* per todo item: distance to its centroid */
     uint8_t *codes;       /* … its short codes (NULL: none wanted) */
+    bool exact;           /* without C: every centroid tried (else those of near groups) */
 } AssignJob;
 
 /* Todo item i, vector x, goes into list c. */
@@ -421,7 +422,7 @@ static void *assign_run(void *arg) {
             e->list = UINT32_MAX;
             continue;
         }
-        place_item(j, i, x, nearest_fast(j->ix, x, j->cnorm, j->gnorm));
+        place_item(j, i, x, j->exact ? ivf_nearest(j->ix, x, j->cnorm) : nearest_fast(j->ix, x, j->cnorm, j->gnorm));
     }
     free(x);
     return NULL;
@@ -431,23 +432,27 @@ static int ncpu(void) { return threads_max(); }
 
 void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
     if (!n) return;
+    /* a few rows (INSERTs into an indexed table): every centroid tried, in
+     * less time than packing them as tiles would take */
+    const bool few = n < 64 && ix->cnorm;
     float *cnorm = xmalloc(sizeof(float) * (size_t)(ix->nlist + 1));
-    cent_norms(ix, cnorm);
+    if (few) memcpy(cnorm, ix->cnorm, sizeof(float) * (size_t)ix->nlist);
+    else cent_norms(ix, cnorm);
     float *gnorm = xmalloc(sizeof(float) * (size_t)(ix->ncoarse + 1));
-    for (int g = 0; g < ix->ncoarse; g++) {
+    for (int g = 0; g < ix->ncoarse && !few; g++) {
         const float *p = ix->coarse + (size_t)g * ix->dims;
         gnorm[g] = ivf_dotf(p, p, ix->dims);
     }
     double *dist = xmalloc(sizeof(double) * (n + 1));
-    float *bias;
-    AmxMat *C = cent_tiles(ix, cnorm, &bias);
+    float *bias = NULL;
+    AmxMat *C = few ? NULL : cent_tiles(ix, cnorm, &bias);
     int nt = ncpu();
     if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
     if (nt < 1) nt = 1;
     AssignJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, C, bias, ix->ent, todo, n * (size_t)k / (size_t)nt,
-                              n * (size_t)(k + 1) / (size_t)nt, dist, codes};
+                              n * (size_t)(k + 1) / (size_t)nt, dist, codes, few};
     }
     threads_run(jobs, sizeof *jobs, nt, assign_run);
     free(jobs);

@@ -1193,3 +1193,8 @@ ranking, hybrid search in a fresh process, first embed()).
   inputs cut off: embed_docs_minilm 5.8 -> 2.9 s, a statement with a new
   8-word text 1.04 -> 0.61 ms, first embed() 17 -> 11 ms. Tools:
   samples.py (profiles without perf), ab.py, probe_embed_same.py.
+
+## Done entries moved 2026-12-22 02:05 UTC
+- 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
+  thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
+  tools/probe_server_full.py (disk full under a server).

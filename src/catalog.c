@@ -344,7 +344,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     if (!last) table_mark_unsorted(t);
     rows_push(t, row_new_bulk(b, t, vals, rowid));
     table_log(t, rowid);
-    if (last) table_touch_ordered(t);
+    if (last) table_touch_grown(t, 1);
     else table_touch(t);
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
         if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;

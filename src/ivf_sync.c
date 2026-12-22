@@ -84,7 +84,9 @@ static void enter(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t
 /* The rows that differ, one by one. */
 static bool update(Ivf *ix, const Table *t, int col) {
     RowDiff d = {0};
-    bool ok = slots_diff(&ix->slots, t, ix->slots.live / 8 + 64, &d);
+    const bool grown = table_grown_since(t, ix->version) && ix->slots.live <= t->rows.len;
+    if (grown) d.from = ix->slots.live; /* (only rows appended since: no pass over the others) */
+    bool ok = grown || slots_diff(&ix->slots, t, ix->slots.live / 8 + 64, &d);
     if (ok) {
         VEC(uint32_t) todo = {0};
         for (size_t i = 0; i < d.gone.len; i++) leave(ix, d.gone.items[i]);

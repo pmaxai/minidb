@@ -181,7 +181,7 @@ static void *code_run(void *arg) {
     /* as the f32 scan: row headers 32 rows ahead, vectors 8 ahead */
     enum { PF_ROW = 32, PF_VEC = 8 };
     for (size_t i = j->lo; i < j->hi; i++) {
-        if (i + PF_ROW < j->hi) __builtin_prefetch(items[i + PF_ROW]);
+        if (i + PF_ROW < j->hi && j->vc->rows[i + PF_ROW] != items[i + PF_ROW]) __builtin_prefetch(items[i + PF_ROW]);
         if (i + PF_VEC < j->hi && j->vc->rows[i + PF_VEC] != items[i + PF_VEC]) {
             Value pv = items[i + PF_VEC]->vals[col];
             if (pv.type == VT_VECTOR) {
@@ -254,20 +254,25 @@ static void close_gaps(VCache *vc, const Table *t) {
 static void vc_sync(VCache *vc, const Table *t) {
     size_t n = t->rows.len;
     resize(vc, n);
-    if (vc->n) close_gaps(vc, t);
+    /* only rows appended since (an INSERT): the others are not looked at */
+    const size_t from = vc->n && vc->n <= n && table_grown_since(t, vc->version) ? vc->n : 0;
+    if (vc->n && !from) close_gaps(vc, t);
     for (size_t i = n; i < vc->n; i++) {
         if (vc->rows[i]) row_unref(vc->rows[i]);
         vc->rows[i] = NULL;
     }
+    const size_t todo = n - from;
     int nt = vc_ncpu();
-    if ((size_t)nt > n / 8192) nt = (int)(n / 8192);
+    if ((size_t)nt > todo / 8192) nt = (int)(todo / 8192);
     if (nt < 1) nt = 1;
     CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
-    for (int k = 0; k < nt; k++) jobs[k] = (CodeJob){vc, t, n * (size_t)k / (size_t)nt, n * (size_t)(k + 1) / (size_t)nt, 0};
+    for (int k = 0; k < nt; k++) {
+        jobs[k] = (CodeJob){vc, t, from + todo * (size_t)k / (size_t)nt, from + todo * (size_t)(k + 1) / (size_t)nt, 0};
+    }
     threads_run(jobs, sizeof *jobs, nt, code_run);
     free(jobs);
-    size_t bad = 0;
-    for (size_t i = 0; i < n; i++) bad += vc->inv[i] == 0;
+    size_t bad = from ? vc->nbad : 0;
+    for (size_t i = from; i < n; i++) bad += vc->inv[i] == 0;
     vc->nbad = bad;
     vc->n = n;
     vc->version = t->version;

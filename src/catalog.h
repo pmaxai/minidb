@@ -109,6 +109,12 @@ typedef struct Table {
     struct CacheSet *caches; /* copies and indexes made from the rows, shared by
                                 the versions of the table (cacheset.h) */
     uint64_t version;   /* bumped by every change of rows (table_touch) */
+    /* since version grow_from rows were only appended (table_touch_grown):
+     * what a cache read at a version from there on is right for the
+     * positions it had (table_grown_since); grow_at, grow_len: the version
+     * and row count after the last such touch */
+    uint64_t grow_from, grow_at;
+    size_t grow_len;
     uint64_t seq;       /* creation order (minidb_schema, --describe): new at
                            table_new, kept by table_clone; files keep the
                            order (catalog record written by seq) */
@@ -253,6 +259,23 @@ static inline void table_touch(Table *t) {
 static inline void table_touch_ordered(Table *t) {
     if (t->ord_version == t->version) t->ord_version++;
     t->version++;
+}
+/* The same after `added` rows were appended (0: none changed yet, the
+ * writer touches again after its changes): the rows before them stay at
+ * their positions, which caches use (table_grown_since). Any other touch
+ * since the last of these, or rows taken away or put without one, starts
+ * the span anew. */
+static inline void table_touch_grown(Table *t, size_t added) {
+    const bool kept = t->grow_at == t->version && t->rows.len == t->grow_len + added;
+    table_touch_ordered(t);
+    if (!kept) t->grow_from = t->version;
+    t->grow_at = t->version;
+    t->grow_len = t->rows.len;
+}
+/* Whether t's rows at version v (of this Table object) are still its first
+ * rows now, at the same positions: only appends since. */
+static inline bool table_grown_since(const Table *t, uint64_t v) {
+    return t->grow_at == t->version && t->grow_len == t->rows.len && v >= t->grow_from && v <= t->version;
 }
 /* Rows out of rowid order (a smaller explicit rowid, OR REPLACE, UPDATE of
  * the rowid): a SQLite table scan returns rowid order, so the statement's
