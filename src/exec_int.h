@@ -428,6 +428,9 @@ typedef struct Scan {
     size_t rev_lo, rev_hi; /* reverse without ix: positions [rev_lo, rev_hi) */
     LevelPath *paths;   /* joins: per level, how it finds its rows (NULL = scans) */
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
+    struct JoinTerms *terms; /* joins: the conditions one by one (joinplan.c; NULL: too many) */
+    uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
+    uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
@@ -567,11 +570,19 @@ void access_plan_order(Scan *sc, const Expr *where);
  * without lateral functions, and does e read no table but source k? */
 bool access_all_inner(const Scan *sc, const Expr *where);
 bool access_local_to(const SourceList *sl, int k, const Expr *e);
-/* joinplan.c, for such joins: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
-void access_derive(Scan *sc, const Expr *where);
-/* joinplan.c, after access_plan_join: if the outermost table has no path yet,
- * WHERE's terms on it alone may find its rows as in a query of one table
- * (indexed ranges, column copies): Scan.outer. */
+/* joinplan.c: the AND terms of WHERE and the ONs (Scan.terms), and the bit
+ * of one. A term that holds for the current rows because of how they were
+ * found is not evaluated again: all of WHERE's (Scan.exact is set by row),
+ * those of an item's ON (1 it passes, 0 not, -1 an error). */
+void access_terms(Scan *sc, const Expr *where);
+uint32_t access_term_bit(const Scan *sc, const Expr *w);
+bool access_where_holds(const Scan *sc);
+int access_on_passes(Scan *sc, int item);
+/* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
+void access_derive(Scan *sc);
+/* joinplan.c, after access_plan_join: the terms on the outermost table alone
+ * may find its rows as in a query of one table (rowids, indexes, column
+ * copies): Scan.outer. */
 void access_plan_outer(Scan *sc, const Expr *where);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);

@@ -2321,5 +2321,8 @@ taken for a rowid range: fixed first).
 - Of several usable indexes the one with fewer rows is taken (WHERE status
   = 'open' AND cust = 5 took the first named).
 join3 0.028-0.039 -> 0.010-0.011 s (medians of 5, 2 cores Xeon 2.30 GHz);
-other benchmarks unchanged. 12,000 random joins (8000 with mixed types)
+other benchmarks unchanged. Then (21:15 UTC) conditions that hold by the
+way a row was found (the equality of a rowid or index lookup, all of the
+outermost table's when its scan is exact) are not evaluated again: the
+engine's own time per join of the benchmark 360 -> 90 -> 31 us (SQLite 135). 12,000 random joins (8000 with mixed types)
 agree with sqlite3.

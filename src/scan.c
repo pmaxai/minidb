@@ -500,10 +500,10 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
     if (sc->sl->n < 2 || sc->rj || sc->cover_src >= 0 || sc->started || sc->done || sc->failed) return false;
     const int k = sc->ord ? sc->ord[0] : 0;
     Table *t = sc->sl->src[k].t;
-    if (sc->sl->src[k].lateral || t->stream || t->gen || !access_level_scans(sc, k)) return false;
+    if (sc->sl->src[k].lateral || t->stream || t->gen || (sc->outer && sc->outer->ix)) return false; /* (in an index's order) */
     const int c = access_level_col(sc->sl, k, e);
     if ((c != t->ncols && (c < 0 || c != t->ipk)) || !colidx_rowid_ordered(t)) return false;
-    if (sc->outer && desc) scan_reverse(sc->outer); /* (rows by their column copies, in rowid order) */
+    if (sc->outer && desc) scan_reverse(sc->outer); /* (a range of rowids, or rows by their column copies) */
     sc->rev0 = desc;
     return true;
 }
@@ -512,11 +512,8 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
  * join: ONs are plain conditions then). */
 static int ons_pass(Scan *sc) {
     for (int j = 1; j < sc->sl->n; j++) {
-        Expr *on = sc->items[j].on;
-        if (!on) continue;
-        Value w;
-        if (!eval_expr(sc->ctx, on, &w)) return -1;
-        if (value_truth(w) != 1) return 0;
+        const int pass = access_on_passes(sc, j);
+        if (pass != 1) return pass;
     }
     return 1;
 }
@@ -575,12 +572,12 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                     if (!pass) continue;
                 }
             } else if (sc->items[k].on) {
-                Value w;
-                if (!eval_expr(sc->ctx, sc->items[k].on, &w)) {
+                const int pass = access_on_passes(sc, k);
+                if (pass < 0) {
                     *ok = false;
                     return false;
                 }
-                if (value_truth(w) != 1) continue;
+                if (!pass) continue;
             }
             sc->matched[k] = true;
             produced = true;
@@ -717,5 +714,6 @@ bool scan_next(Scan *sc, bool *ok) {
         sc->done = true;
         return false;
     }
+    sc->exact = access_where_holds(sc);
     return true;
 }
