@@ -258,6 +258,88 @@ bool ivf_estimates(const Ivf *ix, const IvfMode *mode) {
     return mode && mode->miss > 0 && mode->share > 0 && ix->est;
 }
 
+/* A member of a list in the exact walk: its int8 lower bound. */
+typedef struct Bnd {
+    float lb;
+    uint32_t m;  /* member number, with CC_UNDECIDED: keep must be asked */
+} Bnd;
+
+static void bnd_down(Bnd *h, uint32_t n, uint32_t i) { /* min-heap on lb */
+    for (;;) {
+        uint32_t l = 2 * i + 1, r = l + 1, s = i;
+        if (l < n && h[l].lb < h[s].lb) s = l;
+        if (r < n && h[r].lb < h[s].lb) s = r;
+        if (s == i) return;
+        Bnd t = h[i];
+        h[i] = h[s], h[s] = t, i = s;
+    }
+}
+
+/* The exact walk's members of list L (m0 + sel[i], or m0 + i without sel)
+ * with the column's int8 copies: all their bounds, then exact distances in
+ * the order of the bounds until the next bound is beyond the k-th. */
+static bool near_first(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top,
+                       const IvfList *L, const VcQuery *vq, uint32_t m0, const uint32_t *sel, uint32_t nsel,
+                       const ColTests *tests, Arena *a) {
+    const size_t k = top->k;
+    const double kth0 = top->hn == k ? top->h[0] : INFINITY;
+    Bnd *b = arena_alloc_raw(a, sizeof(Bnd) * (nsel + 1));
+    uint32_t nb = 0;
+    for (uint32_t s0 = 0; s0 < nsel; s0 += 8) { /* (8 at a time: their sums found together) */
+        const int n8 = nsel - s0 < 8 ? (int)(nsel - s0) : 8;
+        const int8_t *codes[8];
+        VcRow r[8];
+        uint32_t mm[8];
+        for (int j = 0; j < n8; j++) {
+            const uint32_t si = s0 + (uint32_t)j, m = sel ? m0 + (sel[si] & ~CC_UNDECIDED) : m0 + si;
+            const uint32_t ahead = sel ? (si + 16 < nsel ? m0 + (sel[si + 16] & ~CC_UNDECIDED) : UINT32_MAX) : m + 16;
+            if (ahead < L->n) { /* (the processor's own prefetching is slow to start on each list) */
+                const char *next = (const char *)L->cc + (size_t)ahead * dims;
+                for (uint32_t o = 0; o < dims; o += 64) __builtin_prefetch(next + o);
+                __builtin_prefetch(&L->crow[ahead]);
+            }
+            const CopyRow *cr = &L->crow[m];
+            mm[j] = m;
+            codes[j] = L->cc + (size_t)m * dims;
+            r[j] = (VcRow){NULL, cr->inv, cr->err, cr->csum, cr->norm2};
+        }
+        float lb[8], ub[8];
+        vcache_bound_copy8(vq, codes, r, n8, lb, ub);
+        for (int j = 0; j < n8; j++) {
+            if ((double)lb[j] > kth0) continue; /* farther than the k-th, not even tied */
+            const uint32_t si = s0 + (uint32_t)j;
+            const bool asks = !sel || !tests->all || (sel[si] & CC_UNDECIDED);
+            b[nb++] = (Bnd){lb[j], mm[j] | (asks ? CC_UNDECIDED : 0)};
+        }
+    }
+    for (uint32_t i = nb / 2; i-- > 0;) bnd_down(b, nb, i);
+    uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
+    int np = 0, nq = 0;
+    while (nb > 0) {
+        Bnd x = b[0];
+        b[0] = b[--nb];
+        bnd_down(b, nb, 0);
+        if (top->hn == k && (double)x.lb > top->h[0]) break; /* (and so are all the others) */
+        const uint32_t epos = L->ent[x.m & ~CC_UNDECIDED];
+        __builtin_prefetch(&ix->ent[epos]);
+        if (!(x.m & CC_UNDECIDED)) {
+            plain[nq++] = epos;
+            if (nq == IVF_BATCH) {
+                if (!top_rows(ix, col, q, dims, NULL, NULL, top, plain, nq)) return false;
+                nq = 0;
+            }
+            continue;
+        }
+        pend[np++] = epos;
+        if (np == IVF_BATCH) {
+            if (!top_rows(ix, col, q, dims, keep, ud, top, pend, np)) return false;
+            np = 0;
+        }
+    }
+    if (np && !top_rows(ix, col, q, dims, keep, ud, top, pend, np)) return false;
+    return !nq || top_rows(ix, col, q, dims, NULL, NULL, top, plain, nq);
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
@@ -391,6 +473,12 @@ walk:
             for (uint32_t i = 0; i < nsel; i++) posm[i] = slots_pos(&ix->slots, L->ent[m0 + i]);
             nsel = (uint32_t)colcache_pass(tests, posm, nsel, sel);
             st->rows_tested += nsel; /* (what costs: the terms are cheap) */
+        }
+        if (vq) { /* every member's int8 bound first (the list's copy, read in sequence), then exact distances
+                   * nearest bound first: the k-th distance is tight after about k of them */
+            if (!sel) st->rows_tested += nsel;
+            if (!near_first(ix, col, q, dims, keep, ud, &top, L, vq, m0, sel, nsel, tests, a)) return false;
+            continue;
         }
         for (uint32_t si = 0; si < nsel; si++) {
             const uint32_t m = sel ? m0 + (sel[si] & ~CC_UNDECIDED) : m0 + si;

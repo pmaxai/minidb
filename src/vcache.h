@@ -58,6 +58,8 @@ void vcache_row(const VCache *vc, uint32_t pos, VcRow *out);
 /* vcache_bound for a row given by a copy of its codes and numbers (the
  * same bounds). */
 void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, float *lb, float *ub);
+/* The same for n ≤ 8 rows at once (codes[i], r[i]; the same bounds). */
+void vcache_bound_copy8(const VcQuery *vq, const int8_t *const *codes, const VcRow *r, int n, float *lb, float *ub);
 /* Row pos's codes (for prefetching). */
 const void *vcache_codes(const VCache *vc, uint32_t pos);
 /* Prefetches everything vcache_bound reads for row pos (all lines of its

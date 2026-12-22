@@ -199,6 +199,59 @@ void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, f
     bound_axn(vq, a, r->err, r->norm2, lb, ub);
 }
 
+#ifdef HAVE_X86
+/* 8 rows' dot_vnni_cs at once: their lanes summed by a transpose-add tree. */
+VNNI_FN static void dots8_cs(const uint8_t *qh, const uint8_t *ql, const int8_t *const *c, uint32_t n, int32_t *out) {
+    __m512i v[8];
+    for (int r = 0; r < 8; r++) {
+        __m512i h = _mm512_setzero_si512(), l = h;
+        uint32_t i = 0;
+        for (; i + 64 <= n; i += 64) {
+            __m512i cv = _mm512_loadu_si512((const void *)(c[r] + i));
+            h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+            l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+        }
+        if (i < n) {
+            __m512i cv = _mm512_maskz_loadu_epi8((__mmask64)((1ULL << (n - i)) - 1), (const void *)(c[r] + i));
+            h = _mm512_dpbusd_epi32(h, _mm512_loadu_si512((const void *)(qh + i)), cv);
+            l = _mm512_dpbusd_epi32(l, _mm512_loadu_si512((const void *)(ql + i)), cv);
+        }
+        v[r] = _mm512_add_epi32(_mm512_slli_epi32(h, 8), l);
+    }
+    __m512i t0 = _mm512_add_epi32(_mm512_unpacklo_epi32(v[0], v[1]), _mm512_unpackhi_epi32(v[0], v[1]));
+    __m512i t1 = _mm512_add_epi32(_mm512_unpacklo_epi32(v[2], v[3]), _mm512_unpackhi_epi32(v[2], v[3]));
+    __m512i t2 = _mm512_add_epi32(_mm512_unpacklo_epi32(v[4], v[5]), _mm512_unpackhi_epi32(v[4], v[5]));
+    __m512i t3 = _mm512_add_epi32(_mm512_unpacklo_epi32(v[6], v[7]), _mm512_unpackhi_epi32(v[6], v[7]));
+    __m512i u0 = _mm512_add_epi32(_mm512_unpacklo_epi64(t0, t1), _mm512_unpackhi_epi64(t0, t1));
+    __m512i u1 = _mm512_add_epi32(_mm512_unpacklo_epi64(t2, t3), _mm512_unpackhi_epi64(t2, t3));
+    __m512i w = _mm512_add_epi32(_mm512_shuffle_i32x4(u0, u1, _MM_SHUFFLE(2, 0, 2, 0)),
+                                 _mm512_shuffle_i32x4(u0, u1, _MM_SHUFFLE(3, 1, 3, 1)));
+    __m512i x = _mm512_add_epi32(_mm512_shuffle_i32x4(w, w, _MM_SHUFFLE(2, 0, 2, 0)),
+                                 _mm512_shuffle_i32x4(w, w, _MM_SHUFFLE(3, 1, 3, 1)));
+    _mm256_storeu_si256((__m256i *)(void *)out, _mm512_castsi512_si256(x));
+}
+#endif
+
+void vcache_bound_copy8(const VcQuery *vq, const int8_t *const *codes, const VcRow *r, int n, float *lb, float *ub) {
+#ifdef HAVE_X86
+    const VCache *vc = vq->vc;
+    if (vq->qb && vc->csum && n > 1) {
+        const uint32_t d = vc->dims;
+        const size_t pad = (d + 63) / 64 * 64;
+        const int8_t *c[8];
+        for (int i = 0; i < 8; i++) c[i] = codes[i < n ? i : 0];
+        int32_t s[8];
+        dots8_cs(vq->qb, vq->qb + pad, c, d, s);
+        for (int i = 0; i < n; i++) {
+            int32_t dot = (int32_t)((uint32_t)s[i] - ((uint32_t)r[i].csum << 15));
+            bound_axn(vq, (double)dot * vq->qinv * r[i].inv, r[i].err, r[i].norm2, &lb[i], &ub[i]);
+        }
+        return;
+    }
+#endif
+    for (int i = 0; i < n; i++) vcache_bound_copy(vq, codes[i], &r[i], &lb[i], &ub[i]);
+}
+
 const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
 
 void vcache_prefetch(const VCache *vc, uint32_t pos) {
