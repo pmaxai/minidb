@@ -247,6 +247,19 @@ const uint16_t *ivf_center_dots(const Ivf *ix, const float *qn, Arena *a, float 
     return qb;
 }
 
+void ivf_center_bounds(const Ivf *ix, const float *qn, Arena *a, float *qc, double *err, double *norm, const float **cerr) {
+    if (ix->cent8) { /* 768 KB instead of 1.5 MB for 2000 x 384: the pass waits for memory */
+        float step;
+        const uint8_t *q8 = ivf_bytes_query(qn, ix->dims, a, &step);
+        ivf_bytes_query_err(qn, ix->dims, q8, step, err, norm);
+        ivf_bytes_dots(ix->cent8, q8, step, a, qc);
+        *cerr = ix->cerr8;
+        return;
+    }
+    ivf_center_dots(ix, qn, a, qc, err, norm);
+    *cerr = ix->cent16 ? ix->cerr : NULL;
+}
+
 void ivf_center_d2(const Ivf *ix, const float *qn, Arena *a, double *d2) {
     float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(ix->nlist + 4));
     ivf_center_dots(ix, qn, a, qc, NULL, NULL);
@@ -299,16 +312,17 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     /* qc[c] within qerr[c] of q·c (0 for the f32 products: their rounding
      * is in the slack below) */
     double eq = 0, nqb = 0;
-    ivf_center_dots(ix, qn, a, qc, &eq, &nqb);
+    const float *cerr;
+    ivf_center_bounds(ix, qn, a, qc, &eq, &nqb, &cerr);
     for (int c = 0; c < ix->nlist; c++) {
         /* |q − c|² = |q|² + |c|² − 2 q·c (float dot products; slack below);
          * bf16: q·c = q̃·c̃ + (q − q̃)·c + q̃·(c − c̃), so |q·c − q̃·c̃| ≤
          * |q − q̃||c| + |q̃||c − c̃| (Cauchy–Schwarz), plus the f32 sums'
          * rounding of q̃·c̃ (< 64 · 2^-24 · |q̃||c̃|) */
         double err = 0;
-        if (ix->cent16) {
+        if (cerr) { /* (8 bits: the products of integers are exact; the scaling rounds) */
             double nc = sqrt((double)ix->cnorm[c]) * (1 + 1e-6);
-            err = eq * nc + nqb * ix->cerr[c] + 4e-6 * nqb * (nc + ix->cerr[c]);
+            err = eq * nc + nqb * cerr[c] + 4e-6 * nqb * (nc + cerr[c]);
         }
         double e = 2.0 * err + ivf_d2_error(qq, ix->cnorm[c]), d2 = qq + ix->cnorm[c] - 2.0 * qc[c];
         double d2lo = d2 - e, d2hi = d2 + e;
