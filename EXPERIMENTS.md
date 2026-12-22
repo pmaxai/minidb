@@ -27,6 +27,8 @@
 | join | automatic index: a join level on a statement temp table (CTE / FROM subquery result) with `col = key` gets a plain index on col (access.c auto_index_add; only when no stored value would be converted by the comparison), lookups from 16 rows | default | quick hybrid 0.724 → 0.232 s (medians of 3 vs the postings commit; the outer LEFT JOINs of 20k rows against the 50-row kw/mv CTEs were 2M ON evaluations per query); join3, group_by unchanged; 2400 random temp-table joins identical before/after | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
+| commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | default | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
+| commits | single: a sync for every statement outside a transaction | kept (default before 2026-12-22) | see above | main |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
 | server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
@@ -2268,3 +2270,32 @@ On a file, each statement a commit: OR REPLACE 85042 -> 94, upsert 13548 ->
 memory: 80-430 -> 5-11 us. Benchmarks of tests/bench.py unchanged (medians
 of 7: single_inserts 0.096 -> 0.095 s, load_rows 0.057 -> 0.054 s).
 Checked with tools/probe_keyidx.py (6,000 seeds).
+
+## commits: waiting statements share a sync (19:45-20:15 UTC, main)
+10,000 single-row INSERTs in one script took 1 s: 16 us of our own time
+each, 33 us in the kernel, 50 us waiting for the disk. Two ways:
+- **Pages next to each other (dropped).** A commit of one row writes 4 pages
+  that were scattered over the file (2.6 runs on average); a raw test says
+  a sync after 4 scattered pages takes 113-124 us, after a run of 4 70-88.
+  The allocator was made to take the smallest run of free pages that holds
+  a commit, to put resting leaves into gaps, and to add 16 pages when no
+  run was left: 1.01 runs per commit for appends, 2.0 for random UPDATEs.
+  But single_inserts 0.970 -> 0.974 s, server_commit_8 0.128 -> 0.126, a
+  100,000-row file 0.956 -> 0.914: below the 5% a change must bring (in a
+  small file the pages are neighbours anyway). Undone; worth another look
+  on a disk where each request costs.
+- **One sync for what waits (default).** The client has sent the next
+  statements already and gets an answer only when it is durable, so the
+  sync can wait until they have run, too: as the server's group commit,
+  within one connection. SPEC "Command line": statements still run in
+  order, each as soon as it is read, a printed line is confirmed; only
+  the lines of up to 2 ms of statements come together. Not grouped: any
+  other statement (it ends the group first), transactions, statements
+  over 16 KB, changes through stand-ins. The first version printed before
+  it gave the file's lock back: three processes whose output one reader
+  takes in turn stood still for each other (found by the probe).
+Table of 100,000 rows not in memory yet: a change through a stand-in is
+charged 500 rows more when others wait, so the table is read after ~200.
+Checked with tools/probe_commit_groups.py (360 scripts, 100,000 lines, 72
+x 6 kills), crash tests and probe_procs. Not done: pipelined requests
+(`--requests`), which commit one by one ("many" exists for them).

@@ -60,7 +60,13 @@ Error (no_such_column) at line 4, column 8: no such column: nosuch
 
 ## JSON output (`--json`)
 
-One line per statement, flushed at once (a printed line is committed):
+One line per statement, written as soon as the statement has ended; a
+printed line is committed and on disk. (When short `INSERT`, `UPDATE` or
+`DELETE` statements outside a transaction wait in the input one after the
+other, as in a script, they are made durable together, up to about 2 ms of
+them at a time, and their lines are written after that; each is still a
+transaction of its own. Many small changes in one transaction, or in one
+script, therefore take about the same time.)
 
 ```
 {"ok": true, "changes": 0}
@@ -1086,6 +1092,7 @@ SELECT area, name, is_default FROM minidb_methods;
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `ivf_rank` (default: the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `ivf_est` (clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
+| `MINIDB_COMMITS` | `grouped` (default: waiting short changes share a sync, see "JSON output"; in the server commits of all connections do, whatever the method), `single` (a sync for each) |
 | `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |
 | `MINIDB_DISTANCE` | `neon_f32b` (default on ARM64), `avx2_f32b` (default when the CPU has AVX2+FMA: cosine products and L2 squared differences summed in 32-bit floats over blocks of 32 values, the blocks in 64-bit; distances within ~1e-8 relative of the 64-bit loops), `avx512_f32b` (the same with AVX-512, 16 lanes; no faster here), `avx2_f64` (64-bit sums), `scalar_f64` (reference loop) |
 | `MINIDB_EMBED` | `bert_amx8` (default: on processors with AMX the matrix products run on AMX tiles in 8 bits, attention in bf16; vectors within cosine 0.997 of the reference, 0.9996 on average; a model for which 8 bits are too coarse runs as `bert_amx`; on processors without AMX it is `bert_int8`), `bert_int8` (the same 8-bit products with the vector instructions: AVX-512 VNNI, AVX-VNNI, AVX2 or ARMv8.2's NEON dot products, attention in f32: a short text takes as long as on tiles (AVX2: 1.6 times), 100-word texts 2.2 (VNNI) to 5 times (AVX2) as long, 3.5–8 times faster than `bert_f32`; worst cosine 0.997), `bert_amx` (all products in bf16 with f32 sums: half as fast, cosine 0.99997; ~8x faster than `bert_f32`; with AVX-512 BF16 but no AMX the same bf16 products use `vdpbf16ps`, ~1.6x faster than `bert_f32`; elsewhere it is `bert_f32`), `bert_f32` (the texts of one `INSERT`/`UPDATE` on all cores (`MINIDB_THREADS`), one text per thread at a time; a single text splits its big products over the cores; AVX2 GELU), `bert_f32_1thread`, `bert_f32_erff` (GELU with the C library's `erff`). `MINIDB_EMBED_THREADS=n` sets the number of threads (for tests) |

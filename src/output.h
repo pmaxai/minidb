@@ -48,6 +48,8 @@ void out_take(Output *dst, Output *src);
 /* Prints the finished line (after the statement was committed); an
  * Output without a FILE (scratch) keeps it (out_take). */
 void out_flush(Output *o);
+/* Prints finished lines (made by out_flush with a sink). */
+void out_lines(Output *o, const char *lines, size_t n);
 /* Hands over the lines held back (before anything that may take time). */
 void out_sync(Output *o);
 /* Forget a partly built result (before printing an error). */

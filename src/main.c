@@ -147,15 +147,23 @@ int main(int argc, char **argv) {
     const char *text;
     size_t len;
     int line, col;
-    /* (area statements: waiting SELECTs on all cores, pipeline.h) */
+    /* (area statements: waiting SELECTs on all cores, pipeline.h; area
+     * commits: the statement that waits next is told to the session) */
     Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
     session.pl = pl;
+    const bool groups = db_groups_commits(db);
     bool have = reader_next(&rd, &text, &len, &line, &col);
     while (have) {
         PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;
         if (look == PL_RUN && reader_more(&rd) && pipeline_ready(pl)) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
+        }
+        if (groups) {
+            const char *next = NULL;
+            size_t next_len = 0;
+            if (!reader_peek(&rd, &next, &next_len)) next = NULL;
+            db_next_is(db, next, next_len);
         }
         if (look == PL_PLAIN) {
             db_execute(db, text, len, line, col, &out);

@@ -36,6 +36,8 @@ static const MethodInfo methods[] = {
     {"embed", "bert_f32", "transformer models in f32: the texts of one statement on 2 threads, else big matrix products split; fast AVX2 GELU"},
     {"embed", "bert_f32_1thread", "the same on one thread"},
     {"embed", "bert_f32_erff", "like bert_f32, but GELU with the C library's erff"},
+    {"commits", "grouped", "short INSERT, UPDATE and DELETE statements outside a transaction that wait in the input one after the other are written to the file with one sync; their answers are printed after it"},
+    {"commits", "single", "a sync for every such statement"},
     {"text_index", "postings", "fts5 tables: term -> rows posting lists built on first use per table version; MATCH reads only candidate rows, bm25 statistics from the postings"},
     {"text_index", "scan", "fts5 tables: MATCH and bm25 tokenize every row per query"},
     {"statements", "parallel", "SELECTs that wait in the input together (a client that does not wait for each answer) run on all cores at once, each on a session of its own over the same tables; answers in input order; anything else runs alone, after all before it (--json; statements shorter than MINIDB_STATEMENTS_MIN_US, default 20, stay serial)"},

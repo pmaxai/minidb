@@ -1,4 +1,5 @@
 #include "exec.h"
+#include "commits.h"
 #include "dml.h"
 #include "cacheset.h"
 #include "cold.h"
@@ -227,6 +228,7 @@ void db_close(Db *db) {
     free(db->behind);
     branch_free_all(db);
     arena_free(&db->stmt_arena);
+    commits_free(db);
     free(db->path);
     free(db->open_error);
     free(db);
@@ -255,6 +257,7 @@ bool db_reader_fresh(const Db *m) { return !m->pager || !pager_newer(m->pager, m
 
 bool db_reader_ok(const Db *m) {
     if (m->hub || m->in_txn || m->open_error || m->branch_gone || m->load_failed || m->colds.len) return false;
+    if (m->group.open) return false; /* (changes that wait for their commit: commits.h) */
     return store_all_ready(m);
 }
 
@@ -447,7 +450,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     if (!st) st = parse_statement_params(&db->stmt_arena, text, len, params, &err);
     uint32_t stmt_start = st ? st->off : 0;
     if (db->reader && st && (st->kind != ST_SELECT || st->explain)) db->need_serial = true, st = NULL;
-    bool ok = false;
+    commits_enter(db, st, out);
+    bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
     if (writes) out_sync(out); /* (it may wait for the write lock) */
     if (st && !begin_for(db, st, &err)) st = NULL;
@@ -506,9 +510,9 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         if (partial && !db->in_txn) {
             db->may_defer = false;
             DbError cerr = {0};
-            if (!store_commit(db, &cerr)) commit_failed = true;
+            if (!commits_now(db, out, &cerr)) commit_failed = true;
         }
-        if (ok && !db->in_txn && !store_commit(db, &err)) {
+        if (ok && !db->in_txn && !(put_off = commits_put_off(db, st, cold != NULL)) && !commits_now(db, out, &err)) {
             ok = false;
             commit_failed = true;
             err.off = st->off; /* (errors while running point to the statement's start) */
@@ -542,7 +546,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         arena_reset(&db->stmt_arena);
         vectors_loaded(db);
     }
-    out_flush(out);
+    if (put_off) text_position(text, stmt_start, line, col, &line, &col);
+    commits_answer(db, out, put_off, line, col);
     const bool words = fts_index_made();
     if (colidx_made() || words) db->index_built = true; /* (stored when there is time: db_idle) */
     db->ctes.len = 0;

@@ -43,6 +43,12 @@ void out_flush(Output *o) {
     o->pending = o->brief = false;
 }
 
+void out_lines(Output *o, const char *lines, size_t n) {
+    fwrite(lines, 1, n, o->fp);
+    o->held = false;
+    fflush(o->fp);
+}
+
 void out_sync(Output *o) {
     if (o->held) fflush(o->fp);
     o->held = false;

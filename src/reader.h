@@ -35,6 +35,8 @@ bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *
 /* While a statement runs: is the next one in memory already, complete?
  * Reads nothing; the text handed out stays valid. */
 bool reader_more(StmtReader *r);
+/* … and its text. */
+bool reader_peek(StmtReader *r, const char **text, size_t *len);
 /* reader_next that never waits: false when no complete statement is in
  * memory and none has arrived (the caller then waits with reader_next;
  * the end of the input is found there too). Does not call idle. */

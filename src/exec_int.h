@@ -24,6 +24,21 @@
 #include "util.h"
 #include "vector.h"
 
+/* Commits of waiting statements written together (commits.h). */
+typedef struct HeldAnswer {
+    size_t from;   /* where its line begins in CommitGroup.lines */
+    int line, col; /* its statement began there */
+    bool changed;  /* it is durable once the group is written */
+} HeldAnswer;
+typedef struct CommitGroup {
+    bool more;     /* another INSERT, UPDATE or DELETE waits in memory */
+    bool open;     /* changes wait for their commit; Db.locked stays */
+    int64_t start; /* of the running statement, … */
+    int64_t since; /* … of the group's first (us) */
+    StrBuf lines;  /* the answers held back */
+    VEC(HeldAnswer) held;
+} CommitGroup;
+
 /* A stand-in (cold.c). */
 struct ColdTable;
 
@@ -78,6 +93,7 @@ struct Db {
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
+    CommitGroup group;            /* commits.h */
     RowBulk bulk;                 /* the rows of INSERTs of many rows */
     bool (*over)(void *ud);       /* db_set_over */
     void *over_ud;

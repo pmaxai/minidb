@@ -234,6 +234,13 @@ bool reader_next_ready(StmtReader *r, const char **text, size_t *len, int *line,
     return end && hand_out(r, end, text, len, line, col);
 }
 
+bool reader_peek(StmtReader *r, const char **text, size_t *len) {
+    if (!reader_more(r)) return false;
+    *text = r->buf.buf + r->start + r->taken;
+    *len = r->ahead - r->start - r->taken;
+    return true;
+}
+
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col) {
     drop_taken(r);
     if (r->ahead) {
