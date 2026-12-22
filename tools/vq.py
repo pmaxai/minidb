@@ -80,7 +80,11 @@ def main():
                     want = sum(len(s) for s in truth[f])
                     recall[(m, t, f)] = got / want if want else 1.0
         print(f"round {rnd + 1} done", flush=True)
-    e.kill()
+    e.p.stdin.close()  # (the program prints MINIDB_VTIME's numbers as it ends)
+    e.p.wait(timeout=60)
+    for line in open(e.err_path, errors="replace"):
+        if line.startswith("vtime"):
+            print(line.rstrip())
     print(f"{'method':12} {'target':6} {'filter':6} {'us/query':>9}  recall   (median of {a.rounds}; all)")
     for (m, t, f), v in sorted(times.items()):
         if t == "build":

@@ -12,6 +12,7 @@
 #include "pragma.h"
 #include "vcache.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,9 @@ typedef struct VecIndex {
     uint64_t seq;       /* creation order (catalog_next_seq); names its data in
                            the cache set */
 } VecIndex;
+
+/* Methods whose lists carry the short codes (ivf_est and ivf_rank read them). */
+static bool has_codes(const char *method) { return strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0; }
 
 static void vindex_free(VecIndex *vi) {
     free(vi->name);
@@ -132,7 +136,7 @@ static Ivf *stored_data(Db *db, const VecIndex *vi, const Table *t) {
         if (changed.len > 1) qsort(changed.items, changed.len, sizeof(int64_t), cmp_rowid);
         IvfFile *f = ivf_file_open(db->pager, e->root, (uint64_t)e->last_rowid);
         if (f) ix = ivf_file_load(f, db->pager, t, vi->col, changed.items, changed.len,
-                                   strcmp(vi->method, "ivf_est") == 0);
+                                   has_codes(vi->method));
         ivf_file_free(f);
     }
     vec_free(&changed);
@@ -199,7 +203,7 @@ static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
         if (!*slot) *slot = vclusters_take(cs, vi->col, vi->l2);
         if (*slot && !ivf_in_sync(*slot, t)) ivf_sync(*slot, t, vi->col);
         if (!*slot) {
-            *slot = ivf_build(t, vi->col, vi->l2, 0, strcmp(vi->method, "ivf_est") == 0);
+            *slot = ivf_build(t, vi->col, vi->l2, 0, has_codes(vi->method));
             if (*slot && t->uid && t->rows.len >= STORED_INDEX_ROWS) db->index_built = true;
         }
         if (*slot) ivf_in_set(*slot, cs);
@@ -230,7 +234,7 @@ bool vindex_grow(Db *db, CacheSet *cs, const Table *t, int col) {
     for (const VecIndex *vi; (vi = next_on(db, t, col, &it));) {
         Ivf **slot = cache_ivf(cs, vi->seq);
         any |= *slot != NULL;
-        ivf_grow(cs, slot, t, col, vi->l2, strcmp(vi->method, "ivf_est") == 0);
+        ivf_grow(cs, slot, t, col, vi->l2, has_codes(vi->method));
     }
     return any;
 }
@@ -243,12 +247,36 @@ void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
     }
 }
 
+static double thread_ns(void);
+
+/* ivf_rank: the rows of the best estimates that get an exact distance first. */
+static int rank_rows(double target, size_t k) { return (int)(target >= 0.99 ? 5 * k + 20 : 3 * k + 10); }
+
+/* ivf_rank at CREATE VECTOR INDEX: the slacks of the usual targets for 10
+ * rows are measured then, not by the first searches. */
+static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
+    CacheSet *cs = cache_use(t);
+    if (!cs) return;
+    cache_build_lock(cs);
+    double T0 = thread_ns();
+    ivf_est_ready(ix, vi->col);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "est_ready %.1f ms\n", (thread_ns() - T0) / 1e6);
+    static const double targets[] = {0.95, 0.99};
+    int ranks[2];
+    double misses[2];
+    for (int i = 0; i < 2; i++) ranks[i] = rank_rows(targets[i], 10), misses[i] = ivf_est_miss(targets[i]);
+    T0 = thread_ns();
+    ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
+    if (getenv("MINIDB_VTIME")) fprintf(stderr, "calibrate %.1f ms\n", (thread_ns() - T0) / 1e6);
+    cache_build_unlock(cs);
+}
+
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
-    IvfMode m = {0, 0, sel, tests};
+    IvfMode m = {0, 0, sel, tests, 0, 0};
     double miss = 1 - vector_recall();
-    bool est = strcmp(vi->method, "ivf_est") == 0;
+    bool est = has_codes(vi->method);
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
     CacheSet *cs = cache_use(t);
     if (!cs) return m;
@@ -256,6 +284,14 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     if (est) {
         ivf_est_ready(ix, vi->col);
         m.miss = ivf_est_miss(vector_recall());
+        /* ivf_rank: exact distances for so many of the best by the codes
+         * (on the bench's data the 3-bit estimate puts 95% of the true
+         * 10 nearest among its best 20, 99% among 40) */
+        if (strcmp(vi->method, "ivf_rank") == 0) {
+            m.rank = rank_rows(vector_recall(), k);
+            /* (measured without filters: with one the bounds stay as they are) */
+            if (!tests) m.slack = ivf_rank_slack(ix, t, vi->col, vector_recall(), k, m.rank, m.miss);
+        }
     } else {
         m.nprobe = ivf_nprobe(ix, t, vi->col, vector_recall(), k, sel);
     }
@@ -297,7 +333,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     if (!method) {
         db_error(err, "no_such_method", d->method ? d->method_off : d->name_off,
                  "no such vector_index method: %s", want);
-        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe");
+        db_error_hint(err, "methods for vector_index: flat, ivf, ivf_est, ivf_probe, ivf_rank");
         return false;
     }
     VecIndex *vi = xcalloc(1, sizeof(VecIndex));
@@ -307,13 +343,61 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
-    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe */
+    if (strncmp(method, "ivf", 3) == 0) { /* ivf, ivf_est, ivf_probe, ivf_rank */
         Ivf *ix = index_data(db, vi, t);
         if (ix) search_mode(vi, ix, t, 10, 1, NULL);
+        if (ix && strcmp(method, "ivf_rank") == 0) rank_prepare(vi, ix, t);
     }
     hm_put(&db->vindexes, d->name, strlen(d->name), vi);
     out_changes(out, 0);
     return true;
+}
+
+/* MINIDB_VTIME=1 (for measuring methods): the thread CPU time of the index
+ * searches per method, recall target and filter share, with the rows
+ * refined and the exact distances, printed to stderr at exit. */
+#include <pthread.h>
+#include <time.h>
+static pthread_mutex_t vtime_lock = PTHREAD_MUTEX_INITIALIZER;
+typedef struct VTime {
+    const char *method;
+    double target, sel, ns;
+    long n, refined, exact;
+} VTime;
+extern _Thread_local long ivf_walk_refined, ivf_walk_exact;
+static VTime vtimes[32];
+static int nvt;
+static void vtime_dump(void) {
+    for (int i = 0; i < nvt; i++) {
+        fprintf(stderr, "vtime %s %.2f sel %.3f: %ld searches, %.1f us each, refined %.0f, exact %.0f\n", vtimes[i].method,
+                vtimes[i].target, vtimes[i].sel, vtimes[i].n, vtimes[i].ns / 1e3 / (double)vtimes[i].n,
+                (double)vtimes[i].refined / (double)vtimes[i].n, (double)vtimes[i].exact / (double)vtimes[i].n);
+    }
+}
+static void vtime_put(const char *method, double target, double sel, double ns);
+static void vtime_add(const char *method, double target, double sel, double ns) {
+    pthread_mutex_lock(&vtime_lock);
+    vtime_put(method, target, sel, ns);
+    pthread_mutex_unlock(&vtime_lock);
+}
+static void vtime_put(const char *method, double target, double sel, double ns) {
+    int i = 0;
+    sel = round(sel * 1000) / 1000;
+    while (i < nvt && !(vtimes[i].method == method && vtimes[i].target == target && vtimes[i].sel == sel)) i++;
+    if (i == nvt) {
+        if (nvt == 32) return;
+        if (!nvt) atexit(vtime_dump);
+        vtimes[nvt++] = (VTime){method, target, sel, 0, 0, 0, 0};
+    }
+    vtimes[i].ns += ns;
+    vtimes[i].n++;
+    vtimes[i].refined += ivf_walk_refined, vtimes[i].exact += ivf_walk_exact;
+    ivf_walk_refined = ivf_walk_exact = 0;
+}
+static double thread_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
 }
 
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
@@ -338,7 +422,11 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         VCache *vc = ivf_estimates(ix, &mode) ? NULL : vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
+        static int timing = -1;
+        if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
+        double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
+        if (timing) vtime_add(vi->method, vector_recall(), sel, thread_ns() - t0);
         if (have) vcache_query_free(&vq);
         return ok;
     }

@@ -103,10 +103,19 @@ struct Ivf {
      * be had (est_rows says for how many entries it was tried) */
     struct IvfEst *est;
     size_t est_rows;
+    /* ivf_rank: slacks measured per target (ivf_rank.c) */
+    struct IvfRankCal {
+        double target;
+        size_t k, rows;
+        float slack;
+    } rank_cal[4];
+    int nrank_cal;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
 };
 
+typedef struct IvfRankCal IvfRankCal;
+enum { IVF_RANK_CALS = 4 };
 enum { IVF_DEPTHS = 3 };
 extern const size_t ivf_depths[IVF_DEPTHS];
 /* The centroids' squared distances to the (normalized) query qn, as the
