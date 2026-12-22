@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Area statements: the method parallel must print what serial prints. Every public test file's SQL
 and every script in unittests/sql is sent as one script (so its SELECTs wait together) to ./minidb --json twice, MINIDB_STATEMENTS=serial
-and =parallel with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run), in memory
+and =parallel, then serial and =ahead, with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run)
+and MINIDB_STATEMENTS_AHEAD_MIN=0 (every waiting statement is parsed ahead), in memory
 and on a new database file, and the outputs are compared line by line.
 
     python3 tools/statements_diff.py [--bin ./minidb] [--file-only|--memory-only] [--repeat N] [FILES…]
@@ -49,12 +50,13 @@ def statements(path):
 
 
 def run(binary, script, mode, dbpath):
-    env = dict(os.environ, MINIDB_STATEMENTS=mode, MINIDB_STATEMENTS_MIN_US="0", MINIDB_STATEMENTS_TRACE="1")
+    env = dict(os.environ, MINIDB_STATEMENTS=mode, MINIDB_STATEMENTS_MIN_US="0", MINIDB_STATEMENTS_AHEAD_MIN="0",
+               MINIDB_STATEMENTS_TRACE="1")
     p = subprocess.run([binary, "--json"] + ([dbpath] if dbpath else []), input=script.encode("utf-8"),
                        capture_output=True, env=env, timeout=600)
     err = p.stderr.decode("utf-8", "replace")
     m = re.search(r"statements parallel: (\d+) runs, (\d+) statements in them, (\d+) given back", err)
-    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln)
+    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln)
     return p.stdout.decode("utf-8", "replace").split("\n"), p.returncode, rest, [int(x) for x in m.groups()] if m else [0, 0, 0]
 
 
@@ -64,6 +66,7 @@ def main():
     ap.add_argument("--file-only", action="store_true")
     ap.add_argument("--memory-only", action="store_true")
     ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--modes", default="parallel,ahead", help="the methods compared with serial")
     ap.add_argument("files", nargs="*")
     args = ap.parse_args()
     files = args.files or (sorted(glob.glob(os.path.join(ROOT, "tests", "stage*", "*.test"))) +
@@ -84,27 +87,27 @@ def main():
         for where in ("memory", "file"):
             if (where == "file" and args.memory_only) or (where == "memory" and args.file_only):
                 continue
-            for _ in range(args.repeat):
+            for mode in [m for m in args.modes.split(",") if m] * args.repeat:
                 with tempfile.TemporaryDirectory() as d:
                     a, rc_a, err_a, _ = run(args.bin, script, "serial", os.path.join(d, "a.db") if where == "file" else None)
-                    b, rc_b, err_b, st = run(args.bin, script, "parallel", os.path.join(d, "b.db") if where == "file" else None)
+                    b, rc_b, err_b, st = run(args.bin, script, mode, os.path.join(d, "b.db") if where == "file" else None)
                 total = [x + y for x, y in zip(total, st)]
                 checked += 1
                 problem = None
                 if rc_b != 0 or err_b != err_a:
                     problem = f"exit status {rc_b}, standard error: {err_b[:2000]}"
                 elif len(a) != len(b):
-                    problem = f"{len(a)} lines serial, {len(b)} parallel"
+                    problem = f"{len(a)} lines serial, {len(b)} {mode}"
                 else:
                     for i, (x, y) in enumerate(zip(a, b)):
                         lines += 1
                         if x != y and not (i < len(stmts) and UNSTABLE.search(stmts[i])):
                             problem = (f"statement {i + 1}: {stmts[i][:300] if i < len(stmts) else '?'}\n"
-                                       f"    serial:   {x[:400]}\n    parallel: {y[:400]}")
+                                       f"    serial:   {x[:400]}\n    {mode}: {y[:400]}")
                             break
                 if problem:
                     bad += 1
-                    print(f"DIFF {os.path.relpath(path, ROOT)} ({where}): {problem}")
+                    print(f"DIFF {os.path.relpath(path, ROOT)} ({where}, {mode}): {problem}")
                     break
     print(f"{checked} scripts, {lines} lines compared, {bad} differ; parallel: {total[0]} runs, "
           f"{total[1]} statements in them, {total[2]} given back")

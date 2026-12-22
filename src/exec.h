@@ -42,6 +42,10 @@ bool db_describe(Db *db, FILE *f);
  * whole input (for error positions). Prints exactly one result unless the
  * text holds no statement. */
 void db_execute(Db *db, const char *text, size_t len, int line, int col, Output *out);
+/* The same for a statement parsed elsewhere from this text (ahead.h): st
+ * and its arena are the caller's and stay until the call returns. */
+struct Stmt;
+void db_execute_parsed(Db *db, struct Stmt *st, const char *text, size_t len, int line, int col, Output *out);
 /* The same with values for the statement's parameters (NULL: none). */
 struct Params;
 void db_execute_params(Db *db, const char *text, size_t len, int line, int col, const struct Params *params,
