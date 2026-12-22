@@ -228,17 +228,32 @@ static double planes(const float *q, uint32_t dims, int nb, double cut, size_t p
     }
     cut *= sqrt(ss / dims);
     if (top < cut) cut = top;
-    double half = ((1 << nb) - 1) / 2.0, lost = 0;
-    *step = cut > 0 ? cut / half : 1;
-    *sum = 0;
-    for (uint32_t i = 0; i < dims; i++) {
-        double x = q[i] / *step + half + 0.5;
-        int u = x < 0 ? 0 : x >= 2 * half + 1 ? (int)(2 * half) : (int)x;
-        double back = (u - half) * *step;
-        lost += (back - q[i]) * (back - q[i]);
-        *sum += back;
-        for (int p = 0; p < nb; p++) plane[(size_t)p * pad + i / 64] |= (uint64_t)(u >> p & 1) << (i % 64);
+    double half = ((1 << nb) - 1) / 2.0, lost = 0, st = cut > 0 ? cut / half : 1, total = 0;
+    *step = st;
+    /* 64 dimensions at a time: their levels as bytes, then each plane's
+     * word 8 bytes at a time (bit p of 8 bytes gathered by one multiply) */
+    for (uint32_t w0 = 0; w0 < dims; w0 += 64) {
+        uint32_t n = dims - w0 < 64 ? dims - w0 : 64;
+        uint8_t u8[64] = {0};
+        for (uint32_t i = 0; i < n; i++) {
+            double qi = q[w0 + i], x = qi / st + half + 0.5;
+            int u = x < 0 ? 0 : x >= 2 * half + 1 ? (int)(2 * half) : (int)x;
+            double back = (u - half) * st;
+            lost += (back - qi) * (back - qi);
+            total += back;
+            u8[i] = (uint8_t)u;
+        }
+        for (int p = 0; p < nb; p++) {
+            uint64_t word = 0;
+            for (int j = 0; j < 8; j++) {
+                uint64_t x;
+                memcpy(&x, u8 + 8 * j, 8);
+                word |= (((x >> p) & 0x0101010101010101ULL) * 0x0102040810204080ULL >> 56) << (8 * j);
+            }
+            plane[(size_t)p * pad + w0 / 64] |= word;
+        }
     }
+    *sum = total;
     return lost;
 }
 

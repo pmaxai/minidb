@@ -114,7 +114,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         if (t) vec_push(&db->temps, t);
         return t;
     }
-    if (schema_mismatch(catalog_find(&db->catalog, it->name), it->schema)) {
+    if (it->schema && schema_mismatch(catalog_find(&db->catalog, it->name), it->schema)) {
         db_error(ctx->err, "no_such_table", it->off, "no such table: %s%s", schema_prefix(it->schema), it->name);
         table_list_hint(db, ctx->err, it->name);
         return NULL;
