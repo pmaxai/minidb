@@ -16,4 +16,13 @@ struct PragmaStmt;
 /* PRAGMA integrity_check (needs the file; the others do not). */
 bool pragma_is_check(const struct PragmaStmt *pr);
 
+/* PRAGMA table_info's rows (cid, name, type, notnull, dflt_value, pk) for
+ * table or view name (NULL: none), each to emit; also the table function
+ * pragma_table_info. */
+struct Db;
+struct DbError;
+struct Value;
+bool pragma_table_info_rows(struct Db *db, const char *name, void (*emit)(void *ud, const struct Value *row), void *ud,
+                            struct DbError *err);
+
 #endif

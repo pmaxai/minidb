@@ -431,7 +431,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     d->xstate = -1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
-    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL};
+    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL, NULL};
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
@@ -478,7 +478,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         return true;
     }
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS, .off = e->off};
-    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL};
+    RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -622,7 +622,7 @@ static bool out_sink_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_select(Db *db, Select *s, Output *out, DbError *err) {
-    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL};
+    RowSink sink = {out_sink_begin, out_sink_row, out, err, NULL, NULL};
     if (!run_select(db, s, &sink, err, NULL)) return false;
     out_end_rows(out);
     return true;
@@ -646,7 +646,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
     if (e->sub && !e->sub->ran) {
         Db *db = ctx->db;
         ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS, .off = e->off};
-        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL};
+        RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
         db->dry++;
         bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
         db->dry--;
@@ -751,9 +751,20 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         affs[i] = e->kind == EX_COLUMN ? e->aff : e->kind == EX_CAST ? e->cast_aff : -1;
     }
     s->res0 = ncols > 0 ? rcs[0].e : NULL;
+    const char **decl = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) {
+        const Expr *e = rcs[i].e;
+        decl[i] = "";
+        for (int k = 0; e->kind == EX_COLUMN && e->depth == 0 && sl && k < sl->n; k++) {
+            const int c = access_level_col(sl, k, e);
+            if (c >= 0 && c < sl->src[k].t->ncols && sl->src[k].t->cols[c].decl_type) decl[i] = sl->src[k].t->cols[c].decl_type;
+        }
+    }
     sink->aff = affs;
+    sink->decl = decl;
     bool begun = sink->begin(sink, ncols, names);
     sink->aff = NULL;
+    sink->decl = NULL;
     if (!begun) return false;
 
     /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the

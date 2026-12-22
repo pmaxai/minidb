@@ -192,14 +192,14 @@ static bool finish(Db *db, Select *w, RowBuf *acc, RowSink *sink, DbError *err) 
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;
     RowBuf acc = {.a = a, .ncols = -1, .op = "UNION"};
-    RowSink ask = {buf_begin, buf_row, &acc, err, NULL};
+    RowSink ask = {buf_begin, buf_row, &acc, err, NULL, NULL};
     Select *core = w->compound;
     bool ok = run_select(db, core, &ask, err, outer);
     w->correlated |= core->correlated;
     for (; ok && core->next; core = core->next) {
         Select *right = core->next;
         RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(core->next_op), .aff = acc.aff};
-        RowSink rsk = {buf_begin, buf_row, &rb, err, NULL};
+        RowSink rsk = {buf_begin, buf_row, &rb, err, NULL, NULL};
         ok = run_select(db, right, &rsk, err, outer);
         w->correlated |= right->correlated;
         if (ok) combine(&acc, &rb, core->next_op);

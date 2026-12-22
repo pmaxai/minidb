@@ -168,7 +168,15 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   `sqlite_schema`: an index created after a later table comes after that
   table; a table dropped and created again moves to the end). Also
   `minidb_methods`
-  and `minidb_models` (below).
+  and `minidb_models` (below). The columns of a table or view, as SQLite
+  gives them: `PRAGMA table_info(t)` or `SELECT … FROM
+  pragma_table_info('t')` (cid, name, declared type, notnull, the DEFAULT
+  text, position in the primary key; generated columns left out):
+  ```
+  CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept TEXT DEFAULT 'none');
+  PRAGMA table_info(emp);
+  {"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "id", "INTEGER", 0, null, 1], [1, "name", "TEXT", 1, null, 0], [2, "dept", "TEXT", 0, "'none'", 0]]}
+  ```
 - Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
   SELECT / DEFAULT VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
   As in SQLite, `OR FAIL` keeps the rows done before the failing one and

@@ -70,7 +70,8 @@ vector_index exploration (Next 0).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
-   pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
+   pragmas (table_info and pragma_table_info() since 03:14 UTC; not
+   table_xinfo, index_list), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.

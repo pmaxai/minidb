@@ -503,6 +503,9 @@ struct RowSink {
     /* set by the query for begin(): per result column its comparison
      * affinity (-1 = none); NULL = unknown (compounds) */
     const int *aff;
+    /* … and the declared type of a column it is ("" for others; NULL =
+     * unknown): PRAGMA table_info of a view */
+    const char *const *decl;
 };
 
 /* outer: the enclosing query's context for subqueries, else NULL. */

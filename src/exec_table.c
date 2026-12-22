@@ -89,7 +89,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
     }
     if (c->as_query) {
         CtasSink cs = {db, c, NULL, 0};
-        RowSink sink = {ctas_begin, ctas_row, &cs, err, NULL};
+        RowSink sink = {ctas_begin, ctas_row, &cs, err, NULL, NULL};
         if (!run_select(db, c->as_query, &sink, err, NULL)) {
             if (cs.t) catalog_drop(&db->catalog, c->name);
             return false;
