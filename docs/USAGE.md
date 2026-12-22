@@ -111,7 +111,8 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   used again, also after a `DELETE`; `sqlite_sequence` lists the largest);
   `CREATE TEMP TABLE` (also `AS SELECT`: the process's own table, never
   written to the file, not in `minidb_schema`, gone when the process ends;
-  no `temp.` prefix and no TEMP table under a name a table already has);
+  no `temp.` prefix, no TEMP table under a name a table already has, and
+  not in the server yet, whose sessions share one catalog);
   `STRICT` tables (types `INT`, `INTEGER`, `REAL`,
   `TEXT`, `BLOB`, `ANY`; a value of another type is a `check_violation`
   "cannot store TEXT value in INT column t.a", as SQLite);

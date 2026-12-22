@@ -81,6 +81,11 @@ static bool ctas_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
+    if (c->temp && db->hub) { /* (the server's sessions share one catalog) */
+        db_error(err, "syntax_error", c->name_off, "TEMP tables are not supported by the server yet");
+        db_error_hint(err, "create a table with a name of the session's own and drop it at the end");
+        return false;
+    }
     if (catalog_find(&db->catalog, c->name)) {
         if (c->if_not_exists) {
             out_changes(out, 0);
