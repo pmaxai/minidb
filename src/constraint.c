@@ -25,6 +25,7 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
                                 cd->name);
             }
             t->cols[i].gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+            t->cols[i].gen_stored = cd->gen_stored;
             if (!column_track_model(&t->cols[i], cd->gen_off, err)) return false;
         }
     }

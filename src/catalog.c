@@ -274,6 +274,7 @@ void table_add_column(Table *t, const char *name, const char *decl_type) {
     c->not_null = false;
     c->default_sql = NULL;
     c->gen_sql = NULL;
+    c->gen_stored = false;
     c->gen_model = NULL;
     c->gen_fp = NULL;
     if (ascii_casecmp_n(decl_type, strlen(decl_type) < 6 ? strlen(decl_type) : 6, "VECTOR", 6) == 0) {

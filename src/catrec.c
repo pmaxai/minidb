@@ -29,7 +29,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
         const Column *c = &t->cols[i];
         enc_str(sb, c->name);
         enc_str(sb, c->decl_type);
-        enc_u8(sb, c->not_null);
+        enc_u8(sb, (uint8_t)(c->not_null | c->gen_stored << 1)); /* (bit 2 later: older records have 0/1) */
         enc_u8(sb, (uint8_t)c->coll);
         enc_str(sb, c->default_sql);
         enc_str(sb, c->gen_sql);
@@ -94,13 +94,15 @@ static bool dec_columns(Dec *d, Arena *a, Table *t) {
     uint32_t ncols = dec_u32(d);
     for (uint32_t i = 0; i < ncols && d->ok; i++) {
         char *cname = dec_str(d, a), *type = dec_str(d, a);
-        bool nn = dec_u8(d) != 0;
+        uint8_t nnb = dec_u8(d);
+        bool nn = (nnb & 1) != 0;
         uint8_t coll = dec_u8(d);
         char *dflt = dec_str(d, a), *gen = dec_str(d, a), *gen_model = dec_str(d, a), *gen_fp = dec_str(d, a);
         if (!d->ok || !cname) return d->ok = false;
         table_add_column(t, cname, type ? type : "");
         Column *c = &t->cols[t->ncols - 1];
         c->not_null = nn;
+        c->gen_stored = (nnb & 2) != 0;
         c->coll = coll <= COLL_RTRIM ? coll : COLL_BINARY;
         c->default_sql = dup_opt(dflt);
         c->gen_sql = dup_opt(gen);

@@ -264,7 +264,7 @@ static bool stmt_writes(const Stmt *st) {
  * the first statement of any kind fixes the state the others see. */
 static bool stmt_reads(const Db *db, const Stmt *st) {
     switch (st->kind) {
-    case ST_PRAGMA: return pragma_is_check(st->pragma);
+    case ST_PRAGMA: return pragma_reads(st->pragma);
     case ST_BEGIN:
     case ST_COMMIT:
     case ST_ROLLBACK:

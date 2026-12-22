@@ -15,17 +15,20 @@ const char *vector_recall_text(char *buf, int len);
 struct PragmaStmt;
 /* PRAGMA integrity_check (needs the file; the others do not). */
 bool pragma_is_check(const struct PragmaStmt *pr);
+/* … or one that lists the schema (table_info etc.): both read the file. */
+bool pragma_reads(const struct PragmaStmt *pr);
 
 /* PRAGMA table_info's rows (cid, name, type, notnull, dflt_value, pk) for
  * table or view name (NULL: none), each to emit; also the table function
- * pragma_table_info. */
+ * pragma_table_info. Rows have a 7th value, hidden (table_xinfo: with
+ * xinfo the generated columns are listed too). */
 struct Db;
 struct DbError;
 struct Value;
-bool pragma_table_info_rows(struct Db *db, const char *name, void (*emit)(void *ud, const struct Value *row), void *ud,
-                            struct DbError *err);
-/* The listing pragmas (pragma_index.c): table_info, index_list, index_info,
- * index_xinfo; their kind for a name (-1: none), column names, and rows
+bool pragma_table_info_rows(struct Db *db, const char *name, bool xinfo,
+                            void (*emit)(void *ud, const struct Value *row), void *ud, struct DbError *err);
+/* The listing pragmas (pragma_index.c): table_info, table_xinfo,
+ * index_list, index_info, index_xinfo; their kind for a name (-1: none), column names, and rows
  * for the argument (a table or index name; NULL: none). */
 #include <stddef.h>
 int pragma_list_kind(const char *name, size_t n);

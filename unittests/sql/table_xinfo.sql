@@ -1,0 +1,10 @@
+CREATE TABLE t(a INT PRIMARY KEY, b TEXT DEFAULT 'x' NOT NULL, g AS (a+1), s INT GENERATED ALWAYS AS (a*2) STORED, v2 INT GENERATED ALWAYS AS (a*3) VIRTUAL, c REAL);
+PRAGMA table_info(t);
+PRAGMA table_xinfo(t);
+SELECT * FROM pragma_table_xinfo('t');
+SELECT name, hidden FROM pragma_table_xinfo('t') WHERE hidden > 0;
+PRAGMA main.table_xinfo(t);
+PRAGMA table_xinfo(nosuch);
+ALTER TABLE t ADD COLUMN z AS (c * 2);
+PRAGMA table_xinfo(t);
+SELECT count(*) FROM pragma_table_xinfo('t') x JOIN pragma_table_info('t') y USING (name);

@@ -1,0 +1,10 @@
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "a", "INT", 0, null, 1], [1, "b", "TEXT", 1, "'x'", 0], [2, "c", "REAL", 0, null, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"], "rows": [[0, "a", "INT", 0, null, 1, 0], [1, "b", "TEXT", 1, "'x'", 0, 0], [2, "g", "", 0, null, 0, 2], [3, "s", "INT", 0, null, 0, 3], [4, "v2", "INT", 0, null, 0, 2], [5, "c", "REAL", 0, null, 0, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"], "rows": [[0, "a", "INT", 0, null, 1, 0], [1, "b", "TEXT", 1, "'x'", 0, 0], [2, "g", "", 0, null, 0, 2], [3, "s", "INT", 0, null, 0, 3], [4, "v2", "INT", 0, null, 0, 2], [5, "c", "REAL", 0, null, 0, 0]]}
+{"ok": true, "columns": ["name", "hidden"], "rows": [["g", 2], ["s", 3], ["v2", 2]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"], "rows": [[0, "a", "INT", 0, null, 1, 0], [1, "b", "TEXT", 1, "'x'", 0, 0], [2, "g", "", 0, null, 0, 2], [3, "s", "INT", 0, null, 0, 3], [4, "v2", "INT", 0, null, 0, 2], [5, "c", "REAL", 0, null, 0, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"], "rows": []}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"], "rows": [[0, "a", "INT", 0, null, 1, 0], [1, "b", "TEXT", 1, "'x'", 0, 0], [2, "g", "", 0, null, 0, 2], [3, "s", "INT", 0, null, 0, 3], [4, "v2", "INT", 0, null, 0, 2], [5, "c", "REAL", 0, null, 0, 0], [6, "z", "", 0, null, 0, 2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3]]}

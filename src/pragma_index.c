@@ -124,9 +124,9 @@ static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void 
     return true;
 }
 
-enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_N };
-static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo"};
-static const char *const cols_table_info[] = {"cid", "name", "type", "notnull", "dflt_value", "pk"};
+enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_TABLE_XINFO, PL_N };
+static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo", "table_xinfo"};
+static const char *const cols_table_info[] = {"cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"};
 static const char *const cols_index_list[] = {"seq", "name", "unique", "origin", "partial"};
 static const char *const cols_index_info[] = {"seqno", "cid", "name", "desc", "coll", "key"};
 
@@ -140,6 +140,7 @@ int pragma_list_kind(const char *name, size_t n) {
 const char *const *pragma_list_cols(int kind, int *ncols) {
     switch (kind) {
     case PL_TABLE_INFO: *ncols = 6; return cols_table_info;
+    case PL_TABLE_XINFO: *ncols = 7; return cols_table_info;
     case PL_INDEX_LIST: *ncols = 5; return cols_index_list;
     case PL_INDEX_INFO: *ncols = 3; return cols_index_info;
     default: *ncols = 6; return cols_index_info;
@@ -148,7 +149,8 @@ const char *const *pragma_list_cols(int kind, int *ncols) {
 
 bool pragma_list_rows(Db *db, int kind, const char *arg, void (*emit)(void *, const Value *), void *ud, DbError *err) {
     switch (kind) {
-    case PL_TABLE_INFO: return pragma_table_info_rows(db, arg, emit, ud, err);
+    case PL_TABLE_INFO:
+    case PL_TABLE_XINFO: return pragma_table_info_rows(db, arg, kind == PL_TABLE_XINFO, emit, ud, err);
     case PL_INDEX_LIST: return index_list_rows(db, arg, emit, ud);
     default: return index_info_rows(db, arg, kind == PL_INDEX_XINFO, emit, ud, err);
     }

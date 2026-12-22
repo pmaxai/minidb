@@ -203,7 +203,11 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   and `minidb_models` (below). The columns of a table or view, as SQLite
   gives them: `PRAGMA table_info(t)` or `SELECT … FROM
   pragma_table_info('t')` (cid, name, declared type, notnull, the DEFAULT
-  text, position in the primary key; generated columns left out):
+  text, position in the primary key; generated columns left out;
+  `PRAGMA table_xinfo(t)` lists them too, with a 7th column `hidden`: 2
+  for a VIRTUAL generated column, 3 for a STORED one, as SQLite; minidb
+  stores both kinds, and tables written before 2026-12-22 06:30 UTC show
+  every generated column as 2):
   ```
   CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept TEXT DEFAULT 'none');
   PRAGMA table_info(emp);

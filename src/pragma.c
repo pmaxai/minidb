@@ -77,6 +77,8 @@ bool pragma_is_check(const PragmaStmt *pr) {
     return ascii_casecmp_n(pr->name, strlen(pr->name), "integrity_check", 15) == 0;
 }
 
+bool pragma_reads(const PragmaStmt *pr) { return pragma_is_check(pr) || pragma_list_kind(pr->name, strlen(pr->name)) >= 0; }
+
 /* As SQLite's: one row "ok", or a row per problem. */
 static bool integrity_check(Db *db, Output *out) {
     static const char *const names[] = {"integrity_check"};
@@ -193,8 +195,8 @@ static bool view_cols_begin(RowSink *k, int ncols, const char *const *names) {
     for (int i = 0; i < ncols; i++) {
         const char *name = vc->view->ncols == ncols ? vc->view->cols[i].name : names[i];
         const char *type = k->decl ? k->decl[i] : "";
-        Value row[6] = {v_int(i), v_text(name, (uint32_t)strlen(name)), v_text(type, (uint32_t)strlen(type)), v_int(0),
-                        v_null(), v_int(0)};
+        Value row[7] = {v_int(i), v_text(name, (uint32_t)strlen(name)), v_text(type, (uint32_t)strlen(type)), v_int(0),
+                        v_null(), v_int(0), v_int(0)};
         vc->emit(vc->ud, row);
     }
     return true;
@@ -205,7 +207,8 @@ static bool view_cols_row(RowSink *k, const Value *vals) {
     return false; /* (no rows needed) */
 }
 
-bool pragma_table_info_rows(Db *db, const char *name, void (*emit)(void *ud, const Value *row), void *ud, DbError *err) {
+bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(void *ud, const Value *row), void *ud,
+                            DbError *err) {
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (t && t->view_sql) {
         DbError perr = {0};
@@ -217,7 +220,7 @@ bool pragma_table_info_rows(Db *db, const char *name, void (*emit)(void *ud, con
     }
     for (int i = 0, cid = 0; t && i < t->ncols; i++) {
         const Column *c = &t->cols[i];
-        if (c->gen_sql) continue;
+        if (c->gen_sql && !xinfo) continue;
         int pk = i == t->ipk;
         for (size_t k = 0; k < t->keys.len && !pk; k++) {
             const TableKey *key = &t->keys.items[k];
@@ -232,8 +235,9 @@ bool pragma_table_info_rows(Db *db, const char *name, void (*emit)(void *ud, con
             if (n >= 2 && c->default_sql[0] == '(' && c->default_sql[n - 1] == ')' && encloses(c->default_sql, n)) off = 1;
             dflt = v_text(c->default_sql + off, (uint32_t)(n - 2 * off));
         }
-        Value row[6] = {v_int(cid++), v_text(c->name, (uint32_t)strlen(c->name)), v_text(type, (uint32_t)strlen(type)),
-                        v_int(c->not_null), dflt, v_int(pk)};
+        /* (table_xinfo: hidden 2 = a VIRTUAL generated column, 3 = STORED) */
+        Value row[7] = {v_int(cid++), v_text(c->name, (uint32_t)strlen(c->name)), v_text(type, (uint32_t)strlen(type)),
+                        v_int(c->not_null), dflt, v_int(pk), v_int(c->gen_sql ? 2 + c->gen_stored : 0)};
         emit(ud, row);
     }
     return true;
