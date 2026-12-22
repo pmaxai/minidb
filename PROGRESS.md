@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 02:14 UTC
+Updated: 2026-12-22 02:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -78,7 +78,9 @@ vector_index exploration (Next 0).
    1.5 GB, then the int8 copies and the clusters made after the load);
    read_vectors maps its file since 02:00 UTC (load 4.5 -> 3.8 s).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
-   (tools/realtext.py: 17 digits where 15 read back, or another 17th digit).
+   (tools/realtext.py; what SQLite does: EXPERIMENTS.md Ideas).
+8. Window functions: PARTITION BY sorts all rows with compare_keys (50k
+   rows 22 ms vs SQLite 11): sort precomputed keys (integers: radix).
 
 ## Parked (tried 3 times)
 
@@ -91,26 +93,24 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 01:37 UTC, reflection 34 (caches through writes, hybrid).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (11524 runs, 0
-  problems); probes after each change (index_tail, filter_scan with
-  sqlite, vec_index, colagg, txn, cold, semi; TSan server 0 problems).
-- Gains: measuring the plain pattern "write, then search" again: 1M
-  vectors, DELETE then filtered search 23.8 -> 3.4 ms, INSERT then
-  search 8.5 -> 1.1 ms; hybrid 1.7 -> 1.2 ms per query (ascending ids
-  found by binary search). Full bench: r95_f10 and r95_f1 now 4x faster
-  than exact, r99_f1 3.4x (pass), f01 faster than none (pass).
-- Waste: UTC times written from memory (wrong twice: always `date -u`);
-  a measuring script that sent all statements before reading answers
-  hung again (read per statement); a lazy position map was slower.
-- Recurring: a cache that keeps state across versions is wrong in the
-  one transition its probe did not make (a rebuilt index kept its pending
-  deletes): extend the probe with each new transition first.
-- Design: fits; new invariant: only table_touch_grown keeps the append
-  window (catalog.h), every other change must touch. The full benchmark
-  history shows no slowdown (pk_lookup 0.15 -> 0.24 s was the machine:
-  the 12-20 build measures the same today).
-- Next: 1. exploration 07:30 UTC: r95 must be 10x exact (now 2x),
-  r99 3x (now 1.3x); 2. DELETE itself (1.3 ms on 1M rows) and the memcmp
-  passes after one (a journal of deleted positions); 3. INSERT ... SELECT
-  memory; 4. real -> text.
+2026-12-22 02:55 UTC, reflection 35 (SQL paths after the first row; writes).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10815 runs, 1
+  problem: nested replace() 25 s on its way to the size limit: fixed,
+  0.25 s); differential probes after each change; 30 query shapes on
+  300k rows against sqlite3 (minidb faster in 22).
+- Gains: a probe made to reach the hash-set path (8+ values, second row)
+  found x IN (SELECT y) comparing texts in BINARY whatever the collation
+  (~150 of 2069 collatediff statements in the old build). Speed: IN
+  (SELECT) as lookups 66 ms -> 36 us, correlated EXISTS 600 -> 47 ms,
+  small inner tables looked up, LIKE 'abc%' 17 -> 12 ms, hybrid 1.5x.
+- Waste: UTC times guessed twice more: now always T=$(date -u +%H:%M) in
+  the command that writes; a measuring script deadlocked on a pipe.
+- Recurring: fast paths that start after the first row or second want
+  (IN sets, automatic indexes, column copies, gaps closed) are where the
+  probes did not reach: each probe must be checked to cross the switch.
+- Design: fits. Weak spots: window PARTITION BY sorts with the generic
+  comparator (2x SQLite); after a DELETE every cache compares all Row
+  pointers once; real -> text digits (SQLite 3.53 makes 18-19 digits with
+  its own arithmetic: EXPERIMENTS Ideas).
+- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. window
+  sort keys; 3. real -> text; 4. hub sessions storing index data.

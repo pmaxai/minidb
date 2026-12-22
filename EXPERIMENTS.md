@@ -295,6 +295,18 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- **REAL -> text as SQLite 3.53 (studied 2026-12-22 02:55 UTC)**: with
+  Python's sqlite3 (3.53.1) as the oracle, `printf('%!.30g', r)` shows
+  the digits SQLite makes: a u64 of 18 or 19 significant digits, the
+  exact value rounded there (with a few units of error in some cases:
+  6.35632183908046 -> ...4596|70 where exact is ...459668), the count
+  depending on the scaling path (1.43 -> 18 digits, 1.2e-5 -> 19). CAST
+  rounds those digits half-up to 17 (3.0476190476190474 -> ...475, not
+  the correct ...474); 15 digits are used when its own AtoF reads them
+  back, which differs from strtod in a few percent. A Python model of
+  3.44's Dekker FpDecode/AtoF matched worse than minidb now (5-30%
+  differ); next: fit the scaling (powers of ten per step) to the digit
+  counts and errors seen, in Python first, against 100k values.
 - **Vector literal parsing (tried 2026-12-22 01:45 UTC, dropped)**: a
   query with a 384-float literal costs ~19.6 us on a 1-row table against
   1.4 us for `SELECT n` (5-8 us of it parsing the floats, 13-20 ns each;

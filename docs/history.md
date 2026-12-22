@@ -1240,3 +1240,28 @@ search, keyword index from the file, column indexes through writes).
 ## Done entries moved 2026-12-22 02:14 UTC
 - 2026-12-21 22:20 UTC: number columns of a table with vectors copied with
   its bulk load: first filtered searches (bench f1, f01) 45-60 -> 10-16 ms.
+
+## Reflection 34
+2026-12-22 01:37 UTC, reflection 34 (caches through writes, hybrid).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (11524 runs, 0
+  problems); probes after each change (index_tail, filter_scan with
+  sqlite, vec_index, colagg, txn, cold, semi; TSan server 0 problems).
+- Gains: measuring the plain pattern "write, then search" again: 1M
+  vectors, DELETE then filtered search 23.8 -> 3.4 ms, INSERT then
+  search 8.5 -> 1.1 ms; hybrid 1.7 -> 1.2 ms per query (ascending ids
+  found by binary search). Full bench: r95_f10 and r95_f1 now 4x faster
+  than exact, r99_f1 3.4x (pass), f01 faster than none (pass).
+- Waste: UTC times written from memory (wrong twice: always `date -u`);
+  a measuring script that sent all statements before reading answers
+  hung again (read per statement); a lazy position map was slower.
+- Recurring: a cache that keeps state across versions is wrong in the
+  one transition its probe did not make (a rebuilt index kept its pending
+  deletes): extend the probe with each new transition first.
+- Design: fits; new invariant: only table_touch_grown keeps the append
+  window (catalog.h), every other change must touch. The full benchmark
+  history shows no slowdown (pk_lookup 0.15 -> 0.24 s was the machine:
+  the 12-20 build measures the same today).
+- Next: 1. exploration 07:30 UTC: r95 must be 10x exact (now 2x),
+  r99 3x (now 1.3x); 2. DELETE itself (1.3 ms on 1M rows) and the memcmp
+  passes after one (a journal of deleted positions); 3. INSERT ... SELECT
+  memory; 4. real -> text.
