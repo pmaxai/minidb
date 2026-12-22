@@ -653,7 +653,7 @@ bool scan_next(Scan *sc, bool *ok) {
             sc->started = true;
             const Db *db = sc->ctx->db;
             if (db && db->plan) plan_scan(sc);
-            if (sc->cc_n && !sc->ix && !sc->narrowed && !sc->reverse && !sc->covering) scan_cc_start(sc, t);
+            if (sc->cc_n) scan_cc_start(sc, t);
         }
         size_t i = sc->next;
         if (sc->cc_on) {

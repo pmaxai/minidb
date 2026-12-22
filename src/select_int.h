@@ -39,6 +39,9 @@ typedef struct Collector {
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;
     const Value *last;     /* the sort keys of the row collected last */
+    bool plain;            /* every result and sort key is a column or a constant: a row that
+                            * is not among the best k is left before its results are computed */
+    Value *keys;           /* room for one row's sort keys then */
 } Collector;
 /* The last row comes after every row kept in the first n ORDER BY terms,
  * and the k best are together: rows sorted by those terms bring no better

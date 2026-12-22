@@ -40,6 +40,7 @@ typedef struct ColCache {
     uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
     uint64_t sorted_at; /* Table.version + 1 at which sorted was found (0: never) */
     bool sorted;       /* every value an integer, in ascending order (colcache_view_sorted) */
+    bool long_text;    /* a text was read whose prefix is not all of it (text_whole) */
     size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
@@ -131,6 +132,7 @@ static void cc_read(ColCache *c, size_t i, Row *r) {
     } else if (v.type == VT_TEXT) {
         c->kind[i] = 4;
         c->iv[i] = (int64_t)text_prefix(v.u.s, v.n);
+        if (!text_whole(v.u.s, v.n)) __atomic_store_n(&c->long_text, true, __ATOMIC_RELAXED); /* (several threads fill) */
     } else {
         c->kind[i] = 3;
         c->iv[i] = 0;
@@ -490,6 +492,13 @@ static bool op_holds(OpKind op, int c) {
  * undecided with nu). */
 static int test_one(const ColCache *c, size_t i, const NumTerm *t, bool nu) {
     uint8_t k = c->kind[i];
+    if (t->k.type == VT_NULL) return (k == 0) == (t->op == OP_EQ);
+    if (t->k.type == VT_TEXT) {
+        if (k != 4) return k || nu ? -1 : 0;
+        const uint64_t p = (uint64_t)c->iv[i];
+        if (p != t->prefix) return op_holds(t->op, p < t->prefix ? -1 : 1);
+        return t->whole && !c->long_text ? op_holds(t->op, 0) : -1;
+    }
     if (k == 0) return nu ? -1 : 0;
     if (k >= 3) return -1;
     Value v;
@@ -515,6 +524,20 @@ static size_t first_int(const ColCache *c, const NumTerm *t, size_t lo, size_t h
     case OP_LE: for (size_t i = lo; i < hi; i++) { out[m] = (uint32_t)i; m += iv[i] <= k; } break;
     case OP_GT: for (size_t i = lo; i < hi; i++) { out[m] = (uint32_t)i; m += iv[i] > k; } break;
     default: for (size_t i = lo; i < hi; i++) { out[m] = (uint32_t)i; m += iv[i] >= k; } break;
+    }
+    return m;
+}
+
+/* The first term `column = 'text'` when the column's texts are whole in
+ * their prefixes: one compare per row (NULLs fail, other kinds are
+ * undecided). */
+static size_t first_text(const ColCache *c, const NumTerm *t, size_t lo, size_t hi, uint32_t *out) {
+    size_t m = 0;
+    for (size_t i = lo; i < hi; i++) {
+        const uint8_t k = c->kind[i];
+        const bool same = k == 4 && (uint64_t)c->iv[i] == t->prefix, other = k != 4 && k != 0;
+        out[m] = (uint32_t)i | (other ? CC_UNDECIDED : 0);
+        m += same | other;
     }
     return m;
 }
@@ -686,7 +709,10 @@ void colcache_loaded(Table *t) {
 }
 
 static bool same_term(const NumTerm *a, const NumTerm *b) {
-    return a->col == b->col && a->op == b->op && a->k.type == b->k.type &&
+    if (a->col != b->col || a->op != b->op || a->k.type != b->k.type) return false;
+    if (a->k.type == VT_NULL) return true;
+    if (a->k.type == VT_TEXT) return a->whole && b->whole && a->prefix == b->prefix;
+    return
            (a->k.type == VT_INT ? a->k.u.i == b->k.u.i : memcmp(&a->k.u.r, &b->k.u.r, sizeof a->k.u.r) == 0);
 }
 
@@ -704,6 +730,9 @@ static Memo *memo_find(ColCache *c, const Table *t, const NumTerm *nt, int n, si
 static void memo_put(ColCache *c, const Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls,
                      const uint32_t *out, size_t m) {
     if (n > MEMO_TERMS || m > (hi - lo) / 8 + 64) return;
+    for (int j = 0; j < n; j++) { /* (a longer text would have to be copied) */
+        if (nt[j].k.type == VT_TEXT && !nt[j].whole) return;
+    }
     if (!c->memo) c->memo = xcalloc(MEMOS, sizeof *c->memo);
     Memo *x = &c->memo[0]; /* the oldest goes */
     for (int k = 1; k < MEMOS; k++) {
@@ -757,6 +786,8 @@ static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t l
             } else
 #endif
                 m += first_int(cs[0], &nt[0], b0, b1, out + m);
+        } else if (nt[0].k.type == VT_TEXT && nt[0].op == OP_EQ && nt[0].whole && !cs[0]->long_text && !nulls_undecided) {
+            m += first_text(cs[0], &nt[0], b0, b1, out + m);
         } else {
             for (size_t i = b0; i < b1; i++) {
                 int r = test_one(cs[0], i, &nt[0], nulls_undecided);
@@ -776,6 +807,30 @@ static size_t filter(Table *t, ColCache **cs, const NumTerm *nt, int n, size_t l
         b0 = b1;
     }
     return m;
+}
+
+size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *pos, size_t m, bool nulls_undecided, uint32_t *out) {
+    enum { MAXT = 8 };
+    if (n < 1 || n > MAXT) return (size_t)-1;
+    ColCache *cs[MAXT];
+    for (int j = 0; j < n; j++) {
+        if (!(cs[j] = cc_get(t, nt[j].col))) return (size_t)-1;
+        cc_first_fill(cs[j], t);
+        for (size_t b = 0; b < nblocks(cs[j]->n); b++) cc_block(cs[j], t, b);
+    }
+    size_t o = 0;
+    for (size_t x = 0; x < m; x++) {
+        const uint32_t p = pos[x];
+        if (x + 16 < m) __builtin_prefetch(&cs[0]->iv[pos[x + 16]]);
+        uint32_t flag = 0;
+        int r = 1;
+        for (int j = 0; j < n && r; j++) {
+            r = test_one(cs[j], p, &nt[j], nulls_undecided);
+            if (r < 0) flag = CC_UNDECIDED;
+        }
+        if (r) out[o++] = p | flag;
+    }
+    return o;
 }
 
 /* ---- single rows ---- */
@@ -864,9 +919,14 @@ size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t 
 
 /* ---- terms ---- */
 
-static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
+static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, bool texts, NumTerm *out) {
     if (w->kind != EX_BINARY) return false;
     OpKind op = w->op;
+    if (texts && (op == OP_IS || op == OP_ISNOT) && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col >= 0 &&
+        w->a->col < t->ncols && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL) {
+        *out = (NumTerm){.col = w->a->col, .op = op == OP_IS ? OP_EQ : OP_NE, .k = v_null()};
+        return true;
+    }
     if (op != OP_EQ && op != OP_NE && op != OP_LT && op != OP_LE && op != OP_GT && op != OP_GE) return false;
     const Expr *c = w->a, *k = w->b;
     if (c->kind != EX_COLUMN) { /* constant op column: flip */
@@ -875,14 +935,20 @@ static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out) {
         op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : op == OP_GE ? OP_LE : op;
     }
     if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !k->konst) return false;
-    if (col_cmp_aff(t, c->col) == AFF_TEXT) return false;
+    const int aff = col_cmp_aff(t, c->col);
+    if (aff == AFF_TEXT && !texts) return false;
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     Value v;
     bool ok = eval_expr(ctx, k, &v);
     ctx->err = saved;
-    if (!ok || (v.type != VT_INT && v.type != VT_REAL)) return false;
-    *out = (NumTerm){c->col, op, v};
+    if (!ok) return false;
+    if (v.type == VT_TEXT && texts && !w->coll && (aff == AFF_TEXT || k->kind == EX_LITERAL) && (aff == AFF_TEXT || aff == AFF_NONE)) {
+        *out = (NumTerm){.col = c->col, .op = op, .k = v, .prefix = text_prefix(v.u.s, v.n), .whole = text_whole(v.u.s, v.n)};
+        return true;
+    }
+    if (aff == AFF_TEXT || (v.type != VT_INT && v.type != VT_REAL)) return false;
+    *out = (NumTerm){.col = c->col, .op = op, .k = v};
     return true;
 }
 
@@ -897,7 +963,7 @@ static void chain(const Expr *w, const Expr **terms, int *n, int max) {
     (*n)++;
 }
 
-int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all) {
+int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool texts, bool *all) {
     enum { MAXC = 64 };
     const Expr *terms[MAXC];
     int n = 0, k = 0;
@@ -905,7 +971,29 @@ int colcache_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, in
     if (!w) return 0;
     chain(w, terms, &n, MAXC);
     if (n > MAXC) return 0;
-    while (k < n && k < max && term_of(ctx, terms[k], t, &out[k])) k++;
+    while (k < n && k < max && term_of(ctx, terms[k], t, texts, &out[k])) k++;
     *all = k == n;
     return k;
+}
+
+bool colcache_settle(EvalCtx *ctx, Expr *w, const Table *t, uint32_t *pos, size_t *m) {
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    size_t o = 0;
+    bool ok = true;
+    for (size_t x = 0; x < *m && ok; x++) {
+        const uint32_t p = pos[x] & ~CC_UNDECIDED;
+        if (pos[x] & CC_UNDECIDED) {
+            const Row *r = t->rows.items[p];
+            ctx->row = r->vals;
+            ctx->rowid = r->rowid;
+            Value v;
+            ok = eval_expr(ctx, w, &v);
+            if (!ok || value_truth(v) != 1) continue;
+        }
+        pos[o++] = p;
+    }
+    ctx->err = saved;
+    *m = o;
+    return ok;
 }

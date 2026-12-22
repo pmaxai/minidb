@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "min(id)", "max(id)"], "rows": [[1000, 1, 4996]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[333]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[952]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[834]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2501]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[332]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[833]]}
+{"ok": true, "columns": ["id"], "rows": [[4999], [4994], [4989]]}
+{"ok": true, "columns": ["id"], "rows": [[499], [494], [489]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[6, 6], [56, 6], [106, 6]]}
+{"ok": true, "columns": ["id", "s"], "rows": [[4963, ""], [4928, ""], [4858, ""]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[1000]]}
+{"ok": true, "columns": ["id"], "rows": [[4999]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1000]]}
+{"ok": true, "columns": ["s", "count(*)"], "rows": [["", 1000], ["openopen", 1000], ["openopenopen", 1], ["paid", 999]]}

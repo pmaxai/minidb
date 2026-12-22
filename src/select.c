@@ -77,7 +77,7 @@ static bool any_desc(const Select *s) {
 static bool fixed_col(const Expr *w, int col) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false; /* (NOCASE: 'a' and 'A' pass) */
     const Expr *a = w->a, *b = w->b;
     return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
            (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);

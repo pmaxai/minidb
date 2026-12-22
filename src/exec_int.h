@@ -396,7 +396,8 @@ typedef struct Scan {
     size_t cur;       /* one source: index of the row scan_next returned */
     size_t end;       /* one source: stop before this index (narrowed scans) */
     bool narrowed;
-    bool exact;         /* one source: every row the narrowed scan yields passes WHERE (no need to test it) */
+    bool exact;         /* one source: every row the narrowed scan yields passes WHERE (no need to test it);
+                         * set per row when they come from column copies (cc_on) */
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
@@ -416,9 +417,11 @@ typedef struct Scan {
     size_t semi_n;
     const struct NumTerm *cc_terms; /* one source: WHERE's leading numeric terms, tested on column copies block by block (colcache.h) */
     int cc_n;
+    bool cc_all;        /* … they are all of WHERE */
     bool cc_on;         /* … in use: rows come from cc_buf */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
+    size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */

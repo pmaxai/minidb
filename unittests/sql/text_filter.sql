@@ -1,0 +1,23 @@
+-- texts, NULLs and numbers tested on column copies (tables of 2048+ rows)
+CREATE TABLE t (id INTEGER PRIMARY KEY, s TEXT, l TEXT, m, n INT);
+WITH RECURSIVE x(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM x WHERE i < 5000) INSERT INTO t SELECT i, CASE i % 5 WHEN 0 THEN NULL WHEN 1 THEN 'open' WHEN 2 THEN 'openopen' WHEN 3 THEN '' ELSE 'paid' END, CASE WHEN i % 3 THEN 'a longer text ' || (i % 7) ELSE 'openopen' END, CASE i % 6 WHEN 0 THEN i WHEN 1 THEN 'open' WHEN 2 THEN x'6f70656e' WHEN 3 THEN 'open' || char(0) WHEN 4 THEN 1.5 END, i % 50 FROM x;
+CREATE INDEX tn ON t (n);
+SELECT count(*), min(id), max(id) FROM t WHERE s = 'open';
+SELECT count(*) FROM t WHERE s = 'openopen';
+SELECT count(*) FROM t WHERE s = 'openopenx';
+SELECT count(*) FROM t WHERE s > 'open' AND s IS NOT NULL;
+SELECT count(*) FROM t WHERE l = 'openopen' AND s IS NULL;
+SELECT count(*) FROM t WHERE l >= 'a longer text 5' AND l < 'b';
+SELECT count(*) FROM t WHERE m = 'open';
+SELECT count(*) FROM t WHERE m >= 'open';
+SELECT count(*) FROM t WHERE m < 'open' AND n < 10;
+SELECT count(*) FROM t WHERE m = 'open' || char(0);
+SELECT id FROM t WHERE s = 'paid' ORDER BY id DESC LIMIT 3;
+SELECT id FROM t WHERE s = 'paid' AND id < 4000 ORDER BY id DESC LIMIT 3 OFFSET 700;
+SELECT id, n FROM t WHERE n > 3 AND s = 'open' ORDER BY n, id LIMIT 3;
+SELECT id, s FROM t WHERE n < 45 AND l <> 'openopen' AND s = '' ORDER BY l, id DESC LIMIT 3;
+UPDATE t SET s = 'openopenopen' WHERE id = 4999;
+SELECT count(*) FROM t WHERE s = 'openopen';
+SELECT id FROM t WHERE s > 'openopen' AND s < 'p';
+SELECT count(*) FROM t WHERE s = 'OPEN' COLLATE NOCASE;
+SELECT s, count(*) FROM t WHERE s <> 'open' GROUP BY s ORDER BY s;

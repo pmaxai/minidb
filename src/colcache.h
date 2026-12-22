@@ -21,11 +21,16 @@
 
 /* `column op constant number` (op = < <= > >= = <>), as vecscan's WHERE
  * fast path and colcache_filter test it: a NULL value fails, a stored
- * value that is not a number is undecided. */
+ * value that is not a number is undecided. For colcache_filter also
+ * (colcache_terms with texts): a text constant, compared through the
+ * texts' first 8 bytes (undecided when those are equal and one of the
+ * texts is longer), and IS (OP_EQ) / IS NOT (OP_NE) NULL (k is NULL). */
 typedef struct NumTerm {
     int col;
     OpKind op;
     Value k;
+    uint64_t prefix; /* a text's first 8 bytes (text_prefix) */
+    bool whole;      /* … and they are all of it (text_whole) */
 } NumTerm;
 
 enum { CC_UNDECIDED = 0x80000000u }; /* flag on an output position */
@@ -41,6 +46,10 @@ bool colcache_on(void);
  * was written). Needs t->rows.len < 2^31. */
 size_t colcache_filter(Table *t, const NumTerm *nt, int n, size_t lo, size_t hi, bool nulls_undecided,
                        uint32_t *out);
+
+/* The same for the m rows at pos, in any order (which stays); every copy
+ * is brought up to date for the whole table first. */
+size_t colcache_filter_at(Table *t, const NumTerm *nt, int n, const uint32_t *pos, size_t m, bool nulls_undecided, uint32_t *out);
 
 /* The same terms for single rows in any order: the copies are brought up to
  * date for the whole table, and the narrowest one that holds the column
@@ -72,7 +81,11 @@ size_t colcache_pass(const ColTests *c, const uint32_t *pos, size_t m, uint32_t 
  * whose leading terms are false never evaluates the rest (AND stops), so
  * skipping it skips nothing; with NULL the rest still runs. */
 struct EvalCtx;
-int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool *all);
+int colcache_terms(struct EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out, int max, bool texts, bool *all);
+/* The rows at pos (colcache_filter's output) that WHERE keeps: undecided
+ * ones are tested in full, *m = how many are left. False on an error
+ * (ctx->err is not set). */
+bool colcache_settle(struct EvalCtx *ctx, Expr *w, const Table *t, uint32_t *pos, size_t *m);
 
 /* The kinds and numbers of column col (NULL if it cannot be cached):
  * kind[i] 0 NULL, 1 integer (iv[i]), 2 real (rv[i] = the double's bits
@@ -91,6 +104,9 @@ static inline uint64_t text_prefix(const char *s, uint32_t n) {
     return y;
 #endif
 }
+
+/* The prefix tells the text from every other one of at most 8 bytes. */
+static inline bool text_whole(const char *s, uint32_t n) { return n <= 8 && (n == 0 || s[n - 1] != 0); }
 
 typedef struct ColView {
     const uint8_t *kind;
