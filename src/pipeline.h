@@ -5,14 +5,17 @@
  * queries) leaves complete statements in the input while one runs. For
  * statements that only read, the order they run in shows only in the
  * order of their answers. So a run of waiting SELECTs is handed to reader
- * sessions (exec.h "Sessions that only read"), one thread each, as many
- * as threads_max(); every answer is printed when all before it are.
+ * sessions (exec.h "Sessions that only read"), one thread each, with the
+ * main thread as many as threads_max(); every answer is printed when all
+ * before it are.
  * Anything else ends the run: it is executed by the main session alone,
  * after everything before it, and what follows sees its effect.
  *
- * Who does what: the main thread reads the input, hands statements out
- * (pipeline_run) and runs nothing itself meanwhile, so the tables do not
- * change under the readers. A reader that meets a statement it may not
+ * Who does what: the main thread reads the input and hands statements out
+ * (pipeline_run); when there is none to hand out it runs one itself, on a
+ * reader session of its own, so nothing waits for a sleeping thread to
+ * wake. The main session runs nothing meanwhile: the tables do not change
+ * under the readers. A reader that meets a statement it may not
  * run (not a SELECT after all, or one that needs the main session's own
  * state) gives it back: the run ends, and that statement and the ones
  * after it are run by the main session in order.
@@ -54,6 +57,10 @@ bool pipeline_candidate(const char *text, size_t len);
 typedef enum { PL_PLAIN, PL_TIMED, PL_RUN } PipelineLook;
 PipelineLook pipeline_look(Pipeline *p, const char *text, size_t len);
 bool pipeline_ready(Pipeline *p);
+/* Before the main thread waits for input: starts the readers' threads now
+ * (about 0.1 ms, once) when the program has worked for 5 ms or more and
+ * more input may come, so that the first run does not begin with it. */
+void pipeline_idle(Pipeline *p, const StmtReader *rd);
 void pipeline_note(Pipeline *p, int64_t ns);
 int64_t pipeline_now(void);
 

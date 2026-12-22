@@ -63,6 +63,8 @@ static int serve(int argc, char **argv) {
 typedef struct Session {
     Db *db;
     Output *out;
+    Pipeline *pl;
+    const StmtReader *rd;
 } Session;
 
 static bool over(void *ud) { return reader_over(ud); }
@@ -72,6 +74,7 @@ static void idle(void *ud) {
     Session *s = ud;
     out_sync(s->out);
     db_idle(s->db, STDIN_FILENO);
+    if (s->pl) pipeline_idle(s->pl, s->rd);
 }
 
 int main(int argc, char **argv) {
@@ -136,7 +139,7 @@ int main(int argc, char **argv) {
     }
     StmtReader rd;
     reader_init(&rd, STDIN_FILENO);
-    Session session = {db, &out};
+    Session session = {db, &out, NULL, &rd};
     rd.idle = idle;
     rd.idle_ud = &session;
     out.lazy = true;
@@ -146,6 +149,7 @@ int main(int argc, char **argv) {
     int line, col;
     /* (area statements: waiting SELECTs on all cores, pipeline.h) */
     Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
+    session.pl = pl;
     bool have = reader_next(&rd, &text, &len, &line, &col);
     while (have) {
         PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;

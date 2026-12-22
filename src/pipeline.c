@@ -54,8 +54,9 @@ typedef struct Worker {
 struct Pipeline {
     Db *db;
     Output *out;
-    int nworkers;
+    int nworkers;         /* threads besides the main one, which runs statements too */
     Worker *w;
+    Db *own;              /* the main thread's reader session */
     bool started, failed; /* threads were asked for; they could not be had */
     int wake[2];          /* a byte for the main thread waiting in poll */
     pthread_mutex_t mu;   /* everything below */
@@ -235,6 +236,56 @@ static void print_ready(Pipeline *p) {
 /* Is what the main thread waits for there? Lock held. */
 static bool reached(const Pipeline *p) { return p->back ? p->running == 0 : p->head >= p->until; }
 
+/* Is there a statement for a thread to begin? Lock held. (The one whose
+ * answer is printed next is always begun.) */
+static bool job_waits(const Pipeline *p) {
+    return p->active && !p->back && p->next < p->tail && (p->held_bytes < HELD_BYTES || p->next == p->head);
+}
+
+/* Takes the next statement and runs it on session db (the caller's own),
+ * then notes its answer and prints what is ready. Lock held, and let go of
+ * while the statement runs. */
+static void run_next(Pipeline *p, Db *db) {
+    bool probe = p->next < PROBE_FIRST || p->next % PROBE == 0;
+    Job *j = &p->jobs[p->next++ % p->window];
+    j->state = J_RUNNING;
+    p->running++;
+    double recall = p->recall;
+    pthread_mutex_unlock(&p->mu);
+
+    vector_recall_set(recall);
+    int64_t c0 = probe ? thread_cpu() : 0;
+    long s0 = probe ? thread_sleeps() : 0;
+    int64_t t0 = pipeline_now();
+    Output o;
+    out_init_buf(&o, &j->out);
+    bool done = db_execute_read(db, j->text.buf, j->text.len, j->line, j->col, &o);
+    out_free(&o);
+    int64_t ns = pipeline_now() - t0;
+    int64_t cpu = probe ? thread_cpu() - c0 : 0;
+    /* (where sleeps are not counted: it had the processor for half the time at most) */
+    bool slept = probe && (s0 < 0 ? cpu * 2 <= ns : thread_sleeps() != s0);
+
+    pthread_mutex_lock(&p->mu);
+    p->running--;
+    p->run_ns += ns;
+    p->run_jobs++;
+    if (probe && done) {
+        p->probe_cpu += cpu;
+        p->probe_wall += ns;
+        p->probes++;
+        p->slept += slept;
+    }
+    if (done) {
+        j->state = J_DONE;
+        p->held_bytes += j->out.len;
+        print_ready(p);
+    } else {
+        j->state = J_BACK;
+        p->back = true;
+    }
+}
+
 static void *worker_main(void *arg) {
     Worker *w = arg;
     Pipeline *p = w->p;
@@ -242,52 +293,13 @@ static void *worker_main(void *arg) {
     pool_nosplit = true;
     pthread_mutex_lock(&p->mu);
     for (;;) {
-        /* (the statement whose answer is printed next is always begun) */
-        while (!p->quit && !(p->active && !p->back && p->next < p->tail &&
-                             (p->held_bytes < HELD_BYTES || p->next == p->head))) {
+        while (!p->quit && !job_waits(p)) {
             p->sleepers++;
             pthread_cond_wait(&p->work, &p->mu);
             p->sleepers--;
         }
         if (p->quit) break;
-        bool probe = p->next < PROBE_FIRST || p->next % PROBE == 0;
-        Job *j = &p->jobs[p->next++ % p->window];
-        j->state = J_RUNNING;
-        p->running++;
-        double recall = p->recall;
-        pthread_mutex_unlock(&p->mu);
-
-        vector_recall_set(recall);
-        int64_t c0 = probe ? thread_cpu() : 0;
-        long s0 = probe ? thread_sleeps() : 0;
-        int64_t t0 = pipeline_now();
-        Output o;
-        out_init_buf(&o, &j->out);
-        bool done = db_execute_read(w->db, j->text.buf, j->text.len, j->line, j->col, &o);
-        out_free(&o);
-        int64_t ns = pipeline_now() - t0;
-        int64_t cpu = probe ? thread_cpu() - c0 : 0;
-        /* (where sleeps are not counted: it had the processor for half the time at most) */
-        bool slept = probe && (s0 < 0 ? cpu * 2 <= ns : thread_sleeps() != s0);
-
-        pthread_mutex_lock(&p->mu);
-        p->running--;
-        p->run_ns += ns;
-        p->run_jobs++;
-        if (probe && done) {
-            p->probe_cpu += cpu;
-            p->probe_wall += ns;
-            p->probes++;
-            p->slept += slept;
-        }
-        if (done) {
-            j->state = J_DONE;
-            p->held_bytes += j->out.len;
-            print_ready(p);
-        } else {
-            j->state = J_BACK;
-            p->back = true;
-        }
+        run_next(p, w->db);
         if (p->waits && reached(p)) {
             p->waits = false;
             ssize_t n;
@@ -332,7 +344,8 @@ static bool start(Pipeline *p) {
     }
     pthread_attr_destroy(&at);
     p->nworkers = n;
-    p->failed = n < 2;
+    p->own = n ? db_reader_open() : NULL;
+    p->failed = !p->own;
     return !p->failed;
 }
 
@@ -343,7 +356,7 @@ Pipeline *pipeline_new(Db *db, Output *out) {
     Pipeline *p = xcalloc(1, sizeof *p);
     p->db = db;
     p->out = out;
-    p->nworkers = n; /* (as many as the program may use: threads.h) */
+    p->nworkers = n - 1; /* (with the main thread: as many as the program may use, threads.h) */
     p->w = xcalloc((size_t)p->nworkers, sizeof *p->w);
     p->wake[0] = p->wake[1] = -1;
     pthread_mutex_init(&p->mu, NULL);
@@ -370,7 +383,7 @@ void pipeline_trace(const Pipeline *p) {
     fprintf(stderr, "minidb: statements parallel: %llu runs, %llu statements in them, %llu given back, %d threads"
                     "%s%.0llu\n",
             (unsigned long long)p->n_runs, (unsigned long long)p->n_jobs, (unsigned long long)p->n_back,
-            p->started && !p->failed ? p->nworkers : 0, p->n_held ? "; runs ended for waiting on each other: " : "",
+            p->started && !p->failed ? p->nworkers + 1 : 0, p->n_held ? "; runs ended for waiting on each other: " : "",
             (unsigned long long)p->n_held);
 }
 
@@ -381,6 +394,7 @@ void pipeline_free(Pipeline *p) {
     pthread_cond_broadcast(&p->work);
     pthread_mutex_unlock(&p->mu);
     for (int i = 0; p->started && i < p->nworkers; i++) pthread_join(p->w[i].th, NULL);
+    db_close(p->own);
     for (uint64_t i = 0; i < p->window; i++) {
         sb_free(&p->jobs[i].text);
         sb_free(&p->jobs[i].out);
@@ -414,6 +428,14 @@ PipelineLook pipeline_look(Pipeline *p, const char *text, size_t len) {
 
 bool pipeline_ready(Pipeline *p) { return db_reader_ok(p->db) && start(p); }
 
+void pipeline_idle(Pipeline *p, const StmtReader *rd) {
+    enum { WORK_NS = 5000000 };
+    struct timespec ts;
+    if (p->started || clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) != 0) return;
+    if ((ts.tv_sec == 0 && ts.tv_nsec < WORK_NS) || reader_over(rd)) return;
+    start(p);
+}
+
 /* Waits until head reaches `until` (or, after a job was given back, until
  * none runs), or until input arrives on fd (fd < 0: not for that). True:
  * there is input. Lock held, and let go of while waiting. */
@@ -436,7 +458,11 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     out_sync(p->out);
     int64_t t0 = pipeline_now();
     for (int i = 0; i < p->nworkers; i++) db_reader_attach(p->w[i].db, p->db);
+    db_reader_attach(p->own, p->db);
     p->attach_ns = pipeline_now() - t0;
+    /* (this thread is one of those that run whole statements, for now) */
+    const bool alone = threads_alone, nosplit = pool_nosplit;
+    threads_alone = pool_nosplit = true;
     pthread_mutex_lock(&p->mu);
     rows_threaded = true;
     p->recall = vector_recall();
@@ -453,15 +479,11 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     bool held = false; /* … because its statements wait for each other */
     for (;;) {
         if (p->back) {
-            wait_for(p, 0, -1);
             if (p->running == 0) break;
+            wait_for(p, 0, -1);
             continue;
         }
-        if (have && !stop) {
-            if (p->tail - p->head == p->window) {
-                wait_for(p, p->head + p->window / 2, -1);
-                continue;
-            }
+        if (have && !stop && p->tail - p->head < p->window) {
             bool light = p->run_jobs >= LIGHT_AFTER && p->run_ns / (int64_t)p->run_jobs < p->min_ns / 2;
             /* statements most of which went to sleep, and that had the
              * processor for well under the time they took, waited for each
@@ -486,13 +508,29 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             pthread_mutex_lock(&p->mu);
             continue;
         }
-        if (p->head == p->tail) break; /* all answered */
-        if (stop || reader_ended(rd)) {
-            wait_for(p, p->tail, -1);
+        if (!have && !stop && !reader_ended(rd)) { /* what has arrived meanwhile (never waits) */
+            pthread_mutex_unlock(&p->mu);
+            have = reader_next_ready(rd, text, len, line, col);
+            pthread_mutex_lock(&p->mu);
+            if (have) continue;
+        }
+        /* nothing to hand out right now: a statement for this thread */
+        if (job_waits(p)) {
+            run_next(p, p->own);
             continue;
         }
-        /* nothing complete in memory: the rest of the answers, or more input */
-        if (wait_for(p, p->tail, rd->fd)) {
+        if (have && !stop) { /* the window is full, all begun: room in it */
+            wait_for(p, p->head + 1, -1);
+            continue;
+        }
+        if (p->head == p->tail) break; /* all answered */
+        if (stop || reader_ended(rd)) {
+            wait_for(p, p->next < p->tail ? p->head + 1 : p->tail, -1);
+            continue;
+        }
+        /* nothing complete in memory: answers (the rest, or room to begin
+         * the next statement), or more input */
+        if (wait_for(p, p->next < p->tail ? p->head + 1 : p->tail, rd->fd)) {
             pthread_mutex_unlock(&p->mu);
             have = reader_next_ready(rd, text, len, line, col);
             pthread_mutex_lock(&p->mu);
@@ -509,7 +547,10 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     pthread_mutex_unlock(&p->mu);
     /* (no worker is in a statement, and none takes one) */
     for (int i = 0; i < p->nworkers; i++) db_reader_detach(p->w[i].db, p->db);
+    db_reader_detach(p->own, p->db);
     rows_threaded = false;
+    threads_alone = alone;
+    pool_nosplit = nosplit;
     if (back) {
         const char *env = getenv("MINIDB_STATEMENTS_TRACE");
         if (env && *env == '2') {
