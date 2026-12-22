@@ -13,6 +13,7 @@
 | vector_index | groups (in ivf_est's centroid pass): the list means multiplied only for the lists of the query's nearest coarse groups, the rest taken from their group (bound or expected distance) | dropped (2026-12-22) | expected: CPU per r95 search -5%, r99 -10%; bench hybrid 0.037 -> 0.154-0.175 s (text queries unlike the clusters); bound: searches fell back to scans | exp/vector_index-groups |
 | vector_index | ivf_pq: PQ codes of the rows' offsets from their list centroid (4 bits per 2 dims, 96 B a row; 4 bits per 4 dims too coarse), scanned 32 rows at a time with per-list byte tables in registers (FAISS fast-scan, AVX-512), best R by them exact | dropped (2026-12-22) | 1M r95 CPU/search: 240 us (recall 0.975, 110 exact) vs ivf_rank 147 us (0.977, 40 exact); scan memory-bound (96 B a row); build +7 s, +96 MB | exp/vector_index-pq |
 | vector_index | two cores per search: the centroid pass, the rank walk and the exact walk shared with the text models' helper thread (pool_try_run), lanes taking the next list, k-th shared | dropped (2026-12-22) | interleaved A/B, 1M: means pass 55k -> 105k cycles with the pool's 100 us spin (wake-ups), 30k with a 2 ms spin; r95 walk -10% only with 2 ms spin; exact walk -5..-12%, total equal | exp/vector_index-par |
+| vector_index | exact walk: rows that pass their int8 bound fetched in a 3-stage pipeline (entry, row, vector, a survivor apart) | dropped (2026-12-22) | in-process A/B, 1M exact: exact distances 92-96k -> 61-71k cycles, walk 445-539k either way (the int8 bound pass is the cost) | exp/vector_index-pipe |
 | vector_index | exact search orders only the lists within its first upper bound u of the k-th distance (no filter; u = least dhi + r[k-1], from the lists nearer than the best so far), bounds squared (no roots) in 8-wide blocks, radii side by side | default (2026-12-22 10:30 UTC) | 1M exact, in-process A/B: ordering 137-169k -> 33-44k cycles a query (~45 of 2000 lists ordered), walk the same, answers identical; filtered 135k -> 105k | main (exp/vector_index-xorder) |
 | filter_scan / vector_index | exact search (target 1) with a filter: the filter's `column op number` terms tested on the column copies before each member's int8 bound (only rows passing count toward giving up); the index chosen for exact searches with the copies' share as for approximate ones | default (2026-12-22) | 1M bench A/B, medians of 3: vec1m_exact_f10 0.037 -> 0.019 s, exact_f1 0.037 -> 0.014, the rest equal; vq CPU per search: f10 528 -> 181 us; identical answers (400 queries) | exp/vector_index-exactfilter |
 | vector_index | exact search's centroid pass on 8-bit centroids (VNNI) with rigorous bounds (|q - q~||c| + |q~||c - c~|), bf16 kept for the rest | default (2026-12-22) | interleaved A/B (one process, alternating per search, 1M): the pass 139k -> 71k cycles, lists read 6.12 -> 6.29; identical answers | exp/vector_index-cent8 |
@@ -2068,3 +2069,19 @@ batches (32, 64, ...: the batch's keys by quickselect, a heap of those,
 the next batch when it runs out; annuli of the rest counted apart):
 ordering 84-96k -> 74-80k cycles (interleaved A/B), the walk's noise
 +-15k: 3-4% of a filtered exact search, below the 5% bar for ~60 lines.
+
+## exact search: pipelined row fetch (10:38-10:45 UTC, exp/vector_index-pipe, dropped)
+Idea (H): an exact search's ~180 rows that pass their int8 bound cost
+~500 cycles each in batches of 4 (entry -> row -> vector, dependent
+misses). A 3-stage pipeline (each survivor's entry prefetched when it
+joins, its row header at the next survivor, its vector at the one after,
+its distance at the one after that; the bound pass between hides the
+misses; the pipe stays filled across lists, flushed at the end).
+Results (1M, in-process A/B alternating per search, 145 queries x 2):
+exact distances 92-96k -> 61-71k cycles, but the walk 445-539k either
+way: the int8 bound pass over ~3300 members (~115 cycles each, 1.3 MB)
+is the walk; the prefetches only moved the waiting. Answers identical.
+Decision: dropped. Next (I): a second reference point per list, so that
+fewer members need their int8 bound (a numpy model of 200k rows / 400
+lists: members in the annuli 8642 a query -> 4376 with the farthest
+member as a second pivot, 3768 with a random one too).

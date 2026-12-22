@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-22 10:38 UTC
+Updated: 2026-12-22 10:50 UTC
 
 ## Session
 Focus: explore (vector_index) | since: 2026-12-22 07:05 UTC (build tasks done or parked, so 25 min early) | next: build from 2026-12-22 15:05 UTC
-Experiment in progress: exp/vector_index-pipe (started 2026-12-22 10:38 UTC: approach H, the exact walk fetches the rows that pass their int8 bound in a 3-stage pipeline: entry, row, vector, each a survivor apart)
+Experiment in progress: exp/vector_index-pivot (started 2026-12-22 10:50 UTC: approach I, a second reference point per list (its farthest member) and each member's distance to it, so the exact walk skips members before their int8 bound)
 Last run: unfinished: this run is still going; see Next
 
 ## Status
