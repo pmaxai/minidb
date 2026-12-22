@@ -34,6 +34,17 @@ struct IvfEst {
     float tail[NEARS][IVF_TAIL]; /* share of rows at z ≥ Z0 + i / Z_STEPS */
     float kin[KIN_U][KIN_Z]; /* see ivf_est.c kin_left */
     float off, off2; /* the errors of the short codes' estimates, in units of what they state */
+    /* the lists in the index's coarse groups (ivf_est_make.c make_groups;
+     * ng 0: none): a query multiplies its means only for the lists of its
+     * nearest groups; for the others it takes the least distance a list of
+     * the group can have (its distance to the group's mean less the
+     * farthest list mean's from it) */
+    int ng;
+    float *gmean;    /* ng × dims, the mean of its lists' means */
+    float *gnorm;    /* |gmean|² */
+    float *grad;     /* the farthest of its lists' means from gmean */
+    float *gr2;      /* per list: |its mean − its group's mean|² */
+    uint32_t *gstart, *gmem; /* group g's lists: gmem[gstart[g] .. gstart[g + 1]) */
 };
 
 /* Per list: the rows' mean squared length; 2·√E and its inverse; 1 / E;

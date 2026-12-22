@@ -16,6 +16,7 @@
 #include "ivf_est.h"
 
 #include <math.h>
+#include <stdlib.h>
 
 #include "distance.h"
 #include "util.h"
@@ -39,6 +40,58 @@ static double spread(const IvfEst *e, const float *qc, const float *d) {
     return v > 1e-12 ? v : 1e-12;
 }
 
+/* The products qc[c] = q · mean of list c through the groups (IvfEst.ng):
+ * exact (in 8 bits with q8, else floats) for the lists of the query's
+ * nearest groups; for the others the largest a list of the group can have,
+ * from the least distance (|q − m|² = qq + |m|² − 2 q·m). False: no groups
+ * (or MINIDB_IVF_GROUPS=0). */
+static bool groups_dots(const IvfEst *e, const float *q, float qq, const uint8_t *q8, float step, Arena *a, float *qc) {
+    enum { NEAREST = 12 };
+    static int on = -1;
+    if (on < 0) on = !getenv("MINIDB_IVF_GROUPS") || atoi(getenv("MINIDB_IVF_GROUPS")) != 0;
+    if (!e->ng || !on) return false;
+    const int ng = e->ng;
+    float *gd = arena_alloc_raw(a, sizeof(float) * (size_t)(ng + 4));
+    ivf_dots(q, e->gmean, e->dims, ng, gd);
+    int top[NEAREST], nt = 0;
+    for (int g = 0; g < ng; g++) {
+        gd[g] = qq + e->gnorm[g] - 2 * gd[g];
+        if (nt < NEAREST) {
+            top[nt++] = g;
+            continue;
+        }
+        int w = 0;
+        for (int i = 1; i < NEAREST; i++) w = gd[top[i]] > gd[top[w]] ? i : w;
+        if (gd[g] < gd[top[w]]) top[w] = g;
+    }
+    bool *near = arena_alloc(a, sizeof(bool) * (size_t)(ng + 1));
+    uint32_t *rows = arena_alloc_raw(a, sizeof(uint32_t) * (size_t)(e->nlist + 1));
+    int n = 0;
+    for (int i = 0; i < nt; i++) {
+        near[top[i]] = true;
+        for (uint32_t j = e->gstart[top[i]]; j < e->gstart[top[i] + 1]; j++) rows[n++] = e->gmem[j];
+    }
+    if (q8) {
+        ivf_bytes_dots_some(e->mean8, q8, step, rows, n, a, qc);
+    } else {
+        for (int j = 0; j < n; j++) qc[rows[j]] = ivf_dotf(q, e->mean + (size_t)rows[j] * e->dims, e->dims);
+    }
+    static int bound = -1;
+    if (bound < 0) bound = getenv("MINIDB_IVF_GBOUND") != NULL;
+    for (int g = 0; g < ng; g++) {
+        if (near[g]) continue;
+        float dist = sqrtf(gd[g] > 0 ? gd[g] : 0) - e->grad[g], lb = dist > 0 ? dist * dist : 0;
+        for (uint32_t j = e->gstart[g]; j < e->gstart[g + 1]; j++) {
+            uint32_t c = e->gmem[j];
+            /* expected: |q − m|² ≈ |q − g|² + |m − g|² (the cross term
+             * averages out); or the bound */
+            float d2 = bound ? lb : gd[g] + e->gr2[c];
+            qc[c] = (qq + e->mm[c] - d2) / 2;
+        }
+    }
+    return true;
+}
+
 void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, size_t k, const IvfMode *mode, Arena *a) {
     const int nl = e->nlist, w = est_padded(nl);
     const float *stat = e->stat;
@@ -52,10 +105,10 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     if (e->mean8 && e->vec8) {
         float step;
         const uint8_t *q8 = ivf_bytes_query(q, e->dims, a, &step);
-        ivf_bytes_dots(e->mean8, q8, step, a, qc);
+        if (!groups_dots(e, q, qq, q8, step, a, qc)) ivf_bytes_dots(e->mean8, q8, step, a, qc);
         ivf_bytes_dots(e->vec8, q8, step, a, d);
     } else {
-        ivf_dots(q, e->mean, e->dims, nl, qc);
+        if (!groups_dots(e, q, qq, NULL, 0, a, qc)) ivf_dots(q, e->mean, e->dims, nl, qc);
         ivf_dots(q, e->vec, e->dims, e->ns, d);
     }
     const float sv = (float)sqrt(spread(e, qc, d)), share = (float)mode->share;

@@ -179,6 +179,9 @@ IvfBytes *ivf_bytes_get(Pager *p, PageNo root, uint64_t at, int n, uint32_t dims
 const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
 /* out[i] ≈ q · vector i. */
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out);
+/* … only for i in rows[0 .. n) (out[rows[j]]). */
+void ivf_bytes_dots_some(const IvfBytes *b, const uint8_t *q, float step, const uint32_t *rows, int n, Arena *a,
+                         float *out);
 
 /* One query's view of the lists (arrays by list, in the caller's arena). */
 typedef struct IvfEstQuery {

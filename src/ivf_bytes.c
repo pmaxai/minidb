@@ -145,6 +145,46 @@ static void dots_plain(const uint8_t *q, const int8_t *c, uint32_t pad, int n, i
     }
 }
 
+#ifdef HAVE_X86
+/* The same for the rows rows[0 .. n), 4 at a time. */
+VNNI static void some_vnni(const uint8_t *q, const int8_t *code, uint32_t pad, const uint32_t *rows, int n, int32_t *out) {
+    int r = 0;
+    for (; r + 4 <= n; r += 4) {
+        const int8_t *c0 = code + (size_t)rows[r] * pad, *c1 = code + (size_t)rows[r + 1] * pad,
+                     *c2 = code + (size_t)rows[r + 2] * pad, *c3 = code + (size_t)rows[r + 3] * pad;
+        __m512i a0 = _mm512_setzero_si512(), a1 = a0, a2 = a0, a3 = a0;
+        for (uint32_t i = 0; i < pad; i += 64) {
+            __m512i x = _mm512_loadu_si512(q + i);
+            a0 = _mm512_dpbusd_epi32(a0, x, _mm512_loadu_si512(c0 + i));
+            a1 = _mm512_dpbusd_epi32(a1, x, _mm512_loadu_si512(c1 + i));
+            a2 = _mm512_dpbusd_epi32(a2, x, _mm512_loadu_si512(c2 + i));
+            a3 = _mm512_dpbusd_epi32(a3, x, _mm512_loadu_si512(c3 + i));
+        }
+        out[r] = _mm512_reduce_add_epi32(a0);
+        out[r + 1] = _mm512_reduce_add_epi32(a1);
+        out[r + 2] = _mm512_reduce_add_epi32(a2);
+        out[r + 3] = _mm512_reduce_add_epi32(a3);
+    }
+    for (; r < n; r++) {
+        const int8_t *c = code + (size_t)rows[r] * pad;
+        __m512i a = _mm512_setzero_si512();
+        for (uint32_t i = 0; i < pad; i += 64) a = _mm512_dpbusd_epi32(a, _mm512_loadu_si512(q + i), _mm512_loadu_si512(c + i));
+        out[r] = _mm512_reduce_add_epi32(a);
+    }
+}
+#endif
+
+void ivf_bytes_dots_some(const IvfBytes *b, const uint8_t *q, float step, const uint32_t *rows, int n, Arena *a,
+                         float *out) {
+    int32_t *s = arena_alloc_raw(a, sizeof(int32_t) * (size_t)(n + 1));
+#ifdef HAVE_X86
+    if (quick()) some_vnni(q, b->code, b->pad, rows, n, s);
+    else
+#endif
+        for (int r = 0; r < n; r++) dots_plain(q, b->code + (size_t)rows[r] * b->pad, b->pad, 1, s + r);
+    for (int r = 0; r < n; r++) out[rows[r]] = (float)(s[r] - 128 * b->sum[rows[r]]) * (b->scale[rows[r]] * step);
+}
+
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out) {
     int32_t *s = arena_alloc_raw(a, sizeof(int32_t) * (size_t)(b->n + 1));
 #ifdef HAVE_X86

@@ -34,7 +34,59 @@ void ivf_est_free(IvfEst *e) {
     ivf_bytes_free(e->vec8);
     free(e->norm2);
     free(e->list);
+    free(e->gmean);
+    free(e->gnorm);
+    free(e->grad);
+    free(e->gr2);
+    free(e->gstart);
+    free(e->gmem);
     free(e);
+}
+
+/* The farthest of group g's list means from its mean. */
+static void group_radius(IvfEst *e, int g) {
+    const uint32_t d = e->dims;
+    const float *gm = e->gmean + (size_t)g * d;
+    double r2 = 0;
+    for (uint32_t i = e->gstart[g]; i < e->gstart[g + 1]; i++) {
+        const float *m = e->mean + (size_t)e->gmem[i] * d;
+        double s = 0;
+        for (uint32_t k = 0; k < d; k++) s += ((double)m[k] - gm[k]) * ((double)m[k] - gm[k]);
+        e->gr2[e->gmem[i]] = (float)s;
+        if (s > r2) r2 = s;
+    }
+    e->grad[g] = (float)(sqrt(r2) * (1 + 1e-6) + 1e-6);
+}
+
+/* The groups of the index's coarse groups of centroids (for placing rows),
+ * over the lists' means. */
+static void make_groups(const Ivf *ix, IvfEst *e) {
+    if (!ix->coarse || ix->ncoarse < 16) return;
+    const int ng = ix->ncoarse;
+    const uint32_t d = e->dims;
+    e->gstart = xmalloc(sizeof(uint32_t) * (size_t)(ng + 1));
+    memcpy(e->gstart, ix->gstart, sizeof(uint32_t) * (size_t)(ng + 1));
+    e->gmem = xmalloc(sizeof(uint32_t) * (size_t)(ix->nlist + 1));
+    memcpy(e->gmem, ix->gmem, sizeof(uint32_t) * (size_t)ix->nlist);
+    e->gmean = xcalloc((size_t)ng * d + 1, sizeof(float));
+    e->gnorm = xcalloc((size_t)ng + 1, sizeof(float));
+    e->grad = xcalloc((size_t)ng + 1, sizeof(float));
+    e->gr2 = xcalloc((size_t)ix->nlist + 1, sizeof(float));
+    double *acc = xmalloc(sizeof(double) * (d + 1));
+    for (int g = 0; g < ng; g++) {
+        uint32_t n = e->gstart[g + 1] - e->gstart[g];
+        memset(acc, 0, sizeof(double) * d);
+        for (uint32_t i = e->gstart[g]; i < e->gstart[g + 1]; i++) {
+            const float *m = e->mean + (size_t)e->gmem[i] * d;
+            for (uint32_t k = 0; k < d; k++) acc[k] += m[k];
+        }
+        float *gm = e->gmean + (size_t)g * d;
+        for (uint32_t k = 0; k < d; k++) gm[k] = n ? (float)(acc[k] / n) : 0;
+        e->gnorm[g] = ivf_dotf(gm, gm, d);
+        group_radius(e, g);
+    }
+    free(acc);
+    e->ng = ng;
 }
 
 /* ---- the lists' means ---- */
@@ -130,11 +182,17 @@ void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n) {
         for (uint32_t k = 0; k < d; k++) m[k] += (x[k] - ix->from[k] - m[k]) * f;
         touched[en->list] = true;
     }
+    bool *gtouched = e->ng ? xcalloc((size_t)e->ng + 1, sizeof *gtouched) : NULL;
     for (int c = 0; c < ix->nlist; c++) {
         if (!touched[c]) continue;
         mean_changed(ix, e, c);
         if (e->mean8) ivf_bytes_set(e->mean8, c, e->mean + (size_t)c * d);
     }
+    for (int g = 0; g < e->ng; g++) { /* (a mean that moved may now be the farthest) */
+        for (uint32_t i = e->gstart[g]; i < e->gstart[g + 1] && !gtouched[g]; i++) gtouched[g] = touched[e->gmem[i]];
+        if (gtouched[g]) group_radius(e, g);
+    }
+    free(gtouched);
     free(more);
     free(touched);
     free(x);
@@ -459,6 +517,7 @@ void ivf_est_make(Ivf *ix, int col) {
     e->apart = xcalloc(w, sizeof(float));
     e->stat = xcalloc(NSTAT * w, sizeof(float));
     make_means(ix, e, col);
+    make_groups(ix, e);
     e->vec = xcalloc((size_t)SPREAD_ROWS * dims + 1, sizeof(float));
     e->norm2 = xcalloc(SPREAD_ROWS, sizeof(float));
     e->list = xcalloc(SPREAD_ROWS, sizeof(uint32_t));
