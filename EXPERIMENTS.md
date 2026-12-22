@@ -2127,3 +2127,19 @@ matrices worst 0.944 / 0.919 avg 0.988 / 0.984; the first alone worst
 avg 0.9996; SPEC needs 0.99 / 0.995): not usable.
 Left (speed steps, see Ideas): attention and the output product on one
 thread for short texts, fewer pool jobs per layer.
+Tried after (10:55-11:10 UTC, branches exp/embed-short, exp/embed-prefetch,
+not merged): (1) a short text's attention (T <= 16) in f32 registers on
+one thread (each head's keys sideways, one lane a key; four chains for
+the scores): attention 154-164k -> 108-124k cycles an encode, the encode
+-1.5..-4% (in-process A/B, alternating encodes), cosines worst 0.99743 ->
+0.99776: below the 5% bar. Single-threaded the kernel still takes ~16k
+cycles a layer (a query's softmax is a chain of reductions), and with two
+threads the Q, K, V halves the helper made cross cores first. (2) the
+weight tiles prefetched 1, 2 or 4 tiles ahead when rows are few: no
+gain (1094-1181k vs 1132-1272k cycles). The single-thread encode is itself
+1.6x off its bound (qkv +120k, out +60k, ff +210k, attention +90k over
+the bytes): per-block work of 16-row tiles for 5-9 rows, and every
+product's halves crossing cores with two threads. A split that keeps each
+thread's numbers local (heads per thread for Q, K, V and attention, the
+output and second feed-forward products split by inputs with one sum of
+partials, as tensor-parallel inference does) is the approach left.
