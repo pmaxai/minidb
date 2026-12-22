@@ -2171,3 +2171,7 @@ cycle are. Also measured (11:32 UTC): 1000 instead of 2000 lists at 1M
 (nlist = sqrt(n)): r95 CPU 144-147 vs 152-158 us (recall 0.988 vs 0.977),
 r99 174-194 vs 202-229 us, exact 300-402 vs 291-313 us: within noise,
 the exact search maybe slower; not changed.
+Speed step after the compound view types (11:47 UTC): a short text's
+attention as one job instead of split by heads over the helper
+(parts_for on T*T*h): in-process A/B 1096-1132k vs 1122-1204k cycles an
+encode: no gain, undone.

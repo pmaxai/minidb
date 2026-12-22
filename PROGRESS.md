@@ -17,7 +17,7 @@ Build: Next 4 (SQL not done yet): compound view column types done;
 next CREATE TRIGGER (no public test uses it: weigh first).
 
 ## Done (latest 10, newest first)
-- 2026-12-22 11:58 UTC: a view over a compound gets SQLite's column types
+- 2026-12-22 11:45 UTC: a view over a compound gets SQLite's column types
   (first core's affinity, BLOB when another core can give text to a
   numeric column or numbers to a text one; declared type or INT/REAL/
   TEXT/NUM/BLOB). unittests/sql/view_compound_types.sql (13 of 14 equal

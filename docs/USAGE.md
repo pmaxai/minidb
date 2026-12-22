@@ -206,7 +206,9 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   pragma_table_info('t')` (cid, name, declared type, notnull, the DEFAULT
   text, position in the primary key; generated columns left out; a
   view's columns have SQLite's types: the declared one, or the name of
-  the expression's affinity, e.g. `BLOB` for a column without a type);
+  the expression's affinity, e.g. `BLOB` for a column without a type;
+  over a `UNION` and the like, `BLOB` where the parts mix text and
+  numbers);
   `PRAGMA table_xinfo(t)` lists them too, with a 7th column `hidden`: 2
   for a VIRTUAL generated column, 3 for a STORED one, as SQLite; minidb
   stores both kinds, and tables written before 2026-12-22 06:30 UTC show
