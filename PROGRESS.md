@@ -80,7 +80,7 @@ vector_index exploration (Next 0).
 7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
    (tools/realtext.py; what SQLite does: EXPERIMENTS.md Ideas).
 8. Window functions with text or 3+ keys still sort with compare_keys
-   (integer keys: records since 03:00 UTC, 22 -> 10 ms on 50k rows).
+   (integer keys: records since 02:57 UTC, 22 -> 10 ms on 50k rows).
 
 ## Parked (tried 3 times)
 

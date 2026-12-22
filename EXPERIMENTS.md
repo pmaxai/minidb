@@ -308,6 +308,16 @@ memmove, positions instead of slots because scans read it in order.
   3.44's Dekker FpDecode/AtoF matched worse than minidb now (5-30%
   differ); next: fit the scaling (powers of ten per step) to the digit
   counts and errors seen, in Python first, against 100k values.
+  Fitted (02:59 UTC, /tmp-style scripts): the digits are v = r * 10^k
+  rounded to nearest, k = 17 - floor(e2 * log10 2) (e2: binary exponent),
+  matching SQLite for 100% of values with k in 10..24 (decimal exponents
+  about -7..7) and ~97% outside (its scaling there is inexact). The
+  15-or-17 choice is not a parse round-trip: on the values SQLite prints
+  with 17 digits, every parse (correct, s/10^e, s*10^-e, Dekker) reads
+  the 15 digits back exactly. "Digits 16+ within 1.5 units of the 17th
+  digit of a 15-digit boundary" predicts it for 96.8%. Using the fitted
+  digits alone: a/b 2915 -> 2929 of 3000 equal; not adopted (the choice
+  is most of the difference).
 - **Vector literal parsing (tried 2026-12-22 01:45 UTC, dropped)**: a
   query with a 384-float literal costs ~19.6 us on a 1-row table against
   1.4 us for `SELECT n` (5-8 us of it parsing the floats, 13-20 ns each;
