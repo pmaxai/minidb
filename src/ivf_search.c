@@ -163,6 +163,49 @@ static bool top_rows(const Ivf *ix, int col, const float *q, uint32_t dims, IvfK
     return true;
 }
 
+/* Rows that passed their bound, on their way in (the exact walk): each
+ * one's entry is prefetched when it joins, its row header when the next
+ * one joins, its vector at the one after, and its distance is taken at the
+ * one after that. The bound pass between two such rows (~20 members)
+ * hides the misses that reading them one after another costs (entry,
+ * row, vector: ~900 cycles a row in batches of 4). */
+enum { PIPE = 3 };
+typedef struct Pipe {
+    uint32_t e[PIPE];
+    bool ask[PIPE];
+    int n;
+} Pipe;
+
+static void prefetch_vector(const Ivf *ix, uint32_t epos, int col, uint32_t dims) {
+    const char *v = (const char *)ix->ent[epos].row->vals[col].u.v;
+    for (uint32_t o = 0; o < dims * 4; o += 64) __builtin_prefetch(v + o);
+}
+
+static bool pipe_push(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top, Pipe *p,
+                      uint32_t epos, bool ask) {
+    if (p->n == PIPE) {
+        if (!top_rows(ix, col, q, dims, p->ask[0] ? keep : NULL, ud, top, &p->e[0], 1)) return false;
+        for (int i = 1; i < PIPE; i++) p->e[i - 1] = p->e[i], p->ask[i - 1] = p->ask[i];
+        p->n--;
+    }
+    if (p->n >= 2) prefetch_vector(ix, p->e[p->n - 2], col, dims);
+    if (p->n >= 1) __builtin_prefetch(ix->ent[p->e[p->n - 1]].row);
+    __builtin_prefetch(&ix->ent[epos]);
+    p->e[p->n] = epos, p->ask[p->n] = ask;
+    p->n++;
+    return true;
+}
+
+static bool pipe_flush(const Ivf *ix, int col, const float *q, uint32_t dims, IvfKeep keep, void *ud, IvfTop *top, Pipe *p) {
+    for (int i = 0; i < p->n; i++) __builtin_prefetch(ix->ent[p->e[i]].row);
+    for (int i = 0; i < p->n; i++) prefetch_vector(ix, p->e[i], col, dims);
+    for (int i = 0; i < p->n; i++) {
+        if (!top_rows(ix, col, q, dims, p->ask[i] ? keep : NULL, ud, top, &p->e[i], 1)) return false;
+    }
+    p->n = 0;
+    return true;
+}
+
 /* The positions (ascending) of the rows within the k-th distance. */
 static bool top_out(const IvfTop *t, Arena *a, uint32_t **pos, size_t *n) {
     double kth = t->hn == t->k ? t->h[0] : INFINITY;
@@ -414,7 +457,7 @@ walk:
     ivf_top_init(&top, k, a);
     size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
-    uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
+    Pipe pipe = {.n = 0};
     const ColTests *tests = mode ? mode->tests : NULL;
     while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
@@ -454,7 +497,6 @@ walk:
             m0 = a0;
             while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
         }
-        int np = 0, nq = 0;
         /* the filter's terms on the column copies first (WHERE cat = 7 keeps
          * 1%: the others never get an int8 bound); sel: the members passing,
          * with CC_UNDECIDED where keep must still be asked */
@@ -485,31 +527,18 @@ walk:
                     vcache_bound_copy(vq, L->cc + (size_t)m * dims, &r, &lb, &ub);
                     if ((double)lb > top.h[0]) continue; /* farther than the k-th, not even tied */
                 }
-                /* rows that pass wait in a small batch while their entry,
-                 * row header and vector arrive (scattered rows: ~2.6k
-                 * cycles each when read one after another) */
-                __builtin_prefetch(&ix->ent[epos]);
-                if (!asks) { /* (the terms decided it: keep is not asked) */
-                    plain[nq++] = epos;
-                    if (nq == IVF_BATCH) {
-                        if (!top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
-                        nq = 0;
-                    }
-                    continue;
-                }
-                pend[np++] = epos;
-                if (np == IVF_BATCH) {
-                    if (!top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
-                    np = 0;
-                }
+                /* (asks false: the terms decided it, keep is not asked) */
+                if (!pipe_push(ix, col, q, dims, keep, ud, &top, &pipe, epos, asks)) return false;
                 continue;
             }
             if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
             if (!top_rows(ix, col, q, dims, asks ? keep : NULL, ud, &top, &epos, 1)) return false;
         }
-        if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
-        if (nq && !top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
+        /* (the rows in the pipe stay there: the next list's bound pass hides
+         * their misses; the k-th until they are in is a little large, which
+         * only reads a little more) */
     }
+    if (!pipe_flush(ix, col, q, dims, keep, ud, &top, &pipe)) return false;
     if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
     return top_out(&top, a, pos, n);
 }
