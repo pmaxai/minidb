@@ -425,12 +425,14 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
         out_free(&scratch);
         if (ok) ok = returning_emit(db, st, table, &rr, out, err);
         ret_free(&rr);
-        if (undo) txn_stmt_end(db, ok);
+        if (undo) txn_stmt_end(db, ok || db->partial);
     }
     /* changes(), total_changes(): a statement failing while it ran (a
-     * constraint) leaves 0, one refused before it ran leaves them */
-    if (ok || is_constraint_error(err)) db->last_changes = ok ? changes : 0;
-    if (ok) db->total_changes += changes;
+     * constraint) leaves 0 or what OR FAIL kept, one refused before it ran
+     * leaves them */
+    const bool stay = ok || db->partial;
+    if (stay || is_constraint_error(err)) db->last_changes = stay ? changes : 0;
+    if (stay) db->total_changes += changes;
     return ok;
 }
 
@@ -488,11 +490,8 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         case ST_ROLLBACK_TO: ok = exec_savepoint(db, st, out, &err); break;
         }
         if (!ok && !err.set) db_error(&err, "internal_error", st->off, "statement failed");
-        if (!ok && db->in_txn && is_constraint_error(&err) &&
-            ((st->kind == ST_INSERT && st->insert->conflict == OC_ROLLBACK) ||
-             (st->kind == ST_UPDATE && st->update->conflict == OC_ROLLBACK))) {
-            txn_end(db, false); /* OR ROLLBACK: the whole transaction goes */
-        }
+        if (!ok && db->in_txn && db->failed == OC_ROLLBACK) txn_end(db, false); /* the whole transaction goes */
+        db->failed = OC_NONE;
         bool partial = !ok && db->partial; /* OR FAIL: changes before the failing row stay */
         db->partial = false;
         if (table_sort_pending()) sort_tables(db);

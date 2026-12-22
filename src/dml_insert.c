@@ -149,6 +149,27 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
     return true;
 }
 
+/* Rows that REPLACE deletes (marked in gone) leave the table. */
+static void take_replaced(Table *t, const bool *gone) {
+    const size_t n = t->rows.len;
+    const bool *first = memchr(gone, true, n);
+    if (!first) return;
+    rows_writable(t);
+    size_t o = (size_t)(first - gone);
+    for (size_t r = o; r < n; r++) {
+        Row *row = t->rows.items[r];
+        if (gone[r]) {
+            table_log(t, row->rowid);
+            rows_gone(t, row);
+            continue;
+        }
+        t->rows.items[o++] = row;
+    }
+    t->rows.len = o;
+    table_touch_ordered(t);
+    table_reset_last_rowid(t);
+}
+
 static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Table *t = b->t;
     SourceList sl;
@@ -164,41 +185,28 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     bool *skip = arena_alloc(b->a, n + 1);
     bool *gone = arena_alloc(b->a, t->rows.len + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
-        if (b->ins->conflict == OC_FAIL && is_constraint_error(err)) { /* the rows before the failing one stay */
-            for (size_t r = 0; r < cs.done_rows && r < n; r++) {
+        db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
+        if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
+            take_replaced(t, gone);
+            for (size_t r = 0; r < cs.at; r++) {
+                if (skip[r]) continue;
                 table_insert_rowid(t, b->rows.items[r], rowids[r]);
                 db->last_insert_rowid = rowids[r];
             }
             if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
             db->partial |= cs.done_rows > 0;
+            out->changes = (long long)cs.done_rows;
         }
         return false;
     }
-    if (b->ins->conflict == OC_REPLACE) {
-        /* rows replaced by OR REPLACE go first */
-        size_t o = 0;
-        rows_writable(t);
-        for (size_t r = 0; r < t->rows.len; r++) {
-            Row *row = t->rows.items[r];
-            if (gone[r]) {
-                table_log(t, row->rowid);
-                rows_gone(t, row);
-                continue;
-            }
-            t->rows.items[o++] = row;
-        }
-        t->rows.len = o;
-        table_touch_ordered(t);
-        table_reset_last_rowid(t);
-    }
+    take_replaced(t, gone);
     /* changes = rows inserted, also new rows a later one replaced */
-    long long changes = b->ins->conflict == OC_REPLACE ? (long long)n : 0;
+    const long long changes = (long long)cs.done_rows;
     RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
     for (size_t r = 0; r < n; r++) {
         if (skip[r]) continue;
         table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, t->rows.items[t->rows.len - 1]);
-        if (b->ins->conflict != OC_REPLACE) changes++;
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
     }
     /* keyword index: new rows are indexed now, not at the next query */
@@ -217,7 +225,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const char *tname = b->t->name;
     txn_stmt_begin(db);
     long long changes = 0;
-    bool ok = true;
+    bool ok = true, stay = false; /* stay: FAIL keeps the rows before the failing one */
     for (size_t r = 0; r < b->rows.len && ok; r++) {
         Table *t = table_for_write(db, db_table(db, tname));
         /* the row as it would be stored (defaults, generated columns) */
@@ -245,6 +253,15 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         /* excluded's rowid if the row brings none: the one it would get */
         const int64_t own = rowid_known ? rowid : (t->rows.len || t->autoinc) && t->last_rowid < INT64_MAX ? t->last_rowid + 1 : 1;
+        /* NOT NULL and CHECK count before any conflict, as in SQLite */
+        int checked = 1;
+        if (ok) {
+            if (t->ipk >= 0 && !rowid_known) full[t->ipk] = v_int(own);
+            checked = cons_row_checks(&cs, full, own, ins->conflict, b->off, err);
+            if (t->ipk >= 0 && !rowid_known) full[t->ipk] = v_null();
+            ok = checked != 0;
+            if (!ok && is_constraint_error(err)) db->failed = cs.failed, stay = cs.failed == OC_FAIL;
+        }
         Row *hit = NULL;
         const Upsert *u = NULL;
         for (int k = 0; ok && k < ins->nups && !hit; k++) {
@@ -253,6 +270,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         vec_free(&one.rows);
         if (!ok) break;
+        if (checked < 0) continue; /* (IGNORE) */
         if (!hit) { /* no conflict: an ordinary insert of the raw row */
             InsertBuf ib = *b;
             ib.t = t;
@@ -264,6 +282,7 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
             changes += scratch.changes;
             out_free(&scratch);
             vec_free(&ib.rows);
+            stay = !ok && db->failed == OC_FAIL;
             continue;
         }
         if (!u->do_update) continue; /* DO NOTHING */
@@ -322,8 +341,10 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         changes += scratch.changes;
         out_free(&scratch);
     }
-    txn_stmt_end(db, ok);
+    txn_stmt_end(db, ok || stay);
+    db->partial |= stay && changes > 0;
     if (ok) out_changes(out, changes);
+    else out->changes = changes;
     return ok;
 }
 
@@ -337,6 +358,8 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         return false;
     }
     if (t->view_sql) return view_write_error(t, ins->table_off, err);
+    if (ins->batch && t->conflicts) return db_error(err, "internal_error", st->off, "one row at a time");
+    if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */
     int ntarget = 0;

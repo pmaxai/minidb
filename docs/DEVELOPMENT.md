@@ -79,6 +79,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_index.py [BIN]` | `WHERE indexed_col = constant` and `IN (list)` on indexed columns and the rowid (affinity, mixed types, NULLs, duplicates) before/after changes vs sqlite3 |
 | `tools/fts_tokdiff.py [N] [SEED]` | the keyword search tokenizers (`unicode61` with its options, `trigram`) vs SQLite FTS5's tokens (from an `fts5vocab` instance table) on N random lines of Latin, Greek, Cyrillic, CJK, combining marks and punctuation (characters assigned in Unicode 3.2) |
 | `tools/fts_matchdiff.py [--bin B] [--seed S] [--queries N] [--tokenize SPEC] [--bm25]` | `t MATCH q` row sets vs SQLite FTS5 on random rows and random queries (phrases, `+`, `*`, `^`, NEAR, column filters, AND/OR/NOT, brackets, empty phrases, some broken queries); `--bm25` also compares `bm25` (random weights), `rank` and `highlight` per row and uses `x MATCH q` for some queries (scores to 1e-12; prints how many are bit-equal); exit 1 on a difference |
+| `tools/fts_textdiff.py [--bin B] [--seed S] [--rounds N]` | `snippet()` and `highlight()` vs SQLite: random texts (sentences, NULLs, UNINDEXED columns), queries, columns, lengths and tokenizers |
 | `tools/probe_join.py [BIN]` | joins whose levels use rowid / column-index lookups vs sqlite3 |
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |
@@ -144,7 +145,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/vec_parts.py [--bin B[,B2]] [--rounds R] [--parts exact,index,filter50,filter1] [--plan]` | in-process timing of the bench's vector searches (200k x 384, ivf index), one process per binary, rounds alternated, medians and recall; `--plan` prints each part's EXPLAIN QUERY PLAN |
 | `tools/probe_recursive.py [--bin B] [--seed S] [--queries N]` | random WITH RECURSIVE queries (initial/recursive cores, UNION [ALL], ORDER BY/LIMIT/OFFSET inside, outer LIMIT on endless recursions, joins with a tree) vs sqlite3, rows in order where SQLite's order is defined |
 | `tools/probe_update_sub.py [--bin B] [--seed S] [--statements N]` | UPDATEs whose SET subqueries read the table being updated (correlated and not) vs sqlite3: whole table after each |
-| `tools/probe_conflict.py [SEED] [BIN]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE with transactions vs sqlite3 |
+| `tools/probe_conflict.py [SEED] [BIN] [ROUNDS]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE, upserts and constraints with ON CONFLICT actions of their own, with transactions, `changes()` and files reopened half way, vs sqlite3 |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |
 | `tools/gen_fts_unicode.py > src/fts_unicode_data.c` | regenerates the tokenizer tables (token characters L*/N*/Co, simple case folding, accent removal, the combining marks that continue a token) |
 

@@ -29,12 +29,12 @@ static const char *span_text(Parser *p, uint32_t start) {
     return arena_strndup(p->a, p->lx.src + start, end > start ? end - start : 0);
 }
 
-/* [ON CONFLICT action]: accepted, the default ABORT is always used. */
-static void skip_conflict_clause(Parser *p) {
-    if (accept_kw(p, "ON")) {
-        if (accept_kw(p, "CONFLICT")) advance(p);
-        else syntax_error(p, "CONFLICT");
-    }
+/* [ON CONFLICT action] of a constraint. */
+static OnConflict conflict_clause(Parser *p) {
+    if (!accept_kw(p, "ON")) return OC_NONE;
+    if (accept_kw(p, "CONFLICT")) return parse_conflict_action(p);
+    syntax_error(p, "CONFLICT");
+    return OC_NONE;
 }
 
 /* CHECK already consumed: "(expr)" → source text of expr (it starts at
@@ -168,7 +168,7 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
             }
             KeyDef k = single_key(p, cd, true);
             if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
-            skip_conflict_clause(p);
+            k.conflict = (unsigned char)conflict_clause(p);
             if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
             vec_push(keys, k);
         } else if (accept_kw(p, "NOT")) {
@@ -176,13 +176,14 @@ static void parse_column_constraints(Parser *p, ColumnDef *cd, KeyVec *keys, Tex
                 syntax_error(p, "NULL");
                 return;
             }
-            skip_conflict_clause(p);
+            cd->nn_conflict = (unsigned char)conflict_clause(p);
             cd->not_null = true;
         } else if (accept_kw(p, "NULL")) {
-            skip_conflict_clause(p);
+            conflict_clause(p); /* (says nothing) */
         } else if (accept_kw(p, "UNIQUE")) {
-            skip_conflict_clause(p);
-            vec_push(keys, single_key(p, cd, false));
+            KeyDef k = single_key(p, cd, false);
+            k.conflict = (unsigned char)conflict_clause(p);
+            vec_push(keys, k);
         } else if (accept_kw(p, "CHECK")) {
             uint32_t at = 0;
             const char *c = parse_check_at(p, &at);
@@ -230,11 +231,13 @@ static void parse_table_constraint(Parser *p, KeyVec *keys, TextVec *checks, Off
             return;
         }
         k.primary = true;
-        if (parse_key_columns(p, &k)) vec_push(keys, k);
-        skip_conflict_clause(p);
+        if (!parse_key_columns(p, &k)) return;
+        k.conflict = (unsigned char)conflict_clause(p);
+        vec_push(keys, k);
     } else if (accept_kw(p, "UNIQUE")) {
-        if (parse_key_columns(p, &k)) vec_push(keys, k);
-        skip_conflict_clause(p);
+        if (!parse_key_columns(p, &k)) return;
+        k.conflict = (unsigned char)conflict_clause(p);
+        vec_push(keys, k);
     } else if (accept_kw(p, "CHECK")) {
         uint32_t at = 0;
         const char *c = parse_check_at(p, &at);
@@ -242,6 +245,7 @@ static void parse_table_constraint(Parser *p, KeyVec *keys, TextVec *checks, Off
             vec_push(checks, c);
             vec_push(offs, at);
         }
+        conflict_clause(p); /* (a CHECK takes one, which says nothing, as in SQLite) */
     } else {
         skip_constraints(p); /* FOREIGN KEY … */
     }

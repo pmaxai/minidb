@@ -43,6 +43,7 @@ struct Db {
      * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
+    OnConflict failed;  /* what the broken constraint asked for (FAIL, ROLLBACK …) */
     /* last_insert_rowid(), changes(), total_changes() (func_conn.c) */
     int64_t last_insert_rowid;
     int64_t last_changes;
@@ -186,6 +187,9 @@ typedef struct Cons {
      * rows before it and the old values of the rows after it). */
     const size_t *src_rows;
     size_t done_rows; /* new rows written (UPDATE's change count) */
+    OnConflict failed; /* cons_check returned false: what the constraint asked for, */
+    size_t at;         /* and the new row that broke it */
+    bool taken;        /* UPDATE: a row was gone (REPLACE) when its turn came */
     struct KeyHash *kh; /* cons_check only: key hash for big statements */
     struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
     int nxkeys;
@@ -292,9 +296,15 @@ bool generated_write_error(const Table *t, int col, uint32_t off, DbError *err);
  * rewritten, rowid_set = the INTEGER PRIMARY KEY column is assigned.
  * OR IGNORE sets skip[i] for dropped new rows; OR REPLACE also marks
  * clashing older rows in gone (and earlier new rows in skip). gone and
- * skip may be NULL with OC_ABORT. */
+ * skip may be NULL with OC_ABORT. oc = OR … of the statement; OC_NONE:
+ * each constraint's own ON CONFLICT (else ABORT). */
 bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, bool *skip, OnConflict oc,
                 bool assign, bool rowid_set, uint32_t off, DbError *err);
+
+/* NOT NULL and CHECK for one new row (cons_check does it too). Returns
+ * 1 = ok, 0 = error, -1 = the row is dropped (IGNORE). REPLACE puts the
+ * DEFAULT into a NULL. */
+int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint32_t off, DbError *err);
 
 /* ---- index.c ---- */
 bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err);

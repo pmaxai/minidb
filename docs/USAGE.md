@@ -252,8 +252,18 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT * FROM t;
   {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
   ```
-  Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
-  triggers, `WITHOUT ROWID` tables.
+- `PRIMARY KEY`, `UNIQUE` and `NOT NULL` take an `ON CONFLICT` action
+  (`ABORT`, `FAIL`, `ROLLBACK`, `IGNORE`, `REPLACE`), which holds for every
+  statement without an `OR …` of its own:
+  ```sql
+  CREATE TABLE seen (url TEXT UNIQUE ON CONFLICT IGNORE, hits INT NOT NULL ON CONFLICT REPLACE DEFAULT 1);
+  {"ok": true, "changes": 0}
+  INSERT INTO seen VALUES ('/a', 5), ('/a', 9), ('/b', NULL);
+  {"ok": true, "changes": 2}
+  SELECT * FROM seen;
+  {"ok": true, "columns": ["url", "hits"], "rows": [["/a", 5], ["/b", 1]]}
+  ```
+  Not yet: triggers, `WITHOUT ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
@@ -1011,10 +1021,26 @@ SELECT rowid, highlight(notes, 1, '[', ']') FROM notes WHERE notes MATCH 'parcel
 -- {"ok": true, "columns": ["rowid", "highlight(notes, 1, '[', ']')"], "rows": [[10, "The [parcel] never arrived at the [depot]"]]}
 ```
 
-Known differences from SQLite: `col MATCH 'a' AND t MATCH 'b'` (column
-and table forms mixed) scores only the last one; for a few queries with `NOT`, where
-SQLite's scores depend on its iteration order (the left side of `NOT`
-matching no row at all), scores can differ.
+`snippet(t, column, open, close, ellipsis, max_tokens)` returns the part
+of a text (at most `max_tokens` words) that shows the most hits, with
+`ellipsis` where text was left out; column `-1` takes the best column:
+
+```sql
+SELECT rowid, snippet(notes, -1, '[', ']', '…', 4) FROM notes WHERE notes MATCH 'depot OR cafe';
+-- {"ok": true, "columns": ["rowid", "snippet(notes, -1, '[', ']', '…', 4)"], "rows": [[10, "…arrived at the [depot]"], [12, "The new [café] opens…"]]}
+```
+
+SQLite's maintenance commands for fts5 tables are accepted (`optimize`,
+`rebuild`, `integrity-check`, `merge`, `automerge`, …) and have nothing to
+do: the index always matches the table. Only the `rank` setting is
+refused; `ORDER BY bm25(t, w1, w2)` takes column weights in the query.
+
+```sql
+INSERT INTO notes(notes) VALUES ('optimize');
+-- {"ok": true, "changes": 1}
+INSERT INTO notes(notes) VALUES ('nosuch');
+-- {"ok": false, "error": {"code": "syntax_error", "message": "unknown fts5 command: 'nosuch'", "line": 6, "column": 19, "hint": "expected one of optimize, rebuild, integrity-check, flush, merge, automerge, usermerge, crisismerge, deletemerge, pgsz, hashsize, secure-delete"}}
+```
 
 `WHERE t MATCH 'constant'` uses a posting index (word → rows and how
 often each row holds the word, plus word pair → rows where the first

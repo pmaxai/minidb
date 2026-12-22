@@ -12,6 +12,11 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err);
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err);
 
+/* INSERT INTO docs(docs [, rank]) VALUES ('optimize' …) of an fts5 table
+ * (fts_command.c). */
+bool is_fts_command(const Table *t, const Insert *ins);
+bool fts_command(Db *db, const Table *t, const Insert *ins, Output *out, DbError *err);
+
 /* A constraint violation (what OR FAIL / OR ROLLBACK apply to; not a
  * datatype mismatch). */
 bool is_constraint_error(const DbError *err);

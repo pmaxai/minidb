@@ -81,12 +81,11 @@ Stmt *prep_bind(Prep *p, const Params *params) {
     return set_values(p, params) ? p->st : NULL;
 }
 
-/* A copy of an expression as parsed, of the kinds usual in VALUES; false
- * for others (a subquery's tree is not copied). */
-static bool copy_expr(Arena *a, const Expr *e, Expr **out) {
+bool copy_expr(Arena *a, const Expr *e, Expr **out) {
     *out = NULL;
     if (!e) return true;
-    if (e->kind != EX_LITERAL && e->kind != EX_FUNC && e->kind != EX_BINARY && e->kind != EX_UNARY && e->kind != EX_CAST) {
+    if (e->kind != EX_LITERAL && e->kind != EX_COLUMN && e->kind != EX_FUNC && e->kind != EX_BINARY && e->kind != EX_UNARY &&
+        e->kind != EX_CAST) {
         return false;
     }
     if (e->sub || e->win || e->nagg_order || e->in || e->cache) return false;
@@ -130,6 +129,7 @@ Stmt *prep_bind_rows(Prep *p, const Params *sets, int n, Arena *a) {
     ins->rows = rows;
     ins->lits = lits;
     ins->nrows = n;
+    ins->batch = true;
     return st;
 }
 

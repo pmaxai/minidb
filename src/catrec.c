@@ -44,7 +44,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
-    if (t->xindexes.len || t->strict || t->autoinc) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -53,7 +53,13 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
             enc_u8(sb, (uint8_t)(x->unique | x->partial << 1));
             enc_i64(sb, (int64_t)x->seq);
         }
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1)); /* table flags: 1 = STRICT, 2 = AUTOINCREMENT */
+        /* table flags: 1 = STRICT, 2 = AUTOINCREMENT, 4 = the constraints'
+         * ON CONFLICT actions follow (NOT NULL per column, the INTEGER
+         * PRIMARY KEY, every key) */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2));
+        for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
+        if (t->conflicts) enc_u8(sb, t->ipk_conflict);
+        for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
     }
 }
 
@@ -136,6 +142,18 @@ static bool make_fts(Table *t, const char *sql, Arena *a) {
     return st && st->kind == ST_CREATE_TABLE && st->create->module && fts_table_create(t, st->create, true, &err);
 }
 
+static unsigned char dec_action(Dec *d) {
+    uint8_t v = dec_u8(d);
+    return v <= OC_ROLLBACK ? v : OC_NONE;
+}
+
+static void dec_conflicts(Dec *d, Table *t) {
+    t->conflicts = true;
+    for (int i = 0; i < t->ncols && d->ok; i++) t->cols[i].nn_conflict = dec_action(d);
+    t->ipk_conflict = dec_action(d);
+    for (size_t i = 0; i < t->keys.len && d->ok; i++) t->keys.items[i].conflict = dec_action(d);
+}
+
 Table *catrec_dec_def(Dec *d, Arena *a) {
     char *name = dec_str(d, a);
     if (!name) return NULL;
@@ -169,6 +187,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
         uint8_t flags = ok && d->p < d->end ? dec_u8(d) : 0;
         if (flags & 1) table_set_strict(t, NULL);
         t->autoinc = (flags & 2) != 0;
+        if (flags & 4) dec_conflicts(d, t);
         ok = ok && d->ok;
     }
     if (ok) return t;

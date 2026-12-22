@@ -1,5 +1,6 @@
-/* Private to the evaluation of MATCH: fts_match.c (rows, bm25, highlight)
- * and fts_topk.c (the first k rows by rank). */
+/* Private to the evaluation of MATCH: fts_match.c (rows, bm25),
+ * fts_text.c (highlight, snippet) and fts_topk.c (the first k rows by
+ * rank). */
 #ifndef MINIDB_FTS_MATCH_INT_H
 #define MINIDB_FTS_MATCH_INT_H
 
@@ -40,5 +41,20 @@ void fts_first_stats(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, int64_
 /* SQLite's score of a row whose tokens are cols (fc->ntok of them), with
  * column weights w; matched: the row matches fc->q. */
 double fts_bm25_row(FtsMatchCache *fc, const ColToks *cols, const double *w, bool matched);
+
+typedef struct PosList {
+    int64_t *p;
+    size_t n, cap;
+} PosList;
+
+/* A row's columns tokenized into fc->cols (fc->ntok tokens in all). */
+ColToks *fts_tokenize_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row);
+void fts_instances(FtsMatchCache *fc, const ColToks *cols, int col, PosList *inst);
+int *fts_phrase_sizes(EvalCtx *ctx, const FtsMatchCache *fc, int *nphrases);
+
+/* fts_text.c: highlight() and snippet() for the current row (fc = NULL or
+ * without a query: no MATCH, nothing is marked). */
+bool fts_highlight(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out);
+bool fts_snippet(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out);
 
 #endif

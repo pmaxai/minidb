@@ -43,6 +43,8 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     table_add_column(t, cd->name, cd->type);
     Column *col = &t->cols[t->ncols - 1];
     col->not_null = cd->not_null;
+    col->nn_conflict = cd->nn_conflict;
+    t->conflicts |= cd->nn_conflict != OC_NONE;
     col->coll = cd->coll;
     if (t->strict) { /* the new column's type must be one STRICT knows */
         DbError e2 = {0};

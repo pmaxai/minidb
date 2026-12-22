@@ -679,16 +679,22 @@ static int parse_assignments(Parser *p, const char ***cols_out, uint32_t **offs_
     return failed(p) ? -1 : n;
 }
 
+OnConflict parse_conflict_action(Parser *p) {
+    static const struct {
+        const char *word;
+        OnConflict oc;
+    } actions[] = {{"IGNORE", OC_IGNORE}, {"REPLACE", OC_REPLACE}, {"ABORT", OC_ABORT}, {"FAIL", OC_FAIL}, {"ROLLBACK", OC_ROLLBACK}};
+    for (size_t i = 0; i < sizeof actions / sizeof *actions; i++) {
+        if (accept_kw(p, actions[i].word)) return actions[i].oc;
+    }
+    syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
+    return OC_NONE;
+}
+
 static Update *parse_update(Parser *p) {
     Update *u = arena_alloc(p->a, sizeof(Update));
     if (accept_kw(p, "OR")) {
-        if (accept_kw(p, "IGNORE")) u->conflict = OC_IGNORE;
-        else if (accept_kw(p, "REPLACE")) u->conflict = OC_REPLACE;
-        else if (accept_kw(p, "FAIL")) u->conflict = OC_FAIL;
-        else if (accept_kw(p, "ROLLBACK")) u->conflict = OC_ROLLBACK;
-        else if (!accept_kw(p, "ABORT")) {
-            return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
-        }
+        if ((u->conflict = parse_conflict_action(p)) == OC_NONE) return NULL;
     }
     QualName q;
     if (!parse_qualified(p, &q, "a table name", false)) return NULL;
@@ -725,13 +731,7 @@ static Insert *parse_insert(Parser *p, bool replace) {
     if (replace) {
         ins->conflict = OC_REPLACE;
     } else if (accept_kw(p, "OR")) {
-        if (accept_kw(p, "IGNORE")) ins->conflict = OC_IGNORE;
-        else if (accept_kw(p, "REPLACE")) ins->conflict = OC_REPLACE;
-        else if (accept_kw(p, "FAIL")) ins->conflict = OC_FAIL;
-        else if (accept_kw(p, "ROLLBACK")) ins->conflict = OC_ROLLBACK;
-        else if (!accept_kw(p, "ABORT")) {
-            return syntax_error(p, "IGNORE, REPLACE, ABORT, FAIL or ROLLBACK");
-        }
+        if ((ins->conflict = parse_conflict_action(p)) == OC_NONE) return NULL;
     }
     if (!accept_kw(p, "INTO")) return syntax_error(p, "INTO");
     QualName q;

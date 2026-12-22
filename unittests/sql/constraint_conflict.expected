@@ -1,0 +1,56 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[1, "b", 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[1, "b", 2]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[1, "b", 2], [2, "d", 5]]}
+{"ok": true, "columns": ["changes()"], "rows": [[2]]}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: a.z", "line": 10, "column": 1, "hint": "column a.z of table a cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: a.z", "line": 11, "column": 1, "hint": "column a.z of table a cannot be NULL (value: null)"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[2, "b", 2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: f.a", "line": 16, "column": 1, "hint": "table f already has a row with f.a = 2"}}
+{"ok": true, "columns": ["rowid", "a", "b", "c"], "rows": [[2, 2, 2, 2], [3, 3, 3, 3], [4, 4, 1, 4], [5, 5, 5, 5]]}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: f.a", "line": 18, "column": 1, "hint": "table f already has a row with f.a = 3"}}
+{"ok": true, "columns": ["rowid", "a", "b", "c"], "rows": [[2, 2, 2, 2], [3, 3, 3, 3], [4, 4, 1, 4], [5, 5, 5, 5]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "a", "b", "c"], "rows": [[5, 5, 3, 5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: f.c", "line": 24, "column": 1, "hint": "table f already has a row with f.c = 100"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": false, "error": {"code": "transaction_error", "message": "cannot commit - no transaction is active", "line": 26, "column": 1, "hint": "COMMIT without BEGIN"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 2], [2, 2]]}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: a <> 'z'", "line": 30, "column": 1, "hint": "table g, constraint CHECK (a <> 'z'); values: a = \"z\""}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[1, 2, 1], [2, 2, 1], [6, 6, 6]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FOO': syntax error", "line": 34, "column": 39, "hint": "expected IGNORE, REPLACE, ABORT, FAIL or ROLLBACK, found 'FOO'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "v", "changes()"], "rows": [[4, "a", 4], [6, "e", 4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "a", "v", "changes()"], "rows": [[1, 2, "a", 3], [3, 4, "c", 3], [4, 6, "e", 3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "v", "changes()"], "rows": [[4, "a+++", 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "v", "changes()"], "rows": [[9, "a+++", 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.b", "line": 51, "column": 1, "hint": "column w.b of table w cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.b", "line": 52, "column": 1, "hint": "column w.b of table w cannot be NULL (value: null)"}}
+{"ok": true, "columns": ["changes()", "id", "a", "b"], "rows": [[2, 1, 1, 1], [2, 2, 2, 2], [2, 3, 3, 3]]}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: w.a", "line": 54, "column": 1, "hint": "table w already has a row with w.a = 6"}}
+{"ok": true, "columns": ["changes()", "id", "a", "b"], "rows": [[1, 1, 1, 1], [1, 2, 2, 2], [1, 3, 3, 3], [1, 6, 6, 6]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE a (x INTEGER PRIMARY KEY ON CONFLICT REPLACE, y TEXT, z INT NOT NULL ON CONFLICT REPLACE DEFAULT 5, UNIQUE (y) ON CONFLICT IGNORE)"], ["CREATE TABLE f (a INT, b INT, c INT, UNIQUE (a) ON CONFLICT FAIL, UNIQUE (b) ON CONFLICT REPLACE, UNIQUE (c) ON CONFLICT ROLLBACK)"], ["CREATE TABLE g (a, b, c INT NOT NULL ON CONFLICT IGNORE DEFAULT 1, PRIMARY KEY (a, b) ON CONFLICT IGNORE, CHECK (a <> 'z'))"], ["CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)"], ["CREATE TABLE k (a INT, v TEXT, PRIMARY KEY (a))"], ["CREATE TABLE r (v TEXT)"], ["CREATE TABLE w (id INTEGER PRIMARY KEY, a INT, b INT NOT NULL, UNIQUE (a))"]]}

@@ -26,4 +26,8 @@ Stmt *prep_bind(Prep *p, const Params *params);
 Stmt *prep_bind_rows(Prep *p, const Params *sets, int n, Arena *a);
 void prep_free(Prep *p);
 
+/* A copy of an expression as parsed (not bound yet), of the kinds usual in
+ * VALUES and SET; false for others (a subquery's tree is not copied). */
+bool copy_expr(Arena *a, const Expr *e, Expr **out);
+
 #endif
