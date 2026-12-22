@@ -325,6 +325,74 @@ static IvfOrder list_order(const Ivf *ix, int c, double d2lo, double d2hi) {
     return (IvfOrder){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
 }
 
+/* The same key alone (list_order(…).lb, the same arithmetic). */
+static double list_key(const Ivf *ix, int c, double d2lo) {
+    double lb = sqrt(d2lo > 0 ? d2lo : 0) - ix->lists[c].radius * (1 + 1e-6) - 1e-4;
+    if (lb < 0) lb = 0;
+    return ix->l2 ? lb : lb * lb / 2;
+}
+
+/* Lists taken into the order a batch at a time (with a filter every
+ * list may be needed, but walks read a few: ordering all 2000 cost ~100k
+ * cycles). key[c]: list c's place; lists with key ≤ done are taken. */
+typedef struct Batches {
+    double *key, *tmp;
+    const double *d2lo, *d2hi;
+    double done;
+    int size; /* of the next batch (doubles) */
+} Batches;
+
+/* The r-th smallest of x[0 .. n) (r < n; x reordered). */
+static double nth_least(double *x, int n, int r) {
+    int lo = 0, hi = n - 1;
+    while (lo < hi) {
+        const double p = x[lo + (hi - lo) / 2];
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (x[i] < p) i++;
+            while (x[j] > p) j--;
+            if (i <= j) {
+                double t = x[i];
+                x[i] = x[j], x[j] = t;
+                i++, j--;
+            }
+        }
+        if (r <= j) hi = j;
+        else if (r >= i) lo = i;
+        else return x[r];
+    }
+    return x[r];
+}
+
+/* The next batch into ord (a heap); returns how many (0: all taken). */
+static int batch_next(const Ivf *ix, Batches *b, IvfOrder *ord) {
+    int m = 0;
+    for (int c = 0; c < ix->nlist; c++) {
+        if (b->key[c] > b->done) b->tmp[m++] = b->key[c];
+    }
+    if (!m) return 0;
+    const double upto = m <= b->size ? INFINITY : nth_least(b->tmp, m, b->size - 1);
+    int n = 0;
+    for (int c = 0; c < ix->nlist; c++) {
+        if (b->key[c] > b->done && b->key[c] <= upto) ord[n++] = list_order(ix, c, b->d2lo[c], b->d2hi[c]);
+    }
+    b->done = upto;
+    b->size *= 2;
+    ivf_ord_heapify(ord, n);
+    return n;
+}
+
+/* annulus_rows for the lists not taken yet. */
+static size_t annulus_rest(const Ivf *ix, const Batches *b, double kth) {
+    size_t total = 0;
+    for (int c = 0; c < ix->nlist; c++) {
+        if (b->key[c] <= b->done || b->key[c] > kth + 1e-6 + 1e-6 * kth) continue;
+        IvfOrder o = list_order(ix, c, b->d2lo[c], b->d2hi[c]);
+        total += annulus_rows(ix, &o, 1, kth);
+    }
+    return total;
+}
+
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
     memset(st, 0, sizeof *st);
@@ -404,19 +472,25 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             if (rows > ix->slots.live / 4 && annulus_rows(ix, ord, nord, um) > ix->slots.live / 4) return false;
         }
     }
+    Batches *bt = NULL; /* (taking all lists, a batch at a time) */
     if (!nord) {
-        for (int c = 0; c < ix->nlist; c++) ord[c] = list_order(ix, c, d2lo[c], d2hi[c]);
-        nord = ix->nlist;
+        bt = arena_alloc(a, sizeof *bt);
+        *bt = (Batches){arena_alloc_raw(a, sizeof(double) * (size_t)(ix->nlist + 1)),
+                        arena_alloc_raw(a, sizeof(double) * (size_t)(ix->nlist + 1)), d2lo, d2hi, -INFINITY, 32};
+        for (int c = 0; c < ix->nlist; c++) bt->key[c] = list_key(ix, c, d2lo[c]);
+        nord = batch_next(ix, bt, ord);
+        goto walked;
     }
 walk:
     ivf_ord_heapify(ord, nord);
+walked:;
     IvfTop top;
     ivf_top_init(&top, k, a);
     size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
     const ColTests *tests = mode ? mode->tests : NULL;
-    while (nord > 0) {
+    while (nord > 0 || (bt && (nord = batch_next(ix, bt, ord)) > 0)) {
         if (st->rows_tested > cap_rows) return false;
         double kth = top.hn == k ? top.h[0] : INFINITY;
         if (nprobe > 0) { /* approximate: nprobe lists, more only while a filter kept fewer than k */
@@ -426,10 +500,11 @@ walk:
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
             estimated = true;
-            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->slots.live / 4) return false;
+            size_t more = annulus_rows(ix, ord, nord, kth) + (bt ? annulus_rest(ix, bt, kth) : 0);
+            if (st->rows_tested + more > ix->slots.live / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
-        if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
+        if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break; /* (later batches are farther still) */
         IvfOrder cur = ivf_ord_pop(ord, &nord);
         IvfList *L = &ix->lists[cur.list];
         st->lists_scanned++;
