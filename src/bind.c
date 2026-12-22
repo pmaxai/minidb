@@ -386,6 +386,12 @@ static int compare_collation3(const Expr *const ops[3]) {
     return COLL_BINARY;
 }
 
+int expr_own_collation(const Expr *e) {
+    if (!e) return -1;
+    if (e->has_coll) return e->coll;
+    return column_coll(e);
+}
+
 int compare_collation(const Expr *l, const Expr *r) {
     const Expr *ops[3] = {l, r, NULL};
     return compare_collation3(ops);

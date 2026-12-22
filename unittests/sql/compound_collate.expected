@@ -1,0 +1,20 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["d"], "rows": [["a"], ["b"]]}
+{"ok": true, "columns": ["c"], "rows": [["A"], ["B"], ["a"], ["b"]]}
+{"ok": true, "columns": ["d"], "rows": [["a"], ["B"]]}
+{"ok": true, "columns": ["'A'"], "rows": [["A"], ["B"]]}
+{"ok": true, "columns": ["d"], "rows": [["A"], ["a"], ["a"], ["A"], ["B"], ["b"], ["b"], ["B"]]}
+{"ok": true, "columns": ["c"], "rows": [["A"], ["A"], ["B"], ["B"], ["a"], ["a"], ["b"], ["b"]]}
+{"ok": true, "columns": ["c collate nocase"], "rows": [["a"], ["b"]]}
+{"ok": true, "columns": ["c"], "rows": [["A"], ["B"], ["a"], ["b"]]}
+{"ok": true, "columns": ["d"], "rows": [["A"], ["B"]]}
+{"ok": true, "columns": ["d"], "rows": [["B"]]}
+{"ok": true, "columns": ["r"], "rows": [["x "], ["y"]]}
+{"ok": true, "columns": ["c"], "rows": [["b"], ["a"], ["B"], ["A"]]}
+{"ok": true, "columns": ["c"], "rows": [["A"], ["a"], ["B"], ["b"]]}
+{"ok": true, "columns": ["1", "d"], "rows": [[1, "a"], [1, "b"]]}
+{"ok": true, "columns": ["d"], "rows": [["A"], ["B"], ["z"]]}
+{"ok": true, "columns": ["upper(d)"], "rows": [["A"], ["B"]]}
+{"ok": true, "columns": ["d"], "rows": [["a"], ["b"]]}
+{"ok": true, "columns": ["id", "'a' in (select d from t where id < 3 union select d from t where id > 2)"], "rows": [[1, 1], [2, 1], [3, 1], [4, 1]]}

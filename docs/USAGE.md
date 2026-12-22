@@ -121,7 +121,9 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   correlated), `GROUP BY`/`HAVING`, `ORDER BY … NULLS FIRST|LAST`,
   `LIMIT/OFFSET`, `UNION [ALL]`, `INTERSECT`, `EXCEPT`, `VALUES`, `WITH
   [RECURSIVE]`. As in SQLite, `UNION`, `INTERSECT` and `EXCEPT` return
-  their rows sorted by all columns when there is no `ORDER BY`, a table
+  their rows sorted by all columns when there is no `ORDER BY` (texts
+  compared, deduplicated and ordered with each column's collation: that of
+  the leftmost core whose column has one, e.g. a `NOCASE` column), a table
   scan returns rows in rowid order, and `GROUP BY` returns its groups in
   key order (descending for one `GROUP BY` term without an index and one
   `DESC` `ORDER BY` term, which decides the order of ties there); the

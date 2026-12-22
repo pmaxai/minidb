@@ -82,7 +82,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_range.py [BIN]` | range terms and `ORDER BY … LIMIT/OFFSET` (key sequences) vs sqlite3 |
 | `tools/probe_dml.py [SEED] [BIN]` | random UPDATE/DELETE/INSERT OR REPLACE through access paths, then the table, vs sqlite3 |
 | `tools/probe_autoindex.py [--bin B] [--seed S] [--n N]` | joins against `FROM (SELECT …)` and `WITH` tables (automatic indexes, temp-column affinity) with mixed-type values vs sqlite3 |
-| `tools/probe_compound.py [--bin B] [--seed S] [--n N]` | random `UNION [ALL]` / `INTERSECT` / `EXCEPT` chains with `ORDER BY`, `LIMIT`/`OFFSET` and as scalar subqueries vs sqlite3, row order included |
+| `tools/probe_compound.py [--bin B] [--seed S] [--n N] [--coll]` | random `UNION [ALL]` / `INTERSECT` / `EXCEPT` chains with `ORDER BY`, `LIMIT`/`OFFSET` and as scalar subqueries vs sqlite3, row order included; `--coll`: NOCASE/RTRIM columns, COLLATE, upper() and literals in the cores |
 | `tools/probe_window.py [--bin B] [--seed S] [--n N]` | `row_number` / `rank` / `dense_rank` with PARTITION BY / ORDER BY (NULLS, DESC), in FROM subqueries and over GROUP BY vs sqlite3 |
 | `tools/probe_window_value.py [SEED]` | `lag` / `lead` / `first_value` / `last_value` / `nth_value` (odd offsets, wrong argument counts) over random rows vs sqlite3 (exit 1 on a difference) |
 | `tools/probe_window_agg.py [--bin B] [--seed S] [--queries N]` | aggregate window functions and first/last/nth_value with ROWS / RANGE / GROUPS frames, offsets and EXCLUDE, also over GROUP BY, vs sqlite3 (exit 1 on a difference) |
