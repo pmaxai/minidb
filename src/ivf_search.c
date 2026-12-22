@@ -1,5 +1,6 @@
 /* Vector index method `ivf`: the exact clustered search (see ivf.h). */
 #include "ivf_int.h"
+#include "colcache.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -339,7 +340,8 @@ walk:
     ivf_top_init(&top, k, a);
     size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
-    uint32_t pend[IVF_BATCH];
+    uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
+    const ColTests *tests = mode ? mode->tests : NULL;
     while (nord > 0) {
         if (st->rows_tested > cap_rows) return false;
         double kth = top.hn == k ? top.h[0] : INFINITY;
@@ -378,15 +380,29 @@ walk:
             m0 = a0;
             while (m1 > m0 && L->r[m1 - 1] > hi) m1--;
         }
-        int np = 0;
-        for (uint32_t m = m0; m < m1; m++) {
+        int np = 0, nq = 0;
+        /* the filter's terms on the column copies first (WHERE cat = 7 keeps
+         * 1%: the others never get an int8 bound); sel: the members passing,
+         * with CC_UNDECIDED where keep must still be asked */
+        uint32_t nsel = m1 - m0, *sel = NULL;
+        if (tests && nsel) {
+            uint32_t *posm = arena_alloc_raw(a, sizeof(uint32_t) * (nsel + 1));
+            sel = arena_alloc_raw(a, sizeof(uint32_t) * (nsel + 1));
+            for (uint32_t i = 0; i < nsel; i++) posm[i] = slots_pos(&ix->slots, L->ent[m0 + i]);
+            nsel = (uint32_t)colcache_pass(tests, posm, nsel, sel);
+            st->rows_tested += nsel; /* (what costs: the terms are cheap) */
+        }
+        for (uint32_t si = 0; si < nsel; si++) {
+            const uint32_t m = sel ? m0 + (sel[si] & ~CC_UNDECIDED) : m0 + si;
+            const bool asks = !sel || !tests->all || (sel[si] & CC_UNDECIDED);
             const uint32_t epos = L->ent[m];
-            st->rows_tested++;
+            if (!sel) st->rows_tested++;
             if (vq) { /* the int8 bound first (the list's copy, read in sequence): most members never touch their row */
-                if (m + 8 < m1) { /* (the processor's own prefetching is slow to start on each list) */
-                    const char *next = (const char *)L->cc + (size_t)(m + 8) * dims;
+                const uint32_t ahead = sel ? (si + 8 < nsel ? m0 + (sel[si + 8] & ~CC_UNDECIDED) : m1) : m + 8;
+                if (ahead < m1) { /* (the processor's own prefetching is slow to start on each list) */
+                    const char *next = (const char *)L->cc + (size_t)ahead * dims;
                     for (uint32_t o = 0; o < dims; o += 64) __builtin_prefetch(next + o);
-                    __builtin_prefetch(&L->crow[m + 8]);
+                    __builtin_prefetch(&L->crow[ahead]);
                 }
                 if (top.hn == k) {
                     float lb, ub;
@@ -399,6 +415,14 @@ walk:
                  * row header and vector arrive (scattered rows: ~2.6k
                  * cycles each when read one after another) */
                 __builtin_prefetch(&ix->ent[epos]);
+                if (!asks) { /* (the terms decided it: keep is not asked) */
+                    plain[nq++] = epos;
+                    if (nq == IVF_BATCH) {
+                        if (!top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
+                        nq = 0;
+                    }
+                    continue;
+                }
                 pend[np++] = epos;
                 if (np == IVF_BATCH) {
                     if (!top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
@@ -407,9 +431,10 @@ walk:
                 continue;
             }
             if (m + 4 < m1) __builtin_prefetch(ix->ent[L->ent[m + 4]].row->vals[col].u.v);
-            if (!top_rows(ix, col, q, dims, keep, ud, &top, &epos, 1)) return false;
+            if (!top_rows(ix, col, q, dims, asks ? keep : NULL, ud, &top, &epos, 1)) return false;
         }
         if (np && !top_rows(ix, col, q, dims, keep, ud, &top, pend, np)) return false;
+        if (nq && !top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
     }
     if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
     return top_out(&top, a, pos, n);

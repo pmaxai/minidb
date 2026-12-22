@@ -264,8 +264,9 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     *f = (IndexFilter){.share = 1};
     if (!where) return true;
     const char *name, *method;
-    if (colcache_on() && vector_recall() < 1 && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
-        (strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0)) {
+    if (colcache_on() && vindex_find(ctx->db, t, col, metric == 1, &name, &method) &&
+        (vector_recall() < 1 ? strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0
+                             : strncmp(method, "ivf", 3) == 0)) {
         f->n = colcache_terms(ctx, where, t, f->nt, 8, &f->all);
         if (f->n && colcache_worth(t, f->nt, f->n, 0)) filter_copies(t, f);
     }
@@ -321,8 +322,16 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     const char *why = NULL; /* why the vector index (if any) is not used */
     IndexFilter f;
     const char *found, *how_found;
-    const bool lists = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found) || vclusters_there(t, col, metric == 1);
+    const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found);
+    const bool lists = indexed || vclusters_there(t, col, metric == 1);
     if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, s->where, &f)) {
+        /* an exact search (target 1) tests the filter's terms on the column
+         * copies too, before each member's int8 bound (made here only once
+         * the index was chosen, so the choice stays as it was) */
+        if (s->where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
+            f.n = colcache_terms(ctx, s->where, src->t, f.nt, 8, &f.all);
+            if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
+        }
         KeepCtx kc = {ctx, t, s->where, f.asked};
         uint32_t *ipos;
         size_t in;
