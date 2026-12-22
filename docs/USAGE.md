@@ -140,6 +140,22 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   integer literal within 32 bits; larger integers, reals and
   `TRUE`/`FALSE` are constants; a number past the last column is a
   `syntax_error`).
+- Row values, as SQLite: `(a, b)` or a subquery with several columns,
+  compared with `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS [NOT]`, `BETWEEN`,
+  `CASE (a, b) WHEN (x, y)`, tested with `IN (SELECT x, y …)`, `IN (VALUES
+  …)` or `IN ((x, y), …)`, and assigned with `UPDATE … SET (a, b) = (…)`
+  (also a subquery, and in `DO UPDATE SET`). Anywhere else a row value is
+  a `syntax_error` "row value misused". A keyset page:
+
+```
+CREATE TABLE c (last TEXT, first TEXT, n INTEGER);
+INSERT INTO c VALUES ('Lee', 'Al', 1), ('Lee', 'Bo', 2), ('Ng', 'Cy', 3);
+SELECT first FROM c WHERE (last, first) > ('Lee', 'Al') ORDER BY last, first LIMIT 2;
+{"ok": true, "columns": ["first"], "rows": [["Bo"], ["Cy"]]}
+UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
+{"ok": true, "changes": 1}
+```
+
 - Window functions with `OVER ([PARTITION BY …] [ORDER BY …])`, in the
   result columns and `ORDER BY`, also over `GROUP BY` groups (aggregates
   inside `OVER` and in the arguments): `row_number()`, `rank()`,

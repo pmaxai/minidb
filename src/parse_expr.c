@@ -477,6 +477,12 @@ static Expr *parse_case(Parser *p) {
     memcpy(e->args, args.items, sizeof(Expr *) * args.len);
     vec_free(&args);
     e->end = p->prev.off + p->prev.n;
+    if (e->a) { /* CASE (a, b) WHEN (x, y) …: row values */
+        Expr **xs = arena_alloc(p->a, sizeof(Expr *) * (size_t)(e->nargs / 2 + 1));
+        xs[0] = e->a;
+        for (int i = 0; i + 1 < e->nargs; i += 2) xs[1 + i / 2] = e->args[i];
+        if ((e->rown = row_operands(p, xs, 1 + e->nargs / 2, e->off)) < 0) return NULL;
+    }
     return e;
 }
 
@@ -624,6 +630,81 @@ Expr *parse_param(Parser *p) {
     return e;
 }
 
+/* (first, x, …) after its first value: a row value (EX_ROW). */
+static Expr *parse_row(Parser *p, Expr *first, uint32_t off) {
+    VEC(Expr *) xs = {0};
+    vec_push(&xs, first);
+    while (accept_op(p, ",")) {
+        Expr *x = parse_expr(p, 0);
+        if (!x) break;
+        vec_push(&xs, x);
+    }
+    if (!failed(p)) expect_op(p, ")");
+    if (failed(p)) {
+        vec_free(&xs);
+        return NULL;
+    }
+    Expr *r = new_expr(p, EX_ROW, off);
+    r->nargs = (int)xs.len;
+    r->args = arena_alloc(p->a, sizeof(Expr *) * xs.len);
+    memcpy(r->args, xs.items, sizeof(Expr *) * xs.len);
+    vec_free(&xs);
+    r->end = p->prev.off + p->prev.n;
+    return r;
+}
+
+void *row_misused(Parser *p, uint32_t off) {
+    db_error(p->err, "syntax_error", off, "row value misused");
+    db_error_hint(p->err, "a row value (a, b) can be compared with another of the same size or a subquery, "
+                          "tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …");
+    return NULL;
+}
+
+/* A subquery's number of columns as written (0: known only when it runs,
+ * SELECT *). */
+static int select_width(const Select *s) {
+    while (s && s->compound) s = s->compound;
+    if (!s) return 0;
+    if (s->nvalues) return s->values_len;
+    for (int i = 0; i < s->ncols; i++) {
+        if (s->cols[i].e->kind == EX_STAR) return 0;
+    }
+    return s->ncols;
+}
+
+/* x's size as a row value: an EX_ROW's, a subquery's with 2+ columns
+ * written out; 0 for a scalar (or a SELECT * subquery). */
+static int row_width(const Expr *x) {
+    if (!x) return 0;
+    if (x->kind == EX_ROW) return x->nargs;
+    if (x->kind == EX_SUBQUERY) {
+        int w = select_width(x->sub);
+        return w >= 2 ? w : 0;
+    }
+    return 0;
+}
+
+/* The operands xs (NULLs skipped) compared with each other: as row values
+ * if any is one (row_width), all of the same size then (subqueries get it
+ * as the number of columns they must have). The size, 0 for scalars, -1
+ * after an error. */
+int row_operands(Parser *p, Expr *const *xs, int n, uint32_t off) {
+    int size = 0;
+    for (int i = 0; i < n && !size; i++) {
+        if (xs[i] && xs[i]->kind == EX_ROW) size = xs[i]->nargs;
+    }
+    for (int i = 0; i < n && !size; i++) size = row_width(xs[i]);
+    for (int i = 0; size && i < n; i++) {
+        if (!xs[i]) continue;
+        if (xs[i]->kind == EX_SUBQUERY) xs[i]->rown = size;
+        else if (xs[i]->kind != EX_ROW || xs[i]->nargs != size) {
+            row_misused(p, off);
+            return -1;
+        }
+    }
+    return size;
+}
+
 static Expr *parse_primary(Parser *p) {
     Token t = p->tok;
     Expr *e;
@@ -720,6 +801,7 @@ static Expr *parse_primary(Parser *p) {
                 return e;
             }
             e = parse_expr(p, 0);
+            if (e && tok_is_op(&p->tok, ",")) return parse_row(p, e, t.off);
             if (!e || !expect_op(p, ")")) return NULL;
             return e;
         }
@@ -772,7 +854,15 @@ static Expr *make_binary(Parser *p, OpKind op, Expr *l, Expr *r) {
         z->end = r->end;
         return fin(p, z);
     }
+    bool cmp = op >= OP_EQ && op <= OP_GE; /* (IS and IS NOT included) */
     Expr *e = new_expr(p, EX_BINARY, l->off);
+    if (cmp && (row_width(l) || row_width(r))) {
+        Expr *xs[2] = {l, r};
+        int n = row_operands(p, xs, 2, l->off);
+        if (n < 0) return NULL;
+        e->kind = EX_ROWCMP;
+        e->rown = n;
+    }
     e->op = op;
     e->a = l;
     e->b = r;
@@ -851,6 +941,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             e->sub = s;
             e->negated = neg;
             e->end = p->prev.off + p->prev.n;
+            if ((e->rown = row_width(left))) left->rown = e->rown; /* (a, b) IN t: t's columns */
             return e;
         }
         if (!expect_op(p, "(")) return NULL;
@@ -859,6 +950,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             if (!e->sub || !expect_op(p, ")")) return NULL;
             e->negated = neg;
             e->end = p->prev.off + p->prev.n;
+            if ((e->rown = row_width(left))) left->rown = e->rown; /* (a, b) IN (SELECT x, y …) */
             return e;
         }
         VEC(Expr *) args = {0};
@@ -876,6 +968,12 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         if (args.len) memcpy(e->args, args.items, sizeof(Expr *) * args.len);
         vec_free(&args);
         if (failed(p)) return NULL;
+        if ((e->rown = row_width(left))) { /* (a, b) IN ((1, 2), (3, 4)) */
+            for (int i = 0; i < e->nargs; i++) {
+                Expr *xs[2] = {left, e->args[i]};
+                if (row_operands(p, xs, 2, e->args[i]->off) < 0) return NULL;
+            }
+        }
     } else if (tok_is_kw(&t, "LIKE") || tok_is_kw(&t, "GLOB")) {
         advance(p);
         e = new_expr(p, EX_LIKE, left->off);
@@ -905,6 +1003,10 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
     }
     e->negated = neg;
     e->end = p->prev.off + p->prev.n;
+    if (e->kind == EX_BETWEEN) {
+        Expr *xs[3] = {e->a, e->b, e->c};
+        if ((e->rown = row_operands(p, xs, 3, e->off)) < 0) return NULL;
+    }
     return e;
 }
 

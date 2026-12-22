@@ -474,6 +474,74 @@ static Select *parse_compound(Parser *p, Select *s) {
     return s;
 }
 
+/* SET assignments: col = expr, or (col, …) = row value (a parenthesized
+ * list of as many values, or a subquery with as many columns: each column
+ * gets its own node on the shared subquery). Returns their number, -1
+ * after an error; the arrays live in the statement arena. */
+static int parse_assignments(Parser *p, const char ***cols_out, uint32_t **offs_out, Expr ***exprs_out) {
+    VEC(const char *) cols = {0};
+    VEC(uint32_t) offs = {0};
+    VEC(Expr *) exprs = {0};
+    for (;;) {
+        const char *n;
+        uint32_t off;
+        if (accept_op(p, "(")) { /* (a, b) = … */
+            size_t first = cols.len;
+            for (;;) {
+                if (!parse_name(p, &n, &off, "a column name")) break;
+                vec_push(&cols, n);
+                vec_push(&offs, off);
+                if (!accept_op(p, ",")) break;
+            }
+            if (failed(p) || !expect_op(p, ")") || !expect_op(p, "=")) break;
+            int k = (int)(cols.len - first);
+            uint32_t at = p->tok.off;
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            if (e->kind == EX_ROW && e->nargs == k) {
+                for (int i = 0; i < k; i++) vec_push(&exprs, e->args[i]);
+            } else if (e->kind == EX_SUBQUERY) {
+                for (int i = 0; i < k; i++) {
+                    Expr *c = i ? new_expr(p, EX_SUBQUERY, e->off) : e;
+                    if (i) *c = *e;
+                    c->rown = k;
+                    c->subcol = i;
+                    c->setrow = true;
+                    vec_push(&exprs, c);
+                }
+            } else if (k == 1 && e->kind != EX_ROW) {
+                vec_push(&exprs, e);
+            } else {
+                db_error(p->err, "syntax_error", at, "%d columns assigned %d values", k, e->kind == EX_ROW ? e->nargs : 1);
+                db_error_hint(p->err, "give as many values as columns: SET (a, b) = (1, 2)");
+                break;
+            }
+        } else {
+            if (!parse_name(p, &n, &off, "a column name")) break;
+            if (!expect_op(p, "=")) break;
+            Expr *e = parse_expr(p, 0);
+            if (!e) break;
+            vec_push(&cols, n);
+            vec_push(&offs, off);
+            vec_push(&exprs, e);
+        }
+        if (!accept_op(p, ",")) break;
+    }
+    int n = (int)cols.len;
+    *cols_out = arena_alloc(p->a, sizeof(char *) * (cols.len + 1));
+    *offs_out = arena_alloc(p->a, sizeof(uint32_t) * (cols.len + 1));
+    *exprs_out = arena_alloc(p->a, sizeof(Expr *) * (cols.len + 1));
+    if (!failed(p) && n) {
+        memcpy(*cols_out, cols.items, sizeof(char *) * cols.len);
+        memcpy(*offs_out, offs.items, sizeof(uint32_t) * cols.len);
+        memcpy(*exprs_out, exprs.items, sizeof(Expr *) * cols.len);
+    }
+    vec_free(&cols);
+    vec_free(&offs);
+    vec_free(&exprs);
+    return failed(p) ? -1 : n;
+}
+
 static Update *parse_update(Parser *p) {
     Update *u = arena_alloc(p->a, sizeof(Update));
     if (accept_kw(p, "OR")) {
@@ -487,34 +555,7 @@ static Update *parse_update(Parser *p) {
     }
     if (!parse_name(p, &u->table, &u->table_off, "a table name")) return NULL;
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
-    VEC(const char *) cols = {0};
-    VEC(uint32_t) offs = {0};
-    VEC(Expr *) exprs = {0};
-    for (;;) {
-        const char *n;
-        uint32_t off;
-        if (!parse_name(p, &n, &off, "a column name")) break;
-        if (!expect_op(p, "=")) break;
-        Expr *e = parse_expr(p, 0);
-        if (!e) break;
-        vec_push(&cols, n);
-        vec_push(&offs, off);
-        vec_push(&exprs, e);
-        if (!accept_op(p, ",")) break;
-    }
-    u->n = (int)cols.len;
-    u->cols = arena_alloc(p->a, sizeof(char *) * (cols.len + 1));
-    u->col_offs = arena_alloc(p->a, sizeof(uint32_t) * (cols.len + 1));
-    u->exprs = arena_alloc(p->a, sizeof(Expr *) * (cols.len + 1));
-    if (cols.len) {
-        memcpy(u->cols, cols.items, sizeof(char *) * cols.len);
-        memcpy(u->col_offs, offs.items, sizeof(uint32_t) * cols.len);
-        memcpy(u->exprs, exprs.items, sizeof(Expr *) * cols.len);
-    }
-    vec_free(&cols);
-    vec_free(&offs);
-    vec_free(&exprs);
-    if (failed(p)) return NULL;
+    if ((u->n = parse_assignments(p, &u->cols, &u->col_offs, &u->exprs)) < 0) return NULL;
     if (accept_kw(p, "WHERE")) {
         u->where = parse_expr(p, 0);
         if (!u->where) return NULL;
@@ -738,34 +779,7 @@ static bool parse_upserts(Parser *p, Insert *ins) {
             break;
         }
         u.do_update = true;
-        VEC(const char *) cols = {0};
-        VEC(uint32_t) offs = {0};
-        VEC(Expr *) exprs = {0};
-        for (;;) {
-            const char *n;
-            uint32_t off;
-            if (!parse_name(p, &n, &off, "a column name")) break;
-            if (!expect_op(p, "=")) break;
-            Expr *e = parse_expr(p, 0);
-            if (!e) break;
-            vec_push(&cols, n);
-            vec_push(&offs, off);
-            vec_push(&exprs, e);
-            if (!accept_op(p, ",")) break;
-        }
-        u.n = (int)cols.len;
-        u.cols = arena_alloc(p->a, sizeof(char *) * (cols.len + 1));
-        u.col_offs = arena_alloc(p->a, sizeof(uint32_t) * (cols.len + 1));
-        u.exprs = arena_alloc(p->a, sizeof(Expr *) * (cols.len + 1));
-        if (cols.len) {
-            memcpy(u.cols, cols.items, sizeof(char *) * cols.len);
-            memcpy(u.col_offs, offs.items, sizeof(uint32_t) * cols.len);
-            memcpy(u.exprs, exprs.items, sizeof(Expr *) * cols.len);
-        }
-        vec_free(&cols);
-        vec_free(&offs);
-        vec_free(&exprs);
-        if (failed(p)) break;
+        if ((u.n = parse_assignments(p, &u.cols, &u.col_offs, &u.exprs)) < 0) break;
         if (accept_kw(p, "WHERE") && !(u.where = parse_expr(p, 0))) break;
         vec_push(&ups, u);
     }

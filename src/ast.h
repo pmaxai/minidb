@@ -28,6 +28,8 @@ typedef enum {
     EX_MATCH,      /* a MATCH b: a = an fts5 table's name (bound to its row) */
     EX_FTS_AUX,    /* bm25(t, weights…) or t's hidden rank column (bind.c) */
     EX_COLLATE,    /* a COLLATE name: coll (comparisons of a use it) */
+    EX_ROW,        /* (x, y, …): a row value, args; only where rown allows it */
+    EX_ROWCMP,     /* a op b on row values of rown values each (op: =, <>, <, <=, >, >=, IS, IS NOT) */
 } ExprKind;
 
 /* EX_FTS_AUX functions */
@@ -80,6 +82,13 @@ struct Expr {
     int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
+    /* Row values (parser): on EX_ROWCMP, EX_IN, EX_BETWEEN and EX_CASE the
+     * size of the row values compared (operands may then be EX_ROW, or row
+     * subqueries); on EX_SUBQUERY the columns it must have, subcol the one
+     * it gives (UPDATE … SET (a, b) = (SELECT …)), setrow for that error */
+    int rown;
+    int subcol;
+    bool setrow;
     int height;            /* parser: 1 + the tallest operand (parse_expr.c fin) */
     /* filled in by the executor's binding pass */
     int col;               /* EX_COLUMN: column index in the row, -1 = rowid */
@@ -253,6 +262,8 @@ typedef struct Select {
     bool correlated;       /* refers to columns of an enclosing query */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
+    const struct Expr *const *res; /* all result columns as last run (row subqueries), or NULL */
+    int nres;
     bool ran;              /* run (so bound) at least once in this statement, or
                               checked by a dry run (select.c check_unrun) */
     bool cached;           /* uncorrelated subquery: result kept below */

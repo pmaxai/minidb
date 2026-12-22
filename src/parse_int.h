@@ -69,6 +69,10 @@ int parse_literal_row(Parser *p, Value *out, int cap);
 Expr *parse_param(Parser *p);
 /* Expression with operators binding at least as tight as min_prec. */
 Expr *parse_expr(Parser *p, int min_prec);
+/* Row values (parse_expr.c): the "row value misused" error (NULL), and the
+ * size of operands compared with each other (see there). */
+void *row_misused(Parser *p, uint32_t off);
+int row_operands(Parser *p, Expr *const *xs, int n, uint32_t off);
 /* SELECT body after the SELECT keyword (parser.c). */
 Select *parse_select(Parser *p);
 /* SELECT …, VALUES … or WITH … SELECT, nothing consumed yet. */

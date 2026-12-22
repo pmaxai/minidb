@@ -3,7 +3,7 @@
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: bad_col", "line": 4, "column": 37, "hint": "columns of b: id, y"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 5, "column": 16, "hint": "columns of b: id, y"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuchtable", "line": 6, "column": 45, "hint": "tables: b, a, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 7, "column": 27, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 7, "column": 23, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: a.nosuch", "line": 8, "column": 61, "hint": "columns of a: id, x"}}
 {"ok": true, "columns": ["id", "x"], "rows": []}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 10, "column": 26, "hint": "columns of b: id, y"}}

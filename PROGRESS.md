@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 03:22 UTC
+Updated: 2026-12-22 03:43 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -71,8 +71,11 @@ vector_index exploration (Next 0).
    commits).
 4. SQL not done: TEMP tables, SQLite's other
    pragmas (table_info and pragma_table_info() since 03:14 UTC; not
-   table_xinfo, index_list), row-value SET (a, b) = (...); GROUP BY
-   DESC-reversal quirk with a key collation differing from the column's.
+   table_xinfo, index_list); GROUP BY DESC-reversal quirk with a key
+   collation differing from the column's; UNION/INTERSECT/EXCEPT dedup
+   ignores a column's collation (SQLite: NOCASE merges 'A' and 'a'), and
+   x IN (compound with such a column) then differs too. Row values since
+   04:00 UTC (tools/probe_rowvalue.py).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows

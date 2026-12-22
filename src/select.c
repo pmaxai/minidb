@@ -318,17 +318,25 @@ static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, Ev
 
 /* ---- subqueries ---- */
 
-/* Collects first-column values; stops (false without an error) at max. */
+/* Collects the values of the first `want` columns (one with want 0, which
+ * takes any number of columns: EXISTS), rows one after another; stops
+ * (false without an error) after max rows. */
 typedef struct ListSink {
     VEC(Value) vals;
     size_t max;
     bool one_col;
+    int want;     /* 0: 1 column (one_col) or any; else exactly this many (row values) */
+    bool setrow;  /* UPDATE … SET (a, b) = (SELECT …): SQLite's message for a wrong count */
     uint32_t off;
 } ListSink;
 
 static bool list_begin(RowSink *k, int ncols, const char *const *names) {
     (void)names;
     ListSink *ls = k->ud;
+    if (ls->want > 0 && ncols != ls->want) {
+        if (ls->setrow) return db_error(k->err, "syntax_error", ls->off, "%d columns assigned %d values", ls->want, ncols);
+        return db_error(k->err, "syntax_error", ls->off, "sub-select returns %d columns - expected %d", ncols, ls->want);
+    }
     if (ls->one_col && ncols != 1) {
         return db_error(k->err, "syntax_error", ls->off, "sub-select returns %d columns - expected 1", ncols);
     }
@@ -337,6 +345,10 @@ static bool list_begin(RowSink *k, int ncols, const char *const *names) {
 
 static bool list_row(RowSink *k, const Value *vals) {
     ListSink *ls = k->ud;
+    if (ls->want > 1) {
+        for (int i = 0; i < ls->want; i++) vec_push(&ls->vals, vals[i]);
+        return ls->max == 0 || ls->vals.len < ls->max * (size_t)ls->want;
+    }
     vec_push(&ls->vals, vals[0]);
     return ls->max == 0 || ls->vals.len < ls->max;
 }
@@ -426,6 +438,8 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     d->where = rest;
     d->correlated = d->cached = d->ran = false;
     d->res0 = NULL;
+    d->res = NULL;
+    d->nres = 0;
     d->cache = NULL;
     d->ncache = 0;
     d->xstate = -1;
@@ -477,7 +491,9 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         *n = sub->ncache;
         return true;
     }
-    ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS, .off = e->off};
+    /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
+    const int want = e->kind == EX_EXISTS ? 0 : e->rown;
+    ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
     RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
@@ -487,7 +503,8 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
     *vals = copy;
-    *n = ls.vals.len;
+    *n = want > 1 ? ls.vals.len / (size_t)want : ls.vals.len;
+    if (e->kind == EX_IN && (sub->nvalues || sub->compound)) in_values_affinity(ctx, e, copy, *n);
     vec_free(&ls.vals);
     if (!sub->correlated && !((Db *)ctx->db)->dry) {
         sub->cached = true;
@@ -537,6 +554,11 @@ static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *
         for (int i = 0; i < n; i++) {
             if (!check_unrun(&ctx, s->values[r][i])) return false;
         }
+    }
+    if (s->nvalues) { /* SQLite: the columns' affinities are the last row's (as a compound's last core) */
+        s->res0 = s->values[s->nvalues - 1][0];
+        s->res = (const Expr *const *)s->values[s->nvalues - 1];
+        s->nres = n;
     }
     return db->dry || more;
 }
@@ -645,7 +667,8 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
     if (e->kind == EX_BINARY && e->op == OP_AND && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
     if (e->sub && !e->sub->ran) {
         Db *db = ctx->db;
-        ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS, .off = e->off};
+        const int want = e->kind == EX_EXISTS ? 0 : e->rown;
+        ListSink ls = {.max = 1, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
         RowSink sink = {list_begin, list_row, &ls, ctx->err, NULL, NULL};
         db->dry++;
         bool ok = run_select(db, e->sub, &sink, ctx->err, ctx);
@@ -751,6 +774,10 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         affs[i] = e->kind == EX_COLUMN ? e->aff : e->kind == EX_CAST ? e->cast_aff : -1;
     }
     s->res0 = ncols > 0 ? rcs[0].e : NULL;
+    const Expr **res = arena_alloc(a, sizeof(Expr *) * (size_t)(ncols + 1));
+    for (int i = 0; i < ncols; i++) res[i] = rcs[i].e;
+    s->res = res;
+    s->nres = ncols;
     const char **decl = arena_alloc(a, sizeof(char *) * (size_t)(ncols + 1));
     for (int i = 0; i < ncols; i++) {
         const Expr *e = rcs[i].e;

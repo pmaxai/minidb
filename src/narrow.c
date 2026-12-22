@@ -307,7 +307,7 @@ static bool in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
     ctx->err = &scratch;
     const Value *src = NULL;
     size_t m = (size_t)w->nargs;
-    int fb = -1; /* the other side's affinity */
+    int fb = -1; /* the other side's affinity (VALUES: none) */
     bool ok = true;
     if (w->sub) {
         Select *sub = w->sub;
@@ -316,7 +316,7 @@ static bool in_list(EvalCtx *ctx, const Expr *w, int caff, size_t max, Value **v
         const Expr *r0 = ok ? sub->res0 : NULL;
         if (r0 && r0->kind == EX_SUBQUERY) ok = false; /* (its affinity is another query's) */
         if (ok && in_select_coll(w) != COLL_BINARY) ok = false; /* (the index is in BINARY order) */
-        fb = !r0 ? caff : r0->kind == EX_COLUMN ? r0->aff : r0->kind == EX_CAST ? r0->cast_aff : -1;
+        fb = !r0 ? -1 : r0->kind == EX_COLUMN ? r0->aff : r0->kind == EX_CAST ? r0->cast_aff : -1;
     }
     Value *vk = ok ? arena_alloc(ctx->arena, (m + 1) * sizeof *vk) : NULL;
     int o = 0;

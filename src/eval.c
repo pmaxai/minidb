@@ -226,6 +226,8 @@ static Value compare_exprs(EvalCtx *ctx, OpKind op, const Expr *ea, Value a, con
     return compare_coll(ctx, op, a, b, coll);
 }
 
+static const Expr no_affinity_expr; /* (EX_LITERAL: no affinity, no collation) */
+
 static Value negate_if(Value v, bool neg) {
     if (!neg || v.type == VT_NULL) return v;
     return v_int(!value_truth(v));
@@ -343,7 +345,7 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
         return true;
     }
     /* the first result column as run (through SELECT * and compounds) */
-    const Expr *col = e->sub->res0 ? e->sub->res0 : e->a;
+    const Expr *col = e->sub->res0 ? e->sub->res0 : &no_affinity_expr; /* (VALUES: none) */
     const int coll = in_select_coll(e);
     struct InCache *c = e->in;
     if (c && n >= 8) {
@@ -376,7 +378,173 @@ static bool const_list(const Expr *e) {
     return true;
 }
 
+/* ---- row values ---- */
+
+/* One side of a row value comparison: an EX_ROW (values evaluated as
+ * needed) or a row subquery (run once: its first row, or NULLs). */
+typedef struct RowSide {
+    const Expr *e;
+    const Value *vals; /* subquery: its first row; NULL: it had none */
+    const Expr *affrow; /* an EX_ROW whose values give the affinities and collations instead, or NULL */
+} RowSide;
+
+static bool row_side(EvalCtx *ctx, const Expr *e, const Expr *affrow, RowSide *s) {
+    s->e = e;
+    s->vals = NULL;
+    s->affrow = affrow && affrow->kind == EX_ROW ? affrow : NULL;
+    if (e->kind == EX_ROW) return true;
+    const Value *vals;
+    size_t n;
+    if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+    if (!ctx->subquery(ctx, e, 1, &vals, &n)) return false;
+    s->vals = n ? vals : NULL;
+    return true;
+}
+
+/* Value i of a side, and the expression that gives its affinity and collation. */
+static bool row_value(EvalCtx *ctx, const RowSide *s, int i, const Expr **x, Value *v) {
+    if (s->e->kind == EX_ROW) {
+        *x = s->affrow ? s->affrow->args[i] : s->e->args[i];
+        return eval_expr(ctx, s->e->args[i], v);
+    }
+    const Select *q = s->e->sub;
+    *x = q->res && i < q->nres ? q->res[i] : &no_affinity_expr;
+    *v = s->vals ? s->vals[i] : v_null();
+    return true;
+}
+
+/* SQLite's affinity of an IN test (sqlite3CompareAffinity): numeric if
+ * both sides have one and either is numeric, none if both have another,
+ * else the one side's. */
+static int in_affinity(int fa, int fb) {
+    if (fa != NO_AFFINITY && fb != NO_AFFINITY) return is_numeric_aff(fa) || is_numeric_aff(fb) ? AFF_NUMERIC : AFF_NONE;
+    return fa != NO_AFFINITY ? fa : fb;
+}
+
+/* x IN (VALUES …) or a compound: the values of earlier rows or cores need
+ * not have the affinities of the last one's expressions, which SQLite gives
+ * them (and x) in its ephemeral table; converted once as they are made. */
+void in_values_affinity(EvalCtx *ctx, const Expr *e, Value *vals, size_t n) {
+    const Select *q = e->sub;
+    const int k = e->rown ? e->rown : 1;
+    if (!q->res || q->nres < k) return;
+    for (int i = 0; i < k; i++) {
+        const Expr *lx = e->a;
+        if (e->rown && lx->kind == EX_ROW) lx = lx->args[i];
+        else if (e->rown) lx = lx->sub->res && i < lx->sub->nres ? lx->sub->res[i] : &no_affinity_expr;
+        int aff = in_affinity(expr_affinity(lx), expr_affinity(q->res[i]));
+        if (aff == NO_AFFINITY || aff == AFF_NONE) continue;
+        for (size_t r = 0; r < n; r++) {
+            Value *v = &vals[r * (size_t)k + (size_t)i];
+            *v = apply_affinity(ctx->arena, *v, (Affinity)aff);
+        }
+    }
+}
+
+/* SQLite's row value comparison (codeVectorCompare): pairs compared left
+ * to right with their own affinities and collations; =, <>, IS and IS NOT
+ * combine every pair (a false pair decides), <, <=, >, >= are decided by
+ * the first pair that is not equal (NULL if it has a NULL). */
+static bool row_compare(EvalCtx *ctx, OpKind op, const Expr *l, const Expr *r, int n, const Expr *raff, Value *out) {
+    RowSide ls, rs;
+    if (!row_side(ctx, l, NULL, &ls) || !row_side(ctx, r, raff, &rs)) return false;
+    const bool order = op >= OP_LT && op <= OP_GE;
+    const OpKind strict = op == OP_LE ? OP_LT : op == OP_GE ? OP_GT : op;
+    const OpKind pair = op == OP_NE ? OP_EQ : op == OP_ISNOT ? OP_IS : op;
+    bool saw_null = false;
+    for (int i = 0; i < n; i++) {
+        const Expr *lx, *rx;
+        Value a, b;
+        if (!row_value(ctx, &ls, i, &lx, &a) || !row_value(ctx, &rs, i, &rx, &b)) return false;
+        const int coll = compare_collation(lx, rx);
+        if (rs.affrow) { /* VALUES rows: both sides take the IN's affinity (SQLite's ephemeral table) */
+            int aff = in_affinity(expr_affinity(lx), expr_affinity(rx));
+            if (aff != NO_AFFINITY) {
+                a = apply_affinity(ctx->arena, a, (Affinity)aff);
+                b = apply_affinity(ctx->arena, b, (Affinity)aff);
+            }
+            lx = rx = &no_affinity_expr;
+        }
+        if (order) {
+            Value c = compare_exprs(ctx, i == n - 1 ? op : strict, lx, a, rx, b, coll);
+            if (i == n - 1 || c.type == VT_NULL || c.u.i) {
+                *out = c;
+                return true;
+            }
+            Value eq = compare_exprs(ctx, OP_EQ, lx, a, rx, b, coll);
+            if (!(eq.type == VT_INT && eq.u.i)) break;
+            continue;
+        }
+        Value c = compare_exprs(ctx, pair, lx, a, rx, b, coll);
+        if (c.type == VT_NULL) {
+            saw_null = true;
+        } else if (!c.u.i) {
+            *out = v_int(op == OP_NE || op == OP_ISNOT);
+            return true;
+        }
+    }
+    if (order) *out = v_int(0);
+    else *out = saw_null ? v_null() : v_int(op == OP_EQ || op == OP_IS);
+    return true;
+}
+
+/* (a, b) IN (SELECT x, y …) and (a, b) IN ((1, 2), …): true if a row is
+ * equal, else NULL if a row could be (a NULL pair), else false. A list of
+ * two or more rows is a VALUES subquery to SQLite: its last row gives every
+ * row's affinities and collations (as a compound's last core). */
+static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
+    const int k = e->rown;
+    bool saw_null = false;
+    if (!e->sub) {
+        for (int j = 0; j < e->nargs; j++) {
+            Value c;
+            if (!row_compare(ctx, OP_EQ, e->a, e->args[j], k, e->nargs > 1 ? e->args[e->nargs - 1] : NULL, &c)) return false;
+            if (c.type == VT_NULL) saw_null = true;
+            else if (c.u.i) {
+                *out = v_int(!e->negated);
+                return true;
+            }
+        }
+        *out = saw_null ? v_null() : v_int(e->negated);
+        return true;
+    }
+    const Value *vals;
+    size_t n;
+    if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+    if (!ctx->subquery(ctx, e, 0, &vals, &n)) return false;
+    if (n == 0) {
+        *out = v_int(e->negated);
+        return true;
+    }
+    RowSide ls;
+    if (!row_side(ctx, e->a, NULL, &ls)) return false;
+    Value *lv = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)k);
+    const Expr **lx = arena_alloc_raw(ctx->arena, sizeof(Expr *) * (size_t)k);
+    for (int i = 0; i < k; i++) {
+        if (!row_value(ctx, &ls, i, &lx[i], &lv[i])) return false;
+    }
+    const Select *q = e->sub;
+    for (size_t r = 0; r < n; r++) {
+        bool all = true, null = false;
+        for (int i = 0; i < k && all; i++) {
+            const Expr *rx = q->res && i < q->nres ? q->res[i] : &no_affinity_expr; /* (VALUES: none) */
+            Value c = compare_exprs(ctx, OP_EQ, lx[i], lv[i], rx, vals[r * (size_t)k + (size_t)i],
+                                    compare_collation(lx[i], rx));
+            if (c.type == VT_NULL) null = true;
+            else if (!c.u.i) all = false;
+        }
+        if (all && !null) {
+            *out = v_int(!e->negated);
+            return true;
+        }
+        saw_null = saw_null || (all && null);
+    }
+    *out = saw_null ? v_null() : v_int(e->negated);
+    return true;
+}
+
 static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
+    if (e->rown) return eval_in_row(ctx, e, out);
     Value a;
     if (!eval_expr(ctx, e->a, &a)) return false;
     if (e->sub) return eval_in_select(ctx, e, a, out);
@@ -419,6 +587,15 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
 }
 
 static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
+    if (e->rown) { /* (a, b) BETWEEN (x, y) AND (z, w): >= and <= on rows */
+        Value x, y;
+        if (!row_compare(ctx, OP_GE, e->a, e->b, e->rown, NULL, &x) ||
+            !row_compare(ctx, OP_LE, e->a, e->c, e->rown, NULL, &y)) {
+            return false;
+        }
+        *out = negate_if(op_binary(ctx, OP_AND, x, y), e->negated);
+        return true;
+    }
     Value a, lo, hi;
     if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &lo) || !eval_expr(ctx, e->c, &hi)) {
         return false;
@@ -457,12 +634,16 @@ static bool eval_like(EvalCtx *ctx, const Expr *e, Value *out) {
 
 static bool eval_case(EvalCtx *ctx, const Expr *e, Value *out) {
     Value base = v_null();
-    if (e->a && !eval_expr(ctx, e->a, &base)) return false;
+    if (e->a && !e->rown && !eval_expr(ctx, e->a, &base)) return false;
     for (int i = 0; i + 1 < e->nargs; i += 2) {
-        Value w;
-        if (!eval_expr(ctx, e->args[i], &w)) return false;
+        Value w = v_null();
+        if (!e->rown && !eval_expr(ctx, e->args[i], &w)) return false;
         bool hit;
-        if (e->a) {
+        if (e->rown) { /* CASE (a, b) WHEN (x, y) …: rows compared with = */
+            Value r;
+            if (!row_compare(ctx, OP_EQ, e->a, e->args[i], e->rown, NULL, &r)) return false;
+            hit = r.type == VT_INT && r.u.i;
+        } else if (e->a) {
             Value r = compare_exprs(ctx, OP_EQ, e->a, base, e->args[i], w, compare_collation(e->a, e->args[i]));
             hit = r.type == VT_INT && r.u.i;
         } else {
@@ -599,9 +780,11 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
         if (!ctx->subquery(ctx, e, 1, &vals, &n)) return false;
         if (e->kind == EX_EXISTS) *out = v_int(n > 0);
-        else *out = n ? vals[0] : v_null();
+        else *out = n ? vals[e->subcol] : v_null(); /* (subcol: UPDATE … SET (a, b) = (SELECT …)) */
         return true;
     }
+    case EX_ROW: return db_error(ctx->err, "syntax_error", e->off, "row value misused");
+    case EX_ROWCMP: return row_compare(ctx, e->op, e->a, e->b, e->rown, NULL, out);
     case EX_STAR:
         return db_error(ctx->err, "syntax_error", e->off, "no tables specified");
     case EX_IN: return eval_in(ctx, e, out);

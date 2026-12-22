@@ -430,9 +430,45 @@ static void set_collation(Expr *e) {
     }
 }
 
+/* An operand of a row value comparison (rown set): an EX_ROW's values
+ * bind one by one; anything else as usual. */
+static bool bind_row_kid(Expr *k, const BindScope *sc, DbError *err) {
+    if (!k || k->kind != EX_ROW) return bind_scoped(k, sc, err);
+    for (int i = 0; i < k->nargs; i++) {
+        if (!bind_scoped(k->args[i], sc, err)) return false;
+    }
+    k->konst = false;
+    return true;
+}
+
+/* EX_ROWCMP, and IN, BETWEEN and CASE on row values. */
+static bool bind_row_parent(Expr *e, const BindScope *sc, DbError *err) {
+    if (!bind_row_kid(e->a, sc, err)) return false;
+    if (e->kind == EX_CASE) {
+        for (int i = 0; i < e->nargs; i++) {
+            if (!(i % 2 == 0 && i + 1 < e->nargs ? bind_row_kid : bind_scoped)(e->args[i], sc, err)) return false;
+        }
+        if (!bind_scoped(e->b, sc, err)) return false;
+    } else {
+        if (!bind_row_kid(e->b, sc, err) || !bind_row_kid(e->c, sc, err)) return false;
+        for (int i = 0; i < e->nargs; i++) {
+            if (!bind_row_kid(e->args[i], sc, err)) return false;
+        }
+    }
+    e->konst = false;
+    return true;
+}
+
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
+    if (e->kind == EX_ROW) {
+        db_error(err, "syntax_error", e->off, "row value misused");
+        db_error_hint(err, "a row value (a, b) can be compared with another of the same size or a subquery, "
+                           "tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …");
+        return false;
+    }
+    if (e->rown && e->kind != EX_SUBQUERY) return bind_row_parent(e, sc, err);
     if (e->kind == EX_STAR) return db_error(err, "syntax_error", e->off, "near \"*\": syntax error");
     if (e->kind == EX_LITERAL) {
         e->konst = true;

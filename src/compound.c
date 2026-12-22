@@ -207,6 +207,8 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     }
     /* SQLite: a compound subquery compares with its rightmost core's affinity */
     w->res0 = core->res0;
+    w->res = core->res;
+    w->nres = core->nres;
     if (ok) ok = finish(db, w, &acc, sink, err);
     vec_free(&acc.rows);
     return ok;

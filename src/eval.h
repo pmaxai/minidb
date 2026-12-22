@@ -42,6 +42,9 @@ static inline int expr_collation(const Expr *e) {
 /* The collation comparing bound l and r (SQLite's
  * sqlite3BinaryCompareCollSeq; bind.c). */
 int compare_collation(const Expr *l, const Expr *r);
+/* x IN (VALUES …) / a compound subquery: its values (n rows of x's size)
+ * take the IN's affinity, as SQLite stores them (select.c, when made). */
+void in_values_affinity(EvalCtx *ctx, const Expr *e, Value *vals, size_t n);
 /* The collation of `x IN (SELECT y …)` once the subquery ran: as for
  * x = y (explicit x, explicit y, x's column, y's column). */
 int in_select_coll(const Expr *e);
