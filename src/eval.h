@@ -45,6 +45,11 @@ int compare_collation(const Expr *l, const Expr *r);
 /* The collation of `x IN (SELECT y …)` once the subquery ran: as for
  * x = y (explicit x, explicit y, x's column, y's column). */
 int in_select_coll(const Expr *e);
+/* A hash set of n values for tests `left = col` (col's values; affinity
+ * and collation coll as that comparison has them), in ctx's arena;
+ * in_set_has: whether a (not NULL) equals one of them. */
+struct InCache *in_set_new(EvalCtx *ctx, const Expr *left, const Expr *col, const Value *vals, size_t n, int coll);
+bool in_set_has(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a, int coll);
 
 /* Binary/unary operators on values (shared with the executor). */
 Value op_binary(EvalCtx *ctx, OpKind op, Value a, Value b);

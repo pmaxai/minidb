@@ -341,10 +341,137 @@ static bool list_row(RowSink *k, const Value *vals) {
     return ls->max == 0 || ls->vals.len < ls->max;
 }
 
+/* Whether e reads only its own query's row (no outer column, no
+ * subquery, no window). */
+static bool local_only(const Expr *e) {
+    if (!e) return true;
+    if (e->kind == EX_COLUMN) return e->depth == 0;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win) return false;
+    if (!local_only(e->a) || !local_only(e->b) || !local_only(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!local_only(e->args[i])) return false;
+    }
+    return true;
+}
+
+/* The AND-terms of w. */
+static void and_terms(Expr *w, Expr **out, int *n, int max) {
+    if (w && w->kind == EX_BINARY && w->op == OP_AND) {
+        and_terms(w->a, out, n, max);
+        and_terms(w->b, out, n, max);
+    } else if (w && *n < max) {
+        out[(*n)++] = w;
+    } else if (w) {
+        *n = max + 1; /* (too many) */
+    }
+}
+
+/* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
+ * outer side a column of the query one level up and rest local: the
+ * inner values of the rows that pass rest, found once (a query of their
+ * own), go into a hash set, and each outer row is a probe instead of a
+ * query (SQLite: a bloom filter and an automatic index). Sets
+ * sub->xstate; false when it does not apply or the values are not to be
+ * had (the query is then run per row as before). */
+static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
+    if (sub->compound || sub->next || sub->nfrom != 1 || sub->ngroup || sub->having || sub->nwin || sub->limit ||
+        sub->offset || sub->nctes || !sub->where) {
+        return false;
+    }
+    for (int i = 0; i < sub->ncols; i++) {
+        if (!sub->cols[i].e || has_aggregate(sub->cols[i].e)) return false; /* (one row whatever WHERE says) */
+    }
+    enum { MAXT = 16 };
+    Expr *t[MAXT];
+    int nt = 0, eq = -1;
+    and_terms(sub->where, t, &nt, MAXT);
+    if (nt > MAXT) return false;
+    const Expr *in = NULL, *out = NULL;
+    for (int i = 0; i < nt; i++) {
+        if (local_only(t[i])) continue;
+        const Expr *a = t[i]->a, *b = t[i]->b;
+        if (eq >= 0 || t[i]->kind != EX_BINARY || t[i]->op != OP_EQ || !a || !b || a->kind != EX_COLUMN ||
+            b->kind != EX_COLUMN) {
+            return false;
+        }
+        if (a->depth == 0 && b->depth == 1) in = a, out = b;
+        else if (a->depth == 1 && b->depth == 0) in = b, out = a;
+        else return false;
+        eq = i;
+    }
+    if (eq < 0) return false;
+    Expr *rest = NULL; /* the other terms, as an AND chain */
+    for (int i = 0; i < nt; i++) {
+        if (i == eq) continue;
+        if (!rest) {
+            rest = t[i];
+            continue;
+        }
+        Expr *and = arena_alloc(ctx->arena, sizeof *and);
+        and->kind = EX_BINARY;
+        and->op = OP_AND;
+        and->a = rest;
+        and->b = t[i];
+        and->off = t[i]->off;
+        rest = and;
+    }
+    Select *d = arena_alloc(ctx->arena, sizeof *d);
+    *d = *sub;
+    d->cols = arena_alloc(ctx->arena, sizeof *d->cols);
+    d->cols[0] = (ResultCol){(Expr *)in, NULL, "k"};
+    d->ncols = 1;
+    d->distinct = false;
+    d->order = NULL;
+    d->norder = 0;
+    d->where = rest;
+    d->correlated = d->cached = d->ran = false;
+    d->res0 = NULL;
+    d->cache = NULL;
+    d->ncache = 0;
+    d->xstate = -1;
+    ListSink ls = {.max = 0, .one_col = true, .off = off};
+    DbError scratch = {0};
+    RowSink sink = {list_begin, list_row, &ls, &scratch, NULL};
+    bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
+    Expr o = *out;
+    o.depth = 0; /* (this context's own column) */
+    if (ok) {
+        sub->xouter = out;
+        sub->xinner = in;
+        sub->xcoll = t[eq]->coll;
+        sub->xset = in_set_new(ctx, &o, in, ls.vals.items, ls.vals.len, sub->xcoll);
+    }
+    vec_free(&ls.vals);
+    return ok;
+}
+
+static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
+    static const Value one = {.type = VT_INT, .u.i = 1};
+    Select *sub = e->sub;
+    if (!sub->xstate) sub->xstate = exists_plan(ctx, sub, e->off) ? 1 : -1;
+    if (sub->xstate < 0) return false;
+    Expr o = *sub->xouter;
+    o.depth = 0;
+    Value v;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, &o, &v);
+    ctx->err = saved;
+    if (!ok) return false;
+    *vals = &one;
+    *n = v.type != VT_NULL && in_set_has(ctx, sub->xset, &o, sub->xinner, v, sub->xcoll);
+    return true;
+}
+
 /* SubqueryFn for eval: runs e->sub with ctx as the enclosing query.
  * Uncorrelated results are computed once per statement. */
 static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
     Select *sub = e->sub;
+    /* (from the second row on: the first run bound it, and told whether it is correlated) */
+    if (e->kind == EX_EXISTS && sub->ran && sub->correlated && sub->xstate >= 0 && !((Db *)ctx->db)->dry &&
+        exists_by_set(ctx, e, vals, n)) {
+        return true;
+    }
     if (sub->cached) {
         *vals = sub->cache;
         *n = sub->ncache;

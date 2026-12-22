@@ -317,6 +317,17 @@ int in_select_coll(const Expr *e) {
     return r0 ? compare_collation(e->a, r0) : e->coll;
 }
 
+struct InCache *in_set_new(EvalCtx *ctx, const Expr *left, const Expr *col, const Value *vals, size_t n, int coll) {
+    struct InCache *c = arena_alloc(ctx->arena, sizeof *c);
+    in_set_build(ctx, c, left, col, vals, n, coll);
+    return c;
+}
+
+bool in_set_has(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a, int coll) {
+    Value r = in_set_probe(ctx, c, left, col, a, coll);
+    return r.type == VT_INT && r.u.i;
+}
+
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */
 static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;

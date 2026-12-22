@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""EXISTS / NOT EXISTS correlated through one equality (select.c
+exists_by_set: from the second outer row on, the inner values of the rows
+that pass the rest of WHERE are a hash set) against sqlite3: mixed
+affinities and NULLs on both sides, a NOCASE column, extra inner terms,
+outer terms, LIMIT, an aggregate subquery (always a row), a second
+correlated term (not by the set), outputs in order.
+
+  tools/probe_exists.py [BIN] [ROUNDS]
+"""
+import random, sqlite3, subprocess, json, sys
+binp = sys.argv[1] if len(sys.argv) > 1 else './minidb'
+bad = 0; total = 0
+for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
+    r = random.Random(seed)
+    def val():
+        k = r.random()
+        if k < 0.1: return 'NULL'
+        if k < 0.2: return f"'{r.choice(['a','A','b','1','2.0',' 3','x'])}'"
+        if k < 0.3: return f"{r.randint(0,6)}.0"
+        if k < 0.35: return f"{r.randint(0,6)}.5"
+        return str(r.randint(0, 6))
+    setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c TEXT, d TEXT COLLATE NOCASE)",
+             "CREATE TABLE s (k, m INTEGER, n TEXT, p TEXT COLLATE NOCASE)"]
+    setup.append("INSERT INTO t VALUES " + ", ".join(f"({i}, {val()}, {val()}, {val()}, {val()})" for i in range(1, 60)))
+    ns = r.randint(0, 25)
+    if ns: setup.append("INSERT INTO s VALUES " + ", ".join(f"({val()}, {val()}, {val()}, {val()})" for i in range(ns)))
+    qs = []
+    for _ in range(60):
+        oc = r.choice(['a', 'b', 'c', 'd', 'id'])
+        ic = r.choice(['k', 'm', 'n', 'p'])
+        eq = r.choice([f"s.{ic} = t.{oc}", f"t.{oc} = s.{ic}"])
+        rest = r.choice(["", f" AND s.m > {r.randint(0,5)}", f" AND s.n IS NOT NULL", f" AND (s.k < 3 OR s.p = 'a')", f" AND s.m IN (1, 2, 3)"])
+        rest2 = r.choice(["", " AND t.b > 1", " OR t.a IS NULL"])
+        neg = r.choice(["", "NOT "])
+        qs.append(r.choice([
+            f"SELECT id FROM t WHERE {neg}EXISTS (SELECT 1 FROM s WHERE {eq}{rest}){rest2} ORDER BY id",
+            f"SELECT id, {neg}EXISTS (SELECT * FROM s WHERE {eq}{rest}) FROM t ORDER BY id",
+            f"SELECT count(*) FROM t WHERE {neg}EXISTS (SELECT s.k FROM s WHERE {eq}{rest} LIMIT 1)",
+            f"SELECT count(*) FROM t WHERE EXISTS (SELECT count(*) FROM s WHERE {eq}{rest})",
+            f"SELECT id FROM t WHERE EXISTS (SELECT 1 FROM s AS x WHERE x.{ic} = t.{oc} AND x.m = t.b) ORDER BY id",
+        ]))
+    out = subprocess.run([binp, '--json'], input=";\n".join(setup + qs) + ";\n", capture_output=True, text=True).stdout.strip().split("\n")
+    db = sqlite3.connect(':memory:')
+    for st in setup: db.execute(st)
+    for q, o in zip(qs, out[len(setup):]):
+        total += 1
+        ref = [list(x) for x in db.execute(q).fetchall()]
+        got = json.loads(o).get('rows')
+        if got != ref:
+            bad += 1
+            if bad <= 5: print('BAD', q, str(got)[:120], str(ref)[:120])
+print(total, 'queries', bad, 'bad')

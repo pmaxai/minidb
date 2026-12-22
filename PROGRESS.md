@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 02:08 UTC
+Updated: 2026-12-22 02:14 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,9 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 02:14 UTC: EXISTS correlated through one equality: the inner
+  values of rows passing the rest of WHERE become a hash set once (1M
+  rows 600 -> 47 ms; SQLite 50 ms). tools/probe_exists.py.
 - 2026-12-22 02:08 UTC: stage13 fix: x IN (SELECT y) uses x = y's
   collation (y's explicit or column one too) also in its hash set (it
   compared texts in BINARY from the second row on); COLLATE keeps its
@@ -45,8 +48,6 @@ vector_index exploration (Next 0).
 - 2026-12-21 22:40 UTC: column-copy filter answers kept per table version:
   vector search with a 0.1% filter 16 -> 7 ms (50 queries, 1M rows).
   substr() at the ends of 64 bits as SQLite (funcdiff).
-- 2026-12-21 22:20 UTC: number columns of a table with vectors copied with
-  its bulk load: first filtered searches (bench f1, f01) 45-60 -> 10-16 ms.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -71,9 +72,8 @@ vector_index exploration (Next 0).
 4. SQL not done: TEMP tables, json_patch/json_pretty, SQLite's other
    pragmas (table_info...), row-value SET (a, b) = (...); GROUP BY
    DESC-reversal quirk with a key collation differing from the column's.
-5. Lookups: EXISTS (SELECT ... WHERE s.x = t.a) scans t (1M rows 0.6 s);
-   UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a): SQLite can hit
-   a UNIQUE error midway.
+5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
+   SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows
    1.5 GB, then the int8 copies and the clusters made after the load);
    read_vectors maps its file since 02:00 UTC (load 4.5 -> 3.8 s).
