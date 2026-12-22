@@ -147,7 +147,8 @@ static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p
     memset(p, 0, sizeof *p);
     if (w->kind == EX_BETWEEN) {
         int col = access_level_col(sl, k0, w->a);
-        if (w->negated || !(col == t->ncols || col == t->ipk) || !w->b->konst || !w->c->konst) return false;
+        /* (col < 0: another table's column; ipk is -1, too, without an INTEGER PRIMARY KEY) */
+        if (w->negated || col < 0 || !(col == t->ncols || col == t->ipk) || !w->b->konst || !w->c->konst) return false;
         p->lo = w->b;
         p->hi = w->c;
     } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
@@ -159,7 +160,7 @@ static bool range_term(const SourceList *sl, int k0, const Expr *w, LevelPath *p
             op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : OP_LE;
         }
         int col = access_level_col(sl, k0, c);
-        if (!(col == t->ncols || col == t->ipk) || !k->konst) return false;
+        if (col < 0 || !(col == t->ncols || col == t->ipk) || !k->konst) return false;
         if (op == OP_LT || op == OP_LE) p->hi = k, p->hi_strict = op == OP_LT;
         else p->lo = k, p->lo_strict = op == OP_GT;
     } else {

@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 60}
+{"ok": true, "changes": 20}
+{"ok": true, "changes": 90}
+{"ok": true, "columns": ["count(*)", "sum(i.n)"], "rows": [[10, 350]]}
+{"ok": true, "columns": ["count(*)", "sum(i.n)"], "rows": [[6, 78]]}
+{"ok": true, "columns": ["count(*)", "sum(i.n)"], "rows": [[16, 744]]}
+{"ok": true, "columns": ["count(*)", "sum(i.n)"], "rows": [[36, 1638]]}
+{"ok": true, "columns": ["count(*)", "sum(i.n)"], "rows": [[15, 660]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[11]]}
