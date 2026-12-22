@@ -7,7 +7,11 @@ functions, compounds, DISTINCT, ORDER BY ... LIMIT; scalar, IN and EXISTS
 subqueries in every expression; now and then INSERT ... SELECT, UPDATE
 (also ... FROM) and DELETE with such expressions, then the whole table.
 
-  tools/probe_nested.py [--bin B] [--rounds N] [--seed S] [--queries Q] [--depth D] [--file]
+  tools/probe_nested.py [--bin B] [--rounds N] [--seed S] [--queries Q] [--depth D] [--file] [--rows N]
+
+--rows N: tables of N/3 to N rows (default 0 to 7), for what is done only
+with more rows (indexes, hash tables, column copies); queries that take
+sqlite3 long are left out.
 
 Rows are compared sorted (LIMIT only after an ORDER BY over all columns);
 a query that fails in both counts as equal.
@@ -29,6 +33,7 @@ ap.add_argument('--queries', type=int, default=60)
 ap.add_argument('--depth', type=int, default=3)
 ap.add_argument('--file', action='store_true', help='a database file, in two sessions')
 ap.add_argument('--show', type=int, default=5)
+ap.add_argument('--rows', type=int, default=0)
 args = ap.parse_args()
 
 BASE = {'t1': ['id', 'a', 'b', 's'], 't2': ['id', 'a', 'c', 's'], 't3': ['a', 'd'], 'v1': ['a', 'n', 'm'], 'v2': ['id', 's', 'x']}
@@ -218,7 +223,11 @@ def setup(r):
     v = lambda *c: r.choice(c)
     i = lambda: v('NULL', '0', '1', '2', '3', '4')
     s = lambda: v('NULL', "'a'", "'b'", "'ab'", "'A'", "''", "'2'")
-    for t, n in (('t1', r.randint(0, 7)), ('t2', r.randint(0, 7)), ('t3', r.randint(0, 5))):
+    if args.rows:
+        i = lambda: v('NULL', '0', '1', '2', '3', *[str(r.randint(0, args.rows // 2))] * 6)
+        s = lambda: v('NULL', "'a'", "'b'", "'ab'", "'A'", "''", "'2'", "'a longer text'", *[f"'s{r.randint(0, args.rows // 4)}'"] * 6)
+    size = lambda least, most: r.randint(args.rows // 3, args.rows) if args.rows else r.randint(least, most)
+    for t, n in (('t1', size(0, 7)), ('t2', size(0, 7)), ('t3', size(0, 5))):
         for k in range(n):
             if t == 't1': out.append(f"INSERT INTO t1 VALUES ({k + 1}, {i()}, {v('NULL', '0.5', '1', '2.5', '-1')}, {s()})")
             elif t == 't2': out.append(f"INSERT INTO t2 VALUES ({k + 1}, {i()}, {v(i(), s(), '1.5')}, {s()})")
@@ -264,6 +273,24 @@ for seed in range(args.seed, args.seed + args.rounds):
     r = random.Random(seed)
     first = setup(r)
     qs = statements(r)
+    if args.rows: # leave out what would run for minutes
+        db = sqlite3.connect(':memory:', isolation_level=None)
+        db.execute('BEGIN')
+        for s in first: db.execute(s)
+        db.execute('COMMIT')
+        some = []
+        for q in qs:
+            steps = [0]
+            def more():
+                steps[0] += 1
+                return steps[0] > 300
+            db.set_progress_handler(more, 10000)
+            try: db.execute(q).fetchall()
+            except Exception as e:
+                if 'interrupted' in str(e): continue
+            some.append(q)
+        qs = some
+        db.close()
     if args.file:
         path = os.path.join(tempfile.mkdtemp(), 'x.db')
         a = subprocess.run([args.bin, '--json', path], input=(';\n'.join(first) + ';\n').encode(), capture_output=True).stdout
