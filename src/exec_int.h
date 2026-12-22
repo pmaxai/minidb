@@ -353,6 +353,7 @@ typedef struct Source {
     Arena *a;
     const char *const *from;   /* a bracketed join: per column its table's name there (Select.nest_from) */
     const unsigned char *kind; /* … and NEST_* */
+    bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
 
 typedef struct SourceList {
@@ -570,6 +571,15 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
  * level's round (its keys read the earlier levels' current rows); next
  * row of the round, NULL at its end. */
 void access_plan_join(Scan *sc, const Expr *where);
+/* A value for level k (NULL e: yes) that is fixed while the level runs: a
+ * constant, an outer query's column, a column of an earlier level, or an
+ * expression of those (b.k = a.k + 1) without subqueries, aggregates or
+ * windows. lvl: loop level of each source (NULL: FROM order). */
+bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e);
+bool access_conv_col(int col_aff, const Expr *key);
+/* joincost.c, once the order is known: the sources that SQLite would read
+ * through an automatic index: keys[s] marks the columns looked up (else NULL). */
+void access_auto_levels(Scan *sc, const Expr *where, bool **keys);
 /* Before access_plan_join: a two-table inner join may loop the second
  * table outside (Scan.ord), as SQLite's planner would. */
 void access_plan_order(Scan *sc, const Expr *where);
@@ -663,6 +673,9 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
  * statement, so that its errors (unknown names, column counts) are
  * reported even when no row ever needed it. ctx: the query e belongs to. */
 bool check_unrun(EvalCtx *ctx, Expr *e);
+/* Binds the subqueries of ctx's query that did not run yet (their errors
+ * are reported when it ends). */
+void bind_unrun(EvalCtx *ctx);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);

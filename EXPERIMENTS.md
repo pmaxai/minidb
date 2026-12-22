@@ -2389,3 +2389,14 @@ not wait. Weaknesses: the read path must stay safe for threads (it had to
 for the server); nothing for key lookups, for tables not in memory yet,
 for `--requests` and for the server's connections.
 Decision: new default.
+Second proposal on the branch (reviewed at 7e2eeed, 2026-12-22 23:20 UTC):
+with 7 or more workers the main thread only hands statements out
+(HELP_BELOW in pipeline.c). Dropped, the branch is not merged again: no
+machine with 8 cores was there to measure it, and by the same kind of
+reasoning it costs more than it saves. In a batch of alike statements
+(all benchmarks) the window of 8 per thread lasts 8 rounds, so the
+workers never run dry while the main thread runs one, and giving up its
+share costs 1/8 of the throughput; it helps only when the main thread
+happens to take a statement 60 times as long as those behind it. If a
+machine with 8 cores or more shows workers waiting (statements_bench.py
+with a mixed batch), hand out from the workers instead.

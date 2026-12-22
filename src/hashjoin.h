@@ -16,6 +16,9 @@ typedef struct JoinHash JoinHash;
 /* own = key: may it be looked up so? */
 bool join_hash_usable(const Expr *own, const Expr *key);
 JoinHash *join_hash_new(Arena *a, const Expr *own, const Expr *key, int coll);
+/* Before its first use: each bucket's rows come in the order of this list
+ * of all positions, not in table order. */
+void join_hash_ordered(JoinHash *h, const uint32_t *order);
 /* The positions of the rows of level k that can satisfy it for the earlier
  * levels' current rows; false: all have to be looked at. */
 bool join_hash_rows(Scan *sc, int k, JoinHash *h, const uint32_t **pos, size_t *n);

@@ -203,6 +203,7 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
     e->name = sl->src[k].t->cols[c].name;
     e->col = sl->src[k].base + c;
     e->aff = col_cmp_aff(sl->src[k].t, c);
+    if (sl->src[k].used && c != sl->src[k].t->ipk) sl->src[k].used[c] = true;
     return e;
 }
 
@@ -380,6 +381,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         }
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
+        if (s->nfrom > 1 && !it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
+        sl->src[k].used = it->used;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
         if (it->sub && !it->alias) sl->src[k].name = "";
