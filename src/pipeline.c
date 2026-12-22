@@ -24,6 +24,8 @@ enum {
     WINDOW = 32,       /* statements handed out and not answered, at most */
     MOST_WORKERS = 16,
     LIGHT_AFTER = 16,  /* a run is judged after this many statements */
+    PROBE = 4,         /* one statement in so many is asked what it waited for, */
+    PROBES = 6,        /* and after this many of them the run is judged by that */
     SAMPLE = 4,        /* the main loop times one candidate in so many */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
@@ -64,19 +66,29 @@ struct Pipeline {
     uint64_t until;       /* … for head to reach this (or for a job given back, with none running) */
     double recall;        /* the main session's PRAGMA vector_recall */
     int64_t run_ns;       /* this run: time in statements, */
-    uint64_t run_jobs;    /* and how many */
+    uint64_t run_jobs;    /* and how many; */
+    int64_t probe_cpu;    /* of every PROBE-th: the processor time its thread had, */
+    int64_t probe_wall;   /* of this much time */
+    int probes;
     /* the main thread's own: */
     int64_t min_ns;       /* a run pays from statements this long */
     int64_t avg_ns;       /* recent candidates */
     unsigned sample;
     uint64_t skip;        /* candidates to leave alone before the next run, */
     uint64_t backoff;     /* after the last one ended with a job given back */
-    uint64_t n_runs, n_jobs, n_back; /* MINIDB_STATEMENTS_TRACE=1: printed at the end */
+    uint64_t n_runs, n_jobs, n_back, n_held; /* MINIDB_STATEMENTS_TRACE=1: printed at the end */
 };
 
 int64_t pipeline_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/* The processor time this thread has had. */
+static int64_t thread_cpu(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
 }
 
@@ -139,6 +151,7 @@ static void *worker_main(void *arg) {
     for (;;) {
         while (!p->quit && !(p->active && !p->back && p->next < p->tail)) pthread_cond_wait(&p->work, &p->mu);
         if (p->quit) break;
+        bool probe = p->next % PROBE == 0;
         Job *j = &p->jobs[p->next++ % WINDOW];
         j->state = J_RUNNING;
         p->running++;
@@ -146,17 +159,24 @@ static void *worker_main(void *arg) {
         pthread_mutex_unlock(&p->mu);
 
         vector_recall_set(recall);
+        int64_t c0 = probe ? thread_cpu() : 0;
         int64_t t0 = pipeline_now();
         Output o;
         out_init_buf(&o, &j->out);
         bool done = db_execute_read(w->db, j->text.buf, j->text.len, j->line, j->col, &o);
         out_free(&o);
         int64_t ns = pipeline_now() - t0;
+        int64_t cpu = probe ? thread_cpu() - c0 : 0;
 
         pthread_mutex_lock(&p->mu);
         p->running--;
         p->run_ns += ns;
         p->run_jobs++;
+        if (probe && done) {
+            p->probe_cpu += cpu;
+            p->probe_wall += ns;
+            p->probes++;
+        }
         if (done) {
             j->state = J_DONE;
             print_ready(p);
@@ -238,9 +258,11 @@ Pipeline *pipeline_new(Db *db, Output *out) {
 void pipeline_trace(const Pipeline *p) {
     const char *env = p ? getenv("MINIDB_STATEMENTS_TRACE") : NULL;
     if (!env || !*env || *env == '0') return;
-    fprintf(stderr, "minidb: statements parallel: %llu runs, %llu statements in them, %llu given back, %d threads\n",
+    fprintf(stderr, "minidb: statements parallel: %llu runs, %llu statements in them, %llu given back, %d threads"
+                    "%s%.0llu\n",
             (unsigned long long)p->n_runs, (unsigned long long)p->n_jobs, (unsigned long long)p->n_back,
-            p->started && !p->failed ? p->nworkers : 0);
+            p->started && !p->failed ? p->nworkers : 0, p->n_held ? "; runs ended for waiting on each other: " : "",
+            (unsigned long long)p->n_held);
 }
 
 void pipeline_free(Pipeline *p) {
@@ -305,10 +327,13 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     p->head = p->next = p->tail = 0;
     p->run_ns = 0;
     p->run_jobs = 0;
+    p->probe_cpu = p->probe_wall = 0;
+    p->probes = 0;
     p->back = false;
     p->active = true;
     bool have = true;  /* *text is a statement not handed out */
     bool stop = false; /* no more are handed out in this run */
+    bool held = false; /* … because its statements wait for each other */
     for (;;) {
         if (p->back) {
             wait_for(p, 0, -1);
@@ -321,7 +346,11 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
                 continue;
             }
             bool light = p->run_jobs >= LIGHT_AFTER && p->run_ns / (int64_t)p->run_jobs < p->min_ns / 2;
-            if (light || !pipeline_candidate(*text, *len) || !db_reader_fresh(p->db)) {
+            /* statements that had the processor for well under the time
+             * they took waited for each other (one lock they all need):
+             * side by side they gain nothing */
+            held = p->probes >= PROBES && p->probe_cpu * 10 < p->probe_wall * 7;
+            if (light || held || !pipeline_candidate(*text, *len) || !db_reader_fresh(p->db)) {
                 stop = true;
                 continue;
             }
@@ -357,6 +386,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     p->n_runs++;
     p->n_jobs += done;
     p->n_back += back;
+    p->n_held += held;
     pthread_mutex_unlock(&p->mu);
     /* (no worker is in a statement, and none takes one) */
     for (int i = 0; i < p->nworkers; i++) db_reader_detach(p->w[i].db, p->db);
@@ -369,6 +399,8 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             j->state = J_FREE;
             db_execute(p->db, j->text.buf, j->text.len, j->line, j->col, p->out);
         }
+    }
+    if (back || held) {
         p->backoff = p->backoff ? (p->backoff < 4096 ? p->backoff * 2 : p->backoff) : 8;
         p->skip = p->backoff;
     } else if (done >= WINDOW) {

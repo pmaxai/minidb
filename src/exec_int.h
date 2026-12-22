@@ -630,6 +630,7 @@ const char *vindex_on_column(Db *db, const char *table, int col);
 void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
 void vindex_map_copy(HashMap *dst, const HashMap *src);
+void vindex_map_copy_same(HashMap *dst, const HashMap *src); /* (dst: an empty map) */
 void vindex_map_free(HashMap *m);
 /* ROLLBACK TO: the vector indexes become a copy of snap (built index
  * data moves over from the current ones). */

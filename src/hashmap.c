@@ -75,6 +75,22 @@ void hm_free(HashMap *m) {
     hm_init(m, nc);
 }
 
+void hm_copy(HashMap *dst, const HashMap *src, void *(*value)(void *v, void *ud), void *ud) {
+    hm_free(dst);
+    *dst = *src;
+    if (!src->cap) return;
+    dst->slots = xmalloc(sizeof(HmEntry) * src->cap);
+    memcpy(dst->slots, src->slots, sizeof(HmEntry) * src->cap);
+    for (size_t i = 0; i < src->cap; i++) {
+        HmEntry *e = &dst->slots[i];
+        if (!e->key || e->key == TOMBSTONE) continue;
+        e->key = xmalloc(e->keylen + 1);
+        if (e->keylen) memcpy(e->key, src->slots[i].key, e->keylen);
+        e->key[e->keylen] = 0;
+        if (value) e->value = value(e->value, ud);
+    }
+}
+
 static HmEntry *find_slot(const HashMap *m, const char *k, size_t n, uint64_t h) {
     if (!m->cap) return NULL;
     size_t mask = m->cap - 1;

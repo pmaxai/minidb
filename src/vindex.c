@@ -66,6 +66,20 @@ void vindex_map_copy(HashMap *dst, const HashMap *src) {
     }
 }
 
+static void *index_copy(void *v, void *ud) {
+    (void)ud;
+    const VecIndex *vi = v;
+    VecIndex *c = xcalloc(1, sizeof(VecIndex));
+    *c = *vi;
+    c->name = xstrndup(vi->name, strlen(vi->name));
+    c->table = xstrndup(vi->table, strlen(vi->table));
+    return c;
+}
+
+/* The same, walked in src's order (a search takes the first index that
+ * fits): for a second session that must answer as the first would. */
+void vindex_map_copy_same(HashMap *dst, const HashMap *src) { hm_copy(dst, src, index_copy, NULL); }
+
 void vindex_map_free(HashMap *m) {
     size_t it = 0;
     const HmEntry *he;

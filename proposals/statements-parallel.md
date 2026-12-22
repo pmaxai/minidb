@@ -74,6 +74,22 @@ No change to the file format, build.sh or the core types.
 - Tiny statements (lookups by key, ~2 us): must stay serial (cost gate).
 
 ## Log (newest first)
+2026-12-22 16:15 UTC: all benchmark groups measured (tools/statements_ab.py,
+tools/bench_reps.py). embed() was the one loss: its "one thread at a time"
+turn made two readers wait for each other while each computed without the
+helpers (embed_query 0.62 -> 0.86 ms). Now a reader thread computes outside
+the turn (the forward pass is the same code bert_embed_many's threads run
+side by side; outputs byte-identical): 400 short queries 197 -> 134 ms.
+Runs whose statements wait for each other are ended (processor time
+against elapsed time of every 4th statement) and not tried again for a
+while. Hints and index choice follow the catalog's hash order: the
+readers' maps are now copies walked in the same order (hm_copy).
+tools/statements_stress.py (random bursts of SELECTs between every kind
+of barrier, serial against parallel, memory and file): 40 seeds 56034
+lines 0 differ; checking build 12 seeds, thread sanitizer 18 seeds: no
+report. tools/statements_procs.py: another program commits while a run
+goes on: no stale answer in 30 commits (15 without the freshness check).
+Next: merge main, gate with the method on and off, clang, final numbers.
 2026-12-22 15:38 UTC: tools/statements_diff.py (every public test file's SQL
 as one script, serial against parallel with every pair of waiting SELECTs
 in a run, in memory and on a file: 178 scripts, 12016 lines, 0 differ; 489

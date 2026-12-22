@@ -258,12 +258,17 @@ bool db_reader_ok(const Db *m) {
     return store_all_ready(m);
 }
 
+static void *reader_table(void *t, void *ud) {
+    (void)ud;
+    return table_ref(t);
+}
+
 void db_reader_attach(Db *r, Db *m) {
-    size_t it = 0;
-    const HmEntry *e;
-    while (hm_next(&m->catalog.tables, &it, &e)) catalog_put(&r->catalog, table_ref(e->value));
+    /* (copies that are walked in the same order: lists of names in hints,
+     * the first vector index that fits a search) */
+    hm_copy(&r->catalog.tables, &m->catalog.tables, reader_table, NULL);
     vindex_free_all(r);
-    vindex_map_copy(&r->vindexes, &m->vindexes);
+    vindex_map_copy_same(&r->vindexes, &m->vindexes);
     r->last_insert_rowid = m->last_insert_rowid;
     r->last_changes = m->last_changes;
     r->total_changes = m->total_changes;
