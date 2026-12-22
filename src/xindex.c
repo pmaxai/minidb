@@ -404,3 +404,23 @@ char *xindex_rename_column(const XIndex *x, const char *old, const char *new_nam
 }
 
 char *xindex_rename_table(const XIndex *x, const char *new_name) { return rewrite(x, true, NULL, new_name); }
+
+bool xindex_items(Db *db, Table *t, const XIndex *x, int *n, int **cids, int **colls, bool **desc, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    const IndexDef *d = parse_def(a, x->sql, err);
+    if (!d) return false;
+    SourceList sl;
+    Source src;
+    one_source(t, &sl, &src);
+    XKey k;
+    if (!bind_def(d, &sl, a, &k, err)) return false;
+    *n = d->nexprs;
+    *cids = arena_alloc(a, sizeof(int) * (size_t)(d->nexprs + 1));
+    for (int i = 0; i < d->nexprs; i++) {
+        const Expr *e = d->exprs[i], *c = e->kind == EX_COLLATE ? e->a : e;
+        (*cids)[i] = c->kind == EX_COLUMN && c->depth == 0 && c->col >= 0 ? c->col : -2;
+    }
+    *colls = k.colls;
+    *desc = d->desc;
+    return true;
+}

@@ -195,6 +195,19 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   PRAGMA table_info(emp);
   {"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "id", "INTEGER", 0, null, 1], [1, "name", "TEXT", 1, null, 0], [2, "dept", "TEXT", 0, "'none'", 0]]}
   ```
+  Indexes the same way: `PRAGMA index_list(t)` (newest first; PRIMARY KEY
+  and UNIQUE constraints under SQLite's names `sqlite_autoindex_t_n`;
+  vector indexes are not listed), `PRAGMA index_info(i)` and
+  `index_xinfo(i)` (`desc` is only known for indexes on expressions or
+  with a `WHERE`), also as `pragma_index_list('t')` etc.:
+  ```
+  CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT UNIQUE, dept TEXT);
+  CREATE INDEX emp_dept ON emp (dept, name DESC);
+  PRAGMA index_list(emp);
+  {"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "emp_dept", 0, "c", 0], [1, "sqlite_autoindex_emp_1", 1, "u", 0]]}
+  SELECT name, cid FROM pragma_index_info('emp_dept');
+  {"ok": true, "columns": ["name", "cid"], "rows": [["dept", 2], ["name", 1]]}
+  ```
 - Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
   SELECT / DEFAULT VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
   As in SQLite, `OR FAIL` keeps the rows done before the failing one and

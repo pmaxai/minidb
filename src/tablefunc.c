@@ -148,6 +148,13 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
     return t;
 }
 
+/* pragma_<listing>: its kind (pragma_list_kind), else -1. */
+static int pragma_kind_of(const char *name) {
+    size_t n = strlen(name);
+    if (n <= 7 || ascii_casecmp_n(name, 7, "pragma_", 7) != 0) return -1;
+    return pragma_list_kind(name + 7, n - 7);
+}
+
 Table *table_function_shape(const FromItem *s) {
     bool tree = ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0;
     if (tree || ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) {
@@ -162,10 +169,12 @@ Table *table_function_shape(const FromItem *s) {
         table_add_column(t, "v", "");
         return t;
     }
-    if (ascii_casecmp_n(s->name, strlen(s->name), "pragma_table_info", 17) == 0) {
-        Table *t = table_new("pragma_table_info");
-        static const char *const cols[] = {"cid", "name", "type", "notnull", "dflt_value", "pk"};
-        for (int i = 0; i < 6; i++) table_add_column(t, cols[i], "");
+    int kind = pragma_kind_of(s->name);
+    if (kind >= 0) {
+        Table *t = table_new(s->name);
+        int ncols;
+        const char *const *cols = pragma_list_cols(kind, &ncols);
+        for (int i = 0; i < ncols; i++) table_add_column(t, cols[i], "");
         return t;
     }
     return NULL;
@@ -173,18 +182,18 @@ Table *table_function_shape(const FromItem *s) {
 
 static void info_row(void *ud, const Value *row) { table_insert(ud, row); }
 
-/* pragma_table_info(name): the rows of PRAGMA table_info(name). */
-static Table *table_info_fn(FromItem *s, EvalCtx *ctx) {
+/* pragma_table_info(name) etc.: the rows of PRAGMA table_info(name). */
+static Table *table_info_fn(FromItem *s, EvalCtx *ctx, int kind) {
     if (s->nargs < 1 || s->nargs > 2) {
-        db_error(ctx->err, "wrong_argument_count", s->off, "pragma_table_info() takes 1 or 2 arguments");
-        db_error_hint(ctx->err, "pragma_table_info('table')");
+        db_error(ctx->err, "wrong_argument_count", s->off, "%s() takes 1 or 2 arguments", s->name);
+        db_error_hint(ctx->err, "%s('name')", s->name);
         return NULL;
     }
     Value v;
     if ((!s->lateral && !bind_expr(s->args[0], NULL, ctx->err)) || !eval_expr(ctx, s->args[0], &v)) return NULL;
     Table *t = table_function_shape(s);
     const char *name = v.type == VT_TEXT ? arena_strndup(ctx->arena, v.u.s, v.n) : NULL;
-    if (!pragma_table_info_rows(ctx->db, name, info_row, t, ctx->err)) {
+    if (!pragma_list_rows(ctx->db, kind, name, info_row, t, ctx->err)) {
         table_free(t);
         return NULL;
     }
@@ -194,7 +203,8 @@ static Table *table_info_fn(FromItem *s, EvalCtx *ctx) {
 Table *table_function(FromItem *s, EvalCtx *ctx) {
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
-    if (ascii_casecmp_n(s->name, strlen(s->name), "pragma_table_info", 17) == 0) return table_info_fn(s, ctx);
+    int kind = pragma_kind_of(s->name);
+    if (kind >= 0) return table_info_fn(s, ctx, kind);
     if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) != 0) {
         db_error(ctx->err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
         return NULL;

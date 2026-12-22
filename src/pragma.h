@@ -24,5 +24,13 @@ struct DbError;
 struct Value;
 bool pragma_table_info_rows(struct Db *db, const char *name, void (*emit)(void *ud, const struct Value *row), void *ud,
                             struct DbError *err);
+/* The listing pragmas (pragma_index.c): table_info, index_list, index_info,
+ * index_xinfo; their kind for a name (-1: none), column names, and rows
+ * for the argument (a table or index name; NULL: none). */
+#include <stddef.h>
+int pragma_list_kind(const char *name, size_t n);
+const char *const *pragma_list_cols(int kind, int *ncols);
+bool pragma_list_rows(struct Db *db, int kind, const char *arg, void (*emit)(void *ud, const struct Value *row),
+                      void *ud, struct DbError *err);
 
 #endif

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 04:30 UTC
+Updated: 2026-12-22 04:35 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -69,8 +69,8 @@ vector_index exploration (Next 0).
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done: TEMP tables, SQLite's other
-   pragmas (table_info and pragma_table_info() since 03:14 UTC; not
-   table_xinfo, index_list); GROUP BY DESC-reversal quirk with a key
+   pragmas (table_info, index_list/index_info/index_xinfo and pragma_*()
+   done; not table_xinfo, nor DESC of plain index columns); GROUP BY DESC-reversal quirk with a key
    collation differing from the column's; compounds with a COLLATE term
    in ORDER BY, or 4+ cores of mixed collations (SQLite's merge dedups and
    orders its own way: probe_compound --coll 2 of 6400). Row values and

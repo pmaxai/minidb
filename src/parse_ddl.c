@@ -453,24 +453,30 @@ IndexDef *parse_index(Parser *p, bool unique, uint32_t start) {
     d->key.primary = false;
     if (!expect_op(p, "(")) return NULL;
     VEC(Expr *) items = {0};
+    VEC(bool) desc = {0};
     for (;;) {
         Expr *e = parse_expr(p, 0);
         if (!e) break;
         vec_push(&items, e);
-        if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+        bool dsc = !accept_kw(p, "ASC") && accept_kw(p, "DESC");
+        vec_push(&desc, dsc);
         if (!accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
     if (!failed(p) && accept_kw(p, "WHERE")) d->where = parse_expr(p, 0);
     if (failed(p)) {
         vec_free(&items);
+        vec_free(&desc);
         return NULL;
     }
     int n = (int)items.len;
     d->exprs = arena_alloc(p->a, sizeof(Expr *) * (size_t)(n + 1));
     memcpy(d->exprs, items.items, sizeof(Expr *) * (size_t)n);
+    d->desc = arena_alloc(p->a, sizeof(bool) * (size_t)(n + 1));
+    memcpy(d->desc, desc.items, sizeof(bool) * (size_t)n);
     d->nexprs = n;
     vec_free(&items);
+    vec_free(&desc);
     d->complex = d->where != NULL;
     d->key.n = n;
     d->key.cols = arena_alloc(p->a, sizeof(char *) * (size_t)(n + 1));

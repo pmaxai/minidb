@@ -1,0 +1,155 @@
+/* PRAGMA index_list(t), index_info(i), index_xinfo(i) as SQLite, also as
+ * the table functions pragma_index_list(…) etc. (pragma.h). The indexes
+ * of a table: named unique keys and plain indexes (catalog TableKeys),
+ * indexes on expressions / partial ones (XIndex), and the unnamed
+ * PRIMARY KEY / UNIQUE constraint keys under SQLite's names
+ * sqlite_autoindex_<table>_<n>. Vector indexes are minidb's own: not listed. */
+#include "exec_int.h"
+#include "pragma.h"
+#include "xindex.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct IdxRef {
+    Table *t;
+    const TableKey *k; /* or */
+    const XIndex *x;
+    const char *name;  /* (statement arena for autoindexes) */
+    bool unique, partial;
+    const char *origin; /* "c" CREATE INDEX, "u" UNIQUE, "pk" PRIMARY KEY */
+    uint64_t seq;
+} IdxRef;
+
+static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
+/* t's indexes (malloc'd, *n of them) in creation order. */
+static IdxRef *table_refs(Db *db, Table *t, size_t *n) {
+    IdxRef *r = xmalloc(sizeof *r * (t->keys.len + t->indexes.len + t->xindexes.len + 1));
+    size_t m = 0;
+    int auto_n = 0;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        const TableKey *k = &t->keys.items[i];
+        const char *name = k->name;
+        if (!name) {
+            char buf[512];
+            snprintf(buf, sizeof buf, "sqlite_autoindex_%s_%d", t->name, ++auto_n);
+            name = arena_strndup(&db->stmt_arena, buf, strlen(buf));
+        }
+        r[m++] = (IdxRef){t, k, NULL, name, true, false, k->name ? "c" : k->primary ? "pk" : "u", k->seq};
+    }
+    for (size_t i = 0; i < t->indexes.len; i++) {
+        const TableKey *k = &t->indexes.items[i];
+        r[m++] = (IdxRef){t, k, NULL, k->name, false, false, "c", k->seq};
+    }
+    for (size_t i = 0; i < t->xindexes.len; i++) {
+        const XIndex *x = &t->xindexes.items[i];
+        r[m++] = (IdxRef){t, NULL, x, x->name, x->unique, x->partial, "c", x->seq};
+    }
+    for (size_t i = 1; i < m; i++) { /* (insertion sort by seq: few indexes) */
+        IdxRef v = r[i];
+        size_t j = i;
+        for (; j > 0 && r[j - 1].seq > v.seq; j--) r[j] = r[j - 1];
+        r[j] = v;
+    }
+    *n = m;
+    return r;
+}
+
+static Value text(const char *s) { return s ? v_text(s, (uint32_t)strlen(s)) : v_null(); }
+
+/* index_list: newest first, as SQLite's list of a table's indexes. */
+static bool index_list_rows(Db *db, const char *name, void (*emit)(void *, const Value *), void *ud) {
+    Table *t = name ? catalog_find(&db->catalog, name) : NULL;
+    if (!t || t->view_sql) return true;
+    size_t n;
+    IdxRef *r = table_refs(db, t, &n);
+    for (size_t i = 0; i < n; i++) {
+        const IdxRef *x = &r[n - 1 - i];
+        Value row[5] = {v_int((int64_t)i), text(x->name), v_int(x->unique), text(x->origin), v_int(x->partial)};
+        emit(ud, row);
+    }
+    free(r);
+    return true;
+}
+
+static bool find_ref(Db *db, const char *name, IdxRef *out) {
+    size_t it = 0;
+    const HmEntry *e;
+    bool found = false;
+    while (!found && hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        size_t n;
+        IdxRef *r = table_refs(db, t, &n);
+        for (size_t i = 0; i < n && !found; i++) {
+            if (same(r[i].name, name)) {
+                *out = r[i];
+                found = true;
+            }
+        }
+        free(r);
+    }
+    return found;
+}
+
+/* index_info (seqno, cid, name) / index_xinfo (… desc, coll, key, then
+ * the rowid as a last, non-key column). */
+static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void *, const Value *), void *ud,
+                            DbError *err) {
+    IdxRef r;
+    if (!name || !find_ref(db, name, &r)) return true;
+    const Table *t = r.t;
+    int n, *cids, *colls;
+    bool *desc = NULL;
+    if (r.k) {
+        n = r.k->n;
+        cids = arena_alloc(&db->stmt_arena, sizeof(int) * (size_t)(n + 1));
+        colls = arena_alloc(&db->stmt_arena, sizeof(int) * (size_t)(n + 1));
+        for (int j = 0; j < n; j++) {
+            cids[j] = r.k->cols[j];
+            colls[j] = key_coll(t, r.k, j);
+        }
+    } else if (!xindex_items(db, r.t, r.x, &n, &cids, &colls, &desc, err)) {
+        return false;
+    }
+    for (int j = 0; j <= n; j++) {
+        if (j == n && !x) break;
+        bool key = j < n;
+        int cid = key ? cids[j] : -1;
+        Value row[6] = {v_int(j), v_int(cid), cid >= 0 ? text(t->cols[cid].name) : v_null(),
+                        v_int(key && desc && desc[j]), text(collation_name(key ? colls[j] : 0)), v_int(key)};
+        emit(ud, row);
+    }
+    return true;
+}
+
+enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_N };
+static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo"};
+static const char *const cols_table_info[] = {"cid", "name", "type", "notnull", "dflt_value", "pk"};
+static const char *const cols_index_list[] = {"seq", "name", "unique", "origin", "partial"};
+static const char *const cols_index_info[] = {"seqno", "cid", "name", "desc", "coll", "key"};
+
+int pragma_list_kind(const char *name, size_t n) {
+    for (int k = 0; k < PL_N; k++) {
+        if (n == strlen(pl_names[k]) && ascii_casecmp_n(name, n, pl_names[k], n) == 0) return k;
+    }
+    return -1;
+}
+
+const char *const *pragma_list_cols(int kind, int *ncols) {
+    switch (kind) {
+    case PL_TABLE_INFO: *ncols = 6; return cols_table_info;
+    case PL_INDEX_LIST: *ncols = 5; return cols_index_list;
+    case PL_INDEX_INFO: *ncols = 3; return cols_index_info;
+    default: *ncols = 6; return cols_index_info;
+    }
+}
+
+bool pragma_list_rows(Db *db, int kind, const char *arg, void (*emit)(void *, const Value *), void *ud, DbError *err) {
+    switch (kind) {
+    case PL_TABLE_INFO: return pragma_table_info_rows(db, arg, emit, ud, err);
+    case PL_INDEX_LIST: return index_list_rows(db, arg, emit, ud);
+    default: return index_info_rows(db, arg, kind == PL_INDEX_XINFO, emit, ud, err);
+    }
+}

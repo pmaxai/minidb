@@ -1,0 +1,25 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "ie", 0, "c", 0], [1, "iu", 1, "c", 0], [2, "ic", 0, "c", 0], [3, "sqlite_autoindex_t_3", 1, "u", 0], [4, "sqlite_autoindex_t_2", 1, "u", 0], [5, "sqlite_autoindex_t_1", 1, "pk", 0]]}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "ux", 0, "c", 0]]}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "wy", 1, "c", 0], [1, "wx", 0, "c", 1], [2, "sqlite_autoindex_w_1", 1, "pk", 0]]}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": []}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": [[0, 1, "b"], [1, 2, "c"]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": [[0, 0, "a"]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": [[0, 2, "c"], [1, 3, "d"]]}
+{"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 3, "d", 0, "BINARY", 1], [1, 0, "a", 0, "BINARY", 1], [2, -1, null, 0, "BINARY", 0]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": []}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "ie", 0, "c", 0], [1, "iu", 1, "c", 0], [2, "ic", 0, "c", 0], [3, "sqlite_autoindex_t_3", 1, "u", 0], [4, "sqlite_autoindex_t_2", 1, "u", 0], [5, "sqlite_autoindex_t_1", 1, "pk", 0]]}
+{"ok": true, "columns": ["name"], "rows": [["d"], ["a"]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": []}
+{"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 1, "q", 0, "BINARY", 1], [1, 0, "p", 0, "BINARY", 1], [2, -1, null, 0, "BINARY", 0]]}
+{"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, -2, null, 0, "BINARY", 1], [1, 1, "q", 1, "BINARY", 1], [2, -1, null, 0, "BINARY", 0]]}
+{"ok": true, "columns": ["seqno", "cid", "name"], "rows": [[0, -2, null]]}
+{"ok": true, "columns": ["seq", "name", "unique", "partial"], "rows": [[2, "sqlite_autoindex_w_1", 1, 0], [1, "wx", 0, 1], [0, "wy", 1, 0]]}

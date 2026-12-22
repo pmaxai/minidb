@@ -55,6 +55,9 @@ void xkey_add(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, size_t j)
 void xkeys_free(XKey *k, int n);
 /* The UNIQUE error of k for the new row vals. */
 bool xkey_error(const Table *t, const XKey *k, const Value *vals, uint32_t off, DbError *err);
+/* x's items for PRAGMA index_info: the column (-2: an expression), the
+ * collation, DESC (statement arena). */
+bool xindex_items(struct Db *db, Table *t, const XIndex *x, int *n, int **cids, int **colls, bool **desc, DbError *err);
 /* Whether XIndex x reads column name (for DROP COLUMN). */
 bool xindex_reads(struct Db *db, const Table *t, const XIndex *x, const char *name);
 /* x's text with column old renamed to new / its table renamed to new

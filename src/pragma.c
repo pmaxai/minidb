@@ -108,11 +108,11 @@ static bool integrity_check(Db *db, Output *out) {
 
 static void emit_out(void *ud, const Value *row) { out_row(ud, row); }
 
-/* PRAGMA table_info(t) as SQLite: a row per column (cid, name, type as
- * declared, notnull, the DEFAULT text, position in the primary key);
- * generated columns left out; no rows for an unknown table. */
-static bool table_info(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
-    static const char *const names[] = {"cid", "name", "type", "notnull", "dflt_value", "pk"};
+/* PRAGMA table_info(t) and the other listings (pragma_list_kind) as
+ * SQLite: no rows for an unknown name. */
+static bool listing(Db *db, const PragmaStmt *pr, int kind, Output *out, DbError *err) {
+    int ncols;
+    const char *const *names = pragma_list_cols(kind, &ncols);
     const char *name = NULL;
     if (pr->has_value && pr->is_name) {
         name = pr->name_value;
@@ -122,8 +122,8 @@ static bool table_info(Db *db, const PragmaStmt *pr, Output *out, DbError *err) 
         if (!bind_expr(pr->value, NULL, err) || !eval_expr(&ctx, pr->value, &v)) return false;
         if (v.type == VT_TEXT) name = arena_strndup(&db->stmt_arena, v.u.s, v.n);
     }
-    out_begin_rows(out, 6, names);
-    if (!pragma_table_info_rows(db, name, emit_out, out, err)) return false;
+    out_begin_rows(out, ncols, names);
+    if (!pragma_list_rows(db, kind, name, emit_out, out, err)) return false;
     out_end_rows(out);
     return true;
 }
@@ -131,7 +131,8 @@ static bool table_info(Db *db, const PragmaStmt *pr, Output *out, DbError *err) 
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     size_t nl = strlen(pr->name);
     if (pragma_is_check(pr)) return integrity_check(db, out);
-    if (ascii_casecmp_n(pr->name, nl, "table_info", 10) == 0 && nl == 10) return table_info(db, pr, out, err);
+    int kind = pragma_list_kind(pr->name, nl);
+    if (kind >= 0) return listing(db, pr, kind, out, err);
     if (ascii_casecmp_n(pr->name, nl, "vector_recall", 13) != 0) {
         out_changes(out, 0); /* as SQLite: an unknown pragma does nothing */
         return true;

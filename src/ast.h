@@ -428,6 +428,7 @@ typedef struct IndexDef {
      * WHERE, and the statement's text */
     bool complex;
     Expr **exprs;
+    bool *desc;            /* per item: DESC */
     int nexprs;
     Expr *where;
     const char *sql;
