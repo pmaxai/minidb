@@ -148,17 +148,17 @@ int main(int argc, char **argv) {
     Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
     bool have = reader_next(&rd, &text, &len, &line, &col);
     while (have) {
-        bool cand = pl && pipeline_candidate(text, len);
-        if (cand && reader_more(&rd) && pipeline_wants(pl)) {
+        PipelineLook look = pl ? pipeline_look(pl, text, len) : PL_PLAIN;
+        if (look == PL_RUN && reader_more(&rd) && pipeline_ready(pl)) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
         }
-        if (cand && pipeline_times(pl)) {
+        if (look == PL_PLAIN) {
+            db_execute(db, text, len, line, col, &out);
+        } else {
             int64_t t0 = pipeline_now();
             db_execute(db, text, len, line, col, &out);
             pipeline_note(pl, pipeline_now() - t0);
-        } else {
-            db_execute(db, text, len, line, col, &out);
         }
         have = reader_next(&rd, &text, &len, &line, &col);
     }

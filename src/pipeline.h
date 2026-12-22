@@ -44,14 +44,16 @@ void pipeline_free(Pipeline *p);
 /* MINIDB_STATEMENTS_TRACE=1: one line on standard error about what was done. */
 void pipeline_trace(const Pipeline *p);
 
-/* May the statement be run by a reader session (by its first word)? */
+/* May the statement be run by a reader session (by its first words)? */
 bool pipeline_candidate(const char *text, size_t len);
-/* Is a run worth starting with this statement (a candidate with another
- * statement waiting behind it: reader_more)? */
-bool pipeline_wants(Pipeline *p);
-/* Should the main loop time this candidate? Then it tells how long the
- * statement took (pipeline_note, nanoseconds). */
-bool pipeline_times(Pipeline *p);
+/* What the main loop does with the statement it is about to run:
+ * PL_PLAIN: runs it. PL_TIMED: runs it and tells how long it took
+ * (pipeline_note, nanoseconds from pipeline_now). PL_RUN: a run may pay:
+ * if another statement waits behind it (reader_more) and the readers can
+ * have the tables now (pipeline_ready), pipeline_run; else as PL_TIMED. */
+typedef enum { PL_PLAIN, PL_TIMED, PL_RUN } PipelineLook;
+PipelineLook pipeline_look(Pipeline *p, const char *text, size_t len);
+bool pipeline_ready(Pipeline *p);
 void pipeline_note(Pipeline *p, int64_t ns);
 int64_t pipeline_now(void);
 

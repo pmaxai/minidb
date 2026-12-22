@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -24,8 +25,9 @@ enum {
     WINDOW = 32,       /* statements handed out and not answered, at most */
     MOST_WORKERS = 16,
     LIGHT_AFTER = 16,  /* a run is judged after this many statements */
-    PROBE = 4,         /* one statement in so many is asked what it waited for, */
-    PROBES = 6,        /* and after this many of them the run is judged by that */
+    PROBE_FIRST = 12,  /* the first statements of a run are asked what they waited for, */
+    PROBE = 8,         /* later one in so many, */
+    PROBES = 8,        /* and after this many answers the run is judged by them */
     SAMPLE = 4,        /* the main loop times one candidate in so many */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
@@ -73,9 +75,9 @@ struct Pipeline {
     double recall;        /* the main session's PRAGMA vector_recall */
     int64_t run_ns;       /* this run: time in statements, */
     uint64_t run_jobs;    /* and how many; */
-    int64_t probe_cpu;    /* of every PROBE-th: the processor time its thread had, */
-    int64_t probe_wall;   /* of this much time */
-    int probes;
+    int64_t probe_cpu;    /* of the statements asked: the processor time their threads had, */
+    int64_t probe_wall;   /* of this much time; */
+    int probes, slept;    /* how many of them, and how many went to sleep on the way */
     /* the main thread's own: */
     int64_t min_ns;       /* a run pays from statements this long */
     int64_t avg_ns;       /* recent candidates */
@@ -97,6 +99,17 @@ static int64_t thread_cpu(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
     return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
+/* How often this thread has gone to sleep by itself (waiting for a lock:
+ * being pushed off the processor by others does not count); -1 where the
+ * system does not say. */
+static long thread_sleeps(void) {
+#ifdef RUSAGE_THREAD
+    struct rusage ru;
+    if (getrusage(RUSAGE_THREAD, &ru) == 0) return ru.ru_nvcsw;
+#endif
+    return -1;
 }
 
 /* ---- which statements ---- */
@@ -166,11 +179,24 @@ static bool with_select(const char *s, size_t n, size_t i) {
     return false;
 }
 
+/* word() for six letters at once (this runs for every statement). */
+static bool word6(const char *s, size_t n, const char *w) {
+    if (n < 7) return word(s, n, w, 6);
+    uint64_t a = 0, b = 0;
+    memcpy(&a, s, 6);
+    memcpy(&b, w, 6);
+    return (a | 0x2020202020202020ULL) == (b | 0x2020202020202020ULL) && !name_byte((unsigned char)s[6]);
+}
+
 bool pipeline_candidate(const char *s, size_t n) {
-    size_t i = skip_blank(s, n, 0);
+    size_t i = 0;
+    while (i < n && (s[i] == ' ' || s[i] == '\n')) i++;
+    if (i < n && (unsigned char)s[i] < 'A') i = skip_blank(s, n, i); /* (other blanks, comments) */
     s += i, n -= i;
-    if (word(s, n, "select", 6) || word(s, n, "values", 6)) return true;
-    return word(s, n, "with", 4) && with_select(s, n, 4);
+    char c = n ? (char)(s[0] | 0x20) : 0;
+    if (c == 's') return word6(s, n, "select");
+    if (c == 'v') return word6(s, n, "values");
+    return c == 'w' && word(s, n, "with", 4) && with_select(s, n, 4);
 }
 
 /* ---- the workers ---- */
@@ -223,7 +249,7 @@ static void *worker_main(void *arg) {
             p->sleepers--;
         }
         if (p->quit) break;
-        bool probe = p->next % PROBE == 0;
+        bool probe = p->next < PROBE_FIRST || p->next % PROBE == 0;
         Job *j = &p->jobs[p->next++ % WINDOW];
         j->state = J_RUNNING;
         p->running++;
@@ -232,6 +258,7 @@ static void *worker_main(void *arg) {
 
         vector_recall_set(recall);
         int64_t c0 = probe ? thread_cpu() : 0;
+        long s0 = probe ? thread_sleeps() : 0;
         int64_t t0 = pipeline_now();
         Output o;
         out_init_buf(&o, &j->out);
@@ -239,6 +266,8 @@ static void *worker_main(void *arg) {
         out_free(&o);
         int64_t ns = pipeline_now() - t0;
         int64_t cpu = probe ? thread_cpu() - c0 : 0;
+        /* (where sleeps are not counted: it had the processor for half the time at most) */
+        bool slept = probe && (s0 < 0 ? cpu * 2 <= ns : thread_sleeps() != s0);
 
         pthread_mutex_lock(&p->mu);
         p->running--;
@@ -248,6 +277,7 @@ static void *worker_main(void *arg) {
             p->probe_cpu += cpu;
             p->probe_wall += ns;
             p->probes++;
+            p->slept += slept;
         }
         if (done) {
             j->state = J_DONE;
@@ -360,20 +390,22 @@ void pipeline_free(Pipeline *p) {
 
 /* ---- the main thread ---- */
 
-bool pipeline_times(Pipeline *p) { return p->avg_ns < p->min_ns ? p->sample++ % SAMPLE == 0 : true; }
-
 void pipeline_note(Pipeline *p, int64_t ns) { p->avg_ns = (p->avg_ns * 3 + ns) / 4; }
 
-bool pipeline_wants(Pipeline *p) {
+PipelineLook pipeline_look(Pipeline *p, const char *text, size_t len) {
+    if (!pipeline_candidate(text, len)) return PL_PLAIN;
+    if (p->avg_ns < p->min_ns) return p->sample++ % SAMPLE == 0 ? PL_TIMED : PL_PLAIN;
     /* (with very many tables, handing them to the readers costs more than
      * two statements side by side save) */
-    if (p->failed || p->avg_ns < p->min_ns || p->attach_ns > p->avg_ns / 2) return false;
+    if (p->failed || p->attach_ns > p->avg_ns / 2) return PL_TIMED;
     if (p->skip) {
         p->skip--;
-        return false;
+        return PL_TIMED;
     }
-    return db_reader_ok(p->db) && start(p);
+    return PL_RUN;
 }
+
+bool pipeline_ready(Pipeline *p) { return db_reader_ok(p->db) && start(p); }
 
 /* Waits until head reaches `until` (or, after a job was given back, until
  * none runs), or until input arrives on fd (fd < 0: not for that). True:
@@ -406,7 +438,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     p->run_ns = 0;
     p->run_jobs = 0;
     p->probe_cpu = p->probe_wall = 0;
-    p->probes = 0;
+    p->probes = p->slept = 0;
     p->back = false;
     p->active = true;
     bool have = true;  /* *text is a statement not handed out */
@@ -424,10 +456,12 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
                 continue;
             }
             bool light = p->run_jobs >= LIGHT_AFTER && p->run_ns / (int64_t)p->run_jobs < p->min_ns / 2;
-            /* statements that had the processor for well under the time
-             * they took waited for each other (one lock they all need):
-             * side by side they gain nothing */
-            held = p->probes >= PROBES && p->probe_cpu * 10 < p->probe_wall * 7;
+            /* statements most of which went to sleep, and that had the
+             * processor for well under the time they took, waited for each
+             * other (one lock they all need): side by side they gain
+             * nothing. (Short of processor time alone they may be for
+             * other programs on the machine, the client among them.) */
+            held = p->probes >= PROBES && p->slept * 2 > p->probes && p->probe_cpu * 10 < p->probe_wall * 7;
             if (light || held || !pipeline_candidate(*text, *len) || !db_reader_fresh(p->db)) {
                 stop = true;
                 continue;
@@ -484,12 +518,14 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
         }
     }
     if (back || held) {
-        p->backoff = p->backoff ? (p->backoff < 4096 ? p->backoff * 2 : p->backoff) : 8;
+        /* (a statement given back may be the only one of its kind; a lock
+         * that all need will be needed by the next ones too) */
+        p->backoff = p->backoff ? (p->backoff < 4096 ? p->backoff * 2 : p->backoff) : held ? 128 : 8;
         p->skip = p->backoff;
     } else if (done >= WINDOW) {
         p->backoff = 0;
     }
     if (!have) return reader_next(rd, text, len, line, col);
-    if (to == 0) p->skip = 1; /* nothing was handed out: this statement is the caller's to run */
+    if (to == 0 && !p->skip) p->skip = 1; /* nothing was handed out: this statement is the caller's to run */
     return true;
 }
