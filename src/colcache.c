@@ -38,6 +38,8 @@ typedef struct ColCache {
     uint8_t *bmed;     /* per block: every row's integer fits in i16 (and bnonint == 0) */
     uint64_t want;     /* colcache_view_cheap found it stale at Table.version want - 1 (0 = never) */
     uint64_t aligned;  /* Table.version whose deleted rows were taken out (cc_close_gaps) */
+    uint64_t sorted_at; /* Table.version + 1 at which sorted was found (0: never) */
+    bool sorted;       /* every value an integer, in ascending order (colcache_view_sorted) */
     size_t owed;       /* rows tested without the copy (colcache_worth) */
     struct OrdCopy *ord; /* the copy again in the order of column indexes (colcache_view_ordered) */
     int nord;
@@ -290,6 +292,21 @@ bool colcache_view(Table *t, int col, ColView *v) {
     for (size_t b = 0; b < nblocks(c->n); b++) cc_block(c, t, b);
     *v = (ColView){c->kind, c->iv, c->n};
     return true;
+}
+
+bool colcache_view_sorted(Table *t, int col, ColView *v) {
+    if (!colcache_view(t, col, v)) return false;
+    ColCache *c = cc_find(cache_use(t), col); /* (cc_get made it: the set is held) */
+    if (__atomic_load_n(&c->sorted_at, __ATOMIC_ACQUIRE) != t->version + 1) {
+        cache_build_lock(c->cs);
+        bool ok = true;
+        for (size_t b = 0; b < nblocks(c->n) && ok; b++) ok = c->bnonint[b] == 0; /* (a quick no for most columns) */
+        for (size_t i = 1; i < c->n && ok; i++) ok = c->iv[i - 1] <= c->iv[i];
+        c->sorted = ok;
+        __atomic_store_n(&c->sorted_at, t->version + 1, __ATOMIC_RELEASE);
+        cache_build_unlock(c->cs);
+    }
+    return c->sorted;
 }
 
 bool colcache_views(Table *t, const int *cols, int n, ColView *out) {

@@ -98,6 +98,10 @@ typedef struct ColView {
     size_t n;
 } ColView;
 bool colcache_view(Table *t, int col, ColView *v);
+/* colcache_view, true only when every value is an integer and they are in
+ * ascending order (ids often are): then a value is found by a binary
+ * search. Checked once per table version. */
+bool colcache_view_sorted(Table *t, int col, ColView *v);
 /* colcache_view of n columns (at most 32) brought up to date in one pass
  * over the rows: for a query that reads every row anyway. */
 bool colcache_views(Table *t, const int *cols, int n, ColView *out);

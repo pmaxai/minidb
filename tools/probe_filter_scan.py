@@ -5,7 +5,8 @@ REAL, NULL and TEXT values in numeric columns, a TEXT column, a column
 without affinity), WHERE chains of numeric terms mixed with other terms,
 ORDER BY / LIMIT / DESC, aggregates, UPDATE / DELETE / INSERT between
 queries, a rollback, and hybrid-like LEFT JOINs with
-`a.k IS NOT NULL OR b.k IS NOT NULL` (the semi-join list) runs with
+`a.k IS NOT NULL OR b.k IS NOT NULL` (the semi-join list; e holds
+ascending integers until an INSERT puts a NULL) runs with
 MINIDB_FILTER_SCAN=rows and with =columns; every output line must be
 equal (exit 1 if not). With --sqlite, SELECT results are also compared
 with sqlite3 as sorted row sets.
@@ -64,11 +65,11 @@ def where():
     return w
 
 
-stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b REAL, c TEXT, d);",
+stmts = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a INTEGER, b REAL, c TEXT, d, e INTEGER);",
          "CREATE TABLE s1 (k INTEGER, v TEXT);", "CREATE TABLE s2 (k REAL, v TEXT);"]
 rows = []
 for i in range(args.rows):
-    rows.append(f"({i + 1}, {num()}, {num()}, {rng.choice(['NULL', repr(str(rng.randint(0, 99)))])}, {num()})")
+    rows.append(f"({i + 1}, {num()}, {num()}, {rng.choice(['NULL', repr(str(rng.randint(0, 99)))])}, {num()}, {(i + 1) // 2})")
     if len(rows) == 500:
         stmts.append("INSERT INTO t VALUES " + ",".join(rows) + ";")
         rows = []
@@ -88,7 +89,7 @@ for _ in range(args.queries):
     elif x < 0.62:
         q = f"SELECT a, count(*) FROM t WHERE {where()} GROUP BY a;"
     elif x < 0.72:
-        j = rng.choice(["a", "b", "d"])
+        j = rng.choice(["a", "b", "d", "e", "id"])  # (e: ascending integers, found by binary search while they are)
         q = (f"SELECT t.id, s1.v, s2.v FROM t LEFT JOIN s1 ON s1.k = t.{j} LEFT JOIN s2 ON s2.k = t.{j} "
              f"WHERE s1.k IS NOT NULL OR s2.k IS NOT NULL;")
     elif x < 0.78:
@@ -102,7 +103,7 @@ for _ in range(args.queries):
         q = f"SELECT count(*) FROM t WHERE {where()};"
     elif x < 0.86:  # (appended rows keep the copies of the others: table_grown_since)
         nid = rng.randint(args.rows + 1, args.rows * 2)
-        stmts.append(rng.choice([f"INSERT OR REPLACE INTO t VALUES ({nid}, {num()}, {num()}, 'n', {num()});",
+        stmts.append(rng.choice([f"INSERT OR REPLACE INTO t VALUES ({nid}, {num()}, {num()}, 'n', {num()}, {nid // 2});",
                                  f"INSERT INTO t (a, b, c, d) VALUES ({num()}, {num()}, 'm', {num()});"]))
         q = f"SELECT id FROM t WHERE {where()};"
     elif x < 0.89:

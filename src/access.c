@@ -636,15 +636,63 @@ static bool semi_terms(Scan *sc, const Expr *w, SemiParts *parts) {
     return semi_or(sc, w, parts) && parts->len;
 }
 
+static int cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* semi_list for few keys on columns of ascending integers (ids, as
+ * often): each key is a binary search in the column's copy. */
+static bool semi_sorted(Scan *sc, const struct SemiFilter *f, ColView *v) {
+    Table *t = sc->sl->src[0].t;
+    size_t keys = 0;
+    for (int i = 0; i < f->n; i++) {
+        for (size_t j = 0; j <= f->parts[i].mask; j++) keys += f->parts[i].tag[j] != 0;
+    }
+    if (keys * 32 > t->rows.len) return false;
+    for (int i = 0; i < f->n; i++) {
+        if (!colcache_view_sorted(t, f->parts[i].col0, &v[i])) return false;
+    }
+    VEC(uint32_t) at = {0};
+    for (int i = 0; i < f->n; i++) {
+        const SemiPart *p = &f->parts[i];
+        for (size_t j = 0; j <= p->mask; j++) {
+            if (p->tag[j] != 1) continue; /* (a non-integral real equals no integer) */
+            const int64_t key = (int64_t)p->keys[j];
+            size_t lo = 0, hi = v[i].n;
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2;
+                if (v[i].iv[mid] < key) lo = mid + 1;
+                else hi = mid;
+            }
+            for (; lo < v[i].n && v[i].iv[lo] == key; lo++) vec_push(&at, (uint32_t)lo);
+        }
+    }
+    qsort(at.items, at.len, sizeof *at.items, cmp_u32); /* (level 0 walks them in row order) */
+    uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (at.len + 1));
+    size_t m = 0;
+    for (size_t k = 0; k < at.len; k++) {
+        if (!m || ix[m - 1] != at.items[k]) ix[m++] = at.items[k];
+    }
+    vec_free(&at);
+    sc->semi_ix = ix;
+    sc->semi_n = m;
+    return true;
+}
+
 /* filter_scan columns: when level 0 scans all rows and every part keys
  * on a column, the rows that pass are found in the columns' contiguous
  * copies (colcache.h) and level 0 walks only those (sc->semi_ix). */
 static bool semi_list(Scan *sc, const struct SemiFilter *f) {
     Table *t = sc->sl->src[0].t;
     if (!colcache_on() || !access_level_scans(sc, 0) || f->n > 8) return false;
-    ColView v[8];
     for (int i = 0; i < f->n; i++) {
-        if (f->parts[i].col0 < 0 || !colcache_view(t, f->parts[i].col0, &v[i])) return false;
+        if (f->parts[i].col0 < 0) return false;
+    }
+    ColView v[8];
+    if (semi_sorted(sc, f, v)) return true;
+    for (int i = 0; i < f->n; i++) {
+        if (!colcache_view(t, f->parts[i].col0, &v[i])) return false;
     }
     size_t n = t->rows.len, m = 0;
     uint32_t *ix = arena_alloc_raw(sc->ctx->arena, sizeof(uint32_t) * (n + 1));

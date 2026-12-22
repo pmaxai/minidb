@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 01:05 UTC
+Updated: 2026-12-22 01:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -17,6 +17,9 @@ Build session until 07:30 UTC: speed steps and probes; then the
 vector_index exploration (Next 0).
 
 ## Done (latest 10, newest first)
+- 2026-12-22 01:20 UTC: hybrid search: the LEFT JOIN semi-join list finds
+  few keys in a column of ascending integers by binary search (checked
+  once per version): hybrid bench 0.043-0.062 -> 0.034-0.036 s.
 - 2026-12-22 00:45 UTC: caches after writes: appends keep the column
   copies, int8 copies and ivf entries without a pass over the other rows
   (table_grown_since); column copies close DELETE gaps. 200k x 384: INSERT
@@ -43,9 +46,6 @@ vector_index exploration (Next 0).
 - 2026-12-21 21:05 UTC: one word (or prefix, NOT) ORDER BY rank LIMIT k is
   a SIMD pass over count bytes and row lengths (fts_topk.c
   fts_rank_one_word): keyword bench 0.035 -> 0.016 s.
-- 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
-  one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
-  process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

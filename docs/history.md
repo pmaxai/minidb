@@ -1198,3 +1198,8 @@ ranking, hybrid search in a fresh process, first embed()).
 - 2026-12-21 19:50 UTC: server: commits that wait are answered by the hub's
   thread (hub_commit.c, split off hub.c): 8 clients 2.5 -> 3.0x of one.
   tools/probe_server_full.py (disk full under a server).
+
+## Done entries moved 2026-12-22 01:20 UTC
+- 2026-12-21 20:30 UTC: keyword index in the file (fts_file.c, fts_cold.c):
+  one process per MATCH in 200,000 documents 550 -> 8 ms, one INSERT per
+  process 0.8 s -> 2 ms. tools/probe_fts_change.py --file.
