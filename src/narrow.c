@@ -371,7 +371,7 @@ static bool in_values(EvalCtx *ctx, const Expr *w, size_t max, Value **vals, int
 
 /* Lookups beat a scan for at most this many values of a subquery. */
 static size_t lookups_max(const Table *t) {
-    return (size_t)((t->rows.len > t->root_rows ? t->rows.len : t->root_rows) / 32 + 64);
+    return (size_t)((t->rows.len > t->root_rows ? t->rows.len : t->root_rows) / 8 + 64);
 }
 
 /* `col IN (list)`: the positions of the rows whose key is in the list, in
