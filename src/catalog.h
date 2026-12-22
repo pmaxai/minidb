@@ -44,6 +44,7 @@ typedef struct Column {
 typedef struct TableKey {
     int *cols;
     int *colls;        /* per column: an explicit COLLATE (Collation) or -1; NULL: none (the columns' own) */
+    bool *desc;        /* per column: written DESC (index_xinfo, the schema text; lookups ignore it); NULL: none */
     int n;
     bool primary;
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
@@ -247,6 +248,8 @@ static inline Table *table_ref(Table *t) {
 }
 /* A malloc'd copy of a key's collations (NULL for NULL). */
 int *key_colls_dup(const int *colls, int n);
+/* A malloc'ed copy of n DESC flags, NULL when none is set. */
+bool *key_desc_dup(const bool *desc, int n);
 void table_key_free(TableKey *k);
 int table_find_column(const Table *t, const char *name);
 void table_add_column(Table *t, const char *name, const char *decl_type);

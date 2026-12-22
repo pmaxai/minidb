@@ -20,9 +20,19 @@ int *key_colls_dup(const int *colls, int n) {
     return c;
 }
 
+bool *key_desc_dup(const bool *desc, int n) {
+    bool any = false;
+    for (int i = 0; desc && i < n; i++) any |= desc[i];
+    if (!any) return NULL;
+    bool *d = xmalloc(sizeof(bool) * (size_t)(n + 1));
+    memcpy(d, desc, sizeof(bool) * (size_t)n);
+    return d;
+}
+
 void table_key_free(TableKey *k) {
     free(k->cols);
     free(k->colls);
+    free(k->desc);
     free(k->name);
 }
 
@@ -186,6 +196,7 @@ static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKe
         (*dst)[i].cols = xmalloc(sizeof(int) * (size_t)(src[i].n + 1));
         memcpy((*dst)[i].cols, src[i].cols, sizeof(int) * (size_t)src[i].n);
         (*dst)[i].colls = key_colls_dup(src[i].colls, src[i].n);
+        (*dst)[i].desc = key_desc_dup(src[i].desc, src[i].n);
         (*dst)[i].name = dup_or_null(src[i].name);
     }
 }

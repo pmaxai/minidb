@@ -123,7 +123,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         return true;
     }
     TableKey k = {.cols = xmalloc(sizeof(int) * (size_t)(d->key.n + 1)), .colls = key_colls_dup(d->key.colls, d->key.n),
-                  .n = d->key.n, .seq = catalog_next_seq()};
+                  .desc = key_desc_dup(d->desc, d->key.n), .n = d->key.n, .seq = catalog_next_seq()};
     for (int j = 0; j < d->key.n; j++) {
         k.cols[j] = table_find_column(t, d->key.cols[j]);
         if (k.cols[j] < 0) {

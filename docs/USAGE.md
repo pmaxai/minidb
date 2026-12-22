@@ -217,8 +217,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   Indexes the same way: `PRAGMA index_list(t)` (newest first; PRIMARY KEY
   and UNIQUE constraints under SQLite's names `sqlite_autoindex_t_n`;
   vector indexes are not listed), `PRAGMA index_info(i)` and
-  `index_xinfo(i)` (`desc` is only known for indexes on expressions or
-  with a `WHERE`), also as `pragma_index_list('t')` etc.:
+  `index_xinfo(i)` (with `desc` for columns written `DESC`), also as
+  `pragma_index_list('t')` etc.:
   ```
   CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT UNIQUE, dept TEXT);
   CREATE INDEX emp_dept ON emp (dept, name DESC);

@@ -1,0 +1,13 @@
+CREATE TABLE t(a, b, c);
+CREATE INDEX i ON t(a DESC, b);
+CREATE UNIQUE INDEX u ON t(c DESC);
+CREATE INDEX k ON t(b COLLATE NOCASE DESC, a ASC);
+SELECT name, sql FROM minidb_schema WHERE type = 'index';
+PRAGMA index_xinfo(i);
+PRAGMA index_xinfo(k);
+SELECT name, "desc" FROM pragma_index_xinfo('u');
+INSERT INTO t VALUES (1,'x',1),(2,'y',2);
+INSERT INTO t VALUES (3,'z',2);
+SELECT a FROM t WHERE a = 2;
+ALTER TABLE t RENAME COLUMN a TO aa;
+SELECT sql FROM minidb_schema WHERE name = 'i';

@@ -110,6 +110,7 @@ static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void 
             cids[j] = r.k->cols[j];
             colls[j] = key_coll(t, r.k, j);
         }
+        desc = r.k->desc;
     } else if (!xindex_items(db, r.t, r.x, &n, &cids, &colls, &desc, err)) {
         return false;
     }

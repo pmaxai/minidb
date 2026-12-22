@@ -13,8 +13,9 @@ static void enc_keys(StrBuf *sb, const TableKey *k, size_t n) {
     for (size_t i = 0; i < n; i++) {
         enc_u32(sb, (uint32_t)k[i].n);
         for (int j = 0; j < k[i].n; j++) enc_u32(sb, (uint32_t)k[i].cols[j]);
-        enc_u8(sb, k[i].colls != NULL);
+        enc_u8(sb, (uint8_t)((k[i].colls != NULL) | (k[i].desc != NULL) << 1)); /* (bit 2 later: older records 0/1) */
         for (int j = 0; k[i].colls && j < k[i].n; j++) enc_u8(sb, (uint8_t)(k[i].colls[j] + 1));
+        for (int j = 0; k[i].desc && j < k[i].n; j++) enc_u8(sb, k[i].desc[j]);
         enc_u8(sb, k[i].primary);
         enc_str(sb, k[i].name);
         enc_i64(sb, (int64_t)k[i].seq);
@@ -73,12 +74,17 @@ static bool dec_keys(Dec *d, Arena *a, Table *t, bool plain) {
             k.cols[j] = c < (uint32_t)t->ncols ? (int)c : 0;
             if (c >= (uint32_t)t->ncols) d->ok = false;
         }
-        if (dec_u8(d)) {
+        uint8_t has = dec_u8(d);
+        if (has & 1) {
             k.colls = xmalloc(sizeof(int) * (nc + 1));
             for (uint32_t j = 0; j < nc; j++) {
                 int v = (int)dec_u8(d) - 1;
                 k.colls[j] = v <= COLL_RTRIM ? v : -1;
             }
+        }
+        if (has & 2) {
+            k.desc = xmalloc(sizeof(bool) * (nc + 1));
+            for (uint32_t j = 0; j < nc; j++) k.desc[j] = dec_u8(d) != 0;
         }
         k.primary = dec_u8(d) != 0;
         k.name = dup_opt(dec_str(d, a));
