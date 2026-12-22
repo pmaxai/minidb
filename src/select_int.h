@@ -57,6 +57,13 @@ bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink
 /* *keep: the current row passes where (NULL: no WHERE). False on an error. */
 bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
 
+/* select.c: a one-table scan that nothing but a range on the same index
+ * narrowed is made to yield its rows sorted by the plain columns cols (all
+ * ascending, or all descending), when the first `keys` values of the first
+ * one are in few of its rows: a query that needs only the first groups can
+ * stop early. Leaves the scan as it was otherwise (false). */
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys);
+
 /* group.c: an aggregate call in e (not one inside a window function's
  * own arguments only); the query with GROUP BY or aggregates. */
 bool has_aggregate(const Expr *e);

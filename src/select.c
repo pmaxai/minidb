@@ -128,6 +128,52 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     return nfirst == 0;
 }
 
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys) {
+    if (sc->sl->n != 1 || n < 1 || keys < 1 || sc->done || sc->failed || sc->covering || sc->reverse) return false;
+    Table *t = sc->sl->src[0].t;
+    if (t->stream || t->gen || t->origin || t->rows.len < 1024) return false;
+    int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        const Expr *e = cols[i];
+        if (e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false;
+        c[i] = e->col;
+    }
+    if (sc->narrowed || c[0] < 0 || c[0] == t->ipk) {
+        if (!scan_sorted_by(sc, c, n)) return false;
+    } else {
+        if (!scan_index_order(sc, c[0])) return false;
+        if (!scan_sorted_by(sc, c, n) || colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX) {
+            sc->ix = NULL; /* back to a plain scan */
+            sc->ix_n = 0;
+            sc->ix_key = NULL;
+            sc->narrowed = false;
+            sc->order_col = -1;
+            return false;
+        }
+    }
+    if (desc) scan_reverse(sc);
+    return true;
+}
+
+/* SELECT DISTINCT of plain columns that ORDER BY names all of, in one
+ * direction, with a LIMIT: the rows come in that order, so the first
+ * different ones are the answer (scan_first_keys). */
+static bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int *ref, Scan *sc, int64_t keep) {
+    if (!s->distinct || !s->norder || (s->where && !sc->narrowed)) return false;
+    const Expr **cols = arena_alloc(sc->ctx->arena, sizeof *cols * (size_t)s->norder);
+    const bool desc = s->order[0].desc;
+    for (int i = 0; i < s->norder; i++) {
+        if (s->order[i].desc != desc || s->order[i].nulls) return false;
+        cols[i] = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+    }
+    for (int k = 0; k < ncols; k++) {
+        bool named = false;
+        for (int i = 0; i < s->norder; i++) named = named || ref[i] == k || (rcs[k].e->kind == EX_COLUMN && cols[i]->kind == EX_COLUMN && cols[i]->col == rcs[k].e->col && !cols[i]->depth && !rcs[k].e->depth);
+        if (!named) return false;
+    }
+    return scan_first_keys(sc, cols, s->norder, desc, keep);
+}
+
 /* How many of the first ORDER BY terms the scan's rows come sorted by, when
  * not by all of them (presorted_scan): ORDER BY day, id over an index on
  * day (0: none). With a LIMIT the scan can end once the first term has
@@ -294,17 +340,18 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     }
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
-    int64_t keep = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
-    if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, keep)) ok = false;
-    if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, keep)) ok = false;
-    if (ok && limit >= 0 && !scan_col_topk(&sc, s, rcs, ref, keep)) ok = false;
+    const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
+    if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
+    if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, most)) ok = false;
+    if (ok && limit >= 0 && !scan_col_topk(&sc, s, rcs, ref, most)) ok = false;
     /* DESC also without LIMIT: ties then come as from SQLite's index walk */
     bool presorted = ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx);
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, true, ctx);
     bool all = false;
-    const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, keep, &all) : 0;
+    const int prefix = ok && !presorted && limit > 0 && c.k && !er.on ? sorted_prefix(s, sl, rcs, ref, &sc, ctx, most, &all) : 0;
     presorted = presorted || all;
+    const bool first = ok && !presorted && limit > 0 && !er.on && distinct_first(s, rcs, ncols, ref, &sc, most);
     if (s->distinct) plan_note(ctx->db, "USE TEMP B-TREE FOR DISTINCT");
     if (s->norder && !presorted) {
         const int rest = s->norder - prefix;
@@ -335,6 +382,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             /* rows arrive in ORDER BY order: the first ones are the answer */
             if (presorted && limit >= 0 && ++kept >= limit) break;
             if (prefix && ok && collector_past(&c, prefix)) break;
+            if (first && (int64_t)c.rows.len >= most) break;
         }
     }
     if (ok) ok = er_flush(&er, s, rcs, ncols, true, ctx, collect_one, &c);

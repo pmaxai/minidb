@@ -500,6 +500,19 @@ bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Valu
     return true;
 }
 
+size_t colidx_first_keys(const Table *t, int col, bool back, size_t keys, size_t most) {
+    const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
+    while (ci && ci->col != col) ci = ci->next;
+    if (!ci || !ci->pfx || keys > 4096 || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version) return SIZE_MAX;
+    size_t i = 0; /* entries gone past, all of whole keys */
+    for (size_t k = 0; k < keys; k++) {
+        if (i >= ci->nrows || i > most) return SIZE_MAX;
+        const Value v = t->rows.items[ci->pos[back ? ci->nrows - 1 - i : i]]->vals[ci->col];
+        i = back ? ci->nrows - bound(t, ci, v, false) : bound(t, ci, v, true);
+    }
+    return i <= most ? i : SIZE_MAX;
+}
+
 const int *colidx_key(const Table *t, int col, int *n) {
     for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
         if (ci->col == col && __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version) {

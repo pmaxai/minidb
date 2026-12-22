@@ -41,6 +41,11 @@ bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, 
 bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
                   const uint32_t **pos, size_t *n);
 
+/* Of the built index of col: how many entries from its start (back: its
+ * end) hold its first `keys` values; SIZE_MAX if more than most (or it
+ * has fewer values). */
+size_t colidx_first_keys(const Table *t, int col, bool back, size_t keys, size_t most);
+
 /* The columns the built index of col is sorted by (then rowid), valid
  * until the table changes; NULL if none is built. */
 const int *colidx_key(const Table *t, int col, int *n);

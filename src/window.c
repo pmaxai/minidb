@@ -460,6 +460,28 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     return ok;
 }
 
+/* Every window function of the query needs only the rows up to the current
+ * one, in the order of the rowid, which is also the result's: with a
+ * LIMIT the first rows are enough (a running total's first page). */
+static bool rows_before_only(const Select *s, const ResultCol *rcs, const int *ref, const ExprList *wins, const Table *t) {
+    if (!s->norder || s->distinct || s->order[0].nulls) return false;
+    const Expr *by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (by->kind != EX_COLUMN || by->depth || by->coll || (by->col != -1 && by->col != t->ipk)) return false;
+    for (size_t i = 0; i < wins->len; i++) {
+        const Expr *e = wins->items[i];
+        const WindowSpec *win = e->win;
+        const int kind = window_kind(e);
+        if (win->npart || !win->norder || win->order[0].desc != s->order[0].desc || win->order[0].nulls || win->exclude) return false;
+        const Expr *o = win->order[0].e;
+        if (o->kind != EX_COLUMN || o->depth || o->coll || (o->col != -1 && o->col != t->ipk)) return false;
+        const bool ranks = kind == WK_ROW_NUMBER || kind == WK_RANK || kind == WK_DENSE_RANK || (kind == WK_LAG && e->nargs == 1);
+        const bool framed = kind == WK_AGG || kind == WK_FIRST_VALUE || kind == WK_LAST_VALUE;
+        const bool behind = win->frame == FR_NONE || (win->fend <= FB_CURRENT && win->fstart <= FB_CURRENT);
+        if (!ranks && !(framed && behind)) return false;
+    }
+    return true;
+}
+
 bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     int width = sl->n > 1 ? sl->width : 0;
@@ -469,7 +491,14 @@ bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols,
     scan_init(&sc, sl, s->from, ctx);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
-    while (ok && scan_next(&sc, &ok)) {
+    size_t enough = SIZE_MAX;
+    const int ids = -1;
+    if (limit > 0 && limit < INT64_MAX - offset && sl->n == 1 && !sl->src[0].t->stream && !sl->src[0].t->gen && !sc.covering &&
+        rows_before_only(s, rcs, ref, wins, sl->src[0].t) && scan_sorted_by(&sc, &ids, 1)) {
+        enough = (size_t)(limit + offset);
+        if (s->order[0].desc) scan_reverse(&sc);
+    }
+    while (ok && rows.len < enough && scan_next(&sc, &ok)) {
         bool keep = true;
         if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
         if (!ok || !keep) continue;

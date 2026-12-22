@@ -180,21 +180,28 @@ static bool rowid_ends(Expr *const *calls, const AggKind *kinds, int n, int ipk)
     return n > 0;
 }
 
-/* A column of the query's tables read outside aggregate calls. */
-static bool bare_column(const Expr *e) {
+/* A column of the query's tables read outside aggregate calls, other than
+ * the GROUP BY columns. */
+static bool bare_column(const Expr *e, const Select *s) {
     if (!e || aggregate_kind(e) != AGG_NONE) return false;
-    if ((e->kind == EX_COLUMN && e->depth == 0) || e->kind == EX_STAR || e->sub) return true;
-    if (bare_column(e->a) || bare_column(e->b) || bare_column(e->c)) return true;
+    if (e->kind == EX_COLUMN && e->depth == 0) {
+        for (int i = 0; i < s->ngroup; i++) {
+            if (s->group[i]->kind == EX_COLUMN && s->group[i]->depth == 0 && s->group[i]->col == e->col) return false;
+        }
+        return true;
+    }
+    if (e->kind == EX_STAR || e->sub) return true;
+    if (bare_column(e->a, s) || bare_column(e->b, s) || bare_column(e->c, s)) return true;
     for (int i = 0; i < e->nargs; i++) {
-        if (bare_column(e->args[i])) return true;
+        if (bare_column(e->args[i], s)) return true;
     }
     return false;
 }
 
 static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const int *ref) {
-    bool bare = bare_column(s->having);
-    for (int i = 0; i < ncols; i++) bare = bare || bare_column(rcs[i].e);
-    for (int i = 0; i < s->norder; i++) bare = bare || (ref[i] < 0 && bare_column(s->order[i].e));
+    bool bare = bare_column(s->having, s);
+    for (int i = 0; i < ncols; i++) bare = bare || bare_column(rcs[i].e, s);
+    for (int i = 0; i < s->norder; i++) bare = bare || (ref[i] < 0 && bare_column(s->order[i].e, s));
     return bare;
 }
 
@@ -257,6 +264,23 @@ static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const in
         return;
     }
     if (back) scan_reverse(sc);
+}
+
+/* GROUP BY plain columns, ordered by them (or not at all), with a LIMIT:
+ * the rows come in that order, so the first groups are the answer
+ * (scan_first_keys). */
+static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t keep) {
+    if (!s->ngroup || s->having || (s->where && !sc->narrowed) || s->norder > s->ngroup) return false;
+    const bool desc = s->norder && s->order[0].desc;
+    if (desc && s->norder < s->ngroup) return false; /* (ties would come backwards) */
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *o = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e, *g = s->group[i];
+        if (s->order[i].desc != desc || s->order[i].nulls || o->kind != EX_COLUMN || g->kind != EX_COLUMN || o->depth || g->depth ||
+            o->col != g->col || o->coll) {
+            return false;
+        }
+    }
+    return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep);
 }
 
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
@@ -344,8 +368,10 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool bare = reads_bare(s, rcs, ncols, ref);
     const bool one_end = !wins->len && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
     group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
+    const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
+    const bool first_groups = !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
     const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
-    if (!wins->len && !one_end) { /* aggregates of a whole slice from column copies */
+    if (!wins->len && !one_end && !first_groups) { /* aggregates of a whole slice from column copies */
         AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         size_t rowpos;
         bool any;
@@ -421,6 +447,7 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
             if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
         }
         if (!found) {
+            if (first_groups && (int64_t)groups.len >= most) break; /* (the groups before it are complete) */
             fresh = true;
             Group ng = {0};
             ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
@@ -464,7 +491,7 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     hm_free(&index);
     free(ikeys);
     free(igrp);
-    if (s->ngroup) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
+    if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
         GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
         sort_with(groups.items, groups.len, sizeof *groups.items, group_cmp, &go);
