@@ -395,6 +395,7 @@ typedef struct Update {
     Expr **exprs;
     int n;
     Expr *where;
+    struct Select *from;   /* UPDATE … FROM items (its from list and joins), or NULL */
 } Update;
 
 /* DELETE FROM table [WHERE where] */

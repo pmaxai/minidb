@@ -1300,3 +1300,26 @@ search, keyword index from the file, column indexes through writes).
   its own arithmetic: EXPERIMENTS Ideas).
 - Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. window
   sort keys; 3. real -> text; 4. hub sessions storing index data.
+
+## Reflection 36
+2026-12-22 03:56 UTC, reflection 36 (SQL breadth: rows, JSON, pragmas).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (12579 runs, 0
+  problems; unittests/sql/row_values.sql is in its corpus); sql_regress
+  103/103; differential probes after each change.
+- Gains: row values (none before: 'row value misused' for every (a, b));
+  a probe of x IN (VALUES / compound) found the old build differing from
+  sqlite in 1715 of 3600 queries (affinities of VALUES and compound
+  columns are their last row's / core's, and SQLite converts both sides),
+  now 1. json_patch/json_pretty, json_tree top row, table_info; window
+  integer keys 22 -> 10 ms.
+- Waste: little; a commit message gave the VALUES numbers wrongly (here
+  correct). Python sqlite3 executes one statement per call (scripts).
+- Recurring: SQLite's 'affinity of a subquery column' rules (scalar,
+  compound, VALUES, IN) keep surfacing: Select.res now keeps every result
+  expression of the last run, so new paths should use it.
+- Design: fits. Row comparisons are evaluated per row (no index range for
+  (a, b) > (x, y) yet: keyset pages scan); compound UNION dedup ignores
+  column collations (Next 4).
+- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. keyset pages
+  through an index on the first column; 3. compound collations; 4. window
+  text keys; 5. real -> text.

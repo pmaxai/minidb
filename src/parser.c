@@ -575,6 +575,10 @@ static Update *parse_update(Parser *p) {
     if (!parse_name(p, &u->table, &u->table_off, "a table name")) return NULL;
     if (!accept_kw(p, "SET")) return syntax_error(p, "SET");
     if ((u->n = parse_assignments(p, &u->cols, &u->col_offs, &u->exprs)) < 0) return NULL;
+    if (accept_kw(p, "FROM")) { /* UPDATE … FROM (SQLite 3.33+) */
+        u->from = arena_alloc(p->a, sizeof(Select));
+        if (!parse_from(p, u->from)) return NULL;
+    }
     if (accept_kw(p, "WHERE")) {
         u->where = row_implied_terms(p, parse_expr(p, 0));
         if (!u->where) return NULL;

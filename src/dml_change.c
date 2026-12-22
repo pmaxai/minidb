@@ -117,6 +117,60 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     return true;
 }
 
+/* UPDATE … FROM: the table joined with the FROM items as a query,
+ * SELECT t.rowid, <SET values> FROM t, <items> WHERE <where>; the last
+ * row of each rowid gives its new values (as SQLite, which updates the
+ * row once per row of the join).
+ * Collected into map: rowid (8 bytes) -> Value[1 + n] in the arena. */
+typedef struct FromSink {
+    Arena *a;
+    HashMap *map;
+    int ncols;
+} FromSink;
+
+static bool from_begin(RowSink *k, int ncols, const char *const *names) {
+    (void)names;
+    ((FromSink *)k->ud)->ncols = ncols;
+    return true;
+}
+
+static bool from_row(RowSink *k, const Value *vals) {
+    FromSink *fs = k->ud;
+    if (vals[0].type != VT_INT) return true;
+    Value *copy = arena_alloc_raw(fs->a, sizeof(Value) * (size_t)fs->ncols); /* (a later row wins, as in SQLite) */
+    for (int i = 0; i < fs->ncols; i++) copy[i] = value_copy(fs->a, vals[i]);
+    hm_put(fs->map, (const char *)&vals[0].u.i, 8, copy);
+    return true;
+}
+
+static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    Select *q = arena_alloc(a, sizeof(Select));
+    q->ncols = 1 + u->n;
+    q->cols = arena_alloc(a, sizeof(ResultCol) * (size_t)(q->ncols + 1));
+    Expr *rid = arena_alloc(a, sizeof(Expr));
+    rid->kind = EX_COLUMN;
+    rid->name = "rowid";
+    rid->table = t->name;
+    rid->off = u->table_off;
+    q->cols[0] = (ResultCol){rid, NULL, "rowid"};
+    for (int i = 0; i < u->n; i++) q->cols[1 + i] = (ResultCol){u->exprs[i], NULL, u->cols[i]};
+    const Select *f = u->from;
+    q->nfrom = 1 + f->nfrom;
+    q->from = arena_alloc(a, sizeof(FromItem) * (size_t)(q->nfrom + 1));
+    q->from[0].name = t->name;
+    q->from[0].off = u->table_off;
+    memcpy(q->from + 1, f->from, sizeof(FromItem) * (size_t)f->nfrom);
+    if (f->nfrom && !q->from[1].on && q->from[1].join == JOIN_INNER && !q->from[1].natural) {
+        q->from[1].join = JOIN_CROSS; /* (the first item: as after a comma) */
+        q->from[1].comma = true;
+    }
+    q->where = u->where;
+    FromSink fs = {a, map, 0};
+    RowSink sink = {from_begin, from_row, &fs, err, NULL, NULL};
+    return run_select(db, q, &sink, err, NULL);
+}
+
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -140,9 +194,20 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (target[i] < t->ncols && t->cols[target[i]].gen_sql) {
             return generated_write_error(t, target[i], u->col_offs[i], err);
         }
-        if (!bind_expr(u->exprs[i], &sl, err)) return false;
+        if (!u->from && !bind_expr(u->exprs[i], &sl, err)) return false;
     }
-    if (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err)) return false;
+    if (!u->from && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
+    /* UPDATE … FROM: the new values of the rows the join reaches, first */
+    HashMap from_vals;
+    if (u->from) {
+        hm_init(&from_vals, false);
+        bool ok = update_from_values(db, u, t, &from_vals, err);
+        if (!ok) {
+            hm_free(&from_vals);
+            return false;
+        }
+    }
+    Expr *where = u->from ? NULL : u->where;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
     bool keyed = rowid_set; /* (a changed key must be compared with every row's) */
@@ -154,18 +219,36 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             }
         }
     }
-    if (!cold_write_rows(t, &sl, u->where, &ctx, keyed || !u->where)) return false;
+    bool ok_cold = cold_write_rows(t, &sl, where, &ctx, keyed || !where);
+    if (!ok_cold) {
+        if (u->from) hm_free(&from_vals);
+        return false;
+    }
     bool *sel = arena_alloc(a, t->rows.len + 1);
-    size_t n;
+    size_t n = 0;
     size_t *order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
-    const int *key;
-    int nkey;
-    if (!match_rows(&ctx, &sl, u->where, sel, &n, order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
+    const int *key = NULL;
+    int nkey = 0;
+    Value **pre = NULL; /* UPDATE … FROM: per selected row, its values from the join */
+    if (u->from) {
+        pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
+        for (size_t r = 0; r < t->rows.len; r++) {
+            void *v = NULL;
+            int64_t rid = t->rows.items[r]->rowid;
+            if (!hm_get(&from_vals, (const char *)&rid, 8, &v)) continue;
+            sel[r] = true;
+            pre[r] = v;
+            order[n++] = r;
+        }
+        hm_free(&from_vals);
+    } else if (!match_rows(&ctx, &sl, u->where, sel, &n, order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
+        return false;
+    }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index
      * holds a changed column, WHERE has a subquery, the rowid changes or
      * OR REPLACE may delete rows */
-    bool two_pass = rowid_set || u->conflict == OC_REPLACE || expr_has_subquery(u->where);
+    bool two_pass = rowid_set || u->conflict == OC_REPLACE || (!u->from && expr_has_subquery(u->where));
     for (int k = 0; k < nkey && !two_pass; k++) {
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
     }
@@ -176,7 +259,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         }
     }
     /* embed() texts of the SET expressions computed together first */
-    if (n >= 2) {
+    if (n >= 2 && !u->from) {
         EmbedBatch eb = {0};
         for (size_t r = 0; r < t->rows.len; r++) {
             if (!sel[r]) continue;
@@ -194,7 +277,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * row, as in SQLite (they stand in the table while the values are
      * computed; the old rows come back before the checks). */
     bool progressive = false;
-    for (int i = 0; i < u->n && !progressive && !t->fts; i++) progressive = expr_reads_table(u->exprs[i], t->name);
+    for (int i = 0; i < u->n && !progressive && !t->fts && !u->from; i++) progressive = expr_reads_table(u->exprs[i], t->name);
     Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     size_t j = 0;
@@ -209,7 +292,9 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         nv[t->ncols] = v_int(row->rowid);
         for (int i = 0; i < u->n && vals_ok; i++) {
             Value v;
-            if (!eval_expr(&ctx, u->exprs[i], &v)) {
+            if (pre) {
+                v = pre[r][1 + i];
+            } else if (!eval_expr(&ctx, u->exprs[i], &v)) {
                 vals_ok = false;
                 break;
             }
@@ -244,7 +329,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         ctx.row = NULL;
     }
     if (!vals_ok) return false;
-    for (int i = 0; i < u->n; i++) {
+    for (int i = 0; i < u->n && !u->from; i++) {
         if (!check_unrun(&ctx, u->exprs[i])) return false;
     }
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));

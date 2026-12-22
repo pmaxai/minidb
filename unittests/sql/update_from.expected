@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 10, 2], [2, 20, 4], [3, 30, 6]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 10, 12], [2, 20, 34], [3, 30, 6]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 0, 12], [2, 0, 34], [3, 0, 6]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 10, 12], [2, 30, 34], [3, 0, 6]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, 20], [2, 30], [3, 40]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch.x", "line": 14, "column": 18, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 3}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: id", "line": 16, "column": 18, "hint": "qualify the name: t.id, s.id"}}
+{"ok": true, "columns": ["changes()"], "rows": [[3]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["id", "a", "b"], "rows": [[1, 10, 12], [2, 20, 34], [3, 30, 6]]}

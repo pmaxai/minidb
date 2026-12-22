@@ -215,10 +215,22 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   that reads the table being updated sees the rows updated before its
   row (rows in the scan's order, or in rowid order when the scan's index
   holds a changed column, `WHERE` has a subquery, the rowid changes or
-  `OR REPLACE` is used). Not yet: `RETURNING`, `ON CONFLICT` (upsert)
-  and `ON CONFLICT` clauses on constraints (accepted, not applied),
-  `RIGHT`/`FULL` joins, row values, `FILTER`, views, `TEMP` tables,
-  expression and partial indexes.
+  `OR REPLACE` is used). `UPDATE … FROM` (SQLite 3.33+) joins the table
+  with the `FROM` items: a row the join reaches several times takes the
+  values of the last of them, as in SQLite:
+  ```
+  CREATE TABLE t (id INTEGER PRIMARY KEY, price REAL);
+  CREATE TABLE p (id INTEGER PRIMARY KEY, price REAL);
+  INSERT INTO t VALUES (1, 1.0), (2, 2.0);
+  INSERT INTO p VALUES (2, 2.5);
+  UPDATE t SET price = p.price FROM p WHERE p.id = t.id;
+  {"ok": true, "changes": 1}
+  SELECT * FROM t;
+  {"ok": true, "columns": ["id", "price"], "rows": [[1, 1.0], [2, 2.5]]}
+  ```
+  Not yet: `ON CONFLICT` clauses on constraints (accepted, not applied),
+  `RIGHT`/`FULL` joins, triggers, `TEMP` tables, `STRICT` and `WITHOUT
+  ROWID` tables.
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.

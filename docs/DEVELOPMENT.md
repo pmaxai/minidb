@@ -43,6 +43,7 @@ python3 tests/run.py --check          # against ./minidb-check
 python3 tests/run.py tests/stage2/order_by_01.test -v
 tools/sql_regress.sh [BIN]            # unittests/sql/*.sql vs .expected (default ./minidb-check)
 tools/test_all_methods.sh [--check]   # quick tests once per method in minidb_methods
+tools/gate.sh && git commit …         # before a commit: all tests, checking build, sql_regress, stops at a failure
 ```
 
 Every fixed crash or subtle behaviour gets a file in `unittests/sql/` with
@@ -103,6 +104,7 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_txn_big.py [--bin B] [--seed S] [--steps N]` | transactions and savepoints over a 6000-row indexed table (copies sharing column indexes, appends, DELETEs) with a query after each change, on a file (odd seeds) or in memory, vs sqlite3 |
 | `tools/probe_collate_big.py BIN [SEED]` | collations on a 9000-row table (column copies, indexes kept through writes, top-k, text GROUP BY) with a random subset of indexes and INSERT/DELETE/UPDATE between queries, vs sqlite3 without indexes |
 | `tools/probe_like.py BIN [SEED]` | LIKE patterns with `%` at the ends (compared byte by byte), `_` and inner `%`, letters in both cases and accents, vs sqlite3 |
+| `tools/probe_update_from.py [BIN] [ROUNDS]` | `UPDATE … FROM` (tables, a grouped subquery, self-joins, OR IGNORE/REPLACE, RETURNING, changes()) vs sqlite3 |
 | `tools/probe_filter.py [BIN] [ROUNDS]` | aggregate `FILTER (WHERE …)` over tables, groups, HAVING and windows vs sqlite3 |
 | `tools/probe_xindex.py [BIN] [ROUNDS]` | indexes on expressions / partial indexes (UNIQUE ones enforced) under INSERT [OR …], upserts, UPDATE, DELETE, CREATE/DROP INDEX, a file reopened on odd seeds, vs sqlite3 |
 | `tools/probe_rowvalue.py [BIN] [ROUNDS]` | row values: comparisons, IN (SELECT / VALUES / row lists), BETWEEN, CASE, keyset pages, UPDATE SET (a, b) = …, mixed affinities, NULLs, collations, errors, vs sqlite3 |

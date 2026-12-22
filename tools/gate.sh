@@ -1,0 +1,17 @@
+#!/bin/sh
+# Before a commit: fast build and the full tests, then the checking build,
+# the SQL regressions (unittests/sql) and the quick checking run; exits 1
+# at the first failure, so `tools/gate.sh && git commit …` commits only
+# what passed. Leaves the fast build in ./minidb.
+cd "$(dirname "$0")/.." || exit 1
+./build.sh > /tmp/gate.build 2>&1 || { echo "gate: build failed (/tmp/gate.build)"; exit 1; }
+python3 tests/run.py > /tmp/gate.run 2>&1
+tail -n 1 /tmp/gate.run
+grep -q "total.*100.0%" /tmp/gate.run || { echo "gate: tests failed (/tmp/gate.run)"; exit 1; }
+./build.sh check > /tmp/gate.cbuild 2>&1 || { echo "gate: checking build failed (/tmp/gate.cbuild)"; exit 1; }
+sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
+python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1
+tail -n 1 /tmp/gate.rc
+grep -q "total.*100.0%" /tmp/gate.rc || { echo "gate: checking run failed (/tmp/gate.rc)"; exit 1; }
+./build.sh > /dev/null 2>&1
+echo "gate: ok"

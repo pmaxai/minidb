@@ -365,7 +365,9 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     bool ok = st->kind == ST_INSERT   ? exec_insert(db, st, o, err)
               : st->kind == ST_UPDATE ? exec_update(db, st->update, st->off, o, err)
                                       : exec_delete(db, st->del, o, err);
-    db->last_changes = ok ? o->changes : 0; /* changes(), total_changes() (a failed statement: 0) */
+    /* changes(), total_changes(): a statement failing while it ran (a
+     * constraint) leaves 0, one refused before it ran leaves them */
+    if (ok || is_constraint_error(err)) db->last_changes = ok ? o->changes : 0;
     if (ok) db->total_changes += o->changes;
     if (st->nret) {
         db->ret = NULL;

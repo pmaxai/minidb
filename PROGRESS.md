@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-22 04:52 UTC
+Updated: 2026-12-22 05:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-21 07:30 UTC | next: explore from 2026-12-22 07:30 UTC
@@ -68,16 +68,16 @@ vector_index exploration (Next 0).
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
-4. SQL not done: TEMP tables, SQLite's other
-   pragmas (table_info, index_list/index_info/index_xinfo and pragma_*()
-   done; not table_xinfo, nor DESC of plain index columns); GROUP BY DESC-reversal quirk with a key
-   collation differing from the column's; compounds with a COLLATE term
-   in ORDER BY, or 4+ cores of mixed collations (SQLite's merge dedups and
-   orders its own way: probe_compound --coll 2 of 6400). Row values and
-   compound collations since 04:00-04:30 UTC. Indexes on expressions /
-   partial ones (04:25 UTC) are no access path; a unique one's keys are kept
-   on the table through appends and in-place UPDATEs, made again after
-   a DELETE.
+4. SQL not done (found by trying everyday statements, 04:45 UTC):
+   RIGHT and FULL joins, CREATE TRIGGER, STRICT and WITHOUT ROWID tables,
+   AUTOINCREMENT's sqlite_sequence, TEMP tables, FILTER on json_group_*,
+   PRAGMA table_xinfo, DESC of plain index columns (index_xinfo); GROUP
+   BY DESC-reversal quirk with a key collation differing from the
+   column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
+   mixed collations (probe_compound --coll 2 of 6400). Indexes on
+   expressions / partial ones are no access path yet (their unique keys
+   are kept through appends and in-place UPDATEs, made again after a
+   DELETE).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows
@@ -99,24 +99,23 @@ vector_index exploration (Next 0).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 03:56 UTC, reflection 36 (SQL breadth: rows, JSON, pragmas).
-- Deep checks: full checking run 6388/6388; fuzzer 600 s (12579 runs, 0
-  problems; unittests/sql/row_values.sql is in its corpus); sql_regress
-  103/103; differential probes after each change.
-- Gains: row values (none before: 'row value misused' for every (a, b));
-  a probe of x IN (VALUES / compound) found the old build differing from
-  sqlite in 1715 of 3600 queries (affinities of VALUES and compound
-  columns are their last row's / core's, and SQLite converts both sides),
-  now 1. json_patch/json_pretty, json_tree top row, table_info; window
-  integer keys 22 -> 10 ms.
-- Waste: little; a commit message gave the VALUES numbers wrongly (here
-  correct). Python sqlite3 executes one statement per call (scripts).
-- Recurring: SQLite's 'affinity of a subquery column' rules (scalar,
-  compound, VALUES, IN) keep surfacing: Select.res now keeps every result
-  expression of the last run, so new paths should use it.
-- Design: fits. Row comparisons are evaluated per row (no index range for
-  (a, b) > (x, y) yet: keyset pages scan); compound UNION dedup ignores
-  column collations (Next 4).
-- Next: 1. exploration 07:30 UTC: r95 10x exact (now 2x); 2. keyset pages
-  through an index on the first column; 3. compound collations; 4. window
-  text keys; 5. real -> text.
+2026-12-22 05:05 UTC, reflection 37 (SQLite features found missing).
+- Deep checks: full checking run 6388/6388; fuzzer 600 s (10692 runs, 0
+  problems); sql_regress and new probes (rowvalue, xindex,
+  filter, compound --coll) after each change, also the checking build.
+- Gains: trying a list of everyday SQLite statements found gaps no probe
+  could (probes only vary what minidb parses): last_insert_rowid(),
+  changes(), FILTER, indexes on expressions / partial (unique ones
+  enforced, keys kept: INSERT 43 -> 0.03 ms), index pragmas, MATERIALIZED
+  / INDEXED BY / ANALYZE / VACUUM; keyset pages through an index 9.9 ->
+  0.3 ms; compounds with collations.
+- Waste: one commit carried a use-after-free that the checking build had
+  just reported (the command went on to commit): tools/gate.sh now stops
+  before the commit.
+- Still missing (Next 4): RIGHT/FULL joins (UPDATE … FROM done since), triggers, STRICT and WITHOUT
+  ROWID tables, AUTOINCREMENT's sqlite_sequence, TEMP tables, FILTER on
+  json_group_*, DESC of plain index columns.
+- Design: fits; new index kinds as their own list (Table.xindexes) kept
+  the other paths untouched.
+- Next: 1. exploration 07:30 UTC (r95 10x exact); 2. RIGHT / FULL
+  joins; 3. STRICT / WITHOUT ROWID; 4. triggers; 5. TEMP tables.
