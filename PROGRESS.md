@@ -3,7 +3,7 @@ Updated: 2026-12-23 11:47 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/statements-ahead merged at da5b9ba, exp/row_write-cells at 3215b8b, new defaults)
+Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
 Last run: unfinished: this run is still working (10:57 UTC); everything so far is pushed and passed the gate
 
 ## Status

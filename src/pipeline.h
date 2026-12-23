@@ -27,6 +27,24 @@
  * that, or wait for each other (one lock they all need). Never inside a
  * transaction, with changes that wait for their commit (commits.h), or
  * while a table is not in memory as the file has it.
+ * Method `batched` (ahead, and this): the answers of a run go to the client
+ * in batches. Every answer handed to the system wakes the client, and with
+ * all cores running statements it wakes on one of them: in the benchmark
+ * harness a block of 50 searches took 6.3 ms, 5.0 with its answers
+ * written together (the engine alone: 4.0). But an answer the client
+ * could have read while the engine still works is work left for the end,
+ * so a batch is as large as the statements are long (one answer for every
+ * 4 us a statement of the run takes, at least 4): an answer waits for at
+ * most MINIDB_STATEMENTS_BATCH others (default 64) or
+ * MINIDB_STATEMENTS_BATCH_US microseconds (default 4000; looked at when a
+ * statement ends), and never when no statement waits to be begun (a core
+ * is free for the client then, or will be), when the statements of the
+ * run take that long themselves, or when the main thread goes to wait for
+ * input or answers. The answers are written by one thread at a time,
+ * without the lock the others need.
+ * The input pipe is widened (reader_widen) at the first read that comes
+ * back full, so the client's writer is done at once instead of waking for
+ * every 64 KB the engine takes.
  * MINIDB_STATEMENTS=serial switches the method off;
  * MINIDB_STATEMENTS_TRACE=1 prints what was done at the end (2: also the
  * statements given back).
@@ -49,6 +67,9 @@ typedef struct Pipeline Pipeline;
 /* NULL: the method is serial, or the program may use one thread only. */
 Pipeline *pipeline_new(Db *db, Output *out);
 void pipeline_free(Pipeline *p);
+/* Method batched: answers in batches (the caller's reader then widens its
+ * input: StmtReader.widen_full). */
+bool pipeline_batches(const Pipeline *p);
 /* MINIDB_STATEMENTS_TRACE=1: one line on standard error about what was done. */
 void pipeline_trace(const Pipeline *p);
 
