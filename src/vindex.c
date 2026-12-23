@@ -377,16 +377,21 @@ static pthread_mutex_t vtime_lock = PTHREAD_MUTEX_INITIALIZER;
 typedef struct VTime {
     const char *method;
     double target, sel, ns;
-    long n, refined, exact;
+    long n, refined, exact, groups, lists;
 } VTime;
-extern _Thread_local long ivf_walk_refined, ivf_walk_exact;
+extern _Thread_local long ivf_walk_refined, ivf_walk_exact, ivf_tree_groups, ivf_tree_lists;
 static VTime vtimes[32];
 static int nvt;
 static void vtime_dump(void) {
     for (int i = 0; i < nvt; i++) {
-        fprintf(stderr, "vtime %s %.2f sel %.3f: %ld searches, %.1f us each, refined %.0f, exact %.0f\n", vtimes[i].method,
+        fprintf(stderr, "vtime %s %.2f sel %.3f: %ld searches, %.1f us each, refined %.0f, exact %.0f", vtimes[i].method,
                 vtimes[i].target, vtimes[i].sel, vtimes[i].n, vtimes[i].ns / 1e3 / (double)vtimes[i].n,
                 (double)vtimes[i].refined / (double)vtimes[i].n, (double)vtimes[i].exact / (double)vtimes[i].n);
+        if (vtimes[i].groups) { /* (a level above the lists: products with groups and with lists) */
+            fprintf(stderr, ", groups %.0f, their lists scored %.1f", (double)vtimes[i].groups / (double)vtimes[i].n,
+                    (double)vtimes[i].lists / (double)vtimes[i].n);
+        }
+        fprintf(stderr, "\n");
     }
 }
 static void vtime_put(const char *method, double target, double sel, double ns);
@@ -402,12 +407,14 @@ static void vtime_put(const char *method, double target, double sel, double ns) 
     if (i == nvt) {
         if (nvt == 32) return;
         if (!nvt) atexit(vtime_dump);
-        vtimes[nvt++] = (VTime){method, target, sel, 0, 0, 0, 0};
+        vtimes[nvt++] = (VTime){method, target, sel, 0, 0, 0, 0, 0, 0};
     }
     vtimes[i].ns += ns;
     vtimes[i].n++;
     vtimes[i].refined += ivf_walk_refined, vtimes[i].exact += ivf_walk_exact;
+    vtimes[i].groups += ivf_tree_groups, vtimes[i].lists += ivf_tree_lists;
     ivf_walk_refined = ivf_walk_exact = 0;
+    ivf_tree_groups = ivf_tree_lists = 0;
 }
 static double thread_ns(void) {
     struct timespec ts;

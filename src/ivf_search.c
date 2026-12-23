@@ -351,6 +351,10 @@ static IvfOrder list_order(const Ivf *ix, int c, double d2lo, double d2hi) {
     return (IvfOrder){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
 }
 
+/* Counts for MINIDB_VTIME (per thread; read and reset by vindex.c): the
+ * products of a search with groups' centres and with lists' centroids. */
+_Thread_local long ivf_tree_groups, ivf_tree_lists;
+
 /* Group g's place in the order: no row of its lists is nearer than that. */
 static IvfOrder group_order(const Ivf *ix, int g, double d2lo, double d2hi) {
     const double dlo = sqrt(d2lo > 0 ? d2lo : 0), dhi = sqrt(d2hi > 0 ? d2hi : 0);
@@ -371,28 +375,34 @@ static IvfOrder list_scored(const Ivf *ix, int c, const float *qn, double qq) {
 static void open_group(const Ivf *ix, int g, const float *qn, double qq, IvfOrder *ord, int *nord) {
     uint32_t n;
     const uint32_t *lists = ivf_groups_lists(ix->groups, g, &n);
+    ivf_tree_lists += n;
     for (uint32_t i = 0; i < n; i++) ord_push(ord, nord, list_scored(ix, (int)lists[i], qn, qq));
 }
 
-/* Every group left in the order that the k-th distance does not exclude is
- * opened (before the rows that may still matter are counted: a group not
- * opened counts all its rows). The order has room for every list. */
-static void open_within(const Ivf *ix, const float *qn, double qq, IvfOrder *ord, int *nord, double kth, Arena *a) {
-    const int n = *nord;
-    int *todo = arena_alloc_raw(a, sizeof(int) * (size_t)(n + 1));
-    int kept = 0, ng = 0;
-    for (int i = 0; i < n; i++) {
-        if (ord[i].list < 0 && !(ord[i].lb > kth + 1e-6 + 1e-6 * kth)) todo[ng++] = -1 - ord[i].list;
-        else ord[kept++] = ord[i];
+static int center_d2(const Ivf *ix, double qq, const float *restrict qc, const float *restrict cerr, double eq,
+                     double nqb, double *restrict d2lo, double *restrict d2hi);
+
+/* The order without groups after all: every list not read yet, by the
+ * pass over all centroids (as a search without groups begins). For the
+ * moment the walk has to count the rows that may still matter (a group
+ * not opened counts all of its rows, and here they were too many to
+ * tell): a query far from every cluster, as a rule. */
+static void flatten(const Ivf *ix, const float *qn, double qq, const bool *done, IvfOrder *ord, int *nord, Arena *a) {
+    const int nl = ix->nlist;
+    float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(nl + 4));
+    double *d2lo = arena_alloc_raw(a, sizeof(double) * (size_t)(nl + 1));
+    double *d2hi = arena_alloc_raw(a, sizeof(double) * (size_t)(nl + 1));
+    double eq = 0, nqb = 0;
+    const float *cerr;
+    ivf_center_bounds(ix, qn, a, qc, &eq, &nqb, &cerr);
+    center_d2(ix, qq, qc, cerr, eq, nqb, d2lo, d2hi);
+    ivf_tree_lists += nl;
+    int n = 0;
+    for (int c = 0; c < nl; c++) {
+        if (!done[c]) ord[n++] = list_order(ix, c, d2lo[c], d2hi[c]);
     }
-    if (!ng) return; /* (nothing moved) */
-    for (int i = 0; i < ng; i++) {
-        uint32_t m;
-        const uint32_t *lists = ivf_groups_lists(ix->groups, todo[i], &m);
-        for (uint32_t j = 0; j < m; j++) ord[kept++] = list_scored(ix, (int)lists[j], qn, qq);
-    }
-    *nord = kept;
-    ivf_ord_heapify(ord, kept);
+    *nord = n;
+    ivf_ord_heapify(ord, n);
 }
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
@@ -424,7 +434,9 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
      * groups, and a group that comes up is replaced by its lists. Not for
      * the rows under a distance (the lists that reach that near are known
      * at once) nor with a number of lists to read */
-    const bool tree = ix->groups && !range && nprobe == 0;
+    bool tree = ix->groups && !range && nprobe == 0 && ivf_groups_pay(ix->groups);
+    const long scored0 = ivf_tree_lists;
+    bool *done = NULL; /* with groups: the lists read */
     const int ngroups = tree ? ivf_groups_count(ix->groups) : 0;
     IvfOrder *ord = arena_alloc_raw(a, sizeof(IvfOrder) * (size_t)(ix->nlist + ngroups + 1));
     int nord = ix->nlist;
@@ -439,6 +451,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         double *glo = arena_alloc_raw(a, sizeof(double) * (size_t)(ngroups + 1));
         double *ghi = arena_alloc_raw(a, sizeof(double) * (size_t)(ngroups + 1));
         ivf_groups_d2(ix, qn, qq, a, glo, ghi);
+        ivf_tree_groups += ngroups;
+        done = arena_alloc(a, sizeof(bool) * (size_t)(ix->nlist + 1));
         for (int g = 0; g < ngroups; g++) ord[g] = group_order(ix, g, glo[g], ghi[g]);
         nord = ngroups;
         /* (no bound of the k-th distance before the first rows: whether
@@ -527,8 +541,10 @@ walk:
              * left to the parallel scan */
             estimated = true;
             size_t more = annulus_rows(ix, ord, nord, kth);
-            if (tree && st->rows_tested + more > some / 4) { /* (groups count whole: their lists say it exactly) */
-                open_within(ix, qn, qq, ord, &nord, kth, a);
+            if (tree && st->rows_tested + more > some / 4) { /* (groups count whole: the lists say it exactly) */
+                flatten(ix, qn, qq, done, ord, &nord, a);
+                ivf_groups_used(ix->groups, ix->nlist, ix->nlist);
+                tree = false;
                 more = annulus_rows(ix, ord, nord, kth);
             }
             if (st->rows_tested + more > some / 4) return false;
@@ -541,6 +557,7 @@ walk:
             continue;
         }
         IvfList *L = &ix->lists[cur.list];
+        if (done) done[cur.list] = true;
         st->lists_scanned++;
         if (vq && !__atomic_load_n(&L->cok, __ATOMIC_ACQUIRE)) {
             if (ix->cset) cache_build_lock(ix->cset);
@@ -620,6 +637,7 @@ walk:
         if (nq && !top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
     }
     if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
+    if (tree) ivf_groups_used(ix->groups, ix->nlist, ivf_tree_lists - scored0);
     return top_out(&top, a, pos, n);
 }
 

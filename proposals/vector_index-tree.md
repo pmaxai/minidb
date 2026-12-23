@@ -94,6 +94,27 @@ None yet.
   after loading, or stored (a file format change: to be avoided).
 
 ## Log (newest first)
+2026-12-23 13:40 CET: steps 1 and 2 done: src/ivf_groups.c (leader
+clustering inside the coarse groups, tau = 3 x the median distance of a
+list to its nearest list; no groups unless the middle group's lists lie
+within a quarter of the way to the next group, and none with fewer than
+256 lists; the group's radius follows ivf_raise) and the exact search with
+groups in its order (ivf_search.c: group_order, open_group; when the walk
+must count the rows that may still matter and the groups not opened are
+too many to tell, it goes on without groups: flatten; 64 searches most of
+which scored nearly all lists anyway switch the groups off for the next
+1024). MINIDB_IVF_GROUPS=0 switches them off, =N sets the least number of
+lists (tests: 8). Engine alone, 1M bench rows, 420 exact searches each
+query once, CPU per search (MINIDB_VTIME): 190.5 -> 169.2 us, with WHERE
+cat = 7 87.5 -> 40.1 us (without groups every list went into the order,
+2000 square roots and a heap of 2000); identical answers. 20,000 rows
+(two lists a cluster): no groups, the same time; 150,000: within the
+noise. tools/probe_vec_index.py (ivf, ivf_rank, vector_scan clusters) and
+probe_vec_topk.py with MINIDB_IVF_GROUPS=8: 0 differ, also one seed on the
+checking build. MINIDB_VTIME prints the products with groups and lists.
+Next: (3) ivf_est_begin by groups (the searches below recall 1: 8 of the
+12 vec1m benchmarks), (4) the bench A/B, hybrid's far queries, inserts,
+the gate with groups on and off.
 2026-12-23 12:55 CET: branch and this file, after the scratch counts
 above. Next, in this order: (1) the groups (leader clustering at build
 and after load; group centre = mean of its lists' centroids, R per group,

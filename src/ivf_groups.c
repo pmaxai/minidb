@@ -19,9 +19,18 @@
  *
  * Made with the centroids, from the coarse groups of the build (a list is
  * only compared with lists of its coarse group): a list joins the nearest
- * leader within tau, else it leads a new group; tau = 1.5 × the median
- * distance to the 4th nearest list. Not in the file: made again when the
- * index is loaded. MINIDB_IVF_GROUPS=0 switches them off. */
+ * leader within tau, else it leads a new group; tau = 3 × the median
+ * distance of a list to its nearest list. That finds the clusters when
+ * most of them have several lists; when they have one each, or the data
+ * has none, the groups come out as wide as they are apart, and there are
+ * none then (the middle group's lists must lie within a quarter of the way
+ * to the next group). A search that had to score most lists anyway tells
+ * (ivf_groups_used), and after 64 searches most of which did, the next
+ * 1024 go without the groups.
+ * Not in the file: made again when the index is loaded.
+ * MINIDB_IVF_GROUPS=0 switches them off; another number is the least
+ * number of lists an index must have to get groups (256; small ones for
+ * tests). */
 #include "ivf_int.h"
 
 #include <math.h>
@@ -39,9 +48,14 @@ struct IvfGroups {
     uint32_t *of;          /* list → group */
     float *off;            /* list → |centroid − its group's centre|, rounded up */
     float *R;              /* group → the largest off + radius of its lists, rounded up */
+    /* searches judged (ivf_groups_used): how many, how many of them gained
+     * nothing, and the verdict (read and written without a lock: a count
+     * lost between threads changes nothing) */
+    uint32_t seen, costly;
+    uint32_t rest;         /* searches still to go without the groups */
 };
 
-enum { LISTS_LEAST = 256, NEAR = 4 };
+enum { LISTS_LEAST = 256, JUDGE = 64, REST = 1024 };
 
 void ivf_groups_free(IvfGroups *g) {
     if (!g) return;
@@ -78,41 +92,39 @@ void ivf_groups_make(Ivf *ix) {
     ivf_groups_free(ix->groups);
     ix->groups = NULL;
     const char *env = getenv("MINIDB_IVF_GROUPS");
-    if ((env && *env == '0') || !ix->coarse || ix->nlist < LISTS_LEAST) return;
+    const int least = env && *env ? atoi(env) : LISTS_LEAST;
+    if (least <= 0 || !ix->coarse || ix->nlist < least) return;
     const int nl = ix->nlist;
     const uint32_t dims = ix->dims;
-    /* tau: from how near each list's 4th nearest list of its coarse group is */
+    /* tau: from how near each list's nearest list of its coarse group is */
     float *near = xmalloc(sizeof(float) * (size_t)(nl + 1));
     int nnear = 0;
     for (int cg = 0; cg < ix->ncoarse; cg++) {
         const uint32_t a = ix->gstart[cg], b = ix->gstart[cg + 1];
-        for (uint32_t i = a; i < b && b - a > NEAR; i++) {
-            double best[NEAR];
-            for (int k = 0; k < NEAR; k++) best[k] = INFINITY;
+        for (uint32_t i = a; i < b && b - a > 1; i++) {
+            double best = INFINITY;
             for (uint32_t j = a; j < b; j++) {
                 if (j == i) continue;
-                double d2 = dist2(ix, ix->gmem[i], ix->gmem[j]);
-                for (int k = 0; k < NEAR; k++) {
-                    if (d2 < best[k]) {
-                        double t = best[k];
-                        best[k] = d2, d2 = t;
-                    }
-                }
+                const double d2 = dist2(ix, ix->gmem[i], ix->gmem[j]);
+                if (d2 < best) best = d2;
             }
-            near[nnear++] = (float)sqrt(best[NEAR - 1]);
+            near[nnear++] = (float)sqrt(best);
         }
     }
-    if (nnear < LISTS_LEAST / 2) {
+    if (nnear < least / 2 || nnear < 2) {
         free(near);
         return;
     }
     qsort(near, (size_t)nnear, sizeof *near, by_float);
-    const double tau = 1.5 * near[nnear / 2];
+    /* (1M bench rows, exact searches with WHERE cat = 7, CPU per search without
+     * groups 87 us; with 1.5: 53, 2: 66, 2.5: 58, 3: 40, 4: 39) */
+    const double tau = 3.0 * near[nnear / 2];
     free(near);
     /* leaders */
     IvfGroups *g = xcalloc(1, sizeof *g);
     g->of = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
     uint32_t *lead = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
+    int *span = xmalloc(sizeof(int) * (size_t)(nl + 1) * 2); /* by group: the first and the last group of its coarse group */
     int ng = 0;
     for (int cg = 0; cg < ix->ncoarse; cg++) {
         const int first = ng;
@@ -127,9 +139,11 @@ void ivf_groups_make(Ivf *ix) {
             if (at < 0) at = ng, lead[ng++] = c;
             g->of[c] = (uint32_t)at;
         }
+        for (int k = first; k < ng; k++) span[2 * k] = first, span[2 * k + 1] = ng - 1;
     }
     free(lead);
-    if (ng * 2 > nl) { /* (hardly any list has a neighbour: a pass over groups and lists would cost more) */
+    if (ng * 4 > nl * 3) { /* (hardly any list has a neighbour: little to gain) */
+        free(span);
         ivf_groups_free(g);
         return;
     }
@@ -166,6 +180,29 @@ void ivf_groups_make(Ivf *ix) {
         }
     }
     free(sum);
+    /* are the groups clusters? Each one's width (its farthest list) against
+     * the way to the nearest other group of its coarse group */
+    float *ratio = xmalloc(sizeof(float) * (size_t)(ng + 1));
+    int nr = 0;
+    for (int k = 0; k < ng; k++) {
+        double gap2 = INFINITY, width = 0;
+        const float *p = g->cent + (size_t)k * dims;
+        for (int o = span[2 * k]; o <= span[2 * k + 1]; o++) {
+            if (o == k) continue;
+            const double d2 = (double)g->cnorm[k] + g->cnorm[o] - 2.0 * ivf_dotf(p, g->cent + (size_t)o * dims, dims);
+            if (d2 < gap2) gap2 = d2;
+        }
+        for (uint32_t i = g->start[k]; i < g->start[k + 1]; i++) width = g->off[g->mem[i]] > width ? g->off[g->mem[i]] : width;
+        if (gap2 < INFINITY) ratio[nr++] = (float)(width / sqrt(gap2 > 1e-30 ? gap2 : 1e-30));
+    }
+    free(span);
+    qsort(ratio, (size_t)nr, sizeof *ratio, by_float);
+    const bool clusters = nr > 0 && ratio[nr / 2] <= 0.25f;
+    free(ratio);
+    if (!clusters) {
+        ivf_groups_free(g);
+        return;
+    }
     g->cent8 = ivf_bytes_make(g->cent, ng, dims, false);
     if (g->cent8) {
         g->cerr8 = xmalloc(sizeof(float) * (size_t)(ng + 1));
@@ -186,6 +223,22 @@ void ivf_groups_raised(Ivf *ix, uint32_t c) {
 }
 
 int ivf_groups_count(const IvfGroups *g) { return g->n; }
+
+bool ivf_groups_pay(IvfGroups *g) {
+    uint32_t rest = __atomic_load_n(&g->rest, __ATOMIC_RELAXED);
+    if (!rest) return true;
+    __atomic_store_n(&g->rest, rest - 1, __ATOMIC_RELAXED);
+    return false;
+}
+
+void ivf_groups_used(IvfGroups *g, int nlist, long scored) {
+    const uint32_t seen = __atomic_add_fetch(&g->seen, 1, __ATOMIC_RELAXED);
+    if ((long)g->n + scored > (long)nlist * 9 / 10) __atomic_add_fetch(&g->costly, 1, __ATOMIC_RELAXED);
+    if (seen < JUDGE) return;
+    if (__atomic_load_n(&g->costly, __ATOMIC_RELAXED) > JUDGE * 3 / 4) __atomic_store_n(&g->rest, REST, __ATOMIC_RELAXED);
+    __atomic_store_n(&g->seen, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g->costly, 0, __ATOMIC_RELAXED);
+}
 
 const uint32_t *ivf_groups_lists(const IvfGroups *g, int group, uint32_t *n) {
     *n = g->start[group + 1] - g->start[group];
