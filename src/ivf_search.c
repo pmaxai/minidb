@@ -104,12 +104,14 @@ static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth
 }
 
 void ivf_top_init(IvfTop *t, size_t k, Arena *a) {
-    *t = (IvfTop){arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, NULL, 0, 64, a};
+    *t = (IvfTop){arena_alloc_raw(a, sizeof(double) * (k + 1)), 0, k, NULL, 0, 64, a, false};
     t->cand = arena_alloc_raw(a, sizeof(IvfCand) * t->cap);
 }
 
 void ivf_top_add(IvfTop *t, double d, uint32_t pos) {
-    if (t->hn < t->k) {
+    if (t->fixed) {
+        if (d > t->h[0]) return;
+    } else if (t->hn < t->k) {
         t->h[t->hn++] = d;
         if (t->hn == t->k) {
             for (size_t i = t->k / 2; i-- > 0;) ivf_heap_down(t->h, t->k, i);
@@ -330,6 +332,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     memset(st, 0, sizeof *st);
     ivf_sync(ix, t, col);
     const int nprobe = mode ? mode->nprobe : 0;
+    const bool range = mode && mode->range;
     const bool est = ivf_estimates(ix, mode);
     st->nprobe = nprobe;
     if (est) st->miss = mode->miss * (double)k;
@@ -340,7 +343,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     st->lists = (size_t)ix->nlist;
     *pos = NULL;
     *n = 0;
-    if (k == 0) return true;
+    if (k == 0 || (range && !(mode->within >= 0))) return true;
     /* the query as the index sees it */
     float *qn = arena_alloc_raw(a, sizeof(float) * (dims + 1));
     if (!ivf_query(ix->l2, q, dims, qn)) return false; /* every distance NULL */
@@ -388,15 +391,15 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
      * from every cluster: the first lists tell, else scan. With a filter the
      * k-th may be farther. */
     if (!keep) {
-        double u = ix->lists[best].n >= k ? sqrt(d2hi[best]) + ix->lists[best].r[k - 1] : INFINITY;
-        for (int c = 0; c < ix->nlist; c++) {
+        double u = range ? 0 : ix->lists[best].n >= k ? sqrt(d2hi[best]) + ix->lists[best].r[k - 1] : INFINITY;
+        for (int c = 0; c < ix->nlist && !range; c++) {
             if (!(d2hi[c] < u * u)) continue;
             const IvfList *L = &ix->lists[c];
             const double dhi = sqrt(d2hi[c]);
             if (L->n >= k && dhi + L->r[k - 1] < u) u = dhi + L->r[k - 1];
         }
         if (u < INFINITY) {
-            const double um = ix->l2 ? u : u * u / 2, lim = um + 1e-6 + 1e-6 * um;
+            const double um = range ? mode->within : ix->l2 ? u : u * u / 2, lim = um + 1e-6 + 1e-6 * um;
             /* key ≤ lim, where key = max(0, dlo − radius') (squared and halved
              * for cosine): dlo ≤ reach + radius', with some room for rounding */
             const double reach = (ix->l2 ? lim : sqrt(2 * lim)) * (1 + 1e-9) + 1e-12;
@@ -408,6 +411,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
             }
             /* (the annuli hold at most all the rows of these lists) */
             doubt = rows > some / 4 && annulus_rows(ix, ord, nord, um) > some / 4;
+            if (range && doubt) return false;
+            if (range && !nord) return true; /* (no list reaches into it) */
         }
     }
     if (!nord) {
@@ -418,6 +423,10 @@ walk:
     ivf_ord_heapify(ord, nord);
     IvfTop top;
     ivf_top_init(&top, k, a);
+    if (range) {
+        top.fixed = true;
+        top.h[top.hn++] = mode->within;
+    }
     size_t cap_rows = some * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH], plain[IVF_BATCH];

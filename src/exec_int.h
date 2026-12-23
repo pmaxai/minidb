@@ -950,6 +950,11 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
                  bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, double sel, const struct ColTests *tests,
                  Arena *a, uint32_t **pos, size_t *n, VecNone *none, const char **name, const char **method,
                  struct IvfStats *st);
+/* All rows (positions, ascending) at most `within` from q, exactly, through
+ * the index on t.col or its clusters; false: neither is there, or a scan is
+ * better (many rows, a query far from all of them). */
+bool vindex_within(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a,
+                   uint32_t **pos, size_t *n);
 /* w without its AND terms `column col IS NOT NULL` (NULL: nothing else is
  * left; *gone: there was one). */
 const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone);
@@ -962,6 +967,9 @@ const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone);
 struct CacheSet;
 struct Ivf;
 void vclusters_grow(Db *db, Table *t, int col);
+/* The clusters (cosine) of a table too small to get them by itself, for a
+ * join that searches it over and over. */
+void vclusters_make(Table *t, int col);
 /* The same for the data of t.col's vector indexes in memory; false: there
  * is none. ivf_grow: for one. (cs's build lock held.) */
 bool vindex_grow(Db *db, struct CacheSet *cs, const Table *t, int col);

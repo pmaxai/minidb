@@ -66,7 +66,7 @@ static double recall_at(Ivf *ix, const Table *t, int col, size_t k, int rank, do
     double sum = 0;
     for (size_t s = 0; s < ns; s++) {
         arena_reset(&a);
-        IvfMode m = {0, miss, 1, NULL, rank, LADDER[l]};
+        IvfMode m = {.miss = miss, .share = 1, .rank = rank, .slack = LADDER[l]};
         uint32_t *got;
         size_t ng, hit = 0;
         IvfStats st;

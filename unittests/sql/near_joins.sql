@@ -1,0 +1,22 @@
+-- Rows under a distance of another row (vecnear.c): joins, LEFT JOINs and subqueries on "distance < number", near-duplicates of a table in itself, with and without an index; NULL and zero vectors are near nothing.
+CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT);
+CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, e VECTOR(3));
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 90) INSERT INTO docs SELECT v, 'doc ' || v FROM g;
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 2500) INSERT INTO chunks SELECT v, v * 7 % 97, CASE v WHEN 50 THEN NULL WHEN 60 THEN vector('[0,0,0]') ELSE vector('[' || (v * 37 % 211 - 100) || ',' || (v * 53 % 199 - 100) || ',' || (v * 71 % 193 - 90) || ']') END FROM g;
+UPDATE chunks SET e = (SELECT e FROM chunks WHERE id = 7) WHERE id IN (900, 1800);
+SELECT a.id, b.id FROM chunks a JOIN chunks b ON b.id > a.id AND vec_distance_cosine(a.e, b.e) < 0.00001 ORDER BY a.id, b.id;
+SELECT count(*), sum(a.id), sum(b.id) FROM chunks a, chunks b WHERE a.id < b.id AND vec_distance_cosine(a.e, b.e) <= 0.001;
+SELECT count(*), sum(a.id), sum(b.id) FROM chunks a, chunks b WHERE a.id < b.id AND vec_distance_l2(b.e, a.e) < 16;
+SELECT count(*), sum(b.id) FROM chunks a, chunks b WHERE a.id < 40 AND a.id <> b.id AND 1 - vec_distance_cosine(a.e, b.e) >= 0.995;
+SELECT a.id, count(b.id), min(b.id) FROM chunks a LEFT JOIN chunks b ON b.id <> a.id AND vec_distance_l2(a.e, b.e) < 15 WHERE a.id IN (7, 48, 49, 50, 51, 60) GROUP BY a.id ORDER BY a.id;
+SELECT d.title, a.id, b.id FROM docs d JOIN chunks a ON a.doc = d.id JOIN chunks b ON b.doc <> a.doc AND vec_distance_l2(a.e, b.e) < 15 WHERE d.id < 4 ORDER BY a.id, b.id LIMIT 6;
+SELECT count(*) FROM chunks a WHERE EXISTS (SELECT 1 FROM chunks b WHERE b.id < a.id AND vec_distance_cosine(a.e, b.e) < 0.0002);
+SELECT q.n, count(c.id), sum(c.id) FROM (SELECT 1 AS n, '[1,2,3]' AS v UNION ALL SELECT 2, '[-50,20,4]' UNION ALL SELECT 3, NULL UNION ALL SELECT 4, '[0,0,0]') q LEFT JOIN chunks c ON vec_distance_cosine(c.e, q.v) < 0.01 GROUP BY q.n ORDER BY q.n;
+CREATE VECTOR INDEX vi ON chunks (e) METRIC l2;
+SELECT count(*), sum(a.id), sum(b.id) FROM chunks a, chunks b WHERE a.id < b.id AND vec_distance_l2(b.e, a.e) < 16;
+SELECT a.id, count(b.id), min(b.id) FROM chunks a LEFT JOIN chunks b ON b.id <> a.id AND vec_distance_l2(a.e, b.e) < 15 WHERE a.id IN (7, 48, 49, 50, 51, 60) GROUP BY a.id ORDER BY a.id;
+SELECT count(*), sum(id) FROM chunks WHERE vec_distance_l2(e, '[1,2,3]') < 20;
+SELECT count(*) FROM chunks a, chunks b WHERE a.id < 3 AND vec_distance_l2(a.e, b.e) < 'x';
+SELECT count(*) FROM chunks a, chunks b WHERE a.id < 3 AND vec_distance_l2(b.e, a.e) < -1;
+SELECT count(*) FROM (SELECT '[1,2]' AS v) q, chunks b WHERE vec_distance_l2(b.e, q.v) < 5;
+EXPLAIN QUERY PLAN SELECT count(*) FROM chunks a LEFT JOIN chunks b ON 1 - vec_distance_cosine(a.e, b.e) > 0.75;

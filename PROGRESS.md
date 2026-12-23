@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 03:31 UTC
+Updated: 2026-12-23 04:37 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,11 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 04:37 UTC (23 Dec) speed: rows under a distance of another row (vecnear.c:
+  near-duplicates, `JOIN b ON dist(a.e, b.e) < c`, EXISTS) come through the
+  index or clusters: 5,000 rows with themselves 1301 -> 27 ms.
+- 04:12 UTC (23 Dec) fix: use after free when a statement built an index
+  again that it was reading (rows deleted and appended since; fuzzer).
 - 03:40 UTC (23 Dec) reviewed exp/row_write-cells (rows encoded as finished
   page cells): new default, load_rows 0.53 -> 0.43 s, same files.
 - 03:31 UTC (23 Dec) speed: searches whose query vector comes from a
@@ -48,18 +53,6 @@ None open.
 - 02:12 UTC (23 Dec) reviewed exp/statements-ahead (long INSERTs parsed by a
   second thread while the one before runs): new default, load_rows 0.60 ->
   0.50 s, in memory 0.33 -> 0.20 s.
-- 01:44 UTC (23 Dec) speed: searches over joins on tables still in the file
-  read the nearest rows first, then what they join: 90 -> 16 ms.
-- 01:34 UTC (23 Dec) speed: searches over joins (chunks JOIN docs ORDER BY
-  distance LIMIT 10; fts5 JOIN docs ORDER BY rank) and by groups
-  (min(distance)) find the best rows first: 5.8 and 54 -> 0.3 ms.
-- 01:34 UTC (23 Dec) aggregates of an enclosing query inside a subquery
-  (aggouter.c) and inner joins whose ON names a later table gave wrong
-  answers; ON of a LEFT JOIN naming one is an error now, as in SQLite.
-  Costs of walking an index as SQLite's (joincost.c walk_rows).
-- 01:06 UTC (23 Dec) speed: lookups through an index stored in the file:
-  5000 on a 1M-row file 0.17 -> 0.12 s.
-- Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

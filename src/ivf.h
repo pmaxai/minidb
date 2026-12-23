@@ -75,6 +75,8 @@ typedef struct IvfMode {
     int rank;     /* > 0 (method ivf_rank, with miss): the lists as ivf_est, but exact distances only for the rank
                      rows of the best estimates by the short codes (ivf_walk.c rank_walk) */
     float slack;  /* ivf_rank: the codes' error bounds are trusted times this (ivf_rank_slack; 0: 1) */
+    bool range;   /* not the k nearest (k 1, no keep) but every row at most `within` away, exactly */
+    double within;
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at

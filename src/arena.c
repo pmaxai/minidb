@@ -135,6 +135,29 @@ void arena_free(Arena *a) {
     a->total = 0;
 }
 
+ArenaMark arena_mark(const Arena *a) {
+    return (ArenaMark){a->head, a->head ? a->head->next : NULL, a->head ? a->head->used : 0, a->total};
+}
+
+void arena_release(Arena *a, ArenaMark m) {
+    if (!m.head) {
+        arena_free(a);
+        return;
+    }
+    while (a->head != m.head) { /* newer ones come before it … */
+        ArenaBlock *b = a->head;
+        a->head = b->next;
+        free_block(b);
+    }
+    while (m.head->next != m.next) { /* … or, blocks of their own, right behind it */
+        ArenaBlock *b = m.head->next;
+        m.head->next = b->next;
+        free_block(b);
+    }
+    m.head->used = m.used;
+    a->total = m.total;
+}
+
 void *arena_save(const Arena *a, size_t *n) {
     size_t total = 0;
     for (const ArenaBlock *b = a->head; b; b = b->next) total += b->used;

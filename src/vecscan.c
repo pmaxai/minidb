@@ -18,16 +18,12 @@
 #include "pragma.h"
 #include "threads.h"
 #include "vcache.h"
+#include "vecscan.h"
 #include "vector.h"
 
 #include <math.h>
 #include <string.h>
 #include <unistd.h>
-
-typedef struct VScored {
-    double d;
-    uint32_t r;
-} VScored;
 
 /* Max-heap of the k smallest keys: h[0] is the k-th smallest. */
 static void vheap_down(double *h, size_t n, size_t i) {
@@ -56,8 +52,7 @@ static void fheap_down(float *h, size_t n, size_t i) {
     }
 }
 
-/* Evaluates e without reporting an error (false then). */
-static bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v) {
+bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v) {
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     bool ok = eval_expr(ctx, e, v);
@@ -175,11 +170,7 @@ static void *dist_run(void *arg) {
     return NULL;
 }
 
-/* out[i] = distance of row pos[i] (negated for DESC; NAN: it is NULL, then
- * *none); false if a vector cannot be compared. Large inputs are split over
- * threads. */
-static bool distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m,
-                      VScored *out, bool *none) {
+bool vec_distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m, VScored *out, bool *none) {
     enum { MIN_PER_THREAD = 16384 };
     int nt = threads_max();
     if ((size_t)nt > m / MIN_PER_THREAD) nt = (int)(m / MIN_PER_THREAD);
@@ -303,137 +294,6 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
         return f->tests && many_kept(ctx, t, f);
     }
     return false;
-}
-
-/* w is `vec_distance_*(column, constant) < number` (or <=, or turned
- * round, or of a score: 1 - distance > number) on source src: true for no
- * distance above `below`, and for all below one that passes. */
-typedef struct DistanceCap {
-    int metric, col;
-    Value q;
-    double below;
-} DistanceCap;
-
-static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *out) {
-    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE || w->a->konst == w->b->konst) return false;
-    const bool turned = w->a->konst;
-    const Expr *d = turned ? w->b : w->a, *c = turned ? w->a : w->b, *qe;
-    const OpKind op = !turned ? w->op : w->op == OP_LT ? OP_GT : w->op == OP_LE ? OP_GE : w->op == OP_GT ? OP_LT : OP_LE;
-    Value v;
-    Score s;
-    if (!score_of(ctx, d, &s) || s.agg || !vec_distance_term(s.in, src, &out->metric, &out->col, &qe)) return false;
-    if (!eval_silent(ctx, c, &v) || (v.type != VT_INT && v.type != VT_REAL) || !eval_silent(ctx, qe, &out->q)) return false;
-    if (!score_below(&s, op, v.type == VT_INT ? (double)v.u.i : v.u.r, &out->below)) return false;
-    DbError scratch = {0};
-    if (out->q.type == VT_TEXT && !vector_from_json(ctx->arena, out->q.u.s, out->q.n, &out->q, &scratch, qe->off)) return false;
-    return out->q.type == VT_VECTOR;
-}
-
-/* w without its AND terms that cap this very distance (w itself if there
- * are none, NULL if nothing else is left). */
-static const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q) {
-    if (!w) return NULL;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *l = without_caps(ctx, src, w->a, metric, col, q), *r = without_caps(ctx, src, w->b, metric, col, q);
-        if (l == w->a && r == w->b) return w;
-        if (!l || !r) return l ? l : r;
-        Expr *both = arena_alloc(ctx->arena, sizeof *both);
-        *both = *w;
-        both->a = (Expr *)l;
-        both->b = (Expr *)r;
-        return both;
-    }
-    DistanceCap c;
-    const bool same = distance_cap(ctx, src, w, &c) && c.metric == metric && c.col == col && c.q.n == q.n &&
-                      memcmp(c.q.u.v, q.u.v, sizeof(float) * q.n) == 0;
-    return same ? NULL : w;
-}
-
-static bool not_null(const Expr *w, int col) {
-    return w->kind == EX_BINARY && w->op == OP_ISNOT && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col == col &&
-           w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL;
-}
-
-const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone) {
-    if (!w) return NULL;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *l = without_not_null(ctx, w->a, col, gone), *r = without_not_null(ctx, w->b, col, gone);
-        if (l == w->a && r == w->b) return w;
-        if (!l || !r) return l ? l : r;
-        Expr *both = arena_alloc(ctx->arena, sizeof *both);
-        *both = *w;
-        both->a = (Expr *)l;
-        both->b = (Expr *)r;
-        return both;
-    }
-    if (!not_null(w, col)) return w;
-    *gone = true;
-    return NULL;
-}
-
-static const Expr *find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *c) {
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *e = find_cap(ctx, src, w->a, c);
-        return e ? e : find_cap(ctx, src, w->b, c);
-    }
-    return distance_cap(ctx, src, w, c) ? w : NULL;
-}
-
-/* WHERE vec_distance_*(col, q) < number without ORDER BY that distance
- * LIMIT k: the rows it can keep, from the int8 copy's bounds or the exact
- * distances, on all cores. WHERE is tested on each of them as ever. */
-void scan_vec_below(Scan *sc, const Expr *where) {
-    const Source *src = &sc->sl->src[0];
-    Table *t = src->t;
-    EvalCtx *ctx = sc->ctx;
-    const size_t n = t->rows.len;
-    enum { FEW = 1024, COPY = 16384 }; /* (rows the copy pays for, as below) */
-    if (!where || sc->narrowed || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED) return;
-    int metric, col;
-    const Expr *qe;
-    if (sc->topk_e && vec_distance_term(sc->topk_e, src, &metric, &col, &qe)) return; /* scan_vec_topk's */
-    DistanceCap c;
-    if (!find_cap(ctx, src, where, &c)) return;
-    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
-    size_t m = 0;
-    NumTerm nt[8];
-    bool all;
-    const int nnum = colcache_on() ? colcache_terms(ctx, where, t, nt, 8, false, &all) : 0;
-    const size_t cm = nnum && colcache_worth(t, nt, nnum, 0) ? colcache_filter(t, nt, nnum, 0, n, false, pos) : (size_t)-1;
-    if (cm != (size_t)-1) {
-        for (size_t i = 0; i < cm; i++) pos[i] &= ~CC_UNDECIDED;
-        m = cm;
-    } else {
-        for (; m < n; m++) pos[m] = (uint32_t)m;
-    }
-    VCache *vc = !vector_scan_codes() ? NULL : m >= COPY ? vcache_get(t, c.col, c.metric == 1) : vcache_peek(t, c.col, c.metric == 1);
-    size_t o = 0;
-    if (vc) {
-        if (vcache_none(vc)) m = vcache_split(vc, pos, m, arena_alloc_raw(ctx->arena, sizeof *pos * (m + 1)));
-        float *lb = arena_alloc_raw(ctx->arena, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(ctx->arena, sizeof *ub * (m + 1));
-        if (!vcache_bounds(vc, c.q.u.v, c.q.n, pos, m, lb, ub)) return;
-        for (size_t i = 0; i < m; i++) {
-            if (lb[i] <= c.below) pos[o++] = pos[i];
-        }
-    } else {
-        for (size_t i = 0; i < m; i++) {
-            if (t->rows.items[pos[i]]->vals[c.col].type != VT_NULL) pos[o++] = pos[i];
-        }
-        m = o;
-        VScored *scored = arena_alloc_raw(ctx->arena, sizeof *scored * (m + 1));
-        bool none; /* (a distance that is NULL is not under the number) */
-        if (!distances(t, c.col, c.metric, false, c.q, pos, m, scored, &none)) return; /* (the usual scan reports it) */
-        o = 0;
-        for (size_t i = 0; i < m; i++) {
-            if (scored[i].d <= c.below) pos[o++] = scored[i].r;
-        }
-    }
-    sc->ix = pos;
-    sc->ix_n = o;
-    sc->next = 0;
-    sc->narrowed = true;
-    plan_note(ctx->db, "VECTOR FILTER %s ON %s.%s: %zu of %zu rows left by %s", c.metric ? "vec_distance_l2" : "vec_distance_cosine", src->name,
-              t->cols[c.col].name, o, n, vc ? "int8 bounds" : "their distances");
 }
 
 /* Rows a (found) and b, without a common one, into one array, in the order
@@ -695,7 +555,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
      * ~1.7x the bytes per second of one) */
     VScored *all = arena_alloc_raw(ctx->arena, sizeof *all * (m + 1));
     bool some_none;
-    if (!distances(t, col, metric, desc, q, pos, m, all, &some_none)) return true;
+    if (!vec_distances(t, col, metric, desc, q, pos, m, all, &some_none)) return true;
     if (some_none) { /* (without the copy they are found only now) */
         nones = arena_alloc_raw(ctx->arena, sizeof *nones * (m + 1));
         size_t with = 0;

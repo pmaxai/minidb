@@ -57,6 +57,20 @@ void vclusters_grow(Db *db, Table *t, int col) {
     cache_build_unlock(cs);
 }
 
+void vclusters_make(Table *t, int col) {
+    if (!on() || t->partial || t->origin || t->unsorted) return;
+    CacheSet *cs = cache_use(t);
+    if (!cs) return;
+    cache_build_lock(cs);
+    struct Ivf **slot = cache_ivf(cs, place(col));
+    if (!*slot) {
+        const VCache *vc = vcache_get(t, col, false);
+        if (vc && vcache_none(vc) * 2 < t->rows.len) *slot = ivf_build(t, col, false, 0, false);
+        if (*slot) ivf_in_set(*slot, cs);
+    }
+    cache_build_unlock(cs);
+}
+
 /* A bulk load (16384+ rows, or an eighth of a table that big) also codes
  * the int8 copy of its vector columns (cosine) right away, as part of
  * storing the vectors: exact searches then start from it instead of the

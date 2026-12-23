@@ -7,7 +7,8 @@ equal, else (ties) their distances or ranks. Random tables have duplicate
 vectors and texts, NULL and zero vectors, rows without a partner or with
 many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
 subqueries, GROUP BY with min(distance), row_number() by the distance,
-query vectors from subqueries, outer rows and one-row tables, scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
+query vectors from subqueries, outer rows and one-row tables, scores made of them (1 - d, -rank); joins
+and subqueries for all rows under a distance of another row. Exit 1 on a wrong answer.
 
 --file: the tables are written to a file, and every query is the first of
 its own process (tables that are not read as a whole).
@@ -119,6 +120,24 @@ def vectors(r, binary, nq):
                 ("SELECT m.id, min(K) FROM chunks m WHERE m.id %% 7 <> %d" % one, key),
                 ("SELECT max(1 - K), m.doc FROM chunks m JOIN docs d ON d.id = m.doc WHERE d.lang = 'en'", key)])
             pairs.append((q.replace("K", key), q.replace("K", "max(%s, %s)" % (key, key)), "ORDER BY" in q or "SELECT a.id" in q))
+            continue
+        elif r.random() < 0.25:  # rows under a distance, one table or near ones of many (vecnear.c)
+            c = r.choice([0.0, 0.001, 0.05, 0.3, 0.7, 1, 2.5])
+            near = r.choice(["K < %s" % c, "K <= %s" % c, "%s > K" % c, "1 - K > %s" % (1 - c), "1 / (1 + K) >= %s" % (1 / (1 + c)), "K < %s AND m.id %% 5 <> 2" % c])
+            few = r.choice(["a.id < 12", "a.id < 80", "a.id % 50 = 3", "a.doc = 4"])
+            pair = r.choice(["", " AND m.id > a.id", " AND m.id <> a.id", " AND m.doc <> a.doc"])
+            what = "count(*), sum(m.id), sum(a.id * m.id), min(K)"
+            q = r.choice([
+                "SELECT %s FROM chunks a JOIN chunks m ON %s%s WHERE %s" % (what, near, pair, few),
+                "SELECT %s FROM chunks a, chunks m WHERE %s AND %s%s" % (what, few, near, pair),
+                "SELECT a.id, count(m.id), sum(m.id) FROM chunks a LEFT JOIN chunks m ON %s%s WHERE %s GROUP BY a.id ORDER BY a.id" % (near, pair, few),
+                "SELECT a.id, m.id, d.title FROM docs d JOIN chunks a ON a.doc = d.id JOIN chunks m ON %s%s WHERE %s ORDER BY a.id, m.id LIMIT 200" % (near, pair, few),
+                "SELECT a.id FROM chunks a WHERE %s AND EXISTS (SELECT 1 FROM chunks m WHERE m.id <> a.id AND %s) ORDER BY a.id" % (few, near),
+                "SELECT count(*), sum(m.id) FROM chunks m WHERE " + near.replace("K", "vec_distance_cosine(m.e, vector('%s'))" % vec()),
+                "SELECT a.id, m.id FROM (SELECT vector('%s') AS e, 1 AS id, 2 AS doc) a JOIN chunks m ON %s%s ORDER BY m.id" % (vec(), near, pair)])
+            key = "K" if "K" in q else "vec_distance_cosine(m.e, " + q.split("vec_distance_cosine(m.e, ")[1].split("))")[0] + "))"
+            real = "vec_distance_%s(%s)" % (r.choice(["cosine", "cosine", "l2"]), r.choice(["m.e, a.e", "a.e, m.e"])) if key == "K" else key
+            pairs.append((q.replace(key, real), q.replace(key, "max(%s, %s)" % (real, real)), True))
             continue
         elif r.random() < 0.2:  # numbered by the distance (wintop.c)
             part, frm = r.choice(["", "", "PARTITION BY m.doc "]), r.choice(["chunks m", "chunks m", "chunks m JOIN docs d ON d.id = m.doc"])

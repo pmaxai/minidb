@@ -14,11 +14,12 @@
 #include "exec_int.h"
 #include "hashjoin.h"
 #include "util.h"
+#include "vecscan.h"
 
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_NEAR, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -28,6 +29,7 @@ struct LevelPath {
     bool to_num, to_text;     /* convert the key as the comparison does */
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     JoinHash *hash;           /* LP_HASH */
+    struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
     int *by, nby;             /* SQLite reads the level through an automatic index: rows come in the order of these columns … */
     uint32_t *order;          /* … made when the level first starts: every row's position */
     /* candidates of the level's current round */
@@ -280,6 +282,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (!sc->fills[k]) find_terms(sc, k, sc->derived, p);
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
+        if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
         any = any || p->kind != LP_SCAN || p->by;
     }
     sc->paths = any ? paths : NULL;
@@ -314,6 +317,10 @@ void access_level_start(Scan *sc, int k) {
     if (p->kind == LP_SCAN) return;
     if (p->kind == LP_HASH) {
         if (join_hash_rows(sc, k, p->hash, &p->list, &p->n)) p->mode = LM_LIST;
+        return;
+    }
+    if (p->kind == LP_NEAR) {
+        if (near_level_rows(sc, k, p->near, &p->list, &p->n)) p->mode = LM_LIST;
         return;
     }
     Value key;
@@ -390,6 +397,8 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
         } else if (p->kind == LP_ROWID) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
+        } else if (p->kind == LP_NEAR) {
+            near_level_note(sc, k, p->near, outer);
         } else if (p->kind == LP_HASH) {
             const char *own = p->col < 0 ? "expression" : p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name;
             plan_note(sc->ctx->db, "%sSEARCH %s USING AUTOMATIC HASH INDEX (%s=?)", outer, src->name, own);

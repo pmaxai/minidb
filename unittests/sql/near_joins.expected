@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 90}
+{"ok": true, "changes": 2500}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "id"], "rows": [[7, 900], [7, 1800], [180, 2113], [258, 1587], [900, 1800], [930, 1865], [1454, 2389], [1509, 1971], [1971, 2433], [2213, 2322], [2213, 2431], [2322, 2431]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[1498, 1225478, 2490899]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[6032, 5294107, 9788249]]}
+{"ok": true, "columns": ["count(*)", "sum(b.id)"], "rows": [[287, 366570]]}
+{"ok": true, "columns": ["id", "count(b.id)", "min(b.id)"], "rows": [[7, 7, 469], [48, 5, 510], [49, 2, 522], [50, 0, null], [51, 4, 513], [60, 4, 670]]}
+{"ok": true, "columns": ["title", "id", "id"], "rows": [["doc 1", 14, 476], ["doc 1", 14, 487], ["doc 1", 14, 949], ["doc 1", 14, 1531], ["doc 1", 14, 2466], ["doc 2", 28, 490]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[279]]}
+{"ok": true, "columns": ["n", "count(c.id)", "sum(c.id)"], "rows": [[1, 14, 17709], [2, 8, 9242], [3, 0, null], [4, 0, null]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[6032, 5294107, 9788249]]}
+{"ok": true, "columns": ["id", "count(b.id)", "min(b.id)"], "rows": [[7, 7, 469], [48, 5, 510], [49, 2, 522], [50, 0, null], [51, 4, 513], [60, 4, 670]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[12, 11450]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[4998]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": false, "error": {"code": "vector_dimension_mismatch", "message": "vec_distance_l2(): vectors have different dimensions (3 and 2)", "line": 21, "column": 1, "hint": "expected 3 dimensions, got 2"}}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN a"], [3, 0, 0, "LEFT-JOIN SEARCH b BY vec_distance_cosine ON e (rows within 0.25)"]]}

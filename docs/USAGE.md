@@ -458,7 +458,15 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `WHERE vec_distance_cosine(col, constant) < number` on the same distance
   costs that search nothing (the nearest `k` are found, then those over
   the number dropped); without the `ORDER BY … LIMIT` the rows under the
-  number are found the same way, in one loop (tables of 1024 rows or more).
+  number are found through the column's index or clusters where few enough
+  reach that near, else in one loop (tables of 1024 rows or more).
+- Joins by a distance under a number, such as the near-duplicates of a
+  table in itself (`FROM chunks a JOIN chunks b ON b.id > a.id AND
+  vec_distance_cosine(a.emb, b.emb) < 0.05`, also `LEFT JOIN`, `EXISTS`
+  and scores like `1 - vec_distance_cosine(…) > 0.95`), search the near
+  rows for each outer row in the same way. A table without an index gets
+  clusters for it once enough rows have asked. EXPLAIN QUERY PLAN shows
+  `SEARCH b BY vec_distance_cosine ON emb (rows within 0.05)`.
 - The query vector (`constant` here) may also come from elsewhere in the
   statement, as long as it is one for the whole query: a scalar subquery
   (`ORDER BY vec_distance_cosine(emb, (SELECT emb FROM chunks WHERE id =

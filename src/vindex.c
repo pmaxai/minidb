@@ -288,7 +288,7 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
 /* How exact a search for k rows, of which about sel pass its filter, has
  * to be (measures what the methods need for that when it is due). */
 static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k, double sel, const ColTests *tests) {
-    IvfMode m = {0, 0, sel, tests, 0, 0};
+    IvfMode m = {.share = sel, .tests = tests};
     double miss = 1 - vector_recall();
     bool est = has_codes(vi->method);
     if (miss <= 0 || (!est && strcmp(vi->method, "ivf_probe") != 0)) return m;
@@ -459,6 +459,35 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
     bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, &vq, NULL);
     vcache_query_free(&vq);
     if (ok) none_too(ix, col, none, st, a);
+    return ok;
+}
+
+/* The data of an ivf index on t.col, or its automatic clusters, up to
+ * date; NULL if there are neither. */
+static Ivf *ivf_of(Db *db, const Table *t, int col, bool l2) {
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        VecIndex *vi = he->value;
+        if (vi->col == col && vi->l2 == l2 && strncmp(vi->method, "ivf", 3) == 0 &&
+            ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) == 0) {
+            return index_data(db, vi, t);
+        }
+    }
+    return vclusters_get(t, col, l2);
+}
+
+bool vindex_within(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, double within, Arena *a,
+                   uint32_t **pos, size_t *n) {
+    Ivf *ix = ivf_of(db, t, col, l2);
+    if (!ix) return false;
+    VCache *vc = vcache_peek((Table *)t, col, l2);
+    VcQuery vq;
+    const bool have = vc && vcache_query(vc, q, dims, &vq);
+    const IvfMode mode = {.share = 1, .range = true, .within = within};
+    IvfStats st;
+    const bool ok = ivf_search(ix, t, col, q, dims, 1, NULL, NULL, a, pos, n, &st, have ? &vq : NULL, &mode);
+    if (have) vcache_query_free(&vq);
     return ok;
 }
 

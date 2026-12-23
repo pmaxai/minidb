@@ -31,6 +31,13 @@ void *arena_realloc(Arena *a, void *old, size_t old_n, size_t new_n);
 /* Free all blocks but keep the first one for reuse. */
 void arena_reset(Arena *a);
 void arena_free(Arena *a);
+/* What is allocated from now on goes at arena_release (marks nest). */
+typedef struct ArenaMark {
+    ArenaBlock *head, *next;
+    size_t used, total;
+} ArenaMark;
+ArenaMark arena_mark(const Arena *a);
+void arena_release(Arena *a, ArenaMark m);
 /* What everything allocated so far holds, as one malloc'd buffer of *n
  * bytes; arena_restore puts it back (nothing may have been allocated or
  * freed in between): pointers into the arena stay valid. */

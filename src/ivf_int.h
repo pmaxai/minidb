@@ -253,6 +253,7 @@ typedef struct IvfTop {
     IvfCand *cand;
     size_t nc, cap;
     Arena *a;
+    bool fixed; /* h[0] stays as it is (IvfMode.range) */
 } IvfTop;
 void ivf_top_init(IvfTop *t, size_t k, Arena *a);
 void ivf_top_add(IvfTop *t, double d, uint32_t pos);

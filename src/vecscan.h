@@ -1,0 +1,30 @@
+/* Shared by what finds near rows: vecscan.c (ORDER BY a distance LIMIT k)
+ * and vecnear.c (distances under a number). */
+#ifndef MINIDB_VECSCAN_H
+#define MINIDB_VECSCAN_H
+
+#include "exec_int.h"
+
+typedef struct VScored {
+    double d;
+    uint32_t r;
+} VScored;
+/* out[i] = distance of row pos[i] (negated for DESC; NAN: it is NULL, then
+ * *none); false if a vector cannot be compared. Large inputs are split over
+ * threads. */
+bool vec_distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m, VScored *out, bool *none);
+/* Evaluates e without reporting an error (false then). */
+bool eval_silent(EvalCtx *ctx, const Expr *e, Value *v);
+/* w without its AND terms that hold a distance to q, or a score of it,
+ * under a number (w itself if there are none, NULL if nothing else is left). */
+const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q);
+
+/* A join level whose rows are near a vector of the levels before it: … ON
+ * vec_distance_cosine(a.emb, b.emb) < 0.2 (access.c LP_NEAR). */
+struct NearLevel *near_level_find(Scan *sc, int k, const Expr *where);
+/* The level starts anew: the positions (ascending) of the rows that can
+ * satisfy the condition, valid until the next call. False: not known. */
+bool near_level_rows(Scan *sc, int k, struct NearLevel *nl, const uint32_t **list, size_t *n);
+void near_level_note(const Scan *sc, int k, const struct NearLevel *nl, const char *before);
+
+#endif
