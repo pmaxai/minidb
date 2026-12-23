@@ -197,7 +197,7 @@ static JNode *parse_container(JP *p, bool obj) {
             skip_ws(p);
             JNode *v = NULL;
             if (obj) {
-                size_t kl;
+                size_t kl = 0;
                 char *k = p->i < p->n && p->s[p->i] == '"' ? parse_string(p, &kl) : NULL;
                 skip_ws(p);
                 if (!k || p->i >= p->n || p->s[p->i] != ':') goto bad;

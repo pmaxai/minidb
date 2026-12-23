@@ -496,8 +496,8 @@ static bool plain_word(Cur *c, const char *w) {
 
 /* {"vector": [numbers]}, after its brace */
 static bool plain_vector(Req *r, Cur *c, Value *v) {
-    const char *k;
-    size_t kn;
+    const char *k = NULL;
+    size_t kn = 0;
     if (!plain_string(c, &k, &kn) || kn != 6 || memcmp(k, "vector", 6) != 0 || !eat(c, ':') || !eat(c, '[')) return false;
     size_t cap = 1;
     for (const char *q = c->p; q < c->end && *q != ']'; q++) cap += *q == ',';
@@ -528,8 +528,8 @@ static bool plain_vector(Req *r, Cur *c, Value *v) {
 static bool plain_value(Req *r, Cur *c, Value *v) {
     ws(c);
     if (c->p >= c->end) return false;
-    const char *s;
-    size_t n;
+    const char *s = NULL;
+    size_t n = 0;
     switch (*c->p) {
     case '"':
         if (!plain_string(c, &s, &n) || n > MAX_TEXT_BYTES) return false;
@@ -568,8 +568,8 @@ static bool plain_list(Req *r, Cur *c, Params *pv) {
 
 static bool usual(Req *r, const char *line, size_t len) {
     Cur c = {line, line + len};
-    const char *key, *name;
-    size_t kn, nn;
+    const char *key = NULL, *name = NULL;
+    size_t kn = 0, nn = 0;
     if (!eat(&c, '{') || !plain_string(&c, &key, &kn) || kn != 3 || !eat(&c, ':') || !plain_string(&c, &name, &nn)) {
         return false;
     }

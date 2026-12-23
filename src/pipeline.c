@@ -259,7 +259,7 @@ static bool due(const Pipeline *p, int64_t now) {
  * for long, the writer has not), and with the lock held every other thread
  * would wait for the client as well. One thread writes at a time (the
  * answers stay in order); what becomes due meanwhile it writes too. */
-static void send(Pipeline *p) {
+static void send_answers(Pipeline *p) {
     if (p->writing || !p->pend.len) return;
     p->writing = true;
     do {
@@ -288,7 +288,7 @@ static void send_all(Pipeline *p) {
             pthread_cond_wait(&p->sent, &p->mu);
             p->sendwait--;
         } else if (p->pend.len) {
-            send(p);
+            send_answers(p);
         } else {
             return;
         }
@@ -320,7 +320,7 @@ static void print_ready(Pipeline *p) {
     if (!p->unsent) p->unsent_at = now;
     p->unsent += any;
     if (p->pend.len > PEND_BYTES) send_all(p); /* (a client that does not read: nothing piles up) */
-    else if (due(p, now)) send(p);
+    else if (due(p, now)) send_answers(p);
 }
 
 /* Is what the main thread waits for there? Lock held. */
@@ -344,7 +344,7 @@ static void run_next(Pipeline *p, Db *db) {
     /* (method batched: this was the last statement that waited: no thread
      * looks at the waiting answers again before one of the running
      * statements ends, however long that takes) */
-    if (p->unsent && p->next == p->tail) send(p);
+    if (p->unsent && p->next == p->tail) send_answers(p);
     pthread_mutex_unlock(&p->mu);
 
     vector_recall_set(recall);

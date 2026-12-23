@@ -71,7 +71,8 @@ after `weekday` or `start of`, `%g`, `%Y` and julian days of years before 0,
 of NULL), `substr(x'', 1)` (an empty blob), `substr(x, -9223372036854775808)`,
 `log(b, x)` with b < 1, JSON reals (17 digits instead of 15), the key of
 `json_tree(x, '$[#-1]')`, and `excluded.*` after a conflict on the rowid (the
-columns' types instead of the values as given). So the `*diff.py` tools below
+columns' types instead of the values as given), and a -0.0 in an INTEGER or
+NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0). So the `*diff.py` tools below
 report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
 probe_strings, probe_upsert).
 
@@ -175,6 +176,8 @@ probe_strings, probe_upsert).
 | `tools/probe_cold.py` | random selective queries, joins (also LEFT JOINs whose rows only an OR in WHERE names, as in the hybrid search) and scans in a fresh process (tables read only as far as needed, cold.c) against one that read every table first: answers and row order must be equal |
 | `tools/probe_cold_write.py` | random INSERT, UPDATE and DELETE statements (unique keys and indexes, also on expressions, NOCASE and partial, REPLACE / IGNORE, RETURNING, failing ones) each in a fresh process on a table that was not read (cold_write.c) and inside BEGIN/COMMIT, where the whole table is: answers and files must be equal, integrity_check |
 | `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
+| `tools/warnings.sh [FILE.c …]` | warnings another gcc could give (gcc 12 builds the scored version, a warning ends that build): compiles with settings that change what is inlined and which jumps are followed; 4 minutes for all sources |
+| `tools/macos.sh` | whether every source should compile on macOS (nothing is linked or run): clang for ARM64 with `__APPLE__`, headers bent to macOS's types (`int64_t` and `off_t` are `long long`), and an error for every function, macro and header macOS lacks or marks as deprecated; 50 s |
 | `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
 | `tools/everyday.py [--rows N] [--bin B] [--all] [--only TEXT]` | 84 everyday statements on tables of 1,000,000 and 10,000 rows, timed next to sqlite3 (same machine, same data): lists those where minidb is slower, and compares the answers |
 | `tools/fuzz.sh [SECONDS]` | mutated SQL into `./minidb-check` after a prelude of indexed 300/400-row tables (so index/join paths are reached); corpus = statements of `tests/stage*/*.test` and `unittests/sql/*.sql`, mutations insert tokens incl. branch statements and `BEGIN`/`ROLLBACK`; one run in five uses a database file in two sessions (the second reopens it, branches included); crashes and 30 s timeouts saved in `fuzz-crashes/` |
@@ -333,7 +336,8 @@ without AMX).
   `sort_with` (glibc and macOS `qsort_r` differ), sync files with
   `file_sync`; thread counts from `threads_max()`. `CC=clang ./build.sh
   portable` should build too. ARM64 has its kernels in `neon.c`
-  (`HAVE_NEON`); after changing code near an `#ifdef HAVE_X86`, run
+  (`HAVE_NEON`); after using a system function that is new to the engine, run
+  `tools/macos.sh`; after changing code near an `#ifdef HAVE_X86`,
   `tools/arm64.sh`: a function or variable only the x86 branch uses is an
   error there (`-Werror`).
 - Keep files under ~800 lines (generated tables excepted), functions short,

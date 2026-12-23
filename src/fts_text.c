@@ -113,7 +113,7 @@ static Value finish(EvalCtx *ctx, StrBuf *out) {
 }
 
 bool fts_highlight(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out) {
-    int64_t col;
+    int64_t col = 0;
     Value mk[2];
     if (!text_args(ctx, e, 2, &col, mk)) return false;
     const FtsTable *ft = e->fts_table->fts;
