@@ -82,6 +82,14 @@ def work(sock, seed, until, models, counts):
         got = c.ask("SELECT sum(balance), count(*) FROM accounts")
         if need(got, where) and got["rows"] != [[1000 * N, N]]:
             problems.append(f"client {seed}: {where} ({state}): {got['rows']}")
+        # (indexes with values of their own, xvals.c, follow the commits)
+        x = r.randint(1, N)
+        got = c.ask(f"SELECT a.id, b.id FROM accounts a JOIN accounts b ON b.name = 'ACC' || a.id WHERE a.name = 'aCC{x}'")
+        if need(got, where) and got["rows"] != [[x, x]]:
+            problems.append(f"client {seed}: {where} ({state}): name aCC{x}: {got['rows']}")
+        got = c.ask("SELECT (SELECT count(*) FROM accounts WHERE balance % 10 = 3 AND balance > 500), (SELECT count(*) FROM accounts WHERE +balance % 10 = 3 AND +balance > 500)")
+        if need(got, where) and got["rows"][0][0] != got["rows"][0][1]:
+            problems.append(f"client {seed}: {where} ({state}): balance % 10: {got['rows']}")
 
     try:
         need(c.raw(b'{"prepare": "acc", "sql": "SELECT balance FROM accounts WHERE id = ?"}'), "prepare")
@@ -224,8 +232,9 @@ def main():
         sys.exit("the server did not start")
     sock = db + ".sock"
     c = Client(sock)
-    for sql in ("CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL)",
-                "INSERT INTO accounts VALUES " + ", ".join(f"({i}, 1000)" for i in range(1, N + 1)),
+    for sql in ("CREATE TABLE accounts (id INTEGER PRIMARY KEY, balance INTEGER NOT NULL, name TEXT COLLATE NOCASE UNIQUE)",
+                "INSERT INTO accounts VALUES " + ", ".join(f"({i}, 1000, 'Acc{i}')" for i in range(1, N + 1)),
+                "CREATE INDEX accounts_odd ON accounts (balance % 10, id) WHERE balance > 500",
                 f"CREATE TABLE log (id INTEGER PRIMARY KEY, client INTEGER, n INTEGER, body TEXT, v VECTOR({DIMS}))",
                 "CREATE INDEX log_n ON log (n)", "CREATE VECTOR INDEX log_v ON log (v) METRIC cosine",
                 "CREATE VIRTUAL TABLE docs USING fts5(body)"):

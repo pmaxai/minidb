@@ -47,6 +47,7 @@ typedef struct Index {
     const TableKey *k;
     const XPath *xp;
     bool unique;
+    bool automatic; /* (Table.auto_keys) */
     int n; /* items */
 } Index;
 
@@ -478,6 +479,7 @@ static bool index_at(const Table *t, const XPath *xp, int nxp, size_t i, Index *
         const size_t autos = __atomic_load_n(&t->auto_keys.len, __ATOMIC_ACQUIRE);
         if (i < autos) {
             ix->k = &t->auto_keys.items[i];
+            ix->automatic = true;
         } else if (i - autos < (size_t)nxp) {
             ix->xp = &xp[i - autos];
             ix->unique = ix->xp->unique;
@@ -491,10 +493,6 @@ static bool index_at(const Table *t, const XPath *xp, int nxp, size_t i, Index *
     return true;
 }
 
-static bool declared(const Table *t, const Index *ix) {
-    return ix->xp || !(ix->k >= t->auto_keys.items && ix->k < t->auto_keys.items + t->auto_keys.len);
-}
-
 enum { PICKS = 32 };
 
 static int picks(const Table *t, const XPath *xp, int nxp, const Terms *ts, Pick *out) {
@@ -502,7 +500,7 @@ static int picks(const Table *t, const XPath *xp, int nxp, const Terms *ts, Pick
     Index ix;
     for (size_t i = 0; n < PICKS - 2 && index_at(t, xp, nxp, i, &ix); i++) {
         const Pick p = pick_of(t, ts, ix);
-        if (p.used && (p.n || declared(t, &ix))) out[n++] = p; /* (bounds alone: no automatic index, as SQLite) */
+        if (p.used && (p.n || !ix.automatic)) out[n++] = p; /* (bounds alone: no automatic index, as SQLite) */
     }
     bool list, both;
     ix = (Index){.n = 1};
@@ -623,7 +621,7 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nb
     bool have = false;
     Index ix;
     for (size_t i = 0; index_at(t, xp, nxp, i, &ix); i++) {
-        if (!sc->narrowed && !declared(t, &ix)) continue; /* (automatic ones are for lookups) */
+        if (!sc->narrowed && ix.automatic) continue; /* (automatic ones are for lookups) */
         const Pick p = pick_of(t, &ts, ix);
         if (ix.xp && ix.xp->where && !p.used) continue;
         if (!p.used && (sc->narrowed || sc->only_used)) continue;
