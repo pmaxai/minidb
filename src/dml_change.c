@@ -158,7 +158,7 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     flags_give(&db->flags, del);
     if (n) {
         in_table_order(ctx.arena, pos, n, old_len);
-        rows_writable(t);
+        rows_own(t);
         const bool follow = t->nkeyidx && (n <= 64 || n * 16 < old_len); /* (else: the key lookups are made again) */
         const bool note = n <= NOTES_MOST;
         if (follow) {
@@ -561,7 +561,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (j = 0; j < keep && later; j++) later[j] = cs.later[j] ? row_new(t, vals[j], rowids[j]) : NULL;
     bool deleted = false;
     size_t o = 0;
-    if (n) rows_writable(t);
+    if (n) rows_own(t);
     /* rows without a new version: IGNORE left them (and FAIL never came to
      * them), or REPLACE deleted them */
     bool *stays = arena_alloc(a, n + 1);
@@ -589,8 +589,9 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (fresh[j]->rowid != row->rowid) table_log(t, fresh[j]->rowid);
         rows_gone(t, row);
         rows_put(t, fresh[j]);
-        t->rows.items[order[j]] = fresh[j];
+        rows_set(t, order[j], fresh[j]);
     }
+    if (n && (!in_place || rowid_set)) rows_writable(t); /* (more moves below) */
     if (in_place) o = t->rows.len;
     size_t *jof = in_place ? NULL : arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
     for (j = 0; j < n && jof; j++) jof[order[j]] = j;

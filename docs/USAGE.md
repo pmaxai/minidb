@@ -259,6 +259,17 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT name, cid FROM pragma_index_info('emp_dept');
   {"ok": true, "columns": ["name", "cid"], "rows": [["dept", 2], ["name", 1]]}
   ```
+  All tables and views: `PRAGMA table_list`, or `FROM pragma_table_list`:
+  ```
+  CREATE TABLE emp (id INTEGER PRIMARY KEY, name TEXT);
+  CREATE VIEW names AS SELECT name FROM emp;
+  PRAGMA table_list;
+  {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "emp", "table", 2, 0, 0], ["main", "names", "view", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0]]}
+  ```
+  `PRAGMA database_list`, `encoding` and `foreign_keys` (always 0: foreign
+  keys are not enforced) answer too. Every other SQLite PRAGMA
+  (`journal_mode`, `synchronous`, `user_version` …) is accepted and does
+  nothing.
 - Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
   SELECT / DEFAULT VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
   As in SQLite, `OR FAIL` keeps the rows done before the failing one and
@@ -1040,7 +1051,7 @@ B SELECT sum(v) FROM t;
   {"ok": true, "columns": ["sum(v)"], "rows": [[31]]}
 ```
 
-`PRAGMA integrity_check;` checks the whole file (row trees, branches,
+`PRAGMA integrity_check;` (or `quick_check`) checks the whole file (row trees, branches,
 free pages) and the rows of the current branch (`NOT NULL`, unique keys and
 indexes), and returns the row `ok`, or one row per problem, as
 `non-unique entry in index i`. (Versions before 2026-12-23 14:45 UTC could
@@ -1060,7 +1071,10 @@ or `DELETE` of single rows, and 0.4 s for an aggregate over all rows; a
 keyword search with `ORDER BY rank LIMIT 10` in 200,000 documents 5–10 ms, and
 the hybrid search of keywords and vectors (stage 8) about 5 ms.
 When a session keeps asking, the table is read into memory, which makes
-the following statements faster.
+the following statements faster. In the server the first `INSERT`, `UPDATE`
+or `DELETE` on a table that is not in memory reads it, with what its vector
+and keyword searches need (1,000,000 rows of 1.4 GB: 2–4 s); the other
+clients' queries go on with the file until that is done.
 
 Column, vector and keyword indexes of such tables are stored in the file
 after they were made (when no statement has come for 0.1 s, or at the end

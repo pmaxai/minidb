@@ -198,6 +198,8 @@ typedef struct Table {
     uint64_t root_gen, root_rows;
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
+    int preparing;      /* server: sessions that read them, and make its search indexes, right
+                         * now (atomic); others go on with the file until then */
     struct ColdStream *stream; /* a stand-in whose rows pass through in blocks (cold.c) */
     bool partial;       /* … for a write (cold_write.h): rows are missing, the others matter */
     /* a file mapped for the rows' vectors, which point into it instead of

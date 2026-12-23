@@ -7,6 +7,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "pragma.h"
 #include "hub.h"
 #include "store.h"
 #include "model.h"
@@ -178,6 +179,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     }
     if (!t && (ascii_casecmp_n(it->name, strlen(it->name), "sqlite_schema", 13) == 0 || ascii_casecmp_n(it->name, strlen(it->name), "sqlite_master", 13) == 0)) {
         t = schema_table(db, true);
+        vec_push(&db->temps, t);
+    }
+    if (!t && pragma_list_alone(pragma_kind_of(it->name))) { /* pragma_table_list without () */
+        if (!(t = table_function(it, ctx))) return NULL;
         vec_push(&db->temps, t);
     }
     if (!t && strlen(it->name) == 15 && ascii_casecmp_n(it->name, 15, "sqlite_sequence", 15) == 0) {

@@ -25,9 +25,12 @@ struct ColdTable {
     bool named;    /* expressions of the running statement have names of its columns */
 };
 
+/* Another session is reading all of t, or making its indexes? */
+static bool preparing(const Table *t) { return __atomic_load_n(&t->preparing, __ATOMIC_ACQUIRE) > 0; }
+
 bool cold_charge(Table *t, uint64_t rows) {
     uint64_t sum = __atomic_add_fetch(&t->cold_work, rows, __ATOMIC_RELAXED);
-    return sum <= t->root_rows + 1024;
+    return sum <= t->root_rows + 1024 || preparing(t);
 }
 
 /* What finding one row costs, in rows read one after the other while the
@@ -44,9 +47,10 @@ uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
 }
 
 Table *cold_source(Db *db, Table *t) {
-    if (!db->pager || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->root_rows < COLD_MIN || t->view_sql) {
-        return NULL;
-    }
+    /* (where its tree is, a commit writes into a version that is in memory) */
+    const bool cold = __atomic_load_n(&t->cold, __ATOMIC_RELAXED);
+    if (!db->pager || (!cold && !preparing(t)) || t->root_rows < COLD_MIN || t->view_sql) return NULL;
+    if (!cold && !store_pin_view(db)) return NULL;
     struct ColdTable *c = NULL;
     for (size_t i = 0; i < db->colds.len && !c; i++) {
         struct ColdTable *x = &db->colds.items[i];

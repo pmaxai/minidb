@@ -1078,7 +1078,7 @@ Done entries moved 2026-12-21 17:20 UTC:
   snapshot arrays, exact page accounting with branches (PRAGMA
   integrity_check, tools/probe_procs.py: 115 random rounds, 0 problems).
 
-## Reflection 30 (moved 2026-12-21 19:55 UTC)
+## Reflection 30 (moved 2026-12-21 19:42 UTC)
 2026-12-21 11:40 UTC, reflection 30 (stages 14-16 and the storage layer).
 - Deep checks: full checking run 6388/6388, fuzzer 600 s (9774 runs, 0
   problems), 150 damaged files 0 problems, test_all_methods ok, unit
@@ -1105,7 +1105,7 @@ Done entries moved 2026-12-21 17:20 UTC:
   clean with the thread and address sanitizers.
 
 ## Reflection 31 (moved 2026-12-21 22:15 UTC)
-2026-12-21 19:55 UTC, reflection 31 (vector search with estimates, caches
+2026-12-21 19:42 UTC, reflection 31 (vector search with estimates, caches
 kept up to date, clusters while loading, 8-bit text models, server).
 - Deep checks: full checking run 6388/6388, fuzzer 600 s (12486 runs, 0
   problems), test_all_methods, arm64, probe_server with the thread
@@ -1641,3 +1641,17 @@ search, keyword index from the file, column indexes through writes).
   2. closing the gap in Table.rows; 3. EXCEPT / INTERSECT with ORDER BY
   and LIMIT; 4. first groups under HAVING; 5. memory of correlated
   subqueries.
+
+## Done entries moved 2026-12-23 19:42 UTC
+- 14:18 UTC (23 Dec) speed: a table read whole from the file takes its column
+  indexes from there, too (colidx_load.c), and all of them are stored, with
+  the prefixes of two columns ("CIX2"; older files are read): queries in a
+  process of their own that need two whole tables of 200-300k rows and an
+  index 150-515 -> 50-97 ms.
+- 14:02 UTC (23 Dec) speed: `x IN (SELECT col FROM t)` and EXISTS look values up in
+  t's index while they are few beside its rows (a set of all of them only
+  after that; EXISTS with more conditions runs per row for as long as that
+  costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
+- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
+  of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
+  'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.

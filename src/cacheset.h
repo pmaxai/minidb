@@ -40,6 +40,7 @@ typedef struct CacheSet {
     pthread_mutex_t build;  /* recursive */
     uint64_t version;       /* Table.version the holders use it at */
     int holders;
+    int searched;           /* there were searches through an index in the file (atomic) */
     struct VCache *vcache;
     struct ColCache *colcache;
     struct FtsIndex *fts;
@@ -61,6 +62,9 @@ static inline void cache_build_unlock(CacheSet *cs) { pthread_mutex_unlock(&cs->
 /* The place for the data of vector index seq (made if new). Build lock
  * held. Freeing the data of an index that was dropped is left to the set. */
 struct Ivf **cache_ivf(CacheSet *cs, uint64_t seq);
+
+/* An index in the file served a search in t (CacheSet.searched). */
+void cache_searched(Table *t);
 
 /* t's set for another version of t. */
 CacheSet *cacheset_share(Table *t);

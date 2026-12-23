@@ -74,14 +74,15 @@ const char *vector_recall_text(char *buf, int len) {
 }
 
 bool pragma_is_check(const PragmaStmt *pr) {
-    return ascii_casecmp_n(pr->name, strlen(pr->name), "integrity_check", 15) == 0;
+    const size_t n = strlen(pr->name);
+    return ascii_casecmp_n(pr->name, n, "integrity_check", 15) == 0 || ascii_casecmp_n(pr->name, n, "quick_check", 11) == 0;
 }
 
 bool pragma_reads(const PragmaStmt *pr) { return pragma_is_check(pr) || pragma_list_kind(pr->name, strlen(pr->name)) >= 0; }
 
 /* As SQLite's: one row "ok", or a row per problem. */
-static bool integrity_check(Db *db, Output *out) {
-    static const char *const names[] = {"integrity_check"};
+static bool integrity_check(Db *db, const char *name, Output *out) {
+    const char *const names[] = {name};
     StrBuf sb;
     sb_init(&sb);
     if (!db->hub) {
@@ -134,9 +135,18 @@ static bool listing(Db *db, const PragmaStmt *pr, int kind, Output *out, DbError
 
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     size_t nl = strlen(pr->name);
-    if (pragma_is_check(pr)) return integrity_check(db, out);
+    if (pragma_is_check(pr)) return integrity_check(db, nl == 11 ? "quick_check" : "integrity_check", out);
     int kind = pragma_list_kind(pr->name, nl);
     if (kind >= 0) return listing(db, pr, kind, out, err);
+    const bool encoding = ascii_casecmp_n(pr->name, nl, "encoding", 8) == 0;
+    if (!pr->has_value && (encoding || ascii_casecmp_n(pr->name, nl, "foreign_keys", 12) == 0)) {
+        const char *const names[] = {encoding ? "encoding" : "foreign_keys"};
+        const Value v = encoding ? v_text("UTF-8", 5) : v_int(0); /* (they are never enforced) */
+        out_begin_rows(out, 1, names);
+        out_row(out, &v);
+        out_end_rows(out);
+        return true;
+    }
     if (ascii_casecmp_n(pr->name, nl, "vector_recall", 13) != 0) {
         out_changes(out, 0); /* as SQLite: an unknown pragma does nothing */
         return true;

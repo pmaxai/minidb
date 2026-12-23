@@ -415,9 +415,16 @@ bool store_all_ready(const Db *db) {
 bool store_ready(Db *db, Table *t) {
     if (!db->pager || is_ready(t)) return true;
     CacheSet *cs = db->hub ? cacheset_share(t) : NULL;
-    if (cs) cache_build_lock(cs);
+    if (cs) {
+        __atomic_add_fetch(&t->preparing, 1, __ATOMIC_ACQ_REL);
+        cache_build_lock(cs);
+    }
     bool ok = is_ready(t) || store_read_rows(db, t);
-    if (cs) cache_build_unlock(cs);
+    if (cs) {
+        cache_build_unlock(cs);
+        if (ok && __atomic_load_n(&cs->searched, __ATOMIC_RELAXED)) indexes_prepare(db, t);
+        __atomic_sub_fetch(&t->preparing, 1, __ATOMIC_ACQ_REL);
+    }
     cacheset_release(cs);
     if (!ok) {
         db->load_failed = true;

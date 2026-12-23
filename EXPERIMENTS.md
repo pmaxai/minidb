@@ -2860,3 +2860,40 @@ Quick benchmarks unchanged (each minimum of 2 runs, all within noise).
 The checking build compares what the notes say with all rows and stops at
 a difference; it found that a rolled back transaction's versions were
 taken for this table's.
+
+## storage: versions of a row array take turns (2026-12-23 19:00-19:42 UTC, main)
+Idea: the first change of a transaction copied all Row pointers of the
+table (8 MB for 1M rows), as the snapshot keeps the old array; every 64th
+copy also took a reference on every row (23 ms).
+Two ways tried on the same day, 1M rows, `BEGIN; UPDATE … WHERE id = ?;
+COMMIT`, median (mean, worst) of 400, in one process:
+- copies as before: 0.82 ms (1.17, 23.3).
+- the array written to a file in memory once and mapped privately by each
+  version (the system copies the pages written to), pages changed since
+  noted and copied into the next mapping: 0.10 ms (0.18, 5.6). Every new
+  mapping costs 0.1 ms of page faults and munmap when a query then reads
+  rows all over the table. Dropped.
+- **kept**: the array that the version before let go becomes the next
+  one; the pieces (512 rows) written to since are noted (rows_set,
+  rows_push, rows_remove after rows_own) and copied: 0.036 ms (0.045,
+  1.6); after a rollback 0.76 -> 0.04. A DELETE from the middle still
+  copies (0.8), but into memory it has. The chain of versions may be 4096
+  long (was 64) before all rows get references again.
+The checking build compares every array made this way with the version's.
+Server, 1M x 384 with an index, two clients searching WHERE cat = 7, one
+changing rows all the time (with the notes of the entry before): searches
+539-645 -> 2167-2559 a second, changes 357-369 -> 425-803.
+
+## server: a table read into memory while others search (2026-12-23 19:20-19:42 UTC, main)
+Found with that server test: the first change of a table (and the search
+that found the file no longer worth it) read all rows under the lock that
+every search then waited for, and the next search made the index in memory
+under it: all clients stood still for 3 s.
+Now the version being read says so (Table.preparing): others go on with
+stand-ins, on pages pinned for them, until the rows and what searches need
+(vector lists, keyword index) are in memory. 1M vectors: longest search
+3017-3120 -> 6-28 ms; the change that starts it takes 2.1-3.6 s (was
+0.9-1.3, and the searches after it 1.8). A vector index from the file is
+taken without the int8 copy, which only exact searches need (made at the
+first one, 0.8 s): the first search of a process that has the rows in
+memory 1.5-1.8 -> 0.7-1.0 s.

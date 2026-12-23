@@ -12,7 +12,7 @@ trap 'rm -rf "$tmp"' EXIT
 build() { # NAME FLAGS
     mkdir "$tmp/o"
     ls src/*.c | xargs -P "$(nproc)" -I{} sh -c \
-        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -DCLUSTER_ROWS=200 -DOWN_ROWS=4 -DCOLIDX_EAGER=20 -DXVALS_EAGER=20 -DSUB_GROUPS_ROWS=4 -DNOTES_ROWS=4 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
+        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -DCLUSTER_ROWS=200 -DOWN_ROWS=4 -DCOLIDX_EAGER=20 -DXVALS_EAGER=20 -DSUB_GROUPS_ROWS=4 -DNOTES_ROWS=4 -DROW_PIECE=4 -DSPARE_MIN_ROWS=20 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
     gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
     rm -r "$tmp/o"
 }

@@ -214,7 +214,7 @@ static Row **take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowi
     }
     const uint64_t v0 = t->version;
     const bool note = m <= NOTES_MOST && !t->unsorted;
-    rows_writable(t);
+    rows_own(t);
     if (left == 0) keys_out(t, v0, pos, old, fresh, m);
     else keys_deleted(t, v0, pos, old, m);
     for (size_t i = 0; i < m; i++) {
@@ -223,7 +223,7 @@ static Row **take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowi
         rows_gone(t, old[i]);
         if (!fresh[i]) continue;
         rows_put(t, fresh[i]);
-        t->rows.items[pos[i]] = fresh[i];
+        rows_set(t, pos[i], fresh[i]);
     }
     if (left == 0) {
         if (note) table_touch_noted(t);

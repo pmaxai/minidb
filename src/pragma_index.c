@@ -1,5 +1,6 @@
-/* PRAGMA index_list(t), index_info(i), index_xinfo(i) as SQLite, also as
- * the table functions pragma_index_list(…) etc. (pragma.h). The indexes
+/* PRAGMA index_list(t), index_info(i), index_xinfo(i), table_list and
+ * database_list as SQLite, also as the table functions
+ * pragma_index_list(…) etc. (pragma.h). The indexes
  * of a table: named unique keys and plain indexes (catalog TableKeys),
  * indexes on expressions / partial ones (XIndex), and the unnamed
  * PRIMARY KEY / UNIQUE constraint keys under SQLite's names
@@ -125,8 +126,44 @@ static bool index_info_rows(Db *db, const char *name, bool x, void (*emit)(void 
     return true;
 }
 
-enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_TABLE_XINFO, PL_N };
-static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo", "table_xinfo"};
+static void count_row(void *ud, const Value *row) {
+    (void)row;
+    ++*(int *)ud;
+}
+
+static int by_seq(const void *a, const void *b) {
+    const Table *x = *(Table *const *)a, *y = *(Table *const *)b;
+    return (x->seq > y->seq) - (x->seq < y->seq);
+}
+
+/* The tables and views (only the one of that name), in creation order, then
+ * sqlite_schema. */
+static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const Value *), void *ud, DbError *err) {
+    VEC(Table *) v = {0};
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) vec_push(&v, (Table *)e->value);
+    if (v.len) qsort(v.items, v.len, sizeof *v.items, by_seq);
+    bool ok = true;
+    for (size_t i = 0; ok && i < v.len; i++) {
+        const Table *t = v.items[i];
+        if (only && !same(only, t->name)) continue;
+        int n = t->fts ? 2 : 0; /* (its hidden columns: its own name and rank) */
+        ok = pragma_table_info_rows(db, t->name, true, count_row, &n, err);
+        const Value row[6] = {text(t->temp ? "temp" : "main"), text(t->name), text(t->fts ? "virtual" : t->view_sql ? "view" : "table"),
+                              v_int(n), v_int(0), v_int(t->strict)};
+        if (ok) emit(ud, row);
+    }
+    vec_free(&v);
+    const Value own[6] = {text("main"), text("sqlite_schema"), text("table"), v_int(5), v_int(0), v_int(0)};
+    if (ok && (!only || same(only, "sqlite_schema"))) emit(ud, own);
+    return ok;
+}
+
+enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_TABLE_XINFO, PL_TABLE_LIST, PL_DATABASE_LIST, PL_N };
+static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo", "table_xinfo", "table_list", "database_list"};
+static const char *const cols_table_list[] = {"schema", "name", "type", "ncol", "wr", "strict"};
+static const char *const cols_database_list[] = {"seq", "name", "file"};
 static const char *const cols_table_info[] = {"cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"};
 static const char *const cols_index_list[] = {"seq", "name", "unique", "origin", "partial"};
 static const char *const cols_index_info[] = {"seqno", "cid", "name", "desc", "coll", "key"};
@@ -138,8 +175,12 @@ int pragma_list_kind(const char *name, size_t n) {
     return -1;
 }
 
+bool pragma_list_alone(int kind) { return kind == PL_TABLE_LIST || kind == PL_DATABASE_LIST; }
+
 const char *const *pragma_list_cols(int kind, int *ncols) {
     switch (kind) {
+    case PL_TABLE_LIST: *ncols = 6; return cols_table_list;
+    case PL_DATABASE_LIST: *ncols = 3; return cols_database_list;
     case PL_TABLE_INFO: *ncols = 6; return cols_table_info;
     case PL_TABLE_XINFO: *ncols = 7; return cols_table_info;
     case PL_INDEX_LIST: *ncols = 5; return cols_index_list;
@@ -150,6 +191,8 @@ const char *const *pragma_list_cols(int kind, int *ncols) {
 
 bool pragma_list_rows(Db *db, int kind, const char *arg, void (*emit)(void *, const Value *), void *ud, DbError *err) {
     switch (kind) {
+    case PL_TABLE_LIST: return table_list_rows(db, arg, emit, ud, err);
+    case PL_DATABASE_LIST: emit(ud, (const Value[3]){v_int(0), text("main"), text(db->path ? db->path : "")}); return true;
     case PL_TABLE_INFO:
     case PL_TABLE_XINFO: return pragma_table_info_rows(db, arg, kind == PL_TABLE_XINFO, emit, ud, err);
     case PL_INDEX_LIST: return index_list_rows(db, arg, emit, ud);
