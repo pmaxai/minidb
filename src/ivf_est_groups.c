@@ -39,7 +39,7 @@
 #include "util.h"
 
 /* What the groups not opened may hold of the rows a sum is compared with,
- * as a share of the least limit there is (est_tree_settle). */
+ * as a share of the least limit there is (est_tree_begin). */
 #define NOTHING 1e-6
 
 void est_groups_free(EstGroups *g) {
@@ -96,6 +96,7 @@ void est_groups_stats(Ivf *ix) {
     const size_t w = (size_t)est_padded(e->nlist);
     const float *s = e->stat;
     for (int k = 0; k < g->n; k++) g->min_e[k] = g->min_isd[k] = INFINITY, g->max_sd[k] = g->rows[k] = 0;
+    g->rows_max = 0, g->rows_all = 0;
     for (int c = 0; c < e->nlist; c++) {
         const int k = ivf_groups_of(ix->groups, (uint32_t)c);
         /* (E as the query's mid has it: S_OFF − |mean|², both floats) */
@@ -104,7 +105,9 @@ void est_groups_stats(Ivf *ix) {
         if (s[S_ISD * w + c] < g->min_isd[k]) g->min_isd[k] = s[S_ISD * w + c];
         if (s[S_SD * w + c] > g->max_sd[k]) g->max_sd[k] = s[S_SD * w + c];
         g->rows[k] += s[S_ROWS * w + c];
+        g->rows_all += s[S_ROWS * w + c];
     }
+    for (int k = 0; k < g->n; k++) g->rows_max = g->rows[k] > g->rows_max ? g->rows[k] : g->rows_max;
 }
 
 void ivf_est_groups(Ivf *ix) {
@@ -132,6 +135,14 @@ void ivf_est_groups(Ivf *ix) {
         if (g->spos[e->list[i]] >= 0) continue;
         g->spos[e->list[i]] = g->nslist;
         g->slist[g->nslist++] = e->list[i];
+    }
+    /* What a query multiplies with: the groups' centres, the sample's lists
+     * and those of a few groups, against all lists. Under half of them, or
+     * the estimate goes without groups (200,000 bench rows: 894 lists in
+     * 300 groups, 250 lists in the sample). */
+    if (!ivf_groups_any_size() && (n + g->nslist + 64) * 2 > e->nlist) {
+        est_groups_free(g);
+        return;
     }
     if (e->mean8) g->smean8 = ivf_bytes_make(e->mean, g->nslist, e->dims, true); /* (rows set below: est_groups_moved) */
     for (int i = 0; i < IVF_TAIL; i++) {
@@ -184,6 +195,16 @@ void est_tree_sample(const IvfEst *e, const float *q, const uint8_t *q8, float s
     ivf_tree_lists += g->nslist;
 }
 
+/* List c's block joins those the query's loops go over: its other lists
+ * stand there as lists read do, and beyond every table. */
+static inline void block_in(IvfEstQuery *s, uint32_t c) {
+    EstTree *t = s->tree;
+    const uint32_t b = c / LANES;
+    if (t->mask[b / 64] >> (b % 64) & 1) return;
+    t->mask[b / 64] |= (uint64_t)1 << (b % 64);
+    for (uint32_t i = b * LANES; i < (b + 1) * LANES; i++) s->mid[i] = 1e30f, s->isd[i] = 1, s->key[i] = INFINITY, s->left[i] = 0, s->near[i] = 0;
+}
+
 /* The numbers of n lists whose products are in t->qc. */
 static void fill(IvfEstQuery *s, const uint32_t *lists, int n) {
     const EstTree *t = s->tree;
@@ -203,6 +224,7 @@ static void fill(IvfEstQuery *s, const uint32_t *lists, int n) {
         est_numbers(p, off, sd, isd, ie, rows, mm, t->qq, t->sv, t->share, mid, oisd, key, left, near);
         for (int i = 0; i < m; i++) {
             const uint32_t c = lists[at + i];
+            block_in(s, c);
             s->mid[c] = mid[i], s->isd[c] = oisd[i], s->left[c] = left[i], s->near[c] = near[i];
             s->key[c] = rows[i] <= 0 ? INFINITY : key[i];
         }
@@ -236,6 +258,7 @@ static void open_all(IvfEstQuery *s) {
     for (int g = 0; g < t->ng; g++) t->gkey[g] = INFINITY;
     t->closed = t->nkin = 0;
     t->gmin = INFINITY;
+    t->all = true;
 }
 
 void est_tree_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double nn, const float *q, const uint8_t *q8,
@@ -246,13 +269,24 @@ void est_tree_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double nn, c
     EstTree *t = arena_alloc(a, sizeof *t);
     *t = (EstTree){.ix = ix, .e = e, .a = a, .q = q, .q8 = q8, .step = step, .qq = qq, .sv = sv, .share = (float)s->share,
                    .qc = qc, .dseen = -INFINITY, .ng = ng, .closed = ng, .nkin = -1};
-    /* (what a sum is compared with at least: ivf_est.c limit_now, ivf_est_rows) */
-    t->eps = NOTHING * s->limit / s->share * 5 / (s->k + 5);
-    t->gkey = arena_alloc_raw(a, sizeof(float) * 4 * (size_t)pad);
-    t->gmid = t->gkey + pad, t->gisd = t->gmid + pad, t->gkk = t->gisd + pad;
+    t->gkey = arena_alloc_raw(a, sizeof(float) * 5 * (size_t)pad);
+    t->gmid = t->gkey + pad, t->gisd = t->gmid + pad, t->gkk = t->gisd + pad, t->gdk = t->gkk + pad;
+    t->mask = arena_alloc(a, sizeof(uint64_t) * (size_t)(est_padded(nl) / LANES / 64 + 1));
     s->tree = t;
-    /* every list as if read: no key, no rows left, beyond every table */
-    for (int c = 0; c < est_padded(nl); c++) s->mid[c] = 1e30f, s->isd[c] = 1, s->key[c] = INFINITY;
+    block_in(s, 0); /* (the first block always: list 0 is the answer when no list has a key) */
+    /* "next to nothing": what the groups not opened may hold at most of the
+     * rows a sum is compared with, NOTHING of the least such limit (ivf_est.c
+     * limit_now, ivf_est_rows), each group its share: with as many rows as
+     * the largest group has, a group holds no more from the z on at which
+     * the largest tail is that small (zs; none: +∞, every group is opened) */
+    const double each = NOTHING * s->limit / s->share * 5 / (s->k + 5) / (2.0 * ng);
+    int lo_bin = 0, hi_bin = IVF_TAIL;
+    while (lo_bin < hi_bin) { /* (the tails fall with z) */
+        const int m = (lo_bin + hi_bin) / 2;
+        if ((double)g->rows_max * (double)g->tmax[m] <= each) hi_bin = m;
+        else lo_bin = m + 1;
+    }
+    const float zs = lo_bin < IVF_TAIL ? (Z0 + (float)(lo_bin + 1) / Z_STEPS) * (lo_bin + 1 > -Z0 * Z_STEPS ? 1 + 1e-5f : 1 - 1e-5f) : INFINITY;
     /* the groups' bounds: |qn − G|² in [lo, hi] (ivf_groups_d2), what the
      * products with the means may be off (as ivf_search.c center_d2 reckons
      * for the centroids), and the floats' own rounding */
@@ -286,6 +320,8 @@ void est_tree_begin(IvfEstQuery *s, const Ivf *ix, const float *qn, double nn, c
         *(vf *)(void *)(t->gkey + k) = key;
         /* kin_left is nothing from u = (key − best) · isd · KIN_STEPS ≥ KIN_U on */
         *(vf *)(void *)(t->gkk + k) = key - kin / isd - round;
+        /* z = (mid − D) · isd ≥ zs while D ≤ mid − zs / isd */
+        *(vf *)(void *)(t->gdk + k) = mid - zs / isd - round;
     }
     for (int k = ng; k < pad; k++) t->gkey[k] = INFINITY;
     least_key(t);
@@ -295,7 +331,7 @@ int est_tree_key(IvfEstQuery *s) {
     enum { FEW = 4 };
     EstTree *t = s->tree;
     for (;;) {
-        const int c = ivf_argmin(s->key, s->nlist);
+        const int c = est_least_key(s);
         if (!t->closed || !(t->gmin <= s->key[c])) return c;
         /* the groups that may hold a lesser key: a few are opened; when the
          * lists near the query are read and the next is one of all the far
@@ -335,7 +371,7 @@ int est_tree_near(IvfEstQuery *s) {
         for (int g = 0; g < t->ng; g++) t->nkin += t->gkey[g] != INFINITY && t->gkk[g] < s->best;
     }
     for (;;) {
-        const int c = ivf_argmin(s->key, s->nlist);
+        const int c = est_least_key(s);
         if (!t->nkin || !(t->gmin <= s->key[c])) return c;
         bool any = false;
         for (int g = 0; g < t->ng; g++) {
@@ -358,25 +394,16 @@ void est_tree_settle(IvfEstQuery *s, double D) {
     const float d = D < 3e38 ? up(D) : INFINITY;
     if (!t->closed || d <= t->dseen) return;
     t->dseen = d;
-    if (d == INFINITY) {
-        open_all(s);
-        return;
-    }
-    /* each group's share of what may be held: those above it are opened */
-    const EstGroups *g = t->e->grp;
-    const float each = (float)(t->eps / (2.0 * t->closed));
-    int *open = arena_alloc_raw(t->a, sizeof(int) * (size_t)t->closed), n = 0;
-    for (int k = 0; k < t->ng; k++) {
-        if (t->gkey[k] == INFINITY) continue;
-        const int bin = bin_of(t, k, d);
-        if (g->rows[k] * (bin < 0 ? 1.0f : g->tmax[bin]) > each) open[n++] = k;
-    }
+    int n = 0;
+    for (int k = 0; k < t->ng; k++) n += t->gkey[k] != INFINITY && !(t->gdk[k] >= d);
     if (!n) return;
     if (n * 4 > t->ng) {
         open_all(s);
         return;
     }
-    for (int i = 0; i < n; i++) open_group(s, open[i]);
+    for (int k = 0; k < t->ng; k++) {
+        if (t->gkey[k] != INFINITY && !(t->gdk[k] >= d)) open_group(s, k);
+    }
     least_key(t);
 }
 

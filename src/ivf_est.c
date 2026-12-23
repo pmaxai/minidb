@@ -60,16 +60,18 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     const float *stat = e->stat;
     *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
                        .miss = mode->miss, .kept = 1, .rows = stat + S_ROWS * w};
-    float *mem = arena_alloc(a, sizeof(float) * 7 * (size_t)w), *d = arena_alloc_raw(a, sizeof(float) * (SPREAD_ROWS + 4));
-    s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
-    s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
-    float *qc = mem + 6 * w;
-    const float qq = (float)q2;
     /* by groups of lists (ivf_est_groups.c): only the products the spread
      * needs now, those of a group's lists when it is opened */
     const bool tree = ix && ix->groups && e->grp && e->grp->of == ix->groups && !ivf_groups_skip &&
                       !(mode->tests && mode->share < 0.02) /* (ivf_walk.c asks at once for what takes every list) */ &&
                       ivf_groups_pay(ix->groups, IVF_GROUPS_EST);
+    /* (with groups nothing is read that was not written: no zeroes needed) */
+    float *mem = tree ? arena_alloc_raw(a, sizeof(float) * 7 * (size_t)w) : arena_alloc(a, sizeof(float) * 7 * (size_t)w);
+    float *d = arena_alloc_raw(a, sizeof(float) * (SPREAD_ROWS + 4));
+    s->mid = mem, s->isd = mem + w, s->key = mem + 2 * w, s->left = mem + 3 * w;
+    s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
+    float *qc = mem + 6 * w;
+    const float qq = (float)q2;
     const uint8_t *q8 = NULL;
     float step = 0;
     if (e->mean8 && e->vec8) {
@@ -115,6 +117,36 @@ int ivf_argmin(const float *v, int n) {
     return at;
 }
 
+/* ivf_argmin(s->key, s->nlist) over the blocks the query's loops go over:
+ * the same list, as the keys of the other blocks would be +∞. */
+int est_least_key(const IvfEstQuery *s) {
+    const uint64_t *mask = est_blocks(s);
+    const float *v = s->key;
+    const int n = s->nlist;
+    if (!mask) return ivf_argmin(v, n);
+    int at = 0;
+    float m = INFINITY;
+    const int full = n >= 2 * LANES ? n / LANES * LANES : 0; /* (as ivf_argmin: few lists one by one) */
+    if (full) {
+        vf best = (vf){0} + INFINITY;
+        vi idx = {0};
+        const vi lane = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+        for (int c = est_block_from(mask, 0, full); c < full; c = est_block_from(mask, c + LANES, full)) {
+            vf x = load(v + c);
+            vi less = x < best;
+            best = (vf)(((vi)x & less) | ((vi)best & ~less));
+            idx = ((lane + c) & less) | (idx & ~less);
+        }
+        for (int i = 0; i < LANES; i++) {
+            if (best[i] < m) m = best[i], at = idx[i];
+        }
+    }
+    for (int c = full; c < n; c++) { /* (+∞ unless their block is one of them) */
+        if ((mask[c / LANES / 64] >> (c / LANES % 64) & 1) && v[c] < m) m = v[c], at = c;
+    }
+    return at;
+}
+
 int ivf_est_next(IvfEstQuery *s) {
     int c = s->tree ? est_tree_key(s) : ivf_argmin(s->key, s->nlist);
     if (s->key[c] == INFINITY) return -1;
@@ -134,8 +166,12 @@ double ivf_est_errors(const IvfEstQuery *s, double *second) {
  * more than stop. */
 static double within(const IvfEstQuery *s, const float *n, float D, double stop) {
     const float *tail = s->e->tail[0];
+    const uint64_t *mask = est_blocks(s);
+    const int nl = est_padded(s->nlist);
     float sum = 0;
-    for (int c = 0; c < s->nlist && sum <= stop; c += LANES) { /* (all arrays are padded, with no rows) */
+    /* (all arrays are padded, with no rows; with groups: the blocks left out
+     * hold no list that counts, ivf_est_groups.c) */
+    for (int c = est_block_from(mask, 0, nl); c < nl && sum <= stop; c = est_block_from(mask, c + LANES, nl)) {
         vf x = ((load(s->mid + c) - D) * load(s->isd + c) - Z0) * Z_STEPS;
         vi low = x > 0, high = x < IVF_TAIL - 1;
         x = (vf)((vi)x & low);
@@ -214,12 +250,22 @@ size_t ivf_est_rows(IvfEstQuery *s, double D) {
     }
     for (;;) {
         double hits[IVF_TAIL] = {0}, rows[IVF_TAIL] = {0}, sum = 0, all = 0;
-        for (int c = 0; c < s->nlist; c++) {
-            float z = (s->mid[c] - hi) * s->isd[c], b = (z - Z0) * Z_STEPS;
-            int at = b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL - 1 : (int)b;
-            hits[at] += s->rows[c] * tail_at(s->e, s->near[c], z);
-            rows[at] += s->rows[c];
-            all += s->rows[c];
+        const uint64_t *mask = est_blocks(s);
+        const int nl = est_padded(s->nlist);
+        for (int b0 = est_block_from(mask, 0, nl); b0 < nl; b0 = est_block_from(mask, b0 + LANES, nl)) {
+            for (int c = b0; c < b0 + LANES && c < s->nlist; c++) {
+                float z = (s->mid[c] - hi) * s->isd[c], b = (z - Z0) * Z_STEPS;
+                int at = b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL - 1 : (int)b;
+                hits[at] += s->rows[c] * tail_at(s->e, s->near[c], z);
+                rows[at] += s->rows[c];
+                all += s->rows[c];
+            }
+        }
+        if (mask) { /* the lists of the other blocks: beyond every table, where the lists of groups not opened stand */
+            const double others = s->e->grp->rows_all - all;
+            hits[IVF_TAIL - 1] += others * s->e->tail[0][IVF_TAIL - 1];
+            rows[IVF_TAIL - 1] += others;
+            all += others;
         }
         int i = IVF_TAIL;
         while (i-- > 0) { /* the least likely lists are left out */

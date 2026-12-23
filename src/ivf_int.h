@@ -174,6 +174,8 @@ void ivf_groups_make(Ivf *ix);
 void ivf_groups_free(IvfGroups *g);
 void ivf_groups_raised(Ivf *ix, uint32_t c); /* list c's radius was raised */
 int ivf_groups_count(const IvfGroups *g);
+/* MINIDB_IVF_GROUPS names a number of lists: groups whatever they save (tests on small indexes). */
+bool ivf_groups_any_size(void);
 /* Do searches gain by them? A search tells how many lists it scored besides
  * the groups; when most searches scored nearly all (queries or data that
  * the groups' bounds do not separate), the next ones go without (pay

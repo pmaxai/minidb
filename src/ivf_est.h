@@ -83,6 +83,8 @@ typedef struct EstGroups {
     float *min_isd, *max_sd; /* of the lists' S_ISD and S_SD */
     float *max_nm, *max_err; /* the largest |mean| and, in 8 bits, |mean − mean as stored| */
     float *rows;    /* of all its lists */
+    float rows_max; /* the most rows a group has */
+    double rows_all; /* … and all groups together */
     float tmax[IVF_TAIL]; /* the largest of the tails at each z */
     /* the lists of the sample rows, each once: a query needs their products
      * at once (spread); their means in 8 bits side by side (smean8: rows of
@@ -108,12 +110,30 @@ typedef struct EstTree {
     float *gkey;       /* no key of its lists is below this; +∞: opened */
     float *gmid, *gisd; /* nor a mid, nor an isd */
     float *gkk;        /* its lists' share in kin_left is nothing while the first key is not above this */
+    float *gdk;        /* its lists hold next to nothing of the rows within D while D is not above this */
     float gmin;        /* the least of gkey */
-    float dseen;       /* within distances up to this the groups not opened hold at most eps rows */
-    double eps;
+    float dseen;       /* the groups that distances up to this need are open */
     int ng, closed;
     int nkin;          /* groups not opened that may count for kin_left (-1: not counted yet) */
+    /* the blocks of LANES lists that hold a list of an opened group, a bit
+     * each: only these have numbers in the query's arrays, and its loops go
+     * over these alone (est_blocks; all: every block, after open_all) */
+    uint64_t *mask;
+    bool all;
 } EstTree;
+/* NULL: every block. */
+static inline const uint64_t *est_blocks(const IvfEstQuery *s) { return s->tree && !s->tree->all ? s->tree->mask : NULL; }
+/* The first block at or after list c (a multiple of LANES) that the loops
+ * go over; n (the lists, padded) or more: none. */
+static inline int est_block_from(const uint64_t *mask, int c, int n) {
+    if (!mask) return c;
+    for (int b = c / LANES, nb = n / LANES; b < nb;) {
+        const uint64_t w = mask[b / 64] >> (b % 64);
+        if (w) return (b + __builtin_ctzll(w)) * LANES;
+        b = (b / 64 + 1) * 64;
+    }
+    return n;
+}
 /* The products of the sample rows' lists into qc (before the spread). */
 void est_tree_sample(const IvfEst *e, const float *q, const uint8_t *q8, float step, float *qc, Arena *a);
 /* Begins s->tree (the arrays of s are made, sv is known): every list as if
@@ -132,6 +152,8 @@ void est_tree_settle(IvfEstQuery *s, double D);
 /* Opens the groups that may have a list at z-bin `bin` or below for the
  * squared distance D; false: there was none. */
 bool est_tree_bins(IvfEstQuery *s, double D, int bin);
+/* The list of the least key (ivf_est.c). */
+int est_least_key(const IvfEstQuery *s);
 /* The numbers of all lists from their products qc, as a query without groups has them. */
 void est_fill_all(IvfEstQuery *s, const float *qc, float qq, float sv, float share);
 

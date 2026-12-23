@@ -28,9 +28,10 @@
  * (ivf_groups_used), and after 64 searches most of which did, the next
  * 1024 go without the groups.
  * Not in the file: made again when the index is loaded.
- * MINIDB_IVF_GROUPS=0 switches them off; another number is the least
- * number of lists an index must have to get groups (256; small ones for
- * tests). */
+ * MINIDB_IVF_GROUPS=0 switches them off (on: as without the variable);
+ * another number is the least number of lists an index must have to get
+ * groups (256; small ones for tests, which then also use them where they
+ * save nothing: ivf_est_groups.c). */
 #include "ivf_int.h"
 
 #include <math.h>
@@ -91,12 +92,25 @@ static double dist2(const Ivf *ix, uint32_t a, uint32_t b) {
     return d2 > 0 ? d2 : 0;
 }
 
+/* MINIDB_IVF_GROUPS: the least number of lists (0: no groups; not set, on,
+ * or ab (vindex.c): LISTS_LEAST). *given: a number was. */
+static int lists_least(bool *given) {
+    const char *env = getenv("MINIDB_IVF_GROUPS");
+    *given = env && *env && strcmp(env, "ab") != 0 && strcmp(env, "on") != 0;
+    return *given ? atoi(env) : LISTS_LEAST;
+}
+
+bool ivf_groups_any_size(void) {
+    bool given;
+    return lists_least(&given) > 0 && given;
+}
+
 void ivf_groups_make(Ivf *ix) {
     ivf_groups_free(ix->groups);
     ix->groups = NULL;
     ivf_est_groups(ix); /* (what the estimate knew of the old ones goes) */
-    const char *env = getenv("MINIDB_IVF_GROUPS");
-    const int least = env && *env && strcmp(env, "ab") != 0 ? atoi(env) : LISTS_LEAST; /* (ab: vindex.c) */
+    bool given;
+    const int least = lists_least(&given);
     if (least <= 0 || !ix->coarse || ix->nlist < least) return;
     const int nl = ix->nlist;
     const uint32_t dims = ix->dims;
