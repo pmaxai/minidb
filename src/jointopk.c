@@ -67,10 +67,12 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     j->order = j->by = *by;
     j->order.e = (Expr *)j->e;
     j->score = NULL;
+    j->nones = false;
+    j->exact = in.n > 0;
     if (in.n) {
         j->score = access_rebased(sc->ctx->arena, e, &sl->src[j->src]);
-        j->order.desc = by->desc != in.down; /* (NULLs: no distance of a row left is one, take_best) */
-        j->order.nulls = 0;
+        j->order.desc = by->desc != in.down;
+        j->order.nulls = (by->nulls ? by->nulls == 1 : !by->desc) ? 1 : 2; /* (without a distance, no score either) */
     }
     j->take = (size_t)most * 4 + 32;
     return true;
@@ -78,9 +80,11 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
 
 /* o, a scan of one table not narrowed yet: only its rows that satisfy own
  * and are among the best j->take, ties included (*all: every such row). */
-static bool take_best(const JoinTopk *j, Scan *o, const Expr *own, bool *all) {
+static bool take_best(JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     const bool rank = j->e->kind == EX_FTS_AUX;
-    if (!j->order.desc && j->order.nulls != 2) {
+    o->topk_exact = j->exact;
+    if (!j->order.desc) {
+        o->topk_last = j->order.nulls == 2;
         o->topk_e = j->e;
         o->topk_k = (int64_t)j->take;
     }
@@ -106,6 +110,7 @@ static bool take_best(const JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     }
     if (rank ? !own || !scan_rank_topk(o, &q, NULL, &ref, (int64_t)j->take) : !scan_vec_topk(o, &q, NULL, &ref, (int64_t)j->take)) return false;
     if (!o->ix) return false; /* (a NULL distance, a MATCH with other conditions …) */
+    j->nones = o->topk_nones;
     *all = best ? there < j->take : there <= j->take;
     if (!*all && !best && o->ix_n == there && there > j->take * 2) return false; /* (nothing was left out) */
     return true;

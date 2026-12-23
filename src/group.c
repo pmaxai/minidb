@@ -305,9 +305,11 @@ static bool nearest_scan(Nearest *near, Scan *sc, const Select *s, const ResultC
         if (kinds[i] != (each.down ? AGG_MAX : AGG_MIN) || calls[i]->nargs != 1 || !same_score(sc, calls[i]->args[0], arg)) return false;
     }
     if (!join_topk_plan(&j, sc, score_per_row(sc->ctx->arena, e, all_of.agg), &s->order[0], most)) return false;
+    j.exact = true;
     if (near->take) j.take = near->take;
     near->take = j.take;
-    return j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all);
+    /* (a row without a distance does not make its group the first one) */
+    return j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all) && (*all || !j.nones);
 }
 
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,

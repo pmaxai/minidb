@@ -5,9 +5,10 @@ Random tables with vector indexes (cosine and l2, clustered or not, sizes
 around the limits), changed by several processes (inserts, updates of the
 vector or of other columns, deletes, REPLACE, whole-table updates,
 transactions, branches, ALTER, dropped and new indexes). After every few
-changes fresh processes search: with the index as stored, with the table
+changes fresh processes search (half of the tables have rows without a
+vector or with a zero one): with the index as stored, with the table
 read first (the index is then made from the stored one), and without any
-index (`+ 0` on the distance); the answers must be equal. PRAGMA
+index (max(d, d) for the distance d); the answers must be equal. PRAGMA
 integrity_check must be ok.
 
   tools/probe_vec_cold.py [--bin ./minidb] [--rounds N] [--seed N]
@@ -42,9 +43,12 @@ class Round:
         self.spread = r.choice([0.002, 0.002, 0.01, 0.01, 0.05, 0.5])
         self.metric = r.choice(["cosine", "l2"])
         self.next = 1
+        self.gaps = r.choice([0, 0, 0.002, 0.3])
 
-    def vec(self):
+    def vec(self, stored=True):
         r = self.r
+        if stored and r.random() < self.gaps:
+            return "NULL" if r.random() < 0.8 or self.metric == "l2" else f"vector('{json.dumps([0] * self.dims)}')"
         c = r.choice(self.centers)
         digits = r.choice([1, 4, 4, 4])
         v = [round(x + r.gauss(0, self.spread), digits) for x in c]
@@ -94,14 +98,14 @@ class Round:
 
     def query(self):
         r = self.r
-        d = f"vec_distance_{self.metric}(e, {self.vec()})"
+        d = f"vec_distance_{self.metric}(e, {self.vec(False)})"
         cols = r.choice(["id", "id, c", "*", f"id, round({d}, 5)"])
-        where = r.choice(["", "", "", " WHERE c < 15", " WHERE c = 3", " WHERE id > 100 OR c = 1", " WHERE id < 0"])
+        where = r.choice(["", "", "", " WHERE e IS NOT NULL", " WHERE e IS NOT NULL", " WHERE e IS NOT NULL AND c < 15", " WHERE c < 15", " WHERE c = 3", " WHERE id > 100 OR c = 1", " WHERE id < 0"])
         lim = r.choice([1, 3, 10, 50])
         tail = f" LIMIT {lim}" + r.choice(["", "", f" OFFSET {r.randint(1, 5)}"])
         second = r.choice(["", ", id DESC", ", c"])
-        return (f"SELECT {cols} FROM t{where} ORDER BY {d}{second}{tail}",
-                f"SELECT {cols} FROM t{where} ORDER BY {d} + 0{second}{tail}")
+        order = r.choice(["{}", "{}", "{}", "{} NULLS LAST", "1 - {} DESC", "{} DESC"])
+        return tuple(f"SELECT {cols} FROM t{where} ORDER BY {order.format(x)}{second}{tail}" for x in (d, f"max({d}, {d})"))
 
 
 def main():

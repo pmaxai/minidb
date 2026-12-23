@@ -415,9 +415,14 @@ static double thread_ns(void) {
     return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
 }
 
+/* The rows without a distance that the caller of vindex_topk asks for. */
+static void none_too(const Ivf *ix, int col, VecNone *none, const IvfStats *st, Arena *a) {
+    if (none->want == NONE_ALL ? st->none : none->want == NONE_ZERO ? st->nzero : 0) none->pos = ivf_none(ix, col, none->want == NONE_ZERO, a, &none->n);
+}
+
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k, IvfKeep keep,
-                 void *ud, double sel, const ColTests *tests, Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method,
-                 IvfStats *st) {
+                 void *ud, double sel, const ColTests *tests, Arena *a, uint32_t **pos, size_t *n, VecNone *none,
+                 const char **name, const char **method, IvfStats *st) {
     size_t it = 0;
     const HmEntry *he;
     while (hm_next(&db->vindexes, &it, &he)) {
@@ -443,6 +448,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (timing) vtime_add(vi->method, vector_recall(), sel, thread_ns() - t0);
         if (have) vcache_query_free(&vq);
+        if (ok) none_too(ix, col, none, st, a);
         return ok;
     }
     Ivf *ix = vclusters_get(t, col, l2);
@@ -452,6 +458,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
     *name = *method = NULL;
     bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, &vq, NULL);
     vcache_query_free(&vq);
+    if (ok) none_too(ix, col, none, st, a);
     return ok;
 }
 

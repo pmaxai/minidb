@@ -21,6 +21,11 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 03:14 UTC (23 Dec) speed: a table with some missing vectors (NULL, zero)
+  is searched through its index, clusters and int8 copy like any other
+  (before: every distance computed): 30k x 64 1.3-2.5 -> 0.06 ms. Exact
+  searches in clusters give up only after their first lists. Scores,
+  windows and groups search exactly whatever the recall target.
 - 02:57 UTC (23 Dec) rows equal in ORDER BY (or without one) of one small
   table come in the order of the index SQLite reads, also for windows:
   79.3 -> 99.98% of random queries. tools/probe_index_ties.py.

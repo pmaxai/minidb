@@ -3,8 +3,10 @@
  * centroid, in ascending order; for method ivf_est also its statistics and
  * the members' short codes. The vectors themselves are the table's.
  *
- * Bytes: u32 IVF_FILE_MAGIC, dims, l2, nlist; i64 members, i64 rows
- * without a usable vector; per list u32 members, f32 radius; the
+ * Bytes: u32 IVF_FILE_MAGIC, dims, l2, nlist; i64 members; i64 rows
+ * without a distance, which are in no list (low half; high half: 1 + those
+ * of them with a vector of zeros; 0 with some: there are odd ones, then the
+ * index is not used, as by older versions); per list u32 members, f32 radius; the
  * centroids (f32, nlist × dims); all members' rowids (i64), list after
  * list; their distances (f32). With the magic IVF_EST_MAGIC then
  * ivf_est_put's bytes, and per list its members' first and second codes.
@@ -33,6 +35,9 @@ typedef struct IvfFile IvfFile;
 /* The head of the data at root; NULL if it is damaged. */
 IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len);
 void ivf_file_free(IvfFile *f);
+/* How many rows had no distance when it was stored; *zero: a vector of
+ * zeros (the others: NULL). */
+uint64_t ivf_file_none(const IvfFile *f, uint64_t *zero);
 
 /* A row for the search: its distance to the query and whether the filter
  * keeps it. */

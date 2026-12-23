@@ -637,20 +637,29 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
     ix->dims = dims;
     ix->l2 = l2;
     if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(dims), ix->stride2 = bits_stride2(dims);
-    if (nlist <= 0) nlist = (int)(2 * sqrt((double)n));
-    if (nlist < 1) nlist = 1;
-    if (nlist > 4096) nlist = 4096;
-    if ((size_t)nlist > n) nlist = (int)n;
-    ix->nlist = nlist;
-    /* the sample: up to 16 rows per list, spread over the table */
-    size_t ns = (size_t)nlist * 16;
-    if (ns > n) ns = n;
-    float *sample = xmalloc(sizeof(float) * ns * dims + 1);
-    size_t got = 0;
-    for (size_t i = 0; i < ns; i++) {
-        size_t r = (size_t)((double)i * (double)n / (double)ns);
-        if (ivf_row_vec(t->rows.items[r], col, dims, l2, sample + got * dims)) got++;
+    const int wanted = nlist;
+    size_t some = n, got = 0; /* rows with a vector, about */
+    float *sample = NULL;
+    for (int pass = 0; pass < 2; pass++) {
+        nlist = wanted > 0 ? wanted : (int)(2 * sqrt((double)some));
+        if (nlist < 1) nlist = 1;
+        if (nlist > 4096) nlist = 4096;
+        if ((size_t)nlist > n) nlist = (int)n;
+        /* the sample: up to 16 rows per list, spread over the table */
+        const size_t want = (size_t)nlist * 16 < some ? (size_t)nlist * 16 : some;
+        size_t ns = pass ? (size_t)((double)want * (double)n / (double)some) : want;
+        if (ns > n) ns = n;
+        sample = xrealloc(sample, sizeof(float) * ns * dims + 1);
+        got = 0;
+        for (size_t i = 0; i < ns; i++) {
+            size_t r = (size_t)((double)i * (double)n / (double)ns);
+            if (ivf_row_vec(t->rows.items[r], col, dims, l2, sample + got * dims)) got++;
+        }
+        if (got * 10 > ns * 9) break;
+        some = (size_t)((double)n * (double)(got + 1) / (double)(ns + 1)) + 1; /* (many have none: again, by the others' number) */
+        if (some > n) some = n;
     }
+    ix->nlist = nlist;
     if (got == 0) {
         free(sample);
         free(ix);
@@ -753,5 +762,6 @@ void ivf_free(Ivf *ix) {
     slots_free(&ix->slots);
     mem_free(ix->ent);
     mem_free(ix->posof);
+    vec_free(&ix->none);
     free(ix);
 }

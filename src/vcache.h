@@ -23,13 +23,20 @@
 typedef struct VCache VCache;
 
 /* The cache of t.col for the metric (cosine unless l2), built or brought
- * up to date now; NULL when some row has no usable vector (NULL, zero
- * for cosine, wrong size) or the column is not a vector column. */
+ * up to date now; NULL when some row has a vector it has no bounds for
+ * (another size, huge values) or the column is not a vector column. Rows
+ * without a distance (NULL, zero for cosine) have no codes: vcache_split. */
 VCache *vcache_get(Table *t, int col, bool l2);
 void vcache_free_all(VCache *first); /* (a set's list) */
 /* The cache of t.col if one was built before (brought up to date now),
  * else NULL: nothing is built. */
 VCache *vcache_peek(Table *t, int col, bool l2);
+/* How many rows have no distance. */
+size_t vcache_none(const VCache *vc);
+/* Of the rows pos[0 .. m) those without one go to none (m entries of
+ * room), the others stay, both in order; returns how many stay. Ask no
+ * bounds for the rows without. */
+size_t vcache_split(const VCache *vc, uint32_t *pos, size_t m, uint32_t *none);
 
 /* A query prepared for per-row bounds (vcache_bound); free with
  * vcache_query_free. False if q is unusable. */

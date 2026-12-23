@@ -34,12 +34,12 @@ typedef struct Sample {
 } Sample;
 
 static size_t samples_make(Ivf *ix, const Table *t, int col, size_t k, Arena *a, Sample *out) {
-    size_t n = ix->slots.n, want = n < SAMPLES ? n : SAMPLES, m = 0;
+    size_t n = ivf_some(ix), want = n < SAMPLES ? n : SAMPLES, m = 0;
     /* the column's int8 copy, if there is one, bounds the exact searches
      * (without it a row as query costs ~3 ms on 1M rows, with it ~0.5) */
     VCache *vc = vcache_peek((Table *)t, col, ix->l2);
     for (size_t s = 0; s < want; s++) {
-        uint32_t qpos = (uint32_t)((s * n + n / 3) / want);
+        uint32_t qpos = ivf_some_slot(ix, (s * n + n / 3) / want);
         const IvfEntry *qe = &ix->ent[qpos];
         if (!qe->row || qe->list == UINT32_MAX) continue;
         Sample *x = &out[m];

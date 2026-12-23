@@ -322,6 +322,7 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
     if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one) || !one.n)) return 0;
     scan_init(&sc, sl, s->from, ctx);
     if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
+    j.exact = j.exact || c->keep;
     if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     for (;; j.take *= 8) {
         bool all, ok = true;
@@ -373,10 +374,12 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
             sc.order_by = e->col;
         }
     }
-    if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc && s->order[0].nulls != 2) {
+    if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc) {
+        sc.topk_last = s->order[0].nulls == 2;
         sc.topk_e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
         sc.topk_k = limit + offset;
     }
+    sc.topk_exact = keep;
     sc.can_stream = !keep && no_row_kept(s, rcs, ncols);
     if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
         const Table *t = sl->src[0].t;

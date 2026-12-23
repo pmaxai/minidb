@@ -9,7 +9,8 @@ argument order, WHERE (also narrowing ones: rowid ranges, IN lists),
 DESC, OFFSET, secondary ORDER BY terms and aliases. In a third of the
 queries WHERE also compares the distance (or another one) with a number,
 with and without ORDER BY that distance, also counted, or through a
-subquery's name for it. --rows N: at least N rows (default 70 to 400; the
+subquery's name for it. Some tables have a vector index (recall target 1),
+and rows get, lose and change their vectors on the way. --rows N: at least N rows (default 70 to 400; the
 filter by distance starts at 1024, the int8 copy at 16384).
 
 usage: tools/probe_vec_topk.py [--bin ./minidb] [--rounds 20] [--seed 1] [--rows N]
@@ -58,8 +59,14 @@ def main():
                 cat = rng.choice([cat, cat, f"'{cat}'", "'x'", f"{cat}.5", "NULL", f"'{cat}.0'"])
             rows.append(f"({i + 1}, {cat}, {v})")
         setup.append("INSERT INTO t VALUES " + ", ".join(rows) + ";")
+        if rng.random() < 0.4:
+            setup += [f"CREATE VECTOR INDEX vi ON t (e) METRIC {rng.choice(['cosine', 'l2'])};", "PRAGMA vector_recall = 1;"]
         qs = []
-        for _ in range(30):
+        for i in range(30):
+            if i in (10, 15, 20, 25):  # rows get, lose or change their vector (half of a pair does nothing)
+                v = rng.choice(["NULL", f"'{rng.choice(pool)}'", "'[" + ",".join("0" for _ in range(d)) + "]'"])
+                qs.append((rng.choice([f"UPDATE t SET e = {v} WHERE id % {rng.choice([7, 50, 400])} = 3;", f"DELETE FROM t WHERE id % {rng.choice([11, 60])} = 5;",
+                                       f"INSERT INTO t (id, e) SELECT id + {i} * 1000000, CASE id % 3 WHEN 0 THEN e END FROM t WHERE id % {rng.choice([9, 40])} = 1;"]), "SELECT 0;"))
             fn = rng.choice(["vec_distance_cosine", "vec_distance_l2"])
             q = rng.choice(pool) if rng.random() < 0.8 else vec(rng, d)
             qlit = rng.choice([f"'{q}'", f"vector('{q}')"])
@@ -71,12 +78,12 @@ def main():
             dist, plain = score.format(dist), score.format(plain)
             where = rng.choice(["", "", " WHERE cat < 5", " WHERE cat = 3", " WHERE id BETWEEN 10 AND 120",
                                 " WHERE id IN (3, 5, 70, 71, 72, 200)", " WHERE id > 50 AND cat <> 2",
-                                " WHERE e IS NOT NULL", " WHERE cat = '3'", " WHERE cat >= 4.5",
+                                " WHERE e IS NOT NULL", " WHERE e IS NOT NULL AND cat < 7", " WHERE e IS NOT NULL AND id <> 5", " WHERE cat = '3'", " WHERE cat >= 4.5",
                                 " WHERE cat < 'x'", " WHERE 3 < cat AND cat <= '7'", " WHERE cat BETWEEN 2 AND 6",
                                 " WHERE rowid < 100 AND cat != 1.0"])
             k = rng.choice([0, 1, 3, 10, 50, 1000])
             off = rng.choice(["", "", " OFFSET 2"])
-            desc = rng.choice(["", "", " DESC"])
+            desc = rng.choice(["", "", "", "", " DESC", " DESC", " NULLS LAST", " DESC NULLS FIRST"])
             more = rng.choice(["", "", ", id DESC", ", cat"])
             if rng.random() < 0.3:
                 q1 = f"SELECT id, {dist} AS dd FROM t{where} ORDER BY dd{desc}{more} LIMIT {k}{off};"
@@ -112,6 +119,8 @@ def main():
         out = subprocess.run([a.bin, "--json"], input="\n".join(sql) + "\n", capture_output=True,
                              text=True).stdout.splitlines()[len(setup):]
         for i, (q1, q2) in enumerate(qs):
+            if q2 == "SELECT 0;":
+                continue
             total += 1
             o1, o2 = out[2 * i], out[2 * i + 1]
             if '"error"' in o1 and '"error"' in o2:

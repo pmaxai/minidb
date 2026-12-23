@@ -99,7 +99,9 @@ struct Ivf {
     uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
     uint64_t version; /* of the table the slots are up to date with */
     size_t made_rows; /* rows when the lists were made */
-    size_t nbad;     /* rows without a usable vector (NULL, zero, wrong size) */
+    VEC(uint32_t) none; /* the slots of the rows without a distance (NULL, zero for cosine), ascending; in no list */
+    size_t nzero;    /* … of them not NULL */
+    size_t nodd;     /* … or neither: a vector of another size or with values too large. No search then */
     CacheSet *cset;  /* the set it is in, whose build lock guards the lists'
                         code copies made on the way (NULL: none) */
     /* ivf_probe calibration (ivf_calib.c): curve[d * (cmax + 1) + p] = share
@@ -121,6 +123,13 @@ struct Ivf {
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
 };
+
+/* Slot s (its entry's list is UINT32_MAX) comes to none, or leaves it. */
+void ivf_none_add(Ivf *ix, int col, uint32_t s);
+void ivf_none_drop(Ivf *ix, int col, uint32_t s);
+/* The slots that are not in none, by number, to take samples from. */
+static inline size_t ivf_some(const Ivf *ix) { return ix->slots.n - ix->none.len; }
+uint32_t ivf_some_slot(const Ivf *ix, size_t i);
 
 typedef struct IvfRankCal IvfRankCal;
 enum { IVF_RANK_CALS = 4 };

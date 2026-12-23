@@ -37,6 +37,59 @@ void ivf_entries(Ivf *ix, const Table *t) {
     ix->version = t->version;
 }
 
+void ivf_none_add(Ivf *ix, int col, uint32_t s) {
+    const Value v = ix->ent[s].row->vals[col];
+    vec_push(&ix->none, s);
+    size_t i = ix->none.len - 1; /* (mostly the newest row) */
+    for (; i > 0 && ix->none.items[i - 1] > s; i--) ix->none.items[i] = ix->none.items[i - 1];
+    ix->none.items[i] = s;
+    if (v.type == VT_NULL) return;
+    bool zero = v.type == VT_VECTOR && v.n == ix->dims && !ix->l2;
+    for (uint32_t d = 0; d < v.n && zero; d++) zero = v.u.v[d] == 0;
+    ix->nzero++;
+    if (!zero) ix->nodd++;
+}
+
+void ivf_none_drop(Ivf *ix, int col, uint32_t s) {
+    size_t lo = 0, hi = ix->none.len;
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (ix->none.items[mid] < s) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == ix->none.len || ix->none.items[lo] != s) return;
+    memmove(ix->none.items + lo, ix->none.items + lo + 1, sizeof(uint32_t) * (ix->none.len - lo - 1));
+    ix->none.len--;
+    const Value v = ix->ent[s].row->vals[col];
+    if (v.type == VT_NULL) return;
+    bool zero = v.type == VT_VECTOR && v.n == ix->dims && !ix->l2;
+    for (uint32_t d = 0; d < v.n && zero; d++) zero = v.u.v[d] == 0;
+    ix->nzero--;
+    if (!zero) ix->nodd--;
+}
+
+uint32_t *ivf_none(const Ivf *ix, int col, bool zeros, Arena *a, size_t *n) {
+    uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (ix->none.len + 1));
+    size_t o = 0;
+    for (size_t i = 0; i < ix->none.len; i++) {
+        const uint32_t s = ix->none.items[i];
+        if (!zeros || ix->ent[s].row->vals[col].type != VT_NULL) pos[o++] = s;
+    }
+    slots_to_positions(&ix->slots, pos, o);
+    *n = o;
+    return pos;
+}
+
+uint32_t ivf_some_slot(const Ivf *ix, size_t i) {
+    size_t lo = 0, hi = ix->none.len; /* how many of none come before it */
+    while (lo < hi) {
+        const size_t mid = (lo + hi) / 2;
+        if (ix->none.items[mid] - mid <= i) lo = mid + 1;
+        else hi = mid;
+    }
+    return (uint32_t)(i + lo);
+}
+
 void ivf_pack(Ivf *ix) {
     if (!ix->slots.dead.len) return;
     const size_t old = ix->slots.n;
@@ -45,6 +98,7 @@ void ivf_pack(Ivf *ix) {
         if (map[s] != UINT32_MAX) ix->ent[map[s]] = ix->ent[s];
     }
     ivf_lists_keep(ix, map);
+    for (size_t i = 0; i < ix->none.len; i++) ix->none.items[i] = map[ix->none.items[i]];
     free(map);
 }
 
@@ -66,8 +120,8 @@ const uint32_t *ivf_positions(Ivf *ix) {
 }
 
 /* Entry s out of its list; it has another row soon, or none. */
-static void leave(Ivf *ix, uint32_t s) {
-    if (ix->ent[s].list == UINT32_MAX) ix->nbad--;
+static void leave(Ivf *ix, int col, uint32_t s) {
+    if (ix->ent[s].list == UINT32_MAX) ivf_none_drop(ix, col, s);
     else ivf_list_drop(ix, s);
     ix->ent[s].list = UINT32_MAX;
     ix->ent[s].row = NULL;
@@ -89,11 +143,11 @@ static bool update(Ivf *ix, const Table *t, int col) {
     bool ok = grown || slots_diff(&ix->slots, t, ix->slots.live / 8 + 64, &d);
     if (ok) {
         VEC(uint32_t) todo = {0};
-        for (size_t i = 0; i < d.gone.len; i++) leave(ix, d.gone.items[i]);
+        for (size_t i = 0; i < d.gone.len; i++) leave(ix, col, d.gone.items[i]);
         slots_bury(&ix->slots, d.gone.items, d.gone.len);
         for (size_t i = 0; i < d.changed.len; i++) {
             const uint32_t s = d.changed.items[i];
-            leave(ix, s);
+            leave(ix, col, s);
             entry_put(ix, s, t->rows.items[d.pos.items[i]]);
             vec_push(&todo, s);
         }
@@ -142,7 +196,7 @@ static void match_all(Ivf *ix, const Table *t, int col) {
     free(map);
     slots_free(&was);
     mem_free(old);
-    ix->nbad = 0;
+    ix->none.len = ix->nzero = ix->nodd = 0;
     enter(ix, t, col, todo, ntodo);
     free(todo);
 }

@@ -56,6 +56,8 @@ typedef bool (*IvfKeep)(void *ud, uint32_t pos, bool *err);
 
 typedef struct IvfStats {
     size_t lists, lists_scanned, rows_tested;
+    size_t none, nzero; /* rows without a distance (their vector is NULL, or zero for cosine), which no search
+                           finds; those that are not NULL */
     int nprobe;      /* ivf_probe: lists it was allowed (0 = exact) */
     double miss;     /* ivf_est: the rows of the k nearest it may expect to have missed (0 = exact) */
 } IvfStats;
@@ -76,8 +78,9 @@ typedef struct IvfMode {
 } IvfMode;
 
 /* The positions (ascending) of every kept row whose distance to q is at
- * most the k-th smallest among kept rows (ties included). False when the
- * index cannot answer exactly (rows with NULL, zero or wrong-sized
+ * most the k-th smallest among kept rows (ties included); rows without a
+ * distance are for the caller to see to (IvfStats.none, ivf_none). False
+ * when the index cannot answer exactly (rows with wrong-sized or huge
  * vectors exist, a filter error): the caller scans instead. */
 /* vq (may be NULL): int8 bounds of the table's rows (vcache.h); a member
  * whose lower bound exceeds the current k-th distance is skipped without
@@ -88,6 +91,10 @@ bool ivf_estimates(const Ivf *ix, const IvfMode *mode);
 struct VcQuery;
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode);
+
+/* The positions (ascending) of the rows without a distance, or (zeros) of
+ * those of them that are not NULL. */
+uint32_t *ivf_none(const Ivf *ix, int col, bool zeros, Arena *a, size_t *n);
 
 /* Method ivf_probe: measures, on rows of t used as queries, which share of
  * their nearest neighbours (at depths 10, 100, 1000) the nearest p lists

@@ -22,6 +22,7 @@ struct IvfFile {
     uint32_t *start;  /* nlist + 1: each list's first member */
     float *radius;
     float *cent, *cnorm; /* read when needed */
+    uint64_t none, nzero; /* rows without a distance, those of them with a vector of zeros */
     uint64_t at_cent;
     /* with IVF_EST_MAGIC: where the statistics and the codes start, bytes
      * per member of these; est and from: read when needed */
@@ -30,6 +31,11 @@ struct IvfFile {
     IvfEst *est;
     float *from;
 };
+
+uint64_t ivf_file_none(const IvfFile *f, uint64_t *zero) {
+    *zero = f->nzero;
+    return f->none;
+}
 
 bool ivf_encode(const Ivf *ix, BlobOut *o) {
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
@@ -40,7 +46,9 @@ bool ivf_encode(const Ivf *ix, BlobOut *o) {
     for (int c = 0; c < ix->nlist; c++) total += ix->lists[c].n;
     const bool est = ix->est && ix->stride;
     uint32_t head[4] = {est ? IVF_EST_MAGIC : IVF_FILE_MAGIC, ix->dims, ix->l2, (uint32_t)ix->nlist};
-    uint64_t counts[2] = {total, ix->nbad};
+    /* (rows of neither kind: no search uses it; the number alone says so) */
+    uint64_t counts[2] = {total, ix->none.len};
+    if (ix->none.len && !ix->nodd) counts[1] |= (uint64_t)(ix->nzero + 1) << 32;
     blob_put(o, head, sizeof head);
     blob_put(o, counts, sizeof counts);
     for (int c = 0; c < ix->nlist; c++) {
@@ -73,9 +81,9 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
     memcpy(h, head, 16);
     memcpy(counts, head + 16, 16);
     const bool est = h[0] == IVF_EST_MAGIC;
-    if ((h[0] != IVF_FILE_MAGIC && !est) || !h[1] || !h[3] || h[3] > 1 << 20 || h[1] > 1 << 16 || counts[1] ||
-        counts[0] > UINT32_MAX) {
-        return NULL; /* (rows without a usable vector: their NULL distance sorts first) */
+    if ((h[0] != IVF_FILE_MAGIC && !est) || !h[1] || !h[3] || h[3] > 1 << 20 || h[1] > 1 << 16 || counts[0] > UINT32_MAX ||
+        (counts[1] && !(counts[1] >> 32))) {
+        return NULL;
     }
     const uint64_t lists = 8 * (uint64_t)h[3], cent = 4 * (uint64_t)h[3] * h[1], end = HEAD + lists + cent + 12 * counts[0];
     const uint64_t more = est ? ivf_est_size((int)h[3], h[1]) + counts[0] * (bits_stride(h[1]) + bits_stride2(h[1])) : 0;
@@ -85,6 +93,8 @@ IvfFile *ivf_file_open(Pager *p, PageNo root, uint64_t len) {
     f->dims = h[1];
     f->l2 = h[2] != 0;
     f->nlist = (int)h[3];
+    f->none = (uint32_t)counts[1];
+    f->nzero = counts[1] >> 32 ? (counts[1] >> 32) - 1 : 0;
     f->total = counts[0];
     f->at_cent = HEAD + lists;
     f->at_ids = HEAD + lists + cent;

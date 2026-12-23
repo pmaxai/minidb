@@ -142,14 +142,18 @@ static bool code_row(VCache *vc, size_t i, Row *r) {
     row_ref(r); /* (worker threads touch disjoint rows) */
     vc->rows[i] = r;
     if (old) row_unref(old);
-    vc->inv[i] = 0; /* (0 marks a row without a usable vector) */
+    vc->inv[i] = 0; /* (0 marks a row without codes, … */
+    vc->err[i] = v.type == VT_NULL ? 0 : -1; /* … this one of a vector that has distances, or is no vector) */
     if (v.type != VT_VECTOR || v.n != vc->dims) return false;
     uint32_t d = vc->dims;
     double ss;
     float mx;
     stat_k(v.u.v, d, &ss, &mx);
     if (!isfinite(ss) || !isfinite(mx)) return false;
-    if (!vc->l2 && !(ss > 0)) return false;
+    if (!vc->l2 && !(ss > 0)) {
+        if (mx == 0) vc->err[i] = 0;
+        return false;
+    }
     double rn = vc->l2 ? 1.0 : 1.0 / sqrt(ss); /* x·rn is the unit vector */
     double mxn = mx * rn;
     float s = mxn > 0 ? (float)(127.0 / mxn) : 1.0f, inv = 1.0f / s;
@@ -171,7 +175,6 @@ typedef struct CodeJob {
     VCache *vc;
     const Table *t;
     size_t lo, hi;
-    size_t bad;
 } CodeJob;
 
 static void *code_run(void *arg) {
@@ -191,7 +194,7 @@ static void *code_run(void *arg) {
         }
         Row *r = items[i];
         if (j->vc->rows[i] == r) continue; /* coded already */
-        if (!code_row(j->vc, i, r)) j->bad++;
+        code_row(j->vc, i, r);
     }
     return NULL;
 }
@@ -250,7 +253,7 @@ static void close_gaps(VCache *vc, const Table *t) {
     rowdiff_free(&d);
 }
 
-/* Rows that are new or changed are coded; bad rows are counted. */
+/* Rows that are new or changed are coded; those without codes are counted. */
 static void vc_sync(VCache *vc, const Table *t) {
     size_t n = t->rows.len;
     resize(vc, n);
@@ -267,13 +270,17 @@ static void vc_sync(VCache *vc, const Table *t) {
     if (nt < 1) nt = 1;
     CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (CodeJob){vc, t, from + todo * (size_t)k / (size_t)nt, from + todo * (size_t)(k + 1) / (size_t)nt, 0};
+        jobs[k] = (CodeJob){vc, t, from + todo * (size_t)k / (size_t)nt, from + todo * (size_t)(k + 1) / (size_t)nt};
     }
     threads_run(jobs, sizeof *jobs, nt, code_run);
     free(jobs);
-    size_t bad = from ? vc->nbad : 0;
-    for (size_t i = from; i < n; i++) bad += vc->inv[i] == 0;
-    vc->nbad = bad;
+    size_t none = from ? vc->none : 0, odd = from ? vc->nodd : 0;
+    for (size_t i = from; i < n; i++) {
+        none += vc->inv[i] == 0;
+        odd += vc->err[i] < 0;
+    }
+    vc->none = none;
+    vc->nodd = odd;
     vc->n = n;
     vc->version = t->version;
 }
@@ -313,7 +320,19 @@ VCache *vcache_get(Table *t, int col, bool l2) {
     }
     if (vc->version != t->version || vc->n != t->rows.len) vc_sync(vc, t);
     cache_build_unlock(cs);
-    return vc->nbad ? NULL : vc;
+    return vc->nodd ? NULL : vc;
+}
+
+size_t vcache_none(const VCache *vc) { return vc->none; }
+
+size_t vcache_split(const VCache *vc, uint32_t *pos, size_t m, uint32_t *none) {
+    size_t o = 0, k = 0;
+    for (size_t i = 0; i < m; i++) {
+        const uint32_t p = pos[i];
+        if (vc->inv[p] != 0) pos[o++] = p;
+        else none[k++] = p;
+    }
+    return o;
 }
 
 void vcache_free_all(VCache *first) {

@@ -14,7 +14,7 @@ run `python3 tests/bench.py --only vec1m_scan` once to make them). The
 table is docs (id, cat = id % 100, sub = id % 1000, emb VECTOR(384)) with
 CREATE VECTOR INDEX docs_emb ... METRIC cosine, as in bench.py. Truth is
 minidb's own exact answer (the same query without the vector pushdown:
-distance + 0). Timings: median and mean milliseconds per statement, one
+max(distance, 0)). Timings: median and mean milliseconds per statement, one
 statement at a time through a pipe (the first query of each kind after
 opening is reported apart). "read" is the share of the rows whose bound
 or distance was looked at (100: a scan).
@@ -98,7 +98,7 @@ def main():
     for fname, where in FILTERS:
         truth[fname] = []
         for q in qs:
-            _, r = e.run(f"SELECT id FROM docs{where} ORDER BY vec_distance_cosine(emb, {vec_lit(q)}) + 0 LIMIT {a.k};")
+            _, r = e.run(f"SELECT id FROM docs{where} ORDER BY max(vec_distance_cosine(emb, {vec_lit(q)}), 0) LIMIT {a.k};")
             truth[fname].append({row[0] for row in r["rows"]})
     print(f"{'target':>7} {'filter':>6} {'first ms':>9} {'median ms':>10} {'mean ms':>8} {'recall':>7} {'read %':>7}  plan")
     for t in a.targets.split(","):

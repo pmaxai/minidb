@@ -129,7 +129,7 @@ bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, 
 typedef struct DistJob {
     const Table *t;
     int col, metric;
-    bool desc, ok;
+    bool desc, ok, none;
     Value q;
     const uint32_t *pos;
     VScored *out;
@@ -154,26 +154,32 @@ static void *dist_run(void *arg) {
             }
         }
         Value v = rows[j->pos[i]]->vals[j->col];
-        if (v.type != VT_VECTOR || v.n != q.n) {
-            j->ok = false; /* the normal path reports or orders it */
+        double d = 0;
+        bool none = v.type == VT_NULL;
+        if (!none && (v.type != VT_VECTOR || v.n != q.n)) {
+            j->ok = false; /* the normal path reports it */
             return NULL;
         }
-        double d;
         if (j->metric == 1) {
-            d = distance_l2(v.u.v, q.u.v, q.n);
-        } else if (!distance_cosine(v.u.v, q.u.v, q.n, &d)) {
-            j->ok = false; /* NULL distance */
+            if (!none) d = distance_l2(v.u.v, q.u.v, q.n);
+        } else if (!none) {
+            none = !distance_cosine(v.u.v, q.u.v, q.n, &d);
+        }
+        if (isnan(d)) {
+            j->ok = false;
             return NULL;
         }
-        j->out[i] = (VScored){j->desc ? -d : d, j->pos[i]};
+        j->none = j->none || none;
+        j->out[i] = (VScored){none ? NAN : j->desc ? -d : d, j->pos[i]};
     }
     return NULL;
 }
 
-/* out[i] = distance of row pos[i] (negated for DESC); false if a row has
- * no usable distance. Large inputs are split over threads. */
+/* out[i] = distance of row pos[i] (negated for DESC; NAN: it is NULL, then
+ * *none); false if a vector cannot be compared. Large inputs are split over
+ * threads. */
 static bool distances(const Table *t, int col, int metric, bool desc, Value q, const uint32_t *pos, size_t m,
-                      VScored *out) {
+                      VScored *out, bool *none) {
     enum { MIN_PER_THREAD = 16384 };
     int nt = threads_max();
     if ((size_t)nt > m / MIN_PER_THREAD) nt = (int)(m / MIN_PER_THREAD);
@@ -181,12 +187,16 @@ static bool distances(const Table *t, int col, int metric, bool desc, Value q, c
     (void)distance_method(); /* resolved before the threads read it */
     DistJob one, *jobs = nt == 1 ? &one : xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (DistJob){t, col, metric, desc, true, q, pos, out, m * (size_t)k / (size_t)nt,
+        jobs[k] = (DistJob){t, col, metric, desc, true, false, q, pos, out, m * (size_t)k / (size_t)nt,
                             m * (size_t)(k + 1) / (size_t)nt};
     }
     threads_run(jobs, sizeof *jobs, nt, dist_run);
     bool ok = true;
-    for (int k = 0; k < nt; k++) ok = ok && jobs[k].ok;
+    *none = false;
+    for (int k = 0; k < nt; k++) {
+        ok = ok && jobs[k].ok;
+        *none = *none || jobs[k].none;
+    }
     if (jobs != &one) free(jobs);
     return ok;
 }
@@ -339,6 +349,28 @@ static const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, 
     return same ? NULL : w;
 }
 
+static bool not_null(const Expr *w, int col) {
+    return w->kind == EX_BINARY && w->op == OP_ISNOT && w->a->kind == EX_COLUMN && w->a->depth == 0 && w->a->col == col &&
+           w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL;
+}
+
+const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone) {
+    if (!w) return NULL;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *l = without_not_null(ctx, w->a, col, gone), *r = without_not_null(ctx, w->b, col, gone);
+        if (l == w->a && r == w->b) return w;
+        if (!l || !r) return l ? l : r;
+        Expr *both = arena_alloc(ctx->arena, sizeof *both);
+        *both = *w;
+        both->a = (Expr *)l;
+        both->b = (Expr *)r;
+        return both;
+    }
+    if (!not_null(w, col)) return w;
+    *gone = true;
+    return NULL;
+}
+
 static const Expr *find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *c) {
     if (w->kind == EX_BINARY && w->op == OP_AND) {
         const Expr *e = find_cap(ctx, src, w->a, c);
@@ -377,6 +409,7 @@ void scan_vec_below(Scan *sc, const Expr *where) {
     VCache *vc = !vector_scan_codes() ? NULL : m >= COPY ? vcache_get(t, c.col, c.metric == 1) : vcache_peek(t, c.col, c.metric == 1);
     size_t o = 0;
     if (vc) {
+        if (vcache_none(vc)) m = vcache_split(vc, pos, m, arena_alloc_raw(ctx->arena, sizeof *pos * (m + 1)));
         float *lb = arena_alloc_raw(ctx->arena, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(ctx->arena, sizeof *ub * (m + 1));
         if (!vcache_bounds(vc, c.q.u.v, c.q.n, pos, m, lb, ub)) return;
         for (size_t i = 0; i < m; i++) {
@@ -388,7 +421,8 @@ void scan_vec_below(Scan *sc, const Expr *where) {
         }
         m = o;
         VScored *scored = arena_alloc_raw(ctx->arena, sizeof *scored * (m + 1));
-        if (!distances(t, c.col, c.metric, false, c.q, pos, m, scored)) return; /* (the usual scan reports it) */
+        bool none; /* (a distance that is NULL is not under the number) */
+        if (!distances(t, c.col, c.metric, false, c.q, pos, m, scored, &none)) return; /* (the usual scan reports it) */
         o = 0;
         for (size_t i = 0; i < m; i++) {
             if (scored[i].d <= c.below) pos[o++] = scored[i].r;
@@ -402,7 +436,40 @@ void scan_vec_below(Scan *sc, const Expr *where) {
               t->cols[c.col].name, o, n, vc ? "int8 bounds" : "their distances");
 }
 
-bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
+/* Rows a (found) and b, without a common one, into one array, in the order
+ * of the scan. */
+static uint32_t *join_rows(const Scan *sc, Arena *a, const uint32_t *x, size_t nx, const uint32_t *y, size_t ny) {
+    uint32_t *o = arena_alloc_raw(a, sizeof *o * (nx + ny + 1));
+    size_t i = 0, j = 0, n = 0;
+    if (!sc->ix) { /* ascending, all of them */
+        while (i < nx || j < ny) o[n++] = j == ny || (i < nx && x[i] < y[j]) ? x[i++] : y[j++];
+        return o;
+    }
+    for (size_t k = 0; k < sc->ix_n && n < nx + ny; k++) { /* (both are in its order) */
+        if (i < nx && x[i] == sc->ix[k]) o[n++] = x[i++];
+        else if (j < ny && y[j] == sc->ix[k]) o[n++] = y[j++];
+    }
+    return o;
+}
+
+/* Of the rows without a distance, those WHERE keeps. */
+static size_t nones_kept(EvalCtx *ctx, const Table *t, const Expr *where, uint32_t *pos, size_t n) {
+    const Value *row0 = ctx->row;
+    const int64_t rowid0 = ctx->rowid;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i++) {
+        const Row *r = t->rows.items[pos[i]];
+        Value w;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (!where || !eval_silent(ctx, where, &w) || value_truth(w) == 1) pos[o++] = pos[i]; /* (an error: the scan reports it) */
+    }
+    ctx->row = row0;
+    ctx->rowid = rowid0;
+    return o;
+}
+
+static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || sc->done || s->distinct || s->norder < 1 || k < 0) return true;
     const Source *src = &sl->src[0];
@@ -426,8 +493,13 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     bool desc = s->order[0].desc;
     /* `distance < number` on the same distance: the nearest k of the others,
      * then those under it (WHERE is tested on what this scan leaves) */
-    const Expr *where = desc ? s->where : without_caps(ctx, src, s->where, metric, col, q);
-    const bool capped = where != s->where;
+    bool has = false; /* WHERE col IS NOT NULL */
+    const Expr *w1 = without_not_null(ctx, s->where, col, &has);
+    const Expr *where = desc ? w1 : without_caps(ctx, src, w1, metric, col, q);
+    const bool capped = where != w1;
+    /* rows whose distance is NULL come before all others, or after them */
+    const bool last = s->order[0].nulls ? s->order[0].nulls == 2 : desc;
+    VecNone none = {.want = last || capped ? NONE_NOT : has ? NONE_ZERO : NONE_ALL};
     /* through a vector index of this column and metric (exact candidates,
      * vindex_topk), unless WHERE already narrowed the scan */
     const char *why = NULL; /* why the vector index (if any) is not used */
@@ -451,7 +523,15 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         const Value *row0 = ctx->row;
         int64_t rowid0 = ctx->rowid;
         bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, where ? keep_row : NULL, &kc,
-                               f.share, f.tests, ctx->arena, &ipos, &in, &iname, &imethod, &st);
+                               f.share, f.tests, ctx->arena, &ipos, &in, &none, &iname, &imethod, &st);
+        if (hit && last && st.none && in < (size_t)k) hit = false; /* (some of those are needed) */
+        if (hit && none.n) {
+            none.n = nones_kept(ctx, t, where, none.pos, none.n);
+            sc->topk_nones = none.n > 0;
+            if (none.n >= (size_t)k) in = 0;
+            ipos = join_rows(sc, ctx->arena, ipos, in, none.pos, none.n);
+            in += none.n;
+        }
         ctx->row = row0;
         ctx->rowid = rowid0;
         if (f.n && !f.tests) colcache_worth(src->t, f.nt, f.n, kc.asked);
@@ -552,13 +632,9 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     ctx->row = saved_row;
     ctx->rowid = saved_rowid;
     if (!usable) return true;
-    if (capped && !vcache_peek(src->t, col, metric == 1)) { /* a NULL vector is under no number (but first in the order) */
-        size_t o = 0;
-        for (size_t i = 0; i < m; i++) {
-            if (t->rows.items[pos[i]]->vals[col].type != VT_NULL) pos[o++] = pos[i];
-        }
-        m = o;
-    }
+    /* the rows without a distance go apart */
+    uint32_t *nones = NULL;
+    size_t nn = 0;
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
     bool sq8 = vector_scan_codes();
@@ -567,11 +643,17 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     VCache *have = sq8 && m >= 512 && m < 16384 && (size_t)k < m && k > 0 && !desc
                        ? vcache_peek(src->t, col, metric == 1)
                        : NULL;
-    if ((m >= 16384 || have) && (size_t)k < m && k > 0 && !desc && sq8) {
+    VCache *vc = have ? have : m >= 16384 && (size_t)k < m && k > 0 && sq8 ? vcache_get(src->t, col, metric == 1) : NULL;
+    if (vc && vcache_none(vc)) {
+        nones = arena_alloc_raw(ctx->arena, sizeof *nones * (m + 1));
+        const size_t with = vcache_split(vc, pos, m, nones);
+        nn = m - with;
+        m = with;
+    }
+    if (vc && !desc && (size_t)k < m) {
         /* the k nearest: candidates straight from the cache (a 4-bit pass
          * first where the processor has VNNI, then int8 bounds) */
-        VCache *vc = have ? have : vcache_get(src->t, col, metric == 1);
-        size_t n4, kept4, nc = vc ? vcache_candidates(vc, q.u.v, q.n, pos, m, (size_t)k, pos, &n4, &kept4) : (size_t)-1;
+        size_t n4, kept4, nc = vcache_candidates(vc, q.u.v, q.n, pos, m, (size_t)k, pos, &n4, &kept4);
         if (nc != (size_t)-1) {
             if (n4) {
                 plan_note(ctx->db, "VECTOR TOP %lld: 4-bit bounds kept %zu of %zu rows, int8 bounds kept %zu of %zu for exact distances",
@@ -582,17 +664,14 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             }
             m = nc;
         }
-    } else if (m >= 16384 && (size_t)k < m && k > 0 && sq8) {
-        VCache *vc = vcache_get(src->t, col, metric == 1);
-        float *lb = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
-        float *ub = vc ? arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1)) : NULL;
-        if (vc && vcache_bounds(vc, q.u.v, q.n, pos, m, lb, ub)) {
-            if (desc) { /* the k smallest of -distance, bounded by [-ub, -lb] */
-                for (size_t i = 0; i < m; i++) {
-                    float l = lb[i];
-                    lb[i] = -ub[i];
-                    ub[i] = -l;
-                }
+    } else if (vc && (size_t)k < m) {
+        float *lb = arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1));
+        float *ub = arena_alloc_raw(ctx->arena, sizeof(float) * (m + 1));
+        if (vcache_bounds(vc, q.u.v, q.n, pos, m, lb, ub)) {
+            for (size_t i = 0; i < m; i++) { /* the k smallest of -distance, bounded by [-ub, -lb] */
+                float l = lb[i];
+                lb[i] = -ub[i];
+                ub[i] = -l;
             }
             size_t kk = (size_t)k;
             float *h = arena_alloc_raw(ctx->arena, sizeof(float) * (kk + 1)); /* max-heap of the k smallest ub */
@@ -615,7 +694,26 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     /* 2: their distances, on every core (memory-bound: 2 threads read
      * ~1.7x the bytes per second of one) */
     VScored *all = arena_alloc_raw(ctx->arena, sizeof *all * (m + 1));
-    if (!distances(t, col, metric, desc, q, pos, m, all)) return true;
+    bool some_none;
+    if (!distances(t, col, metric, desc, q, pos, m, all, &some_none)) return true;
+    if (some_none) { /* (without the copy they are found only now) */
+        nones = arena_alloc_raw(ctx->arena, sizeof *nones * (m + 1));
+        size_t with = 0;
+        for (size_t i = 0; i < m; i++) {
+            if (isnan(all[i].d)) nones[nn++] = all[i].r;
+            else all[with++] = all[i];
+        }
+        m = with;
+    }
+    if (nn && (capped || (last && m >= (size_t)k))) nn = 0;
+    if (nn && has) { /* (WHERE without that term kept them) */
+        size_t zero = 0;
+        for (size_t i = 0; i < nn; i++) {
+            if (t->rows.items[nones[i]]->vals[col].type != VT_NULL) nones[zero++] = nones[i];
+        }
+        nn = zero;
+    }
+    if (nn >= (size_t)k && !last) m = 0;
     uint32_t *o = arena_alloc_raw(ctx->arena, sizeof *o * (m + 1));
     size_t no = 0;
     if (m <= (size_t)k) {
@@ -635,6 +733,11 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         for (size_t i = 0; i < m; i++) {
             if (all[i].d <= h[0]) o[no++] = all[i].r;
         }
+    }
+    if (nn) {
+        o = join_rows(sc, ctx->arena, o, no, nones, nn);
+        no += nn;
+        sc->topk_nones = true;
     }
     sc->ix = o;
     sc->ix_n = no;
@@ -657,4 +760,12 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
         }
     }
     return true;
+}
+
+bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
+    const double target = vector_recall();
+    if (sc->topk_exact) vector_recall_set(1);
+    const bool ok = vec_topk(sc, s, rcs, ref, k);
+    vector_recall_set(target);
+    return ok;
 }

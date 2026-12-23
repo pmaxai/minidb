@@ -333,7 +333,10 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     const bool est = ivf_estimates(ix, mode);
     st->nprobe = nprobe;
     if (est) st->miss = mode->miss * (double)k;
-    if (ix->nbad || dims != ix->dims) return false; /* NULL distances sort first: scan */
+    if (ix->nodd || dims != ix->dims) return false; /* (an error, or a distance the bounds do not hold for) */
+    const size_t some = ix->slots.live - ix->none.len;
+    st->none = ix->none.len;
+    st->nzero = ix->nzero;
     st->lists = (size_t)ix->nlist;
     *pos = NULL;
     *n = 0;
@@ -352,6 +355,8 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     double *pd2;
     int npc = nprobe > 0 ? ivf_probe_lists(ix, qn, a, &plist, &pd2) : -1;
     bool partial = false; /* not every list is a candidate */
+    enum { DOUBT_LISTS = 4 };
+    bool doubt = false;
     if (npc >= 0) { /* approximate: only the lists of the nearest coarse groups, nearest centroid first */
         for (int i = 0; i < npc; i++) {
             double d = sqrt(pd2[i] > 0 ? pd2[i] : 0);
@@ -379,8 +384,9 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
      * most the least such sum u (only lists nearer than the best so far can
      * lower it), and no list whose bound is beyond u is ever read: only
      * those within go into the order (~45 of 2000 lists at 1M rows). If
-     * even the rows that bound leaves (annuli) are many, the query is far
-     * from every cluster: scan. With a filter the k-th may be farther. */
+     * even the rows that bound leaves (annuli) are many, the query may be far
+     * from every cluster: the first lists tell, else scan. With a filter the
+     * k-th may be farther. */
     if (!keep) {
         double u = ix->lists[best].n >= k ? sqrt(d2hi[best]) + ix->lists[best].r[k - 1] : INFINITY;
         for (int c = 0; c < ix->nlist; c++) {
@@ -401,7 +407,7 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
                 if (d2lo[c] <= w * w) ord[nord++] = list_order(ix, c, d2lo[c], d2hi[c]), rows += ix->lists[c].n;
             }
             /* (the annuli hold at most all the rows of these lists) */
-            if (rows > ix->slots.live / 4 && annulus_rows(ix, ord, nord, um) > ix->slots.live / 4) return false;
+            doubt = rows > some / 4 && annulus_rows(ix, ord, nord, um) > some / 4;
         }
     }
     if (!nord) {
@@ -412,7 +418,7 @@ walk:
     ivf_ord_heapify(ord, nord);
     IvfTop top;
     ivf_top_init(&top, k, a);
-    size_t cap_rows = ix->slots.live * 2 / 5; /* past this a parallel scan is faster */
+    size_t cap_rows = some * 2 / 5; /* past this a parallel scan is faster */
     bool estimated = false;
     uint32_t pend[IVF_BATCH], plain[IVF_BATCH];
     const ColTests *tests = mode ? mode->tests : NULL;
@@ -421,12 +427,12 @@ walk:
         double kth = top.hn == k ? top.h[0] : INFINITY;
         if (nprobe > 0) { /* approximate: nprobe lists, more only while a filter kept fewer than k */
             if ((int)st->lists_scanned >= nprobe && top.hn == k) break;
-        } else if (!estimated && top.hn == k && st->rows_tested > ix->slots.live / 16) {
+        } else if (!estimated && top.hn == k && (st->rows_tested > some / 16 || (doubt && st->lists_scanned >= DOUBT_LISTS))) {
             /* many rows tested already: how many could still be closer?
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
             estimated = true;
-            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > ix->slots.live / 4) return false;
+            if (st->rows_tested + annulus_rows(ix, ord, nord, kth) > some / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
         if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;

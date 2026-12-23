@@ -47,9 +47,10 @@ void vclusters_grow(Db *db, Table *t, int col) {
     const bool indexed = vindex_grow(db, cs, t, col) ||
                          (vindex_find(db, t, col, false, &name, &method) && strncmp(method, "ivf", 3) == 0);
     struct Ivf **slot = cache_ivf(cs, place(col));
+    const VCache *vc;
     if (*slot) {
         ivf_grow(cs, slot, t, col, false, true);
-    } else if (on() && !indexed && vcache_get(t, col, false)) { /* (NULL: some rows have no vector to compare) */
+    } else if (on() && !indexed && (vc = vcache_get(t, col, false)) != NULL && vcache_none(vc) * 2 < t->rows.len) {
         *slot = ivf_build(t, col, false, 0, true);
         if (*slot) ivf_in_set(*slot, cs);
     }

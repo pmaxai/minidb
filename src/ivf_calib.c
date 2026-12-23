@@ -42,8 +42,8 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col) {
     ix->curve = NULL;
     ix->cal_rows = t->rows.len;
     ivf_pack(ix); /* (positions and slots are the same then) */
-    size_t n = ix->slots.n;
-    if (ix->nbad || n < 64 || ix->nlist < 2) return;
+    size_t n = ivf_some(ix);
+    if (ix->nodd || n < 64 || ix->nlist < 2) return;
     int cmax = ix->nlist < CAL_MAX ? ix->nlist : CAL_MAX;
     uint32_t dims = ix->dims;
     double *hits = xcalloc((size_t)IVF_DEPTHS * (size_t)(cmax + 1), sizeof(double));
@@ -56,7 +56,7 @@ void ivf_calibrate(Ivf *ix, const Table *t, int col) {
     size_t samples = n < CAL_SAMPLES ? n : CAL_SAMPLES;
     for (size_t s = 0; s < samples; s++) {
         arena_reset(&a);
-        uint32_t qpos = (uint32_t)((s * n + n / 2) / samples); /* spread over the table */
+        uint32_t qpos = ivf_some_slot(ix, (s * n + n / 2) / samples); /* spread over the table */
         const IvfEntry *qe = &ix->ent[qpos];
         if (qe->list == UINT32_MAX) continue;
         const float *q = qe->row->vals[col].u.v;

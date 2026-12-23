@@ -40,6 +40,7 @@ typedef struct Search {
     VEC(Hit) hits;
     VEC(int64_t) known; /* changed rows, tested first … */
     VEC(double) kd;     /* … and the distances of those kept */
+    size_t none, nzero; /* changed rows without a distance; those with a vector of zeros */
     /* one lookup's result */
     int64_t rowid;
     double d;
@@ -48,15 +49,28 @@ typedef struct Search {
 } Search;
 
 /* The distance of the row encoded in data; false: it has none (NULL, a
- * zero vector, another size: a scan orders those). */
-static bool row_distance(Search *s, const uint8_t *data, uint32_t len, double *d) {
+ * zero vector: *none; another size: a scan reports it). */
+static bool row_distance(Search *s, const uint8_t *data, uint32_t len, double *d, bool *none) {
     Dec dec = {data, data + len, true};
     for (int c = 0; c < s->col; c++) dec_skip(&dec);
     uint32_t n = 0;
+    Dec at = dec;
     const uint8_t *v = dec_vector_at(&dec, &n);
-    if (!v || !dec.ok || n != s->dims) return false;
+    *none = false;
+    if (!v || !dec.ok) {
+        *none = at.p >= at.end || dec_value(&at, s->ctx->arena).type == VT_NULL;
+        s->none += *none;
+        return false;
+    }
+    if (n != s->dims) return false;
     memcpy(s->x, v, sizeof(float) * n);
-    if (!s->l2) return distance_cosine(s->x, s->q, n, d);
+    if (!s->l2) {
+        if (distance_cosine(s->x, s->q, n, d)) return true;
+        *none = true;
+        s->none++;
+        s->nzero++;
+        return false;
+    }
     *d = distance_l2(s->x, s->q, n);
     return true;
 }
@@ -65,7 +79,8 @@ static bool on_distance(void *ud, int64_t rowid, const uint8_t *data, uint32_t l
     (void)rowid;
     Search *s = ud;
     s->found = true;
-    s->bad = !row_distance(s, data, len, &s->d);
+    bool none;
+    s->bad = !row_distance(s, data, len, &s->d, &none);
     return true;
 }
 
@@ -128,9 +143,10 @@ static bool keep_last(void *ud, double d, bool *stop) {
 static bool on_changed(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Search *s = ud;
     double d;
-    bool stop = false;
+    bool stop = false, none;
     vec_push(&s->known, rowid);
-    if (!row_distance(s, data, len, &d) || !on_row(s, rowid, data, len)) return false;
+    if (!row_distance(s, data, len, &d, &none)) return none;
+    if (!on_row(s, rowid, data, len)) return false;
     if (keep_hit(s, d, &stop)) vec_push(&s->kd, d);
     return !stop;
 }
@@ -162,7 +178,7 @@ static void give(Search *s, size_t k) {
     table_touch(s->to);
 }
 
-bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
+static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     Db *db = sc->ctx->db;
     EvalCtx *ctx = sc->ctx;
     int col;
@@ -188,6 +204,13 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
         db->ivf_file_uid = e->uid;
         if (!f) return false;
     }
+    /* rows without a distance are first in the order, or last: not with
+     * WHERE … IS NOT NULL, unless there are vectors of zeros */
+    uint64_t nzero;
+    bool refused = false;
+    const uint64_t none = ivf_file_none(f, &nzero);
+    without_not_null(ctx, where, col, &refused);
+    if (none && !sc->topk_last && (!refused || nzero)) return false;
     /* (ivf_rank searches a file's lists as ivf_est does) */
     const bool codes = strcmp(method, "ivf_est") == 0 || strcmp(method, "ivf_rank") == 0;
     const IvfMode mode = {.miss = codes ? ivf_est_miss(vector_recall()) : 0, .share = 1};
@@ -203,6 +226,7 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
               : ivf_file_search(f, db->pager, q.u.v, q.n, k, s.known.items, s.known.len, s.kd.items, s.kd.len, &test, max,
                                 ctx->arena, &st));
     row_bulk_end(&s.bulk);
+    if (ok && (none || s.none)) ok = sc->topk_last ? s.hits.len >= k : refused && !nzero && !s.nzero;
     if (ok) {
         give(&s, k);
         char rb[32], how[120] = "exact search";
@@ -224,5 +248,13 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     vec_free(&s.hits);
     vec_free(&s.known);
     vec_free(&s.kd);
+    return ok;
+}
+
+bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
+    const double target = vector_recall();
+    if (sc->topk_exact) vector_recall_set(1);
+    const bool ok = cold_topk(sc, t, to, where);
+    vector_recall_set(target);
     return ok;
 }

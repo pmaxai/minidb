@@ -1,0 +1,57 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 18000}
+{"ok": true, "columns": ["id"], "rows": [[9000], [2320], [6398], [11729]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [4007], [8007], [9000], [12007], [16007], [2320], [6398]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[2320], [6398], [11729], [15807]]}
+{"ok": true, "columns": ["id"], "rows": [[2320], [6398], [11729], [15807]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [7], [4007]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[143]]}
+{"ok": true, "columns": ["c", "min(vec_distance_cosine(e, '[50,60,-20,10]')) IS NULL"], "rows": [[0, 0], [8, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [4007], [8007], [12007], [16007], [8849], [16422], [11147]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [9000], [7]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["c", "min(vec_distance_l2(e, '[50,60,-20,10]')) IS NULL"], "rows": [[9, 0], [2, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[9000], [2320], [6398], [11729]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [4007], [8007], [9000], [12007], [16007], [2320], [6398]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[2320], [6398], [11729], [15807]]}
+{"ok": true, "columns": ["id"], "rows": [[2320], [6398], [11729], [15807]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [7], [4007]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[143]]}
+{"ok": true, "columns": ["c", "min(vec_distance_cosine(e, '[50,60,-20,10]')) IS NULL"], "rows": [[0, 0], [8, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [4007], [8007], [12007], [16007], [8849], [16422], [11147]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[8849], [16422], [11147], [17004]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [9000], [7]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["c", "min(vec_distance_l2(e, '[50,60,-20,10]')) IS NULL"], "rows": [[9, 0], [2, 0]]}
+{"ok": true, "changes": 18}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[9000], [7], [20001], [2320]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [1001], [2001], [3001], [4001], [5001], [6001], [7001]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [20001], [2320], [6398]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [20001], [2320], [6398]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [7], [9000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[145]]}
+{"ok": true, "columns": ["c", "min(vec_distance_cosine(e, '[50,60,-20,10]')) IS NULL"], "rows": [[7, 0], [1, 0]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [20001], [8849], [16422]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [1001], [2001], [3001], [4001], [5001], [6001], [7001]]}
+{"ok": true, "columns": ["id"], "rows": [[16007], [12007], [8007]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [20001], [8849], [16422]]}
+{"ok": true, "columns": ["id"], "rows": [[7], [20001], [8849], [16422]]}
+{"ok": true, "columns": ["id"], "rows": [[8], [9], [9000], [7]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["c", "min(vec_distance_l2(e, '[50,60,-20,10]')) IS NULL"], "rows": [[7, 0], [1, 0]]}

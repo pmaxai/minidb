@@ -807,9 +807,18 @@ query far from all rows skips that step). At 200,000 × 384 an exact
 top-10 takes about 2.5 ms instead of 25 ms for the full scan. A `WHERE`
 that keeps 512 to 16,383 rows reads the 8-bit copy too when the column
 has one already (so a 1% filter over 200,000 rows reads 2,000 copies of
-384 bytes instead of 2,000 vectors of 1,536). Smaller scans, a column
-holding any NULL, zero (cosine) or wrongly sized vector, and
+384 bytes instead of 2,000 vectors of 1,536). Smaller scans and
 `MINIDB_VECTOR_SCAN=f32` compute every distance on all cores.
+
+Rows whose vector is still missing (NULL, or all zeros for cosine) cost a
+search nothing, with or without an index, but their distance is NULL, which
+sorts before all others: write `WHERE emb IS NOT NULL ORDER BY distance`,
+or `ORDER BY distance NULLS LAST`, to leave them out or put them last.
+
+A search is approximate only as `PRAGMA vector_recall` says and only where
+the query itself has `ORDER BY` the distance and a `LIMIT`; scores such as
+`1 - distance`, `row_number() OVER (ORDER BY distance)` and `min(distance)`
+by groups use the index for an exact answer.
 `EXPLAIN QUERY PLAN` shows for example `VECTOR TOP 10: 4-bit bounds
 kept 3415 of 197952 rows, int8 bounds kept 204 of 200000 for exact
 distances` (or `int8 bounds kept m of n rows for exact distances`). Calls with constant arguments (such as

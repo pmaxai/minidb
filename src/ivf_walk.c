@@ -140,7 +140,7 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
  * this search is likely to be; the k-th nearest is within D (squared). In
  * nanoseconds per row: tested and, if it passes, looked at. */
 static bool scan_better(const Ivf *ix, const IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
-    double rows = (double)ivf_est_rows(e, D), all = (double)ix->slots.live;
+    double rows = (double)ivf_est_rows(e, D), all = (double)(ix->slots.live - ix->none.len);
     return tests ? rows * (8 + mode->share * 100) > all * (0.1 + mode->share * 60) : rows > all / 4;
 }
 

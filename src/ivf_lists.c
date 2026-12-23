@@ -207,9 +207,9 @@ static void share_blocks(Ivf *ix, bool copies) {
 
 void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc) {
     uint32_t *count = xcalloc((size_t)ix->nlist + 1, sizeof *count);
-    ix->nbad = 0;
+    ix->none.len = ix->nzero = ix->nodd = 0;
     for (size_t i = 0; i < ix->slots.n; i++) {
-        if (ix->ent[i].list == UINT32_MAX) ix->nbad++;
+        if (ix->ent[i].list == UINT32_MAX) ivf_none_add(ix, col, (uint32_t)i);
         else count[ix->ent[i].list]++;
     }
     for (int c = 0; c < ix->nlist; c++) {
@@ -343,7 +343,7 @@ void ivf_lists_add(Ivf *ix, int col, const uint32_t *todo, size_t n, const uint8
     size_t k = 0;
     for (size_t i = 0; i < n; i++) {
         const IvfEntry *e = &ix->ent[todo[i]];
-        if (e->list == UINT32_MAX) ix->nbad++;
+        if (e->list == UINT32_MAX) ivf_none_add(ix, col, todo[i]);
         else m[k++] = (NewMember){e->list, todo[i], (uint32_t)i, e->r};
     }
     if (k > 1) qsort(m, k, sizeof *m, by_list);

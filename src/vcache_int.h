@@ -36,7 +36,8 @@ struct VCache {
     Row **rows;        /* the row each position held when coded; a reference
                           is held, so its address cannot come back as a
                           different row (rows are immutable) */
-    size_t nbad;
+    size_t none;       /* rows without a distance (inv 0) */
+    size_t nodd;       /* … or with one, but without codes (inv 0, err < 0) */
 };
 
 #ifdef HAVE_X86

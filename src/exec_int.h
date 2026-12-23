@@ -499,6 +499,10 @@ typedef struct Scan {
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
     const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
     int64_t topk_k;
+    bool topk_last;     /* … NULLS LAST */
+    bool topk_exact;    /* … and not approximately, whatever the recall target: only ORDER BY the distance itself
+                           with a LIMIT may be answered so (SPEC stage 3) */
+    bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */
     size_t rows_read;   /* … rows a search in the file looked at (vindex_cold_topk) */
     bool can_stream;    /* … a row and its values are not used after the next scan_next (only
                          * values computed from them: cold.c) */
@@ -612,6 +616,8 @@ typedef struct JoinTopk {
     const Expr *score; /* what is made of it (NULL: nothing), ordered by `by` */
     OrderTerm by;
     size_t take, rows; /* rows: the table's */
+    bool nones;        /* a round took rows without a distance, too */
+    bool exact;        /* Scan.topk_exact */
 } JoinTopk;
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
 bool same_score(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
@@ -932,9 +938,21 @@ bool vec_distance_term(const Expr *e, const Source *src, int *metric, int *col, 
  * (IvfMode.tests; may be NULL). */
 struct IvfStats;
 struct ColTests;
+/* The rows without a distance (their vector is NULL, or zero for cosine)
+ * are not among those: which of them the caller asks for, and gets at pos
+ * (ascending). */
+typedef struct VecNone {
+    enum { NONE_NOT, NONE_ZERO, NONE_ALL } want; /* (NONE_ZERO: those that are not NULL) */
+    uint32_t *pos;
+    size_t n;
+} VecNone;
 bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint32_t dims, size_t k,
                  bool (*keep)(void *ud, uint32_t pos, bool *err), void *ud, double sel, const struct ColTests *tests,
-                 Arena *a, uint32_t **pos, size_t *n, const char **name, const char **method, struct IvfStats *st);
+                 Arena *a, uint32_t **pos, size_t *n, VecNone *none, const char **name, const char **method,
+                 struct IvfStats *st);
+/* w without its AND terms `column col IS NOT NULL` (NULL: nothing else is
+ * left; *gone: there was one). */
+const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone);
 /* Automatic clusters (area vector_scan, method clusters; vclusters.c): a
  * table of many vectors gets the lists of an ivf index while it is loaded,
  * so that exact searches without an index (cosine) read a few of them
