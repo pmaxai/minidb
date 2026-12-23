@@ -216,14 +216,28 @@ static bool reads_bare(const Select *s, const ResultCol *rcs, int ncols, const i
 static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, bool bare) {
     if (!nagg || s->ngroup || (kinds[0] != AGG_MIN && kinds[0] != AGG_MAX) || sc->sl->n != 1 || sc->done || sc->failed) return false;
     const Expr *x = calls[0]->nargs == 1 ? calls[0]->args[0] : NULL;
-    if (!x || x->kind != EX_COLUMN || x->depth != 0 || x->coll) return false;
+    if (!x) return false;
+    Table *t = sc->sl->src[0].t;
+    if (x->kind != EX_COLUMN || x->depth != 0 || x->coll) { /* (an index on the expression, or with the collation) */
+        if (nagg > 1 || calls[0]->agg_filter || t->rows.len < 64 || !scan_order_index(sc, s->where, &x, 1, bare)) return false;
+        if (kinds[0] == AGG_MAX) scan_reverse(sc);
+        return true;
+    }
     for (int i = 0; i < nagg; i++) { /* (max(a), max(a) is one) */
         const Expr *y = calls[i]->nargs == 1 ? calls[i]->args[0] : NULL;
         if (kinds[i] != kinds[0] || calls[i]->agg_filter || !y || y->kind != EX_COLUMN || y->col != x->col || y->depth != 0) return false;
     }
-    Table *t = sc->sl->src[0].t;
     if (t->stream || t->gen || t->origin || (t->rows.len < 64 && !bare)) return false;
     const bool rowid = x->col == -1 || x->col == t->ipk;
+    if (!sc->narrowed && s->where) { /* (an index that finds the rows, too) */
+        sc->only_used = true;
+        const bool found = scan_order_index(sc, s->where, &x, 1, bare);
+        sc->only_used = false;
+        if (found) {
+            if (kinds[0] == AGG_MAX) scan_reverse(sc);
+            return true;
+        }
+    }
     if (!sc->narrowed) {
         if (s->where && !bare) return false;
         if (!rowid) {
@@ -231,7 +245,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
             if (!scan_index_order(sc, x->col)) return false;
         }
     }
-    if (!scan_sorted_by(sc, &x->col, 1)) return false;
+    if (!scan_sorted_by(sc, &x->col, 1) && !(sc->ix_n > 16 && scan_order_index(sc, s->where, &x, 1, false))) return false;
     if (kinds[0] == AGG_MAX) scan_reverse(sc);
     return true;
 }
@@ -442,9 +456,17 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         sb_free(&key);
         return !sc.failed;
     }
+    const bool bare = reads_bare(s, rcs, ncols, ref);
+    if (nagg == 1 && !wins->len && !s->ngroup && sl->n == 1 && (kinds[0] == AGG_MAX || kinds[0] == AGG_MIN) &&
+        calls.items[0]->args[0]->kind == EX_COLUMN && !calls.items[0]->args[0]->depth && calls.items[0]->args[0]->col >= 0) {
+        sc.first_rows = 1; /* (the rows with the greatest value, or the smallest that is one) */
+        sc.last_rows = kinds[0] == AGG_MAX;
+        sc.order_by = calls.items[0]->args[0]->col;
+        sc.order_coll = expr_collation(calls.items[0]->args[0]);
+        sc.order_nulls = !sc.last_rows;
+    }
     if (!near) scan_narrow(&sc, s->where);
     if (!near) scan_covering(&sc, s);
-    const bool bare = reads_bare(s, rcs, ncols, ref);
     const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const bool first_groups = !near && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
@@ -566,8 +588,12 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
             groups.items[g].rowid = ctx->rowid;
         }
         if (one_end) { /* (NULLs come first: before the smallest value, after the largest) */
-            const int c = calls.items[0]->args[0]->col;
-            if (sc.reverse || c < 0 || ctx->row[c].type != VT_NULL) break;
+            Value v = v_null();
+            if (!sc.reverse && !eval_expr(ctx, calls.items[0]->args[0], &v)) {
+                ok = false;
+                break;
+            }
+            if (sc.reverse || v.type != VT_NULL) break;
         }
     }
     sb_free(&key);

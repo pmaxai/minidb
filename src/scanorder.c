@@ -39,36 +39,44 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
                            EvalCtx *ctx) {
     if (s->distinct || s->norder == 0 || sl->n != 1 || sl->src[0].t->stream) return false;
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
+    const Expr **by = arena_alloc(ctx->arena, sizeof *by * (size_t)s->norder);
     int n = 0, ndesc = 0, nfirst = 0;
+    bool plain = true;
     for (int i = 0; i < s->norder; i++) {
         const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
-        if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false; /* (indexes: BINARY order) */
-        if (fixed_col(s->where, e->col)) continue;
+        if (!e) return false;
+        const bool col = e->kind == EX_COLUMN && e->depth == 0 && !e->coll;
+        plain = plain && col; /* (else only an index on the expression, or with the collation, has the order) */
+        if (col && fixed_col(s->where, e->col)) continue;
         if (s->order[i].desc) {
             ndesc++;
             nfirst += s->order[i].nulls == 1;
         } else if (s->order[i].nulls == 2) {
             return false;
         }
-        cols[n++] = e->col;
+        by[n] = e;
+        cols[n++] = col ? e->col : -1;
     }
     if (n == 0) return true; /* every term fixed: any order is sorted */
     if (ndesc && ndesc != n) return false;
     Table *t = sl->src[0].t;
-    /* a DESC walk needs the index now (its tie order is SQLite's) */
-    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_of(t, cols[0])) {
-        colidx_build_now(t, cols[0]);
+    /* (a DESC walk needs the index now: its tie order is SQLite's) */
+    if (!(plain && (sc->narrowed || !sc->only_used) && scan_sorted_by(sc, cols, n))) {
+        const bool rowid = by[0]->kind == EX_COLUMN && (cols[0] == -1 || cols[0] == t->ipk) && plain;
+        if ((rowid && !sc->narrowed) || !scan_order_index(sc, s->where, by, n, ndesc)) return false;
     }
-    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, n)) {
-        sc->ix = NULL; /* back to a plain scan */
-        sc->ix_n = 0;
-        sc->ix_key = NULL;
-        sc->narrowed = false;
-        sc->order_col = -1;
-    }
-    if (!scan_sorted_by(sc, cols, n)) return false;
     if (ndesc) scan_reverse(sc);
     return nfirst == 0;
+}
+
+/* … by an index that also finds its rows by conditions of WHERE: better
+ * than the first rows of a scan by column copies (scan_col_topk). */
+bool presorted_index(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc, EvalCtx *ctx) {
+    if (!s->where || sl->n != 1 || (sc->narrowed && !sc->picked)) return false;
+    sc->only_used = true;
+    const bool ok = presorted_scan(s, sl, rcs, ref, sc, ctx);
+    sc->only_used = false;
+    return ok;
 }
 
 /* Do the first rows of the index order the scan is in (a 32nd of all) hold

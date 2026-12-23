@@ -401,6 +401,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     cold_end(db);
     cache_end();
     arena_reset(&db->stmt_arena);
+    db->xpaths = NULL;
 }
 
 /* Was it a row's value that failed, not the statement's text? */
@@ -556,6 +557,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         cold_end(db);
         cache_end();
         arena_reset(&db->stmt_arena);
+        db->xpaths = NULL;
         vectors_loaded(db);
     }
     if (put_off) text_position(text, stmt_start, line, col, &line, &col);
@@ -569,6 +571,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     cache_end();
     flags_end(&db->flags);
     arena_reset(&db->stmt_arena);
+    db->xpaths = NULL;
     if (db->hub) hub_statement(db, false);
 }
 

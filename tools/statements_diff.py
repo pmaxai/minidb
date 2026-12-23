@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Area statements: the method parallel must print what serial prints. Every public test file's SQL
 and every script in unittests/sql is sent as one script (so its SELECTs wait together) to ./minidb --json twice, MINIDB_STATEMENTS=serial
-and =parallel, then serial and =ahead, with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run)
+and =parallel, then serial and =ahead, then serial and =batched, with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run)
 and MINIDB_STATEMENTS_AHEAD_MIN=0 (every waiting statement is parsed ahead), in memory
 and on a new database file, and the outputs are compared line by line.
 
@@ -56,7 +56,7 @@ def run(binary, script, mode, dbpath):
                        capture_output=True, env=env, timeout=600)
     err = p.stderr.decode("utf-8", "replace")
     m = re.search(r"statements parallel: (\d+) runs, (\d+) statements in them, (\d+) given back", err)
-    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln)
+    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln and "statements batched:" not in ln)
     return p.stdout.decode("utf-8", "replace").split("\n"), p.returncode, rest, [int(x) for x in m.groups()] if m else [0, 0, 0]
 
 
@@ -66,7 +66,7 @@ def main():
     ap.add_argument("--file-only", action="store_true")
     ap.add_argument("--memory-only", action="store_true")
     ap.add_argument("--repeat", type=int, default=1)
-    ap.add_argument("--modes", default="parallel,ahead", help="the methods compared with serial")
+    ap.add_argument("--modes", default="parallel,ahead,batched", help="the methods compared with serial")
     ap.add_argument("files", nargs="*")
     args = ap.parse_args()
     files = args.files or (sorted(glob.glob(os.path.join(ROOT, "tests", "stage*", "*.test"))) +

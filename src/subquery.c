@@ -1,6 +1,8 @@
 /* Subqueries in expressions: running them for the evaluator, EXISTS by a
  * set of the values it looks for, and binding those that never ran. */
 #include "colindex.h"
+#include "narrow_int.h"
+#include "pipeline.h"
 #include "select_int.h"
 
 #include <string.h>
@@ -65,22 +67,32 @@ static void and_terms(Expr *w, Expr **out, int *n, int max) {
     }
 }
 
-/* EXISTS (SELECT … FROM t WHERE t.col = outer), col indexed: a lookup per
- * outer row, when those are few beside t's rows. The two columns compare
- * without a conversion (their affinities are alike). */
-static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *in, const Expr *out, int coll) {
+/* The stored table that a subquery reads alone, in memory; NULL: something
+ * else. */
+static Table *only_table(const EvalCtx *ctx, const Select *sub) {
     const FromItem *it = &sub->from[0];
     Db *db = ctx->db;
-    const SourceList *outer = ctx->scope;
-    if (coll || in->col < 0 || it->sub || it->is_func || it->schema || !outer || outer->n != 1) return false;
-    if (in->aff != out->aff && !(in->aff >= AFF_NUMERIC && out->aff >= AFF_NUMERIC)) return false;
+    if (sub->nfrom != 1 || it->sub || it->is_func || it->schema) return NULL;
     for (size_t i = 0; i < db->ctes.len; i++) {
         const char *name = ((const Cte *)db->ctes.items[i])->name;
-        if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return false;
+        if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return NULL;
     }
     Table *t = catalog_find(&db->catalog, it->name);
-    if (!t || t->view_sql || t->fts || t->cold || t->stream || t->origin || in->col == t->ipk || !colidx_of(t, in->col)) return false;
-    if (outer->src[0].t->rows.len >= t->rows.len / 8) return false;
+    return !t || t->view_sql || t->fts || t->cold || t->stream || t->origin ? NULL : t;
+}
+
+/* Lookups in an index of t beat hashing all its values while there are
+ * no more of them. */
+static size_t few_lookups(const Table *t) { return t->rows.len / 16; }
+
+/* EXISTS (SELECT … FROM t WHERE t.col = outer), col indexed: a lookup per
+ * outer row, while those are few beside t's rows. The two columns compare
+ * without a conversion (their affinities are alike). */
+static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *in, const Expr *out, int coll) {
+    if (coll || in->col < 0 || sub->xmany) return false;
+    if (in->aff != out->aff && !(in->aff >= AFF_NUMERIC && out->aff >= AFF_NUMERIC)) return false;
+    Table *t = only_table(ctx, sub);
+    if (!t || in->col == t->ipk || !colidx_of(t, in->col)) return false;
     colidx_build_now(t, in->col);
     const uint32_t *pos;
     size_t n;
@@ -93,8 +105,8 @@ static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *i
  * own), go into a hash set, and each outer row is a probe instead of a
  * query (SQLite: a bloom filter and an automatic index). Sets
  * sub->xstate; false when it does not apply or the values are not to be
- * had (the query is then run per row as before). */
-static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
+ * had (the query is then run per row as before), or not yet (*later). */
+static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     if (sub->compound || sub->next || sub->nfrom != 1 || sub->ngroup || sub->having || sub->nwin || sub->limit ||
         sub->offset || sub->nctes || !sub->where) {
         return false;
@@ -126,6 +138,12 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
         sub->xinner = in;
         sub->xset = NULL;
         return true;
+    }
+    const Table *own = only_table(ctx, sub);
+    const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
+    if (looks_up && own->rows.len > 4096 && sub->xspent < (int64_t)own->rows.len * 50) {
+        *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
+        return false;
     }
     Expr *rest = NULL; /* the other terms, as an AND chain */
     for (int i = 0; i < nt; i++) {
@@ -174,10 +192,62 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off) {
     return ok;
 }
 
+/* x IN (SELECT col FROM t), all of an indexed column (or the rowid): a
+ * lookup per value x, while those are few beside t's rows. False: not so,
+ * the values are to be had as usual. */
+bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out) {
+    Select *sub = e->sub;
+    if (sub->xstate < 0 || sub->cached || e->rown || sub->where || ((Db *)ctx->db)->dry) return false;
+    if (sub->compound || sub->next || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || sub->ncols != 1) return false;
+    Table *t = only_table(ctx, sub);
+    if (!sub->xstate) {
+        sub->xstate = -1;
+        if (!t || t->rows.len < 1024 || (!sub->ran && !check_unrun(ctx, (Expr *)e))) return false;
+        const Expr *col = sub->res0;
+        if (!col || col->kind != EX_COLUMN || col->depth || in_select_coll(e) != COLL_BINARY || narrow_converts(e->a, col->aff)) return false;
+        if (col->col >= 0 && col->col != t->ipk && !colidx_of(t, col->col)) return false;
+        if (col->col >= 0 && col->col != t->ipk) colidx_build_now(t, col->col);
+        else if (!colidx_rowid_ordered(t)) return false;
+        sub->xinner = col;
+        sub->xstate = 1;
+    }
+    if (!t || ++sub->xlooked > few_lookups(t)) {
+        sub->xstate = -1;
+        return false;
+    }
+    const Expr *col = sub->xinner;
+    const bool rowid = col->col < 0 || col->col == t->ipk;
+    const int ka = expr_affinity_of(e->a);
+    const Value null = v_null();
+    size_t n = 0, from, to;
+    const uint32_t *pos;
+    if (x.type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    if (rowid || col->aff >= AFF_NUMERIC) x = ka >= AFF_NUMERIC ? x : apply_affinity(ctx->arena, x, AFF_NUMERIC);
+    else if (col->aff == AFF_TEXT && ka == -1) x = apply_affinity(ctx->arena, x, AFF_TEXT);
+    if (rowid) {
+        if (!colidx_rowid_span(t, &x, false, &x, false, &from, &to)) return false;
+        n = to - from;
+    } else if (!colidx_equal(t, col->col, x, ctx->arena, &pos, &n)) {
+        return false;
+    }
+    if (n) *out = v_int(!e->negated);
+    else if (!rowid && colidx_equal(t, col->col, null, ctx->arena, &pos, &n) && n) *out = v_null();
+    else *out = v_int(e->negated);
+    return true;
+}
+
 static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n) {
     static const Value one = {.type = VT_INT, .u.i = 1};
     Select *sub = e->sub;
-    if (!sub->xstate) sub->xstate = exists_plan(ctx, sub, e->off) ? 1 : -1;
+    if (!sub->xstate) {
+        bool later = false;
+        const bool can = exists_plan(ctx, sub, e->off, &later);
+        if (later) return false;
+        sub->xstate = can ? 1 : -1;
+    }
     if (sub->xstate < 0) return false;
     Expr o = *sub->xouter;
     o.depth = 0;
@@ -193,6 +263,7 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
         const uint32_t *pos;
         *n = 0;
         if (t && !colidx_equal(t, sub->xinner->col, v, ctx->arena, &pos, n)) return false;
+        if (t && ++sub->xlooked > few_lookups(t)) sub->xmany = true, sub->xstate = 0; /* (hashed from now on) */
         return true;
     }
     *n = v.type != VT_NULL && in_set_has(ctx, sub->xset, &o, sub->xinner, v, sub->xcoll);
@@ -218,7 +289,10 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY};
+    const bool timed = e->kind == EX_EXISTS && !sub->xstate;
+    const int64_t start = timed ? pipeline_now() : 0;
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
+    if (timed) sub->xspent += pipeline_now() - start;
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
         return false;
@@ -326,24 +400,25 @@ static bool holds_sub(const Expr *e) {
     return false;
 }
 
-enum { AND_TERMS = 32 };
+
+enum { SUBS_TERMS = 32 };
 
 static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
     if (w->kind == EX_BINARY && w->op == OP_AND) {
         *joined |= w->joined;
         return and_list(w->a, out, n, joined) && and_list(w->b, out, n, joined);
     }
-    if (*n == AND_TERMS || w->kind == EX_LITERAL) return false; /* (x AND 0 has rules of its own: check_unrun) */
+    if (*n == SUBS_TERMS || w->kind == EX_LITERAL) return false; /* (x AND 0 has rules of its own: check_unrun) */
     out[(*n)++] = w;
     return true;
 }
 
 Expr *subs_last(Arena *a, Expr *where) {
-    Expr *t[AND_TERMS];
+    Expr *t[SUBS_TERMS];
     int n = 0;
     bool joined = false;
     if (!where || where->kind != EX_BINARY || where->op != OP_AND || !and_list(where, t, &n, &joined)) return where;
-    bool sub[AND_TERMS], moved = false;
+    bool sub[SUBS_TERMS], moved = false;
     for (int i = 0; i < n; i++) {
         sub[i] = holds_sub(t[i]);
         moved = moved || (i && sub[i - 1] && !sub[i]);

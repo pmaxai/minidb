@@ -48,6 +48,7 @@ struct Db {
     Catalog catalog;
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
+    struct BoundPaths *xpaths; /* indexes on expressions and the like bound by the running statement (xvals.c, in stmt_arena) */
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
@@ -473,8 +474,12 @@ typedef struct Scan {
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
-    int ix_nkey;
-    int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
+    int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
+    bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
+    bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
+    size_t note_at;     /* … EXPLAIN's line of it */
+    const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
+    int order_col;      /* one source: ix is an index that starts with this column, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
@@ -522,7 +527,10 @@ typedef struct Scan {
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
     bool last_rows;
-    int order_by;       /* … in the order of this indexed column (-1: rowid order; ties by rowid) */
+    int order_by;       /* … in the order of this column (-1: rowid order; ties by rowid), */
+    int order_coll;     /* … under this collation */
+    bool order_nulls;   /* … NULLs do not count (min of the column) */
+    bool order_rowid;   /* ORDER BY the rowid it is, also with a WHERE */
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
     const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
     int64_t topk_k;
@@ -566,22 +574,14 @@ void scan_by_key(Scan *sc, const TableKey *k);
 bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
 bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
- * source): bounds (lo > hi: none), or a sorted list from an IN; false if
- * there is no such term. */
+ * source): bounds (lo > hi: none), or a sorted list from an IN (of a
+ * subquery: only with subs); false if there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
-bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n);
-/* The values WHERE's AND terms allow for an indexed column (its first
- * column's index), as ranges of prefixes (colindex.h colidx_prefix), both
- * ends included: from an equality, else an IN list, else bounds; a
- * superset. False if there is no such term. */
-typedef struct KeyRange {
-    uint64_t lo, hi;
-} KeyRange;
+bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n);
 /* A `t MATCH constant` term of the AND chain w; NULL: none. */
 const Expr *fts_match_term(const Expr *w, const Table *t);
 /* Is e the plain rank (rank, bm25(t)) of the MATCH fc? */
 bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc);
-bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);
 /* access.c: which column of source k a join's expression is (ncols: the
@@ -738,15 +738,15 @@ bool access_reorders(const Scan *sc);
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
 /* The sources whose columns e names, a bit each (with a subquery in it: all). */
 uint32_t access_reads(const SourceList *sl, const Expr *e);
-/* The condition that is true for exactly the rows level k's index lookup
- * finds, or NULL; whether no other condition names source k; the rows
- * left of its current round, which ends (1: they have to be tested). */
-const Expr *access_exact_term(const Scan *sc, int k);
+/* The conditions (bits, 0: none) that hold for exactly the rows level k's
+ * index lookup finds; whether no others name source k; the rows left of its
+ * current round, which ends (1: they have to be tested). */
+uint32_t access_exact_terms(const Scan *sc, int k);
 /* e, which reads source s alone, as a scan of that table by itself numbers
  * its columns; all conditions on source k alone, so. */
 Expr *access_rebased(Arena *a, const Expr *e, const Source *s);
 const Expr *access_own_terms(Scan *sc, int k);
-bool access_only_term(const Scan *sc, int k, const Expr *term);
+bool access_only_terms(const Scan *sc, int k, uint32_t bits);
 size_t access_level_rest(Scan *sc, int k);
 /* Does e read no table but source k? */
 bool access_local_to(const SourceList *sl, int k, const Expr *e);
@@ -793,6 +793,11 @@ bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);
+/* ixpick.c: the scan takes an index that gives its rows in the order of
+ * by (columns, or expressions some index has), where conditions of WHERE fix all columns before them,
+ * and that finds no more than about twice the rows it reads now. now:
+ * build the index if it is not. */
+bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int n, bool now);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
 /* covering.c: small tables are scanned in the order of an index where

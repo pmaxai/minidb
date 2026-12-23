@@ -114,14 +114,16 @@ static int view(CacheSet *cs, Table *t, int col, const uint32_t *slice, size_t r
     ColCache *c = cc_find(cs, col);
     if (!c) c = cc_new(cs, col);
     OrdCopy *o = NULL;
+    int icol = 0; /* (a number for the index: its columns) */
+    for (int j = 0; j < ci->nkey; j++) icol = (int)((unsigned)icol * 1009u + (unsigned)ci->key[j] + 1u);
     for (int k = 0; k < c->nord && !o; k++) {
-        if (c->ord[k].icol == ci->col) o = &c->ord[k];
+        if (c->ord[k].icol == icol) o = &c->ord[k];
     }
     if (!o) {
         c->ord = xrealloc(c->ord, sizeof(OrdCopy) * (size_t)(c->nord + 1));
         o = &c->ord[c->nord++];
         memset(o, 0, sizeof *o);
-        o->icol = ci->col;
+        o->icol = icol;
     }
     if (!(o->kind && o->version == t->version && o->base == ci->pos && o->n == ci->nrows)) {
         if (!cc_pays(&o->want, &o->want_rows, t, rows)) return 0;

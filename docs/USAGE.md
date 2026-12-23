@@ -351,8 +351,11 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
 Indexes on expressions and partial indexes (`CREATE [UNIQUE] INDEX i ON
 t (lower(email)) WHERE deleted = 0`) are accepted as SQLite's (no
 subqueries, aggregates or non-deterministic functions; kept as written in
-`minidb_schema`, rewritten by `ALTER TABLE … RENAME`); they are no access
-path yet. A `UNIQUE` one is enforced for the rows its `WHERE` keeps, also
+`minidb_schema`, rewritten by `ALTER TABLE … RENAME`). They find rows for
+conditions that name the same expression (`WHERE lower(email) = ?`), a
+partial one when `WHERE` also holds its condition (`… AND deleted = 0`, as a
+term of the `AND` chain; `x IS NOT NULL` follows from `x = 5`). A `UNIQUE`
+one is enforced for the rows its `WHERE` keeps, also
 with `OR IGNORE`, `OR REPLACE` and `ON CONFLICT DO NOTHING` (the rows'
 keys are kept through appends and `UPDATE`s; after a `DELETE` the next
 write makes them again):
@@ -372,20 +375,30 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 
 - `WHERE rowid = 5` (or `id = 5` on an `INTEGER PRIMARY KEY`): binary
   search by rowid. Ranges on it (`BETWEEN`, `<`, `<=`, `>`, `>=`) too.
-- `WHERE col = constant` and ranges on `col`, when `col` is the first
-  column of an index or of a `PRIMARY KEY`/`UNIQUE` key: a column index
-  (the table's rows sorted by the index columns, then rowid), at any
-  table size, as SQLite's planner does, so rows found through a range or
-  `IN` list come in index order as in SQLite. It is built in memory when
-  a query wants it after a change (tables of more than 4096 rows: the
-  second time, so a query right after a write still scans the table). The constant is converted as
+- `WHERE` on the first columns of an index or of a `PRIMARY KEY`/`UNIQUE`
+  key: equalities (`=`, `IS NULL`) on any number of them, one of them an
+  `IN` list, then a range on the next: `tenant = 5 AND kind IN ('a', 'b')
+  AND at > 100` over an index on `(tenant, kind, at)`. Of several indexes
+  the one is taken that promises the fewest rows, or fits `ORDER BY`. An
+  index is the table's rows sorted by its columns, then rowid, so the rows
+  found come in that order, as in SQLite. It is built in memory when
+  queries want it (tables of more than 4096 rows: the second one) and then
+  follows every change. The constant is converted as
   SQLite's comparison rules convert it (`name = 5` on a `TEXT` column
   looks for `'5'`); when the comparison would convert the column's values
   instead, the table is scanned.
+- `a = 1 OR b = 2` when every side has an index (or names the rowid): the
+  rows of each side, each row once; also `(a, b) IN ((1, 2), (3, 4))`.
+- `col LIKE 'abc%'` through an index on `col` with `NOCASE`, `col GLOB
+  'abc*'` through an ordinary one: the texts that start so.
+- The same for an index on an expression, with a collation (`email TEXT
+  COLLATE NOCASE UNIQUE`: `WHERE email = 'ann@X.org'`) and a partial one:
+  their values are computed once and kept in memory next to the table.
 - Joins: each table after the first finds its rows through an equality
   term of its `ON` (or of `WHERE`, unless it is a `LEFT JOIN`) whose other
   side is a constant or a column of an earlier table, using the rowid or
-  a column index; the outermost table uses `WHERE` terms with constants
+  an index (by as many of its columns as there are such terms, and a range
+  on the next: `ON b.tenant = a.tenant AND b.at > a.at`); the outermost table uses `WHERE` terms with constants
   (rowid ranges too). Inner joins of up to four tables (comma joins too,
   and a two-table `LEFT JOIN` whose right table `WHERE` compares, which
   makes it an inner join) loop in the order SQLite's planner picks
@@ -429,6 +442,8 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.
+- A condition that reads no row (`(SELECT flag FROM settings) = 1`) is
+  tested once: if it is not true, no table is read.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
   `SELECT` (rowid, column index, `IN` lists, ranges).
 - A view, a `WITH` table or a `FROM (SELECT …)` that only picks, computes
@@ -1188,7 +1203,7 @@ SELECT area, name, is_default FROM minidb_methods;
 |---|---|
 | `MINIDB_VECTOR_INDEX` | `ivf_rank` (default: the ivf_est lists with the codes' bounds trusted to a calibrated scale below recall 1), `ivf_est` (clustered lists, read until the recall target is likely reached; exactly at target 1), `ivf` (the same lists read exactly at every target), `ivf_probe` (below recall 1 only the nearest nprobe lists, nprobe chosen per target and filter from a recall curve measured at build; EXPLAIN shows nprobe), `flat` (exact scan) |
 | `MINIDB_FILTER_SCAN` | `columns` (default: a scan of 2,048+ rows whose `WHERE` starts with `column op number` terms (op one of `= <> < <= > >=`) tests them on contiguous copies of those columns and visits only the rows they do not reject; also the vector top-k's `WHERE`, the hybrid query's join filter, and `count`/`sum`/`total`/`avg`/`min`/`max` of plain columns over a whole table, an index/rowid range or a `WHERE` of `column op number` terms, without `GROUP BY` or with `GROUP BY` one or two of `col`, `col % n`, `col / n` on integer columns, or one text column; and `ORDER BY col … LIMIT k` on a numeric column no index leads with, which then visits only the rows that can make the first k), `rows` (every row is visited) |
-| `MINIDB_STATEMENTS` | `ahead` (default: as `parallel`, and statements of 4 KB or more that are not `SELECT`s, such as `INSERT`s of many rows, are parsed by a second thread while the ones before them run; `MINIDB_STATEMENTS_AHEAD_MIN` changes the 4096 bytes, 0 = every statement), `parallel` (`--json` with 2 or more threads: `SELECT`s that wait in the input one after the other run on all cores at once when the recent ones took 20 µs or more; answers are printed in input order, any other statement runs alone after all before it; `MINIDB_STATEMENTS_MIN_US` changes the 20, 0 = always; `MINIDB_STATEMENTS_TRACE=1` prints at the end what was done), `serial` (one statement after the other) |
+| `MINIDB_STATEMENTS` | `batched` (default: as `ahead`, and the answers of `SELECT`s that run side by side are written in batches, at most `MINIDB_STATEMENTS_BATCH`, default 64, or after `MINIDB_STATEMENTS_BATCH_US` microseconds, default 4000, and at once when nothing waits), `ahead` (as `parallel`, and statements of 4 KB or more that are not `SELECT`s, such as `INSERT`s of many rows, are parsed by a second thread while the ones before them run; `MINIDB_STATEMENTS_AHEAD_MIN` changes the 4096 bytes, 0 = every statement), `parallel` (`--json` with 2 or more threads: `SELECT`s that wait in the input one after the other run on all cores at once when the recent ones took 20 µs or more; answers are printed in input order, any other statement runs alone after all before it; `MINIDB_STATEMENTS_MIN_US` changes the 20, 0 = always; `MINIDB_STATEMENTS_TRACE=1` prints at the end what was done), `serial` (one statement after the other) |
 | `MINIDB_ROW_WRITE` | `cells` (default: a commit writes each changed row as the finished cell of a page), `values` (its values first, the cell made of them); the files are the same |
 | `MINIDB_COMMITS` | `grouped` (default: waiting short changes share a sync, see "JSON output"; in the server commits of all connections do, whatever the method), `single` (a sync for each) |
 | `MINIDB_VECTOR_SCAN` | `clusters` (default: large `INSERT`s cluster the vectors, exact cosine searches without an index read only the clusters that can hold a closer row; else as `sq8`), `sq8` (scans of 16,384+ rows bound every distance from an 8-bit copy of the column and compute exact distances only for rows that can make the top k), `f32` (every exact distance) |

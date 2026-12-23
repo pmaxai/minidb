@@ -19,6 +19,8 @@
 | embed | static (model2vec mean of rows); 2026-12-20: an INSERT's texts on two threads (prefetch), f32 row sums (AVX-512/AVX2), word-wise hash_bytes | default for potion | embed_docs_potion 0.01 s; 2026-12-20: full embed_docs_potion medians of 3 alternated 0.042 -> 0.033 s (+ SQL text speedups: 0.027 s in the full run) | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | access path | column index stored in the file (colidx_file.c, 2026-12-21): 8-byte prefix of the first column + rowid per row, sorted; written once, later changes found by page births; `=`, IN, ranges, ORDER BY … LIMIT and joins on cold tables | default for tables not in memory | 1M rows / 1.4 GB, fresh process: rows by an indexed value 0.8 s -> 5-45 ms (10k rows found), ORDER BY indexed LIMIT 6 ms; 16 MB per 1M rows | main |
+| access path | value indexes in the file (cold_index.c, 2026-12-23 14:45 UTC): indexes on expressions, NOCASE / RTRIM and partial ones stored as the column indexes are (two 8-byte prefixes + rowid); cold lookups, joins and uniqueness checks use the first two items of every index | default for tables not in memory | one statement per process, 300k rows, 135 MB: by a partial index 22.5 -> 2.0 ms, a NOCASE name 4.0 -> 1.8; 80 everyday queries 1745 -> 1575 ms in all (sqlite3 949; what is left reads whole tables) | main |
+| access path | ends of a stored index by its rows (cold_edge.c, 2026-12-23 15:10 UTC): entries that share a bound's 8-byte prefix are searched by reading ~2 log2(n) of their rows (one changed since is passed over), so runs are exact; ORDER BY … LIMIT (also along NOCASE and partial indexes, or by rowid behind equalities), min() and max() then read only the rows they need | default for tables not in memory | one statement per process, 300k rows: a text among many that start alike (https://…) 21.9 -> 2.0 ms, a day's 1440 of a year's times 32.5 -> 2.7, the last three 42.9 -> 1.8 (all read the table before) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
@@ -37,7 +39,8 @@
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
 | row_write | cells (store_write.c, 2026-12-23): a commit encodes a changed row that fits a leaf as the finished leaf cell, which the tree takes as it is (one reserve, no malloc, copy and free a row) | default | COMMIT of 1M rows 0.258 -> 0.189 s; load_rows 0.530 -> 0.429 s (medians of 7 in turn; best 0.499 -> 0.384); the file is the same byte for byte | main (exp/row_write-cells) |
 | row_write | values: the values encoded into the batch, a cell made of them by the tree | kept (default before 2026-12-23) | see above | main |
-| statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | default | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
+| statements | batched (pipeline.c, 2026-12-23): ahead, and the answers of SELECTs that run side by side are handed to the client in batches (more the longer the statements take, never while a core is free) | default | the 12 vec1m searches x1.02-1.45 (r95 0.0069 -> 0.0063 s, exact_f10 0.0107 -> 0.0074), keyword, hybrid, range, join3, loads the same within +-10% | exp/statements-batched (f8ac4c2) |
+| statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | kept (default before 2026-12-23 13:00) | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | kept (default before 2026-12-23) | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
 | statements | serial: one statement after the other | kept (default before 2026-12-22) | see above | main |
 | commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | default | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
@@ -328,6 +331,15 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- search: **what a search reads every time** (from exp/statements-batched,
+  2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
+  the engine alone, as the client shares the caches; the largest part that
+  every query reads is the lists' means (768 KB at 1M rows). A level above
+  the lists with rigorous bounds would shrink it to ~100 KB (groups as fine
+  as the data's ~300 clusters; 44 coarse ones failed). The 1-bit scan (25
+  cycles a row) could read 4-bit groups of signs through pshufb tables of
+  the query's partial sums, 64 rows at once. Keyword searches side by side
+  wait for each other now and then: which lock is not known.
 - storage: **the COMMIT of a load, continued** (from exp/row_write-cells,
   2026-12-23; 0.19 of load_rows' 0.43 s): rows encoded on several threads
   (pieces of the sorted change log from a shared counter, each thread's
@@ -2633,3 +2645,183 @@ Results (ms, before -> after, sqlite3): 20,000 conflicts 45 -> 21 (24-31), with
 CHECK, NOT NULL, a generated column 177 -> 24 (16), new rows 59 -> 11 (16), DO
 NOTHING 31 -> 7 (8); two rows into 1M 0.83 -> 0.035 (0.028).
 Decision: default; the old loop stays for the rest.
+
+## statements: answers in batches (proposal exp/statements-batched at f8ac4c2, reviewed 12:10-12:56 UTC, 2026-12-23)
+Decision: **new default**; `ahead` stays as a method. Read: 137 lines of
+pipeline.c, a flag in the reader; nothing in the file format, build.sh or
+the core types. Merged with main at 6ae73f4 in a worktree: tools/gate.sh ok
+with the method on and with MINIDB_STATEMENTS=ahead (6388/6388, checking
+1820/1820), clang without warnings, statements_check.sh --quick ok on the
+fast and the checking build. Main's own A/B (tools/statements_ab.py, 6 runs
+each in turn, 2 cores Xeon 2.10GHz, medians in ms; the machine was compiling
+now and then): vec1m_r95 6.9 -> 6.3, r95_f10 7.5 -> 6.6, r95_f1 6.3 -> 5.8,
+r95_f01 5.1 -> 4.0, r99 8.1 -> 6.4, r99_f10 7.5 -> 5.7, exact 11.7 -> 9.9,
+exact_f10 10.7 -> 7.4, exact_f1 7.8 -> 5.4, exact_f01 5.3 -> 4.0; vec_exact
+2.3 -> 2.3, vec_index_query 9.4 -> 10.6 (best 7.5 -> 7.3), vec_filter1 5.4 ->
+4.7, keyword 19.8 -> 18.7, hybrid 14.8 -> 14.9, range 31.9 -> 34.8 (best 27.3
+-> 24.4), join3 7.5 -> 7.2, load_rows 547 -> 570, group_by 86 -> 88: gains
+for searches of 100 us and more, noise elsewhere. The cost, an answer that
+waits for others up to 4 ms while every core runs a statement, cannot stall
+a client that waits for its answers (checked by statements_batches.py).
+
+What the proposal said (its numbers are the explorer's):
+
+Area statements, the part nobody had measured: what a run of waiting
+SELECTs costs outside the statements themselves. A client that sends 50
+searches at once (tests/bench.py does, as every client that does not wait
+for answers) is itself a program on the same two cores. Every answer line
+handed to the system wakes it (in the benchmark harness two threads: one
+reads the line, one parses it), and it wakes on a core that a statement is
+running on: as a rule on the writer's, because the client has waited and
+the writer has not. The methods parallel and ahead write every answer by
+itself, with the lock held that every thread needs when its statement
+ends.
+
+`batched` is `ahead` plus this (src/pipeline.c, "method batched"):
+- The answers of a run wait in a buffer and are handed over together: one
+  more answer for every 4 us a statement of the run takes (4 to 64:
+  MINIDB_STATEMENTS_BATCH), or after 4 ms (MINIDB_STATEMENTS_BATCH_US;
+  looked at when a statement ends). What the client reads after the engine
+  is done is work it could have done meanwhile, so quick statements get
+  small batches: at some microseconds of the client's time an answer, a
+  batch costs it about what two statements cost the engine.
+- Nothing waits when it should not: answers go out at once when no
+  statement waits to be begun (a core is free for the client, or will be:
+  approach C below), when the last waiting statement is taken, when the
+  run's statements take 4 ms or more themselves, and before the main
+  thread waits for input or for answers. A client that waits for its
+  answers before it sends more never waits for a held one.
+- One thread at a time writes, without the lock: the others go on with
+  their statements while the writer is pushed off its core by the client.
+  (Seen in the event log of the first version: a write of 13 answers took
+  200 us, and the other thread stood at the lock for 150 us of them.)
+  Answers stay in input order; with more than 4 MB waiting, the next
+  thread waits for the writer (a client that does not read).
+- The input pipe is widened to 1 MB (reader_widen, as method ahead does
+  for long INSERTs) at the first read that comes back full: the client's
+  writer is done at once instead of waking for every 64 KB.
+Statements that are not run side by side (too short, not SELECTs) are
+untouched, and so are `ahead`, `parallel` and `serial`.
+
+Where the time of a block of 50 searches goes (1M x 384, recall 0.95, 2
+cores; measured before building anything, 10:00-10:40 CET):
+- the engine alone, input from a file: 140 us a search on one thread, 80 us
+  wall on two: 4.0 ms a block (each query once; the same 50 again: 3.0);
+- through the harness (bench.Engine): 5.1-5.5 ms when one block follows
+  the other at once, 6.2-6.7 after 2-50 ms without work, 7.5-7.9 after
+  0.3 s. The bench always pauses before a measured part.
+- an event log of such blocks (scratch build, clock_gettime at reads, job
+  starts and ends, writes): both threads run statements nearly all the
+  time, but a statement takes 160-200 us there against 137 in the engine
+  alone (every phase of a search is 15-40% slower: parse 13 -> 17 us,
+  centroid pass 23 -> 32, lists 69 -> 79, exact rows 16 -> 18), the first
+  two statements of each thread after a pause 250-350 us, 41-49 writes a
+  block.
+
+Three approaches to the cost of talking to the client during a run:
+- (A) **answers in batches**, the input taken at once: built, see above.
+  Strengths: small, inside pipeline.c and reader.c. Weaknesses: an answer
+  can wait for others; the right batch depends on the client.
+- (B) a thread of its own for the pipes, so that no statement thread sits
+  in read() or write(). Not built: a third thread on two cores, and the
+  client is woken as often as before. The useful half of it is in A: the
+  writing happens without the lock.
+- (C, unusual) **answers only when a core is free for the client**: no
+  time or count, the engine writes when one of its threads has nothing to
+  begin. Built as one of A's rules. Alone it is "everything at the end" for
+  a run that never runs dry: measured as that (scratch build: block 6.3 ->
+  5.1 ms, but the bench's keyword part 15.0 -> 17.5 ms, 200 short answers
+  left for the client to parse after the engine had finished), which is why
+  A's batches are bounded.
+
+Results (2026-12-23 11:08-11:19 CET, 2 cores, Intel(R) Xeon(R) Processor @ 2.10GHz (model 207), AVX-512 + AMX; full sizes)
+The machine is noisy (the same program differs by 10% between minutes,
+benchmarks that this branch does not touch move by up to 10% between the
+two columns), so the methods alternate: tests/bench.py, 8 runs each,
+medians, best times in brackets, milliseconds. This table at 3e0e3f9
+(before the merge with main, which touches none of this code); the merged
+commit is measured below it.
+
+| Benchmark | current default (ahead) | this method (batched) |
+|---|---|---|
+| vec1m_r95 / _f10 / _f1 / _f01 | 6.4 (5.2) / 5.6 (4.3) / 5.5 (4.4) / 3.9 (3.2) | 5.3 (4.7) / 4.9 (4.2) / 4.3 (4.1) / 3.3 (2.8): x1.21 / 1.15 / 1.29 / 1.18 |
+| vec1m_r99 / _f10 / _f1 / _f01 | 6.2 (5.4) / 5.6 (4.7) / 5.4 (4.0) / 3.7 (3.1) | 6.0 (5.2) / 5.0 (4.2) / 4.7 (3.9) / 3.6 (2.7): x1.02 / 1.12 / 1.16 / 1.03 |
+| vec1m_exact / _f10 / _f1 / _f01 | 8.5 (7.3) / 7.2 (6.0) / 5.5 (4.3) / 4.0 (3.1) | 7.3 (6.7) / 5.9 (5.1) / 4.7 (4.0) / 3.0 (2.7): x1.16 / 1.23 / 1.17 / 1.35 |
+| vec1m_scan | 9.3 (7.9) | 8.6 (7.2): x1.09 |
+| vec_exact / vec_index_query | 1.6 (1.4) / 7.3 (5.2) | 1.4 (1.2) / 7.0 (5.3): x1.14 / 1.04 |
+| vec_filter50 / vec_filter1 | 4.0 (3.0) / 5.7 (4.0) | 3.4 (2.9) / 4.3 (3.5): x1.16 / 1.30 |
+| keyword / hybrid | 19.6 (14.3) / 13.9 (11.9) | 16.8 (13.7) / 13.9 (11.1): x1.17 / 1.00 |
+| range / join3 | 30.7 (24.5) / 7.6 (6.7) | 28.1 (21.9) / 6.7 (5.5): x1.09 / 1.13 |
+| not touched: group_by / pk_lookup / index_lookup | 80.2 (78.2) / 327.6 / 579.8 | 88.3 (79.2) / 330.8 / 547.6: x0.91 / 0.99 / 1.06 |
+| not touched: load_rows / vec_index_build / vec1m_build / pk_lookup_prepared | 414.5 / 38.9 / 82.4 / 262.1 | 415.3 / 37.3 / 91.9 / 251.2: x1.00 / 1.04 / 0.90 / 1.04 |
+
+The 21 benchmarks that send SELECTs to run side by side: x1.14 together
+(geometric mean); the 7 others x0.99 (noise: --requests, CREATE VECTOR
+INDEX and loads never reach this code; group_by's five queries of 16 ms
+are written at once by both methods, in the first A/B below it was
+x1.12).
+Command to repeat them: `python3 tools/statements_ab.py -n 8 --modes ahead,batched --only "vec1m*,vec_exact,vec_index_build,vec_index_query,vec_filter50,vec_filter1,keyword,hybrid,range,join3,group_by,pk_lookup,index_lookup"`
+
+At the merged commit 751504b (12:15-12:42 CET, the same way):
+- 6 runs each: vec1m_r95 6.9 (5.8) -> 7.2 (4.9) x0.96, the other eleven
+  vec1m searches x1.26-1.55 (r99 9.0 -> 5.9, exact 9.3 -> 7.4, exact_f10
+  8.8 -> 6.1, r95_f1 6.6 -> 4.6), vec1m_scan 10.0 -> 8.0 x1.24,
+  vec_filter50 4.9 -> 3.4 x1.41, vec_index_query 8.8 -> 8.2 x1.07, hybrid
+  13.6 -> 12.6 x1.08, join3 8.9 -> 6.3 x1.42; keyword 17.3 (15.8) -> 19.1
+  (15.0) x0.90 and range 25.6 -> 27.8 x0.92 in that half hour, so these
+  again:
+- 10 runs each of keyword, range, join3, group_by alone: keyword 16.2
+  (14.7) -> 15.9 (14.6) x1.02, range 27.8 (26.1) -> 26.7 (23.6) x1.05,
+  join3 7.5 (6.4) -> 6.6 (5.3) x1.14, group_by 81.4 -> 81.6 x1.00.
+So: vector searches and joins x1.1-1.4, keyword and range searches the
+same within the noise (+-10% between runs here), nothing slower.
+
+How the batch size was chosen (the same bench, earlier versions of the
+method; geometric mean over the same benchmarks):
+- batches of 16 or 1 ms, written with the lock held, 6 runs each: x1.06
+  (vec1m x0.90-1.23, keyword x1.13);
+- batches of 16 or 1 ms against 64 or 4 ms, written without the lock, 7
+  runs each of three: x1.12 and x1.15 (vec1m_r95_f01 x1.21 and x1.48,
+  vec_filter1 x1.09 and x1.30, keyword x1.00 and x1.03, range x1.02 and
+  x0.95): searches want the larger batch, short statements not; hence
+  the batch by the statements' time.
+Blocks as the bench sends them, but each query once and many blocks
+(tools/statements_blocks.py, 30 blocks x 3 rounds, pause 50 ms, file;
+first version, 16 or 1 ms): vec r95 6.58 -> 5.82 ms a block (x1.13;
+everything at the end 5.47), keyword 13.26 -> 12.55 ms for 200 (x1.06;
+everything at the end 13.12; serial 18.28).
+The engine alone is not changed by it: 24,000 keyword searches from a file
+73 us each serial, 45-55 ahead, 45 batched.
+
+Risks and open points
+- An answer can wait for the statements that are running when all cores
+  have taken one and more wait behind them: quick statements followed by
+  slow ones followed by more (when the slow ones are the last, the answers
+  go out as the last is taken: check 2). The serial engine holds lines of
+  quick statements the same way (output.c: "at most about HOLD_US and one
+  statement"). Closing it would take a thread that watches the clock.
+- The batch assumes a client that needs some microseconds an answer (the
+  harness: 6-12). A much slower client would do better with smaller
+  batches, a much faster one with larger; both variables are there.
+- Not from this method, seen on the way (for "Ideas"):
+  - A search in a bench block takes 160-200 us against 95-137 in the
+    engine alone, all phases alike: the cores' second-level caches are
+    shared with the client between blocks and during them. What a search
+    reads every time (the lists' means in bytes, 768 KB at 1M rows, then
+    7 arrays of nlist floats) is the largest part that is the same for
+    every query: a level above the lists (groups of lists with rigorous
+    bounds, the lists of a group scored only when its bound is reached)
+    would shrink it to about 100 KB. It failed once with 44 coarse groups
+    ("groups for the centroid pass"); the bench data wants groups as fine
+    as its 300 clusters (lists of one cluster are 10 degrees apart,
+    clusters 90).
+  - The 1-bit scan (25 cycles a row, 3350 rows a search) could read the
+    signs as 4-bit groups through a table of the query's 16 partial sums
+    per group (pshufb over 64 rows at once, exact in the query): a layout
+    by columns inside blocks of rows. Only unfiltered searches below recall
+    1 scan that way.
+  - Keyword searches run 1.4-1.6 times faster on two threads, vector
+    searches 1.7-2.0: the trace says "runs ended for waiting on each
+    other" for some keyword runs; which lock is not known.
+  - Thread wake-ups here: 11 us when the core was busy 0.1 ms ago,
+    100-130 us after 2 ms or more.

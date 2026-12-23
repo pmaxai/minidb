@@ -366,7 +366,9 @@ static bool find_cell(const uint8_t *leaf, int64_t rowid, Cell *c, bool *bad) {
     return false;
 }
 
-bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) {
+bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) { return bt_get_old(p, root, rowid, UINT64_MAX, fn, ud); }
+
+bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn, void *ud) {
     PageNo pg = root;
     for (int depth = 0; pg && depth <= MAX_DEPTH; depth++) {
         const uint8_t *b = pager_page(p, pg);
@@ -379,6 +381,7 @@ bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud) {
             continue;
         }
         if (pg_type(b) != PG_LEAF) return false;
+        if (pg_gen(b) > since) return true;
         Cell c;
         bool bad;
         if (find_cell(b, rowid, &c, &bad)) return visit_cell(p, c.bytes, fn, ud);

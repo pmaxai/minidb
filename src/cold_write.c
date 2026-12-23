@@ -102,12 +102,12 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
-        cold_charge(t->origin, need.ids ? (uint64_t)need.nids * cold_descent(db, t->origin) : need.n + 32)) {
+        cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
         ok = fill_need(db, t, &need);
     } else if (ok) {
         ok = fill_whole(db, t);
         /* (an index the file does not have, made now, serves the next ones) */
-        if (ok && !whole && need.col >= 0) colidx_build_now(t, need.col);
+        if (ok && !whole && (need.make.k || need.make.xp)) cold_make_index(db, t, &need.make);
     }
     return ok || cold_unreadable(&sc);
 }
@@ -130,6 +130,59 @@ static bool add_id(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     return true;
 }
 
+/* The first two items of unique index ix for a new row; false:
+ * the row is not in it, or equal to none (a NULL); *ok = false: an item
+ * cannot be computed. */
+static bool new_key(EvalCtx *ctx, const Table *t, const Index *ix, const Value *row, KeyPair *p, bool *ok) {
+    Value *q = arena_alloc(ctx->arena, sizeof *q * 2);
+    ctx->row = row;
+    ctx->rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
+    for (int i = 0; ix->xp && i < ix->xp->nreads && t->ipk >= 0; i++) {
+        if (ix->xp->reads[i] == t->ipk && row[t->ipk].type != VT_INT) return *ok = false; /* (its number comes later) */
+    }
+    if (ix->xp && ix->xp->where) {
+        Value w;
+        *ok = eval_expr(ctx, ix->xp->where, &w);
+        if (!*ok || value_truth(w) != 1) return false;
+    }
+    for (int i = 0; i < 2 && i < ix->n; i++) {
+        Value v;
+        if (ix->k) v = row[ix->k->cols[i]];
+        else if (!eval_expr(ctx, ix->xp->e[i], &v)) return *ok = false;
+        if (v.type == VT_NULL) return false;
+        if (ix->k && ix->k->cols[i] == t->ipk) return false; /* (the rowid is unique itself) */
+        q[i] = ix->xp ? value_coll_key(ctx->arena, v, ix->xp->coll[i]) : v;
+    }
+    *p = ix_pair(&q[0], ix->n > 1 ? &q[1] : NULL);
+    return true;
+}
+
+/* The rows of t's table in the file that may have the key of a new row in
+ * unique index ix go into ids; false: not known. */
+static bool equal_rows(Db *db, Arena *a, Table *t, const Index *ix, Value *const *rows, size_t n, RowIds *ids, Index *make) {
+    EvalCtx ctx;
+    DbError err = {0};
+    eval_ctx_for(&ctx, db, NULL, &err);
+    KeyPair *p = arena_alloc_raw(a, sizeof *p * (n + 1));
+    int m = 0;
+    bool ok = true;
+    for (size_t r = 0; r < n && ok; r++) m += new_key(&ctx, t, ix, rows[r], &p[m], &ok);
+    if (!ok) return false;
+    if (!m) return true;
+    m = ix_pairs_sort(p, m);
+    const Table *from = t->origin;
+    Need need = {0};
+    ColdIndex c;
+    uint64_t total;
+    if (!cold_index_open(db, from, ix, &c)) {
+        if (c.missing) *make = *ix;
+        return false;
+    }
+    if (!cold_index_count(&c, a, p, m, cold_index_most(db, from), &total) || !cold_index_ids(&c, a, &need)) return false;
+    for (int i = 0; i < need.nids; i++) vec_push(ids, need.ids[i]);
+    return true;
+}
+
 bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, DbError *err) {
     if (!t->origin || filled(t)) return true;
     Arena *a = &db->stmt_arena;
@@ -142,26 +195,17 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
         else if (v.type != VT_INT && v.type != VT_NULL) known = false; /* (an error; as ever) */
         else if (v.type == VT_INT && v.u.i == INT64_MAX) known = false;
     }
-    int missing_col = -1;
-    for (size_t k = 0; k < t->keys.len && known && ok; k++) {
-        /* rows whose first key column has the value of a new row's (its
-         * order by prefixes is that of BINARY; other collations find
-         * equals elsewhere) */
+    Index make = {0};
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp);
+    for (size_t k = 0; k < t->keys.len && known; k++) {
         const TableKey *key = &t->keys.items[k];
-        int col = key->cols[0];
-        if (col == t->ipk) continue;
-        if (key_coll(t, key, 0)) known = false;
-        KeyRange *kr = arena_alloc_raw(a, sizeof *kr * (n + 1));
-        int m = 0;
-        for (size_t r = 0; r < n; r++) {
-            uint64_t p = colidx_prefix(rows[r][col]);
-            if (rows[r][col].type != VT_NULL) kr[m++] = (KeyRange){p, p};
-        }
-        Need need = {0};
-        bool missing = false;
-        if (known && m) known = cold_index_rows(db, a, from, col, kr, m, &need, &missing);
-        if (missing) missing_col = col;
-        for (int i = 0; i < need.nids && known; i++) vec_push(&ids, need.ids[i]);
+        bool values = key->cols[0] == t->ipk; /* (an order by prefixes is that of BINARY: other collations have their value index) */
+        for (int x = 0; x < nxp && !values; x++) values = xp[x].seq == key->seq;
+        if (!values) known = equal_rows(db, a, t, &(Index){.k = key, .unique = true, .n = key->n}, rows, n, &ids, &make);
+    }
+    for (int x = 0; x < nxp && known; x++) {
+        if (xp[x].unique) known = equal_rows(db, a, t, &(Index){.xp = &xp[x], .unique = true, .n = xp[x].n}, rows, n, &ids, &make);
     }
     if (known) {
         /* the last row there is after OR REPLACE deleted some: the next
@@ -170,11 +214,11 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
         known = bt_slice(db->pager, from->root, from->root_rows - last, last, add_id, &ids);
     }
     if (known && cold_charge(t->origin, ids.len * cold_descent(db, from))) {
-        Need need = {.ids = ids.items, .nids = cold_unique_ids(ids.items, ids.len), .col = -1};
+        Need need = {.ids = ids.items, .nids = cold_unique_ids(ids.items, ids.len)};
         ok = fill_need(db, t, &need);
     } else {
         ok = fill_whole(db, t);
-        if (ok && missing_col >= 0) colidx_build_now(t, missing_col);
+        if (ok && (make.k || make.xp)) cold_make_index(db, t, &make);
     }
     vec_free(&ids);
     if (ok) return true;

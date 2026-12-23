@@ -1,0 +1,230 @@
+/* Which index finds the rows of a one-table scan (scan_pick), and which
+ * gives them in the order asked for (scan_order_index).
+ *
+ * An index helps with the conditions on its first items (columns, or
+ * expressions, each under its collation): equalities on leading ones (one
+ * of them may be an IN list), then bounds on the next. A partial one only
+ * where WHERE implies its own condition; it may then also be read whole.
+ * Candidates are tried in the order of how many rows SQLite would expect
+ * from each; the number of rows an index really has for its conditions is
+ * known from two binary searches, so when the first finds many, others get
+ * their chance. */
+#include "ixpick_int.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* EXPLAIN's line of the index used; notes from plan_at on are of
+ * subqueries that gave values: they go after it. */
+static void note(Scan *sc, const Table *t, const Index *ix, bool search, const char *how, size_t plan_at, bool again) {
+    Db *db = sc->ctx->db;
+    if (!db || !db->plan) return;
+    const char **line = db->plan->items;
+    if (again && sc->note_at < db->plan->len) { /* (another index instead: its line goes) */
+        plan_at = sc->note_at;
+        db->plan->len--;
+        memmove(line + plan_at, line + plan_at + 1, sizeof *line * (db->plan->len - plan_at));
+    }
+    const size_t n = db->plan->len;
+    char name[160];
+    ix_name(t, ix, name, sizeof name);
+    plan_note(db, "%s %s USING %s%s", search ? "SEARCH" : "SCAN", sc->sl->src[0].name, name, how);
+    sc->note_at = SIZE_MAX;
+    if (db->plan->len != n + 1) return; /* (it is there already: a subquery run again) */
+    line = db->plan->items;
+    const char *last = line[n];
+    memmove(line + plan_at + 1, line + plan_at, sizeof *line * (n - plan_at));
+    line[plan_at] = last;
+    sc->note_at = plan_at;
+}
+
+/* The scan reads the positions pos[0..n) of index ix, whose first `fixed`
+ * items have one value in all of them. */
+static void read_index(Scan *sc, const Table *t, const Index *ix, const uint32_t *pos, size_t n, int fixed) {
+    sc->narrowed = true;
+    sc->ix = pos;
+    sc->ix_n = n;
+    sc->next = 0;
+    sc->ix_key = NULL;
+    sc->ix_nkey = 0;
+    sc->ix_neq = fixed;
+    sc->xp = ix->xp;
+    if (ix->k) sc->ix_key = colidx_key_of(t, ix->k, &sc->ix_nkey);
+}
+
+/* Do the rows p finds pass all of WHERE? */
+static bool all_exact(const Terms *ts, const Pick *p) {
+    uint32_t exact = p->holds;
+    for (int i = 0; i < ts->n; i++) exact |= ts->t[i].exact ? 1u << i : 0;
+    return ts->all && (p->used & exact) == (1u << ts->n) - 1;
+}
+
+/* The scan reads what p found. */
+static void take(Scan *sc, Table *t, const Terms *ts, const Pick *p, const Found *f, size_t plan_at) {
+    const bool again = sc->picked;
+    if (f->pos) {
+        read_index(sc, t, &p->ix, f->pos, f->n, p->in >= 0 ? p->in : p->n);
+    } else {
+        read_index(sc, t, &(Index){0}, NULL, 0, 0);
+        sc->next = f->from;
+        sc->end = f->from + f->n;
+    }
+    sc->picked = true;
+    sc->exact = all_exact(ts, p);
+    const Db *db = sc->ctx->db;
+    if (db && db->plan) note(sc, t, &p->ix, !p->whole, ix_conditions(t, ts, p, sc->ctx->arena), plan_at, again);
+}
+
+/* A correlated subquery runs once per outer row: an automatic index (sorted
+ * the second time it is wanted) beats a scan each. */
+static bool automatic(Table *t, const Terms *ts, Pick *p) {
+    if (t->auto_index || t->rows.len < 256) return false;
+    for (int i = 0; i < ts->n; i++) {
+        const Term *x = &ts->t[i];
+        if (!x->e || x->how != T_EQ || x->col < 0 || x->coll || x->eq->konst || x->converts) continue;
+        colidx_auto_add(t, x->col);
+        const TableKey *k = colidx_key_for(t, x->col);
+        if (!k) return false;
+        *p = ix_pick(t, ts, (Index){.k = k, .n = k->n});
+        return p->n > 0;
+    }
+    return false;
+}
+
+/* The first ORDER BY term is the column that p's index is sorted by after
+ * those with one value (by its name: only a hint). */
+static bool in_order(const Scan *sc, const Table *t, const Pick *p) {
+    const Select *q = sc->ctx->sel;
+    if (!q || q->from != sc->items || !q->norder || (!p->ix.k && !p->ix.xp) || p->n >= p->ix.n) return false;
+    const Expr *e = q->order[0].e, *item = p->ix.xp ? p->ix.xp->e[p->n] : NULL;
+    if (item && item->kind != EX_COLUMN) return false;
+    return e->kind == EX_COLUMN && e->name && table_find_column(t, e->name) == (item ? item->col : p->ix.k->cols[p->n]);
+}
+
+static bool asks_subquery(const Terms *ts, const Pick *p) {
+    return p->in >= 0 && ts->t[p->at[p->in]].in->sub;
+}
+
+bool scan_pick(Scan *sc, Table *t, const Expr *where) {
+    if (!where) return false;
+    Db *db = sc->ctx->db;
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp);
+    Terms ts;
+    ix_terms(sc->ctx->arena, where, t, nxp > 0, &ts);
+    const size_t plan_at = db && db->plan ? db->plan->len : 0;
+    Pick p[PICKS];
+    int n = ix_picks(t, xp, nxp, &ts, p);
+    bool eq = false;
+    for (int i = 0; i < n; i++) eq = eq || (p[i].n > 0 && p[i].in != 0);
+    if (!eq && automatic(t, &ts, &p[n])) n++;
+    int best = -1;
+    Found f = {0};
+    uint32_t tried = 0;
+    for (int round = 0; round < n; round++) {
+        int at = -1;
+        for (int i = 0; i < n; i++) {
+            if (tried >> i & 1) continue;
+            if (at < 0 || p[i].est < p[at].est || (p[i].est == p[at].est && !in_order(sc, t, &p[at]) && in_order(sc, t, &p[i]))) at = i;
+        }
+        tried |= 1u << at;
+        bool less = false; /* an index with these conditions and more was tried */
+        for (int i = 0; i < n && !less; i++) less = i != at && (tried >> i & 1) && !(p[at].used & ~p[i].used);
+        if (less && (best >= 0 || !p[at].ix.k || !colidx_built(t, p[at].ix.k))) continue;
+        Found g;
+        const bool wide = (p[at].range || p[at].whole) && !p[at].n;
+        if (best >= 0 && f.n <= (wide ? 64 : 16)) break;
+        if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
+        if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
+        if (p[at].whole && g.n > t->rows.len / 8) continue; /* (rows all over memory: a scan is as fast) */
+        if (best >= 0 && g.n >= (wide && !p[best].range && !p[best].whole ? f.n / 8 : f.n)) continue;
+        best = at;
+        f = g;
+    }
+    const char *how;
+    if (best < 0 || f.n > 64) { /* (an OR whose sides all have an index) */
+        const size_t most = best < 0 ? t->rows.len / 4 : f.n / 4;
+        Found g;
+        if (ix_find_or(sc, t, &ts, most, &g, &how)) {
+            static const int rowids[1];
+            read_index(sc, t, &(Index){0}, g.pos, g.n, 0);
+            sc->ix_key = rowids; /* (no columns: by rowid, if the table is) */
+            sc->exact = false;
+            sc->picked = colidx_rowid_ordered(t);
+            if (!sc->picked) sc->ix_key = NULL;
+            plan_note(db, "SEARCH %s USING %s", sc->sl->src[0].name, how);
+            sc->note_at = db && db->plan ? db->plan->len - 1 : 0;
+            return true;
+        }
+    }
+    if (best < 0) return false;
+    take(sc, t, &ts, &p[best], &f, plan_at);
+    return true;
+}
+
+/* ---- rows in the order asked for ---- */
+
+typedef struct Order {
+    const Expr *e;
+    int col, coll;
+} Order;
+
+/* Do rows of ix come sorted by o[0..n) where its first `fixed` items have
+ * one value? */
+static bool sorts(const Table *t, const Index *ix, int fixed, const Order *o, int n) {
+    int m = 0, j = fixed;
+    while (m < n && j < ix->n && ix_is_item(t, o[m].e, o[m].col, o[m].coll, ix, j)) m++, j++;
+    return m == n || (j == ix->n && o[m].col == ROWID); /* (then by rowid, which is unique) */
+}
+
+bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nby, bool now) {
+    Table *t = sc->sl->src[0].t;
+    if (sc->sl->n != 1 || (sc->narrowed && !sc->picked) || t->rows.len == 0 || t->gen || t->stream || sc->reverse) return false;
+    int nxp, n = 0;
+    const XPath *xp = xpaths_of(sc->ctx->db, t, &nxp);
+    Terms ts;
+    ix_terms(sc->ctx->arena, where, t, nxp > 0, &ts);
+    Order *o = arena_alloc(sc->ctx->arena, sizeof *o * (size_t)(nby + 1));
+    for (int i = 0; i < nby; i++) {
+        Term x;
+        if (!ix_own_side(by[i], t, nxp > 0, &x)) return false;
+        const int coll = expr_collation(by[i]);
+        bool one = false; /* (WHERE gives it one value) */
+        for (int j = 0; j < ts.n && !one; j++) {
+            const Term *w = &ts.t[j];
+            one = w->e && w->how == T_EQ && !w->converts && w->coll == coll && w->col == x.col && (x.col != EXPRESSION || xpath_same(w->e, x.e, 0));
+        }
+        if (!one) o[n++] = (Order){x.e, x.col, x.col == ROWID ? 0 : coll};
+    }
+    if (!n) return true;
+    if (sc->xp && sorts(t, &(Index){.xp = sc->xp, .n = sc->xp->n}, sc->ix_neq, o, n)) return true;
+    Pick best = {0};
+    bool have = false;
+    Index ix;
+    for (size_t i = 0; ix_at(t, xp, nxp, i, &ix); i++) {
+        if (!sc->narrowed && ix.automatic) continue; /* (automatic ones are for lookups) */
+        const Pick p = ix_pick(t, &ts, ix);
+        if (ix.xp && ix.xp->where && !p.used) continue;
+        if (!p.used && (sc->narrowed || sc->only_used)) continue;
+        if (!sorts(t, &ix, p.in >= 0 ? p.in : p.n, o, n)) continue;
+        if (!have || p.est < best.est) best = p, have = true;
+    }
+    if (!have) return false;
+    if (now && best.ix.k) colidx_make(t, best.ix.k);
+    if (now && best.ix.xp && !xvals_table(sc->ctx->db, t, best.ix.xp)) xvals_table(sc->ctx->db, t, best.ix.xp); /* (as colidx_make) */
+    Found f;
+    if (!ix_find(sc, t, &ts, &best, &f)) return false;
+    const size_t rows = !sc->narrowed ? t->rows.len : sc->ix ? sc->ix_n : sc->end - sc->next;
+    if (f.n / 2 > rows + 8) return false;
+    if (sc->only_used && f.n > t->rows.len / 8 && !all_exact(&ts, &best)) return false;
+    const Db *db = sc->ctx->db;
+    const size_t plan_at = db && db->plan ? db->plan->len : 0;
+    if (best.used) {
+        take(sc, t, &ts, &best, &f, plan_at);
+    } else {
+        read_index(sc, t, &best.ix, f.pos, f.n, 0);
+        note(sc, t, &best.ix, false, " (in ORDER BY order)", plan_at, false);
+    }
+    return true;
+}

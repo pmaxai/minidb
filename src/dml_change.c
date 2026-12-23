@@ -6,6 +6,7 @@
 #include "keyidx.h"
 #include "astwalk.h"
 #include "cold_write.h"
+#include "xvals.h"
 #include "rows.h"
 #include "store.h"
 
@@ -83,7 +84,10 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
     scan_narrow(&sc, where);
-    if (key) *key = sc.ix ? sc.ix_key : NULL, *nkey = sc.ix ? sc.ix_nkey : 0;
+    if (key) { /* (the columns the index used is made of) */
+        *key = !sc.ix ? NULL : sc.xp ? sc.xp->reads : sc.ix_key;
+        *nkey = !sc.ix ? 0 : sc.xp ? sc.xp->nreads : sc.ix_nkey;
+    }
     Db *db = ctx->db;
     const bool memo = db->memo;
     db->memo = true; /* (nothing changes while the rows are looked for) */
@@ -374,6 +378,14 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
                 int kc = t->keys.items[k].cols[c];
                 keyed |= kc == target[i] || (kc >= 0 && t->cols[kc].gen_sql);
             }
+        }
+    }
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp); /* (and those of unique indexes on expressions, partial ones) */
+    for (int x = 0; x < nxp; x++) {
+        for (int c = 0; c < xp[x].nreads && xp[x].unique; c++) {
+            keyed |= t->cols[xp[x].reads[c]].gen_sql != NULL;
+            for (int i = 0; i < u->n; i++) keyed |= xp[x].reads[c] == target[i];
         }
     }
     bool ok_cold = cold_write_rows(t, &sl, where, &ctx, keyed || !where);

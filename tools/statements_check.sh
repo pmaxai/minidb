@@ -1,5 +1,5 @@
 #!/bin/sh
-# Area statements: everything that compares the methods parallel and ahead with serial, for the builds
+# Area statements: everything that compares the methods parallel, ahead and batched with serial, for the builds
 # that exist (./minidb, ./minidb-check, ./minidb-threads). Exits 1 at the first difference.
 #   tools/statements_check.sh [--quick]
 cd "$(dirname "$0")/.." || exit 2
@@ -13,5 +13,6 @@ for bin in ./minidb ./minidb-check ./minidb-threads; do
     [ "$bin" = ./minidb ] && { python3 tools/statements_stress.py --seeds 4 --first 500 --size 30000 || exit 1; }
     python3 tools/statements_procs.py --bin "$bin" --rounds 20 || exit 1
     python3 tools/statements_ahead.py --bin "$bin" --seeds $((n / 2 + 2)) || exit 1
+    python3 tools/statements_batches.py --bin "$bin" || exit 1
 done
 echo "statements_check: ok"

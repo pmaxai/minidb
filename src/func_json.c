@@ -30,6 +30,19 @@ void json_statement_start(void) {
     marks_n = 0;
 }
 
+void json_marks_push(JsonMarks *was) {
+    *was = (JsonMarks){marks, marks_cap, marks_n};
+    marks = NULL;
+    marks_cap = marks_n = 0;
+}
+
+void json_marks_pop(const JsonMarks *was) {
+    free(marks);
+    marks = was->at;
+    marks_cap = was->cap;
+    marks_n = was->n;
+}
+
 static size_t mark_slot(const char *p) {
     uintptr_t h = (uintptr_t)p;
     h ^= h >> 17;

@@ -345,6 +345,8 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;
     size_t n;
     if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+    if (in_by_index(ctx, e, a, out)) return true;
+    if (ctx->err && ctx->err->set) return false;
     if (!ctx->subquery(ctx, e, 0, &vals, &n)) return false;
     if (n == 0) {
         *out = v_int(e->negated ? 1 : 0);
@@ -683,8 +685,8 @@ static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
     if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &lo) || !eval_expr(ctx, e->c, &hi)) {
         return false;
     }
-    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo, e->coll);
-    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi, e->coll);
+    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo, e->coll_lo);
+    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi, e->coll_hi);
     *out = negate_if(op_binary(ctx, OP_AND, x, y), e->negated);
     return true;
 }

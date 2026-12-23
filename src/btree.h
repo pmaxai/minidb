@@ -65,6 +65,9 @@ bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud);
 /* Calls fn for the row with this rowid, if the tree has one. False if the
  * tree is damaged. */
 bool bt_get(Pager *p, PageNo root, int64_t rowid, BtVisit fn, void *ud);
+/* The same, if the row's page was written by generation since or before:
+ * the row is then as it was in that generation. */
+bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn, void *ud);
 
 /* How many rows have a rowid below rowid (upto: or equal to it). */
 bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n);

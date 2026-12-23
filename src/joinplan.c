@@ -52,13 +52,13 @@ uint32_t access_term_bit(const Scan *sc, const Expr *w) {
     return 0;
 }
 
-bool access_only_term(const Scan *sc, int k, const Expr *term) {
+bool access_only_terms(const Scan *sc, int k, uint32_t bits) {
     const struct JoinTerms *t = sc->terms;
     if (!t) return false;
     for (int i = 0; i < t->n; i++) {
-        if ((access_reads(sc->sl, t->w[i]) >> k & 1) && t->w[i] != term) return false;
+        if ((access_reads(sc->sl, t->w[i]) >> k & 1) && !(bits >> i & 1)) return false;
     }
-    return access_term_bit(sc, term) != 0;
+    return bits != 0;
 }
 
 uint32_t access_held_found(const Scan *sc) {

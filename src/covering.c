@@ -35,6 +35,8 @@ void scan_by_key(Scan *sc, const TableKey *k) {
     sc->ix = pos;
     sc->ix_n = n;
     sc->ix_key = NULL;
+    sc->ix_neq = 0;
+    sc->xp = NULL;
     sc->next = 0;
 }
 
@@ -71,6 +73,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
     if (n < 2 || t->stream || t->gen) return;
     const RowOrder o = access_row_order(sc, s->where);
     if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
+    sc->picked = false; /* (this index is to stay: scan_order_index) */
     if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
         if (!sc->ix) return; /* (backwards: presorted_scan) */
         uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * n);
@@ -78,6 +81,8 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         qsort(pos, n, sizeof *pos, cmp_pos);
         sc->ix = pos;
         sc->ix_key = NULL;
+        sc->ix_neq = 0;
+        sc->xp = NULL;
         sc->next = 0;
         return;
     }
@@ -86,6 +91,8 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         sc->ix = NULL;
         sc->ix_n = sc->next = 0;
         sc->ix_key = NULL;
+        sc->ix_neq = 0;
+        sc->xp = NULL;
         sc->narrowed = sc->exact = false;
     }
     if (plain && sc->ix_key && sc->ix_nkey == o.key->n && memcmp(sc->ix_key, o.key->cols, sizeof(int) * (size_t)o.key->n) == 0) {
@@ -96,7 +103,8 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         } else {
             sc->ix = key_order(sc, t, o.key);
             sc->ix_n = n;
-            sc->ix_key = NULL; /* (not in BINARY order: no ORDER BY from it) */
+            sc->ix_key = NULL;
+            sc->ix_neq = 0; /* (not in BINARY order: no ORDER BY from it) */
             sc->next = 0;
             sc->narrowed = true;
         }

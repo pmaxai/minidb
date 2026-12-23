@@ -447,13 +447,13 @@ static bool find_slots(Scan *sc, const FtsIndex *ix, const Expr *m, bool rank, c
     return !rank || fts_match_topk(ctx, m->fts, q, c.pos, c.n, (size_t)sc->topk_k, false, true, slots, n);
 }
 
-typedef struct Found {
+typedef struct FoundRow {
     int64_t rowid;
     uint32_t slot;
-} Found;
+} FoundRow;
 
 static int by_id(const void *a, const void *b) {
-    const int64_t x = ((const Found *)a)->rowid, y = ((const Found *)b)->rowid;
+    const int64_t x = ((const FoundRow *)a)->rowid, y = ((const FoundRow *)b)->rowid;
     return (x > y) - (x < y);
 }
 
@@ -484,7 +484,7 @@ static bool select_reads_values(const Select *s, int ncols) {
 static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uint32_t *slots, size_t n, bool values, Arena *a) {
     const FtsCold *c = ix->cold;
     const uint32_t base = c->f->nrows;
-    Found *f = arena_alloc_raw(a, sizeof *f * (n + 1));
+    FoundRow *f = arena_alloc_raw(a, sizeof *f * (n + 1));
     int64_t *ids = arena_alloc_raw(a, sizeof *ids * (n + 1)), *all = NULL;
     if (n > base / 64) { /* (each one alone costs as much as 100 in passing) */
         all = arena_alloc_raw(a, sizeof *all * ((size_t)base + 1));
@@ -501,7 +501,7 @@ static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uin
     if (!sorted) qsort(f, n, sizeof *f, by_id);
     for (size_t i = 0; i < n; i++) ids[i] = f[i].rowid;
     if (values) {
-        const Need need = {.n = n, .ids = ids, .nids = (int)n, .col = -1};
+        const Need need = {.n = n, .ids = ids, .nids = (int)n};
         if (!cold_read(db, t, to, &need) || to->rows.len != n) return false;
     } else {
         Fill fill;

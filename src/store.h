@@ -83,6 +83,9 @@ struct DirEntry;
 /* The data of index seq of t in the file, NULL if there is none (or none
  * for this state). Its pages may be read while store_pin_view holds. */
 const struct DirEntry *store_index(const Db *db, const struct Table *t, uint64_t seq);
+/* colidx_load.c: t was just read from the file, nobody else sees it yet:
+ * its column indexes from their stored data. */
+void store_load_indexes(Db *db, struct Table *t);
 /* Keeps the pages of the generation the session is at (pinned until the
  * statement ends, or longer); false when a newer one is already there. */
 bool store_pin_view(Db *db);

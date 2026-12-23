@@ -205,11 +205,16 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         if (e->kind == EX_COLUMN && e->depth == 0 && (e->col == -1 || e->col == sl->src[0].t->ipk)) {
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
-        } else if (e->kind == EX_COLUMN && e->depth == 0 && !e->coll && !s->order[0].nulls &&
-                   colidx_of(sl->src[0].t, e->col)) {
-            sc.first_rows = limit + offset;
-            sc.last_rows = s->order[0].desc;
-            sc.order_by = e->col;
+            sc.order_rowid = true;
+        } else if (!s->order[0].nulls) {
+            const int coll = expr_collation(e);
+            while (e->kind == EX_COLLATE) e = e->a;
+            if (e->kind == EX_COLUMN && e->depth == 0) {
+                sc.first_rows = limit + offset;
+                sc.last_rows = s->order[0].desc;
+                sc.order_by = e->col;
+                sc.order_coll = coll;
+            }
         }
     }
     if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc) {
@@ -228,9 +233,10 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */
     if (limit >= 0 && !scan_rank_topk(&sc, s, rcs, ref, most)) ok = false;
     if (ok && limit >= 0 && !scan_vec_topk(&sc, s, rcs, ref, most)) ok = false;
-    if (ok && limit >= 0 && !scan_col_topk(&sc, s, rcs, ref, most)) ok = false;
+    bool presorted = ok && limit >= 0 && presorted_index(s, sl, rcs, ref, &sc, ctx);
+    if (ok && limit >= 0 && !presorted && !scan_col_topk(&sc, s, rcs, ref, most)) ok = false;
     /* DESC also without LIMIT: ties then come as from SQLite's index walk */
-    bool presorted = ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx);
+    presorted = presorted || (ok && (limit >= 0 || any_desc(s)) && presorted_scan(s, sl, rcs, ref, &sc, ctx));
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, true, ctx);
     bool all = false;

@@ -1,27 +1,76 @@
 # Progress
-Updated: 2026-12-23 07:56 UTC
+Updated: 2026-12-23 15:11 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/statements-ahead merged at da5b9ba, exp/row_write-cells at 3215b8b, new defaults)
-Last run: unfinished: this run is still working (07:56 UTC); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
+Last run: unfinished: this run is still working (14:40 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (07:51 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX:
-another machine than before, embedding slower), full size, two runs, all
-ok: vec1m_r95 0.011-0.015 s (recall 0.972) | r99 0.011 | exact 0.014 |
-vec_index_query 0.011 (0.979) | keyword 0.016-0.021 | hybrid 0.015 |
-embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
-8 clients 1.0-1.2 million/s | server_commit_8 2.5-3.7x one client
-(target 3x). README.md has the table.
+Benchmarks (10:52 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX),
+full size, all ok (range of three runs since 07:41): vec1m_r95 0.008-0.015 s
+(recall 0.972) | r99 0.008-0.011 | exact 0.010-0.014 | vec_index_query
+0.007-0.012 (0.979) | keyword 0.016-0.021 | hybrid 0.015-0.017 |
+embed_docs_minilm 3.1-3.9 | load_rows 0.53-0.55 | join3 0.007-0.010 | server
+lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
+(target 3x: 3.3x in the last run, not met in every run). README.md has the
+table.
 
 ## Current task
-None open.
+None open. Left of "lookups that scan" (small): (a, b) > (x, y) beyond its
+first column, GROUP BY and DISTINCT of an expression or NOCASE column with a
+LIMIT by its index, row order of small tables as SQLite's with indexes on
+expressions or partial ones (joincost.c does not know them:
+probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
+  index's run are found by reading a few rows where its 8-byte prefixes are
+  alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
+  read their rows only: 300k rows, one statement per process: a web address
+  21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
+  42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
+- 14:40 UTC (23 Dec) speed: indexes on expressions, NOCASE / RTRIM and partial
+  ones are stored in the file as well, and what reads a large table in part
+  uses the first two items of every index (cold_index.c): one statement per
+  process on 300k rows by a partial index 22.5 -> 2.0 ms. Fix, wrong data
+  stored: a new process did not check unique indexes on expressions or
+  partial ones when it wrote to a large table it had not read
+  (probe_cold_write.py and probe_index_alter.py find it now).
+- 14:18 UTC (23 Dec) speed: a table read whole from the file takes its column
+  indexes from there, too (colidx_load.c), and all of them are stored, with
+  the prefixes of two columns ("CIX2"; older files are read): queries in a
+  process of their own that need two whole tables of 200-300k rows and an
+  index 150-515 -> 50-97 ms.
+- 14:02 UTC (23 Dec) speed: `x IN (SELECT col FROM t)` and EXISTS look values up in
+  t's index while they are few beside its rows (a set of all of them only
+  after that; EXISTS with more conditions runs per row for as long as that
+  costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
+- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index reads those rows
+  only (ixor.c), so do lists of row values; x = 1 OR x = 2 is an IN list;
+  LIKE 'abc%' over a NOCASE index and GLOB 'abc*' over a plain one are
+  ranges: 200k rows 8-23 -> 0.02-0.1 ms.
+- 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
+  ones find rows (xvals.c: the items' values in a table parallel to the
+  rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
+  rows, a round trip: `lower(email) = …` 17 -> 0.02 ms, a NOCASE UNIQUE name
+  7.4 -> 0.02, `json_extract(doc, …) = …` 50 -> 0.1 (40 rows), a join by a
+  NOCASE name 6.3 -> 0.03. Fix: BETWEEN compares each side with its own
+  collation. tools/probe_index_values.py (300,000 statements, 1 differs:
+  SQLite's own LIMIT quirk).
+- 12:15 UTC (23 Dec) speed: join levels are found by several columns of an index
+  and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
+  over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
+  behind an equality 710 -> 2.3 ms.
+- 11:47 (23 Dec) speed: every index is a candidate with all its columns
+  (ixpick.c, colidx_find.c), not only the first index on a column with that
+  column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->
+  0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
+  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Found by
+  timing everyday queries on a multi-tenant table (tools/probe_index_pick.py).
 - 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
   than the tests' (3.52-3.54): what differs is listed in
   docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
@@ -34,41 +83,6 @@ None open.
   expressions, a rename changed functions of that name, the rowid in
   generated columns, STORED columns added to empty tables, DEFAULT of an
   INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
-- 09:41 UTC (23 Dec) speed: upserts of several rows are worked out together,
-  then stored as one INSERT and one UPDATE (upsert_bulk.c): 20,000 rows that
-  all conflict 177 -> 24 ms with a CHECK and a generated column, 2 rows into
-  1M 0.83 -> 0.035 ms. Fixes found by the new tools/probe_upsert.py (144,000
-  statements 0 differ): generated columns that read an automatic id were
-  NULL (!), a rowid that is no integer fails before any conflict, changes()
-  is 0 after every failure, `rowid` alone in DO UPDATE.
-- 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
-  hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
-  UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->
-  55 ms, ROLLBACK TO 205 -> 3 ms (the lookups go back to the old table). An
-  index is built for the second lookup also when rows changed in between.
-- 09:09 UTC (23 Dec) speed: WITH RECURSIVE runs no query per row (cte.c):
-  series and splitting evaluate their expressions directly (1M rows 0.96 ->
-  0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
-  queued rows at once (19,500 rows 58 -> 3.3 ms, sqlite3 8). Limit 10M rows
-  or 1 GB instead of 1M rows. probe_recursive knows graph walks.
-- 08:59 UTC (23 Dec) fix + speed: an upsert of 2000 rows into a table of
-  100,000 ran out of memory (arrays of a flag per table row for each row):
-  flags are kept and only those set are unset (rowflags.c). 1000 rows into
-  100,000: 103 -> 3.6 ms, DO NOTHING 27 -> 0.8 ms.
-- 08:41 UTC (23 Dec) fixes found by the new tools/probe_self_change.py
-  (statements that change the table they read): last_insert_rowid() after an
-  INSERT that failed on a later row, ON CONFLICT clauses checked without
-  rows, RETURNING of new rows that a later one replaced.
-- 08:33 UTC (23 Dec) speed: column indexes follow every kind of change
-  (colidx_follow.c): INSERT, UPDATE of indexed columns, DELETE, REPLACE and
-  upsert note their rows; lookups read the arrays with the notes or merge
-  them in one pass. 300k rows, one change and one lookup: ORDER BY day DESC
-  LIMIT 5 100 -> 0.08 ms, a range 15 -> 0.1 ms, equality 0.8 -> 0.1 ms.
-  Fix: REPLACE INTO t SELECT … FROM t stored texts of freed rows (wrong
-  data!), found by tools/probe_index_tail.py, which knows all changes now.
-- 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
-  others (subquery.c subs_last), UPDATE and DELETE keep the results of
-  correlated subqueries while they look for rows: 50 -> 5 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
@@ -85,10 +99,10 @@ None open.
    in the server, a stored rank function of fts5 tables; GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
-   mixed collations (probe_compound --coll 2 of 6400). Indexes on
-   expressions / partial ones are no access path yet (their unique keys
-   are kept through appends and in-place UPDATEs, made again after a
-   DELETE).
+   mixed collations (probe_compound --coll 2 of 6400). The unique keys of
+   indexes on expressions / partial ones (xindex.c) are kept through
+   appends and in-place UPDATEs, made again after a DELETE.
+   generate_series (not in SQLite's library, but agents try it).
    An UPDATE of an AUTOINCREMENT id counts for the next one (SQLite's
    sequence knows INSERTs only).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
@@ -112,28 +126,25 @@ None open.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-23 07:22 UTC, reflection 42 (same run, 30 commits since the last).
-- Deep checks: full checking run 6388/6388, small_limits, threads, arm64
-  ok; fuzzer 5 runs of 7-15 min: one use after free (an index built again
-  while the statement read it; fixed), then 0 problems in 19,000 scripts;
-  thread sanitizer: one race (rows of the int8 copy let go on several
-  threads; fixed).
-- Gains: writing down queries of applications kept finding searches that
-  scored every row (joins, scores, missing vectors, query vectors from
-  elsewhere, near-duplicates: all 10-100x now). Then a chance find (a join
-  tested `a.id % 500 = 3` on finished pairs: 100 s) led to
-  tools/probe_slow.py: random queries by how many times slower than
-  sqlite3 they are. It found ten more gaps of 10-2500x within an hour,
-  none of them in a benchmark. Should have been written weeks ago.
-- Waste: measuring on a noisy machine (alternate runs, medians); docs
-  edited with times I had guessed.
-- Recurring: a flag that says "this holds" set before every current row
-  was tested (Scan.by_early); planning costs that small queries notice
-  (join3 2 -> 6 ms, seen only in the benchmark): run it before committing.
-- Design: copying SQLite's plan everywhere costs speed where the order of
-  rows cannot show; joinown.c now decides by real sizes there. More of
-  that is the best next step.
-- Next: 1. own order also where a full ORDER BY hides the rows' order;
-  2. EXCEPT / INTERSECT with ORDER BY and LIMIT from both sides' first
-  rows; 3. first groups under HAVING and running windows; 4. memory of
-  correlated subqueries; 5. conditions into UNION ALL views.
+2026-12-23 10:57 UTC, reflection 43 (same run, 9 commits since the last).
+- Deep checks at ee60b3e: full checking run 6388/6388, fuzzer 15 min
+  (14,144 scripts, 0 problems), small_limits ok, all probes: only known
+  quirks and what SQLite 3.55 changed. arm64 and threads last at 05-07 UTC.
+- Gains: random statements that CHANGE data, compared with sqlite3
+  (probe_self_change, probe_upsert, probe_alter, probe_index_tail): more
+  than ten bugs in a few hours, some of them wrong data that was stored,
+  while all 6388 tests passed. Until now nearly all probes only read.
+  Speed: indexes that follow changes (100x on change + lookup), bulk
+  upserts (7x), recursion (10x), unique keys in slot tables (3x).
+- Waste: ~40 min following SQLite 3.55 (the container's Python was
+  updated) before checking which version the tests are from. Ask both
+  Pythons and tests/ first (docs/DEVELOPMENT.md "Which SQLite").
+- Recurring: a pointer to an old row kept over a change of that row (3 of
+  the bugs): take the copy, or swap the pointer, before the row is freed.
+  Work per row over arrays of the whole table (flags, keys, positions).
+- Design: fits. What is written as "expression = value" is the last common
+  lookup without an index (lower(email), json_extract(...)).
+- Next: 1. indexes on expressions and partial indexes as access paths;
+  2. closing the gap in Table.rows; 3. EXCEPT / INTERSECT with ORDER BY
+  and LIMIT; 4. first groups under HAVING; 5. memory of correlated
+  subqueries.

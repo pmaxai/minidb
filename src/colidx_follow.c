@@ -11,6 +11,7 @@
 
 #include "bigmem.h"
 #include "util.h"
+#include "xvals.h"
 
 size_t colidx_rank(const uint32_t *a, size_t n, uint32_t p) {
     size_t lo = 0, hi = n;
@@ -61,6 +62,14 @@ void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *po
         ci->version = t->version;
     }
     free(p);
+    if (t->xvals) xvals_deleted(t, v_start, old_len, pos, n);
+}
+
+void colidx_carry(Table *t, uint64_t v0) {
+    for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
+        if (ci->version == v0) ci->version = t->version;
+    }
+    if (t->xvals) xvals_carry(t, v0);
 }
 
 static int cmp_u32(const void *a, const void *b) {
@@ -90,6 +99,7 @@ void colidx_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *
         ci->version = t->version;
     }
     free(p);
+    if (t->xvals) xvals_changed(t, v_start, cols, pos, fresh, n);
 }
 
 /* ---- putting the notes into the arrays ---- */

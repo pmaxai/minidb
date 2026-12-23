@@ -62,6 +62,9 @@ void in_values_affinity(EvalCtx *ctx, const Expr *e, Value *vals, size_t n);
 /* The collation of `x IN (SELECT y …)` once the subquery ran: as for
  * x = y (explicit x, explicit y, x's column, y's column). */
 int in_select_coll(const Expr *e);
+/* x IN (SELECT col FROM t) by a lookup in t's index on col (subquery.c):
+ * false if it is not that, or an error is set. */
+bool in_by_index(EvalCtx *ctx, const Expr *e, Value x, Value *out);
 /* A hash set of n values for tests `left = col` (col's values; affinity
  * and collation coll as that comparison has them), in ctx's arena;
  * in_set_has: whether a (not NULL) equals one of them. */

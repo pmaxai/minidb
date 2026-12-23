@@ -22,8 +22,7 @@ bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, con
     if (n < 2 || n > 32 || sc->rj || sc->done || sc->failed || !sc->paths || s->from != sc->items) return false;
     const int k = sc->ord ? sc->ord[n - 1] : n - 1;
     const Table *t = sl->src[k].t;
-    const Expr *term = access_exact_term(sc, k);
-    if (!term || !access_only_term(sc, k, term)) return false;
+    if (!access_only_terms(sc, k, access_exact_terms(sc, k))) return false;
     for (int i = 0; i < nagg; i++) {
         const Expr *c = calls[i];
         if (kinds[i] == AGG_COUNT_STAR) continue;

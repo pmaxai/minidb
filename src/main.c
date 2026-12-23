@@ -153,6 +153,7 @@ int main(int argc, char **argv) {
     /* (area statements: waiting SELECTs on all cores, pipeline.h; area
      * commits: the statement that waits next is told to the session) */
     Pipeline *pl = json ? pipeline_new(db, &out) : NULL;
+    rd.widen_full = pl && pipeline_batches(pl);
     session.pl = pl;
     const bool groups = db_groups_commits(db);
     /* (method ahead: the statement that waits next is parsed meanwhile,

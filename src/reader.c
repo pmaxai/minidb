@@ -90,6 +90,7 @@ static bool fill(StmtReader *r) {
         }
         r->buf.len += (size_t)n;
         r->buf.buf[r->buf.len] = 0;
+        if (r->widen_full && (size_t)n == r->chunk) reader_widen(r);
         return true;
     }
 }

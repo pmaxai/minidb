@@ -29,12 +29,19 @@ enum {
     PROBE = 8,         /* later one in so many, */
     PROBES = 8,        /* and after this many answers the run is judged by them */
     SAMPLE = 4,        /* the main loop times one candidate in so many */
+    BATCH = 64,        /* method batched: answers that wait to be written together, at most, */
+    BATCH_US = 4000,   /* for how long (looked at when a statement ends), */
+    BATCH_LEAST = 4,   /* and at least so many if they come in time: */
+    BATCH_STEP_NS = 4000, /* one more for every so much time a statement of the run takes */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
 /* Answers that wait for an earlier one: when they hold more than this, no
  * further statement is begun until the earlier one is printed (a long
  * answer is kept by every statement that finished behind a slow one). */
 #define HELD_BYTES ((size_t)64 << 20)
+/* Method batched: answers in order that wait to be written while a thread
+ * writes the ones before; with more than this the next thread waits for it. */
+#define PEND_BYTES ((size_t)4 << 20)
 
 typedef enum { J_FREE, J_QUEUED, J_RUNNING, J_DONE, J_BACK } JobState;
 
@@ -68,6 +75,16 @@ struct Pipeline {
     uint64_t tail;        /* one past the last handed out */
     int running;
     size_t held_bytes;    /* answers ready and not printed */
+    /* method batched: answers printed into the output's buffer and not
+     * handed to the system yet, and since when the first of them waits */
+    bool batches;
+    StrBuf pend, sending; /* the answers that wait, and those a thread is writing */
+    bool writing;         /* a thread writes (without the lock) */
+    int sendwait;         /* threads waiting for it to be done, */
+    pthread_cond_t sent;  /* told here */
+    uint64_t unsent, batch_most; /* answers in pend; at most so many */
+    int64_t unsent_at, batch_ns; /* since when the first waits; at most so long */
+    uint64_t n_sent, n_writes;   /* (trace) */
     int sleepers;         /* workers waiting for jobs */
     bool active;          /* a run: workers take jobs */
     bool back;            /* a job was given back: no more are taken */
@@ -214,23 +231,96 @@ static void slot_clear(StrBuf *sb) {
     }
 }
 
-/* Prints the answers that are ready, in order. Lock held. */
+/* ---- method batched: answers in batches ---- */
+
+/* Is it time to hand the waiting answers to the system? Lock held. Not yet
+ * while more statements wait to be begun (every core runs one: the client
+ * would wake on one of them), unless enough answers have come together,
+ * the first of them has waited long enough, or the statements are not
+ * quick ones (waking the client is little next to such a statement, and
+ * its answer should not wait for another).
+ * Enough: what the client has to read when the engine is done is work
+ * that could have been done meanwhile, so the batch grows with the time
+ * the run's statements take: at some microseconds of the client's time an
+ * answer, a batch then costs it about as long as two statements take the
+ * engine. (Searches of 150 us: 37 answers; of 40 us: 10.) */
+static bool due(const Pipeline *p, int64_t now) {
+    if (p->next == p->tail || now - p->unsent_at >= p->batch_ns) return true;
+    const int64_t each = p->run_jobs ? p->run_ns / (int64_t)p->run_jobs : 0;
+    if (each >= p->batch_ns) return true;
+    uint64_t most = (uint64_t)(each / BATCH_STEP_NS);
+    if (most < BATCH_LEAST) most = BATCH_LEAST;
+    if (most > p->batch_most) most = p->batch_most;
+    return p->unsent >= most;
+}
+
+/* Hands the waiting answers to the system. Lock held, and let go of while
+ * writing: the client wakes on the writer's core as a rule (it has waited
+ * for long, the writer has not), and with the lock held every other thread
+ * would wait for the client as well. One thread writes at a time (the
+ * answers stay in order); what becomes due meanwhile it writes too. */
+static void send(Pipeline *p) {
+    if (p->writing || !p->pend.len) return;
+    p->writing = true;
+    do {
+        StrBuf t = p->pend;
+        p->pend = p->sending;
+        p->sending = t;
+        p->n_sent += p->unsent;
+        p->n_writes++;
+        p->unsent = 0;
+        pthread_mutex_unlock(&p->mu);
+        fwrite(p->sending.buf, 1, p->sending.len, p->out->fp);
+        fflush(p->out->fp);
+        pthread_mutex_lock(&p->mu);
+        slot_clear(&p->sending);
+    } while (p->pend.len && due(p, pipeline_now()));
+    p->writing = false;
+    if (p->sendwait) pthread_cond_broadcast(&p->sent);
+}
+
+/* All of them, now: returns when nothing waits and nobody writes. Lock
+ * held, and let go of meanwhile. */
+static void send_all(Pipeline *p) {
+    for (;;) {
+        if (p->writing) {
+            p->sendwait++;
+            pthread_cond_wait(&p->sent, &p->mu);
+            p->sendwait--;
+        } else if (p->pend.len) {
+            send(p);
+        } else {
+            return;
+        }
+    }
+}
+
+/* The answers that are ready, in input order, to the output (method
+ * batched: to the batch, which may let go of the lock to write). Lock held. */
 static void print_ready(Pipeline *p) {
-    bool any = false;
+    uint64_t any = 0;
     while (p->head < p->next) {
         Job *j = &p->jobs[p->head % p->window];
         if (j->state != J_DONE) break;
-        fwrite(j->out.buf, 1, j->out.len, p->out->fp);
+        if (p->batches) sb_append(&p->pend, j->out.buf, j->out.len);
+        else fwrite(j->out.buf, 1, j->out.len, p->out->fp);
         p->held_bytes -= j->out.len;
         slot_clear(&j->out);
         j->state = J_FREE;
         p->head++;
-        any = true;
+        any++;
     }
-    if (any) {
+    if (!any) return;
+    if (p->sleepers) pthread_cond_broadcast(&p->work); /* (those that waited for room) */
+    if (!p->batches) {
         fflush(p->out->fp);
-        if (p->sleepers) pthread_cond_broadcast(&p->work); /* (those that waited for room) */
+        return;
     }
+    const int64_t now = pipeline_now();
+    if (!p->unsent) p->unsent_at = now;
+    p->unsent += any;
+    if (p->pend.len > PEND_BYTES) send_all(p); /* (a client that does not read: nothing piles up) */
+    else if (due(p, now)) send(p);
 }
 
 /* Is what the main thread waits for there? Lock held. */
@@ -251,6 +341,10 @@ static void run_next(Pipeline *p, Db *db) {
     j->state = J_RUNNING;
     p->running++;
     double recall = p->recall;
+    /* (method batched: this was the last statement that waited: no thread
+     * looks at the waiting answers again before one of the running
+     * statements ends, however long that takes) */
+    if (p->unsent && p->next == p->tail) send(p);
     pthread_mutex_unlock(&p->mu);
 
     vector_recall_set(recall);
@@ -361,6 +455,9 @@ Pipeline *pipeline_new(Db *db, Output *out) {
     p->wake[0] = p->wake[1] = -1;
     pthread_mutex_init(&p->mu, NULL);
     pthread_cond_init(&p->work, NULL);
+    pthread_cond_init(&p->sent, NULL);
+    sb_init(&p->pend);
+    sb_init(&p->sending);
     p->window = (uint64_t)n * WINDOW_EACH > WINDOW_LEAST ? (uint64_t)n * WINDOW_EACH : WINDOW_LEAST;
     p->jobs = xcalloc(p->window, sizeof *p->jobs);
     for (uint64_t i = 0; i < p->window; i++) {
@@ -374,8 +471,25 @@ Pipeline *pipeline_new(Db *db, Output *out) {
         long us = strtol(env, &end, 10);
         if (!*end && us >= 0 && us <= 1000000000) p->min_ns = (int64_t)us * 1000;
     }
+    p->batches = strcmp(default_method("statements"), "batched") == 0;
+    p->batch_most = BATCH;
+    p->batch_ns = (int64_t)BATCH_US * 1000;
+    env = getenv("MINIDB_STATEMENTS_BATCH");
+    if (env && *env) {
+        char *end;
+        long n = strtol(env, &end, 10);
+        if (!*end && n >= 1 && n <= 1000000000) p->batch_most = (uint64_t)n;
+    }
+    env = getenv("MINIDB_STATEMENTS_BATCH_US");
+    if (env && *env) {
+        char *end;
+        long us = strtol(env, &end, 10);
+        if (!*end && us >= 0 && us <= 1000000000) p->batch_ns = (int64_t)us * 1000;
+    }
     return p;
 }
+
+bool pipeline_batches(const Pipeline *p) { return p->batches; }
 
 void pipeline_trace(const Pipeline *p) {
     const char *env = p ? getenv("MINIDB_STATEMENTS_TRACE") : NULL;
@@ -385,6 +499,10 @@ void pipeline_trace(const Pipeline *p) {
             (unsigned long long)p->n_runs, (unsigned long long)p->n_jobs, (unsigned long long)p->n_back,
             p->started && !p->failed ? p->nworkers + 1 : 0, p->n_held ? "; runs ended for waiting on each other: " : "",
             (unsigned long long)p->n_held);
+    if (p->batches) {
+        fprintf(stderr, "minidb: statements batched: %llu answers of runs handed over in %llu writes\n",
+                (unsigned long long)p->n_sent, (unsigned long long)p->n_writes);
+    }
 }
 
 void pipeline_free(Pipeline *p) {
@@ -403,6 +521,9 @@ void pipeline_free(Pipeline *p) {
     for (int i = 0; i < 2; i++) {
         if (p->wake[i] >= 0) close(p->wake[i]);
     }
+    sb_free(&p->pend);
+    sb_free(&p->sending);
+    pthread_cond_destroy(&p->sent);
     pthread_cond_destroy(&p->work);
     pthread_mutex_destroy(&p->mu);
     free(p->w);
@@ -442,6 +563,10 @@ void pipeline_idle(Pipeline *p, const StmtReader *rd) {
 static bool wait_for(Pipeline *p, uint64_t until, int fd) {
     p->until = until;
     if (reached(p)) return false;
+    if (p->batches) { /* the client may be waiting for these, and a core is free for it now */
+        send_all(p);
+        if (reached(p)) return false;
+    }
     p->waits = true;
     pthread_mutex_unlock(&p->mu);
     struct pollfd f[2] = {{.fd = p->wake[0], .events = POLLIN}, {.fd = fd, .events = POLLIN}};
@@ -537,6 +662,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
         }
     }
     p->active = false;
+    if (p->batches) send_all(p);
     bool back = p->back;
     uint64_t from = p->head, to = p->tail, done = p->run_jobs;
     if (done) p->avg_ns = p->run_ns / (int64_t)done;

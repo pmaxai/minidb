@@ -565,7 +565,13 @@ static void set_collation(Expr *e) {
     if ((e->kind == EX_BINARY && ((e->op >= OP_EQ && e->op <= OP_GE) || e->op == OP_IS || e->op == OP_ISNOT)) ||
         e->kind == EX_IN || e->kind == EX_BETWEEN) {
         const Expr *ops[3] = {e->a, e->kind == EX_IN ? NULL : e->b, e->kind == EX_BETWEEN ? e->c : NULL};
-        e->coll = compare_collation3(ops);
+        if (e->kind == EX_BETWEEN) {
+            e->coll_lo = (unsigned char)compare_collation(e->a, e->b);
+            e->coll_hi = (unsigned char)compare_collation(e->a, e->c);
+            e->coll = e->coll_lo ? e->coll_lo : e->coll_hi;
+        } else {
+            e->coll = compare_collation3(ops);
+        }
         for (int i = 0; i < 3; i++) e->has_coll = e->has_coll || (ops[i] && ops[i]->has_coll);
         return;
     }

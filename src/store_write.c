@@ -273,7 +273,9 @@ static void new_catalog(NewCatalog *nc, Branch *b) {
     }
     if (nc->n > 1) qsort(nc->t, nc->n, sizeof *nc->t, by_table_seq);
     size_t most = 2 * nc->n + b->vindexes.len; /* (one keyword index per table) */
-    for (size_t i = 0; i < nc->n; i++) most += nc->t[i]->keys.len + nc->t[i]->indexes.len;
+    for (size_t i = 0; i < nc->n; i++) { /* (those with a collation twice: write_column_indexes) */
+        most += 2 * (nc->t[i]->keys.len + nc->t[i]->indexes.len) + nc->t[i]->xindexes.len;
+    }
     nc->e = xcalloc(most + 1, sizeof *nc->e);
     nc->hash = xcalloc(nc->n + 1, sizeof *nc->hash);
 }
@@ -365,14 +367,26 @@ static bool encode_column_index(const Table *t, uint64_t seq, BlobOut *o) {
     return false;
 }
 
-/* The indexes that lookups on their first columns use. */
+static bool encode_values(const Table *t, uint64_t seq, BlobOut *o) {
+    StrBuf sb;
+    sb_init(&sb);
+    const bool ok = colidx_encode_values(t, seq & ~VALUES_SEQ, &sb);
+    if (ok) blob_put(o, sb.buf, sb.len);
+    sb_free(&sb);
+    return ok;
+}
+
 static void write_column_indexes(IndexJob *j, size_t i) {
     const Table *t = j->nc->t[i];
+    for (size_t x = 0; x < t->xindexes.len; x++) write_index(j, i, VALUES_SEQ | t->xindexes.items[x].seq, encode_values);
     for (int plain = 0; plain < 2; plain++) {
         size_t n = plain ? t->indexes.len : t->keys.len;
         const TableKey *k = plain ? t->indexes.items : t->keys.items;
         for (size_t x = 0; x < n; x++) {
-            if (colidx_of(t, k[x].cols[0]) == &k[x]) write_index(j, i, k[x].seq, encode_column_index);
+            write_index(j, i, k[x].seq, encode_column_index);
+            bool collated = false;
+            for (int c = 0; c < k[x].n && !collated; c++) collated = key_coll(t, &k[x], c);
+            if (collated) write_index(j, i, VALUES_SEQ | k[x].seq, encode_values);
         }
     }
 }

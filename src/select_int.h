@@ -81,6 +81,7 @@ bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_
  * first terms do; the first different rows are the answer. */
 bool any_desc(const Select *s);
 bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc, EvalCtx *ctx);
+bool presorted_index(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc, EvalCtx *ctx);
 bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int *ref, Scan *sc, int64_t keep);
 int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc, const EvalCtx *ctx, int64_t keep, bool *all);
 /* subquery.c: the evaluator's SubqueryFn; binds the subqueries of s that

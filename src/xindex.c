@@ -56,6 +56,14 @@ static const IndexDef *parse_def(Arena *a, const char *sql, DbError *err) {
     return st->index;
 }
 
+bool xindex_bind(Arena *a, Table *t, const XIndex *x, XKey *k, DbError *err) {
+    const IndexDef *d = parse_def(a, x->sql, err);
+    SourceList *sl = arena_alloc(a, sizeof *sl);
+    Source *src = arena_alloc(a, sizeof *src);
+    one_source(t, sl, src);
+    return d && bind_def(d, sl, a, k, err);
+}
+
 static void key_reset(XKey *k) {
     if (k->built) {
         hm_free(&k->map);

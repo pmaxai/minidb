@@ -1,0 +1,65 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH u USING INDEX u_email (<expr>=?)"]]}
+{"ok": true, "columns": ["id"], "rows": [[4711]]}
+{"ok": true, "columns": ["id"], "rows": [[4711]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH u USING INDEX sqlite_autoindex_u_1 (nick=?)"]]}
+{"ok": true, "columns": ["id"], "rows": [[5], [77]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[1500], [3000], [4500], [800]]}
+{"ok": true, "columns": ["id"], "rows": [[1500], [3000], [4500], [800]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN u USING INDEX u_open"]]}
+{"ok": true, "columns": ["count(*)", "min(made)", "max(made)"], "rows": [[35, 3076, 9811]]}
+{"ok": true, "columns": ["id"], "rows": [[4807], [3767], [2727], [1687], [647], [4687], [3647], [2607], [1567], [527]]}
+{"ok": true, "columns": ["id"], "rows": [[4807], [3767], [2727], [1687], [647], [4687], [3647], [2607], [1567], [527]]}
+{"ok": true, "columns": ["id"], "rows": [[719], [1759], [2799]]}
+{"ok": true, "columns": ["max(lower(email))"], "rows": [["user9@ex3.com"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[9], [6001]]}
+{"ok": true, "columns": ["id"], "rows": [[6001], [1500], [3000], [4500]]}
+{"ok": true, "columns": ["id"], "rows": [[17], [18], [200], [300], [400]]}
+{"ok": true, "columns": ["id"], "rows": [[6001], [4807], [3767], [2727], [1687], [647], [4687], [3647], [2607], [1567], [527]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[5]]}
+{"ok": true, "columns": ["id"], "rows": [[5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, 9], [1, 6001], [2, null], [3, null], [4, null]]}
+{"ok": true, "columns": ["id", "count(u.id)", "min(u.made)"], "rows": [[1, 126, -5], [2, 125, 159], [3, 0, null], [4, 0, null]]}
+{"ok": true, "columns": ["id", "count(u.id)"], "rows": [[1, 126], [2, 125], [3, 0], [4, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM u WHERE lower(u.email) = o.mail)"], "rows": [[1, 2], [2, 0], [3, 0], [4, 0]]}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM u WHERE json_extract(u.doc, '$.user') = o.who AND u.made < 5000)"], "rows": [[1, 64], [2, 63], [3, 0], [4, 0]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN o"], [3, 0, 0, "SEARCH u USING INDEX u_email (<expr>=?)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["'b' COLLATE BINARY BETWEEN 'A' AND 'C'", "nick BETWEEN 'nick5' AND 'NICK5'"], "rows": [[0, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x", "y", "'b' BETWEEN y AND 'C'", "x BETWEEN y AND 'c'", "'B' BETWEEN 'A' AND y"], "rows": [["B", "a", 0, 0, 0], ["b", "A", 0, 1, 0], ["a", "C", 0, 1, 1]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[111, 47]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[111, 47]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH u USING INDEX sqlite_autoindex_u_1 (nick>? AND nick<?)"]]}
+{"ok": true, "columns": ["id"], "rows": [[4719], [4718], [4717]]}
+{"ok": true, "columns": ["id"], "rows": [[4712]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 8}
+{"ok": true, "columns": ["quote(x)"], "rows": [["'12a'"], ["12"], ["125"], ["X'313241'"], ["'12'"]]}
+{"ok": true, "columns": ["quote(x)"], "rows": [["'12a'"], ["12"], ["125"], ["X'313241'"], ["'1'"], ["'12'"], ["1.25"]]}
