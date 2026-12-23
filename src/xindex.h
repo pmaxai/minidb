@@ -43,6 +43,9 @@ typedef struct XKey {
 bool xindex_create(struct Db *db, Table *t, const IndexDef *d, DbError *err);
 /* The unique XIndexes of t, parsed and bound to sl (*n of them). */
 bool xkeys_prepare(struct Db *db, Table *t, const struct SourceList *sl, XKey **out, int *n, DbError *err);
+/* XIndex x parsed and bound to a row of t, everything in a (k: exprs, n,
+ * colls and where; not for finding clashes). */
+bool xindex_bind(Arena *a, Table *t, const XIndex *x, XKey *k, DbError *err);
 /* The key bytes of a row in k (false: the row is not in the index: WHERE
  * not true, or a NULL part). */
 bool xkey_bytes(EvalCtx *ctx, XKey *k, const Value *vals, int64_t rowid, StrBuf *out, bool *in, DbError *err);

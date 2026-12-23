@@ -20,12 +20,21 @@ lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
 table.
 
 ## Current task
-Lookups that scan, one after the other: (1) NOCASE/RTRIM columns, indexes on
-expressions, partial indexes (design: EXPERIMENTS Ideas "expressions as
-access paths"), (2) OR of indexed
-conditions, IN lists of row values, (a, b) > (x, y), LIKE/GLOB prefixes.
+Lookups that scan: OR of indexed conditions, IN lists of row values, (a, b)
+> (x, y) over a second column, LIKE / GLOB prefixes over an index, GROUP BY
+and DISTINCT of an indexed expression with a LIMIT; row order of small
+tables as SQLite's with such indexes (joincost.c does not know them); value
+indexes of large tables in the file (a new process reads the table).
 
 ## Done (latest 10, newest first)
+- 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
+  ones find rows (xvals.c: the items' values in a table parallel to the
+  rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
+  rows, a round trip: `lower(email) = …` 17 -> 0.02 ms, a NOCASE UNIQUE name
+  7.4 -> 0.02, `json_extract(doc, …) = …` 50 -> 0.1 (40 rows), a join by a
+  NOCASE name 6.3 -> 0.03. Fix: BETWEEN compares each side with its own
+  collation. tools/probe_index_values.py (300,000 statements, 1 differs:
+  SQLite's own LIMIT quirk).
 - 12:15 UTC (23 Dec) speed: join levels are found by several columns of an index
   and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
   over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
@@ -77,13 +86,6 @@ conditions, IN lists of row values, (a, b) > (x, y), LIKE/GLOB prefixes.
   (statements that change the table they read): last_insert_rowid() after an
   INSERT that failed on a later row, ON CONFLICT clauses checked without
   rows, RETURNING of new rows that a later one replaced.
-- 08:33 UTC (23 Dec) speed: column indexes follow every kind of change
-  (colidx_follow.c): INSERT, UPDATE of indexed columns, DELETE, REPLACE and
-  upsert note their rows; lookups read the arrays with the notes or merge
-  them in one pass. 300k rows, one change and one lookup: ORDER BY day DESC
-  LIMIT 5 100 -> 0.08 ms, a range 15 -> 0.1 ms, equality 0.8 -> 0.1 ms.
-  Fix: REPLACE INTO t SELECT … FROM t stored texts of freed rows (wrong
-  data!), found by tools/probe_index_tail.py, which knows all changes now.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
@@ -100,10 +102,10 @@ conditions, IN lists of row values, (a, b) > (x, y), LIKE/GLOB prefixes.
    in the server, a stored rank function of fts5 tables; GROUP
    BY DESC-reversal quirk with a key collation differing from the
    column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
-   mixed collations (probe_compound --coll 2 of 6400). Indexes on
-   expressions / partial ones are no access path yet (their unique keys
-   are kept through appends and in-place UPDATEs, made again after a
-   DELETE).
+   mixed collations (probe_compound --coll 2 of 6400). The unique keys of
+   indexes on expressions / partial ones (xindex.c) are kept through
+   appends and in-place UPDATEs, made again after a DELETE.
+   generate_series (not in SQLite's library, but agents try it).
    An UPDATE of an AUTOINCREMENT id counts for the next one (SQLite's
    sequence knows INSERTs only).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):

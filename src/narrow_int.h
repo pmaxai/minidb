@@ -17,6 +17,11 @@ bool narrow_fixed(const Expr *e);
  * converts it. False if that converts the other side, or k fails (WHERE
  * reports it). */
 bool narrow_value(EvalCtx *ctx, const Expr *k, int aff, Value *v);
+/* Which values of the other side (of affinity aff) the comparison with k
+ * would convert: numbers to texts, or texts to numbers (0: none; xvals.h
+ * XV_…); and the value of k then, whatever happens to the others. */
+int narrow_converts(const Expr *k, int aff);
+bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v);
 /* The values of the IN term w on an expression of affinity caff, as the
  * comparison converts them, NULLs left out; false also when a subquery
  * gives more than max of them. */

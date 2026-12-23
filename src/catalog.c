@@ -2,6 +2,7 @@
 #include "keyidx.h"
 #include "error.h"
 #include "colindex.h"
+#include "xvals.h"
 #include "bigmem.h"
 #include "cacheset.h"
 #include "fts.h"
@@ -45,6 +46,7 @@ void table_free(Table *t) {
     free(t->view_sql);
     rows_free(t);
     colidx_free_all(t->colidx);
+    xvals_free(t->xvals);
     for (int i = 0; i < t->nkeyidx; i++) keyidx_free(&t->keyidx[i]);
     free(t->keyidx);
     cacheset_release(t->caches);
@@ -246,6 +248,7 @@ Table *table_clone(Table *t) {
     rows_share(t, c);
     c->caches = cacheset_share(t);
     colidx_clone(c, t);
+    xvals_clone(c, t);
     if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
         c->ord = t->ord;
         c->ord_version = c->version;
@@ -412,9 +415,7 @@ void table_insert_bulk(RowBulk *b, Table *t, const Value *vals, int64_t rowid) {
     for (int i = 0; i < t->nkeyidx; i++) { /* an appended row: the key lookups stay valid (it is indexed when next wanted) */
         if (t->keyidx[i].version == v0) t->keyidx[i].version = t->version;
     }
-    for (ColIndex *ci = last ? t->colidx : NULL; ci; ci = ci->next) { /* … and so do the positions of column indexes */
-        if (ci->version == v0) ci->version = t->version;
-    }
+    if (last) colidx_carry(t, v0); /* … and so do the positions of column indexes */
     /* the largest rowid in use, also when negative (SQLite: next = largest
      * + 1, 1 in an empty table) */
     if ((first && !t->autoinc) || rowid > t->last_rowid) t->last_rowid = rowid;

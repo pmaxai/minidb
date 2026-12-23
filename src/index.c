@@ -4,6 +4,7 @@
  * indexes live in vindex.c; all index names share one namespace. */
 #include "fts.h"
 #include "colindex.h"
+#include "xvals.h"
 #include "exec_int.h"
 #include "store.h"
 #include "xindex.h"
@@ -114,9 +115,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
     uint64_t v0 = t->version;
     t = table_for_write(db, t);
     if (t == t0) { /* a new index changes no rows: the column indexes built stay valid */
-        for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
-            if (ci->version == v0) ci->version = t->version;
-        }
+        colidx_carry(t, v0);
     }
     if (d->complex) { /* on expressions or with a WHERE: an XIndex */
         if (!xindex_create(db, t, d, err)) return false;
@@ -155,15 +154,18 @@ bool drop_plain_index(Db *db, const char *name) {
     t = table_for_write(db, t); /* a copy keeps the order of keys */
     if (!unique && pos >= t->indexes.len) {
         size_t i = pos - t->indexes.len;
+        xvals_drop(t, t->xindexes.items[i].seq);
         free(t->xindexes.items[i].name);
         free(t->xindexes.items[i].sql);
         memmove(&t->xindexes.items[i], &t->xindexes.items[i + 1], sizeof(XIndex) * (t->xindexes.len - i - 1));
         t->xindexes.len--;
     } else if (unique) {
+        xvals_drop(t, t->keys.items[pos].seq);
         table_key_free(&t->keys.items[pos]);
         memmove(&t->keys.items[pos], &t->keys.items[pos + 1], sizeof(TableKey) * (t->keys.len - pos - 1));
         t->keys.len--;
     } else {
+        xvals_drop(t, t->indexes.items[pos].seq);
         table_key_free(&t->indexes.items[pos]);
         memmove(&t->indexes.items[pos], &t->indexes.items[pos + 1],
                 sizeof(TableKey) * (t->indexes.len - pos - 1));

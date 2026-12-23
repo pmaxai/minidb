@@ -351,8 +351,11 @@ at. The rest of `WHERE` (and `ON`) is still checked on every row found.
 Indexes on expressions and partial indexes (`CREATE [UNIQUE] INDEX i ON
 t (lower(email)) WHERE deleted = 0`) are accepted as SQLite's (no
 subqueries, aggregates or non-deterministic functions; kept as written in
-`minidb_schema`, rewritten by `ALTER TABLE … RENAME`); they are no access
-path yet. A `UNIQUE` one is enforced for the rows its `WHERE` keeps, also
+`minidb_schema`, rewritten by `ALTER TABLE … RENAME`). They find rows for
+conditions that name the same expression (`WHERE lower(email) = ?`), a
+partial one when `WHERE` also holds its condition (`… AND deleted = 0`, as a
+term of the `AND` chain; `x IS NOT NULL` follows from `x = 5`). A `UNIQUE`
+one is enforced for the rows its `WHERE` keeps, also
 with `OR IGNORE`, `OR REPLACE` and `ON CONFLICT DO NOTHING` (the rows'
 keys are kept through appends and `UPDATE`s; after a `DELETE` the next
 write makes them again):
@@ -372,20 +375,26 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 
 - `WHERE rowid = 5` (or `id = 5` on an `INTEGER PRIMARY KEY`): binary
   search by rowid. Ranges on it (`BETWEEN`, `<`, `<=`, `>`, `>=`) too.
-- `WHERE col = constant` and ranges on `col`, when `col` is the first
-  column of an index or of a `PRIMARY KEY`/`UNIQUE` key: a column index
-  (the table's rows sorted by the index columns, then rowid), at any
-  table size, as SQLite's planner does, so rows found through a range or
-  `IN` list come in index order as in SQLite. It is built in memory when
-  a query wants it after a change (tables of more than 4096 rows: the
-  second time, so a query right after a write still scans the table). The constant is converted as
+- `WHERE` on the first columns of an index or of a `PRIMARY KEY`/`UNIQUE`
+  key: equalities (`=`, `IS NULL`) on any number of them, one of them an
+  `IN` list, then a range on the next: `tenant = 5 AND kind IN ('a', 'b')
+  AND at > 100` over an index on `(tenant, kind, at)`. Of several indexes
+  the one is taken that promises the fewest rows, or fits `ORDER BY`. An
+  index is the table's rows sorted by its columns, then rowid, so the rows
+  found come in that order, as in SQLite. It is built in memory when
+  queries want it (tables of more than 4096 rows: the second one) and then
+  follows every change. The constant is converted as
   SQLite's comparison rules convert it (`name = 5` on a `TEXT` column
   looks for `'5'`); when the comparison would convert the column's values
   instead, the table is scanned.
+- The same for an index on an expression, with a collation (`email TEXT
+  COLLATE NOCASE UNIQUE`: `WHERE email = 'ann@X.org'`) and a partial one:
+  their values are computed once and kept in memory next to the table.
 - Joins: each table after the first finds its rows through an equality
   term of its `ON` (or of `WHERE`, unless it is a `LEFT JOIN`) whose other
   side is a constant or a column of an earlier table, using the rowid or
-  a column index; the outermost table uses `WHERE` terms with constants
+  an index (by as many of its columns as there are such terms, and a range
+  on the next: `ON b.tenant = a.tenant AND b.at > a.at`); the outermost table uses `WHERE` terms with constants
   (rowid ranges too). Inner joins of up to four tables (comma joins too,
   and a two-table `LEFT JOIN` whose right table `WHERE` compares, which
   makes it an inner join) loop in the order SQLite's planner picks
@@ -429,6 +438,8 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.
+- A condition that reads no row (`(SELECT flag FROM settings) = 1`) is
+  tested once: if it is not true, no table is read.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
   `SELECT` (rowid, column index, `IN` lists, ranges).
 - A view, a `WITH` table or a `FROM (SELECT …)` that only picks, computes

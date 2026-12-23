@@ -4,6 +4,7 @@
  * of a table that is still in its file. */
 #include "cold.h"
 #include "narrow_int.h"
+#include "xvals.h"
 #include "colcache.h"
 #include "functions.h"
 #include "vcache.h"
@@ -54,17 +55,22 @@ bool narrow_fixed(const Expr *e) {
     return true;
 }
 
-bool narrow_value(EvalCtx *ctx, const Expr *k, int aff, Value *v) {
+int narrow_converts(const Expr *k, int aff) {
     const int kaff = expr_affinity_of(k);
-    if (numeric_aff(kaff) && !numeric_aff(aff)) return false;
-    if (aff == -1 && kaff == AFF_TEXT) return false;
+    return numeric_aff(kaff) && !numeric_aff(aff) ? XV_TEXTS : aff == -1 && kaff == AFF_TEXT ? XV_NUMBERS : 0;
+}
+
+bool narrow_value(EvalCtx *ctx, const Expr *k, int aff, Value *v) { return !narrow_converts(k, aff) && narrow_converted(ctx, k, aff, v); }
+
+bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v) {
+    const int kaff = expr_affinity_of(k);
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     const bool ok = eval_expr(ctx, k, v);
     ctx->err = saved;
     if (!ok) return false;
-    if (numeric_aff(aff) && !numeric_aff(kaff)) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
-    else if (aff == AFF_TEXT && kaff == -1) *v = apply_affinity(ctx->arena, *v, AFF_TEXT); /* (not for a column without a type) */
+    if (numeric_aff(aff) != numeric_aff(kaff)) *v = apply_affinity(ctx->arena, *v, AFF_NUMERIC);
+    else if ((aff == AFF_TEXT && kaff == -1) || (aff == -1 && kaff == AFF_TEXT)) *v = apply_affinity(ctx->arena, *v, AFF_TEXT); /* (not for a column without a type) */
     return true;
 }
 
@@ -161,6 +167,7 @@ bool scan_index_order(Scan *sc, int col) {
     if (col == t->ipk || !colidx_range(t, col, NULL, false, NULL, false, sc->ctx->arena, &sc->ix, &sc->ix_n)) return false;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->ix_neq = 0;
+    sc->xp = NULL;
     sc->narrowed = true;
     sc->order_col = col;
     return true;

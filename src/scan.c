@@ -678,7 +678,7 @@ static void plan_scan(Scan *sc) {
         plan_note(sc->ctx->db, "SCAN %s", src->name);
     } else if (sc->order_col >= 0) {
         char ix[160];
-        colidx_describe_key(src->t, sc->order_key ? sc->order_key : colidx_key_for(src->t, sc->order_col), ix, sizeof ix);
+        colidx_describe(src->t, sc->order_col, ix, sizeof ix);
         if (sc->covering) plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
         else plan_note(sc->ctx->db, "SCAN %s USING %s (in ORDER BY order)", src->name, ix);
     }

@@ -1,0 +1,60 @@
+-- indexes on expressions, with a collation, partial ones find rows (xvals.c)
+CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT, nick TEXT COLLATE NOCASE UNIQUE, doc TEXT, state TEXT, made INT, gone INT);
+INSERT INTO u SELECT value, 'User' || (value * 7 % 5000) || '@Ex' || (value % 9) || '.com', 'Nick' || value, json_object('user', value % 40, 'n', 'v' || value), iif(value % 100 = 0, 'open', 'done'), value * 7919 % 10007, iif(value % 3, NULL, value) FROM (WITH RECURSIVE g(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM g WHERE value < 5000) SELECT value FROM g);
+CREATE INDEX u_email ON u(lower(email));
+CREATE INDEX u_user ON u(json_extract(doc, '$.user'), made);
+CREATE INDEX u_open ON u(made) WHERE state = 'open';
+CREATE INDEX u_nocase ON u(email COLLATE NOCASE);
+CREATE UNIQUE INDEX u_there ON u(nick, made) WHERE gone IS NULL;
+SELECT id FROM u WHERE lower(email) = 'user77@ex1.com';
+SELECT id FROM u WHERE lower(email) = 'user77@ex1.com';
+EXPLAIN QUERY PLAN SELECT id FROM u WHERE lower(email) = 'user77@ex1.com';
+SELECT id FROM u WHERE nick = 'nICK4711';
+SELECT id FROM u WHERE nick = 'nICK4711';
+EXPLAIN QUERY PLAN SELECT id FROM u WHERE nick = 'nICK4711';
+SELECT id FROM u WHERE nick IN ('nick5', 'NICK77', 'nick77', NULL) ORDER BY id;
+SELECT id FROM u WHERE email = 'uSER77@eX1.com' COLLATE NOCASE;
+SELECT id FROM u WHERE state = 'open' ORDER BY made LIMIT 4;
+SELECT id FROM u WHERE state = 'open' ORDER BY made LIMIT 4;
+EXPLAIN QUERY PLAN SELECT id FROM u WHERE state = 'open' ORDER BY made LIMIT 4;
+SELECT count(*), min(made), max(made) FROM u WHERE state = 'open' AND made > 3000;
+SELECT id FROM u WHERE json_extract(doc, '$.user') = 7 AND made < 500 ORDER BY made;
+SELECT id FROM u WHERE json_extract(doc, '$.user') = 7 AND made < 500 ORDER BY made;
+SELECT id FROM u ORDER BY json_extract(doc, '$.user') DESC, made DESC LIMIT 3;
+SELECT max(lower(email)) FROM u;
+-- they follow changes
+UPDATE u SET email = 'USER77@ex1.COM' WHERE id = 9;
+UPDATE u SET state = 'open' WHERE id IN (17, 18);
+UPDATE u SET state = 'done' WHERE id = 500;
+DELETE FROM u WHERE id = 100;
+INSERT INTO u VALUES (6001, 'user77@EX1.com', 'late', '{"user": 7}', 'open', -5, NULL), (6002, NULL, NULL, '{}', NULL, NULL, NULL);
+SELECT id FROM u WHERE lower(email) = 'user77@ex1.com' ORDER BY id;
+SELECT id FROM u WHERE state = 'open' ORDER BY made LIMIT 4;
+SELECT id FROM u WHERE state = 'open' AND id < 600 ORDER BY id;
+SELECT id FROM u WHERE json_extract(doc, '$.user') = 7 AND made < 500 ORDER BY made;
+BEGIN;
+UPDATE u SET nick = 'other' WHERE nick = 'nick5';
+SELECT id FROM u WHERE nick = 'OTHER' OR nick = 'nick5';
+SELECT id FROM u WHERE nick = 'OTHER';
+ROLLBACK;
+SELECT id FROM u WHERE nick = 'OTHER';
+SELECT id FROM u WHERE nick = 'nick5';
+-- joins and correlated subqueries, with sides that the comparison would convert
+CREATE TABLE o (id INTEGER PRIMARY KEY, mail TEXT, who INT, whom TEXT);
+INSERT INTO o VALUES (1, 'user77@ex1.com', 7, '7'), (2, 'user3@ex2.com', 39, '39'), (3, NULL, NULL, 'x'), (4, 'nobody', 40, NULL);
+SELECT o.id, u.id FROM o LEFT JOIN u ON lower(u.email) = o.mail ORDER BY 1, 2;
+SELECT o.id, count(u.id), min(u.made) FROM o LEFT JOIN u ON json_extract(u.doc, '$.user') = o.who GROUP BY o.id;
+SELECT o.id, count(u.id) FROM o LEFT JOIN u ON json_extract(u.doc, '$.user') = o.whom GROUP BY o.id;
+SELECT o.id, (SELECT count(*) FROM u WHERE lower(u.email) = o.mail) FROM o;
+SELECT o.id, (SELECT count(*) FROM u WHERE json_extract(u.doc, '$.user') = o.who AND u.made < 5000) FROM o;
+EXPLAIN QUERY PLAN SELECT o.id, u.id FROM o CROSS JOIN u ON lower(u.email) = o.mail;
+-- a row the expression fails for: other rows are still found by a scan
+CREATE TABLE j (id INTEGER PRIMARY KEY, doc TEXT);
+INSERT INTO j VALUES (1, '{"a": 1}'), (2, '{"a": 2}');
+CREATE INDEX j_a ON j(json_extract(doc, '$.a'));
+SELECT id FROM j WHERE json_extract(doc, '$.a') = 2;
+-- the two collations of a BETWEEN
+SELECT 'b' COLLATE BINARY BETWEEN 'A' AND 'C', nick BETWEEN 'nick5' AND 'NICK5' FROM u WHERE id = 5;
+CREATE TABLE b (x TEXT, y TEXT COLLATE NOCASE);
+INSERT INTO b VALUES ('B', 'a'), ('b', 'A'), ('a', 'C');
+SELECT x, y, 'b' BETWEEN y AND 'C', x BETWEEN y AND 'c', 'B' BETWEEN 'A' AND y FROM b;

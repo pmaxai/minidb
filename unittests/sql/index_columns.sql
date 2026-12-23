@@ -1,6 +1,6 @@
 -- lookups by several columns of an index (ixpick.c), as sqlite3 finds them
 CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b TEXT, c REAL, d);
-INSERT INTO t SELECT value, value % 7, 'k' || (value * 13 % 50), (value * 31 % 97) / 2.0, value * 7919 % 10007 FROM generate_series(1, 6000);
+INSERT INTO t SELECT value, value % 7, 'k' || (value * 13 % 50), (value * 31 % 97) / 2.0, value * 7919 % 10007 FROM (WITH RECURSIVE g(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM g WHERE value < 6000) SELECT value FROM g);
 INSERT INTO t VALUES (7001, NULL, 'k1', 1, 1), (7002, 3, NULL, 2, 2), (7003, 3, 'k5', NULL, 3);
 CREATE INDEX t_abd ON t(a, b, d);
 CREATE INDEX t_ad ON t(a, d);
@@ -35,7 +35,7 @@ SELECT id, (SELECT max(x.d) FROM t x WHERE x.a = o.a AND x.d < o.d) FROM o;
 SELECT id, (SELECT x.id FROM t x WHERE x.a = o.a AND x.d <= o.d ORDER BY x.d DESC LIMIT 1) FROM o;
 -- a small table with an automatic index, then an index walked for max()
 CREATE TABLE s (id INTEGER PRIMARY KEY, a INT, b TEXT, d);
-INSERT INTO s SELECT value, value % 3, substr('zzxy', value % 4 + 1, 1 + (value % 4 = 0)), value * 7919 % 1009 FROM generate_series(1, 400);
+INSERT INTO s SELECT value, value % 3, substr('zzxy', value % 4 + 1, 1 + (value % 4 = 0)), value * 7919 % 1009 FROM (WITH RECURSIVE g(value) AS (SELECT 1 UNION ALL SELECT value + 1 FROM g WHERE value < 400) SELECT value FROM g);
 CREATE INDEX s_bda ON s(b, d, a);
 SELECT o.id, (SELECT sum(x.d) FROM s x WHERE x.a = o.a) FROM o;
 SELECT max(d) FROM s x WHERE x.b <> 'zz' AND x.a = 1;

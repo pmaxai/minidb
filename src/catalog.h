@@ -53,8 +53,9 @@ typedef struct TableKey {
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
 /* CREATE [UNIQUE] INDEX with an expression or a WHERE (partial index):
- * kept as its statement text (parsed again where it is needed); never an
- * access path. A unique one is enforced (constraint.c). */
+ * kept as its statement text (parsed again where it is needed); looked up
+ * through a table of its values (xvals.h). A unique one is enforced
+ * (constraint.c). */
 typedef struct XIndex {
     char *name;
     char *sql;         /* the CREATE INDEX text as written (SQLite keeps it so) */
@@ -156,6 +157,7 @@ typedef struct Table {
                            table_new, kept by table_clone; files keep the
                            order (catalog record written by seq) */
     ColIndex *colidx;   /* cached column indexes (owned; colindex.c) */
+    struct XVals *xvals; /* values of indexes on expressions, collated and partial ones (owned; xvals.c) */
     KeyIdx *keyidx;     /* cached unique-key lookups (owned; constraint.c) */
     int nkeyidx;
     /* key lookup thrift (constraint.c): lookups served since the last

@@ -1,5 +1,6 @@
 /* Join levels found by several columns of an index: b.x = a.x AND b.y = a.y
- * (AND b.z < a.z) over an index on (x, y, z). Everything lives in the
+ * (AND b.z < a.z) over an index on (x, y, z); or by an index with values of
+ * its own (xvals.h): lower(b.x) = a.x. Everything lives in the
  * statement arena. */
 #ifndef MINIDB_JOINKEYS_H
 #define MINIDB_JOINKEYS_H
@@ -10,7 +11,9 @@
 typedef struct KeyedLevel KeyedLevel;
 
 /* The index of level k's table that the conditions on it find rows by with
- * two columns or more (or one more than col alone would: NULL else). */
+ * several columns, bounds behind them, expressions, or another collation
+ * than BINARY; NULL if none does better than a declared index on column col
+ * alone (-1: there is no such index). */
 KeyedLevel *keyed_level_find(Scan *sc, int k, const Expr *where, int col);
 /* The rows for the current rows of the levels before; false: not known in
  * this round (an error the conditions will report, no index yet). */

@@ -291,7 +291,10 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (!sc->fills[k]) find_terms(sc, k, sc->derived, p);
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
-        if (p->kind == LP_INDEX && !p->by && (p->keyed = keyed_level_find(sc, k, where, colidx_of(sl->src[k].t, p->col) ? p->col : -1)) != NULL) p->term = NULL;
+        if (p->kind != LP_ROWID && !p->by) {
+            KeyedLevel *by = keyed_level_find(sc, k, where, p->kind == LP_INDEX && colidx_of(sl->src[k].t, p->col) ? p->col : -1);
+            if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
+        }
         if (p->kind == LP_HASH && !p->by && !sc->rj && p->key->konst) memset(p, 0, sizeof *p); /* (a term on this table alone: early_own has it) */
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;

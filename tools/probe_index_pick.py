@@ -6,7 +6,7 @@ UPDATEs and DELETEs by such conditions, changes in between; every answer
 compared with sqlite3's. Rows without a full order are compared sorted, with
 a LIMIT by their ORDER BY columns.
 
-usage: tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N]"""
+usage: tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--script FILE]"""
 import argparse, json, random, sqlite3, subprocess
 
 COLS = "abcd"
@@ -103,6 +103,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--rows", type=int, default=0)
     ap.add_argument("--show", type=int, default=5)
+    ap.add_argument("--script", help="write the statements up to the first difference here")
     a = ap.parse_args()
     n = bad = 0
     for seed in range(a.seed, a.seed + a.rounds):
@@ -156,6 +157,9 @@ def main():
                 ok = [[x[i] for i in by] for x in got["rows"]] == [[x[i] for i in by] for x in want]
             if not ok:
                 bad += 1
+                if a.script and bad == 1:
+                    i = [x for x, _ in script].index(q)
+                    open(a.script, "w").write(";\n".join(kept + [x for x, _ in script[: i + 1]]) + ";\n")
                 if bad <= a.show:
                     print("seed %d (%d rows; %s):\n   %s" % (seed, rows, "; ".join(s for s in kept if " INDEX " in s), q))
                     print("   got  %s\n   want %s" % (str(got.get("rows", got))[:300], str(want)[:300]))

@@ -328,13 +328,12 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- engine: **expressions as access paths** (2026-12-23, design): each
-  expression of an index gets a hidden table parallel by position to the
-  rows of the base table that holds its values, so the column indexes
-  (colindex.c) work on it unchanged and follow changes through the same
-  hooks; narrow.c matches a query's terms with expr_alike for equality,
-  range and ORDER BY. A partial index on plain columns needs nothing of its
-  own: the column's index, with the WHERE tested on the rows found.
+- engine: **value indexes in the file** (2026-12-23): xvals.c's tables
+  (expressions, NOCASE, partial) live in memory only, so a new process that
+  looks up one NOCASE name in 1M rows reads the table (cold.c knows column
+  indexes only, and of those the first per leading column, by its first
+  column). Stored runs per index with the prefix of each item, or the whole
+  key bytes, would make it a few pages.
 - storage: **the COMMIT of a load, continued** (from exp/row_write-cells,
   2026-12-23; 0.19 of load_rows' 0.43 s): rows encoded on several threads
   (pieces of the sorted change log from a shared counter, each thread's

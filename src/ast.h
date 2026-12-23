@@ -108,6 +108,7 @@ struct Expr {
     int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
                             * other nodes: SQLite's collation of the expression (bind) */
     bool has_coll;         /* an explicit COLLATE in the tree (SQLite's EP_Collate; bind) */
+    unsigned char coll_lo, coll_hi; /* EX_BETWEEN: those of its two comparisons (coll: 0 if both are) */
     const struct FuncDef *fdef; /* EX_FUNC (scalar): the function */
     /* EX_FUNC with constant arguments: points at cache_store, so that the
      * first call's result is reused for every row of the statement (the

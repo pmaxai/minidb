@@ -10,6 +10,14 @@ extern const size_t n_json_functions;
 
 /* Forget the JSON marks of the last statement (db_execute). */
 void json_statement_start(void);
+/* The marks of JSON texts put aside, and back: what is computed between is
+ * no part of the running statement (xvals.c). */
+typedef struct JsonMarks {
+    const char **at;
+    size_t cap, n;
+} JsonMarks;
+void json_marks_push(JsonMarks *was);
+void json_marks_pop(const JsonMarks *was);
 void json_free_marks(void);
 /* Marks text (by its address) as made by a JSON function. */
 void json_mark(const char *p);

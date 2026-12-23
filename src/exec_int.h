@@ -48,6 +48,7 @@ struct Db {
     Catalog catalog;
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
+    struct BoundPaths *xpaths; /* indexes on expressions and the like bound by the running statement (xvals.c, in stmt_arena) */
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
@@ -475,9 +476,10 @@ typedef struct Scan {
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
     int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
     bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
+    bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
     size_t note_at;     /* … EXPLAIN's line of it */
+    const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
     int order_col;      /* one source: ix is an index that starts with this column, for ORDER BY (-1 = not) */
-    const struct TableKey *order_key; /* … which (NULL: colidx_key_for's) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
@@ -797,10 +799,10 @@ bool access_level_scans(const Scan *sc, int k);
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);
 /* ixpick.c: the scan takes an index that gives its rows in the order of
- * cols (rowid: -1), where conditions of WHERE fix all columns before them,
+ * by (columns, or expressions some index has), where conditions of WHERE fix all columns before them,
  * and that finds no more than about twice the rows it reads now. now:
  * build the index if it is not. */
-bool scan_order_index(Scan *sc, const Expr *where, const int *cols, int n, bool now);
+bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int n, bool now);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
 /* covering.c: small tables are scanned in the order of an index where

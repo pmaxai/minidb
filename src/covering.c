@@ -36,6 +36,7 @@ void scan_by_key(Scan *sc, const TableKey *k) {
     sc->ix_n = n;
     sc->ix_key = NULL;
     sc->ix_neq = 0;
+    sc->xp = NULL;
     sc->next = 0;
 }
 
@@ -81,6 +82,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         sc->ix = pos;
         sc->ix_key = NULL;
         sc->ix_neq = 0;
+        sc->xp = NULL;
         sc->next = 0;
         return;
     }
@@ -90,6 +92,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         sc->ix_n = sc->next = 0;
         sc->ix_key = NULL;
         sc->ix_neq = 0;
+        sc->xp = NULL;
         sc->narrowed = sc->exact = false;
     }
     if (plain && sc->ix_key && sc->ix_nkey == o.key->n && memcmp(sc->ix_key, o.key->cols, sizeof(int) * (size_t)o.key->n) == 0) {

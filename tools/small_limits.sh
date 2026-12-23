@@ -12,7 +12,7 @@ trap 'rm -rf "$tmp"' EXIT
 build() { # NAME FLAGS
     mkdir "$tmp/o"
     ls src/*.c | xargs -P "$(nproc)" -I{} sh -c \
-        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -DCLUSTER_ROWS=200 -DOWN_ROWS=4 -DCOLIDX_EAGER=20 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
+        'gcc -std=c17 -D_GNU_SOURCE -DLARGE_TABLE_ROWS=40 -DCLUSTER_ROWS=200 -DOWN_ROWS=4 -DCOLIDX_EAGER=20 -DXVALS_EAGER=20 -Isrc '"$2"' -c -o "$0/$(basename "$1" .c).o" "$1"' "$tmp/o" {}
     gcc $2 -o "$tmp/$1" "$tmp"/o/*.o -lm -lpthread
     rm -r "$tmp/o"
 }
@@ -30,6 +30,7 @@ for b in fast check; do
     python3 tools/probe_join_filters.py --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
     python3 tools/probe_index_tail.py --bin "$tmp/$b" --rounds "$rounds" --rows 400 --seed "$secs" | tail -n 3
     python3 tools/probe_index_pick.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
+    python3 tools/probe_index_values.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
 done
 echo "== threads"
 python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$secs" --seed 5 | tail -n 40

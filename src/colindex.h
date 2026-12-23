@@ -99,6 +99,9 @@ void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *po
  * not that one), which differ in the columns cols[c] (NULL: maybe all);
  * the indexes valid at v_start note them and stay valid. */
 void colidx_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *pos, Row *const *fresh, size_t n);
+/* No row changed since version v0 but for appended ones: the indexes valid
+ * then stay so. (These three keep the value tables, too: xvals.h.) */
+void colidx_carry(Table *t, uint64_t v0);
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);

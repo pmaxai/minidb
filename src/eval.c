@@ -683,8 +683,8 @@ static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
     if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &lo) || !eval_expr(ctx, e->c, &hi)) {
         return false;
     }
-    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo, e->coll);
-    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi, e->coll);
+    Value x = compare_exprs(ctx, OP_GE, e->a, a, e->b, lo, e->coll_lo);
+    Value y = compare_exprs(ctx, OP_LE, e->a, a, e->c, hi, e->coll_hi);
     *out = negate_if(op_binary(ctx, OP_AND, x, y), e->negated);
     return true;
 }
