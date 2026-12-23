@@ -50,8 +50,41 @@ typedef struct BitQuery {
     float step, zero;   /* s·q = step · (2·u − 15·ones) + zero */
     float step2, zero2; /* v·q = step2 · (u − 31.5·ones) + zero2 */
     float round, round2; /* what rounding q adds to |q − c|² in the errors */
+    /* for the scan by tables (bits_scan_cols; made by bits_tables when first
+     * wanted): per 4 dimensions the 16 sums of q over the dimensions whose
+     * bit is set, in 0 … 127: s·q = tstep · (the sum of a row's entries) + tzero */
+    const float *q;
+    uint8_t *tab;     /* 16 bytes per group of 4 dimensions, aligned to 64; NULL: not made */
+    float tstep, tzero, tround; /* (tround: as round) */
 } BitQuery;
 void bits_query(BitQuery *b, const float *q, uint32_t dims, Arena *a);
+
+/* The first codes of a list's rows by columns, for a scan by tables: in
+ * blocks of BITS_BLOCK rows, per block one line of 64 bytes for every 8
+ * dimensions (byte r: row r's two groups of 4 signs), then the rows' a, b
+ * and err. A group of signs picks one of 16 partial sums of the query
+ * from a table in a register, 64 rows per instruction and exact in the
+ * query up to a part in 127 of a group's range, where the planes' scan
+ * takes a population count per word and plane of each row (measured on a
+ * processor without AVX-512 VPOPCNTDQ, 384 dimensions: 75 cycles a row by
+ * planes, 6 by tables; with VPOPCNTDQ the planes take 25, see bits_scan). */
+enum { BITS_BLOCK = 64 };
+/* Whether this processor has the kernel and the codes are of a size for it. */
+bool bits_cols_have(uint32_t dims);
+/* Bytes for n rows; from one block to the next. */
+size_t bits_cols_room(uint32_t dims, uint32_t n);
+size_t bits_cols_block(uint32_t dims);
+/* cols from the n rows' first codes (bits_stride apart). */
+void bits_cols_make(const uint8_t *codes, uint32_t n, uint32_t dims, uint8_t *cols);
+void bits_tables(BitQuery *b, Arena *a);
+/* bits_scan on the columns of n rows (from a block's start): the same
+ * rows up to what the two ways round the query by. */
+uint32_t bits_scan_cols(const BitQuery *b, const uint8_t *cols, uint32_t n, float base, float slack, float lim, uint32_t *out,
+                        float *est, float *low);
+/* For tests: the kernel of this processor (2: AVX-512, 1: AVX2, 0: none), and the scan with kernel isa. */
+int bits_cols_kernel(void);
+uint32_t bits_scan_cols_isa(int isa, const BitQuery *b, const uint8_t *cols, uint32_t n, float base, float slack, float lim,
+                            uint32_t *out, float *est, float *low);
 
 /* Which of the n rows at codes may be within lim (half a squared
  * distance), judged by the first code: base = |q|² / 2 − q·m, slack = how

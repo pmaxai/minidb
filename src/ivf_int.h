@@ -55,6 +55,13 @@ typedef struct IvfList {
     uint8_t *bits, *bits2;
     void *bits_mem;
     uint32_t bcap;
+    /* the first codes by columns (ivf_bits.h bits_cols_make) for the scan by
+     * tables, made when a search first wants them and again after the
+     * members changed (colsok false: as cok) */
+    uint8_t *cols;    /* (from a cache line's start, in cols_mem) */
+    void *cols_mem;
+    uint32_t colscap; /* rows there is room for */
+    bool colsok;
 } IvfList;
 
 struct Ivf {
@@ -125,6 +132,7 @@ struct Ivf {
     int nrank_cal;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
     void *bits_block, *cc_block; /* the lists' codes as they were made at once */
+    void *cols_block; /* … and their first codes by columns (IvfList.cols) */
 };
 
 /* Slot s (its entry's list is UINT32_MAX) comes to none, or leaves it. */
@@ -366,5 +374,11 @@ uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);
 void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
+/* L->cols from L->bits (the caller holds the build lock of ix's cache set, if it is in one). */
+void ivf_list_cols(const Ivf *ix, IvfList *L);
+/* This thread's next search scans the first codes by planes, not by tables (vindex.c: MINIDB_IVF_SCAN=ab). */
+extern _Thread_local bool ivf_scan_planes;
+/* MINIDB_IVF_SCAN: 0 tables where the processor has the kernel (the default), 1 planes, 2 ab. */
+int ivf_scan_mode(void);
 
 #endif

@@ -151,6 +151,7 @@ static void *fill_run(void *arg) {
             memcpy(&L->r[m], &b, 4);
         }
         if (L->bits) short_codes(j, c, x);
+        if (L->bits && L->cols) ivf_list_cols(ix, L); /* (in the room share_blocks gave) */
         if (j->vc) ivf_list_copy(ix, L, j->vc);
     }
     free(x);
@@ -171,18 +172,25 @@ static void lists_r2(Ivf *ix) {
 
 /* Large blocks for all lists' copies (2 MB pages, few page faults); a list
  * that grows gets memory of its own. */
+/* Whether the lists keep their first codes by columns, for the scan by tables. */
+static bool with_cols(const Ivf *ix) { return ix->stride && ivf_scan_mode() != 1 && bits_cols_have(ix->dims); }
+
 static void share_blocks(Ivf *ix, bool copies) {
-    size_t bits = 64, cc = 64;
+    size_t bits = 64, cc = 64, cols = 64;
     for (int c = 0; c < ix->nlist; c++) {
         size_t n = ix->lists[c].n;
         bits += line(n * ix->stride) + line(n * ix->stride2);
         cc += line(n * ix->dims) + line(n * sizeof(CopyRow));
+        if (ix->stride) cols += bits_cols_room(ix->dims, (uint32_t)n);
     }
     mem_free(ix->bits_block);
     mem_free(ix->cc_block);
+    mem_free(ix->cols_block);
     ix->bits_block = ix->stride ? mem_alloc(bits) : NULL;
     ix->cc_block = copies ? mem_alloc(cc) : NULL;
+    ix->cols_block = with_cols(ix) ? mem_alloc(cols) : NULL;
     uint8_t *b = (uint8_t *)line((uintptr_t)ix->bits_block), *q = (uint8_t *)line((uintptr_t)ix->cc_block);
+    uint8_t *k = (uint8_t *)line((uintptr_t)ix->cols_block);
     for (int c = 0; c < ix->nlist; c++) {
         IvfList *L = &ix->lists[c];
         size_t n = L->n;
@@ -193,6 +201,14 @@ static void share_blocks(Ivf *ix, bool copies) {
         L->cc = NULL;
         L->crow = NULL;
         L->ccap = 0;
+        mem_free(L->cols_mem);
+        L->cols_mem = NULL;
+        L->cols = NULL;
+        L->colscap = 0;
+        if (ix->cols_block && n) {
+            L->cols = k, k += bits_cols_room(ix->dims, (uint32_t)n);
+            L->colscap = (uint32_t)((n + BITS_BLOCK - 1) / BITS_BLOCK * BITS_BLOCK);
+        }
         if (ix->stride && n) {
             L->bits = b, b += line(n * ix->stride);
             L->bits2 = b, b += line(n * ix->stride2);
@@ -214,7 +230,7 @@ void ivf_lists_make(Ivf *ix, int col, const uint8_t *codes, const VCache *vc) {
     }
     for (int c = 0; c < ix->nlist; c++) {
         IvfList *L = &ix->lists[c];
-        L->cok = false;
+        L->cok = L->colsok = false;
         if (count[c] > L->cap) {
             L->cap = count[c];
             L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
@@ -262,7 +278,7 @@ static int by_list(const void *a, const void *b) {
 /* The n new members m (sorted by r) into list L, keeping it sorted by r. */
 static void list_merge(const Ivf *ix, IvfList *L, const NewMember *m, uint32_t n, const uint8_t *codes) {
     const size_t w = ix->stride, w2 = ix->stride2;
-    L->cok = false;
+    L->cok = L->colsok = false;
     if (L->n + n > L->cap) {
         L->cap = L->n + n + L->n / 4 + 16;
         L->ent = xrealloc(L->ent, sizeof(uint32_t) * L->cap);
@@ -311,7 +327,7 @@ void ivf_lists_keep(Ivf *ix, const uint32_t *map) {
             L->ent[o] = e;
             L->r[o++] = L->r[m];
         }
-        if (o != L->n) L->cok = false;
+        if (o != L->n) L->cok = L->colsok = false;
         L->n = o;
     }
 }
@@ -334,7 +350,7 @@ void ivf_list_drop(Ivf *ix, uint32_t e) {
         memmove(L->bits + m * ix->stride, L->bits + (m + 1) * ix->stride, after * ix->stride);
         memmove(L->bits2 + m * ix->stride2, L->bits2 + (m + 1) * ix->stride2, after * ix->stride2);
     }
-    L->cok = false;
+    L->cok = L->colsok = false;
     list_r2(L);
 }
 
@@ -363,8 +379,32 @@ void ivf_lists_free(Ivf *ix) {
         free(ix->lists[c].r);
         mem_free(ix->lists[c].cc_mem);
         mem_free(ix->lists[c].bits_mem);
+        mem_free(ix->lists[c].cols_mem);
     }
     free(ix->lists);
     mem_free(ix->bits_block);
+    mem_free(ix->cols_block);
     mem_free(ix->cc_block);
+}
+
+void ivf_list_cols(const Ivf *ix, IvfList *L) {
+    if (L->n > L->colscap || !L->cols) { /* (grown out of its part of cols_block, or never there: room of its own) */
+        mem_free(L->cols_mem);
+        L->colscap = (L->n + L->n / 8 + BITS_BLOCK) / BITS_BLOCK * BITS_BLOCK;
+        L->cols_mem = mem_alloc(bits_cols_room(ix->dims, L->colscap) + 64);
+        L->cols = (uint8_t *)line((uintptr_t)L->cols_mem);
+    }
+    bits_cols_make(L->bits, L->n, ix->dims, L->cols);
+    __atomic_store_n(&L->colsok, true, __ATOMIC_RELEASE);
+}
+
+int ivf_scan_mode(void) {
+    static int mode = -1; /* (read once; the same for every index and thread) */
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (m < 0) {
+        const char *env = getenv("MINIDB_IVF_SCAN");
+        m = !env ? 0 : strcmp(env, "planes") == 0 ? 1 : strcmp(env, "ab") == 0 ? 2 : 0;
+        __atomic_store_n(&mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
 }
