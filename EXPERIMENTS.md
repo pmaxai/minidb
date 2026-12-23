@@ -360,12 +360,13 @@ memmove, positions instead of slots because scans read it in order.
   the statement's; ASan with the arena freed after each run would find
   what was missed. It would also save page faults (about 0.2 of 0.7 us).
 - storage: **rows without gaps to close** (2026-12-22 18:00 UTC): deleting a
-  row, or inserting one in the middle, moves the pointers of all rows
-  after it (8 MB for 1M rows: 0.3-0.4 ms, the largest cost left of a
-  single-row change). Blocks of some hundred pointers with a small table
-  of their first positions, or deleted rows left as marks until enough
-  have come together (the column indexes do this already), would make it
-  a few microseconds; every reader of Table.rows by position is touched.
+  row, or inserting one in the middle, moves the pointers of the rows
+  before or after it, whichever are fewer (since 2026-12-23 18:50 UTC; the
+  oldest or newest row costs nothing, one in the middle of 1M 0.2-0.4 ms),
+  and the copies of columns 20 bytes a row in the same way. Blocks of some
+  hundred entries with a small table of their first positions would make
+  every delete a few microseconds; every reader of Table.rows and of the
+  copies by position is touched.
 - embed: **the encoder sideways** (2026-12-22 15:55 UTC, from the phase
   times below): TDPBSSD of W's rows with X in the interleaved layout gives
   dims x tokens instead of tokens x dims. Queries as columns and values as
@@ -2831,3 +2832,68 @@ Risks and open points
     other" for some keyword runs; which lock is not known.
   - Thread wake-ups here: 11 us when the core was busy 0.1 ms ago,
     100-130 us after 2 ms or more.
+
+## search: copies follow single changes by notes (2026-12-23 18:20-18:50 UTC, main)
+Found by timing searches with a change between them (1M x 384 of the bench,
+medians of 25, 2 cores): after one UPDATE or DELETE a search compared all
+Row pointers of the table with each copy's (1 ms a copy), and a DELETE
+moved the int8 codes of all later rows (up to 384 MB), those of filtered
+columns, and made a table of all rows' positions anew.
+Now a Table notes the last 256 rowids replaced or deleted with their
+versions (rownotes.c; a copy for a transaction continues the notes), and
+every copy looks up just these; the int8 copy keeps slots that die
+(rowslots.c, packed after about 1000 deletes) instead of closing gaps;
+Table.rows and the column copies move their shorter side; positions of
+slots come from counts per 256 of them.
+| ms a statement | before | now |
+|---|---|---|
+| search after an UPDATE, no index | 6.0 | 0.45 |
+| … with WHERE cat = 7 | 2.5 | 0.62 |
+| search after a DELETE, no index | 29 (oldest row: 55) | 0.45 (0.37) |
+| … with WHERE | 3.3 (4.7) | 1.2 (0.70) |
+| search after an UPDATE, index | 1.17 | 0.41 |
+| … with WHERE | 1.7 | 0.29 |
+| search after a DELETE, index | 1.02 | 0.28 |
+| … with WHERE | 2.2 (2.1) | 0.62 (0.28) |
+| the DELETE of the oldest rows | 0.41-0.91 | 0.06 |
+Quick benchmarks unchanged (each minimum of 2 runs, all within noise).
+The checking build compares what the notes say with all rows and stops at
+a difference; it found that a rolled back transaction's versions were
+taken for this table's.
+
+## storage: versions of a row array take turns (2026-12-23 19:00-19:42 UTC, main)
+Idea: the first change of a transaction copied all Row pointers of the
+table (8 MB for 1M rows), as the snapshot keeps the old array; every 64th
+copy also took a reference on every row (23 ms).
+Two ways tried on the same day, 1M rows, `BEGIN; UPDATE … WHERE id = ?;
+COMMIT`, median (mean, worst) of 400, in one process:
+- copies as before: 0.82 ms (1.17, 23.3).
+- the array written to a file in memory once and mapped privately by each
+  version (the system copies the pages written to), pages changed since
+  noted and copied into the next mapping: 0.10 ms (0.18, 5.6). Every new
+  mapping costs 0.1 ms of page faults and munmap when a query then reads
+  rows all over the table. Dropped.
+- **kept**: the array that the version before let go becomes the next
+  one; the pieces (512 rows) written to since are noted (rows_set,
+  rows_push, rows_remove after rows_own) and copied: 0.036 ms (0.045,
+  1.6); after a rollback 0.76 -> 0.04. A DELETE from the middle still
+  copies (0.8), but into memory it has. The chain of versions may be 4096
+  long (was 64) before all rows get references again.
+The checking build compares every array made this way with the version's.
+Server, 1M x 384 with an index, two clients searching WHERE cat = 7, one
+changing rows all the time (with the notes of the entry before): searches
+539-645 -> 2167-2559 a second, changes 357-369 -> 425-803.
+
+## server: a table read into memory while others search (2026-12-23 19:20-19:42 UTC, main)
+Found with that server test: the first change of a table (and the search
+that found the file no longer worth it) read all rows under the lock that
+every search then waited for, and the next search made the index in memory
+under it: all clients stood still for 3 s.
+Now the version being read says so (Table.preparing): others go on with
+stand-ins, on pages pinned for them, until the rows and what searches need
+(vector lists, keyword index) are in memory. 1M vectors: longest search
+3017-3120 -> 6-28 ms; the change that starts it takes 2.1-3.6 s (was
+0.9-1.3, and the searches after it 1.8). A vector index from the file is
+taken without the int8 copy, which only exact searches need (made at the
+first one, 0.8 s): the first search of a process that has the rows in
+memory 1.5-1.8 -> 0.7-1.0 s.

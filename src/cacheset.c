@@ -112,6 +112,11 @@ struct Ivf **cache_ivf(CacheSet *cs, uint64_t seq) {
     return &s->ivf;
 }
 
+void cache_searched(Table *t) {
+    CacheSet *cs = set_of(t);
+    if (!__atomic_load_n(&cs->searched, __ATOMIC_RELAXED)) __atomic_store_n(&cs->searched, 1, __ATOMIC_RELAXED);
+}
+
 CacheSet *cacheset_share(Table *t) {
     CacheSet *cs = set_of(t);
     __atomic_add_fetch(&cs->refs, 1, __ATOMIC_RELAXED);

@@ -829,7 +829,6 @@ void ivf_free(Ivf *ix) {
     ivf_groups_free(ix->groups);
     slots_free(&ix->slots);
     mem_free(ix->ent);
-    mem_free(ix->posof);
     vec_free(&ix->none);
     free(ix);
 }

@@ -158,27 +158,24 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     flags_give(&db->flags, del);
     if (n) {
         in_table_order(ctx.arena, pos, n, old_len);
-        rows_writable(t);
+        rows_own(t);
         const bool follow = t->nkeyidx && (n <= 64 || n * 16 < old_len); /* (else: the key lookups are made again) */
+        const bool note = n <= NOTES_MOST;
         if (follow) {
             Row **old = arena_alloc_raw(&db->stmt_arena, sizeof *old * n);
             for (size_t k = 0; k < n; k++) old[k] = t->rows.items[pos[k]];
             keys_deleted(t, v_start, pos, old, n);
         }
-        size_t o = 0, r = 0;
-        for (size_t k = 0; k <= n; k++) { /* the rows between two deleted ones at once */
-            const size_t end = k < n ? pos[k] : old_len;
-            Row *row = k < n ? t->rows.items[end] : NULL;
-            if (o != r) memmove(t->rows.items + o, t->rows.items + r, sizeof(Row *) * (end - r));
-            o += end - r;
-            r = end + 1;
-            if (!row) break;
+        for (size_t k = 0; k < n; k++) {
+            Row *row = t->rows.items[pos[k]];
             ret_add(db, row);
             table_log(t, row->rowid);
+            if (note) notes_row(t, row->rowid);
             rows_gone(t, row);
         }
-        t->rows.len = o;
-        table_touch_ordered(t);
+        rows_remove(t, pos, n);
+        if (note) table_touch_noted(t);
+        else table_touch_ordered(t);
         if (follow) keys_carry(t, v_start);
         table_reset_last_rowid(t); /* SQLite: next rowid = largest + 1 */
         colidx_deleted(t, v_start, old_len, pos, n);
@@ -564,7 +561,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (j = 0; j < keep && later; j++) later[j] = cs.later[j] ? row_new(t, vals[j], rowids[j]) : NULL;
     bool deleted = false;
     size_t o = 0;
-    if (n) rows_writable(t);
+    if (n) rows_own(t);
     /* rows without a new version: IGNORE left them (and FAIL never came to
      * them), or REPLACE deleted them */
     bool *stays = arena_alloc(a, n + 1);
@@ -583,15 +580,18 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         keys_out(t, v_start, order, olds, fresh, keep);
         if (xmove) xkeys_rows_out(&cs.ctx, cs.xkeys, cs.nxkeys, t, v_start, olds, fresh, keep);
     }
+    const bool note = in_place && !rowid_set && keep <= NOTES_MOST;
     for (j = 0; j < keep && in_place; j++) { /* no row is deleted (as nearly always) */
         Row *row = t->rows.items[order[j]];
         if (!fresh[j]) continue;
         table_log(t, row->rowid);
+        if (note) notes_row(t, row->rowid);
         if (fresh[j]->rowid != row->rowid) table_log(t, fresh[j]->rowid);
         rows_gone(t, row);
         rows_put(t, fresh[j]);
-        t->rows.items[order[j]] = fresh[j];
+        rows_set(t, order[j], fresh[j]);
     }
+    if (n && (!in_place || rowid_set)) rows_writable(t); /* (more moves below) */
     if (in_place) o = t->rows.len;
     size_t *jof = in_place ? NULL : arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
     for (j = 0; j < n && jof; j++) jof[order[j]] = j;
@@ -622,6 +622,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     t->rows.len = o;
     if (rowid_set) table_touch(t);
+    else if (note) table_touch_noted(t);
     else table_touch_ordered(t);
     if (in_place && !rowid_set) colidx_changed(t, v_start, changed, order, fresh, keep);
     if (in_place) keys_in(t, v_start, order, fresh, keep);

@@ -37,5 +37,7 @@ done << 'LIST'
 ./minidb probe_sub_groups.py --rounds 3 --rows 2000
 ./minidb-check probe_index_pick.py --rounds 8
 ./minidb-check probe_procs.py --rounds 5
+./minidb probe_changes.py --steps 300
+./minidb-check probe_changes.py --steps 80
 LIST
 [ $bad = 0 ] || exit 1

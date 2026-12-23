@@ -23,6 +23,8 @@ typedef struct RowSlots {
     size_t n, cap; /* slots */
     size_t live;
     VEC(uint32_t) dead; /* ascending */
+    uint32_t *first;    /* how many of them are before slot 256 * b, for b < nfirst (all are for others) */
+    size_t nfirst;
 } RowSlots;
 
 /* Lets go of everything (all zero is an empty one). */
@@ -53,16 +55,31 @@ typedef struct RowDiff {
     VEC(uint32_t) pos;     /* … and where that is in the table */
     size_t from;           /* the table's rows from here on are new */
 } RowDiff;
-/* False: a row came between others, or more than most rows are gone or
- * changed. (About 0.1 ms per 100,000 rows: pointers are compared.) */
-bool slots_diff(const RowSlots *s, const Table *t, size_t most, RowDiff *d);
+/* s: t's rows as of its version v. By the table's notes of what changed
+ * since (rownotes.h) if it has them, else by comparing all pointers (0.1 ms
+ * per 100,000 rows). False: a row came between others, or more than most
+ * rows are gone or changed. */
+bool slots_diff(const RowSlots *s, const Table *t, uint64_t v, size_t most, RowDiff *d);
+/* The same by the notes only; false when they do not tell. (Of s only
+ * row, n, live and dead are read, and rows may be NULL where they are not
+ * known.) */
+bool slots_diff_noted(const RowSlots *s, const Table *t, uint64_t v, RowDiff *d);
 void rowdiff_free(RowDiff *d);
 
-/* The position of a slot's row. */
-uint32_t slots_pos(const RowSlots *s, uint32_t slot);
+/* The position of a slot's row (a few steps). */
+static inline uint32_t slots_pos(const RowSlots *s, uint32_t slot) {
+    const size_t n = s->dead.len, b = slot >> 8;
+    size_t j = b < s->nfirst ? s->first[b] : n;
+    while (j < n && s->dead.items[j] < slot) j++;
+    return slot - (uint32_t)j;
+}
 /* The same for n slots in place, and the other way round (in a, or pos
- * itself): quick for ascending numbers. */
+ * itself). */
 void slots_to_positions(const RowSlots *s, uint32_t *slots, size_t n);
 const uint32_t *slots_of_positions(const RowSlots *s, const uint32_t *pos, size_t n, Arena *a);
+void slots_from_positions(const RowSlots *s, const uint32_t *pos, size_t n, uint32_t *out);
+/* The slot of the row at position pos. */
+uint32_t slots_dead_to(const RowSlots *s, uint32_t pos);
+static inline uint32_t slots_at(const RowSlots *s, uint32_t pos) { return s->dead.len ? pos + slots_dead_to(s, pos) : pos; }
 
 #endif

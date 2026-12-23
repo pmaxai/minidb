@@ -143,6 +143,9 @@ row of the query around it fills its stand-in anew each time and lets the
 rows go after the run (`cold_release`; its results are copied first). When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more
 (joins on other columns, windows), the table is read into memory as above.
+In the server the session that does it also makes the vector and keyword
+indexes in memory if searches used those in the file; until it is done
+(`Table.preparing`) the others go on with stand-ins.
 
 ### Changing a table that was not read (`cold_write.c`)
 

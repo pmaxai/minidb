@@ -1,0 +1,17 @@
+CREATE TABLE t(a, b, c AS (a + 1));
+CREATE VIEW v AS SELECT a FROM t;
+CREATE VIRTUAL TABLE f USING fts5(x, y);
+CREATE TABLE s(a INT) STRICT;
+CREATE TEMP TABLE tt(q);
+PRAGMA table_list;
+PRAGMA table_list(T);
+PRAGMA table_list('nosuch');
+SELECT name, type, ncol FROM pragma_table_list WHERE schema = 'main' ORDER BY name;
+SELECT name FROM pragma_table_list('T');
+SELECT l.name, count(*) FROM pragma_table_list l, pragma_table_info(l.name) i WHERE l.type = 'table' GROUP BY l.name ORDER BY 1;
+SELECT seq, name FROM pragma_database_list();
+PRAGMA quick_check;
+PRAGMA quick_check(t);
+PRAGMA encoding;
+PRAGMA foreign_keys = 1;
+PRAGMA foreign_keys;

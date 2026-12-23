@@ -13,7 +13,6 @@
 #include "bigmem.h"
 #include "neon.h"
 #include "util.h"
-#include "rowslots.h"
 #include "vcache_kern.h"
 
 
@@ -136,15 +135,10 @@ static void code4_row(VCache *vc, size_t i, const float *x, double rn, double mx
     vc->err4[i] = (float)(sqrt(be) * (1 + 1e-5) + 1e-6);
 }
 
-typedef VEC(Row *) Rows;
-
-/* The row it replaces, if any, goes to old: rows of one memory chunk are
- * let go by one thread. */
-static bool code_row(VCache *vc, size_t i, Row *r, Rows *old) {
+/* Slot i gets row r (the caller holds a reference for it). */
+static bool code_row(VCache *vc, size_t i, Row *r) {
     Value v = r->vals[vc->col];
-    if (vc->rows[i]) vec_push(old, vc->rows[i]);
-    row_ref(r); /* (worker threads touch disjoint rows) */
-    vc->rows[i] = r;
+    vc->slots.row[i] = r;
     vc->inv[i] = 0; /* (0 marks a row without codes, … */
     vc->err[i] = v.type == VT_NULL ? 0 : -1; /* … this one of a vector that has distances, or is no vector) */
     if (v.type != VT_VECTOR || v.n != vc->dims) return false;
@@ -174,22 +168,26 @@ static bool code_row(VCache *vc, size_t i, Row *r, Rows *old) {
     return true;
 }
 
+/* The table's rows lo … hi − 1 as slots lo + by …; again: slots whose row
+ * is the same already are left as they are. */
 typedef struct CodeJob {
     VCache *vc;
     const Table *t;
-    size_t lo, hi;
-    Rows old;
+    size_t lo, hi, by;
+    bool again;
+    VEC(Row *) old; /* rows replaced: those of one memory chunk are let go by one thread */
 } CodeJob;
 
 static void *code_run(void *arg) {
     CodeJob *j = arg;
-    Row *const *items = j->t->rows.items;
+    Row *const *items = j->t->rows.items, **had = j->vc->slots.row + j->by;
     int col = j->vc->col;
+    const bool again = j->again;
     /* as the f32 scan: row headers 32 rows ahead, vectors 8 ahead */
     enum { PF_ROW = 32, PF_VEC = 8 };
     for (size_t i = j->lo; i < j->hi; i++) {
-        if (i + PF_ROW < j->hi && j->vc->rows[i + PF_ROW] != items[i + PF_ROW]) __builtin_prefetch(items[i + PF_ROW]);
-        if (i + PF_VEC < j->hi && j->vc->rows[i + PF_VEC] != items[i + PF_VEC]) {
+        if (i + PF_ROW < j->hi && !(again && had[i + PF_ROW] == items[i + PF_ROW])) __builtin_prefetch(items[i + PF_ROW]);
+        if (i + PF_VEC < j->hi && !(again && had[i + PF_VEC] == items[i + PF_VEC])) {
             Value pv = items[i + PF_VEC]->vals[col];
             if (pv.type == VT_VECTOR) {
                 const char *pp = (const char *)pv.u.v;
@@ -197,8 +195,10 @@ static void *code_run(void *arg) {
             }
         }
         Row *r = items[i];
-        if (j->vc->rows[i] == r) continue; /* coded already */
-        code_row(j->vc, i, r, &j->old);
+        if (again && had[i] == r) continue; /* coded already */
+        if (again && had[i]) vec_push(&j->old, had[i]);
+        row_ref(r); /* (worker threads touch disjoint rows) */
+        code_row(j->vc, i + j->by, r);
     }
     return NULL;
 }
@@ -206,6 +206,7 @@ static void *code_run(void *arg) {
 int vc_ncpu(void) { return threads_max(); }
 
 static void resize(VCache *vc, size_t n) {
+    slots_reserve(&vc->slots, n);
     if (n <= vc->cap) return;
     size_t cap = n + n / 4 + 16;
     vc->codes = mem_realloc(vc->codes, cap * vc->dims);
@@ -218,13 +219,11 @@ static void resize(VCache *vc, size_t n) {
         vc->inv4 = mem_realloc(vc->inv4, sizeof(float) * cap);
         vc->err4 = mem_realloc(vc->err4, sizeof(float) * cap);
     }
-    vc->rows = mem_realloc(vc->rows, sizeof(Row *) * cap);
-    for (size_t i = vc->cap; i < cap; i++) vc->rows[i] = NULL;
     vc->cap = cap;
 }
 
-/* The copies of rows from … from + n − 1 move down to to. */
-static void move_rows(VCache *vc, size_t to, size_t from, size_t n) {
+/* The numbers of slots from … from + n − 1 move down to to. */
+static void move_slots(VCache *vc, size_t to, size_t from, size_t n) {
 #define MOVE(a, w) \
     if (vc->a) memmove(vc->a + to * (size_t)(w), vc->a + from * (size_t)(w), sizeof *vc->a * n * (size_t)(w))
     MOVE(codes, vc->dims);
@@ -235,46 +234,32 @@ static void move_rows(VCache *vc, size_t to, size_t from, size_t n) {
     MOVE(codes4, vc->pad4 / 2);
     MOVE(inv4, 1);
     MOVE(err4, 1);
-    MOVE(rows, 1);
 #undef MOVE
 }
 
-/* Closes the gaps where rows were deleted since the last time. */
-static void close_gaps(VCache *vc, const Table *t) {
-    const RowSlots had = {.row = vc->rows, .n = vc->n, .live = vc->n};
-    RowDiff d = {0};
-    if (slots_diff(&had, t, vc->n / 8 + 16, &d) && d.gone.len) {
-        size_t to = d.gone.items[0];
-        for (size_t i = 0; i < d.gone.len; i++) row_unref(vc->rows[d.gone.items[i]]);
-        for (size_t i = 0; i < d.gone.len; i++) {
-            size_t from = (size_t)d.gone.items[i] + 1, end = i + 1 < d.gone.len ? d.gone.items[i + 1] : vc->n;
-            move_rows(vc, to, from, end - from);
-            to += end - from;
-        }
-        for (size_t i = to; i < vc->n; i++) vc->rows[i] = NULL; /* (moved, with their references) */
-        vc->n = to;
+/* Closes the gaps of the dead slots: a slot is its row's position again. */
+static void pack(VCache *vc) {
+    const RowSlots *s = &vc->slots;
+    if (!s->dead.len) return;
+    size_t to = s->dead.items[0];
+    for (size_t i = 0; i < s->dead.len; i++) {
+        const size_t from = (size_t)s->dead.items[i] + 1, end = i + 1 < s->dead.len ? s->dead.items[i + 1] : s->n;
+        move_slots(vc, to, from, end - from);
+        to += end - from;
     }
-    rowdiff_free(&d);
+    free(slots_pack(&vc->slots));
 }
 
-/* Rows that are new or changed are coded; those without codes are counted. */
-static void vc_sync(VCache *vc, const Table *t) {
-    size_t n = t->rows.len;
-    resize(vc, n);
-    /* only rows appended since (an INSERT): the others are not looked at */
-    const size_t from = vc->n && vc->n <= n && table_grown_since(t, vc->version) ? vc->n : 0;
-    if (vc->n && !from) close_gaps(vc, t);
-    for (size_t i = n; i < vc->n; i++) {
-        if (vc->rows[i]) row_unref(vc->rows[i]);
-        vc->rows[i] = NULL;
-    }
-    const size_t todo = n - from;
+/* Rows lo … hi − 1 of the table coded by all threads. */
+static void code_rows(VCache *vc, const Table *t, size_t lo, size_t hi, size_t by, bool again) {
+    const size_t todo = hi - lo;
     int nt = vc_ncpu();
     if ((size_t)nt > todo / 8192) nt = (int)(todo / 8192);
     if (nt < 1) nt = 1;
     CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (CodeJob){.vc = vc, .t = t, .lo = from + todo * (size_t)k / (size_t)nt, .hi = from + todo * (size_t)(k + 1) / (size_t)nt};
+        jobs[k] = (CodeJob){.vc = vc, .t = t, .lo = lo + todo * (size_t)k / (size_t)nt, .hi = lo + todo * (size_t)(k + 1) / (size_t)nt,
+                            .by = by, .again = again};
     }
     threads_run(jobs, sizeof *jobs, nt, code_run);
     for (int k = 0; k < nt; k++) {
@@ -282,14 +267,73 @@ static void vc_sync(VCache *vc, const Table *t) {
         vec_free(&jobs[k].old);
     }
     free(jobs);
-    size_t none = from ? vc->none : 0, odd = from ? vc->nodd : 0;
-    for (size_t i = from; i < n; i++) {
-        none += vc->inv[i] == 0;
-        odd += vc->err[i] < 0;
+}
+
+/* Slots lo … hi − 1 (all live) join the counts of rows without a distance,
+ * or without codes. */
+static void count(VCache *vc, size_t lo, size_t hi) {
+    for (size_t i = lo; i < hi; i++) {
+        vc->none += vc->inv[i] == 0;
+        vc->nodd += vc->err[i] < 0;
     }
-    vc->none = none;
-    vc->nodd = odd;
-    vc->n = n;
+}
+
+static void uncount(VCache *vc, size_t i) {
+    vc->none -= vc->inv[i] == 0;
+    vc->nodd -= vc->err[i] < 0;
+}
+
+/* The rows that differ, one by one; false if they are many, or not known. */
+static bool update(VCache *vc, const Table *t) {
+    RowSlots *s = &vc->slots;
+    const size_t n = t->rows.len;
+    RowDiff d = {.from = s->live};
+    if (!s->live) return false;
+    /* only rows appended since (an INSERT): the others are not looked at */
+    const bool ok = (s->live <= n && table_grown_since(t, vc->version)) || slots_diff(s, t, vc->version, s->live / 8 + 16, &d);
+    if (ok) {
+        for (size_t i = 0; i < d.gone.len; i++) {
+            uncount(vc, d.gone.items[i]);
+            slots_drop(s, d.gone.items[i]);
+        }
+        slots_bury(s, d.gone.items, d.gone.len);
+        for (size_t i = 0; i < d.changed.len; i++) {
+            const size_t x = d.changed.items[i];
+            Row *r = t->rows.items[d.pos.items[i]];
+            uncount(vc, x);
+            slots_drop(s, x);
+            row_ref(r);
+            code_row(vc, x, r);
+            count(vc, x, x + 1);
+        }
+        /* (each gap makes finding a row's slot a little longer; closing them
+         * moves up to all codes) */
+        if (s->dead.len > s->live / 1024 + 64) pack(vc);
+        const size_t more = n - d.from, at = s->n;
+        resize(vc, at + more);
+        if (more) code_rows(vc, t, d.from, n, at - d.from, false);
+        s->n += more;
+        s->live += more;
+        count(vc, at, s->n);
+    }
+    rowdiff_free(&d);
+    return ok;
+}
+
+/* Rows that are new or changed are coded; those without codes are counted. */
+static void vc_sync(VCache *vc, const Table *t) {
+    if (!update(vc, t)) { /* row by row: what is at its place already stays */
+        RowSlots *s = &vc->slots;
+        const size_t n = t->rows.len;
+        pack(vc);
+        resize(vc, n);
+        for (size_t i = n; i < s->n; i++) slots_drop(s, i);
+        for (size_t i = s->n; i < n; i++) s->row[i] = NULL;
+        code_rows(vc, t, 0, n, 0, true);
+        s->n = s->live = n;
+        vc->none = vc->nodd = 0;
+        count(vc, 0, n);
+    }
     vc->version = t->version;
 }
 
@@ -326,22 +370,12 @@ VCache *vcache_get(Table *t, int col, bool l2) {
         vc->next = cs->vcache;
         cs->vcache = vc;
     }
-    if (vc->version != t->version || vc->n != t->rows.len) vc_sync(vc, t);
+    if (vc->version != t->version || vc->slots.live != t->rows.len) vc_sync(vc, t);
     cache_build_unlock(cs);
     return vc->nodd ? NULL : vc;
 }
 
 size_t vcache_none(const VCache *vc) { return vc->none; }
-
-size_t vcache_split(const VCache *vc, uint32_t *pos, size_t m, uint32_t *none) {
-    size_t o = 0, k = 0;
-    for (size_t i = 0; i < m; i++) {
-        const uint32_t p = pos[i];
-        if (vc->inv[p] != 0) pos[o++] = p;
-        else none[k++] = p;
-    }
-    return o;
-}
 
 void vcache_free_all(VCache *first) {
     for (VCache *vc = first, *next; vc; vc = next) {
@@ -354,10 +388,7 @@ void vcache_free_all(VCache *first) {
         mem_free(vc->codes4);
         mem_free(vc->inv4);
         mem_free(vc->err4);
-        for (size_t i = 0; i < vc->cap; i++) {
-            if (vc->rows[i]) row_unref(vc->rows[i]);
-        }
-        mem_free(vc->rows);
+        slots_free(&vc->slots);
         free(vc);
     }
 }

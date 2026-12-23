@@ -213,42 +213,38 @@ static Row **take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowi
         left--;
     }
     const uint64_t v0 = t->version;
-    rows_writable(t);
+    const bool note = m <= NOTES_MOST && !t->unsorted;
+    rows_own(t);
     if (left == 0) keys_out(t, v0, pos, old, fresh, m);
     else keys_deleted(t, v0, pos, old, m);
     for (size_t i = 0; i < m; i++) {
         table_log(t, old[i]->rowid);
+        if (note) notes_row(t, old[i]->rowid);
         rows_gone(t, old[i]);
         if (!fresh[i]) continue;
         rows_put(t, fresh[i]);
-        t->rows.items[pos[i]] = fresh[i];
+        rows_set(t, pos[i], fresh[i]);
     }
     if (left == 0) {
-        table_touch_ordered(t);
+        if (note) table_touch_noted(t);
+        else table_touch_ordered(t);
         keys_in(t, v0, pos, fresh, m);
         colidx_changed(t, v0, NULL, pos, fresh, m);
         return old;
     }
     const size_t old_len = t->rows.len;
-    size_t o = 0, r = 0;
-    for (size_t i = 0; i <= m; i++) { /* the rows between two deleted ones at once */
-        if (i < m && fresh[i]) continue;
-        const size_t end = i < m ? pos[i] : t->rows.len;
-        if (o != r) memmove(t->rows.items + o, t->rows.items + r, sizeof(Row *) * (end - r));
-        o += end - r;
-        r = end + 1;
+    size_t *none = arena_alloc_raw(a, sizeof(size_t) * m), k = 0; /* places without a row now */
+    for (size_t i = 0; i < m; i++) {
+        if (!fresh[i]) none[k++] = pos[i];
     }
-    t->rows.len = o;
+    rows_remove(t, none, k);
     for (size_t i = m; t->unsorted && i-- > 0;) t->sorted_len -= !fresh[i] && pos[i] < t->sorted_len;
-    table_touch_ordered(t);
+    if (note) table_touch_noted(t);
+    else table_touch_ordered(t);
     if (left == m) keys_carry(t, v0);
     table_reset_last_rowid(t);
     colidx_changed(t, v0, NULL, pos, fresh, m);
-    size_t k = 0;
-    for (size_t i = 0; i < m; i++) {
-        if (!fresh[i]) pos[k++] = pos[i];
-    }
-    colidx_deleted(t, t->version, old_len, pos, k);
+    colidx_deleted(t, t->version, old_len, none, k);
     return old;
 }
 

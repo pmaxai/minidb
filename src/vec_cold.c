@@ -5,6 +5,7 @@
  * by the births of the table's pages and tested one by one, so the answer
  * is the one a scan of the whole table gives. */
 #include "btree.h"
+#include "cacheset.h"
 #include "catrec.h"
 #include "codec.h"
 #include "distance.h"
@@ -256,5 +257,6 @@ bool vindex_cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     if (sc->topk_exact) vector_recall_set(1);
     const bool ok = cold_topk(sc, t, to, where);
     vector_recall_set(target);
+    if (ok && ((Db *)sc->ctx->db)->hub) cache_searched(t);
     return ok;
 }

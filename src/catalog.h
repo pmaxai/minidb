@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include "hashmap.h"
+#include "rownotes.h"
 #include "util.h"
 #include "value.h"
 
@@ -143,6 +144,7 @@ typedef struct Table {
     Column *cols;
     int refs;           /* holders of this object (table_free lets go of one) */
     VEC(Row *) rows;    /* read directly; changed as rows.h says */
+    size_t rows_gap;    /* free places before rows.items (rows deleted there) */
     struct RowBuf *rb;
     struct CacheSet *caches; /* copies and indexes made from the rows, shared by
                                 the versions of the table (cacheset.h) */
@@ -153,6 +155,7 @@ typedef struct Table {
      * and row count after the last such touch */
     uint64_t grow_from, grow_at;
     size_t grow_len;
+    struct RowNotes *notes; /* the rows changed lately (owned; rownotes.h), NULL: not known */
     uint64_t seq;       /* creation order (minidb_schema, --describe): new at
                            table_new, kept by table_clone; files keep the
                            order (catalog record written by seq) */
@@ -195,6 +198,8 @@ typedef struct Table {
     uint64_t root_gen, root_rows;
     uint64_t mem_gen;   /* rows are the tree's as of this generation (stale when < root_gen) */
     bool cold;          /* rows not read from the file yet (store_ready reads them) */
+    int preparing;      /* server: sessions that read them, and make its search indexes, right
+                         * now (atomic); others go on with the file until then */
     struct ColdStream *stream; /* a stand-in whose rows pass through in blocks (cold.c) */
     bool partial;       /* … for a write (cold_write.h): rows are missing, the others matter */
     /* a file mapped for the rows' vectors, which point into it instead of
@@ -315,6 +320,13 @@ static inline void table_touch_ordered(Table *t) {
     if (t->ord_version == t->version) t->ord_version++;
     t->version++;
 }
+/* The same after rows were replaced or deleted that were all noted
+ * (notes_row): what is made from the rows finds them quickly. */
+static inline void table_touch_noted(Table *t) {
+    const uint64_t was = t->version;
+    table_touch_ordered(t);
+    if (t->notes) notes_follow(t, was, 0, true);
+}
 /* The same after `added` rows were appended (0: none changed yet, the
  * writer touches again after its changes): the rows before them stay at
  * their positions, which caches use (table_grown_since). Any other touch
@@ -322,7 +334,9 @@ static inline void table_touch_ordered(Table *t) {
  * the span anew. */
 static inline void table_touch_grown(Table *t, size_t added) {
     const bool kept = t->grow_at == t->version && t->rows.len == t->grow_len + added;
+    const uint64_t was = t->version;
     table_touch_ordered(t);
+    if (t->notes) notes_follow(t, was, added, false);
     if (!kept) t->grow_from = t->version;
     t->grow_at = t->version;
     t->grow_len = t->rows.len;

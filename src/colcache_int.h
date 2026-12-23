@@ -1,4 +1,5 @@
-/* Column copies: what colcache.c (blocks in table order) and ordcopy.c (the
+/* Column copies: what colcopy.c (the copies, in blocks in table order),
+ * colcache.c (filters over them) and ordcopy.c (the
  * same values in the order of an index) share. Not for use elsewhere. */
 #ifndef MINIDB_COLCACHE_INT_H
 #define MINIDB_COLCACHE_INT_H
@@ -16,12 +17,13 @@ typedef struct ColCache {
     CacheSet *cs;      /* whose build lock guards bringing blocks up to date */
     int col;
     size_t n, cap;     /* rows covered (t->rows.len when last matched), allocated */
+    size_t gap;        /* free places before the first in kind, iv, i8, i16 and rows (rows deleted there) */
     uint8_t *kind;     /* 0 NULL, 1 integer, 2 real, 3 other, 4 text */
     int64_t *iv;       /* the integer, or the real's bits */
     Row **rows;        /* the row each position held when read (a reference) */
     uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never, or
                           its summaries are to be made again: its rows changed) */
-    uint32_t *bnonint; /* per block: rows whose kind is not 1 */
+    uint32_t *bnonint; /* per block: 0 if every row's kind is 1 */
     int8_t *i8;        /* the integer when it fits in a byte (else 0) */
     uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
     int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */
@@ -63,5 +65,14 @@ ColCache *cc_new(CacheSet *cs, int col);
  * the queries have wanted an eighth of the rows. */
 bool cc_pays(uint64_t *want, size_t *want_rows, const Table *t, size_t rows);
 void ordcopy_free(ColCache *c);
+
+/* t's copy of a column with a place for every row, of which those read
+ * before are up to date (NULL: none to be had), */
+ColCache *cc_get(Table *t, int col);
+/* … its block b read, */
+void cc_block(ColCache *c, const Table *t, size_t b);
+/* … and all of a large copy that was never read, on all cores. */
+void cc_first_fill(ColCache *c, const Table *t);
+static inline bool has_long_text(const ColCache *c) { return __atomic_load_n(&c->long_text, __ATOMIC_RELAXED); }
 
 #endif

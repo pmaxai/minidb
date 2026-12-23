@@ -174,9 +174,12 @@ void vcache_query_free(VcQuery *vq) {
     vq->q4 = NULL;
 }
 
-void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) { bound1(vq, pos, lb, ub); }
+void vcache_bound(const VcQuery *vq, uint32_t pos, float *lb, float *ub) {
+    bound1(vq, slots_at(&vq->vc->slots, pos), lb, ub);
+}
 
 void vcache_row(const VCache *vc, uint32_t pos, VcRow *out) {
+    pos = slots_at(&vc->slots, pos);
     out->codes = vc->codes + (size_t)pos * vc->dims;
     out->inv = vc->inv[pos];
     out->err = vc->err[pos];
@@ -199,9 +202,10 @@ void vcache_bound_copy(const VcQuery *vq, const int8_t *codes, const VcRow *r, f
     bound_axn(vq, a, r->err, r->norm2, lb, ub);
 }
 
-const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)pos * vc->dims; }
+const void *vcache_codes(const VCache *vc, uint32_t pos) { return vc->codes + (size_t)slots_at(&vc->slots, pos) * vc->dims; }
 
 void vcache_prefetch(const VCache *vc, uint32_t pos) {
+    pos = slots_at(&vc->slots, pos);
     const char *c = (const char *)(vc->codes + (size_t)pos * vc->dims);
     for (uint32_t o = 0; o < vc->dims; o += 64) __builtin_prefetch(c + o);
     __builtin_prefetch(c + vc->dims - 1);
@@ -210,10 +214,34 @@ void vcache_prefetch(const VCache *vc, uint32_t pos) {
     if (vc->csum) __builtin_prefetch(&vc->csum[pos]);
 }
 
+/* The slots of the rows at pos[0 … m): pos itself, or in *mem (to be freed). */
+static const uint32_t *in_slots(const VCache *vc, const uint32_t *pos, size_t m, uint32_t **mem) {
+    *mem = NULL;
+    if (!vc->slots.dead.len) return pos;
+    *mem = xmalloc(sizeof(uint32_t) * (m + 1));
+    slots_from_positions(&vc->slots, pos, m, *mem);
+    return *mem;
+}
+
+size_t vcache_split(const VCache *vc, uint32_t *pos, size_t m, uint32_t *none) {
+    size_t o = 0, k = 0;
+    uint32_t *mem;
+    const uint32_t *slot = in_slots(vc, pos, m, &mem);
+    for (size_t i = 0; i < m; i++) {
+        const uint32_t p = pos[i];
+        if (vc->inv[slot[i]] != 0) pos[o++] = p;
+        else none[k++] = p;
+    }
+    free(mem);
+    return o;
+}
+
 bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32_t *pos, size_t m, float *lb,
                    float *ub) {
     VcQuery vq;
     if (!prep_query(vc, q, dims, &vq)) return false;
+    uint32_t *mem;
+    pos = in_slots(vc, pos, m, &mem);
     int nt = vc_ncpu();
     if ((size_t)nt > m / 16384) nt = (int)(m / 16384);
     if (nt < 1) nt = 1;
@@ -223,6 +251,7 @@ bool vcache_bounds(const VCache *vc, const float *q, uint32_t dims, const uint32
     }
     threads_run(jobs, sizeof *jobs, nt, bound_run);
     free(jobs);
+    free(mem);
     vcache_query_free(&vq);
     return true;
 }
@@ -469,11 +498,12 @@ size_t vcache_candidates(const VCache *vc, const float *q, uint32_t dims, const 
     VcQuery vq;
     *n4 = *kept4 = 0;
     if (k == 0 || k >= m || !prep_query(vc, q, dims, &vq)) return (size_t)-1;
-    uint32_t *idx = xmalloc(sizeof(uint32_t) * (m + 1));
+    uint32_t *idx = xmalloc(sizeof(uint32_t) * (m + 1)), *mem;
     /* (a few thousand rows: the 4-bit pass cannot cut deep before its cut is set) */
-    size_t n = cand_pass(&vq, pos, m, k, vq.q4 != NULL && m >= 8192, idx, n4, kept4);
+    size_t n = cand_pass(&vq, in_slots(vc, pos, m, &mem), m, k, vq.q4 != NULL && m >= 8192, idx, n4, kept4);
     for (size_t i = 0; i < n; i++) out[i] = pos[idx[i]];
     free(idx);
+    free(mem);
     vcache_query_free(&vq);
     return n;
 }

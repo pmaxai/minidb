@@ -3,6 +3,7 @@
 #include "codec.h"
 #include "colcache.h"
 #include "exec_int.h"
+#include "fts_index.h"
 #include "store.h"
 
 #include "cacheset.h"
@@ -201,19 +202,21 @@ bool vindex_for_topk(Scan *sc, const Table *t, int *col, bool *l2, const Expr **
     return false;
 }
 
-/* vi's inverted file over t, built or brought up to date now. The int8
- * copy first (IVF-SQ8): list walks skip rows by its bounds, read from
- * per-list copies of the codes that the build makes when the copy exists;
- * queries far from every cluster scan it (vcache.h). NULL if t has no
- * usable vectors, or the cache set is not to be had. */
+/* vi's inverted file over t, built or brought up to date now. For a build
+ * the int8 copy comes first (IVF-SQ8): walks of an exact search skip rows
+ * by its bounds, read from per-list copies of the codes that the build
+ * makes when the copy exists; queries far from every cluster scan it
+ * (vcache.h). An index from the file is ready without it, which is most of
+ * the time until the first search. NULL if t has no usable vectors, or the
+ * cache set is not to be had. */
 static Ivf *index_data(Db *db, const VecIndex *vi, const Table *t) {
     CacheSet *cs = cache_use(t);
     if (!cs) return NULL;
     cache_build_lock(cs);
     Ivf **slot = cache_ivf(cs, vi->seq);
     if (!*slot) {
-        if (t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
         *slot = stored_data(db, vi, t);
+        if (!*slot && t->rows.len >= 16384) vcache_get((Table *)t, vi->col, vi->l2);
         if (!*slot) *slot = vclusters_take(cs, vi->col, vi->l2);
         if (*slot && !ivf_in_sync(*slot, t)) ivf_sync(*slot, t, vi->col);
         if (!*slot) {
@@ -311,6 +314,18 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     }
     cache_build_unlock(cs);
     return m;
+}
+
+void indexes_prepare(Db *db, Table *t) {
+    if (t->fts) fts_index_get(t, &db->stmt_arena);
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->vindexes, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (strncmp(vi->method, "ivf", 3) != 0 || ascii_casecmp_n(vi->table, strlen(vi->table), t->name, strlen(t->name)) != 0) continue;
+        Ivf *ix = index_data(db, vi, t);
+        if (ix) search_mode(vi, ix, t, 10, 1, NULL);
+    }
 }
 
 bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err) {
@@ -459,10 +474,9 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         *name = vi->name;
         *method = vi->method;
         IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
-        /* the column's int8 copy, if scans built one (none is built here;
-         * an approximate search has better codes, and bringing the copy up
-         * to date after a DELETE takes long) */
-        VCache *vc = ivf_estimates(ix, &mode) ? NULL : vcache_peek((Table *)t, col, l2);
+        /* the column's int8 copy (an approximate search has better codes
+         * and does not need it) */
+        VCache *vc = ivf_estimates(ix, &mode) ? NULL : t->rows.len >= 16384 ? vcache_get((Table *)t, col, l2) : vcache_peek((Table *)t, col, l2);
         VcQuery vq;
         bool have = vc && vcache_query(vc, q, dims, &vq);
         static _Thread_local int timing = -1; /* (per thread: sessions search at the same time) */

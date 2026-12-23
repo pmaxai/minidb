@@ -551,5 +551,6 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     if (rank) {
         plan_note(db, "TOP %lld BY %s FROM THE POSTINGS", (long long)sc->topk_k, e->fts_fn == FTS_FN_RANK ? "rank" : "bm25()");
     }
+    if (db->hub) cache_searched(t);
     return true;
 }

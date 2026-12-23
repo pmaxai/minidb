@@ -150,7 +150,7 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
 }
 
 /* pragma_<listing>: its kind (pragma_list_kind), else -1. */
-static int pragma_kind_of(const char *name) {
+int pragma_kind_of(const char *name) {
     size_t n = strlen(name);
     if (n <= 7 || ascii_casecmp_n(name, 7, "pragma_", 7) != 0) return -1;
     return pragma_list_kind(name + 7, n - 7);
@@ -185,13 +185,13 @@ static void info_row(void *ud, const Value *row) { table_insert(ud, row); }
 
 /* pragma_table_info(name) etc.: the rows of PRAGMA table_info(name). */
 static Table *table_info_fn(FromItem *s, EvalCtx *ctx, int kind) {
-    if (s->nargs < 1 || s->nargs > 2) {
+    if (s->nargs > 2 || (!s->nargs && !pragma_list_alone(kind))) {
         db_error(ctx->err, "wrong_argument_count", s->off, "%s() takes 1 or 2 arguments", s->name);
         db_error_hint(ctx->err, "%s('name')", s->name);
         return NULL;
     }
-    Value v;
-    if ((!s->lateral && !bind_expr(s->args[0], NULL, ctx->err)) || !eval_expr(ctx, s->args[0], &v)) return NULL;
+    Value v = v_null();
+    if (s->nargs && ((!s->lateral && !bind_expr(s->args[0], NULL, ctx->err)) || !eval_expr(ctx, s->args[0], &v))) return NULL;
     Table *t = table_function_shape(s);
     const char *name = v.type == VT_TEXT ? arena_strndup(ctx->arena, v.u.s, v.n) : NULL;
     if (!pragma_list_rows(ctx->db, kind, name, info_row, t, ctx->err)) {

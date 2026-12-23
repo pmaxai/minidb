@@ -917,6 +917,8 @@ bool keyed_select(Db *db, const struct Stmt *st, Output *out);
 /* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */
 Table *table_function(FromItem *it, EvalCtx *ctx);
+/* pragma_<listing>: its kind (pragma.h), else -1. */
+int pragma_kind_of(const char *name);
 /* The columns of a table function's result, without rows (for a lateral
  * function before its first run); NULL for an unknown function. */
 Table *table_function_shape(const FromItem *it);
@@ -1071,6 +1073,8 @@ void vclusters_make(Table *t, int col);
  * is none. ivf_grow: for one. (cs's build lock held.) */
 bool vindex_grow(Db *db, struct CacheSet *cs, const Table *t, int col);
 void vindex_sync(Db *db, struct CacheSet *cs, const Table *t, int col); /* ivf_sync all */
+/* What searches through t's vector and keyword indexes need is made in memory. */
+void indexes_prepare(Db *db, Table *t);
 void ivf_grow(struct CacheSet *cs, struct Ivf **slot, const Table *t, int col, bool l2, bool codes);
 /* At the end of an INSERT that noted db->loaded, when its own memory is
  * free again: what searches want to have (int8 copies, clusters). */

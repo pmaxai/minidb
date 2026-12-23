@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 17:42 UTC
+Updated: 2026-12-23 19:42 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
-Last run: unfinished: this run is still working (16:57 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (19:42 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -23,6 +23,22 @@ its first column, GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 19:42 UTC (23 Dec) speed: transactions on large tables: a new version of the
+  rows' array is made in the one the last version let go (rows.c): BEGIN,
+  UPDATE of one of 1M rows, COMMIT 0.8 (every 64th: 23) -> 0.04 ms. Server:
+  while one session reads a large table into memory, searches of the others
+  go on from the file (1M vectors: a stall of 3 s -> none); with a client
+  writing all the time, filtered searches 540-645 -> 2200-2600/s. A stored
+  vector index is loaded without the int8 copy (first search 1.5 -> 0.9 s).
+  PRAGMA table_list, database_list, quick_check, encoding, foreign_keys.
+- 18:52 UTC (23 Dec) speed: searches and filters after single changes: what is
+  made from rows follows the last 256 rowids changed (rownotes.c) instead of
+  comparing all rows, and nothing moves the codes of a million rows for one
+  DELETE: 1M vectors without an index 6-55 -> 0.4 ms after a change, with one
+  1.1 -> 0.3, filtered 1.7-2.2 -> 0.3-0.6. tools/probe_changes.py (in the gate).
+- 18:33 UTC (23 Dec) fix: filters gave wrong rows after about 20 single DELETEs in
+  a large table whose column has NULLs or reals (a block's count came back
+  to 0; since 22 Dec 06:34).
 - 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
   table and the few rows they leave of the small ones (cold_join.c): one per
   process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms
@@ -67,25 +83,12 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   stored: a new process did not check unique indexes on expressions or
   partial ones when it wrote to a large table it had not read
   (probe_cold_write.py and probe_index_alter.py find it now).
-- 14:18 UTC (23 Dec) speed: a table read whole from the file takes its column
-  indexes from there, too (colidx_load.c), and all of them are stored, with
-  the prefixes of two columns ("CIX2"; older files are read): queries in a
-  process of their own that need two whole tables of 200-300k rows and an
-  index 150-515 -> 50-97 ms.
-- 14:02 UTC (23 Dec) speed: `x IN (SELECT col FROM t)` and EXISTS look values up in
-  t's index while they are few beside its rows (a set of all of them only
-  after that; EXISTS with more conditions runs per row for as long as that
-  costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
-- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
-  of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
-  'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
    means for the r95 centroid pass (EXPERIMENTS Ideas): for the explorer.
-2. A DELETE of one row in 1M costs 0.4 ms itself: closing the gap in
-   Table.rows (Ideas "storage"), and the caches then compare all Row
-   pointers once (memcmp; a journal of deleted positions would skip it).
+2. A DELETE in the middle of 1M rows costs 0.2 ms for Table.rows, and a
+   filtered search after it 0.3 ms for the column's copy (Ideas "storage").
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their

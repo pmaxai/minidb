@@ -50,6 +50,7 @@ void table_free(Table *t) {
     for (int i = 0; i < t->nkeyidx; i++) keyidx_free(&t->keyidx[i]);
     free(t->keyidx);
     cacheset_release(t->caches);
+    free(t->notes);
     for (int i = 0; i < t->ncols; i++) {
         free(t->cols[i].name);
         free(t->cols[i].decl_type);
@@ -249,6 +250,7 @@ Table *table_clone(Table *t) {
     c->caches = cacheset_share(t);
     colidx_clone(c, t);
     xvals_clone(c, t);
+    notes_clone(c, t);
     if (__atomic_load_n(&t->ord_version, __ATOMIC_ACQUIRE) == t->version) {
         c->ord = t->ord;
         c->ord_version = c->version;
