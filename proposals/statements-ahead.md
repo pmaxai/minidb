@@ -1,6 +1,6 @@
 # Proposal: statements ahead
-Status: in progress
-Checked at: (to be filled in: the gate runs on the final tree)
+Status: ready
+Checked at: f79a87e (merged with main at 3f64f18)
 Switch: MINIDB_STATEMENTS=ahead (new; the default on this branch) | parallel (the default of main) | serial; asks to become the default: yes
 
 ## Idea
@@ -44,25 +44,27 @@ core and the main one waited for it), the next 64 are left alone, then
 128, up to 8192. The thread is started by the first statement asked
 for; with MINIDB_THREADS=1 there is none.
 
-## Results (2026-12-23 00:23-00:44 UTC, one run; 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz, AVX-512 + AMX; full sizes)
+## Results (2026-12-23 00:23-01:30 UTC, one run; 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz, AVX-512 + AMX; full sizes)
 The machine is noisy (the same program differs by 10-20% between
 minutes), so every comparison alternates the two methods; medians, best
-times in brackets.
+times in brackets. The first three lines are of the commit named above,
+the others of the same code before main's last six commits were merged.
 
 | Benchmark | current default (parallel) | this method (ahead) |
 |---|---|---|
-| load_rows, 15 runs each | 0.517 s (0.457) | 0.465 s (0.374): x1.11 |
+| load_rows, 10 runs each | 0.486 s (0.436) | 0.408 s (0.373): x1.19 |
+| the same load, tools/statements_load.py, 7 runs each: whole | 0.513 s (0.502) | 0.434 s (0.425): x1.18 |
+| ... before the COMMIT's answer / the COMMIT | 0.248 / 0.266 s | 0.168 / 0.266 s |
+| load_rows, 15 runs each (earlier, a noisier half hour) | 0.517 s (0.457) | 0.465 s (0.374): x1.11 |
 | load_rows in the whole benchmark, 4 runs each | 0.580 s (0.486) | 0.455 s (0.406): x1.27 |
-| the same load, tools/statements_load.py, 9 runs each: whole | 0.513 s (0.494) | 0.489 s (0.434) |
-| ... before the COMMIT's answer | 0.260 s (0.241) | 0.198 s (0.160): x1.31 |
-| ... the COMMIT | 0.266 s (0.248) | 0.287 s (0.242) |
-| the same load in memory (--memory), 9 runs each | 0.265 s (0.236) | 0.186 s (0.156): x1.43 |
+| the same load in memory (statements_load.py --memory), 9 runs each | 0.265 s (0.236) | 0.186 s (0.156): x1.43 |
 | pk_lookup, 15 runs each | 0.232 s (0.189) | 0.230 s (0.203) |
 | single_inserts, 15 runs each | 0.033 s (0.024) | 0.028 s (0.022) |
 
-The trace of a load with ahead: `959 asked for, 950 taken (44 waited for,
-7.8 ms), 9 not begun in time, 0 left alone; parsing 128.4 ms`: 128 ms of
-parsing left the main thread, which waited 8 ms for it.
+The trace of a load with ahead: `959 asked for, 930 taken (24 waited for,
+1.4 ms), 29 not begun in time, 0 left alone; parsing 104.7 ms`: 105 ms of
+parsing left the main thread, which waited 1.4 ms for it (in noisier
+minutes: 128 ms and 8 ms).
 
 All other benchmarks, whole benchmark 4 runs each in turn (41 lines):
 between x0.76 and x1.60, no pattern but one: the 14 vec1m_* lines were
@@ -92,7 +94,9 @@ transaction, on a file; 4.22G instructions): parse 35.6%, exec_insert
 3.4%.
 
 ## Tests
-All at the commit named above, on 2 cores, gcc 13.3 unless said.
+On 2 cores, gcc 13.3 unless said. All at the commit named above, except
+where "(61779df)" says: that is the same code before main's last six
+commits were merged (of the parser they change one local variable).
 - tools/gate.sh (fast build and full tests 6388/6388, statements_diff,
   statements_ahead, checking build, sql_regress, quick checking run
   1820/1820): ok with the method on (default), off
@@ -100,31 +104,29 @@ All at the commit named above, on 2 cores, gcc 13.3 unless said.
   (MINIDB_STATEMENTS_AHEAD_MIN=0 MINIDB_STATEMENTS_MIN_US=0: every
   waiting statement parsed ahead, every pair of SELECTs a run).
 - tools/test_all_methods.sh: 27 ok. ./build.sh unit: all ok.
-  tools/arm64.sh: 1820/1820. tests/edge.py --only threads,memory: ok.
+  tools/arm64.sh: 1820/1820. tests/edge.py --only threads,memory: ok
+  (cores busy 1.00 with MINIDB_THREADS=1, 1.93 with 2).
   tools/probe_commit_groups.py default and forced: 100 rounds, 0
   problems.
 - CC=clang ./build.sh (clang 18.1): builds, quick tests 1820/1820,
   statements_ahead ok. ./build.sh portable: the same. gcc-12 is not
-  installed here: not checked (the new code has no variable that is set
-  on some paths only; the changed files compile without warnings at -O1
-  and -O2 with gcc 13 and clang).
+  installed here: not checked.
 - tools/statements_check.sh (fast and checking build: statements_diff
   900 scripts for parallel and ahead, statements_stress 40 + 4 + 10
-  seeds in turn, statements_procs, statements_ahead 22 + 7 seeds): 0
+  seeds in turn, statements_procs, statements_ahead 22 + 7 seeds): ok, 0
   differ, 0 stale.
-- tools/statements_ahead.py (new): fast build 10 seeds, checking build 5,
-  clang 3, portable 3: 0 differ (about 370 statements asked for a seed,
-  300 taken).
 - Thread sanitizer (private build script: ./build.sh threads fails on
   main with gcc 13, constraint.c:855, see the statements-parallel
-  proposal): statements_ahead 8 seeds, statements_stress --modes ahead 6
-  seeds, statements_procs --mode ahead, statements_diff --modes ahead
-  for all 89 test files in memory and on a file and for the 136 scripts
-  of unittests/sql (2 over my time limit of 150 s under the sanitizer:
-  replace_growth, text_limit, as with parallel): no report. One report
-  on the way, fixed: ahead_done read slot states without the lock.
-- Fuzzer (tools/fuzz.sh 400 with everything forced, checking build):
-  5715 runs of about 40 statements, 0 problem inputs.
+  proposal): statements_ahead 6 seeds, statements_stress --modes ahead 4
+  seeds, statements_diff --modes ahead for the 89 test files in memory:
+  no report. (61779df): also the test files on a file, the 136 scripts
+  of unittests/sql in memory (2 over my time limit of 150 s under the
+  sanitizer: replace_growth, text_limit, as with parallel),
+  statements_procs --mode ahead: no report. One report on the way,
+  fixed: ahead_done read slot states without the lock.
+- Fuzzer with everything forced, checking build, 200 s: 3922 runs
+  of about 40 statements, 0 problem inputs; (61779df)
+  400 s: 5715 runs of about 40 statements, 0 problem inputs.
 - The second thread sleeps when nothing is asked for: after a load, with
   the input open and silent for 2 s, the program used 0.01 s of
   processor time (a first version spun there: the flag it watches was
@@ -183,10 +185,11 @@ Nothing in the file format, build.sh, tests/ or the core types.
   several threads, and packed into pages without the copies.
 
 ## Log (newest first)
-2026-12-23 01:05 UTC: final tree checked (gate on/off/forced, the list
-under Tests), numbers taken in one run, status ready. Nothing open on my
-side. If it is returned: the numbers are small against this machine's
-noise; tools/statements_load.py and the trace line show the mechanism
+2026-12-23 01:35 UTC: main's six new commits (3f64f18) merged, the
+checks repeated at the merge (list under Tests), load_rows measured
+again (x1.19, x1.18), status ready. Nothing open on my side. If it is
+returned: the gain is small against this machine's noise in bad
+minutes; tools/statements_load.py and the trace line show the mechanism
 (parse time moved, time waited).
 
 2026-12-22 23:40 UTC: first version built: one statement ahead gave
