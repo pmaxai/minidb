@@ -1053,16 +1053,18 @@ static bool check_unrun_select(EvalCtx *ctx, Select *s) {
 
 bool bind_unrun(EvalCtx *ctx) { return !ctx->sel || check_unrun_select(ctx, ctx->sel); }
 
-static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
+static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp, Pins *pins);
 
 static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
-    bool ok = select_on_rows(db, s, sl, sink, ctxp);
+    Pins pins = {0};
+    bool ok = select_on_rows(db, s, sl, sink, ctxp, &pins);
+    unpin_vectors(&pins);
     if (!ok && ctxp->err->set) return false;
     /* also when the sink stopped early (false without an error) */
     return check_unrun_select(ctxp, s) && ok;
 }
 
-static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
+static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp, Pins *pins) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = *ctxp; /* subqueries run below point at this copy */
     DbError *err = ctx.err;
@@ -1166,6 +1168,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     if (wins.len) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         bool ok = resolve_order(s, &base, rcs, ncols, ref, err);
+        if (ok) pin_vectors(&ctx, sl, s, rcs, ncols, pins);
         if (ok && grouped) ok = select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         else if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         vec_free(&wins);
@@ -1174,10 +1177,12 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
+        pin_vectors(&ctx, sl, s, rcs, ncols, pins);
         if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink, false);
     }
     int64_t produced = 0;
+    pin_vectors(&ctx, sl, s, rcs, ncols, pins);
     Scan sc;
     scan_init(&sc, sl, s->from, &ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;

@@ -285,7 +285,8 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
 }
 
 /* GROUP BY … ORDER BY min(distance) LIMIT k (or max(1 - distance) DESC,
- * score.c): groups from the nearest rows alone (jointopk.c). A group's nearest row is among them if any of its
+ * score.c), and SELECT min(distance) FROM …: groups from the nearest rows
+ * alone (jointopk.c). A group's nearest row is among them if any of its
  * rows is, so k groups are the answer if there are as many. */
 typedef struct Nearest {
     size_t take;   /* so many rows (0: as many as seems right) */
@@ -293,32 +294,49 @@ typedef struct Nearest {
     bool off;      /* not that kind of query, or no use */
 } Nearest;
 
-static bool nearest_scan(Nearest *near, Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, Expr *const *calls,
+static bool nearest_scan(Nearest *near, Scan *sc, Select *s, const ResultCol *rcs, const int *ref, Expr *const *calls,
                          const AggKind *kinds, int nagg, int64_t most, bool *all) {
     JoinTopk j;
-    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (!s->ngroup && !nagg) return false;
+    const Expr *e = !s->ngroup ? calls[0] : ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    OrderTerm by = s->ngroup ? s->order[0] : (OrderTerm){.e = (Expr *)e, .desc = kinds[0] == AGG_MAX, .nulls = 2};
     Score all_of, each;
-    if (!score_of(sc->ctx, e, &all_of) || !all_of.agg || all_of.down != s->order[0].desc) return false;
+    if (!score_of(sc->ctx, e, &all_of) || !all_of.agg || all_of.down != by.desc) return false;
     const Expr *arg = all_of.agg->args[0];
     if (!score_of(sc->ctx, arg, &each)) return false;
     for (int i = 0; i < nagg; i++) { /* (each takes the group's nearest row) */
         if (kinds[i] != (each.down ? AGG_MAX : AGG_MIN) || calls[i]->nargs != 1 || !same_score(sc, calls[i]->args[0], arg)) return false;
     }
-    if (!join_topk_plan(&j, sc, score_per_row(sc->ctx->arena, e, all_of.agg), &s->order[0], most)) return false;
+    if (!join_topk_plan(&j, sc, score_per_row(sc->ctx->arena, e, all_of.agg), &by, most)) return false;
     j.exact = true;
     if (near->take) j.take = near->take;
     near->take = j.take;
     /* (a row without a distance does not make its group the first one) */
-    return j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all) && (*all || !j.nones);
+    const bool ok = j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all) && (*all || !j.nones);
+    s->near_all = s->correlated && ok && *all;
+    return ok;
 }
 
 static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near);
 
+/* Is a result column the min() or max() of a distance's score? */
+static bool best_distance(const ResultCol *rcs, int ncols, EvalCtx *ctx) {
+    for (int i = 0; i < ncols; i++) {
+        const Expr *e = rcs[i].e;
+        Score sc;
+        while ((e->kind == EX_BINARY || e->kind == EX_UNARY) && e->a) e = e->a->konst && e->b ? e->b : e->a;
+        if (e->kind != EX_FUNC || e->win || e->nargs != 1 || (aggregate_kind(e) != AGG_MIN && aggregate_kind(e) != AGG_MAX)) continue;
+        if (e->args[0]->kind != EX_COLUMN && score_of(ctx, e->args[0], &sc)) return true;
+    }
+    return false;
+}
+
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     Nearest near = {0};
-    near.off = limit < 1 || limit >= INT64_MAX - offset || !s->ngroup || !s->norder || s->having || s->distinct || wins->len;
+    near.off = s->near_all || (s->ngroup ? limit < 1 || limit >= INT64_MAX - offset || !s->norder : !limit || !best_distance(rcs, ncols, ctx)) || s->having ||
+               s->distinct || wins->len;
     while (!near.off) {
         near.again = false;
         const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near);
@@ -417,7 +435,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
     bool near_all = false;
-    if (near && !nearest_scan(near, &sc, s, rcs, ref, calls.items, kinds, nagg, most, &near_all)) {
+    if (near && !nearest_scan(near, &sc, s, rcs, ref, calls.items, kinds, nagg, s->ngroup ? most : 1, &near_all)) {
         near->off = near->again = true;
         vec_free(&calls);
         hm_free(&index);
@@ -556,7 +574,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     hm_free(&index);
     free(ikeys);
     free(igrp);
-    if (near && ok && !near_all && (int64_t)groups.len < most) {
+    if (near && ok && !near_all && (int64_t)groups.len < (s->ngroup ? most : 1)) {
         for (size_t g = 0; g < groups.len; g++) {
             for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
         }

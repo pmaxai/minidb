@@ -103,6 +103,17 @@ enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_
        WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
 int window_kind(const Expr *call);
 
+/* pinvec.c: in the distances of a bound query, a query vector that is the
+ * same for every row of this run (a scalar subquery's, an enclosing
+ * query's, a one-row table's) becomes a constant until unpin_vectors. */
+typedef struct Pin {
+    Expr **at;
+    Expr *was;
+} Pin;
+typedef VEC(Pin) Pins;
+void pin_vectors(EvalCtx *ctx, const SourceList *sl, const Select *s, const ResultCol *rcs, int ncols, Pins *pins);
+void unpin_vectors(Pins *pins);
+
 /* wintop.c: which rows the window functions wins of s need, if not all:
  * the first `first` by the terms `by` (PARTITION BY, then ORDER BY; -1: no),
  * or the first `each` of each partition (0: no; ties: and those equal to the

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 03:18 UTC
+Updated: 2026-12-23 03:31 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 03:31 UTC (23 Dec) speed: searches whose query vector comes from a
+  subquery, a one-row WITH table, a row found by id or the enclosing row
+  (pinvec.c) work like those with a constant one: 160 -> 17 ms for 50
+  searches, 42 -> 2 ms for the first on a file; so does min(distance).
 - 03:18 UTC (23 Dec) speed: aggregates over moving window frames take rows
   out again (min/max: a queue) and RANGE bounds are found by halving; both
   were quadratic: 20,000 rows 490-1990 -> 5 ms. tools/probe_window_frames.py.
@@ -53,21 +57,6 @@ None open.
   Costs of walking an index as SQLite's (joincost.c walk_rows).
 - 01:06 UTC (23 Dec) speed: lookups through an index stored in the file:
   5000 on a 1M-row file 0.17 -> 0.12 s.
-- 01:00 UTC (23 Dec) speed: joins that only count their last table take an
-  index lookup's rows at once (joincount.c): 147 -> 13 ms.
-- 00:52 UTC (23 Dec) speed: correlated subqueries run once per different
-  outer values (memo.c): 1M rows 720 -> 99 ms, 3.0 -> 0.14 s; joins in
-  them no longer run out of memory unless every key differs.
-- 00:30 UTC (23 Dec) speed: `WHERE distance < c` in vector searches: nearest
-  5 under a threshold 4.4 -> 0.26 ms, count under it 3.1 -> 0.63 ms.
-- 00:26 UTC (23 Dec) views, WITH tables and FROM subqueries are folded into
-  their query (fold.c): a lookup in a view of 1M rows 160 -> 0.01 ms, a
-  vector search over a subquery 6.4 -> 0.4 ms. Subqueries have no rowid.
-- 00:09 UTC (23 Dec) speed: ORDER BY an indexed column with LIMIT over a
-  join walks the index (1M rows: 220 -> 0.1 ms). tools/probe_join_topk.py.
-- 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
-  without an index in its automatic index's order: rows, ties and
-  group_concat as from SQLite; LEFT + INNER joins 3-10x faster.
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

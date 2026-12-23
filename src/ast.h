@@ -298,6 +298,7 @@ typedef struct Select {
     bool pushed;           /* push_into has told it what the query reading it wants: conditions, a LIMIT, and */
     const Expr *rn;        /* only rows whose result rn, a row_number() or rank(), is … */
     int64_t rn_most;       /* … at most this (0: all) */
+    bool near_all;         /* correlated: the last run's min(distance) had so few rows that all were looked at (group.c) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
     const char **nest_from; /* nested: per result column its table's name in the join (NULL: none) */

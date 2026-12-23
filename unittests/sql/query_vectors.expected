@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 90}
+{"ok": true, "changes": 2000}
+{"ok": true, "columns": ["id"], "rows": [[1216], [1370], [161], [1062]]}
+{"ok": true, "columns": ["id", "dist"], "rows": [[1216, 1.414], [1370, 2.828], [161, 3.162], [1062, 4.0]]}
+{"ok": true, "columns": ["id", "title"], "rows": [[1216, "doc 73"], [1370, "doc 84"], [161, "doc 60"], [1062, "doc 62"]]}
+{"ok": true, "columns": ["id"], "rows": [[891], [737], [1045], [1946]]}
+{"ok": true, "columns": ["id"], "rows": [[891], [737], [1045], [1946]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[9]]}
+{"ok": true, "columns": ["id", "nearest"], "rows": [[1, 1210], [7, 1216], [49, 1258], [50, 1], [51, 1260]]}
+{"ok": true, "columns": ["id", "d", "near"], "rows": [[1, 1.414, 7], [7, 1.414, 7], [49, 1.414, 7], [50, null, 0], [51, 1.414, 7]]}
+{"ok": true, "columns": ["id", "round(min(vec_distance_l2(e, '[50,60]')), 3)"], "rows": [[891, 1.0]]}
+{"ok": true, "columns": ["round(max(1 - vec_distance_cosine(e, '[50,60]')), 6)", "count(*)"], "rows": [[0.999955, 21]]}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 18, "column": 59, "hint": "columns of chunks: id, doc, e"}}

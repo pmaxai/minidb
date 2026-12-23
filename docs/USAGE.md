@@ -459,6 +459,15 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   costs that search nothing (the nearest `k` are found, then those over
   the number dropped); without the `ORDER BY … LIMIT` the rows under the
   number are found the same way, in one loop (tables of 1024 rows or more).
+- The query vector (`constant` here) may also come from elsewhere in the
+  statement, as long as it is one for the whole query: a scalar subquery
+  (`ORDER BY vec_distance_cosine(emb, (SELECT emb FROM chunks WHERE id =
+  7))`), a table of one row (`WITH q AS (SELECT embed('…') AS v) … FROM
+  chunks, q ORDER BY vec_distance_cosine(emb, q.v)`), a row found by its id
+  (`FROM chunks a, chunks b WHERE a.id = 7 …`), or the enclosing query (`SELECT
+  a.id, (SELECT b.id FROM chunks b WHERE b.id <> a.id ORDER BY
+  vec_distance_cosine(b.emb, a.emb) LIMIT 1) FROM chunks a`: a search per row).
+  `SELECT min(vec_distance_cosine(emb, constant))` is such a search, too.
 - Scores made of a distance or a rank count as that distance: `SELECT id,
   1 - vec_distance_cosine(emb, constant) AS score … WHERE score > 0.5
   ORDER BY score DESC LIMIT 10`, also `100 * (1 - d / 2)`, `1 / (1 + d)`,

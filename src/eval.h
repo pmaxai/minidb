@@ -34,6 +34,9 @@ struct EvalCtx {
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);
+/* The same value for every row of the query it stands in, as long as that
+ * runs: a constant, or an enclosing query's column. */
+static inline bool expr_fixed(const Expr *e) { return e->konst || (e->kind == EX_COLUMN && e->depth > 0); }
 /* The collation an expression brings to ORDER BY, GROUP BY, DISTINCT and
  * min/max: an explicit COLLATE, else a bound column's, else BINARY. */
 static inline int expr_collation(const Expr *e) {

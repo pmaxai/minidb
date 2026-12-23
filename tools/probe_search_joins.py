@@ -6,7 +6,8 @@ recognises; ranks: as sqlite3. With a unique ORDER BY the rows must be
 equal, else (ties) their distances or ranks. Random tables have duplicate
 vectors and texts, NULL and zero vectors, rows without a partner or with
 many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
-subqueries, GROUP BY with min(distance), row_number() by the distance, scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
+subqueries, GROUP BY with min(distance), row_number() by the distance,
+query vectors from subqueries, outer rows and one-row tables, scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
 
 --file: the tables are written to a file, and every query is the first of
 its own process (tables that are not read as a whole).
@@ -102,6 +103,23 @@ def vectors(r, binary, nq):
             q = "SELECT %s, %s AS k FROM %s%s GROUP BY %s ORDER BY k%s LIMIT %d" % (by, best % key, "chunks m JOIN docs d ON d.id = m.doc" if by == "d.id" or r.random() < 0.6 else "chunks m",
                                                                                      r.choice(["", " WHERE m.id % 5 > 0"]), by, desc, r.choice([1, 5, 10]))
             full = False
+        elif r.random() < 0.3:  # the query vector from elsewhere in the statement (pinvec.c)
+            metric, few = r.choice(["cosine", "l2"]), r.choice(["m.id <> a.id", "m.id > a.id", "m.doc = a.doc", "m.id % 3 = a.id % 3 AND m.id <> a.id"])
+            to = "vec_distance_%s(m.e, %%s)" % metric
+            one, lim, order = r.randint(1, 9), r.choice([1, 3, 10]), r.choice(["{} , m.id", "{} DESC, m.id", "1 - {} DESC, m.id"])
+            q, key = r.choice([
+                ("SELECT m.id FROM chunks m WHERE m.id <> %d ORDER BY %s LIMIT %d" % (one, order.format("K"), lim), to % ("(SELECT e FROM chunks WHERE id = %d)" % one)),
+                ("SELECT m.id, a.id FROM chunks a, chunks m WHERE a.id = %d AND %s ORDER BY %s LIMIT %d" % (one, few, order.format("K"), lim), to % "a.e"),
+                ("SELECT m.id, d.title FROM chunks m JOIN chunks a ON %s LEFT JOIN docs d ON d.id = m.doc WHERE a.id = %d ORDER BY %s LIMIT %d" % (few, one, order.format("K"), lim), to % "a.e"),
+                ("WITH q AS (SELECT vector('%s') AS v) SELECT m.id FROM chunks m, q ORDER BY %s LIMIT %d" % (vec(), order.format("K"), lim), to % "q.v"),
+                ("WITH q (v, w) AS (SELECT e, id FROM chunks WHERE id = %d) SELECT m.id FROM q LEFT JOIN chunks m ON m.id <> q.w ORDER BY %s LIMIT %d" % (one, order.format("K"), lim), to % "q.v"),
+                ("SELECT a.id, (SELECT m.id FROM chunks m WHERE %s ORDER BY %s LIMIT 1) FROM chunks a WHERE a.id < 12" % (few, order.format("K")), to % "a.e"),
+                ("SELECT a.id, (SELECT min(K) FROM chunks m WHERE %s) FROM chunks a WHERE a.id < 12" % few, to % "a.e"),
+                ("SELECT a.id, (SELECT count(*) FROM chunks m WHERE %s AND K < 0.7) FROM chunks a WHERE a.id < 12" % few, to % "a.e"),
+                ("SELECT m.id, min(K) FROM chunks m WHERE m.id %% 7 <> %d" % one, key),
+                ("SELECT max(1 - K), m.doc FROM chunks m JOIN docs d ON d.id = m.doc WHERE d.lang = 'en'", key)])
+            pairs.append((q.replace("K", key), q.replace("K", "max(%s, %s)" % (key, key)), "ORDER BY" in q or "SELECT a.id" in q))
+            continue
         elif r.random() < 0.2:  # numbered by the distance (wintop.c)
             part, frm = r.choice(["", "", "PARTITION BY m.doc "]), r.choice(["chunks m", "chunks m", "chunks m JOIN docs d ON d.id = m.doc"])
             w = "row_number() OVER (%sORDER BY %s, m.id)" % (part, key)

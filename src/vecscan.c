@@ -82,7 +82,7 @@ static bool num_terms(EvalCtx *ctx, const Expr *w, const Table *t, NumTerm *out,
         k = w->a;
         op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : op == OP_GE ? OP_LE : op;
     }
-    if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !k->konst) return false;
+    if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !expr_fixed(k)) return false;
     if (col_cmp_aff(t, c->col) == AFF_TEXT) return false;
     Value v;
     if (!eval_silent(ctx, k, &v) || (v.type != VT_INT && v.type != VT_REAL)) return false;

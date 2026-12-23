@@ -841,7 +841,7 @@ static bool term_of(EvalCtx *ctx, const Expr *w, const Table *t, bool texts, Num
         k = w->a;
         op = op == OP_LT ? OP_GT : op == OP_LE ? OP_GE : op == OP_GT ? OP_LT : op == OP_GE ? OP_LE : op;
     }
-    if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !k->konst) return false;
+    if (c->kind != EX_COLUMN || c->depth != 0 || c->col < 0 || c->col >= t->ncols || !expr_fixed(k)) return false;
     const int aff = col_cmp_aff(t, c->col);
     if (aff == AFF_TEXT && !texts) return false;
     DbError *saved = ctx->err, scratch = {0};

@@ -1546,3 +1546,20 @@ search, keyword index from the file, column indexes through writes).
   copy help to make it (threads_shared).
 - 22:09 UTC wrong answer of 21:05 fixed: t LEFT JOIN o WHERE o.id > 5
   kept rows without a match (carried-over conditions, joinplan.c).
+
+## Done entries moved 2026-12-23 03:31 UTC
+- 01:00 UTC (23 Dec) speed: joins that only count their last table take an
+  index lookup's rows at once (joincount.c): 147 -> 13 ms.
+- 00:52 UTC (23 Dec) speed: correlated subqueries run once per different
+  outer values (memo.c): 1M rows 720 -> 99 ms, 3.0 -> 0.14 s; joins in
+  them no longer run out of memory unless every key differs.
+- 00:30 UTC (23 Dec) speed: `WHERE distance < c` in vector searches: nearest
+  5 under a threshold 4.4 -> 0.26 ms, count under it 3.1 -> 0.63 ms.
+- 00:26 UTC (23 Dec) views, WITH tables and FROM subqueries are folded into
+  their query (fold.c): a lookup in a view of 1M rows 160 -> 0.01 ms, a
+  vector search over a subquery 6.4 -> 0.4 ms. Subqueries have no rowid.
+- 00:09 UTC (23 Dec) speed: ORDER BY an indexed column with LIMIT over a
+  join walks the index (1M rows: 220 -> 0.1 ms). tools/probe_join_topk.py.
+- 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
+  without an index in its automatic index's order: rows, ties and
+  group_concat as from SQLite; LEFT + INNER joins 3-10x faster.
