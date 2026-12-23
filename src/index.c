@@ -148,7 +148,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
 bool drop_plain_index(Db *db, const char *name) {
     Table *t;
     bool unique;
-    size_t pos;
+    size_t pos = 0;
     if (!find_index(db, name, &t, &unique, &pos)) return false;
     t = table_for_write(db, t); /* a copy keeps the order of keys */
     if (!unique && pos >= t->indexes.len) {

@@ -799,7 +799,7 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
             return JV_FOUND;
         }
         if (how != JV_EDIT_SET && how != JV_EDIT_INSERT) return JV_NOTFOUND;
-        Jv *nv;
+        Jv *nv = NULL;
         JvRc rc = create_rest(a, next, end, val, &nv);
         if (rc != JV_FOUND) return rc;
         jv_push(a, v, key_node(a, key, klen));
@@ -821,7 +821,7 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
             return JV_FOUND;
         }
         if (ix != v->nk || (how != JV_EDIT_SET && how != JV_EDIT_INSERT)) return JV_NOTFOUND;
-        Jv *nv;
+        Jv *nv = NULL;
         JvRc rc = create_rest(a, next, end, val, &nv);
         if (rc == JV_FOUND) jv_push(a, v, nv);
         return rc;

@@ -336,7 +336,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     const Table *t = src->t;
     if (t->stream) return true;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-    int metric, col;
+    int metric = 0, col = -1;
     const Expr *qe;
     if (!vec_distance_term(e, src, &metric, &col, &qe)) return true;
     size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;

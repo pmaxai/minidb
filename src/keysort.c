@@ -23,19 +23,20 @@ static void insertion(KeyAt *a, size_t n) {
     }
 }
 
-static void merge(KeyAt *a, size_t n, KeyAt *tmp) {
-    if (n <= FEW) {
-        insertion(a, n);
-        return;
-    }
-    const size_t m = n / 2;
-    merge(a, m, tmp);
-    merge(a + m, n - m, tmp);
+/* Two sorted runs next to each other, a[0 … m) and a[m … n). */
+static void join_runs(KeyAt *a, size_t m, size_t n, KeyAt *tmp) {
     if (a[m - 1].p <= a[m].p) return;
     memcpy(tmp, a, sizeof *a * m);
     for (size_t i = 0, j = m, o = 0; i < m; o++) {
         if (j < n && a[j].p < tmp[i].p) a[o] = a[j++];
         else a[o] = tmp[i++];
+    }
+}
+
+static void merge(KeyAt *a, size_t n, KeyAt *tmp) {
+    for (size_t i = 0; i < n; i += FEW) insertion(a + i, n - i < FEW ? n - i : FEW);
+    for (size_t w = FEW; w < n; w *= 2) {
+        for (size_t i = 0; i + w < n; i += 2 * w) join_runs(a + i, w, n - i < 2 * w ? n - i : 2 * w, tmp);
     }
 }
 

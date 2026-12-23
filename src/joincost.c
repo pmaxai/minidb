@@ -770,7 +770,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     if (!access_reorders(sc)) {
         for (int i = 0; i < p->nl; i++) p->l[i].need |= (1u << p->l[i].src) - 1;
     }
-    Path best;
+    Path best = {0};
     if (!plan_best(p, &best)) return;
     sc->autos = arena_alloc(a, sizeof *sc->autos * (size_t)n);
     const Loop *first = &p->l[best.loop[0]];
@@ -817,7 +817,7 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
     if (!bind_subqueries(sc)) return o;
     sc->fills = none;
     Plan p;
-    Path best;
+    Path best = {0};
     plan_init(&p, sc, where);
     if (plan_best(&p, &best)) {
         const Loop *l = &p.l[best.loop[0]];
@@ -856,7 +856,7 @@ short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool 
         else access_terms(&sc, s->where);
         if (sl->n > 1) access_derive(&sc);
         Plan p;
-        Path best;
+        Path best = {0};
         plan_init(&p, &sc, s->where);
         if (sl->n == 1 && !s->distinct) {
             p.nl = 0;

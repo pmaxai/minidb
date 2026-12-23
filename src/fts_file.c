@@ -239,8 +239,9 @@ bool fts_file_find(const FtsFile *f, const char *key, size_t len, uint32_t *no) 
         Record r;
         uint32_t wl;
         ok = word_at(f, mid, &r, &wl);
+        if (!ok) break;
         const size_t n = wl < len ? wl : len;
-        ok = ok && blob_read(f->p, f->root, f->at_words + r.word, n, buf);
+        ok = blob_read(f->p, f->root, f->at_words + r.word, n, buf);
         if (!ok) break;
         const int c = memcmp(buf, key, n);
         if (c < 0 || (c == 0 && wl < len)) lo = mid + 1;
@@ -252,7 +253,7 @@ bool fts_file_find(const FtsFile *f, const char *key, size_t len, uint32_t *no) 
 }
 
 bool fts_file_word(const FtsFile *f, uint32_t no, FtsWord *w) {
-    Record r;
+    Record r = {0};
     memset(w, 0, sizeof *w);
     if (no >= f->nterms || !word_at(f, no, &r, &w->len)) return false;
     if (r.rows > f->nrows || r.row_bytes < r.rows || r.at + r.row_bytes + r.place_bytes > f->at_words) return false;

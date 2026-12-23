@@ -251,8 +251,8 @@ bool agg_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKin
     *any = false;
     int cols[AGG_COPIES_MAX];
     ColView view[AGG_COPIES_MAX];
-    size_t lo, hi;
-    const uint32_t *ix;
+    size_t lo = 0, hi = 0;
+    const uint32_t *ix = NULL;
     OrdView ord[AGG_COPIES_MAX];
     bool ordered = false;
     if (s->ngroup || nagg < 1 || !copy_setup(sc, s, calls, kinds, nagg, cols, view, NULL, 0, NULL, &ix, &lo, &hi, ord, &ordered))
@@ -528,12 +528,12 @@ bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggK
     int cols[AGG_COPIES_MAX], kcols[2], ops[2];
     int64_t cs[2];
     ColView view[AGG_COPIES_MAX], kvs[2];
-    size_t lo, hi;
+    size_t lo = 0, hi = 0;
     if (s->ngroup < 1 || s->ngroup > 2) return false;
     for (int k = 0; k < s->ngroup; k++) {
         if (!key_form(s->group[k], sc->sl->src[0].t, &kcols[k], &ops[k], &cs[k])) return false;
     }
-    const uint32_t *ix;
+    const uint32_t *ix = NULL;
     if (!copy_setup(sc, s, calls, kinds, nagg, cols, view, kcols, s->ngroup, kvs, &ix, &lo, &hi, NULL, NULL)) return false;
     Table *t = sc->sl->src[0].t;
     size_t n = t->rows.len;

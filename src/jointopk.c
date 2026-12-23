@@ -43,7 +43,7 @@ bool same_score(const Scan *sc, const Expr *x, const Expr *y) {
     if (x == y) return true;
     Score s1, s2;
     if (!score_of(sc->ctx, x, &s1) || !score_of(sc->ctx, y, &s2) || !score_steps_same(&s1, &s2)) return false;
-    const Expr *a, *b, *p, *q;
+    const Expr *a = NULL, *b = NULL, *p = NULL, *q = NULL;
     int m1, m2, c1, c2;
     const int k = ranked_source(sc, s1.in, &a);
     if (k < 0 || ranked_source(sc, s2.in, &b) != k || a->kind != EX_FUNC || b->kind != EX_FUNC) return false;

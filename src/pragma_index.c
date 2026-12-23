@@ -76,6 +76,7 @@ static bool index_list_rows(Db *db, const char *name, void (*emit)(void *, const
 }
 
 static bool find_ref(Db *db, const char *name, IdxRef *out) {
+    *out = (IdxRef){0};
     size_t it = 0;
     const HmEntry *e;
     bool found = false;
