@@ -197,6 +197,7 @@ typedef struct Table {
     uint64_t log_from, log_all;
     bool unsorted;      /* rows may be out of rowid order (table_mark_unsorted) */
     size_t sorted_len;  /* … only from this position on */
+    short expected;     /* … 1000 + 10 * log2 of the rows SQLite expects in it (Select.expected; 0: not known) */
     bool auto_index;    /* statement temp table (CTE / FROM subquery result): joins may add
                            plain indexes on their own (access.c), lookups from 16 rows */
     struct FtsTable *fts; /* fts5 virtual table (owned, fts.h), NULL = ordinary */

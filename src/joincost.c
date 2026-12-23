@@ -13,6 +13,8 @@
 enum {
     N_ROWS = 200,       /* L: every table has about 2^20 rows */
     N_LOG = 43,         /* L: log2 of that */
+    ZERO = 1000,        /* Table.expected: L + this */
+    MOST = 320,         /* L: no query is thought to give more */
     TERMS = 40, LOOPS = 48, WANTED = 8, KEEP = 12,
     PLANNED = 8         /* tables in the search */
 };
@@ -38,6 +40,19 @@ static int lsum(int a, int b) {
 
 /* L of log2(x), x given as L. */
 static int llog(int x) { return x <= 10 ? 0 : lest((uint64_t)x) - 33; }
+
+static int most(int a, int b) { return a > b ? a : b; }
+
+short expected_rows(uint64_t n) { return (short)(ZERO + lest(n)); }
+
+short expected_sum(short a, short b) { return a && b ? (short)(ZERO + lsum(a - ZERO, b - ZERO)) : 0; }
+
+short expected_limit(short e, const Expr *limit) {
+    while (limit && limit->kind == EX_UNARY && limit->op == OP_POS) limit = limit->a;
+    if (!e || !limit || limit->kind != EX_LITERAL || limit->bound || limit->lit.type != VT_INT || limit->lit.u.i <= 0) return e;
+    const short n = expected_rows((uint64_t)limit->lit.u.i);
+    return n < e ? n : e;
+}
 
 /* ---- conditions ---- */
 
@@ -102,6 +117,8 @@ typedef struct Plan {
     Loop l[LOOPS];
     int nl;
     Wanted want;
+    int rows[PLANNED]; /* L: the rows of each table (a stored subquery's by what it does, all others N_ROWS) */
+    bool raw;          /* conditions that no loop uses drop no rows */
 } Plan;
 
 /* The tables whose columns e names; with a subquery that is not bound yet
@@ -216,13 +233,13 @@ static bool beats(const Plan *p, const Loop *a, const Loop *b) {
 static void add_loop(Plan *p, Loop l) {
     const uint32_t there = l.need | 1u << l.src;
     int drop = 0;
-    for (int i = 0; i < p->nt && !l.autos; i++) {
+    for (int i = 0; i < p->nt && !l.autos && !p->raw; i++) {
         const Term *t = &p->t[i];
         if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (l.terms >> i & 1)) continue;
         l.out--;
         if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
     }
-    if (l.out > N_ROWS - drop && !l.autos) l.out = N_ROWS - drop;
+    if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
     int kept = p->nl;
     while (kept > 0 && p->l[kept - 1].src == l.src) kept--;
     for (int i = kept; i < p->nl; i++) {
@@ -383,6 +400,7 @@ static void source_loops(Plan *p, int s) {
     const FromItem *it = &sc->items[s];
     const uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
     const bool stored = t->auto_index && !(it->sub && folded(it->sub));
+    const int rows = p->rows[s], halves = llog(rows);
     int wide = t->ipk < 0;
     for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
     wide = lest((uint64_t)wide * 4);
@@ -402,8 +420,8 @@ static void source_loops(Plan *p, int s) {
         for (int x = 0; x < 2; x++) {
             const Handle *h = &p->t[i].h[x];
             if (!h->autos || h->src != s) continue;
-            add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + (stored ? -25 : 28),
-                               .run = lsum(N_LOG, 43), .out = 43, .autos = true});
+            add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .setup = most(halves + rows + (stored ? -25 : 28), 0),
+                               .run = lsum(halves, 43), .out = 43, .autos = true});
             tied = true;
             break;
         }
@@ -414,10 +432,10 @@ static void source_loops(Plan *p, int s) {
             const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
             const uint32_t need = reads(sc->sl, key);
             if (reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
-            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + 38, .run = lsum(N_LOG, 43), .out = 43, .autos = true});
+            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + 38, .run = lsum(halves, 43), .out = 43, .autos = true});
         }
     }
-    add_loop(p, (Loop){.src = s, .need = before, .run = N_ROWS + 16, .out = N_ROWS, .order = BY_ROWID});
+    add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID});
     index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_ROWID}, true, 0, 0);
     if (t->auto_index) return;
     const size_t nk = t->keys.len, all = nk + t->indexes.len;
@@ -735,7 +753,11 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->sc = sc;
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
-    p->want.any = p->want.group = false;
+    p->want.any = p->want.group = p->raw = false;
+    for (int k = 0; k < p->n; k++) {
+        const Table *t = sc->sl->src[k].t;
+        p->rows[k] = t->auto_index && t->expected ? t->expected - ZERO : N_ROWS;
+    }
     add_terms(p, where, 0, false);
     for (int j = 1; j < p->n; j++) add_terms(p, sc->items[j].on, sc->fills[j] ? j : 0, false);
     add_terms(p, sc->derived, 0, true);
@@ -840,6 +862,37 @@ RowOrder access_row_order(Scan *sc, const Expr *where) {
         q->plan->one = o;
     }
     return o;
+}
+
+/* GROUP BY gives a hundred rows, aggregates alone one, DISTINCT an eighth
+ * of what WHERE lets through; without DISTINCT conditions on one table
+ * that find no rows are not counted. */
+short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool grouped) {
+    int rows = 0;
+    if (s->ngroup) {
+        rows = lest(100);
+    } else if (!grouped && sl->n) {
+        rows = N_ROWS;
+        Scan sc;
+        scan_init(&sc, sl, s->from, ctx);
+        if (sl->n > PLANNED || sc.rj || !access_reorders(&sc)) return 0;
+        static bool none[1];
+        if (sl->n == 1) sc.fills = none;
+        else access_terms(&sc, s->where);
+        if (sl->n > 1) access_derive(&sc);
+        Plan p;
+        Path best;
+        plan_init(&p, &sc, s->where);
+        if (sl->n == 1 && !s->distinct) {
+            p.nl = 0;
+            p.raw = true;
+            source_loops(&p, 0);
+        }
+        if (!plan_best(&p, &best)) return 0;
+        rows = best.rows < MOST ? best.rows : MOST;
+    }
+    if (s->distinct && !(sl->n && rows <= 1)) rows -= 30;
+    return expected_limit((short)(ZERO + rows), s->limit);
 }
 
 static void take_plan(Scan *sc, const Scan *from) {

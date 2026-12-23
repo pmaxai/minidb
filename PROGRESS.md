@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 06:05 UTC
+Updated: 2026-12-23 06:18 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 06:18 UTC (23 Dec) joins with stored subqueries loop in SQLite's order
+  (joincost.c access_expected: GROUP BY counts as 100 rows, LIMIT n as n):
+  53 -> 0 of 162 plans differ, small results come first (1 ms -> 0.01).
+  ORDER BY day, id LIMIT k walks an index on day under any WHERE, too.
 - 06:05 UTC (23 Dec) speed, all found by tools/probe_slow.py: compounds
   with ORDER BY … LIMIT read each part's first rows (7.8 -> 0.06 ms),
   row values in IN by a hash set (310 -> 3.3 ms), first groups under any
@@ -52,11 +56,6 @@ None open.
 - 03:18 UTC (23 Dec) speed: aggregates over moving window frames take rows
   out again (min/max: a queue) and RANGE bounds are found by halving; both
   were quadratic: 20,000 rows 490-1990 -> 5 ms. tools/probe_window_frames.py.
-- 03:14 UTC (23 Dec) speed: a table with some missing vectors (NULL, zero)
-  is searched through its index, clusters and int8 copy like any other
-  (before: every distance computed): 30k x 64 1.3-2.5 -> 0.06 ms. Exact
-  searches in clusters give up only after their first lists. Scores,
-  windows and groups search exactly whatever the recall target.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

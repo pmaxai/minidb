@@ -690,6 +690,13 @@ int access_level_col(const SourceList *sl, int k, const Expr *e); /* the column 
  * SQLite's planner without statistics picks it, and the tables it would
  * read through an automatic index (Scan.autos). */
 void access_plan_order(Scan *sc, const Expr *where);
+/* Table.expected for the result of s, whose FROM is sl (all bound;
+ * grouped: it has aggregates or GROUP BY). For compounds: of a UNION [ALL]
+ * of two results; at most that many rows. */
+short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool grouped);
+short expected_sum(short a, short b);
+short expected_limit(short e, const Expr *limit);
+short expected_rows(uint64_t n);
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives
  * ORDER BY's order or holds all it reads (covering.c follows it). */

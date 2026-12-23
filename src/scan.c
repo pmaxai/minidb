@@ -67,6 +67,7 @@ static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool l
         TableSink ts = {db, NULL, c, false};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
+        if (t) t->expected = w->expected;
     }
     ctes_show(db, hidden);
     c->busy = false;
@@ -113,6 +114,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
     ctes_show(db, hidden);
     if (!ok) return false;
     *out = ts.t;
+    if (ts.t) ts.t->expected = s->expected;
     return ts.t != NULL;
 }
 
@@ -123,6 +125,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
+        if (ts.t) ts.t->expected = it->sub->expected;
         if (it->sub->no_memo) outer_unsteady(ctx);
         if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */
             ctx->sel->correlated = true;

@@ -288,6 +288,7 @@ typedef struct Select {
     bool brackets;         /* … as written (else the parser's: what comes before a RIGHT / FULL JOIN's end) */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
+    short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;

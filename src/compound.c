@@ -316,14 +316,21 @@ static bool limit_cores(Db *db, Select *w, size_t need, bool typed, EvalCtx *out
     for (int t = 0; t < w->norder; t++) {
         if (w->order[t].e->kind == EX_COLLATE && w->order[t].e->coll != colls[ref[t]]) return false;
     }
-    const int norder = w->norder + (last_union >= 0 ? names.ncols : 0);
+    int norder = w->norder;
+    int *by_col = arena_alloc(a, sizeof(int) * (size_t)(w->norder + names.ncols + 1)); /* the terms' columns, then all others */
+    for (int t = 0; t < w->norder; t++) by_col[t] = ref[t];
+    for (int col = 0; last_union >= 0 && col < names.ncols; col++) {
+        bool named = false;
+        for (int t = 0; t < w->norder; t++) named = named || ref[t] == col;
+        if (!named) by_col[norder++] = col;
+    }
     int i = 0;
     for (Select *c = w->compound; c; c = c->next, i++) {
         was[i] = (CoreWas){c->order, c->norder, c->limit, c->distinct};
         OrderTerm *by = arena_alloc(a, sizeof *by * (size_t)norder);
         for (int t = 0; t < norder; t++) {
             if (t < w->norder) by[t] = w->order[t];
-            by[t].e = number(a, t < w->norder ? ref[t] + 1 : t - w->norder + 1);
+            by[t].e = number(a, by_col[t] + 1);
         }
         c->order = by;
         c->norder = norder;
@@ -473,6 +480,19 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     return ok;
 }
 
+/* As SQLite counts them: UNION and UNION ALL give both sides' rows,
+ * EXCEPT and INTERSECT the right one's; it sees a LIMIT on UNION ALL. */
+static short cores_expected(const Select *w) {
+    const Select *c = w->compound;
+    short e = c->expected;
+    CompoundOp op = CO_UNION;
+    for (; c->next; c = c->next) {
+        op = c->next_op;
+        e = op == CO_UNION || op == CO_UNION_ALL ? expected_sum(e, c->next->expected) : c->next->expected;
+    }
+    return op == CO_UNION_ALL ? expected_limit(e, w->limit) : e;
+}
+
 /* need: the first so many rows of the cores one after another are the
  * result (0: all are combined as their operators say). */
 static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer) {
@@ -530,5 +550,6 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
     sink->types = NULL;
     sink->colls = NULL;
     vec_free(&acc.rows);
+    if (ok && sink->typed && !w->expected) w->expected = cores_expected(w);
     return ok;
 }

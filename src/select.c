@@ -202,6 +202,35 @@ static bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, con
     return scan_first_keys(sc, cols, s->norder, desc, keep, s->where);
 }
 
+/* Do the first rows of the index order on col that the scan is in (a 32nd
+ * of all) hold keep rows that pass w (NULL: all do, a 16th), and their equals? */
+static bool rows_soon(const Scan *sc, const Table *t, const Expr *w, int col, bool desc, int64_t keep) {
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    DbError scratch = {0};
+    ctx->err = &scratch;
+    int64_t found = 0;
+    const Row *last = NULL;
+    bool soon = false;
+    const size_t part = sc->ix_n / (w ? 32 : 16);
+    for (size_t i = 0; i < part && !soon; i++) {
+        const Row *r = t->rows.items[sc->ix[desc ? sc->ix_n - 1 - i : i]];
+        if (found >= keep) {
+            soon = value_compare(r->vals[col], last->vals[col]) != 0;
+            continue;
+        }
+        Value v = v_int(1);
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (w && !eval_expr(ctx, w, &v)) break;
+        if (value_truth(v) != 1) continue;
+        found++;
+        last = r;
+    }
+    *ctx = was;
+    return soon;
+}
+
 /* How many of the first ORDER BY terms the scan's rows come sorted by, when
  * not by all of them (presorted_scan): ORDER BY day, id over an index on
  * day (0: none). With a LIMIT the scan can end once the first term has
@@ -227,13 +256,9 @@ static int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol 
         if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
         if (fixed_col(s->where, e->col)) continue;
         cols[n++] = e->col;
-        if (!m && !sc->narrowed && !s->where && scan_index_order(sc, e->col)) {
+        if (!m && !sc->narrowed && scan_index_order(sc, e->col)) {
             /* (rows are read in the index's order, all over memory: worth it for a small part) */
-            const uint32_t *run;
-            size_t nrun = 0;
-            const size_t at = (uint64_t)keep < sc->ix_n ? (size_t)keep : sc->ix_n;
-            const Row *r = at ? t->rows.items[sc->ix[desc ? sc->ix_n - at : at - 1]] : NULL;
-            if (!r || !colidx_equal(t, e->col, r->vals[e->col], ctx->arena, &run, &nrun) || (at + nrun) * 16 > sc->ix_n) {
+            if (e->col < 0 || !rows_soon(sc, t, s->where, e->col, desc, keep)) {
                 sc->ix = NULL; /* back to a plain scan */
                 sc->ix_n = 0;
                 sc->ix_key = NULL;
@@ -796,6 +821,8 @@ void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err) {
 /* VALUES (…), …: columns column1, column2, … */
 static bool run_values(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;
+    s->expected = expected_rows(1);
+    if (s->nvalues > 1) s->expected = (short)(s->expected + (s->nvalues < 200 ? s->nvalues : 200)); /* (SQLite takes their number for its logarithm) */
     EvalCtx ctx = {.arena = a, .err = err, .subquery = subquery_hook, .db = db, .parent = outer, .sel = s};
     int n = s->values_len;
     const char **names = arena_alloc(a, sizeof(char *) * (size_t)(n + 1));
@@ -1085,6 +1112,11 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
 static bool select_on(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp) {
     Pins pins = {0};
     bool ok = select_on_rows(db, s, sl, sink, ctxp, &pins);
+    if (ok && sink->typed && !s->expected) {
+        bool grouped = s->ngroup > 0 || s->having || s->outer_aggs;
+        for (int i = 0; i < s->nres && !grouped; i++) grouped = has_aggregate(s->res[i]);
+        s->expected = access_expected(ctxp, sl, s, grouped);
+    }
     unpin_vectors(&pins);
     if (!ok && ctxp->err->set) return false;
     /* also when the sink stopped early (false without an error) */
