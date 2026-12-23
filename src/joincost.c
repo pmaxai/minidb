@@ -72,6 +72,7 @@ typedef struct Term {
     Handle h[2];
     uint32_t reads; /* the tables it names (a LEFT JOIN's ON: also that table) */
     int outer;      /* from the ON of this LEFT JOIN item (0: a condition on the result) */
+    int lowers;     /* L: the rows by so much, when no loop uses it */
     bool eq, small; /* = with a column on a side; with a constant from -1 to 1 (thought to hold for more rows) */
     bool derived;   /* follows from others (access_derive) */
 } Term;
@@ -119,6 +120,7 @@ typedef struct Plan {
     Wanted want;
     int rows[PLANNED]; /* L: the rows of each table (a stored subquery's by what it does, all others N_ROWS) */
     bool raw;          /* conditions that no loop uses drop no rows */
+    bool own;          /* the order of the rows does not show: no need to follow each of SQLite's guesses */
 } Plan;
 
 /* The tables whose columns e names; with a subquery that is not bound yet
@@ -186,6 +188,40 @@ static void find_handles(const Plan *p, Term *t) {
     }
 }
 
+/* Does the order of the rows show in e, a result column of a query without
+ * GROUP BY? Not in counts, sums and the like. */
+static bool order_shows(const Expr *e) {
+    if (!e || e->konst) return false;
+    if (e->kind == EX_COLUMN) return e->depth == 0;
+    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) {
+        const AggKind k = aggregate_kind(e);
+        return !(k == AGG_COUNT_STAR || k == AGG_COUNT || k == AGG_MIN || k == AGG_MAX || k == AGG_SUM || k == AGG_AVG || k == AGG_TOTAL);
+    }
+    if (e->win || e->sub || order_shows(e->a) || order_shows(e->b) || order_shows(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (order_shows(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* L: how much a condition that no loop uses is thought to lower the number
+ * of rows: a little, for each byte of a LIKE or GLOB pattern that stands
+ * for itself (a [class] counts as one) to three quarters. */
+static int lowers(const Expr *w) {
+    if (w->kind != EX_LIKE || w->negated || w->b->kind != EX_LITERAL || w->b->lit.type != VT_TEXT) return 1;
+    const char *s = w->b->lit.u.s;
+    const uint32_t n = w->b->lit.n;
+    int by = 1;
+    for (uint32_t i = 0; i < n; i++) {
+        if (w->glob ? s[i] == '*' || s[i] == '?' : s[i] == '%' || s[i] == '_') continue;
+        if (w->glob && s[i] == '[') {
+            while (i + 1 < n && s[i] != ']') i++;
+        }
+        by += 2;
+    }
+    return by;
+}
+
 static void add_terms(Plan *p, const Expr *w, int outer, bool derived) {
     if (!w) return;
     if (w->kind == EX_BINARY && w->op == OP_AND) {
@@ -195,7 +231,7 @@ static void add_terms(Plan *p, const Expr *w, int outer, bool derived) {
     }
     if (p->nt == TERMS || w->konst) return;
     Term *t = &p->t[p->nt++];
-    *t = (Term){.w = w, .reads = reads(p->sc->sl, w) | (outer ? 1u << outer : 0), .outer = outer, .derived = derived};
+    *t = (Term){.w = w, .reads = reads(p->sc->sl, w) | (outer ? 1u << outer : 0), .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};
     if (w->kind == EX_BINARY && w->op == OP_EQ && ((w->a->kind == EX_COLUMN && !w->a->depth) || (w->b->kind == EX_COLUMN && !w->b->depth))) {
         const Expr *k = w->b->konst ? w->b : w->a;
         t->eq = true;
@@ -236,7 +272,7 @@ static void add_loop(Plan *p, Loop l) {
     for (int i = 0; i < p->nt && !l.autos && !p->raw; i++) {
         const Term *t = &p->t[i];
         if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (l.terms >> i & 1)) continue;
-        l.out--;
+        l.out -= t->lowers;
         if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
     }
     if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
@@ -426,13 +462,13 @@ static void source_loops(Plan *p, int s) {
             break;
         }
     }
-    for (int i = 0; i < p->nt && !tied; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: after the others) */
+    for (int i = 0; i < p->nt && !tied; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: before scanning again and again) */
         const Term *x = &p->t[i];
         for (int side = 0; side < 2 && x->w->kind == EX_BINARY && x->w->op == OP_EQ && !x->derived && for_source(p, x, s); side++) {
             const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
             const uint32_t need = reads(sc->sl, key);
             if (reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
-            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + 38, .run = lsum(halves, 43), .out = 43, .autos = true});
+            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = 2 * N_ROWS + 5, .run = lsum(halves, 43), .out = 43, .autos = true});
         }
     }
     add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID});
@@ -754,6 +790,9 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
     p->want.any = p->want.group = p->raw = false;
+    const Select *q = sc->ctx->sel;
+    p->own = q && !q->ngroup && q->nres > 0 && q->from == sc->items;
+    for (int i = 0; p->own && i < q->nres; i++) p->own = !order_shows(q->res[i]);
     for (int k = 0; k < p->n; k++) {
         const Table *t = sc->sl->src[k].t;
         p->rows[k] = t->auto_index && t->expected ? t->expected - ZERO : N_ROWS;
