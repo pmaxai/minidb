@@ -70,6 +70,7 @@ Each area: one small interface, a method registry (methods.c), `MINIDB_<AREA>` s
 - `filter_scan`: `columns` (colcache.c) / `rows`. `distance`: `DistanceMethod` (distance.h; f32 blocks summed in f64 by default).
 - `embed`: `bert_amx8` (default) / `bert_int8` (what it is without AMX) / `bert_amx` / `bert_f32` / `_1thread` / `_erff`.
 - `statements`: `ahead` (default, ahead.c + pipeline.c) / `parallel` (pipeline.c) / `serial`.
+- `row_write`: `cells` (default, store_write.c) / `values`.
 - `commits`: `grouped` (default) / `single` (`--json`, a file; the server groups in hub_commit.c).
 - `text_index`: `postings` (fts_index.c: term → rows with counts, adjacent pairs → rows with counts, forward index; bags of words and two-word phrases are scored from the counts alone; default) / `scan`.
 - `neon.c`: the kernels of most areas for ARM64, checked on a C model of the intrinsics (tools/arm64.sh).

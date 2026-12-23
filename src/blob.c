@@ -42,7 +42,7 @@ static void flush(BlobOut *o) {
     size_t n = (o->len + PIECE - 1) / PIECE;
     for (size_t i = 0; i < n; i++) {
         size_t at = i * PIECE;
-        ch[i] = (BtChange){o->done + (int64_t)i, false, o->buf + at, (uint32_t)(o->len - at < PIECE ? o->len - at : PIECE)};
+        ch[i] = (BtChange){o->done + (int64_t)i, false, o->buf + at, (uint32_t)(o->len - at < PIECE ? o->len - at : PIECE), false};
     }
     if (n) o->ok = o->ok && bt_apply(o->p, &o->tree, ch, n, NULL, &o->tree);
     o->done += (int64_t)n;

@@ -3,7 +3,7 @@ Updated: 2026-12-23 03:31 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/statements-ahead merged at da5b9ba, new default)
+Proposals: none waiting (exp/statements-ahead merged at da5b9ba, exp/row_write-cells at 3215b8b, new defaults)
 Last run: unfinished: this run is still working (03:18 UTC); everything so far is pushed and passed the gate
 
 ## Status
@@ -21,6 +21,8 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 03:40 UTC (23 Dec) reviewed exp/row_write-cells (rows encoded as finished
+  page cells): new default, load_rows 0.53 -> 0.43 s, same files.
 - 03:31 UTC (23 Dec) speed: searches whose query vector comes from a
   subquery, a one-row WITH table, a row found by id or the enclosing row
   (pinvec.c) work like those with a constant one: 160 -> 17 ms for 50

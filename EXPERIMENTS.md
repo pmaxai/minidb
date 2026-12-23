@@ -30,6 +30,8 @@
 | join | the last level of a join that is only counted: an index lookup's rows are taken at once (joincount.c, 2026-12-23) | default | 1M orders per customer: `c LEFT JOIN o … GROUP BY c.id` with count(o.id) 147 -> 13 ms (sqlite3 40), count(*) of the orders of 1000 customers 15 -> 1.2 ms (4.3) | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
+| row_write | cells (store_write.c, 2026-12-23): a commit encodes a changed row that fits a leaf as the finished leaf cell, which the tree takes as it is (one reserve, no malloc, copy and free a row) | default | COMMIT of 1M rows 0.258 -> 0.189 s; load_rows 0.530 -> 0.429 s (medians of 7 in turn; best 0.499 -> 0.384); the file is the same byte for byte | main (exp/row_write-cells) |
+| row_write | values: the values encoded into the batch, a cell made of them by the tree | kept (default before 2026-12-23) | see above | main |
 | statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | default | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | kept (default before 2026-12-23) | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
 | statements | serial: one statement after the other | kept (default before 2026-12-22) | see above | main |
@@ -321,12 +323,12 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
-- storage: **the COMMIT of a load** (from exp/statements-ahead, 2026-12-23):
-  more than half of load_rows now, 1.2G of 4.2G instructions: rows are
-  encoded into a batch buffer, each copied into a malloc'ed cell (btree.c
-  make_cell), a page buffer and the pager's buffer. Appended rows could be
-  encoded as cells at once on several threads and packed into pages
-  without the copies.
+- storage: **the COMMIT of a load, continued** (from exp/row_write-cells,
+  2026-12-23; 0.19 of load_rows' 0.43 s): rows encoded on several threads
+  (pieces of the sorted change log from a shared counter, each thread's
+  cells in buffers of its own, strung together in order; about 30 ms of the
+  load on 2 cores, 50 on 8), and pages packed right into the pager's buffer
+  (pack_leaves' copy of every page is copied again by pager_write).
 - Release a correlated subquery's memory after each run: with a million
   different keys (no use for the memo) a subquery over a join takes more
   than 1.5 KB a run, so the statement ends with "too_complex" at 1536 MB.
@@ -2458,6 +2460,28 @@ Decision: new default. Next for loads: the COMMIT encodes each row into a
 buffer, copies it into a malloc'ed cell, then into a page, then into the
 pager's buffer; appended rows could be encoded as cells at once and packed
 into pages without the copies, on several threads (under "Ideas").
+
+## row_write: rows encoded as finished cells (proposal exp/row_write-cells at 3215b8b, reviewed 03:33-03:40 UTC, 2026-12-23)
+Idea (the explorer's): the COMMIT of a load spent 70 of its 260 ms making a
+malloc'ed cell of every row it had just encoded, 20 more freeing them. A row
+that fits a leaf is now written as the finished cell (header and values, one
+size pass, one reserve) and its BtChange says so; apply_leaf takes it as it
+is. Rows for a chain of pages go the old way. Batches end at the same rows,
+so the file is the same byte for byte, which is the test
+(tools/row_write_same.py, in the gate). Integers and lengths are written
+with one store on little-endian machines (both methods gain).
+Numbers at the review (main 3ff172f against its merge with the proposal,
+2 cores Xeon 2.30 GHz, medians in turn): tools/row_write_load.py, 9 runs:
+load 0.446 -> 0.379 s, its COMMIT 0.258 -> 0.189; tests/bench.py, 7 runs:
+load_rows 0.530 -> 0.429 s, single_inserts 0.034 -> 0.030,
+vec_index_insert 0.049 both.
+Checked: the gate; full tests and the checking quick run with both methods;
+the files of 230 scripts and random loads compared; probe_crash_big.py and
+probe_crash_branch.py (24 kills, 0 problems); clang.
+Strengths: every commit of many rows. Weaknesses: none found; two ways to
+make a cell must stay the same (the file comparison checks it).
+Decision: new default. (exp/statements-ahead at 5c3d50d is the merged
+da5b9ba with main merged in: nothing new to decide.)
 
 ## join: SQLite's planner modelled, and the order of its automatic indexes (22:50-00:05 UTC, main)
 

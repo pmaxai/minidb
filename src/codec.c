@@ -28,14 +28,36 @@ void enc_str(StrBuf *sb, const char *s) {
     sb_append(sb, s, n);
 }
 
+/* (one store where the bytes are in this order already: the loops stayed
+ * loops at -O2, 30 instructions a value of every row a commit encodes) */
 static char *put_u32(char *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(p, &v, 4);
+#else
     for (int i = 0; i < 4; i++) p[i] = (char)(v >> (8 * i));
+#endif
     return p + 4;
 }
 
 static char *put_u64(char *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(p, &v, 8);
+#else
     for (int i = 0; i < 8; i++) p[i] = (char)(v >> (8 * i));
+#endif
     return p + 8;
+}
+
+size_t enc_value_size(Value v) {
+    switch (v.type) {
+    case VT_NULL: return 1;
+    case VT_INT:
+    case VT_REAL: return 9;
+    case VT_TEXT:
+    case VT_BLOB: return 5 + (size_t)v.n;
+    case VT_VECTOR: return 5 + (size_t)v.n * 4;
+    }
+    return 1;
 }
 
 /* One reserve per value, bytes written in place (rows are encoded on
@@ -43,7 +65,13 @@ static char *put_u64(char *p, uint64_t v) {
 void enc_value(StrBuf *sb, Value v) {
     size_t n = v.type == VT_TEXT || v.type == VT_BLOB ? v.n : v.type == VT_VECTOR ? (size_t)v.n * 4 : 0;
     sb_reserve(sb, 9 + n);
-    char *p = sb->buf + sb->len;
+    sb->len = (size_t)((char *)enc_value_at((uint8_t *)sb->buf + sb->len, v) - sb->buf);
+    sb->buf[sb->len] = 0;
+}
+
+uint8_t *enc_value_at(uint8_t *at, Value v) {
+    size_t n = v.type == VT_TEXT || v.type == VT_BLOB ? v.n : v.type == VT_VECTOR ? (size_t)v.n * 4 : 0;
+    char *p = (char *)at;
     switch (v.type) {
     case VT_NULL: *p++ = TAG_NULL; break;
     case VT_INT:
@@ -79,8 +107,7 @@ void enc_value(StrBuf *sb, Value v) {
 #endif
         break;
     }
-    sb->len = (size_t)(p - sb->buf);
-    sb->buf[sb->len] = 0;
+    return (uint8_t *)p;
 }
 
 static const uint8_t *take(Dec *d, size_t n) {
