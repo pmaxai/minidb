@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 15:48 UTC
+Updated: 2026-12-23 16:19 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,6 +27,13 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 16:19 UTC (23 Dec) speed: joins with GROUP BY group the large table's rows
+  before they join them (joingroups.c; group.c's loop is groupscan.c now):
+  400k rows with 20k, a count per key 70 -> 18 ms (sqlite3 188), a sum per
+  column of the joined table 61 -> 10. A joined table's columns count as one
+  value per group when its key is equal to a GROUP BY term, so more joins
+  take the order of their sizes. tools/probe_join_groups.py (22,000
+  queries 0 differ).
 - 15:48 UTC (23 Dec) speed: a correlated subquery on a large table still in the
   file reads its few rows anew for each run and lets them go (cold_release),
   instead of reading the table at its 65th run: a count, the last or no
@@ -56,10 +63,9 @@ probe_index_values.py --order 86%).
   t's index while they are few beside its rows (a set of all of them only
   after that; EXISTS with more conditions runs per row for as long as that
   costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
-- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index reads those rows
-  only (ixor.c), so do lists of row values; x = 1 OR x = 2 is an IN list;
-  LIKE 'abc%' over a NOCASE index and GLOB 'abc*' over a plain one are
-  ranges: 200k rows 8-23 -> 0.02-0.1 ms.
+- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
+  of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
+  'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.
 - 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
   ones find rows (xvals.c: the items' values in a table parallel to the
   rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
@@ -78,11 +84,6 @@ probe_index_values.py --order 86%).
   0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
   LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Found by
   timing everyday queries on a multi-tenant table (tools/probe_index_pick.py).
-- 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
-  than the tests' (3.52-3.54): what differs is listed in
-  docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
-  rowid conflict (09:45 followed 3.55), except with a CHECK or a generated
-  column, as SQLite 3.45 to 3.54.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

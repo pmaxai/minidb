@@ -66,6 +66,10 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
 bool agg_unsteps(AggKind kind, const Expr *call);
 bool agg_unstep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out);
+/* The rows that went into from go into st, too, as if they came after its
+ * own: count, sum, total, avg, min and max without DISTINCT. False: the
+ * result would not be exact (sums that are not of integers alone). */
+bool agg_merge(AggState *st, AggKind kind, const AggState *from);
 void agg_free(AggState *st);
 
 #endif

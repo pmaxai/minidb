@@ -46,14 +46,6 @@ static void collect_aggs(Expr *e, ExprList *calls) {
     for (int i = 0; i < e->nargs; i++) collect_aggs(e->args[i], calls);
 }
 
-typedef struct Group {
-    const Value *row;
-    Value *buf;   /* copy of the shared wide row (joins) */
-    int64_t rowid;
-    AggState *states;
-    Value *key;   /* the GROUP BY values */
-} Group;
-
 /* e reads no column of the query's tables (a constant for the planner). */
 static bool no_columns(const Expr *e) {
     if (!e) return true;
@@ -424,25 +416,10 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     for (int i = 0; i < nagg; i++) {
         if (kinds[i] == AGG_MIN || kinds[i] == AGG_MAX) bare_agg = i;
     }
-    VEC(Group) groups = {0};
-    HashMap index;
-    hm_init(&index, false);
-    StrBuf key;
-    sb_init(&key);
-    /* one group term with an integer value (or an integral real, as
-     * distinct_key folds it): an open-addressing map of the number
-     * instead of a byte key */
-    size_t icap = 0, iused = 0;
-    int64_t *ikeys = NULL;
-    uint32_t *igrp = NULL; /* group + 1, 0 = empty */
-    Value *gvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     /* collations of the GROUP BY terms (texts equal under them group together) */
     int *gcoll = arena_alloc(a, sizeof(int) * (size_t)(s->ngroup + 1));
-    Value *kvals = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     bool any_coll = false;
     for (int i = 0; i < s->ngroup; i++) any_coll |= (gcoll[i] = expr_collation(s->group[i])) != 0;
-    bool ok = true;
-    bool wide = sl->n > 1;
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     sc.can_stream = !wins->len;
@@ -452,8 +429,6 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (near && !nearest_scan(near, &sc, s, rcs, ref, calls.items, kinds, nagg, s->ngroup ? most : 1, &near_all)) {
         near->off = near->again = true;
         vec_free(&calls);
-        hm_free(&index);
-        sb_free(&key);
         return !sc.failed;
     }
     const bool bare = reads_bare(s, rcs, ncols, ref);
@@ -471,169 +446,55 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const bool first_groups = !near && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
     const bool counts = !wins->len && !near && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
-    const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
-    if (!wins->len && !one_end && !first_groups && !near) { /* aggregates of a whole slice from column copies */
-        AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
-        size_t rowpos;
-        bool any;
-        if (agg_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, states, &rowpos, &any, &ok) && ok && any) {
-            const Row *r = sl->src[0].t->rows.items[rowpos];
-            Group ng = {.row = r->vals, .rowid = r->rowid, .states = states};
-            ng.key = arena_alloc_raw(a, sizeof(Value));
-            vec_push(&groups, ng);
-        }
-        GroupOut *go;
-        size_t ngo;
-        if (s->ngroup >= 1 && ok && !sc.done && !any_coll &&
-            group_scan_copies(&sc, s, calls.items, kinds, nagg, bare_agg, a, &go, &ngo, &ok)) {
-            const Table *t = sl->src[0].t;
-            for (size_t g = 0; g < ngo; g++) {
-                const Row *r = t->rows.items[go[g].rowpos];
-                Group ng = {.row = r->vals, .rowid = r->rowid, .states = go[g].states};
-                ng.key = arena_alloc_raw(a, sizeof(Value) * 2);
-                ng.key[0] = go[g].key;
-                ng.key[1] = go[g].key2;
-                vec_push(&groups, ng);
-            }
-            free(go);
+    struct JoinGroups *pre = NULL;
+    GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
+                    .copies = !wins->len && !one_end && !first_groups && !near, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0};
+    if (!near && !wins->len && !first_groups && !counts && sl->n > 1) {
+        gs.pre = pre = join_groups_begin(&sc, s, calls.items, kinds, nagg);
+        if (pre) {
+            scan_init(&sc, sl, s->from, ctx);
+            scan_narrow(&sc, s->where);
         }
     }
-    while (ok && scan_next(&sc, &ok)) {
-        bool keep = true;
-        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
-        if (!ok || !keep) continue;
-        for (int i = 0; i < s->ngroup && ok; i++) ok = eval_expr(ctx, s->group[i], &gvals[i]);
-        if (!ok) break;
-        void *slot = NULL;
-        size_t g = 0, islot = 0;
-        bool fresh = false, found = false, as_int = false;
-        int64_t iv = 0;
-        if (s->ngroup == 1 && !any_coll) {
-            Value v = gvals[0];
-            if (v.type == VT_INT) as_int = true, iv = v.u.i;
-            else if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
-                     (double)(int64_t)v.u.r == v.u.r) {
-                as_int = true, iv = (int64_t)v.u.r;
-            }
-        }
-        if (as_int) {
-            if (iused * 2 >= icap) { /* grow (load ≤ 1/2) */
-                size_t ncap = icap ? icap * 2 : 64;
-                int64_t *nk = xmalloc(sizeof(int64_t) * ncap);
-                uint32_t *ng = xcalloc(ncap, sizeof(uint32_t));
-                for (size_t i = 0; i < icap; i++) {
-                    if (!igrp[i]) continue;
-                    size_t j = (size_t)(((uint64_t)ikeys[i] * 0x9E3779B97F4A7C15ull) >> 32) & (ncap - 1);
-                    while (ng[j]) j = (j + 1) & (ncap - 1);
-                    nk[j] = ikeys[i];
-                    ng[j] = igrp[i];
-                }
-                free(ikeys);
-                free(igrp);
-                ikeys = nk;
-                igrp = ng;
-                icap = ncap;
-            }
-            islot = (size_t)(((uint64_t)iv * 0x9E3779B97F4A7C15ull) >> 32) & (icap - 1);
-            while (igrp[islot] && ikeys[islot] != iv) islot = (islot + 1) & (icap - 1);
-            if (igrp[islot]) found = true, g = igrp[islot] - 1;
-        } else if (s->ngroup == 0) { /* one group: no key */
-            if (groups.len) found = true, g = 0;
-        } else if (any_coll) { /* equal under the terms' collations: one group */
-            for (int i = 0; i < s->ngroup; i++) kvals[i] = value_coll_key(a, gvals[i], gcoll[i]);
-            distinct_key(&key, kvals, s->ngroup);
-            if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
-        } else {
-            distinct_key(&key, gvals, s->ngroup);
-            if (hm_get(&index, key.buf, key.len, &slot)) found = true, g = (size_t)(uintptr_t)slot - 1;
-        }
-        if (!found) {
-            if (first_groups && (int64_t)groups.len >= most) break; /* (the groups before it are complete) */
-            fresh = true;
-            Group ng = {0};
-            ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
-            if (wide || streamed) ng.buf = arena_alloc_raw(a, sizeof(Value) * (size_t)(sl->width + 1));
-            ng.key = arena_alloc_raw(a, sizeof(Value) * (size_t)(s->ngroup + 1));
-            memcpy(ng.key, gvals, sizeof(Value) * (size_t)s->ngroup);
-            vec_push(&groups, ng);
-            g = groups.len - 1;
-            if (as_int) {
-                ikeys[islot] = iv;
-                igrp[islot] = (uint32_t)(g + 1);
-                iused++;
-            } else if (s->ngroup) {
-                hm_put(&index, key.buf, key.len, (void *)(uintptr_t)(g + 1));
-            }
-        }
-        AggState *gst = groups.items[g].states;
-        for (int i = 0; i < nagg; i++) {
-            const int64_t before = gst[i].count;
-            if (!agg_step(&gst[i], kinds[i], calls.items[i], ctx)) {
-                ok = false;
-                break;
-            }
-            if (counts && sc.alike > 1 && (kinds[i] == AGG_COUNT_STAR || (kinds[i] == AGG_COUNT && !calls.items[i]->distinct))) {
-                gst[i].count += (gst[i].count - before) * (int64_t)(sc.alike - 1);
-            }
-        }
-        /* Bare columns as in SQLite: the group's first row, or with min()/
-         * max() the row where the last of them last took a new value. */
-        if (fresh || (bare_agg >= 0 && groups.items[g].states[bare_agg].hit)) {
-            if (wide || streamed) {
-                memcpy(groups.items[g].buf, ctx->row, sizeof(Value) * (size_t)(wide ? sl->width : streamed->ncols));
-                groups.items[g].row = groups.items[g].buf;
-            } else {
-                groups.items[g].row = ctx->row;
-            }
-            groups.items[g].rowid = ctx->rowid;
-        }
-        if (one_end) { /* (NULLs come first: before the smallest value, after the largest) */
-            Value v = v_null();
-            if (!sc.reverse && !eval_expr(ctx, calls.items[0]->args[0], &v)) {
-                ok = false;
-                break;
-            }
-            if (sc.reverse || v.type != VT_NULL) break;
-        }
+    bool ok = !sc.failed && group_rows(&gs);
+    if (pre) join_groups_end(pre);
+    if (gs.lost) { /* (from the rows themselves) */
+        groups_free(&gs);
+        vec_free(&calls);
+        s->no_join_groups = true;
+        return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, near);
     }
-    sb_free(&key);
-    hm_free(&index);
-    free(ikeys);
-    free(igrp);
-    if (near && ok && !near_all && (int64_t)groups.len < (s->ngroup ? most : 1)) {
-        for (size_t g = 0; g < groups.len; g++) {
-            for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
-        }
-        vec_free(&groups);
+    if (near && ok && !near_all && (int64_t)gs.groups.len < (s->ngroup ? most : 1)) {
+        groups_free(&gs);
         vec_free(&calls);
         near->again = true;
         return true;
     }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
-    if (ok && s->ngroup && groups.len > 1) {
+    if (ok && s->ngroup && gs.groups.len > 1) {
         GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
-        sort_with(groups.items, groups.len, sizeof *groups.items, group_cmp, &go);
+        sort_with(gs.groups.items, gs.groups.len, sizeof *gs.groups.items, group_cmp, &go);
         if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
-            for (size_t i = 0, j = groups.len - 1; i < j; i++, j--) {
-                Group tmp = groups.items[i];
-                groups.items[i] = groups.items[j];
-                groups.items[j] = tmp;
+            for (size_t i = 0, j = gs.groups.len - 1; i < j; i++, j--) {
+                Group tmp = gs.groups.items[i];
+                gs.groups.items[i] = gs.groups.items[j];
+                gs.groups.items[j] = tmp;
             }
         }
     }
-    if (ok && s->ngroup == 0 && groups.len == 0 && !((Db *)ctx->db)->dry) {
+    if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
         if (sl->n) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(width + 1)); /* all NULL */
-        vec_push(&groups, ng);
+        vec_push(&gs.groups, ng);
     }
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     WinRows wrows = {0};
     Value *agg_vals = arena_alloc(a, sizeof(Value) * (size_t)(nagg + 1));
-    for (size_t g = 0; g < groups.len && ok; g++) {
-        Group *gr = &groups.items[g];
+    for (size_t g = 0; g < gs.groups.len && ok; g++) {
+        Group *gr = &gs.groups.items[g];
         for (int i = 0; i < nagg && ok; i++) ok = agg_final(&gr->states[i], kinds[i], calls.items[i], ctx, &agg_vals[i]);
         if (!ok) break;
         ctx->row = gr->row;
@@ -654,10 +515,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     else if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     vec_free(&wrows);
-    for (size_t g = 0; g < groups.len; g++) {
-        for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
-    }
-    vec_free(&groups);
+    groups_free(&gs);
     vec_free(&calls);
     return ok;
 }

@@ -325,6 +325,8 @@ typedef struct Select {
     signed char xstate;
     bool xmany;            /* … too many lookups in an index: the values are to be hashed */
     size_t xlooked;        /* … lookups so far */
+    const int *order_ref;  /* per ORDER BY term the result column it names (-1: an expression of its own); once known */
+    bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
     int64_t xspent;        /* … nanoseconds spent on running it per row before that is decided */
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */

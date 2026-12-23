@@ -719,6 +719,10 @@ short expected_rows(uint64_t n);
  * loops than ord (level by level the sources) is thought to be much
  * faster by the tables' real sizes, puts it there. */
 bool own_order_free(const Scan *sc);
+/* The share of source s's rows that its own conditions let through, and how
+ * many rows of t have the same value in column c: judged by samples. */
+double own_share(Scan *sc, int s);
+double own_per_key(const Table *t, int c, Arena *a);
 bool own_order(Scan *sc, int *ord);
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives

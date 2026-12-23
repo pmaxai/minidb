@@ -7,6 +7,7 @@
 #ifndef MINIDB_SELECT_INT_H
 #define MINIDB_SELECT_INT_H
 
+#include "aggregate.h"
 #include "exec_int.h"
 #include "hashmap.h"
 
@@ -16,6 +17,45 @@ typedef VEC(Expr *) ExprList;
  * subqueries of e to calls, as s sees them. */
 bool agg_in_subs(Select *s);
 void agg_pull(Expr *e, ExprList *calls, Arena *a);
+
+/* A group of GROUP BY, or the only one without it. */
+typedef struct Group {
+    const Value *row; /* what bare columns are read from */
+    Value *buf;       /* … a copy of the shared wide row (joins) */
+    int64_t rowid;
+    AggState *states; /* one per aggregate (agg_free) */
+    Value *key;       /* the GROUP BY values */
+} Group;
+
+/* groupscan.c: the rows of a scan (after scan_narrow) into groups. */
+typedef struct GroupScan {
+    Scan *sc;
+    const Select *s;      /* the GROUP BY terms and WHERE */
+    Expr *const *calls;
+    const AggKind *kinds;
+    int nagg;
+    int bare_agg;         /* the min() or max() whose row the bare columns come from (-1: the group's first row) */
+    const int *coll;      /* the GROUP BY terms' collations (NULL: all BINARY) */
+    bool copies;          /* column copies may be read instead of the rows */
+    bool counts;          /* scan_counts: a row stands for Scan.alike */
+    bool one_end;         /* scan_to_end: the first row that counts is the answer */
+    int64_t first;        /* only so many groups are wanted, the first ones (0: all) */
+    const struct JoinGroups *pre; /* the rows of one source stand for groups of its rows (NULL: no), */
+    bool lost;            /* … whose states could not be added: nothing is known */
+    VEC(Group) groups;    /* in the order of their first rows; the caller frees them */
+} GroupScan;
+/* False with ctx->err set on an error (the groups so far are there). */
+bool group_rows(GroupScan *g);
+void groups_free(GroupScan *g);
+
+/* joingroups.c: a join whose rows are grouped before it is made. sc: s's
+ * scan after scan_narrow. Not NULL: s and its source list are changed until
+ * join_groups_end, and a new scan of s has to be made for group_rows. */
+struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, const AggKind *kinds, int nagg);
+/* The current joined row into states st; false: it is a row like any other.
+ * *lost: the states cannot be added. */
+bool join_groups_add(const struct JoinGroups *j, const EvalCtx *ctx, AggState *st, bool *lost);
+void join_groups_end(struct JoinGroups *j);
 
 /* ORDER BY terms for compare_keys: NULLs first unless NULLS LAST / DESC. */
 typedef struct SortSpec {

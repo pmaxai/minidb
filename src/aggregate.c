@@ -168,6 +168,34 @@ bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, 
     return step_value(st, kind, call, ctx, v);
 }
 
+bool agg_merge(AggState *st, AggKind kind, const AggState *from) {
+    if (!from->count) return true;
+    if (!st->count) {
+        *st = *from;
+        return true;
+    }
+    int64_t x;
+    switch (kind) {
+    case AGG_COUNT_STAR:
+    case AGG_COUNT: break;
+    case AGG_SUM:
+    case AGG_TOTAL:
+    case AGG_AVG:
+        if (st->approx || from->approx || __builtin_add_overflow(st->isum, from->isum, &x)) return false;
+        st->isum = x;
+        break;
+    case AGG_MIN:
+    case AGG_MAX: {
+        const int c = value_compare_coll(from->best, st->best, st->coll);
+        if (kind == AGG_MIN ? c < 0 : c > 0) st->best = from->best;
+        break;
+    }
+    default: return false;
+    }
+    st->count += from->count;
+    return true;
+}
+
 /* DISTINCT: has a value equal to v been stepped already? Keeps the first
  * row of each value in input order, before any ORDER BY sorting (as
  * SQLite). */
