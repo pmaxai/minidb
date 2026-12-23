@@ -336,16 +336,20 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
             plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
             return 1;
         }
+        const int keep = c->keep;
         collector_free(c); /* too few came through the join */
         collector_init(c, s, rcs, ncols, ref, ctx, most, 0);
+        if (keep) collector_keep(c, keep - 1);
         scan_init(&sc, sl, s->from, ctx);
     }
 }
 
+/* keep: the rows themselves are the result (collector_keep, ncols 0). */
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
-                            int64_t limit, int64_t offset, RowSink *sink) {
+                            int64_t limit, int64_t offset, RowSink *sink, bool keep) {
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
+    if (keep) collector_keep(&c, sl->n > 1 ? sl->width : 0);
     bool ok = true;
     if (sl->n && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
         const int got = join_topk(s, rcs, ncols, ref, ctx, limit + offset, &c);
@@ -373,7 +377,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         sc.topk_e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
         sc.topk_k = limit + offset;
     }
-    sc.can_stream = no_row_kept(s, rcs, ncols);
+    sc.can_stream = !keep && no_row_kept(s, rcs, ncols);
     if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
         const Table *t = sl->src[0].t;
         if (t->indexes.len || t->keys.len) sc.can_stream = false;
@@ -407,9 +411,9 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         if (!s->where || sc.exact) kept += scan_skip(&sc, -kept);
     }
     while (ok && scan_next(&sc, &ok)) {
-        bool keep = true;
-        if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
-        if (ok && keep) {
+        bool pass = true;
+        if (!sc.exact) ok = where_ok(ctx, s->where, &pass);
+        if (ok && pass) {
             if (kept < 0) {
                 kept++;
                 continue;
@@ -430,6 +434,48 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     if (ok) ok = collector_finish(&c, limit, offset, sink);
     collector_free(&c);
     return ok;
+}
+
+static bool kept_row(RowSink *k, const Value *vals) {
+    vec_push((WinRows *)k->ud, ((WinRow){(const Value *)(const void *)vals[1].u.s, vals[0].u.i, NULL}));
+    return true;
+}
+
+/* s as a query of nothing but its rows, in another order. */
+static Select *ordered_by(const Select *s, const OrderTerm *by, int nby, int **ref, Arena *a) {
+    Select *t = arena_alloc(a, sizeof *t);
+    *t = *s;
+    t->order = arena_alloc(a, sizeof *by * (size_t)(nby + 1));
+    if (nby) memcpy(t->order, by, sizeof *by * (size_t)nby);
+    t->norder = nby;
+    t->distinct = false;
+    t->limit = t->offset = NULL;
+    t->plan = NULL;
+    *ref = arena_alloc(a, sizeof(int) * (size_t)(nby + 1));
+    for (int i = 0; i < nby; i++) (*ref)[i] = -1;
+    return t;
+}
+
+bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows) {
+    int *ref;
+    Select *t = ordered_by(s, by, nby, &ref, ctx->arena);
+    RowSink sink = {.row = kept_row, .ud = rows, .err = ctx->err};
+    Select *was = ctx->sel; /* (the planner asks it for the order) */
+    if (was == s) ctx->sel = t;
+    const bool ok = select_buffered(t, sl, NULL, 0, ref, ctx, k, 0, &sink, true);
+    ctx->sel = was;
+    return ok;
+}
+
+void scan_to_sort(Scan *sc, const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby) {
+    int *ref;
+    Select *t = ordered_by(s, by, nby, &ref, ctx->arena), *was = ctx->sel;
+    if (was == s) ctx->sel = t;
+    scan_init(sc, sl, s->from, ctx);
+    scan_narrow(sc, s->where);
+    scan_covering(sc, t);
+    if (any_desc(t)) presorted_scan(t, sl, NULL, ref, sc, ctx);
+    ctx->sel = was;
 }
 
 /* The window functions of e (window.c), numbered. */
@@ -1126,7 +1172,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
         if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
-        return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink);
+        return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink, false);
     }
     int64_t produced = 0;
     Scan sc;

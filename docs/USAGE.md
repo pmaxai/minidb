@@ -394,12 +394,13 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   the rowid order backwards, with or without `LIMIT`, so equal keys come
   last rowid first, as from SQLite; terms on a column that `WHERE col =
   constant` fixes are left out first (they order nothing).
-- A query that reads only columns one index holds (with the rowid) of
-  its one table, or of a join's outermost table, walks that index when
-  nothing else narrows it, as SQLite's covering index scan does (tables
-  up to 4096 rows; the index SQLite's costs pick, in joins also one whose
-  order saves the sort), so rows, `DISTINCT` values and `group_concat`
-  come in index order as in SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
+- Rows whose order the query leaves open (no `ORDER BY`, equal keys in it,
+  `DISTINCT` values, `group_concat`) come in the order of the index that
+  SQLite would read the table by: one that finds the rows `WHERE` asks
+  for, gives `ORDER BY`'s order (also backwards) or holds every column the
+  query reads (EXPLAIN: `SCAN t USING COVERING INDEX i`); for one table and
+  the outermost table of a join, up to 4096 rows. Window functions
+  read their rows in the same way.
 - Joins of up to 8 tables run in the order SQLite's planner picks without
   statistics, also around LEFT JOINs (one whose rows of NULLs `WHERE` or a
   later `ON` drops is an inner join), and a table SQLite would read
@@ -419,7 +420,19 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   a distance computed in a subquery `LIMIT 10` searches like the query
   written in one piece. With `DISTINCT`, `GROUP BY`, aggregates, `LIMIT`,
   window functions or a compound in it (or `AS MATERIALIZED`) its rows
-  are stored first.
+  are stored first, but only those the query can use: conditions on
+  `GROUP BY` or `PARTITION BY` columns move into it (`SELECT * FROM totals
+  WHERE customer = 5` reads that customer's rows, also when the 5 comes
+  from `t.customer = c.id AND c.id = 5`), and so does the `LIMIT` of a query
+  that does nothing else.
+- Window functions that look at no later row (`row_number`, `rank`,
+  `dense_rank`, `lag`, running totals over a unique order) and share one
+  window read only the rows needed: `row_number() OVER (ORDER BY amount
+  DESC) … LIMIT 10`, or `… WHERE rn <= 10` around it, finds the first ten as
+  `ORDER BY … LIMIT 10` does, through an index, a vector index (`OVER
+  (ORDER BY vec_distance_cosine(…))`) or the posting lists; with
+  `PARTITION BY`, `WHERE rn <= n` keeps the first n rows of each partition
+  in one pass.
 - A correlated subquery runs once for each different set of values of the
   outer columns it reads (up to 4 columns, 262,144 sets), not once per
   row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders

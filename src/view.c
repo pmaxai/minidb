@@ -86,8 +86,9 @@ typedef struct ViewSink {
     Table *t;
 } ViewSink;
 
-Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx) {
+Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx) {
     DbError *err = ctx->err;
+    const uint32_t off = it->off;
     if (view_depth >= VIEW_DEPTH_MAX) {
         db_error(err, "too_complex", off, "view %s is circularly defined or nested too deeply", view->name);
         db_error_hint(err, "views may read other views at most %d levels deep", VIEW_DEPTH_MAX);
@@ -99,6 +100,9 @@ Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx) {
         db_error(err, "internal_error", off, "the definition of view %s cannot be read", view->name);
         return NULL;
     }
+    const char **names = arena_alloc(&db->stmt_arena, sizeof(char *) * (size_t)(view->ncols + 1));
+    for (int i = 0; i < view->ncols; i++) names[i] = view->cols[i].name;
+    push_into(ctx, it, st->view->select, names, view->ncols);
     Table *t = NULL;
     NameProbe *probe = name_probe; /* (another text) */
     name_probe = NULL;

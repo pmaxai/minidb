@@ -60,10 +60,7 @@ static bool sort_int_keys(size_t *idx, size_t n, const Value *const *keys, const
     return true;
 }
 
-enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
-       WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
-
-static int window_kind(const Expr *call) {
+int window_kind(const Expr *call) {
     static const char *const names[] = {"row_number", "rank",  "dense_rank",  "percent_rank", "cume_dist", "ntile",
                                         "lag",        "lead",  "first_value", "last_value",   "nth_value"};
     const char *name = call->name;
@@ -360,9 +357,7 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     for (size_t w = nw; ok && w-- > 0;) {
         const WindowSpec *win = wins->items[w]->win;
         int nk = win->npart + win->norder;
-        OrderTerm *terms = arena_alloc(a, sizeof(OrderTerm) * (size_t)(nk + 1));
-        for (int i = 0; i < win->npart; i++) terms[i].e = win->part[i];
-        for (int i = 0; i < win->norder; i++) terms[win->npart + i] = win->order[i];
+        const OrderTerm *terms = window_terms(win, a);
         for (size_t r = 0; ok && r < n; r++) {
             win_set(ctx, &rows[r]);
             Value *k = arena_alloc_raw(a, sizeof(Value) * (size_t)(nk + 1));
@@ -460,44 +455,27 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
     return ok;
 }
 
-/* Every window function of the query needs only the rows up to the current
- * one, in the order of the rowid, which is also the result's: with a
- * LIMIT the first rows are enough (a running total's first page). */
-static bool rows_before_only(const Select *s, const ResultCol *rcs, const int *ref, const ExprList *wins, const Table *t) {
-    if (!s->norder || s->distinct || s->order[0].nulls) return false;
-    const Expr *by = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-    if (by->kind != EX_COLUMN || by->depth || by->coll || (by->col != -1 && by->col != t->ipk)) return false;
-    for (size_t i = 0; i < wins->len; i++) {
-        const Expr *e = wins->items[i];
-        const WindowSpec *win = e->win;
-        const int kind = window_kind(e);
-        if (win->npart || !win->norder || win->order[0].desc != s->order[0].desc || win->order[0].nulls || win->exclude) return false;
-        const Expr *o = win->order[0].e;
-        if (o->kind != EX_COLUMN || o->depth || o->coll || (o->col != -1 && o->col != t->ipk)) return false;
-        const bool ranks = kind == WK_ROW_NUMBER || kind == WK_RANK || kind == WK_DENSE_RANK || (kind == WK_LAG && e->nargs == 1);
-        const bool framed = kind == WK_AGG || kind == WK_FIRST_VALUE || kind == WK_LAST_VALUE;
-        const bool behind = win->frame == FR_NONE || (win->fend <= FB_CURRENT && win->fstart <= FB_CURRENT);
-        if (!ranks && !(framed && behind)) return false;
-    }
-    return true;
-}
-
 bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
     int width = sl->n > 1 ? sl->width : 0;
     WinRows rows = {0};
     bool ok = true;
-    Scan sc;
-    scan_init(&sc, sl, s->from, ctx);
-    scan_narrow(&sc, s->where);
-    scan_covering(&sc, s);
     size_t enough = SIZE_MAX;
-    const int ids = -1;
-    if (limit > 0 && limit < INT64_MAX - offset && sl->n == 1 && !sl->src[0].t->stream && !sl->src[0].t->gen && !sc.covering &&
-        rows_before_only(s, rcs, ref, wins, sl->src[0].t) && scan_sorted_by(&sc, &ids, 1)) {
-        enough = (size_t)(limit + offset);
-        if (s->order[0].desc) scan_reverse(&sc);
+    WinNeed need;
+    if (window_need(s, sl, rcs, ref, wins, limit, offset, ctx->arena, &need)) {
+        if (need.first > 0 && !need.nby) {
+            enough = (size_t)need.first; /* (as the scan gives them) */
+        } else {
+            ok = need.first > 0 ? select_first_rows(s, sl, ctx, need.by, need.nby, need.first, &rows)
+                                : window_first_of_each(s, sl, ctx, &need, &rows);
+            if (ok) ok = window_finish(s, rcs, ncols, ref, ctx, wins, rows.items, rows.len, limit, offset, sink);
+            vec_free(&rows);
+            return ok;
+        }
     }
+    Scan sc;
+    const WindowSpec *w = wins->items[wins->len - 1]->win; /* (done first) */
+    scan_to_sort(&sc, s, sl, ctx, window_terms(w, ctx->arena), w->npart + w->norder);
     while (ok && rows.len < enough && scan_next(&sc, &ok)) {
         bool keep = true;
         if (!sc.exact) ok = where_ok(ctx, s->where, &keep);

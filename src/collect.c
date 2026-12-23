@@ -163,12 +163,30 @@ void collector_sorted(Collector *c) {
     c->k = 0;
 }
 
+void collector_keep(Collector *c, int width) {
+    c->keep = 1 + width;
+    c->plain = true;
+    if (!c->keys) c->keys = arena_alloc(c->ctx->arena, sizeof(Value) * (size_t)(c->s->norder + 1));
+}
+
+/* The current row as two values: its rowid and where its columns are. */
+static Value *kept_values(Collector *c) {
+    Arena *a = c->ctx->arena;
+    const size_t width = (size_t)c->keep - 1;
+    Value *v = arena_alloc_raw(a, sizeof *v * (2 + width));
+    const Value *row = c->ctx->row;
+    if (width && row) row = memcpy(v + 2, row, sizeof *v * width);
+    v[0] = v_int(c->ctx->rowid);
+    v[1] = v_blob((const char *)row, 0);
+    return v;
+}
+
 /* Evaluates the result columns and sort keys for the current row. */
 bool collect_row(Collector *c) {
     Arena *a = c->ctx->arena;
     SortRow sr;
     if (c->sorted) {
-        sr = (SortRow){.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1))};
+        sr = (SortRow){.vals = c->keep ? kept_values(c) : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1))};
         for (int i = 0; i < c->ncols; i++) {
             if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
         }
@@ -186,7 +204,7 @@ bool collect_row(Collector *c) {
             return true;
         }
     }
-    sr.vals = arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
+    sr.vals = c->keep ? kept_values(c) : arena_alloc_raw(a, sizeof(Value) * (size_t)(c->ncols + 1));
     for (int i = 0; i < c->ncols; i++) {
         if (!eval_expr(c->ctx, c->rcs[i].e, &sr.vals[i])) return false;
     }

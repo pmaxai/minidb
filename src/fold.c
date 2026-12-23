@@ -135,6 +135,13 @@ static Expr *take(const Taking *t, const Expr *e, int height) {
     return c;
 }
 
+Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns) {
+    Fold one = {db, a, 0};
+    static const Reach none;
+    const Taking t = {&one, columns ? NULL : &none, 0};
+    return take(&t, e, 0);
+}
+
 /* The tables e names get numbers that much higher. */
 static void shift(Expr *e, int by) {
     if (!e || !by) return;

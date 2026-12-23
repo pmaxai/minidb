@@ -47,6 +47,7 @@ typedef struct Handle {
     enum { H_NONE, H_ABOVE, H_BELOW, H_BETWEEN, H_EQ, H_IN } how;
     uint32_t need;  /* the tables the other side names */
     bool index;     /* a declared index could look it up (its collation, no conversion of the column) */
+    int coll;       /* of the comparison */
     bool autos;     /* an automatic one */
     int many;       /* IN: L of the number of values */
 } Handle;
@@ -145,7 +146,7 @@ static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how
     if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
     const int c = column(sl, s, e);
     const bool rowid = c == sl->src[s].t->ncols;
-    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || (!t->w->coll && !conv), .autos = how == H_EQ && !rowid && !conv && !t->derived};
+    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || (!conv && (p->n == 1 || !t->w->coll)), .coll = t->w->coll, .autos = how == H_EQ && !rowid && !conv && !t->derived};
 }
 
 static void find_handles(const Plan *p, Term *t) {
@@ -265,10 +266,10 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
     const int nkey = k ? k->n : 1, c = k ? (k->cols[l.neq] == t->ipk ? t->ncols : k->cols[l.neq]) : t->ncols;
     static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
     const int found = l.out;
-    if (k && key_coll(t, k, l.neq)) return; /* (looked up in BINARY order) */
+    if (k && p->n > 1 && key_coll(t, k, l.neq)) return; /* (looked up in BINARY order; one table: only the order counts) */
     for (int i = 0; i < p->nt; i++) {
         const Handle *h = l.terms >> i & 1 ? NULL : handle(&p->t[i], l.src, c);
-        if (!h) continue;
+        if (!h || (k && h->coll != key_coll(t, k, l.neq))) continue;
         const bool range = h->how < H_EQ;
         const int in = h->how == H_IN ? h->many : 0;
         Loop m = l;
@@ -279,7 +280,7 @@ static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
             int both = h->how;
             for (int j = i + 1; j < p->nt && both != H_BETWEEN; j++) { /* the other side */
                 const Handle *o = handle(&p->t[j], l.src, c);
-                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN) continue;
+                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN || (k && o->coll != h->coll)) continue;
                 m.need |= o->need;
                 m.terms |= 1ull << j;
                 both = H_BETWEEN;
@@ -335,20 +336,33 @@ static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr 
     return true;
 }
 
-/* L of reading the table's rows while index k is walked: the first
- * conditions that need nothing else of the row (also those on other
- * tables) spare some. */
+/* L of reading the table's rows while index k is walked: the equalities
+ * among the first conditions that need nothing else of the row (also those
+ * on other tables) spare some. */
 static int walk_rows(const Plan *p, int s, const TableKey *k) {
     int n = N_ROWS + 16;
-    for (int i = 0; i < p->nt && !p->t[i].derived && in_index(p->sc->sl, s, k, p->t[i].w); i++) n -= p->t[i].eq ? 20 : 1;
+    for (int i = 0; i < p->nt && !p->t[i].derived && in_index(p->sc->sl, s, k, p->t[i].w); i++) {
+        if (p->t[i].eq) n -= 20;
+    }
     return n;
 }
 
-/* Is the index's first column the first thing sorted by? */
+/* The column of source s that the wanted term i is, in whatever collation. */
+static int wanted_column(const Plan *p, int s, int i) {
+    const Expr *e = p->want.e[i];
+    while (e->kind == EX_COLLATE) e = e->a;
+    return column(p->sc->sl, s, e);
+}
+
+/* May walking the index help with what is sorted by? SQLite tries it where
+ * any of its columns, or the rowid, is among that. */
 static bool gives_order(const Plan *p, int s, const TableKey *k) {
     for (int i = 0; i < p->want.n; i++) {
-        if (access_level_col(p->sc->sl, s, p->want.e[i]) == k->cols[0] && !key_coll(p->sc->sl->src[s].t, k, 0)) return true;
-        if (!p->want.any) return false;
+        const int c = wanted_column(p, s, i);
+        if (c == p->sc->sl->src[s].t->ncols) return true;
+        for (int j = 0; j < k->n && c >= 0; j++) {
+            if (c == k->cols[j]) return true;
+        }
     }
     return false;
 }
@@ -433,10 +447,30 @@ static void source_loops(Plan *p, int s) {
 
 /* ---- the order rows come in ---- */
 
+/* Loop l finds rows by an IN list on column c of its table: its values in
+ * turn, not one. */
+static bool listed(const Plan *p, const Loop *l, int c) {
+    for (int i = 0; i < p->nt; i++) {
+        const Handle *h = l->terms >> i & 1 ? handle(&p->t[i], l->src, c) : NULL;
+        if (h) return h->how == H_IN;
+    }
+    return false;
+}
+
+/* WHERE lets the wanted term i, a column of source s, have one value only. */
+static bool one_value(const Plan *p, int s, int i, uint32_t before) {
+    const int c = wanted_column(p, s, i);
+    for (int j = 0; j < 2 * p->nt && c >= 0; j++) {
+        const Handle *h = &p->t[j / 2].h[j % 2];
+        if (h->how == H_EQ && h->src == s && h->col == c && !(h->need & ~before) && h->coll == expr_collation(p->want.e[i])) return true;
+    }
+    return false;
+}
+
 /* How many leading wanted terms the loops at[0..n) give in order (-1: all
  * so far, and what later loops add decides); *back: with the first table
- * walked backwards. */
-static int sorted_by(const Plan *p, const unsigned char *at, int n, bool *back) {
+ * walked backwards. each: as far as the rows of one value of an IN list go. */
+static int sorted_by(const Plan *p, const unsigned char *at, int n, bool each, bool *back) {
     const Wanted *w = &p->want;
     const uint32_t all = (1u << w->n) - 1;
     uint32_t sat = 0, before = 0, fixed = 0;
@@ -445,29 +479,27 @@ static int sorted_by(const Plan *p, const unsigned char *at, int n, bool *back) 
         const Loop *l = &p->l[at[L]];
         const Table *t = p->sc->sl->src[l->src].t;
         for (int i = 0; i < w->n; i++) { /* equal to what is fixed by now */
-            const int c = column(p->sc->sl, l->src, w->e[i]);
-            for (int j = 0; j < p->nt && c >= 0 && !(sat >> i & 1); j++) {
-                const Handle *h = handle(&p->t[j], l->src, c);
-                if (h && h->how == H_EQ && !(h->need & ~before)) sat |= 1u << i;
-            }
+            if (one_value(p, l->src, i, before) || (each && listed(p, l, wanted_column(p, l->src, i)))) sat |= 1u << i;
         }
         if (l->order == BY_NOTHING) return 0;
         if (l->order != BY_ONE_ROW) {
             const int nkey = l->order == BY_INDEX ? l->key->n : 0;
             bool unique = nkey && l->unique, by_rowid = false;
             int turned = -1; /* walked backwards? */
-            for (int j = l->order == BY_INDEX ? l->neq : 0; j <= nkey; j++) {
+            for (int j = 0; j <= nkey; j++) {
                 const int c = j == nkey || l->key->cols[j] == t->ipk ? t->ncols : l->key->cols[j];
+                if (l->order == BY_INDEX && j < l->neq && (each || !listed(p, l, c))) continue; /* (one value) */
                 if (c < t->ncols && !t->cols[c].not_null) unique = false;
                 int hit = -1;
                 for (int i = 0; i < w->n && hit < 0; i++) {
                     if (sat >> i & 1) continue;
-                    if (column(p->sc->sl, l->src, w->e[i]) == c) hit = i;
+                    if (wanted_column(p, l->src, i) == c && (c == t->ncols || j == nkey || key_coll(t, l->key, j) == expr_collation(w->e[i]))) hit = i;
                     else if (!w->any) break;
                 }
                 if (hit >= 0 && !w->group) {
-                    if (turned >= 0 && turned != w->desc[hit]) hit = -1;
-                    else turned = w->desc[hit];
+                    const bool back = w->desc[hit] != (j < nkey && l->key->desc && l->key->desc[j]);
+                    if (turned >= 0 && turned != back) hit = -1;
+                    else turned = back;
                 }
                 if (hit < 0) {
                     if (j == 0 || j < nkey) unique = false;
@@ -526,7 +558,7 @@ static bool search(const Plan *p, int rows, int again, Path *best) {
                 x.placed |= 1u << l->src;
                 x.unsorted = lsum(lsum(l->setup, l->run + x.rows), x.unsorted);
                 x.rows += l->out;
-                if (x.sorted < 0) x.sorted = sorted_by(p, x.loop, L + 1, &x.turned);
+                if (x.sorted < 0) x.sorted = sorted_by(p, x.loop, L + 1, false, &x.turned);
                 x.cost = x.unsorted;
                 if (x.sorted >= 0 && x.sorted < nwant) x.cost = lsum(x.unsorted, sort_cost(&p->want, rows, x.sorted)) + 3;
                 else x.unsorted -= 2;
@@ -730,19 +762,6 @@ static bool plan_best(Plan *p, Path *best) {
     return search(p, rows, again, best);
 }
 
-const TableKey *access_walk(Scan *sc, const Expr *where) {
-    static bool none[1];
-    const Table *t = sc->sl->src[0].t;
-    if ((!t->indexes.len && !t->keys.len) || !bind_subqueries(sc)) return NULL;
-    sc->fills = none;
-    Plan p;
-    Path best;
-    plan_init(&p, sc, where);
-    if (!plan_best(&p, &best)) return NULL;
-    const Loop *l = &p.l[best.loop[0]];
-    return l->order == BY_INDEX && !l->finds && !l->ranges && covered(&sc->sl->src[0], l->key) ? l->key : NULL;
-}
-
 static void plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     const int n = sl->n;
@@ -788,7 +807,40 @@ static void plan_order(Scan *sc, const Expr *where) {
 struct JoinPlan {
     const Expr *where;
     Scan as; /* its plan's fields only */
+    RowOrder one; /* one table: how its rows come */
 };
+
+RowOrder access_row_order(Scan *sc, const Expr *where) {
+    static bool none[1];
+    RowOrder o = {ROWS_AS_THEY_ARE, NULL, false, false, false};
+    const Table *t = sc->sl->src[0].t;
+    if (!t->indexes.len && !t->keys.len) return o;
+    Select *q = sc->ctx->sel;
+    if (q && q->plan && q->plan->where == where && q->from == sc->items) return q->plan->one;
+    if (!bind_subqueries(sc)) return o;
+    sc->fills = none;
+    Plan p;
+    Path best;
+    plan_init(&p, sc, where);
+    if (plan_best(&p, &best)) {
+        const Loop *l = &p.l[best.loop[0]];
+        o.how = l->order == BY_INDEX ? ROWS_BY_INDEX : l->order == BY_ROWID ? ROWS_BY_ROWID : ROWS_AS_THEY_ARE;
+        o.key = l->key;
+        o.back = best.turned;
+        /* rows to be sorted that would come sorted for each value of an IN
+         * list are read as if they were not to be */
+        bool back = false;
+        if (best.sorted <= 0 && p.want.n && !p.want.any && l->order == BY_INDEX && sorted_by(&p, best.loop, 1, true, &back) == p.want.n) o.back = back;
+        o.finds = l->finds || l->ranges;
+        o.covers = l->order == BY_INDEX && !o.finds && covered(&sc->sl->src[0], l->key);
+    }
+    if (q && q->correlated && q->from == sc->items) {
+        q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
+        q->plan->where = where;
+        q->plan->one = o;
+    }
+    return o;
+}
 
 static void take_plan(Scan *sc, const Scan *from) {
     sc->ord = from->ord;

@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 02:12 UTC
+Updated: 2026-12-23 02:57 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-ahead merged at da5b9ba, new default)
-Last run: unfinished: this run is still working (02:12 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (02:57 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,6 +21,16 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 02:57 UTC (23 Dec) rows equal in ORDER BY (or without one) of one small
+  table come in the order of the index SQLite reads, also for windows:
+  79.3 -> 99.98% of random queries. tools/probe_index_ties.py.
+- 02:57 UTC (23 Dec) speed: window functions read only the first rows they
+  need (wintop.c), stored subqueries only what the query can use (push.c):
+  numbered searches 14-17 -> 0.3 ms, newest order per customer (1M rows)
+  1000 -> 30 ms, one group of a view 20 -> 0.1 ms. tools/probe_push.py.
+- 02:21 UTC (23 Dec) speed: scores made of a distance or rank (1 - d DESC,
+  1 / (1 + d), round(), -rank; score.c) search like it, also in WHERE,
+  joins and groups (max(1 - d)): 30k x 64 3.3 -> 0.5 ms.
 - 02:12 UTC (23 Dec) reviewed exp/statements-ahead (long INSERTs parsed by a
   second thread while the one before runs): new default, load_rows 0.60 ->
   0.50 s, in memory 0.33 -> 0.20 s.

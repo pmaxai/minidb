@@ -48,6 +48,7 @@ typedef struct Collector {
     bool plain;            /* every result and sort key is a column or a constant: a row that
                             * is not among the best k is left before its results are computed */
     Value *keys;           /* room for one row's sort keys then */
+    int keep;              /* collector_keep: 1 + the width of a row to copy */
 } Collector;
 /* The last row comes after every row kept in the first n ORDER BY terms,
  * and the k best are together: rows sorted by those terms bring no better
@@ -59,6 +60,9 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
 void collector_free(Collector *c);
 /* Evaluates the result columns and sort keys for the current row. */
 bool collect_row(Collector *c);
+/* Before the first row, no result columns: what goes to the sink is the
+ * rows themselves (kept_row), copied if width is not 0 (joins). */
+void collector_keep(Collector *c, int width);
 /* Before the first row, no DISTINCT: they come in ORDER BY order, only as
  * many as are wanted. */
 void collector_sorted(Collector *c);
@@ -95,5 +99,30 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                    size_t n, int64_t limit, int64_t offset, RowSink *sink);
 bool select_windowed(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                      ExprList *wins, int64_t limit, int64_t offset, RowSink *sink);
+enum { WK_ROW_NUMBER, WK_RANK, WK_DENSE_RANK, WK_PERCENT_RANK, WK_CUME_DIST, WK_NTILE, WK_LAG, WK_LEAD,
+       WK_FIRST_VALUE, WK_LAST_VALUE, WK_NTH_VALUE, WK_AGG };
+int window_kind(const Expr *call);
+
+/* wintop.c: which rows the window functions wins of s need, if not all:
+ * the first `first` by the terms `by` (PARTITION BY, then ORDER BY; -1: no),
+ * or the first `each` of each partition (0: no; ties: and those equal to the
+ * last one). False: all. */
+typedef struct WinNeed {
+    int64_t first, each;
+    bool ties;
+    const OrderTerm *by;
+    int nby, npart;
+} WinNeed;
+bool window_need(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, const ExprList *wins,
+                 int64_t limit, int64_t offset, Arena *a, WinNeed *need);
+bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows);
+/* select.c: the first k rows of s (its FROM and WHERE) by these terms, in
+ * that order. */
+bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows);
+/* A scan of all of them for a stable sort by these terms: rows equal in
+ * them come in the order they have in SQLite, which may walk an index. */
+void scan_to_sort(Scan *sc, const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby);
+/* The terms a window sorts by: PARTITION BY, then ORDER BY. */
+const OrderTerm *window_terms(const WindowSpec *w, Arena *a);
 
 #endif

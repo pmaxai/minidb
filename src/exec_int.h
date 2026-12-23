@@ -370,6 +370,17 @@ typedef struct Flat {
 } Flat;
 /* Folds what it can of s's FROM (once; before its tables open). */
 void fold_from(Db *db, struct Select *s, Arena *a);
+/* A copy of e, or NULL if something in it cannot be moved (a subquery, an
+ * aggregate, a function that differs from call to call or costs much), or,
+ * without `columns`, if it names a column. */
+Expr *fold_copy(Db *db, Arena *a, const Expr *e, bool columns);
+/* push.c: the subquery sub, item it of the query that ctx runs, is told
+ * which of its rows that one can use, before it runs for the first time.
+ * names: its columns' as a view or WITH table lists them (nnames 0: its own). */
+void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char *const *names, int nnames);
+/* Written alike (compound.c; a column's table may be left out on either
+ * side): in one query, the same value. */
+bool expr_alike(const Expr *x, const Expr *y);
 /* Column c's expression, to be bound where its name stands (a query
  * `depth` levels further in than the one that reads the subquery). */
 Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth);
@@ -660,9 +671,17 @@ bool access_conv_col(int col_aff, const Expr *key);
  * SQLite's planner without statistics picks it, and the tables it would
  * read through an automatic index (Scan.autos). */
 void access_plan_order(Scan *sc, const Expr *where);
-/* One table whose rows WHERE finds in no other way: the index holding all
- * columns read that SQLite scans in place of the table, or NULL. */
-const struct TableKey *access_walk(Scan *sc, const Expr *where);
+/* The order SQLite reads the rows of a one-table query in: rowids, or an
+ * index's keys (backwards: back), by which it finds them, or which gives
+ * ORDER BY's order or holds all it reads (covering.c follows it). */
+typedef struct RowOrder {
+    enum { ROWS_AS_THEY_ARE, ROWS_BY_ROWID, ROWS_BY_INDEX } how; /* (the first: not known) */
+    const struct TableKey *key;
+    bool back;
+    bool finds;  /* the key finds rows for WHERE (else it is walked) */
+    bool covers; /* … walked, and holds all that is read */
+} RowOrder;
+RowOrder access_row_order(Scan *sc, const Expr *where);
 /* Condition j (0: WHERE, else item j's ON) if level k's rows may be found
  * by it: not WHERE for a LEFT JOIN's table, no other item's LEFT JOIN. */
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
@@ -858,7 +877,7 @@ void txn_stmt_end(Db *db, bool ok);
 bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *out, DbError *err);
 bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err);
 /* The rows of a view for a FROM item (a statement temp table), or NULL. */
-Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx);
+Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx);
 /* scan.c: runs a view's query into a statement temp table. */
 bool view_run(Db *db, Select *s, Table **out, DbError *err);
 /* "cannot modify v because it is a view" */

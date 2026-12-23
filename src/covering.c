@@ -4,10 +4,10 @@
 
 #include <string.h>
 
-/* A scan that nothing narrowed, reading only columns that one index holds
- * (with the rowid): SQLite scans that index instead of the table ("USING
- * COVERING INDEX"), so rows come in its order; so do we. Joins: also an
- * index walked for the order it gives. Which one: joincost.c. */
+/* SQLite reads a table by an index that finds the rows WHERE asks for, that
+ * gives the order asked for, or that holds every column the query reads, so
+ * rows come in that index's order (forwards or backwards) and stay in it
+ * where ORDER BY has ties; so do ours. Which index: joincost.c. */
 /* For the qsort below (one statement at a time). */
 static _Thread_local const Table *cw_table;
 static _Thread_local const TableKey *cw_key;
@@ -61,34 +61,72 @@ static const uint32_t *key_order(Scan *sc, const Table *t, const TableKey *k) {
     return pos;
 }
 
-void scan_covering(Scan *sc, const Select *s) {
-    const SourceList *sl = sc->sl;
-    if (sc->done || sc->failed || !sl->n || s->from != sc->items) return;
-    const int src = sc->ord ? sc->ord[0] : 0; /* the outermost table */
-    if (sl->n == 1 ? sc->narrowed : (!sc->walk || !access_level_scans(sc, src))) return;
-    Table *t = sl->src[src].t;
-    if (t->fts || t->auto_index || t->origin || t->rows.len < 2 || t->rows.len > 4096) return;
-    const TableKey *k = sl->n == 1 ? access_walk(sc, s->where) : sc->walk;
-    if (!k || k->cols[0] == t->ipk) return;
-    const bool plain = plain_walk(t, k);
-    if (sl->n == 1) {
+static int cmp_pos(const void *a, const void *b) {
+    const uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void one_table(Scan *sc, Table *t, const Select *s) {
+    const size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
+    if (n < 2 || t->stream || t->gen) return;
+    const RowOrder o = access_row_order(sc, s->where);
+    if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
+    if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
+        if (!sc->ix) return; /* (backwards: presorted_scan) */
+        uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * n);
+        memcpy(pos, sc->ix, sizeof *pos * n);
+        qsort(pos, n, sizeof *pos, cmp_pos);
+        sc->ix = pos;
+        sc->ix_key = NULL;
+        sc->next = 0;
+        return;
+    }
+    const bool plain = plain_walk(t, o.key);
+    if (plain && !o.finds && sc->narrowed && n * 16 > t->rows.len) { /* (in that order from the start: a LIMIT may stop early) */
+        sc->ix = NULL;
+        sc->ix_n = sc->next = 0;
+        sc->ix_key = NULL;
+        sc->narrowed = sc->exact = false;
+    }
+    if (plain && sc->ix_key && sc->ix_nkey == o.key->n && memcmp(sc->ix_key, o.key->cols, sizeof(int) * (size_t)o.key->n) == 0) {
+        /* (found by it: they are) */
+    } else if (!sc->narrowed) {
         if (plain) {
-            if (!scan_index_order(sc, k->cols[0])) return;
+            if (!scan_index_order(sc, o.key->cols[0])) return;
         } else {
-            sc->ix = key_order(sc, t, k);
-            sc->ix_n = t->rows.len;
+            sc->ix = key_order(sc, t, o.key);
+            sc->ix_n = n;
             sc->ix_key = NULL; /* (not in BINARY order: no ORDER BY from it) */
             sc->next = 0;
             sc->narrowed = true;
         }
     } else {
-        if (!plain) sc->cover_ix = key_order(sc, t, k);
-        else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
-        sc->cover_n = t->rows.len;
-        sc->cover_src = src;
-        sc->rev0 = sc->walk_back;
-        sc->outer = NULL; /* (it only had terms on column copies) */
+        scan_by_key(sc, o.key);
     }
+    if (o.back) scan_reverse(sc);
+    if (!o.finds) sc->order_col = o.key->cols[0]; /* (for EXPLAIN) */
+    sc->covering = o.covers;
+}
+
+void scan_covering(Scan *sc, const Select *s) {
+    const SourceList *sl = sc->sl;
+    if (sc->done || sc->failed || !sl->n || s->from != sc->items) return;
+    const int src = sc->ord ? sc->ord[0] : 0; /* the outermost table */
+    if (sl->n > 1 && (!sc->walk || !access_level_scans(sc, src))) return;
+    Table *t = sl->src[src].t;
+    if (t->fts || t->auto_index || t->origin || t->rows.len < 2 || t->rows.len > 4096) return;
+    if (sl->n == 1) {
+        one_table(sc, t, s);
+        return;
+    }
+    const TableKey *k = sc->walk;
+    if (k->cols[0] == t->ipk) return;
+    if (!plain_walk(t, k)) sc->cover_ix = key_order(sc, t, k);
+    else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
+    sc->cover_n = t->rows.len;
+    sc->cover_src = src;
+    sc->rev0 = sc->walk_back;
+    sc->outer = NULL; /* (it only had terms on column copies) */
     sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;
 }

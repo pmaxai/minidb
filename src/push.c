@@ -1,0 +1,333 @@
+/* What a query wants of a subquery, view or WITH table in its FROM that is
+ * not folded into it (fold.c), told to that one before it runs and stores
+ * its rows:
+ *
+ * - conditions on its columns that hold for all the rows of a group, a
+ *   partition or the result alike, added to its WHERE: SELECT … FROM (SELECT
+ *   customer, sum(amount) … GROUP BY customer) x WHERE x.customer = 5;
+ * - WHERE rn <= 3 for its row_number() or rank() rn (Select.rn_most,
+ *   wintop.c);
+ * - the LIMIT of a query that does nothing else with it.
+ *
+ * On the syntax tree, once per subquery. The query tests its conditions as
+ * ever, so what is left as it was costs time only. */
+#include "aggregate.h"
+#include "catalog.h"
+#include "exec_int.h"
+#include "parser.h"
+
+#include <string.h>
+
+typedef struct Push {
+    Db *db;
+    Arena *a;
+    const Select *by;   /* the query that reads … */
+    const FromItem *it; /* … this item: */
+    Select *sub;
+    const char *const *names; /* its columns' names, where a view or WITH table lists them */
+    int nnames;
+} Push;
+
+static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
+static const char *called(const FromItem *it) { return it->alias ? it->alias : it->sub ? "" : it->name; }
+
+/* The stored table a FROM item names, or NULL. */
+static const Table *stored(Db *db, const FromItem *it) {
+    if (it->is_func || it->sub || it->flat || it->part) return NULL;
+    for (size_t i = 0; i < db->ctes.len && !it->real; i++) {
+        if (same(((const Cte *)db->ctes.items[i])->name, it->name)) return NULL;
+    }
+    const Table *t = catalog_find(&db->catalog, it->name);
+    return t && !t->view_sql && !t->fts ? t : NULL;
+}
+
+/* Is there a column of that name in the item? 1, 0, or -1: not known. */
+static int item_has(Db *db, const FromItem *it, const char *name) {
+    const Table *t = stored(db, it);
+    if (!t || it->natural || it->nusing) return -1;
+    return table_find_column(t, name) >= 0;
+}
+
+/* The expression of the first result column of that name (of the subquery's
+ * own names), or NULL. */
+static const Expr *result_column(const Push *p, const char *name) {
+    const Select *q = p->sub;
+    for (int i = 0; i < p->nnames; i++) {
+        if (i >= q->ncols || q->cols[i].e->kind == EX_STAR) return NULL;
+        if (same(p->names[i], name)) return q->cols[i].e;
+    }
+    if (p->nnames) return NULL;
+    for (int i = 0; i < q->ncols; i++) {
+        const ResultCol *rc = &q->cols[i];
+        if (rc->e->kind != EX_STAR) {
+            if (same(rc->alias ? rc->alias : rc->e->kind == EX_COLUMN ? rc->e->name : rc->text, name)) return rc->e;
+            continue;
+        }
+        for (int k = 0; k < q->nfrom; k++) {
+            const FromItem *it = &q->from[k];
+            if (rc->e->table && !same(called(it), rc->e->table)) continue;
+            const int has = item_has(p->db, it, name);
+            if (has < 0) return NULL;
+            if (!has) continue;
+            Expr *e = arena_alloc(p->a, sizeof *e);
+            e->kind = EX_COLUMN;
+            e->off = rc->e->off;
+            e->end = rc->e->end;
+            e->name = name;
+            e->table = called(it);
+            return e;
+        }
+    }
+    return NULL;
+}
+
+/* The column of the subquery that e, in the reading query, names. */
+static const Expr *column_named(const Push *p, const Expr *e) {
+    if (e->kind != EX_COLUMN || e->star) return NULL;
+    for (int k = 0; k < p->by->nfrom; k++) {
+        const FromItem *it = &p->by->from[k];
+        if (it->natural || it->nusing) return NULL;
+        if (e->table && (it == p->it) != same(called(it), e->table)) return NULL;
+    }
+    return result_column(p, e->name);
+}
+
+static bool one_of(const Expr *e, Expr *const *list, int n) {
+    for (int i = 0; i < n; i++) {
+        if (expr_alike(e, list[i])) return true;
+    }
+    return false;
+}
+
+/* e is among the GROUP BY terms, as written, by its alias or its number. */
+static bool grouped_by(const Push *p, const Expr *e) {
+    const Select *q = p->sub;
+    if (one_of(e, q->group, q->ngroup)) return true;
+    for (int i = 0; i < q->ngroup; i++) {
+        const Expr *g = q->group[i];
+        int64_t num;
+        if (term_number(g, &num)) {
+            bool star = num < 1 || num > q->ncols;
+            for (int k = 0; !star && k < num; k++) star = q->cols[k].e->kind == EX_STAR;
+            if (!star && q->cols[num - 1].e == e) return true;
+        }
+        if (g->kind != EX_COLUMN || g->table) continue;
+        for (int c = 0; c < q->ncols; c++) {
+            if (q->cols[c].e != e || !q->cols[c].alias || !same(q->cols[c].alias, g->name)) continue;
+            int has = 0; /* (a column of that name comes before the alias) */
+            for (int k = 0; k < q->nfrom && !has; k++) has = item_has(p->db, &q->from[k], g->name);
+            if (!has) return true;
+        }
+    }
+    return false;
+}
+
+/* Every window function in x has e in its PARTITION BY. */
+static bool partitioned_by(const Select *q, const Expr *x, const Expr *e) {
+    if (!x) return true;
+    if (x->win) {
+        const WindowSpec *w = x->win;
+        bool in = false;
+        for (int depth = 0; w && !in && depth < 10; depth++) { /* OVER name, (name …): the WINDOW clause's */
+            in = one_of(e, w->part, w->npart);
+            const char *name = w->ref ? w->ref : w->base;
+            w = NULL;
+            for (int i = 0; name && i < q->nwin && !w; i++) {
+                if (same(q->win_names[i], name)) w = q->win_specs[i];
+            }
+        }
+        if (!in) return false;
+    }
+    if (!partitioned_by(q, x->a, e) || !partitioned_by(q, x->b, e) || !partitioned_by(q, x->c, e)) return false;
+    for (int i = 0; i < x->nargs; i++) {
+        if (!partitioned_by(q, x->args[i], e)) return false;
+    }
+    return true;
+}
+
+/* A condition on e keeps or drops whole groups and partitions. */
+static bool moves_in(const Push *p, const Expr *e) {
+    const Select *q = p->sub;
+    if (q->limit || q->offset || q->compound || q->values || !q->nfrom) return false;
+    bool aggs = q->having != NULL;
+    for (int i = 0; i < q->ncols; i++) aggs = aggs || agg_find(q->cols[i].e);
+    if ((q->ngroup || aggs) && !grouped_by(p, e)) return false;
+    for (int i = 0; i < q->ncols; i++) {
+        if (!partitioned_by(q, q->cols[i].e, e)) return false;
+    }
+    for (int i = 0; i < q->norder; i++) {
+        if (!partitioned_by(q, q->order[i].e, e)) return false;
+    }
+    return true;
+}
+
+static void add(Push *p, Expr *term) {
+    Expr *w = p->sub->where;
+    if (w) {
+        Expr *both = arena_alloc(p->a, sizeof *both);
+        both->kind = EX_BINARY;
+        both->op = OP_AND;
+        both->off = w->off;
+        both->end = w->end;
+        both->a = w;
+        both->b = term;
+        term = both;
+    }
+    p->sub->where = term;
+}
+
+/* rn <= N, rn = N, rn BETWEEN 1 AND N on a window function: only so many of
+ * its first rows are wanted. */
+static void first_only(Push *p, const Expr *rn, OpKind op, const Expr *n) {
+    if (n->kind != EX_LITERAL || n->lit.type != VT_INT || (op != OP_EQ && op != OP_LE && op != OP_LT)) return;
+    int64_t most = n->lit.u.i;
+    if (op == OP_LT && most > INT64_MIN) most--;
+    if (most < 1) most = 1;
+    if (p->sub->rn_most && (p->sub->rn != rn || p->sub->rn_most <= most)) return;
+    if (p->sub->limit || p->sub->offset || p->sub->distinct) return;
+    p->sub->rn = rn;
+    p->sub->rn_most = most;
+}
+
+/* The operands of a term with a column in one of them and constants in the
+ * others: true for none if that column is NULL. NULL: not such a term. */
+static Expr *const *one_column(const Expr *t) {
+    if (t->rown) return NULL;
+    switch (t->kind) {
+    case EX_BINARY:
+        if (t->op == OP_IS && t->b->kind == EX_LITERAL && t->b->lit.type != VT_NULL) return &t->a;
+        if (t->op < OP_EQ || t->op > OP_GE || t->op == OP_IS || t->op == OP_ISNOT) return NULL;
+        return t->a->kind == EX_COLUMN ? &t->a : &t->b;
+    case EX_IN: return t->sub ? NULL : &t->a;
+    case EX_BETWEEN: case EX_LIKE: return &t->a;
+    default: return NULL;
+    }
+}
+
+/* The number a stored numeric column of the reading query's tables must
+ * equal, as that column would hold it: … WHERE c.id = 5 (NULL: none). */
+static const Expr *held(const Push *p, const Expr *w, const Expr *col) {
+    if (!w || col->kind != EX_COLUMN || col->star) return NULL;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = held(p, w->a, col);
+        return e ? e : held(p, w->b, col);
+    }
+    if (w->kind != EX_BINARY || w->op != OP_EQ) return NULL;
+    const Expr *c = w->a->kind == EX_COLUMN ? w->a : w->b, *n = c == w->a ? w->b : w->a;
+    if (c->kind != EX_COLUMN || c->star || !same(c->name, col->name) || !c->table != !col->table || (c->table && !same(c->table, col->table))) return NULL;
+    if (n->kind != EX_LITERAL || (n->lit.type != VT_INT && n->lit.type != VT_REAL)) return NULL;
+    const Table *t = NULL;
+    int at = -1;
+    for (int k = 0; k < p->by->nfrom; k++) {
+        const FromItem *it = &p->by->from[k];
+        if (it->natural || it->nusing) return NULL;
+        if (col->table && !same(called(it), col->table)) continue;
+        if (it == p->it) continue; /* (an unqualified name of both would be ambiguous) */
+        const Table *s = stored(p->db, it);
+        if (!s) return NULL;
+        const int c2 = table_find_column(s, col->name);
+        if (c2 < 0) continue;
+        if (t) return NULL;
+        t = s;
+        at = c2;
+    }
+    if (!t) return NULL;
+    const Affinity aff = t->cols[at].aff;
+    if (aff != AFF_INTEGER && aff != AFF_REAL && aff != AFF_NUMERIC) return NULL;
+    Expr *cast = arena_alloc(p->a, sizeof *cast); /* (compared as the column is) */
+    cast->kind = EX_CAST;
+    cast->cast_aff = aff;
+    cast->off = n->off;
+    cast->end = n->end;
+    cast->a = (Expr *)n;
+    return cast;
+}
+
+/* One term of the reading query's conditions. */
+static void term(Push *p, const Expr *t) {
+    if (t->kind == EX_BINARY && t->op == OP_AND) {
+        term(p, t->a);
+        term(p, t->b);
+        return;
+    }
+    Expr *const *at = one_column(t);
+    const Expr *e = at ? column_named(p, *at) : NULL;
+    Expr eq;
+    if (t->kind == EX_BINARY && t->op == OP_EQ && t->a->kind == EX_COLUMN && t->b->kind == EX_COLUMN) { /* x.customer = c.id */
+        if (!e) {
+            at = &t->a;
+            e = column_named(p, *at);
+        }
+        const Expr *n = e ? held(p, p->by->where, at == &t->a ? t->b : t->a) : NULL;
+        if (!n) return;
+        eq = *t;
+        if (at == &t->a) eq.b = (Expr *)n;
+        else eq.a = (Expr *)n;
+        at = at == &t->a ? &eq.a : &eq.b;
+        t = &eq;
+    }
+    if (!e) return;
+    if (e->kind == EX_FUNC && e->win) {
+        if (t->kind == EX_BETWEEN && !t->negated) first_only(p, e, OP_LE, t->c);
+        if (t->kind != EX_BINARY) return;
+        const bool turned = at == &t->b;
+        const OpKind op = !turned ? t->op : t->op == OP_GT ? OP_LT : t->op == OP_GE ? OP_LE : t->op == OP_EQ ? OP_EQ : OP_NONE;
+        first_only(p, e, op == OP_IS ? OP_EQ : op, turned ? t->a : t->b);
+        return;
+    }
+    if (!moves_in(p, e)) return;
+    Expr *c = arena_alloc(p->a, sizeof *c);
+    *c = *t;
+    if (t->in) c->in = arena_alloc(p->a, sizeof *c->in);
+    Expr *const *from[3] = {&t->a, &t->b, &t->c};
+    Expr **to[3] = {&c->a, &c->b, &c->c};
+    for (int i = 0; i < 3; i++) {
+        if (!*from[i]) continue;
+        if (!(*to[i] = fold_copy(p->db, p->a, from[i] == at ? e : *from[i], from[i] == at))) return;
+    }
+    if (t->nargs) c->args = arena_alloc(p->a, sizeof(Expr *) * (size_t)t->nargs);
+    for (int i = 0; i < t->nargs; i++) {
+        if (!(c->args[i] = fold_copy(p->db, p->a, t->args[i], false))) return;
+    }
+    add(p, c);
+}
+
+static bool number(const Expr *e, int64_t *n) {
+    if (e->kind != EX_LITERAL || e->lit.type != VT_INT || e->lit.u.i < 0) return false;
+    *n = e->lit.u.i;
+    return true;
+}
+
+/* The query does nothing but show the first rows. */
+static void limit_too(Push *p) {
+    const Select *s = p->by;
+    Select *q = p->sub;
+    int64_t n, skip = 0;
+    if (s->nfrom != 1 || s->where || !s->limit || s->compound || s->values || s->distinct || s->ngroup || s->having || s->norder ||
+        q->limit || q->offset || q->values) {
+        return;
+    }
+    if (!number(s->limit, &n) || (s->offset && !number(s->offset, &skip)) || n > INT64_MAX - skip) return;
+    for (int i = 0; i < s->ncols; i++) {
+        if (agg_find(s->cols[i].e) || has_window(s->cols[i].e)) return;
+    }
+    q->limit = arena_alloc(p->a, sizeof *q->limit);
+    q->limit->kind = EX_LITERAL;
+    q->limit->lit = v_int(n + skip);
+    q->limit->off = s->limit->off;
+    q->limit->end = s->limit->end;
+}
+
+void push_into(EvalCtx *ctx, const FromItem *it, Select *sub, const char *const *names, int nnames) {
+    const Select *s = ctx->sel;
+    if (!s || !sub || sub->pushed || sub->ran || sub->nested || name_probe) return;
+    sub->pushed = true;
+    Push p = {ctx->db, ctx->arena, s, it, sub, names, nnames};
+    if (s->where) term(&p, s->where);
+    for (int k = 0; k < s->nfrom; k++) {
+        const FromItem *o = &s->from[k];
+        if (o->on && (o->join == JOIN_INNER || o->join == JOIN_CROSS || (o == it && o->join == JOIN_LEFT))) term(&p, o->on);
+    }
+    limit_too(&p);
+}

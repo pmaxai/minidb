@@ -27,7 +27,19 @@ typedef struct Parser {
     const char **pnames;
     uint32_t *pname_lens;
     int pnames_cap;
+    /* the names read by a FROM and the WITH tables so far, for Cte.reads */
+    struct NameRead {
+        const char *name;
+        struct NameRead *next;
+    } *reads;
+    struct WithList {
+        struct Cte *ctes;
+        int n;
+        struct WithList *next;
+    } *withs;
 } Parser;
+
+void parse_name_read(Parser *p, const char *name);
 
 void advance(Parser *p);
 bool failed(Parser *p);

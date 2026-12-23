@@ -1,0 +1,37 @@
+-- Window functions that need only some rows (wintop.c): the first k by the window's order, or of each partition, and what an enclosing query wants (push.c).
+CREATE TABLE o (id INTEGER PRIMARY KEY, cust INT, day TEXT, amount REAL, note TEXT COLLATE NOCASE);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 3000) INSERT INTO o SELECT v, v * 7 % 41, date('2024-01-01', (v * 13 % 300) || ' days'), v * 31 % 997 / 4.0, substr('abcABCxyz', 1 + v % 9, 1) FROM g;
+CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT);
+WITH RECURSIVE g(v) AS (SELECT 0 UNION ALL SELECT v + 1 FROM g WHERE v < 45) INSERT INTO c SELECT v, 'cust ' || v FROM g;
+SELECT id, row_number() OVER (ORDER BY amount DESC, id) AS rn FROM o LIMIT 4;
+SELECT id, amount, rank() OVER (ORDER BY amount) AS r, dense_rank() OVER (ORDER BY amount) AS d FROM o ORDER BY r, id LIMIT 7;
+SELECT id, rank() OVER (ORDER BY amount) AS r FROM o ORDER BY r LIMIT 4 OFFSET 3;
+SELECT id, sum(amount) OVER (ORDER BY id) AS s, lag(id, 2, -1) OVER (ORDER BY id) AS l FROM o LIMIT 4;
+SELECT id, sum(amount) OVER (ORDER BY day) AS s FROM o LIMIT 4;
+SELECT id, row_number() OVER () AS rn FROM o WHERE cust = 3 LIMIT 3;
+SELECT id, cust, row_number() OVER (PARTITION BY cust ORDER BY id) AS rn FROM o LIMIT 3 OFFSET 72;
+SELECT * FROM (SELECT id, amount, row_number() OVER (ORDER BY amount DESC, id) AS rn FROM o) WHERE rn <= 3;
+SELECT * FROM (SELECT id, amount, rank() OVER (ORDER BY amount DESC) AS r FROM o) WHERE r < 4;
+SELECT cust, id, day FROM (SELECT *, row_number() OVER (PARTITION BY cust ORDER BY day DESC, id DESC) AS rn FROM o) WHERE rn = 1 ORDER BY cust LIMIT 5;
+SELECT cust, count(*), sum(amount) FROM (SELECT *, row_number() OVER (PARTITION BY cust ORDER BY amount DESC, id) AS rn FROM o) WHERE rn <= 3 GROUP BY cust ORDER BY cust LIMIT 4;
+SELECT note, id, r FROM (SELECT note, id, rank() OVER (PARTITION BY note ORDER BY id % 100) AS r FROM o) WHERE r BETWEEN 1 AND 1 ORDER BY note, id LIMIT 6;
+SELECT c.name, x.id FROM c LEFT JOIN (SELECT id, cust, row_number() OVER (PARTITION BY cust ORDER BY id DESC) AS rn FROM o WHERE amount > 200) x ON x.cust = c.id AND x.rn = 1 WHERE c.id > 38 ORDER BY c.id;
+WITH r AS (SELECT cust, id, row_number() OVER w AS rn, sum(amount) OVER w AS s FROM o WINDOW w AS (PARTITION BY cust ORDER BY id)) SELECT * FROM r WHERE cust = 7 AND rn <= 2;
+WITH r AS (SELECT cust, id, row_number() OVER (PARTITION BY cust ORDER BY id) AS rn FROM o) SELECT a.id, b.id FROM r a JOIN r b ON a.cust = b.cust AND b.rn = 2 WHERE a.rn = 1 AND a.cust < 3 ORDER BY 1;
+CREATE VIEW totals (customer, orders, total) AS SELECT cust, count(*), sum(amount) FROM o GROUP BY cust;
+SELECT * FROM totals WHERE customer = 5;
+SELECT c.name, t.total FROM c JOIN totals t ON t.customer = c.id WHERE c.id = 5;
+SELECT * FROM totals WHERE customer IN ('5', 6) AND orders > 1;
+SELECT * FROM totals LIMIT 2;
+SELECT * FROM (SELECT substr(day, 1, 7) AS month, count(*) AS n FROM o GROUP BY month) WHERE month = '2024-02';
+SELECT * FROM (SELECT note, count(*) AS n FROM o GROUP BY note) WHERE note = 'A';
+SELECT * FROM (SELECT max(amount) AS m, cust FROM o) WHERE cust = 5;
+SELECT * FROM (SELECT cust, count(*) OVER () AS n FROM o) WHERE cust = 5 LIMIT 1;
+-- rows equal in ORDER BY: in the order of the index SQLite reads
+CREATE INDEX o_cust ON o (cust, amount);
+CREATE INDEX o_note ON o (note);
+SELECT id FROM o WHERE amount > 200 ORDER BY note DESC LIMIT 6;
+SELECT id, note FROM o WHERE cust > 38 ORDER BY note LIMIT 6;
+SELECT id, cust FROM o WHERE id > 2900 ORDER BY cust LIMIT 6;
+SELECT id, lag(id) OVER (ORDER BY cust DESC) AS l FROM o LIMIT 5;
+SELECT id, rank() OVER (ORDER BY note) AS r FROM o ORDER BY r DESC LIMIT 5;

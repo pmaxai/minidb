@@ -6,7 +6,7 @@ recognises; ranks: as sqlite3. With a unique ORDER BY the rows must be
 equal, else (ties) their distances or ranks. Random tables have duplicate
 vectors and texts, NULL and zero vectors, rows without a partner or with
 many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
-subqueries, GROUP BY with min(distance), scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
+subqueries, GROUP BY with min(distance), row_number() by the distance, scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
 
 --file: the tables are written to a file, and every query is the first of
 its own process (tables that are not read as a whole).
@@ -102,6 +102,13 @@ def vectors(r, binary, nq):
             q = "SELECT %s, %s AS k FROM %s%s GROUP BY %s ORDER BY k%s LIMIT %d" % (by, best % key, "chunks m JOIN docs d ON d.id = m.doc" if by == "d.id" or r.random() < 0.6 else "chunks m",
                                                                                      r.choice(["", " WHERE m.id % 5 > 0"]), by, desc, r.choice([1, 5, 10]))
             full = False
+        elif r.random() < 0.2:  # numbered by the distance (wintop.c)
+            part, frm = r.choice(["", "", "PARTITION BY m.doc "]), r.choice(["chunks m", "chunks m", "chunks m JOIN docs d ON d.id = m.doc"])
+            w = "row_number() OVER (%sORDER BY %s, m.id)" % (part, key)
+            own = r.choice(["", "", " WHERE m.id % 5 > 0", " WHERE m.doc < 40"])
+            q = "SELECT m.id, %s AS rn FROM %s%s LIMIT %d" % (w, frm, own, r.choice([1, 10, 20])) if r.random() < 0.4 else \
+                "SELECT x.id, x.rn, d.title FROM (SELECT m.id, m.doc, %s AS rn FROM %s%s) x LEFT JOIN docs d ON d.id = x.doc WHERE x.rn <= %d ORDER BY x.rn, x.id" % (w, frm, own, r.choice([1, 3, 10]))
+            full = True
         else:
             q, full, _ = query(r, "chunks m", key, "id", ["%s < %s" % (key, r.choice(["1", "0.5", "3"]))] if r.random() < 0.2 else [])
         pairs.append((q, q.replace(key, "max(%s, %s)" % (key, key)), full))

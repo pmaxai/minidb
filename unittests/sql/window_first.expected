@@ -1,0 +1,35 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 46}
+{"ok": true, "columns": ["id", "rn"], "rows": [[804, 1], [1801, 2], [2798, 3], [611, 4]]}
+{"ok": true, "columns": ["id", "amount", "r", "d"], "rows": [[997, 0.0, 1, 1], [1994, 0.0, 1, 1], [2991, 0.0, 1, 1], [193, 0.25, 4, 2], [1190, 0.25, 4, 2], [2187, 0.25, 4, 2], [386, 0.5, 7, 3]]}
+{"ok": true, "columns": ["id", "r"], "rows": [[193, 4], [1190, 4], [2187, 4], [386, 7]]}
+{"ok": true, "columns": ["id", "s", "l"], "rows": [[1, 7.75, -1], [2, 23.25, -1], [3, 46.5, 1], [4, 77.5, 2]]}
+{"ok": true, "columns": ["id", "s"], "rows": [[300, 1505.25], [600, 1505.25], [900, 1505.25], [1200, 1505.25]]}
+{"ok": true, "columns": ["id", "rn"], "rows": [[18, 1], [59, 2], [100, 3]]}
+{"ok": true, "columns": ["id", "cust", "rn"], "rows": [[2993, 0, 73], [6, 1, 1], [47, 1, 2]]}
+{"ok": true, "columns": ["id", "amount", "rn"], "rows": [[804, 249.0, 1], [1801, 249.0, 2], [2798, 249.0, 3]]}
+{"ok": true, "columns": ["id", "amount", "r"], "rows": [[804, 249.0, 1], [1801, 249.0, 1], [2798, 249.0, 1]]}
+{"ok": true, "columns": ["cust", "id", "day"], "rows": [[0, 369, "2024-10-24"], [1, 1523, "2024-10-26"], [2, 299, "2024-10-14"], [3, 346, "2024-10-25"], [4, 1869, "2024-10-24"]]}
+{"ok": true, "columns": ["cust", "count(*)", "sum(amount)"], "rows": [[0, 3, 729.25], [1, 3, 726.0], [2, 3, 728.5], [3, 3, 725.25]]}
+{"ok": true, "columns": ["note", "id", "r"], "rows": [["A", 300, 1], ["a", 900, 1], ["A", 1200, 1], ["a", 1800, 1], ["A", 2100, 1], ["a", 2700, 1]]}
+{"ok": true, "columns": ["name", "id"], "rows": [["cust 39", 2858], ["cust 40", 2987], ["cust 41", null], ["cust 42", null], ["cust 43", null], ["cust 44", null], ["cust 45", null]]}
+{"ok": true, "columns": ["cust", "id", "rn", "s"], "rows": [[7, 1, 1, 7.75], [7, 42, 2, 84.0]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[6, 47], [12, 53], [41, 82]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["customer", "orders", "total"], "rows": [[5, 73, 9056.0]]}
+{"ok": true, "columns": ["name", "total"], "rows": [["cust 5", 9056.0]]}
+{"ok": true, "columns": ["customer", "orders", "total"], "rows": [[5, 73, 9056.0], [6, 73, 9210.25]]}
+{"ok": true, "columns": ["customer", "orders", "total"], "rows": [[0, 73, 9048.0], [1, 74, 8999.5]]}
+{"ok": true, "columns": ["month", "n"], "rows": [["2024-02", 290]]}
+{"ok": true, "columns": ["note", "n"], "rows": [["A", 667]]}
+{"ok": true, "columns": ["m", "cust"], "rows": []}
+{"ok": true, "columns": ["cust", "n"], "rows": [[5, 3000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[2987], [2924], [2861], [2825], [2798], [2762]]}
+{"ok": true, "columns": ["id", "note"], "rows": [[2448, "a"], [1710, "a"], [972, "a"], [234, "a"], [2325, "A"], [1587, "A"]]}
+{"ok": true, "columns": ["id", "cust"], "rows": [[2993, 0], [2911, 0], [2952, 0], [2999, 1], [2917, 1], [2958, 1]]}
+{"ok": true, "columns": ["id", "l"], "rows": [[1511, null], [1060, 1511], [2700, 1060], [609, 2700], [2249, 609]]}
+{"ok": true, "columns": ["id", "r"], "rows": [[8, 2668], [17, 2668], [26, 2668], [35, 2668], [44, 2668]]}

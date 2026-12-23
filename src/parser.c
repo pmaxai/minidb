@@ -99,12 +99,34 @@ static bool is_join_word(const Token *t) {
            tok_is_kw(t, "NATURAL");
 }
 
+void parse_name_read(Parser *p, const char *name) {
+    struct NameRead *r = arena_alloc(p->a, sizeof *r);
+    *r = (struct NameRead){name, p->reads};
+    p->reads = r;
+}
+
+/* Cte.reads: by name alone, whichever WITH the name means. */
+static void count_reads(const Parser *p) {
+    enum { MANY = 200000 };
+    int64_t work = 0;
+    for (const struct WithList *w = p->withs; w; w = w->next) {
+        for (int i = 0; i < w->n; i++) {
+            int n = 0;
+            for (const struct NameRead *r = p->reads; r && work < MANY; r = r->next, work++) {
+                n += ascii_casecmp_n(r->name, strlen(r->name), w->ctes[i].name, strlen(w->ctes[i].name)) == 0;
+            }
+            if (work < MANY) w->ctes[i].reads = n;
+        }
+    }
+}
+
 static bool parse_from_name(Parser *p, FromItem *it) {
     QualName q;
     if (!parse_qualified(p, &q, "a table name", false)) return false;
     it->name = q.name;
     it->off = q.off;
     it->schema = q.schema;
+    parse_name_read(p, q.name);
     return true;
 }
 
@@ -537,6 +559,9 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
     *out = arena_alloc(p->a, sizeof(Cte) * (ctes.len + 1));
     if (ctes.len) memcpy(*out, ctes.items, sizeof(Cte) * ctes.len);
     vec_free(&ctes);
+    struct WithList *w = arena_alloc(p->a, sizeof *w);
+    *w = (struct WithList){*out, *nout, p->withs};
+    p->withs = w;
     return !failed(p);
 }
 
@@ -1001,6 +1026,7 @@ Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params
     lexer_init(&p.lx, src, len);
     Stmt *st = parse_statement_p(&p);
     if (!st) return NULL;
+    count_reads(&p);
     st->nparams = p.param_max;
     if (p.param_max && (st->kind == ST_CREATE_TABLE || st->kind == ST_CREATE_INDEX ||
                         st->kind == ST_CREATE_VECTOR_INDEX || st->kind == ST_ALTER_TABLE)) {

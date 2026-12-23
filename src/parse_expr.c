@@ -1057,6 +1057,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             s->from = arena_alloc(p->a, sizeof(FromItem));
             s->from[0].off = p->tok.off;
             s->from[0].name = tok_name(p, &p->tok);
+            parse_name_read(p, s->from[0].name);
             advance(p);
             e->sub = s;
             e->negated = neg;

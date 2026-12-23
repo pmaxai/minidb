@@ -43,7 +43,7 @@ bool table_sink_row(RowSink *k, const Value *vals) {
     return true;
 }
 
-static Table *cte_table(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
+static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
     if (c->table && c->table->gen) { /* read again: the rows the first reader has not asked for yet too */
         bool ok = true;
@@ -63,6 +63,7 @@ static Table *cte_table(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     if (cte_is_recursive(c)) {
         t = cte_recursive(db, c, ctx, lazy && !db->dry && !db->plan);
     } else {
+        if (c->reads == 1 && !c->stored) push_into(ctx, it, w, c->cols, c->cols ? c->ncols : 0);
         TableSink ts = {db, NULL, c, false};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         t = run_select(db, w, &sink, ctx->err, (EvalCtx *)c->outer) ? ts.t : NULL;
@@ -73,8 +74,8 @@ static Table *cte_table(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     return t;
 }
 
-static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
-    Table *t = cte_table(db, c, ctx, lazy);
+static Table *cte_open(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
+    Table *t = cte_table(db, c, it, ctx, lazy);
     if (cte_correlated(c)) cte_reader_correlated(c, ctx);
     return t;
 }
@@ -117,6 +118,7 @@ bool view_run(Db *db, Select *s, Table **out, DbError *err) {
 
 static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     if (it->sub) {
+        push_into(ctx, it, it->sub, NULL, 0);
         TableSink ts = {db, NULL, NULL, it->sub->nested};
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
@@ -141,14 +143,14 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
-            return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
+            return cte_open(db, c, it, ctx, streams_alone(ctx->sel, it));
         }
     }
     Table *cold = catalog_find(&db->catalog, it->name);
     if (cold && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = db_table(db, it->name);
     if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);
-    if (t && t->view_sql) return view_open(db, t, it->off, ctx);
+    if (t && t->view_sql) return view_open(db, t, it, ctx);
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_methods", 14) == 0) {
         t = methods_table();
         vec_push(&db->temps, t);

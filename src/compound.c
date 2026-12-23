@@ -150,9 +150,7 @@ static void combine(RowBuf *acc, RowBuf *rb, CompoundOp op, const int *colls) {
 
 static bool alike(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
-/* Whether an ORDER BY term is written like a result expression (a column's
- * table may be left out on either side). */
-static bool expr_alike(const Expr *x, const Expr *y) {
+bool expr_alike(const Expr *x, const Expr *y) {
     if (!x || !y) return x == y;
     if (x->kind != y->kind || x->op != y->op || x->negated != y->negated || x->glob != y->glob || x->cast_aff != y->cast_aff ||
         x->nargs != y->nargs || x->distinct != y->distinct || x->star_arg != y->star_arg || x->sub || y->sub || x->win || y->win ||
