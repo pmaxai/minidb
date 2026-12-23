@@ -13,51 +13,16 @@
 #include "aggregate.h"
 #include "select_int.h"
 
-typedef struct WinSort {
-    const Value *const *keys; /* per row: partition keys then order keys */
-    SortSpec sp;
-    const size_t *pos;        /* per row: place in the current order (ties) */
-} WinSort;
+static const Value *win_keys(const void *ud, uint32_t at) { return ((const Value *const *)ud)[at]; }
 
-static int win_cmp(const void *x, const void *y, void *arg) {
-    const WinSort *ws = arg;
-    size_t i = *(const size_t *)x, j = *(const size_t *)y;
-    int c = compare_keys(&ws->sp, ws->keys[i], ws->keys[j]);
-    return c ? c : (ws->pos[i] > ws->pos[j]) - (ws->pos[i] < ws->pos[j]);
-}
-
-/* Keys that are all integers (PARTITION BY d ORDER BY id, as usual):
- * sorted as fixed-size records, without compare_keys on Values per
- * comparison. Two keys at most; false when it does not apply. */
-typedef struct IntKey {
-    uint64_t k[2];
-    size_t pos, row;
-} IntKey;
-
-static int cmp_intkey(const void *x, const void *y) {
-    const IntKey *a = x, *b = y;
-    if (a->k[0] != b->k[0]) return a->k[0] < b->k[0] ? -1 : 1;
-    if (a->k[1] != b->k[1]) return a->k[1] < b->k[1] ? -1 : 1;
-    return (a->pos > b->pos) - (a->pos < b->pos);
-}
-
-static bool sort_int_keys(size_t *idx, size_t n, const Value *const *keys, const OrderTerm *terms, int nk,
-                          const size_t *pos, Arena *a) {
-    if (nk < 1 || nk > 2) return false;
-    IntKey *v = arena_alloc_raw(a, sizeof *v * (n + 1));
-    for (size_t e = 0; e < n; e++) {
-        const size_t r = idx[e];
-        v[e] = (IntKey){{0, 0}, pos[r], r};
-        for (int i = 0; i < nk; i++) {
-            const Value x = keys[r][i];
-            if (x.type != VT_INT) return false; /* (numbers order the same in every collation) */
-            const uint64_t u = (uint64_t)x.u.i ^ (1ULL << 63);
-            v[e].k[i] = terms[i].desc ? ~u : u;
-        }
-    }
-    qsort(v, n, sizeof *v, cmp_intkey);
-    for (size_t e = 0; e < n; e++) idx[e] = v[e].row;
-    return true;
+/* The rows idx[0..n) by their keys (partition keys, then order keys);
+ * equal ones stay as they are. */
+static void win_sort(size_t *idx, size_t n, const Value *const *keys, const OrderTerm *terms, int nk) {
+    KeyAt *a = xmalloc(sizeof *a * (n + 1));
+    for (size_t i = 0; i < n; i++) a[i].at = (uint32_t)idx[i];
+    sort_by_terms((KeySort){.vals = win_keys, .ud = keys}, terms, nk, a, n);
+    for (size_t i = 0; i < n; i++) idx[i] = a[i].at;
+    free(a);
 }
 
 int window_kind(const Expr *call) {
@@ -404,8 +369,7 @@ bool window_finish(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
             idx[r] = ord[r];
         }
         if (!ok) break;
-        WinSort ws = {keys, {terms, nk}, pos};
-        if (n > 1 && !sort_int_keys(idx, n, keys, terms, nk, pos, a)) sort_with(idx, n, sizeof *idx, win_cmp, &ws);
+        win_sort(idx, n, keys, terms, nk);
         const Expr *call = wins->items[w];
         int kind = window_kind(call);
         SortSpec part = {terms, win->npart}, peers = {terms + win->npart, win->norder};

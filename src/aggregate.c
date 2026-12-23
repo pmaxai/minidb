@@ -57,6 +57,24 @@ bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
     return true;
 }
 
+struct AggMore {
+    char *buf;        /* group_concat, json_group_* (statement arena) */
+    size_t len, cap;
+    HashMap *seen;    /* DISTINCT (values that are not integers) */
+    IntSet *iseen;    /* DISTINCT integers (and reals holding one) */
+    BytesSet *tseen;  /* DISTINCT texts (their bytes stay in rows / the statement arena) */
+    /* f(x ORDER BY k, …): inputs kept (statement arena) as entries of
+     * 2 + nagg_order values (x, separator, keys) and fed in key order by
+     * agg_final; not for count/min/max, whose result has no order */
+    Value *ord;
+    size_t nord, ord_cap;
+};
+
+static struct AggMore *more_of(AggState *st, EvalCtx *ctx) {
+    if (!st->more) st->more = arena_alloc(ctx->arena, sizeof *st->more);
+    return st->more;
+}
+
 /* Same bytes for values DISTINCT treats as equal (1 and 1.0). */
 static void value_key(StrBuf *sb, Value v) {
     sb_clear(sb);
@@ -85,12 +103,13 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
 /* f(x ORDER BY k…): keeps x, the separator and the keys for agg_final. */
 static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v) {
     size_t w = 2 + (size_t)call->nagg_order;
-    if (st->nord == st->ord_cap) {
-        size_t nc = st->ord_cap ? st->ord_cap * 2 : 16;
-        st->ord = arena_realloc(ctx->arena, st->ord, st->ord_cap * w * sizeof(Value), nc * w * sizeof(Value));
-        st->ord_cap = nc;
+    struct AggMore *mo = more_of(st, ctx);
+    if (mo->nord == mo->ord_cap) {
+        size_t nc = mo->ord_cap ? mo->ord_cap * 2 : 16;
+        mo->ord = arena_realloc(ctx->arena, mo->ord, mo->ord_cap * w * sizeof(Value), nc * w * sizeof(Value));
+        mo->ord_cap = nc;
     }
-    Value *e = st->ord + st->nord * w;
+    Value *e = mo->ord + mo->nord * w;
     e[0] = v;
     e[1] = v_null();
     if (kind == AGG_GROUP_CONCAT && !concat_sep(call, ctx, &e[1])) return false;
@@ -98,7 +117,7 @@ static bool agg_keep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx,
     for (int i = 0; i < call->nagg_order; i++) {
         if (!eval_expr(ctx, call->agg_order[i].e, &e[2 + i])) return false;
     }
-    st->nord++;
+    mo->nord++;
     return true;
 }
 
@@ -201,24 +220,25 @@ bool agg_merge(AggState *st, AggKind kind, const AggState *from) {
  * SQLite). */
 static inline __attribute__((always_inline)) bool seen_before(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
     int64_t ik;
+    struct AggMore *mo = more_of(st, ctx);
     if (intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &ik)) {
-        if (!st->iseen) st->iseen = xcalloc(1, sizeof(IntSet));
-        return !intset_add(st->iseen, ik);
+        if (!mo->iseen) mo->iseen = xcalloc(1, sizeof(IntSet));
+        return !intset_add(mo->iseen, ik);
     }
     if (v.type == VT_TEXT) {
-        if (!st->tseen) st->tseen = xcalloc(1, sizeof(BytesSet));
+        if (!mo->tseen) mo->tseen = xcalloc(1, sizeof(BytesSet));
         Value k = value_coll_key(ctx->arena, v, expr_collation(call->args[0])); /* (NOCASE: 'A' = 'a') */
-        return !bytesset_add(st->tseen, k.u.s, k.n);
+        return !bytesset_add(mo->tseen, k.u.s, k.n);
     }
-    if (!st->seen) {
-        st->seen = xmalloc(sizeof(HashMap));
-        hm_init(st->seen, false);
+    if (!mo->seen) {
+        mo->seen = xmalloc(sizeof(HashMap));
+        hm_init(mo->seen, false);
     }
     StrBuf k;
     sb_init(&k);
     value_key(&k, v);
-    bool dup = hm_get(st->seen, k.buf, k.len, NULL);
-    if (!dup) hm_put(st->seen, k.buf, k.len, NULL);
+    bool dup = hm_get(mo->seen, k.buf, k.len, NULL);
+    if (!dup) hm_put(mo->seen, k.buf, k.len, NULL);
     sb_free(&k);
     return dup;
 }
@@ -350,20 +370,21 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
     }
     case AGG_GROUP_CONCAT: {
         Value t = value_to_text(ctx->arena, v);
-        size_t need = st->len + (st->count > 1 ? sep.n : 0) + t.n + 1;
+        struct AggMore *mo = more_of(st, ctx);
+        size_t need = mo->len + (st->count > 1 ? sep.n : 0) + t.n + 1;
         if (need > (size_t)MAX_TEXT_BYTES + 1) return text_too_big(ctx, 0);
-        if (need > st->cap) {
-            size_t nc = st->cap ? st->cap * 2 : 64;
+        if (need > mo->cap) {
+            size_t nc = mo->cap ? mo->cap * 2 : 64;
             while (nc < need) nc *= 2;
-            st->buf = arena_realloc(ctx->arena, st->buf, st->len, nc);
-            st->cap = nc;
+            mo->buf = arena_realloc(ctx->arena, mo->buf, mo->len, nc);
+            mo->cap = nc;
         }
         if (st->count > 1 && sep.n) {
-            memcpy(st->buf + st->len, sep.u.s, sep.n);
-            st->len += sep.n;
+            memcpy(mo->buf + mo->len, sep.u.s, sep.n);
+            mo->len += sep.n;
         }
-        if (t.n) memcpy(st->buf + st->len, t.u.s, t.n);
-        st->len += t.n;
+        if (t.n) memcpy(mo->buf + mo->len, t.u.s, t.n);
+        mo->len += t.n;
         break;
     }
     case AGG_JSON_ARRAY:
@@ -373,19 +394,20 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
             break;
         }
         StrBuf sb;
+        struct AggMore *mo = more_of(st, ctx);
         sb_init(&sb);
         bool ok = json_agg_append(ctx, &sb, kind == AGG_JSON_OBJECT, v, sep, st->count);
-        size_t need = st->len + sb.len + 1;
+        size_t need = mo->len + sb.len + 1;
         if (ok && need > (size_t)MAX_TEXT_BYTES + 1) ok = text_too_big(ctx, 0);
-        if (ok && need > st->cap) {
-            size_t nc = st->cap ? st->cap * 2 : 64;
+        if (ok && need > mo->cap) {
+            size_t nc = mo->cap ? mo->cap * 2 : 64;
             while (nc < need) nc *= 2;
-            st->buf = arena_realloc(ctx->arena, st->buf, st->len, nc);
-            st->cap = nc;
+            mo->buf = arena_realloc(ctx->arena, mo->buf, mo->len, nc);
+            mo->cap = nc;
         }
         if (ok && sb.len) {
-            memcpy(st->buf + st->len, sb.buf, sb.len);
-            st->len += sb.len;
+            memcpy(mo->buf + mo->len, sb.buf, sb.len);
+            mo->len += sb.len;
         }
         sb_free(&sb);
         if (!ok) return false;
@@ -430,15 +452,16 @@ bool agg_unstep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
 }
 
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out) {
-    if (st->nord) {
-        size_t w = 2 + (size_t)call->nagg_order, n = st->nord;
+    struct AggMore *mo = st->more;
+    if (mo && mo->nord) {
+        size_t w = 2 + (size_t)call->nagg_order, n = mo->nord;
         SortRow *rows = arena_alloc(ctx->arena, n * sizeof *rows);
         for (size_t i = 0; i < n; i++) {
-            rows[i].vals = st->ord + i * w;
+            rows[i].vals = mo->ord + i * w;
             rows[i].keys = rows[i].vals + 2;
         }
         sort_rows(rows, n, call->agg_order, call->nagg_order);
-        st->nord = 0; /* fed once, even if agg_final runs again */
+        mo->nord = 0; /* fed once, even if agg_final runs again */
         for (size_t i = 0; i < n; i++) {
             if (!agg_add(st, kind, rows[i].vals[0], rows[i].vals[1], ctx)) return false;
         }
@@ -459,10 +482,10 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
     case AGG_MIN:
     case AGG_MAX: *out = st->count ? st->best : v_null(); return true;
     case AGG_GROUP_CONCAT:
-        *out = st->count ? v_text(st->buf ? st->buf : "", (uint32_t)st->len) : v_null();
+        *out = !st->count ? v_null() : mo && mo->buf ? v_text(mo->buf, (uint32_t)mo->len) : v_text("", 0);
         return true;
     case AGG_JSON_ARRAY:
-    case AGG_JSON_OBJECT: *out = json_agg_result(ctx, st->buf ? st->buf : "", st->len, kind == AGG_JSON_OBJECT); return true;
+    case AGG_JSON_OBJECT: *out = json_agg_result(ctx, mo && mo->buf ? mo->buf : "", mo ? mo->len : 0, kind == AGG_JSON_OBJECT); return true;
     default: break;
     }
     *out = v_null();
@@ -470,19 +493,21 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
 }
 
 void agg_free(AggState *st) {
-    if (st->iseen) {
-        intset_free(st->iseen);
-        free(st->iseen);
-        st->iseen = NULL;
+    struct AggMore *mo = st->more;
+    if (!mo) return;
+    if (mo->iseen) {
+        intset_free(mo->iseen);
+        free(mo->iseen);
+        mo->iseen = NULL;
     }
-    if (st->tseen) {
-        bytesset_free(st->tseen);
-        free(st->tseen);
-        st->tseen = NULL;
+    if (mo->tseen) {
+        bytesset_free(mo->tseen);
+        free(mo->tseen);
+        mo->tseen = NULL;
     }
-    if (st->seen) {
-        hm_free(st->seen);
-        free(st->seen);
-        st->seen = NULL;
+    if (mo->seen) {
+        hm_free(mo->seen);
+        free(mo->seen);
+        mo->seen = NULL;
     }
 }

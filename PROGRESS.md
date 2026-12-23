@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 16:19 UTC
+Updated: 2026-12-23 16:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,6 +27,11 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
+  indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
+  (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
+  indexes on 600k rows 86-442 -> 32-130 ms, ORDER BY of 300k rows with a
+  LIMIT 265-633 -> 27-113, 200k groups 118 -> 45, a window's sort 460 -> 176.
 - 16:19 UTC (23 Dec) speed: joins with GROUP BY group the large table's rows
   before they join them (joingroups.c; group.c's loop is groupscan.c now):
   400k rows with 20k, a count per key 70 -> 18 ms (sqlite3 188), a sum per
@@ -78,12 +83,6 @@ probe_index_values.py --order 86%).
   and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
   over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
   behind an equality 710 -> 2.3 ms.
-- 11:47 (23 Dec) speed: every index is a candidate with all its columns
-  (ixpick.c, colidx_find.c), not only the first index on a column with that
-  column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->
-  0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
-  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Found by
-  timing everyday queries on a multi-tenant table (tools/probe_index_pick.py).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

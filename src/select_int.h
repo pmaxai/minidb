@@ -10,6 +10,7 @@
 #include "aggregate.h"
 #include "exec_int.h"
 #include "hashmap.h"
+#include "keysort.h"
 
 typedef VEC(Expr *) ExprList;
 /* aggouter.c: may the subqueries in s's results, HAVING and ORDER BY hold
@@ -63,6 +64,8 @@ typedef struct SortSpec {
     int n;
 } SortSpec;
 int compare_keys(const SortSpec *sp, const Value *a, const Value *b);
+/* key_sort by terms, whose values by.vals gives. */
+void sort_by_terms(KeySort by, const OrderTerm *terms, int nterms, KeyAt *a, size_t n);
 
 /* Collects result rows for DISTINCT / ORDER BY / grouped queries, then
  * sorts and prints them. */
@@ -81,6 +84,8 @@ typedef struct Collector {
      * max-heap (worst on top), ties broken by arrival order (seq), which
      * gives the same rows and order as a stable sort of all rows */
     size_t k;              /* 0 = collect everything */
+    bool big;              /* … too many for a heap: rows are kept as they come and cut down to the best k now and then, */
+    const Value *cut;      /* … whose worst has these sort keys (NULL: not cut yet) */
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;
     const Value *last;     /* the sort keys of the row collected last */

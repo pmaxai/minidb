@@ -179,7 +179,9 @@ bool group_rows(GroupScan *g) {
 
 void groups_free(GroupScan *g) {
     for (size_t i = 0; i < g->groups.len; i++) {
-        for (int k = 0; k < g->nagg; k++) agg_free(&g->groups.items[i].states[k]);
+        for (int k = 0; k < g->nagg; k++) {
+            if (g->calls[k]->distinct) agg_free(&g->groups.items[i].states[k]); /* (others hold nothing) */
+        }
     }
     vec_free(&g->groups);
 }

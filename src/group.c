@@ -141,24 +141,18 @@ static bool group_by_index(const Select *s, const SourceList *sl, Arena *a) {
  * sorter, and ORDER BY one DESC term, SQLite's groups come in descending
  * order (seen with 3.53: ties of `GROUP BY k ORDER BY count(*) DESC` come
  * last k first), so they are reversed then. */
-typedef struct GroupOrder {
-    int n;
-    const int *coll; /* per term (NULL: all BINARY) */
-} GroupOrder;
+static const Value *group_key(const void *ud, uint32_t at) { return ((const Group *)ud)[at].key; }
 
-static int group_cmp(const void *a, const void *b, void *arg) {
-    const GroupOrder *go = arg;
-    const Value *x = ((const Group *)a)->key, *y = ((const Group *)b)->key;
-    for (int i = 0; i < go->n; i++) {
-        bool xn = x[i].type == VT_NULL, yn = y[i].type == VT_NULL;
-        if (xn || yn) {
-            if (xn != yn) return xn ? -1 : 1;
-            continue;
-        }
-        int c = go->coll && go->coll[i] ? value_compare_coll(x[i], y[i], go->coll[i]) : value_compare(x[i], y[i]);
-        if (c) return c;
-    }
-    return 0;
+static void sort_groups(GroupScan *g, int nkeys) {
+    const size_t n = g->groups.len;
+    KeyAt *a = xmalloc(sizeof *a * n);
+    for (size_t i = 0; i < n; i++) a[i].at = (uint32_t)i;
+    key_sort(&(KeySort){.vals = group_key, .ud = g->groups.items, .n = nkeys, .coll = g->coll}, a, n, false);
+    Group *was = xmalloc(sizeof *was * n);
+    memcpy(was, g->groups.items, sizeof *was * n);
+    for (size_t i = 0; i < n; i++) g->groups.items[i] = was[a[i].at];
+    free(was);
+    free(a);
 }
 
 /* All aggregates are min() or max() of the rowid. */
@@ -472,8 +466,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && gs.groups.len > 1) {
-        GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
-        sort_with(gs.groups.items, gs.groups.len, sizeof *gs.groups.items, group_cmp, &go);
+        sort_groups(&gs, s->ngroup);
         if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
             for (size_t i = 0, j = gs.groups.len - 1; i < j; i++, j--) {
                 Group tmp = gs.groups.items[i];
@@ -495,6 +488,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     Value *agg_vals = arena_alloc(a, sizeof(Value) * (size_t)(nagg + 1));
     for (size_t g = 0; g < gs.groups.len && ok; g++) {
         Group *gr = &gs.groups.items[g];
+        if (g + 8 < gs.groups.len) __builtin_prefetch(gs.groups.items[g + 8].states);
+        if (g + 4 < gs.groups.len) __builtin_prefetch(gs.groups.items[g + 4].row);
         for (int i = 0; i < nagg && ok; i++) ok = agg_final(&gr->states[i], kinds[i], calls.items[i], ctx, &agg_vals[i]);
         if (!ok) break;
         ctx->row = gr->row;

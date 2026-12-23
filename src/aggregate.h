@@ -12,6 +12,7 @@
 typedef enum { AGG_NONE = 0, AGG_COUNT, AGG_COUNT_STAR, AGG_SUM, AGG_TOTAL, AGG_AVG,
                AGG_MIN, AGG_MAX, AGG_GROUP_CONCAT, AGG_JSON_ARRAY, AGG_JSON_OBJECT } AggKind;
 
+/* (64 bytes: there may be one for every other row) */
 typedef struct AggState {
     int64_t count;
     /* sum/total/avg as SQLite's SumCtx: an integer sum until a
@@ -19,21 +20,12 @@ typedef struct AggState {
      * Neumaier sum rsum + rerr */
     int64_t isum;
     double rsum, rerr;
-    bool approx;
-    bool overflow;    /* integer overflow seen and no real input after it */
     Value best;       /* min/max */
     int coll;         /* min/max: the argument's collation (set by the steps) */
     bool hit;         /* min/max: the last step set best, or best is unset */
-    char *buf;        /* group_concat */
-    size_t len, cap;
-    HashMap *seen;    /* DISTINCT (values that are not integers) */
-    IntSet *iseen;    /* DISTINCT integers (and reals holding one) */
-    BytesSet *tseen;  /* DISTINCT texts (their bytes stay in rows / the statement arena) */
-    /* f(x ORDER BY k, …): inputs kept (statement arena) as entries of
-     * 2 + nagg_order values (x, separator, keys) and fed in key order by
-     * agg_final; not for count/min/max, whose result has no order */
-    Value *ord;
-    size_t nord, ord_cap;
+    bool approx;
+    bool overflow;    /* integer overflow seen and no real input after it */
+    struct AggMore *more; /* what only some need (NULL: nothing yet; aggregate.c) */
 } AggState;
 
 /* SQLite's kahanBabuskaNeumaierStep (func.c): sum/total/avg's step for
