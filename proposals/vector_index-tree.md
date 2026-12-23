@@ -1,6 +1,6 @@
 # Proposal: vector_index tree
-Status: in progress
-Checked at: - (15cf7ce is being checked: merged with main at 45cacd9 and with exp/vector_index-place at 96f32e1)
+Status: ready
+Checked at: 298ae46 (merged with main at 51de16b, and with exp/vector_index-place at 96f32e1)
 Switch: MINIDB_IVF_GROUPS=0 switches the groups off (all ivf methods and the automatic clusters); on, or no variable: groups for indexes of 256 lists or more; =N: for N lists or more (tests on small indexes); =ab with MINIDB_VTIME: every other search without them, timed apart. Asks to become the default: yes (it is on this branch)
 
 Needs exp/vector_index-place (merged in here; ready by itself): without
@@ -168,7 +168,26 @@ says it in a minute).
   target, with groups (=8) and without; ivf_rank 6 of 360 below, the same
   six with groups, without, and on main at 3259530 (see
   proposals/vector_index-place.md "Seen on the way": on this processor).
-- tools/gate.sh with groups on, off and =8, clang: see the log.
+- At 298ae46: tools/gate.sh ok with groups on (the default) and with
+  MINIDB_IVF_GROUPS=0 (6388/6388, checking quick run 1820/1820, both);
+  with MINIDB_IVF_GROUPS=8 (groups on every index of 8 lists or more) the
+  full run 6388/6388, and the gate's other steps ok except that its first
+  run of main's gate_probes.sh failed with seed 56886 in `./minidb
+  probe_cold.py --rounds 12` (its seed 56889, batch 17: `SELECT rowid, t
+  FROM a WHERE id BETWEEN 6668.5 AND 11669 AND n > 400 ORDER BY n DESC`
+  gives rows of equal n in another order from the file than from memory:
+  no vectors in it, and the same with MINIDB_IVF_GROUPS=0 and without the
+  variable: for the main agent); gate_probes.sh again (another seed),
+  tools/sql_regress.sh and tests/run.py --check --quick with =8: ok.
+  `CC=clang ./build.sh` ok (clang 18; no gcc-12 here, gcc 13.3).
+- At 15cf7ce (before the last merge of main; the gate was ok there three
+  ways too): ./build.sh threads with tools/probe_server.py --clients 6
+  --seconds 25, groups on and =8: 0 problems; tools/probe_groups.py on
+  ./minidb-threads with statements side by side (the estimate by groups
+  on two threads): no report; tools/arm64.sh (ARM64 compiles without a
+  warning, the NEON model build passes the quick tests), also with =8:
+  1820/1820. `./build.sh unit`: test_ivf_groups ok (test_mat8 fails on
+  this processor, on main too: proposals/vector_index-place.md).
 
 ## Changes
 - src/ivf_groups.c (new): the groups (leader clustering inside the coarse
@@ -213,8 +232,8 @@ build.sh, tests/ or the core types.
   lists' means (see "Idea", last paragraph) they would.
 - Memory: per index the groups' centres in floats and 8 bits (630 KB at
   1M rows) and the sample lists' means again (91 KB).
-- Not run: ./build.sh threads with tools/probe_server.py, tools/arm64.sh
-  (see the log for what was).
+- Not measured on a processor with AMX tiles since the first run (the
+  exact search only, then): tools/groups_ab.py there.
 
 ## Log (newest first)
 2026-12-23 19:25 UTC: second run, on another machine (no AMX tiles).
@@ -244,9 +263,13 @@ What was done, in order:
   r95 in one process: x0.95 (first version) -> x1.00 -> x1.06 -> x1.09.
 - MINIDB_IVF_GROUPS=ab, tools/groups_ab.py, tools/probe_groups.py, the unit
   test, valgrind on the portable build.
-Next: the gate three ways (groups on, off, =8) and clang at 15cf7ce are
-running; then ./build.sh threads with tools/probe_server.py and
-tools/arm64.sh, then ready.
+- The gate three ways at 15cf7ce and again at 298ae46 (main had moved by
+  three commits, one of them in vindex.c and ivf_sync.c: merged without
+  conflicts; answers with and without groups compared again: identical),
+  clang, the race detector, the ARM64 check. Ready at 298ae46 (20:25 UTC).
+Next, if the proposal comes back or for a later one: the sample rows
+relative to their lists' means (then the estimate by groups also at
+200,000 rows), the groups' centres relative to `from`.
 2026-12-23 14:30 CET (first run): the bench in alternating order (8
 runs): exact searches x1.2-1.6, the others at 1M unchanged, vec_filter50
 x0.78: thought to be memory placement (not confirmed in the second run:
