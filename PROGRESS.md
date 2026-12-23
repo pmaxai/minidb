@@ -22,10 +22,14 @@ table.
 ## Current task
 Lookups that scan, one after the other: (1) NOCASE/RTRIM columns, indexes on
 expressions, partial indexes (design: EXPERIMENTS Ideas "expressions as
-access paths"), (2) join levels by several columns, (3) OR of indexed
+access paths"), (2) OR of indexed
 conditions, IN lists of row values, (a, b) > (x, y), LIKE/GLOB prefixes.
 
 ## Done (latest 10, newest first)
+- 12:15 UTC (23 Dec) speed: join levels are found by several columns of an index
+  and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
+  over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
+  behind an equality 710 -> 2.3 ms.
 - 11:47 (23 Dec) speed: every index is a candidate with all its columns
   (ixpick.c, colidx_find.c), not only the first index on a column with that
   column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->

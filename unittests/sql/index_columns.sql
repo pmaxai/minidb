@@ -40,3 +40,10 @@ CREATE INDEX s_bda ON s(b, d, a);
 SELECT o.id, (SELECT sum(x.d) FROM s x WHERE x.a = o.a) FROM o;
 SELECT max(d) FROM s x WHERE x.b <> 'zz' AND x.a = 1;
 SELECT id, d FROM s WHERE b <> 'zz' AND a = 1 ORDER BY d DESC LIMIT 2;
+-- join levels found by several columns (joinkeys.c)
+SELECT o.id, count(*), sum(x.id) FROM o JOIN t x ON x.a = o.a AND x.d < o.d GROUP BY o.id;
+SELECT o.id, x.id FROM o LEFT JOIN t x ON x.a = o.a AND x.b = 'k' || o.id AND x.d < 300 ORDER BY o.id, x.id;
+SELECT count(*) FROM t x JOIN t y ON y.a = x.a AND y.b = x.b AND y.d = x.d WHERE x.id < 500;
+SELECT o.id, y.id FROM o JOIN t y ON o.d = y.d AND y.b = 'k' || (y.d * 0 + 39) ORDER BY 1, 2;
+SELECT o.id, count(x.id) FROM o LEFT JOIN t x ON x.a = o.a AND x.d BETWEEN o.d AND o.d + 50 GROUP BY o.id;
+EXPLAIN QUERY PLAN SELECT count(*) FROM o CROSS JOIN t x ON x.a = o.a AND x.d BETWEEN o.d AND o.d + 50;

@@ -52,7 +52,7 @@ def where(r, few, p="", outer=None):
     return " AND ".join(term(r, c, few, p, outer) for c in cs)
 
 
-def query(r, few):
+def query(r, few, rows):
     """SQL, and how to compare: None (as a set), or the ORDER BY columns' places."""
     k = r.random()
     if k < 0.3:
@@ -63,14 +63,21 @@ def query(r, few):
         w = " WHERE " + where(r, few) if r.random() < 0.9 else ""
         lim = " LIMIT %d" % r.choice([1, 3, 10, 50]) + (" OFFSET %d" % r.randint(0, 5) if r.random() < 0.2 else "") if r.random() < 0.7 else ""
         return "SELECT id, %s FROM t%s ORDER BY %s%s" % (", ".join(cs), w, ", ".join(c + (" DESC" if desc else "") for c in cs), lim), [i + 1 for i in range(len(cs))]
-    if k < 0.75:
+    if k < 0.72:
         return "SELECT count(*), sum(d), min(b), max(c) FROM t WHERE " + where(r, few), None
-    if k < 0.87:
+    if k < 0.8:
         f = r.choice(["count(*)", "max(d)", "sum(x.d)", "min(x.id)"])
         return "SELECT o.id, (SELECT %s FROM t x WHERE %s) FROM s o" % (f, where(r, few, "x.", "o")), None
-    if k < 0.93:
+    if k < 0.85:
         return "SELECT o.id FROM s o WHERE EXISTS (SELECT 1 FROM t x WHERE %s)" % where(r, few, "x.", "o"), None
-    return "SELECT o.id, x.id FROM s o JOIN t x ON %s" % where(r, few, "x.", "o"), None
+    what, end = r.choice([("o.id, x.id", ""), ("o.id, count(*)", " GROUP BY o.id"), ("o.id, count(x.id), sum(x.d)", " GROUP BY o.id"), ("count(*)", "")])
+    join = r.choice(["JOIN", "JOIN", "LEFT JOIN"])
+    q = "SELECT %s FROM s o %s t x ON %s" % (what, join, where(r, few, "x.", "o"))
+    if r.random() < 0.3 and rows <= 400:
+        q += " JOIN t y ON y.a = x.a AND y.b = x.b AND " + where(r, few, "y.", r.choice("ox"))
+    if r.random() < 0.4:
+        q += " WHERE " + where(r, few, r.choice(["x.", "o."]), None)
+    return q + end, None
 
 
 def change(r, few, ids, fixed):
@@ -115,7 +122,7 @@ def main():
         script = []
         for _ in range(12):
             for _ in range(4):
-                q = query(r, few)
+                q = query(r, few, rows)
                 script += [q] * (r.choice([1, 2, 3]))
             if r.random() < 0.7:
                 script.append((change(r, few, ids, fixed), False))

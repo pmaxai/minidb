@@ -36,3 +36,9 @@
 {"ok": true, "columns": ["id", "(SELECT sum(x.d) FROM s x WHERE x.a = o.a)"], "rows": [[1, null], [2, null], [3, null], [4, null]]}
 {"ok": true, "columns": ["max(d)"], "rows": [[null]]}
 {"ok": true, "columns": ["id", "d"], "rows": []}
+{"ok": true, "columns": ["id", "count(*)", "sum(x.id)"], "rows": [[1, 3, 22007], [4, 4, 30008]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[1, null], [2, null], [3, null], [4, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id", "id"], "rows": []}
+{"ok": true, "columns": ["id", "count(x.id)"], "rows": [[1, 0], [2, 0], [3, 0], [4, 0]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN o"], [3, 0, 0, "SEARCH x USING INDEX t_ad (a=? AND d<?)"]]}

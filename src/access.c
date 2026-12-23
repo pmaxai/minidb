@@ -2,7 +2,8 @@
  * rows (see exec_int.h). Per level, the best AND-term of its ON (and of
  * WHERE, unless the level is a LEFT JOIN) is used:
  *   rowid / INTEGER PRIMARY KEY = key   → binary search (rows in rowid order)
- *   indexed column = key                → column index (colindex.h)
+ *   indexed column = key                → column index (colindex.h), by all
+ *                                         its columns there is one for (joinkeys.h)
  *   any other equality                 → a hash table (hashjoin.h)
  * where key is a constant, an outer query's column, or a column of an
  * earlier level. The key is evaluated each time the level restarts and
@@ -13,6 +14,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "hashjoin.h"
+#include "joinkeys.h"
 #include "joinrange.h"
 #include "util.h"
 #include "vecscan.h"
@@ -29,6 +31,7 @@ struct LevelPath {
     const Expr *key;          /* LP_ROWID / LP_INDEX: the other side of the = */
     bool to_num, to_text;     /* convert the key as the comparison does */
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
+    KeyedLevel *keyed;        /* LP_INDEX: … by several columns instead */
     JoinHash *hash;           /* LP_HASH */
     RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
@@ -288,6 +291,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (!sc->fills[k]) find_terms(sc, k, sc->derived, p);
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
+        if (p->kind == LP_INDEX && !p->by && (p->keyed = keyed_level_find(sc, k, where, colidx_of(sl->src[k].t, p->col) ? p->col : -1)) != NULL) p->term = NULL;
         if (p->kind == LP_HASH && !p->by && !sc->rj && p->key->konst) memset(p, 0, sizeof *p); /* (a term on this table alone: early_own has it) */
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
@@ -299,6 +303,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
     for (int k = 0; k < sl->n; k++) {
         sc->by_paths |= access_term_bit(sc, paths[k].term);
         if (paths[k].kind == LP_RANGE) sc->by_paths |= range_level_bits(sc, paths[k].range);
+        if (paths[k].keyed) sc->by_paths |= keyed_level_bits(sc, paths[k].keyed);
     }
 }
 
@@ -381,6 +386,12 @@ void access_level_start(Scan *sc, int k) {
     }
     Value key;
     sc->unsure |= 1ull << (k & 63); /* (until the rows of exactly this key are found) */
+    if (p->keyed) {
+        if (!keyed_level_rows(sc, k, p->keyed, &p->list, &p->n)) return;
+        p->mode = LM_LIST;
+        sc->unsure &= ~(1ull << (k & 63));
+        return;
+    }
     if (p->key->kind == EX_COLUMN && p->key->depth == 0) key = sc->wide[p->key->col];
     else if (!eval_quiet(ctx, p->key, &key)) return; /* ON / WHERE reports it */
     if (p->to_num && key.type == VT_TEXT) key = apply_affinity(ctx->arena, key, AFF_NUMERIC);
@@ -405,9 +416,10 @@ void access_level_start(Scan *sc, int k) {
     sc->unsure &= ~(1ull << (k & 63));
 }
 
-const Expr *access_exact_term(const Scan *sc, int k) {
+uint32_t access_exact_terms(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
-    return p->kind == LP_INDEX && !p->by ? p->term : NULL;
+    if (p->kind != LP_INDEX || p->by) return 0;
+    return p->keyed ? keyed_level_bits(sc, p->keyed) : access_term_bit(sc, p->term);
 }
 
 const Expr *access_rowid_key(const Scan *sc, int k) {
@@ -464,6 +476,8 @@ void access_plan_note(Scan *sc) {
         } else if (p->kind == LP_HASH) {
             const char *own = p->col < 0 ? "expression" : p->col == src->t->ncols ? "rowid" : src->t->cols[p->col].name;
             plan_note(sc->ctx->db, "%sSEARCH %s USING AUTOMATIC HASH INDEX (%s=?)", outer, src->name, own);
+        } else if (p->keyed) {
+            keyed_level_note(sc, k, p->keyed, outer);
         } else {
             char ix[160];
             colidx_describe(src->t, p->col, ix, sizeof ix);

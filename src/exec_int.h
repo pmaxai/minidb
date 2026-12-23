@@ -741,15 +741,15 @@ bool access_reorders(const Scan *sc);
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
 /* The sources whose columns e names, a bit each (with a subquery in it: all). */
 uint32_t access_reads(const SourceList *sl, const Expr *e);
-/* The condition that is true for exactly the rows level k's index lookup
- * finds, or NULL; whether no other condition names source k; the rows
- * left of its current round, which ends (1: they have to be tested). */
-const Expr *access_exact_term(const Scan *sc, int k);
+/* The conditions (bits, 0: none) that hold for exactly the rows level k's
+ * index lookup finds; whether no others name source k; the rows left of its
+ * current round, which ends (1: they have to be tested). */
+uint32_t access_exact_terms(const Scan *sc, int k);
 /* e, which reads source s alone, as a scan of that table by itself numbers
  * its columns; all conditions on source k alone, so. */
 Expr *access_rebased(Arena *a, const Expr *e, const Source *s);
 const Expr *access_own_terms(Scan *sc, int k);
-bool access_only_term(const Scan *sc, int k, const Expr *term);
+bool access_only_terms(const Scan *sc, int k, uint32_t bits);
 size_t access_level_rest(Scan *sc, int k);
 /* Does e read no table but source k? */
 bool access_local_to(const SourceList *sl, int k, const Expr *e);
