@@ -1,7 +1,9 @@
 -- Upserts of several rows are worked out together (upsert_bulk.c), found by
 -- tools/probe_upsert.py: rows that meet each other, rowids that are no
 -- integers before any conflict, rowid alone names the table's row,
--- excluded.* has the columns' types, changes() is 0 after any failure.
+-- changes() is 0 after any failure, excluded.* after a conflict on the
+-- rowid has the values as given, unless a CHECK or a generated column needed
+-- them converted before.
 CREATE TABLE w(word TEXT PRIMARY KEY, n INT DEFAULT 1, last TEXT);
 INSERT INTO w(word, last) VALUES ('a', 1), ('b', 2), ('a', 3), ('c', 4), ('a', 5) ON CONFLICT(word) DO UPDATE SET n = n + 1, last = last || excluded.last;
 SELECT rowid, * FROM w;
@@ -30,3 +32,7 @@ CREATE TABLE r(id INTEGER PRIMARY KEY, a INT, b AS (id * 2) UNIQUE, c AS (b + a)
 INSERT INTO r(a) VALUES (5), (6) RETURNING *;
 INSERT INTO r SELECT NULL, a + 1 FROM r;
 SELECT * FROM r;
+CREATE TABLE given(id INTEGER PRIMARY KEY, n INT, t TEXT, r REAL, m NUMERIC, b);
+INSERT INTO given(id, n) VALUES (1, 1), (2, 2);
+INSERT INTO given(id, n, t, r, m) VALUES (1, 5.0, 5.0, 5, '5.0'), (2, '6', 6, '6', 6.0) ON CONFLICT(id) DO UPDATE SET b = typeof(excluded.n) || excluded.n || typeof(excluded.t) || excluded.t || typeof(excluded.r) || excluded.r || typeof(excluded.m) || excluded.m;
+SELECT * FROM given;

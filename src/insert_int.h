@@ -16,6 +16,8 @@ typedef struct InsertBuf {
     int ntarget;
     uint32_t off;      /* error position */
     VEC(Value *) rows;
+    bool as_given;     /* excluded.* may show the values without the columns' types: they are kept, */
+    VEC(Value *) given; /* per row and target (insert_excluded) */
     bool filled;       /* the rows are complete (insert_fill) */
 } InsertBuf;
 
@@ -25,6 +27,10 @@ bool insert_fill(InsertBuf *b, Cons *cs, DbError *err);
 bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err);
 /* The rowid that new row full (raw as given) names, if any. */
 bool insert_rowid(const InsertBuf *b, const Value *raw, const Value *full, int64_t *rowid);
+/* What excluded.* is for new row r (its values: full; own: the rowid it has
+ * or would get), which met the row with rowid hit. */
+Value *insert_excluded(const InsertBuf *b, const Upsert *u, size_t r, Value *full, int64_t own, bool rowid_known,
+                       int64_t hit);
 /* An upsert's rows all at once: what becomes of each is worked out first,
  * then the new rows are stored together and the changed ones replaced
  * together. False: nothing was changed, they have to go one by one (a

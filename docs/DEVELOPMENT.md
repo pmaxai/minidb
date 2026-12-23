@@ -59,6 +59,22 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 
 ## Comparison tools (references allowed by SPEC hard rule 2)
 
+**Which SQLite.** The tests come from a SQLite between 3.52 and 3.54; the
+Python here may bring another one (`python3 -c "import sqlite3;
+print(sqlite3.sqlite_version)"`: 3.55.0 in the containers since 2026-12-23,
+3.53.1 before; `/usr/bin/python3` has 3.45.1). Before following a
+difference, ask both and look for it in `tests/`. 3.55 differs from the
+tests' version in these, where minidb stays with the tests: `date('2024-02-30',
+'subsec')` and other modifiers without effect (3.55 makes it 03-01), `floor`
+after `weekday` or `start of`, `%g`, `%Y` and julian days of years before 0,
+`printf('%.0e', 1500.0)` (2e+03), `%#04x`, too large widths (an error instead
+of NULL), `substr(x'', 1)` (an empty blob), `substr(x, -9223372036854775808)`,
+`log(b, x)` with b < 1, JSON reals (17 digits instead of 15), the key of
+`json_tree(x, '$[#-1]')`, and `excluded.*` after a conflict on the rowid (the
+columns' types instead of the values as given). So the `*diff.py` tools below
+report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
+probe_strings, probe_upsert).
+
 | Tool | Compares |
 |---|---|
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |

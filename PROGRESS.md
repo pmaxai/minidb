@@ -22,6 +22,11 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
+  than the tests' (3.52-3.54): what differs is listed in
+  docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
+  rowid conflict (09:45 followed 3.55), except with a CHECK or a generated
+  column, as SQLite 3.45 to 3.54.
 - 09:54 UTC (23 Dec) `sqlite_schema` / `sqlite_master` (tools and agents ask for
   them first). Fixes found by the new tools/probe_alter.py (198,000
   statements 0 differ): DROP COLUMN left the column's CHECK behind (files
@@ -35,8 +40,7 @@ None open.
   1M 0.83 -> 0.035 ms. Fixes found by the new tools/probe_upsert.py (144,000
   statements 0 differ): generated columns that read an automatic id were
   NULL (!), a rowid that is no integer fails before any conflict, changes()
-  is 0 after every failure, `rowid` alone in DO UPDATE, excluded.* has the
-  columns' types (SQLite 3.55).
+  is 0 after every failure, `rowid` alone in DO UPDATE.
 - 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
   hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
   UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->

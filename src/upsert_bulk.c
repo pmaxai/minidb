@@ -97,13 +97,14 @@ static bool meets(Bulk *k, int x, size_t r, bool known, const Row **hit, size_t 
 
 /* DO UPDATE on a row with the values old: the new ones; NULL when it does not
  * apply, *ok = false when that cannot be done here. */
-static Value *updated(Bulk *k, const Value *old, int64_t rowid, size_t r, bool *ok) {
+static Value *updated(Bulk *k, const Value *old, int64_t rowid, size_t r, bool known, bool *ok) {
     const Table *t = k->t;
     const Upsert *u = k->u;
     Arena *a = k->b->a;
+    const Value *excl = insert_excluded(k->b, u, r, k->full[r], k->rowids[r], known, rowid);
     Value *out = arena_alloc_raw(a, sizeof(Value) * (size_t)(u->n + 1));
     bool apply;
-    *ok = upsert_values(k->db, k->t, u, old, rowid, k->full[r], k->rowids[r], out, &apply, &k->err);
+    *ok = upsert_values(k->db, k->t, u, old, rowid, excl, k->rowids[r], out, &apply, &k->err);
     if (!*ok || !apply) return NULL;
     Value *now = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
     memcpy(now, old, sizeof(Value) * (size_t)t->ncols);
@@ -157,7 +158,7 @@ static bool work_out(Bulk *k, long long *changes, int64_t *last) {
         bool ok;
         Met *m = hit ? met_row(k, hit) : NULL;
         const Value *old = !m ? k->full[j] : m->now ? m->now : hit->vals;
-        Value *now = updated(k, old, m ? hit->rowid : k->rowids[j], r, &ok);
+        Value *now = updated(k, old, m ? hit->rowid : k->rowids[j], r, known, &ok);
         if (!ok) return false;
         if (!now) continue;
         if (m) m->now = now;

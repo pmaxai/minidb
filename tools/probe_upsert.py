@@ -6,7 +6,9 @@ keys, the rowid, no target; tables with further unique keys, CHECK, NOT
 NULL, defaults, generated columns, AUTOINCREMENT, without INTEGER PRIMARY
 KEY; values of other types than the columns; WHERE on the DO UPDATE; errors
 in the middle. The table, changes() and last_insert_rowid() are compared
-after every statement.
+after every statement. (SQLite 3.55 shows excluded.* with the columns' types
+also after a conflict on the rowid; run it with an older one,
+docs/DEVELOPMENT.md "Which SQLite".)
 
   tools/probe_upsert.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
 """

@@ -11,6 +11,49 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Does clause u look for the rowid (alone)? */
+static bool rowid_clause(const Table *t, const Upsert *u) {
+    if (u->ntarget != 1) return !u->ntarget;
+    const int c = table_find_column(t, u->target[0]);
+    return c >= 0 ? c == t->ipk : is_rowid_name(u->target[0]);
+}
+
+/* SQLite (of the tests, up to 3.54) looks for the rowid before it gives a new
+ * row's values their columns' types, unless a CHECK or a generated column
+ * needs them first: after a conflict on the rowid excluded.* has the values
+ * as given. */
+static bool shows_given(const Table *t, const Insert *ins) {
+    bool any = false;
+    for (int k = 0; k < ins->nups; k++) any |= ins->ups[k].do_update && rowid_clause(t, &ins->ups[k]);
+    for (int c = 0; c < t->ncols; c++) any = any && !t->cols[c].gen_sql;
+    return any && !t->nchecks;
+}
+
+static void keep_given(InsertBuf *b, const Value *src) {
+    if (!b->as_given) return;
+    Value *g = arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1));
+    for (int i = 0; i < b->ntarget; i++) g[i] = value_copy(b->a, src[i]);
+    vec_push(&b->given, g);
+}
+
+Value *insert_excluded(const InsertBuf *b, const Upsert *u, size_t r, Value *full, int64_t own, bool rowid_known,
+                       int64_t hit) {
+    const Table *t = b->t;
+    Value *excl = full;
+    if (b->as_given && rowid_known && hit == own && rowid_clause(t, u)) {
+        excl = arena_alloc_raw(b->a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(excl, full, sizeof(Value) * (size_t)(t->ncols + 1));
+        for (int i = 0; i < b->ntarget; i++) {
+            const int c = b->target[i];
+            if (c == t->ncols || c == t->ipk || (b->again && b->again[i])) continue;
+            const Value v = b->given.items[r][i];
+            excl[c] = v.type == VT_INT && t->cols[c].aff == AFF_REAL ? v_real((double)v.u.i) : v; /* (reading a REAL column makes it one) */
+        }
+    }
+    if (t->ipk >= 0 && !rowid_known) excl[t->ipk] = v_int(own);
+    return excl;
+}
+
 static bool count_error(InsertBuf *b, int nvals, DbError *err) {
     if (b->ins->cols) {
         return db_error(err, "syntax_error", b->off, "%d values for %d columns", nvals, b->ntarget);
@@ -45,6 +88,7 @@ static bool insert_sink_row(RowSink *k, const Value *src) {
         if (!convert_target(b, i, src[i], vals, k->err, b->off)) return false;
     }
     vec_push(&b->rows, vals);
+    keep_given(b, src);
     return true;
 }
 
@@ -81,15 +125,19 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
                 if (!convert_target(b, i, ins->lits[r][i], vals, err, b->off)) return false;
             }
             vec_push(&b->rows, vals);
+            keep_given(b, ins->lits[r]);
             continue;
         }
+        Value *given = b->as_given ? arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1)) : NULL;
         for (int i = 0; i < b->ntarget; i++) {
             Expr *e = ins->rows[r][i];
             Value v;
             if (!eval_expr(&ctx, e, &v)) return false;
+            if (given) given[i] = v;
             if (!convert_target(b, i, v, vals, err, e->off)) return false;
         }
         vec_push(&b->rows, vals);
+        if (given) keep_given(b, given);
     }
     return true;
 }
@@ -365,8 +413,8 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!u->do_update) continue; /* DO NOTHING */
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;
-        if (t->ipk >= 0 && !rowid_known) full[t->ipk] = v_int(own); /* (excluded's) */
-        ok = upsert_values(db, t, u, hit->vals, hit->rowid, full, own, nv, &apply, err);
+        const Value *excl = insert_excluded(b, u, r, full, own, rowid_known, hit->rowid);
+        ok = upsert_values(db, t, u, hit->vals, hit->rowid, excl, own, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};
@@ -454,7 +502,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             again[i] = true;
         }
     }
-    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off};
+    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off, .as_given = shows_given(t, ins)};
     bool ok;
     if (ins->select) {
         b.off = ins->select_off;
@@ -473,5 +521,6 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         if (vectors && !db->loaded) db->loaded = xstrndup(t->name, strlen(t->name)), db->loaded_rows = b.rows.len;
     }
     vec_free(&b.rows);
+    vec_free(&b.given);
     return ok;
 }
