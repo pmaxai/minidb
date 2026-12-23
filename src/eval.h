@@ -30,7 +30,24 @@ struct EvalCtx {
     const void *scope;     /* this query's SourceList (for binding) */
     struct Select *sel;    /* this query */
     const Value *win_vals; /* window function values of the current row */
+    Arena *keep;           /* where what the syntax tree keeps for the next rows (ExprCache, InCache) goes: set
+                              (eval_borrow) while arena is one that is let go of before the statement ends */
 };
+
+/* ctx evaluates in a until eval_give_back. */
+static inline Arena *eval_borrow(EvalCtx *ctx, Arena *a) {
+    Arena *was = ctx->arena;
+    if (!ctx->keep) ctx->keep = was;
+    ctx->arena = a;
+    return was;
+}
+
+/* Evaluates in the arena of what is kept; returns the one to set back. */
+static inline Arena *eval_keeping(EvalCtx *ctx) {
+    Arena *was = ctx->arena;
+    if (ctx->keep) ctx->arena = ctx->keep;
+    return was;
+}
 
 /* Returns false and sets ctx->err on error. */
 bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out);

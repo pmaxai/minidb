@@ -351,8 +351,24 @@ static size_t child_for(const uint8_t *node, size_t count, int64_t rowid) {
     return lo;
 }
 
-/* The leaf cell of rowid; false when the leaf has none (*bad: damaged). */
-static bool find_cell(const uint8_t *leaf, int64_t rowid, Cell *c, bool *bad) {
+/* Rows are read in rowid order, and an interior page says the largest
+ * rowid of every child: a page of another place (a damaged file) shows by
+ * its rowids. What walks the tree keeps the last one. */
+typedef struct Order {
+    int64_t last;
+    bool any;
+} Order;
+
+static inline bool in_order(Order *o, int64_t rowid, int64_t max) {
+    if ((o->any && rowid <= o->last) || rowid > max) return false;
+    o->last = rowid;
+    o->any = true;
+    return true;
+}
+
+/* The leaf cell of rowid; false when the leaf has none (*bad: damaged; a
+ * leaf below an interior page has a rowid that large). */
+static bool find_cell(const uint8_t *leaf, int64_t rowid, bool below, Cell *c, bool *bad) {
     size_t off = HDR;
     *bad = false;
     for (uint32_t i = 0; i < pg_count(leaf); i++) {
@@ -363,6 +379,7 @@ static bool find_cell(const uint8_t *leaf, int64_t rowid, Cell *c, bool *bad) {
         if (c->rowid >= rowid) return c->rowid == rowid;
         off += c->size;
     }
+    *bad = below;
     return false;
 }
 
@@ -384,7 +401,7 @@ bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn
         if (pg_gen(b) > since) return true;
         Cell c;
         bool bad;
-        if (find_cell(b, rowid, &c, &bad)) return visit_cell(p, c.bytes, fn, ud);
+        if (find_cell(b, rowid, depth > 0, &c, &bad)) return visit_cell(p, c.bytes, fn, ud);
         return !bad;
     }
     return pg == 0;
@@ -418,34 +435,46 @@ bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n) {
     return pg == 0;
 }
 
-static bool slice_node(Pager *p, PageNo pg, uint64_t *skip, uint64_t *left, BtVisit fn, void *ud, int depth) {
+typedef struct Slice {
+    uint64_t skip, left;
+    Order order;
+    BtVisit fn;
+    void *ud;
+} Slice;
+
+static bool slice_node(Pager *p, PageNo pg, Slice *s, int64_t max, int depth) {
     const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
     if (!b) return false;
     if (pg_type(b) == PG_INTERIOR) {
         size_t cnt = node_count(b);
-        for (size_t i = entry_of(b, cnt, skip); i < cnt && *left; i++) {
-            if (!slice_node(p, read_entry(b, i).child, skip, left, fn, ud, depth + 1)) return false;
+        size_t i = entry_of(b, cnt, &s->skip);
+        if (i && i < cnt) s->order = (Order){read_entry(b, i - 1).max, true};
+        for (; i < cnt && s->left; i++) {
+            const Entry e = read_entry(b, i);
+            if (e.max > max || !slice_node(p, e.child, s, e.max, depth + 1)) return false;
+            if (s->left && s->order.last != e.max) return false;
         }
         return cnt > 0;
     }
     if (pg_type(b) != PG_LEAF) return false;
     size_t off = HDR;
-    for (uint32_t i = 0; i < pg_count(b) && *left; i++) {
+    for (uint32_t i = 0; i < pg_count(b) && s->left; i++) {
         Cell c;
-        if (!read_cell(b, off, &c)) return false;
+        if (!read_cell(b, off, &c) || !in_order(&s->order, c.rowid, max)) return false;
         off += c.size;
-        if (*skip) {
-            --*skip;
+        if (s->skip) {
+            s->skip--;
             continue;
         }
-        if (!visit_cell(p, c.bytes, fn, ud)) return false;
-        --*left;
+        if (!visit_cell(p, c.bytes, s->fn, s->ud)) return false;
+        s->left--;
     }
     return true;
 }
 
 bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void *ud) {
-    return !root || !n || slice_node(p, root, &from, &n, fn, ud, 0);
+    Slice s = {.skip = from, .left = n, .fn = fn, .ud = ud};
+    return !root || !n || slice_node(p, root, &s, INT64_MAX, 0);
 }
 
 bool bt_in_page(uint32_t len) { return len <= LOCAL_MAX; }
@@ -474,7 +503,7 @@ bool bt_row_bytes(Pager *p, PageNo root, uint64_t *bytes) {
     return false;
 }
 
-static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, int depth) {
+static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, Order *o, int64_t max, int depth) {
     const uint8_t *b = depth <= MAX_DEPTH ? pager_page(p, pg) : NULL;
     if (!b) return false;
     if (pg_type(b) == PG_INTERIOR) {
@@ -482,7 +511,9 @@ static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, i
         for (size_t i = 0; i < cnt; i++) {
             Entry e = read_entry(b, i);
             bool same = e.gen <= since || (cb->same && cb->same(cb->same_ud, e.child, e.max));
-            if (!(same ? cb->keep(cb->ud, e.rows, e.max) : delta_node(p, e.child, since, cb, depth + 1))) return false;
+            if (same && !in_order(o, e.max, max)) return false;
+            if (!(same ? cb->keep(cb->ud, e.rows, e.max) : e.max <= max && delta_node(p, e.child, since, cb, o, e.max, depth + 1))) return false;
+            if (o->last != e.max) return false;
         }
         return cnt > 0;
     }
@@ -490,7 +521,7 @@ static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, i
     size_t off = HDR;
     for (uint32_t i = 0; i < pg_count(b); i++) {
         Cell c;
-        if (!read_cell(b, off, &c) || !visit_cell(p, c.bytes, cb->row, cb->ud)) return false;
+        if (!read_cell(b, off, &c) || !in_order(o, c.rowid, max) || !visit_cell(p, c.bytes, cb->row, cb->ud)) return false;
         off += c.size;
     }
     return true;
@@ -498,7 +529,8 @@ static bool delta_node(Pager *p, PageNo pg, uint64_t since, const BtDelta *cb, i
 
 bool bt_delta(Pager *p, const BtTree *t, uint64_t since, const BtDelta *cb) {
     if (!t->root) return true;
-    return delta_node(p, t->root, since, cb, 0);
+    Order o = {0};
+    return delta_node(p, t->root, since, cb, &o, INT64_MAX, 0);
 }
 
 static bool keep_none(void *ud, uint64_t rows, int64_t max) {
@@ -508,7 +540,8 @@ static bool keep_none(void *ud, uint64_t rows, int64_t max) {
 
 bool bt_scan(Pager *p, PageNo root, BtVisit fn, void *ud) {
     BtDelta cb = {.row = fn, .keep = keep_none, .ud = ud};
-    return root == 0 || delta_node(p, root, 0, &cb, 0);
+    Order o = {0};
+    return root == 0 || delta_node(p, root, 0, &cb, &o, INT64_MAX, 0);
 }
 
 static bool free_node(const Ctx *x, PageNo pg, int depth) {
@@ -555,7 +588,8 @@ bool bt_holds(Pager *p, PageNo root, PageNo page, bool chain, int64_t key, bool 
         }
         Cell c;
         bool bad;
-        return chain && find_cell(b, key, &c, &bad) && cell_chain(c.bytes) == page;
+        if (!chain) return false;
+        return find_cell(b, key, depth > 0, &c, &bad) ? cell_chain(c.bytes) == page : bad;
     }
     return false;
 }

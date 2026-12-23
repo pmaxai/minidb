@@ -119,11 +119,12 @@ void ivf_pick(void) {
 bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out) {
     Value v = r->vals[col];
     if (v.type != VT_VECTOR || v.n != dims) return false;
+    const float ss = ivf_dotf(v.u.v, v.u.v, dims);
     if (l2) {
+        if (!(ss < IVF_LARGE)) return false;
         memcpy(out, v.u.v, sizeof(float) * dims);
         return true;
     }
-    float ss = ivf_dotf(v.u.v, v.u.v, dims);
     if (!(ss > 0) || !isfinite(ss)) return false;
     float inv = (float)(1.0 / sqrt((double)ss));
     for (uint32_t i = 0; i < dims; i++) out[i] = v.u.v[i] * inv;
@@ -571,6 +572,7 @@ static void build_coarse(Ivf *ix) {
         for (int c = 0; c < nl; c++) {
             const float *x = ix->cent + (size_t)c * dims;
             float bs = INFINITY;
+            lab[c] = 0; /* (numbers so large that their squares overflow are near nothing) */
             for (int g = 0; g < ng; g++) {
                 float d = gn[g] - 2 * ivf_dotf(x, ix->coarse + (size_t)g * dims, dims); /* |x − g|² − |x|² */
                 if (d < bs) bs = d, lab[c] = (uint32_t)g;

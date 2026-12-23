@@ -19,7 +19,7 @@ void cold_look_begin(ColdLook *l, ColdIndex *c) {
     *l = (ColdLook){.c = c};
     eval_ctx_for(&l->ctx, c->db, NULL, &l->err);
     arena_init(&l->a, 4096);
-    l->ctx.arena = &l->a;
+    eval_borrow(&l->ctx, &l->a);
     l->vals = xcalloc((size_t)t->ncols + 1, sizeof(Value));
     l->reads = xcalloc((size_t)t->ncols + 1, 1);
     const int n = c->xp ? c->xp->nreads : c->k->n < 2 ? c->k->n : 2;

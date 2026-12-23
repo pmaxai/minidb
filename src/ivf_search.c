@@ -73,12 +73,12 @@ void ivf_heap_down(double *h, size_t n, size_t i) {
 }
 
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn) {
-    if (l2) {
-        memcpy(qn, q, sizeof(float) * dims);
-        return true;
-    }
     double ss = 0;
     for (uint32_t i = 0; i < dims; i++) ss += (double)q[i] * q[i];
+    if (l2) {
+        memcpy(qn, q, sizeof(float) * dims);
+        return ss < (double)IVF_LARGE;
+    }
     if (!(ss > 0)) return false;
     for (uint32_t i = 0; i < dims; i++) qn[i] = (float)(q[i] / sqrt(ss));
     return true;

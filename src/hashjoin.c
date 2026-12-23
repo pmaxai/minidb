@@ -75,7 +75,7 @@ static bool build(Scan *sc, int k, JoinHash *h) {
         const Row *r = t->rows.items[i];
         if (i + 16 < n) __builtin_prefetch(t->rows.items[i + 16]);
         Value v;
-        ctx->arena = &tmp;
+        eval_borrow(ctx, &tmp);
         if (col >= 0) {
             v = col == t->ncols ? v_int(r->rowid) : r->vals[col];
         } else {

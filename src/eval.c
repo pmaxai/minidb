@@ -246,7 +246,11 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const int coll = in_select_coll(e);
     struct InCache *c = e->in;
     if (c && n >= 8) {
-        if (!c->built && c->src == vals && c->n == n) in_set_build(ctx, c, e->a, col, vals, n, coll);
+        if (!c->built && c->src == vals && c->n == n) {
+            Arena *was = eval_keeping(ctx);
+            in_set_build(ctx, c, e->a, col, vals, n, coll);
+            ctx->arena = was;
+        }
         if (c->built && c->src == vals && c->n == n) {
             *out = negate_if(in_set_probe(ctx, c, e->a, col, a, coll), e->negated);
             return true;
@@ -500,7 +504,11 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
     struct InCache *c = e->in;
     const bool again = c && c->src == vals && c->n == n;
     if (again && n >= 8) {
-        if (!c->built) row_set_build(ctx, c, &s);
+        if (!c->built) {
+            Arena *was = eval_keeping(ctx);
+            row_set_build(ctx, c, &s);
+            ctx->arena = was;
+        }
         is = row_set_find(ctx, c, &s, lv);
     } else {
         for (size_t r = 0; r < n && is < 1; r++) {
@@ -532,11 +540,13 @@ static bool eval_in(EvalCtx *ctx, const Expr *e, Value *out) {
     struct InCache *c = e->in;
     if (c && e->nargs >= 8 && !e->coll && (c->built || const_list(e))) {
         if (!c->built) { /* a long constant list: one set for the statement */
+            Arena *was = eval_keeping(ctx);
             Value *vals = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)e->nargs);
-            for (int i = 0; i < e->nargs; i++) {
-                if (!eval_expr(ctx, e->args[i], &vals[i])) return false;
-            }
-            in_set_build(ctx, c, e->a, &no_affinity, vals, (size_t)e->nargs, COLL_BINARY);
+            bool ok = true;
+            for (int i = 0; i < e->nargs && ok; i++) ok = eval_expr(ctx, e->args[i], &vals[i]);
+            if (ok) in_set_build(ctx, c, e->a, &no_affinity, vals, (size_t)e->nargs, COLL_BINARY);
+            ctx->arena = was;
+            if (!ok) return false;
         }
         *out = negate_if(in_set_probe(ctx, c, e->a, &no_affinity, a, COLL_BINARY), e->negated);
         return true;
