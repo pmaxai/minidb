@@ -12,7 +12,8 @@ twice in a row, so that each is searched both ways; which way comes first altern
                              [--statements serial]
 
 A part is TARGET:FILTER with the bench's filters (_f50 cat < 50, _f10 cat < 10, _f1
-cat = 7, _f01 sub = 7). Prints per part the microseconds per search by tables and by
+cat = 7, _f01 sub = 7) or a condition of its own on cat (0 … 99) and sub (0 … 999), as in
+"0.95:cat < 20". Prints per part the microseconds per search by tables and by
 planes for each of the -n processes, the medians, planes / tables, and in how many of the
 pairs the two ways gave different answers. --recall: also the share of the exact searches'
 rows (the same queries with vector_recall 1) that each way found.
@@ -63,7 +64,7 @@ def main():
                     where.append(lines + 1)
                     for q in qs:
                         line = "SELECT id FROM docs%s ORDER BY vec_distance_cosine(emb, '[%s]') LIMIT 10;\n" % (
-                            FILTERS[filt], ",".join(repr(round(x, 7)) for x in q))
+                            FILTERS.get(filt, " WHERE " + filt), ",".join(repr(round(x, 7)) for x in q))
                         o.write(line + line)  # (the exact ones twice too: the pairs stay pairs)
                     lines += 1 + 2 * len(qs)
         res, order, answers, timed = {}, [], None, 0
