@@ -278,6 +278,7 @@ static ColIndex *build_node(Table *t, ColIndex *ci, int col, const TableKey *k) 
     }
     ColIndex *n = xcalloc(1, sizeof *n);
     n->col = col;
+    n->built = true;
     build(t, n, k);
     n->next = t->colidx;
     __atomic_store_n(&t->colidx, n, __ATOMIC_RELEASE);
@@ -296,11 +297,17 @@ void colidx_clone(Table *c, const Table *t) {
     for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
         bool seen = false; /* (only the first node of a column counts) */
         for (const ColIndex *x = c->colidx; x && !seen; x = x->next) seen = x->col == ci->col;
-        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || colidx_old(ci) > t->rows.len) {
-            continue;
-        }
+        if (seen) continue;
         ColIndex *n = xcalloc(1, sizeof *n);
         n->col = ci->col;
+        n->wants = __atomic_load_n(&ci->wants, __ATOMIC_RELAXED);
+        n->built = __atomic_load_n(&ci->built, __ATOMIC_RELAXED);
+        *tail = n;
+        tail = &n->next;
+        if (!ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || colidx_old(ci) > t->rows.len) {
+            n->version = UINT64_MAX;
+            continue;
+        }
         n->key = xmalloc(sizeof(int) * (size_t)ci->nkey);
         memcpy(n->key, ci->key, sizeof(int) * (size_t)ci->nkey);
         n->nkey = ci->nkey;
@@ -316,8 +323,6 @@ void colidx_clone(Table *c, const Table *t) {
         n->nredo = ci->nredo;
         __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
         n->version = c->version; /* (the same rows at its version) */
-        *tail = n;
-        tail = &n->next;
     }
 }
 
@@ -400,6 +405,7 @@ static ColIndex *refreshed(Table *t, ColIndex *ci, const TableKey *k) {
     }
     ColIndex *n = xcalloc(1, sizeof *n);
     n->col = ci->col;
+    n->built = true;
     n->key = xmalloc(sizeof(int) * (size_t)ci->nkey);
     memcpy(n->key, ci->key, sizeof(int) * (size_t)ci->nkey);
     n->nkey = ci->nkey;
@@ -409,17 +415,21 @@ static ColIndex *refreshed(Table *t, ColIndex *ci, const TableKey *k) {
     return n;
 }
 
-/* Builds the index of col if it was wanted before at this version, else
- * notes that it is wanted. */
+/* Builds the index of col if that is worth it, else notes that it was
+ * wanted: at once for a small table, else for the second lookup if nothing
+ * changed in between or it was never built (few changes keep it valid), or
+ * for the 16th since a change that did not. (A sort costs as much as some
+ * 30 scans.) */
 static ColIndex *make_index(Table *t, int col, const TableKey *k) {
-    ColIndex *ci = t->colidx;
-    while (ci && ci->col != col) ci = ci->next;
+    ColIndex *ci = first_node(t, col);
     if (!ci) ci = new_node(t, col);
-    if ((!ci->wanted || ci->wanted_at != t->version) && t->rows.len > COLIDX_EAGER) {
-        ci->wanted = true;
-        ci->wanted_at = t->version;
-        return NULL;
-    }
+    const bool again = ci->wanted_at == t->version;
+    ci->wanted_at = t->version;
+    const int wants = ci->wants + 1;
+    __atomic_store_n(&ci->wants, wants, __ATOMIC_RELAXED); /* (colidx_clone may read it now) */
+    if (t->rows.len > COLIDX_EAGER && !again && wants < (ci->built ? 16 : 2)) return NULL;
+    __atomic_store_n(&ci->wants, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&ci->built, true, __ATOMIC_RELAXED);
     return build_node(t, ci, col, k);
 }
 

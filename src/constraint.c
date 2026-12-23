@@ -4,6 +4,7 @@
  * failing statement changes nothing. */
 #include "xindex.h"
 #include "keyidx.h"
+#include "newkeys.h"
 #include "colindex.h"
 #include "embed.h"
 #include "exec_int.h"
@@ -463,57 +464,7 @@ static bool key_match(const Table *t, int k, const Value *v, int64_t rid, const 
     return keys_equal(t, v, vi, &t->keys.items[k]);
 }
 
-/* Statements with many new rows find clashes among those through a hash
- * of their key values (and rowids) instead of a scan of the ones before
- * each. Entries: the new row j (added once checked). Chains are filtered
- * by skip when read. */
-typedef struct KeyHash {
-    HashMap map;  /* probe bytes -> 1 + index of the chain's first entry */
-    VEC(size_t) row;
-    VEC(size_t) next; /* 1 + index of the next entry, 0 = end */
-    StrBuf sb;
-} KeyHash;
-
-enum { KEYHASH_MIN_ROWS = 16 };
-
-/* Probe bytes for key k (k < 0: the rowid); false if a key part is NULL. */
-static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64_t rowid) {
-    sb_clear(&h->sb);
-    sb_append(&h->sb, (const char *)&k, sizeof k);
-    if (k < 0) {
-        sb_append(&h->sb, (const char *)&rowid, sizeof rowid);
-        return true;
-    }
-    return key_bytes(&h->sb, t, &t->keys.items[k], vals);
-}
-
-static void kh_add(KeyHash *h, const Cons *cs, const Value *vals, int64_t rowid, size_t j) {
-    const Table *t = cs->t;
-    for (int k = -1; k < (int)t->keys.len; k++) {
-        if ((k >= 0 && cs->same_key && cs->same_key[k]) || !kh_probe(h, t, k, vals, rowid)) continue;
-        void *head = NULL;
-        hm_get(&h->map, h->sb.buf, h->sb.len, &head);
-        vec_push(&h->row, j);
-        vec_push(&h->next, (size_t)(uintptr_t)head);
-        hm_put(&h->map, h->sb.buf, h->sb.len, (void *)(uintptr_t)h->row.len);
-    }
-}
-
-static KeyHash *kh_new(void) {
-    KeyHash *h = xcalloc(1, sizeof *h);
-    hm_init(&h->map, false);
-    sb_init(&h->sb);
-    return h;
-}
-
-static void kh_free(KeyHash *h) {
-    if (!h) return;
-    hm_free(&h->map);
-    vec_free(&h->row);
-    vec_free(&h->next);
-    sb_free(&h->sb);
-    free(h);
-}
+enum { NEWKEYS_MIN_ROWS = 16 }; /* (a few new rows are compared one by one) */
 
 /* The constraints find_among looks at: all, or those (not) written ON
  * CONFLICT REPLACE. */
@@ -529,7 +480,7 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                        bool check_rowid, Among which, long *r_out, long *j_out, const TableKey **key, int *xk,
                        DbError *err) {
     Table *t = cs->t;
-    KeyHash *h = cs->kh;
+    NewKeys *nk = cs->newkeys;
     int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
     *key = NULL;
@@ -569,7 +520,9 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                 return true;
             }
         } else if (k >= 0) { /* a unique key: the table's lookup for it */
-            Row *hit = key_find(t, *key, vals[i], h != NULL, &used);
+            uint64_t h;
+            if (nk && !newkeys_hash(nk, k, i, &h)) continue; /* (a NULL in it) */
+            Row *hit = nk ? key_find_hash(t, *key, vals[i], h, true, &used) : key_find(t, *key, vals[i], false, &used);
             long r = hit ? row_position(t, hit) : -1;
             if (r >= 0 && !(gone && gone[r])) {
                 *r_out = r;
@@ -583,16 +536,10 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                 return true;
             }
         }
-        if (h) {
-            void *head = NULL;
-            if (!kh_probe(h, t, k, vals[i], rowids[i]) || !hm_get(&h->map, h->sb.buf, h->sb.len, &head)) continue;
-            size_t best = SIZE_MAX;
-            for (size_t e = (size_t)(uintptr_t)head; e; e = h->next.items[e - 1]) {
-                size_t j = h->row.items[e - 1];
-                if (j < best && !(skip && skip[j]) && key_match(t, k, vals[j], rowids[j], vals[i], rowids[i])) best = j;
-            }
-            if (best == SIZE_MAX) continue;
-            *j_out = (long)best;
+        if (nk) {
+            const size_t j = newkeys_find(nk, k, i);
+            if (j == SIZE_MAX) continue;
+            *j_out = (long)j;
             return true;
         }
         for (size_t j = 0; j < i; j++) {
@@ -745,13 +692,13 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             nany = true;
             cs->done_rows++;
             cs->done_rowid = rowids[i];
-            if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
+            if (cs->newkeys) newkeys_add(cs->newkeys, i);
             continue;
         }
-        if (!cs->kh && i >= KEYHASH_MIN_ROWS) {
-            cs->kh = kh_new();
+        if (!cs->newkeys && i >= NEWKEYS_MIN_ROWS) {
+            cs->newkeys = newkeys_new(t, n, vals, rowids, skip, cs->same_key);
             for (size_t x = 0; x < i; x++) {
-                if (!(skip && skip[x])) kh_add(cs->kh, cs, vals[x], rowids[x], x);
+                if (!(skip && skip[x])) newkeys_add(cs->newkeys, x);
             }
         }
         long r, j;
@@ -784,7 +731,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             nany = true;
             cs->done_rows++;
             cs->done_rowid = rowids[i];
-            if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
+            if (cs->newkeys) newkeys_add(cs->newkeys, i);
             for (int x = 0; x < cs->nxkeys; x++) xkey_add(&cs->ctx, &cs->xkeys[x], vals[i], rowids[i], i);
         }
     }
@@ -802,11 +749,11 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
             for (int j = 0; j < key->n; j++) cs->same_key[k] &= key->cols[j] >= 0 && !cs->changed[key->cols[j]];
         }
     }
-    cs->kh = NULL; /* (made when it is needed) */
+    cs->newkeys = NULL; /* (made when they are needed) */
     xkeys_free(cs->xkeys, cs->nxkeys); /* (each call starts from the table's rows) */
     bool ok = check_rows(cs, vals, rowids, n, gone, skip, oc, assign, rowid_set, off, err);
-    kh_free(cs->kh);
-    cs->kh = NULL;
+    newkeys_free(cs->newkeys);
+    cs->newkeys = NULL;
     xkeys_free(cs->xkeys, cs->nxkeys);
     return ok;
 }

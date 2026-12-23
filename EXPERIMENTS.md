@@ -2601,3 +2601,19 @@ Weakness: a chain (each row leads to one other) still runs a query per row
 (3 us), as do depth-first walks (ORDER BY in the recursion).
 Ideas: keep the planned Scan between steps; drop rows of a recursion read
 once by a plain scan (they are kept until the statement ends).
+
+## storage: unique keys by row pointer and hash (09:24 UTC 23 Dec, main)
+
+Idea: the lookups for duplicates (one kept per table and key, one per
+statement for its own new rows) were hash maps that copied each key's bytes:
+a malloc and 90 bytes per key and row, 60% of a load. Now both are open
+addressing over 16-byte slots {hash, Row *} (kept) and 8-byte slots {tag,
+row number} (statement); keys are compared in the rows, and a key's hash is
+computed once per new row for all three uses.
+Results (1M rows, name TEXT UNIQUE; before -> after, sqlite3): load 1.87 ->
+0.57 s (0.80), making the kept lookup 300 -> 55 ms, dropping it with a rolled
+back table 205 -> 3 ms (now it goes back to the table as it was, minus the
+changes: keyidx.c keys_return).
+Weakness: a slot may point to a row that was just replaced: rows that keep
+their key take over its slot before the old row goes (keys_out).
+Decision: default; the maps stay for unique indexes on expressions.

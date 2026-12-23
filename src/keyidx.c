@@ -16,51 +16,135 @@ bool keys_equal(const Table *t, const Value *a, const Value *b, const TableKey *
     return true;
 }
 
-bool key_bytes(StrBuf *out, const Table *t, const TableKey *key, const Value *vals) {
-    Value parts[key->n > 0 ? key->n : 1];
-    char *folded[key->n > 0 ? key->n : 1];
-    for (int j = 0; j < key->n; j++) {
-        parts[j] = vals[key->cols[j]];
-        folded[j] = NULL;
-        if (parts[j].type == VT_NULL) {
-            for (int x = 0; x < j; x++) free(folded[x]);
-            return false; /* NULLs never clash */
-        }
-        int coll = key_coll(t, key, j);
-        if (coll && parts[j].type == VT_TEXT) { /* the collation's form: equal keys hash alike */
-            Value p = parts[j];
-            uint32_t n = p.n;
-            if (coll == COLL_RTRIM) {
-                while (n && p.u.s[n - 1] == ' ') n--;
-                parts[j] = v_text(p.u.s, n);
-            } else {
-                folded[j] = xmalloc((size_t)n + 1);
-                for (uint32_t i = 0; i < n; i++) {
-                    char c = p.u.s[i];
-                    folded[j][i] = c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
-                }
-                parts[j] = v_text(folded[j], n);
-            }
-        }
+static uint64_t mix(uint64_t h) {
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDULL;
+    h ^= h >> 33;
+    h *= 0xC4CEB9FE1A85EC53ULL;
+    return h ^ (h >> 33);
+}
+
+uint64_t int_hash(int64_t i) { return mix((uint64_t)i ^ 0x9E3779B97F4A7C15ULL); }
+
+/* A text's bytes in the form its collation compares. */
+static uint64_t text_hash(const char *s, size_t n, int coll) {
+    if (coll == COLL_RTRIM) {
+        while (n && s[n - 1] == ' ') n--;
     }
-    distinct_key(out, parts, key->n);
-    for (int j = 0; j < key->n; j++) free(folded[j]);
+    if (coll != COLL_NOCASE || !n) return hash_bytes(s, n);
+    char few[256], *low = n <= sizeof few ? few : xmalloc(n);
+    for (size_t i = 0; i < n; i++) low[i] = s[i] >= 'A' && s[i] <= 'Z' ? (char)(s[i] + 32) : s[i];
+    const uint64_t h = hash_bytes(low, n);
+    if (low != few) free(low);
+    return h;
+}
+
+bool key_hash(const Table *t, const TableKey *key, const Value *vals, uint64_t *h) {
+    uint64_t all = 0;
+    for (int j = 0; j < key->n; j++) {
+        const Value v = vals[key->cols[j]];
+        uint64_t x = 0;
+        int64_t i;
+        switch (v.type) {
+        case VT_NULL: return false; /* NULLs never clash */
+        case VT_INT:
+        case VT_REAL:
+            if (intset_key(v.type == VT_INT, v.u.i, v.type == VT_REAL, v.u.r, &i)) { /* (1 = 1.0) */
+                x = int_hash(i);
+            } else {
+                memcpy(&x, &v.u.r, sizeof x);
+                x = mix(x);
+            }
+            break;
+        case VT_TEXT: x = text_hash(v.u.s, v.n, key_coll(t, key, j)); break;
+        case VT_BLOB: x = ~hash_bytes(v.u.s, v.n); break;
+        case VT_VECTOR: x = hash_bytes(v.u.v, sizeof(float) * v.n) + 1; break;
+        }
+        all = j ? mix(all + 0x9E3779B97F4A7C15ULL) ^ x : x;
+    }
+    *h = all;
     return true;
+}
+
+/* ---- the table of slots ---- */
+
+/* The slot of the row with key vals, else the empty one where it goes. */
+static size_t find_slot(const Table *t, const TableKey *key, const KeyIdx *ki, const Value *vals, uint64_t h) {
+    size_t i = h & (ki->cap - 1);
+    while (ki->slot[i].row && !(ki->slot[i].h == h && keys_equal(t, ki->slot[i].row->vals, vals, key))) i = (i + 1) & (ki->cap - 1);
+    return i;
+}
+
+/* Room for n rows (at most half of the slots are taken). */
+static void reserve(KeyIdx *ki, size_t n) {
+    size_t cap = ki->cap ? ki->cap : 128;
+    while (cap < 2 * n) cap *= 2;
+    if (cap == ki->cap) return;
+    KeySlot *was = ki->slot;
+    ki->slot = xcalloc(cap, sizeof *ki->slot);
+    for (size_t x = 0; x < ki->cap; x++) {
+        if (!was[x].row) continue;
+        size_t i = was[x].h & (cap - 1);
+        while (ki->slot[i].row) i = (i + 1) & (cap - 1);
+        ki->slot[i] = was[x];
+    }
+    free(was);
+    ki->cap = cap;
+}
+
+static void put(const Table *t, const TableKey *key, KeyIdx *ki, Row *row, uint64_t h) {
+    if (2 * (ki->n + 1) > ki->cap) reserve(ki, ki->n + 1);
+    KeySlot *s = &ki->slot[find_slot(t, key, ki, row->vals, h)];
+    ki->n += !s->row;
+    *s = (KeySlot){h, row};
+}
+
+/* Takes slot i out: later ones of its run move up. */
+static void empty_slot(KeyIdx *ki, size_t i) {
+    const size_t mask = ki->cap - 1;
+    for (size_t j = (i + 1) & mask; ki->slot[j].row; j = (j + 1) & mask) {
+        const size_t home = ki->slot[j].h & mask;
+        if (((j - home) & mask) < ((j - i) & mask)) continue; /* (it may not stand before its first place) */
+        ki->slot[i] = ki->slot[j];
+        i = j;
+    }
+    ki->slot[i].row = NULL;
+    ki->n--;
+}
+
+static void clear(KeyIdx *ki) {
+    free(ki->slot);
+    ki->slot = NULL;
+    ki->cap = ki->n = ki->nrows = 0;
+}
+
+void keyidx_free(KeyIdx *ki) {
+    clear(ki);
+    hm_free(&ki->map);
 }
 
 enum { KEYIDX_MIN_ROWS = 64 }; /* (smaller tables: a scan is as fast) */
 
 /* The rows after the first ki->nrows into ki. */
 static void index_rows(const Table *t, const TableKey *key, KeyIdx *ki) {
-    StrBuf sb;
-    sb_init(&sb);
-    for (size_t r = ki->nrows; r < t->rows.len; r++) {
-        Row *row = t->rows.items[r];
-        sb_clear(&sb);
-        if (key_bytes(&sb, t, key, row->vals)) hm_put(&ki->map, sb.buf, sb.len, row);
+    enum { AHEAD = 16 };
+    const size_t n = t->rows.len;
+    reserve(ki, n);
+    uint64_t h[AHEAD];
+    bool in[AHEAD];
+    for (size_t r = ki->nrows; r < n;) { /* (hashes first, their slots on the way from memory meanwhile) */
+        const size_t m = n - r < AHEAD ? n - r : AHEAD;
+        for (size_t j = 0; j < m; j++) {
+            if (r + j + AHEAD < n) __builtin_prefetch(t->rows.items[r + j + AHEAD]->vals);
+            in[j] = key_hash(t, key, t->rows.items[r + j]->vals, &h[j]);
+            if (in[j]) __builtin_prefetch(&ki->slot[h[j] & (ki->cap - 1)], 1);
+        }
+        for (size_t j = 0; j < m; j++) {
+            if (in[j]) put(t, key, ki, t->rows.items[r + j], h[j]);
+        }
+        r += m;
     }
-    sb_free(&sb);
-    ki->nrows = t->rows.len;
+    ki->nrows = n;
 }
 
 /* Key k's lookup, caught up with the table (rebuilt if stale); NULL for
@@ -89,9 +173,7 @@ static KeyIdx *key_index(Table *t, const TableKey *key, bool many) {
         t->ki_built = true;
         t->ki_hits = 0;
         t->ki_declined = 0;
-        hm_free(&ki->map);
-        hm_init(&ki->map, false);
-        ki->nrows = 0;
+        clear(ki);
         ki->version = t->version;
     }
     index_rows(t, key, ki);
@@ -99,16 +181,17 @@ static KeyIdx *key_index(Table *t, const TableKey *key, bool many) {
     return ki;
 }
 
-Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool *used) {
+Row *key_find_hash(Table *t, const TableKey *key, const Value *vals, uint64_t h, bool many, bool *used) {
     KeyIdx *ki = key_index(t, key, many);
     *used = ki != NULL;
-    if (!ki) return NULL;
-    StrBuf sb;
-    sb_init(&sb);
-    void *hit = NULL;
-    if (key_bytes(&sb, t, key, vals)) hm_get(&ki->map, sb.buf, sb.len, &hit);
-    sb_free(&sb);
-    return hit && keys_equal(t, ((Row *)hit)->vals, vals, key) ? hit : NULL;
+    return ki ? ki->slot[find_slot(t, key, ki, vals, h)].row : NULL;
+}
+
+Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool *used) {
+    uint64_t h;
+    if (key_hash(t, key, vals, &h)) return key_find_hash(t, key, vals, h, many, used);
+    *used = true; /* (a NULL: no scan finds one either) */
+    return NULL;
 }
 
 long rowid_position(const Table *t, int64_t rowid) {
@@ -144,48 +227,44 @@ static const TableKey *key_of(const Table *t, const KeyIdx *ki) {
  * it is wanted). */
 static bool worth(const KeyIdx *ki, size_t m) { return m <= 64 || m < ki->nrows / 16; }
 
-static void take_out(KeyIdx *ki, const Table *t, const TableKey *key, const Row *old, StrBuf *sb) {
-    void *hit = NULL;
-    sb_clear(sb);
-    if (key_bytes(sb, t, key, old->vals) && hm_get(&ki->map, sb->buf, sb->len, &hit) && hit == old) {
-        hm_remove(&ki->map, sb->buf, sb->len, NULL);
+/* Row old leaves; now (NULL: none), with the same key, takes its slot. */
+static void take_out(KeyIdx *ki, const Table *t, const TableKey *key, const Row *old, Row *now) {
+    uint64_t h;
+    if (!ki->cap || !key_hash(t, key, old->vals, &h)) return;
+    for (size_t i = h & (ki->cap - 1); ki->slot[i].row; i = (i + 1) & (ki->cap - 1)) {
+        if (ki->slot[i].row != old) continue;
+        if (now) ki->slot[i].row = now;
+        else empty_slot(ki, i);
+        return;
     }
 }
 
 void keys_out(Table *t, uint64_t v, const size_t *pos, Row *const *old, Row *const *fresh, size_t m) {
-    StrBuf sb;
-    sb_init(&sb);
     for (int i = 0; i < t->nkeyidx; i++) {
         KeyIdx *ki = &t->keyidx[i];
         const TableKey *key = ki->version == v && worth(ki, m) ? key_of(t, ki) : NULL;
         for (size_t j = 0; key && j < m; j++) { /* (all old keys out first: a row may take another's) */
-            if (!fresh[j] || pos[j] >= ki->nrows || keys_equal(t, old[j]->vals, fresh[j]->vals, key)) continue;
-            take_out(ki, t, key, old[j], &sb);
+            if (!fresh[j] || pos[j] >= ki->nrows) continue;
+            take_out(ki, t, key, old[j], keys_equal(t, old[j]->vals, fresh[j]->vals, key) ? fresh[j] : NULL);
         }
     }
-    sb_free(&sb);
 }
 
 void keys_in(Table *t, uint64_t v, const size_t *pos, Row *const *fresh, size_t m) {
-    StrBuf sb;
-    sb_init(&sb);
     for (int i = 0; i < t->nkeyidx; i++) {
         KeyIdx *ki = &t->keyidx[i];
         const TableKey *key = ki->version == v && worth(ki, m) ? key_of(t, ki) : NULL;
         if (!key) continue;
         for (size_t j = 0; j < m; j++) {
             if (!fresh[j] || pos[j] >= ki->nrows) continue;
-            sb_clear(&sb);
-            if (key_bytes(&sb, t, key, fresh[j]->vals)) hm_put(&ki->map, sb.buf, sb.len, fresh[j]);
+            uint64_t h;
+            if (key_hash(t, key, fresh[j]->vals, &h)) put(t, key, ki, fresh[j], h);
         }
         ki->version = t->version;
     }
-    sb_free(&sb);
 }
 
 void keys_deleted(Table *t, uint64_t v, const size_t *pos, Row *const *old, size_t m) {
-    StrBuf sb;
-    sb_init(&sb);
     for (int i = 0; i < t->nkeyidx; i++) {
         KeyIdx *ki = &t->keyidx[i];
         if (ki->version != v) continue;
@@ -197,11 +276,10 @@ void keys_deleted(Table *t, uint64_t v, const size_t *pos, Row *const *old, size
         const size_t had = ki->nrows;
         for (size_t j = 0; j < m; j++) {
             if (pos[j] >= had) continue;
-            take_out(ki, t, key, old[j], &sb);
+            take_out(ki, t, key, old[j], NULL);
             ki->nrows--;
         }
     }
-    sb_free(&sb);
 }
 
 void keys_settle(Table *t) {
@@ -219,4 +297,43 @@ void keys_carry(Table *t, uint64_t v) {
         KeyIdx *ki = &t->keyidx[i];
         if (ki->version == v && ki->nrows <= t->rows.len) ki->version = t->version;
     }
+}
+
+void keys_return(Table *to, Table *from) {
+    if (to->nkeyidx || !from->nkeyidx || to->seq != from->seq || to->unsorted || from->unsorted || to->rows.len < KEYIDX_MIN_ROWS) return;
+    keys_settle(from);
+    Row *const *a = to->rows.items, *const *b = from->rows.items;
+    const size_t n = to->rows.len, m = from->rows.len, most = 64 + n / 16;
+    VEC(Row *) in = {0}, out = {0}; /* rows only the one or the other has */
+    for (size_t i = 0, j = 0; (i < n || j < m) && in.len + out.len <= most;) { /* (both in rowid order) */
+        if (i < n && j < m && a[i] == b[j]) {
+            i++, j++;
+            continue;
+        }
+        const bool same = i < n && j < m && a[i]->rowid == b[j]->rowid;
+        const bool add = same || j == m || (i < n && a[i]->rowid < b[j]->rowid);
+        if (add) vec_push(&in, a[i++]);
+        if (same || !add) vec_push(&out, b[j++]);
+    }
+    if (in.len + out.len <= most) {
+        for (int i = 0; i < from->nkeyidx; i++) {
+            KeyIdx *ki = &from->keyidx[i];
+            const TableKey *key = ki->version == from->version && ki->nrows == m ? key_of(from, ki) : NULL;
+            ki->version = UINT64_MAX; /* (an index on expressions is made again) */
+            if (!key) continue;
+            for (size_t x = 0; x < out.len; x++) take_out(ki, from, key, out.items[x], NULL);
+            for (size_t x = 0; x < in.len; x++) {
+                uint64_t h;
+                if (key_hash(from, key, in.items[x]->vals, &h)) put(from, key, ki, in.items[x], h);
+            }
+            ki->nrows = n;
+            ki->version = to->version;
+        }
+        to->keyidx = from->keyidx;
+        to->nkeyidx = from->nkeyidx;
+        from->keyidx = NULL;
+        from->nkeyidx = 0;
+    }
+    vec_free(&in);
+    vec_free(&out);
 }

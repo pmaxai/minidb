@@ -11,7 +11,7 @@ Known difference, left out here: an UPDATE of an AUTOINCREMENT id counts as
 used for the next one (SQLite counts only INSERTs, and not those of an
 INSERT OR FAIL that failed).
 
-  tools/probe_self_change.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
+  tools/probe_self_change.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N] [--rows N]
 """
 import argparse
 import json
@@ -70,7 +70,7 @@ def change(r, auto):
         return f"UPDATE {ors}t SET d = q.d, x = q.x FROM {src} AS q WHERE q.id = t.id + {r.randint(0, 2)} AND q.id < 50" + back(r)
     if k < 0.9:
         return f"DELETE FROM t WHERE {w}" + back(r)
-    return r.choice(["BEGIN", "SAVEPOINT a", "ROLLBACK TO a", "RELEASE a", "COMMIT", "ROLLBACK", f"DELETE FROM t WHERE id > {r.randint(20, 60)}",
+    return r.choice(["BEGIN", "SAVEPOINT a", "ROLLBACK TO a", "ROLLBACK TO a", "RELEASE a", "COMMIT", "ROLLBACK", f"DELETE FROM t WHERE id > {r.randint(20, 60)}",
                      "INSERT INTO s SELECT id, d FROM t WHERE id % 5 = 0", "REPLACE INTO s SELECT a, b || 'z' FROM s", "UPDATE s SET a = a + 1"])
 
 
@@ -80,6 +80,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--steps", type=int, default=60)
+    ap.add_argument("--rows", type=int, default=30, help="at most so many rows at first (over 64: kept key lookups)")
     a = ap.parse_args()
     bad = total = 0
     for seed in range(a.seed, a.seed + a.rounds):
@@ -87,7 +88,7 @@ def main():
         gen = r.choice(["", ", g AS (d || '/' || x) STORED", ", g AS (d || '/' || x)"])
         uniq = r.choice(["UNIQUE", "UNIQUE", "UNIQUE ON CONFLICT REPLACE", ""])
         x = r.choice(["x INT", "x INT NOT NULL ON CONFLICT REPLACE DEFAULT 3"])
-        n = r.randint(3, 30)
+        n = r.randint(3, a.rows)
         auto = r.choice(["", " AUTOINCREMENT"])
         setup = [f"CREATE TABLE t (id INTEGER PRIMARY KEY{auto}, d TEXT, u INT {uniq}, {x}{gen})",
                  "CREATE TABLE s (a INTEGER PRIMARY KEY, b TEXT)",
@@ -110,8 +111,8 @@ def main():
             add(st)
             add("SELECT * FROM t ORDER BY id")
             add("SELECT changes(), last_insert_rowid()")
-            if db.execute("SELECT count(*), sum(length(d)) > 200000 FROM t").fetchone() > (300, 0):
-                add("DELETE FROM t WHERE id > 30 OR length(d) > 300")
+            if db.execute("SELECT count(*), sum(length(d)) > 200000 FROM t").fetchone() > (max(300, 3 * a.rows), 0):
+                add(f"DELETE FROM t WHERE id > {a.rows} OR length(d) > 300")
         p = subprocess.run([a.bin, "--json"], input=";\n".join(sts) + ";\n", capture_output=True, text=True, errors="replace")
         out = p.stdout.strip().split("\n")
         if p.returncode or len(out) != len(sts):

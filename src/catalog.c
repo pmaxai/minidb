@@ -45,7 +45,7 @@ void table_free(Table *t) {
     free(t->view_sql);
     rows_free(t);
     colidx_free_all(t->colidx);
-    for (int i = 0; i < t->nkeyidx; i++) hm_free(&t->keyidx[i].map);
+    for (int i = 0; i < t->nkeyidx; i++) keyidx_free(&t->keyidx[i]);
     free(t->keyidx);
     cacheset_release(t->caches);
     for (int i = 0; i < t->ncols; i++) {

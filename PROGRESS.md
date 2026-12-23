@@ -22,6 +22,11 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
+  hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
+  UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->
+  55 ms, ROLLBACK TO 205 -> 3 ms (the lookups go back to the old table). An
+  index is built for the second lookup also when rows changed in between.
 - 09:09 UTC (23 Dec) speed: WITH RECURSIVE runs no query per row (cte.c):
   series and splitting evaluate their expressions directly (1M rows 0.96 ->
   0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
@@ -53,10 +58,6 @@ None open.
   the rows (counts, sums, groups) loop by the tables' real sizes
   (joinown.c): 38 -> 2.3 ms, 82 -> 13 ms. Conditions on the outermost
   table are tested before its row is copied. SQLite's LIKE estimate.
-- 06:18 UTC (23 Dec) joins with stored subqueries loop in SQLite's order
-  (joincost.c access_expected: GROUP BY counts as 100 rows, LIMIT n as n):
-  53 -> 0 of 162 plans differ, small results come first (1 ms -> 0.01).
-  ORDER BY day, id LIMIT k walks an index on day under any WHERE, too.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

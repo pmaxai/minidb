@@ -219,7 +219,7 @@ typedef struct Cons {
                         * replaced (AUTOINCREMENT counts on from there) */
     size_t *gone;      /* the table rows REPLACE deleted, by position (statement arena) */
     size_t ngone, gone_cap;
-    struct KeyHash *kh; /* cons_check only: key hash for big statements */
+    struct NewKeys *newkeys; /* cons_check only: the keys of a big statement's rows */
     struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
     int nxkeys;
     /* INSERT naming rowid (no INTEGER PRIMARY KEY): each new row's rowid is

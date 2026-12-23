@@ -9,6 +9,7 @@
  * catalog or a snapshot on the stack holds it: popping levels frees the
  * ones nothing holds any more (free_unheld). */
 #include "exec_int.h"
+#include "keyidx.h"
 #include "store.h"
 
 #include <stdlib.h>
@@ -92,6 +93,8 @@ static void free_unheld(Db *db, HashMap *const *gone, int ngone, int keep) {
             Table *t = e->value;
             if (held(&live, t) || held(&freed, t)) continue;
             hold(&freed, t);
+            void *back = NULL;
+            if (t->nkeyidx && hm_get(&db->catalog.tables, t->name, strlen(t->name), &back)) keys_return(back, t);
             table_free(t);
         }
     }
