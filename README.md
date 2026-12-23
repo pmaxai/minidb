@@ -9,7 +9,7 @@ text models that turn text into vectors without any outside service,
 branches for trying changes safely, a server for many clients, and error
 messages that say how to fix the problem.
 
-## State (2026-12-22 18:24 UTC)
+## State (2026-12-23 07:56 UTC)
 
 All public tests pass, in the fast build and in the checking build
 (sanitizers), with every switchable method:
@@ -54,6 +54,13 @@ lists) keeps the rows it had through appends and closes the gaps of
 deleted ones: on 1,000,000 vectors a search right after an INSERT takes
 about 0.6–1.1 ms, after a DELETE 1–3.4 ms (0.3 ms without a write).
 
+Statements beyond the benchmarks are looked at, too: `tools/probe_slow.py`
+runs random queries here and in sqlite3 and lists those that are much
+slower here. Searches over joins and by groups, scores made of distances,
+near-duplicates of a table in itself, views, subqueries, windows, feeds
+made of several tables and joins of any kind read only what the answer
+needs where an index, a cluster or a LIMIT allows it.
+
 Not met yet: stage 11 asks that a search at recall 0.95 be 10 times
 faster than an exact one (3 times at 0.99). On the benchmark's clustered
 million vectors the exact search reads the same few lists as the
@@ -63,29 +70,30 @@ finer lists do not help (a query's nearest rows are spread over its whole
 data cluster, see EXPERIMENTS.md). `python3 tools/spec_ratios.py` checks
 these rules on benchmark results.
 
-Latest full-size benchmarks (`python3 tests/bench.py`, two runs until
-18:21 UTC on 2026-12-22, 2 cores, Intel Xeon @ 2.30GHz with AVX-512, VNNI and
+Latest full-size benchmarks (`python3 tests/bench.py`, two runs at 07:41 and
+07:51 UTC on 2026-12-23, 2 cores, Intel Xeon @ 2.10GHz with AVX-512, VNNI and
 AMX, database file; also in `perf/results.csv`). The machine is noisy (±25%
-between runs and hours); compare only runs made together.
+between runs and hours), and was another one until that day (2.30GHz, embedding
+long texts in 2.5 s); compare only runs made together.
 
 | Benchmark | Time |
 |---|---|
 | 200,000 × 384 vectors: exact top-10 without an index, 10 queries | 0.002 s |
-| building the vector index; inserting 10,000 vectors into it | 0.040–0.047 s (the load already clustered them); 0.049–0.052 s |
-| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.010–0.012 s, recall 0.979; 0.006–0.008 / 0.008–0.010 s |
-| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.018 s; 0.096 s |
-| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.009 / 0.008 / 0.010 / 0.005 s, recall 0.97–1 |
-| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.012 / 0.011 / 0.010 / 0.006 s, recall 0.998–1 |
-| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.018 / 0.016 / 0.013 / 0.005 s |
-| `embed()` of a new short text, minilm / potion | 0.5–0.6 ms / < 0.1 ms |
-| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 2.5–2.6 s / 0.03 s |
-| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.021–0.025 s |
-| hybrid search (keyword + vector, rank fusion), 30 queries | 0.023–0.030 s, overlap with the exact result 1.0 |
-| start + first query / start + first `embed()` | 0.002 s / 0.012–0.015 s |
-| load 1,000,000 rows; 10,000 single-row inserts | 0.44–0.53 s; 0.041 s (they wait in the input and share syncs; 1.0 s with a sync each, `MINIDB_COMMITS=single`) |
-| 50,000 lookups by primary key / by indexed column / prepared | 0.18 / 0.41–0.47 / 0.23 s (bound by the client) |
-| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.03–0.05; 0.03; 0.09 s |
-| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 49–61 µs; 1.1–1.3 million/s (pipelined); 5,500–6,600 / 16,700–19,100 per second |
+| building the vector index; inserting 10,000 vectors into it | 0.040–0.045 s (the load already clustered them); 0.12–0.33 s (0.05–0.06 s run alone) |
+| top-10 with the index, 100 queries; filter keeps 50% / 1%, 50 queries | 0.011–0.012 s, recall 0.979; 0.006–0.008 / 0.005–0.007 s |
+| 1,000,000 × 384: exact without an index, 50 queries; building the index | 0.013–0.023 s; 0.12–0.13 s |
+| … recall target 0.95: no filter / 10% / 1% / 0.1% kept | 0.011–0.015 / 0.006–0.011 / 0.007–0.009 / 0.005–0.007 s, recall 0.97–1 |
+| … target 0.99: no filter / 10% / 1% / 0.1% kept | 0.011 / 0.010 / 0.009 / 0.005 s, recall 0.998–1 |
+| … exact with the index: no filter / 10% / 1% / 0.1% kept | 0.014 / 0.012 / 0.008 / 0.006 s |
+| `embed()` of a new short text, minilm / potion | 0.6 ms / 0.1–0.2 ms |
+| 2,000 texts of 100 words into a generated `embed()` column, minilm / potion | 3.3–3.9 s / 0.05 s |
+| keyword search, `ORDER BY rank LIMIT 10`, 200 queries over 200,000 documents | 0.016–0.021 s |
+| hybrid search (keyword + vector, rank fusion), 30 queries | 0.015–0.017 s, overlap with the exact result 1.0 |
+| start + first query / start + first `embed()` | 0.002–0.003 s / 0.016 s |
+| load 1,000,000 rows; 10,000 single-row inserts | 0.53–0.55 s; 0.040–0.044 s (they wait in the input and share syncs) |
+| 50,000 lookups by primary key / by indexed column / prepared | 0.32 / 0.61–0.73 / 0.27–0.29 s (bound by the client) |
+| 1,000 range and `ORDER BY … LIMIT` queries; 100 joins of three tables; 5 `GROUP BY` over 1,000,000 rows | 0.03–0.07; 0.01; 0.09–0.16 s |
+| server: a lookup, one client; 8 clients; single-row inserts, one / 8 clients | 51–55 µs; 1.0–1.2 million/s (pipelined); 4,000 / 9,700–15,200 per second |
 
 Changing one row of 1,000,000 by its key (`UPDATE`, `INSERT OR REPLACE`,
 upserts) takes 0.02–0.15 ms in memory and about 0.1 ms with its commit to a

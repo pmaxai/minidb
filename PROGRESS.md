@@ -1,20 +1,21 @@
 # Progress
-Updated: 2026-12-23 07:34 UTC
+Updated: 2026-12-23 07:56 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-ahead merged at da5b9ba, exp/row_write-cells at 3215b8b, new defaults)
-Last run: unfinished: this run is still working (03:18 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (07:56 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (18:21 UTC, 2 cores, Intel Xeon @ 2.30GHz, AVX-512 + AMX), full
-size, all ok: vec1m_r95 0.009 s (recall 0.972) | r99 0.012 | exact 0.018 |
-vec_index_query 0.012 (0.979) | keyword 0.021 | hybrid 0.023 |
-embed_docs_minilm 2.5-2.6 | load_rows 0.53 | single_inserts 1.04 | server
-lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
+Benchmarks (07:51 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX:
+another machine than before, embedding slower), full size, two runs, all
+ok: vec1m_r95 0.011-0.015 s (recall 0.972) | r99 0.011 | exact 0.014 |
+vec_index_query 0.011 (0.979) | keyword 0.016-0.021 | hybrid 0.015 |
+embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
+8 clients 1.0-1.2 million/s | server_commit_8 2.5-3.7x one client
 (target 3x). README.md has the table.
 
 ## Current task
