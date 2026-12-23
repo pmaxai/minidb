@@ -21,6 +21,8 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 01:00 UTC (23 Dec) speed: joins that only count their last table take an
+  index lookup's rows at once (joincount.c): 147 -> 13 ms.
 - 00:52 UTC (23 Dec) speed: correlated subqueries run once per different
   outer values (memo.c): 1M rows 720 -> 99 ms, 3.0 -> 0.14 s; joins in
   them no longer run out of memory unless every key differs.

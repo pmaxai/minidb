@@ -342,6 +342,19 @@ void access_level_start(Scan *sc, int k) {
     sc->unsure &= ~(1ull << (k & 63));
 }
 
+const Expr *access_exact_term(const Scan *sc, int k) {
+    const LevelPath *p = &sc->paths[k];
+    return p->kind == LP_INDEX && !p->by ? p->term : NULL;
+}
+
+size_t access_level_rest(Scan *sc, int k) {
+    const LevelPath *p = &sc->paths[k];
+    if (p->mode != LM_LIST || (sc->unsure >> (k & 63) & 1)) return 1;
+    const size_t rest = p->n - (size_t)sc->pos[k];
+    sc->pos[k] = (long)p->n;
+    return rest;
+}
+
 const Row *access_level_next(Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
     const Table *t = sc->sl->src[k].t;

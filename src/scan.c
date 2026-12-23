@@ -610,7 +610,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             hm_put(sc->rj_hit, (const char *)&r->rowid, 8, NULL);
         }
         if (produced) {
-            if (L == n - 1) return true;
+            if (L == n - 1) {
+                sc->alike = sc->counts && r ? access_level_rest(sc, k) : 1;
+                return true;
+            }
             L++;
             level_start(sc, sc->ord ? sc->ord[L] : L);
             if (sc->level_failed) {

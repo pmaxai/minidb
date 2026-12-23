@@ -47,6 +47,15 @@ uint32_t access_term_bit(const Scan *sc, const Expr *w) {
     return 0;
 }
 
+bool access_only_term(const Scan *sc, int k, const Expr *term) {
+    const struct JoinTerms *t = sc->terms;
+    if (!t) return false;
+    for (int i = 0; i < t->n; i++) {
+        if ((access_reads(sc->sl, t->w[i]) >> k & 1) && t->w[i] != term) return false;
+    }
+    return access_term_bit(sc, term) != 0;
+}
+
 /* The conditions that hold for the current rows because of how they were
  * found. */
 static uint32_t held(const Scan *sc) {

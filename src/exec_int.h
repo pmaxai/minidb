@@ -471,6 +471,8 @@ typedef struct Scan {
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
+    bool counts;        /* joins: the last level's rows are only counted (joincount.c): one comes for all that its lookup finds, … */
+    size_t alike;       /* … standing for so many (1 when it is a row of its own) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     int *on_lvl;        /* … the level where item j's ON has all its tables */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
@@ -598,6 +600,9 @@ typedef struct GroupOut {
 } GroupOut;
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut **out, size_t *nout, bool *ok);
+/* joincount.c, after scan_narrow: of the last level of the join s reads,
+ * nothing is wanted but how many rows there are (Scan.counts, alike). */
+bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, Expr *const *calls, const AggKind *kinds, int nagg);
 /* Joins (access.c): plans each level's access path from ON and WHERE
  * (sets sc->paths, or leaves it NULL when every level scans); starts a
  * level's round (its keys read the earlier levels' current rows); next
@@ -620,6 +625,14 @@ const struct TableKey *access_walk(Scan *sc, const Expr *where);
 /* Condition j (0: WHERE, else item j's ON) if level k's rows may be found
  * by it: not WHERE for a LEFT JOIN's table, no other item's LEFT JOIN. */
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
+/* The sources whose columns e names, a bit each (with a subquery in it: all). */
+uint32_t access_reads(const SourceList *sl, const Expr *e);
+/* The condition that is true for exactly the rows level k's index lookup
+ * finds, or NULL; whether no other condition names source k; the rows
+ * left of its current round, which ends (1: they have to be tested). */
+const Expr *access_exact_term(const Scan *sc, int k);
+bool access_only_term(const Scan *sc, int k, const Expr *term);
+size_t access_level_rest(Scan *sc, int k);
 /* Does e read no table but source k? */
 bool access_local_to(const SourceList *sl, int k, const Expr *e);
 /* joinplan.c: the AND terms of WHERE and the ONs (Scan.terms), and the bit
