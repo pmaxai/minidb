@@ -86,7 +86,7 @@ static bool cached(const Ivf *ix, double target, size_t k, size_t rows, float *s
         /* (one scale per target, whatever k it was measured with: the
          * ranking keeps 3k + 10 or 5k + 20 rows, so it scales with k) */
         (void)k;
-        if (c->target == target && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
+        if (c->target == target && c->planes == !ivf_by_tables(ix) && rows <= c->rows + c->rows / 4 && rows >= c->rows - c->rows / 4) {
             *slack = c->slack;
             return true;
         }
@@ -117,7 +117,7 @@ void ivf_rank_calibrate(Ivf *ix, const Table *t, int col, size_t k, const double
             else lo = mid + 1;
         }
         if (ix->nrank_cal == IVF_RANK_CALS) ix->nrank_cal = 0; /* (a few targets at a time) */
-        ix->rank_cal[ix->nrank_cal++] = (IvfRankCal){targets[j], k, rows, ns ? LADDER[lo] : 1};
+        ix->rank_cal[ix->nrank_cal++] = (IvfRankCal){targets[j], k, rows, ns ? LADDER[lo] : 1, !ivf_by_tables(ix)};
     }
     arena_free(&a);
 }

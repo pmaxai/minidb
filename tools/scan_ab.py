@@ -14,8 +14,10 @@ twice in a row, so that each is searched both ways; which way comes first altern
 A part is TARGET:FILTER with the bench's filters (_f50 cat < 50, _f10 cat < 10, _f1
 cat = 7, _f01 sub = 7) or a condition of its own on cat (0 … 99) and sub (0 … 999), as in
 "0.95:cat < 20". Prints per part the microseconds per search by tables and by
-planes for each of the -n processes, the medians, planes / tables, and in how many of the
-pairs the two ways gave different answers. --recall: also the share of the exact searches'
+planes for each of the -n processes, the medians, planes / tables (the median of the
+processes' ratios), how many rows a search
+read the second codes and the vector of, and in how many of the pairs the two ways gave
+different answers (each way searches with the slack ivf_rank measured with it). --recall: also the share of the exact searches'
 rows (the same queries with vector_recall 1) that each way found.
 Queries: 2000 from the bench's generator (its seed and stream, so the first 200 are the
 bench's own)."""
@@ -67,7 +69,7 @@ def main():
                             FILTERS.get(filt, " WHERE " + filt), ",".join(repr(round(x, 7)) for x in q))
                         o.write(line + line)  # (the exact ones twice too: the pairs stay pairs)
                     lines += 1 + 2 * len(qs)
-        res, order, answers, timed = {}, [], None, 0
+        res, order, answers, timed, work = {}, [], None, 0, {}
         for _ in range(a.n):
             env = dict(os.environ, MINIDB_VTIME="1", MINIDB_IVF_SCAN="ab", MINIDB_STATEMENTS=a.statements)
             p = subprocess.run([a.bin, "--json"], stdin=open(path), env=env, capture_output=True, text=True)
@@ -78,7 +80,7 @@ def main():
                     print("%d lines of answers for %d statements" % (len(answers), lines))
                     sys.exit(1)
             for line in p.stderr.splitlines():
-                m = re.match(r"vtime scan by (tables|planes) ([\d.]+) sel ([\d.]+): (\d+) searches, ([\d.]+) us each", line)
+                m = re.match(r"vtime scan by (tables|planes) ([\d.]+) sel ([\d.]+): (\d+) searches, ([\d.]+) us each(?:, refined (\d+), exact (\d+))?", line)
                 if not m:
                     continue
                 key = (m.group(2), m.group(3))
@@ -86,6 +88,8 @@ def main():
                     order.append(key)
                 res.setdefault((key, m.group(1)), []).append(float(m.group(5)))
                 timed += int(m.group(4)) if keep else 0
+                if keep:
+                    work[(key, m.group(1))] = "%s / %s" % (m.group(6), m.group(7))
         if not order:
             print("no searches were timed: does the index have codes, and this processor the kernel (AVX2 at least)?")
             sys.exit(1)
@@ -94,9 +98,11 @@ def main():
             if float(key[0]) == 1 and "1" not in asked:
                 continue  # (the exact searches of --recall: they scan no codes)
             w, wo = res.get((key, "tables"), [0]), res.get((key, "planes"), [0])
-            print("target %s, filter keeps %s: by tables %s us | by planes %s us | medians %.1f / %.1f, planes / tables x%.3f" % (
-                key[0], key[1], " ".join("%.0f" % x for x in w), " ".join("%.0f" % x for x in wo),
-                statistics.median(w), statistics.median(wo), statistics.median(wo) / max(statistics.median(w), 1e-9)))
+            ratio = statistics.median([y / max(x, 1e-9) for x, y in zip(w, wo)])  # (per process: the two share its luck)
+            print("target %s, filter keeps %s: by tables %s us | by planes %s us | medians %.1f / %.1f, planes / tables x%.3f"
+                  " (rows refined / exact distances a search: %s | %s)" % (
+                      key[0], key[1], " ".join("%.0f" % x for x in w), " ".join("%.0f" % x for x in wo),
+                      statistics.median(w), statistics.median(wo), ratio, work.get((key, "tables")), work.get((key, "planes"))))
         # The answers of the first process. Search number s of the thread (all of them in the
         # order sent, if every one was timed) is in pair s // 2; in the even pairs the first
         # goes by tables, in the odd ones the second (src/vindex.c).

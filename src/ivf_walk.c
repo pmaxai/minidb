@@ -156,7 +156,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
 
 /* Whether this search scans the first codes by tables (ivf_bits.h): the
  * query's tables are made at its first list. */
-static bool by_tables(const Ivf *ix) {
+bool ivf_by_tables(const Ivf *ix) {
     return ix->stride && ivf_scan_mode() != 1 && !ivf_scan_planes && bits_cols_have(ix->dims);
 }
 
@@ -199,7 +199,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     Cands c = {arena_alloc_raw(a, sizeof(uint32_t) * PART), arena_alloc_raw(a, sizeof(float) * PART),
                arena_alloc_raw(a, sizeof(float) * PART), 0};
     Walk w = {ix, col, q, keep, ud, top, {0}, {0}, 0};
-    const bool few = few_pass(mode, tests), tables = by_tables(ix) && !few;
+    const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     bool asked = false;
     if (tests && mode->share < 0.02) { /* so few rows that the k nearest may be all over the lists */
         asked = true;
@@ -377,7 +377,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     uint32_t nkth = 0, nall = 0, cap = 1024;
     Ranked *all = arena_alloc_raw(a, sizeof(Ranked) * cap);
     float more = 0; /* (the largest of the lists'; a few ulps) */
-    const bool few = few_pass(mode, tests), tables = by_tables(ix) && !few;
+    const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     bool asked = false;
     if (tests && mode->share < 0.02) {
         asked = true;

@@ -128,6 +128,7 @@ struct Ivf {
         double target;
         size_t k, rows;
         float slack;
+        bool planes; /* measured with the scan by planes: the tables' estimates are closer (ivf_bits.h) */
     } rank_cal[4];
     int nrank_cal;
     size_t stride, stride2; /* bytes of a member's codes (0: no codes) */
@@ -381,6 +382,8 @@ void ivf_list_copy(const Ivf *ix, IvfList *L, const VCache *vc);
 void ivf_list_cols(const Ivf *ix, IvfList *L);
 /* This thread's next search scans the first codes by planes, not by tables (vindex.c: MINIDB_IVF_SCAN=ab). */
 extern _Thread_local bool ivf_scan_planes;
+/* Whether this thread's searches of ix now scan the first codes by tables (ivf_walk.c). */
+bool ivf_by_tables(const Ivf *ix);
 /* MINIDB_IVF_SCAN: 0 tables where the processor has the kernel (the default), 1 planes, 2 ab. */
 int ivf_scan_mode(void);
 
