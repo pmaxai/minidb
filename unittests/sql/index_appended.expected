@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 85}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[10], [44], [78]]}
+{"ok": true, "changes": 47}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "id"], "rows": [[12, 46], [12, 80], [12, 114], [12, 148]]}
+{"ok": true, "changes": 36}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "(SELECT count(*) FROM t y WHERE y.a = x.b)"], "rows": [[16, 27], [50, 0], [118, 0], [152, 25]]}
+{"ok": true, "changes": 25}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["b", "note", "count(*)", "min(id)"], "rows": [[9.75, "0", 10, 158], [9.75, "n3", 1, 1204]]}

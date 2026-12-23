@@ -550,6 +550,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     if (put_off) text_position(text, stmt_start, line, col, &line, &col);
     commits_answer(db, out, put_off, line, col);
     const bool words = fts_index_made();
+    colidx_statement_end();
     if (colidx_made() || words) db->index_built = true; /* (stored when there is time: db_idle) */
     db->ctes.len = 0;
     embed_prefetch_clear();

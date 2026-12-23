@@ -184,6 +184,16 @@ bool colidx_made(void) {
     return m;
 }
 
+/* Positions of indexes built again while they were valid: a scan of the
+ * running statement may still read them (an index that rows were appended
+ * to answers its first lookup as it is, and is built anew by a second), so
+ * they go when the statement ends. */
+typedef struct Kept {
+    ColIndex was;
+    struct Kept *next;
+} Kept;
+static _Thread_local Kept *kept;
+
 /* ci lets go of its positions (the last one frees them). */
 static void data_release(ColIndex *ci) {
     if (ci->refs && __atomic_sub_fetch(ci->refs, 1, __ATOMIC_ACQ_REL) == 0) {
@@ -194,6 +204,23 @@ static void data_release(ColIndex *ci) {
     ci->pos = NULL;
     ci->pfx = NULL;
     ci->refs = NULL;
+}
+
+static void data_keep(ColIndex *ci) {
+    Kept *k = xcalloc(1, sizeof *k);
+    k->was.pos = ci->pos, k->was.pfx = ci->pfx, k->was.refs = ci->refs;
+    k->next = kept;
+    kept = k;
+    ci->pos = NULL, ci->pfx = NULL, ci->refs = NULL;
+}
+
+void colidx_statement_end(void) {
+    while (kept) {
+        Kept *k = kept;
+        kept = k->next;
+        data_release(&k->was);
+        free(k);
+    }
 }
 
 void colidx_free_all(ColIndex *first) {
@@ -334,7 +361,8 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     sort_by_pos = ordered;
     sort_key = k;
     qsort(items, n, sizeof(SortItem), cmp_item);
-    data_release(ci);
+    if (ci->pos && ci->version == t->version) data_keep(ci);
+    else data_release(ci);
     free(ci->gone); /* (a node made again: rows deleted before are in no position now) */
     ci->gone = NULL;
     ci->ngone = 0;
@@ -347,10 +375,12 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
         ci->pfx[i] = items[i].p;
     }
     mem_free(items);
-    free(ci->key);
-    ci->key = xmalloc(sizeof(int) * (size_t)k->n);
-    memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);
-    ci->nkey = k->n;
+    if (!ci->key || !same_cols(ci, k)) { /* (else a scan may still hold it: Scan.ix_key) */
+        free(ci->key);
+        ci->key = xmalloc(sizeof(int) * (size_t)k->n);
+        memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);
+        ci->nkey = k->n;
+    }
     ci->nrows = n;
     __atomic_store_n(&ci->version, t->version, __ATOMIC_RELEASE);
 }

@@ -77,6 +77,9 @@ void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *po
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);
+/* The running statement of this thread is over: nothing reads positions
+ * that lookups gave it any more. */
+void colidx_statement_end(void);
 
 /* Whether t's rows are in ascending rowid order (cached per version). */
 bool colidx_rowid_ordered(Table *t);
