@@ -20,13 +20,17 @@ lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
 table.
 
 ## Current task
-Lookups that scan: OR of indexed conditions, IN lists of row values, (a, b)
-> (x, y) over a second column, LIKE / GLOB prefixes over an index, GROUP BY
-and DISTINCT of an indexed expression with a LIMIT; row order of small
-tables as SQLite's with such indexes (joincost.c does not know them); value
-indexes of large tables in the file (a new process reads the table).
+None open. Left of "lookups that scan" (small): (a, b) > (x, y) beyond its
+first column, GROUP BY and DISTINCT of an expression or NOCASE column with a
+LIMIT by its index, row order of small tables as SQLite's with indexes on
+expressions or partial ones (joincost.c does not know them:
+probe_index_values.py --order 86%), value indexes in the file.
 
 ## Done (latest 10, newest first)
+- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index reads those rows
+  only (ixor.c), so do lists of row values; x = 1 OR x = 2 is an IN list;
+  LIKE 'abc%' over a NOCASE index and GLOB 'abc*' over a plain one are
+  ranges: 200k rows 8-23 -> 0.02-0.1 ms.
 - 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
   ones find rows (xvals.c: the items' values in a table parallel to the
   rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
@@ -82,10 +86,6 @@ indexes of large tables in the file (a new process reads the table).
   100,000 ran out of memory (arrays of a flag per table row for each row):
   flags are kept and only those set are unset (rowflags.c). 1000 rows into
   100,000: 103 -> 3.6 ms, DO NOTHING 27 -> 0.8 ms.
-- 08:41 UTC (23 Dec) fixes found by the new tools/probe_self_change.py
-  (statements that change the table they read): last_insert_rowid() after an
-  INSERT that failed on a later row, ON CONFLICT clauses checked without
-  rows, RETURNING of new rows that a later one replaced.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

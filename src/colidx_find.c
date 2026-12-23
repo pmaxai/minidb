@@ -36,12 +36,10 @@ static int cmp_cols(const Row *r, const int *cols, const Value *v, int from, int
     return 0;
 }
 
-/* How entry i compares with w. Entries whose row is gone count as the next
- * one with the same prefix (*i: that one), past the last as greater. */
-static int cmp_entry(const Table *t, const ColIndex *ci, size_t *i, const Place *w) {
-    const uint64_t p = ci->pfx[*i];
-    if (p != w->p) return p < w->p ? -1 : 1;
-    if (w->from == w->n) return 0;
+/* How the rows of entry i and on compare with w, whose prefix they have.
+ * Entries whose row is gone count as the next one with the same prefix (*i:
+ * that one), past the last as greater. */
+static int cmp_rows(const Table *t, const ColIndex *ci, size_t *i, const Place *w) {
     uint32_t now;
     for (size_t m = *i; m < ci->nrows && ci->pfx[m] == w->p; m++) {
         const Row *r = entry_row(t, ci, m, &now);
@@ -50,6 +48,13 @@ static int cmp_entry(const Table *t, const ColIndex *ci, size_t *i, const Place 
         return cmp_cols(r, ci->key, w->v, w->from, w->n);
     }
     return 1;
+}
+
+/* How entry i compares with w. */
+static inline int cmp_entry(const Table *t, const ColIndex *ci, size_t *i, const Place *w) {
+    const uint64_t p = ci->pfx[*i];
+    if (p != w->p) return p < w->p ? -1 : 1;
+    return w->from == w->n ? 0 : cmp_rows(t, ci, i, w);
 }
 
 /* First entry of [lo, hi) that compares >= w (or > w when after). */

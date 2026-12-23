@@ -42,3 +42,15 @@
 {"ok": true, "columns": ["id", "id"], "rows": []}
 {"ok": true, "columns": ["id", "count(x.id)"], "rows": [[1, 5], [2, 4], [3, 0], [4, 0]]}
 {"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN o"], [3, 0, 0, "SEARCH x USING INDEX t_ad (a=? AND d<?)"]]}
+{"ok": true, "columns": ["id"], "rows": [[67], [77], [599], [690], [1131], [1222], [1754], [2286], [2377], [2818], [2909], [3441], [3973], [4035], [4385], [4505], [4596], [4735], [5037], [5128], [5660], [7003], [8002]]}
+{"ok": true, "columns": ["id"], "rows": [[67], [77], [599], [690], [1131], [1222], [1754], [2286], [2377], [2818], [2909], [3441], [3973], [4035], [4385], [4505], [4596], [4735], [5037], [5128], [5660], [7003], [8002]]}
+{"ok": true, "columns": ["id"], "rows": [[67], [77], [599], [690], [1131], [1222], [1754], [2286], [2377], [2818], [2909], [3441], [3973], [4035], [4385], [4505], [4596], [4735], [5037], [5128], [5660], [7003], [8002]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING MULTI-INDEX OR (INDEX t_abd (a=? AND b=? AND d<?), INTEGER PRIMARY KEY (rowid=?), INDEX t_ad (a=? AND d>? AND d<?))"]]}
+{"ok": true, "columns": ["id", "a", "d"], "rows": [[3, 3, 20002], [8001, 3, 20001]]}
+{"ok": true, "columns": ["id", "a", "d"], "rows": [[3, 3, 20002], [8001, 3, 20001]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING MULTI-INDEX OR (INDEX t_ad (a=? AND d=?), INDEX t_ad (a=? AND d=?))"]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[2572, 7719000]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[188, 560873]]}
+{"ok": true, "columns": ["count(*)", "sum(id)"], "rows": [[188, 560873]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1803]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[57]]}

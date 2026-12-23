@@ -47,3 +47,16 @@ SELECT count(*) FROM t x JOIN t y ON y.a = x.a AND y.b = x.b AND y.d = x.d WHERE
 SELECT o.id, y.id FROM o JOIN t y ON o.d = y.d AND y.b = 'k' || (y.d * 0 + 39) ORDER BY 1, 2;
 SELECT o.id, count(x.id) FROM o LEFT JOIN t x ON x.a = o.a AND x.d BETWEEN o.d AND o.d + 50 GROUP BY o.id;
 EXPLAIN QUERY PLAN SELECT count(*) FROM o CROSS JOIN t x ON x.a = o.a AND x.d BETWEEN o.d AND o.d + 50;
+-- an OR whose sides all have an index, lists of row values, GLOB with a start (ixor.c)
+SELECT id FROM t WHERE (a = 3 AND b = 'k5' AND d < 900) OR id = 77 OR (a = 4 AND d BETWEEN 100 AND 300) ORDER BY id;
+SELECT id FROM t WHERE (a = 3 AND b = 'k5' AND d < 900) OR id = 77 OR (a = 4 AND d BETWEEN 100 AND 300) ORDER BY id;
+SELECT id FROM t WHERE (a = 3 AND b = 'k5' AND d < 900) OR id = 77 OR (a = 4 AND d BETWEEN 100 AND 300) ORDER BY id;
+EXPLAIN QUERY PLAN SELECT id FROM t WHERE (a = 3 AND b = 'k5' AND d < 900) OR id = 77 OR (a = 4 AND d BETWEEN 100 AND 300);
+SELECT id, a, d FROM t WHERE (a, d) IN ((3, 20002), (4, 1), (NULL, 1), (3, 20001), (3, 20002)) ORDER BY id;
+SELECT id, a, d FROM t WHERE (a, d) IN ((3, 20002), (4, 1), (NULL, 1), (3, 20001), (3, 20002)) ORDER BY id;
+EXPLAIN QUERY PLAN SELECT id FROM t WHERE (a, d) IN ((3, 20002), (4, 1));
+SELECT count(*), sum(id) FROM t WHERE a = 5 OR a = 6 OR a IN (1, 9);
+SELECT count(*), sum(id) FROM t WHERE a = 2 AND b GLOB 'k1*';
+SELECT count(*), sum(id) FROM t WHERE a = 2 AND b GLOB 'k1*';
+SELECT count(*) FROM t WHERE a = 5 OR a = '6' OR +b = 'k5';
+SELECT count(*) FROM t WHERE (a = 5 OR d > 9000) AND (b = 'k1' OR b = 'k2');

@@ -6,7 +6,7 @@ nearly do), changes, transactions and savepoints rolled back in between;
 every answer compared with sqlite3's. Rows without a full order are compared
 sorted, with a LIMIT by their ORDER BY terms.
 
-usage: tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--script FILE]"""
+usage: tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--order] [--script FILE]"""
 import argparse, json, random, sqlite3, subprocess
 
 ITEMS = ["lower(b)", "upper(b)", "a % 5", "a + d", "json_extract(j, '$.k')", "j ->> '$.k'", "j -> '$.k'", "b COLLATE NOCASE", "b COLLATE RTRIM", "e",
@@ -56,6 +56,8 @@ def term(r, item, few, p="", outer=None):
         if p:
             item = " ".join(item.replace("(", "( ").split(" "))
     it = qualify(item, p)
+    if r.random() < 0.12 and item[0] in "bef(lus":
+        return "%s %s '%s'%s" % (it, r.choice(["LIKE", "LIKE", "LIKE", "GLOB"]), r.choice(["x%", "X%", "k1%", "K%", "abc%", "ABC_e%", "7%", "%", "x*", "K1*", "y %", "zz", "a\\_%", "\u00e9%"]), "")
     k = r.random()
     other = lambda: "%s.%s" % (outer, r.choice("abcde")) if outer and r.random() < 0.6 else near(r, item, few)
     if r.random() < 0.1 and item in ("b", "e", "f"):
@@ -117,7 +119,7 @@ def query(r, few, idx, rows):
     if k < 0.75:
         it = r.choice(r.choice(idx)[0])
         f = r.choice(["count(*)", "count(*), sum(d)", "typeof(max(%s))" % it, "min(%s)" % it, "max(%s)" % it])
-        if "COLLATE" in it or it == "e":
+        if "COLLATE" in it or it in "ef":
             f = "count(*)"
         return "SELECT %s FROM t%s" % (f, " WHERE " + where(r, few, idx) if r.random() < 0.8 else ""), None
     if k < 0.87:
@@ -160,9 +162,10 @@ def main():
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--rows", type=int, default=0)
     ap.add_argument("--show", type=int, default=5)
+    ap.add_argument("--order", action="store_true", help="also count the queries that leave the order open and give sqlite3's")
     ap.add_argument("--script", help="write the statements up to the first difference here")
     a = ap.parse_args()
-    n = bad = 0
+    n = bad = free = same = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         rows = a.rows or r.choice([30, 300, 300, 5000])
@@ -211,6 +214,11 @@ def main():
                 if ok and got.get("ok") and q[0] in "IUDR" and not q.startswith("ROLL"):
                     ok = got.get("changes") == db.execute("SELECT changes()").fetchone()[0]
             elif by is None:
+                if len(want) > 1:
+                    free += 1
+                    same += got["rows"] == want
+                    if a.order and got["rows"] != want and free - same <= a.show:
+                        print("seed %d (%d rows; %s):\n   %s\n   got  %s\n   want %s" % (seed, rows, "; ".join(s for s in kept if " INDEX " in s), q, [x[0] for x in got["rows"][:12]], [x[0] for x in want[:12]]))
                 ok = sorted(map(repr, got["rows"])) == sorted(map(repr, want))
             else:
                 ok = [[x[i] for i in by] for x in got["rows"]] == [[x[i] for i in by] for x in want]
@@ -222,6 +230,8 @@ def main():
                 if bad <= a.show:
                     print("seed %d (%d rows; %s):\n   %s" % (seed, rows, "; ".join(s for s in kept if " INDEX " in s), q))
                     print("   got  %s\n   want %s" % (str(got.get("rows", got))[:300], str(want)[:300]))
+    if a.order:
+        print("%d queries leave the order open, %d (%.1f%%) give sqlite3's" % (free, same, 100 * same / max(free, 1)))
     print("%d statements, %d differ" % (n, bad))
     return 1 if bad else 0
 

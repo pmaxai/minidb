@@ -387,6 +387,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   SQLite's comparison rules convert it (`name = 5` on a `TEXT` column
   looks for `'5'`); when the comparison would convert the column's values
   instead, the table is scanned.
+- `a = 1 OR b = 2` when every side has an index (or names the rowid): the
+  rows of each side, each row once; also `(a, b) IN ((1, 2), (3, 4))`.
+- `col LIKE 'abc%'` through an index on `col` with `NOCASE`, `col GLOB
+  'abc*'` through an ordinary one: the texts that start so.
 - The same for an index on an expression, with a collation (`email TEXT
   COLLATE NOCASE UNIQUE`: `WHERE email = 'ann@X.org'`) and a partial one:
   their values are computed once and kept in memory next to the table.

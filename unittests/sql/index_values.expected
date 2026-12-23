@@ -53,3 +53,13 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
 {"ok": true, "columns": ["x", "y", "'b' BETWEEN y AND 'C'", "x BETWEEN y AND 'c'", "'B' BETWEEN 'A' AND y"], "rows": [["B", "a", 0, 0, 0], ["b", "A", 0, 1, 0], ["a", "C", 0, 1, 1]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[111, 47]]}
+{"ok": true, "columns": ["count(*)", "min(id)"], "rows": [[111, 47]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH u USING INDEX sqlite_autoindex_u_1 (nick>? AND nick<?)"]]}
+{"ok": true, "columns": ["id"], "rows": [[4719], [4718], [4717]]}
+{"ok": true, "columns": ["id"], "rows": [[4712]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 8}
+{"ok": true, "columns": ["quote(x)"], "rows": [["'12a'"], ["12"], ["125"], ["X'313241'"], ["'12'"]]}
+{"ok": true, "columns": ["quote(x)"], "rows": [["'12a'"], ["12"], ["125"], ["X'313241'"], ["'1'"], ["'12'"], ["1.25"]]}

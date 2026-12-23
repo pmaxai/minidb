@@ -49,7 +49,19 @@ def term(r, c, few, p="", outer=None):
 
 def where(r, few, p="", outer=None):
     cs = [r.choice(COLS) for _ in range(r.choice([1, 2, 2, 2, 3, 3, 4]))]
-    return " AND ".join(term(r, c, few, p, outer) for c in cs)
+    ts = [term(r, c, few, p, outer) for c in cs]
+    if r.random() < 0.25:  # an OR, or a list of row values
+        if r.random() < 0.6:
+            sides = [" AND ".join(term(r, r.choice(COLS), few, p, outer) for _ in range(r.choice([1, 1, 2]))) for _ in range(r.choice([2, 2, 3]))]
+            if r.random() < 0.3:
+                sides.append("%sid = %d" % (p, r.randint(1, 400)))
+            ts[r.randrange(len(ts))] = "(%s)" % " OR ".join(sides)
+        else:
+            a, b = r.sample(COLS, 2)
+            ts[r.randrange(len(ts))] = "(%s, %s) IN (%s)" % (p + a, p + b, ", ".join("(%s, %s)" % (value(r, a, few), value(r, b, few)) for _ in range(r.randint(1, 4))))
+    elif r.random() < 0.1:
+        ts.append("%sb GLOB '%s'" % (p, r.choice(["x*", "abcdefgh*", "k1*", "k?", "*", "zz", "k[12]*", "abcdefgh?*"])))
+    return " AND ".join(ts)
 
 
 def query(r, few, rows):

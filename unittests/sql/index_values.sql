@@ -58,3 +58,14 @@ SELECT 'b' COLLATE BINARY BETWEEN 'A' AND 'C', nick BETWEEN 'nick5' AND 'NICK5' 
 CREATE TABLE b (x TEXT, y TEXT COLLATE NOCASE);
 INSERT INTO b VALUES ('B', 'a'), ('b', 'A'), ('a', 'C');
 SELECT x, y, 'b' BETWEEN y AND 'C', x BETWEEN y AND 'c', 'B' BETWEEN 'A' AND y FROM b;
+-- LIKE with a start over a NOCASE index; numbers and blobs in the column
+SELECT count(*), min(id) FROM u WHERE nick LIKE 'nick47%';
+SELECT count(*), min(id) FROM u WHERE nick LIKE 'nick47%';
+EXPLAIN QUERY PLAN SELECT count(*) FROM u WHERE nick LIKE 'nick47%';
+SELECT id FROM u WHERE nick LIKE 'NICK471_' ORDER BY nick DESC LIMIT 3;
+SELECT id FROM u WHERE nick LIKE 'nick\_%' ESCAPE '\' OR nick LIKE 'nick4712' OR lower(email) = 'user3@ex2.com' ORDER BY id;
+CREATE TABLE m (x COLLATE NOCASE);
+CREATE INDEX m_x ON m(x);
+INSERT INTO m VALUES ('12a'), (12), (125), (x'313241'), ('1'), ('12'), (NULL), (1.25);
+SELECT quote(x) FROM m WHERE x LIKE '12%' ORDER BY rowid;
+SELECT quote(x) FROM m WHERE x LIKE '1%' ORDER BY rowid;
