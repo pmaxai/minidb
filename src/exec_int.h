@@ -50,6 +50,7 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
+    bool memo;          /* a query runs that nothing changes the data of: memo.c may keep subqueries' results */
     int dry;            /* > 0: dry run of a subquery that never ran, to report
                            its binding errors as SQLite does at prepare: scans
                            yield no rows, nothing is cached (select.c) */
@@ -708,6 +709,17 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
  * statement, so that its errors (unknown names, column counts) are
  * reported even when no row ever needed it. ctx: the query e belongs to. */
 bool check_unrun(EvalCtx *ctx, Expr *e);
+/* memo.c: q, a correlated subquery, reads column e of the enclosing query
+ * depth levels out (noted when it binds), or what a query inside it reads.
+ * memo_find: its result for these columns' current values, if kept; else,
+ * once it ran, memo_keep keeps it (vals: in the statement arena). */
+enum { OUTER_MAX = 4 };
+void outer_note(struct Select *q, const Expr *e, int depth, Arena *a);
+void outer_merge(struct Select *q, const struct Select *inner, Arena *a);
+/* ctx's query and those around it give other results from run to run (random()). */
+void outer_unsteady(const EvalCtx *ctx);
+bool memo_find(EvalCtx *ctx, struct Select *q, const Value **vals, size_t *n);
+void memo_keep(EvalCtx *ctx, struct Select *q, const Value *vals, size_t n);
 /* Binds the subqueries of ctx's query that did not run yet; false on an
  * unknown name in one. */
 bool bind_unrun(EvalCtx *ctx);

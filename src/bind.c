@@ -223,12 +223,17 @@ static void using_coalesce(Expr *e, const SourceList *sl, int k, int c) {
  * this query and the ones between depend on that one's row. */
 static bool bind_outer(Expr *e, const BindScope *sc, int k, int c) {
     const EvalCtx *o = sc->outer;
-    if (sc->sel) sc->sel->correlated = true;
-    for (int d = 1; d < e->depth; d++, o = o->parent) {
-        if (o->sel) o->sel->correlated = true;
-    }
+    for (int d = 1; d < e->depth; d++) o = o->parent;
     bind_to(e, o->scope, k, c);
     if (e->as) e->name = e->as;
+    o = sc->outer;
+    for (int d = 0; d < e->depth; d++) { /* (d: levels between that query and this one) */
+        Select *q = d ? o->sel : sc->sel;
+        if (d) o = o->parent;
+        if (!q) continue;
+        q->correlated = true;
+        outer_note(q, e, e->depth - d, sc->outer->arena);
+    }
     return true;
 }
 
@@ -647,6 +652,10 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     AggKind akind = e->kind == EX_FUNC ? aggregate_kind(e) : AGG_NONE;
     bool scalar_func = e->kind == EX_FUNC && akind == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
+    if (e->fdef && e->fdef->nondet) { /* (its queries' results differ from run to run) */
+        if (sc->sel) sc->sel->no_memo = true;
+        outer_unsteady(sc->outer);
+    }
     if (akind != AGG_NONE && !agg_check_args(e, akind, err)) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;

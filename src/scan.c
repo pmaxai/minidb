@@ -121,7 +121,11 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
-        if (it->sub->correlated && ctx->sel) ctx->sel->correlated = true; /* (and so does this query, through it) */
+        if (it->sub->no_memo) outer_unsteady(ctx);
+        if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */
+            ctx->sel->correlated = true;
+            outer_merge(ctx->sel, it->sub, ctx->arena);
+        }
         return ok ? ts.t : NULL;
     }
     if (it->is_func) {

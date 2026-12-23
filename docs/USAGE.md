@@ -420,6 +420,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   written in one piece. With `DISTINCT`, `GROUP BY`, aggregates, `LIMIT`,
   window functions or a compound in it (or `AS MATERIALIZED`) its rows
   are stored first.
+- A correlated subquery runs once for each different set of values of the
+  outer columns it reads (up to 4 columns, 262,144 sets), not once per
+  row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
+  of 10,000 customers makes 10,000 lookups.
 - Joins on such a stored result (16 rows or more)
   get an automatic index on the joined column, as in SQLite, unless the
   comparison would convert some of its values. So do stored tables of 256

@@ -84,7 +84,7 @@ bool cte_correlated(const Cte *c) {
 
 void cte_reader_correlated(const Cte *c, const EvalCtx *reader) {
     for (const EvalCtx *m = reader; m && m != c->outer; m = m->parent) {
-        if (m->sel) m->sel->correlated = true;
+        if (m->sel) m->sel->correlated = m->sel->no_memo = true;
     }
 }
 

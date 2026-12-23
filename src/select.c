@@ -644,6 +644,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         *n = sub->ncache;
         return true;
     }
+    if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
@@ -664,6 +665,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         sub->cache = copy;
         sub->ncache = *n;
     }
+    memo_keep(ctx, sub, copy, *n);
     return true;
 }
 
@@ -741,9 +743,12 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
         db_error_hint(err, "the limit is %d queries running inside each other; split the query", RUN_MAX_DEPTH);
         return false;
     }
+    const bool memo = db->memo;
+    if (!run_depth && !outer) db->memo = true; /* (a DML statement's subqueries read data that it changes) */
     run_depth++;
     bool ok = run_select_in(db, s, sink, err, outer);
     run_depth--;
+    db->memo = memo;
     return ok;
 }
 

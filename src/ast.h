@@ -285,6 +285,11 @@ typedef struct Select {
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
     bool fold_tried;       /* fold_from has seen it */
+    /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
+    struct Expr **outer;
+    int nouter;
+    bool no_memo;          /* its result depends on more: random(), a WITH table that is correlated, too many columns */
+    struct Memo *memo;
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */

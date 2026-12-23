@@ -107,6 +107,7 @@ Table *view_open(Db *db, const Table *view, uint32_t off, EvalCtx *ctx) {
     view_depth--;
     name_probe = probe;
     if (!ok) return NULL;
+    if (st->view->select->no_memo) outer_unsteady(ctx);
     free(t->name); /* (v.column) */
     t->name = xstrndup(view->name, strlen(view->name));
     if (view->ncols) {

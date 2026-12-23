@@ -1,0 +1,25 @@
+-- Correlated subqueries whose results are kept by the outer columns they read (memo.c).
+CREATE TABLE o (id INTEGER PRIMARY KEY, cust INT, item TEXT, qty INT);
+CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 60) INSERT INTO o SELECT v, CASE WHEN v % 9 = 0 THEN NULL ELSE v % 7 END, 'i' || v % 5, v % 4 FROM g;
+INSERT INTO c VALUES (1, 'a'), (2, 'b'), (3, 'c'), (5, NULL);
+SELECT id, (SELECT name FROM c WHERE c.id = o.cust) FROM o;
+SELECT id, (SELECT group_concat(p.id) FROM o p WHERE p.cust = o.cust AND p.item = o.item) FROM o;
+SELECT id, (SELECT CASE WHEN o.cust = 3 THEN (SELECT max(x.id) FROM o x WHERE x.qty = o.qty) ELSE count(*) END FROM c WHERE c.id < o.cust) FROM o;
+SELECT id FROM o WHERE EXISTS (SELECT 1 FROM c WHERE c.id = o.cust AND length(c.name) = o.qty % 2);
+SELECT id FROM o WHERE qty IN (SELECT q.qty FROM o q WHERE q.cust = o.cust AND q.id <> o.id);
+SELECT id FROM o WHERE qty NOT IN (SELECT q.qty + 1 FROM o q WHERE q.cust = o.cust);
+SELECT id, (SELECT sum(n) FROM (SELECT qty * o.cust AS n FROM o WHERE id < 9 LIMIT 5)) FROM o;
+SELECT id, (WITH w AS (SELECT o.cust + 1 AS k) SELECT max(name) FROM c, w WHERE c.id = w.k) FROM o;
+SELECT id, (SELECT o.cust UNION SELECT o.qty ORDER BY 1 LIMIT 1) FROM o;
+SELECT o.id, (SELECT (SELECT name FROM c WHERE c.id = p.cust AND o.qty = 1) FROM o p WHERE p.id = o.cust) FROM o;
+SELECT id, (cust, qty) IN (SELECT cust, max(qty) FROM o z WHERE z.item = o.item GROUP BY cust) FROM o;
+UPDATE o SET qty = (SELECT count(*) + sum(p.qty) FROM o p WHERE p.cust = o.cust);
+SELECT * FROM o;
+UPDATE o SET qty = (SELECT max(qty) + 1 FROM o p WHERE p.cust = o.cust) WHERE id < 20;
+SELECT * FROM o;
+INSERT INTO o (cust, item, qty) SELECT cust, item, (SELECT count(*) FROM o p WHERE p.cust = o.cust) FROM o WHERE id < 30;
+SELECT * FROM o;
+DELETE FROM o WHERE qty > (SELECT avg(qty) FROM o p WHERE p.cust = o.cust);
+SELECT * FROM o;
+SELECT count(DISTINCT x) FROM (SELECT (SELECT max(r) FROM (SELECT random() AS r) WHERE o.id) AS x FROM o);

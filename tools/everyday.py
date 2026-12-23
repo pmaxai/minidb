@@ -29,6 +29,10 @@ SELECT count(status) FROM o
 SELECT count(DISTINCT status) FROM o
 SELECT count(DISTINCT cust) FROM o
 SELECT sum(amount), avg(amount), min(amount), max(amount) FROM o
+SELECT count((SELECT name FROM c WHERE c.id = o.cust)) FROM o
+SELECT count(*) FROM o WHERE amount > (SELECT avg(amount) FROM o p WHERE p.cust = o.cust) AND id < 100000
+SELECT * FROM (SELECT id, cust, day FROM o) WHERE id = 500
+WITH x AS (SELECT * FROM o WHERE status = 'open') SELECT count(*), sum(amount) FROM x WHERE cust = 5
 SELECT o.id, c.name FROM o JOIN c ON c.id = o.cust ORDER BY o.day DESC, o.id DESC LIMIT 10
 SELECT o.id, c.name FROM o JOIN c ON c.id = o.cust WHERE c.vip = 1 ORDER BY o.day, o.id LIMIT 10
 SELECT o.id, c.name FROM o LEFT JOIN c ON c.id = o.cust WHERE o.status = 'open' ORDER BY o.day DESC, o.id LIMIT 10

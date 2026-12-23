@@ -335,6 +335,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     Select *core = w->compound;
     bool ok = run_select(db, core, &ask, err, outer);
     w->correlated |= core->correlated;
+    outer_merge(w, core, a);
     /* every core runs first: the columns' collations (for UNION, INTERSECT,
      * EXCEPT and the order) come from the leftmost core that has one */
     VEC(RowBuf) bufs = {0};
@@ -344,6 +345,7 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
         RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
         ok = run_select(db, right, &rsk, err, outer);
         w->correlated |= right->correlated;
+        outer_merge(w, right, a);
         vec_push(&bufs, rb);
     }
     int *colls = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1));
