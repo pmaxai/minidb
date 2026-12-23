@@ -8,8 +8,10 @@ cd "$(dirname "$0")/.." || exit 1
 python3 tests/run.py > /tmp/gate.run 2>&1
 tail -n 1 /tmp/gate.run
 grep -q "total.*100.0%" /tmp/gate.run || { echo "gate: tests failed (/tmp/gate.run)"; exit 1; }
-# area statements: the method parallel prints what serial prints (every test file as one script)
+# area statements: the methods parallel and ahead print what serial prints (every test file as one
+# script; loads of long statements in pieces)
 python3 tools/statements_diff.py > /tmp/gate.sd 2>&1 || { echo "gate: statements_diff failed (/tmp/gate.sd)"; exit 1; }
+python3 tools/statements_ahead.py --seeds 3 > /tmp/gate.sa 2>&1 || { echo "gate: statements_ahead failed (/tmp/gate.sa)"; exit 1; }
 ./build.sh check > /tmp/gate.cbuild 2>&1 || { echo "gate: checking build failed (/tmp/gate.cbuild)"; exit 1; }
 sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
 python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1

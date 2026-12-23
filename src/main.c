@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
             have = pipeline_run(pl, &rd, &text, &len, &line, &col);
             continue;
         }
-        if (ah && ahead_long(ah, len)) reader_widen(&rd);
+        if (ah && ahead_wants(ah, text, len)) reader_widen(&rd);
         const char *next = NULL, *next2;
         size_t next_len = 0, next2_len;
         if (!reader_peek(&rd, &next, &next_len)) next = NULL;

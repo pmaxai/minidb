@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define STACK_BYTES ((size_t)16 << 20) /* (as the threads that run whole statements: pipeline.c) */
+
 enum { S_FREE, S_ASKED, S_PARSING, S_DONE, S_TAKEN };
 enum {
     MAX_BYTES = 4 << 20, /* longer statements are left to the main thread (two trees at once) */
@@ -140,21 +142,27 @@ void ahead_free(Ahead *a) {
     free(a);
 }
 
-bool ahead_long(const Ahead *a, size_t len) { return len >= a->min && len <= MAX_BYTES; }
+bool ahead_wants(const Ahead *a, const char *text, size_t len) {
+    if (len < a->min || len > MAX_BYTES) return false;
+    return !a->min || !pipeline_candidate(text, len); /* (a SELECT: quick to parse, and runs take it) */
+}
 
 void ahead_ask(Ahead *a, const char *text, size_t len, int depth) {
     if (a->pending[depth - 1]) return; /* (asked about when it was one further away) */
     a->pending[depth - 1] = true;
-    if (!ahead_long(a, len) || a->failed) return;
-    if (a->min && pipeline_candidate(text, len)) return; /* (a SELECT: quick to parse) */
+    if (!ahead_wants(a, text, len) || a->failed) return;
     if (a->skip) {
         a->skip--;
         a->n_skipped++;
         return;
     }
     if (!a->started) {
+        pthread_attr_t at;
+        pthread_attr_init(&at);
+        pthread_attr_setstacksize(&at, STACK_BYTES);
         a->started = true;
-        a->failed = pthread_create(&a->th, NULL, parser_main, a) != 0;
+        a->failed = pthread_create(&a->th, &at, parser_main, a) != 0;
+        pthread_attr_destroy(&at);
         if (a->failed) return;
     }
     pthread_mutex_lock(&a->mu);
