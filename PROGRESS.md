@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 15:11 UTC
+Updated: 2026-12-23 15:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,6 +27,13 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 15:48 UTC (23 Dec) speed: a correlated subquery on a large table still in the
+  file reads its few rows anew for each run and lets them go (cold_release),
+  instead of reading the table at its 65th run: a count, the last or no
+  comment per task 40 -> 3-4 ms in a process of its own. Fixes: FILTER made
+  aggregates of a NOCASE column compare its texts as BINARY (count(DISTINCT),
+  max, group_concat(DISTINCT)); tools/probe_cold.py compared half its queries
+  with a run that had not read the tables either.
 - 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
   index's run are found by reading a few rows where its 8-byte prefixes are
   alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
@@ -76,13 +83,6 @@ probe_index_values.py --order 86%).
   docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
   rowid conflict (09:45 followed 3.55), except with a CHECK or a generated
   column, as SQLite 3.45 to 3.54.
-- 09:54 UTC (23 Dec) `sqlite_schema` / `sqlite_master` (tools and agents ask for
-  them first). Fixes found by the new tools/probe_alter.py (198,000
-  statements 0 differ): DROP COLUMN left the column's CHECK behind (files
-  know now where a CHECK was written), renames to keywords broke index
-  expressions, a rename changed functions of that name, the rowid in
-  generated columns, STORED columns added to empty tables, DEFAULT of an
-  INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

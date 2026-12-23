@@ -575,6 +575,10 @@ static void set_collation(Expr *e) {
         for (int i = 0; i < 3; i++) e->has_coll = e->has_coll || (ops[i] && ops[i]->has_coll);
         return;
     }
+    if (e->kind == EX_CASE && e->agg_filter) { /* (the argument of an aggregate with FILTER) */
+        e->coll = e->args[1]->coll, e->has_coll = e->args[1]->has_coll;
+        return;
+    }
     if (e->kind == EX_CAST || (e->kind == EX_UNARY && e->op == OP_POS)) {
         if (e->a) e->coll = e->a->coll, e->has_coll = e->a->has_coll;
         return;

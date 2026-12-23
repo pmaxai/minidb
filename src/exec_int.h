@@ -94,6 +94,7 @@ struct Db {
     struct Table *point;          /* one row of table point_uid (store_point); owned */
     uint64_t point_uid;
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
+    uint64_t cold_uses;           /* … taken so far */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */

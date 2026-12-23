@@ -102,6 +102,12 @@ static bool in_order(const Scan *sc, const Table *t, const Pick *p) {
     return e->kind == EX_COLUMN && e->name && table_find_column(t, e->name) == (item ? item->col : p->ix.k->cols[p->n]);
 }
 
+/* a is tried before b, of which as many rows are expected: the order asked
+ * for, then the rowids. */
+static bool before(const Scan *sc, const Table *t, const Pick *a, const Pick *b) {
+    return !in_order(sc, t, b) && (in_order(sc, t, a) || (!a->ix.k && !a->ix.xp));
+}
+
 static bool asks_subquery(const Terms *ts, const Pick *p) {
     return p->in >= 0 && ts->t[p->at[p->in]].in->sub;
 }
@@ -126,7 +132,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         int at = -1;
         for (int i = 0; i < n; i++) {
             if (tried >> i & 1) continue;
-            if (at < 0 || p[i].est < p[at].est || (p[i].est == p[at].est && !in_order(sc, t, &p[at]) && in_order(sc, t, &p[i]))) at = i;
+            if (at < 0 || p[i].est < p[at].est || (p[i].est == p[at].est && before(sc, t, &p[i], &p[at]))) at = i;
         }
         tried |= 1u << at;
         bool less = false; /* an index with these conditions and more was tried */
@@ -134,11 +140,12 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         if (less && (best >= 0 || !p[at].ix.k || !colidx_built(t, p[at].ix.k))) continue;
         Found g;
         const bool wide = (p[at].range || p[at].whole) && !p[at].n;
-        if (best >= 0 && f.n <= (wide ? 64 : 16)) break;
+        if (best >= 0 && (t->origin || f.n <= (wide ? 64 : 16))) break; /* (a stand-in's few rows say nothing about the table: cold.h) */
         if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
         if (p[at].whole && g.n > t->rows.len / 8) continue; /* (rows all over memory: a scan is as fast) */
-        if (best >= 0 && g.n >= (wide && !p[best].range && !p[best].whole ? f.n / 8 : f.n)) continue;
+        const bool ids = best >= 0 && !p[best].ix.k && !p[best].ix.xp; /* (rows one after the other) */
+        if (best >= 0 && g.n >= (wide && !p[best].range && !p[best].whole ? f.n / 8 : wide && ids ? f.n / 4 : f.n)) continue;
         best = at;
         f = g;
     }
