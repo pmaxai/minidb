@@ -1,6 +1,6 @@
 # Proposal: vector_index place
-Status: in progress
-Checked at: -
+Status: ready
+Checked at: 6280b3f (merged with main at 45cacd9)
 Switch: MINIDB_IVF_PLACE=fast gives the placement as it was (default: checked); asks to become the default: yes (it is one on this branch)
 
 ## Idea
@@ -91,14 +91,32 @@ which makes ivf.c place rows as a processor without them does), and
 `python3 tools/probe_place.py` (sets MINIDB_IVF_NO_AMX=1 itself).
 
 ## Tests
-tools/gate.sh ok with the default (checked) and with MINIDB_IVF_PLACE=fast
-(full run 6388/6388, checking quick run 1820/1820, both).
+At 6280b3f: tools/gate.sh ok with the default (checked) and with
+MINIDB_IVF_PLACE=fast (full run 6388/6388, checking quick run 1820/1820,
+main's new gate_probes.sh included, both). `CC=clang ./build.sh` ok
+(clang 18; its checking build cannot be linked in this container: no
+sanitizer runtime for clang is installed). No gcc-12 here (gcc 13.3).
+Before the last two merges of main, at the first commit of the branch:
 tools/probe_vec_index.py --method ivf / ivf_rank / ivf_est / ivf_probe: 0
-differ each; tools/probe_vec_topk.py: 600 queries, 0 differ.
+differ each; tools/probe_vec_topk.py: 600 queries, 0 differ;
 tools/probe_place.py: answers as the exact scan's (cosine and l2).
-`CC=clang ./build.sh` ok (clang 18; its checking build cannot be linked
-in this container: no sanitizer runtime for clang is installed). No
-gcc-12 here (gcc 13.3).
+
+Seen on the way, on main as well (not from this branch; for the main agent):
+- tools/gate_probes.sh with seed 49064 fails in `./minidb probe_cold_write.py
+  --rounds 12` (its seed 49074, batch 27: `UPDATE a SET t = t || 'x', r =
+  457.875 WHERE id > 4728 AND n < 46 RETURNING rowid, *` gives its rows in
+  another order from a table read whole than from one still in the file).
+  The same with MINIDB_IVF_PLACE=fast and without: one gate run of this
+  branch failed there, the next (another seed) passed.
+- `./build.sh unit` on this processor: FAIL test_mat8
+  (unittests/test_mat8.c:99: ez < 4e-3: avx vnni 1 x 94 x 15 x 24:
+  0.00491293), on main at 3259530 too.
+- `tools/probe_recall.py --rounds 30 --method ivf_rank` on this processor:
+  6 of 360 groups below their target (seeds 20, 23, 30: e.g. "seed 23
+  changed: clusters 384 dims n 17869 l2, between queries, k 10: recall
+  0.903 < 0.95"), on main at 3259530 too and with either placement;
+  --method ivf_est: 0 below. EXPERIMENTS.md has 0 below for ivf_rank,
+  measured with tiles.
 
 ## Changes
 - src/ivf.c: nearest_fast gives the score of the list it found;
@@ -125,6 +143,7 @@ Nothing in the file format, build.sh, tests/ or the core types.
   typ2 (0.49). FAR 2 would move it and check more rows of real data.
 
 ## Log (newest first)
+2026-12-23 18:55 UTC: main merged twice more (to 45cacd9), the gate both
+ways and clang at 6280b3f: ok. Ready.
 2026-12-23 16:55 UTC: built and measured (above); gate on and off ok
-before merging main's three commits of today 16:00-16:50 UTC. Next: merge
-origin/main, the gate again both ways, then ready.
+before merging main's three commits of today 16:00-16:50 UTC.
