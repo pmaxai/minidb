@@ -132,6 +132,38 @@ hybrid 23 (22) -> 22.5 (21), vec_index_build 91.5 (84) -> 92.5 (86),
 vec_exact 2 (1) -> 1 (1). So nothing there; the x0.74 was noise (the
 earlier run's worry about where the groups' memory lies did not show).
 
+The 1M benchmarks again with every batch sent 7 times and its median taken
+(tools/bench_reps.py; groups off and on in turn, 6 processes each; medians
+of the processes, best in brackets; milliseconds; at f882122):
+| Benchmark | groups off | groups on | |
+|---|---|---|---|
+| vec1m_scan | 18.5 (13) | 14 (10) | x1.32 |
+| vec1m_exact | 17 (13) | 14 (10) | x1.21 |
+| vec1m_exact_f10 | 16.5 (12) | 9 (7) | x1.83 |
+| vec1m_exact_f1 | 14.5 (10) | 7 (5) | x2.07 |
+| vec1m_r95 | 15 (10) | 14 (10) | x1.07 |
+| vec1m_r95_f10 | 11 (9) | 9 (8) | x1.22 |
+| vec1m_r99 | 18 (17) | 16.5 (12) | x1.09 |
+| vec1m_r99_f10 | 12 (8) | 10 (8) | x1.20 |
+| vec1m_build | 219.5 (200) | 218 (202) | x1.01 |
+| vec1m_r95_f1, r99_f1 (no groups used) | 10.5 (8), 11 (8) | 10.5 (8), 11 (8) | x1.00 |
+| vec1m_r95_f01, r99_f01, exact_f01 (sub = 7: not searched by the index at all) | 8 (6), 7.5 (6), 8 (6) | 9 (7), 7 (6), 9 (7) | x0.89, x1.07, x0.89 |
+(The bench prints whole milliseconds; the last line is the same code both
+ways.) Against main's binary at 51de16b in turn, 8 runs each
+(tools/ab.py), the 200,000-row benchmarks: vec_index_insert 0.0700
+(0.0610) -> 0.0710 (0.0570), vec_index_query 0.0170 -> 0.0175,
+vec_filter50 0.0100 -> 0.0100, vec_filter1 0.0120 -> 0.0100,
+vec_index_build 0.1170 -> 0.1070, vec_exact 0.0065 -> 0.0050.
+
+Other data: tests/bench.py --seed 1 … 12 (the hidden benchmarks' "other
+queries and data"), the indexed vector benchmarks, this branch and main
+at 51de16b: every benchmark ok for both in all 12; recall of this branch
+(min, mean of the 12): vec1m_r95 0.964, 0.977; vec1m_r99 0.992, 0.997;
+vec_index_query 0.961, 0.980; main's: 0.964, 0.977; 0.992, 0.998; 0.958,
+0.977 (they differ only by the placement of exp/vector_index-place). At
+0.992 for a target of 0.99, vec1m_r99 is two missed rows of 500 from
+failing, with or without this branch.
+
 Where the estimate's time goes (cycles per r95 search, rdtsc in a scratch
 build, the engine alone): without groups the pass over the means 118-160k
 (of 940k for the search), the lists' numbers 18-23k, least keys 5k, the
