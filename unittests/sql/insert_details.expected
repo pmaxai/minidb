@@ -1,0 +1,16 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 6, "column": 1, "hint": "table t already has a row with t.id = 5"}}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()", "(SELECT count(*) FROM t)"], "rows": [[8, 0, 2]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 8, "column": 1, "hint": "table t already has a row with t.id = 5"}}
+{"ok": true, "columns": ["last_insert_rowid()", "changes()"], "rows": [[8, 0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint", "line": 10, "column": 54, "hint": "name the columns of a PRIMARY KEY or UNIQUE constraint of t"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 11, "column": 85, "hint": "columns of t: id, u, d, w"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: excluded.nope", "line": 12, "column": 89, "hint": "columns of t: id, u, d, w"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: t.nope", "line": 13, "column": 97, "hint": "columns of t: id, u, d, w"}}
+{"ok": true, "columns": ["id", "u", "d"], "rows": [[6, 90, "p"], [7, 91, "q"], [8, 90, "r"], [9, 50, "s"]]}
+{"ok": true, "columns": ["id", "u", "d", "w"], "rows": [[1, 10, "a", 1], [7, 91, "q", null], [8, 90, "r", null], [9, 50, "s", null]]}
+{"ok": true, "columns": ["id", "u", "d"], "rows": [[7, 7, "q"], [8, 7, "r"], [9, 7, "s"]]}
+{"ok": true, "columns": ["id", "u", "d", "w"], "rows": [[1, 10, "a", 1], [9, 7, "s", null]]}
+{"ok": true, "columns": ["id", "u", "d"], "rows": [[3, 10, "a"], [3, 7, "s"]]}
+{"ok": true, "columns": ["id", "u", "d", "w"], "rows": [[3, 7, "s", null]]}

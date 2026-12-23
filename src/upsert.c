@@ -186,7 +186,6 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
                  DbError *err) {
     *hit = NULL;
     int cols[64];
-    if (u->ntarget > 64) return db_error(err, "too_complex", u->off, "too many ON CONFLICT columns (at most 64)");
     if (u->ntarget) {
         const TableKey *key;
         if (!target_cols(t, u, cols, &key, err)) return false;
@@ -224,23 +223,46 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
     return true;
 }
 
-bool upsert_values(Db *db, Table *t, const Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
-                   Value *out, bool *apply, DbError *err) {
-    Arena *a = &db->stmt_arena;
-    Source src[2];
-    memset(src, 0, sizeof src);
+/* The names a DO UPDATE may use: the row's and excluded's. */
+static bool bind_do_update(Db *db, Table *t, const Upsert *u, Source src[2], SourceList *sl, DbError *err) {
+    memset(src, 0, 2 * sizeof src[0]);
     src[0].t = t;
     src[0].name = t->name;
     src[1].t = t;
     src[1].name = "excluded";
     src[1].base = t->ncols + 1;
-    src[1].hidden = arena_alloc(a, (size_t)t->ncols + 1); /* excluded.col only by its qualified name */
+    src[1].hidden = arena_alloc(&db->stmt_arena, (size_t)t->ncols + 1); /* excluded.col only by its qualified name */
     memset(src[1].hidden, 1, (size_t)t->ncols);
-    SourceList sl = {src, 2, 2 * (t->ncols + 1)};
+    *sl = (SourceList){src, 2, 2 * (t->ncols + 1)};
     for (int i = 0; i < u->n; i++) {
-        if (!bind_expr(u->exprs[i], &sl, err)) return false;
+        if (!bind_expr(u->exprs[i], sl, err)) return false;
     }
-    if (!bind_expr(u->where, &sl, err)) return false;
+    return bind_expr(u->where, sl, err);
+}
+
+bool upsert_check(Db *db, Table *t, const Upsert *u, DbError *err) {
+    int cols[64];
+    const TableKey *key;
+    Source src[2];
+    SourceList sl;
+    if (u->ntarget > 64) return db_error(err, "too_complex", u->off, "too many ON CONFLICT columns (at most 64)");
+    if (u->ntarget && !target_cols(t, u, cols, &key, err)) return false;
+    if (!u->do_update) return true;
+    for (int i = 0; i < u->n; i++) {
+        if (table_find_column(t, u->cols[i]) >= 0 || is_rowid_name(u->cols[i])) continue;
+        db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
+        column_list_hint(err, t, u->cols[i]);
+        return false;
+    }
+    return bind_do_update(db, t, u, src, &sl, err);
+}
+
+bool upsert_values(Db *db, Table *t, const Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+                   Value *out, bool *apply, DbError *err) {
+    Arena *a = &db->stmt_arena;
+    Source src[2];
+    SourceList sl;
+    if (!bind_do_update(db, t, u, src, &sl, err)) return false;
     Value *wide = arena_alloc(a, sizeof(Value) * (size_t)(sl.width + 1));
     memcpy(wide, old->vals, sizeof(Value) * (size_t)t->ncols);
     wide[t->ncols] = v_int(old->rowid);

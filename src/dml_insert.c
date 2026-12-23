@@ -248,8 +248,10 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const bool replaces = b->ins->conflict == OC_REPLACE || (b->ins->conflict == OC_NONE && t->conflicts);
     bool *gone = replaces ? arena_alloc_sparse(b->a, t->rows.len + 1) : NULL;
     Row **placed = arena_alloc(b->a, sizeof(Row *) * (n + 1));
+    if (db->ret) cs.later = arena_alloc(b->a, n + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
+        if (cs.done_rows) db->last_insert_rowid = cs.done_rowid; /* (SQLite had stored those before) */
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
             Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
             for (size_t r = 0; r < cs.at; r++) {
@@ -269,7 +271,13 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const long long changes = (long long)cs.done_rows;
     RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
     for (size_t r = 0; r < n; r++) {
-        if (skip[r]) continue;
+        if (skip[r]) {
+            if (!cs.later || !cs.later[r]) continue;
+            Row *was = row_new(t, b->rows.items[r], rowids[r]);
+            ret_add(db, was);
+            row_unref(was);
+            continue;
+        }
         if (!placed[r]) table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
@@ -292,6 +300,9 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const char *tname = b->t->name;
     /* (a single row fails or not as a whole: nothing to undo, and no copy
      * of the table's row pointers for it) */
+    for (int k = 0; k < ins->nups; k++) {
+        if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
+    }
     const bool undo = b->rows.len > 1;
     if (undo) txn_stmt_begin(db);
     long long changes = 0;

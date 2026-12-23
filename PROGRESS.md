@@ -22,6 +22,10 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 08:41 UTC (23 Dec) fixes found by the new tools/probe_self_change.py
+  (statements that change the table they read): last_insert_rowid() after an
+  INSERT that failed on a later row, ON CONFLICT clauses checked without
+  rows, RETURNING of new rows that a later one replaced.
 - 08:33 UTC (23 Dec) speed: column indexes follow every kind of change
   (colidx_follow.c): INSERT, UPDATE of indexed columns, DELETE, REPLACE and
   upsert note their rows; lookups read the arrays with the notes or merge
@@ -53,10 +57,6 @@ None open.
   (joinrange.c): 1086 -> 0.2 ms. Found by the new tools/probe_slow.py
   (random queries, worst ratios to sqlite3). Fix: a race when the int8
   copy of changed vectors was made on several threads (leaked rows).
-- 05:25 UTC (23 Dec) speed: joins by rowid fetch rows ahead (joinahead.c):
-  300k orders with 200k customers 95 -> 26 ms. Fixes: a UNION of which one
-  row is wanted (LIMIT 1, scalar subquery) gives SQLite's row (the first
-  core's first); unknown names in subqueries over a folded `WHERE 0`.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
@@ -77,6 +77,8 @@ None open.
    expressions / partial ones are no access path yet (their unique keys
    are kept through appends and in-place UPDATEs, made again after a
    DELETE).
+   An UPDATE of an AUTOINCREMENT id counts for the next one (SQLite's
+   sequence knows INSERTs only).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows

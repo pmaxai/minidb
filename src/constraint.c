@@ -744,6 +744,7 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
             cs->done_rows++;
+            cs->done_rowid = rowids[i];
             if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
             continue;
         }
@@ -773,12 +774,16 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 gone[r] = edirty = any_gone = true;
                 note_gone(cs, (size_t)r);
             }
-            else skip[j] = true, ndirty = true;
+            else {
+                skip[j] = ndirty = true;
+                if (cs->later) cs->later[j] = true;
+            }
         }
         if (!skip || !skip[i]) {
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
             cs->done_rows++;
+            cs->done_rowid = rowids[i];
             if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
             for (int x = 0; x < cs->nxkeys; x++) xkey_add(&cs->ctx, &cs->xkeys[x], vals[i], rowids[i], i);
         }

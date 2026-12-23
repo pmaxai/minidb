@@ -487,6 +487,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Cons cs;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     for (int i = 0; i < u->n; i++) cs.rowid_given |= target[i] == t->ncols;
+    if (db->ret) cs.later = arena_alloc(a, n + 1);
     /* generated columns reading a changed column (each after the ones it
      * reads itself) */
     bool *changed = arena_alloc(a, (size_t)t->ncols + 1);
@@ -521,6 +522,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
     for (j = 0; j < keep; j++) fresh[j] = skip[j] ? NULL : row_new(t, vals[j], rowids[j]);
+    Row **later = cs.later ? arena_alloc(a, sizeof(Row *) * (n + 1)) : NULL; /* (as they were, for RETURNING) */
+    for (j = 0; j < keep && later; j++) later[j] = cs.later[j] ? row_new(t, vals[j], rowids[j]) : NULL;
     bool deleted = false;
     size_t o = 0;
     if (n) rows_writable(t);
@@ -582,7 +585,10 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (in_place && !rowid_set) colidx_changed(t, v_start, changed, order, fresh, keep);
     if (in_place) keys_in(t, v_start, order, fresh, keep);
     if (xmove) xkeys_rows_in(&cs.ctx, cs.xkeys, cs.nxkeys, t, v_start, fresh, keep);
-    for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */
+    for (j = 0; j < keep; j++) { /* (in update order) */
+        ret_add(db, later && later[j] ? later[j] : fresh[j]);
+        if (later && later[j]) row_unref(later[j]);
+    }
     if (rowid_set) {
         const bool few = in_place && keep == n && n * 16 < t->rows.len;
         if (few) rows_to_end(t, order, n); /* (the statement's end merges them in) */

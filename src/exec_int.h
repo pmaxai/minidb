@@ -203,7 +203,9 @@ typedef struct Cons {
      * one after another as SQLite does (row i sees the new values of the
      * rows before it and the old values of the rows after it). */
     const size_t *src_rows;
-    size_t done_rows; /* new rows written (UPDATE's change count) */
+    size_t done_rows; /* new rows written (UPDATE's change count), */
+    int64_t done_rowid; /* … and the last one's rowid */
+    bool *later;      /* RETURNING (else NULL): the new rows that a later one replaced */
     OnConflict failed; /* cons_check returned false: what the constraint asked for, */
     size_t at;         /* and the new row that broke it */
     bool taken;        /* UPDATE: a row was gone (REPLACE) when its turn came */
@@ -929,6 +931,8 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
  * with under ON CONFLICT clause u (*hit NULL if none). */
 bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, bool rowid_known, int64_t rowid,
                  Row **hit, DbError *err);
+/* What can be wrong with clause u whatever the rows are: its target, names. */
+bool upsert_check(Db *db, Table *t, const struct Upsert *u, DbError *err);
 /* DO UPDATE: the SET values for row old (excluded = proposed) into out[u->n];
  * *apply false when the clause's WHERE rejects it. */
 bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
