@@ -39,7 +39,23 @@ static double spread(const IvfEst *e, const float *qc, const float *d) {
     return v > 1e-12 ? v : 1e-12;
 }
 
-void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, size_t k, const IvfMode *mode, Arena *a) {
+void est_fill_all(IvfEstQuery *s, const float *qc, float qq, float sv, float share) {
+    const IvfEst *e = s->e;
+    const int nl = e->nlist;
+    const size_t w = (size_t)est_padded(nl);
+    const float *stat = e->stat;
+    for (int c = 0; c < nl; c += LANES) { /* (all arrays are padded) */
+        est_numbers(qc + c, stat + S_OFF * w + c, stat + S_SD * w + c, stat + S_ISD * w + c, stat + S_IE * w + c,
+                    stat + S_ROWS * w + c, e->mm + c, qq, sv, share, s->mid + c, s->isd + c, s->key + c, s->left + c,
+                    s->near + c);
+    }
+    for (int c = 0; c < nl; c++) {
+        if (s->rows[c] <= 0) s->key[c] = INFINITY;
+    }
+}
+
+void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, size_t k, const IvfMode *mode, Arena *a,
+                   const Ivf *ix, const float *qn, double nn) {
     const int nl = e->nlist, w = est_padded(nl);
     const float *stat = e->stat;
     *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
@@ -49,31 +65,30 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     s->near = (int *)(void *)(mem + 4 * w), s->read = (int *)(void *)(mem + 5 * w);
     float *qc = mem + 6 * w;
     const float qq = (float)q2;
+    /* by groups of lists (ivf_est_groups.c): only the products the spread
+     * needs now, those of a group's lists when it is opened */
+    const bool tree = ix && ix->groups && e->grp && e->grp->of == ix->groups && !ivf_groups_skip &&
+                      !(mode->tests && mode->share < 0.02) /* (ivf_walk.c asks at once for what takes every list) */ &&
+                      ivf_groups_pay(ix->groups, IVF_GROUPS_EST);
+    const uint8_t *q8 = NULL;
+    float step = 0;
     if (e->mean8 && e->vec8) {
-        float step;
-        const uint8_t *q8 = ivf_bytes_query(q, e->dims, a, &step);
-        ivf_bytes_dots(e->mean8, q8, step, a, qc);
+        q8 = ivf_bytes_query(q, e->dims, a, &step);
+        if (tree) est_tree_sample(e, q, q8, step, qc, a);
+        else ivf_bytes_dots(e->mean8, q8, step, a, qc);
         ivf_bytes_dots(e->vec8, q8, step, a, d);
     } else {
-        ivf_dots(q, e->mean, e->dims, nl, qc);
+        if (tree) est_tree_sample(e, q, NULL, 0, qc, a);
+        else ivf_dots(q, e->mean, e->dims, nl, qc);
         ivf_dots(q, e->vec, e->dims, e->ns, d);
     }
     const float sv = (float)sqrt(spread(e, qc, d)), share = (float)mode->share;
-    for (int c = 0; c < nl; c += LANES) { /* (all arrays are padded) */
-#define STAT(i) load(stat + (size_t)(i) * (size_t)w + c)
-        vf p = load(qc + c), ratio = (qq + load(e->mm + c) - 2 * p) * STAT(S_IE), mid = qq + STAT(S_OFF) - 2 * p;
-        vi near;
-        nearness(&ratio, &near);
-        *(vf *)(void *)(s->mid + c) = mid;
-        *(vf *)(void *)(s->isd + c) = STAT(S_ISD) / sv;
-        *(vf *)(void *)(s->key + c) = mid - 2.5f * sv * STAT(S_SD); /* where its nearest rows are likely to be */
-        *(vf *)(void *)(s->left + c) = STAT(S_ROWS) * share;
-        *(vi *)(void *)(s->near + c) = near;
-#undef STAT
+    if (tree) {
+        est_tree_begin(s, ix, qn, nn, q, q8, step, qq, sv, qc, a);
+        s->best = s->key[est_tree_key(s)];
+        return;
     }
-    for (int c = 0; c < nl; c++) {
-        if (s->rows[c] <= 0) s->key[c] = INFINITY;
-    }
+    est_fill_all(s, qc, qq, sv, share);
     s->best = s->key[ivf_argmin(s->key, nl)];
 }
 
@@ -101,7 +116,7 @@ int ivf_argmin(const float *v, int n) {
 }
 
 int ivf_est_next(IvfEstQuery *s) {
-    int c = ivf_argmin(s->key, s->nlist);
+    int c = s->tree ? est_tree_key(s) : ivf_argmin(s->key, s->nlist);
     if (s->key[c] == INFINITY) return -1;
     s->key[c] = INFINITY;
     s->left[c] = 0;
@@ -159,16 +174,30 @@ static float kin_left(const IvfEstQuery *s, int c, float D) {
     return s->e->kin[u > 0 ? (int)u : 0][z > 0 ? (int)z : 0];
 }
 
-bool ivf_est_enough(const IvfEstQuery *s, double D) {
-    const int next = ivf_argmin(s->key, s->nlist);
-    if (s->key[next] == INFINITY) return true;
+bool ivf_est_enough(IvfEstQuery *s, double D) {
+    int next;
+    if (s->tree) {
+        next = est_tree_near(s);
+        if (s->key[next] == INFINITY && !s->tree->closed) return true;
+    } else {
+        next = ivf_argmin(s->key, s->nlist);
+        if (s->key[next] == INFINITY) return true;
+    }
     double limit = limit_now(s, (float)D);
-    if (kin_left(s, next, (float)D) * s->share * s->kept > s->limit) return false;
+    if (s->key[next] < INFINITY && kin_left(s, next, (float)D) * s->share * s->kept > s->limit) {
+        /* (with groups: a list of a group not opened may come before it,
+         * and such a list's share is nothing: which is next has to be known) */
+        if (!s->tree || !est_tree_before(s, next)) return false;
+        next = est_tree_key(s);
+        if (kin_left(s, next, (float)D) * s->share * s->kept > s->limit) return false;
+    }
     limit /= s->kept;
+    if (s->tree) est_tree_settle(s, D);
     return within(s, s->left, (float)D, limit) <= limit;
 }
 
-size_t ivf_est_rows(const IvfEstQuery *s, double D) {
+size_t ivf_est_rows(IvfEstQuery *s, double D) {
+    if (s->tree) est_tree_settle(s, D); /* (not known: every group is opened) */
     /* where the k-th nearest row is likely to be: k rows expected within */
     float lo = 0, hi = (float)D;
     if (D == INFINITY) { /* (nothing known: where every list has rows) */
@@ -183,19 +212,24 @@ size_t ivf_est_rows(const IvfEstQuery *s, double D) {
             else lo = mid;
         }
     }
-    double hits[IVF_TAIL] = {0}, rows[IVF_TAIL] = {0}, sum = 0, all = 0;
-    for (int c = 0; c < s->nlist; c++) {
-        float z = (s->mid[c] - hi) * s->isd[c], b = (z - Z0) * Z_STEPS;
-        int at = b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL - 1 : (int)b;
-        hits[at] += s->rows[c] * tail_at(s->e, s->near[c], z);
-        rows[at] += s->rows[c];
-        all += s->rows[c];
+    for (;;) {
+        double hits[IVF_TAIL] = {0}, rows[IVF_TAIL] = {0}, sum = 0, all = 0;
+        for (int c = 0; c < s->nlist; c++) {
+            float z = (s->mid[c] - hi) * s->isd[c], b = (z - Z0) * Z_STEPS;
+            int at = b < 0 ? 0 : b >= IVF_TAIL ? IVF_TAIL - 1 : (int)b;
+            hits[at] += s->rows[c] * tail_at(s->e, s->near[c], z);
+            rows[at] += s->rows[c];
+            all += s->rows[c];
+        }
+        int i = IVF_TAIL;
+        while (i-- > 0) { /* the least likely lists are left out */
+            sum += hits[i];
+            if (sum > limit) break;
+            all -= rows[i];
+        }
+        /* (the lists of groups not opened stand at the far end: right, unless
+         * one of them may be among those not left out) */
+        if (s->tree && est_tree_bins(s, hi, i)) continue;
+        return (size_t)(all > 0 ? all : 0);
     }
-    for (int i = IVF_TAIL; i-- > 0;) { /* the least likely lists are left out */
-        sum += hits[i];
-        if (sum > limit) break;
-        all -= rows[i];
-    }
-    return (size_t)(all > 0 ? all : 0);
 }
-

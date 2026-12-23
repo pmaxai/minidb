@@ -11,16 +11,28 @@
 
 /* ---- search ---- */
 
+/* Counts for MINIDB_VTIME (per thread; read and reset by vindex.c): the
+ * products of a search with groups' centres and with lists' centroids or
+ * means. */
+_Thread_local long ivf_tree_groups, ivf_tree_lists;
+
 /* ord[] as a min-heap on lb: lists are taken nearest bound first and
  * usually only a few are, so heapifying (O(n)) and popping beats sorting
  * all ~900 (qsort with a comparator call: ~80 µs, a quarter of a query). */
+/* Nearest bound first; of equal bounds (0 for every list or group the
+ * query is inside of, and one far row makes a list that wide) the nearest
+ * centre: its rows give the k-th distance that excludes the others. */
+static inline bool ord_less(const IvfOrder *a, const IvfOrder *b) {
+    return a->lb < b->lb || (a->lb == b->lb && a->dlo < b->dlo);
+}
+
 static void ord_down(IvfOrder *h, int n, int i) {
     IvfOrder x = h[i];
     for (;;) {
         int l = 2 * i + 1;
         if (l >= n) break;
-        if (l + 1 < n && h[l + 1].lb < h[l].lb) l++;
-        if (!(h[l].lb < x.lb)) break;
+        if (l + 1 < n && ord_less(&h[l + 1], &h[l])) l++;
+        if (!ord_less(&h[l], &x)) break;
         h[i] = h[l];
         i = l;
     }
@@ -40,7 +52,7 @@ IvfOrder ivf_ord_pop(IvfOrder *h, int *n) {
 
 static void ord_push(IvfOrder *h, int *n, IvfOrder x) {
     int i = (*n)++;
-    while (i > 0 && x.lb < h[(i - 1) / 2].lb) {
+    while (i > 0 && ord_less(&x, &h[(i - 1) / 2])) {
         h[i] = h[(i - 1) / 2];
         i = (i - 1) / 2;
     }
@@ -87,27 +99,13 @@ static int by_pos(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* The rows of group g's lists (a group in the order has list −1 − g). */
-static size_t group_rows(const Ivf *ix, int g) {
-    uint32_t n;
-    const uint32_t *lists = ivf_groups_lists(ix->groups, g, &n);
-    size_t rows = 0;
-    for (uint32_t i = 0; i < n; i++) rows += ix->lists[lists[i]].n;
-    return rows;
-}
-
-/* Members of the lists ord[0..n) (any order) that the k-th distance kth
- * does not exclude (list bound and annulus); of a group not opened, all
- * rows of its lists unless its bound excludes it (at least as many as
- * its lists would give). */
+/* Members of the lists ord[0..n) (any order; no groups among those within
+ * kth) that the k-th distance kth does not exclude (list bound and
+ * annulus). */
 static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth) {
     size_t total = 0;
     for (int i = 0; i < n; i++) {
-        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth) continue;
-        if (ord[i].list < 0) {
-            total += group_rows(ix, -1 - ord[i].list);
-            continue;
-        }
+        if (ord[i].lb > kth + 1e-6 + 1e-6 * kth || ord[i].list < 0) continue;
         const IvfList *L = &ix->lists[ord[i].list];
         double kl2 = ivf_reach(ix->l2, kth, ord[i].dhi), lo = ord[i].dlo - kl2, hi = ord[i].dhi + kl2;
         uint32_t a0 = 0, b0 = L->n;
@@ -123,6 +121,15 @@ static size_t annulus_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth
             else b1 = mid;
         }
         total += a1 - a0;
+    }
+    return total;
+}
+
+/* All rows of those lists: at least annulus_rows, without reading them. */
+static size_t bound_rows(const Ivf *ix, const IvfOrder *ord, int n, double kth) {
+    size_t total = 0;
+    for (int i = 0; i < n; i++) {
+        if (!(ord[i].lb > kth + 1e-6 + 1e-6 * kth) && ord[i].list >= 0) total += ix->lists[ord[i].list].n;
     }
     return total;
 }
@@ -351,9 +358,6 @@ static IvfOrder list_order(const Ivf *ix, int c, double d2lo, double d2hi) {
     return (IvfOrder){ix->l2 ? lb : lb * lb / 2, dlo, dhi, c};
 }
 
-/* Counts for MINIDB_VTIME (per thread; read and reset by vindex.c): the
- * products of a search with groups' centres and with lists' centroids. */
-_Thread_local long ivf_tree_groups, ivf_tree_lists;
 
 /* Group g's place in the order: no row of its lists is nearer than that. */
 static IvfOrder group_order(const Ivf *ix, int g, double d2lo, double d2hi) {
@@ -383,10 +387,10 @@ static int center_d2(const Ivf *ix, double qq, const float *restrict qc, const f
                      double nqb, double *restrict d2lo, double *restrict d2hi);
 
 /* The order without groups after all: every list not read yet, by the
- * pass over all centroids (as a search without groups begins). For the
- * moment the walk has to count the rows that may still matter (a group
- * not opened counts all of its rows, and here they were too many to
- * tell): a query far from every cluster, as a rule. */
+ * pass over all centroids (as a search without groups begins): when the
+ * groups that may still matter hold so many of the lists that one pass
+ * costs less than opening them (a query far from every cluster, as a
+ * rule). */
 static void flatten(const Ivf *ix, const float *qn, double qq, const bool *done, IvfOrder *ord, int *nord, Arena *a) {
     const int nl = ix->nlist;
     float *qc = arena_alloc_raw(a, sizeof(float) * (size_t)(nl + 4));
@@ -404,6 +408,45 @@ static void flatten(const Ivf *ix, const float *qn, double qq, const bool *done,
     *nord = n;
     ivf_ord_heapify(ord, n);
 }
+
+/* The walk has to count the rows that may still matter: the groups that
+ * the k-th distance does not exclude (all of them would be opened on the
+ * way) are replaced by their lists now, or the order is made without
+ * groups when they hold more than a quarter of the lists (*tree false). */
+static void open_within(const Ivf *ix, const float *qn, double qq, double kth, const bool *done, IvfOrder *ord, int *nord,
+                        Arena *a, bool *tree) {
+    const double lim = kth + 1e-6 + 1e-6 * kth;
+    int ng = 0;
+    uint32_t lists = 0, n;
+    for (int i = 0; i < *nord; i++) {
+        if (ord[i].list >= 0 || ord[i].lb > lim) continue;
+        ivf_groups_lists(ix->groups, -1 - ord[i].list, &n);
+        lists += n, ng++;
+    }
+    if (!ng) return;
+    if (lists * 4 > (uint32_t)ix->nlist) {
+        flatten(ix, qn, qq, done, ord, nord, a);
+        ivf_groups_used(ix->groups, IVF_GROUPS_EXACT, ix->nlist, ix->nlist);
+        *tree = false;
+        return;
+    }
+    int *open = arena_alloc_raw(a, sizeof(int) * (size_t)ng), no = 0, m = 0;
+    for (int i = 0; i < *nord; i++) {
+        if (ord[i].list < 0 && !(ord[i].lb > lim)) open[no++] = -1 - ord[i].list;
+        else ord[m++] = ord[i];
+    }
+    for (int i = 0; i < no; i++) {
+        const uint32_t *l = ivf_groups_lists(ix->groups, open[i], &n);
+        ivf_tree_lists += n;
+        for (uint32_t j = 0; j < n; j++) ord[m++] = list_scored(ix, (int)l[j], qn, qq);
+    }
+    *nord = m;
+    ivf_ord_heapify(ord, m);
+}
+
+/* MINIDB_VTIME with MINIDB_IVF_GROUPS=ab: this thread's next search goes
+ * without the groups (set by vindex.c, which times both kinds apart). */
+_Thread_local bool ivf_groups_skip;
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {
@@ -428,13 +471,17 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
     if (est) {
         IvfTop top;
         ivf_top_init(&top, k, a);
-        return ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st) && top_out(&top, a, pos, n);
+        const long groups0 = ivf_tree_groups, lists0 = ivf_tree_lists;
+        const bool ok = ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st);
+        /* (went by groups, ivf_est_groups.c: did that save products?) */
+        if (ix->groups && ivf_tree_groups != groups0) ivf_groups_used(ix->groups, IVF_GROUPS_EST, ix->nlist, ivf_tree_lists - lists0);
+        return ok && top_out(&top, a, pos, n);
     }
     /* a level above the lists (ivf_groups.c): the order starts with the
      * groups, and a group that comes up is replaced by its lists. Not for
      * the rows under a distance (the lists that reach that near are known
      * at once) nor with a number of lists to read */
-    bool tree = ix->groups && !range && nprobe == 0 && ivf_groups_pay(ix->groups);
+    bool tree = ix->groups && !range && nprobe == 0 && !ivf_groups_skip && ivf_groups_pay(ix->groups, IVF_GROUPS_EXACT);
     const long scored0 = ivf_tree_lists;
     bool *done = NULL; /* with groups: the lists read */
     const int ngroups = tree ? ivf_groups_count(ix->groups) : 0;
@@ -540,14 +587,12 @@ walk:
              * A query far from every cluster (the bounds prune little) is
              * left to the parallel scan */
             estimated = true;
-            size_t more = annulus_rows(ix, ord, nord, kth);
-            if (tree && st->rows_tested + more > some / 4) { /* (groups count whole: the lists say it exactly) */
-                flatten(ix, qn, qq, done, ord, &nord, a);
-                ivf_groups_used(ix->groups, ix->nlist, ix->nlist);
-                tree = false;
-                more = annulus_rows(ix, ord, nord, kth);
+            if (tree) open_within(ix, qn, qq, kth, done, ord, &nord, a, &tree);
+            /* (the annuli hold at most all the rows of these lists) */
+            if (st->rows_tested + bound_rows(ix, ord, nord, kth) > some / 4 &&
+                st->rows_tested + annulus_rows(ix, ord, nord, kth) > some / 4) {
+                return false;
             }
-            if (st->rows_tested + more > some / 4) return false;
         }
         /* slack for the float rounding of centroids, radii and copies */
         if (nprobe == 0 && ord[0].lb > kth + 1e-6 + 1e-6 * kth) break;
@@ -637,7 +682,7 @@ walk:
         if (nq && !top_rows(ix, col, q, dims, NULL, NULL, &top, plain, nq)) return false;
     }
     if (partial && top.hn < k) return false; /* (a filter kept too few in the candidate lists: scan) */
-    if (tree) ivf_groups_used(ix->groups, ix->nlist, ivf_tree_lists - scored0);
+    if (tree) ivf_groups_used(ix->groups, IVF_GROUPS_EXACT, ix->nlist, ivf_tree_lists - scored0);
     return top_out(&top, a, pos, n);
 }
 

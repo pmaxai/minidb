@@ -178,13 +178,20 @@ int ivf_groups_count(const IvfGroups *g);
  * the groups; when most searches scored nearly all (queries or data that
  * the groups' bounds do not separate), the next ones go without (pay
  * false: it counts them). */
-bool ivf_groups_pay(IvfGroups *g);
-void ivf_groups_used(IvfGroups *g, int nlist, long scored);
+enum { IVF_GROUPS_EXACT, IVF_GROUPS_EST }; /* (judged apart: what one gains nothing by, the other may) */
+bool ivf_groups_pay(IvfGroups *g, int kind);
+void ivf_groups_used(IvfGroups *g, int kind, int nlist, long scored);
 const uint32_t *ivf_groups_lists(const IvfGroups *g, int group, uint32_t *n);
 double ivf_groups_radius(const IvfGroups *g, int group);
+int ivf_groups_of(const IvfGroups *g, uint32_t list); /* list's group */
+const float *ivf_groups_centre(const IvfGroups *g, int group); /* dims floats */
 /* The squared L2 distances from the query qn (qq = |qn|²) to the groups'
  * centres as intervals (room for ivf_groups_count each). */
 void ivf_groups_d2(const Ivf *ix, const float *qn, double qq, Arena *a, double *d2lo, double *d2hi);
+/* This thread's next search goes without the groups (vindex.c: MINIDB_IVF_GROUPS=ab). */
+extern _Thread_local bool ivf_groups_skip;
+/* Counts for MINIDB_VTIME: a search's products with groups' centres and with lists' centroids or means. */
+extern _Thread_local long ivf_tree_groups, ivf_tree_lists;
 
 /* List c's radius raised to r (never lowered), with its float copy. */
 static inline void ivf_raise(Ivf *ix, uint32_t c, double r) {
@@ -214,6 +221,9 @@ IvfEst *ivf_est_get(Pager *p, PageNo root, uint64_t at, int nlist, uint32_t dims
  * and after anything changed in these (their r2 is right again). */
 void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n);
 void ivf_est_lists(Ivf *ix);
+/* What the estimate knows of ix->groups (ivf_est_groups.c), made again:
+ * after either of the two was made. */
+void ivf_est_groups(Ivf *ix);
 
 /* n vectors in 8 bits (ivf_bytes.c); NULL on processors without the kernel
  * unless anyway is set. */
@@ -221,6 +231,7 @@ typedef struct IvfBytes IvfBytes;
 IvfBytes *ivf_bytes_make(const float *x, int n, uint32_t dims, bool anyway);
 void ivf_bytes_free(IvfBytes *b);
 void ivf_bytes_set(IvfBytes *b, int i, const float *x); /* another vector i */
+void ivf_bytes_copy(IvfBytes *to, int i, const IvfBytes *from, int j); /* vector i of to = vector j of from, as stored */
 /* In the file (blob.h): so many bytes, written, and read from at on (NULL:
  * damaged). */
 size_t ivf_bytes_size(int n, uint32_t dims);
@@ -230,6 +241,8 @@ IvfBytes *ivf_bytes_get(Pager *p, PageNo root, uint64_t at, int n, uint32_t dims
 const uint8_t *ivf_bytes_query(const float *q, uint32_t dims, Arena *a, float *step);
 /* out[i] ≈ q · vector i. */
 void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, float *out);
+/* out[i] ≈ q · vector rows[i], for m of them: the numbers ivf_bytes_dots gives. */
+void ivf_bytes_dots_at(const IvfBytes *b, const uint8_t *q, float step, const uint32_t *rows, int m, float *out);
 /* |x − vector i as stored| (rounded up), for bounds. */
 double ivf_bytes_err(const IvfBytes *b, int i, const float *x);
 /* |q − q as ivf_bytes_query stored it| and |that|, rounded up. */
@@ -249,20 +262,24 @@ typedef struct IvfEstQuery {
     double k, limit, share, miss;
     double kept;  /* another share, found out on the way (1) */
     const float *rows;
+    struct EstTree *tree; /* with groups (ivf_est_groups.c): the lists of the groups not opened yet
+                             stand as "read" above; NULL: every list has its numbers */
 } IvfEstQuery;
-/* q: the query relative to ix->from, qq = |q|². */
-void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double qq, size_t k, const IvfMode *mode, Arena *a);
+/* q: the query relative to ix->from, qq = |q|². ix (may be NULL: no groups
+ * above the lists) with the query qn as the index sees it, nn = |qn|². */
+void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double qq, size_t k, const IvfMode *mode, Arena *a,
+                   const Ivf *ix, const float *qn, double nn);
 /* The list to read next (it counts as read then), -1: there is none. */
 int ivf_est_next(IvfEstQuery *s);
 /* Whether the lists not read can be left out, when the k-th nearest row so
  * far is at the squared distance D. */
-bool ivf_est_enough(const IvfEstQuery *s, double D);
+bool ivf_est_enough(IvfEstQuery *s, double D);
 /* How many of the errors they state to allow the estimates from the first
  * short code and (*second) from both. */
 double ivf_est_errors(const IvfEstQuery *s, double *second);
 /* About how many rows the whole search has to read (D: the k-th nearest
  * is within that, squared; INFINITY: not known). */
-size_t ivf_est_rows(const IvfEstQuery *s, double D);
+size_t ivf_est_rows(IvfEstQuery *s, double D);
 int ivf_argmin(const float *v, int n);
 
 void ivf_ord_heapify(IvfOrder *h, int n); /* min-heap on lb */

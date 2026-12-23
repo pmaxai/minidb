@@ -179,6 +179,37 @@ Nothing in the file format, build.sh, tests/ or the core types.
   after loading, or stored (a file format change: to be avoided).
 
 ## Log (newest first)
+2026-12-23 18:10 UTC (another run, another machine: Xeon @ 2.80GHz, model
+85, AVX-512 VNNI, no AMX tiles; "Results" above are from the first
+machine and not yet redone): on this machine the branch as it was made
+vec1m_exact and vec1m_scan 3-4 times slower (0.06-0.10 s against 0.015-0.02):
+without tiles 237 of the 1M rows are placed far from their centroids
+(exp/vector_index-place has the cause and the cure, merged in here), 61
+lists get radii above 1.0, their groups a bound of 0, the walk began with
+those lists, and its count of the rows that may still matter (groups
+whole) sent 4 of 50 searches to the scan. Changed: (1) of equal bounds the
+nearest centre comes first (ord_less: also without groups); (2) when the
+walk has to count, the groups within the k-th distance are opened first
+(open_within; the pass over all lists if they hold over a quarter of
+them), and the rows are counted by lists only; (3) the far rows are gone
+with exp/vector_index-place. With the old placement (MINIDB_IVF_PLACE=fast)
+no search goes to the scan any more. (4) Step 3 built: the searches below
+recall 1 go by groups (src/ivf_est_groups.c: bounds of key and z per
+group, groups opened when the search cannot do without; ivf_bytes_dots_at;
+the sample lists' means side by side), answers identical to the search
+without groups in 2,800 searches (r95, r99, filters 10% and 1%, 1M bench
+rows). (5) MINIDB_IVF_GROUPS=ab with MINIDB_VTIME: both ways in one process,
+timed apart (between processes the same code differs by 20-40% here).
+Engine alone, CPU per search, exact: 571-588 -> 342-402 us, WHERE cat < 10
+494-500 -> 146-176, cat = 7 375-460 -> 88-124 (separate processes); below
+recall 1 in one process: r95 337 -> 318 us, r99 469 -> 457, r95 with 10%
+334 -> 304. Where the estimate's time goes (cycles per r95 search here):
+the pass over all means 118-160k of 940k, with groups 33k + 49k for the
+groups. Next: the loops over all lists (least key, rows within, 2000
+table lookups a time) only over the blocks of opened groups; the groups'
+"nothing within D" as one number per group; then gate both ways, the
+race detector, tools/probe_recall.py, a unit test, the bench, and this
+file's "Results" redone on this machine.
 2026-12-23 14:30 CET: the bench in alternating order (8 runs): exact
 searches x1.2-1.6, the others at 1M unchanged, vec_filter50 x0.78: memory
 placement (see "Risks", first point: to do first). End of this run.

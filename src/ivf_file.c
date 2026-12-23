@@ -360,7 +360,7 @@ bool ivf_file_est_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, si
     IvfEstQuery e;
     EstSearch s = {.f = f, .p = p, .q = qn, .qq = ivf_dotf(qn, qn, dims), .top = &top, .test = test, .known = known,
                    .nknown = nknown, .max_rows = max_rows, .st = st, .cent = arena_alloc_raw(a, sizeof(float) * (dims + 1))};
-    ivf_est_begin(&e, f->est, qn, s.qq, k, mode, a);
+    ivf_est_begin(&e, f->est, qn, s.qq, k, mode, a, NULL, NULL, 0);
     s.errs = ivf_est_errors(&e, &s.errs2);
     bits_query(&s.bits, qn, dims, a);
     for (size_t look = 1;;) {

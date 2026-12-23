@@ -34,6 +34,7 @@ void ivf_est_free(IvfEst *e) {
     ivf_bytes_free(e->vec8);
     free(e->norm2);
     free(e->list);
+    est_groups_free(e->grp);
     free(e);
 }
 
@@ -134,6 +135,7 @@ void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n) {
         if (!touched[c]) continue;
         mean_changed(ix, e, c);
         if (e->mean8) ivf_bytes_set(e->mean8, c, e->mean + (size_t)c * d);
+        est_groups_moved(ix, c);
     }
     free(more);
     free(touched);
@@ -155,6 +157,7 @@ void ivf_est_lists(Ivf *ix) {
         s[S_IE * w + c] = 1 / E;
         s[S_ROWS * w + c] = (float)L->n;
     }
+    est_groups_stats(ix);
 }
 
 /* ---- the tail ---- */
@@ -480,6 +483,7 @@ void ivf_est_make(Ivf *ix, int col) {
     count_tail(ix, e, col);
     e->off = e->off2 = 1;
     if (ix->stride) measure_errors(ix, e, col);
+    ivf_est_groups(ix);
 }
 
 void ivf_est_ready(Ivf *ix, int col) {

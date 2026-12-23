@@ -41,6 +41,7 @@
 
 struct IvfGroups {
     int n;
+    uint32_t dims;
     float *cent, *cnorm;   /* n × dims centres, |g|² */
     IvfBytes *cent8;       /* … in 8 bits (NULL: the floats are multiplied), with */
     float *cerr8, *cnr;    /* each one's rounding error and |g|, rounded up */
@@ -51,8 +52,10 @@ struct IvfGroups {
     /* searches judged (ivf_groups_used): how many, how many of them gained
      * nothing, and the verdict (read and written without a lock: a count
      * lost between threads changes nothing) */
-    uint32_t seen, costly;
-    uint32_t rest;         /* searches still to go without the groups */
+    struct IvfGroupsUse {
+        uint32_t seen, costly;
+        uint32_t rest;     /* searches still to go without the groups */
+    } use[2];              /* of the exact walk, and of the estimate (ivf_est_groups.c) */
 };
 
 enum { LISTS_LEAST = 256, JUDGE = 64, REST = 1024 };
@@ -91,8 +94,9 @@ static double dist2(const Ivf *ix, uint32_t a, uint32_t b) {
 void ivf_groups_make(Ivf *ix) {
     ivf_groups_free(ix->groups);
     ix->groups = NULL;
+    ivf_est_groups(ix); /* (what the estimate knew of the old ones goes) */
     const char *env = getenv("MINIDB_IVF_GROUPS");
-    const int least = env && *env ? atoi(env) : LISTS_LEAST;
+    const int least = env && *env && strcmp(env, "ab") != 0 ? atoi(env) : LISTS_LEAST; /* (ab: vindex.c) */
     if (least <= 0 || !ix->coarse || ix->nlist < least) return;
     const int nl = ix->nlist;
     const uint32_t dims = ix->dims;
@@ -148,6 +152,7 @@ void ivf_groups_make(Ivf *ix) {
         return;
     }
     g->n = ng;
+    g->dims = dims;
     g->start = xcalloc((size_t)ng + 2, sizeof(uint32_t));
     g->mem = xmalloc(sizeof(uint32_t) * (size_t)(nl + 1));
     for (int c = 0; c < nl; c++) g->start[g->of[c] + 1]++;
@@ -214,6 +219,7 @@ void ivf_groups_make(Ivf *ix) {
     }
     ix->groups = g;
     for (int c = 0; c < nl && ix->lists; c++) ivf_groups_raised(ix, (uint32_t)c);
+    ivf_est_groups(ix);
 }
 
 void ivf_groups_raised(Ivf *ix, uint32_t c) {
@@ -224,20 +230,22 @@ void ivf_groups_raised(Ivf *ix, uint32_t c) {
 
 int ivf_groups_count(const IvfGroups *g) { return g->n; }
 
-bool ivf_groups_pay(IvfGroups *g) {
-    uint32_t rest = __atomic_load_n(&g->rest, __ATOMIC_RELAXED);
+bool ivf_groups_pay(IvfGroups *g, int kind) {
+    struct IvfGroupsUse *u = &g->use[kind];
+    uint32_t rest = __atomic_load_n(&u->rest, __ATOMIC_RELAXED);
     if (!rest) return true;
-    __atomic_store_n(&g->rest, rest - 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->rest, rest - 1, __ATOMIC_RELAXED);
     return false;
 }
 
-void ivf_groups_used(IvfGroups *g, int nlist, long scored) {
-    const uint32_t seen = __atomic_add_fetch(&g->seen, 1, __ATOMIC_RELAXED);
-    if ((long)g->n + scored > (long)nlist * 9 / 10) __atomic_add_fetch(&g->costly, 1, __ATOMIC_RELAXED);
+void ivf_groups_used(IvfGroups *g, int kind, int nlist, long scored) {
+    struct IvfGroupsUse *u = &g->use[kind];
+    const uint32_t seen = __atomic_add_fetch(&u->seen, 1, __ATOMIC_RELAXED);
+    if ((long)g->n + scored > (long)nlist * 9 / 10) __atomic_add_fetch(&u->costly, 1, __ATOMIC_RELAXED);
     if (seen < JUDGE) return;
-    if (__atomic_load_n(&g->costly, __ATOMIC_RELAXED) > JUDGE * 3 / 4) __atomic_store_n(&g->rest, REST, __ATOMIC_RELAXED);
-    __atomic_store_n(&g->seen, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g->costly, 0, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&u->costly, __ATOMIC_RELAXED) > JUDGE * 3 / 4) __atomic_store_n(&u->rest, REST, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->seen, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&u->costly, 0, __ATOMIC_RELAXED);
 }
 
 const uint32_t *ivf_groups_lists(const IvfGroups *g, int group, uint32_t *n) {
@@ -246,6 +254,10 @@ const uint32_t *ivf_groups_lists(const IvfGroups *g, int group, uint32_t *n) {
 }
 
 double ivf_groups_radius(const IvfGroups *g, int group) { return g->R[group]; }
+
+int ivf_groups_of(const IvfGroups *g, uint32_t list) { return (int)g->of[list]; }
+
+const float *ivf_groups_centre(const IvfGroups *g, int group) { return g->cent + (size_t)group * g->dims; }
 
 void ivf_groups_d2(const Ivf *ix, const float *qn, double qq, Arena *a, double *d2lo, double *d2hi) {
     const IvfGroups *g = ix->groups;

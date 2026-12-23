@@ -380,6 +380,22 @@ typedef struct VTime {
     long n, refined, exact, groups, lists;
 } VTime;
 extern _Thread_local long ivf_walk_refined, ivf_walk_exact, ivf_tree_groups, ivf_tree_lists;
+extern _Thread_local bool ivf_groups_skip;
+/* MINIDB_IVF_GROUPS=ab with MINIDB_VTIME: the searches of a thread in pairs,
+ * one of each pair without the groups of ivf_groups.c and timed apart (the
+ * same process and memory for both: between processes the same code
+ * differs by a third). A script that sends every query twice in a row gets
+ * each query both ways, the first of a pair in turn with and without. */
+static bool groups_ab(void) {
+    static int ab = -1;
+    int on = __atomic_load_n(&ab, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *env = getenv("MINIDB_IVF_GROUPS");
+        on = env && strcmp(env, "ab") == 0;
+        __atomic_store_n(&ab, on, __ATOMIC_RELAXED);
+    }
+    return on;
+}
 static VTime vtimes[32];
 static int nvt;
 static void vtime_dump(void) {
@@ -451,9 +467,17 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         bool have = vc && vcache_query(vc, q, dims, &vq);
         static _Thread_local int timing = -1; /* (per thread: sessions search at the same time) */
         if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
+        const char *label = vi->method;
+        if (timing && groups_ab()) {
+            static _Thread_local unsigned searches;
+            const unsigned pair = searches / 2, first = searches++ % 2 == 0;
+            ivf_groups_skip = (pair % 2 == 0) != first;
+            label = ivf_groups_skip ? "without groups" : "with groups";
+        }
         double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
-        if (timing) vtime_add(vi->method, vector_recall(), sel, thread_ns() - t0);
+        if (timing) vtime_add(label, vector_recall(), sel, thread_ns() - t0);
+        ivf_groups_skip = false;
         if (have) vcache_query_free(&vq);
         if (ok) none_too(ix, col, none, st, a);
         return ok;
