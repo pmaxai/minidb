@@ -39,6 +39,21 @@ static double spread(const IvfEst *e, const float *qc, const float *d) {
     return v > 1e-12 ? v : 1e-12;
 }
 
+/* v from the products d of the query with the sample rows less their
+ * lists' means: q·x − q·m in one, so the numbers of spread() up to what
+ * the two 8-bit products were off (IvfEst.rel). */
+static double spread_rel(const IvfEst *e, const float *d) {
+    const size_t w = (size_t)est_padded(e->nlist);
+    double sum = 0;
+    for (int i = 0; i < e->ns; i++) {
+        const float *s = e->stat + e->list[i];
+        double z = ((double)s[S_OFF * w] - e->norm2[i] + 2.0 * d[i]) * s[S_ISD * w];
+        sum += z * z;
+    }
+    double v = sum / e->ns;
+    return v > 1e-12 ? v : 1e-12;
+}
+
 void est_fill_all(IvfEstQuery *s, const float *qc, float qq, float sv, float share) {
     const IvfEst *e = s->e;
     const int nl = e->nlist;
@@ -60,9 +75,13 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     const float *stat = e->stat;
     *s = (IvfEstQuery){.e = e, .nlist = nl, .k = (double)k, .limit = mode->miss * (double)k, .share = mode->share,
                        .miss = mode->miss, .kept = 1, .rows = stat + S_ROWS * w};
+    /* the spread from the sample rows relative to their lists' means, if
+     * the estimate has them: no product with those means */
+    const bool rel = e->rel && !ivf_sample_lists && (e->rel8 || !(e->mean8 && e->vec8));
     /* by groups of lists (ivf_est_groups.c): only the products the spread
      * needs now, those of a group's lists when it is opened */
     const bool tree = ix && ix->groups && e->grp && e->grp->of == ix->groups && !ivf_groups_skip &&
+                      (rel || e->grp->lists_too) &&
                       !(mode->tests && mode->share < 0.02) /* (ivf_walk.c asks at once for what takes every list) */ &&
                       ivf_groups_pay(ix->groups, IVF_GROUPS_EST);
     /* (with groups nothing is read that was not written: no zeroes needed) */
@@ -76,15 +95,15 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     float step = 0;
     if (e->mean8 && e->vec8) {
         q8 = ivf_bytes_query(q, e->dims, a, &step);
-        if (tree) est_tree_sample(e, q, q8, step, qc, a);
-        else ivf_bytes_dots(e->mean8, q8, step, a, qc);
-        ivf_bytes_dots(e->vec8, q8, step, a, d);
+        if (!tree) ivf_bytes_dots(e->mean8, q8, step, a, qc);
+        else if (!rel) est_tree_sample(e, q, q8, step, qc, a);
+        ivf_bytes_dots(rel ? e->rel8 : e->vec8, q8, step, a, d);
     } else {
-        if (tree) est_tree_sample(e, q, NULL, 0, qc, a);
-        else ivf_dots(q, e->mean, e->dims, nl, qc);
-        ivf_dots(q, e->vec, e->dims, e->ns, d);
+        if (!tree) ivf_dots(q, e->mean, e->dims, nl, qc);
+        else if (!rel) est_tree_sample(e, q, NULL, 0, qc, a);
+        ivf_dots(q, rel ? e->rel : e->vec, e->dims, e->ns, d);
     }
-    const float sv = (float)sqrt(spread(e, qc, d)), share = (float)mode->share;
+    const float sv = (float)sqrt(rel ? spread_rel(e, d) : spread(e, qc, d)), share = (float)mode->share;
     if (tree) {
         est_tree_begin(s, ix, qn, nn, q, q8, step, qq, sv, qc, a);
         s->best = s->key[est_tree_key(s)];
