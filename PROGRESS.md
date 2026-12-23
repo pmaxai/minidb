@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 05:25 UTC
+Updated: 2026-12-23 05:58 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,11 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 05:58 UTC (23 Dec) speed: join levels bounded by other tables' values
+  (`e.at BETWEEN s.a AND s.b`) read a range of rowids or of an index
+  (joinrange.c): 1086 -> 0.2 ms. Found by the new tools/probe_slow.py
+  (random queries, worst ratios to sqlite3). Fix: a race when the int8
+  copy of changed vectors was made on several threads (leaked rows).
 - 05:25 UTC (23 Dec) speed: joins by rowid fetch rows ahead (joinahead.c):
   300k orders with 200k customers 95 -> 26 ms. Fixes: a UNION of which one
   row is wanted (LIMIT 1, scalar subquery) gives SQLite's row (the first
@@ -51,10 +56,6 @@ None open.
 - 02:57 UTC (23 Dec) rows equal in ORDER BY (or without one) of one small
   table come in the order of the index SQLite reads, also for windows:
   79.3 -> 99.98% of random queries. tools/probe_index_ties.py.
-- 02:57 UTC (23 Dec) speed: window functions read only the first rows they
-  need (wintop.c), stored subqueries only what the query can use (push.c):
-  numbered searches 14-17 -> 0.3 ms, newest order per customer (1M rows)
-  1000 -> 30 ms, one group of a view 20 -> 0.1 ms. tools/probe_push.py.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

@@ -2,7 +2,7 @@
 """Conditions in joins (joinearly.c: tested as soon as their tables have a
 row) against sqlite3: joins of 2 to 4 tables without and with equalities,
 LEFT, RIGHT and FULL ones, in WHERE and ON terms on one table, on several,
-on none: operators, functions, LIKE, IN, BETWEEN, OR, NULL tests, CASE,
+on none: operators, functions, LIKE, IN, BETWEEN and ranges between columns (joinrange.c), OR, NULL tests, CASE,
 subqueries (correlated or not, EXISTS, IN). Rows are compared as a set, or
 as a list under a full ORDER BY. Exit 1 on a wrong answer.
 
@@ -29,12 +29,17 @@ def term(r, ts, depth=0):
         "abs(%s.a - 5) < %d" % (t, r.randint(1, 5)), "coalesce(%s.a, 3) = %d" % (t, r.randint(1, 5)), "%s.a" % t, "NOT %s.b" % t,
         "CASE WHEN %s.a > 4 THEN %s.b ELSE 1 END" % (t, u), "%d = %d" % (r.randint(0, 9) > 0, 1), "%s.s > 'w3'" % t, "%s.a = 'x'" % t]
     two = ["%s.id <> %s.id" % (t, u), "%s.a < %s.b" % (t, u), "%s.a + %s.a > %d" % (t, u, m), "%s.s = %s.s" % (t, u), "%s.a = %s.a" % (t, u), "%s.id = %s.b" % (t, u),
-           "%s.a IS NOT %s.a" % (t, u), "%s.id > %s.id + 1" % (t, u), "substr(%s.s, 2) = %s.a" % (t, u)]
+           "%s.a IS NOT %s.a" % (t, u), "%s.id > %s.id + 1" % (t, u), "substr(%s.s, 2) = %s.a" % (t, u),
+           "%s.id BETWEEN %s.id AND %s.id + %d" % (t, u, u, r.randint(0, 3)), "%s.a BETWEEN %s.b - 1 AND %s.b" % (t, u, u), "%s.a BETWEEN %s.a AND %s.b" % (t, u, u), "%s.b > %s.id AND %s.b <= %s.id + 2" % (t, u, t, u),
+           "%s.b < %s.b AND %s.b >= %s.a" % (t, u, t, u), "%s.s >= %s.s AND %s.s < %s.s || '2'" % (t, u, t, u), "%s.id >= %s.a * 1.5" % (t, u), "%s.id < %s.s" % (t, u), "%s.s > %s.a" % (t, u),
+           "%s.a >= %s.s AND %s.a <= %s.id" % (t, u, t, u), "%s.b BETWEEN %s.s AND '%d'" % (t, u, m), "%s.id NOT BETWEEN %s.a AND %s.b" % (t, u, u), "%s.id > abs(%s.a - 6) AND %s.id < 9" % (t, u, t)]
     k = r.random()
     if depth < 2 and k < 0.12:
         return "(%s OR %s)" % (term(r, ts, depth + 1), term(r, ts, depth + 1))
     if depth < 2 and k < 0.16:
         return "NOT (%s AND %s)" % (term(r, ts, depth + 1), term(r, ts, depth + 1))
+    if 0.16 <= k < 0.22 and len(ts) > 1:
+        return r.choice(two[-13:])
     if k < 0.30:
         x = r.choice(["p", "q"])
         return r.choice([
@@ -85,7 +90,7 @@ def main():
         r = random.Random(seed)
         stmts = []
         for t in "pq":
-            n = r.choice([3, 20, 40, 90])
+            n = r.choice([3, 20, 40, 90, 90, 300])
             stmts.append("CREATE TABLE %s (id INTEGER PRIMARY KEY, a INT, b %s, s TEXT)" % (t, r.choice(["INT", "REAL", ""])))
             val = lambda: r.choice(["NULL"] + [str(r.randint(0, 11))] * 9)
             stmts.append("INSERT INTO %s VALUES " % t + ", ".join("(%d, %s, %s, 'w%d')" % (i, val(), val(), r.randint(0, 14)) for i in range(1, n + 1)))

@@ -683,6 +683,8 @@ void access_plan_join(Scan *sc, const Expr *where);
  * windows. lvl: loop level of each source (NULL: FROM order). */
 bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e);
 bool access_conv_col(int col_aff, const Expr *key);
+int access_expr_aff(const Expr *e); /* its affinity in comparisons (-1: none) */
+int access_level_col(const SourceList *sl, int k, const Expr *e); /* the column of source k it is (ncols: the rowid), else -1 */
 /* joincost.c, before access_plan_join: which LEFT JOINs may give rows of
  * NULLs (Scan.fills), the order of the loops (Scan.ord, lvl, on_lvl), as
  * SQLite's planner without statistics picks it, and the tables it would

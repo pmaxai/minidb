@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 900}
+{"ok": true, "changes": 7}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "count(e.id)", "min(e.id)", "sum(e.at)"], "rows": [[1, 31, 10, 5425], [2, 26, 35, 8295], [3, 1, 500, null], [7, 3, 1, 42]]}
+{"ok": true, "columns": ["id", "count(e.id)", "min(e.id)"], "rows": [[1, 30, 11], [2, 25, 36], [3, 0, null], [4, 0, null], [5, 0, null], [6, 0, null], [7, 3, 1]]}
+{"ok": true, "columns": ["id", "count(e.id)", "min(e.at)", "max(e.at)"], "rows": [[1, 30, 10, 39], [2, 24, 35, 59], [3, 0, null, null], [4, 0, null, null], [5, 0, null, null], [6, 0, null, null], [7, 2, 1, 2]]}
+{"ok": true, "columns": ["id", "id", "day"], "rows": []}
+{"ok": true, "columns": ["id", "count(*)"], "rows": []}
+{"ok": true, "columns": ["id", "count(*)", "min(e.w)"], "rows": [[1, 18, 1.1111111111111112], [2, 15, 3.6666666666666665], [7, 1, 0.0]]}
+{"ok": true, "columns": ["id", "count(*)"], "rows": [[1, 297], [2, 289], [3, 134], [7, 300]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[37, 1], [37, 2], [38, 1], [38, 2], [39, 1], [39, 2], [40, 1], [40, 2], [41, 2]]}
+{"ok": true, "columns": ["count(*)", "sum(b.id)"], "rows": [[10, 44]]}
+{"ok": true, "columns": ["count(*)", "sum(b.id)"], "rows": [[1497, 874446]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[3888]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["(SELECT count(*) FROM s JOIN e ON e.at BETWEEN s.a AND s.b + x.id)"], "rows": [[63], [67], [70]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN s"], [3, 0, 0, "SEARCH e USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN s"], [3, 0, 0, "LEFT-JOIN SEARCH e USING INDEX e_day (day>?)"]]}

@@ -1,0 +1,22 @@
+-- Join levels found by a range whose bounds come from other tables (joinrange.c): rowids, an indexed column, one sorted for it, bounds on one side, NULLs, conversions, LEFT JOIN.
+CREATE TABLE e (id INTEGER PRIMARY KEY, at INT, day TEXT, w REAL, n);
+CREATE TABLE s (id INTEGER PRIMARY KEY, a INT, b INT, d TEXT);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 900) INSERT INTO e SELECT v, CASE WHEN v % 50 = 0 THEN NULL ELSE v * 7 % 1000 END, date('2024-01-01', '+' || v % 300 || ' days'), v * 13 % 900 / 9.0, CASE v % 3 WHEN 0 THEN v WHEN 1 THEN 'x' || v END FROM g;
+INSERT INTO s VALUES (1, 10, 40, '2024-02-01'), (2, 35, 60, '2024-02-20'), (3, 500, 500, '2024-03'), (4, 700, 690, NULL), (5, NULL, 9, '2025'), (6, 990, NULL, '2023-12-31'), (7, -5, 3, '');
+CREATE INDEX e_day ON e (day);
+SELECT s.id, count(e.id), min(e.id), sum(e.at) FROM s JOIN e ON e.id BETWEEN s.a AND s.b GROUP BY s.id ORDER BY s.id;
+SELECT s.id, count(e.id), min(e.id) FROM s LEFT JOIN e ON e.id > s.a AND e.id <= s.b GROUP BY s.id ORDER BY s.id;
+SELECT s.id, count(e.id), min(e.at), max(e.at) FROM s LEFT JOIN e ON e.at >= s.a AND e.at < s.b GROUP BY s.id ORDER BY s.id;
+SELECT s.id, e.id, e.day FROM s JOIN e ON e.day >= s.d AND e.day < date(s.d, '+2 days') ORDER BY s.id, e.id LIMIT 7;
+SELECT s.id, count(*) FROM s, e WHERE e.day < s.d GROUP BY s.id ORDER BY s.id;
+SELECT s.id, count(*), min(e.w) FROM s, e WHERE e.w > s.a / 10.0 AND e.w <= s.b / 10 AND e.n IS NOT NULL GROUP BY s.id ORDER BY s.id;
+SELECT s.id, count(*) FROM s, e WHERE e.n > s.a AND e.n < s.d GROUP BY s.id ORDER BY s.id;
+SELECT e.id, s.id FROM e JOIN s ON e.id BETWEEN s.a AND s.b AND s.id < 3 WHERE e.id > 36 AND e.id < 42 ORDER BY e.id, s.id;
+SELECT count(*), sum(b.id) FROM s a JOIN s b ON b.id > a.id AND b.a > a.a;
+SELECT count(*), sum(b.id) FROM e a JOIN e b ON b.id > a.id AND b.n IS NULL WHERE a.id % 100 = 1;
+SELECT count(*) FROM s JOIN e ON e.id > s.d;
+SELECT count(*) FROM s JOIN e ON e.id < s.d AND e.id > s.b;
+SELECT count(*) FROM s JOIN e ON e.day > s.a;
+SELECT (SELECT count(*) FROM s JOIN e ON e.at BETWEEN s.a AND s.b + x.id) FROM s x WHERE x.id < 4;
+EXPLAIN QUERY PLAN SELECT count(*) FROM s JOIN e ON e.id BETWEEN s.a AND s.b;
+EXPLAIN QUERY PLAN SELECT count(*) FROM s LEFT JOIN e ON e.day > s.d;

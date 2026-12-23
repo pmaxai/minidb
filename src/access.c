@@ -13,13 +13,14 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "hashjoin.h"
+#include "joinrange.h"
 #include "util.h"
 #include "vecscan.h"
 
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_NEAR, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_NEAR, LP_RANGE, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -29,8 +30,9 @@ struct LevelPath {
     bool to_num, to_text;     /* convert the key as the comparison does */
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     JoinHash *hash;           /* LP_HASH */
+    RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
-    uint32_t mask;            /* LP_SCAN: terms on this table alone (early_own), tested on all its rows when it starts again */
+    uint32_t mask;            /* LP_SCAN, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
     int starts;
     const uint32_t *own;      /* … the rows that pass, nown of them */
     size_t nown;
@@ -48,7 +50,7 @@ static bool num_aff(int a) {
 }
 
 /* Affinity of an expression for comparisons (-1 = none), as eval.c. */
-static int expr_aff(const Expr *e) {
+int access_expr_aff(const Expr *e) {
     if (e->kind == EX_COLUMN) return e->aff;
     if (e->kind == EX_CAST) return e->cast_aff;
     return -1;
@@ -92,7 +94,7 @@ bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e) {
 /* Would `column = key` convert the column's values (affinity col_aff)?
  * Then no index on it can look them up. */
 bool access_conv_col(int col_aff, const Expr *key) {
-    const int k = expr_aff(key);
+    const int k = access_expr_aff(key);
     return (num_aff(k) && !num_aff(col_aff)) || (col_aff == -1 && k == AFF_TEXT);
 }
 
@@ -125,7 +127,7 @@ static bool eq_term(const SourceList *sl, const int *lvl, int k, const Expr *w, 
         if (col < 0 || !access_key_ok(sl, lvl, k, key)) continue;
         bool rowid = col == t->ncols || col == t->ipk;
         if (w->coll && !rowid) continue; /* (indexes are in BINARY order; a rowid is no text) */
-        int fa = rowid ? AFF_INTEGER : c->aff, fb = expr_aff(key);
+        int fa = rowid ? AFF_INTEGER : c->aff, fb = access_expr_aff(key);
         const bool conv = access_conv_col(fa, key);
         if (!rowid && t->auto_index) {
             if (!auto_index_add(t, col, fb, conv)) continue;
@@ -287,11 +289,16 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
-        if (p->kind == LP_SCAN && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
+        if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
+        const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
+        if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
         any = any || p->kind != LP_SCAN || p->by || p->mask;
     }
     sc->paths = any ? paths : NULL;
-    for (int k = 0; k < sl->n; k++) sc->by_paths |= access_term_bit(sc, paths[k].term);
+    for (int k = 0; k < sl->n; k++) {
+        sc->by_paths |= access_term_bit(sc, paths[k].term);
+        if (paths[k].kind == LP_RANGE) sc->by_paths |= range_level_bits(sc, paths[k].range);
+    }
 }
 
 /* Evaluates e; false (and no error reported) if it fails. */
@@ -308,6 +315,40 @@ bool access_level_scans(const Scan *sc, int k) {
     return !sc->paths || sc->paths[k].kind == LP_SCAN;
 }
 
+/* The first of list's n ascending positions that is not below pos. */
+static size_t first_from(const uint32_t *list, size_t n, size_t pos) {
+    size_t lo = 0;
+    while (lo < n) {
+        const size_t mid = lo + (n - lo) / 2;
+        if (list[mid] < pos) lo = mid + 1;
+        else n = mid;
+    }
+    return lo;
+}
+
+static void range_start(Scan *sc, int k, LevelPath *p) {
+    const uint64_t bit = 1ull << (k & 63);
+    const RangeRows r = range_level_rows(sc, k, p->range);
+    if (r.how == RANGE_UNKNOWN) {
+        sc->unsure |= bit;
+        return;
+    }
+    sc->unsure &= ~bit;
+    if (r.how == RANGE_LIST) {
+        p->mode = LM_LIST;
+        p->list = r.list;
+        p->n = r.n;
+    } else if (p->own) { /* (those of the span among the rows that pass the table's own terms) */
+        const size_t from = first_from(p->own, p->nown, r.from);
+        p->list = p->own + from;
+        p->n = first_from(p->own, p->nown, r.to) - from;
+    } else {
+        p->mode = LM_RANGE;
+        p->from = r.from;
+        p->to = r.to;
+    }
+}
+
 void access_level_start(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     Table *t = sc->sl->src[k].t;
@@ -319,13 +360,14 @@ void access_level_start(Scan *sc, int k) {
         p->list = p->order;
         p->n = t->rows.len;
     }
-    if (p->kind == LP_SCAN) {
+    if (p->kind == LP_SCAN || p->kind == LP_RANGE) {
         if (p->mask && ++p->starts == 2 && (p->own = early_list(sc, k, p->mask, p->order, &p->nown)) != NULL) sc->by_lists |= p->mask;
         if (p->own) {
             p->mode = LM_LIST;
             p->list = p->own;
             p->n = p->nown;
         }
+        if (p->kind == LP_RANGE) range_start(sc, k, p);
         return;
     }
     if (p->kind == LP_HASH) {
@@ -414,6 +456,8 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSCAN %s", outer, src->name);
         } else if (p->kind == LP_ROWID) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
+        } else if (p->kind == LP_RANGE) {
+            range_level_note(sc, k, p->range, outer);
         } else if (p->kind == LP_NEAR) {
             near_level_note(sc, k, p->near, outer);
         } else if (p->kind == LP_HASH) {

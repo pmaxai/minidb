@@ -136,12 +136,15 @@ static void code4_row(VCache *vc, size_t i, const float *x, double rn, double mx
     vc->err4[i] = (float)(sqrt(be) * (1 + 1e-5) + 1e-6);
 }
 
-static bool code_row(VCache *vc, size_t i, Row *r) {
+typedef VEC(Row *) Rows;
+
+/* The row it replaces, if any, goes to old: rows of one memory chunk are
+ * let go by one thread. */
+static bool code_row(VCache *vc, size_t i, Row *r, Rows *old) {
     Value v = r->vals[vc->col];
-    Row *old = vc->rows[i];
+    if (vc->rows[i]) vec_push(old, vc->rows[i]);
     row_ref(r); /* (worker threads touch disjoint rows) */
     vc->rows[i] = r;
-    if (old) row_unref(old);
     vc->inv[i] = 0; /* (0 marks a row without codes, … */
     vc->err[i] = v.type == VT_NULL ? 0 : -1; /* … this one of a vector that has distances, or is no vector) */
     if (v.type != VT_VECTOR || v.n != vc->dims) return false;
@@ -175,6 +178,7 @@ typedef struct CodeJob {
     VCache *vc;
     const Table *t;
     size_t lo, hi;
+    Rows old;
 } CodeJob;
 
 static void *code_run(void *arg) {
@@ -194,7 +198,7 @@ static void *code_run(void *arg) {
         }
         Row *r = items[i];
         if (j->vc->rows[i] == r) continue; /* coded already */
-        code_row(j->vc, i, r);
+        code_row(j->vc, i, r, &j->old);
     }
     return NULL;
 }
@@ -270,9 +274,13 @@ static void vc_sync(VCache *vc, const Table *t) {
     if (nt < 1) nt = 1;
     CodeJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
-        jobs[k] = (CodeJob){vc, t, from + todo * (size_t)k / (size_t)nt, from + todo * (size_t)(k + 1) / (size_t)nt};
+        jobs[k] = (CodeJob){.vc = vc, .t = t, .lo = from + todo * (size_t)k / (size_t)nt, .hi = from + todo * (size_t)(k + 1) / (size_t)nt};
     }
     threads_run(jobs, sizeof *jobs, nt, code_run);
+    for (int k = 0; k < nt; k++) {
+        for (size_t i = 0; i < jobs[k].old.len; i++) row_unref(jobs[k].old.items[i]);
+        vec_free(&jobs[k].old);
+    }
     free(jobs);
     size_t none = from ? vc->none : 0, odd = from ? vc->nodd : 0;
     for (size_t i = from; i < n; i++) {
