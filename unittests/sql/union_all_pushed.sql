@@ -1,0 +1,24 @@
+-- Conditions, ORDER BY and LIMIT told to each core of a UNION ALL in FROM, a view or WITH (push.c): columns by their place, also in SELECT *; not where a core groups by something else, an alias comes in between, or names are not known.
+CREATE TABLE a (id INTEGER PRIMARY KEY, day TEXT, n INT);
+CREATE TABLE b (id INTEGER PRIMARY KEY, what TEXT, n REAL);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 600) INSERT INTO a SELECT v, date('2024-01-01', '+' || v * 7 % 100 || ' days'), v % 13 FROM g;
+INSERT INTO b SELECT id * 3, day, n / 2.0 FROM a WHERE id % 2;
+CREATE INDEX a_day ON a (day);
+CREATE VIEW feed AS SELECT id, day, 'a' AS src FROM a UNION ALL SELECT id, what, 'b' FROM b;
+CREATE VIEW all_of (k, d, m) AS SELECT * FROM a UNION ALL SELECT * FROM b;
+SELECT * FROM feed WHERE id = 9;
+SELECT * FROM feed WHERE day >= '2024-04-08' AND src = 'b' ORDER BY day DESC, id LIMIT 4;
+SELECT * FROM feed ORDER BY id DESC LIMIT 3 OFFSET 299;
+SELECT id FROM feed ORDER BY day, id LIMIT 3;
+SELECT day AS id, src FROM feed WHERE feed.id < 5 ORDER BY id LIMIT 3;
+SELECT * FROM all_of WHERE k BETWEEN 5 AND 7;
+SELECT d, count(*), sum(m) FROM all_of WHERE d < '2024-01-04' GROUP BY d;
+SELECT k, m FROM all_of WHERE m = 1.5 ORDER BY k LIMIT 3;
+SELECT f.id, f.src, a.n FROM a JOIN feed f ON f.id = a.id WHERE a.id = 9;
+SELECT a.id, f.src FROM a LEFT JOIN feed f ON f.id = a.id AND f.src = 'b' WHERE a.id IN (3, 4);
+WITH x (p, q) AS (SELECT n, count(*) FROM a GROUP BY n UNION ALL SELECT id, 0 FROM b UNION ALL SELECT max(id), -1 FROM a) SELECT * FROM x WHERE p = 600 OR q = 47 ORDER BY p, q;
+SELECT * FROM (SELECT n, row_number() OVER (ORDER BY id) AS r FROM a UNION ALL SELECT n, 0 FROM b) WHERE r <= 2 AND n < 2 ORDER BY r, n LIMIT 3;
+SELECT * FROM (SELECT id, n FROM a LIMIT 3) UNION ALL SELECT 1, 2 LIMIT 2;
+SELECT id, n FROM (SELECT id, n FROM a UNION ALL VALUES (3, 4), (5, 6)) WHERE n = '4' OR id = 5;
+SELECT * FROM feed WHERE nosuch = 1;
+SELECT count(*) FROM feed WHERE id IN (SELECT id FROM b WHERE n > 5);

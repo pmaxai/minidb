@@ -43,7 +43,7 @@ def tables(r, rows):
 def inner(r):
     """A subquery: its text, its column names, and whether its rows' order is fixed."""
     where = r.choice(["", "", " WHERE a > 0", " WHERE id % 3 <> 1", " WHERE b IS NOT NULL OR c > 1"])
-    kind = r.choice(["win", "win", "win", "win", "group", "group", "distinct", "union", "limit"])
+    kind = r.choice(["win", "win", "win", "win", "group", "group", "distinct", "union", "union", "union", "limit"])
     p = r.sample(["g", "a", "b", "c", "d"], 2)
     if kind == "win":
         part = r.choice(["", p[0], p[0], p[0], p[0] + ", " + p[1], "a % 3", "lower(b)", "t." + p[0]])
@@ -78,7 +78,18 @@ def inner(r):
         return "SELECT DISTINCT %s, %s FROM t%s" % (p[0], p[1], where), p
     if kind == "union":
         # (columns without affinity: SQLite compares each half's with its own)
-        return "SELECT id, g AS k FROM t%s UNION ALL SELECT id, m FROM u" % where, ["id", "k"]
+        w2 = r.choice(["", " WHERE a < 5", " WHERE id > 4"])
+        return r.choice([
+            ("SELECT id, g AS k FROM t%s UNION ALL SELECT id, m FROM u" % where, ["id", "k"]),
+            ("SELECT id, a AS k, c FROM t%s UNION ALL SELECT id, a, c FROM t%s" % (where, w2), ["id", "k", "c"]),
+            ("SELECT * FROM t%s UNION ALL SELECT * FROM t%s" % (where, w2), COLS),
+            ("SELECT id, a, b FROM t%s UNION ALL SELECT t.* FROM (SELECT id, a, b FROM t%s) t" % (where, w2), ["id", "a", "b"]),
+            ("SELECT t.id, t.b, t.d FROM t%s UNION ALL SELECT id, b, d FROM t%s UNION ALL SELECT id + 100, b, d FROM t WHERE a = 1" % (where, w2), ["id", "b", "d"]),
+            ("SELECT a, count(*) AS n FROM t%s GROUP BY a UNION ALL SELECT k, count(*) FROM u GROUP BY k" % where, ["a", "n"]),
+            ("SELECT id, a FROM t%s UNION SELECT id, k FROM u" % where, ["id", "a"]),
+            ("SELECT id, a FROM t%s UNION ALL SELECT id, k FROM u EXCEPT SELECT 3, 1" % where, ["id", "a"]),
+            ("SELECT id, a FROM t%s UNION ALL SELECT id, k FROM u ORDER BY 1 LIMIT 9" % where, ["id", "a"]),
+            ("SELECT id, a FROM t%s UNION ALL VALUES (3, 4), (5, NULL)" % where, ["id", "a"])])
     return "SELECT id, g, a, b FROM t%s ORDER BY id LIMIT %d" % (where, r.randint(1, 20)), ["id", "g", "a", "b"]
 
 

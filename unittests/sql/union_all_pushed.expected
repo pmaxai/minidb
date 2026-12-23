@@ -1,0 +1,23 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 600}
+{"ok": true, "changes": 300}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "day", "src"], "rows": [[9, null, "a"], [9, null, "b"]]}
+{"ok": true, "columns": ["id", "day", "src"], "rows": []}
+{"ok": true, "columns": ["id", "day", "src"], "rows": [[515, null, "a"], [514, null, "a"], [513, null, "a"]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id", "src"], "rows": [[null, "a"], [null, "a"], [null, "a"]]}
+{"ok": true, "columns": ["k", "d", "m"], "rows": [[5, null, 5], [6, null, 6], [7, null, 7]]}
+{"ok": true, "columns": ["d", "count(*)", "sum(m)"], "rows": []}
+{"ok": true, "columns": ["k", "m"], "rows": [[9, 1.5], [87, 1.5], [165, 1.5]]}
+{"ok": true, "columns": ["id", "src", "n"], "rows": [[9, "a", 9], [9, "b", 9]]}
+{"ok": true, "columns": ["id", "src"], "rows": [[3, "b"], [4, null]]}
+{"ok": true, "columns": ["p", "q"], "rows": [[1, 47], [2, 47], [600, -1]]}
+{"ok": true, "columns": ["n", "r"], "rows": [[0.0, 0], [0.0, 0], [0.0, 0]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[5, 5], [5, 6]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 23, "column": 26, "hint": "columns of feed: id, day, src"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[61]]}

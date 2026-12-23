@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 07:08 UTC
+Updated: 2026-12-23 07:34 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 07:34 UTC (23 Dec) speed: views, WITH tables and subqueries made of
+  UNION ALL get the query's conditions, ORDER BY and LIMIT into each part
+  (push.c): one row of two tables 7.8 -> 0.02 ms, the newest 7 6 -> 0.03.
+  Compounds with several VALUES rows have no affinity, as in SQLite.
 - 07:08 UTC (23 Dec) speed: joins whose result does not show the order of
   the rows (counts, sums, groups) loop by the tables' real sizes
   (joinown.c): 38 -> 2.3 ms, 82 -> 13 ms. Conditions on the outermost
@@ -53,10 +57,6 @@ None open.
   again that it was reading (rows deleted and appended since; fuzzer).
 - 03:40 UTC (23 Dec) reviewed exp/row_write-cells (rows encoded as finished
   page cells): new default, load_rows 0.53 -> 0.43 s, same files.
-- 03:31 UTC (23 Dec) speed: searches whose query vector comes from a
-  subquery, a one-row WITH table, a row found by id or the enclosing row
-  (pinvec.c) work like those with a constant one: 160 -> 17 ms for 50
-  searches, 42 -> 2 ms for the first on a file; so does min(distance).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

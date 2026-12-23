@@ -526,6 +526,9 @@ static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *er
     int *own = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1)); /* the columns' collations outside: the first core's */
     if (ok && acc.ncols > 0) {
         types = compound_types(w->compound, acc.decl0, acc.ncols, acc.aff, a);
+        for (const Select *c = w->compound; c; c = c->next) { /* (VALUES of two rows or more: compared as they are) */
+            for (int i = 0; c->nvalues > 1 && i < acc.ncols; i++) acc.aff[i] = AFF_NONE;
+        }
         for (int i = 0; i < acc.ncols; i++) own[i] = core->res && i < core->nres ? expr_own_collation(core->res[i]) : -1;
     }
     size_t b = 0;
