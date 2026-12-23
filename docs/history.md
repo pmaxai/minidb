@@ -1501,3 +1501,41 @@ search, keyword index from the file, column indexes through writes).
   duplicate names, brackets, RIGHT/FULL JOIN anywhere, IS TRUE, 1_000.
 - 15:33 UTC embed method bert_int8: the 8-bit text model without AMX
   (VNNI, AVX2, NEON): 400 long texts 11.4 s (f32) -> 1.4-3.4 s.
+
+## Done entries moved 2026-12-23 01:35 UTC
+- 21:46 UTC speed: range 0.048 -> 0.029 s: ordcopy.c (running sums in
+  index order), answers of quick statements handed over together
+  (output.h out_next), realtext.c (doubles to text, exact, 60 ns).
+- 21:05 UTC speed: join3 0.028-0.039 -> 0.010 s: joinplan.c, hashjoin.c,
+  the outermost table read as a one-table scan. tools/probe_join_plans.py.
+- 20:11 UTC wrong answer (older): BETWEEN on another table's column with a
+  table without INTEGER PRIMARY KEY outermost.
+- 20:04 UTC speed: area commits (grouped): waiting single changes share a
+  sync, single_inserts 0.96 -> 0.041 s. tools/probe_commit_groups.py.
+- 19:25 UTC server: two readers that need an automatic index at once no
+  longer crash. tools/probe_server_reads.py.
+- 19:17 UTC speed: first groups, DISTINCT and running totals with LIMIT
+  from the start of an index. tools/probe_first_groups.py.
+- 19:08 UTC speed (three commits): pages and ends of tables, texts and
+  NULLs in WHERE on column copies, lookups. tools/everyday.py (84
+  statements against sqlite3 on 1M rows).
+
+## Reflection 40
+2026-12-22 18:24 UTC, reflection 40 (build session after 9 commits).
+- Deep checks: full checking run 6388/6388; fuzzer 3 x 10-15 min (35,736
+  runs, 0 problems), now also mutating whole scripts so that statements
+  find their tables.
+- Gains: probes that build whole random programs (probe_nested,
+  probe_conflict, probe_keyidx) found more wrong answers in an hour than
+  a day of single features. Timing one-row statements on 1M rows showed
+  a 1000x gap to SQLite that no benchmark has.
+- Waste: a commit before the gate had finished (chain them); two bugs of
+  my own that only the larger probe tables and small_limits.sh showed.
+- Recurring: checks that fail quietly: small_limits.sh hid a crash behind
+  a pipe (now pipefail); documented "known differences" that were gone.
+- Design: fits. Table.rows as one array is the last thing that grows with
+  the table on a change (0.4 ms at 1M rows).
+- Next: 1. review exp/statements-parallel when it is ready; 2. fsync and
+  commit path of single inserts (0.1 ms each) and server_commit_8, below
+  its 3x target in some runs; 3. WITHOUT ROWID; 4. time other everyday
+  statements on 1M rows (OFFSET pages, DISTINCT, IN lists, LIKE).

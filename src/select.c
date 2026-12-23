@@ -311,11 +311,46 @@ static bool emit_one(void *ud) {
     return em->sink->row(em->sink, em->row);
 }
 
+/* The first `most` rows of a join in the order of a distance or rank of one
+ * of its tables (jointopk.c), in c: 1, or 0 if not so, -1 on an error. */
+static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t most, Collector *c) {
+    const SourceList *sl = ctx->scope;
+    JoinTopk j;
+    Scan sc;
+    scan_init(&sc, sl, s->from, ctx);
+    if (!join_topk_plan(&j, &sc, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
+    for (;; j.take *= 8) {
+        bool all, ok = true;
+        if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) return sc.failed ? -1 : 0;
+        while (ok && scan_next(&sc, &ok)) {
+            bool keep = true;
+            if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
+            if (ok && keep) ok = collect_row(c);
+        }
+        if (!ok) return -1;
+        if (all || (int64_t)c->rows.len >= most) {
+            plan_note(ctx->db, "USE TEMP B-TREE FOR ORDER BY");
+            return 1;
+        }
+        collector_free(c); /* too few came through the join */
+        collector_init(c, s, rcs, ncols, ref, ctx, most, 0);
+        scan_init(&sc, sl, s->from, ctx);
+    }
+}
+
 static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                             int64_t limit, int64_t offset, RowSink *sink) {
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     bool ok = true;
+    if (sl->n > 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
+        const int got = join_topk(s, rcs, ncols, ref, ctx, limit + offset, &c);
+        if (got) {
+            ok = got > 0 && collector_finish(&c, limit, offset, sink);
+            collector_free(&c);
+            return ok;
+        }
+    }
     Scan sc;
     scan_init(&sc, sl, s->from, ctx);
     if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && sl->n == 1) {
@@ -1060,7 +1095,8 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
 
     /* as SQLite: GROUP BY, HAVING or an aggregate in the result makes the
      * query aggregate; an aggregate in ORDER BY alone is a misuse */
-    bool grouped = s->ngroup > 0 || s->having;
+    if (agg_in_subs(s) && !bind_unrun(&ctx)) return false;
+    bool grouped = s->ngroup > 0 || s->having || s->outer_aggs;
     for (int i = 0; i < ncols && !grouped; i++) grouped = has_aggregate(rcs[i].e);
     for (int i = 0; i < s->norder && !grouped; i++) {
         const Expr *ag = agg_find(s->order[i].e);

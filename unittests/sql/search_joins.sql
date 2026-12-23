@@ -1,0 +1,20 @@
+-- ORDER BY a distance or a rank LIMIT k over joins and by groups (jointopk.c): the best rows of that table first.
+CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT, lang TEXT);
+CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, e VECTOR(2));
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 90) INSERT INTO docs SELECT v, 'doc ' || v, CASE v % 3 WHEN 0 THEN 'en' WHEN 1 THEN 'de' END FROM g;
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 2000) INSERT INTO chunks SELECT v, v * 7 % 97, vector('[' || (v * 37 % 211) || ',' || (v * 53 % 199) || ']') FROM g;
+SELECT d.title, c.id, round(vec_distance_l2(c.e, vector('[50,60]')), 4) AS dist FROM chunks c JOIN docs d ON d.id = c.doc ORDER BY vec_distance_l2(c.e, vector('[50,60]')), c.id LIMIT 6;
+SELECT d.title, c.id FROM docs d JOIN chunks c ON d.id = c.doc WHERE d.lang = 'en' ORDER BY vec_distance_l2(c.e, vector('[50,60]')), c.id LIMIT 4 OFFSET 2;
+SELECT d.title, c.id FROM chunks c LEFT JOIN docs d ON d.id = c.doc WHERE c.id % 2 = 0 ORDER BY vec_distance_cosine(vector('[50,60]'), c.e), c.id LIMIT 5;
+SELECT d.title, c.id FROM chunks c JOIN docs d ON d.id = c.doc WHERE d.title = 'doc 7' ORDER BY vec_distance_l2(c.e, vector('[50,60]')) LIMIT 3;
+SELECT d.title, c.id FROM chunks c JOIN docs d ON d.id = c.doc WHERE d.title = 'none' ORDER BY vec_distance_l2(c.e, vector('[50,60]')) LIMIT 3;
+SELECT d.title, c.id FROM chunks c JOIN docs d ON d.id = c.doc ORDER BY vec_distance_l2(c.e, vector('[50,60]')) DESC, c.id LIMIT 3;
+SELECT d.title, min(vec_distance_l2(c.e, vector('[50,60]'))) AS dist, c.id FROM chunks c JOIN docs d ON d.id = c.doc GROUP BY d.id ORDER BY dist LIMIT 4;
+SELECT doc, round(min(vec_distance_l2(e, vector('[50,60]'))), 4) AS dist, id FROM chunks WHERE doc > 5 GROUP BY doc ORDER BY min(vec_distance_l2(e, vector('[50,60]'))) LIMIT 4;
+SELECT doc, min(vec_distance_l2(e, vector('[50,60]'))) AS dist, count(*) FROM chunks GROUP BY doc ORDER BY dist LIMIT 2;
+CREATE VIRTUAL TABLE f USING fts5(body);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 1200) INSERT INTO f (rowid, body) SELECT v, substr('ant bee cat dog eel fox gnu hen ibis jay kit', 1 + v * 5 % 23, 6 + v % 17) || CASE WHEN v % 11 = 0 THEN ' ant ant' ELSE '' END FROM g;
+SELECT d.title, f.rowid FROM f JOIN docs d ON d.id = f.rowid WHERE f MATCH 'ant' ORDER BY rank, f.rowid LIMIT 5;
+SELECT d.title, f.rowid FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH 'cat OR eel' AND d.lang = 'de' ORDER BY bm25(f), d.id LIMIT 5;
+SELECT count(*) FROM f JOIN docs d ON d.id = f.rowid WHERE f MATCH 'dog';
+SELECT d.title FROM f JOIN docs d ON d.id = f.rowid WHERE f MATCH 'nothing' ORDER BY rank LIMIT 5;

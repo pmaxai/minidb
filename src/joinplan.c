@@ -192,7 +192,7 @@ void access_derive(Scan *sc) {
 
 /* A copy of w, a term on source s alone, as a scan of that table by itself
  * numbers its columns. */
-static Expr *rebased(Arena *a, const Expr *w, const Source *s) {
+Expr *access_rebased(Arena *a, const Expr *w, const Source *s) {
     if (!w) return NULL;
     Expr *e = arena_alloc(a, sizeof *e);
     *e = *w;
@@ -201,12 +201,12 @@ static Expr *rebased(Arena *a, const Expr *w, const Source *s) {
         e->col -= s->base;
         if (e->col == s->t->ncols) e->col = -1;
     }
-    e->a = rebased(a, w->a, s);
-    e->b = rebased(a, w->b, s);
-    e->c = rebased(a, w->c, s);
+    e->a = access_rebased(a, w->a, s);
+    e->b = access_rebased(a, w->b, s);
+    e->c = access_rebased(a, w->c, s);
     if (w->nargs) {
         e->args = arena_alloc(a, sizeof(Expr *) * (size_t)w->nargs);
-        for (int i = 0; i < w->nargs; i++) e->args[i] = rebased(a, w->args[i], s);
+        for (int i = 0; i < w->nargs; i++) e->args[i] = access_rebased(a, w->args[i], s);
     }
     return e;
 }
@@ -219,10 +219,28 @@ static bool finds(const SourceList *sl, const Expr *w) {
     return at && can_look_up(sl, *at);
 }
 
+/* `t MATCH constant` on source k, an fts5 table. */
+static bool match_term(const SourceList *sl, int k, const Expr *w) {
+    return w->kind == EX_MATCH && w->fts && w->b && w->b->konst && w->a && access_src_of_col(sl, w->a->col) == k;
+}
+
 static bool own_term(const SourceList *sl, int k, const Expr *w) {
     if (w->konst) return false;
+    if (match_term(sl, k, w)) return true;
     if (w->kind == EX_IN && w->sub && !w->sub->correlated && !w->rown) return access_local_to(sl, k, w->a) && finds(sl, w);
     return access_local_to(sl, k, w);
+}
+
+const Expr *access_own_terms(Scan *sc, int k) {
+    const struct JoinTerms *jt = sc->terms;
+    Arena *a = sc->ctx->arena;
+    Expr *own = NULL;
+    for (int i = 0; jt && i < jt->n; i++) {
+        const Expr *w = jt->w[i];
+        if (sc->fills[jt->from[i]] || w->konst || !(access_local_to(sc->sl, k, w) || match_term(sc->sl, k, w))) continue;
+        own = and_also(a, own, access_rebased(a, w, &sc->sl->src[k]));
+    }
+    return own;
 }
 
 void access_plan_outer(Scan *sc) {
@@ -240,8 +258,8 @@ void access_plan_outer(Scan *sc) {
     for (int i = 0; i < jt->n + jt->nmore; i++) {
         const bool more = i >= jt->n;
         const Expr *w = more ? jt->more[i - jt->n] : jt->w[i];
-        if ((!more && sc->fills[jt->from[i]]) || !own_term(sl, k, w) || (!big && !finds(sl, w))) continue;
-        own = and_also(a, own, rebased(a, w, s));
+        if ((!more && sc->fills[jt->from[i]]) || !own_term(sl, k, w) || (!big && !finds(sl, w) && !match_term(sl, k, w))) continue;
+        own = and_also(a, own, access_rebased(a, w, s));
         sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
     if (!own) return;

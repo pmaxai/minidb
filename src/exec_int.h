@@ -473,6 +473,7 @@ typedef struct Scan {
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
     bool counts;        /* joins: the last level's rows are only counted (joincount.c): one comes for all that its lookup finds, … */
     size_t alike;       /* … standing for so many (1 when it is a row of its own) */
+    int first;          /* joins: 1 + the source that has to be the outermost (0: any; before scan_narrow) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     int *on_lvl;        /* … the level where item j's ON has all its tables */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
@@ -564,6 +565,20 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* jointopk.c: ORDER BY a distance or a rank LIMIT k over a join (or, for
+ * min(distance) by groups, over one table). _plan (before scan_narrow): is
+ * e, ordered as `by` says, one of a single source? _round, in place of
+ * scan_narrow: a scan of only that table's best `take` rows and what they
+ * join (*all: there are no more); false: not possible, use a scan of its own. */
+typedef struct JoinTopk {
+    int src;
+    const Expr *e;
+    OrderTerm order;
+    size_t take, rows; /* rows: the table's */
+} JoinTopk;
+bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
+bool same_distance(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
+bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
 /* A term `vec_distance_*(column, constant) < number` of WHERE: the scan
  * visits only the rows it can keep (their distances, or bounds, computed
  * in one loop), unless scan_vec_topk serves an ORDER BY such a distance. */
@@ -631,6 +646,10 @@ uint32_t access_reads(const SourceList *sl, const Expr *e);
  * finds, or NULL; whether no other condition names source k; the rows
  * left of its current round, which ends (1: they have to be tested). */
 const Expr *access_exact_term(const Scan *sc, int k);
+/* e, which reads source s alone, as a scan of that table by itself numbers
+ * its columns; all conditions on source k alone, so. */
+Expr *access_rebased(Arena *a, const Expr *e, const Source *s);
+const Expr *access_own_terms(Scan *sc, int k);
 bool access_only_term(const Scan *sc, int k, const Expr *term);
 size_t access_level_rest(Scan *sc, int k);
 /* Does e read no table but source k? */
@@ -722,6 +741,8 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
  * statement, so that its errors (unknown names, column counts) are
  * reported even when no row ever needed it. ctx: the query e belongs to. */
 bool check_unrun(EvalCtx *ctx, Expr *e);
+/* aggouter.c: an aggregate call just bound: whose is it (Expr.agg_out)? */
+void agg_place(Expr *call, const BindScope *sc);
 /* memo.c: q, a correlated subquery, reads column e of the enclosing query
  * depth levels out (noted when it binds), or what a query inside it reads.
  * memo_find: its result for these columns' current values, if kept; else,

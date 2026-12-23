@@ -72,6 +72,7 @@ struct Expr {
     bool glob;             /* EX_LIKE: GLOB instead of LIKE */
     int cast_aff;          /* EX_CAST: target Affinity */
     int agg;               /* EX_FUNC: 1 + aggregate slot, 0 if not one */
+    int agg_out;           /* … an aggregate of the query so many levels out (aggouter.c; 0: its own) */
     const char *name;      /* column or function name (NUL-terminated) */
     const char *table;     /* qualifier, or NULL */
     Expr **args;           /* function arguments */
@@ -290,6 +291,8 @@ typedef struct Select {
     int nouter;
     bool no_memo;          /* its result depends on more: random(), a WITH table that is correlated, too many columns */
     struct Memo *memo;
+    bool outer_aggs;       /* its subqueries hold aggregates of this query (aggouter.c) … */
+    signed char sub_aggs;  /* … or may: 1 (0: not looked yet, -1: no) */
     bool subs;             /* its expressions have subqueries in them (set when they bind) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */

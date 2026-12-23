@@ -11,6 +11,11 @@
 #include "hashmap.h"
 
 typedef VEC(Expr *) ExprList;
+/* aggouter.c: may the subqueries in s's results, HAVING and ORDER BY hold
+ * aggregates of s (then they have to be bound first)? Adds those in the
+ * subqueries of e to calls, as s sees them. */
+bool agg_in_subs(Select *s);
+void agg_pull(Expr *e, ExprList *calls, Arena *a);
 
 /* ORDER BY terms for compare_keys: NULLs first unless NULLS LAST / DESC. */
 typedef struct SortSpec {

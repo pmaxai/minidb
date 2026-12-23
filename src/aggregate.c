@@ -221,7 +221,7 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
 
 const Expr *agg_find(const Expr *e) {
     if (!e) return NULL;
-    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) return e;
+    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) return e->agg_out ? NULL : e;
     if (e->kind == EX_FUNC && e->win) return NULL;
     const Expr *f = agg_find(e->a);
     if (!f) f = agg_find(e->b);

@@ -415,6 +415,15 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (s->from[k].nusing) continue; /* ON built from USING is bound */
         const BindScope scope = {sl, NULL, 0, ctx->parent, s};
         if (!bind_scoped(s->from[k].on, &scope, ctx->err)) return false;
+        const JoinKind j = s->from[k].join;
+        if ((j == JOIN_LEFT || j == JOIN_RIGHT || j == JOIN_FULL) && k < 31 && s->from[k].on && !s->from[k].on->sub) {
+            const uint32_t r = access_reads(sl, s->from[k].on);
+            if (r != UINT32_MAX && r >> (k + 1)) {
+                db_error(ctx->err, "syntax_error", s->from[k].on->off, "ON clause references tables to its right");
+                db_error_hint(ctx->err, "the ON of a LEFT, RIGHT or FULL JOIN can only use the tables joined up to there");
+                return false;
+            }
+        }
     }
     return true;
 }
@@ -518,7 +527,10 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep) {
     const int c = access_level_col(sc->sl, k, e);
     if (c < 0) return false;
     if (c != t->ncols && c != t->ipk) return !e->coll && keep > 0 && scan_walk_for(sc, k, c, desc, keep);
-    if ((sc->outer && sc->outer->ix) || !colidx_rowid_ordered(t)) return false; /* (in an index's order) */
+    if (!colidx_rowid_ordered(t)) return false;
+    for (size_t i = 1; sc->outer && sc->outer->ix && i < sc->outer->ix_n; i++) { /* (an index's rows: of one key, they come by rowid) */
+        if (sc->outer->ix[i] < sc->outer->ix[i - 1]) return false;
+    }
     if (sc->outer && desc) scan_reverse(sc->outer); /* (a range of rowids, or rows by their column copies) */
     sc->rev0 = desc;
     return true;
