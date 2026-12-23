@@ -57,6 +57,7 @@ struct InCache {
     size_t mask;       /* slots - 1 (a power of two) */
     int64_t *slots;    /* -1 = empty, else index into keys */
     Value *keys;       /* converted as the comparison converts them */
+    size_t *odd, nodd; /* rows (a, b): those with a NULL, which are in no slot */
 };
 
 typedef struct Expr Expr;

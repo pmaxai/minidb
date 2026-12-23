@@ -306,8 +306,8 @@ static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, cons
             continue;
         }
         size_t s = value_hash(k) & c->mask;
-        while (c->slots[s] >= 0) s = (s + 1) & c->mask;
-        c->slots[s] = (int64_t)i;
+        while (c->slots[s] >= 0 && value_compare(c->keys[c->slots[s]], k) != 0) s = (s + 1) & c->mask;
+        c->slots[s] = (int64_t)i; /* (each value once: a column of few values would make long chains) */
     }
     c->built = true;
 }
@@ -490,6 +490,84 @@ static bool row_compare(EvalCtx *ctx, OpKind op, const Expr *l, const Expr *r, i
     return true;
 }
 
+/* The rows of (a, b) IN (SELECT x, y …): a hash set of them from the
+ * second time on that the same ones are tested, as for single values. */
+typedef struct RowSet {
+    const Expr **lx, **rx; /* per column: what gives either side's affinity, */
+    int *coll;             /* … and the collation */
+    const Value *vals;     /* n rows of k values */
+    size_t n;
+    int k;
+} RowSet;
+
+/* 1 row r is equal to l, 0 it may be (a NULL), -1 it is not. */
+static int row_equal(EvalCtx *ctx, const RowSet *s, const Value *l, size_t r) {
+    const Value *v = s->vals + r * (size_t)s->k;
+    int is = 1;
+    for (int i = 0; i < s->k; i++) {
+        const Value c = compare_exprs(ctx, OP_EQ, s->lx[i], l[i], s->rx[i], v[i], s->coll[i]);
+        if (c.type == VT_NULL) is = 0;
+        else if (!c.u.i) return -1;
+    }
+    return is;
+}
+
+/* False: it has a NULL. */
+static bool row_hash(EvalCtx *ctx, const RowSet *s, const Value *v, uint64_t *h) {
+    *h = 0;
+    for (int i = 0; i < s->k; i++) {
+        uint64_t x;
+        if (!equal_hash(ctx, s->lx[i], s->rx[i], v[i], s->coll[i], &x)) return false;
+        *h = mix64(*h + x);
+    }
+    return true;
+}
+
+static void row_set_build(EvalCtx *ctx, struct InCache *c, const RowSet *s) {
+    size_t cap = 16;
+    while (cap < s->n * 2) cap *= 2;
+    c->mask = cap - 1;
+    c->slots = arena_alloc_raw(ctx->arena, sizeof *c->slots * cap);
+    for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
+    c->odd = arena_alloc_raw(ctx->arena, sizeof *c->odd * (s->n + 1));
+    c->nodd = 0;
+    for (size_t r = 0; r < s->n; r++) {
+        const Value *v = s->vals + r * (size_t)s->k;
+        uint64_t h;
+        if (!row_hash(ctx, s, v, &h)) {
+            c->odd[c->nodd++] = r;
+            continue;
+        }
+        size_t at = h & c->mask;
+        bool have = false;
+        for (; c->slots[at] >= 0 && !have; at = (at + 1) & c->mask) {
+            const Value *w = s->vals + (size_t)c->slots[at] * (size_t)s->k;
+            have = true; /* (the very same row: many of them would make the probes long) */
+            for (int i = 0; have && i < s->k; i++) have = value_compare(v[i], w[i]) == 0;
+        }
+        if (!have) c->slots[at] = (int64_t)r;
+    }
+    c->built = true;
+}
+
+/* As row_equal, of all rows. */
+static int row_set_find(EvalCtx *ctx, struct InCache *c, const RowSet *s, const Value *l) {
+    uint64_t h;
+    if (!row_hash(ctx, s, l, &h)) { /* (l has a NULL: some row may be equal) */
+        for (size_t r = 0; r < s->n; r++) {
+            if (row_equal(ctx, s, l, r) == 0) return 0;
+        }
+        return -1;
+    }
+    for (size_t at = h & c->mask; c->slots[at] >= 0; at = (at + 1) & c->mask) {
+        if (row_equal(ctx, s, l, (size_t)c->slots[at]) == 1) return 1;
+    }
+    for (size_t i = 0; i < c->nodd; i++) {
+        if (row_equal(ctx, s, l, c->odd[i]) == 0) return 0;
+    }
+    return -1;
+}
+
 /* (a, b) IN (SELECT x, y …) and (a, b) IN ((1, 2), …): true if a row is
  * equal, else NULL if a row could be (a NULL pair), else false. A list of
  * two or more rows is a VALUES subquery to SQLite: its last row gives every
@@ -526,22 +604,25 @@ static bool eval_in_row(EvalCtx *ctx, const Expr *e, Value *out) {
         if (!row_value(ctx, &ls, i, &lx[i], &lv[i])) return false;
     }
     const Select *q = e->sub;
-    for (size_t r = 0; r < n; r++) {
-        bool all = true, null = false;
-        for (int i = 0; i < k && all; i++) {
-            const Expr *rx = q->res && i < q->nres ? q->res[i] : &no_affinity_expr; /* (VALUES: none) */
-            Value c = compare_exprs(ctx, OP_EQ, lx[i], lv[i], rx, vals[r * (size_t)k + (size_t)i],
-                                    compare_collation(lx[i], rx));
-            if (c.type == VT_NULL) null = true;
-            else if (!c.u.i) all = false;
-        }
-        if (all && !null) {
-            *out = v_int(!e->negated);
-            return true;
-        }
-        saw_null = saw_null || (all && null);
+    RowSet s = {lx, arena_alloc_raw(ctx->arena, sizeof(Expr *) * (size_t)k), arena_alloc_raw(ctx->arena, sizeof(int) * (size_t)k), vals, n, k};
+    for (int i = 0; i < k; i++) {
+        s.rx[i] = q->res && i < q->nres ? q->res[i] : &no_affinity_expr; /* (VALUES: none) */
+        s.coll[i] = compare_collation(lx[i], s.rx[i]);
     }
-    *out = saw_null ? v_null() : v_int(e->negated);
+    int is = -1;
+    struct InCache *c = e->in;
+    const bool again = c && c->src == vals && c->n == n;
+    if (again && n >= 8) {
+        if (!c->built) row_set_build(ctx, c, &s);
+        is = row_set_find(ctx, c, &s, lv);
+    } else {
+        for (size_t r = 0; r < n && is < 1; r++) {
+            const int x = row_equal(ctx, &s, lv, r);
+            if (x > is) is = x;
+        }
+    }
+    if (c && !again) c->src = vals, c->n = n, c->built = false;
+    *out = is == 0 ? v_null() : v_int((is == 1) != e->negated);
     return true;
 }
 

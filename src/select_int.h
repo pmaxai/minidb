@@ -75,7 +75,7 @@ bool where_ok(EvalCtx *ctx, Expr *where, bool *keep);
  * ascending, or all descending), when the first `keys` values of the first
  * one are in few of its rows: a query that needs only the first groups can
  * stop early. Leaves the scan as it was otherwise (false). */
-bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys);
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys, const Expr *where);
 
 /* group.c: an aggregate call in e (not one inside a window function's
  * own arguments only); the query with GROUP BY or aggregates. */

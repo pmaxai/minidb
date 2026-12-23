@@ -288,6 +288,7 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (!sc->fills[k]) find_terms(sc, k, sc->derived, p);
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
+        if (p->kind == LP_HASH && !p->by && !sc->rj && p->key->konst) memset(p, 0, sizeof *p); /* (a term on this table alone: early_own has it) */
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));

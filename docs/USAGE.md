@@ -387,6 +387,13 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   inside; local `WHERE` terms, ranges most, keep a table outside), so
   rows come in SQLite's order without `ORDER BY`. `CROSS JOIN` and
   `LEFT JOIN` keep the written order.
+- Joins by a range (`JOIN e ON e.at >= s.start AND e.at < s.end`, `o.id
+  BETWEEN c.id AND c.id + 3`) read only that range, by rowid or through an
+  index; with both bounds one is made for the statement if there is none.
+- Every other condition of a join is tested as soon as its tables have a
+  row, also `LIKE`, `IN`, `OR`, functions and subqueries.
+- `… UNION ALL … ORDER BY day DESC LIMIT 20` reads the first rows of each
+  part only (through its index if it has one); `UNION`, too.
 - `ORDER BY a, b … LIMIT k` on one table stops after `k` (+ `OFFSET`)
   rows when the rows already come in that order (index columns then
   rowid, or rowid order), and `ORDER BY col LIMIT k` reads an index on

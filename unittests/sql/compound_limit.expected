@@ -1,0 +1,27 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2000}
+{"ok": true, "changes": 667}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["day", "id"], "rows": [[null, 1], [null, 2], [null, 3], [null, 4], [null, 5]]}
+{"ok": true, "columns": ["day", "src", "id"], "rows": [[null, "b", 2921], [null, "b", 2882], [null, "b", 2843], [null, "b", 2840]]}
+{"ok": true, "columns": ["day"], "rows": [[null]]}
+{"ok": true, "columns": ["n", "s"], "rows": [[39.0, "0"], [38.0, "0"], [37.0, "0"], [36.0, "0"], [35.0, "0"], [34.0, "0"]]}
+{"ok": true, "columns": ["s"], "rows": [["0"]]}
+{"ok": true, "columns": ["s"], "rows": [["0"]]}
+{"ok": true, "columns": ["s"], "rows": [["0"], ["0"], ["0"]]}
+{"ok": true, "columns": ["n"], "rows": [[null], [null], [null], [null], [null], [null], [null]]}
+{"ok": true, "columns": ["n"], "rows": [[0], [1], [2], [3], [3.5], [4], [5]]}
+{"ok": true, "columns": ["n"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[2000], [1001], [1004], [1007]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 20, "column": 35, "hint": "columns of b: id, day, n, s"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION ALL do not have the same number of result columns", "line": 20, "column": 57, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["max(id)", "day"], "rows": [[667, "all"], [2000, null]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 23, "column": 57, "hint": "VALUES takes no ORDER BY here: write SELECT * FROM (VALUES …) ORDER BY …"}}
+{"ok": true, "columns": ["(SELECT group_concat(id) FROM (SELECT id FROM a WHERE n = x.n UNION ALL SELECT id FROM b WHERE n = x.n ORDER BY 1 LIMIT 3))"], "rows": [["1,41,81"], ["2,42,82"], ["3,43,83"]]}
+{"ok": true, "columns": ["id"], "rows": [[1001], [1004], [1007]]}
+{"ok": true, "columns": ["n", "count(*)"], "rows": [[null, 53], [0, 53], [1, 53]]}
+{"ok": true, "columns": ["day", "count(*)", "sum(n)"], "rows": []}
+{"ok": true, "columns": ["day"], "rows": []}

@@ -271,7 +271,7 @@ static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const in
  * the rows come in that order, so the first groups are the answer
  * (scan_first_keys). */
 static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t keep) {
-    if (!s->ngroup || s->having || (s->where && !sc->narrowed) || s->norder > s->ngroup) return false;
+    if (!s->ngroup || s->having || s->norder > s->ngroup) return false;
     const bool desc = s->norder && s->order[0].desc;
     if (desc && s->norder < s->ngroup) return false; /* (ties would come backwards) */
     for (int i = 0; i < s->norder; i++) {
@@ -281,7 +281,7 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
             return false;
         }
     }
-    return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep);
+    return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep, s->where);
 }
 
 /* GROUP BY … ORDER BY min(distance) LIMIT k (or max(1 - distance) DESC,

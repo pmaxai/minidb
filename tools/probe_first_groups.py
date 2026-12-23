@@ -39,7 +39,8 @@ def query(r, n):
     c = r.choice("abc")
     x, y = r.sample("abc", 2)
     w = r.choice(["", "", " WHERE %s > %s" % (c, r.choice(["5", "'w2'", "100", "'2026-12-05'"])),
-                  " WHERE %s IS NOT NULL" % x, " WHERE id > %d" % r.randint(0, n)])
+                  " WHERE %s IS NOT NULL" % x, " WHERE id > %d" % r.randint(0, n),
+                  " WHERE id %% %d = 1" % r.choice([2, 3, 40, 900]), " WHERE length(%s) > %d" % (x, r.randint(1, 3)), " WHERE %s IN (SELECT %s FROM t WHERE id %% 9 = 4)" % (x, x)])
     order = "ORDER BY id" + d
     return r.choice([
         f"SELECT DISTINCT {c} FROM t{w} ORDER BY {c}{d} {limit}",

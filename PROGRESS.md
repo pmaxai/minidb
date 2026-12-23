@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 05:58 UTC
+Updated: 2026-12-23 06:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,7 +21,11 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
-- 05:58 UTC (23 Dec) speed: join levels bounded by other tables' values
+- 06:05 UTC (23 Dec) speed, all found by tools/probe_slow.py: compounds
+  with ORDER BY … LIMIT read each part's first rows (7.8 -> 0.06 ms),
+  row values in IN by a hash set (310 -> 3.3 ms), first groups under any
+  WHERE by an index walk, IN sets hold each value once (was quadratic).
+- 05:54 UTC (23 Dec) speed: join levels bounded by other tables' values
   (`e.at BETWEEN s.a AND s.b`) read a range of rowids or of an index
   (joinrange.c): 1086 -> 0.2 ms. Found by the new tools/probe_slow.py
   (random queries, worst ratios to sqlite3). Fix: a race when the int8
@@ -53,9 +57,6 @@ None open.
   (before: every distance computed): 30k x 64 1.3-2.5 -> 0.06 ms. Exact
   searches in clusters give up only after their first lists. Scores,
   windows and groups search exactly whatever the recall target.
-- 02:57 UTC (23 Dec) rows equal in ORDER BY (or without one) of one small
-  table come in the order of the index SQLite reads, also for windows:
-  79.3 -> 99.98% of random queries. tools/probe_index_ties.py.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

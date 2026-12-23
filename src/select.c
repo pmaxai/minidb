@@ -129,7 +129,33 @@ static bool presorted_scan(const Select *s, const SourceList *sl, const ResultCo
     return nfirst == 0;
 }
 
-bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys) {
+/* Do the first rows of the index order the scan is in (a 32nd of all) hold
+ * one more than so many different keys (columns c) in rows that pass w? */
+static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const int *c, int n, bool desc, int64_t keys) {
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    DbError scratch = {0};
+    ctx->err = &scratch;
+    const Row *last = NULL;
+    int64_t found = 0;
+    const size_t part = sc->ix_n / 32;
+    for (size_t i = 0; i < part && found <= keys; i++) {
+        const Row *r = t->rows.items[sc->ix[desc ? sc->ix_n - 1 - i : i]];
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (!eval_expr(ctx, w, &v)) break;
+        if (value_truth(v) != 1) continue;
+        bool same = last;
+        for (int k = 0; same && k < n; k++) same = c[k] >= 0 && value_compare(r->vals[c[k]], last->vals[c[k]]) == 0;
+        found += !same;
+        last = r;
+    }
+    *ctx = was;
+    return found > keys;
+}
+
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys, const Expr *where) {
     if (sc->sl->n != 1 || n < 1 || keys < 1 || sc->done || sc->failed || sc->covering || sc->reverse) return false;
     Table *t = sc->sl->src[0].t;
     if (t->stream || t->gen || t->origin || t->rows.len < 1024) return false;
@@ -143,7 +169,8 @@ bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_
         if (!scan_sorted_by(sc, c, n)) return false;
     } else {
         if (!scan_index_order(sc, c[0])) return false;
-        if (!scan_sorted_by(sc, c, n) || colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX) {
+        if (!scan_sorted_by(sc, c, n) || (where ? !keys_soon(sc, t, where, c, n, desc, keys)
+                                                : colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX)) {
             sc->ix = NULL; /* back to a plain scan */
             sc->ix_n = 0;
             sc->ix_key = NULL;
@@ -160,7 +187,7 @@ bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_
  * direction, with a LIMIT: the rows come in that order, so the first
  * different ones are the answer (scan_first_keys). */
 static bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int *ref, Scan *sc, int64_t keep) {
-    if (!s->distinct || !s->norder || (s->where && !sc->narrowed)) return false;
+    if (!s->distinct || !s->norder) return false;
     const Expr **cols = arena_alloc(sc->ctx->arena, sizeof *cols * (size_t)s->norder);
     const bool desc = s->order[0].desc;
     for (int i = 0; i < s->norder; i++) {
@@ -172,7 +199,7 @@ static bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, con
         for (int i = 0; i < s->norder; i++) named = named || ref[i] == k || (rcs[k].e->kind == EX_COLUMN && cols[i]->kind == EX_COLUMN && cols[i]->col == rcs[k].e->col && !cols[i]->depth && !rcs[k].e->depth);
         if (!named) return false;
     }
-    return scan_first_keys(sc, cols, s->norder, desc, keep);
+    return scan_first_keys(sc, cols, s->norder, desc, keep, s->where);
 }
 
 /* How many of the first ORDER BY terms the scan's rows come sorted by, when

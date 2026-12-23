@@ -17,7 +17,7 @@ typedef struct RowBuf {
     VEC(Value *) rows;
     int *aff;                 /* the compound's column affinities so far (-1 none) */
     const char **decl0;       /* the first core's declared types (NULL: unknown) */
-    bool first_only;          /* one row is enough */
+    size_t enough;            /* so many rows are (0: all are wanted) */
 } RowBuf;
 
 static bool num_aff(int a) { return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL; }
@@ -47,7 +47,7 @@ static bool buf_row(RowSink *k, const Value *vals) {
     Value *copy = arena_alloc_raw(b->a, sizeof(Value) * (size_t)(b->ncols + 1));
     memcpy(copy, vals, sizeof(Value) * (size_t)b->ncols);
     vec_push(&b->rows, copy);
-    return !b->first_only; /* (false without an error: stop) */
+    return b->rows.len != b->enough; /* (false without an error: stop) */
 }
 
 /* The rows of UNIONs of which only the first is wanted (LIMIT 1, a scalar
@@ -235,6 +235,120 @@ static bool resolve_terms(const Select *w, const RowBuf *acc, int *ref, DbError 
     return true;
 }
 
+/* ---- the first rows of a compound ----
+ * … UNION ALL … ORDER BY day DESC LIMIT 20: the first 20 of all are among
+ * the first 20 of each core, so each is run with that ORDER BY and LIMIT
+ * (and may find them through an index). With a UNION after or before a
+ * core its rows may be made DISTINCT, and rows equal in the ORDER BY come
+ * in the order of all columns. Not when a column has another collation in
+ * a core than in the compound. */
+typedef struct CoreWas {
+    OrderTerm *order;
+    int norder;
+    Expr *limit;
+    bool distinct;
+} CoreWas;
+
+static int core_coll(const Select *c, int i) { return c->res && i < c->nres ? expr_own_collation(c->res[i]) : -1; }
+
+/* Per column the collation that UNION, EXCEPT and the order use: that of
+ * the leftmost core whose column has one. */
+static int *column_colls(const Select *core, int ncols, Arena *a) {
+    int *colls = arena_alloc(a, sizeof(int) * (size_t)(ncols > 0 ? ncols + 1 : 1));
+    for (int i = 0; i < ncols; i++) {
+        int k = -1;
+        for (const Select *c = core; c && k < 0; c = c->next) k = core_coll(c, i);
+        if (k > 0) colls[i] = k;
+    }
+    return colls;
+}
+
+static Expr *number(Arena *a, int64_t n) {
+    Expr *e = arena_alloc(a, sizeof *e);
+    e->kind = EX_LITERAL;
+    e->lit = v_int(n);
+    return e;
+}
+
+/* How many rows LIMIT and OFFSET need, 0: not known or all. */
+static size_t rows_needed(Db *db, const Select *w) {
+    enum { MOST = 1 << 20 };
+    DbError scratch = {0};
+    EvalCtx ctx = {.arena = &db->stmt_arena, .err = &scratch};
+    int64_t limit, offset = 0;
+    if (!w->limit || !eval_limit(&ctx, w->limit, &limit) || (w->offset && !eval_limit(&ctx, w->offset, &offset))) return 0;
+    if (offset < 0) offset = 0;
+    return limit <= 0 || limit > MOST || offset > MOST ? 0 : (size_t)(limit + offset);
+}
+
+/* Gives w's cores the ORDER BY and LIMIT; was[i]: what core i had. False:
+ * they stay as they are. */
+static bool limit_cores(Db *db, Select *w, size_t need, bool typed, EvalCtx *outer, CoreWas *was) {
+    Arena *a = &db->stmt_arena;
+    int ops = 0, last_union = -1, n = 0;
+    for (const Select *c = w->compound; c; c = c->next, n++) {
+        if (c->nvalues || c->compound || c->norder || c->limit) return false;
+        if (!c->next) break;
+        if (c->next_op != CO_UNION && c->next_op != CO_UNION_ALL) return false;
+        if (c->next_op == CO_UNION) last_union = ops;
+        ops++;
+    }
+    /* a dry run binds the cores: the names and collations of their columns */
+    DbError scratch = {0};
+    RowBuf names = {.a = a, .ncols = -1, .op = "UNION"};
+    bool ok = true;
+    db->dry++;
+    for (Select *c = w->compound; c && ok; c = c->next) {
+        RowSink sink = {.begin = buf_begin, .row = buf_row, .ud = &names, .err = &scratch, .typed = typed};
+        ok = run_select(db, c, &sink, &scratch, outer);
+    }
+    db->dry--;
+    vec_free(&names.rows);
+    int *ref = arena_alloc(a, sizeof(int) * (size_t)(w->norder + 1));
+    if (!ok || names.ncols <= 0 || !resolve_terms(w, &names, ref, &scratch)) return false; /* (the real run reports it) */
+    const int *colls = column_colls(w->compound, names.ncols, a);
+    for (const Select *c = w->compound; c; c = c->next) {
+        if (!c->res || c->nres != names.ncols) return false;
+        for (int i = 0; i < names.ncols; i++) {
+            if ((core_coll(c, i) > 0 ? core_coll(c, i) : 0) != colls[i]) return false;
+        }
+    }
+    for (int t = 0; t < w->norder; t++) {
+        if (w->order[t].e->kind == EX_COLLATE && w->order[t].e->coll != colls[ref[t]]) return false;
+    }
+    const int norder = w->norder + (last_union >= 0 ? names.ncols : 0);
+    int i = 0;
+    for (Select *c = w->compound; c; c = c->next, i++) {
+        was[i] = (CoreWas){c->order, c->norder, c->limit, c->distinct};
+        OrderTerm *by = arena_alloc(a, sizeof *by * (size_t)norder);
+        for (int t = 0; t < norder; t++) {
+            if (t < w->norder) by[t] = w->order[t];
+            by[t].e = number(a, t < w->norder ? ref[t] + 1 : t - w->norder + 1);
+        }
+        c->order = by;
+        c->norder = norder;
+        c->limit = number(a, (int64_t)need);
+        c->distinct = c->distinct || (last_union >= 0 && i <= last_union + 1); /* (a UNION at or after it) */
+    }
+    return true;
+}
+
+static void cores_back(Select *w, const CoreWas *was) {
+    for (Select *c = w->compound; c; c = c->next, was++) {
+        c->order = was->order;
+        c->norder = was->norder;
+        c->limit = was->limit;
+        c->distinct = was->distinct;
+    }
+}
+
+static bool all_appended(const Select *w) {
+    for (const Select *c = w->compound; c->next; c = c->next) {
+        if (c->next_op != CO_UNION_ALL) return false;
+    }
+    return true;
+}
+
 static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *sink, DbError *err) {
     Arena *a = &db->stmt_arena;
     EvalCtx ctx = {.arena = a, .err = err};
@@ -344,14 +458,30 @@ static const char **compound_types(const Select *first, const char *const *decl0
     return types;
 }
 
+static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer);
+
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
-    Arena *a = &db->stmt_arena;
     const bool one = first_row_only(w, sink);
-    RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .first_only = one};
+    const size_t need = one ? 1 : db->dry ? 0 : rows_needed(db, w);
+    if (!need || !w->norder) return run_cores(db, w, one || all_appended(w) ? need : 0, sink, err, outer);
+    int n = 0;
+    for (const Select *c = w->compound; c; c = c->next) n++;
+    CoreWas *was = arena_alloc(&db->stmt_arena, sizeof *was * (size_t)n);
+    const bool given = !(outer && w->correlated) && limit_cores(db, w, need, sink->typed, outer, was);
+    const bool ok = run_cores(db, w, 0, sink, err, outer);
+    if (given) cores_back(w, was);
+    return ok;
+}
+
+/* need: the first so many rows of the cores one after another are the
+ * result (0: all are combined as their operators say). */
+static bool run_cores(Db *db, Select *w, size_t need, RowSink *sink, DbError *err, EvalCtx *outer) {
+    Arena *a = &db->stmt_arena;
+    RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .enough = need};
     RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
     Select *core = w->compound;
     bool ok = run_select(db, core, &ask, err, outer) || (acc.rows.len && !err->set);
-    bool have = one && acc.rows.len;
+    size_t have = acc.rows.len;
     w->correlated |= core->correlated;
     outer_merge(w, core, a);
     /* every core runs first: the columns' collations (for UNION, INTERSECT,
@@ -359,26 +489,19 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     VEC(RowBuf) bufs = {0};
     for (Select *c = core; ok && c->next; c = c->next) {
         Select *right = c->next;
-        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff, .first_only = one};
+        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff};
         RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
-        db->dry += have; /* (it only binds then) */
+        const bool full = need && have >= need;
+        rb.enough = need && !full ? need - have : 0;
+        db->dry += full; /* (it only binds then) */
         ok = run_select(db, right, &rsk, err, outer) || (rb.rows.len && !err->set);
-        db->dry -= have;
-        have = have || (one && rb.rows.len);
+        db->dry -= full;
+        have += rb.rows.len;
         w->correlated |= right->correlated;
         outer_merge(w, right, a);
         vec_push(&bufs, rb);
     }
-    int *colls = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1));
-    for (int i = 0; ok && i < acc.ncols; i++) {
-        for (Select *c = core; c; c = c->next) {
-            int k = c->res && i < c->nres ? expr_own_collation(c->res[i]) : -1;
-            if (k >= 0) {
-                colls[i] = k;
-                break;
-            }
-        }
-    }
+    int *colls = column_colls(core, ok ? acc.ncols : 0, a);
     const char **types = NULL;
     int *own = arena_alloc(a, sizeof(int) * (size_t)(acc.ncols > 0 ? acc.ncols + 1 : 1)); /* the columns' collations outside: the first core's */
     if (ok && acc.ncols > 0) {
@@ -388,10 +511,10 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     size_t b = 0;
     bool distinct = false, appended = false; /* a UNION, INTERSECT or EXCEPT; a UNION ALL after it */
     for (; core->next && b < bufs.len; core = core->next, b++) {
-        if (ok) combine(&acc, &bufs.items[b], one ? CO_UNION_ALL : core->next_op, colls);
+        if (ok) combine(&acc, &bufs.items[b], need ? CO_UNION_ALL : core->next_op, colls);
         vec_free(&bufs.items[b].rows);
         appended = distinct && core->next_op == CO_UNION_ALL;
-        distinct = !one && (distinct || core->next_op != CO_UNION_ALL);
+        distinct = !need && (distinct || core->next_op != CO_UNION_ALL);
     }
     vec_free(&bufs);
     /* with any of them SQLite merges sorted inputs: all rows come in order
