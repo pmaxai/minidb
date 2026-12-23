@@ -80,7 +80,18 @@ def query(r, few, rows):
     if k < 0.8:
         f = r.choice(["count(*)", "max(d)", "sum(x.d)", "min(x.id)"])
         return "SELECT o.id, (SELECT %s FROM t x WHERE %s) FROM s o" % (f, where(r, few, "x.", "o")), None
-    if k < 0.85:
+    if k < 0.83:  # values in a whole column of t, for few and for many rows
+        c, c2 = r.choice(COLS), r.choice(COLS + "i")
+        c2 = "id" if c2 == "i" else c2 if r.random() < 0.3 else c
+        some = r.choice(["", "", "", " WHERE a > 1"])
+        if r.random() < 0.6:
+            return "SELECT o.id, o.%s IN (SELECT %s FROM t%s), o.%s NOT IN (SELECT %s FROM t%s) FROM s o" % (c, c2, some, c, c2, some), None
+        return "SELECT count(*) FROM t WHERE %s %sIN (SELECT %s FROM t%s)" % (c, r.choice(["", "NOT "]), c2, some), None
+    if k < 0.86:
+        if r.random() < 0.5:
+            c = r.choice(COLS)
+            rest = " AND " + where(r, few, "x.") if r.random() < 0.6 else ""
+            return "SELECT o.id FROM %s o WHERE %sEXISTS (SELECT 1 FROM t x WHERE x.%s = o.%s%s)" % (r.choice(["s", "t"]), r.choice(["", "NOT "]), c, c, rest), None
         return "SELECT o.id FROM s o WHERE EXISTS (SELECT 1 FROM t x WHERE %s)" % where(r, few, "x.", "o"), None
     what, end = r.choice([("o.id, x.id", ""), ("o.id, count(*)", " GROUP BY o.id"), ("o.id, count(x.id), sum(x.d)", " GROUP BY o.id"), ("count(*)", "")])
     join = r.choice(["JOIN", "JOIN", "LEFT JOIN"])

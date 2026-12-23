@@ -323,6 +323,9 @@ typedef struct Select {
      * values of the rows that pass the rest of WHERE; NULL: by the inner
      * column's index), -1 not so */
     signed char xstate;
+    bool xmany;            /* … too many lookups in an index: the values are to be hashed */
+    size_t xlooked;        /* … lookups so far */
+    int64_t xspent;        /* … nanoseconds spent on running it per row before that is decided */
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;

@@ -102,6 +102,10 @@ static bool in_order(const Scan *sc, const Table *t, const Pick *p) {
     return e->kind == EX_COLUMN && e->name && table_find_column(t, e->name) == (item ? item->col : p->ix.k->cols[p->n]);
 }
 
+static bool asks_subquery(const Terms *ts, const Pick *p) {
+    return p->in >= 0 && ts->t[p->at[p->in]].in->sub;
+}
+
 bool scan_pick(Scan *sc, Table *t, const Expr *where) {
     if (!where) return false;
     Db *db = sc->ctx->db;
@@ -131,6 +135,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         Found g;
         const bool wide = (p[at].range || p[at].whole) && !p[at].n;
         if (best >= 0 && f.n <= (wide ? 64 : 16)) break;
+        if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
         if (p[at].whole && g.n > t->rows.len / 8) continue; /* (rows all over memory: a scan is as fast) */
         if (best >= 0 && g.n >= (wide && !p[best].range && !p[best].whole ? f.n / 8 : f.n)) continue;

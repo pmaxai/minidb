@@ -345,6 +345,8 @@ static bool eval_in_select(EvalCtx *ctx, const Expr *e, Value a, Value *out) {
     const Value *vals;
     size_t n;
     if (!ctx->subquery) return db_error(ctx->err, "syntax_error", e->off, "subqueries are not allowed here");
+    if (in_by_index(ctx, e, a, out)) return true;
+    if (ctx->err && ctx->err->set) return false;
     if (!ctx->subquery(ctx, e, 0, &vals, &n)) return false;
     if (n == 0) {
         *out = v_int(e->negated ? 1 : 0);

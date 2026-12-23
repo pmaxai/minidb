@@ -27,6 +27,10 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%), value indexes in the file.
 
 ## Done (latest 10, newest first)
+- 14:02 UTC (23 Dec) speed: `x IN (SELECT col FROM t)` and EXISTS look values up in
+  t's index while they are few beside its rows (a set of all of them only
+  after that; EXISTS with more conditions runs per row for as long as that
+  costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
 - 13:36 UTC (23 Dec) speed: an OR whose sides all have an index reads those rows
   only (ixor.c), so do lists of row values; x = 1 OR x = 2 is an IN list;
   LIKE 'abc%' over a NOCASE index and GLOB 'abc*' over a plain one are
@@ -82,10 +86,6 @@ probe_index_values.py --order 86%), value indexes in the file.
   0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
   queued rows at once (19,500 rows 58 -> 3.3 ms, sqlite3 8). Limit 10M rows
   or 1 GB instead of 1M rows. probe_recursive knows graph walks.
-- 08:59 UTC (23 Dec) fix + speed: an upsert of 2000 rows into a table of
-  100,000 ran out of memory (arrays of a flag per table row for each row):
-  flags are kept and only those set are unset (rowflags.c). 1000 rows into
-  100,000: 103 -> 3.6 ms, DO NOTHING 27 -> 0.8 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
