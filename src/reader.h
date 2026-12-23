@@ -25,18 +25,27 @@ typedef struct StmtReader {
     void *idle_ud;
     size_t ahead;       /* end of the statement after the one handed out, if
                            reader_more found it (0: not looked for) */
+    size_t ahead2;      /* end of the one after that (reader_peek2), else 0 */
     bool ended;         /* reader_next_ready saw the end of the input */
+    size_t chunk;       /* bytes asked for in one read */
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);
 void reader_free(StmtReader *r);
 /* Returns false at end of input. line and col give the position of text[0]. */
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col);
+/* For a load of long statements (ahead.h): reads of 1 MB, and a pipe that
+ * holds as much where the system has one to offer (Linux), so that the
+ * statement after the one that runs is in memory whole more often than
+ * with 64 KB of each. Once; nothing changes if the pipe stays as it is. */
+void reader_widen(StmtReader *r);
 /* While a statement runs: is the next one in memory already, complete?
  * Reads nothing; the text handed out stays valid. */
 bool reader_more(StmtReader *r);
 /* … and its text. */
 bool reader_peek(StmtReader *r, const char **text, size_t *len);
+/* The statement after that one, on the same terms. */
+bool reader_peek2(StmtReader *r, const char **text, size_t *len);
 /* reader_next that never waits: false when no complete statement is in
  * memory and none has arrived (the caller then waits with reader_next;
  * the end of the input is found there too). Does not call idle. */

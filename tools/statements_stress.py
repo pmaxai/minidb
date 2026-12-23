@@ -4,7 +4,8 @@ that two reader sessions meet everything a SELECT builds on first use at the sam
 indexes, column copies, the keyword index, int8 copies and vector index data, recent embed()
 results), and so that every kind of barrier is crossed (writes, transactions, PRAGMA
 vector_recall, branches, statements given back). Each script runs with MINIDB_STATEMENTS=serial
-and =parallel (MINIDB_STATEMENTS_MIN_US=0), in memory and on a file; the outputs must be equal.
+and =parallel or =ahead in turn (MINIDB_STATEMENTS_MIN_US=0, MINIDB_STATEMENTS_AHEAD_MIN=0), in memory and
+on a file; the outputs must be equal.
 
     python3 tools/statements_stress.py [--seeds 20] [--first 1] [--bin ./minidb] [--no-embed] [--size 3000]
 
@@ -110,12 +111,13 @@ def script(seed, size, embed):
 
 
 def run(binary, text, mode, dbpath):
-    env = dict(os.environ, MINIDB_STATEMENTS=mode, MINIDB_STATEMENTS_MIN_US="0", MINIDB_STATEMENTS_TRACE="1")
+    env = dict(os.environ, MINIDB_STATEMENTS=mode, MINIDB_STATEMENTS_MIN_US="0", MINIDB_STATEMENTS_AHEAD_MIN="0",
+               MINIDB_STATEMENTS_TRACE="1")
     p = subprocess.run([binary, "--json"] + ([dbpath] if dbpath else []), input=text.encode(), capture_output=True,
                        env=env, timeout=1800)
     err = p.stderr.decode("utf-8", "replace")
     m = re.search(r"statements parallel: (\d+) runs, (\d+) statements in them, (\d+) given back", err)
-    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln)
+    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln)
     return p.stdout.decode("utf-8", "replace").split("\n"), p.returncode, rest, [int(x) for x in m.groups()] if m else [0, 0, 0]
 
 
@@ -127,30 +129,33 @@ def main():
     ap.add_argument("--no-embed", action="store_true")
     ap.add_argument("--size", type=int, default=3000)
     ap.add_argument("--keep", help="write the first script that differs here")
+    ap.add_argument("--modes", default="parallel,ahead", help="the methods compared with serial, in turn by seed")
     args = ap.parse_args()
     bad, total, lines = 0, [0, 0, 0], 0
     for seed in range(args.first, args.first + args.seeds):
         stmts = script(seed, args.size, not args.no_embed)
         text = "\n".join(stmts) + "\n"
+        modes = [m for m in args.modes.split(",") if m]
+        mode = modes[seed % len(modes)]
         for where in ("memory", "file"):
             with tempfile.TemporaryDirectory() as d:
                 a, rc_a, err_a, _ = run(args.bin, text, "serial", os.path.join(d, "a.db") if where == "file" else None)
-                b, rc_b, err_b, st = run(args.bin, text, "parallel", os.path.join(d, "b.db") if where == "file" else None)
+                b, rc_b, err_b, st = run(args.bin, text, mode, os.path.join(d, "b.db") if where == "file" else None)
             total = [x + y for x, y in zip(total, st)]
             problem = None
             if rc_a != 0 or rc_b != 0 or err_a or err_b:
-                problem = f"exit status {rc_a}/{rc_b}; standard error serial: {err_a[:1500]} parallel: {err_b[:3000]}"
+                problem = f"exit status {rc_a}/{rc_b}; standard error serial: {err_a[:1500]} {mode}: {err_b[:3000]}"
             elif len(a) != len(b) or len(a) != len(stmts) + 1:
-                problem = f"{len(stmts)} statements, {len(a) - 1} lines serial, {len(b) - 1} parallel"
+                problem = f"{len(stmts)} statements, {len(a) - 1} lines serial, {len(b) - 1} {mode}"
             else:
                 for i, (x, y) in enumerate(zip(a, b)):
                     lines += 1
                     if x != y:
-                        problem = f"statement {i + 1}: {stmts[i][:300]}\n    serial:   {x[:400]}\n    parallel: {y[:400]}"
+                        problem = f"statement {i + 1}: {stmts[i][:300]}\n    serial:   {x[:400]}\n    {mode}: {y[:400]}"
                         break
             if problem:
                 bad += 1
-                print(f"DIFF seed {seed} ({where}): {problem}")
+                print(f"DIFF seed {seed} ({where}, {mode}): {problem}")
                 if args.keep:
                     with open(args.keep, "w") as f:
                         f.write(text)

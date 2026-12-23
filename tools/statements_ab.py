@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Area statements: tests/bench.py with MINIDB_STATEMENTS=serial and =parallel in turn, N times each;
-prints the median and the best time of every benchmark (4 digits, from bench.py's --csv) and
-serial / parallel.
+"""Area statements: tests/bench.py with two methods in turn (MINIDB_STATEMENTS=serial and =parallel, or
+--modes parallel,ahead), N times each; prints the median and the best time of every benchmark (4 digits,
+from bench.py's --csv) and first / second.
 
-    python3 tools/statements_ab.py [-n 3] [--reps R] [--quick] [--only NAME,…] [--skip NAME,…] [--min-us N] [--bin PROGRAM]
+    python3 tools/statements_ab.py [-n 3] [--modes A,B] [--reps R] [--quick] [--only NAME,…] [--skip NAME,…] [--min-us N] [--bin PROGRAM]
 
 --reps R: through tools/bench_reps.py (every batch of plain queries R times, its median)."""
 import argparse, csv, os, statistics, subprocess, sys, tempfile
@@ -20,8 +20,9 @@ def main():
     ap.add_argument("--min-us")
     ap.add_argument("--bin")
     ap.add_argument("--reps", type=int, default=0)
+    ap.add_argument("--modes", default="serial,parallel")
     args = ap.parse_args()
-    modes = ["serial", "parallel"]
+    modes = args.modes.split(",")
     times, order = {}, []
     for i in range(args.n):
         for mode in modes if i % 2 == 0 else modes[::-1]:
@@ -51,8 +52,8 @@ def main():
         by = times.get(name, {})
         if len(by) < 2:
             continue
-        s, p = statistics.median(by["serial"]), statistics.median(by["parallel"])
-        print(f"{name:20} serial {s:8.4f} (best {min(by['serial']):.4f})  parallel {p:8.4f} (best {min(by['parallel']):.4f})"
+        s, p = statistics.median(by[modes[0]]), statistics.median(by[modes[1]])
+        print(f"{name:20} {modes[0]} {s:8.4f} (best {min(by[modes[0]]):.4f})  {modes[1]} {p:8.4f} (best {min(by[modes[1]]):.4f})"
               f"  x{s / p if p else 0:.2f}")
 
 

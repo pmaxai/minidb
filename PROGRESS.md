@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 00:09 UTC
+Updated: 2026-12-23 02:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/statements-parallel merged at 3cd9d78, new default)
-Last run: unfinished: this run is still working (00:09 UTC); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/statements-ahead merged at da5b9ba, new default)
+Last run: unfinished: this run is still working (02:12 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,6 +21,11 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 02:12 UTC (23 Dec) reviewed exp/statements-ahead (long INSERTs parsed by a
+  second thread while the one before runs): new default, load_rows 0.60 ->
+  0.50 s, in memory 0.33 -> 0.20 s.
+- 01:44 UTC (23 Dec) speed: searches over joins on tables still in the file
+  read the nearest rows first, then what they join: 90 -> 16 ms.
 - 01:34 UTC (23 Dec) speed: searches over joins (chunks JOIN docs ORDER BY
   distance LIMIT 10; fts5 JOIN docs ORDER BY rank) and by groups
   (min(distance)) find the best rows first: 5.8 and 54 -> 0.3 ms.
@@ -45,11 +50,6 @@ None open.
 - 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
   without an index in its automatic index's order: rows, ties and
   group_concat as from SQLite; LEFT + INNER joins 3-10x faster.
-- 22:43 UTC reviewed exp/statements-parallel (area statements: waiting
-  SELECTs on all cores): new default; statements that wait for a column
-  copy help to make it (threads_shared).
-- 22:09 UTC wrong answer of 21:05 fixed: t LEFT JOIN o WHERE o.id > 5
-  kept rows without a match (carried-over conditions, joinplan.c).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)

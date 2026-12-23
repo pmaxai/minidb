@@ -563,6 +563,10 @@ void db_execute(Db *db, const char *text, size_t len, int line, int col, Output 
     execute(db, NULL, text, len, line, col, NULL, out);
 }
 
+void db_execute_parsed(Db *db, Stmt *st, const char *text, size_t len, int line, int col, Output *out) {
+    execute(db, st, text, len, line, col, NULL, out);
+}
+
 bool db_execute_read(Db *db, const char *text, size_t len, int line, int col, Output *out) {
     size_t was = out->sink->len;
     db->need_serial = false;
