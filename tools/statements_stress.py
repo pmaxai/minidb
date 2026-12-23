@@ -117,7 +117,7 @@ def run(binary, text, mode, dbpath):
                        env=env, timeout=1800)
     err = p.stderr.decode("utf-8", "replace")
     m = re.search(r"statements parallel: (\d+) runs, (\d+) statements in them, (\d+) given back", err)
-    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln)
+    rest = "\n".join(ln for ln in err.split("\n") if ln and "statements parallel:" not in ln and "statements ahead:" not in ln and "statements batched:" not in ln)
     return p.stdout.decode("utf-8", "replace").split("\n"), p.returncode, rest, [int(x) for x in m.groups()] if m else [0, 0, 0]
 
 
@@ -129,7 +129,7 @@ def main():
     ap.add_argument("--no-embed", action="store_true")
     ap.add_argument("--size", type=int, default=3000)
     ap.add_argument("--keep", help="write the first script that differs here")
-    ap.add_argument("--modes", default="parallel,ahead", help="the methods compared with serial, in turn by seed")
+    ap.add_argument("--modes", default="parallel,ahead,batched", help="the methods compared with serial, in turn by seed")
     args = ap.parse_args()
     bad, total, lines = 0, [0, 0, 0], 0
     for seed in range(args.first, args.first + args.seeds):
