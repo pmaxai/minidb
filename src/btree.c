@@ -44,6 +44,22 @@ static Entry read_entry(const uint8_t *node, size_t i) {
     return (Entry){pg_u32(e), pg_u32(e + 4), get_i64(e + 8), pg_u64(e + 16), 0};
 }
 
+/* The entry of cnt that holds row *skip of the node, *skip then counted
+ * from its first row (cnt: past the last). Reads only the row counts: a
+ * lookup by position passes half a node per level. */
+static size_t entry_of(const uint8_t *node, size_t cnt, uint64_t *skip) {
+    const uint8_t *rows = node + HDR + 4;
+    uint64_t left = *skip;
+    size_t i = 0;
+    for (; i < cnt; i++, rows += ENTRY) {
+        const uint32_t r = pg_u32(rows);
+        if (left < r) break;
+        left -= r;
+    }
+    *skip = left;
+    return i;
+}
+
 /* The entries of an interior node, 0 if its count is impossible. */
 static size_t node_count(const uint8_t *node) {
     size_t n = pg_count(node);
@@ -396,10 +412,8 @@ static bool slice_node(Pager *p, PageNo pg, uint64_t *skip, uint64_t *left, BtVi
     if (!b) return false;
     if (pg_type(b) == PG_INTERIOR) {
         size_t cnt = node_count(b);
-        for (size_t i = 0; i < cnt && *left; i++) {
-            Entry e = read_entry(b, i);
-            if (*skip >= e.rows) *skip -= e.rows;
-            else if (!slice_node(p, e.child, skip, left, fn, ud, depth + 1)) return false;
+        for (size_t i = entry_of(b, cnt, skip); i < cnt && *left; i++) {
+            if (!slice_node(p, read_entry(b, i).child, skip, left, fn, ud, depth + 1)) return false;
         }
         return cnt > 0;
     }
