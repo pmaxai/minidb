@@ -132,10 +132,10 @@ Nothing in the file format, build.sh, tests/ or the core types.
   the bench and 54-78 us against 55-58 in the engine alone). It is where
   memory lies: the groups are allocated after the lists and before the
   estimate's tables (ivf_est_make) and the calibration, and what comes
-  after them moves. Two loops of the walk whose buffers lie a multiple of
-  4096 bytes apart wait for each other on this processor (a load that
-  looks like it reads what a store just wrote), and malloc decides that
-  distance. Not from this branch as such: without groups the same
+  after them moves. A guess at the cause, not shown yet: two buffers of
+  the walk that lie a multiple of 4096 bytes apart (a load then looks to
+  the processor as if it read what a store just wrote, and waits), with
+  malloc deciding that distance. Not from this branch as such: without groups the same
   searches take 110-158 us between processes (r95, 1M). To do first in the
   next run: find the pair (a scratch build that allocates a block of
   0-4032 bytes in steps of 64 before ivf_est_make, CPU per search against
