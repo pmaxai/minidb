@@ -438,6 +438,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   the distances of all rows `WHERE` keeps are computed in one loop on all
   processor cores, and only the rows that can be among the first `k`
   (ties included) are sorted. The answer is the one a full sort gives.
+  `WHERE vec_distance_cosine(col, constant) < number` on the same distance
+  costs that search nothing (the nearest `k` are found, then those over
+  the number dropped); without the `ORDER BY … LIMIT` the rows under the
+  number are found the same way, in one loop (tables of 1024 rows or more).
 - A join whose `WHERE` requires `a.x IS NOT NULL OR b.y IS NOT NULL`, with
   `a` and `b` joined to the first table by `a.k = t.col` / `b.k = t.col`
   (numeric keys), skips the first table's rows whose key is in neither

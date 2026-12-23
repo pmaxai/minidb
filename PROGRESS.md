@@ -21,6 +21,8 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 00:30 UTC (23 Dec) speed: `WHERE distance < c` in vector searches: nearest
+  5 under a threshold 4.4 -> 0.26 ms, count under it 3.1 -> 0.63 ms.
 - 00:26 UTC (23 Dec) views, WITH tables and FROM subqueries are folded into
   their query (fold.c): a lookup in a view of 1M rows 160 -> 0.01 ms, a
   vector search over a subquery 6.4 -> 0.4 ms. Subqueries have no rowid.

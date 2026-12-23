@@ -711,6 +711,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (t->rows.len == 0 || t->gen) return; /* (a recursive CTE whose rows come on demand: plain scan) */
     if (!rowid_term(where, t, sc->ctx, &key)) {
         if (!narrow_by_index(sc, t, where) && !narrow_by_in(sc, t, where)) narrow_by_range(sc, t, where);
+        if (!sc->narrowed) scan_vec_below(sc, where);
         if (!sc->exact) scan_cc_prepare(sc, t, where);
         return;
     }

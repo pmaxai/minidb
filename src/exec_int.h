@@ -561,6 +561,10 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* A term `vec_distance_*(column, constant) < number` of WHERE: the scan
+ * visits only the rows it can keep (their distances, or bounds, computed
+ * in one loop), unless scan_vec_topk serves an ORDER BY such a distance. */
+void scan_vec_below(Scan *sc, const Expr *where);
 /* After scan_vec_topk, for SELECT … FROM t [WHERE numeric column terms]
  * ORDER BY col [, …] LIMIT k with col a numeric column no index leads
  * (aggscan.c): from col's copy, the scan visits only the rows whose col
