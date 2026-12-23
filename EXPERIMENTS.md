@@ -46,6 +46,7 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| subqueries | `(SELECT aggregate FROM … WHERE k = outer.c AND …)` for all keys at once (subgroups.c, 2026-12-23 17:20 UTC): when the runs per row have cost what one GROUP BY k over the tables does (60 ns a row, 150 in a file), that runs once and its results are looked up | default (integer, real or text keys, no group_concat) | 200k tasks with a count of 300k comments 374 -> 141 ms, 20k users: count with a partial index 58 -> 39, over a join 226 -> 134 (sqlite3 83, 11, 975) | main |
 | distance | scalar_f64 (distance.c); avx2_f64 (AVX2+FMA, f64 accumulators) | kept | quick vec_exact 0.085 s (scalar, 5 queries, 20k×384); avx2_f64 0.062 s, vec_index_query 0.454 → 0.279 s | main |
 | distance | avx512_f32b (avx2_f32b with 16 lanes, blocks of 64) | kept (no gain) | quick medians of 3 vs avx2_f32b: vec_exact 0.037 → 0.038 s, vec_index_query 0.193 → 0.202 s, vec_filter50 0.042 → 0.035 s (noise; per-row overhead and memory dominate) | main |
 | distance | neon_f32b and the other NEON kernels (neon.c: products, int8 codes with SDOT, coding, 4 × 4 matrix product, GELU, layernorm) | default on ARM64 (not measured: no such machine here) | tested on x86-64 on a C model of the intrinsics (tools/arm64.sh: all public tests pass) | main (2026-12-21) |

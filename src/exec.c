@@ -397,6 +397,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     out_flush(out);
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
+    sub_groups_free(db);
     db->ctes.len = 0;
     cold_end(db);
     cache_end();
@@ -551,6 +552,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
      * to free than the statement that follows may take) */
     for (size_t i = 0; i < db->temps.len; i++) table_free(db->temps.items[i]);
     db->temps.len = 0;
+    sub_groups_free(db);
     if (db->loaded) {
         db->ctes.len = 0;
         embed_prefetch_clear();

@@ -86,6 +86,7 @@ static ColIndex *load(const Table *t, const TableKey *k, const ColIdxFile *f, co
     ok = ok && o + m == n; /* (every row once) */
     if (ok && m) {
         colidx_sort(add, m, k, ints, false);
+        colidx_sort_by(k, ints, false);
         for (size_t to = n; m > 0;) { /* merged from the end */
             SortItem last = {0};
             if (o) last = (SortItem){t->rows.items[ci->pos[o - 1]], ci->pos[o - 1], ci->pfx[o - 1]};

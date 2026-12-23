@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 16:57 UTC
+Updated: 2026-12-23 17:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -23,6 +23,12 @@ its first column, GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:12 UTC (23 Dec) speed: a correlated subquery that aggregates the rows of one
+  key is computed for all keys at once when its runs have cost as much
+  (subgroups.c): a count per task, 200k tasks, 374 -> 141 ms. Fix: since
+  16:53 a process that read a changed table with its stored index could
+  crash (colidx_load.c, no sort key). The gate runs short probes with new
+  random numbers now (tools/gate_probes.sh), which find such things.
 - 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
   indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
   (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
@@ -75,10 +81,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   NOCASE name 6.3 -> 0.03. Fix: BETWEEN compares each side with its own
   collation. tools/probe_index_values.py (300,000 statements, 1 differs:
   SQLite's own LIMIT quirk).
-- 12:15 UTC (23 Dec) speed: join levels are found by several columns of an index
-  and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
-  over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
-  behind an equality 710 -> 2.3 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

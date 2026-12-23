@@ -95,6 +95,7 @@ struct Db {
     uint64_t point_uid;
     VEC(struct ColdTable) colds;  /* stand-ins for tables not read yet (cold.h) */
     uint64_t cold_uses;           /* … taken so far */
+    VEC(struct SubGroups *) sub_groups; /* of the running statement (subgroups.c) */
     bool all_ready;               /* every table of the current branch has its rows as of view */
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */
@@ -574,6 +575,9 @@ void scan_by_key(Scan *sc, const TableKey *k);
  * not known) and are likely to be found soon (scan_walk_for, covering.c). */
 bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
 bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
+/* The results of subqueries kept by key (subgroups.c) go, at the end of the
+ * statement. */
+void sub_groups_free(Db *db);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
  * source): bounds (lo > hi: none), or a sorted list from an IN (of a
  * subquery: only with subs); false if there is no such term. */

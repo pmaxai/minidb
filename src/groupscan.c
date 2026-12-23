@@ -1,89 +1,21 @@
 /* The rows of a scan into groups (select_int.h GroupScan). */
+#include "keymap.h"
 #include "select_int.h"
-#include "strbuf.h"
 
 #include <string.h>
 
-/* Which group has a key. One term with integer values (or integral reals,
- * as distinct_key folds them): an open-addressing map of the numbers; else
- * by the bytes of distinct_key. */
-typedef struct GroupMap {
-    size_t cap, used; /* of the numbers, load <= 1/2 */
-    int64_t *num;
-    uint32_t *at; /* group + 1, 0: free */
-    HashMap bytes;
-    StrBuf key;
-} GroupMap;
-
-static size_t place(const GroupMap *m, int64_t v) {
-    size_t i = (size_t)(((uint64_t)v * 0x9E3779B97F4A7C15ull) >> 32) & (m->cap - 1);
-    while (m->at[i] && m->num[i] != v) i = (i + 1) & (m->cap - 1);
-    return i;
-}
-
-static void grow(GroupMap *m) {
-    GroupMap n = *m;
-    n.cap = m->cap ? m->cap * 2 : 64;
-    n.num = xmalloc(sizeof *n.num * n.cap);
-    n.at = xcalloc(n.cap, sizeof *n.at);
-    for (size_t i = 0; i < m->cap; i++) {
-        if (!m->at[i]) continue;
-        const size_t j = place(&n, m->num[i]);
-        n.num[j] = m->num[i];
-        n.at[j] = m->at[i];
-    }
-    free(m->num);
-    free(m->at);
-    *m = n;
-}
-
-static void map_free(GroupMap *m) {
-    sb_free(&m->key);
-    hm_free(&m->bytes);
-    free(m->num);
-    free(m->at);
-}
-
-static bool integral(Value v, int64_t *i) {
-    if (v.type == VT_INT) {
-        *i = v.u.i;
-        return true;
-    }
-    if (v.type != VT_REAL || !(v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0)) return false;
-    *i = (int64_t)v.u.r;
-    return (double)*i == v.u.r;
-}
-
 /* The group with the values key (one more, *fresh, if there is none). */
-static size_t group_of(GroupScan *g, GroupMap *m, const Value *key, Value *folded, bool *fresh) {
+static size_t group_of(GroupScan *g, KeyMap *m, const Value *key, Value *folded, bool *fresh) {
     const int n = g->s->ngroup;
-    const size_t next = g->groups.len;
-    *fresh = false;
     if (!n) {
-        *fresh = !next;
+        *fresh = !g->groups.len;
         return 0;
-    }
-    int64_t v;
-    if (n == 1 && !g->coll && integral(key[0], &v)) {
-        if (m->used * 2 >= m->cap) grow(m);
-        const size_t i = place(m, v);
-        if (m->at[i]) return m->at[i] - 1;
-        m->num[i] = v;
-        m->at[i] = (uint32_t)(next + 1);
-        m->used++;
-        *fresh = true;
-        return next;
     }
     if (g->coll) { /* equal under the terms' collations: one group */
         for (int i = 0; i < n; i++) folded[i] = value_coll_key(g->sc->ctx->arena, key[i], g->coll[i]);
         key = folded;
     }
-    distinct_key(&m->key, key, n);
-    void *slot = NULL;
-    if (hm_get(&m->bytes, m->key.buf, m->key.len, &slot)) return (size_t)(uintptr_t)slot - 1;
-    hm_put(&m->bytes, m->key.buf, m->key.len, (void *)(uintptr_t)(next + 1));
-    *fresh = true;
-    return next;
+    return keymap_add(m, key, n, fresh);
 }
 
 /* Everything from column copies, if that can be. */
@@ -138,9 +70,8 @@ bool group_rows(GroupScan *g) {
     const size_t width = sc->sl->n > 1 ? (size_t)sc->sl->width : one && one->stream ? (size_t)one->ncols : 0;
     bool ok = true;
     if (g->copies && from_copies(g, &ok)) return ok;
-    GroupMap m = {0};
-    hm_init(&m.bytes, false);
-    sb_init(&m.key);
+    KeyMap m;
+    keymap_init(&m);
     Value *key = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1)), *folded = arena_alloc(a, sizeof(Value) * (size_t)(s->ngroup + 1));
     while (ok && scan_next(sc, &ok)) {
         bool keep = true;
@@ -173,7 +104,7 @@ bool group_rows(GroupScan *g) {
             if (sc->reverse || v.type != VT_NULL) break;
         }
     }
-    map_free(&m);
+    keymap_free(&m);
     return ok;
 }
 
