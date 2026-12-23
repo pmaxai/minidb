@@ -94,6 +94,8 @@ struct Ivf {
     float *coarse;   /* ncoarse × dims */
     uint32_t *gstart; /* group g's centroids: gmem[gstart[g] .. gstart[g + 1]) */
     uint32_t *gmem;
+    float typ2;      /* a row's squared distance to its centroid on average, about (0: not known);
+                        rows placed by the groups much farther than this are tried against every centroid */
     RowSlots slots;  /* the rows (rowslots.h) */
     IvfEntry *ent;   /* by slot, slots.cap of them */
     uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
