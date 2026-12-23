@@ -142,6 +142,7 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         const bool wide = (p[at].range || p[at].whole) && !p[at].n;
         if (best >= 0 && (t->origin || f.n <= (wide ? 64 : 16))) break; /* (a stand-in's few rows say nothing about the table: cold.h) */
         if (best >= 0 && f.n <= 4096 && asks_subquery(&ts, &p[at])) continue; /* (which may cost more than all these rows) */
+        if (sc->in_order && p[at].ix.k) colidx_make(t, p[at].ix.k);
         if (!ix_find(sc, t, &ts, &p[at], &g)) continue;
         if (p[at].whole && g.n > t->rows.len / 8) continue; /* (rows all over memory: a scan is as fast) */
         const bool ids = best >= 0 && !p[best].ix.k && !p[best].ix.xp; /* (rows one after the other) */

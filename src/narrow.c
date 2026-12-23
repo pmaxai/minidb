@@ -156,7 +156,7 @@ bool scan_index_order(Scan *sc, int col) {
 }
 
 int64_t scan_skip(Scan *sc, int64_t n) {
-    if (sc->done || sc->failed || sc->started || sc->sl->n != 1 || sc->cc_n || n <= 0) return 0;
+    if (sc->done || sc->failed || sc->started || sc->sl->n != 1 || sc->cc_n || sc->cc_nlike || n <= 0) return 0;
     const Table *t = sc->sl->src[0].t;
     if (t->gen || t->stream) return 0;
     const size_t end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->narrowed ? sc->end : t->rows.len;

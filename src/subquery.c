@@ -43,15 +43,13 @@ static bool list_row(RowSink *k, const Value *vals) {
     return ls->max == 0 || ls->vals.len < ls->max;
 }
 
-/* Whether e reads only its own query's row (no outer column, no
- * subquery, no window). */
-static bool local_only(const Expr *e) {
+bool sub_local(const Expr *e) {
     if (!e) return true;
     if (e->kind == EX_COLUMN) return e->depth == 0;
     if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win) return false;
-    if (!local_only(e->a) || !local_only(e->b) || !local_only(e->c)) return false;
+    if (!sub_local(e->a) || !sub_local(e->b) || !sub_local(e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
-        if (!local_only(e->args[i])) return false;
+        if (!sub_local(e->args[i])) return false;
     }
     return true;
 }
@@ -68,22 +66,22 @@ static void and_terms(Expr *w, Expr **out, int *n, int max) {
     }
 }
 
-/* The stored table that a subquery reads alone; NULL: something else. */
-static Table *one_table(const EvalCtx *ctx, const Select *sub) {
-    const FromItem *it = &sub->from[0];
+/* (select_int.h) */
+Table *sub_table(const EvalCtx *ctx, const Select *sub, int i) {
+    const FromItem *it = &sub->from[i];
     Db *db = ctx->db;
-    if (sub->nfrom != 1 || it->sub || it->is_func || it->schema) return NULL;
-    for (size_t i = 0; i < db->ctes.len; i++) {
-        const char *name = ((const Cte *)db->ctes.items[i])->name;
+    if (it->sub || it->is_func || it->schema) return NULL;
+    for (size_t c = 0; c < db->ctes.len; c++) {
+        const char *name = ((const Cte *)db->ctes.items[c])->name;
         if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return NULL;
     }
     Table *t = catalog_find(&db->catalog, it->name);
     return !t || t->view_sql || t->fts || t->stream || t->origin ? NULL : t;
 }
 
-/* … if it is in memory. */
+/* The stored table that a subquery reads alone, if it is in memory. */
 static Table *only_table(const EvalCtx *ctx, const Select *sub) {
-    Table *t = one_table(ctx, sub);
+    Table *t = sub->nfrom == 1 ? sub_table(ctx, sub, 0) : NULL;
     return t && t->cold ? NULL : t;
 }
 
@@ -107,11 +105,57 @@ static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *i
 
 /* What a subquery read of tables in the file goes (cold.h); its values v
  * stay. since: Db.cold_uses before it ran. */
-static void release_rows(EvalCtx *ctx, uint64_t since, Value *v, size_t n) {
+void sub_release(EvalCtx *ctx, uint64_t since, Value *v, size_t n) {
     Db *db = ctx->db;
     if (db->cold_uses == since) return;
     for (size_t i = 0; i < n; i++) v[i] = value_copy(ctx->arena, v[i]);
     cold_release(db, since);
+}
+
+bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k) {
+    enum { MAXT = 16 };
+    Expr *t[MAXT];
+    int nt = 0;
+    *k = (SubKey){0};
+    if (sub->compound || sub->next || sub->nfrom < 1 || sub->ngroup || sub->having || sub->nwin || sub->limit || sub->offset || sub->nctes || !sub->where) return false;
+    and_terms(sub->where, t, &nt, MAXT);
+    if (nt > MAXT) return false;
+    for (int i = 0; i < nt; i++) {
+        if (sub_local(t[i])) {
+            Expr *w = t[i];
+            if (k->rest) {
+                w = arena_alloc(ctx->arena, sizeof *w);
+                *w = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = k->rest, .b = t[i], .off = t[i]->off};
+            }
+            k->rest = w;
+            continue;
+        }
+        const Expr *a = t[i]->a, *b = t[i]->b;
+        if (k->in || t[i]->kind != EX_BINARY || t[i]->op != OP_EQ || a->kind != EX_COLUMN || b->kind != EX_COLUMN) return false;
+        if (a->depth == 0 && b->depth == 1) k->in = a, k->out = b;
+        else if (a->depth == 1 && b->depth == 0) k->in = b, k->out = a;
+        else return false;
+        k->coll = t[i]->coll;
+    }
+    return k->in != NULL;
+}
+
+Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) {
+    Select *d = arena_alloc(ctx->arena, sizeof *d);
+    *d = *sub;
+    d->distinct = false;
+    d->order = NULL;
+    d->norder = 0;
+    d->where = k->rest;
+    d->correlated = d->cached = d->ran = false;
+    d->res0 = NULL;
+    d->res = NULL;
+    d->nres = 0;
+    d->cache = NULL;
+    d->ncache = 0;
+    d->xstate = -1;
+    d->per_key = NULL;
+    return d;
 }
 
 /* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
@@ -122,88 +166,42 @@ static void release_rows(EvalCtx *ctx, uint64_t since, Value *v, size_t n) {
  * sub->xstate; false when it does not apply or the values are not to be
  * had (the query is then run per row as before), or not yet (*later). */
 static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
-    if (sub->compound || sub->next || sub->nfrom != 1 || sub->ngroup || sub->having || sub->nwin || sub->limit ||
-        sub->offset || sub->nctes || !sub->where) {
-        return false;
-    }
+    if (sub->nfrom != 1) return false;
     for (int i = 0; i < sub->ncols; i++) {
         if (!sub->cols[i].e || has_aggregate(sub->cols[i].e)) return false; /* (one row whatever WHERE says) */
     }
-    enum { MAXT = 16 };
-    Expr *t[MAXT];
-    int nt = 0, eq = -1;
-    and_terms(sub->where, t, &nt, MAXT);
-    if (nt > MAXT) return false;
-    const Expr *in = NULL, *out = NULL;
-    for (int i = 0; i < nt; i++) {
-        if (local_only(t[i])) continue;
-        const Expr *a = t[i]->a, *b = t[i]->b;
-        if (eq >= 0 || t[i]->kind != EX_BINARY || t[i]->op != OP_EQ || !a || !b || a->kind != EX_COLUMN ||
-            b->kind != EX_COLUMN) {
-            return false;
-        }
-        if (a->depth == 0 && b->depth == 1) in = a, out = b;
-        else if (a->depth == 1 && b->depth == 0) in = b, out = a;
-        else return false;
-        eq = i;
-    }
-    if (eq < 0) return false;
-    if (nt == 1 && exists_by_index(ctx, sub, in, out, t[eq]->coll)) {
+    SubKey k;
+    if (!sub_key(ctx, sub, &k)) return false;
+    const Expr *in = k.in, *out = k.out;
+    if (!k.rest && exists_by_index(ctx, sub, in, out, k.coll)) {
         sub->xouter = out;
         sub->xinner = in;
         sub->xset = NULL;
         return true;
     }
-    const Table *own = one_table(ctx, sub);
+    const Table *own = sub_table(ctx, sub, 0);
     const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
     const size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
     if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * (own->cold ? 100 : 50)) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;
     }
-    Expr *rest = NULL; /* the other terms, as an AND chain */
-    for (int i = 0; i < nt; i++) {
-        if (i == eq) continue;
-        if (!rest) {
-            rest = t[i];
-            continue;
-        }
-        Expr *and = arena_alloc(ctx->arena, sizeof *and);
-        and->kind = EX_BINARY;
-        and->op = OP_AND;
-        and->a = rest;
-        and->b = t[i];
-        and->off = t[i]->off;
-        rest = and;
-    }
-    Select *d = arena_alloc(ctx->arena, sizeof *d);
-    *d = *sub;
+    Select *d = sub_without_key(ctx, sub, &k);
     d->cols = arena_alloc(ctx->arena, sizeof *d->cols);
     d->cols[0] = (ResultCol){(Expr *)in, NULL, "k"};
     d->ncols = 1;
-    d->distinct = false;
-    d->order = NULL;
-    d->norder = 0;
-    d->where = rest;
-    d->correlated = d->cached = d->ran = false;
-    d->res0 = NULL;
-    d->res = NULL;
-    d->nres = 0;
-    d->cache = NULL;
-    d->ncache = 0;
-    d->xstate = -1;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
-    if (ok) release_rows(ctx, colds, ls.vals.items, ls.vals.len);
+    if (ok) sub_release(ctx, colds, ls.vals.items, ls.vals.len);
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
     if (ok) {
         sub->xouter = out;
         sub->xinner = in;
-        sub->xcoll = t[eq]->coll;
+        sub->xcoll = k.coll;
         sub->xset = in_set_new(ctx, &o, in, ls.vals.items, ls.vals.len, sub->xcoll);
     }
     vec_free(&ls.vals);
@@ -302,12 +300,13 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
         *n = sub->ncache;
         return true;
     }
+    if (e->kind == EX_SUBQUERY && sub->ran && sub_groups_find(ctx, e, vals, n)) return true;
     if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY};
-    const bool timed = e->kind == EX_EXISTS && !sub->xstate;
+    const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub));
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
@@ -318,7 +317,8 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     }
     Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
-    release_rows(ctx, colds, copy, ls.vals.len);
+    sub_release(ctx, colds, copy, ls.vals.len);
+    if (e->kind == EX_SUBQUERY) sub_groups_none(sub, copy, ls.vals.len);
     *vals = copy;
     *n = want > 1 ? ls.vals.len / (size_t)want : ls.vals.len;
     if (e->kind == EX_IN && (sub->nvalues || sub->compound)) in_values_affinity(ctx, e, copy, *n);

@@ -331,6 +331,7 @@ typedef struct Select {
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */
     int xcoll;
+    struct SubGroups *per_key; /* a scalar subquery: its results for all keys at once (subgroups.c) */
 } Select;
 
 typedef struct ColumnDef {

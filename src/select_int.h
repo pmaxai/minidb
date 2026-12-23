@@ -58,6 +58,35 @@ struct JoinGroups *join_groups_begin(Scan *sc, Select *s, Expr *const *calls, co
 bool join_groups_add(const struct JoinGroups *j, const EvalCtx *ctx, AggState *st, bool *lost);
 void join_groups_end(struct JoinGroups *j);
 
+/* subquery.c: a subquery whose only link to the query around it is one
+ * AND term of WHERE, in = out: a column of its own, and one of that query. */
+typedef struct SubKey {
+    const Expr *in, *out;
+    int coll;
+    Expr *rest; /* the other terms (NULL: none) */
+} SubKey;
+bool sub_key(const EvalCtx *ctx, const Select *sub, SubKey *k);
+/* A copy of sub to run once, without that term and ORDER BY. */
+Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k);
+/* The stored table that is item i of its FROM (NULL: something else). */
+Table *sub_table(const EvalCtx *ctx, const Select *sub, int i);
+/* What a subquery read of tables in the file goes (cold.h); its values v
+ * stay. since: Db.cold_uses before it ran. */
+void sub_release(EvalCtx *ctx, uint64_t since, Value *v, size_t n);
+
+/* subgroups.c: (SELECT count(*) FROM t WHERE t.k = outer.c …) for every row
+ * of the outer query: once running it for each has cost as much as one GROUP
+ * BY t.k over all of t, that is done and its results are looked up. */
+bool sub_groups_find(EvalCtx *ctx, const Expr *e, const Value **vals, size_t *n);
+/* Is it still being found out whether that pays (Select.xspent)? */
+bool sub_groups_wait(const Select *sub);
+/* The subquery ran by itself, though its groups are there: for a key without
+ * rows; v is the result of every such key. */
+void sub_groups_none(const Select *sub, const Value *v, size_t n);
+/* Does e read its own query's row alone (no outer column, no subquery, no
+ * window)? */
+bool sub_local(const Expr *e);
+
 /* ORDER BY terms for compare_keys: NULLs first unless NULLS LAST / DESC. */
 typedef struct SortSpec {
     const OrderTerm *terms;

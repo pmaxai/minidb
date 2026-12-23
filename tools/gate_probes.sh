@@ -1,0 +1,41 @@
+#!/bin/bash
+# Short runs of the probes that find what the tests do not: tables read in
+# part from a file, a process per statement, indexes of all kinds, joins
+# and subqueries per group. New random numbers every time.
+#   tools/gate_probes.sh [SEED, default from the clock]
+# Exits 1 if one differs; its output is in /tmp/gate.probe.N then.
+cd "$(dirname "$0")/.." || exit 1
+seed=${1:-$(($(date +%s) % 1000000))}
+n=0
+bad=0
+run() { # BIN PROBE ARGS…
+    local out=/tmp/gate.probe.$1 bin=$2 probe=$3
+    shift 3
+    timeout 300 python3 "tools/$probe" --bin "$bin" --seed "$seed" "$@" > "$out" 2>&1
+    tail -n 1 "$out" | grep -Eq '(^ok$|(^|[^0-9])0 differ)'
+}
+while read -r args; do
+    n=$((n + 1))
+    # shellcheck disable=SC2086
+    run $n $args &
+    pids[n]=$!
+    what[n]=$args
+    [ $((n % 2)) = 0 ] || continue
+    for i in $((n - 1)) $n; do
+        wait "${pids[i]}" || { echo "gate: ${what[i]} --seed $seed: $(tail -n 1 "/tmp/gate.probe.$i" | cut -c1-200)"; bad=1; }
+    done
+done << 'LIST'
+./minidb probe_cold.py --rounds 12
+./minidb probe_cold_write.py --rounds 12
+./minidb-check probe_cold.py --rounds 2
+./minidb-check probe_index_values.py --file --rounds 12
+./minidb probe_index_pick.py --file --rounds 25
+./minidb probe_index_values.py --file --rounds 25
+./minidb probe_cold_ends.py --rounds 8
+./minidb probe_index_alter.py --rounds 12
+./minidb probe_join_groups.py --rounds 8
+./minidb probe_sub_groups.py --rounds 3 --rows 2000
+./minidb-check probe_index_pick.py --rounds 8
+./minidb-check probe_procs.py --rounds 5
+LIST
+[ $bad = 0 ] || exit 1

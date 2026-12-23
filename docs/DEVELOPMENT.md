@@ -43,7 +43,7 @@ python3 tests/run.py --check          # against ./minidb-check
 python3 tests/run.py tests/stage2/order_by_01.test -v
 tools/sql_regress.sh [BIN]            # unittests/sql/*.sql vs .expected (default ./minidb-check)
 tools/test_all_methods.sh [--check]   # quick tests once per method in minidb_methods
-tools/gate.sh && git commit …         # before a commit: all tests, checking build, sql_regress, stops at a failure
+tools/gate.sh && git commit …         # before a commit: all tests, checking build, short probes (gate_probes.sh), sql_regress, stops at a failure
 ```
 
 Every fixed crash or subtle behaviour gets a file in `unittests/sql/` with
@@ -162,6 +162,7 @@ probe_strings, probe_upsert).
 | `tools/small_limits.sh` | builds with the limit for "large" tables (partial reads and changes, stored indexes) at 40 rows and runs the process, server, vector and change probes on them, with the sanitizers too |
 | `tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--file] [--script FILE]` | random indexes of one to four columns, queries with equalities, IN lists, bounds and IS NULL on some of them, ORDER BY and LIMIT, correlated subqueries, joins, UPDATEs and DELETEs by such conditions, changes in between; every answer against sqlite3 (`--file`: each statement in a process of its own on a database file; `--script`: the statements up to the first difference) |
 | `tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--file] [--order] [--script FILE]` | random indexes on expressions, with NOCASE or RTRIM, partial and unique ones; queries that name the same expressions, correlated subqueries, joins, changes, transactions rolled back; every answer against sqlite3 (`--file`, `--script` as above; `--order`: how often rows without ORDER BY come in its order) |
+| `tools/probe_sub_groups.py [--bin B] [--seed S] [--rounds N] [--queries N] [--rows N]` | scalar subqueries that aggregate the rows of one key (integers, reals, texts, NULL, no type), run for thousands of outer rows; every answer against sqlite3 (subgroups.c) |
 | `tools/probe_join_groups.py [--bin B] [--seed S] [--rounds N] [--queries N] [--rows N]` | a large table joined with small ones (INNER and LEFT, by a rowid, a unique text, several rows per key), GROUP BY its key or a joined column, all aggregates, HAVING, conditions on either side; every answer against sqlite3 (joingroups.c; `--rows 300` with a build of tools/small_limits.sh) |
 | `tools/probe_cold_ends.py [--bin B] [--seed S] [--rounds N] [--steps N]` | tables of texts with the same start, large integers and close reals in a file, whose indexes store only 8 bytes of each: lookups, bounds, ORDER BY … LIMIT, min / max and joins, each in a process of its own, changes in between; every answer against sqlite3 |
 | `tools/probe_index_alter.py [--bin B] [--seed S] [--rounds N]` | a database file, each statement in a process of its own: such indexes made and dropped, columns and the table renamed, columns added and dropped, rows changed, lookups between them; every answer against sqlite3 |

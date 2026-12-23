@@ -36,7 +36,10 @@ def setup(r):
          f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[2]}) INSERT INTO c "
          f"SELECT x, x * 17 % {n[0]}, x * 13 % {n[1]}, vector('[' || (x % 10) || ', ' || (x % 7) || ', 1]'), "
          f"{word} || printf('%0*d', {r.choice([10, 10, 6000])}, x) FROM s",
-         "INSERT INTO small VALUES (1, 5), (2, 4000), (3, NULL), (4, '77'), (5, 8.0), (6, 8.5), (7, 99999999)"]
+         "INSERT INTO small VALUES (1, 5), (2, 4000), (3, NULL), (4, '77'), (5, 8.0), (6, 8.5), (7, 99999999)",
+         "CREATE TABLE mid (id INTEGER PRIMARY KEY, aid INTEGER, grp INTEGER, name TEXT, sid INTEGER)", "CREATE INDEX c_aid ON c (aid)",
+         f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {r.choice([40, 400, 3000])}) "
+         f"INSERT INTO mid SELECT x, CASE WHEN x % 7 = 0 THEN NULL ELSE x * 97 % {n[0]} END, x % 20, 'm' || (x % 11), x % 9 FROM s"]
     return s
 
 
@@ -152,7 +155,39 @@ def nested(r):
     return s + " ORDER BY a.id" + r.choice(["", "", " LIMIT 10"])
 
 
+def chain(r):
+    """Joins of several tables where conditions on the small ones, or on one
+    large one, leave few rows of the others."""
+    links = [("small", "mid", ["mid.sid = small.id", "small.id = mid.sid", "mid.grp = small.id"]), ("mid", "a", ["a.id = mid.aid", "mid.aid = a.id", "a.n = mid.id", "a.n = mid.grp"]),
+             ("a", "b", ["b.aid = a.id", "b.rowid = a.id", "a.id = b.aid AND b.k = a.n % 50"]), ("a", "c", ["c.aid = a.id", "c.id = a.id", "c.aid = a.id AND c.id < 4000"]),
+             ("b", "mid", ["mid.aid = b.aid", "b.aid = mid.aid"]), ("mid", "c", ["c.id = mid.aid", "c.aid = mid.aid AND mid.grp < 5"])]
+    tables = [r.choice(["small", "mid", "a", "b", "c"])]
+    frm = tables[0]
+    for _ in range(r.choice([1, 2, 2, 3])):
+        way = [(y if x in tables else x, on) for x, y, on in links if (x in tables) != (y in tables)]
+        if not way:
+            break
+        t, on = r.choice(way)
+        on = r.choice(on)
+        if r.random() < 0.15:
+            on += " AND " + r.choice({"small": ["small.id < 5"], "mid": ["mid.grp = 3", "mid.name = 'm4'"], "a": ["a.n < 40", "a.t IS NOT NULL"], "b": ["b.k = 7"], "c": ["c.bid > 50"]}[t])
+        frm += f" {r.choice(['JOIN', 'JOIN', 'JOIN', 'LEFT JOIN'])} {t} ON {on}"
+        tables.append(t)
+    conds = {"small": ["small.id = 2", "small.id IN (1, 4, 5)", "small.aid IS NOT NULL", "small.aid IS NULL"],
+             "mid": ["mid.grp = 3", "mid.name = 'm4' AND mid.grp IN (1, 2)", "mid.id < 12", "mid.sid = 4", "mid.id IS NULL", "coalesce(mid.grp, 3) = 3", f"mid.id = {r.randint(1, 400)}"],
+             "a": [f"a.id IN ({r.randint(1, 5000)}, {r.randint(1, 5000)}, 7)", f"a.n = {r.randint(0, 999)}", f"a.id BETWEEN {r.randint(1, 4000)} AND 4100", "a.id IS NULL", "a.t = 'w4'", "a.t IS NULL AND a.n < 30"],
+             "b": [f"b.aid = {r.randint(1, 5000)}", f"b.rowid = {r.randint(1, 5000)}", "b.k IS NULL", f"b.aid IN ({r.randint(1, 5000)}, {r.randint(1, 5000)}) AND b.k > 20", "b.v = 'red'"],
+             "c": [f"c.id = {r.randint(1, 5000)}", f"c.aid = {r.randint(1, 5000)}", "c.id IS NULL", f"c.id < {r.randint(1, 60)}"]}
+    w = [r.choice(conds[t]) for t in tables if r.random() < 0.5] or [r.choice(conds[r.choice(tables)])]
+    if r.random() < 0.1:
+        w = [" OR ".join(w)]
+    ids = [f"{t}.rowid" for t in tables]
+    return f"SELECT {', '.join(ids)} FROM {frm} WHERE {' AND '.join(w)} ORDER BY {', '.join(ids)} LIMIT 500"
+
+
 def query(r):
+    if r.random() < 0.2:
+        return chain(r)
     if r.random() < 0.15:
         return nested(r)
     if r.random() < 0.35:

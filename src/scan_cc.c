@@ -1,7 +1,13 @@
-/* One-table scans that read WHERE's first terms from the column copies
- * (colcache.h), block by block (Scan.cc_*, exec_int.h). */
+/* One-table scans that test WHERE's first terms block by block (Scan.cc_*,
+ * exec_int.h): numbers and short texts in the column copies (colcache.h),
+ * then `column LIKE '%text%'` on the rows that are left, which are fetched
+ * ahead. */
 #include "colcache.h"
 #include "exec_int.h"
+#include "narrow_int.h"
+#include "textutil.h"
+
+#include <string.h>
 
 /* filter_scan columns: a full scan of a big table whose WHERE starts
  * with `column op number` terms walks only the rows those terms do not
@@ -9,16 +15,67 @@
  * the other access decisions); WHERE still runs on each row. */
 enum { CC_MIN_ROWS = 2048, CC_TERMS = 8 };
 
+typedef struct LikeTerm {
+    int col;
+    bool negated;
+    LikePlain p;
+} LikeTerm;
+
+/* w as such a term. */
+static bool like_term(EvalCtx *ctx, const Expr *w, const Table *t, LikeTerm *x) {
+    if (w->kind != EX_LIKE || w->glob || w->c || w->a->kind != EX_COLUMN || w->a->depth || w->a->col < 0 || w->a->col >= t->ncols || !expr_fixed(w->b)) return false;
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    Value v;
+    const bool ok = eval_expr(ctx, w->b, &v);
+    ctx->err = saved;
+    *x = (LikeTerm){.col = w->a->col, .negated = w->negated};
+    return ok && v.type == VT_TEXT && like_plain(v.u.s, v.n, &x->p);
+}
+
 void scan_cc_prepare(Scan *sc, const Table *t, const Expr *where) {
     if (!where || t->rows.len < CC_MIN_ROWS || !colcache_on()) return;
     NumTerm *nt = arena_alloc(sc->ctx->arena, sizeof(NumTerm) * CC_TERMS);
     bool all;
-    int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, true, &all);
-    if (n > 0) {
-        sc->cc_all = all;
-        sc->cc_terms = nt;
-        sc->cc_n = n;
+    const int n = colcache_terms(sc->ctx, where, t, nt, CC_TERMS, true, &all);
+    LikeTerm *like = NULL;
+    int nlike = 0;
+    if (!all) {
+        const Expr *w[AND_TERMS];
+        const int m = narrow_terms(where, w, 0);
+        like = arena_alloc(sc->ctx->arena, sizeof *like * AND_TERMS);
+        while (m < AND_TERMS && n + nlike < m && like_term(sc->ctx, w[n + nlike], t, &like[nlike])) nlike++;
+        all = m < AND_TERMS && n + nlike == m;
     }
+    if (n + nlike == 0) return;
+    sc->cc_all = all;
+    sc->cc_terms = nt;
+    sc->cc_n = n;
+    sc->cc_likes = like;
+    sc->cc_nlike = nlike;
+}
+
+/* The rows of pos[0..m) that term x lets through (CC_UNDECIDED: WHERE has to
+ * tell, for a value that is no text). */
+static size_t pass_like(const Table *t, const LikeTerm *x, uint32_t *pos, size_t m) {
+    enum { FAR = 24, NEAR = 10 };
+    Row *const *rows = t->rows.items;
+    size_t o = 0;
+    for (size_t i = 0; i < m; i++) {
+        if (i + FAR < m) __builtin_prefetch(&rows[pos[i + FAR] & ~CC_UNDECIDED]->vals[x->col]);
+        if (i + NEAR < m) {
+            const Value *next = &rows[pos[i + NEAR] & ~CC_UNDECIDED]->vals[x->col];
+            if (next->type == VT_TEXT) __builtin_prefetch(next->u.s);
+        }
+        const uint32_t p = pos[i];
+        const Value *v = &rows[p & ~CC_UNDECIDED]->vals[x->col];
+        if (v->type == VT_TEXT) {
+            if (like_plain_match(&x->p, v->u.s, v->n) != x->negated) pos[o++] = p;
+        } else if (v->type != VT_NULL) {
+            pos[o++] = p | CC_UNDECIDED;
+        }
+    }
+    return o;
 }
 
 /* Blocks keep an early stop (LIMIT without ORDER BY) cheap. */
@@ -43,6 +100,13 @@ void scan_cc_start(Scan *sc, Table *t) {
     sc->cc_on = true;
 }
 
+/* The rows lo … hi - 1 that the terms on copies let through into cc_buf. */
+static size_t in_copies(Scan *sc, Table *t, size_t lo, size_t hi) {
+    if (sc->cc_n) return colcache_filter(t, sc->cc_terms, sc->cc_n, lo, hi, !sc->cc_all, sc->cc_buf);
+    for (size_t i = lo; i < hi; i++) sc->cc_buf[i - lo] = (uint32_t)i;
+    return hi - lo;
+}
+
 /* The next block's rows into cc_buf; false: the copies cannot be read. */
 static bool cc_fill(Scan *sc, Table *t) {
     size_t m, step = CC_BLOCK;
@@ -52,7 +116,7 @@ static bool cc_fill(Scan *sc, Table *t) {
     }
     const size_t hi = sc->cc_end - sc->cc_lo > step ? sc->cc_lo + step : sc->cc_end;
     if (!sc->ix && sc->reverse) {
-        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->rev_hi - hi, sc->rev_hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
+        m = in_copies(sc, t, sc->rev_hi - hi, sc->rev_hi - sc->cc_lo);
         for (size_t i = 0; m != (size_t)-1 && i < m / 2; i++) {
             const uint32_t x = sc->cc_buf[i];
             sc->cc_buf[i] = sc->cc_buf[m - 1 - i];
@@ -65,11 +129,14 @@ static bool cc_fill(Scan *sc, Table *t) {
             for (size_t i = sc->cc_lo; i < hi; i++) back[i - sc->cc_lo] = sc->ix[sc->ix_n - 1 - i];
             pos = back;
         }
-        m = colcache_filter_at(t, sc->cc_terms, sc->cc_n, pos, hi - sc->cc_lo, !sc->cc_all, sc->cc_buf);
+        m = hi - sc->cc_lo;
+        if (sc->cc_n) m = colcache_filter_at(t, sc->cc_terms, sc->cc_n, pos, m, !sc->cc_all, sc->cc_buf);
+        else memcpy(sc->cc_buf, pos, sizeof *pos * m);
     } else {
-        m = colcache_filter(t, sc->cc_terms, sc->cc_n, sc->cc_lo, hi, !sc->cc_all, sc->cc_buf);
+        m = in_copies(sc, t, sc->cc_lo, hi);
     }
     if (m == (size_t)-1) return false;
+    for (int i = 0; i < sc->cc_nlike; i++) m = pass_like(t, &sc->cc_likes[i], sc->cc_buf, m);
     sc->cc_lo = hi;
     sc->cc_bn = m;
     sc->cc_bi = 0;
