@@ -21,7 +21,8 @@ enum { COLD_MIN = LARGE_TABLE_ROWS, KEEP = 8, MANY = 64 };
 struct ColdTable {
     Table *t;     /* the stand-in */
     uint64_t uid; /* whose */
-    bool busy;    /* in use by the running statement */
+    uint64_t busy; /* in use by the running statement since then (Db.cold_uses; 0: free) */
+    bool named;    /* expressions of the running statement have names of its columns */
 };
 
 bool cold_charge(Table *t, uint64_t rows) {
@@ -39,7 +40,7 @@ uint64_t cold_descent(Db *db, const Table *t) {
 
 uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
     const uint64_t one = cold_descent(db, t);
-    return need->ids ? ((uint64_t)need->nids + need->looked) * one : need->n + 2 * one;
+    return need->ids ? ((uint64_t)need->nids + need->looked + 4) * one : need->n + 4 * one;
 }
 
 Table *cold_source(Db *db, Table *t) {
@@ -54,7 +55,7 @@ Table *cold_source(Db *db, Table *t) {
     if (!c && db->colds.len >= MANY) return NULL; /* (a subquery run for each row: read the table) */
     if (!c) {
         for (size_t i = 0; i < db->colds.len && !c && db->colds.len >= KEEP; i++) {
-            if (!db->colds.items[i].busy) c = &db->colds.items[i];
+            if (!db->colds.items[i].busy && !db->colds.items[i].named) c = &db->colds.items[i];
         }
         if (c) {
             table_free(c->t);
@@ -68,7 +69,8 @@ Table *cold_source(Db *db, Table *t) {
         c->t->root_gen = 0;
         c->t->cold = false;
     }
-    c->busy = true;
+    c->busy = ++db->cold_uses;
+    c->named = true;
     c->t->origin = t;
     c->t->matched = c->t->replaced = false;
     return c->t;
@@ -227,17 +229,27 @@ void cold_unfill(Scan *sc) {
     }
 }
 
-void cold_end(Db *db) {
+static void stand_in_end(struct ColdTable *c) {
+    c->busy = 0;
+    c->t->origin = NULL;
+    c->t->cold_work = 0;
+    fts_cold_end(c->t);
+    cold_stream_end(c->t);
+    rows_free(c->t);
+    table_touch(c->t);
+}
+
+void cold_release(Db *db, uint64_t since) {
     for (size_t i = 0; i < db->colds.len; i++) {
         struct ColdTable *c = &db->colds.items[i];
-        if (!c->busy) continue;
-        c->busy = false;
-        c->t->origin = NULL;
-        c->t->cold_work = 0;
-        fts_cold_end(c->t);
-        cold_stream_end(c->t);
-        rows_free(c->t);
-        table_touch(c->t);
+        if (c->busy > since && !c->t->fts) stand_in_end(c);
+    }
+}
+
+void cold_end(Db *db) {
+    for (size_t i = 0; i < db->colds.len; i++) {
+        if (db->colds.items[i].busy) stand_in_end(&db->colds.items[i]);
+        db->colds.items[i].named = false;
     }
     while (db->colds.len > KEEP) table_free(vec_pop(&db->colds).t);
 }

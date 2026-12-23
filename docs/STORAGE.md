@@ -137,7 +137,9 @@ a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 the stage 8 hybrid search reads 60 rows of its table). Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
-are not kept, texts read in place in the mapping. When this has cost about
+are not kept, texts read in place in the mapping. A subquery that runs for each
+row of the query around it fills its stand-in anew each time and lets the
+rows go after the run (`cold_release`; its results are copied first). When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more
 (joins on other columns, windows), the table is read into memory as above.
 

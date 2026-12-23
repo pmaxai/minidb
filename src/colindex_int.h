@@ -12,6 +12,7 @@
 #define MINIDB_COLINDEX_INT_H
 
 #include "colindex.h"
+#include "keysort.h"
 
 typedef struct {
     const Row *r;
@@ -22,6 +23,9 @@ typedef struct {
 /* Sorts items (or compares two) into the order of index k. ints:
  * ColIndex.ints; by_pos: the rows are in rowid order. */
 void colidx_sort(SortItem *items, size_t n, const TableKey *k, bool ints, bool by_pos);
+/* All rows of t into that order: a (room for each) their positions with the
+ * prefixes of the first column. */
+void colidx_sort_rows(const Table *t, const TableKey *k, bool *ints, KeyAt *a);
 void colidx_sort_by(const TableKey *k, bool ints, bool by_pos); /* what colidx_cmp goes by (this thread) */
 int colidx_cmp(const void *a, const void *b);
 /* The item of row pos of t; *ints becomes false unless its number is one

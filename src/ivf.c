@@ -144,9 +144,19 @@ uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm) {
 
 enum { PROBE = 3 };
 
-/* The nearest centroid among those of x's PROBE nearest coarse groups. */
-static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, const float *gnorm) {
-    if (!ix->coarse) return ivf_nearest(ix, x, cnorm);
+/* x's squared distance to a centroid from the score that chose it (x·c for
+ * cosine, where both have unit length; else 2 x·c − |c|²). */
+static inline float score_r2(const Ivf *ix, const float *x, float score) {
+    return ix->l2 ? ivf_dotf(x, x, ix->dims) - score : 2 - 2 * score;
+}
+
+/* The nearest centroid among those of x's PROBE nearest coarse groups, and
+ * its score (NULL: not wanted). */
+static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, const float *gnorm, float *score) {
+    if (!ix->coarse) {
+        if (score) *score = INFINITY; /* (every centroid was tried: nothing to check) */
+        return ivf_nearest(ix, x, cnorm);
+    }
     int top[PROBE];
     float ts[PROBE];
     int nt = 0;
@@ -185,6 +195,7 @@ static uint32_t nearest_fast(const Ivf *ix, const float *x, const float *cnorm, 
             if (s > bs) bs = s, best = c;
         }
     }
+    if (score) *score = bs;
     return best;
 }
 
@@ -372,6 +383,7 @@ typedef struct AssignJob {
     double *dist;         /* per todo item: distance to its centroid */
     uint8_t *codes;       /* … its short codes (NULL: none wanted) */
     bool exact;           /* without C: every centroid tried (else those of near groups) */
+    float far2;           /* … and, if > 0, for the rows farther than this (squared) from the one found there */
 } AssignJob;
 
 /* Todo item i, vector x, goes into list c. */
@@ -425,19 +437,62 @@ static void *assign_run(void *arg) {
         return NULL;
     }
     float *x = xmalloc(sizeof(float) * (j->ix->dims + 1));
+    bool checking = j->far2 > 0;
+    size_t checked = 0, moved = 0;
     for (size_t i = j->lo; i < j->hi; i++) {
         IvfEntry *e = &j->ent[j->todo[i]];
         if (!ivf_row_vec(e->row, j->col, j->ix->dims, j->ix->l2, x)) {
             e->list = UINT32_MAX;
             continue;
         }
-        place_item(j, i, x, j->exact ? ivf_nearest(j->ix, x, j->cnorm) : nearest_fast(j->ix, x, j->cnorm, j->gnorm));
+        if (j->exact) {
+            place_item(j, i, x, ivf_nearest(j->ix, x, j->cnorm));
+            continue;
+        }
+        float score;
+        uint32_t c = nearest_fast(j->ix, x, j->cnorm, j->gnorm, &score);
+        /* Its nearest centroid may belong to a coarse group that is not among
+         * the row's nearest (1M bench rows, 2000 lists in 44 groups: 237
+         * rows, which lay 1.3 from their centroids instead of 0.45 and
+         * widened the radii of 61 lists so far that no bound excluded these
+         * lists any more). A row unusually far from the centroid found is
+         * therefore tried against all; where that seldom finds another one
+         * (data with rows far from every centroid) it is given up. */
+        if (checking && score_r2(j->ix, x, score) > j->far2) {
+            const uint32_t all = ivf_nearest(j->ix, x, j->cnorm);
+            checked++;
+            if (all != c) moved++, c = all;
+            if (checked >= 64 && moved * 8 < checked && checked * 100 > i - j->lo + 1) checking = false;
+        }
+        place_item(j, i, x, c);
     }
     free(x);
     return NULL;
 }
 
 static int ncpu(void) { return threads_max(); }
+
+/* The squared distance to the centroid found among the near groups' beyond
+ * which a row is tried against all centroids (assign_run): FAR times what
+ * rows have on average (ix->typ2 from the build's sample, else from the
+ * lists); 0: no such check (MINIDB_IVF_PLACE=fast, or nothing known). */
+enum { FAR = 3 };
+static float far_from(Ivf *ix) {
+    static int wanted = -1; /* (read once; the same for every index and thread) */
+    int on = __atomic_load_n(&wanted, __ATOMIC_RELAXED);
+    if (on < 0) {
+        const char *env = getenv("MINIDB_IVF_PLACE");
+        on = !(env && strcmp(env, "fast") == 0);
+        __atomic_store_n(&wanted, on, __ATOMIC_RELAXED);
+    }
+    if (!on) return 0;
+    if (!(ix->typ2 > 0) && ix->lists) {
+        double sum = 0, rows = 0;
+        for (int c = 0; c < ix->nlist; c++) sum += (double)ix->lists[c].r2 * ix->lists[c].n, rows += ix->lists[c].n;
+        if (rows > 0) ix->typ2 = (float)(sum / rows);
+    }
+    return ix->typ2 > 0 ? FAR * ix->typ2 : 0;
+}
 
 void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n, uint8_t *codes) {
     if (!n) return;
@@ -462,10 +517,11 @@ void ivf_assign(Ivf *ix, const Table *t, int col, const uint32_t *todo, size_t n
     int nt = ncpu();
     if ((size_t)nt > n / 2048) nt = (int)(n / 2048);
     if (nt < 1) nt = 1;
+    const float far2 = !C && !few && ix->coarse ? far_from(ix) : 0;
     AssignJob *jobs = xmalloc(sizeof *jobs * (size_t)nt);
     for (int k = 0; k < nt; k++) {
         jobs[k] = (AssignJob){ix, t, col, cnorm, gnorm, C, bias, ix->ent, todo, n * (size_t)k / (size_t)nt,
-                              n * (size_t)(k + 1) / (size_t)nt, dist, codes, few};
+                              n * (size_t)(k + 1) / (size_t)nt, dist, codes, few, far2};
     }
     threads_run(jobs, sizeof *jobs, nt, assign_run);
     free(jobs);
@@ -678,7 +734,8 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
     float *cnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     float *gnorm = xmalloc(sizeof(float) * (size_t)(nlist + 1));
     bool tiles = amx_has_tiles() && !getenv("MINIDB_IVF_NO_AMX");
-    for (int round = 0; round < 5; round++) {
+    enum { ROUNDS = 5 };
+    for (int round = 0; round < ROUNDS; round++) {
         cent_norms(ix, cnorm);
         if (tiles) { /* every centroid at once on tiles, on all cores */
             float *bias;
@@ -692,7 +749,13 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
                 const float *p = ix->coarse + (size_t)g * dims;
                 gnorm[g] = ivf_dotf(p, p, dims);
             }
-            for (size_t i = 0; i < got; i++) lab[i] = nearest_fast(ix, sample + i * dims, cnorm, gnorm);
+            double far = 0; /* the rows' squared distances to the centroids found (assign_run checks by them) */
+            for (size_t i = 0; i < got; i++) {
+                float score;
+                lab[i] = nearest_fast(ix, sample + i * dims, cnorm, gnorm, &score);
+                if (round == ROUNDS - 1 && ix->coarse) far += score_r2(ix, sample + i * dims, score);
+            }
+            if (round == ROUNDS - 1 && far > 0) ix->typ2 = (float)(far / (double)got);
         }
         memset(acc, 0, sizeof(double) * (size_t)nlist * dims);
         memset(cnt, 0, sizeof(size_t) * (size_t)nlist);

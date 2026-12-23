@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 15:11 UTC
+Updated: 2026-12-23 16:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,6 +27,25 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
+  indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
+  (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
+  indexes on 600k rows 86-442 -> 32-130 ms, ORDER BY of 300k rows with a
+  LIMIT 265-633 -> 27-113, 200k groups 118 -> 45, a window's sort 460 -> 176.
+- 16:19 UTC (23 Dec) speed: joins with GROUP BY group the large table's rows
+  before they join them (joingroups.c; group.c's loop is groupscan.c now):
+  400k rows with 20k, a count per key 70 -> 18 ms (sqlite3 188), a sum per
+  column of the joined table 61 -> 10. A joined table's columns count as one
+  value per group when its key is equal to a GROUP BY term, so more joins
+  take the order of their sizes. tools/probe_join_groups.py (22,000
+  queries 0 differ).
+- 15:48 UTC (23 Dec) speed: a correlated subquery on a large table still in the
+  file reads its few rows anew for each run and lets them go (cold_release),
+  instead of reading the table at its 65th run: a count, the last or no
+  comment per task 40 -> 3-4 ms in a process of its own. Fixes: FILTER made
+  aggregates of a NOCASE column compare its texts as BINARY (count(DISTINCT),
+  max, group_concat(DISTINCT)); tools/probe_cold.py compared half its queries
+  with a run that had not read the tables either.
 - 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
   index's run are found by reading a few rows where its 8-byte prefixes are
   alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
@@ -49,10 +68,9 @@ probe_index_values.py --order 86%).
   t's index while they are few beside its rows (a set of all of them only
   after that; EXISTS with more conditions runs per row for as long as that
   costs less): 100 rows against 300k 25-45 -> 0.2-0.4 ms.
-- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index reads those rows
-  only (ixor.c), so do lists of row values; x = 1 OR x = 2 is an IN list;
-  LIKE 'abc%' over a NOCASE index and GLOB 'abc*' over a plain one are
-  ranges: 200k rows 8-23 -> 0.02-0.1 ms.
+- 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
+  of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
+  'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.
 - 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
   ones find rows (xvals.c: the items' values in a table parallel to the
   rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
@@ -65,24 +83,6 @@ probe_index_values.py --order 86%).
   and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
   over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
   behind an equality 710 -> 2.3 ms.
-- 11:47 (23 Dec) speed: every index is a candidate with all its columns
-  (ixpick.c, colidx_find.c), not only the first index on a column with that
-  column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->
-  0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
-  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Found by
-  timing everyday queries on a multi-tenant table (tools/probe_index_pick.py).
-- 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
-  than the tests' (3.52-3.54): what differs is listed in
-  docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
-  rowid conflict (09:45 followed 3.55), except with a CHECK or a generated
-  column, as SQLite 3.45 to 3.54.
-- 09:54 UTC (23 Dec) `sqlite_schema` / `sqlite_master` (tools and agents ask for
-  them first). Fixes found by the new tools/probe_alter.py (198,000
-  statements 0 differ): DROP COLUMN left the column's CHECK behind (files
-  know now where a CHECK was written), renames to keywords broke index
-  expressions, a rename changed functions of that name, the rowid in
-  generated columns, STORED columns added to empty tables, DEFAULT of an
-  INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

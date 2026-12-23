@@ -406,8 +406,10 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
         ivf_entries(ix, t);
         ix->made_rows = f->total;
         if (codes && n >= IVF_EST_ROWS) ix->stride = bits_stride(f->dims), ix->stride2 = bits_stride2(f->dims);
+        double far = 0; /* (for placing the rows that came since: ivf.c assign_run) */
         for (int c = 0; c < f->nlist; c++) {
             for (uint32_t m = f->start[c]; m < f->start[c + 1]; m++) {
+                far += (double)r[m] * r[m];
                 if (nchanged && in_sorted(changed, nchanged, ids[m])) continue;
                 size_t i = row_position(t, ids[m]);
                 if (i == SIZE_MAX) continue;
@@ -415,6 +417,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
                 ix->ent[i].r = r[m];
             }
         }
+        if (f->total) ix->typ2 = (float)(far / (double)f->total);
         uint32_t *todo = xmalloc(sizeof *todo * (n + 1));
         size_t ntodo = 0;
         for (size_t i = 0; i < n; i++) {

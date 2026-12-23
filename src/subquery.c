@@ -1,5 +1,6 @@
 /* Subqueries in expressions: running them for the evaluator, EXISTS by a
  * set of the values it looks for, and binding those that never ran. */
+#include "cold.h"
 #include "colindex.h"
 #include "narrow_int.h"
 #include "pipeline.h"
@@ -67,9 +68,8 @@ static void and_terms(Expr *w, Expr **out, int *n, int max) {
     }
 }
 
-/* The stored table that a subquery reads alone, in memory; NULL: something
- * else. */
-static Table *only_table(const EvalCtx *ctx, const Select *sub) {
+/* The stored table that a subquery reads alone; NULL: something else. */
+static Table *one_table(const EvalCtx *ctx, const Select *sub) {
     const FromItem *it = &sub->from[0];
     Db *db = ctx->db;
     if (sub->nfrom != 1 || it->sub || it->is_func || it->schema) return NULL;
@@ -78,7 +78,13 @@ static Table *only_table(const EvalCtx *ctx, const Select *sub) {
         if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return NULL;
     }
     Table *t = catalog_find(&db->catalog, it->name);
-    return !t || t->view_sql || t->fts || t->cold || t->stream || t->origin ? NULL : t;
+    return !t || t->view_sql || t->fts || t->stream || t->origin ? NULL : t;
+}
+
+/* … if it is in memory. */
+static Table *only_table(const EvalCtx *ctx, const Select *sub) {
+    Table *t = one_table(ctx, sub);
+    return t && t->cold ? NULL : t;
 }
 
 /* Lookups in an index of t beat hashing all its values while there are
@@ -97,6 +103,15 @@ static bool exists_by_index(const EvalCtx *ctx, const Select *sub, const Expr *i
     const uint32_t *pos;
     size_t n;
     return colidx_equal(t, in->col, v_int(0), ctx->arena, &pos, &n);
+}
+
+/* What a subquery read of tables in the file goes (cold.h); its values v
+ * stay. since: Db.cold_uses before it ran. */
+static void release_rows(EvalCtx *ctx, uint64_t since, Value *v, size_t n) {
+    Db *db = ctx->db;
+    if (db->cold_uses == since) return;
+    for (size_t i = 0; i < n; i++) v[i] = value_copy(ctx->arena, v[i]);
+    cold_release(db, since);
 }
 
 /* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
@@ -139,9 +154,10 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
         sub->xset = NULL;
         return true;
     }
-    const Table *own = only_table(ctx, sub);
+    const Table *own = one_table(ctx, sub);
     const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
-    if (looks_up && own->rows.len > 4096 && sub->xspent < (int64_t)own->rows.len * 50) {
+    const size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
+    if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * (own->cold ? 100 : 50)) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;
     }
@@ -179,7 +195,9 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
+    const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     bool ok = run_select(ctx->db, d, &sink, &scratch, ctx) && !d->correlated;
+    if (ok) release_rows(ctx, colds, ls.vals.items, ls.vals.len);
     Expr o = *out;
     o.depth = 0; /* (this context's own column) */
     if (ok) {
@@ -291,6 +309,7 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY};
     const bool timed = e->kind == EX_EXISTS && !sub->xstate;
     const int64_t start = timed ? pipeline_now() : 0;
+    const uint64_t colds = ((Db *)ctx->db)->cold_uses;
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (timed) sub->xspent += pipeline_now() - start;
     if (!ok && ctx->err->set) {
@@ -299,6 +318,7 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     }
     Value *copy = arena_alloc_raw(ctx->arena, sizeof(Value) * (ls.vals.len + 1));
     if (ls.vals.len) memcpy(copy, ls.vals.items, sizeof(Value) * ls.vals.len);
+    release_rows(ctx, colds, copy, ls.vals.len);
     *vals = copy;
     *n = want > 1 ? ls.vals.len / (size_t)want : ls.vals.len;
     if (e->kind == EX_IN && (sub->nvalues || sub->compound)) in_values_affinity(ctx, e, copy, *n);
