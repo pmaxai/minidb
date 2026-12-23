@@ -1,0 +1,227 @@
+#include "cold_cover.h"
+
+#include "bigmem.h"
+#include "codec.h"
+#include "cold_int.h"
+#include "colindex.h"
+#include "store.h"
+
+#include <string.h>
+
+typedef struct Entries {
+    int64_t *id;
+    uint64_t *p[2];
+    size_t n;
+} Entries;
+
+struct ColdCover {
+    int col[2], aff[2]; /* -1: none */
+    bool sorted;        /* the entries are in the index's order (else it is followed by the rows changed since) */
+    char name[64];
+    Entries e;
+};
+
+static void entries_make(Entries *e, size_t n, bool two) {
+    e->id = mem_alloc(sizeof *e->id * (n + 1));
+    e->p[0] = mem_alloc(sizeof *e->p[0] * (n + 1));
+    e->p[1] = two ? mem_alloc(sizeof *e->p[1] * (n + 1)) : NULL;
+    e->n = 0;
+}
+
+static void entries_free(Entries *e) {
+    mem_free(e->id);
+    mem_free(e->p[0]);
+    mem_free(e->p[1]);
+    *e = (Entries){0};
+}
+
+void cold_cover_free(ColdCover *c) {
+    if (!c) return;
+    entries_free(&c->e);
+    free(c);
+}
+
+/* ---- what changed since ---- */
+
+/* Rowids after lo up to hi: rows as they were. */
+typedef struct Span {
+    int64_t lo, hi;
+} Span;
+
+typedef struct Merge {
+    ColdCover *c;
+    VEC(Span) same;
+    uint64_t rows;  /* … so many */
+    int64_t last;   /* the last rowid told */
+    bool begun;
+    size_t most;
+    Arena a;
+    bool ok;
+} Merge;
+
+static bool kept(void *ud, uint64_t rows, int64_t max) {
+    Merge *m = ud;
+    if (m->same.len && m->same.items[m->same.len - 1].hi == m->last && m->begun) {
+        m->same.items[m->same.len - 1].hi = max;
+    } else {
+        vec_push(&m->same, ((Span){m->begun ? m->last : INT64_MIN, max}));
+    }
+    m->rows += rows;
+    m->last = max;
+    m->begun = true;
+    return true;
+}
+
+static bool changed(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Merge *m = ud;
+    ColdCover *c = m->c;
+    Dec d = {data, data + len, true};
+    Value v[2] = {v_null(), v_null()};
+    const int last = c->col[0] > c->col[1] ? c->col[0] : c->col[1];
+    for (int i = 0; i <= last && d.p < d.end; i++) {
+        if (i == c->col[0] || i == c->col[1]) v[i == c->col[1]] = dec_value(&d, &m->a);
+        else dec_skip(&d);
+    }
+    m->ok = d.ok && c->e.n < m->most;
+    for (int k = 0; k < 2 && m->ok; k++) {
+        if (!c->e.p[k]) continue;
+        m->ok = colidx_value_whole(v[k]) && v[k].type != VT_BLOB;
+        c->e.p[k][c->e.n] = colidx_prefix(v[k]);
+    }
+    if (m->ok) c->e.id[c->e.n++] = rowid;
+    m->last = rowid;
+    m->begun = true;
+    arena_reset(&m->a);
+    return m->ok;
+}
+
+/* The entries of rows that are as they were stay, and the changed rows
+ * follow them (c->e so far). False: some rows were deleted, and which is
+ * not known. */
+static bool merge(Merge *m, Entries *was) {
+    Entries *more = &m->c->e;
+    size_t o = 0;
+    for (size_t i = 0; i < was->n; i++) {
+        size_t lo = 0, hi = m->same.len;
+        while (lo < hi) {
+            const size_t mid = (lo + hi) / 2;
+            if (m->same.items[mid].hi < was->id[i]) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo == m->same.len || was->id[i] <= m->same.items[lo].lo) continue;
+        was->id[o] = was->id[i];
+        for (int k = 0; k < 2; k++) {
+            if (was->p[k]) was->p[k][o] = was->p[k][i];
+        }
+        o++;
+    }
+    if (o != m->rows) return false;
+    Entries all = {mem_realloc(was->id, sizeof *was->id * (o + more->n + 1)), {NULL, NULL}, o + more->n};
+    memcpy(all.id + o, more->id, sizeof *all.id * more->n);
+    for (int k = 0; k < 2; k++) {
+        if (!was->p[k]) continue;
+        all.p[k] = mem_realloc(was->p[k], sizeof *was->p[k] * (o + more->n + 1));
+        memcpy(all.p[k] + o, more->p[k], sizeof *all.p[k] * more->n);
+    }
+    *was = (Entries){0};
+    entries_free(more);
+    *more = all;
+    return true;
+}
+
+/* ---- */
+
+/* Can the prefixes p[0 … n) of a column of affinity aff be read back? */
+static bool readable(const uint64_t *p, size_t n, int aff, bool ints) {
+    uint64_t bad = 0, number = 0;
+    for (size_t i = 0; i < n; i++) {
+        const uint64_t kind = p[i] >> 61;
+        number |= kind == 1;
+        bad |= kind > 2 || (kind == 2 && (p[i] & 31) > 7);
+    }
+    return !bad && (!number || (ints && (aff == AFF_INTEGER || aff == AFF_NUMERIC || aff == AFF_REAL)));
+}
+
+/* The entries of an index as it is in the file, up to date; false: not to
+ * be had. */
+static bool fill(Db *db, ColdCover *c, const Table *t, ColdIndex *ci, bool two, bool second) {
+    const size_t n = (size_t)ci->f.n;
+    Entries was;
+    entries_make(&was, n, two);
+    was.n = n;
+    bool ok = colidx_file_read(&ci->f, 0, n, second ? NULL : was.p[0], second ? was.p[0] : was.p[1], was.id) &&
+              readable(was.p[0], n, c->aff[0], ci->f.flags & (second ? CF_INTS2 : CF_INTS)) &&
+              (!two || readable(was.p[1], n, c->aff[1], ci->f.flags & CF_INTS2));
+    if (ok && ci->made >= t->root_gen && n == t->root_rows) {
+        c->e = was;
+        c->sorted = !second && (!two || ci->f.flags & CF_WHOLE);
+        return true;
+    }
+    Merge m = {.c = c, .most = (size_t)(t->root_rows / 8) + 1000, .ok = true};
+    if (ok) {
+        entries_make(&c->e, m.most, two);
+        arena_init(&m.a, 4096);
+        ok = store_delta_rows(db, t, ci->made, m.most, changed, kept, &m) && m.ok && merge(&m, &was) && c->e.n == t->root_rows;
+        arena_free(&m.a);
+    }
+    vec_free(&m.same);
+    entries_free(&was);
+    return ok;
+}
+
+int cold_cover_sorted(const ColdCover *c, int *col) {
+    int n = 0;
+    while (c->sorted && n < 2 && c->col[n] >= 0) col[n] = c->col[n], n++;
+    return n;
+}
+
+/* Is one of these columns item i of k (n: how many)? */
+static bool has_item(const TableKey *k, int i, const int *col, int n) {
+    return i < k->n && (k->cols[i] == col[0] || (n == 2 && k->cols[i] == col[1]));
+}
+
+ColdCover *cold_cover_open(Db *db, const Table *t, const uint8_t *use) {
+    int col[2] = {-1, -1}, n = 0;
+    for (int i = 0; i < t->ncols; i++) {
+        if (!use[i] || i == t->ipk) continue;
+        if (n == 2) return NULL;
+        col[n++] = i;
+    }
+    if (!n || t->root_rows > UINT32_MAX) return NULL;
+    for (int round = 0; round < 4; round++) { /* (first those that begin with the one column) */
+        const bool others = round & 1, second = round & 2;
+        if (second && n == 2) break;
+        const size_t many = others ? t->indexes.len : t->keys.len;
+        for (size_t i = 0; i < many; i++) {
+            const TableKey *k = others ? &t->indexes.items[i] : &t->keys.items[i];
+            if (!has_item(k, second, col, n) || (n == 2 && (!has_item(k, 1, col, n) || k->cols[0] == k->cols[1]))) continue;
+            ColdIndex ci;
+            if (!cold_index_open(db, t, &(Index){.k = k, .n = k->n}, &ci) || ci.f.n > UINT32_MAX || ((second || n == 2) && !(ci.f.flags & CF_TWO))) continue;
+            ColdCover *c = xcalloc(1, sizeof *c);
+            for (int j = 0; j < 2; j++) {
+                c->col[j] = j < n ? k->cols[j + second] : -1;
+                c->aff[j] = j < n ? (int)t->cols[k->cols[j + second]].aff : -1;
+            }
+            colidx_describe_key(t, k, c->name, sizeof c->name);
+            if (fill(db, c, t, &ci, n == 2, second)) return c;
+            cold_cover_free(c);
+        }
+    }
+    return NULL;
+}
+
+bool cold_cover_ready(Db *db, const Table *t, int col) {
+    for (size_t i = 0; i < t->keys.len + t->indexes.len; i++) {
+        const TableKey *k = i < t->keys.len ? &t->keys.items[i] : &t->indexes.items[i - t->keys.len];
+        ColdIndex ci;
+        if (k->cols[0] == col && cold_index_open(db, t, &(Index){.k = k, .n = k->n}, &ci) && ci.made >= t->root_gen && ci.f.flags & CF_INTS) return true;
+    }
+    return false;
+}
+
+int64_t cold_cover_row(const ColdCover *c, size_t i, Value *vals, char (*text)[8]) {
+    for (int k = 0; k < 2 && c->col[k] >= 0; k++) vals[c->col[k]] = colidx_unprefix(c->e.p[k][i], c->aff[k], text[k]);
+    return c->e.id[i];
+}
+
+const char *cold_cover_name(const ColdCover *c) { return c->name; }

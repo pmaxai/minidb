@@ -123,6 +123,20 @@ uint64_t colidx_prefix(Value v) {
     return 0;
 }
 
+Value colidx_unprefix(uint64_t p, int aff, char text[8]) {
+    if (p >> 61 == 1) {
+        uint64_t u = p << 3;
+        u = u >> 63 ? u ^ (1ull << 63) : ~(u | 7);
+        double d;
+        memcpy(&d, &u, sizeof d);
+        return aff == AFF_REAL ? v_real(d) : v_int((int64_t)d);
+    }
+    if (p >> 61 != 2) return v_null();
+    for (int i = 0; i < 7; i++) text[i] = (char)(p >> (5 + 8 * (6 - i)));
+    text[7] = 0;
+    return v_text(text, (uint32_t)(p & 31));
+}
+
 /* Equal prefixes of a text or blob of up to 7 bytes are equal keys:
  * no row needs reading to compare them. */
 static bool prefix_whole(uint64_t p) { return (p >> 62) == 1 && (p & 31) < 8; }

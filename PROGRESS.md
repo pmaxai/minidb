@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 19:42 UTC
+Updated: 2026-12-23 20:32 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
-Last run: unfinished: this run is still working (19:42 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (20:32 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -18,11 +18,16 @@ server lookups 8 clients 1.1 million/s | server_commit_8 3.2x one client
 (target 3x, not met in every run). README.md has the table.
 
 ## Current task
-None open. Small things left of "lookups that scan": (a, b) > (x, y) beyond
-its first column, GROUP BY and DISTINCT of an expression or NOCASE column
+None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 20:32 UTC (23 Dec) speed: queries in a process of their own: a LIMIT along an
+  index or the rowids stops when enough rows pass; groups, counts and sets
+  come from an index's stored data alone if it has the columns (cold_cover.c):
+  25-88 -> 2-22 ms. IN and EXISTS sets of close integers are bits (inset.c);
+  pages written with OR use the index's range (1.7 -> 0.05 ms in memory).
+  tools/probe_cold_cover.py (in the gate).
 - 19:42 UTC (23 Dec) speed: transactions on large tables: a new version of the
   rows' array is made in the one the last version let go (rows.c): BEGIN,
   UPDATE of one of 1M rows, COMMIT 0.8 (every 64th: 23) -> 0.04 ms. Server:
@@ -76,13 +81,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   read their rows only: 300k rows, one statement per process: a web address
   21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
   42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
-- 14:40 UTC (23 Dec) speed: indexes on expressions, NOCASE / RTRIM and partial
-  ones are stored in the file as well, and what reads a large table in part
-  uses the first two items of every index (cold_index.c): one statement per
-  process on 300k rows by a partial index 22.5 -> 2.0 ms. Fix, wrong data
-  stored: a new process did not check unique indexes on expressions or
-  partial ones when it wrote to a large table it had not read
-  (probe_cold_write.py and probe_index_alter.py find it now).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

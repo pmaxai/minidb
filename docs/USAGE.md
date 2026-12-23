@@ -193,6 +193,9 @@ SELECT first FROM c WHERE (last, first) > ('Lee', 'Al') ORDER BY last, first LIM
 UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
 {"ok": true, "changes": 1}
 ```
+  With an index that begins with the first column such a page is as quick
+  at the end of a list as at its beginning; so is the same written as
+  `last > 'Lee' OR (last = 'Lee' AND first > 'Al')`.
 
 - Window functions with `OVER ([PARTITION BY …] [ORDER BY …])`, in the
   result columns and `ORDER BY`, also over `GROUP BY` groups (aggregates

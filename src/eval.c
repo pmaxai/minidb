@@ -3,6 +3,7 @@
 #include "fts_match.h"
 #include "catalog.h"
 #include "functions.h"
+#include "inset.h"
 #include "textutil.h"
 #include "util.h"
 
@@ -175,18 +176,6 @@ static int expr_affinity(const Expr *e) {
 
 int expr_affinity_of(const Expr *e) { return expr_affinity(e); }
 
-static bool is_numeric_aff(int a) {
-    return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL;
-}
-
-/* SQLite's affinity of a comparison (sqlite3CompareAffinity): numeric if
- * both sides have one and either is numeric, none if both have another,
- * else the one side's. */
-static int in_affinity(int fa, int fb) {
-    if (fa != NO_AFFINITY && fb != NO_AFFINITY) return is_numeric_aff(fa) || is_numeric_aff(fb) ? AFF_NUMERIC : AFF_NONE;
-    return fa != NO_AFFINITY ? fa : fb;
-}
-
 /* What it does to the values (as OP_Eq): numbers alone stay as they are;
  * if one is a text, a numeric affinity makes texts numbers and a text
  * affinity makes numbers texts, on both sides. */
@@ -204,14 +193,6 @@ static void compare_affinity_of(EvalCtx *ctx, int fa, int fb, Value *a, Value *b
 
 static void compare_affinity(EvalCtx *ctx, const Expr *e, Value *a, Value *b) {
     compare_affinity_of(ctx, expr_affinity(e->a), expr_affinity(e->b), a, b);
-}
-
-/* A value of an IN set, or tested against one: SQLite keeps the set's with
- * the comparison's affinity. */
-static Value in_value(EvalCtx *ctx, const Expr *left, const Expr *col, Value v) {
-    const int aff = in_affinity(expr_affinity(left), expr_affinity(col));
-    if (is_numeric_aff(aff)) return v.type == VT_TEXT ? apply_affinity(ctx->arena, v, AFF_NUMERIC) : v;
-    return aff == AFF_TEXT ? apply_affinity(ctx->arena, v, AFF_TEXT) : v;
 }
 
 /* Compares a and b (with comparison affinity from their expressions). */
@@ -242,102 +223,6 @@ static const Expr no_affinity_expr; /* (EX_LITERAL: no affinity, no collation) *
 static Value negate_if(Value v, bool neg) {
     if (!neg || v.type == VT_NULL) return v;
     return v_int(!value_truth(v));
-}
-
-/* ---- IN sets ----
- * Testing x IN (SELECT …) against every value is O(n) per row; when the
- * same values are tested a second time (an uncorrelated subquery), they go
- * into a hash set. Which side of the comparison converts depends only on
- * the affinities, so the values are converted once (as compare_affinity
- * would), and x per probe; equal values under = hash alike (integral reals
- * as integers, as distinct_key). */
-static uint64_t mix64(uint64_t h) {
-    h ^= h >> 33;
-    h *= 0xff51afd7ed558ccdULL;
-    h ^= h >> 33;
-    h *= 0xc4ceb9fe1a85ec53ULL;
-    return h ^ (h >> 33);
-}
-
-static uint64_t value_hash(Value v) {
-    if (v.type == VT_REAL && v.u.r >= -9223372036854775808.0 && v.u.r < 9223372036854775808.0 &&
-        (double)(int64_t)v.u.r == v.u.r) {
-        v = v_int((int64_t)v.u.r);
-    }
-    switch (v.type) {
-    case VT_INT: return mix64((uint64_t)v.u.i ^ 0x1234567ULL);
-    case VT_REAL: {
-        uint64_t b;
-        memcpy(&b, &v.u.r, sizeof b);
-        return mix64(b ^ 0x7654321ULL);
-    }
-    case VT_TEXT:
-    case VT_BLOB: {
-        uint64_t h = 1469598103934665603ULL ^ (uint64_t)v.type;
-        for (uint32_t i = 0; i < v.n; i++) h = (h ^ (uint8_t)v.u.s[i]) * 1099511628211ULL;
-        return mix64(h);
-    }
-    default: return 0;
-    }
-}
-
-bool equal_hash(EvalCtx *ctx, const Expr *left, const Expr *right, Value v, int coll, uint64_t *h) {
-    if (v.type == VT_NULL) return false;
-    v = in_value(ctx, left, right, v);
-    *h = value_hash(value_coll_key(ctx->arena, v, coll));
-    return true;
-}
-
-static void in_set_build(EvalCtx *ctx, struct InCache *c, const Expr *left, const Expr *col, const Value *vals,
-                         size_t n, int coll) {
-    size_t cap = 16;
-    while (cap < n * 2) cap *= 2;
-    c->mask = cap - 1;
-    c->slots = arena_alloc_raw(ctx->arena, sizeof *c->slots * cap);
-    for (size_t i = 0; i < cap; i++) c->slots[i] = -1;
-    c->keys = arena_alloc_raw(ctx->arena, sizeof *c->keys * (n + 1));
-    c->has_null = false;
-    for (size_t i = 0; i < n; i++) {
-        Value k = in_value(ctx, left, col, vals[i]);
-        k = value_coll_key(ctx->arena, k, coll); /* (texts equal under the collation are the same key) */
-        c->keys[i] = k;
-        if (k.type == VT_NULL) {
-            c->has_null = true;
-            continue;
-        }
-        size_t s = value_hash(k) & c->mask;
-        while (c->slots[s] >= 0 && value_compare(c->keys[c->slots[s]], k) != 0) s = (s + 1) & c->mask;
-        c->slots[s] = (int64_t)i; /* (each value once: a column of few values would make long chains) */
-    }
-    c->built = true;
-}
-
-/* 1 found, 0 not (NULL if the set holds a NULL); a is not NULL. */
-static Value in_set_probe(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a,
-                          int coll) {
-    a = in_value(ctx, left, col, a);
-    a = value_coll_key(ctx->arena, a, coll);
-    for (size_t s = value_hash(a) & c->mask; c->slots[s] >= 0; s = (s + 1) & c->mask) {
-        Value r = op_binary(ctx, OP_EQ, a, c->keys[c->slots[s]]);
-        if (r.type == VT_INT && r.u.i) return v_int(1);
-    }
-    return c->has_null ? v_null() : v_int(0);
-}
-
-int in_select_coll(const Expr *e) {
-    const Expr *r0 = e->sub ? e->sub->res0 : NULL;
-    return r0 ? compare_collation(e->a, r0) : e->coll;
-}
-
-struct InCache *in_set_new(EvalCtx *ctx, const Expr *left, const Expr *col, const Value *vals, size_t n, int coll) {
-    struct InCache *c = arena_alloc(ctx->arena, sizeof *c);
-    in_set_build(ctx, c, left, col, vals, n, coll);
-    return c;
-}
-
-bool in_set_has(EvalCtx *ctx, const struct InCache *c, const Expr *left, const Expr *col, Value a, int coll) {
-    Value r = in_set_probe(ctx, c, left, col, a, coll);
-    return r.type == VT_INT && r.u.i;
 }
 
 /* x [NOT] IN (SELECT …): compared with the subquery column's affinity. */

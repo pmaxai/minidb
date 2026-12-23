@@ -2897,3 +2897,30 @@ stand-ins, on pages pinned for them, until the rows and what searches need
 taken without the int8 copy, which only exact searches need (made at the
 first one, 0.8 s): the first search of a process that has the rows in
 memory 1.5-1.8 -> 0.7-1.0 s.
+
+## storage: a process per query, continued (2026-12-23 19:45-20:32 UTC, main)
+What the 112 application queries still read whole (tasks 200k, comments
+300k rows; each query in a process of its own, medians of 7, sqlite3 with
+its file in brackets):
+- **A LIMIT along an index with more conditions** read the whole range, or
+  the table: now the first 64 rows (4 x LIMIT) in the index's order are
+  tested, then 4 times as many until enough pass (cold_index.c
+  first_passing). `(org_id, at) < (7, x) ORDER BY org_id DESC, at DESC LIMIT
+  20` 45 -> 7.8 ms, `body LIKE '%check%' ORDER BY task_id LIMIT 5` 27 -> 1.8.
+- **A LIMIT in rowid order over a stream** kept a heap to the end:
+  `status = 'open' AND priority = 4 ORDER BY id LIMIT 10 OFFSET 20` 25 -> 2.3.
+- **Two columns of an index are enough**: the stored prefixes and rowids are
+  a tenth of the table's bytes. Tried first in rowid order (a radix sort of
+  the entries: 33 ms, the table itself 25); kept in the index's order, only
+  where that does not show, which also groups without a hash table: `user_id,
+  count(*) GROUP BY user_id` 47 -> 19 (11), `project_id, status, count(*) …
+  LIMIT 10` 43 -> 5.6, `count(DISTINCT user_id)` 25 -> 16 (12), NOT EXISTS over
+  comments 88 -> 22 (6).
+- **IN and EXISTS sets of close integers as bits** (inset.c): `count(*) … id
+  NOT IN (SELECT task_id FROM comments)` 105 -> 40 ms (50); in memory with a
+  WHERE inside 89 -> 28 (574).
+In memory: `at < x OR (at = x AND id < y) ORDER BY at DESC, id DESC LIMIT
+20`, the usual way to write a page without row values, takes the bound its
+sides have in common (ixterms.c ix_or_bounds): 1.4-1.8 -> 0.02-0.09 ms.
+Left: joins that group a large table (71 ms, sqlite3 16): its rows are read
+whole in cold_join.c.

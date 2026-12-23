@@ -202,6 +202,100 @@ static bool first_of_run(const Scan *sc, ColdIndex *c, const Terms *ts, const Pi
     return cold_index_first(c, sc->ctx->arena, from, c->run[1], rowid ? -1 : i, (uint64_t)sc->first_rows, sc->last_rows, need) && need->nids;
 }
 
+/* ---- the first rows that pass ---- */
+
+/* No subquery in e (nor anything else that could read a table). */
+bool cold_plain(const Expr *e) {
+    if (!e) return true;
+    if (e->sub || e->win || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_MATCH) return false;
+    if (!cold_plain(e->a) || !cold_plain(e->b) || !cold_plain(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!cold_plain(e->args[i])) return false;
+    }
+    return true;
+}
+
+typedef struct Passing {
+    const Table *t;
+    const Expr *where;
+    EvalCtx ctx;
+    DbError err;
+    Arena a;
+    Value *vals;
+    uint64_t n; /* rows that do */
+} Passing;
+
+static bool passes(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Passing *p = ud;
+    Dec d = {data, data + len, true};
+    for (int c = 0; c < p->t->ncols; c++) p->vals[c] = d.p < d.end ? dec_value(&d, &p->a) : v_null();
+    if (p->t->ipk >= 0) p->vals[p->t->ipk] = v_int(rowid);
+    p->ctx.row = p->vals;
+    p->ctx.rowid = rowid;
+    Value v;
+    const bool ok = d.ok && eval_expr(&p->ctx, p->where, &v);
+    p->n += ok && value_truth(v) == 1;
+    arena_reset(&p->a);
+    return ok;
+}
+
+/* The entries [from, to) of c are in the order the scan wants (by item i),
+ * and WHERE lets some of their rows through: so many of the first ones
+ * that enough do. False: there are too few among as many as are worth it. */
+static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t from, uint64_t to, int i, Need *need) {
+    const uint64_t k = (uint64_t)sc->first_rows, most = cold_index_most(c->db, c->t) / 2;
+    Passing p = {.t = c->t, .where = where, .vals = xcalloc((size_t)c->t->ncols + 1, sizeof(Value))};
+    eval_ctx_for(&p.ctx, c->db, NULL, &p.err);
+    arena_init(&p.a, 4096);
+    p.ctx.arena = &p.a;
+    bool found = false;
+    uint64_t looked = 0;
+    for (uint64_t m = k < 16 ? 64 : 4 * k; k && !found && m <= most; m *= 4) {
+        Need x = {0};
+        if (!cold_index_first(c, sc->ctx->arena, from, to, i, m, sc->last_rows, &x) || !x.nids || (uint64_t)x.nids > most) break;
+        p.n = 0;
+        bool ok = true;
+        for (int j = 0; j < x.nids && ok; j++) ok = bt_get(c->db->pager, c->t->root, x.ids[j], passes, &p);
+        looked += (uint64_t)x.nids;
+        if (!ok) break;
+        found = p.n >= k || (uint64_t)x.nids < m; /* (or these are all) */
+        x.looked = c->looked + looked;
+        if (found) *need = x;
+    }
+    arena_free(&p.a);
+    free(p.vals);
+    return found;
+}
+
+/* ORDER BY … LIMIT along an index when WHERE says more than that. */
+static bool passing_by_order(Scan *sc, const Table *t, const Expr *where, const Terms *ts, const Pick *p, int n, Need *need) {
+    Db *db = sc->ctx->db;
+    Table *to = sc->sl->src[0].t;
+    if (sc->first_rows <= 0 || sc->order_by < 0 || !cold_plain(where)) return false;
+    for (int j = 0; j < n; j++) { /* in a part of an index */
+        const int i = p[j].n;
+        if ((!p[j].ix.k && !p[j].ix.xp) || p[j].ix.automatic || p[j].in >= 0 || i > 1 || i >= p[j].ix.n || !orders(sc, t, &p[j].ix, i)) continue;
+        KeyPair *pairs;
+        int np;
+        ColdIndex c;
+        uint64_t total;
+        if (!ix_pairs(sc, to, (Terms *)ts, &p[j], &pairs, &np) || np != 1 || !cold_index_open(db, t, &p[j].ix, &c)) continue;
+        c.exactly = true;
+        cold_index_count(&c, sc->ctx->arena, pairs, np, UINT64_MAX, &total);
+        if (total && (!i || c.one) && first_passing(sc, &c, where, c.run[0], c.run[1], i, need)) return true;
+    }
+    int nxp;
+    const XPath *xp = xpaths_of(db, to, &nxp);
+    Index ix;
+    for (size_t j = 0; ix_at(to, xp, nxp, j, &ix); j++) { /* along a whole one */
+        ColdIndex c;
+        if (ix.automatic || (ix.xp && ix.xp->where) || !orders(sc, t, &ix, 0) || !cold_index_open(db, t, &ix, &c)) continue;
+        c.p = NULL;
+        return first_passing(sc, &c, where, 0, c.f.n, 0, need);
+    }
+    return false;
+}
+
 bool cold_by_order(Scan *sc, const Table *t, Need *need) {
     Table *to = sc->sl->src[0].t;
     int nxp;
@@ -240,6 +334,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     const XPath *xp = xpaths_of(db, to, &nxp);
     Terms ts;
     ix_terms(a, where, to, nxp > 0, &ts);
+    if (sc->order_by >= 0) ix_or_bounds(a, to, sc->order_by, &ts);
     not_null_terms(&ts, to, nxp > 0);
     Pick p[PICKS];
     const int n = ix_picks(to, xp, nxp, &ts, p);
@@ -272,6 +367,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
         best = c;
         have = at;
     }
+    if ((have < 0 || best.total / 16 > (uint64_t)sc->first_rows + 16) && passing_by_order(sc, t, where, &ts, p, n, need)) return true;
     return have >= 0 && cold_index_ids(&best, a, need);
 }
 

@@ -40,6 +40,7 @@ typedef struct GroupScan {
     bool copies;          /* column copies may be read instead of the rows */
     bool counts;          /* scan_counts: a row stands for Scan.alike */
     bool one_end;         /* scan_to_end: the first row that counts is the answer */
+    bool runs;            /* the rows come sorted by the GROUP BY columns */
     int64_t first;        /* only so many groups are wanted, the first ones (0: all) */
     const struct JoinGroups *pre; /* the rows of one source stand for groups of its rows (NULL: no), */
     bool lost;            /* … whose states could not be added: nothing is known */

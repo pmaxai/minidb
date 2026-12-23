@@ -101,6 +101,8 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
 /* The rows of the one source that WHERE can be true for by the index that
  * finds the fewest; false: none can (need->make: one could). */
 bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need);
+/* No subquery in e (nor anything else that could read a table). */
+bool cold_plain(const Expr *e);
 /* Without a WHERE: the first rows in the order the scan asks for. */
 bool cold_by_order(Scan *sc, const Table *t, Need *need);
 /* The index ix of a stand-in for t, which is in memory now, is made there

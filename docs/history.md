@@ -1655,3 +1655,10 @@ search, keyword index from the file, column indexes through writes).
 - 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
   of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
   'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.
+- 14:40 UTC (23 Dec) speed: indexes on expressions, NOCASE / RTRIM and partial
+  ones are stored in the file as well, and what reads a large table in part
+  uses the first two items of every index (cold_index.c): one statement per
+  process on 300k rows by a partial index 22.5 -> 2.0 ms. Fix, wrong data
+  stored: a new process did not check unique indexes on expressions or
+  partial ones when it wrote to a large table it had not read
+  (probe_cold_write.py and probe_index_alter.py find it now).

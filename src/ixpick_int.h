@@ -9,6 +9,8 @@
 
 enum { ROWID = -1, EXPRESSION = -2 };
 
+enum { OR_ARMS = 6 };
+
 typedef struct Term {
     const Expr *w;      /* the condition */
     const Expr *in;     /* T_IN: it, or a list made of an OR (x = 1 OR x = 2) */
@@ -18,6 +20,9 @@ typedef struct Term {
     int coll, aff;
     const Expr *eq, *lo, *hi; /* the other sides */
     bool lo_strict, hi_strict;
+    const Expr *orlo[OR_ARMS], *orhi[OR_ARMS]; /* bounds that the sides of an OR have in common (ix_or_bounds): the */
+    bool orlos[OR_ARMS], orhis[OR_ARMS];       /* … smallest of lo, the greatest of hi (…s: strict); lo, hi: any */
+    int norlo, norhi;
     bool like;          /* the start of a LIKE or GLOB pattern (lo: the pattern): texts between two; only an index without numbers and blobs */
     int converts;       /* values of its side that the comparison converts (XV_…): only an index that has none of them */
     bool ready;         /* the values are made: */
@@ -73,6 +78,11 @@ bool ix_own_side(const Expr *e, const Table *t, bool exprs, Term *x);
 void ix_terms(Arena *a, const Expr *where, const Table *t, bool exprs, Terms *ts);
 /* … of w[0..n). */
 void ix_terms_of(Arena *a, const Expr *const *w, int n, const Table *t, bool exprs, Terms *ts);
+/* Every OR among ts whose sides all bound column col in the same direction,
+ * as `at < x OR at = x AND id < y` (the next page of a list by at and id),
+ * is a range on it, too. It decides which index a scan takes, which may
+ * show in the order of its rows: for an ORDER BY col. */
+void ix_or_bounds(Arena *a, const Table *t, int col, Terms *ts);
 /* Is e, a side of a condition or an ORDER BY term, col its column, item j
  * of ix, both under collation coll? */
 bool ix_is_item(const Table *t, const Expr *e, int col, int coll, const Index *ix, int j);

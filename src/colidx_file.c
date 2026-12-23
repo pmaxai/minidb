@@ -23,7 +23,7 @@ static bool put_entries(const Table *t, const ColIndex *ci, size_t from, int c0,
     const size_t each = two ? 24 : 16;
     sb_reserve(sb, HEAD + each * n + 1);
     char *p = sb->buf + sb->len, *first = p + HEAD, *second = first + 8 * n, *ids = first + (each - 8) * n;
-    bool whole = true;
+    bool whole = true, ints2 = true;
     const Row *last = NULL;
     uint64_t before = 0;
     for (size_t i = 0; i < n; i++) {
@@ -35,12 +35,13 @@ static bool put_entries(const Table *t, const ColIndex *ci, size_t from, int c0,
         if (!two) continue;
         const uint64_t q1 = colidx_prefix(r->vals[c1]);
         memcpy(second + 8 * i, &q1, 8);
+        ints2 = ints2 && (q1 >> 61 != 1 || colidx_value_whole(r->vals[c1]));
         whole = whole && (!last || q != before || value_compare(last->vals[c0], r->vals[c0]) == 0);
         last = r;
         before = q;
     }
     const uint32_t head[2] = {COLIDX_FILE_MAGIC, (uint32_t)col};
-    const uint32_t flags[2] = {(ints ? CF_INTS : 0) | (two ? CF_TWO : 0) | (two && whole ? CF_WHOLE : 0), 0};
+    const uint32_t flags[2] = {(ints ? CF_INTS : 0) | (two ? CF_TWO : 0) | (two && whole ? CF_WHOLE : 0) | (two && ints2 ? CF_INTS2 : 0), 0};
     const uint64_t rows = n;
     memcpy(p, head, 8);
     memcpy(p + 8, &rows, 8);

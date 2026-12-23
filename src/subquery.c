@@ -1,6 +1,7 @@
 /* Subqueries in expressions: running them for the evaluator, EXISTS by a
  * set of the values it looks for, and binding those that never ran. */
 #include "cold.h"
+#include "cold_cover.h"
 #include "colindex.h"
 #include "narrow_int.h"
 #include "pipeline.h"
@@ -182,7 +183,9 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     const Table *own = sub_table(ctx, sub, 0);
     const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
     const size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
-    if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * (own->cold ? 100 : 50)) {
+    /* (ns a row: a table in the file is read, or only an index of it) */
+    const int each = !own || !own->cold ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
+    if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * each) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;
     }
@@ -190,6 +193,7 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     d->cols = arena_alloc(ctx->arena, sizeof *d->cols);
     d->cols[0] = (ResultCol){(Expr *)in, NULL, "k"};
     d->ncols = 1;
+    d->any_order = true;
     ListSink ls = {.max = 0, .one_col = true, .off = off};
     DbError scratch = {0};
     RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = &scratch};
@@ -309,6 +313,7 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     const bool timed = (e->kind == EX_EXISTS && !sub->xstate) || (e->kind == EX_SUBQUERY && sub_groups_wait(sub));
     const int64_t start = timed ? pipeline_now() : 0;
     const uint64_t colds = ((Db *)ctx->db)->cold_uses;
+    sub->any_order = e->kind == EX_IN;
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (timed) sub->xspent += pipeline_now() - start;
     if (!ok && ctx->err->set) {

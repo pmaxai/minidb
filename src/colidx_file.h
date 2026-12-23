@@ -22,7 +22,8 @@ bool colidx_encode(const Table *t, const TableKey *k, StrBuf *sb);
 enum {
     CF_INTS = 1,  /* ColIndex.ints: the first prefixes hold their numbers in full */
     CF_WHOLE = 2, /* equal first prefixes are equal values (so entries are in the order of both prefixes) */
-    CF_TWO = 4    /* there are second prefixes */
+    CF_TWO = 4,   /* there are second prefixes */
+    CF_INTS2 = 8  /* CF_INTS for the second ones (since 2026-12-23 21:00 UTC) */
 };
 
 typedef struct ColIdxFile {

@@ -544,6 +544,10 @@ typedef struct Scan {
                            with a LIMIT may be answered so (SPEC stage 3) */
     bool topk_nones;    /* scan_vec_topk: rows without a distance are among those left */
     size_t rows_read;   /* … rows a search in the file looked at (vindex_cold_topk) */
+    bool any_order;     /* the order of the rows does not show in the result; a stream from an index
+                         * (cold_cover.h) then comes as that has them: */
+    int run_cols[2];    /* … sorted by these columns, */
+    int nrun;           /* … so many (0: not known to be) */
     bool can_stream;    /* … a row and its values are not used after the next scan_next (only
                          * values computed from them: cold.c) */
     bool failed;        /* ctx->err is set: a table could not be read */

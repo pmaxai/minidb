@@ -733,6 +733,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     scan_init(&sc, sl, s->from, &ctx);
     if (limit >= 0 && limit < INT64_MAX - offset) sc.first_rows = limit + offset;
     sc.can_stream = no_row_kept(s, rcs, ncols);
+    sc.any_order = s->any_order && limit < 0 && !offset;
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));

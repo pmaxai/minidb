@@ -92,14 +92,21 @@ static bool automatic(Table *t, const Terms *ts, Pick *p) {
     return false;
 }
 
-/* The first ORDER BY term is the column that p's index is sorted by after
- * those with one value (by its name: only a hint). */
-static bool in_order(const Scan *sc, const Table *t, const Pick *p) {
+/* The column of the first ORDER BY term (by its name: only a hint), -1 if
+ * it is none. */
+static int order_col(const Scan *sc, const Table *t) {
     const Select *q = sc->ctx->sel;
-    if (!q || q->from != sc->items || !q->norder || (!p->ix.k && !p->ix.xp) || p->n >= p->ix.n) return false;
-    const Expr *e = q->order[0].e, *item = p->ix.xp ? p->ix.xp->e[p->n] : NULL;
-    if (item && item->kind != EX_COLUMN) return false;
-    return e->kind == EX_COLUMN && e->name && table_find_column(t, e->name) == (item ? item->col : p->ix.k->cols[p->n]);
+    if (!q || q->from != sc->items || !q->norder) return -1;
+    const Expr *e = q->order[0].e;
+    return e->kind == EX_COLUMN && e->name ? table_find_column(t, e->name) : -1;
+}
+
+/* It is what p's index is sorted by after the items with one value. */
+static bool in_order(const Scan *sc, const Table *t, const Pick *p) {
+    const int col = order_col(sc, t);
+    if (col < 0 || (!p->ix.k && !p->ix.xp) || p->n >= p->ix.n) return false;
+    const Expr *item = p->ix.xp ? p->ix.xp->e[p->n] : NULL;
+    return item ? item->kind == EX_COLUMN && item->col == col : p->ix.k->cols[p->n] == col;
 }
 
 /* a is tried before b, of which as many rows are expected: the order asked
@@ -112,6 +119,14 @@ static bool asks_subquery(const Terms *ts, const Pick *p) {
     return p->in >= 0 && ts->t[p->at[p->in]].in->sub;
 }
 
+/* Is one of p's bounds from an OR? */
+static bool ts_or(const Terms *ts, const Pick *p) {
+    for (int i = 0; i < ts->n; i++) {
+        if ((p->on_items >> i & 1) && (ts->t[i].norlo || ts->t[i].norhi)) return true;
+    }
+    return false;
+}
+
 bool scan_pick(Scan *sc, Table *t, const Expr *where) {
     if (!where) return false;
     Db *db = sc->ctx->db;
@@ -119,6 +134,8 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
     const XPath *xp = xpaths_of(db, t, &nxp);
     Terms ts;
     ix_terms(sc->ctx->arena, where, t, nxp > 0, &ts);
+    const int by = order_col(sc, t);
+    if (by >= 0) ix_or_bounds(sc->ctx->arena, t, by, &ts);
     const size_t plan_at = db && db->plan ? db->plan->len : 0;
     Pick p[PICKS];
     int n = ix_picks(t, xp, nxp, &ts, p);
@@ -151,7 +168,8 @@ bool scan_pick(Scan *sc, Table *t, const Expr *where) {
         f = g;
     }
     const char *how;
-    if (best < 0 || f.n > 64) { /* (an OR whose sides all have an index) */
+    const bool page = best >= 0 && p[best].range && ts_or(&ts, &p[best]) && in_order(sc, t, &p[best]);
+    if (best < 0 || (f.n > 64 && !page)) { /* (an OR whose sides all have an index) */
         const size_t most = best < 0 ? t->rows.len / 4 : f.n / 4;
         Found g;
         if (ix_find_or(sc, t, &ts, most, &g, &how)) {
@@ -193,6 +211,7 @@ bool scan_order_index(Scan *sc, const Expr *where, const Expr *const *by, int nb
     const XPath *xp = xpaths_of(sc->ctx->db, t, &nxp);
     Terms ts;
     ix_terms(sc->ctx->arena, where, t, nxp > 0, &ts);
+    if (nby > 0 && by[0]->kind == EX_COLUMN && !by[0]->depth && by[0]->col >= 0) ix_or_bounds(sc->ctx->arena, t, by[0]->col, &ts);
     Order *o = arena_alloc(sc->ctx->arena, sizeof *o * (size_t)(nby + 1));
     for (int i = 0; i < nby; i++) {
         Term x;

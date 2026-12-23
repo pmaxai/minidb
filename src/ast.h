@@ -54,6 +54,9 @@ struct InCache {
     const void *src;   /* the values seen last (identity) */
     size_t n;
     bool built, has_null;
+    uint64_t *bits;    /* not NULL: of integers lo … lo + span, one each (else a hash table:) */
+    int64_t lo;
+    uint64_t span;
     size_t mask;       /* slots - 1 (a power of two) */
     int64_t *slots;    /* -1 = empty, else index into keys */
     Value *keys;       /* converted as the comparison converts them */
@@ -128,7 +131,7 @@ struct Expr {
     const struct Table *fts_table;
     /* EX_IN (allocated by the parser): a hash set of the values of the
      * subquery (or constant list), built in the statement arena the second
-     * time the same values are tested (eval.c in_set_*) */
+     * time the same values are tested (inset.h) */
     struct InCache *in;
     /* EX_MATCH: points at fts_store once bound (fts_match.c) */
     struct FtsMatchCache *fts;
@@ -327,6 +330,7 @@ typedef struct Select {
     size_t xlooked;        /* … lookups so far */
     const int *order_ref;  /* per ORDER BY term the result column it names (-1: an expression of its own); once known */
     bool no_join_groups;   /* joingroups.c: tried, and its states could not be added */
+    bool any_order;     /* its rows are a set to whoever runs it */
     int64_t xspent;        /* … nanoseconds spent on running it per row before that is decided */
     struct InCache *xset;
     const struct Expr *xouter, *xinner; /* (xouter: a column one level up) */

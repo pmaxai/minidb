@@ -39,5 +39,7 @@ done << 'LIST'
 ./minidb-check probe_procs.py --rounds 5
 ./minidb probe_changes.py --steps 300
 ./minidb-check probe_changes.py --steps 80
+./minidb probe_cold_cover.py --rounds 2
+./minidb-check probe_cold_cover.py --rounds 1 --rows 5000
 LIST
 [ $bad = 0 ] || exit 1

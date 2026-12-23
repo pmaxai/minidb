@@ -4,6 +4,7 @@
 #include "bigmem.h"
 #include "btree.h"
 #include "codec.h"
+#include "cold_cover.h"
 #include "rowmem.h"
 #include "rows.h"
 
@@ -35,7 +36,7 @@ struct ColdStream {
     Arena block;         /* copied values of this block */
     PayChunk *pay;       /* … of the statement (bigmem.h) */
     size_t at;
-    bool damaged;
+    ColdCover *cover;    /* the columns read come from an index */
 };
 
 /* Functions that never return (part of) an argument. */
@@ -139,12 +140,37 @@ static bool stream_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t le
     return d.ok;
 }
 
+/* The next rows from an index's data. */
+static void cover_block(struct ColdStream *st, size_t want) {
+    char text[2][8];
+    for (; st->n < want; st->n++) {
+        Row *r = (Row *)(void *)(st->rows + st->row_size * st->n);
+        r->refs = 1;
+        r->chunked = 0;
+        r->rowid = cold_cover_row(st->cover, st->next + st->n, r->vals, text);
+        for (int c = 0; c < st->t->ncols; c++) {
+            Value *v = &r->vals[c];
+            if (c == st->t->ipk && st->use[c]) *v = v_int(r->rowid);
+            if (!st->use[c] || v->type != VT_TEXT) continue;
+            char *x = value_room(st, c, 8);
+            memcpy(x, v->u.s, 8);
+            v->u.s = x;
+        }
+    }
+}
+
 static bool stream_block(Db *db, Table *to) {
     struct ColdStream *st = to->stream;
     to->rows.len = st->n = 0;
     arena_reset(&st->block);
     uint64_t want = st->end - st->next < BLOCK ? st->end - st->next : BLOCK;
     if (!want) return true;
+    if (st->cover) {
+        cover_block(st, (size_t)want);
+        st->next += want;
+        to->rows.len = st->n;
+        return true;
+    }
     cold_charge(st->t, want);
     if (!bt_slice(db->pager, st->t->root, st->next, want, stream_row, st) || st->n != want) return false;
     st->next += want;
@@ -165,11 +191,18 @@ bool cold_stream_start(Scan *sc, Table *t, Table *to, uint64_t from, uint64_t n)
     mark_use(s->having, st->use, to->ncols, true);
     mark_use(s->where, st->use, to->ncols, false);
     st->row_size = (sizeof(Row) + sizeof(Value) * (size_t)to->ncols + 15) & ~(size_t)15;
-    st->rows = xmalloc(st->row_size * BLOCK);
+    st->rows = xcalloc(BLOCK, st->row_size);
     arena_init(&st->block, 64 * 1024);
     rows_reserve(to, BLOCK);
     for (size_t i = 0; i < BLOCK; i++) to->rows.items[i] = (Row *)(void *)(st->rows + st->row_size * i);
-    return stream_block(sc->ctx->db, to);
+    Db *db = sc->ctx->db;
+    if (sc->any_order && !from && n == t->root_rows && sc->first_rows < 0) st->cover = cold_cover_open(db, t, st->use);
+    if (st->cover) {
+        cold_charge(t, n / 8);
+        sc->nrun = cold_cover_sorted(st->cover, sc->run_cols);
+        plan_note(db, "SCAN %s USING COVERING %s", sc->sl->src[0].name, cold_cover_name(st->cover));
+    }
+    return stream_block(db, to);
 }
 
 void cold_stream_end(Table *to) {
@@ -181,6 +214,7 @@ void cold_stream_end(Table *to) {
         next = c->next;
         big_free(c, c->n);
     }
+    cold_cover_free(st->cover);
     arena_free(&st->block);
     free(st->rows);
     free(st->use);

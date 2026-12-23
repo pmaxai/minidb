@@ -267,6 +267,37 @@ static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const in
     if (back) scan_reverse(sc);
 }
 
+/* Whole numbers whatever the row (not made from reals). */
+static bool whole(const Expr *e) {
+    switch (e->kind) {
+    case EX_LITERAL: return e->lit.type == VT_INT || e->lit.type == VT_NULL;
+    case EX_COLUMN: return e->aff == AFF_INTEGER;
+    case EX_BINARY: return (e->op == OP_ADD || e->op == OP_SUB || e->op == OP_MUL) && whole(e->a) && whole(e->b);
+    default: return false;
+    }
+}
+
+/* Does the aggregate have the same result in every order of the rows? (A
+ * sum of reals is rounded as they come.) */
+static bool in_any_order(const Expr *e, AggKind kind) {
+    if (kind == AGG_COUNT || kind == AGG_COUNT_STAR || kind == AGG_MIN || kind == AGG_MAX) return true;
+    return (kind == AGG_SUM || kind == AGG_AVG || kind == AGG_TOTAL) && e->nargs == 1 && whole(e->args[0]);
+}
+
+/* The scan's rows come sorted by the GROUP BY columns (in_order: by the
+ * first one first). */
+static bool runs_of(const Scan *sc, const Select *s, bool in_order) {
+    if (!s->ngroup || s->ngroup > sc->nrun) return false;
+    for (int i = 0; i < s->ngroup; i++) {
+        const Expr *g = s->group[i];
+        if (g->kind != EX_COLUMN || g->depth || g->coll) return false;
+        int j = 0;
+        while (j < s->ngroup && sc->run_cols[j] != g->col) j++;
+        if (j == s->ngroup || (in_order && j != i)) return false;
+    }
+    return s->ngroup < 2 || s->group[0]->col != s->group[1]->col;
+}
+
 /* GROUP BY plain columns, ordered by them (or not at all), with a LIMIT:
  * the rows come in that order, so the first groups are the answer
  * (scan_first_keys). */
@@ -281,6 +312,7 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
             return false;
         }
     }
+    if (sc->nrun) return !desc && runs_of(sc, s, true);
     return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep, s->where);
 }
 
@@ -434,6 +466,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         sc.order_coll = expr_collation(calls.items[0]->args[0]);
         sc.order_nulls = !sc.last_rows;
     }
+    sc.any_order = !wins->len && !bare && !any_coll;
+    for (int i = 0; i < nagg; i++) sc.any_order = sc.any_order && in_any_order(calls.items[i], kinds[i]);
     if (!near) scan_narrow(&sc, s->where);
     if (!near) scan_covering(&sc, s);
     const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
@@ -442,7 +476,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool counts = !wins->len && !near && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     struct JoinGroups *pre = NULL;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
-                    .copies = !wins->len && !one_end && !first_groups && !near, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0};
+                    .copies = !wins->len && !one_end && !first_groups && !near, .counts = counts, .one_end = one_end, .first = first_groups ? most : 0, .runs = runs_of(&sc, s, false)};
     if (!near && !wins->len && !first_groups && !counts && sl->n > 1) {
         gs.pre = pre = join_groups_begin(&sc, s, calls.items, kinds, nagg);
         if (pre) {

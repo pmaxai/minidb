@@ -26,6 +26,17 @@ static bool fixed_col(const Expr *w, int col) {
            (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
 }
 
+/* The rows of t pass through from the file in rowid order (cold_stream.c). */
+static bool stream_sorted(const Select *s, const ResultCol *rcs, const int *ref, const Table *t) {
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (!e || e->kind != EX_COLUMN || e->depth || e->coll) return false;
+        if (fixed_col(s->where, e->col)) continue;
+        return (e->col == -1 || e->col == t->ipk) && !s->order[i].desc && s->order[i].nulls != 2;
+    }
+    return true;
+}
+
 /* Whether a one-table scan yields its rows in ORDER BY order (terms on
  * columns WHERE fixes left out): ascending terms (NULLs first) on plain
  * columns that match the scan's index order (index columns, then rowid)
@@ -37,7 +48,8 @@ static bool fixed_col(const Expr *w, int col) {
  * the collector keeps them. */
 bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
                            EvalCtx *ctx) {
-    if (s->distinct || s->norder == 0 || sl->n != 1 || sl->src[0].t->stream) return false;
+    if (s->distinct || s->norder == 0 || sl->n != 1) return false;
+    if (sl->src[0].t->stream) return stream_sorted(s, rcs, ref, sl->src[0].t);
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
     const Expr **by = arena_alloc(ctx->arena, sizeof *by * (size_t)s->norder);
     int n = 0, ndesc = 0, nfirst = 0;

@@ -138,6 +138,44 @@ void ix_terms(Arena *a, const Expr *where, const Table *t, bool exprs, Terms *ts
     ts->all = n < AND_TERMS;
 }
 
+/* The bounds on x's column that the sides of the OR w have; false: one has
+ * none. */
+static bool or_arms(Arena *a, const Expr *w, const Table *t, Term *x, int *n) {
+    if (w->kind == EX_BINARY && w->op == OP_OR) return or_arms(a, w->a, t, x, n) && or_arms(a, w->b, t, x, n);
+    if (*n == OR_ARMS) return false;
+    const Expr *part[AND_TERMS];
+    const int m = narrow_terms(w, part, 0);
+    bool lo = false, hi = false;
+    for (int i = 0; i < m; i++) {
+        Term y;
+        memset(&y, 0, sizeof y);
+        if (part[i]->kind != EX_BINARY || !sides(a, part[i], t, false, &y) || y.col != x->col || y.how == T_IN || y.converts || part[i]->coll) continue;
+        const Expr *l = y.how == T_EQ ? y.eq : y.lo, *h = y.how == T_EQ ? y.eq : y.hi;
+        if (l && !lo) x->orlo[x->norlo] = l, x->orlos[x->norlo++] = y.lo_strict, lo = true;
+        if (h && !hi) x->orhi[x->norhi] = h, x->orhis[x->norhi++] = y.hi_strict, hi = true;
+        x->e = y.e;
+        x->aff = y.aff;
+    }
+    ++*n;
+    return lo || hi;
+}
+
+void ix_or_bounds(Arena *a, const Table *t, int col, Terms *ts) {
+    for (int i = 0; i < ts->n; i++) {
+        Term *x = &ts->t[i];
+        if (x->e || x->w->kind != EX_BINARY || x->w->op != OP_OR) continue;
+        int n = 0;
+        Term y = {.w = x->w, .col = col, .how = T_RANGE};
+        if (!or_arms(a, x->w, t, &y, &n)) continue;
+        if (y.norlo < n) y.norlo = 0;
+        if (y.norhi < n) y.norhi = 0;
+        if (!y.norlo && !y.norhi) continue;
+        y.lo = y.norlo ? y.orlo[0] : NULL;
+        y.hi = y.norhi ? y.orhi[0] : NULL;
+        *x = y;
+    }
+}
+
 static int cmp_value(const void *a, const void *b) { return value_compare(*(const Value *)a, *(const Value *)b); }
 
 /* The texts a LIKE or GLOB lets through start with what its pattern starts
@@ -171,6 +209,19 @@ static bool pattern_bounds(EvalCtx *ctx, Term *x) {
     return true;
 }
 
+/* The bound that all sides of an OR keep: the greatest of e[0 … n), or the
+ * smallest. */
+static bool widest(EvalCtx *ctx, const Term *x, const Expr *const *e, const bool *strict, int n, bool greatest, Value *v, bool *is_strict) {
+    for (int i = 0; i < n; i++) {
+        Value y;
+        if (!narrow_converted(ctx, e[i], x->aff, &y) || y.type == VT_NULL) return false;
+        const int c = i ? value_compare(y, *v) : 0;
+        if (!i || (greatest ? c > 0 : c < 0)) *v = y, *is_strict = strict[i];
+        else if (c == 0) *is_strict = *is_strict && strict[i];
+    }
+    return true;
+}
+
 /* The values of x's other side; false: it cannot be used after all. */
 static bool make_values(EvalCtx *ctx, const Table *t, Term *x) {
     if (x->ready) return x->e;
@@ -194,6 +245,9 @@ static bool make_values(EvalCtx *ctx, const Table *t, Term *x) {
         }
     } else if (x->like) {
         ok = pattern_bounds(ctx, x);
+    } else if (x->norlo || x->norhi) { /* (its sides say more: never exact) */
+        ok = widest(ctx, x, x->orlo, x->orlos, x->norlo, false, &x->lov, &x->lo_strict) &&
+             widest(ctx, x, x->orhi, x->orhis, x->norhi, true, &x->hiv, &x->hi_strict);
     } else {
         ok = (!x->lo || narrow_converted(ctx, x->lo, x->aff, &x->lov)) && (!x->hi || narrow_converted(ctx, x->hi, x->aff, &x->hiv));
         if (!ok) x->lov = x->hiv = v_null();

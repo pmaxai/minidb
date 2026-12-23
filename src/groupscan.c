@@ -11,6 +11,16 @@ static size_t group_of(GroupScan *g, KeyMap *m, const Value *key, Value *folded,
         *fresh = !g->groups.len;
         return 0;
     }
+    if (g->runs) { /* (equal to the row before, or to none) */
+        if (g->groups.len) {
+            const Value *last = g->groups.items[g->groups.len - 1].key;
+            int i = 0;
+            while (i < n && value_compare(last[i], key[i]) == 0) i++;
+            if (i == n) return *fresh = false, g->groups.len - 1;
+        }
+        *fresh = true;
+        return g->groups.len;
+    }
     if (g->coll) { /* equal under the terms' collations: one group */
         for (int i = 0; i < n; i++) folded[i] = value_coll_key(g->sc->ctx->arena, key[i], g->coll[i]);
         key = folded;

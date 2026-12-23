@@ -8,25 +8,14 @@
 
 #include <string.h>
 
-/* No subquery in e (nor anything else that could read a table). */
-static bool plain(const Expr *e) {
-    if (!e) return true;
-    if (e->sub || e->win || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->kind == EX_MATCH) return false;
-    if (!plain(e->a) || !plain(e->b) || !plain(e->c)) return false;
-    for (int i = 0; i < e->nargs; i++) {
-        if (!plain(e->args[i])) return false;
-    }
-    return true;
-}
-
 static const char *target_table(const Stmt *st) {
     if (st->explain || st->nctes || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
-    if (st->kind == ST_DELETE) return plain(st->del->where) ? st->del->table : NULL;
+    if (st->kind == ST_DELETE) return cold_plain(st->del->where) ? st->del->table : NULL;
     if (st->kind == ST_UPDATE) {
         const Update *u = st->update;
-        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !plain(u->where)) return NULL;
+        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !cold_plain(u->where)) return NULL;
         for (int i = 0; i < u->n; i++) {
-            if (!plain(u->exprs[i])) return NULL;
+            if (!cold_plain(u->exprs[i])) return NULL;
         }
         return u->table;
     }
@@ -36,7 +25,7 @@ static const char *target_table(const Stmt *st) {
     for (int r = 0; r < ins->nrows; r++) {
         if (ins->lits && ins->lits[r]) continue;
         for (int i = 0; i < ins->row_len; i++) {
-            if (!plain(ins->rows[r][i])) return NULL;
+            if (!cold_plain(ins->rows[r][i])) return NULL;
         }
     }
     return ins->table;

@@ -126,7 +126,8 @@ that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
 for a LIMIT in rowid order, by an index (terms on its first two items, be
 they columns or expressions, also of a partial index the query implies;
 with `ORDER BY … LIMIT`, `min()` or `max()` along the index only its first
-or last rows: `cold_index.c`; where the 8 bytes stored of a value leave
+or last rows, more and more of them until enough pass the other terms:
+`cold_index.c`; where the 8 bytes stored of a value leave
 many entries alike, a binary search reads a few of their rows:
 `cold_edge.c`), a vector search or a `MATCH`,
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
@@ -138,7 +139,10 @@ a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 the stage 8 hybrid search reads 60 rows of its table). Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
-are not kept, texts read in place in the mapping. A subquery that runs for each
+are not kept, texts read in place in the mapping; if it reads nothing but
+the first two columns of an index and does not show the order of the rows
+(groups, counts, sets of `EXISTS` and `IN`), they are made from the index's
+data (`cold_cover.c`). A subquery that runs for each
 row of the query around it fills its stand-in anew each time and lets the
 rows go after the run (`cold_release`; its results are copied first). When this has cost about
 as much as reading the table (`cold_charge`), or the query needs more

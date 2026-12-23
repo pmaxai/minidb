@@ -83,6 +83,9 @@ void colidx_describe_key(const Table *t, const TableKey *k, char *buf, size_t n)
 /* An 8-byte prefix that keeps the order of value_compare: a < b gives
  * prefix(a) <= prefix(b), equal values equal prefixes. */
 uint64_t colidx_prefix(Value v);
+/* The value again, of a column of affinity aff: NULL, a text of up to 7
+ * bytes (in text), or a number (colidx_value_whole; no blob). */
+Value colidx_unprefix(uint64_t p, int aff, char text[8]);
 /* No other value (of these: NULL, integers up to 2^50, texts and blobs up
  * to 7 bytes) has v's prefix. */
 bool colidx_value_whole(Value v);
