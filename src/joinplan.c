@@ -248,4 +248,5 @@ void access_plan_outer(Scan *sc) {
     scan_narrow(o, own);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || o->cc_n) sc->outer = o;
+    sc->own = own;
 }

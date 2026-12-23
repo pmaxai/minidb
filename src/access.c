@@ -370,7 +370,7 @@ void access_plan_note(Scan *sc) {
         if (k == sc->cover_src) {
             char ix[160];
             colidx_describe(src->t, sc->order_col, ix, sizeof ix);
-            plan_note(sc->ctx->db, "SCAN %s USING COVERING %s", src->name, ix);
+            plan_note(sc->ctx->db, "SCAN %s USING %s%s", src->name, sc->covering ? "COVERING " : "", ix);
         } else if (level == 0 && sc->outer && sc->outer->narrowed) {
             continue; /* (scan_narrow said how) */
         } else if (!p || p->kind == LP_SCAN) {

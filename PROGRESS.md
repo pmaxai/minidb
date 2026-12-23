@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 00:05 UTC
+Updated: 2026-12-23 00:09 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-parallel merged at 3cd9d78, new default)
-Last run: unfinished: this run is still working (00:05 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (00:09 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,6 +21,8 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 00:09 UTC (23 Dec) speed: ORDER BY an indexed column with LIMIT over a
+  join walks the index (1M rows: 220 -> 0.1 ms). tools/probe_join_topk.py.
 - 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
   without an index in its automatic index's order: rows, ties and
   group_concat as from SQLite; LEFT + INNER joins 3-10x faster.

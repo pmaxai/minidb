@@ -29,6 +29,9 @@ SELECT count(status) FROM o
 SELECT count(DISTINCT status) FROM o
 SELECT count(DISTINCT cust) FROM o
 SELECT sum(amount), avg(amount), min(amount), max(amount) FROM o
+SELECT o.id, c.name FROM o JOIN c ON c.id = o.cust ORDER BY o.day DESC, o.id DESC LIMIT 10
+SELECT o.id, c.name FROM o JOIN c ON c.id = o.cust WHERE c.vip = 1 ORDER BY o.day, o.id LIMIT 10
+SELECT o.id, c.name FROM o LEFT JOIN c ON c.id = o.cust WHERE o.status = 'open' ORDER BY o.day DESC, o.id LIMIT 10
 SELECT max(id) FROM o
 SELECT min(day), max(day) FROM o
 SELECT max(day) FROM o WHERE cust = 77

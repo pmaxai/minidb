@@ -503,13 +503,15 @@ static const Row *level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
-bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
+bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep) {
     if (sc->sl->n < 2 || sc->rj || sc->cover_src >= 0 || sc->started || sc->done || sc->failed) return false;
     const int k = sc->ord ? sc->ord[0] : 0;
     Table *t = sc->sl->src[k].t;
-    if (sc->sl->src[k].lateral || t->stream || t->gen || (sc->outer && sc->outer->ix)) return false; /* (in an index's order) */
+    if (sc->sl->src[k].lateral || t->stream || t->gen) return false;
     const int c = access_level_col(sc->sl, k, e);
-    if ((c != t->ncols && (c < 0 || c != t->ipk)) || !colidx_rowid_ordered(t)) return false;
+    if (c < 0) return false;
+    if (c != t->ncols && c != t->ipk) return !e->coll && keep > 0 && scan_walk_for(sc, k, c, desc, keep);
+    if ((sc->outer && sc->outer->ix) || !colidx_rowid_ordered(t)) return false; /* (in an index's order) */
     if (sc->outer && desc) scan_reverse(sc->outer); /* (a range of rowids, or rows by their column copies) */
     sc->rev0 = desc;
     return true;

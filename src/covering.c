@@ -92,3 +92,50 @@ void scan_covering(Scan *sc, const Select *s) {
     sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;
 }
+
+/* Of the first sixteenth of the walk, how many rows pass the conditions on
+ * the table alone (some of them asked): enough to find keep rows there? */
+static bool found_soon(Scan *sc, const Table *t, bool back, int64_t keep) {
+    enum { SAMPLE = 256 };
+    if (!sc->own) return true;
+    EvalCtx *ctx = sc->outer ? sc->outer->ctx : NULL;
+    if (!ctx) return true; /* (they are tested on every row either way) */
+    const EvalCtx was = *ctx;
+    size_t passed = 0;
+    const size_t part = sc->cover_n / 16, step = part / SAMPLE ? part / SAMPLE : 1;
+    for (size_t x = 0; x < SAMPLE; x++) {
+        const size_t i = x * step < part ? x * step : part - 1;
+        const Row *r = t->rows.items[sc->cover_ix[back ? sc->cover_n - 1 - i : i]];
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (!eval_expr(ctx, sc->own, &v)) break; /* (the join's own test reports it) */
+        passed += value_truth(v) == 1;
+    }
+    *ctx = was;
+    return passed && (uint64_t)keep * step * SAMPLE / passed < part;
+}
+
+/* ORDER BY an indexed column of the outermost table with a LIMIT: rows are
+ * read in the index's order, all over memory, which pays for a small part. */
+bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep) {
+    Table *t = sc->sl->src[k].t;
+    if (sc->outer && sc->outer->ix) { /* a range of that index */
+        if (!scan_sorted_by(sc->outer, &col, 1)) return false;
+        if (desc) scan_reverse(sc->outer);
+        return true;
+    }
+    const size_t n = t->rows.len;
+    if (!sc->walk || sc->walk->cols[0] != col || !colidx_of(t, col) || (uint64_t)keep > n / 16 || n < 1024) return false;
+    const uint32_t *run;
+    size_t nrun = 0;
+    if (!colidx_range(t, col, NULL, false, NULL, false, &sc->cover_ix, &sc->cover_n) || sc->cover_n != n) return false;
+    const Row *last = t->rows.items[sc->cover_ix[desc ? n - (size_t)keep : (size_t)keep - 1]]; /* its equals are read, too */
+    if (!colidx_equal(t, col, last->vals[col], sc->ctx->arena, &run, &nrun) || ((size_t)keep + nrun) > n / 16) return false;
+    if (!found_soon(sc, t, desc, keep)) return false;
+    sc->cover_src = k;
+    sc->rev0 = desc;
+    sc->outer = NULL;
+    sc->order_col = col;
+    return true;
+}

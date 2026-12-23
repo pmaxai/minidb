@@ -440,6 +440,7 @@ typedef struct Scan {
     uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
+    const Expr *own;    /* … outer's WHERE */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
@@ -495,8 +496,11 @@ int64_t scan_skip(Scan *sc, int64_t n);
 /* The rows a narrowed one-table scan found, in the order of index k. */
 void scan_by_key(Scan *sc, const TableKey *k);
 /* A join whose rows come by the rowid of its outermost table: is e that
- * rowid? desc: the outermost table is walked backwards from now on. */
-bool scan_join_by(Scan *sc, const Expr *e, bool desc);
+ * rowid? desc: the outermost table is walked backwards from now on. Also
+ * an indexed column of that table, when the first keep rows are wanted (0:
+ * not known) and are likely to be found soon (scan_walk_for, covering.c). */
+bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
+bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
  * source): bounds (lo > hi: none), or a sorted list from an IN; false if
  * there is no such term. */
