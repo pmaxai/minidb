@@ -1,0 +1,28 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["rowid", "word", "n", "last"], "rows": [[1, "a", 3, "135"], [2, "b", 1, "2"], [3, "c", 1, "4"]]}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["rowid", "word", "n", "last"], "rows": [[1, "a", 3, "135"], [2, "b", 2, "9"], [3, "c", 1, "4"], [4, "d", 2, "8"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["changes()", "last_insert_rowid()", "count(*)"], "rows": [[1, 5, 5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "k", "n", "m", "u", "g", "h"], "rows": [[1, "x", 4, 3.0, null, "1:4", 3], [2, "y", 2, 2.0, null, "2:2", 3], [4, "z", 4, 4.0, null, "4:4", 3]]}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: n < 50", "line": 15, "column": 1, "hint": "table t, constraint CHECK (n < 50); values: n = 53"}}
+{"ok": true, "columns": ["changes()", "last_insert_rowid()", "count(*)"], "rows": [[0, 5, 3]]}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: t.id", "line": 17, "column": 1, "hint": "table t already has a row with t.id = 1"}}
+{"ok": true, "columns": ["changes()", "last_insert_rowid()", "count(*)"], "rows": [[0, 5, 3]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "k", "n", "m", "u", "g", "h"], "rows": [[1, "xinteger7.0", 5, 3.0, 10, "1:5", 3], [2, "yinteger8.0", 6, 2.0, 20, "2:6", 3], [4, "z", 4, 4.0, null, "4:4", 3]]}
+{"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.u", "line": 21, "column": 1, "hint": "table t already has a row with t.u = 20"}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "g"], "rows": [[7, "7:1"], [8, "8:2"], [9, "9:3"]]}
+{"ok": true, "columns": ["id", "k", "n", "m", "u", "g", "h"], "rows": [[1, "xinteger7.0", 5, 3.0, 10, "1:5", 3], [2, "yinteger8.0", 40, 2.0, 20, "2:40", 4], [4, "z", 4, 4.0, null, "4:4", 3], [6, "o", 1, null, 21, "6:1", 3], [7, "s", 1, null, 22, "7:1", 3], [8, null, 2, null, null, "8:2", 3], [9, null, 3, null, null, "9:3", 3]]}
+{"ok": true, "columns": ["name", "seq"], "rows": [["t", 9]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 26, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}
+{"ok": true, "columns": ["changes()", "total_changes()"], "rows": [[0, 20]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 28, "column": 29, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1, 5, 2, 7], [2, 6, 4, 10]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1, 5, 2, 7], [2, 6, 4, 10], [3, 6, 6, 12], [4, 7, 8, 15]]}

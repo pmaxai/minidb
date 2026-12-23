@@ -22,6 +22,14 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 09:41 UTC (23 Dec) speed: upserts of several rows are worked out together,
+  then stored as one INSERT and one UPDATE (upsert_bulk.c): 20,000 rows that
+  all conflict 177 -> 24 ms with a CHECK and a generated column, 2 rows into
+  1M 0.83 -> 0.035 ms. Fixes found by the new tools/probe_upsert.py (144,000
+  statements 0 differ): generated columns that read an automatic id were
+  NULL (!), a rowid that is no integer fails before any conflict, changes()
+  is 0 after every failure, `rowid` alone in DO UPDATE, excluded.* has the
+  columns' types (SQLite 3.55).
 - 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
   hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
   UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->
@@ -54,10 +62,6 @@ None open.
   UNION ALL get the query's conditions, ORDER BY and LIMIT into each part
   (push.c): one row of two tables 7.8 -> 0.02 ms, the newest 7 6 -> 0.03.
   Compounds with several VALUES rows have no affinity, as in SQLite.
-- 07:08 UTC (23 Dec) speed: joins whose result does not show the order of
-  the rows (counts, sums, groups) loop by the tables' real sizes
-  (joinown.c): 38 -> 2.3 ms, 82 -> 13 ms. Conditions on the outermost
-  table are tested before its row is copied. SQLite's LIKE estimate.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

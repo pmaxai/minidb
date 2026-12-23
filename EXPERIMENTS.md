@@ -2617,3 +2617,19 @@ changes: keyidx.c keys_return).
 Weakness: a slot may point to a row that was just replaced: rows that keep
 their key take over its slot before the old row goes (keys_out).
 Decision: default; the maps stay for unique indexes on expressions.
+
+## executor: upserts of many rows together (09:41 UTC 23 Dec, main)
+
+Idea: INSERT … ON CONFLICT ran row by row (each sees the rows before it):
+names bound, constraints parsed, an INSERT or UPDATE of one row, 2-9 us, in a
+savepoint that copies the table's row pointers. Now (1) defaults and
+generated columns of all rows, (2) row after row in memory what it meets (the
+kept key lookup, a hash of the new rows so far) and what that row becomes,
+with every check, (3) one INSERT of the new rows, one UPDATE of the changed.
+Nothing is stored before (3), so whatever does not fit (several clauses,
+RETURNING, OR …, subqueries, a DO UPDATE of a key, FTS tables) and every error
+simply goes the old way, which reports it in SQLite's order.
+Results (ms, before -> after, sqlite3): 20,000 conflicts 45 -> 21 (24-31), with
+CHECK, NOT NULL, a generated column 177 -> 24 (16), new rows 59 -> 11 (16), DO
+NOTHING 31 -> 7 (8); two rows into 1M 0.83 -> 0.035 (0.028).
+Decision: default; the old loop stays for the rest.

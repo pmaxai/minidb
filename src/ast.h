@@ -458,6 +458,9 @@ typedef struct Update {
     int n;
     Expr *where;
     struct Select *from;   /* UPDATE … FROM items (its from list and joins), or NULL */
+    /* an upsert's (upsert_bulk.c): the rows by position, and each one's values for cols */
+    size_t *at, nat;
+    Value **to;
 } Update;
 
 /* DELETE FROM table [WHERE where] */

@@ -23,6 +23,7 @@ bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *er
     if ((refuse & NO_NONDET) && e->kind == EX_FUNC && e->fdef && e->fdef->nondet) {
         return db_error(err, "syntax_error", e->off, "non-deterministic functions prohibited in %s", what);
     }
+    if ((refuse & NO_ROWID) && e->kind == EX_COLUMN && e->col < 0) return db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
     if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || ((refuse & NO_ROWS) && (e->kind == EX_ROW || e->kind == EX_ROWCMP))) {
         return db_error(err, "syntax_error", e->off, "this expression is not supported in %s", what);
     }
@@ -116,7 +117,7 @@ bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
     for (int i = 0; i < c->ncols; i++) {
         const ColumnDef *cd = &c->cols[i];
         if (cd->default_sql && !default_text(cd, a, err)) return false;
-        if (cd->gen_sql && !(gens[i] = bound_text(db, &sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET, err))) return false;
+        if (cd->gen_sql && !(gens[i] = bound_text(db, &sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID, err))) return false;
     }
     int loop, *order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
     gen_order(t, gens, order, &loop, a);

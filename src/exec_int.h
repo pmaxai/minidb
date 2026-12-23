@@ -200,6 +200,8 @@ typedef struct Cons {
     Expr **checks;    /* t->nchecks */
     Expr **gens;      /* per column: generated column expression, else NULL */
     int *gen_order, ngens; /* those columns, each after the ones it reads */
+    bool *late;       /* per column: a generated one that reads the INTEGER PRIMARY KEY (NULL: none), */
+                      /* computed once a new row has its number: cons_late */
     EvalCtx ctx;
     /* UPDATE: the table row each new row replaces. Rows are then checked
      * one after another as SQLite does (row i sees the new values of the
@@ -254,8 +256,9 @@ bool views_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
 /* ---- ddl_check.c ---- */
 /* False (with an error) for what SQLite does not take in the expressions of
  * `what`, e.g. "index expressions": subqueries and aggregates, also
- * NO_NONDET functions that are not deterministic, NO_ROWS row values. */
-enum { NO_NONDET = 1, NO_ROWS = 2 };
+ * NO_NONDET functions that are not deterministic, NO_ROWS row values,
+ * NO_ROWID the rowid by that name. */
+enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4 };
 bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err);
 /* CREATE TABLE's expressions (CHECK, DEFAULT, generated columns), parsed
  * and bound against the new table, errors at their place in the
@@ -277,6 +280,11 @@ bool cons_default(Cons *cs, int col, Value *out);
  * affinity. Computed in Cons.gen_order, a generated column may read
  * others. */
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
+/* Is the number that new row vals names (if it does) an integer? */
+bool cons_number_ok(const Cons *cs, const Value *vals, uint32_t off, DbError *err);
+/* The generated columns of new row vals that wait for its number (rowid),
+ * which vals has by now. */
+bool cons_late(Cons *cs, Value *vals, int64_t rowid, uint32_t off, DbError *err);
 /* Before cons_generated over n rows: computes the texts of the embed()
  * calls of generated column col for all rows at once (embed_prefetch, on
  * all cores). rowids may be NULL (then the INTEGER PRIMARY KEY or 0). Any
@@ -360,6 +368,7 @@ typedef struct Source {
     const unsigned char *kind; /* … and NEST_* */
     const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
     bool part;        /* a further table of one: no name reaches it */
+    bool by_name;     /* only name.column reaches it (excluded): not the rowid alone either (see hidden) */
     bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
 
@@ -935,9 +944,14 @@ bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, boo
                  Row **hit, DbError *err);
 /* What can be wrong with clause u whatever the rows are: its target, names. */
 bool upsert_check(Db *db, Table *t, const struct Upsert *u, DbError *err);
+/* The key of t that u's target names, found by hash (NULL: the rowid); false with an error. */
+bool upsert_key(const Table *t, const struct Upsert *u, const TableKey **key, DbError *err);
+/* The row of t with row's key k (NULL: none), with this rowid. */
+Row *row_with_key(Table *t, const TableKey *k, const Value *row, bool many);
+Row *row_with_rowid(const Table *t, int64_t rowid);
 /* DO UPDATE: the SET values for row old (excluded = proposed) into out[u->n];
  * *apply false when the clause's WHERE rejects it. */
-bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid,
                    Value *out, bool *apply, DbError *err);
 /* An internal savepoint around one statement (upserts): undone on failure. */
 void txn_stmt_begin(Db *db);

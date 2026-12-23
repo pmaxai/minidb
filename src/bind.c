@@ -185,7 +185,7 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
     }
     if (hit_k < 0 && n >= 1 && is_rowid_name(e->name)) {
         for (int k = 0; k < n; k++) {
-            if (no_rowid(&sl->src[k])) continue;
+            if (no_rowid(&sl->src[k]) || sl->src[k].by_name) continue;
             if (hit_k >= 0) return ambiguous(e, sl, err) ? 1 : -1;
             hit_k = k;
         }

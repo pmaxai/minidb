@@ -345,11 +345,12 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     /* (the rowid's REPLACE: the SET expressions as parsed, for update_by_rowid) */
     Expr **raw = rowid_set && !u->from && (u->conflict == OC_NONE ? t->ipk_conflict : u->conflict) == OC_REPLACE
                      ? copy_exprs(a, u->exprs, u->n) : NULL;
-    for (int i = 0; i < u->n && !u->from; i++) {
+    const bool exprs = !u->from && !u->at; /* (else each row's values are there already) */
+    for (int i = 0; i < u->n && exprs; i++) {
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
-    if (!u->from) u->where = subs_last(&db->stmt_arena, u->where);
-    if (!u->from && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
+    if (exprs) u->where = subs_last(&db->stmt_arena, u->where);
+    if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */
@@ -399,6 +400,10 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             order[n++] = r;
         }
         hm_free(&from_vals);
+    } else if (u->at) {
+        n = u->nat;
+        order = u->at;
+        for (size_t x = 0; x < n; x++) sel[order[x]] = true;
     } else if (!match_rows(&ctx, &sl, u->where, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
         return false;
     }
@@ -418,7 +423,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     if (two_pass) in_table_order(a, order, n, t->rows.len);
     /* embed() texts of the SET expressions computed together first */
-    if (n >= 2 && !u->from) {
+    if (n >= 2 && exprs) {
         EmbedBatch eb = {0};
         for (size_t x = 0; x < n; x++) {
             ctx.row = t->rows.items[order[x]]->vals;
@@ -435,7 +440,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * row, as in SQLite (they stand in the table while the values are
      * computed; the old rows come back before the checks). */
     bool progressive = false;
-    for (int i = 0; i < u->n && !progressive && !t->fts && !u->from; i++) progressive = expr_reads_table(u->exprs[i], t->name);
+    for (int i = 0; i < u->n && !progressive && !t->fts && exprs; i++) progressive = expr_reads_table(u->exprs[i], t->name);
     Row **old_rows = progressive ? arena_alloc(a, sizeof(Row *) * (t->rows.len + 1)) : NULL;
     Value **vals = arena_alloc(a, sizeof(Value *) * (n + 1));
     size_t j = 0;
@@ -452,6 +457,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             Value v;
             if (pre) {
                 v = pre[r][1 + i];
+            } else if (u->at) {
+                v = u->to[x][i];
             } else if (!eval_expr(&ctx, u->exprs[i], &v)) {
                 vals_ok = false;
                 break;
@@ -487,7 +494,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         ctx.row = NULL;
     }
     if (!vals_ok) return false;
-    for (int i = 0; i < u->n && !u->from; i++) {
+    for (int i = 0; i < u->n && exprs; i++) {
         if (!check_unrun(&ctx, u->exprs[i])) return false;
     }
     int64_t *rowids = arena_alloc(a, sizeof(int64_t) * (n + 1));

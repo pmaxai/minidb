@@ -3,6 +3,7 @@
  * new rows first and check them here before anything is stored, so a
  * failing statement changes nothing. */
 #include "xindex.h"
+#include "dml.h"
 #include "keyidx.h"
 #include "newkeys.h"
 #include "colindex.h"
@@ -163,8 +164,26 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
     int loop;
     cs->gen_order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
     cs->ngens = gen_order(t, cs->gens, cs->gen_order, &loop, a);
+    for (int g = 0; g < cs->ngens && t->ipk >= 0; g++) {
+        const int c = cs->gen_order[g];
+        if (!cs->late) {
+            cs->late = arena_alloc(a, (size_t)t->ncols + 1);
+            cs->late[t->ipk] = true;
+        }
+        cs->late[c] = cons_gen_reads(cs, c, cs->late);
+    }
     eval_ctx_for(&cs->ctx, db, sl, err);
     return xkeys_prepare(db, t, sl, &cs->xkeys, &cs->nxkeys, err);
+}
+
+bool cons_late(Cons *cs, Value *vals, int64_t rowid, uint32_t off, DbError *err) {
+    for (int g = 0; g < cs->ngens && cs->late; g++) {
+        const int c = cs->gen_order[g];
+        Value v;
+        if (!cs->late[c]) continue;
+        if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, cs->t, c, v, &vals[c], err, off)) return false;
+    }
+    return true;
 }
 
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out) {
@@ -338,6 +357,31 @@ static bool key_error(Cons *cs, const TableKey *k, const Value *vals, uint32_t o
     return false;
 }
 
+/* A rowid that is no integer. */
+static bool no_integer(const Table *t, Value v, uint32_t off, DbError *err) {
+    db_error(err, "primary_key_violation", off, "datatype mismatch");
+    StrBuf sb;
+    sb_init(&sb);
+    value_to_json(&sb, v);
+    char shown[64];
+    snprintf(shown, sizeof shown, "%s", sb_cstr(&sb));
+    sb_free(&sb);
+    if (t->ipk >= 0) {
+        db_error_hint(err, "table %s, column %s (INTEGER PRIMARY KEY) takes integers only; value: %s", t->name,
+                      t->cols[t->ipk].name, shown);
+    } else {
+        db_error_hint(err, "table %s, the rowid takes integers only; value: %s", t->name, shown);
+    }
+    return false;
+}
+
+bool cons_number_ok(const Cons *cs, const Value *vals, uint32_t off, DbError *err) {
+    const Table *t = cs->t;
+    if (t->ipk < 0 && !cs->rowid_given) return true;
+    const Value v = vals[t->ipk >= 0 ? t->ipk : t->ncols];
+    return v.type == VT_NULL || v.type == VT_INT || no_integer(t, v, off, err);
+}
+
 /* Sets rowids[i] for INSERT (assign_rowids) or takes the rowid alias
  * column for UPDATE; returns false on a non-integer alias value. */
 /* The rowid of a row being written: the INTEGER PRIMARY KEY or the given
@@ -345,44 +389,16 @@ static bool key_error(Cons *cs, const TableKey *k, const Value *vals, uint32_t o
 static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool assign, int64_t auto_id,
                      uint32_t off, DbError *err) {
     const Table *t = cs->t;
-    if (t->ipk >= 0) {
-        Value v = vals[t->ipk];
-        if (v.type == VT_NULL && assign) {
-            /* the next free number, below */
-        } else if (v.type == VT_INT) {
+    if (t->ipk < 0 && !assign && !cs->rowid_given) return true; /* UPDATE keeps the rowid */
+    if (t->ipk >= 0 || cs->rowid_given) {
+        const Value v = vals[t->ipk >= 0 ? t->ipk : t->ncols];
+        if (v.type == VT_INT) {
             *rowid = v.u.i;
             if (*rowid > *next) *next = *rowid;
             return true;
-        } else {
-            db_error(err, "primary_key_violation", off, "datatype mismatch");
-            StrBuf shown_sb;
-            sb_init(&shown_sb);
-            value_to_json(&shown_sb, v);
-            char shown[64];
-            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
-            sb_free(&shown_sb);
-            db_error_hint(err, "table %s, column %s (INTEGER PRIMARY KEY) takes integers only; value: %s", t->name,
-                          t->cols[t->ipk].name, shown);
-            return false;
         }
-    } else if (!assign && !cs->rowid_given) {
-        return true; /* UPDATE keeps the rowid */
-    } else if (cs->rowid_given && (vals[t->ncols].type != VT_NULL || !assign)) {
-        if (vals[t->ncols].type != VT_INT) {
-            db_error(err, "primary_key_violation", off, "datatype mismatch");
-            StrBuf shown_sb;
-            sb_init(&shown_sb);
-            value_to_json(&shown_sb, vals[t->ncols]);
-            char shown[64];
-            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
-            sb_free(&shown_sb);
-            db_error_hint(err, "table %s, the rowid takes integers only; value: %s", t->name, shown);
-            return false;
-        }
-        *rowid = vals[t->ncols].u.i;
-        if (*rowid > *next) *next = *rowid;
-        return true;
-    }
+        if (v.type != VT_NULL || !assign) return no_integer(t, v, off, err);
+    } /* the next free number: */
     if (auto_id == INT64_MIN) return db_error(err, "internal_error", off, "database or disk is full: no free rowid");
     *rowid = auto_id;
     if (*rowid > *next) *next = *rowid;
@@ -674,7 +690,9 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 if (t->autoinc && cs->auto_max > m) m = cs->auto_max; /* (past every rowid ever) */
                 auto_id = m == INT64_MAX ? random_free_rowid(t, gone, rowids, skip, i) : m + 1;
             }
+            const bool unnamed = assign && cs->late && vals[i][t->ipk].type != VT_INT;
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;
+            if (unnamed && !cons_late(cs, vals[i], rowids[i], off, err)) return false;
             if (rowids[i] > cs->auto_max) cs->auto_max = rowids[i];
         }
         int ok = cons_row_checks(cs, vals[i], rowids[i], stmt, off, err);

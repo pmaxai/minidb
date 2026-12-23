@@ -157,12 +157,12 @@ static bool target_cols(const Table *t, const Upsert *u, int *cols, const TableK
 
 /* The existing row whose key columns hold the same values as row under
  * the key's collations (NULLs never match); NULL if none. */
-static Row *same_key(Table *t, const TableKey *k, const Value *row) {
+Row *row_with_key(Table *t, const TableKey *k, const Value *row, bool many) {
     for (int i = 0; i < k->n; i++) {
         if (row[k->cols[i]].type == VT_NULL) return NULL;
     }
     bool used;
-    Row *hit = key_find(t, k, row, false, &used);
+    Row *hit = key_find(t, k, row, many, &used);
     if (used) return hit;
     for (size_t r = 0; r < t->rows.len; r++) {
         Row *e = t->rows.items[r];
@@ -173,7 +173,7 @@ static Row *same_key(Table *t, const TableKey *k, const Value *row) {
     return NULL;
 }
 
-static Row *same_rowid(const Table *t, int64_t rowid) {
+Row *row_with_rowid(const Table *t, int64_t rowid) {
     const long at = t->unsorted ? -1 : rowid_position(t, rowid);
     if (!t->unsorted) return at >= 0 ? t->rows.items[at] : NULL;
     for (size_t r = 0; r < t->rows.len; r++) {
@@ -190,17 +190,17 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
         const TableKey *key;
         if (!target_cols(t, u, cols, &key, err)) return false;
         if (!key) { /* the rowid */
-            if (rowid_known) *hit = same_rowid(t, rowid);
+            if (rowid_known) *hit = row_with_rowid(t, rowid);
             return true;
         }
-        *hit = same_key(t, key, row);
+        *hit = row_with_key(t, key, row, false);
         return true;
     }
     /* no target: the rowid, then every uniqueness constraint */
-    if (rowid_known && (*hit = same_rowid(t, rowid))) return true;
+    if (rowid_known && (*hit = row_with_rowid(t, rowid))) return true;
     for (size_t k = 0; k < t->keys.len && !*hit; k++) {
         const TableKey *key = &t->keys.items[k];
-        *hit = same_key(t, key, row);
+        *hit = row_with_key(t, key, row, false);
     }
     if (!*hit && t->xindexes.len) { /* unique indexes on expressions / partial ones */
         Source src = {.t = t, .name = t->name};
@@ -230,6 +230,7 @@ static bool bind_do_update(Db *db, Table *t, const Upsert *u, Source src[2], Sou
     src[0].name = t->name;
     src[1].t = t;
     src[1].name = "excluded";
+    src[1].by_name = true;
     src[1].base = t->ncols + 1;
     src[1].hidden = arena_alloc(&db->stmt_arena, (size_t)t->ncols + 1); /* excluded.col only by its qualified name */
     memset(src[1].hidden, 1, (size_t)t->ncols);
@@ -238,6 +239,11 @@ static bool bind_do_update(Db *db, Table *t, const Upsert *u, Source src[2], Sou
         if (!bind_expr(u->exprs[i], sl, err)) return false;
     }
     return bind_expr(u->where, sl, err);
+}
+
+bool upsert_key(const Table *t, const Upsert *u, const TableKey **key, DbError *err) {
+    int cols[64];
+    return u->ntarget <= 64 && target_cols(t, u, cols, key, err);
 }
 
 bool upsert_check(Db *db, Table *t, const Upsert *u, DbError *err) {
@@ -257,21 +263,21 @@ bool upsert_check(Db *db, Table *t, const Upsert *u, DbError *err) {
     return bind_do_update(db, t, u, src, &sl, err);
 }
 
-bool upsert_values(Db *db, Table *t, const Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+bool upsert_values(Db *db, Table *t, const Upsert *u, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid,
                    Value *out, bool *apply, DbError *err) {
     Arena *a = &db->stmt_arena;
     Source src[2];
     SourceList sl;
     if (!bind_do_update(db, t, u, src, &sl, err)) return false;
     Value *wide = arena_alloc(a, sizeof(Value) * (size_t)(sl.width + 1));
-    memcpy(wide, old->vals, sizeof(Value) * (size_t)t->ncols);
-    wide[t->ncols] = v_int(old->rowid);
+    memcpy(wide, old, sizeof(Value) * (size_t)t->ncols);
+    wide[t->ncols] = v_int(old_rowid);
     memcpy(wide + t->ncols + 1, proposed, sizeof(Value) * (size_t)t->ncols);
     wide[2 * t->ncols + 1] = v_int(prowid);
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
     ctx.row = wide;
-    ctx.rowid = old->rowid;
+    ctx.rowid = old_rowid;
     *apply = true;
     if (u->where) {
         Value w;
