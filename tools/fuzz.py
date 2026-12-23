@@ -55,7 +55,14 @@ ACCESS = ["SELECT id FROM fa WHERE g = 5", "SELECT id, v FROM fa WHERE v > 3 ORD
           "SELECT fa.g, count(*) FROM fa JOIN fb ON fb.id = fa.id JOIN fa AS f2 ON f2.g = fb.aid GROUP BY fa.g",
           "SELECT id FROM fa WHERE vec_distance_l2(vector('[1,2]'), '[1,2]') = 0 AND id = 4",
           "DELETE FROM fa WHERE id % 7 = 0", "UPDATE fa SET g = g + 1 WHERE s = 'w2'",
-          "INSERT INTO fa (g, v, s) VALUES (5, 2.5, 'w3')", "INSERT OR REPLACE INTO fa (id, g) VALUES (8, 99)"]
+          "INSERT INTO fa (g, v, s) VALUES (5, 2.5, 'w3')", "INSERT OR REPLACE INTO fa (id, g) VALUES (8, 99)",
+          "SELECT x.id, y.id FROM fa x JOIN fa y ON y.id BETWEEN x.id AND x.id + 5 WHERE x.s LIKE '%1%' AND x.g IN (3, 5, 7)",
+          "SELECT x.g, count(*), sum(y.v) FROM fa x JOIN fa y ON y.v > x.v AND y.v < x.v + 0.5 GROUP BY x.g ORDER BY 2 DESC LIMIT 4",
+          "SELECT count(*) FROM fa WHERE (g, id) IN (SELECT g, max(id) FROM fa GROUP BY g)",
+          "SELECT g FROM fa UNION ALL SELECT aid FROM fb ORDER BY 1 DESC LIMIT 5", "SELECT (SELECT g FROM fa UNION SELECT aid FROM fb)",
+          "SELECT fa.g, count(*) FROM fb LEFT JOIN fa ON fb.t = 't3' AND fa.id = fb.aid WHERE fa.b IS NULL OR fa.v > 2 GROUP BY fa.g",
+          "SELECT x.n, fa.id FROM (SELECT aid AS n FROM fb GROUP BY aid LIMIT 5) x JOIN fa ON fa.g = x.n",
+          "SELECT v, count(*) FROM fa WHERE length(s) = 2 GROUP BY v ORDER BY v LIMIT 3"]
 
 
 def load_scripts():

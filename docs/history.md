@@ -1563,3 +1563,30 @@ search, keyword index from the file, column indexes through writes).
 - 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
   without an index in its automatic index's order: rows, ties and
   group_concat as from SQLite; LEFT + INNER joins 3-10x faster.
+
+## Reflection 41
+2026-12-23 01:34 UTC, reflection 41 (same run, 18 commits since the last).
+- Deep checks at dccfc64: full checking run 6388/6388, small_limits,
+  threads and arm64 ok, thread sanitizer 0 reports, fuzzer 4 runs of 10-12
+  min (about 35,000 scripts, 0 problems).
+- Gains: modelling SQLite's planner (joincost.c) instead of tuning a score
+  made the order of rows equal in 99-100% of the probe's queries, and the
+  plans it picks are the faster ones, too. Folding subqueries (fold.c) and
+  keeping correlated results (memo.c) were 10-1000x on statements people
+  write every day, on 1M rows; no benchmark has them.
+  The largest gap was in search itself: a distance or a rank ordered
+  over a join (how searches are usually written) scored every row; found
+  by writing down queries of an application, not of a benchmark.
+- Waste: three wrong answers of my own (a carried-over condition, an ON
+  tested after a LEFT JOIN's row of NULLs, unknown names in subqueries
+  that never run); each found by the next larger probe, none by the 6388
+  tests. Conditions that hold for NULLs (IS, IS NULL, OR) were missing in
+  the join probes and are in them now.
+- Recurring: subqueries bind late, so everything that has to know what a
+  query reads (indexes that cover it, ONs, memo, aggregates of an
+  enclosing query) must call bind_unrun first.
+- Design: fits. Next to grow: memory of correlated subqueries (Ideas).
+- Next: 1. release a subquery's memory after each run; 2. first groups
+  with running windows (GROUP BY day … OVER (ORDER BY day) LIMIT 10: 62
+  against 5 ms); 3. EXCEPT / INTERSECT by hash without sorting (128
+  against 39 ms); 4. `x IS y` as a lookup in joins; 5. WITHOUT ROWID.

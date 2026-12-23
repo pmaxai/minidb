@@ -101,28 +101,28 @@ None open.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-23 01:34 UTC, reflection 41 (same run, 18 commits since the last).
-- Deep checks at dccfc64: full checking run 6388/6388, small_limits,
-  threads and arm64 ok, thread sanitizer 0 reports, fuzzer 4 runs of 10-12
-  min (about 35,000 scripts, 0 problems).
-- Gains: modelling SQLite's planner (joincost.c) instead of tuning a score
-  made the order of rows equal in 99-100% of the probe's queries, and the
-  plans it picks are the faster ones, too. Folding subqueries (fold.c) and
-  keeping correlated results (memo.c) were 10-1000x on statements people
-  write every day, on 1M rows; no benchmark has them.
-  The largest gap was in search itself: a distance or a rank ordered
-  over a join (how searches are usually written) scored every row; found
-  by writing down queries of an application, not of a benchmark.
-- Waste: three wrong answers of my own (a carried-over condition, an ON
-  tested after a LEFT JOIN's row of NULLs, unknown names in subqueries
-  that never run); each found by the next larger probe, none by the 6388
-  tests. Conditions that hold for NULLs (IS, IS NULL, OR) were missing in
-  the join probes and are in them now.
-- Recurring: subqueries bind late, so everything that has to know what a
-  query reads (indexes that cover it, ONs, memo, aggregates of an
-  enclosing query) must call bind_unrun first.
-- Design: fits. Next to grow: memory of correlated subqueries (Ideas).
-- Next: 1. release a subquery's memory after each run; 2. first groups
-  with running windows (GROUP BY day … OVER (ORDER BY day) LIMIT 10: 62
-  against 5 ms); 3. EXCEPT / INTERSECT by hash without sorting (128
-  against 39 ms); 4. `x IS y` as a lookup in joins; 5. WITHOUT ROWID.
+2026-12-23 07:22 UTC, reflection 42 (same run, 30 commits since the last).
+- Deep checks: full checking run 6388/6388, small_limits, threads, arm64
+  ok; fuzzer 5 runs of 7-15 min: one use after free (an index built again
+  while the statement read it; fixed), then 0 problems in 19,000 scripts;
+  thread sanitizer: one race (rows of the int8 copy let go on several
+  threads; fixed).
+- Gains: writing down queries of applications kept finding searches that
+  scored every row (joins, scores, missing vectors, query vectors from
+  elsewhere, near-duplicates: all 10-100x now). Then a chance find (a join
+  tested `a.id % 500 = 3` on finished pairs: 100 s) led to
+  tools/probe_slow.py: random queries by how many times slower than
+  sqlite3 they are. It found ten more gaps of 10-2500x within an hour,
+  none of them in a benchmark. Should have been written weeks ago.
+- Waste: measuring on a noisy machine (alternate runs, medians); docs
+  edited with times I had guessed.
+- Recurring: a flag that says "this holds" set before every current row
+  was tested (Scan.by_early); planning costs that small queries notice
+  (join3 2 -> 6 ms, seen only in the benchmark): run it before committing.
+- Design: copying SQLite's plan everywhere costs speed where the order of
+  rows cannot show; joinown.c now decides by real sizes there. More of
+  that is the best next step.
+- Next: 1. own order also where a full ORDER BY hides the rows' order;
+  2. EXCEPT / INTERSECT with ORDER BY and LIMIT from both sides' first
+  rows; 3. first groups under HAVING and running windows; 4. memory of
+  correlated subqueries; 5. conditions into UNION ALL views.
