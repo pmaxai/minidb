@@ -311,18 +311,26 @@ static const Column *stored_column(const Push *p, const Select *q, const Expr *e
     return c;
 }
 
-/* Is the column that e names a stored one of the same affinity and
- * collation in every core? */
-static bool kept_alike(const Push *p, const Expr *e) {
+/* Does the column that e names have the same affinity and collation in
+ * every core, *stored: as a stored one? Then each core's compares as the
+ * whole compound's does. */
+static bool kept_alike(const Push *p, const Expr *e, bool *stored) {
     const int at = place_of(p, e->name);
-    const Column *first = NULL;
-    for (const Select *c = p->head; c && at >= 0; c = c->next) {
+    int aff = -2, coll = 0;
+    *stored = true;
+    if (at < 0) return false;
+    for (const Select *c = p->head; c; c = c->next) {
         const char *name;
-        const Column *k = stored_column(p, c, column_at(p, c, at, &name));
-        if (!k || (first && (k->aff != first->aff || k->coll != first->coll))) return false;
-        first = k;
+        const Expr *x = c->values ? NULL : column_at(p, c, at, &name);
+        const Column *k = stored_column(p, c, x);
+        if (!x || (!k && (x->kind == EX_COLUMN || x->kind == EX_COLLATE || x->kind == EX_CAST || x->kind == EX_SUBQUERY))) return false;
+        const int is = k ? k->no_aff ? -1 : (int)k->aff : -1, by = k ? k->coll : 0;
+        if (aff != -2 && (is != aff || by != coll)) return false;
+        aff = is;
+        coll = by;
+        *stored = *stored && k;
     }
-    return first != NULL;
+    return true;
 }
 
 /* One term of the reading query's conditions. */
@@ -355,7 +363,11 @@ static void term(Push *p, const Expr *t) {
         p->all = false;
         return;
     }
-    if (p->head && !kept_alike(p, *at)) p->all = false; /* (in a core a condition compares with that one's affinity, as SQLite's does) */
+    bool plain;
+    if (p->head && !kept_alike(p, *at, &plain)) {
+        p->all = false;
+        return;
+    }
     if (e->kind == EX_FUNC && e->win) {
         p->all = false;
         if (t->kind == EX_BETWEEN && !t->negated) first_only(p, e, OP_LE, t->c);
@@ -417,7 +429,8 @@ static void limit_too(Push *p, bool ordered) {
     OrderTerm *by = ordered ? arena_alloc(p->a, sizeof *by * (size_t)s->norder) : NULL;
     for (int i = 0; ordered && i < s->norder; i++) {
         const Expr *e = s->order[i].e;
-        if (e->kind != EX_COLUMN || e->star || (e->table && !same(called(p->it), e->table)) || !kept_alike(p, e)) return;
+        bool plain;
+        if (e->kind != EX_COLUMN || e->star || (e->table && !same(called(p->it), e->table)) || !kept_alike(p, e, &plain) || !plain) return;
         for (int c = 0; c < s->ncols; c++) { /* (a result column's name comes before the subquery's) */
             if (s->cols[c].alias && !e->table && same(s->cols[c].alias, e->name)) return;
         }
