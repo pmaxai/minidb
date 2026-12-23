@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Searches over joins (jointopk.c): ORDER BY a vector distance or an fts5
 rank of one table LIMIT k, joined with others. Distances: each query must
-answer as the same one with the distance written (… + 0), which nothing
+answer as the same one with the distance d written max(d, d), which nothing
 recognises; ranks: as sqlite3. With a unique ORDER BY the rows must be
 equal, else (ties) their distances or ranks. Random tables have duplicate
 vectors and texts, NULL and zero vectors, rows without a partner or with
 many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
-subqueries, GROUP BY with min(distance). Exit 1 on a wrong answer.
+subqueries, GROUP BY with min(distance), scores made of them (1 - d, -rank). Exit 1 on a wrong answer.
 
 --file: the tables are written to a file, and every query is the first of
 its own process (tables that are not read as a whole).
@@ -51,7 +51,11 @@ def joins(r, m, vec):
                      ("docs d LEFT JOIN " + m + " ON m.doc = d.id", "md"), ("tags t JOIN docs d ON d.id = t.doc JOIN " + m + " ON m.doc = d.id", "mdt")])
 
 
+SCORES = ["{}"] * 8 + ["1 - {}", "1 - {}", "100 * (1 - {} / 2)", "-{}", "round({}, 1)", "round(1 - {}, 2)"]
+
+
 def query(r, m, key, rowid, more):
+    key = r.choice(SCORES + (["1 / (1 + {})"] if "vec" in key else [])).format(key)
     frm, ts = joins(r, m, True)
     w = [x for x in more]
     for _ in range(r.choice([0, 0, 1, 1, 2])):
@@ -94,11 +98,13 @@ def vectors(r, binary, nq):
         key = r.choice(["vec_distance_cosine(m.e, vector('%s'))", "vec_distance_l2(vector('%s'), m.e)"]) % vec()
         if r.random() < 0.15:
             by = r.choice(["m.doc", "d.id"])
-            q = "SELECT %s, min(%s) AS k FROM chunks m JOIN docs d ON d.id = m.doc%s GROUP BY %s ORDER BY k LIMIT %d" % (by, key, r.choice(["", " WHERE d.lang = 'en'"]), by, r.choice([1, 5, 10]))
+            best, desc = r.choice([("min(%s)", ""), ("min(%s)", ""), ("max(1 - %s)", " DESC"), ("1 - min(%s)", " DESC"), ("min(round(%s, 1))", ""), ("round(max(1 / (1 + %s)), 2)", " DESC"), ("max(%s)", "")])
+            q = "SELECT %s, %s AS k FROM %s%s GROUP BY %s ORDER BY k%s LIMIT %d" % (by, best % key, "chunks m JOIN docs d ON d.id = m.doc" if by == "d.id" or r.random() < 0.6 else "chunks m",
+                                                                                     r.choice(["", " WHERE m.id % 5 > 0"]), by, desc, r.choice([1, 5, 10]))
             full = False
         else:
             q, full, _ = query(r, "chunks m", key, "id", ["%s < %s" % (key, r.choice(["1", "0.5", "3"]))] if r.random() < 0.2 else [])
-        pairs.append((q, q.replace(key, "(%s + 0)" % key), full))
+        pairs.append((q, q.replace(key, "max(%s, %s)" % (key, key)), full))
     res = run(binary, start, [x for p in pairs for x in p[:2]])
     return [(p[0], p[2], res[2 * i], res[2 * i + 1]) for i, p in enumerate(pairs)]
 

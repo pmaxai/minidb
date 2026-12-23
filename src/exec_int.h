@@ -565,19 +565,45 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
-/* jointopk.c: ORDER BY a distance or a rank LIMIT k over a join (or, for
- * min(distance) by groups, over one table). _plan (before scan_narrow): is
- * e, ordered as `by` says, one of a single source? _round, in place of
- * scan_narrow: a scan of only that table's best `take` rows and what they
- * join (*all: there are no more); false: not possible, use a scan of its own. */
+/* score.c: an expression that only ever rises or only ever falls with one
+ * distance or rank in it, whatever the constants: 1 - d, 100 * (1 - d / 2),
+ * 1 / (1 + d), round(d, 4), and min() or max() of one. Rounding makes some
+ * values equal, but never turns two round. */
+enum { SCORE_STEPS = 6 };
+typedef struct ScoreStep {
+    OpKind op;  /* OP_NONE: round(x, k) */
+    bool left;  /* the constant k is the left operand */
+    double k;
+} ScoreStep;
+typedef struct Score {
+    const Expr *in;  /* the distance or rank */
+    const Expr *agg; /* the min() or max() on the way to it, or NULL */
+    bool down;       /* falls as it grows */
+    int n;
+    ScoreStep step[SCORE_STEPS]; /* from the inside out */
+} Score;
+bool score_of(EvalCtx *ctx, const Expr *e, Score *s);
+bool score_steps_same(const Score *a, const Score *b);
+/* `score op c`: *below such that no distance above it passes. */
+bool score_below(const Score *s, OpKind op, double c, double *below);
+/* e with the argument of its min() or max() in the place of that. */
+const Expr *score_per_row(Arena *a, const Expr *e, const Expr *agg);
+/* jointopk.c: ORDER BY a distance or a rank, or a score made of one, LIMIT
+ * k over a join (or over one table: scores, and min(distance) by groups).
+ * _plan (before scan_narrow): is e, ordered as `by` says, one of a single
+ * source? _round, in place of scan_narrow: a scan of only that table's best
+ * `take` rows and what they join (*all: there are no more); false: not
+ * possible, use a scan of its own. */
 typedef struct JoinTopk {
     int src;
-    const Expr *e;
-    OrderTerm order;
+    const Expr *e;     /* the distance or rank … */
+    OrderTerm order;   /* … and which of it come first */
+    const Expr *score; /* what is made of it (NULL: nothing), ordered by `by` */
+    OrderTerm by;
     size_t take, rows; /* rows: the table's */
 } JoinTopk;
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
-bool same_distance(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
+bool same_score(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
 bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
 /* A term `vec_distance_*(column, constant) < number` of WHERE: the scan
  * visits only the rows it can keep (their distances, or bounds, computed

@@ -65,6 +65,10 @@ def main():
             qlit = rng.choice([f"'{q}'", f"vector('{q}')"])
             args = ("e", qlit) if rng.random() < 0.7 else (qlit, "e")
             dist = f"{fn}({args[0]}, {args[1]})"
+            # half of them as a score made of the distance (score.c); max(d, d) is d, and not recognised
+            score = rng.choice(["{}"] * 9 + ["1 - {}", "1 - {}", "(1 - {}) * 100", "1 / (1 + {})", "1.0 / (0.5 + {})", "-{}", "{} * 2 + 1", "round({}, 1)", "round(1 - {}, 2)", "1 - {} / 2", "{} - 1", "3 / {}"])
+            plain = f"max({dist}, {dist})"
+            dist, plain = score.format(dist), score.format(plain)
             where = rng.choice(["", "", " WHERE cat < 5", " WHERE cat = 3", " WHERE id BETWEEN 10 AND 120",
                                 " WHERE id IN (3, 5, 70, 71, 72, 200)", " WHERE id > 50 AND cat <> 2",
                                 " WHERE e IS NOT NULL", " WHERE cat = '3'", " WHERE cat >= 4.5",
@@ -76,30 +80,33 @@ def main():
             more = rng.choice(["", "", ", id DESC", ", cat"])
             if rng.random() < 0.3:
                 q1 = f"SELECT id, {dist} AS dd FROM t{where} ORDER BY dd{desc}{more} LIMIT {k}{off};"
-                q2 = f"SELECT id, {dist} AS dd FROM t{where} ORDER BY ({dist} + 0){desc}{more} LIMIT {k}{off};"
+                q2 = f"SELECT id, {dist} AS dd FROM t{where} ORDER BY {plain}{desc}{more} LIMIT {k}{off};"
             else:
                 q1 = f"SELECT id, cat FROM t{where} ORDER BY {dist}{desc}{more} LIMIT {k}{off};"
-                q2 = f"SELECT id, cat FROM t{where} ORDER BY ({dist} + 0){desc}{more} LIMIT {k}{off};"
+                q2 = f"SELECT id, cat FROM t{where} ORDER BY {plain}{desc}{more} LIMIT {k}{off};"
             if rng.random() < 0.35: # a distance under (over) a number in WHERE
-                other = dist if rng.random() < 0.7 else f"vec_distance_l2('{rng.choice(pool)}', e)"
+                other = plain2 = f"vec_distance_l2('{rng.choice(pool)}', e)"
+                plain2 = f"max({other}, {other})"
+                if rng.random() < 0.7:
+                    other, plain2 = dist, plain
                 num = rng.choice(["0.3", "0.8", "1", "1.4", "2", "3", "0", "-1", "NULL", "'x'"])
                 cap = lambda x: rng2.choice([f"{x} < {num}", f"{x} <= {num}", f"{num} > {x}", f"{num} >= {x}", f"{x} > {num}", f"{x} BETWEEN 0 AND {num}"])
                 rng2 = random.Random(rng.random())
                 keep = rng2.getstate()
                 c1 = cap(other)
                 rng2.setstate(keep)
-                c2 = cap(f"({other} + 0)")
+                c2 = cap(plain2)
                 w1, w2 = (where + " AND " + c for c in (c1, c2)) if where else (" WHERE " + c for c in (c1, c2))
                 k2 = rng.random()
                 if k2 < 0.5:
                     q1, q2 = q1.replace(f"FROM t{where} ORDER", f"FROM t{w1} ORDER"), q2.replace(f"FROM t{where} ORDER", f"FROM t{w2} ORDER")
                 elif k2 < 0.7:
-                    q1, q2 = (f"SELECT count(*), min(id), max({x}) AS m FROM t{w};" for x, w in ((dist, w1), (f"({dist} + 0)", w2)))
+                    q1, q2 = (f"SELECT count(*), min(id), max({x}) AS m FROM t{w};" for x, w in ((dist, w1), (f"{plain}", w2)))
                 elif k2 < 0.85:
                     q1, q2 = (f"SELECT id, {dist} AS dd FROM t{w} ORDER BY {o};" for w, o in ((w1, "id"), (w2, "id")))
                 else:
                     q1, q2 = (f"SELECT id, dd FROM (SELECT id, cat, {dist} AS dd FROM t) WHERE {c} ORDER BY {o}{more} LIMIT {k}{off};"
-                              for c, o in (("dd < 1.2", "dd"), ("dd + 0 < 1.2", "dd + 0")))
+                              for c, o in (("dd < 1.2", "dd"), ("max(dd, dd) < 1.2", "max(dd, dd)")))
             qs.append((q1, q2))
         sql = setup + [q for pair in qs for q in pair]
         out = subprocess.run([a.bin, "--json"], input="\n".join(sql) + "\n", capture_output=True,

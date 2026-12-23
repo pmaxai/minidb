@@ -284,8 +284,8 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
     return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep);
 }
 
-/* GROUP BY … ORDER BY min(distance) LIMIT k: groups from the nearest rows
- * alone (jointopk.c). A group's nearest row is among them if any of its
+/* GROUP BY … ORDER BY min(distance) LIMIT k (or max(1 - distance) DESC,
+ * score.c): groups from the nearest rows alone (jointopk.c). A group's nearest row is among them if any of its
  * rows is, so k groups are the answer if there are as many. */
 typedef struct Nearest {
     size_t take;   /* so many rows (0: as many as seems right) */
@@ -297,11 +297,14 @@ static bool nearest_scan(Nearest *near, Scan *sc, const Select *s, const ResultC
                          const AggKind *kinds, int nagg, int64_t most, bool *all) {
     JoinTopk j;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-    if (e->kind != EX_FUNC || !e->agg || s->order[0].desc || s->order[0].nulls == 2) return false;
-    for (int i = 0; i < nagg; i++) {
-        if (kinds[i] != AGG_MIN || calls[i]->nargs != 1 || !same_distance(sc, calls[i]->args[0], e->args[0])) return false;
+    Score all_of, each;
+    if (!score_of(sc->ctx, e, &all_of) || !all_of.agg || all_of.down != s->order[0].desc) return false;
+    const Expr *arg = all_of.agg->args[0];
+    if (!score_of(sc->ctx, arg, &each)) return false;
+    for (int i = 0; i < nagg; i++) { /* (each takes the group's nearest row) */
+        if (kinds[i] != (each.down ? AGG_MAX : AGG_MIN) || calls[i]->nargs != 1 || !same_score(sc, calls[i]->args[0], arg)) return false;
     }
-    if (!join_topk_plan(&j, sc, e->args[0], &s->order[0], most)) return false;
+    if (!join_topk_plan(&j, sc, score_per_row(sc->ctx->arena, e, all_of.agg), &s->order[0], most)) return false;
     if (near->take) j.take = near->take;
     near->take = j.take;
     return j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all);
