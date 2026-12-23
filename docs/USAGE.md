@@ -397,10 +397,17 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - A query that reads only columns one index holds (with the rowid) of
   its one table, or of a join's outermost table, walks that index when
   nothing else narrows it, as SQLite's covering index scan does (tables
-  up to 4096 rows; only when exactly one index covers them, or, reading
-  only the rowid, when the table has one index narrower than itself), so
-  rows, `DISTINCT` values and `group_concat` come in index order as in
-  SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
+  up to 4096 rows; the index SQLite's costs pick, in joins also one whose
+  order saves the sort), so rows, `DISTINCT` values and `group_concat`
+  come in index order as in SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
+- Joins of up to 8 tables run in the order SQLite's planner picks without
+  statistics, also around LEFT JOINs (one whose rows of NULLs `WHERE` or a
+  later `ON` drops is an inner join), and a table SQLite would read
+  through an automatic index (no index of its own on the joined column)
+  gives its rows in that index's order (tables up to 4096 rows): the
+  joined columns, then the others the query reads. So rows without
+  `ORDER BY`, ties and `group_concat` come as from SQLite, as far as SQL
+  leaves them open.
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.

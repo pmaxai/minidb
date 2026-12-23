@@ -49,12 +49,17 @@ def query(r):
         on = ONS[(a, b)]
         if r.random() < 0.15:
             on += " AND %s > 1" % {"c": "c.id", "o": "o.qty", "t": "t.w", "e": "e.eid"}[x]
+        if r.random() < 0.12:  # conditions that hold for a LEFT JOIN's row of NULLs, too
+            other = r.choice(ts)
+            on = r.choice([on.replace(" = ", " IS "), "(%s OR %s.%s IS NULL)" % (on, other, r.choice(COLS[other])),
+                           "coalesce(%s.%s, 1) = 1 AND %s" % (other, r.choice(COLS[other]), on)])
         sql += r.choice([" JOIN ", " LEFT JOIN "]) + x + " ON " + on
         ts.append(x)
     any_col = lambda: "%s.%s" % ((lambda t: (t, r.choice(COLS[t])))(r.choice(ts)))
     w = ""
     if r.random() < 0.4:
-        w = " WHERE " + r.choice([any_col() + " IS NOT NULL", "%s.%s > 1" % (ts[0], {"c": "id", "o": "qty"}[ts[0]]), ts[0] + ".id = 2",
+        w = " WHERE " + r.choice([any_col() + " IS NOT NULL", any_col() + " IS NULL", "coalesce(%s, 1) <> 2" % any_col(),
+                                  "(%s > 1 OR %s IS NULL)" % (any_col(), any_col()), "%s.%s > 1" % (ts[0], {"c": "id", "o": "qty"}[ts[0]]), ts[0] + ".id = 2",
                                   ts[0] + ".id < 4", (lambda c: c + " <> 'a1'")(any_col())])
     k = r.random()
     if k < 0.35: # rows

@@ -1,330 +1,747 @@
 /* Loop order and estimated rows of joins, as SQLite's planner sees them
- * (access_plan_order, access_auto_levels in exec_int.h). */
-#include "colindex.h"
+ * without statistics (access_plan_order in exec_int.h): every way to loop over a table with its
+ * setup cost, cost per start and rows, then the cheapest order of the
+ * tables, sorting for GROUP BY, DISTINCT or ORDER BY included. Costs and
+ * rows are logarithms, 10 * log2(x) in integers ("L"): ties fall as there. */
+#include "aggregate.h"
 #include "exec_int.h"
 #include "hashjoin.h"
 
+#include <stdint.h>
 #include <string.h>
 
-/* ---- loop order of a two-table inner join ----
- * SQLite's planner (no statistics: every table ~2^20 rows) puts inside
- * the table the other can look up best; a local WHERE term on a table
- * makes it a cheaper outer loop. Scored the same way, so that rows come
- * out in SQLite's order when nothing else orders them. */
 enum {
-    EST_N = 1 << 20,
-    EST_LOG = 20,
-    EST_AUTO = 47 /* an automatic index (built for 7 N log N) pays from so many rounds on: a scan costs 3 N */
+    N_ROWS = 200,       /* L: every table has about 2^20 rows */
+    N_LOG = 43,         /* L: log2 of that */
+    TERMS = 40, LOOPS = 48, WANTED = 8, KEEP = 12,
+    PLANNED = 8         /* tables in the search */
 };
 
-/* How well level k (inner) can be looked up through w's `col = key`
- * terms with the other table outer: 3 rowid, 2 unique key, 1 index. */
-static int lookup_quality(const SourceList *sl, const int *lvl, int k, const Expr *w) {
-    if (!w) return 0;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        int a = lookup_quality(sl, lvl, k, w->a), b = lookup_quality(sl, lvl, k, w->b);
-        return a > b ? a : b;
-    }
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return 0;
-    const Table *t = sl->src[k].t;
-    for (int side = 0; side < 2; side++) {
-        const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
-        int col = access_level_col(sl, k, c);
-        if (col < 0 || !access_key_ok(sl, lvl, k, key)) continue;
-        if (col == t->ncols || col == t->ipk) return 3;
-        if (w->coll) continue;
-        for (size_t i = 0; i < t->keys.len; i++) {
-            if (t->keys.items[i].cols[0] == col) return t->keys.items[i].n == 1 ? 2 : 1;
-        }
-        for (size_t i = 0; i < t->indexes.len; i++) {
-            if (t->indexes.items[i].cols[0] == col) return 1;
-        }
-    }
-    return 0;
+/* L of x, from its leading four bits. */
+static int lest(uint64_t x) {
+    static const unsigned char part[8] = {0, 2, 3, 5, 6, 7, 8, 9}; /* 10 * log2(1 + i / 8) */
+    if (x < 2) return 0;
+    const int top = 63 - __builtin_clzll(x);
+    return 10 * top + part[(top >= 3 ? x >> (top - 3) : x << (3 - top)) & 7];
 }
 
-/* Only columns of source k, constants and enclosing queries' columns. */
-bool access_local_to(const SourceList *sl, int k, const Expr *e) {
-    if (!e || e->konst) return true;
-    if (e->kind == EX_COLUMN) return e->depth > 0 || access_src_of_col(sl, e->col) == k;
-    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
-    if (!access_local_to(sl, k, e->a) || !access_local_to(sl, k, e->b) || !access_local_to(sl, k, e->c)) return false;
-    for (int i = 0; i < e->nargs; i++) {
-        if (!access_local_to(sl, k, e->args[i])) return false;
+/* L of the sum: a + round(10 * log2(1 + 2^(-(a - b) / 10))) for a >= b. */
+static int lsum(int a, int b) {
+    static const unsigned char more[32] = {10, 10, 9, 9, 8, 8, 7, 7, 7, 6, 6, 6, 5, 5, 5, 4, 4, 4, 4, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2};
+    if (a < b) {
+        const int t = a;
+        a = b;
+        b = t;
+    }
+    return a - b < 32 ? a + more[a - b] : a - b < 50 ? a + 1 : a;
+}
+
+/* L of log2(x), x given as L. */
+static int llog(int x) { return x <= 10 ? 0 : lest((uint64_t)x) - 33; }
+
+/* ---- conditions ---- */
+
+/* A way to find rows by a condition: column = key and the like. */
+typedef struct Handle {
+    int src, col;   /* the column (the table's number of columns: its rowid) */
+    enum { H_NONE, H_ABOVE, H_BELOW, H_BETWEEN, H_EQ, H_IN } how;
+    uint32_t need;  /* the tables the other side names */
+    bool index;     /* a declared index could look it up (its collation, no conversion of the column) */
+    bool autos;     /* an automatic one */
+    int many;       /* IN: L of the number of values */
+} Handle;
+
+typedef struct Term {
+    const Expr *w;
+    Handle h[2];
+    uint32_t reads; /* the tables it names (a LEFT JOIN's ON: also that table) */
+    int outer;      /* from the ON of this LEFT JOIN item (0: a condition on the result) */
+    bool eq, small; /* = with a column on a side; with a constant from -1 to 1 (thought to hold for more rows) */
+    bool derived;   /* follows from others (access_derive) */
+} Term;
+
+typedef enum { BY_NOTHING, BY_ROWID, BY_INDEX, BY_ONE_ROW } LoopOrder;
+
+typedef struct Loop {
+    int src;
+    uint32_t need;         /* tables placed before it */
+    uint64_t terms;        /* conditions it finds rows by */
+    int setup, run, out;   /* L */
+    bool autos;            /* an automatic index */
+    bool finds, ranges;    /* by = or IN; by < … */
+    LoopOrder order;
+    const TableKey *key;   /* an index; BY_INDEX: its first neq columns are fixed */
+    int neq;
+    bool unique;           /* key allows no two rows alike */
+} Loop;
+
+typedef struct Wanted {
+    const Expr *e[WANTED];
+    bool desc[WANTED];
+    uint32_t reads[WANTED];
+    int n;
+    bool any;   /* GROUP BY, DISTINCT: the terms in any order */
+    bool group; /* … each in any direction */
+    int limit;  /* L of ORDER BY's constant LIMIT, or -1 */
+} Wanted;
+
+typedef struct Path {
+    uint32_t placed;
+    int cost, unsorted, rows;
+    int sorted; /* leading wanted terms the rows come sorted by; -1: all so far, the rest is open */
+    bool turned; /* … if the outermost table is walked backwards */
+    unsigned char loop[PLANNED];
+} Path;
+
+typedef struct Plan {
+    const Scan *sc;
+    int n;
+    Term t[TERMS];
+    int nt;
+    Loop l[LOOPS];
+    int nl;
+    Wanted want;
+} Plan;
+
+/* The tables whose columns e names; with a subquery in it, all. */
+static uint32_t reads(const SourceList *sl, const Expr *e) {
+    if (!e || e->konst) return 0;
+    if (e->kind == EX_COLUMN) {
+        const int s = e->depth ? -1 : access_src_of_col(sl, e->col);
+        return s < 0 ? 0 : 1u << s;
+    }
+    if (e->sub || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return UINT32_MAX;
+    uint32_t r = reads(sl, e->a) | reads(sl, e->b) | reads(sl, e->c);
+    for (int i = 0; i < e->nargs; i++) r |= reads(sl, e->args[i]);
+    return r;
+}
+
+uint32_t access_reads(const SourceList *sl, const Expr *e) { return reads(sl, e); }
+
+/* The column of source s that e is (its number of columns: the rowid), or -1. */
+static int column(const SourceList *sl, int s, const Expr *e) {
+    const int c = access_level_col(sl, s, e);
+    return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
+}
+
+/* e, a side of w, as the column looked up by the other side(s), which read need. */
+static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how, uint32_t need, bool conv) {
+    const SourceList *sl = p->sc->sl;
+    if (e->kind != EX_COLUMN || e->depth) return;
+    const int s = access_src_of_col(sl, e->col);
+    if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
+    const int c = column(sl, s, e);
+    const bool rowid = c == sl->src[s].t->ncols;
+    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || (!t->w->coll && !conv), .autos = how == H_EQ && !rowid && !conv && !t->derived};
+}
+
+static void find_handles(const Plan *p, Term *t) {
+    const SourceList *sl = p->sc->sl;
+    const Expr *w = t->w;
+    if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) {
+        const uint32_t ra = reads(sl, w->a), rb = reads(sl, w->b);
+        const bool less = w->op == OP_LT || w->op == OP_LE;
+        add_handle(p, t, &t->h[0], w->a, w->op == OP_EQ ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
+        add_handle(p, t, &t->h[1], w->b, w->op == OP_EQ ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
+    } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown) {
+        add_handle(p, t, &t->h[0], w->a, H_BETWEEN, reads(sl, w->b) | reads(sl, w->c), false);
+    } else if (w->kind == EX_IN && !w->negated && !w->rown && !(w->sub && w->sub->correlated)) {
+        for (int i = 0; i < w->nargs; i++) {
+            if (!w->args[i]->konst) return;
+        }
+        add_handle(p, t, &t->h[0], w->a, H_IN, 0, false);
+        t->h[0].many = w->sub ? 46 : lest((uint64_t)w->nargs);
+    }
+}
+
+static void add_terms(Plan *p, const Expr *w, int outer, bool derived) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        add_terms(p, w->a, outer, derived);
+        add_terms(p, w->b, outer, derived);
+        return;
+    }
+    if (p->nt == TERMS || w->konst) return;
+    Term *t = &p->t[p->nt++];
+    *t = (Term){.w = w, .reads = reads(p->sc->sl, w) | (outer ? 1u << outer : 0), .outer = outer, .derived = derived};
+    if (w->kind == EX_BINARY && w->op == OP_EQ && ((w->a->kind == EX_COLUMN && !w->a->depth) || (w->b->kind == EX_COLUMN && !w->b->depth))) {
+        const Expr *k = w->b->konst ? w->b : w->a;
+        t->eq = true;
+        t->small = k->kind == EX_LITERAL && k->lit.type == VT_INT && k->lit.u.i >= -1 && k->lit.u.i <= 1;
+    }
+    find_handles(p, t);
+}
+
+/* May the condition find rows of source s? */
+static bool for_source(const Plan *p, const Term *t, int s) {
+    return (t->reads >> s & 1) && (p->sc->fills[s] ? t->outer == s : !t->outer);
+}
+
+/* How t finds rows of source s by column c and an index on it, or NULL. */
+static const Handle *handle(const Term *t, int s, int c) {
+    for (int x = 0; x < 2; x++) {
+        const Handle *h = &t->h[x];
+        if (h->how && h->src == s && h->col == c && h->index) return h;
+    }
+    return NULL;
+}
+
+/* ---- the loops of one table ---- */
+
+/* Whether b need not be looked at where a is there. */
+static bool beats(const Plan *p, const Loop *a, const Loop *b) {
+    if (a->need & ~b->need) return false;
+    if (b->autos && a->finds) return true;
+    if (a->setup > b->setup || a->run > b->run || a->out > b->out) return false;
+    return !p->want.n || a->order == BY_ONE_ROW || b->order == BY_NOTHING || (a->order == b->order && a->key == b->key && a->neq == b->neq);
+}
+
+/* Rows out: each condition on what is there by then drops some, an equality
+ * leaves a quarter of the table at most. */
+static void add_loop(Plan *p, Loop l) {
+    const uint32_t there = l.need | 1u << l.src;
+    int drop = 0;
+    for (int i = 0; i < p->nt && !l.autos; i++) {
+        const Term *t = &p->t[i];
+        if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (l.terms >> i & 1)) continue;
+        l.out--;
+        if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
+    }
+    if (l.out > N_ROWS - drop && !l.autos) l.out = N_ROWS - drop;
+    int kept = p->nl;
+    while (kept > 0 && p->l[kept - 1].src == l.src) kept--;
+    for (int i = kept; i < p->nl; i++) {
+        if (beats(p, &p->l[i], &l)) return;
+    }
+    for (int i = kept; i < p->nl; i++) {
+        if (!beats(p, &l, &p->l[i])) p->l[kept++] = p->l[i];
+    }
+    p->nl = kept;
+    if (p->nl < LOOPS) p->l[p->nl++] = l;
+}
+
+/* How wide a column is thought to be (an integer: 1). */
+static int width(const Column *c) {
+    if (c->aff != AFF_TEXT && c->aff != AFF_NONE) return 1;
+    if (!*c->decl_type) return 1;
+    for (const char *s = c->decl_type; *s; s++) {
+        if (*s < '0' || *s > '9') continue;
+        long v = 0;
+        for (; *s >= '0' && *s <= '9' && v < 100000; s++) v = v * 10 + (*s - '0');
+        return v / 4 + 1 > 255 ? 255 : (int)(v / 4 + 1);
+    }
+    for (const char *s = c->decl_type; *s; s++) {
+        if ((s[0] | 32) == 'c' && (s[1] | 32) == 'h') return 1; /* (CHAR without a size) */
+    }
+    return 5;
+}
+
+static int bounded(int rows, int how) { /* a range: a quarter for each side, another for both */
+    const int less = rows - (how == H_BETWEEN ? 60 : 20), least = rows - (how == H_BETWEEN ? 2 : 1);
+    const int r = less < 10 ? 10 : less;
+    return r < least ? r : least;
+}
+
+/* The loops over index l.key (or the rowids: NULL) from its column number
+ * l.neq on, l's columns before it fixed. at: L-cost of an entry, many: of
+ * the IN lists so far. */
+static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
+    const TableKey *k = l.key;
+    const Table *t = p->sc->sl->src[l.src].t;
+    const int nkey = k ? k->n : 1, c = k ? (k->cols[l.neq] == t->ipk ? t->ncols : k->cols[l.neq]) : t->ncols;
+    static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
+    const int found = l.out;
+    if (k && key_coll(t, k, l.neq)) return; /* (looked up in BINARY order) */
+    for (int i = 0; i < p->nt; i++) {
+        const Handle *h = l.terms >> i & 1 ? NULL : handle(&p->t[i], l.src, c);
+        if (!h) continue;
+        const bool range = h->how < H_EQ;
+        const int in = h->how == H_IN ? h->many : 0;
+        Loop m = l;
+        m.need |= h->need;
+        m.terms |= 1ull << i;
+        if (range) {
+            m.ranges = true;
+            int both = h->how;
+            for (int j = i + 1; j < p->nt && both != H_BETWEEN; j++) { /* the other side */
+                const Handle *o = handle(&p->t[j], l.src, c);
+                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN) continue;
+                m.need |= o->need;
+                m.terms |= 1ull << j;
+                both = H_BETWEEN;
+            }
+            m.out = bounded(found, both);
+        } else {
+            m.finds = true;
+            m.neq++;
+            const bool whole = m.neq == nkey && (!k || l.unique);
+            m.out = whole ? 0 : m.neq <= 5 ? fan[m.neq - 1] : 23;
+            if (whole && !in && !many) m.order = BY_ONE_ROW;
+        }
+        const int rows = m.out;
+        m.run = lsum(N_LOG, rows + (k ? 1 + at : 16)); /* (the table's own rows are wider than its search needs) */
+        if (k && !covers) m.run = lsum(m.run, rows + 16);
+        m.run += in + many;
+        m.out += in + many;
+        add_loop(p, m);
+        if (k && !range && m.neq < k->n) {
+            m.out = rows;
+            m.order = BY_INDEX;
+            index_loops(p, m, covers, at, many + in);
+        }
+    }
+}
+
+static bool covered(const Source *s, const TableKey *k) {
+    const Table *t = s->t;
+    for (int c = 0; c < t->ncols; c++) {
+        bool in = !s->used || !s->used[c] || c == t->ipk;
+        for (int j = 0; j < k->n && !in; j++) in = k->cols[j] == c;
+        if (!in) return false;
     }
     return true;
 }
 
-/* The column of source k that e is, if it is the rowid or leads an index
- * (else -1). */
-static int declared_col(const SourceList *sl, int k, const Expr *e) {
-    const Table *t = sl->src[k].t;
-    const int col = access_level_col(sl, k, e);
-    return col >= 0 && (col == t->ncols || col == t->ipk || colidx_of(t, col)) ? col : -1;
-}
-
-/* The rowid or indexed column of source k that w bounds by constants (-1:
- * none), and from which sides. */
-static int bound_col(const SourceList *sl, int k, const Expr *w, bool *lo, bool *hi) {
-    const Expr *c = w->a;
-    bool below = true, above = true; /* w is a lower, an upper bound */
-    if (w->kind == EX_BETWEEN) {
-        if (w->negated || !w->b->konst || !w->c->konst) return -1;
-    } else if (w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE) {
-        const bool flip = access_level_col(sl, k, c) < 0;
-        if (flip) c = w->b;
-        if (!(flip ? w->a : w->b)->konst) return -1;
-        const bool less = w->op == OP_LT || w->op == OP_LE;
-        above = less != flip;
-        below = !above;
-    } else {
-        return -1;
-    }
-    const int col = declared_col(sl, k, c);
-    if (col < 0) return -1;
-    if (lo && below) *lo = true;
-    if (hi && above) *hi = true;
-    return col;
-}
-
-static void find_bounds(const SourceList *sl, int k, const Expr *w, int col, bool *lo, bool *hi) {
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        find_bounds(sl, k, w->a, col, lo, hi);
-        find_bounds(sl, k, w->b, col, lo, hi);
-    } else if (bound_col(sl, k, w, NULL, NULL) == col) {
-        bound_col(sl, k, w, lo, hi);
-    }
-}
-
-/* Estimated rows of source k as the outermost loop, from its local WHERE
- * terms: rowid / unique key = constant 1, index = constant 10, rowid or
- * index between two bounds N/64, with one bound and for column = constant
- * N/4, else N (all: the whole AND chain that w is in). */
-static double outer_rows(const SourceList *sl, int k, const Expr *w, const Expr *all) {
-    if (!w) return EST_N;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        double a = outer_rows(sl, k, w->a, all), b = outer_rows(sl, k, w->b, all);
-        return a < b ? a : b;
-    }
-    if (!access_local_to(sl, k, w) || w->konst) return EST_N;
-    if (w->kind == EX_BINARY && w->op == OP_EQ) {
-        int lvl[4] = {1, 1, 1, 1};
-        lvl[k] = 1;
-        int q = lookup_quality(sl, lvl, k, w); /* constants only (no other source is placed) */
-        if (q >= 2) return 1;
-        if (q == 1) return 10;
-    }
-    int col;
-    if (w->kind == EX_IN && !w->negated && !w->sub && !w->coll && (col = declared_col(sl, k, w->a)) >= 0) {
-        return (col == sl->src[k].t->ncols || col == sl->src[k].t->ipk ? 1.0 : 10.0) * w->nargs;
-    }
-    col = bound_col(sl, k, w, NULL, NULL);
-    if (col >= 0) {
-        bool lo = false, hi = false;
-        bound_col(sl, k, w, &lo, &hi);
-        find_bounds(sl, k, all, col, &lo, &hi);
-        return lo && hi ? EST_N / 64.0 : EST_N / 4.0;
-    }
-    return w->kind == EX_BINARY && w->op == OP_EQ ? EST_N / 4.0 : EST_N;
-}
-
-/* How many AND terms of w are conditions on source k alone: each is
- * expected to drop 7% of the rows. */
-static int local_terms(const SourceList *sl, int k, const Expr *w) {
-    if (!w || w->konst) return 0;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return local_terms(sl, k, w->a) + local_terms(sl, k, w->b);
-    return access_local_to(sl, k, w);
-}
-
-/* Does an equality of w tie source k to those placed before it (at least a
- * hash table can look it up)? */
-static bool tied(const SourceList *sl, const int *lvl, int k, const Expr *w) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return tied(sl, lvl, k, w->a) || tied(sl, lvl, k, w->b);
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
-    for (int side = 0; side < 2; side++) {
-        const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
-        if (!key->konst && access_local_to(sl, k, own) && access_key_ok(sl, lvl, k, key) && join_hash_usable(own, key)) return true;
+/* Is the index's first column the first thing sorted by? */
+static bool gives_order(const Plan *p, int s, const TableKey *k) {
+    for (int i = 0; i < p->want.n; i++) {
+        if (access_level_col(p->sc->sl, s, p->want.e[i]) == k->cols[0] && !key_coll(p->sc->sl->src[s].t, k, 0)) return true;
+        if (!p->want.any) return false;
     }
     return false;
 }
 
-/* The columns of source k that w's terms `column = key` compare with what
- * is placed before it, as an automatic index of SQLite's can look them up:
- * marked in cols (NULL: not wanted); are there any? */
-static bool auto_keys(const SourceList *sl, const int *lvl, int k, const Expr *w, bool *cols) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        const bool a = auto_keys(sl, lvl, k, w->a, cols), b = auto_keys(sl, lvl, k, w->b, cols);
-        return a || b;
-    }
-    if (w->kind != EX_BINARY || w->op != OP_EQ) return false;
-    bool any = false;
-    for (int side = 0; side < 2; side++) {
-        const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
-        const int c = access_level_col(sl, k, own);
-        if (c < 0 || c == sl->src[k].t->ncols || c == sl->src[k].t->ipk || !access_key_ok(sl, lvl, k, key)) continue;
-        if (access_conv_col(own->aff, key)) continue; /* (its values would have to be converted first) */
-        if (cols) cols[c] = true;
-        any = true;
-    }
-    return any;
+/* A subquery in FROM that SQLite folds into the query (then its table's
+ * loops count) rather than storing its rows. */
+static bool folded(const Select *q) {
+    return !q->distinct && !q->ngroup && !q->limit && !q->compound && !q->having && !q->nvalues && q->nfrom == 1;
 }
 
-/* ---- estimates by level ---- */
+/* The table's index number i: the unique ones, then the others. */
+#define KEY_AT(t, i) ((i) < (t)->keys.len ? &(t)->keys.items[i] : &(t)->indexes.items[(i) - (t)->keys.len])
 
-/* The conditions source s may use: number j of them (0: WHERE, then each
- * item's ON, then what access_derive made). NULL: none, or not for s. */
-static const Expr *cond_for(const Scan *sc, const Expr *where, bool inner, int s, int j) {
-    const bool left = !inner && sc->items[s].join == JOIN_LEFT;
-    if (j == 0) return left || sc->rj ? NULL : where;
-    if (j == sc->sl->n) return inner ? sc->derived : NULL;
-    return inner || j == s ? sc->items[j].on : NULL;
-}
-
-typedef struct Estimate {
-    double rows, cost; /* so far */
-    bool autos;        /* the last level is read through an automatic index */
-} Estimate;
-
-/* Adds source s as level L (SQLite-like estimates): the rows so far times
- * its lookup cost; a level without a usable lookup is a scan (or, with an
- * equality to placed tables, an automatic index: built once). */
-static void place(const Scan *sc, const int *lvl, int s, int L, const Expr *where, bool inner, Estimate *e) {
-    const SourceList *sl = sc->sl;
-    int q = 0, terms = 0;
-    bool any = false, col = false;
-    for (int j = 0; j <= sl->n; j++) {
-        const Expr *w = cond_for(sc, where, inner, s, j);
-        if (!w) continue;
-        const int qj = lookup_quality(sl, lvl, s, w);
-        if (qj > q) q = qj;
-        any = any || qj > 0 || (j < sl->n && tied(sl, lvl, s, w));
-        col = col || (L > 0 && auto_keys(sl, lvl, s, w, NULL));
-        if (j < sl->n) terms += local_terms(sl, s, w);
+static void source_loops(Plan *p, int s) {
+    const Scan *sc = p->sc;
+    const Source *src = &sc->sl->src[s];
+    const Table *t = src->t;
+    const FromItem *it = &sc->items[s];
+    const uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
+    const bool stored = t->auto_index && !(it->sub && folded(it->sub));
+    int wide = t->ipk < 0;
+    for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
+    wide = lest((uint64_t)wide * 4);
+    bool tied = false;
+    for (int i = 0; i < p->nt && !t->fts && !it->indexed_by; i++) {
+        for (int x = 0; x < 2; x++) {
+            const Handle *h = &p->t[i].h[x];
+            if (!h->autos || h->src != s) continue;
+            add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + (stored ? -25 : 28),
+                               .run = lsum(N_LOG, 43), .out = 43, .autos = true});
+            tied = true;
+            break;
+        }
     }
-    e->autos = false;
-    if (L == 0) {
-        const Expr *w = cond_for(sc, where, inner, s, 0), *d = cond_for(sc, where, inner, s, sl->n);
-        e->cost += EST_N;
-        e->rows = outer_rows(sl, s, w, w);
-        const double more = outer_rows(sl, s, d, d);
-        if (more < e->rows) e->rows = more;
-        if (terms && e->rows < EST_N) terms--; /* (counted already) */
-    } else if (q >= 2) {
-        e->cost += e->rows * EST_LOG;
-    } else {
-        e->autos = q == 0 && col && e->rows > EST_AUTO;
-        e->cost += e->rows * (EST_LOG + 10);
-        if (q == 0) e->cost += (double)EST_N * EST_LOG; /* automatic index */
-        if (!any) e->cost += e->rows * EST_N, e->rows *= EST_N; /* every row with every row */
-        else e->rows *= 10;
+    for (int i = 0; i < p->nt && !tied && !t->fts; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: after the others) */
+        const Term *x = &p->t[i];
+        for (int side = 0; side < 2 && x->w->kind == EX_BINARY && x->w->op == OP_EQ && !x->derived && for_source(p, x, s); side++) {
+            const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
+            const uint32_t need = reads(sc->sl, key);
+            if (reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
+            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = N_LOG + N_ROWS + 38, .run = lsum(N_LOG, 43), .out = 43, .autos = true});
+        }
     }
-    while (terms-- > 0) e->rows *= 0.93;
-}
-
-/* Cost of looping the sources of an inner join in order perm. */
-static double perm_cost(const Scan *sc, const int *perm, int n, const Expr *where) {
-    int lvl[4];
-    for (int i = 0; i < n; i++) lvl[perm[i]] = n; /* not placed yet */
-    Estimate e = {.rows = 1};
-    for (int L = 0; L < n; L++) {
-        lvl[perm[L]] = L;
-        place(sc, lvl, perm[L], L, where, true, &e);
-    }
-    return e.cost;
-}
-
-void access_auto_levels(Scan *sc, const Expr *where, bool **keys) {
-    const SourceList *sl = sc->sl;
-    Arena *a = sc->ctx->arena;
-    const bool inner = access_all_inner(sc, where);
-    const int *lvl = sc->lvl;
-    if (!lvl) {
-        int *natural = arena_alloc(a, sizeof *natural * (size_t)sl->n);
-        for (int k = 0; k < sl->n; k++) natural[k] = k;
-        lvl = natural;
-    }
-    Estimate e = {.rows = 1};
-    for (int L = 0; L < sl->n; L++) {
-        const int s = sc->ord ? sc->ord[L] : L;
-        const Source *src = &sl->src[s];
-        place(sc, lvl, s, L, where, inner, &e);
-        keys[s] = NULL;
-        if (!e.autos || !src->used || src->lateral || sc->items[s].indexed_by || sc->items[s].join == JOIN_RIGHT || sc->items[s].join == JOIN_FULL) continue;
-        keys[s] = arena_alloc(a, (size_t)src->t->ncols + 1);
-        for (int j = 0; j < sl->n; j++) auto_keys(sl, lvl, s, cond_for(sc, where, inner, s, j), keys[s]);
+    add_loop(p, (Loop){.src = s, .need = before, .run = N_ROWS + 16, .out = N_ROWS, .order = BY_ROWID});
+    index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_ROWID}, true, 0, 0);
+    if (t->auto_index || t->fts) return;
+    const size_t nk = t->keys.len, all = nk + t->indexes.len;
+    uint64_t last = UINT64_MAX;
+    for (size_t left = all, at_last = all; left--;) { /* (SQLite looks at the newest first: ties) */
+        size_t hit = all;
+        for (size_t i = 0; i < all; i++) {
+            const uint64_t q = KEY_AT(t, i)->seq;
+            if ((q < last || (q == last && i < at_last)) && (hit == all || q >= KEY_AT(t, hit)->seq)) hit = i;
+        }
+        const TableKey *k = KEY_AT(t, hit);
+        const bool unique = hit < nk;
+        last = k->seq;
+        at_last = hit;
+        int kw = 1;
+        for (int j = 0; j < k->n; j++) kw += k->cols[j] >= 0 ? width(&t->cols[k->cols[j]]) : 1;
+        kw = lest((uint64_t)kw * 4);
+        const bool covers = covered(src, k);
+        const int at = 15 * kw / (wide ? wide : 1);
+        if ((covers && kw < wide) || gives_order(p, s, k)) {
+            const int walk = N_ROWS + 1 + at;
+            add_loop(p, (Loop){.src = s, .need = before, .run = covers ? walk : lsum(walk, N_ROWS + 16), .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique});
+        }
+        index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique}, covers, at, 0);
     }
 }
 
-/* WHERE (its AND chain) compares a column of source k with = <> < <= > >=:
- * a row of NULLs for k fails it, so a LEFT JOIN of k is an inner join
- * (SQLite reduces it the same way, and may then reorder it). */
-static bool null_rejecting(const SourceList *sl, int k, const Expr *w) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return null_rejecting(sl, k, w->a) || null_rejecting(sl, k, w->b);
-    if (w->kind != EX_BINARY) return false;
-    OpKind op = w->op;
-    if (op != OP_EQ && op != OP_NE && op != OP_LT && op != OP_LE && op != OP_GT && op != OP_GE) return false;
-    return access_level_col(sl, k, w->a) >= 0 || access_level_col(sl, k, w->b) >= 0;
+/* ---- the order rows come in ---- */
+
+/* How many leading wanted terms the loops at[0..n) give in order (-1: all
+ * so far, and what later loops add decides); *back: with the first table
+ * walked backwards. */
+static int sorted_by(const Plan *p, const unsigned char *at, int n, bool *back) {
+    const Wanted *w = &p->want;
+    const uint32_t all = (1u << w->n) - 1;
+    uint32_t sat = 0, before = 0, fixed = 0;
+    bool distinct = true; /* no two rows so far alike in the terms so far */
+    for (int L = 0; L < n && distinct && sat != all; L++) {
+        const Loop *l = &p->l[at[L]];
+        const Table *t = p->sc->sl->src[l->src].t;
+        for (int i = 0; i < w->n; i++) { /* equal to what is fixed by now */
+            const int c = column(p->sc->sl, l->src, w->e[i]);
+            for (int j = 0; j < p->nt && c >= 0 && !(sat >> i & 1); j++) {
+                const Handle *h = handle(&p->t[j], l->src, c);
+                if (h && h->how == H_EQ && !(h->need & ~before)) sat |= 1u << i;
+            }
+        }
+        if (l->order == BY_NOTHING) return 0;
+        if (l->order != BY_ONE_ROW) {
+            const int nkey = l->order == BY_INDEX ? l->key->n : 0;
+            bool unique = nkey && l->unique, by_rowid = false;
+            int turned = -1; /* walked backwards? */
+            for (int j = l->order == BY_INDEX ? l->neq : 0; j <= nkey; j++) {
+                const int c = j == nkey || l->key->cols[j] == t->ipk ? t->ncols : l->key->cols[j];
+                if (c < t->ncols && !t->cols[c].not_null) unique = false;
+                int hit = -1;
+                for (int i = 0; i < w->n && hit < 0; i++) {
+                    if (sat >> i & 1) continue;
+                    if (column(p->sc->sl, l->src, w->e[i]) == c) hit = i;
+                    else if (!w->any) break;
+                }
+                if (hit >= 0 && !w->group) {
+                    if (turned >= 0 && turned != w->desc[hit]) hit = -1;
+                    else turned = w->desc[hit];
+                }
+                if (hit < 0) {
+                    if (j == 0 || j < nkey) unique = false;
+                    break;
+                }
+                sat |= 1u << hit;
+                if (c == t->ncols) by_rowid = true;
+            }
+            if (L == 0) *back = turned == 1;
+            distinct = unique || by_rowid;
+        }
+        before |= 1u << l->src;
+        if (!distinct) break;
+        fixed |= 1u << l->src;
+        for (int i = 0; i < w->n; i++) {
+            if (w->reads[i] && !(w->reads[i] & ~fixed)) sat |= 1u << i;
+        }
+    }
+    if (sat == all) return w->n;
+    if (distinct) return -1;
+    int lead = w->n - 1;
+    while (lead > 0 && (~sat & ((1u << lead) - 1))) lead--;
+    return lead;
 }
 
-/* Every source order of n ≤ 4 (identity first) into out; returns count. */
-static int perms(int n, int out[][4]) {
-    int c = 0, p[4] = {0, 1, 2, 3};
-    for (;;) {
-        memcpy(out[c++], p, sizeof p);
-        int i = n - 2;
-        while (i >= 0 && p[i] > p[i + 1]) i--;
-        if (i < 0) return c;
-        int j = n - 1;
-        while (p[j] < p[i]) j--;
-        int t = p[i];
-        p[i] = p[j];
-        p[j] = t;
-        for (int a = i + 1, b = n - 1; a < b; a++, b--) t = p[a], p[a] = p[b], p[b] = t;
+static int sort_cost(const Wanted *w, int rows, int sorted) {
+    int c = rows + 10;
+    if (sorted > 0) c += lest((uint64_t)((w->n - sorted) * 100 / w->n)) - 66;
+    if (w->limit >= 0) {
+        c += sorted ? 16 : 10;
+        if (w->limit < rows) rows = w->limit;
+    } else if (w->any && !w->group && rows > 10) {
+        rows -= 10;
     }
+    return c + llog(rows);
 }
 
-bool access_all_inner(const Scan *sc, const Expr *where) {
-    const SourceList *sl = sc->sl;
-    for (int j = 0; j < sl->n; j++) {
-        if (sl->src[j].lateral) return false; /* it reads the items before it */
+/* ---- the search ---- */
+
+/* The cheapest order of all tables: the best few partial ones are carried
+ * from level to level. rows: L of the result's rows for the cost of
+ * sorting it (-1: nothing is to be sorted). */
+static bool search(const Plan *p, int rows, int again, Path *best) {
+    Path from[KEEP], to[KEEP];
+    int nfrom = 1;
+    from[0] = (Path){.rows = again, .sorted = rows >= 0 ? -1 : 0};
+    const int keep = p->n == 2 ? 5 : KEEP, nwant = rows >= 0 ? p->want.n : 0;
+    for (int L = 0; L < p->n; L++) {
+        int nto = 0, worst = 0;
+        for (int f = 0; f < nfrom; f++) {
+            for (int i = 0; i < p->nl; i++) {
+                const Loop *l = &p->l[i];
+                if ((l->need & ~from[f].placed) || (from[f].placed >> l->src & 1) || (l->autos && from[f].rows < 3)) continue;
+                Path x = from[f];
+                x.loop[L] = (unsigned char)i;
+                x.placed |= 1u << l->src;
+                x.unsorted = lsum(lsum(l->setup, l->run + x.rows), x.unsorted);
+                x.rows += l->out;
+                if (x.sorted < 0) x.sorted = sorted_by(p, x.loop, L + 1, &x.turned);
+                x.cost = x.unsorted;
+                if (x.sorted >= 0 && x.sorted < nwant) x.cost = lsum(x.unsorted, sort_cost(&p->want, rows, x.sorted)) + 3;
+                else x.unsorted -= 2;
+                int at = 0;
+                while (at < nto && (to[at].placed != x.placed || (to[at].sorted < 0) != (x.sorted < 0))) at++;
+                if (at < nto) {
+                    const Path *y = &to[at];
+                    if (y->cost != x.cost ? y->cost < x.cost : y->rows != x.rows ? y->rows < x.rows : y->unsorted <= x.unsorted) continue;
+                } else if (nto < keep) {
+                    nto++;
+                } else {
+                    if (x.cost > to[worst].cost || (x.cost == to[worst].cost && x.unsorted >= to[worst].unsorted)) continue;
+                    at = worst;
+                }
+                to[at] = x;
+                worst = 0;
+                for (int j = 1; j < nto; j++) {
+                    if (to[j].cost > to[worst].cost || (to[j].cost == to[worst].cost && to[j].unsorted > to[worst].unsorted)) worst = j;
+                }
+            }
+        }
+        if (!nto) return false;
+        memcpy(from, to, sizeof(Path) * (size_t)nto);
+        nfrom = nto;
     }
-    for (int j = 1; j < sl->n; j++) {
-        const FromItem *it = &sc->items[j];
-        bool inner = it->join == JOIN_INNER || it->join == JOIN_CROSS || (sl->n == 2 && it->join == JOIN_LEFT && null_rejecting(sl, 1, where));
-        if (!inner) return false;
+    *best = from[0];
+    for (int f = 1; f < nfrom; f++) {
+        if (from[f].cost < best->cost) *best = from[f];
     }
     return true;
 }
 
-void access_plan_order(Scan *sc, const Expr *where) {
+/* ---- what the query wants sorted ---- */
+
+static void want(Plan *p, const Expr *e, bool desc, const Select *q) {
+    Wanted *w = &p->want;
+    if (e->kind == EX_LITERAL && e->lit.type == VT_INT && !e->bound && !e->truefalse && e->lit.u.i > 0 && e->lit.u.i <= q->ncols) {
+        for (int i = 0; i < q->ncols; i++) {
+            if (q->cols[i].e->kind == EX_STAR) return; /* (its number is another then) */
+        }
+        e = q->cols[e->lit.u.i - 1].e;
+    }
+    if (e->konst || w->n == WANTED) return;
+    w->desc[w->n] = desc;
+    w->reads[w->n] = reads(p->sc->sl, e);
+    w->e[w->n++] = e;
+}
+
+static void find_wanted(Plan *p) {
+    const Select *q = p->sc->ctx->sel;
+    Wanted *w = &p->want;
+    w->limit = -1;
+    if (!q || q->from != p->sc->items) return;
+    if (q->ngroup) {
+        w->any = w->group = true;
+        for (int i = 0; i < q->ngroup; i++) want(p, q->group[i], false, q);
+        return;
+    }
+    for (int i = 0; i < q->ncols; i++) {
+        if (agg_find(q->cols[i].e)) return; /* one row */
+    }
+    if (q->norder) {
+        for (int i = 0; i < q->norder; i++) want(p, q->order[i].e, q->order[i].desc, q);
+        if (q->limit && q->limit->kind == EX_LITERAL && q->limit->lit.type == VT_INT && q->limit->lit.u.i >= 0) w->limit = lest((uint64_t)q->limit->lit.u.i);
+    } else if (q->distinct) {
+        w->any = true;
+        for (int i = 0; i < q->ncols; i++) {
+            if (q->cols[i].e->kind != EX_STAR) want(p, q->cols[i].e, false, q);
+        }
+    }
+}
+
+/* ---- LEFT JOINs that are none ---- */
+
+/* Is e NULL whenever source k's columns are? */
+static bool null_with(const SourceList *sl, int k, const Expr *e) {
+    if (!e) return false;
+    switch (e->kind) {
+    case EX_COLUMN: return access_level_col(sl, k, e) >= 0;
+    case EX_CAST: case EX_COLLATE: return null_with(sl, k, e->a);
+    case EX_UNARY: return null_with(sl, k, e->a);
+    case EX_BINARY:
+        if (e->op == OP_IS || e->op == OP_ISNOT || e->op == OP_AND || e->op == OP_OR || e->op == OP_PTR || e->op == OP_PTR2) return false;
+        return null_with(sl, k, e->a) || null_with(sl, k, e->b);
+    default: return false;
+    }
+}
+
+/* Does the condition fail for a row of NULLs of source k? */
+static bool rejects_nulls(const SourceList *sl, int k, const Expr *w) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return rejects_nulls(sl, k, w->a) || rejects_nulls(sl, k, w->b);
+    if (w->kind == EX_BINARY && w->op == OP_OR) return rejects_nulls(sl, k, w->a) && rejects_nulls(sl, k, w->b);
+    if (w->kind == EX_BINARY && w->op == OP_ISNOT && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL) return null_with(sl, k, w->a);
+    if (w->kind == EX_BETWEEN && !w->rown) return null_with(sl, k, w->a);
+    if (w->kind == EX_IN && !w->rown) return w->nargs > 0 && !w->sub && null_with(sl, k, w->a); /* (NOT IN of nothing is true) */
+    return null_with(sl, k, w);
+}
+
+/* A LEFT JOIN whose rows of NULLs WHERE or the ON of an inner join drops
+ * is an inner join: its table may be looped over first, too. */
+static void drop_fills(Scan *sc, const Expr *where) {
+    const int n = sc->sl->n;
+    for (int k = 1; k < n; k++) {
+        if (!sc->fills[k]) continue;
+        bool drops = rejects_nulls(sc->sl, k, where);
+        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && rejects_nulls(sc->sl, k, sc->items[j].on);
+        if (drops) sc->fills[k] = false;
+    }
+}
+
+/* ---- the results ---- */
+
+bool access_reorders(const Scan *sc) {
+    for (int k = 0; k < sc->sl->n; k++) {
+        if (sc->sl->src[k].lateral) return false; /* it reads the items before it */
+    }
+    return !sc->rj;
+}
+
+const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j) {
+    if (j == 0) return sc->fills[k] || sc->rj ? NULL : where;
+    if (j == k) return sc->items[k].on;
+    return sc->fills[k] || sc->fills[j] || sc->rj ? NULL : sc->items[j].on;
+}
+
+/* Which columns of level k's table SQLite's automatic index would look up:
+ * those of all equalities with what is placed before it. */
+static bool *auto_columns(Scan *sc, const Plan *p, int k, uint32_t placed) {
+    const Table *t = sc->sl->src[k].t;
+    bool *cols = arena_alloc(sc->ctx->arena, (size_t)t->ncols + 1);
+    bool any = false;
+    for (int i = 0; i < p->nt; i++) {
+        for (int x = 0; x < 2; x++) {
+            const Handle *h = &p->t[i].h[x];
+            if (h->autos && h->src == k && !(h->need & ~placed)) any = cols[h->col] = true;
+        }
+    }
+    return any ? cols : NULL;
+}
+
+/* The columns a table's index has to hold are those the subqueries read,
+ * too. */
+static bool bind_for_indexes(Scan *sc) {
+    bool any = false;
+    for (int k = 0; k < sc->sl->n; k++) any = any || sc->sl->src[k].t->indexes.len || sc->sl->src[k].t->keys.len;
+    if (any && !bind_unrun(sc->ctx)) sc->failed = true;
+    return !sc->failed;
+}
+
+static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
+    p->sc = sc;
+    p->n = sc->sl->n;
+    p->nt = p->nl = p->want.n = 0;
+    p->want.any = p->want.group = false;
+    add_terms(p, where, 0, false);
+    for (int j = 1; j < p->n; j++) add_terms(p, sc->items[j].on, sc->fills[j] ? j : 0, false);
+    add_terms(p, sc->derived, 0, true);
+    find_wanted(p);
+    for (int k = 0; k < p->n; k++) source_loops(p, k);
+}
+
+/* The best order for the rows alone, then with the cost of sorting them. */
+static bool plan_best(Plan *p, Path *best) {
+    const Select *q = p->sc->ctx->sel;
+    const int again = q && q->correlated ? 48 : 0;
+    if (!search(p, -1, again, best)) return false;
+    if (!p->want.n) return true;
+    const int rows = best->rows < 0 ? 1 : best->rows + 1;
+    for (int L = 0; L < p->n && p->l[best->loop[L]].finds; L++) { /* a table found by = is not to be walked for its order */
+        for (int i = 0; i < p->nl; i++) {
+            Loop *l = &p->l[i];
+            if (l->src == p->l[best->loop[L]].src && !l->finds && !l->ranges && !l->autos) l->need = UINT32_MAX;
+        }
+    }
+    return search(p, rows, again, best);
+}
+
+const TableKey *access_walk(Scan *sc, const Expr *where) {
+    static bool none[1];
+    const Table *t = sc->sl->src[0].t;
+    if ((!t->indexes.len && !t->keys.len) || !bind_for_indexes(sc)) return NULL;
+    sc->fills = none;
+    Plan p;
+    Path best;
+    plan_init(&p, sc, where);
+    if (!plan_best(&p, &best)) return NULL;
+    const Loop *l = &p.l[best.loop[0]];
+    return l->order == BY_INDEX && !l->finds && !l->ranges && covered(&sc->sl->src[0], l->key) ? l->key : NULL;
+}
+
+static void plan_order(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
-    sc->lvl = NULL;
-    int n = sl->n;
+    const int n = sl->n;
+    sc->lvl = sc->ord = NULL;
+    sc->autos = NULL;
+    sc->walk = NULL;
+    if (access_reorders(sc)) drop_fills(sc, where);
     access_terms(sc, where);
-    if (!access_all_inner(sc, where)) return;
-    access_derive(sc);
-    if (n < 2 || n > 4) return;
-    for (int j = 1; j < n; j++) {
-        const FromItem *it = &sc->items[j];
-        if (it->natural || (it->join == JOIN_CROSS && !it->comma)) return; /* (CROSS JOIN fixes the order) */
+    if (access_reorders(sc)) access_derive(sc);
+    if (n < 2 || n > PLANNED || sc->rj) return;
+    Arena *a = sc->ctx->arena;
+    if (!bind_for_indexes(sc)) return;
+    Plan plan, *p = &plan; /* (not in the arena: a subquery is planned in each run) */
+    plan_init(p, sc, where);
+    if (!access_reorders(sc)) {
+        for (int i = 0; i < p->nl; i++) p->l[i].need |= (1u << p->l[i].src) - 1;
     }
-    int all[24][4];
-    int np = perms(n, all), best = 0;
-    double best_cost = perm_cost(sc, all[0], n, where);
-    for (int i = 1; i < np; i++) {
-        double c = perm_cost(sc, all[i], n, where);
-        if (c < best_cost) best_cost = c, best = i;
+    Path best;
+    if (!plan_best(p, &best)) return;
+    sc->autos = arena_alloc(a, sizeof *sc->autos * (size_t)n);
+    const Loop *first = &p->l[best.loop[0]];
+    if (first->order == BY_INDEX && !first->finds && !first->ranges) {
+        sc->walk = first->key;
+        sc->walk_back = best.turned;
     }
-    if (best == 0) return;
-    int *lvl = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
-    int *ord = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    uint32_t placed = 0;
+    bool moved = false;
+    int *ord = arena_alloc(a, sizeof(int) * (size_t)n), *lvl = arena_alloc(a, sizeof(int) * (size_t)n);
     for (int L = 0; L < n; L++) {
-        ord[L] = all[best][L];
-        lvl[all[best][L]] = L;
+        const Loop *l = &p->l[best.loop[L]];
+        ord[L] = l->src;
+        lvl[l->src] = L;
+        moved = moved || l->src != L;
+        if (l->autos) sc->autos[l->src] = auto_columns(sc, p, l->src, placed);
+        placed |= 1u << l->src;
     }
-    sc->lvl = lvl;
+    if (!moved) return;
     sc->ord = ord;
+    sc->lvl = lvl;
+    sc->on_lvl = arena_alloc(a, sizeof(int) * (size_t)n);
+    for (int j = 1; j < n; j++) { /* an ON is tested as soon as its tables have a row */
+        const uint32_t r = reads(sl, sc->items[j].on) & ((1u << n) - 1);
+        for (int k = 0; k < n; k++) {
+            if ((r >> k & 1) && lvl[k] > sc->on_lvl[j]) sc->on_lvl[j] = lvl[k];
+        }
+    }
+}
+
+/* A subquery that runs again for each outer row keeps the first run's plan:
+ * nothing it depends on changes within a statement. */
+struct JoinPlan {
+    const Expr *where;
+    Scan as; /* its plan's fields only */
+};
+
+static void take_plan(Scan *sc, const Scan *from) {
+    sc->ord = from->ord;
+    sc->lvl = from->lvl;
+    sc->on_lvl = from->on_lvl;
+    sc->fills = from->fills;
+    sc->walk = from->walk;
+    sc->walk_back = from->walk_back;
+    sc->autos = from->autos;
+    sc->terms = from->terms;
+    sc->derived = from->derived;
+}
+
+void access_plan_order(Scan *sc, const Expr *where) {
+    Select *q = sc->ctx->sel;
+    if (q && q->from != sc->items) q = NULL;
+    if (q && q->plan && q->plan->where == where) {
+        take_plan(sc, &q->plan->as);
+        return;
+    }
+    plan_order(sc, where);
+    if (!q || !q->correlated || sc->failed) return;
+    q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
+    q->plan->where = where;
+    take_plan(&q->plan->as, sc);
 }

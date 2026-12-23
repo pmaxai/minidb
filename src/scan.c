@@ -381,7 +381,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         }
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
-        if (s->nfrom > 1 && !it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
+        if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
         sl->src[k].used = it->used;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
@@ -427,6 +427,8 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
         sc->wide = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(sl->width + 1));
         sc->pos = arena_alloc(ctx->arena, sizeof(long) * (size_t)sl->n);
         sc->matched = arena_alloc(ctx->arena, sizeof(bool) * (size_t)sl->n);
+        sc->fills = arena_alloc(ctx->arena, sizeof(bool) * (size_t)sl->n);
+        for (int k = 1; k < sl->n; k++) sc->fills[k] = items[k].join == JOIN_LEFT || items[k].join == JOIN_FULL;
         ctx->row = sc->wide;
         JoinKind last = sc->items[sl->n - 1].join;
         sc->rj = last == JOIN_RIGHT || last == JOIN_FULL;
@@ -459,7 +461,7 @@ static void lateral_run(Scan *sc, int k) {
     ctx->row = row0;
     Table *t = src->t;
     if (!fresh) {
-        sc->lateral_failed = true;
+        sc->level_failed = true;
         fresh = table_function_shape(src->lateral);
     }
     __typeof__(t->rows) keep = t->rows;
@@ -486,7 +488,7 @@ static const Row *level_next(Scan *sc, int k) {
     }
     if (k == sc->cover_src) { /* the outermost table in covering index order */
         size_t i = (size_t)++sc->pos[k];
-        return i < sc->cover_n ? t->rows.items[sc->cover_ix[i]] : NULL;
+        return i < sc->cover_n ? t->rows.items[sc->cover_ix[sc->rev0 ? sc->cover_n - 1 - i : i]] : NULL;
     }
     if (k == 0 && sc->semi_ix && access_level_scans(sc, 0)) { /* rows the semi-join filter listed */
         size_t i = (size_t)++sc->pos[0];
@@ -513,10 +515,11 @@ bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
     return true;
 }
 
-/* The ON of every item, once all levels are filled (a reordered inner
- * join: ONs are plain conditions then). */
-static int ons_pass(Scan *sc) {
+/* Loops in another order: the inner joins' ONs that can be tested once
+ * level L has a row, too. */
+static int ons_pass(Scan *sc, int L) {
     for (int j = 1; j < sc->sl->n; j++) {
+        if (sc->fills[j] || sc->on_lvl[j] != L) continue;
         const int pass = access_on_passes(sc, j);
         if (pass != 1) return pass;
     }
@@ -567,16 +570,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
-            if (sc->ord) {
-                if (L == n - 1) {
-                    int pass = ons_pass(sc);
-                    if (pass < 0) {
-                        *ok = false;
-                        return false;
-                    }
-                    if (!pass) continue;
-                }
-            } else if (sc->items[k].on) {
+            if (sc->items[k].on && (!sc->ord || sc->fills[k])) {
                 const int pass = access_on_passes(sc, k);
                 if (pass < 0) {
                     *ok = false;
@@ -584,12 +578,20 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 }
                 if (!pass) continue;
             }
-            sc->matched[k] = true;
+            sc->matched[k] = true; /* (a LEFT JOIN's row that another ON drops is no missing one) */
             produced = true;
-        } else if ((sc->items[k].join == JOIN_LEFT || sc->items[k].join == JOIN_FULL) && !sc->matched[k] && !sc->ord) {
+        } else if (sc->fills[k] && !sc->matched[k]) {
             sc->matched[k] = true;
             scan_fill(sc, k, NULL);
             produced = true;
+        }
+        if (produced && sc->ord) {
+            const int pass = ons_pass(sc, L);
+            if (pass < 0) {
+                *ok = false;
+                return false;
+            }
+            if (!pass) continue;
         }
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) {
@@ -602,7 +604,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             if (L == n - 1) return true;
             L++;
             level_start(sc, sc->ord ? sc->ord[L] : L);
-            if (sc->lateral_failed) {
+            if (sc->level_failed) {
                 *ok = false;
                 return false;
             }

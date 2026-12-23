@@ -22,6 +22,7 @@
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
+| join | loop order and access of each table from a model of SQLite's planner (joincost.c, 2026-12-22): costs as 10·log2, best partial orders by level, sorting included; replaces scoring every permutation of up to 4 inner tables | default | same order of rows as sqlite3 where SQL leaves it open: 79.5 / 87.6 / 67.0 -> 100 / 99.8 / 100% (probe_row_order); LEFT + INNER joins x3-10 | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | default | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
@@ -2400,3 +2401,42 @@ share costs 1/8 of the throughput; it helps only when the main thread
 happens to take a statement 60 times as long as those behind it. If a
 machine with 8 cores or more shows workers waiting (statements_bench.py
 with a mixed batch), hand out from the workers instead.
+
+## join: SQLite's planner modelled, and the order of its automatic indexes (22:50-00:05 UTC, main)
+
+Idea: expected answers taken from SQLite contain the order of rows SQL
+leaves open (no ORDER BY, ties, group_concat, LIMIT). It follows from the
+plan, so the plan has to be the same. Two steps:
+
+1. A table without an index on the joined column: SQLite builds an
+   automatic covering index (the columns looked up, then the others the
+   query reads, then the rowid) once it expects more than about 47 rounds,
+   so equal keys come sorted by the other columns. Here the hash table's
+   buckets (hashjoin.c) or the scan take that order (access.c make_order;
+   tables up to 4096 rows, 256 in a subquery that runs again).
+2. The order of the loops: the permutations scored with a few constants
+   were replaced by the planner's own model (joincost.c): each way to loop
+   over a table with setup, cost per start and rows as integers 10·log2(x),
+   the best 12 partial orders kept per level, first for the rows alone,
+   then with the cost of sorting them for GROUP BY, DISTINCT, ORDER BY.
+   LEFT JOINs take part (their table after those before it), and one whose
+   rows of NULLs a WHERE or an inner ON rejects is an inner join.
+
+Results (python sqlite3 3.55, share of queries with the same order of rows):
+
+| tools/probe_row_order.py | before | automatic order | with the planner |
+|---|---|---|---|
+| --index 0 | 79.5% | 92.5% | 100.0% |
+| --index 1 | 87.6% | 91.4% | 99.8% |
+| --index 0 --rows 60 | 67.0% | 88.7% | 100.0% |
+
+tools/probe_join_plans.py (30% LEFT JOIN): same loop order 1645 -> 1997 of
+2000. Speed (1M rows of nothing but joins on 20,000 / 60,000 / 60,000 row
+tables): `c LEFT JOIN o JOIN t` 96 -> 33 ms, with a condition on t 64 -> 5,
+a correlated subquery over a join 118 -> 107 (it keeps its plan); a small
+3-way join costs 2.5 us more to plan (25 us each before).
+What was in the way: a condition matched by a LEFT JOIN's row that another
+ON then drops still counts as a match (no row of NULLs); subqueries have
+to be bound before planning (they name columns an index has to hold).
+Left out: `x IS y` as a lookup, OR by several indexes, windows' sorts.
+Decision: default; the old scoring is gone (same interface, nothing it did better).

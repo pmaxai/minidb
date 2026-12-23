@@ -569,6 +569,7 @@ static bool bind_row_parent(Expr *e, const BindScope *sc, DbError *err) {
 
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
+    if (e->sub && sc->sel) sc->sel->subs = true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
     if (e->kind == EX_ROW) {
         db_error(err, "syntax_error", e->off, "row value misused");

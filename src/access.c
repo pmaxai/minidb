@@ -144,6 +144,18 @@ static bool eq_term(const SourceList *sl, const int *lvl, int k, const Expr *w, 
     return false;
 }
 
+/* Only columns of source k, constants and enclosing queries' columns. */
+bool access_local_to(const SourceList *sl, int k, const Expr *e) {
+    if (!e || e->konst) return true;
+    if (e->kind == EX_COLUMN) return e->depth > 0 || access_src_of_col(sl, e->col) == k;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS || e->win || e->kind == EX_MATCH) return false;
+    if (!access_local_to(sl, k, e->a) || !access_local_to(sl, k, e->b) || !access_local_to(sl, k, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!access_local_to(sl, k, e->args[i])) return false;
+    }
+    return true;
+}
+
 /* An equality that no index looks up: level k's side goes into a hash table
  * (hashjoin.h). With a key from earlier levels rather than a constant one. */
 static void hash_term(Scan *sc, int k, const Expr *w, LevelPath *p) {
@@ -184,12 +196,8 @@ static void find_hash(Scan *sc, int k, const Expr *where, LevelPath *p) {
     const SourceList *sl = sc->sl;
     const Table *t = sl->src[k].t;
     if (t->rows.len < 16 || t->gen || t->stream) return;
-    if (sc->lvl) {
-        for (int j = 1; j < sl->n; j++) hash_term(sc, k, sc->items[j].on, p);
-    } else {
-        hash_term(sc, k, sc->items[k].on, p);
-    }
-    if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) hash_term(sc, k, where, p);
+    for (int j = 1; j < sl->n; j++) hash_term(sc, k, access_cond(sc, where, k, j), p);
+    hash_term(sc, k, access_cond(sc, where, k, 0), p);
 }
 
 /* ---- rows in the order of SQLite's automatic indexes ----
@@ -234,7 +242,10 @@ static int by_columns(const void *a, const void *b) {
 static void make_order(Scan *sc, int k, LevelPath *p) {
     const Source *s = &sc->sl->src[k];
     const Table *t = s->t;
-    bind_unrun(sc->ctx);
+    if (!bind_unrun(sc->ctx)) {
+        sc->level_failed = true;
+        return;
+    }
     int n = 0;
     for (int c = 0; c < t->ncols; c++) {
         const bool key = p->by[c];
@@ -257,8 +268,6 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
 void access_plan_join(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     LevelPath *paths = arena_alloc(sc->ctx->arena, sizeof(LevelPath) * (size_t)sl->n);
-    bool **autos = arena_alloc(sc->ctx->arena, sizeof(bool *) * (size_t)sl->n);
-    access_auto_levels(sc, where, autos);
     bool any = false;
     for (int k = 0; k < sl->n; k++) {
         LevelPath *p = &paths[k];
@@ -266,16 +275,11 @@ void access_plan_join(Scan *sc, const Expr *where) {
         /* (the outermost table: access_plan_outer; a scan per outer row
          * costs a small table's size in ON tests; lateral rows change) */
         if ((sc->lvl ? sc->lvl[k] == 0 : k == 0) || sl->src[k].t->rows.len < 2 || sl->src[k].lateral) continue;
-        if (sl->src[k].t->rows.len < 4) {
-        } else if (sc->lvl) { /* reordered inner join: every ON is a WHERE term */
-            for (int j = 1; j < sl->n; j++) find_terms(sc, k, sc->items[j].on, p);
-        } else if (k > 0) {
-            find_terms(sc, k, sc->items[k].on, p);
-        }
-        if ((sc->items[k].join != JOIN_LEFT || sc->lvl) && !sc->rj) find_terms(sc, k, where, p); /* (RIGHT / FULL: every row is wanted) */
-        find_terms(sc, k, sc->derived, p);
+        for (int j = 1; j < sl->n; j++) find_terms(sc, k, access_cond(sc, where, k, j), p);
+        find_terms(sc, k, access_cond(sc, where, k, 0), p);
+        if (!sc->fills[k]) find_terms(sc, k, sc->derived, p);
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
-        if (autos[k]) plan_ordered(sc, k, autos[k], where, p);
+        if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
         any = any || p->kind != LP_SCAN || p->by;
     }
     sc->paths = any ? paths : NULL;
@@ -362,7 +366,7 @@ void access_plan_note(Scan *sc) {
         int k = sc->ord ? sc->ord[level] : level;
         const Source *src = &sl->src[k];
         const LevelPath *p = sc->paths ? &sc->paths[k] : NULL;
-        const char *outer = sc->items[k].join == JOIN_LEFT ? "LEFT-JOIN " : "";
+        const char *outer = sc->fills[k] && !sc->rj ? "LEFT-JOIN " : "";
         if (k == sc->cover_src) {
             char ix[160];
             colidx_describe(src->t, sc->order_col, ix, sizeof ix);

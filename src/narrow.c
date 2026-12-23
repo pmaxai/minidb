@@ -700,7 +700,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
     if (sc->sl->n > 1) {
         access_plan_order(sc, where);
         access_plan_join(sc, where);
-        access_plan_outer(sc, where);
+        access_plan_outer(sc);
         access_plan_semi(sc, where);
     }
     if (sc->sl->n != 1) return;

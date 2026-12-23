@@ -278,12 +278,14 @@ typedef struct Select {
     bool brackets;         /* … as written (else the parser's: what comes before a RIGHT / FULL JOIN's end) */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
+    bool subs;             /* its expressions have subqueries in them (set when they bind) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
     const char **nest_from; /* nested: per result column its table's name in the join (NULL: none) */
     unsigned char *nest_kind; /* … and NEST_* */
     const struct Expr *const *res; /* all result columns as last run (row subqueries), or NULL */
     int nres;
+    struct JoinPlan *plan; /* the loops over FROM as first planned (joincost.c), or NULL */
     bool ran;              /* run (so bound) at least once in this statement, or
                               checked by a dry run (select.c check_unrun) */
     bool cached;           /* uncorrelated subquery: result kept below */

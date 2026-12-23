@@ -935,6 +935,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
 
 /* check_unrun over every expression of one query (ctx: its context). */
 static bool check_unrun_select(EvalCtx *ctx, Select *s) {
+    if (!s->subs) return true;
     for (int i = 0; i < s->ncols; i++) {
         if (s->cols[i].e->kind != EX_STAR && !check_unrun(ctx, s->cols[i].e)) return false;
     }
@@ -951,13 +952,7 @@ static bool check_unrun_select(EvalCtx *ctx, Select *s) {
     return true;
 }
 
-void bind_unrun(EvalCtx *ctx) {
-    DbError *saved = ctx->err, scratch = {0};
-    if (!ctx->sel) return;
-    ctx->err = &scratch;
-    check_unrun_select(ctx, ctx->sel);
-    ctx->err = saved;
-}
+bool bind_unrun(EvalCtx *ctx) { return !ctx->sel || check_unrun_select(ctx, ctx->sel); }
 
 static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 
