@@ -246,7 +246,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     bool *skip = arena_alloc(b->a, n + 1);
     /* (only REPLACE deletes rows) */
     const bool replaces = b->ins->conflict == OC_REPLACE || (b->ins->conflict == OC_NONE && t->conflicts);
-    bool *gone = replaces ? arena_alloc_sparse(b->a, t->rows.len + 1) : NULL;
+    bool *gone = replaces ? flags_take(&db->flags, t->rows.len + 1) : NULL;
     Row **placed = arena_alloc(b->a, sizeof(Row *) * (n + 1));
     if (db->ret) cs.later = arena_alloc(b->a, n + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
@@ -265,6 +265,10 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
             out->changes = (long long)cs.done_rows;
         }
         return false;
+    }
+    if (gone) {
+        flags_unset(gone, cs.gone, cs.ngone);
+        flags_give(&db->flags, gone);
     }
     Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
     /* changes = rows inserted, also new rows a later one replaced */

@@ -5,20 +5,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-
-/* (the address sanitizer does not watch mapped memory) */
-#if defined(__SANITIZE_ADDRESS__)
-#define SPARSE_MIN SIZE_MAX
-#else
-#define SPARSE_MIN ((size_t)256 << 10)
-#endif
 
 struct ArenaBlock {
     ArenaBlock *next;
     size_t cap;
     size_t used;
-    bool mapped; /* mmap'd (arena_alloc_sparse) */
     /* data follows, aligned to 16 */
     _Alignas(16) unsigned char data[];
 };
@@ -34,13 +25,7 @@ static ArenaBlock *new_block(size_t cap) {
     b->next = NULL;
     b->cap = cap;
     b->used = 0;
-    b->mapped = false;
     return b;
-}
-
-static void free_block(ArenaBlock *b) {
-    if (b->mapped) munmap(b, sizeof(ArenaBlock) + b->cap);
-    else free(b);
 }
 
 /* A block of its own, linked behind the current one so that the current
@@ -79,17 +64,6 @@ void *arena_alloc(Arena *a, size_t n) {
     return p;
 }
 
-void *arena_alloc_sparse(Arena *a, size_t n) {
-    if (n < SPARSE_MIN) return arena_alloc(a, n);
-    const size_t cap = (n + 15) & ~(size_t)15;
-    ArenaBlock *b = mmap(NULL, sizeof(ArenaBlock) + cap, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (b == MAP_FAILED) return arena_alloc(a, n);
-    b->next = NULL;
-    b->cap = cap;
-    b->mapped = true;
-    return own_block(a, b);
-}
-
 char *arena_strndup(Arena *a, const char *s, size_t n) {
     char *p = arena_alloc_raw(a, n + 1);
     if (n) memcpy(p, s, n);
@@ -109,10 +83,10 @@ void arena_reset(Arena *a) {
     ArenaBlock *b = a->head;
     while (b) {
         ArenaBlock *next = b->next;
-        if (!keep && b->cap == a->block_size && !b->mapped) {
+        if (!keep && b->cap == a->block_size) {
             keep = b;
         } else {
-            free_block(b);
+            free(b);
         }
         b = next;
     }
@@ -128,7 +102,7 @@ void arena_free(Arena *a) {
     ArenaBlock *b = a->head;
     while (b) {
         ArenaBlock *next = b->next;
-        free_block(b);
+        free(b);
         b = next;
     }
     a->head = NULL;
@@ -147,12 +121,12 @@ void arena_release(Arena *a, ArenaMark m) {
     while (a->head != m.head) { /* newer ones come before it … */
         ArenaBlock *b = a->head;
         a->head = b->next;
-        free_block(b);
+        free(b);
     }
     while (m.head->next != m.next) { /* … or, blocks of their own, right behind it */
         ArenaBlock *b = m.head->next;
         m.head->next = b->next;
-        free_block(b);
+        free(b);
     }
     m.head->used = m.used;
     a->total = m.total;

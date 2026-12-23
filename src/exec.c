@@ -224,6 +224,7 @@ void db_close(Db *db) {
     ivf_file_free(db->ivf_file);
     fts_file_free(db->fts_file);
     row_bulk_end(&db->bulk);
+    flags_free(&db->flags);
     free(db->loaded);
     free(db->behind);
     branch_free_all(db);
@@ -556,6 +557,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     embed_prefetch_clear();
     cold_end(db);
     cache_end();
+    flags_end(&db->flags);
     arena_reset(&db->stmt_arena);
     if (db->hub) hub_statement(db, false);
 }

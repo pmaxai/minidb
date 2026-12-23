@@ -71,14 +71,15 @@ bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceLi
 }
 
 /* Evaluates WHERE for the rows the scan's access path finds (rowid,
- * column index, ranges; else all rows); marks matches in sel (arena
- * array, by row position). */
-/* The rows WHERE keeps: sel[position], and with order (room for every
- * row) their positions in the order the scan met them (an index's order
- * when one narrows it: SQLite updates rows in its plan's order). */
-static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n, size_t *order,
+ * column index, ranges; else all rows): sel[position] for the rows it
+ * keeps, and their positions (*order, *n of them, in the arena) in the
+ * order the scan met them (an index's order when one narrows it: SQLite
+ * updates rows in its plan's order). */
+static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n, size_t **order,
                        const int **key, int *nkey) {
+    size_t cap = 16;
     *n = 0;
+    *order = arena_alloc_raw(ctx->arena, sizeof **order * cap);
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
     scan_narrow(&sc, where);
@@ -97,8 +98,11 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
             if (value_truth(w) != 1) continue;
         }
         if (sel[sc.cur]) continue;
-        if (order) order[*n] = sc.cur;
-        (*n)++;
+        if (*n == cap) {
+            *order = arena_realloc(ctx->arena, *order, sizeof **order * cap, sizeof **order * cap * 4);
+            cap *= 4;
+        }
+        (*order)[(*n)++] = sc.cur;
         sel[sc.cur] = true;
     }
     db->memo = memo;
@@ -110,13 +114,15 @@ static int by_position(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* The n positions in pos ascending; set: their flags, one per row. */
-static void in_table_order(size_t *pos, size_t n, const bool *set, size_t nrows) {
+/* The n positions in pos, of nrows, ascending. */
+static void in_table_order(Arena *a, size_t *pos, size_t n, size_t nrows) {
     if (n * 16 < nrows) {
         qsort(pos, n, sizeof *pos, by_position);
         return;
     }
     size_t x = 0;
+    bool *set = arena_alloc(a, nrows + 1);
+    for (size_t i = 0; i < n; i++) set[pos[i]] = true;
     for (size_t r = 0; r < nrows; r++) {
         if (set[r]) pos[x++] = r;
     }
@@ -139,11 +145,13 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     if (!cold_write_rows(t, &sl, d->where, &ctx, !d->where)) return false;
     const uint64_t v_start = t->version;
     const size_t old_len = t->rows.len;
-    bool *del = arena_alloc_sparse(&db->stmt_arena, old_len + 1);
-    size_t n, *pos = arena_alloc_raw(&db->stmt_arena, sizeof *pos * (old_len + 1));
-    if (!match_rows(&ctx, &sl, d->where, del, &n, pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    bool *del = flags_take(&db->flags, old_len + 1);
+    size_t n, *pos;
+    if (!match_rows(&ctx, &sl, d->where, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    flags_unset(del, pos, n);
+    flags_give(&db->flags, del);
     if (n) {
-        in_table_order(pos, n, del, old_len);
+        in_table_order(ctx.arena, pos, n, old_len);
         rows_writable(t);
         const bool follow = t->nkeyidx && (n <= 64 || n * 16 < old_len); /* (else: the key lookups are made again) */
         if (follow) {
@@ -302,6 +310,15 @@ static void rows_to_end(Table *t, const size_t *pos, size_t k) {
     table_mark_unsorted(t, sorted);
 }
 
+/* The flags of an UPDATE's rows (order[0..n)) and of those its OR REPLACE
+ * deletes are unset and given back. */
+static void unflag(Db *db, bool *sel, const size_t *order, size_t n, bool *gone, const Cons *cs) {
+    flags_unset(sel, order, n);
+    flags_give(&db->flags, sel);
+    flags_unset(gone, cs->gone, cs->ngone);
+    flags_give(&db->flags, gone);
+}
+
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -364,13 +381,13 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         return false;
     }
     const uint64_t v_start = t->version; /* (the indexes and key lookups right now follow the change) */
-    bool *sel = arena_alloc_sparse(a, t->rows.len + 1);
-    size_t n = 0;
-    size_t *order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
+    bool *sel = flags_take(&db->flags, t->rows.len + 1);
+    size_t n = 0, *order;
     const int *key = NULL;
     int nkey = 0;
     Value **pre = NULL; /* UPDATE … FROM: per selected row, its values from the join */
     if (u->from) {
+        order = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1));
         pre = from_pre ? from_pre : arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
         for (size_t r = 0; r < t->rows.len; r++) {
             void *v = from_pre ? from_pre[r] : NULL;
@@ -382,7 +399,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             order[n++] = r;
         }
         hm_free(&from_vals);
-    } else if (!match_rows(&ctx, &sl, u->where, sel, &n, order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
+    } else if (!match_rows(&ctx, &sl, u->where, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
         return false;
     }
     /* SQLite updates in its scan's order in one pass, but collects the
@@ -399,7 +416,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (int k = 0; k < nkey && !two_pass; k++) {
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
     }
-    if (two_pass) in_table_order(order, n, sel, t->rows.len);
+    if (two_pass) in_table_order(a, order, n, t->rows.len);
     /* embed() texts of the SET expressions computed together first */
     if (n >= 2 && !u->from) {
         EmbedBatch eb = {0};
@@ -479,9 +496,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
      * Cons.src_rows); gone also collects the rows an OR REPLACE deletes,
      * skip the new rows not written */
     size_t *src_rows = order;
-    size_t *jof = arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
-    for (j = 0; j < n; j++) jof[order[j]] = j;
-    bool *gone = arena_alloc_sparse(a, t->rows.len + 1);
+    bool *gone = flags_take(&db->flags, t->rows.len + 1);
     bool *skip = arena_alloc(a, n + 1);
     OnConflict oc = (OnConflict)u->conflict;
     Cons cs;
@@ -518,6 +533,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     }
     if (cs.taken && raw) {
         for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+        flags_unset(gone, order, n);
+        unflag(db, sel, order, n, gone, &cs);
         return update_by_rowid(db, u, raw, rowids, n, stmt_off, out, err);
     }
     Row **fresh = arena_alloc(a, sizeof(Row *) * (n + 1));
@@ -532,7 +549,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     bool *stays = arena_alloc(a, n + 1);
     for (j = 0; j < n; j++) stays[j] = !fresh[j] && !gone[order[j]];
     for (j = 0; j < n; j++) gone[order[j]] = false; /* (their old versions) */
-    bool in_place = !cs.ngone || !memchr(gone, true, t->rows.len + 1);
+    bool in_place = true;
+    for (size_t i = 0; i < cs.ngone && in_place; i++) in_place = !gone[cs.gone[i]];
     for (j = 0; j < n && in_place; j++) in_place = fresh[j] || stays[j];
     /* the keys of unique indexes on expressions / partial ones follow the
      * replaced rows (no pass over the others): the old ones out while the
@@ -554,6 +572,8 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         t->rows.items[order[j]] = fresh[j];
     }
     if (in_place) o = t->rows.len;
+    size_t *jof = in_place ? NULL : arena_alloc_raw(a, sizeof(size_t) * (t->rows.len + 1)); /* position → its j */
+    for (j = 0; j < n && jof; j++) jof[order[j]] = j;
     for (size_t r = 0; r < t->rows.len && !in_place; r++) {
         Row *row = t->rows.items[r];
         if (sel[r]) {
@@ -594,6 +614,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         if (few) rows_to_end(t, order, n); /* (the statement's end merges them in) */
         else table_mark_unsorted(t, 0);
     }
+    unflag(db, sel, order, n, gone, &cs);
     n = cs.done_rows;
     if (rowid_set || deleted) table_reset_last_rowid(t);
     out->changes = (long long)n;

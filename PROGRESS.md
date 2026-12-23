@@ -22,6 +22,10 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 08:59 UTC (23 Dec) fix + speed: an upsert of 2000 rows into a table of
+  100,000 ran out of memory (arrays of a flag per table row for each row):
+  flags are kept and only those set are unset (rowflags.c). 1000 rows into
+  100,000: 103 -> 3.6 ms, DO NOTHING 27 -> 0.8 ms.
 - 08:41 UTC (23 Dec) fixes found by the new tools/probe_self_change.py
   (statements that change the table they read): last_insert_rowid() after an
   INSERT that failed on a later row, ON CONFLICT clauses checked without
@@ -52,11 +56,6 @@ None open.
   with ORDER BY … LIMIT read each part's first rows (7.8 -> 0.06 ms),
   row values in IN by a hash set (310 -> 3.3 ms), first groups under any
   WHERE by an index walk, IN sets hold each value once (was quadratic).
-- 05:54 UTC (23 Dec) speed: join levels bounded by other tables' values
-  (`e.at BETWEEN s.a AND s.b`) read a range of rowids or of an index
-  (joinrange.c): 1086 -> 0.2 ms. Found by the new tools/probe_slow.py
-  (random queries, worst ratios to sqlite3). Fix: a race when the int8
-  copy of changed vectors was made on several threads (leaked rows).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

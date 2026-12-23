@@ -13,6 +13,7 @@
 #include "aggregate.h"
 #include "ast.h"
 #include "catalog.h"
+#include "rowflags.h"
 #include "rowmem.h"
 #include "error.h"
 #include "exec.h"
@@ -96,6 +97,7 @@ struct Db {
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */
     RowBulk bulk;                 /* the rows of INSERTs of many rows */
+    RowFlags flags;               /* rows matched and deleted by the running statement */
     bool (*over)(void *ud);       /* db_set_over */
     void *over_ud;
     char *loaded;                 /* the table with vectors that an INSERT went to (malloc'd; else NULL), … */

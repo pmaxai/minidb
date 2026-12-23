@@ -1,0 +1,9 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 100000}
+{"ok": true, "changes": 2000}
+{"ok": true, "columns": ["count(*)", "sum(n)", "max(id)"], "rows": [[100334, 500000, 100334]]}
+{"ok": true, "columns": ["id", "name", "n"], "rows": [[60, "name 60", 104], [13060, "name 13060", 5], [26060, "name 26060", 6], [39060, "name 39060", 100], [52060, "name 52060", 1], [65060, "name 65060", 2], [78060, "name 78060", 103], [91060, "name 91060", 4], [100100, "name 105960", 100], [100200, "name 111960", 100], [100300, "name 117960", 100]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 11}
+{"ok": true, "columns": ["count(*)", "sum(n)", "max(id)"], "rows": [[100320, 499958, 100334]]}

@@ -8,7 +8,8 @@ enough to live in memory of their own, so one read after its row went shows
 (best with --bin ./minidb-check). The table, changes() and
 last_insert_rowid() are compared after every statement.
 Known difference, left out here: an UPDATE of an AUTOINCREMENT id counts as
-used for the next one (SQLite counts only INSERTs).
+used for the next one (SQLite counts only INSERTs, and not those of an
+INSERT OR FAIL that failed).
 
   tools/probe_self_change.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
 """
@@ -46,7 +47,7 @@ def back(r):
 
 def change(r, auto):
     k = r.random()
-    how = r.choice(["INSERT", "REPLACE", "REPLACE", "INSERT OR REPLACE", "INSERT OR IGNORE", "INSERT OR FAIL", "INSERT OR ABORT"])
+    how = r.choice(["INSERT", "REPLACE", "REPLACE", "INSERT OR REPLACE", "INSERT OR IGNORE", "INSERT" if auto else "INSERT OR FAIL", "INSERT OR ABORT"])
     did, du = r.choice([0, 1, 2, 5, 30, 100]), r.choice([0, 1, 7, 10, 1000])
     src = source(r)
     if k < 0.3:
