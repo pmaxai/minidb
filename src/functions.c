@@ -485,7 +485,7 @@ static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *ou
             return true;
         }
         /* (a type error found while running: the statement's start) */
-        if (!vector_from_json(ctx->arena, v.u.s, v.n, out, ctx->err, ERR_AT_STATEMENT)) return false;
+        if (!vector_from_json(cacheable && ctx->keep ? ctx->keep : ctx->arena, v.u.s, v.n, out, ctx->err, ERR_AT_STATEMENT)) return false;
         if (cacheable) {
             arg->cache_store.v = *out;
             arg->cache_store.done = true;
@@ -673,6 +673,15 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
     return f;
 }
 
+static bool call(EvalCtx *ctx, const FuncDef *f, const Expr *e, Value *out) {
+    Value stackv[8];
+    Value *argv = e->nargs <= 8 ? stackv : arena_alloc(ctx->arena, sizeof(Value) * (size_t)e->nargs);
+    for (int i = 0; i < e->nargs; i++) {
+        if (!eval_expr(ctx, e->args[i], &argv[i])) return false;
+    }
+    return f->fn(ctx, e, e->nargs, argv, out);
+}
+
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
     /* bind set fdef only for scalar calls, so the (string-comparing)
      * aggregate check runs just for unbound expressions */
@@ -687,15 +696,10 @@ bool call_function(EvalCtx *ctx, const Expr *e, Value *out) {
     }
     const FuncDef *f = e->fdef ? e->fdef : check_function(e, ctx->err);
     if (!f) return false;
-    Value stackv[8];
-    Value *argv = e->nargs <= 8 ? stackv : arena_alloc(ctx->arena, sizeof(Value) * (size_t)e->nargs);
-    for (int i = 0; i < e->nargs; i++) {
-        if (!eval_expr(ctx, e->args[i], &argv[i])) return false;
-    }
-    if (!f->fn(ctx, e, e->nargs, argv, out)) return false;
-    if (e->cache) {
-        e->cache->v = *out;
-        e->cache->done = true;
-    }
-    return true;
+    if (!e->cache) return call(ctx, f, e, out);
+    Arena *was = eval_keeping(ctx);
+    const bool ok = call(ctx, f, e, out);
+    ctx->arena = was;
+    if (ok) *e->cache = (struct ExprCache){true, *out};
+    return ok;
 }

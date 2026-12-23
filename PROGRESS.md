@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 20:51 UTC
+Updated: 2026-12-23 22:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 22:38 UTC (23 Dec) fixes: since 20:32 a query in a process of its own along an
+  index with a long IN list or a function of constants could crash or give
+  wrong rows (sets kept in an arena that was reset: `eval_borrow`, eval.h;
+  tools/probe_cold_kept.py); an l2 index over vectors whose squares overflow
+  a float crashed (tools/probe_vec_huge.py); swapped pages in a damaged file
+  are an error now (btree.c checks the rowids' order; fuzz_file.py aims at
+  the pages' fields). tools/macos.sh and tools/warnings.sh: compile checks
+  for macOS and for what another gcc could warn about.
 - 20:51 UTC (23 Dec) proposals merged, both as defaults: exp/vector_index-tree
   (groups of lists: searches at 1M vectors x1.2-2.4 with the same answers) and
   exp/vector_index-place (without AMX tiles: hybrid 0.096 -> 0.014 s).
@@ -71,19 +79,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   value per group when its key is equal to a GROUP BY term, so more joins
   take the order of their sizes. tools/probe_join_groups.py (22,000
   queries 0 differ).
-- 15:48 UTC (23 Dec) speed: a correlated subquery on a large table still in the
-  file reads its few rows anew for each run and lets them go (cold_release),
-  instead of reading the table at its 65th run: a count, the last or no
-  comment per task 40 -> 3-4 ms in a process of its own. Fixes: FILTER made
-  aggregates of a NOCASE column compare its texts as BINARY (count(DISTINCT),
-  max, group_concat(DISTINCT)); tools/probe_cold.py compared half its queries
-  with a run that had not read the tables either.
-- 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
-  index's run are found by reading a few rows where its 8-byte prefixes are
-  alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
-  read their rows only: 300k rows, one statement per process: a web address
-  21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
-  42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

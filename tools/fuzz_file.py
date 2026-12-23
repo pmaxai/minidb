@@ -3,12 +3,15 @@
 
 Builds a small database (tables, indexes on a column, on an expression
 and a partial one, an fts5 table, a vector index, a branch), then for N
-rounds damages a copy (flipped bits, zeroed / random / swapped 4 KB
-pages, a cut-off end, a damaged header) and runs a few queries and writes on it. A run counts as a problem when
+rounds damages a copy (flipped bits, edge values in the pages' fields,
+zeroed / random / swapped 4 KB pages, a cut-off end, a damaged header) and
+runs queries and writes on it, in another order each time (what reads a
+table whole hides what reads parts of it). A run counts as a problem when
 the program dies from a signal, reports a sanitizer error, hangs, exits
 non-zero, or prints other than one JSON line per statement (a file it
 cannot open answers internal_error to each).
-Problem files are kept as fuzz-crashes/file_<round>_<kind>.db.
+Problem files and their statements are kept as
+fuzz-crashes/file_<round>_<kind>.db and .sql.
 
 usage: tools/fuzz_file.py [--bin ./minidb-check] [--rounds 200] [--seed 1]
 """
@@ -47,11 +50,28 @@ USE BRANCH b1;
 SELECT count(*) FROM t;
 INSERT INTO t(a) VALUES ('new');
 SELECT * FROM minidb_branches;
+SELECT a, count(*) FROM t GROUP BY a ORDER BY 2 DESC, a LIMIT 3;
+SELECT DISTINCT a FROM t WHERE a > 'name8';
+SELECT min(a), max(a) FROM t;
+SELECT id, b FROM t ORDER BY a DESC LIMIT 5;
+SELECT id FROM t WHERE b > 100 ORDER BY a LIMIT 3;
+SELECT count(*) FROM t WHERE a IN (SELECT a FROM t WHERE id < 10);
+SELECT x.id FROM t x JOIN t y ON y.id = x.id + 1 WHERE x.a = 'name5' LIMIT 5;
+SELECT count(*) FROM t WHERE a LIKE '%me3%';
+SELECT * FROM t WHERE id BETWEEN 1200 AND 1210;
+SELECT id FROM t ORDER BY id DESC LIMIT 3;
+SELECT (SELECT count(*) FROM t y WHERE y.a = x.a) FROM t x WHERE x.id < 5;
+UPDATE t SET b = b + 1 WHERE a = 'name3';
+DELETE FROM t WHERE id = 77;
+INSERT INTO d(body) VALUES ('word3 new');
+UPDATE t SET e = vector('[1,2,3,4,5,6,7,8]') WHERE id = 100;
+PRAGMA integrity_check;
 """
 
-NSTMTS = sum(1 for x in QUERIES.split(";") if x.strip())
+STATEMENTS = [x.strip() + ";\n" for x in QUERIES.split(";") if x.strip()]
 
-KINDS = ["flip", "flip_many", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
+KINDS = ["flip", "flip_many", "fields", "fields", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
+EDGES = [b"\xff\xff\xff\xff", b"\0\0\0\0", b"\xff\xff\xff\x7f", b"\0\0\0\x80", b"\1\0\0\0", b"\0\0\xc0\x7f"]
 
 
 def damage(base, kind, rng, ps=4096):
@@ -64,6 +84,14 @@ def damage(base, kind, rng, ps=4096):
     elif kind == "flip_many":
         for _ in range(rng.randint(10, 200)):
             b[rng.randrange(len(b))] = rng.randrange(256)
+    elif kind == "fields":  # counts, lengths, page numbers, floats: bytes near a page's start, edge values
+        for _ in range(rng.randint(1, 6)):
+            j = rng.randrange(npages) * ps + rng.choice([rng.randrange(64), rng.randrange(64), rng.randrange(ps)])
+            if rng.random() < 0.7:
+                b[j] = rng.choice([0, 1, 2, 0x7F, 0x80, 0xFF, rng.randrange(256)])
+            else:
+                j &= ~3
+                b[j:j + 4] = rng.choice(EDGES)[:len(b) - j]
     elif kind == "zero_page":
         p = rng.randrange(npages)
         b[p * ps:(p + 1) * ps] = bytes(len(b[p * ps:(p + 1) * ps]))
@@ -110,14 +138,15 @@ def main():
                     os.remove(os.path.join(work, f))
             with open(db, "wb") as f:
                 f.write(damage(base, kind, rng))
+            script = "".join(rng.sample(STATEMENTS, len(STATEMENTS)))
             try:
-                r = subprocess.run([binp, "--json", db], input=QUERIES, capture_output=True, text=True,
+                r = subprocess.run([binp, "--json", db], input=script, capture_output=True, text=True,
                                    timeout=60, errors="replace")
                 bad = r.returncode != 0 or "Sanitizer" in r.stderr or "runtime error" in r.stderr
                 why = f"exit {r.returncode}: " + r.stderr[-400:].replace("\n", " | ")
                 lines = r.stdout.splitlines()
-                if not bad and len(lines) != NSTMTS:  # one JSON line per statement, also for a bad file
-                    bad, why = True, f"{len(lines)} output lines for {NSTMTS} statements"
+                if not bad and len(lines) != len(STATEMENTS):  # one JSON line per statement, also for a bad file
+                    bad, why = True, f"{len(lines)} output lines for {len(STATEMENTS)} statements"
                 for line in lines if not bad else []:
                     try:
                         json.loads(line)
@@ -131,6 +160,8 @@ def main():
                 os.makedirs(out_dir, exist_ok=True)
                 with open(db, "rb") as src, open(os.path.join(out_dir, f"file_{i}_{kind}.db"), "wb") as dst:
                     dst.write(src.read())
+                with open(os.path.join(out_dir, f"file_{i}_{kind}.sql"), "w") as dst:
+                    dst.write(script)
                 print("PROBLEM", i, kind, why[:500])
         print(f"{args.rounds} damaged files, {problems} problems")
         return 1 if problems else 0

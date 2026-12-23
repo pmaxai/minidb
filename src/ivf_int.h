@@ -370,6 +370,9 @@ void ivf_center_bounds(const Ivf *ix, const float *qn, Arena *a, float *qc, doub
 /* The row's vector as the index sees it (unit length for cosine) in out;
  * false if it has none usable. */
 bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out);
+/* (l2) From this square of its length on, a vector is one the index's
+ * floats have no room for: IvfIndex.nodd, no search then. */
+#define IVF_LARGE 1e36f
 uint32_t ivf_nearest(const Ivf *ix, const float *x, const float *cnorm);
 void ivf_bf16_row(const float *x, uint32_t n, uint32_t pad, uint16_t *out, double *err, double *norm);
 void ivf_dots_bf16(const uint16_t *q, const uint16_t *C, uint32_t pad, int n, float *out);

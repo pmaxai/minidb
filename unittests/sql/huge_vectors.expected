@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9000}
+{"ok": true, "columns": ["id", "d"], "rows": [[1191, 0.6909], [4043, 0.7635], [3364, 0.8649], [1870, 0.9421]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "round(vec_distance_l2(e, vector('[5,5,5,5]')), 4)"], "rows": [[1191, 0.6909], [4043, 0.7635], [3364, 0.8649], [1870, 0.9421]]}
+{"ok": true, "columns": ["id"], "rows": [[8007], [7], [7007], [3007], [6007], [1007], [5007], [2007], [4007]]}
+{"ok": true, "columns": ["id"], "rows": [[6008], [3008]]}
+{"ok": true, "changes": 12}
+{"ok": true, "columns": ["id", "round(vec_distance_l2(e, vector('[5,5,5,5]')), 4)"], "rows": [[1191, 0.6909], [4043, 0.7635], [3364, 0.8649], [1870, 0.9421]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id"], "rows": [[9001], [9002]]}

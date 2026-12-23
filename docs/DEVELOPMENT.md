@@ -177,6 +177,8 @@ probe_strings, probe_upsert).
 | `tools/probe_cold_write.py` | random INSERT, UPDATE and DELETE statements (unique keys and indexes, also on expressions, NOCASE and partial, REPLACE / IGNORE, RETURNING, failing ones) each in a fresh process on a table that was not read (cold_write.c) and inside BEGIN/COMMIT, where the whole table is: answers and files must be equal, integrity_check |
 | `tools/arm64.sh [run.py args]` | the ARM64 side without such a machine: compiles every source for it with clang, then builds the engine with its ARM64 code paths on a C model of the NEON intrinsics (`unittests/neon_model.h`) and runs the public tests |
 | `tools/warnings.sh [FILE.c …]` | warnings another gcc could give (gcc 12 builds the scored version, a warning ends that build): compiles with settings that change what is inlined and which jumps are followed; 4 minutes for all sources |
+| `tools/probe_vec_huge.py [--rounds N] [--seed S]` | vectors with numbers whose squares overflow a float or vanish: searches with an index against ones without, also after changes |
+| `tools/probe_cold_kept.py [--rounds N] [--seed S]` | conditions of which a part is kept for the next rows (IN lists as sets, functions of constants, subqueries) where a statement evaluates them in an arena of its own (cold passes, hashed joins), one process per statement, against sqlite3 |
 | `tools/macos.sh` | whether every source should compile on macOS (nothing is linked or run): clang for ARM64 with `__APPLE__`, headers bent to macOS's types (`int64_t` and `off_t` are `long long`), and an error for every function, macro and header macOS lacks or marks as deprecated; 50 s |
 | `tools/probe_requests.py [--ref OLD]` | the same random work through `--requests` as prepared statements / repeated texts and in forms that take the plain way (and through an older build): answers must be equal |
 | `tools/everyday.py [--rows N] [--bin B] [--all] [--only TEXT]` | 84 everyday statements on tables of 1,000,000 and 10,000 rows, timed next to sqlite3 (same machine, same data): lists those where minidb is slower, and compares the answers |
@@ -311,6 +313,11 @@ without AMX).
 - Each header says who owns what. Statement data (AST, values, temporary
   strings) lives in the statement arena and is freed at statement end;
   long-lived objects use malloc/free with one named owner.
+- What an expression keeps for the next rows (ExprCache, InCache, a
+  subquery's result) must live as long as the statement. Code that
+  evaluates in an arena it resets or frees earlier takes it with
+  `eval_borrow` (eval.h), never by setting `ctx.arena`: kept values then
+  still go to the statement's arena (`tools/probe_cold_kept.py`).
 - Free everything you allocate: the checking build frees the whole
   database at exit (`db_close`) and reports leaks. The fast build skips
   that teardown (main.c `FREE_AT_EXIT`, set under AddressSanitizer):

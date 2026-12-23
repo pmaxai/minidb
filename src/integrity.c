@@ -51,7 +51,7 @@ void integrity_of_rows(Db *db, Table *t, StrBuf *out) {
         EvalCtx ctx;
         DbError err = {0};
         eval_ctx_for(&ctx, db, NULL, &err);
-        ctx.arena = &a;
+        eval_borrow(&ctx, &a);
         KeyMap m;
         keymap_init(&m);
         Value *v = xcalloc((size_t)ix.n + 1, sizeof *v);

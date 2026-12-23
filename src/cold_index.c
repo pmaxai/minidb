@@ -247,7 +247,7 @@ static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t fr
     Passing p = {.t = c->t, .where = where, .vals = xcalloc((size_t)c->t->ncols + 1, sizeof(Value))};
     eval_ctx_for(&p.ctx, c->db, NULL, &p.err);
     arena_init(&p.a, 4096);
-    p.ctx.arena = &p.a;
+    eval_borrow(&p.ctx, &p.a);
     bool found = false;
     uint64_t looked = 0;
     for (uint64_t m = k < 16 ? 64 : 4 * k; k && !found && m <= most; m *= 4) {

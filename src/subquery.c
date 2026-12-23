@@ -290,9 +290,9 @@ static bool exists_by_set(EvalCtx *ctx, const Expr *e, const Value **vals, size_
     return true;
 }
 
-/* SubqueryFn for eval: runs e->sub with ctx as the enclosing query.
- * Uncorrelated results are computed once per statement. */
-bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
+/* e->sub with ctx as the enclosing query. Uncorrelated results are
+ * computed once per statement. */
+static bool subquery_values(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
     Select *sub = e->sub;
     /* (from the second row on: the first run bound it, and told whether it is correlated) */
     if (e->kind == EX_EXISTS && sub->ran && sub->correlated && sub->xstate >= 0 && !((Db *)ctx->db)->dry &&
@@ -335,6 +335,14 @@ bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, 
     }
     memo_keep(ctx, sub, copy, *n);
     return true;
+}
+
+/* SubqueryFn for eval (what it gives is good until the statement ends). */
+bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value **vals, size_t *n) {
+    Arena *was = eval_keeping(ctx);
+    const bool ok = subquery_values(ctx, e, max, vals, n);
+    ctx->arena = was;
+    return ok;
 }
 
 void eval_ctx_for(EvalCtx *ctx, Db *db, const SourceList *sl, DbError *err) {
