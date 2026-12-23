@@ -478,6 +478,7 @@ typedef struct Scan {
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
     int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
     bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
+    bool in_order;      /* … the order of the rows matters (UPDATE OR IGNORE): the index is built if it is not there yet */
     bool only_used;     /* … scan_order_index: only an index that also finds the rows by conditions, few or all that pass */
     size_t note_at;     /* … EXPLAIN's line of it */
     const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
@@ -508,6 +509,8 @@ typedef struct Scan {
     size_t semi_n;
     const struct NumTerm *cc_terms; /* one source: WHERE's leading numeric terms, tested on column copies block by block (colcache.h) */
     int cc_n;
+    const struct LikeTerm *cc_likes; /* … and `column LIKE 'text'` terms behind them, tested on the texts of the rows left */
+    int cc_nlike;
     bool cc_all;        /* … they are all of WHERE */
     bool cc_on;         /* … in use: rows come from cc_buf */
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */

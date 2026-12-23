@@ -36,4 +36,10 @@ const char *const *pragma_list_cols(int kind, int *ncols);
 bool pragma_list_rows(struct Db *db, int kind, const char *arg, void (*emit)(void *ud, const struct Value *row),
                       void *ud, struct DbError *err);
 
+/* integrity.c: a line per NOT NULL column of t with NULLs, and per unique
+ * index with equal entries, as SQLite words them. */
+struct StrBuf;
+struct Table;
+void integrity_of_rows(struct Db *db, struct Table *t, struct StrBuf *out);
+
 #endif

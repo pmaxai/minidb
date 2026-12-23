@@ -130,8 +130,9 @@ or last rows: `cold_index.c`; where the 8 bytes stored of a value leave
 many entries alike, a binary search reads a few of their rows:
 `cold_edge.c`), a vector search or a `MATCH`,
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
-`fts_cold.c`), or in a join those the other side's few rows name, by one
-or two columns (`cold_join.c`; also through an OR of terms that each need
+`fts_cold.c`), or in a join those that its conditions on this table alone
+find, or that the other side's few rows name (few after the conditions on
+that side and its joins with tables already there), by one or two columns (`cold_join.c`; also through an OR of terms that each need
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 `LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how
 the stage 8 hybrid search reads 60 rows of its table). Phrases are found

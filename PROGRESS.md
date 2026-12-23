@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 17:12 UTC
+Updated: 2026-12-23 17:42 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -23,6 +23,12 @@ its first column, GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
+  table and the few rows they leave of the small ones (cold_join.c): one per
+  process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms
+  (scan_cc.c). PRAGMA integrity_check finds NULLs in NOT NULL columns and
+  equal entries of unique indexes, too (integrity.c). UPDATE OR IGNORE and
+  RETURNING take the rows in the index's order also at its first use.
 - 17:12 UTC (23 Dec) speed: a correlated subquery that aggregates the rows of one
   key is computed for all keys at once when its runs have cost as much
   (subgroups.c): a count per task, 200k tasks, 374 -> 141 ms. Fix: since
@@ -73,14 +79,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 13:36 UTC (23 Dec) speed: an OR whose sides all have an index (ixor.c), lists
   of row values, x = 1 OR x = 2, LIKE 'abc%' over a NOCASE index and GLOB
   'abc*' read only those rows: 200k rows 8-23 -> 0.02-0.1 ms.
-- 12:55 UTC (23 Dec) speed: indexes on expressions, with NOCASE / RTRIM and partial
-  ones find rows (xvals.c: the items' values in a table parallel to the
-  rows; also ORDER BY, min/max, correlated subqueries, join levels). 200k
-  rows, a round trip: `lower(email) = …` 17 -> 0.02 ms, a NOCASE UNIQUE name
-  7.4 -> 0.02, `json_extract(doc, …) = …` 50 -> 0.1 (40 rows), a join by a
-  NOCASE name 6.3 -> 0.03. Fix: BETWEEN compares each side with its own
-  collation. tools/probe_index_values.py (300,000 statements, 1 differs:
-  SQLite's own LIMIT quirk).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

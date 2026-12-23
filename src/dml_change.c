@@ -75,14 +75,16 @@ bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceLi
  * column index, ranges; else all rows): sel[position] for the rows it
  * keeps, and their positions (*order, *n of them, in the arena) in the
  * order the scan met them (an index's order when one narrows it: SQLite
- * updates rows in its plan's order). */
-static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *sel, size_t *n, size_t **order,
+ * updates rows in its plan's order; in_order: that shows, or decides what
+ * happens). */
+static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool in_order, bool *sel, size_t *n, size_t **order,
                        const int **key, int *nkey) {
     size_t cap = 16;
     *n = 0;
     *order = arena_alloc_raw(ctx->arena, sizeof **order * cap);
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
+    sc.in_order = in_order;
     scan_narrow(&sc, where);
     if (key) { /* (the columns the index used is made of) */
         *key = !sc.ix ? NULL : sc.xp ? sc.xp->reads : sc.ix_key;
@@ -151,7 +153,7 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     const size_t old_len = t->rows.len;
     bool *del = flags_take(&db->flags, old_len + 1);
     size_t n, *pos;
-    if (!match_rows(&ctx, &sl, d->where, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
+    if (!match_rows(&ctx, &sl, d->where, db->ret != NULL, del, &n, &pos, NULL, NULL) || !check_unrun(&ctx, d->where)) return false;
     flags_unset(del, pos, n);
     flags_give(&db->flags, del);
     if (n) {
@@ -416,7 +418,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         n = u->nat;
         order = u->at;
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
-    } else if (!match_rows(&ctx, &sl, u->where, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
+    } else if (!match_rows(&ctx, &sl, u->where, db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
         return false;
     }
     /* SQLite updates in its scan's order in one pass, but collects the
