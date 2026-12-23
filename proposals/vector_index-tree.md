@@ -1,7 +1,7 @@
 # Proposal: vector_index tree
 Status: in progress
-Checked at: - (branch started from main at ee60b3e; no code yet)
-Switch: not decided (a setting of the ivf methods, or a method `ivf_tree`); asks to become the default: not decided
+Checked at: - (branch started from main at ee60b3e; the exact search is done, the searches below recall 1 are not)
+Switch: MINIDB_IVF_GROUPS=0 switches the groups off (all ivf methods and the automatic clusters; =N: the least number of lists, default 256); asks to become the default: yes, when the searches below recall 1 use them too
 
 ## Idea
 Every index search begins with a pass over all lists: the query times
@@ -68,17 +68,79 @@ Not this pass, but the same searches (unfiltered, below recall 1): the
 a table of the query's 16 partial sums per group (pshufb over 64 rows of a
 block laid out by columns; exact in the query, no bit planes).
 
-## Results (date, machine: nproc and CPU model, data size)
-None yet (only the scratch counts above: 2026-12-23, 2 cores Xeon 2.10
-GHz, 1M x 384 bench data).
+## Results (2026-12-23, 2 cores, Intel(R) Xeon(R) Processor @ 2.10GHz (model 207), 1M x 384 bench data)
+Only the exact search so far (recall target 1, and the scans through the
+automatic clusters).
+Engine alone, 420 searches, each query once, one thread, CPU per search
+(MINIDB_VTIME=1), groups off -> on, identical answers:
+| Search | without groups | with groups |
+|---|---|---|
+| exact, no filter | 190.5 us | 169.2 us |
+| exact, WHERE cat = 7 (1%) | 87.5 us | 40.1 us (38.8 after the last change) |
+Products of a search: 357-386 with groups (less: the count includes the
+calibration's searches) + 7.9 with lists, against 2000.
+tests/bench.py, 5 runs each (groups off, then on, in every round;
+medians, ms): vec1m_exact 8.6 -> 7.3, exact_f10 7.8 -> 5.1, exact_f1 5.2
+-> 3.1, exact_f01 3.9 -> 3.6, vec1m_scan 8.7 -> 7.5, vec_exact 1.7 -> 1.7;
+vec1m_build 81.4 -> 84.7, vec_index_build 45.7 -> 42.3, vec_index_insert
+48.3 -> 42.4.
+In the same runs the searches below recall 1, whose code does not use the
+groups yet, came out slower: vec1m_r95 6.1 -> 7.3, r99 6.6 -> 7.3,
+vec_index_query 7.4 -> 8.6, vec_filter50 3.9 -> 5.5, vec_filter1 5.2 ->
+6.2, hybrid 13.0 -> 14.4 (the _f10 ones equal, r95_f1 faster). Engine
+alone, 4820 r95 searches, CPU per search: with the groups made before the
+lists 108-114 us without against 117-144 with, in 6 alternations; with
+the groups made after the lists (as now) medians of 6 alternations 120.7
+against 130.4, best 110.3 against 111.5. Noise is 20% between runs here,
+so this is not settled: see "Risks".
+Command to repeat them: `MINIDB_IVF_GROUPS=0 python3 tests/bench.py --only "vec1m*,vec_exact,vec_index_build,vec_index_query,vec_filter50,vec_filter1,vec_index_insert,hybrid"` and the same without the variable, in turn.
 
 ## Tests
-None yet.
+tools/probe_vec_index.py --method ivf / ivf_rank and --area vector_scan
+--method clusters, tools/probe_vec_topk.py, all with MINIDB_IVF_GROUPS=8
+(groups for small indexes): 0 differ (several seeds; one on the checking
+build). 1M: the answers of 420 exact searches without and with a filter
+are the same with groups on and off. tools/gate.sh with the groups on:
+see the log. Not yet: the gate with them off, the race detector, the
+other compilers, a unit test for ivf_groups.c, probe_recall.
 
 ## Changes
-None yet.
+- src/ivf_groups.c (new), ivf_int.h (Ivf.groups, the group functions,
+  ivf_raise tells the group), ivf.c (made at the end of ivf_build, freed),
+  ivf_file.c (made again after loading).
+- src/ivf_search.c: the exact walk with groups in its order (group_order,
+  open_group, flatten, ord_push; annulus_rows counts a group whole).
+- src/vindex.c: MINIDB_VTIME prints the products with groups and lists.
+Nothing in the file format, build.sh, tests/ or the core types.
 
 ## Risks and open points
+- **Searches below recall 1 may have become slower although their code is
+  the same** (numbers under "Results"). If it is real it is memory: where
+  the lists' codes and the estimate's tables lie after the groups'
+  allocations, or their pages. To settle: tools/statements_blocks.py and
+  the bench with the groups on and off in alternating order, 10+ rounds;
+  a build that allocates the groups' memory but never uses it.
+- The plan for the searches below recall 1 (step 3), worked out but not
+  built: in ivf_est_begin the per-list arrays (mid, isd, key, left, near)
+  start as "no rows" (key INFINITY, left 0) and are filled for a group's
+  lists when it is opened, with the same 8-bit products as now (the same
+  numbers: identical answers can be checked). A closed group g has, from
+  the product with its centre G (the mean of its lists' *means*, relative
+  to ix->from, in 8 bits with its error bound) and per group minOFF, the
+  largest |mean - G| (rho), minISD and maxSD: mid >= qq + minOFF - 2 (q.G +
+  err + |q| rho), key >= that - 2.5 sv maxSD. Before ivf_est_next takes
+  the least key: open every closed group whose key bound is below it.
+  Before ivf_est_enough and ivf_est_rows sum the rows expected within D:
+  open every closed group whose z bound ((mid bound - D) x minISD / sv) is
+  below the first z from which the tail tables are all zero (if the tables
+  never reach zero: no groups for the estimate); with D unknown
+  (scan_better at the start, filters keeping under 2%) open all. `spread`
+  needs the products with the means of its 256 sample rows' lists: score
+  those lists always at first (identical numbers), later keep the sample
+  relative to its lists' means (one product a row, no list). Upkeep: rho
+  and the per-group numbers after ivf_est_added / ivf_est_lists. Expected
+  products for an r95 search: groups (~360) + sample lists (256) + sample
+  rows (256) + ~8, against 2000 + 256.
 - The estimate (ivf_est.c) reckons with every list in `within` and
   `ivf_est_rows`; with groups not opened it must stay on the safe side
   (never fewer rows expected than with all lists), or recall falls.
@@ -94,6 +156,13 @@ None yet.
   after loading, or stored (a file format change: to be avoided).
 
 ## Log (newest first)
+2026-12-23 14:10 CET: groups made after the lists are filled (end of
+ivf_build, after loading); bench A/B and the open question about the
+searches below recall 1 (see "Results" and "Risks"); tools/gate.sh ok with
+the groups on (6388/6388, checking quick run 1820/1820). Next: settle that
+question first (alternating order, more rounds), then step 3 as planned
+under "Risks", then the gate with the groups off, the race detector, a
+unit test, probe_recall, hybrid and inserts.
 2026-12-23 13:40 CET: steps 1 and 2 done: src/ivf_groups.c (leader
 clustering inside the coarse groups, tau = 3 x the median distance of a
 list to its nearest list; no groups unless the middle group's lists lie

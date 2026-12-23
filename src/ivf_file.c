@@ -425,6 +425,7 @@ Ivf *ivf_file_load(IvfFile *f, Pager *p, const Table *t, int col, const int64_t 
         for (int c = 0; c < f->nlist; c++) { /* (placing raises a radius for the new members only) */
             ivf_raise(ix, (uint32_t)c, f->radius[c]);
         }
+        ivf_groups_make(ix); /* (not in the file: made again, after the lists as in ivf_build) */
     }
     mem_free(ids);
     mem_free(r);

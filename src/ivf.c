@@ -606,7 +606,6 @@ static void finish_centroids(Ivf *ix) {
     centre(ix);
     ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
     ix->rad = xcalloc((size_t)ix->nlist + 1, sizeof(float));
-    ivf_groups_make(ix);
 }
 
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
@@ -736,6 +735,10 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
      * column's copy, as the first query of every list would make) */
     ivf_place(ix, t, col, todo, n, vcache_peek((Table *)t, col, l2));
     free(todo);
+    /* (last: its memory after the lists' and their codes', which searches
+     * below recall 1 read: made before them, those searches took 10-30%
+     * longer, by where the codes then lay) */
+    ivf_groups_make(ix);
     return ix;
 }
 
