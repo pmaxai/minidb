@@ -4,6 +4,7 @@
 |---|---|---|---|---|
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
+| vector_index | placement by groups checked (ivf.c assign_run, 2026-12-23): without AMX tiles a row farther than 3x the usual squared distance from the centroid its near groups gave is tried against all; `MINIDB_IVF_PLACE=fast`: not | default (without tiles) | no tiles, 1M: exact search 68 -> 6 lists; hybrid 0.096 -> 0.014 s (0.207 -> 0.037 on the explorer's machine) | exp/vector_index-place at 6280b3f |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
@@ -2924,3 +2925,82 @@ In memory: `at < x OR (at = x AND id < y) ORDER BY at DESC, id DESC LIMIT
 sides have in common (ixterms.c ix_or_bounds): 1.4-1.8 -> 0.02-0.09 ms.
 Left: joins that group a large table (71 ms, sqlite3 16): its rows are read
 whole in cold_join.c.
+
+## vector_index: placement checked (proposal exp/vector_index-place at 6280b3f, reviewed 20:36-20:55 UTC, 2026-12-23)
+Idea: Without AMX tiles a row is placed into the nearest list of its 3 nearest
+coarse groups (ivf.c nearest_fast; with tiles every centroid is tried).
+The coarse groups are k-means groups of the centroids, about √nlist of
+them; on clustered data one group holds the lists of several clusters
+that have nothing to do with each other, its centre is the mean of them
+all, and the group of a row's own cluster is now and then only the 4th
+or 5th nearest. Such a row lands in a list of another cluster, far from
+its centroid.
+
+Measured on the bench's 1M x 384 rows on a processor without tiles (2000
+lists, 44 coarse groups): 237 rows (0.024%) are not in their nearest
+list, at 1.28-1.35 from their centroids where rows lie at 0.45; for each
+of them the nearest centroid's group was 4th or 5th. They are few, but a
+list's radius is its farthest member: 61 lists get a radius above 1.0
+(the others: 0.39-0.48), and a list with such a radius can never be left
+out by its bound. What that costs:
+- an exact search reads 68 lists instead of 6 (the annulus cut leaves
+  only a few rows of the 62, so the rows tested are 3551 against 3323);
+- queries far from the data (the bench's hybrid: embeddings of real
+  text against random clusters) cannot prove anything with such radii
+  and go to the scan of all rows: hybrid 0.2 s against 0.037 s;
+- on smaller or lower-dimensional data it is much worse (tools/probe_place.py,
+  150,000 x 96 in 300 clusters: 283 of 513 lists and 2766 rows per exact
+  search, against 3.5 lists and 705 rows);
+- the groups of exp/vector_index-tree get radii with which nothing is
+  left out: there 4 of 50 exact searches went to the scan (vec1m_exact
+  0.06 s against 0.015 s). That is how this was found.
+On a processor with AMX tiles none of this happens, which is why the
+numbers in EXPERIMENTS.md (measured with tiles) do not show it.
+
+The change: the build's last k-means round notes what rows have on
+average as squared distance to the centroid found (Ivf.typ2; after
+loading from a file: from the stored distances, else from the lists). A
+row that the groups place more than 3 times that far (FAR) is tried
+against every centroid (ivf_nearest). That is rare (237 of 1M rows: 0.5
+products more per row, on 179), and where it is not rare and seldom
+finds another list (data with many rows far from every centroid: fewer
+than 1 in 8 of the first 64 or more checks, and more than 1% of the rows
+checked) the thread gives the check up.
+
+Approaches thought of, and why this one:
+- (A, this one) check only the rows that look misplaced. Cheap, and
+  exact for what matters (the radius).
+- (B) more groups probed for every row (PROBE 3 -> 5): +50% products for
+  every row, and still no guarantee.
+- (C) exact placement by a bound: a group whose centre is farther than
+  the best distance found + the group's radius cannot hold a nearer
+  centroid. Rigorous, but the coarse groups of clustered data are as
+  wide as they are apart (centroids of unrelated clusters around their
+  mean): the bound excludes nothing. It would work with groups as fine
+  as the data's clusters (exp/vector_index-tree makes such groups, after
+  the lists are filled).
+
+Results of the explorer (Xeon 2.80 GHz without AMX, 1M bench rows): 50
+exact searches 67.9 -> 6.2 lists each, largest radius 1.352 -> 0.621;
+hybrid x5.5 (0.207 -> 0.037 s), vec_filter1 x1.2-1.5, vec1m_scan x1.4,
+builds the same.
+Measured again here (Xeon 2.10 GHz, MINIDB_IVF_NO_AMX=1 so that rows are
+placed as without tiles; tools/method_ab.py ivf_place fast checked -n 4,
+groups of lists off): hybrid 0.0961 -> 0.0142 s (x6.7), vec_filter1 x1.23,
+vec1m_exact x1.07, vec1m_build 0.1033 -> 0.1035, vec_index_insert x0.99;
+tools/probe_place.py: 42.9 -> 2.1 of 256 lists, answers as the scan's. With
+tiles nothing changes.
+Risks:
+- The lists of an index differ from those main makes without tiles (237
+  rows of 1M elsewhere), so answers below recall 1 can differ in single
+  rows; with tiles nothing changes.
+- Data where many rows are far from every centroid (no clusters, heavy
+  tails): the check costs up to 1% of the rows x nlist products before a
+  thread gives it up (+11% of the placement at 2000 lists), per call of
+  ivf_assign.
+- Not measured with AMX tiles (none here): the code path with tiles is
+  untouched (far2 is 0 when there are tiles).
+- One row of the 1M (r 0.621, squared 0.386) stays where it is: below 3 x
+  typ2 (0.49). FAR 2 would move it and check more rows of real data.
+Decision: new default (it only acts on processors without tiles, where it
+wins by far and costs nothing measurable); `fast` stays as the other method.
