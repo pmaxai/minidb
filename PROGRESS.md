@@ -1,22 +1,23 @@
 # Progress
-Updated: 2026-12-23 07:56 UTC
+Updated: 2026-12-23 10:57 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-ahead merged at da5b9ba, exp/row_write-cells at 3215b8b, new defaults)
-Last run: unfinished: this run is still working (07:56 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (10:57 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (07:51 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX:
-another machine than before, embedding slower), full size, two runs, all
-ok: vec1m_r95 0.011-0.015 s (recall 0.972) | r99 0.011 | exact 0.014 |
-vec_index_query 0.011 (0.979) | keyword 0.016-0.021 | hybrid 0.015 |
-embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
-8 clients 1.0-1.2 million/s | server_commit_8 2.5-3.7x one client
-(target 3x). README.md has the table.
+Benchmarks (10:52 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX),
+full size, all ok (range of three runs since 07:41): vec1m_r95 0.008-0.015 s
+(recall 0.972) | r99 0.008-0.011 | exact 0.010-0.014 | vec_index_query
+0.007-0.012 (0.979) | keyword 0.016-0.021 | hybrid 0.015-0.017 |
+embed_docs_minilm 3.1-3.9 | load_rows 0.53-0.55 | join3 0.007-0.010 | server
+lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
+(target 3x: 3.3x in the last run, not met in every run). README.md has the
+table.
 
 ## Current task
 None open.
@@ -112,28 +113,25 @@ None open.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-23 07:22 UTC, reflection 42 (same run, 30 commits since the last).
-- Deep checks: full checking run 6388/6388, small_limits, threads, arm64
-  ok; fuzzer 5 runs of 7-15 min: one use after free (an index built again
-  while the statement read it; fixed), then 0 problems in 19,000 scripts;
-  thread sanitizer: one race (rows of the int8 copy let go on several
-  threads; fixed).
-- Gains: writing down queries of applications kept finding searches that
-  scored every row (joins, scores, missing vectors, query vectors from
-  elsewhere, near-duplicates: all 10-100x now). Then a chance find (a join
-  tested `a.id % 500 = 3` on finished pairs: 100 s) led to
-  tools/probe_slow.py: random queries by how many times slower than
-  sqlite3 they are. It found ten more gaps of 10-2500x within an hour,
-  none of them in a benchmark. Should have been written weeks ago.
-- Waste: measuring on a noisy machine (alternate runs, medians); docs
-  edited with times I had guessed.
-- Recurring: a flag that says "this holds" set before every current row
-  was tested (Scan.by_early); planning costs that small queries notice
-  (join3 2 -> 6 ms, seen only in the benchmark): run it before committing.
-- Design: copying SQLite's plan everywhere costs speed where the order of
-  rows cannot show; joinown.c now decides by real sizes there. More of
-  that is the best next step.
-- Next: 1. own order also where a full ORDER BY hides the rows' order;
-  2. EXCEPT / INTERSECT with ORDER BY and LIMIT from both sides' first
-  rows; 3. first groups under HAVING and running windows; 4. memory of
-  correlated subqueries; 5. conditions into UNION ALL views.
+2026-12-23 10:57 UTC, reflection 43 (same run, 9 commits since the last).
+- Deep checks at ee60b3e: full checking run 6388/6388, fuzzer 15 min
+  (14,144 scripts, 0 problems), small_limits ok, all probes: only known
+  quirks and what SQLite 3.55 changed. arm64 and threads last at 05-07 UTC.
+- Gains: random statements that CHANGE data, compared with sqlite3
+  (probe_self_change, probe_upsert, probe_alter, probe_index_tail): more
+  than ten bugs in a few hours, some of them wrong data that was stored,
+  while all 6388 tests passed. Until now nearly all probes only read.
+  Speed: indexes that follow changes (100x on change + lookup), bulk
+  upserts (7x), recursion (10x), unique keys in slot tables (3x).
+- Waste: ~40 min following SQLite 3.55 (the container's Python was
+  updated) before checking which version the tests are from. Ask both
+  Pythons and tests/ first (docs/DEVELOPMENT.md "Which SQLite").
+- Recurring: a pointer to an old row kept over a change of that row (3 of
+  the bugs): take the copy, or swap the pointer, before the row is freed.
+  Work per row over arrays of the whole table (flags, keys, positions).
+- Design: fits. What is written as "expression = value" is the last common
+  lookup without an index (lower(email), json_extract(...)).
+- Next: 1. indexes on expressions and partial indexes as access paths;
+  2. closing the gap in Table.rows; 3. EXCEPT / INTERSECT with ORDER BY
+  and LIMIT; 4. first groups under HAVING; 5. memory of correlated
+  subqueries.
