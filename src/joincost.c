@@ -669,59 +669,7 @@ static void find_wanted(Plan *p) {
     }
 }
 
-/* ---- LEFT JOINs that are none ---- */
-
-/* Is e NULL whenever source k's columns are? */
-static bool null_with(const SourceList *sl, int k, const Expr *e) {
-    if (!e) return false;
-    switch (e->kind) {
-    case EX_COLUMN: return access_level_col(sl, k, e) >= 0;
-    case EX_CAST: case EX_COLLATE: return null_with(sl, k, e->a);
-    case EX_UNARY: return null_with(sl, k, e->a);
-    case EX_BINARY:
-        if (e->op == OP_IS || e->op == OP_ISNOT || e->op == OP_AND || e->op == OP_OR || e->op == OP_PTR || e->op == OP_PTR2) return false;
-        return null_with(sl, k, e->a) || null_with(sl, k, e->b);
-    default: return false;
-    }
-}
-
-/* Does the condition fail for a row of NULLs of source k? */
-static bool rejects_nulls(const SourceList *sl, int k, const Expr *w) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) return rejects_nulls(sl, k, w->a) || rejects_nulls(sl, k, w->b);
-    if (w->kind == EX_BINARY && w->op == OP_OR) return rejects_nulls(sl, k, w->a) && rejects_nulls(sl, k, w->b);
-    if (w->kind == EX_BINARY && w->op == OP_ISNOT && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL) return null_with(sl, k, w->a);
-    if (w->kind == EX_BETWEEN && !w->rown) return null_with(sl, k, w->a);
-    if (w->kind == EX_IN && !w->rown) return w->nargs > 0 && !w->sub && null_with(sl, k, w->a); /* (NOT IN of nothing is true) */
-    return null_with(sl, k, w);
-}
-
-/* A LEFT JOIN whose rows of NULLs WHERE or the ON of an inner join drops
- * is an inner join: its table may be looped over first, too. */
-static void drop_fills(Scan *sc, const Expr *where) {
-    const int n = sc->sl->n;
-    for (int k = 1; k < n; k++) {
-        if (!sc->fills[k]) continue;
-        bool drops = rejects_nulls(sc->sl, k, where);
-        for (int j = 1; j < n && !drops; j++) drops = !sc->fills[j] && rejects_nulls(sc->sl, k, sc->items[j].on);
-        if (drops) sc->fills[k] = false;
-    }
-}
-
 /* ---- the results ---- */
-
-bool access_reorders(const Scan *sc) {
-    for (int k = 0; k < sc->sl->n; k++) {
-        if (sc->sl->src[k].lateral) return false; /* it reads the items before it */
-    }
-    return !sc->rj;
-}
-
-const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j) {
-    if (j == 0) return sc->fills[k] || sc->rj ? NULL : where;
-    if (j == k) return sc->items[k].on;
-    return sc->fills[k] || sc->fills[j] || sc->rj ? NULL : sc->items[j].on;
-}
 
 /* Which columns of level k's table SQLite's automatic index would look up:
  * those of all equalities with what is placed before it. */
@@ -811,7 +759,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->lvl = sc->ord = NULL;
     sc->autos = NULL;
     sc->walk = NULL;
-    if (access_reorders(sc)) drop_fills(sc, where);
+    if (access_reorders(sc)) access_drop_fills(sc, where);
     access_terms(sc, where);
     if (access_reorders(sc)) access_derive(sc);
     if (n < 2 || !bind_subqueries(sc) || n > PLANNED || sc->rj) return;

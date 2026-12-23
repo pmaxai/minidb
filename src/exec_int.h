@@ -715,6 +715,9 @@ typedef struct RowOrder {
     bool covers; /* … walked, and holds all that is read */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
+/* joinplan.c: may the loops run in any order (no RIGHT or FULL JOIN, no
+ * item that reads those before it)? */
+bool access_reorders(const Scan *sc);
 /* Condition j (0: WHERE, else item j's ON) if level k's rows may be found
  * by it: not WHERE for a LEFT JOIN's table, no other item's LEFT JOIN. */
 const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
@@ -737,6 +740,8 @@ bool access_local_to(const SourceList *sl, int k, const Expr *e);
  * found is not evaluated again: all of WHERE's (Scan.exact is set by row),
  * those of an item's ON (1 it passes, 0 not, -1 an error). */
 void access_terms(Scan *sc, const Expr *where);
+/* … clears Scan.fills of the LEFT JOINs whose rows of NULLs a condition drops. */
+void access_drop_fills(Scan *sc, const Expr *where);
 uint32_t access_term_bit(const Scan *sc, const Expr *w);
 bool access_where_holds(const Scan *sc);
 bool access_term(const Scan *sc, int i, const Expr **w, int *from); /* term i; from: 0 WHERE, else an item's ON; false: no more */

@@ -1,0 +1,220 @@
+/* Whether a scan gives its rows in ORDER BY, GROUP BY or DISTINCT order, and
+ * making it walk an index that does (select_int.h). */
+#include "colindex.h"
+#include "select_int.h"
+
+#include <string.h>
+
+/* Some ORDER BY term is DESC. */
+bool any_desc(const Select *s) {
+    for (int i = 0; i < s->norder; i++) {
+        if (s->order[i].desc) return true;
+    }
+    return false;
+}
+
+/* WHERE (its AND chain) holds `col = constant`: the one table's column col
+ * has one value in every row found, so an ORDER BY term on it orders
+ * nothing (SQLite drops such terms, which also decides which way it walks
+ * an index). */
+static bool fixed_col(const Expr *w, int col) {
+    if (!w) return false;
+    if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
+    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false; /* (NOCASE: 'a' and 'A' pass) */
+    const Expr *a = w->a, *b = w->b;
+    return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
+           (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
+}
+
+/* Whether a one-table scan yields its rows in ORDER BY order (terms on
+ * columns WHERE fixes left out): ascending terms (NULLs first) on plain
+ * columns that match the scan's index order (index columns, then rowid)
+ * or rowid order; or DESC terms only, the scan then running backwards
+ * (Scan.reverse), so ties come last rowid first, as from SQLite walking
+ * an index backwards (with NULLS FIRST the reversed rows are still sorted:
+ * false). An unnarrowed scan is switched to the order of an index on the
+ * first term when that makes it presorted. Ties then arrive in the order
+ * the collector keeps them. */
+bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
+                           EvalCtx *ctx) {
+    if (s->distinct || s->norder == 0 || sl->n != 1 || sl->src[0].t->stream) return false;
+    int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder);
+    int n = 0, ndesc = 0, nfirst = 0;
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false; /* (indexes: BINARY order) */
+        if (fixed_col(s->where, e->col)) continue;
+        if (s->order[i].desc) {
+            ndesc++;
+            nfirst += s->order[i].nulls == 1;
+        } else if (s->order[i].nulls == 2) {
+            return false;
+        }
+        cols[n++] = e->col;
+    }
+    if (n == 0) return true; /* every term fixed: any order is sorted */
+    if (ndesc && ndesc != n) return false;
+    Table *t = sl->src[0].t;
+    /* a DESC walk needs the index now (its tie order is SQLite's) */
+    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_of(t, cols[0])) {
+        colidx_build_now(t, cols[0]);
+    }
+    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, n)) {
+        sc->ix = NULL; /* back to a plain scan */
+        sc->ix_n = 0;
+        sc->ix_key = NULL;
+        sc->narrowed = false;
+        sc->order_col = -1;
+    }
+    if (!scan_sorted_by(sc, cols, n)) return false;
+    if (ndesc) scan_reverse(sc);
+    return nfirst == 0;
+}
+
+/* Do the first rows of the index order the scan is in (a 32nd of all) hold
+ * one more than so many different keys (columns c) in rows that pass w? */
+static bool keys_soon(const Scan *sc, const Table *t, const Expr *w, const int *c, int n, bool desc, int64_t keys) {
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    DbError scratch = {0};
+    ctx->err = &scratch;
+    const Row *last = NULL;
+    int64_t found = 0;
+    const size_t part = sc->ix_n / 32;
+    for (size_t i = 0; i < part && found <= keys; i++) {
+        const Row *r = t->rows.items[sc->ix[desc ? sc->ix_n - 1 - i : i]];
+        Value v;
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (!eval_expr(ctx, w, &v)) break;
+        if (value_truth(v) != 1) continue;
+        bool same = last;
+        for (int k = 0; same && k < n; k++) same = c[k] >= 0 && value_compare(r->vals[c[k]], last->vals[c[k]]) == 0;
+        found += !same;
+        last = r;
+    }
+    *ctx = was;
+    return found > keys;
+}
+
+bool scan_first_keys(Scan *sc, const Expr *const *cols, int n, bool desc, int64_t keys, const Expr *where) {
+    if (sc->sl->n != 1 || n < 1 || keys < 1 || sc->done || sc->failed || sc->covering || sc->reverse) return false;
+    Table *t = sc->sl->src[0].t;
+    if (t->stream || t->gen || t->origin || t->rows.len < 1024) return false;
+    int *c = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    for (int i = 0; i < n; i++) {
+        const Expr *e = cols[i];
+        if (e->kind != EX_COLUMN || e->depth != 0 || e->coll) return false;
+        c[i] = e->col;
+    }
+    if (sc->narrowed || c[0] < 0 || c[0] == t->ipk) {
+        if (!scan_sorted_by(sc, c, n)) return false;
+    } else {
+        if (!scan_index_order(sc, c[0])) return false;
+        if (!scan_sorted_by(sc, c, n) || (where ? !keys_soon(sc, t, where, c, n, desc, keys)
+                                                : colidx_first_keys(t, c[0], desc, (size_t)keys, t->rows.len / 16) == SIZE_MAX)) {
+            sc->ix = NULL; /* back to a plain scan */
+            sc->ix_n = 0;
+            sc->ix_key = NULL;
+            sc->narrowed = false;
+            sc->order_col = -1;
+            return false;
+        }
+    }
+    if (desc) scan_reverse(sc);
+    return true;
+}
+
+/* SELECT DISTINCT of plain columns that ORDER BY names all of, in one
+ * direction, with a LIMIT: the rows come in that order, so the first
+ * different ones are the answer (scan_first_keys). */
+bool distinct_first(const Select *s, const ResultCol *rcs, int ncols, const int *ref, Scan *sc, int64_t keep) {
+    if (!s->distinct || !s->norder) return false;
+    const Expr **cols = arena_alloc(sc->ctx->arena, sizeof *cols * (size_t)s->norder);
+    const bool desc = s->order[0].desc;
+    for (int i = 0; i < s->norder; i++) {
+        if (s->order[i].desc != desc || s->order[i].nulls) return false;
+        cols[i] = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+    }
+    for (int k = 0; k < ncols; k++) {
+        bool named = false;
+        for (int i = 0; i < s->norder; i++) named = named || ref[i] == k || (rcs[k].e->kind == EX_COLUMN && cols[i]->kind == EX_COLUMN && cols[i]->col == rcs[k].e->col && !cols[i]->depth && !rcs[k].e->depth);
+        if (!named) return false;
+    }
+    return scan_first_keys(sc, cols, s->norder, desc, keep, s->where);
+}
+
+/* Do the first rows of the index order on col that the scan is in (a 32nd
+ * of all) hold keep rows that pass w (NULL: all do, a 16th), and their equals? */
+static bool rows_soon(const Scan *sc, const Table *t, const Expr *w, int col, bool desc, int64_t keep) {
+    EvalCtx *ctx = sc->ctx;
+    const EvalCtx was = *ctx;
+    DbError scratch = {0};
+    ctx->err = &scratch;
+    int64_t found = 0;
+    const Row *last = NULL;
+    bool soon = false;
+    const size_t part = sc->ix_n / (w ? 32 : 16);
+    for (size_t i = 0; i < part && !soon; i++) {
+        const Row *r = t->rows.items[sc->ix[desc ? sc->ix_n - 1 - i : i]];
+        if (found >= keep) {
+            soon = value_compare(r->vals[col], last->vals[col]) != 0;
+            continue;
+        }
+        Value v = v_int(1);
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        if (w && !eval_expr(ctx, w, &v)) break;
+        if (value_truth(v) != 1) continue;
+        found++;
+        last = r;
+    }
+    *ctx = was;
+    return soon;
+}
+
+/* How many of the first ORDER BY terms the scan's rows come sorted by, when
+ * not by all of them (presorted_scan): ORDER BY day, id over an index on
+ * day (0: none). With a LIMIT the scan can end once the first term has
+ * gone past the rows kept. An unnarrowed scan is switched to an index on
+ * the first term when its first rows are few enough. Joins: 1 when the
+ * first term is the outermost table's rowid (the only term: *all). */
+int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, Scan *sc,
+                         const EvalCtx *ctx, int64_t keep, bool *all) {
+    *all = false;
+    if (s->distinct || !s->norder || !sl->n) return 0;
+    const bool desc = s->order[0].desc;
+    int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder), n = 0, m = 0;
+    if (sl->n > 1) {
+        const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc, s->order[0].nulls ? 0 : keep)) return 0;
+        *all = s->norder == 1;
+        return 1;
+    }
+    Table *t = sl->src[0].t;
+    if (t->stream || t->gen) return 0;
+    for (; m < s->norder; m++) {
+        const Expr *e = ref[m] >= 0 ? rcs[ref[m]].e : s->order[m].e;
+        if (!e || e->kind != EX_COLUMN || e->depth != 0 || e->coll || s->order[m].desc != desc || s->order[m].nulls) break;
+        if (fixed_col(s->where, e->col)) continue;
+        cols[n++] = e->col;
+        if (!m && !sc->narrowed && scan_index_order(sc, e->col)) {
+            /* (rows are read in the index's order, all over memory: worth it for a small part) */
+            if (e->col < 0 || !rows_soon(sc, t, s->where, e->col, desc, keep)) {
+                sc->ix = NULL; /* back to a plain scan */
+                sc->ix_n = 0;
+                sc->ix_key = NULL;
+                sc->narrowed = false;
+                sc->order_col = -1;
+                return 0;
+            }
+        }
+        if (!scan_sorted_by(sc, cols, n)) {
+            n--;
+            break;
+        }
+    }
+    if (!n) return 0; /* (nothing, or only terms WHERE fixes) */
+    if (desc) scan_reverse(sc);
+    return m;
+}
