@@ -727,6 +727,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     sc.can_stream = no_row_kept(s, rcs, ncols);
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
+    s->outermost = (short)(1 + (sc.ord ? sc.ord[0] : 0));
     bool ok = true;
     EmbedRows er;
     er_init(&er, s, sl, rcs, ncols, false, &ctx);

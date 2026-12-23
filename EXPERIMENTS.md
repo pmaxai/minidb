@@ -2579,3 +2579,25 @@ few lookups after a change).
 Weakness: a walk over the whole order after a change in the middle still moves
 half of the arrays (1-2 ms per million rows).
 Decision: default, replaces "wanted twice, then sorted" for these changes.
+
+## executor: recursions without a query per row (09:09 UTC 23 Dec, main)
+
+Idea: SQLite's queue gives the recursive select one row at a time. Here each
+row was a whole run_select: names bound, joins planned (2.5-3 us, 9,000
+instructions). (1) A recursive select that is only expressions on the
+recursive table (most: series, dates, splitting a text) is evaluated
+directly on the row once its first run has bound it. (2) A join runs for up
+to 4096 rows of the queue at once when the recursive table is its outermost
+loop: the same rows in the same order as one after the other, and one
+generation of a tree becomes an ordinary join (index lookups in bulk, hash
+tables). It stays outermost (FromItem.leads); the select may not see which
+rows come together (no DISTINCT, ORDER BY, right side of LEFT JOIN, RIGHT
+JOIN, subquery on the recursive table).
+Results (ms, before -> after, sqlite3 in brackets): 1M numbers 964 -> 101
+(133), UNION over 300,000 562 -> 154 (297), 73,000 dates 107 -> 31 (27), a
+tree of 41,000 rows 87 -> 7.4 (19), a graph walk of 29,500 rows 92 -> 4.5
+(15), the same without an index 11 -> 2.4 (3.7).
+Weakness: a chain (each row leads to one other) still runs a query per row
+(3 us), as do depth-first walks (ORDER BY in the recursion).
+Ideas: keep the planned Scan between steps; drop rows of a recursion read
+once by a plain scan (they are kept until the statement ends).

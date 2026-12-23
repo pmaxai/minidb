@@ -227,6 +227,7 @@ typedef struct FromItem {
     struct Flat *flat;     /* a subquery, WITH table or view folded into this query (fold.c): what it shows; its tables are this item … */
     bool part;             /* … and those after it with this set (no name reaches them) */
     bool real;             /* name is a stored table's, whatever WITH has */
+    bool leads;            /* its loop is the outermost: a recursion's step over many rows at once (cte.c) */
     bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
 } FromItem;
 
@@ -290,6 +291,7 @@ typedef struct Select {
     bool correlated;       /* refers to columns of an enclosing query */
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
+    short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
     bool subs_last;        /* WHERE's terms with subqueries stand last (subs_last) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;

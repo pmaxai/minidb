@@ -418,7 +418,8 @@ static void source_loops(Plan *p, int s) {
     const Source *src = &sc->sl->src[s];
     const Table *t = src->t;
     const FromItem *it = &sc->items[s];
-    const uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
+    uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
+    for (int i = 0; i < sc->sl->n; i++) before |= i != s && sc->items[i].leads ? 1u << i : 0;
     const bool stored = t->auto_index && !(it->sub && folded(it->sub));
     const int rows = p->rows[s], halves = llog(rows);
     int wide = t->ipk < 0;

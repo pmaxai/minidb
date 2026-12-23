@@ -22,6 +22,11 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 09:09 UTC (23 Dec) speed: WITH RECURSIVE runs no query per row (cte.c):
+  series and splitting evaluate their expressions directly (1M rows 0.96 ->
+  0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
+  queued rows at once (19,500 rows 58 -> 3.3 ms, sqlite3 8). Limit 10M rows
+  or 1 GB instead of 1M rows. probe_recursive knows graph walks.
 - 08:59 UTC (23 Dec) fix + speed: an upsert of 2000 rows into a table of
   100,000 ran out of memory (arrays of a flag per table row for each row):
   flags are kept and only those set are unset (rowflags.c). 1000 rows into
@@ -52,10 +57,6 @@ None open.
   (joincost.c access_expected: GROUP BY counts as 100 rows, LIMIT n as n):
   53 -> 0 of 162 plans differ, small results come first (1 ms -> 0.01).
   ORDER BY day, id LIMIT k walks an index on day under any WHERE, too.
-- 06:05 UTC (23 Dec) speed, all found by tools/probe_slow.py: compounds
-  with ORDER BY … LIMIT read each part's first rows (7.8 -> 0.06 ms),
-  row values in IN by a hash set (310 -> 3.3 ms), first groups under any
-  WHERE by an index walk, IN sets hold each value once (was quadratic).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

@@ -163,7 +163,7 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   `SELECT`s may be joined by `UNION [ALL]`, and a simple `SELECT … FROM
   cte … LIMIT n` takes rows as it needs them (so an outer `LIMIT` ends a
   recursion that would not end by itself; a materialized recursive table
-  stops at 1,000,000 rows with `too_complex`). A name inside an `ORDER BY`
+  stops at 10,000,000 rows or 1 GB with `too_complex`). A name inside an `ORDER BY`
   expression that is no column of the FROM tables names a result alias.
   `ORDER BY 2` and `GROUP BY 2` name the second result column (an
   integer literal within 32 bits; larger integers, reals and
