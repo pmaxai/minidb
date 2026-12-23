@@ -145,6 +145,7 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
         db_error_hint(err, "a JSON path starts with $, then .key, .\"key\", [index] or [#-n], e.g. '$.a[0]'");
         return NULL;
     }
+    for (size_t i = 0; i < t->rows.len; i++) t->rows.items[i]->rowid--; /* (SQLite counts them from 0) */
     return t;
 }
 

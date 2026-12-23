@@ -21,6 +21,9 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 00:26 UTC (23 Dec) views, WITH tables and FROM subqueries are folded into
+  their query (fold.c): a lookup in a view of 1M rows 160 -> 0.01 ms, a
+  vector search over a subquery 6.4 -> 0.4 ms. Subqueries have no rowid.
 - 00:09 UTC (23 Dec) speed: ORDER BY an indexed column with LIMIT over a
   join walks the index (1M rows: 220 -> 0.1 ms). tools/probe_join_topk.py.
 - 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables

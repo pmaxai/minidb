@@ -7,6 +7,7 @@
 
 static const char *result_name(const ResultCol *rc) {
     if (rc->alias) return rc->alias;
+    if (rc->e->as) return rc->e->as; /* (a folded subquery's column) */
     if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
     if (rc->e->kind == EX_FTS_AUX && rc->e->fts_fn == FTS_FN_RANK) return "rank"; /* hidden column */
     return rc->text;
@@ -778,6 +779,11 @@ static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool 
 static void expand_source(Arena *a, const SourceList *sl, int k, const char *table, uint32_t off, void *vcols) {
     VEC(ResultCol) *cols = vcols;
     const Source *src = &sl->src[k];
+    for (int c = 0; src->flat && c < src->flat->ncols; c++) {
+        const ResultCol x = {.e = flat_column(src->flat, c, off, off, 0), .text = src->flat->names[c]};
+        vec_push(cols, x);
+    }
+    if (src->flat || src->part) return;
     for (int c = 0; c < src->t->ncols; c++) {
         if (!table && src->hidden && src->hidden[c]) continue;
         if (table && src->from &&

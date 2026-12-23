@@ -23,6 +23,7 @@
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | loop order and access of each table from a model of SQLite's planner (joincost.c, 2026-12-22): costs as 10·log2, best partial orders by level, sorting included; replaces scoring every permutation of up to 4 inner tables | default | same order of rows as sqlite3 where SQL leaves it open: 79.5 / 87.6 / 67.0 -> 100 / 99.8 / 100% (probe_row_order); LEFT + INNER joins x3-10 | main |
+| executor | views, WITH tables and FROM subqueries folded into the query that reads them (fold.c, 2026-12-23), on the syntax tree before binding; others are stored first as before | default | 1M rows: `SELECT * FROM (SELECT … FROM o) WHERE id = 500` 160 -> 0.01 ms; a vector search written over a subquery 6.4 -> 0.4 ms (30k x 64) | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | default | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
@@ -2440,3 +2441,31 @@ ON then drops still counts as a match (no row of NULLs); subqueries have
 to be bound before planning (they name columns an index has to hold).
 Left out: `x IS y` as a lookup, OR by several indexes, windows' sorts.
 Decision: default; the old scoring is gone (same interface, nothing it did better).
+
+## executor: subqueries, WITH tables and views folded into their query (00:10-00:30 UTC 23 Dec, main)
+
+Idea: a view or a FROM subquery was always stored in a temporary table
+before the query read it: a search by a distance computed in a subquery
+scanned and stored every row, a lookup in a view cost the whole view.
+SQLite's query flattener puts such a query in place of the FROM item.
+Here (src/fold.c) that is done on the syntax tree, once, before the
+tables open: every name in the subquery is resolved against the catalog
+and becomes a star reference (Expr.star, as the columns of `*` already
+were: source and column number, immune to the outer query's names);
+WHERE is ANDed to the outer WHERE, or to the ON of a LEFT JOIN; binding
+puts a copy of a result expression where its name stands (Source.flat).
+Views in views, joins in views (up to 8 tables), names from column
+lists, ":1" names and ORDER BY (taken over, or dropped where it shows
+nothing) included. Whatever does not resolve or qualify (DISTINCT, GROUP
+BY, LIMIT, windows, compounds, subqueries inside, embed(), random(),
+expressions on the right of a LEFT JOIN, more than 4000 nodes) is left as
+it was, so errors stay the same.
+Considered: pushing WHERE into the stored subquery (keeps the storing,
+no help for joins or top-k); folding after binding (columns would have to
+be renumbered in bound trees that caches point into).
+Results: everything above; probe_nested 102,000 statements 0 new
+differences; the full tests pass unchanged. Order of rows with 40% of
+the tables as subqueries (probe_row_order --subs 0.4): 94.4 -> 96.3%.
+Weakness: an expression named in several places is computed for each
+(SQLite does the same); embed() is left out for that reason.
+Decision: default, no switch (stored tables remain for the rest).

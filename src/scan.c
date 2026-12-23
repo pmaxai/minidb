@@ -79,7 +79,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     return t;
 }
 
-static bool has_window(const Expr *e) {
+bool has_window(const Expr *e) {
     if (!e) return false;
     if (e->kind == EX_FUNC && e->win) return true;
     if (has_window(e->a) || has_window(e->b) || has_window(e->c)) return true;
@@ -134,7 +134,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         table_list_hint(db, ctx->err, it->name);
         return NULL;
     }
-    for (size_t i = it->schema ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
+    for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
             return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
@@ -361,6 +361,7 @@ static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, 
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
+    fold_from(db, s, a);
     sl->n = s->nfrom;
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {
@@ -383,6 +384,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (!t) return false;
         if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
         sl->src[k].used = it->used;
+        sl->src[k].flat = it->flat;
+        sl->src[k].part = it->part;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
         if (it->sub && !it->alias) sl->src[k].name = "";

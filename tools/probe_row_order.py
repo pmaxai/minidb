@@ -7,7 +7,7 @@ answers taken from SQLite contain it. Lists the share that is equal and
 the first differences; a difference as sets is wrong. Exit 1 on a wrong
 answer.
 
-usage: tools/probe_row_order.py [--bin B] [--seed S] [--rounds N] [--queries N] [--index SHARE] [--show N] [--rows N]"""
+usage: tools/probe_row_order.py [--bin B] [--seed S] [--rounds N] [--queries N] [--index SHARE] [--show N] [--rows N] [--subs SHARE]"""
 import argparse
 import json
 import os
@@ -37,9 +37,27 @@ def setup(r, share, rows):
     return out
 
 
-def query(r):
-    ts = [r.choice(["c", "c", "o"])]
-    sql = ts[0]
+def source(r, t, share, ctes):
+    """Table t, or for a share a subquery, view-like or grouped, that has its columns."""
+    if r.random() >= share:
+        return t
+    cols = ", ".join(COLS[t])
+    key = {"c": "id", "o": "id", "t": "tag", "e": "eid"}[t]
+    sub = r.choice(["SELECT %s FROM %s" % (cols, t), "SELECT * FROM %s" % t, "SELECT %s FROM %s WHERE %s IS NOT NULL" % (cols, t, r.choice(COLS[t])),
+                    "SELECT %s FROM %s ORDER BY %s" % (cols, t, r.choice(COLS[t])), "SELECT %s FROM %s ORDER BY %s DESC LIMIT 9" % (cols, t, cols),
+                    "SELECT DISTINCT %s FROM %s" % (cols, t), "SELECT %s FROM %s GROUP BY %s" % (cols, t, cols),
+                    "SELECT %s, %s FROM %s GROUP BY %s" % (key, ", ".join("max(%s) AS %s" % (c, c) for c in COLS[t] if c != key), t, key)])
+    if key != COLS[t][0]:
+        sub = sub.replace("SELECT tag, max(oid) AS oid", "SELECT max(oid) AS oid, tag")
+    if r.random() < 0.4:
+        ctes.append("w%d AS (%s)" % (len(ctes), sub))
+        return "w%d AS %s" % (len(ctes) - 1, t)
+    return "(%s) AS %s" % (sub, t)
+
+
+def query(r, share):
+    ts, ctes = [r.choice(["c", "c", "o"])], []
+    sql = source(r, ts[0], share, ctes)
     for _ in range(r.choice([1, 1, 1, 2, 2, 3])):
         new = [(a, b) for a, b in ONS if (a in ts) != (b in ts)]
         if not new:
@@ -53,7 +71,7 @@ def query(r):
             other = r.choice(ts)
             on = r.choice([on.replace(" = ", " IS "), "(%s OR %s.%s IS NULL)" % (on, other, r.choice(COLS[other])),
                            "coalesce(%s.%s, 1) = 1 AND %s" % (other, r.choice(COLS[other]), on)])
-        sql += r.choice([" JOIN ", " LEFT JOIN "]) + x + " ON " + on
+        sql += r.choice([" JOIN ", " LEFT JOIN "]) + source(r, x, share, ctes) + " ON " + on
         ts.append(x)
     any_col = lambda: "%s.%s" % ((lambda t: (t, r.choice(COLS[t])))(r.choice(ts)))
     w = ""
@@ -61,15 +79,16 @@ def query(r):
         w = " WHERE " + r.choice([any_col() + " IS NOT NULL", any_col() + " IS NULL", "coalesce(%s, 1) <> 2" % any_col(),
                                   "(%s > 1 OR %s IS NULL)" % (any_col(), any_col()), "%s.%s > 1" % (ts[0], {"c": "id", "o": "qty"}[ts[0]]), ts[0] + ".id = 2",
                                   ts[0] + ".id < 4", (lambda c: c + " <> 'a1'")(any_col())])
+    with_ = "WITH " + ", ".join(ctes) + " " if ctes else ""
     k = r.random()
     if k < 0.35: # rows
         cols = r.choice(["*", ", ".join(any_col() for _ in range(r.randint(1, 4)))])
         end = r.choice(["", " LIMIT 3", " ORDER BY " + any_col(), " ORDER BY " + any_col() + " DESC", " ORDER BY " + any_col() + " LIMIT 4"])
-        return "SELECT %s FROM %s%s%s" % (cols, sql, w, end)
+        return with_ + "SELECT %s FROM %s%s%s" % (cols, sql, w, end)
     key = r.choice([ts[0] + ".id", ts[0] + ".id", any_col()])
     calls = ", ".join(r.choice(["group_concat(%s)", "group_concat(%s, '|')", "json_group_array(%s)", "count(%s)"]) % any_col() for _ in range(r.randint(1, 2)))
     end = r.choice(["", " ORDER BY " + key, " ORDER BY 1"])
-    return "SELECT %s, %s FROM %s%s GROUP BY %s%s" % (r.choice([key, any_col()]), calls, sql, w, key, end)
+    return with_ + "SELECT %s, %s FROM %s%s GROUP BY %s%s" % (r.choice([key, any_col()]), calls, sql, w, key, end)
 
 
 def main():
@@ -80,13 +99,14 @@ def main():
     ap.add_argument("--queries", type=int, default=40)
     ap.add_argument("--index", type=float, default=0.2)
     ap.add_argument("--rows", type=int, default=20)
+    ap.add_argument("--subs", type=float, default=0, help="share of the tables that are subqueries or WITH tables")
     ap.add_argument("--show", type=int, default=5)
     a = ap.parse_args()
     total = same = wrong = shown = 0
     for seed in range(a.seed, a.seed + a.rounds):
         r = random.Random(seed)
         start = setup(r, a.index, a.rows)
-        qs = [query(r) for _ in range(a.queries)]
+        qs = [query(r, a.subs) for _ in range(a.queries)]
         out = subprocess.run([a.bin, "--json"], input=";\n".join(start + qs) + ";\n", capture_output=True, text=True).stdout.splitlines()[len(start):]
         db = sqlite3.connect(":memory:", isolation_level=None)
         for s in start:

@@ -353,8 +353,25 @@ typedef struct Source {
     Arena *a;
     const char *const *from;   /* a bracketed join: per column its table's name there (Select.nest_from) */
     const unsigned char *kind; /* … and NEST_* */
+    const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
+    bool part;        /* a further table of one: no name reaches it */
     bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
+
+/* fold.c: what a subquery folded into its query shows: names and their
+ * expressions, whose columns are Expr.star references. */
+typedef struct Flat {
+    const char *name;
+    const char *const *names;
+    Expr *const *cols;
+    int ncols;
+    Arena *a;
+} Flat;
+/* Folds what it can of s's FROM (once; before its tables open). */
+void fold_from(Db *db, struct Select *s, Arena *a);
+/* Column c's expression, to be bound where its name stands (a query
+ * `depth` levels further in than the one that reads the subquery). */
+Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth);
 
 typedef struct SourceList {
     Source *src;
@@ -381,6 +398,7 @@ bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t, const char *want);
+void source_list_hint(DbError *err, const Source *s, const char *want);
 /* "did you mean …? tables: …" for an unknown table name. */
 void table_list_hint(Db *db, DbError *err, const char *want);
 
@@ -878,6 +896,7 @@ static inline const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i 
  * initial select (one or more cores not naming c), then UNION [ALL] and
  * the cores that name c in their FROM. */
 bool cte_is_recursive(const Cte *c);
+bool has_window(const Expr *e); /* a window function in it (scan.c) */
 /* Materializes it (SQLite's queue: ORDER BY, LIMIT, OFFSET of the
  * recursive select); NULL on error. The table goes to db->temps. With
  * lazy, the table starts empty and its rows come when a scan asks

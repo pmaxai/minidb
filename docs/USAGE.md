@@ -413,7 +413,14 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   column's affinity as `=` would); `NULL` in the list matches nothing.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
   `SELECT` (rowid, column index, `IN` lists, ranges).
-- Joins on a `WITH` table or a `FROM (SELECT …)` result (16 rows or more)
+- A view, a `WITH` table or a `FROM (SELECT …)` that only picks, computes
+  or joins columns and filters rows is read as part of the query, as in
+  SQLite: `SELECT * FROM v WHERE id = 5` looks up one row, and `ORDER BY`
+  a distance computed in a subquery `LIMIT 10` searches like the query
+  written in one piece. With `DISTINCT`, `GROUP BY`, aggregates, `LIMIT`,
+  window functions or a compound in it (or `AS MATERIALIZED`) its rows
+  are stored first.
+- Joins on such a stored result (16 rows or more)
   get an automatic index on the joined column, as in SQLite, unless the
   comparison would convert some of its values. So do stored tables of 256
   rows or more whose joined column has no index (kept in memory until the
