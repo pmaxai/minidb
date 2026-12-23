@@ -36,6 +36,9 @@ Table *cold_source(Db *db, Table *t);
 /* Fills the stand-ins among sc's sources, or replaces them by their
  * tables; false with ctx->err set when the file cannot be read. */
 bool cold_fill(Scan *sc, const Expr *where);
+/* The stand-ins of sc's tables are empty again: another scan of them wants
+ * other rows (no row of theirs is used any more). */
+void cold_unfill(Scan *sc);
 /* About to spend on cold table t what reading this many of its rows in
  * passing costs (looking one up counts for up to 20): false when reading
  * it whole is the better deal by now. */

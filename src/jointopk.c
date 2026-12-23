@@ -6,6 +6,7 @@
  * through the join, more of them are taken, up to an eighth of the table;
  * then the join runs as ever. Rows left out come after all rows joined, so
  * k rows from the join are the answer. */
+#include "cold.h"
 #include "exec_int.h"
 #include "fts_match.h"
 
@@ -55,8 +56,8 @@ bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, i
     j->src = ranked_source(sc, e, &j->e);
     if (j->src < 0) return false;
     const Table *t = sl->src[j->src].t;
-    j->rows = t->rows.len;
-    if (t->gen || t->rows.len < 256 || (uint64_t)most > t->rows.len / 32) return false;
+    j->rows = t->origin ? (size_t)t->origin->root_rows : t->rows.len;
+    if (t->gen || j->rows < 256 || (uint64_t)most > j->rows / 32) return false;
     j->order = *by;
     j->order.e = (Expr *)j->e;
     j->take = (size_t)most * 4 + 32;
@@ -73,11 +74,24 @@ static bool take_best(const JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     }
     scan_narrow(o, own);
     if (o->failed) return false;
+    const Table *t = o->sl->src[0].t;
     const bool best = rank && o->ix && !o->match; /* the postings gave the best of them right away */
-    const size_t there = o->ix ? o->ix_n : o->narrowed ? o->end - o->next : o->sl->src[0].t->rows.len;
+    const size_t there = o->ix ? o->ix_n : o->narrowed ? o->end - o->next : t->rows.len;
     OrderTerm by = j->order;
     const Select q = {.where = (Expr *)own, .order = &by, .norder = 1};
     const int ref = -1;
+    if (!o->ix && (there <= j->take || (t->origin && o->rows_read))) {
+        /* all there are, or the table is still in the file and these are
+         * the rows a search of the index there found */
+        uint32_t *ix = arena_alloc_raw(o->ctx->arena, sizeof *ix * (there + 1));
+        for (size_t i = 0; i < there; i++) ix[i] = (uint32_t)((o->narrowed ? o->next : 0) + i);
+        *all = o->rows_read ? there < j->take : true;
+        o->ix = ix;
+        o->ix_n = there;
+        o->next = 0;
+        o->narrowed = true;
+        return true;
+    }
     if (rank ? !own || !scan_rank_topk(o, &q, NULL, &ref, (int64_t)j->take) : !scan_vec_topk(o, &q, NULL, &ref, (int64_t)j->take)) return false;
     if (!o->ix) return false; /* (a NULL distance, a MATCH with other conditions …) */
     *all = best ? there < j->take : there <= j->take;
@@ -85,15 +99,17 @@ static bool take_best(const JoinTopk *j, Scan *o, const Expr *own, bool *all) {
     return true;
 }
 
-bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
+static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     const int k = j->src;
     EvalCtx *ctx = sc->ctx;
     Arena *a = ctx->arena;
     if (sc->sl->n == 1) return take_best(j, sc, s->where, all);
     sc->first = k + 1;
-    scan_narrow(sc, s->where);
-    const Source *src = &sc->sl->src[k];
-    if (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < 256) return false;
+    Source *src = &sc->sl->src[k];
+    const bool cold = src->t->origin && !src->t->fts; /* (its rows first: those of the others go by them) */
+    if (cold) access_terms(sc, s->where);
+    else scan_narrow(sc, s->where);
+    if (!cold && (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k] || src->t->stream || src->t->rows.len < 256)) return false;
     Source *one = arena_alloc(a, sizeof *one);
     *one = *src;
     one->base = 0;
@@ -103,13 +119,24 @@ bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     *oc = *ctx;
     Scan *o = arena_alloc(a, sizeof *o);
     scan_init(o, list, &sc->items[k], oc);
-    if (!take_best(j, o, access_own_terms(sc, k), all)) {
-        sc->failed = o->failed;
-        return false;
+    const bool got = take_best(j, o, access_own_terms(sc, k), all);
+    src->t = one->t; /* (read as a whole after all) */
+    sc->failed = o->failed;
+    if (!got) return false;
+    if (cold) {
+        scan_narrow(sc, s->where);
+        if (sc->failed || (sc->ord ? sc->ord[0] : 0) != k || sc->fills[k]) return false;
     }
     sc->outer = o;
     sc->by_outer = 0;
     sc->semi = NULL;
     sc->semi_ix = NULL;
     return true;
+}
+
+bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
+    cold_unfill(sc);
+    const bool ok = best_joined(j, sc, s, all);
+    if (!ok) cold_unfill(sc);
+    return ok;
 }

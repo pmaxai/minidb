@@ -372,6 +372,16 @@ bool cold_fill(Scan *sc, const Expr *where) {
     return ok || cold_unreadable(sc);
 }
 
+void cold_unfill(Scan *sc) {
+    for (int k = 0; k < sc->sl->n; k++) {
+        Table *to = sc->sl->src[k].t;
+        if (!to->origin || !to->cold_work || to->fts || to->stream) continue;
+        to->cold_work = 0;
+        rows_free(to);
+        table_touch(to);
+    }
+}
+
 void cold_end(Db *db) {
     for (size_t i = 0; i < db->colds.len; i++) {
         struct ColdTable *c = &db->colds.items[i];

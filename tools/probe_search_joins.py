@@ -8,7 +8,10 @@ vectors and texts, NULL and zero vectors, rows without a partner or with
 many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
 subqueries, GROUP BY with min(distance). Exit 1 on a wrong answer.
 
-usage: tools/probe_search_joins.py [--bin B] [--seed S] [--rounds N] [--queries N]"""
+--file: the tables are written to a file, and every query is the first of
+its own process (tables that are not read as a whole).
+
+usage: tools/probe_search_joins.py [--bin B] [--seed S] [--rounds N] [--queries N] [--file]"""
 import argparse
 import json
 import os
@@ -16,12 +19,26 @@ import random
 import sqlite3
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORDS = "ant bee cat dog eel fox gnu hen ibis jay kit lynx".split()
 
 
-def run(binary, stmts):
+FILE = False
+
+
+def run(binary, start, qs):
+    if FILE:
+        with tempfile.TemporaryDirectory() as d:
+            db = os.path.join(d, "x.db")
+            one = lambda text: subprocess.run([binary, "--json", db], input=text, capture_output=True, text=True).stdout
+            one(";\n".join(start) + ";\n")
+            return [json.loads(one(("PRAGMA vector_recall = 1;\n" if "PRAGMA" in start[-1] else "") + q + ";\n").splitlines()[-1]) for q in qs]
+    return run_all(binary, start + qs)[len(start):]
+
+
+def run_all(binary, stmts):
     out = subprocess.run([binary, "--json"], input=";\n".join(stmts) + ";\n", capture_output=True, text=True).stdout.splitlines()
     return [json.loads(x) for x in out]
 
@@ -62,7 +79,7 @@ def tables(r, n, nd):
 
 
 def vectors(r, binary, nq):
-    d, n, nd = r.randint(2, 5), r.choice([700, 1500, 5000]), r.choice([30, 300, 2000])
+    d, n, nd = r.randint(2, 5), r.choice([700, 1500, 5000] if not FILE else [6000, 20000, 40000]), r.choice([30, 300, 2000] if not FILE else [300, 9000])
     vec = lambda: "[" + ",".join(str(r.choice([-1, 0, 1, 2, 0.5, -0.25]) if r.random() < 0.7 else round(r.gauss(0, 1), 2)) for _ in range(d)) + "]"
     odd = r.random() < 0.3
     row = lambda i: "(%d, %s, %s)" % (i, r.choice(["NULL"] + [str(r.randint(1, nd + 3))] * 20), "NULL" if odd and r.random() < 0.01 else "vector('%s')" % vec())
@@ -71,7 +88,7 @@ def vectors(r, binary, nq):
     if r.random() < 0.5:
         start.append("CREATE INDEX chunks_doc ON chunks (doc)")
     if r.random() < 0.4 and not odd:
-        start += ["CREATE VECTOR INDEX vi ON chunks (e)", "PRAGMA vector_recall = 1"]
+        start += ["CREATE VECTOR INDEX vi ON chunks (e) METRIC %s" % r.choice(["cosine", "l2"]), "PRAGMA vector_recall = 1"]
     pairs = []
     for _ in range(nq):
         key = r.choice(["vec_distance_cosine(m.e, vector('%s'))", "vec_distance_l2(vector('%s'), m.e)"]) % vec()
@@ -82,12 +99,12 @@ def vectors(r, binary, nq):
         else:
             q, full, _ = query(r, "chunks m", key, "id", ["%s < %s" % (key, r.choice(["1", "0.5", "3"]))] if r.random() < 0.2 else [])
         pairs.append((q, q.replace(key, "(%s + 0)" % key), full))
-    res = run(binary, start + [x for p in pairs for x in p[:2]])[len(start):]
+    res = run(binary, start, [x for p in pairs for x in p[:2]])
     return [(p[0], p[2], res[2 * i], res[2 * i + 1]) for i, p in enumerate(pairs)]
 
 
 def ranks(r, binary, nq):
-    n, nd = r.choice([700, 1500, 4000]), r.choice([30, 300, 2000])
+    n, nd = r.choice([700, 1500, 4000] if not FILE else [6000, 12000]), r.choice([30, 300, 2000])
     text = lambda: " ".join(WORDS[min(11, int(r.expovariate(0.5)))] for _ in range(r.randint(1, 12)))
     ext = r.random() < 0.5  # the fts5 table's rowid is the document's id, else a table between them
     start = tables(r, n, nd if not ext else n) + ["CREATE VIRTUAL TABLE f USING fts5(body)"] + \
@@ -98,7 +115,7 @@ def ranks(r, binary, nq):
         q, full, _ = query(r, "f m", r.choice(["bm25(f)", "rank"]), "rowid", [match])
         q = q.replace("f m ", "f ").replace("f m,", "f,").replace("m.doc", "f.rowid").replace("m.rowid", "f.rowid").replace("rank", "f.rank")
         qs.append((q, full))
-    res = run(binary, start + [q for q, _ in qs])[len(start):]
+    res = run(binary, start, [q for q, _ in qs])
     db = sqlite3.connect(":memory:", isolation_level=None)
     for s in start:
         db.execute(s)
@@ -117,7 +134,10 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--queries", type=int, default=30)
+    ap.add_argument("--file", action="store_true")
     a = ap.parse_args()
+    global FILE
+    FILE = a.file
     total = wrong = 0
     close = lambda x, y: x == y or (isinstance(x, float) and isinstance(y, float) and abs(x - y) <= 1e-9 * max(abs(x), abs(y), 1e-9))
     for seed in range(a.seed, a.seed + a.rounds):
