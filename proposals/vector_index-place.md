@@ -111,12 +111,22 @@ Seen on the way, on main as well (not from this branch; for the main agent):
 - `./build.sh unit` on this processor: FAIL test_mat8
   (unittests/test_mat8.c:99: ez < 4e-3: avx vnni 1 x 94 x 15 x 24:
   0.00491293), on main at 3259530 too.
-- `tools/probe_recall.py --rounds 30 --method ivf_rank` on this processor:
-  6 of 360 groups below their target (seeds 20, 23, 30: e.g. "seed 23
-  changed: clusters 384 dims n 17869 l2, between queries, k 10: recall
-  0.903 < 0.95"), on main at 3259530 too and with either placement;
-  --method ivf_est: 0 below. EXPERIMENTS.md has 0 below for ivf_rank,
-  measured with tiles.
+- `tools/probe_recall.py --rounds 30 --method ivf_rank`: 6 of 360 groups
+  below their target (seeds 20, 23, 30: e.g. "seed 23 changed: clusters
+  384 dims n 17869 l2, between queries, k 10: recall 0.903 < 0.95", "seed
+  20 grown: duplicates 64 dims, other queries: 0.700 < 0.8", "seed 30 a
+  few more: clusters 64 dims, between queries: 0.980 < 0.99"), on main at
+  3259530 too, with either placement, and with every centroid tried for
+  every row (a scratch build): not the placement. --method ivf_est: 0
+  below. EXPERIMENTS.md's "0 below" for ivf_rank is from 120 groups, that
+  is seeds 1 to 10, so these three may fail on any processor: the
+  scale of ivf_rank.c, measured on 40 rows as queries, does not always
+  carry over to queries between or unlike the rows.
+- tests/bench.py --seed 1 … 12 (other data and queries), the indexed
+  vector benchmarks: all ok, for main at 51de16b and for
+  exp/vector_index-tree (which has this placement); the least recall
+  seen: vec1m_r99 0.992 (target 0.99: two more missed rows of 500 would
+  fail it), vec1m_r95 0.964, vec_index_query 0.958 (main) / 0.961.
 
 ## Changes
 - src/ivf.c: nearest_fast gives the score of the list it found;
@@ -143,6 +153,9 @@ Nothing in the file format, build.sh, tests/ or the core types.
   typ2 (0.49). FAR 2 would move it and check more rows of real data.
 
 ## Log (newest first)
+2026-12-23 21:05 UTC: "Seen on the way" corrected (the recall probe's
+three seeds are not this processor's alone) and the 12 seeds of the
+bench added. Nothing else changed since 6280b3f.
 2026-12-23 18:55 UTC: main merged twice more (to 45cacd9), the gate both
 ways and clang at 6280b3f: ok. Ready.
 2026-12-23 16:55 UTC: built and measured (above); gate on and off ok
