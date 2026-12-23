@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 04:37 UTC
+Updated: 2026-12-23 04:56 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 04:56 UTC (23 Dec) speed: conditions of a join are tested as soon as
+  their tables have a row (joinearly.c); LIKE, IN, OR, functions and
+  subqueries were only tested on finished pairs: 75 -> 3 ms, joins without
+  an equality 38.8 s -> 16 ms. tools/probe_join_filters.py.
 - 04:37 UTC (23 Dec) speed: rows under a distance of another row (vecnear.c:
   near-duplicates, `JOIN b ON dist(a.e, b.e) < c`, EXISTS) come through the
   index or clusters: 5,000 rows with themselves 1301 -> 27 ms.
@@ -50,9 +54,6 @@ None open.
 - 02:21 UTC (23 Dec) speed: scores made of a distance or rank (1 - d DESC,
   1 / (1 + d), round(), -rank; score.c) search like it, also in WHERE,
   joins and groups (max(1 - d)): 30k x 64 3.3 -> 0.5 ms.
-- 02:12 UTC (23 Dec) reviewed exp/statements-ahead (long INSERTs parsed by a
-  second thread while the one before runs): new default, load_rows 0.60 ->
-  0.50 s, in memory 0.33 -> 0.20 s.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

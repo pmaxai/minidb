@@ -1,0 +1,17 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 200}
+{"ok": true, "changes": 120}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[0, null, null]]}
+{"ok": true, "columns": ["count(*)", "sum(b.id)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["id", "count(b.id)", "sum(b.id)"], "rows": [[1, 0, null], [2, 0, null], [3, 0, null], [4, 0, null], [5, 3, 240], [6, 0, null], [7, 3, 240]]}
+{"ok": true, "columns": ["count(*)", "count(b.id)"], "rows": [[200, 0]]}
+{"ok": true, "columns": ["count(*)", "count(b.id)"], "rows": [[0, 0]]}
+{"ok": true, "columns": ["id", "id", "id"], "rows": [[7, null, 200], [6, null, 199], [6, null, 200]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[5732, 583008, 346848]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)", "sum(b.id)"], "rows": [[0, null, null]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[109, 953]]}
+{"ok": true, "columns": ["count(*)", "count(a.id)", "count(b.id)"], "rows": [[182, 171, 182]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 18, "column": 1, "hint": "see the message; error codes are listed in docs/USAGE.md"}}

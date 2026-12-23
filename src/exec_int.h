@@ -468,6 +468,8 @@ typedef struct Scan {
     const Expr *match;  /* one fts5 source: the `t MATCH const` term ix came from */
     struct JoinTerms *terms; /* joins: the conditions one by one (joinplan.c; NULL: too many) */
     uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
+    uint32_t by_lists;  /* … those tested on all rows of a level (LevelPath.mask) */
+    struct EarlyTerms *early; /* … those tested before the last level has a row (joinearly.c; NULL: none) */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     const Expr *own;    /* … outer's WHERE */
@@ -487,6 +489,7 @@ typedef struct Scan {
     int first;          /* joins: 1 + the source that has to be the outermost (0: any; before scan_narrow) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     int *on_lvl;        /* … the level where item j's ON has all its tables */
+    uint32_t empty;     /* … levels without rows in their current round (early_start) */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
     bool walk_back;     /* … from its end */
@@ -712,6 +715,22 @@ bool access_local_to(const SourceList *sl, int k, const Expr *e);
 void access_terms(Scan *sc, const Expr *where);
 uint32_t access_term_bit(const Scan *sc, const Expr *w);
 bool access_where_holds(const Scan *sc);
+bool access_term(const Scan *sc, int i, const Expr **w, int *from); /* term i; from: 0 WHERE, else an item's ON; false: no more */
+uint32_t access_held_found(const Scan *sc); /* the bits of those that hold by the way the rows were found */
+/* joinearly.c: terms tested before the last level has a row. After the
+ * other access_plan_… functions; do the terms due once level L has a row
+ * pass; can the LEFT JOIN's level k have rows; after a row of the last
+ * level: is testing the terms with subqueries early worth it (false: an
+ * error). early_own: the terms on level k alone (their bits), early_list:
+ * the rows of t that pass them (in the order given, NULL: the table's);
+ * NULL if one gives an error. */
+void early_plan(Scan *sc);
+uint32_t early_held(const Scan *sc);
+bool early_pass(Scan *sc, int L);
+bool early_start(Scan *sc, int k);
+bool early_look(Scan *sc);
+uint32_t early_own(const Scan *sc, int k);
+const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
 /* … for joins that are all inner: a.x = b.y and b.y < 5 give a.x < 5 (Scan.derived). */
 void access_derive(Scan *sc);

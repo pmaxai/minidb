@@ -56,10 +56,20 @@ bool access_only_term(const Scan *sc, int k, const Expr *term) {
     return access_term_bit(sc, term) != 0;
 }
 
+uint32_t access_held_found(const Scan *sc) {
+    return (sc->unsure ? 0 : sc->by_paths) | sc->by_lists | (sc->outer && sc->outer->exact ? sc->by_outer : 0);
+}
+
 /* The conditions that hold for the current rows because of how they were
- * found. */
-static uint32_t held(const Scan *sc) {
-    return (sc->unsure ? 0 : sc->by_paths) | (sc->outer && sc->outer->exact ? sc->by_outer : 0);
+ * found, or because they were tested early. */
+static uint32_t held(const Scan *sc) { return access_held_found(sc) | early_held(sc); }
+
+bool access_term(const Scan *sc, int i, const Expr **w, int *from) {
+    const struct JoinTerms *t = sc->terms;
+    if (!t || i >= t->n) return false;
+    *w = t->w[i];
+    *from = t->from[i];
+    return true;
 }
 
 bool access_where_holds(const Scan *sc) {

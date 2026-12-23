@@ -30,6 +30,10 @@ struct LevelPath {
     const Expr *term;         /* LP_ROWID / LP_INDEX: … of this condition, true for exactly the rows found */
     JoinHash *hash;           /* LP_HASH */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
+    uint32_t mask;            /* LP_SCAN: terms on this table alone (early_own), tested on all its rows when it starts again */
+    int starts;
+    const uint32_t *own;      /* … the rows that pass, nown of them */
+    size_t nown;
     int *by, nby;             /* SQLite reads the level through an automatic index: rows come in the order of these columns … */
     uint32_t *order;          /* … made when the level first starts: every row's position */
     /* candidates of the level's current round */
@@ -283,7 +287,8 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (p->kind == LP_SCAN) find_hash(sc, k, where, p);
         if (sc->autos && sc->autos[k]) plan_ordered(sc, k, sc->autos[k], where, p);
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
-        any = any || p->kind != LP_SCAN || p->by;
+        if (p->kind == LP_SCAN && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
+        any = any || p->kind != LP_SCAN || p->by || p->mask;
     }
     sc->paths = any ? paths : NULL;
     for (int k = 0; k < sl->n; k++) sc->by_paths |= access_term_bit(sc, paths[k].term);
@@ -314,7 +319,15 @@ void access_level_start(Scan *sc, int k) {
         p->list = p->order;
         p->n = t->rows.len;
     }
-    if (p->kind == LP_SCAN) return;
+    if (p->kind == LP_SCAN) {
+        if (p->mask && ++p->starts == 2 && (p->own = early_list(sc, k, p->mask, p->order, &p->nown)) != NULL) sc->by_lists |= p->mask;
+        if (p->own) {
+            p->mode = LM_LIST;
+            p->list = p->own;
+            p->n = p->nown;
+        }
+        return;
+    }
     if (p->kind == LP_HASH) {
         if (join_hash_rows(sc, k, p->hash, &p->list, &p->n)) p->mode = LM_LIST;
         return;

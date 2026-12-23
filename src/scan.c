@@ -494,6 +494,13 @@ static void lateral_run(Scan *sc, int k) {
 static void level_start(Scan *sc, int k) {
     sc->pos[k] = -1;
     sc->matched[k] = false;
+    if (sc->early) {
+        sc->empty &= ~(1u << k);
+        if (!early_start(sc, k)) {
+            sc->empty |= 1u << k;
+            return;
+        }
+    }
     if (sc->sl->src[k].lateral) lateral_run(sc, k);
     if (sc->paths) access_level_start(sc, k);
 }
@@ -588,7 +595,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     }
     for (;;) {
         int k = sc->ord ? sc->ord[L] : L;
-        const Row *r = level_next(sc, k);
+        const Row *r = sc->empty >> k & 1 ? NULL : level_next(sc, k);
         bool produced = false;
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
@@ -616,6 +623,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             if (!pass) continue;
         }
+        if (produced && sc->early && !early_pass(sc, L)) continue;
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) {
                 sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof(HashMap));
@@ -626,6 +634,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (produced) {
             if (L == n - 1) {
                 sc->alike = sc->counts && r ? access_level_rest(sc, k) : 1;
+                if (sc->early && !early_look(sc)) {
+                    *ok = false;
+                    return false;
+                }
                 return true;
             }
             L++;

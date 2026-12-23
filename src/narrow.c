@@ -702,6 +702,7 @@ void scan_narrow(Scan *sc, const Expr *where) {
         access_plan_join(sc, where);
         access_plan_outer(sc);
         access_plan_semi(sc, where);
+        early_plan(sc);
     }
     if (sc->sl->n != 1) return;
     Table *t = sc->sl->src[0].t;

@@ -1,0 +1,222 @@
+/* A join's conditions tested as early as they can be, as SQLite does: a
+ * term of WHERE, or of an inner join's ON, once the loops have a row of
+ * every table it reads (joinplan.c has the terms). A row that fails is not
+ * joined with anything. The ON terms of a LEFT JOIN that read only earlier
+ * tables are tested before its level starts: a false one means no rows.
+ *
+ * A table that is scanned again for every row of the levels before it is
+ * tested by its own terms once: the second round lists the rows that pass.
+ *
+ * Terms with a subquery wait until the join turns out to give more rows
+ * than the level they would be tested at (then they have run, so that it
+ * is known what they read; before, most rows may find no partner).
+ *
+ * An error in a term tested early is not reported here: the term counts as
+ * passed, from then on nothing holds early, and whoever tests the finished
+ * row reports it. */
+#include "exec_int.h"
+#include "functions.h"
+
+enum { TERMS = 32, LEVELS = 32, WAKE = 64 };
+
+typedef struct Early {
+    const Expr *w;
+    uint32_t bit;
+    int level;  /* loop level after whose row it is tested */
+    int item;   /* start: the LEFT JOIN whose level it starts, else 0 */
+} Early;
+
+struct EarlyTerms {
+    Early t[TERMS];
+    int n;
+    uint32_t held;      /* the bits of those that passed: they are tested on every row of their level from then on */
+    bool failed;        /* one gave an error */
+    Early late[TERMS];  /* with subqueries, not tested yet */
+    int nlate;
+    uint64_t made[LEVELS], look; /* rows per level; the next look at late at so many of the last */
+};
+
+/* Is e made of columns, constants, operators and functions that always
+ * give the same for the same arguments? subs: subqueries are fine, too. */
+static bool plain(const Expr *e, bool subs, bool *has_sub) {
+    if (!e || e->konst) return true;
+    if (e->win || e->agg || e->kind == EX_MATCH || e->kind == EX_FTS_AUX || e->kind == EX_STAR) return false;
+    if (e->sub || e->kind == EX_SUBQUERY || e->kind == EX_EXISTS) {
+        *has_sub = true;
+        if (!subs || !e->sub) return false;
+    }
+    if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet)) return false;
+    if (!plain(e->a, subs, has_sub) || !plain(e->b, subs, has_sub) || !plain(e->c, subs, has_sub)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!plain(e->args[i], subs, has_sub)) return false;
+    }
+    return true;
+}
+
+static int level_of(const Scan *sc, int src) { return sc->lvl ? sc->lvl[src] : src; }
+
+/* The last loop level whose table e reads (0: none). */
+static int last_level(const Scan *sc, uint32_t reads) {
+    int L = 0;
+    for (int s = 0; s < sc->sl->n; s++) {
+        if ((reads >> s & 1) && level_of(sc, s) > L) L = level_of(sc, s);
+    }
+    return L;
+}
+
+void early_plan(Scan *sc) {
+    const SourceList *sl = sc->sl;
+    sc->early = NULL;
+    if (sc->rj || sl->n < 2 || sl->n > LEVELS || sc->done || sc->failed) return;
+    const Expr *w;
+    int from;
+    struct EarlyTerms *et = NULL;
+    bool any = false;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        bool sub = false;
+        if (!plain(w, true, &sub)) continue;
+        if (sub && (from || sc->fills[from])) continue;
+        const int L = sub ? sl->n - 1 : last_level(sc, access_reads(sl, w));
+        const bool start = from && sc->fills[from];
+        const int usual = from ? (sc->ord && !start ? sc->on_lvl[from] : level_of(sc, from)) : sl->n - 1; /* where it is tested anyway */
+        if (from && L >= usual) continue;
+        if (!et) {
+            et = arena_alloc(sc->ctx->arena, sizeof *et);
+            et->look = WAKE;
+        }
+        const Early e = {w, 1u << i, L, start ? from : 0};
+        if (sub) {
+            et->late[et->nlate++] = e;
+        } else {
+            et->t[et->n++] = e;
+        }
+        any = any || sub || L < usual;
+    }
+    if (any) sc->early = et;
+}
+
+uint32_t early_held(const Scan *sc) { return sc->early && !sc->early->failed ? sc->early->held : 0; }
+
+/* False: w is false or NULL for the current rows. */
+static bool holds(Scan *sc, const Expr *w) {
+    EvalCtx *ctx = sc->ctx;
+    DbError *was = ctx->err, scratch = {0};
+    Value v;
+    ctx->err = &scratch;
+    const bool ok = eval_expr(ctx, w, &v);
+    ctx->err = was;
+    if (!ok) sc->early->failed = true;
+    return !ok || value_truth(v) == 1;
+}
+
+bool early_pass(Scan *sc, int L) {
+    struct EarlyTerms *et = sc->early;
+    const uint32_t found = access_held_found(sc);
+    for (int i = 0; i < et->n; i++) {
+        const Early *e = &et->t[i];
+        if (e->level != L || e->item || (found & e->bit)) continue;
+        if (!holds(sc, e->w)) return false;
+        et->held |= e->bit;
+    }
+    et->made[L]++;
+    return true;
+}
+
+bool early_start(Scan *sc, int k) {
+    struct EarlyTerms *et = sc->early;
+    for (int i = 0; i < et->n; i++) {
+        if (et->t[i].item != k || !k) continue;
+        if (!holds(sc, et->t[i].w)) return false;
+        et->held |= et->t[i].bit;
+    }
+    return true;
+}
+
+/* The tables a term with subqueries reads; false: not known (yet). */
+static bool sub_reads(const SourceList *sl, const Expr *e, uint32_t *reads) {
+    if (!e) return true;
+    if (e->sub) {
+        if (e->sub->no_memo) return false;
+        for (int i = 0; e->sub->correlated && i < e->sub->nouter; i++) {
+            const Expr *c = e->sub->outer[i];
+            if (c->depth) continue;
+            const int s = access_src_of_col(sl, c->col);
+            if (s < 0) return false;
+            *reads |= 1u << s;
+        }
+        if (e->sub->correlated && !e->sub->nouter) return false;
+    } else if (e->kind == EX_COLUMN && e->depth == 0) {
+        const int s = access_src_of_col(sl, e->col);
+        if (s < 0) return false;
+        *reads |= 1u << s;
+    }
+    if (!sub_reads(sl, e->a, reads) || !sub_reads(sl, e->b, reads) || !sub_reads(sl, e->c, reads)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!sub_reads(sl, e->args[i], reads)) return false;
+    }
+    return true;
+}
+
+bool early_look(Scan *sc) {
+    struct EarlyTerms *et = sc->early;
+    const int last = sc->sl->n - 1;
+    if (!et->nlate || et->made[last] < et->look) return true;
+    et->look *= 4;
+    if (!bind_unrun(sc->ctx)) return false;
+    int m = 0;
+    for (int i = 0; i < et->nlate; i++) {
+        Early e = et->late[i];
+        uint32_t reads = 0;
+        if (!sub_reads(sc->sl, e.w, &reads)) continue; /* (never) */
+        e.level = last_level(sc, reads);
+        if (e.level == last) continue;
+        if (et->made[e.level] * 2 > et->made[last]) {
+            et->late[m++] = e; /* (not worth it so far) */
+            continue;
+        }
+        et->t[et->n++] = e; /* (from the next row of its level on) */
+    }
+    et->nlate = m;
+    return true;
+}
+
+uint32_t early_own(const Scan *sc, int k) {
+    const Expr *w;
+    int from;
+    uint32_t own = 0;
+    const uint32_t only = 1u << k;
+    if (sc->rj || sc->sl->n > LEVELS) return 0;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        bool sub = false;
+        const bool of_k = from == k || !(sc->fills[k] || sc->fills[from]); /* (WHERE is no condition on a LEFT JOIN's rows) */
+        if (of_k && plain(w, false, &sub) && !w->konst && access_reads(sc->sl, w) == only) own |= 1u << i;
+    }
+    return own;
+}
+
+const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n) {
+    const Table *t = sc->sl->src[k].t;
+    EvalCtx *ctx = sc->ctx;
+    uint32_t *list = arena_alloc_raw(ctx->arena, sizeof *list * (t->rows.len + 1));
+    DbError *was = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = true;
+    size_t m = 0;
+    for (size_t i = 0; i < t->rows.len && ok; i++) {
+        const uint32_t p = order ? order[i] : (uint32_t)i;
+        const Expr *w;
+        int from;
+        bool pass = true;
+        scan_fill(sc, k, t->rows.items[p]);
+        for (int j = 0; pass && ok && access_term(sc, j, &w, &from); j++) {
+            Value v;
+            if (!(terms >> j & 1)) continue;
+            ok = eval_expr(ctx, w, &v);
+            pass = ok && value_truth(v) == 1;
+        }
+        if (pass) list[m++] = p;
+    }
+    ctx->err = was;
+    *n = m;
+    return ok ? list : NULL;
+}
