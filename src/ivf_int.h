@@ -218,6 +218,12 @@ size_t ivf_est_size(int nlist, uint32_t dims);
 /* NULL: damaged. *from: ix->from (malloc'd). whole: all of it. */
 IvfEst *ivf_est_get(Pager *p, PageNo root, uint64_t at, int nlist, uint32_t dims, bool whole, float **from);
 
+/* Is a squared distance D between rows less than what floats tell apart in
+ * the distances to the lists? Then the statistics say nothing about which
+ * list holds the nearest rows (some numbers are 1e6 and the rows a
+ * thousandth of a millionth of that apart). q2: |q − from|²; from2: |from|². */
+bool ivf_est_blurred(const IvfEst *e, double from2, double q2, double D);
+
 /* Keep it up to date: after the entries todo[0 .. n) came into the lists,
  * and after anything changed in these (their r2 is right again). */
 void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n);

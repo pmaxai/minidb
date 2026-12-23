@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Vectors with very large and very small numbers (their squares overflow a
-float, or vanish): searches with a vector index must give the distances that
-searches without one give, also after changes, and nothing may crash.
+float, or vanish): exact searches with a vector index must give the distances
+that searches without one give, also after changes, the default ones most of
+them, and nothing may crash.
 
 usage: tools/probe_vec_huge.py [--bin ./minidb] [--rounds 20] [--seed 1]
 """
@@ -44,18 +45,24 @@ def main():
     for seed in range(a.seed, a.seed + a.rounds):
         load, index, after = script(random.Random(seed))
         out = []
-        for stmts in (load + [index] + after, load + after):
+        for stmts in (load + after, load + [index, "PRAGMA vector_recall = 'exact';"] + after, load + [index] + after):
             p = subprocess.run([a.bin, "--json"], input="\n".join(stmts), text=True, capture_output=True, timeout=300)
             if p.returncode or "ERROR" in p.stderr or "runtime error" in p.stderr:
                 print(f"seed {seed}: exit {p.returncode} {p.stderr[-300:]}")
                 bad += 1
-            out.append([json.loads(x).get("rows") for x in p.stdout.splitlines()[-len(after):]])
-        for q, x, y in zip(after, *out):
+            out.append([[v[1] for v in json.loads(x).get("rows") or []] for x in p.stdout.splitlines()[-len(after):]])
+        hit = asked = 0
+        for q, want, exact, near in zip(after, *out):
             total += 1
-            if [v[1] for v in x or []] != [v[1] for v in y or []]:
-                print(f"seed {seed}: {q[:200]}\n  with an index {x}\n  without {y}")
+            if exact != want:
+                print(f"seed {seed}: {q[:200]}\n  with an index {exact}\n  without {want}")
                 bad += 1
                 break
+            asked += len(want)
+            hit += sum(1 for d in near if d is None or (want[-1] is not None and d <= want[-1]))
+        if hit < 0.8 * asked:  # (the default's target is 0.95 on average)
+            print(f"seed {seed}: at the default recall target only {hit} of {asked} nearest rows found")
+            bad += 1
     print(f"{total} statements, {bad} problems")
     return 1 if bad else 0
 

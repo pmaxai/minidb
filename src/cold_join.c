@@ -227,6 +227,7 @@ static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
         if (row) scan_fill(sc, x->j, row[i]);
         Value v;
         if (!key_now(sc->ctx, x, true, &v)) return false;
+        v = apply_affinity(sc->ctx->arena, v, AFF_NUMERIC); /* (3.0 is rowid 3) */
         if (v.type == VT_INT) ids[m++] = v.u.i;
     }
     need->ids = ids;

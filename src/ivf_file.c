@@ -363,10 +363,12 @@ bool ivf_file_est_search(IvfFile *f, Pager *p, const float *q, uint32_t dims, si
     ivf_est_begin(&e, f->est, qn, s.qq, k, mode, a, NULL, NULL, 0);
     s.errs = ivf_est_errors(&e, &s.errs2);
     bits_query(&s.bits, qn, dims, a);
+    const double from2 = f->l2 ? ivf_dotf(f->from, f->from, dims) : 0;
     for (size_t look = 1;;) {
         if (top.n == k && st->lists_scanned >= look) {
             e.kept = (double)(s.kept + 1) / (double)(s.asked + 1); /* (of the rows near enough to be asked) */
-            if (ivf_est_enough(&e, f->l2 ? top.h[0] * top.h[0] : 2 * top.h[0])) return true;
+            const double D = f->l2 ? top.h[0] * top.h[0] : 2 * top.h[0];
+            if (ivf_est_enough(&e, D)) return !f->l2 || !ivf_est_blurred(f->est, from2, s.qq, D);
             look = st->lists_scanned + 1 + st->lists_scanned / 8;
         }
         const int c = ivf_est_next(&e);

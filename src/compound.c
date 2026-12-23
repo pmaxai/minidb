@@ -274,7 +274,8 @@ static Expr *number(Arena *a, int64_t n) {
 static size_t rows_needed(Db *db, const Select *w) {
     enum { MOST = 1 << 20 };
     DbError scratch = {0};
-    EvalCtx ctx = {.arena = &db->stmt_arena, .err = &scratch};
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, NULL, &scratch);
     int64_t limit, offset = 0;
     if (!w->limit || !eval_limit(&ctx, w->limit, &limit) || (w->offset && !eval_limit(&ctx, w->offset, &offset))) return 0;
     if (offset < 0) offset = 0;
@@ -358,7 +359,8 @@ static bool all_appended(const Select *w) {
 
 static bool finish(Db *db, Select *w, RowBuf *acc, const int *colls, RowSink *sink, DbError *err) {
     Arena *a = &db->stmt_arena;
-    EvalCtx ctx = {.arena = a, .err = err};
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, db, NULL, err);
     int64_t limit = -1, offset = 0;
     if (w->limit && !eval_limit(&ctx, w->limit, &limit)) return false;
     if (w->offset && !eval_limit(&ctx, w->offset, &offset)) return false;

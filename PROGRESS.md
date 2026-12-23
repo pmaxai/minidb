@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 22:40 UTC
+Updated: 2026-12-23 23:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 23:55 UTC (23 Dec) fixes, found with stand-ins for the program that any probe
+  can use (tools/cold_shell.py: a process per query; param_shell.py: literals
+  as parameters of prepared statements; serve_shell.py: through a server): a
+  join of a large table in the file with a derived table by a REAL key was
+  empty (since 23 Dec 17:42); preparing a compound query with LIMIT ? or
+  read_vectors(?, ?) failed; LIMIT (SELECT …) of a compound was refused;
+  searches at recall 0.95 found none of the nearest rows where numbers of 1e6
+  stand next to differences of 1 (floats cannot tell the lists apart: exact
+  search then).
 - 22:38 UTC (23 Dec) fixes: since 20:32 a query in a process of its own along an
   index with a long IN list or a function of constants could crash or give
   wrong rows (sets kept in an arena that was reset: `eval_borrow`, eval.h;

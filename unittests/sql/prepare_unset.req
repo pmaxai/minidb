@@ -1,0 +1,11 @@
+{"sql": "CREATE TABLE t(a INTEGER PRIMARY KEY, b)"}
+{"sql": "INSERT INTO t VALUES (1, 'x'), (2, 'y'), (3, 'z')"}
+{"prepare": "u", "sql": "SELECT a FROM t UNION SELECT a + 1 FROM t ORDER BY 1 DESC LIMIT ? OFFSET ?"}
+{"run": "u", "params": [2, 1]}
+{"run": "u", "params": [1, 0]}
+{"prepare": "s", "sql": "SELECT (SELECT a FROM t EXCEPT SELECT 1 ORDER BY 1 LIMIT :n)"}
+{"run": "s", "params": {"n": 1}}
+{"prepare": "r", "sql": "SELECT count(*) FROM read_vectors(?, ?)"}
+{"run": "r", "params": ["no such file", 4]}
+{"sql": "SELECT a FROM t UNION ALL SELECT 9 LIMIT (SELECT 2) OFFSET (SELECT 1)"}
+{"sql": "SELECT a FROM t UNION SELECT 9 LIMIT ?", "params": ["x"]}

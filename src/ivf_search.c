@@ -475,7 +475,12 @@ bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims,
         const bool ok = ivf_est_walk(ix, col, q, qn, ivf_dotf(qn, qn, dims), keep, ud, mode, &top, st);
         /* (went by groups, ivf_est_groups.c: did that save products?) */
         if (ix->groups && ivf_tree_groups != groups0) ivf_groups_used(ix->groups, IVF_GROUPS_EST, ix->nlist, ivf_tree_lists - lists0);
-        return ok && top_out(&top, a, pos, n);
+        if (!ok) return false;
+        const double from2 = ix->l2 ? ivf_dotf(ix->from, ix->from, dims) : 0;
+        if (!ix->l2 || top.hn < k || !ivf_est_blurred(ix->est, from2, 2 * (ivf_dotf(qn, qn, dims) + from2), top.h[0] * top.h[0])) {
+            return top_out(&top, a, pos, n);
+        }
+        st->miss = 0; /* (exactly, then) */
     }
     /* a level above the lists (ivf_groups.c): the order starts with the
      * groups, and a group that comes up is replaced by its lists. Not for
