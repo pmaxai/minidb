@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -257,7 +258,10 @@ def run(binary, db, sql):
 
 
 def same_set(q, x, y):
-    if "ORDER BY" in q or "LIMIT" in q:
+    # (rows equal in ORDER BY … DESC: an index walked backwards gives them
+    # from the last rowid, a range of rowids that is sorted from the first)
+    ties = re.search(r"\bid BETWEEN .* ORDER BY \w+ DESC$", q)
+    if ("ORDER BY" in q and not ties) or "LIMIT" in q:
         return False
     x, y = json.loads(x), json.loads(y)
     if "rows" not in x or "rows" not in y:

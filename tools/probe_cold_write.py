@@ -13,6 +13,7 @@ integrity_check.
   tools/probe_cold_write.py [--bin ./minidb] [--rounds N] [--seed N]
 """
 import argparse
+import json
 import os
 import random
 import re
@@ -131,6 +132,14 @@ def read(r):
                      f"SELECT rowid, {c} FROM {t} ORDER BY rowid DESC LIMIT 5", f"SELECT rowid FROM {t} ORDER BY {c}, rowid LIMIT 5"])
 
 
+def other_order(q, p, s):
+    """RETURNING gives its rows in the order they were found in, by the rowids
+    or by an index: which one takes fewer rows is judged by the rows at hand."""
+    if "RETURNING" not in q or '"rows"' not in p or '"rows"' not in s:
+        return False
+    return sorted(map(json.dumps, json.loads(p)["rows"])) == sorted(map(json.dumps, json.loads(s)["rows"]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
@@ -163,7 +172,7 @@ def main():
                     p, s = (re.sub(r'"line": \d+', "", o) for o in (p, s))
                     total += 1
                     errors += p.startswith('{"ok": false')
-                    if p != s:
+                    if p != s and not other_order(q, p, s):
                         print(f"seed {seed} batch {batch}: {q}\n  cold {p[:400]}\n  warm {s[:400]}")
                         return 1
                 if batch % 6 == 5 or batch == a.batches - 1:

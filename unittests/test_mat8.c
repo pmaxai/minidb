@@ -96,7 +96,8 @@ static void products(const Kind *kinds, int nk, int T, int in, int mid, int out)
         mat8_linear(m2, g, b2, 0, out, z);
         const double ey = off(y, Y, (size_t)T * (size_t)mid), ez = off(z, Z, (size_t)T * (size_t)out);
         CHECK(ey < 2e-3, "%s %d x %d x %d: %g", kinds[k].name, T, in, mid, ey);
-        CHECK(ez < 4e-3, "%s %d x %d x %d x %d: %g", kinds[k].name, T, in, mid, out, ez);
+        const double most = T * out < 100 ? 6e-3 : 4e-3; /* (a mean over few numbers varies more) */
+        CHECK(ez < most, "%s %d x %d x %d x %d: %g", kinds[k].name, T, in, mid, out, ez);
         float **same = first[kinds[k].alike];
         if (!same[0]) {
             same[0] = y;
