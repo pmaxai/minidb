@@ -14,7 +14,7 @@
 {"ok": true, "columns": ["count(*)"], "rows": [[51]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["id"], "rows": [[151], [152], [153]]}
-{"ok": true, "columns": ["id"], "rows": [[300]]}
+{"ok": true, "columns": ["id"], "rows": [[297]]}
 {"ok": true, "columns": ["id"], "rows": [[103], [102], [101]]}
 {"ok": true, "columns": ["id"], "rows": [[123], [129], [135]]}
 {"ok": true, "columns": ["id", "a"], "rows": [[294, null], [5, 0], [10, 0]]}

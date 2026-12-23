@@ -7,6 +7,7 @@
 
 static const char *result_name(const ResultCol *rc) {
     if (rc->alias) return rc->alias;
+    if (rc->e->as) return rc->e->as; /* (a folded subquery's column) */
     if (rc->e->kind == EX_COLUMN) return rc->e->name; /* binding set the table's spelling */
     if (rc->e->kind == EX_FTS_AUX && rc->e->fts_fn == FTS_FN_RANK) return "rank"; /* hidden column */
     return rc->text;
@@ -188,7 +189,7 @@ static int sorted_prefix(const Select *s, const SourceList *sl, const ResultCol 
     int *cols = arena_alloc(ctx->arena, sizeof(int) * (size_t)s->norder), n = 0, m = 0;
     if (sl->n > 1) {
         const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
-        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc)) return 0;
+        if (e->kind != EX_COLUMN || e->depth != 0 || !scan_join_by(sc, e, desc, s->order[0].nulls ? 0 : keep)) return 0;
         *all = s->norder == 1;
         return 1;
     }
@@ -643,6 +644,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         *n = sub->ncache;
         return true;
     }
+    if (sub->ran && memo_find(ctx, sub, vals, n)) return true;
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
@@ -663,6 +665,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
         sub->cache = copy;
         sub->ncache = *n;
     }
+    memo_keep(ctx, sub, copy, *n);
     return true;
 }
 
@@ -740,9 +743,12 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer) 
         db_error_hint(err, "the limit is %d queries running inside each other; split the query", RUN_MAX_DEPTH);
         return false;
     }
+    const bool memo = db->memo;
+    if (!run_depth && !outer) db->memo = true; /* (a DML statement's subqueries read data that it changes) */
     run_depth++;
     bool ok = run_select_in(db, s, sink, err, outer);
     run_depth--;
+    db->memo = memo;
     return ok;
 }
 
@@ -778,6 +784,11 @@ static ResultCol star_column(Arena *a, const SourceList *sl, int k, int c, bool 
 static void expand_source(Arena *a, const SourceList *sl, int k, const char *table, uint32_t off, void *vcols) {
     VEC(ResultCol) *cols = vcols;
     const Source *src = &sl->src[k];
+    for (int c = 0; src->flat && c < src->flat->ncols; c++) {
+        const ResultCol x = {.e = flat_column(src->flat, c, off, off, 0), .text = src->flat->names[c]};
+        vec_push(cols, x);
+    }
+    if (src->flat || src->part) return;
     for (int c = 0; c < src->t->ncols; c++) {
         if (!table && src->hidden && src->hidden[c]) continue;
         if (table && src->from &&
@@ -935,6 +946,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
 
 /* check_unrun over every expression of one query (ctx: its context). */
 static bool check_unrun_select(EvalCtx *ctx, Select *s) {
+    if (!s->subs) return true;
     for (int i = 0; i < s->ncols; i++) {
         if (s->cols[i].e->kind != EX_STAR && !check_unrun(ctx, s->cols[i].e)) return false;
     }
@@ -951,13 +963,7 @@ static bool check_unrun_select(EvalCtx *ctx, Select *s) {
     return true;
 }
 
-void bind_unrun(EvalCtx *ctx) {
-    DbError *saved = ctx->err, scratch = {0};
-    if (!ctx->sel) return;
-    ctx->err = &scratch;
-    check_unrun_select(ctx, ctx->sel);
-    ctx->err = saved;
-}
+bool bind_unrun(EvalCtx *ctx) { return !ctx->sel || check_unrun_select(ctx, ctx->sel); }
 
 static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sink, EvalCtx *ctxp);
 

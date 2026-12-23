@@ -83,7 +83,9 @@ struct Expr {
     int nagg_order;
     struct Select *sub;    /* EX_SUBQUERY, EX_EXISTS, EX_IN with a SELECT */
     int depth;             /* EX_COLUMN: 0 = own query, d = d queries out */
-    int star, star_src;    /* EX_COLUMN from a *: 1 + the column's number and its place in FROM (else 0) */
+    int star, star_src;    /* EX_COLUMN from a * or a folded subquery (fold.c): 1 + the column's number (-1: the rowid) and its place in FROM (else 0) */
+    int star_depth;        /* … of the query so many levels out */
+    const char *as;        /* it stands for this column of a folded subquery (its name in the result), else NULL */
     /* Row values (parser): on EX_ROWCMP, EX_IN, EX_BETWEEN and EX_CASE the
      * size of the row values compared (operands may then be EX_ROW, or row
      * subqueries); on EX_SUBQUERY the columns it must have, subcol the one
@@ -219,6 +221,9 @@ typedef struct FromItem {
     const char **using_cols; /* JOIN … USING (cols) */
     uint32_t *using_offs;
     int nusing;
+    struct Flat *flat;     /* a subquery, WITH table or view folded into this query (fold.c): what it shows; its tables are this item … */
+    bool part;             /* … and those after it with this set (no name reaches them) */
+    bool real;             /* name is a stored table's, whatever WITH has */
     bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
 } FromItem;
 
@@ -233,6 +238,7 @@ typedef struct Cte {
     int ncols;
     struct Select *sel;
     bool recursive;        /* WITH RECURSIVE */
+    bool stored;           /* AS MATERIALIZED: not folded into the query (fold.c) */
     /* set while running (ctes_push) */
     const struct EvalCtx *outer; /* what the select sees besides its own FROM: the query around the one with the WITH */
     size_t scope;          /* and the WITH tables in sight there (Db.ctes) */
@@ -278,12 +284,20 @@ typedef struct Select {
     bool brackets;         /* … as written (else the parser's: what comes before a RIGHT / FULL JOIN's end) */
     /* set while running */
     bool correlated;       /* refers to columns of an enclosing query */
+    bool fold_tried;       /* fold_from has seen it */
+    /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
+    struct Expr **outer;
+    int nouter;
+    bool no_memo;          /* its result depends on more: random(), a WITH table that is correlated, too many columns */
+    struct Memo *memo;
+    bool subs;             /* its expressions have subqueries in them (set when they bind) */
     const struct Expr *res0; /* first result column as last run (bound;
                               its affinity is a scalar subquery's), or NULL */
     const char **nest_from; /* nested: per result column its table's name in the join (NULL: none) */
     unsigned char *nest_kind; /* … and NEST_* */
     const struct Expr *const *res; /* all result columns as last run (row subqueries), or NULL */
     int nres;
+    struct JoinPlan *plan; /* the loops over FROM as first planned (joincost.c), or NULL */
     bool ran;              /* run (so bound) at least once in this statement, or
                               checked by a dry run (select.c check_unrun) */
     bool cached;           /* uncorrelated subquery: result kept below */

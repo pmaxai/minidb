@@ -295,6 +295,110 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     return false;
 }
 
+/* w is `vec_distance_*(column, constant) < number` (or <=, or turned
+ * round) on source src. */
+typedef struct DistanceCap {
+    int metric, col;
+    Value q;
+    double below;
+} DistanceCap;
+
+static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *out) {
+    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE) return false;
+    const bool less = w->op == OP_LT || w->op == OP_LE;
+    const Expr *d = less ? w->a : w->b, *c = less ? w->b : w->a, *qe;
+    Value v;
+    if (!c->konst || !vec_distance_term(d, src, &out->metric, &out->col, &qe)) return false;
+    if (!eval_silent(ctx, c, &v) || (v.type != VT_INT && v.type != VT_REAL) || !eval_silent(ctx, qe, &out->q)) return false;
+    out->below = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    DbError scratch = {0};
+    if (out->q.type == VT_TEXT && !vector_from_json(ctx->arena, out->q.u.s, out->q.n, &out->q, &scratch, qe->off)) return false;
+    return out->q.type == VT_VECTOR;
+}
+
+/* w without its AND terms that cap this very distance (w itself if there
+ * are none, NULL if nothing else is left). */
+static const Expr *without_caps(EvalCtx *ctx, const Source *src, const Expr *w, int metric, int col, Value q) {
+    if (!w) return NULL;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *l = without_caps(ctx, src, w->a, metric, col, q), *r = without_caps(ctx, src, w->b, metric, col, q);
+        if (l == w->a && r == w->b) return w;
+        if (!l || !r) return l ? l : r;
+        Expr *both = arena_alloc(ctx->arena, sizeof *both);
+        *both = *w;
+        both->a = (Expr *)l;
+        both->b = (Expr *)r;
+        return both;
+    }
+    DistanceCap c;
+    const bool same = distance_cap(ctx, src, w, &c) && c.metric == metric && c.col == col && c.q.n == q.n &&
+                      memcmp(c.q.u.v, q.u.v, sizeof(float) * q.n) == 0;
+    return same ? NULL : w;
+}
+
+static const Expr *find_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *c) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = find_cap(ctx, src, w->a, c);
+        return e ? e : find_cap(ctx, src, w->b, c);
+    }
+    return distance_cap(ctx, src, w, c) ? w : NULL;
+}
+
+/* WHERE vec_distance_*(col, q) < number without ORDER BY that distance
+ * LIMIT k: the rows it can keep, from the int8 copy's bounds or the exact
+ * distances, on all cores. WHERE is tested on each of them as ever. */
+void scan_vec_below(Scan *sc, const Expr *where) {
+    const Source *src = &sc->sl->src[0];
+    Table *t = src->t;
+    EvalCtx *ctx = sc->ctx;
+    const size_t n = t->rows.len;
+    enum { FEW = 1024, COPY = 16384 }; /* (rows the copy pays for, as below) */
+    if (!where || sc->narrowed || sc->ix || t->stream || t->gen || n < FEW || n >= CC_UNDECIDED) return;
+    int metric, col;
+    const Expr *qe;
+    if (sc->topk_e && vec_distance_term(sc->topk_e, src, &metric, &col, &qe)) return; /* scan_vec_topk's */
+    DistanceCap c;
+    if (!find_cap(ctx, src, where, &c)) return;
+    uint32_t *pos = arena_alloc_raw(ctx->arena, sizeof *pos * (n + 1));
+    size_t m = 0;
+    NumTerm nt[8];
+    bool all;
+    const int nnum = colcache_on() ? colcache_terms(ctx, where, t, nt, 8, false, &all) : 0;
+    const size_t cm = nnum && colcache_worth(t, nt, nnum, 0) ? colcache_filter(t, nt, nnum, 0, n, false, pos) : (size_t)-1;
+    if (cm != (size_t)-1) {
+        for (size_t i = 0; i < cm; i++) pos[i] &= ~CC_UNDECIDED;
+        m = cm;
+    } else {
+        for (; m < n; m++) pos[m] = (uint32_t)m;
+    }
+    VCache *vc = !vector_scan_codes() ? NULL : m >= COPY ? vcache_get(t, c.col, c.metric == 1) : vcache_peek(t, c.col, c.metric == 1);
+    size_t o = 0;
+    if (vc) {
+        float *lb = arena_alloc_raw(ctx->arena, sizeof *lb * (m + 1)), *ub = arena_alloc_raw(ctx->arena, sizeof *ub * (m + 1));
+        if (!vcache_bounds(vc, c.q.u.v, c.q.n, pos, m, lb, ub)) return;
+        for (size_t i = 0; i < m; i++) {
+            if (lb[i] <= c.below) pos[o++] = pos[i];
+        }
+    } else {
+        for (size_t i = 0; i < m; i++) {
+            if (t->rows.items[pos[i]]->vals[c.col].type != VT_NULL) pos[o++] = pos[i];
+        }
+        m = o;
+        VScored *scored = arena_alloc_raw(ctx->arena, sizeof *scored * (m + 1));
+        if (!distances(t, c.col, c.metric, false, c.q, pos, m, scored)) return; /* (the usual scan reports it) */
+        o = 0;
+        for (size_t i = 0; i < m; i++) {
+            if (scored[i].d <= c.below) pos[o++] = scored[i].r;
+        }
+    }
+    sc->ix = pos;
+    sc->ix_n = o;
+    sc->next = 0;
+    sc->narrowed = true;
+    plan_note(ctx->db, "VECTOR FILTER %s ON %s.%s: %zu of %zu rows left by %s", c.metric ? "vec_distance_l2" : "vec_distance_cosine", src->name,
+              t->cols[c.col].name, o, n, vc ? "int8 bounds" : "their distances");
+}
+
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k) {
     const SourceList *sl = sc->sl;
     if (sl->n != 1 || sc->done || s->distinct || s->norder < 1 || k < 0) return true;
@@ -317,6 +421,10 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     }
     if (q.type != VT_VECTOR) return true;
     bool desc = s->order[0].desc;
+    /* `distance < number` on the same distance: the nearest k of the others,
+     * then those under it (WHERE is tested on what this scan leaves) */
+    const Expr *where = desc ? s->where : without_caps(ctx, src, s->where, metric, col, q);
+    const bool capped = where != s->where;
     /* through a vector index of this column and metric (exact candidates,
      * vindex_topk), unless WHERE already narrowed the scan */
     const char *why = NULL; /* why the vector index (if any) is not used */
@@ -324,22 +432,22 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     const char *found, *how_found;
     const bool indexed = vindex_find(ctx->db, t, col, metric == 1, &found, &how_found);
     const bool lists = indexed || vclusters_there(t, col, metric == 1);
-    if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, s->where, &f)) {
+    if (lists && !sc->ix && !sc->narrowed && !desc && (size_t)k < n && index_pays(ctx, src->t, col, metric, where, &f)) {
         /* an exact search (target 1) tests the filter's terms on the column
          * copies too, before each member's int8 bound (made here only once
          * the index was chosen, so the choice stays as it was) */
-        if (s->where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
-            f.n = colcache_terms(ctx, s->where, src->t, f.nt, 8, false, &f.all);
+        if (where && !f.tests && colcache_on() && vector_recall() >= 1 && indexed && strncmp(how_found, "ivf", 3) == 0) {
+            f.n = colcache_terms(ctx, where, src->t, f.nt, 8, false, &f.all);
             if (f.n && colcache_worth(src->t, f.nt, f.n, 0)) filter_copies(src->t, &f);
         }
-        KeepCtx kc = {ctx, t, s->where, f.asked};
+        KeepCtx kc = {ctx, t, where, f.asked};
         uint32_t *ipos;
         size_t in;
         const char *iname = NULL, *imethod = "ivf";
         IvfStats st;
         const Value *row0 = ctx->row;
         int64_t rowid0 = ctx->rowid;
-        bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, s->where ? keep_row : NULL, &kc,
+        bool hit = vindex_topk(ctx->db, t, col, metric == 1, q.u.v, q.n, (size_t)k, where ? keep_row : NULL, &kc,
                                f.share, f.tests, ctx->arena, &ipos, &in, &iname, &imethod, &st);
         ctx->row = row0;
         ctx->rowid = rowid0;
@@ -389,7 +497,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     bool usable = true;
     NumTerm nt[8];
     int nnum = 0;
-    if (s->where && !num_terms(ctx, s->where, t, nt, &nnum, 8)) nnum = 0;
+    if (where && !num_terms(ctx, where, t, nt, &nnum, 8)) nnum = 0;
     /* filter_scan columns: the terms read contiguous column copies; only
      * rows with a value that is not a number get WHERE in full */
     size_t cm = nnum && !sc->ix && colcache_on() ? colcache_filter(src->t, nt, nnum, first, first + n, false, pos) : (size_t)-1;
@@ -404,12 +512,12 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             ctx->row = row->vals;
             ctx->rowid = row->rowid;
             Value w;
-            if (!eval_silent(ctx, s->where, &w)) usable = false;
+            if (!eval_silent(ctx, where, &w)) usable = false;
             else if (value_truth(w) == 1) pos[m++] = p & ~CC_UNDECIDED;
         }
         n = 0; /* (done: skip the row loop) */
     }
-    if (!s->where) { /* every row: a plain copy of the positions */
+    if (!where) { /* every row: a plain copy of the positions */
         if (sc->ix) memcpy(pos, sc->ix, sizeof *pos * n);
         else for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)(first + i);
         m = n;
@@ -417,7 +525,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     }
     for (size_t i = 0; i < n; i++) {
         size_t r = sc->ix ? sc->ix[i] : first + i;
-        if (s->where) {
+        if (where) {
             /* the header (and values) of a row 16 ahead: WHERE reads them */
             if (i + 16 < n) __builtin_prefetch(t->rows.items[sc->ix ? sc->ix[i + 16] : first + i + 16]);
             const Row *row = t->rows.items[r];
@@ -430,7 +538,7 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
             ctx->row = row->vals;
             ctx->rowid = row->rowid;
             Value w;
-            if (!eval_silent(ctx, s->where, &w)) {
+            if (!eval_silent(ctx, where, &w)) {
                 usable = false;
                 break;
             }
@@ -441,6 +549,13 @@ bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *r
     ctx->row = saved_row;
     ctx->rowid = saved_rowid;
     if (!usable) return true;
+    if (capped && !vcache_peek(src->t, col, metric == 1)) { /* a NULL vector is under no number (but first in the order) */
+        size_t o = 0;
+        for (size_t i = 0; i < m; i++) {
+            if (t->rows.items[pos[i]]->vals[col].type != VT_NULL) pos[o++] = pos[i];
+        }
+        m = o;
+    }
     /* 2a (vector_scan sq8): bounds from the int8 copy; only rows whose
      * lower bound reaches the k-th upper bound go on (vcache.h) */
     bool sq8 = vector_scan_codes();

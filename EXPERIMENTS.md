@@ -22,6 +22,10 @@
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
+| join | loop order and access of each table from a model of SQLite's planner (joincost.c, 2026-12-22): costs as 10·log2, best partial orders by level, sorting included; replaces scoring every permutation of up to 4 inner tables | default | same order of rows as sqlite3 where SQL leaves it open: 79.5 / 87.6 / 67.0 -> 100 / 99.8 / 100% (probe_row_order); LEFT + INNER joins x3-10 | main |
+| executor | views, WITH tables and FROM subqueries folded into the query that reads them (fold.c, 2026-12-23), on the syntax tree before binding; others are stored first as before | default | 1M rows: `SELECT * FROM (SELECT … FROM o) WHERE id = 500` 160 -> 0.01 ms; a vector search written over a subquery 6.4 -> 0.4 ms (30k x 64) | main |
+| executor | memo: a correlated subquery's results kept by the outer columns it reads (memo.c, 2026-12-23); without it one run per outer row | default | 1M orders: customer's name by subquery 720 -> 99 ms, `amount > (SELECT avg …)` 3.0 -> 0.14 s, EXISTS over a join: out of memory -> 0.11 s | main |
+| join | the last level of a join that is only counted: an index lookup's rows are taken at once (joincount.c, 2026-12-23) | default | 1M orders per customer: `c LEFT JOIN o … GROUP BY c.id` with count(o.id) 147 -> 13 ms (sqlite3 40), count(*) of the orders of 1000 customers 15 -> 1.2 ms (4.3) | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | default | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
@@ -36,6 +40,7 @@
 | text_index | postings: term → ascending row positions (any column) + forward index (each row's tokens as term ids; rows pinned by refs; new rows appended at INSERT) (fts_index.c); `t MATCH const` narrows the scan to the candidate rows (AND = intersect, OR = union, NOT = left, NEAR = all phrases), which MATCH still tests exactly; bm25 n_p = posting count for one-word phrases, else candidates tokenized | default | quick keyword 1.00 → 0.045 s, hybrid 0.90 → 0.72 s (2 runs each, 2 cores Xeon @ 2.10GHz, 2026-12-19); fts_matchdiff (--bm25, 3 tokenizer specs) identical to scan | main |
 | text_index | postings stored in the file (fts_file.c, fts_cold.c, 2026-12-21): per word varints of row gaps, counts and places, row lengths, rowids; a search in a process that did not read the table loads the query's words into a small index with the whole table's statistics and reads only the rows of the answer | default for tables not in memory | one process per query, 200,000 documents: `ORDER BY rank LIMIT 3` 554 → 8 ms, a phrase 485 → 9, `count(*)` of 55,000 matches 542 → 10; one INSERT per process 0.8 s → 2 ms; the file grows by 50% | main |
 | vector_scan | clusters: bulk loads (16384+ rows) also make the lists of an ivf index (vclusters.c); exact searches without an index walk them (cosine), all rows only for queries far from every cluster; CREATE VECTOR INDEX takes them over; else as sq8 | default (2026-12-21) | full, one run each: vec_exact 0.027 -> 0.003 s, vec1m_scan 0.80 -> 0.033, vec_index_build 0.33 -> 0.019, vec1m_build 2.5 -> 0.043; loading 200k x 384 +12%, 1M +30% | exp/vector_scan-clusters |
+| vector_scan | distance thresholds: `dist < c` of WHERE left out of a top-k search by the same distance (tested on its rows afterwards); without one, the rows under c from the int8 bounds or one distance loop (vecscan.c scan_vec_below, 2026-12-23) | default | 30k x 64: nearest 5 under 0.8 4.4 -> 0.26 ms, count under 0.8 3.1 -> 0.63 ms | main |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) ; 2026-12-20 4-bit pass 16 rows at a time (transposed sums, AVX-512 bounds): vec_parts exact 35.7 -> 30.3 / 23.0 -> 21.9 ms | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
 | aggregate | copies: count/sum/total/avg/min/max of plain columns without GROUP BY, or with GROUP BY col / col % c / col / c (one or two keys) / a text column, over an exact index or rowid slice (index slices read copies kept in the index's order), a WHERE of numeric column terms, or a whole table read the filter_scan column copies by row position (aggscan.c; integer steps inline; text copies hold 8-byte prefixes for min/max; GROUP BY: group ids first, then one loop per aggregate; a copy synced only when fresh or wanted twice without a change) | default | 2026-12-20 GROUP BY: sql_parts group_by 229.7 -> 88.6 / 179.2 -> 75.8 ms; full range 0.18 → 0.055 s (500 slice aggregates in-process 109.9 → 26.5 ms) | main |
@@ -310,6 +315,13 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- Release a correlated subquery's memory after each run: with a million
+  different keys (no use for the memo) a subquery over a join takes more
+  than 1.5 KB a run, so the statement ends with "too_complex" at 1536 MB.
+  Needs a second arena for what a run allocates, and every value kept in
+  the syntax tree (ExprCache, InCache, Select.cache, fts matches) moved to
+  the statement's; ASan with the arena freed after each run would find
+  what was missed. It would also save page faults (about 0.2 of 0.7 us).
 - storage: **rows without gaps to close** (2026-12-22 18:00 UTC): deleting a
   row, or inserting one in the middle, moves the pointers of all rows
   after it (8 MB for 1M rows: 0.3-0.4 ms, the largest cost left of a
@@ -2400,3 +2412,70 @@ share costs 1/8 of the throughput; it helps only when the main thread
 happens to take a statement 60 times as long as those behind it. If a
 machine with 8 cores or more shows workers waiting (statements_bench.py
 with a mixed batch), hand out from the workers instead.
+
+## join: SQLite's planner modelled, and the order of its automatic indexes (22:50-00:05 UTC, main)
+
+Idea: expected answers taken from SQLite contain the order of rows SQL
+leaves open (no ORDER BY, ties, group_concat, LIMIT). It follows from the
+plan, so the plan has to be the same. Two steps:
+
+1. A table without an index on the joined column: SQLite builds an
+   automatic covering index (the columns looked up, then the others the
+   query reads, then the rowid) once it expects more than about 47 rounds,
+   so equal keys come sorted by the other columns. Here the hash table's
+   buckets (hashjoin.c) or the scan take that order (access.c make_order;
+   tables up to 4096 rows, 256 in a subquery that runs again).
+2. The order of the loops: the permutations scored with a few constants
+   were replaced by the planner's own model (joincost.c): each way to loop
+   over a table with setup, cost per start and rows as integers 10·log2(x),
+   the best 12 partial orders kept per level, first for the rows alone,
+   then with the cost of sorting them for GROUP BY, DISTINCT, ORDER BY.
+   LEFT JOINs take part (their table after those before it), and one whose
+   rows of NULLs a WHERE or an inner ON rejects is an inner join.
+
+Results (python sqlite3 3.55, share of queries with the same order of rows):
+
+| tools/probe_row_order.py | before | automatic order | with the planner |
+|---|---|---|---|
+| --index 0 | 79.5% | 92.5% | 100.0% |
+| --index 1 | 87.6% | 91.4% | 99.8% |
+| --index 0 --rows 60 | 67.0% | 88.7% | 100.0% |
+
+tools/probe_join_plans.py (30% LEFT JOIN): same loop order 1645 -> 1997 of
+2000. Speed (1M rows of nothing but joins on 20,000 / 60,000 / 60,000 row
+tables): `c LEFT JOIN o JOIN t` 96 -> 33 ms, with a condition on t 64 -> 5,
+a correlated subquery over a join 118 -> 107 (it keeps its plan); a small
+3-way join costs 2.5 us more to plan (25 us each before).
+What was in the way: a condition matched by a LEFT JOIN's row that another
+ON then drops still counts as a match (no row of NULLs); subqueries have
+to be bound before planning (they name columns an index has to hold).
+Left out: `x IS y` as a lookup, OR by several indexes, windows' sorts.
+Decision: default; the old scoring is gone (same interface, nothing it did better).
+
+## executor: subqueries, WITH tables and views folded into their query (00:10-00:30 UTC 23 Dec, main)
+
+Idea: a view or a FROM subquery was always stored in a temporary table
+before the query read it: a search by a distance computed in a subquery
+scanned and stored every row, a lookup in a view cost the whole view.
+SQLite's query flattener puts such a query in place of the FROM item.
+Here (src/fold.c) that is done on the syntax tree, once, before the
+tables open: every name in the subquery is resolved against the catalog
+and becomes a star reference (Expr.star, as the columns of `*` already
+were: source and column number, immune to the outer query's names);
+WHERE is ANDed to the outer WHERE, or to the ON of a LEFT JOIN; binding
+puts a copy of a result expression where its name stands (Source.flat).
+Views in views, joins in views (up to 8 tables), names from column
+lists, ":1" names and ORDER BY (taken over, or dropped where it shows
+nothing) included. Whatever does not resolve or qualify (DISTINCT, GROUP
+BY, LIMIT, windows, compounds, subqueries inside, embed(), random(),
+expressions on the right of a LEFT JOIN, more than 4000 nodes) is left as
+it was, so errors stay the same.
+Considered: pushing WHERE into the stored subquery (keeps the storing,
+no help for joins or top-k); folding after binding (columns would have to
+be renumbered in bound trees that caches point into).
+Results: everything above; probe_nested 102,000 statements 0 new
+differences; the full tests pass unchanged. Order of rows with 40% of
+the tables as subqueries (probe_row_order --subs 0.4): 94.4 -> 96.3%.
+Weakness: an expression named in several places is computed for each
+(SQLite does the same); embed() is left out for that reason.
+Decision: default, no switch (stored tables remain for the rest).

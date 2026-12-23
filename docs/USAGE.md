@@ -397,16 +397,34 @@ INSERT INTO u (email) VALUES ('ann@X.org');
 - A query that reads only columns one index holds (with the rowid) of
   its one table, or of a join's outermost table, walks that index when
   nothing else narrows it, as SQLite's covering index scan does (tables
-  up to 4096 rows; only when exactly one index covers them, or, reading
-  only the rowid, when the table has one index narrower than itself), so
-  rows, `DISTINCT` values and `group_concat` come in index order as in
-  SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
+  up to 4096 rows; the index SQLite's costs pick, in joins also one whose
+  order saves the sort), so rows, `DISTINCT` values and `group_concat`
+  come in index order as in SQLite (EXPLAIN: `SCAN t USING COVERING INDEX i`).
+- Joins of up to 8 tables run in the order SQLite's planner picks without
+  statistics, also around LEFT JOINs (one whose rows of NULLs `WHERE` or a
+  later `ON` drops is an inner join), and a table SQLite would read
+  through an automatic index (no index of its own on the joined column)
+  gives its rows in that index's order (tables up to 4096 rows): the
+  joined columns, then the others the query reads. So rows without
+  `ORDER BY`, ties and `group_concat` come as from SQLite, as far as SQL
+  leaves them open.
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.
 - `UPDATE` and `DELETE` find their rows the same way as a one-table
   `SELECT` (rowid, column index, `IN` lists, ranges).
-- Joins on a `WITH` table or a `FROM (SELECT …)` result (16 rows or more)
+- A view, a `WITH` table or a `FROM (SELECT …)` that only picks, computes
+  or joins columns and filters rows is read as part of the query, as in
+  SQLite: `SELECT * FROM v WHERE id = 5` looks up one row, and `ORDER BY`
+  a distance computed in a subquery `LIMIT 10` searches like the query
+  written in one piece. With `DISTINCT`, `GROUP BY`, aggregates, `LIMIT`,
+  window functions or a compound in it (or `AS MATERIALIZED`) its rows
+  are stored first.
+- A correlated subquery runs once for each different set of values of the
+  outer columns it reads (up to 4 columns, 262,144 sets), not once per
+  row: `(SELECT name FROM c WHERE c.id = o.cust)` over a million orders
+  of 10,000 customers makes 10,000 lookups.
+- Joins on such a stored result (16 rows or more)
   get an automatic index on the joined column, as in SQLite, unless the
   comparison would convert some of its values. So do stored tables of 256
   rows or more whose joined column has no index (kept in memory until the
@@ -424,6 +442,10 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   the distances of all rows `WHERE` keeps are computed in one loop on all
   processor cores, and only the rows that can be among the first `k`
   (ties included) are sorted. The answer is the one a full sort gives.
+  `WHERE vec_distance_cosine(col, constant) < number` on the same distance
+  costs that search nothing (the nearest `k` are found, then those over
+  the number dropped); without the `ORDER BY … LIMIT` the rows under the
+  number are found the same way, in one loop (tables of 1024 rows or more).
 - A join whose `WHERE` requires `a.x IS NOT NULL OR b.y IS NOT NULL`, with
   `a` and `b` joined to the first table by `a.k = t.col` / `b.k = t.col`
   (numeric keys), skips the first table's rows whose key is in neither

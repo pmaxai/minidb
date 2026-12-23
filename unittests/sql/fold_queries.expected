@@ -1,0 +1,61 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["k", "dbl", "b"], "rows": [[1, 10, "x"], [3, 14, "X"], [4, 10, "z"], [5, 2, null]]}
+{"ok": true, "columns": ["dbl", "k", "b", "dbl + 1", "d"], "rows": [[10, 4, "z", 11, 10], [10, 1, "x", 11, 10]]}
+{"ok": true, "columns": ["p", "q"], "rows": [[3, "X"], [4, "z"]]}
+{"ok": true, "columns": ["q"], "rows": [["z"], ["x"]]}
+{"ok": true, "columns": ["id", "b", "w"], "rows": [[1, "x", "one"], [1, "x", "Uno"]]}
+{"ok": true, "columns": ["id", "w"], "rows": [[1, "Uno"], [1, "one"]]}
+{"ok": true, "columns": ["count(*)", "sum(dbl)", "group_concat(b)"], "rows": [[4, 36, "x,X,z"]]}
+{"ok": true, "columns": ["dbl", "count(*)"], "rows": [[10, 2]]}
+{"ok": true, "columns": ["a", "a:1", "b"], "rows": [[5, 5, "x"], [null, null, "y"]]}
+{"ok": true, "columns": ["a:1"], "rows": [[5], [null]]}
+{"ok": true, "columns": ["one", "minus", "s", "a"], "rows": [[1, -1, "x", null], [1, -1, "x", 1], [1, -1, "x", 5]]}
+{"ok": true, "columns": ["one", "count(*)"], "rows": [[1, 5]]}
+{"ok": true, "columns": ["id", "a", "b", "c", "tid", "w"], "rows": [[1, 5, "x", 1.5, 1, "Uno"], [1, 5, "x", 1.5, 1, "one"], [2, null, "y", 2.5, null, null], [3, 7, "X", null, 3, "three"], [4, 5, "z", 0.5, null, null], [5, 1, null, 9.0, null, null]]}
+{"ok": true, "columns": ["id", "has"], "rows": [[2, null], [5, null], [1, 1], [1, 1], [4, 1], [3, 1]]}
+{"ok": true, "columns": ["id", "low"], "rows": [[2, null], [5, null], [1, "Uno"], [4, "-"], [3, "three"]]}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1, 5, "x", 1.5], [4, 5, "z", 0.5], [3, 7, "X", null]]}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[2, null, "y", 2.5], [5, 1, null, 9.0]]}
+{"ok": true, "columns": ["group_concat(b)"], "rows": [["y,x,z,X"]]}
+{"ok": true, "columns": ["a"], "rows": [[1], [null], [5], [7]]}
+{"ok": true, "columns": ["a", "w"], "rows": [[5, "one"], [5, "Uno"], [7, "three"], [5, null]]}
+{"ok": true, "columns": ["n", "more", "m"], "rows": [[2, null, null], [3, 8, 7], [4, 6, 5], [5, 2, 1]]}
+{"ok": true, "columns": ["more", "m"], "rows": [[null, null], [8, 7], [6, 5], [2, 1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: t", "line": 32, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["id", "(SELECT max(k) FROM v WHERE v.dbl = t.a * 2)"], "rows": [[2, null], [5, 5], [1, 4], [4, 4], [3, 3]]}
+{"ok": true, "columns": ["id", "(SELECT s.b FROM (SELECT * FROM t WHERE a = 5) s WHERE s.id >= t.id ORDER BY s.id LIMIT 1)"], "rows": [[2, "z"], [5, null], [1, "x"], [4, "z"], [3, "z"]]}
+{"ok": true, "columns": ["k", "(SELECT group_concat(w) FROM u WHERE tid = k)"], "rows": [[1, "one,Uno"]]}
+{"ok": true, "columns": ["(SELECT y.z FROM (SELECT t.a AS z) y)"], "rows": [[null], [1], [5], [5], [7]]}
+{"ok": true, "columns": ["id", "e"], "rows": [[2, "y!"], [3, "X!"], [4, "z!"]]}
+{"ok": true, "columns": ["typeof(n)", "n = '5'", "n || ''"], "rows": [["text", 1, "5"], ["text", 1, "5"], ["text", 0, "7"]]}
+{"ok": true, "columns": ["id"], "rows": [[3], [4]]}
+{"ok": true, "columns": ["w"], "rows": [["one"]]}
+{"ok": true, "columns": ["id"], "rows": [[2], [5]]}
+{"ok": true, "columns": ["a"], "rows": [[5], [7]]}
+{"ok": true, "columns": ["a", "n"], "rows": [[5, 2]]}
+{"ok": true, "columns": ["k", "dbl", "b", "tid", "w"], "rows": [[1, 10, "x", 1, "one"], [1, 10, "x", 1, "Uno"], [3, 14, "X", 3, "three"], [4, 10, "z", 4, null]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1, 5, "x", 3.0], [2, null, "y", 2.5], [3, 7, "X", null], [4, 5, "z", 0.5], [5, 1, null, 9.0]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "a", "b", "c"], "rows": [[1, 5, "x", 3.0], [2, null, "y", 2.5], [3, 7, "X", null], [4, 5, "z", 0.5], [5, 1, null, 9.0], [6, 10, "z", null], [7, 2, null, null]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)"], "rows": [[6]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 51, "column": 8, "hint": "columns of v: k, dbl, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.rowid", "line": 52, "column": 8, "hint": "columns of v: k, dbl, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 53, "column": 8, "hint": "columns of v: k, dbl, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.a", "line": 54, "column": 8, "hint": "did you mean 'k'? columns of v: k, dbl, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: tt.id", "line": 55, "column": 8, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: k", "line": 56, "column": 8, "hint": "qualify the name: x.k, y.k"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 57, "column": 27, "hint": "columns of t: id, a, b, c"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nosuch", "line": 58, "column": 28, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "columns": ["id"], "rows": []}
+{"ok": true, "columns": ["id", "a"], "rows": [[2, null], [1, 5]]}
+{"ok": true, "columns": ["id", "a"], "rows": [[1, 5], [2, null]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INTEGER PRIMARY KEY (rowid<?)"]]}

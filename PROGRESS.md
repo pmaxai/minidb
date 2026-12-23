@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-22 22:50 UTC
+Updated: 2026-12-23 00:09 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-parallel merged at 3cd9d78, new default)
-Last run: unfinished: this run is still working (22:50 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (00:09 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,6 +21,21 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 01:00 UTC (23 Dec) speed: joins that only count their last table take an
+  index lookup's rows at once (joincount.c): 147 -> 13 ms.
+- 00:52 UTC (23 Dec) speed: correlated subqueries run once per different
+  outer values (memo.c): 1M rows 720 -> 99 ms, 3.0 -> 0.14 s; joins in
+  them no longer run out of memory unless every key differs.
+- 00:30 UTC (23 Dec) speed: `WHERE distance < c` in vector searches: nearest
+  5 under a threshold 4.4 -> 0.26 ms, count under it 3.1 -> 0.63 ms.
+- 00:26 UTC (23 Dec) views, WITH tables and FROM subqueries are folded into
+  their query (fold.c): a lookup in a view of 1M rows 160 -> 0.01 ms, a
+  vector search over a subquery 6.4 -> 0.4 ms. Subqueries have no rowid.
+- 00:09 UTC (23 Dec) speed: ORDER BY an indexed column with LIMIT over a
+  join walks the index (1M rows: 220 -> 0.1 ms). tools/probe_join_topk.py.
+- 00:05 UTC (23 Dec) joins loop as SQLite plans them (joincost.c), tables
+  without an index in its automatic index's order: rows, ties and
+  group_concat as from SQLite; LEFT + INNER joins 3-10x faster.
 - 22:43 UTC reviewed exp/statements-parallel (area statements: waiting
   SELECTs on all cores): new default; statements that wait for a column
   copy help to make it (threads_shared).

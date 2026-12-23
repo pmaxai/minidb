@@ -1,0 +1,474 @@
+/* FROM subqueries, WITH tables and views folded into the query that reads
+ * them, instead of storing their rows first: SELECT … FROM (SELECT a, b * 2
+ * AS c FROM t WHERE a > 5) x WHERE x.c = 4 reads t with both conditions, so
+ * indexes, column copies and top-k searches of t serve it (SQLite's query
+ * flattener). Done once per query, on the syntax tree, before its tables
+ * open: the subquery's tables take its place in FROM (FromItem.flat), its
+ * WHERE joins the query's (or the ON of a LEFT JOIN), and binding puts its
+ * result expressions where its columns are named (Source.flat).
+ *
+ * Folded is a query of joined tables without anything that needs all its
+ * rows (DISTINCT, GROUP BY, LIMIT, windows, a compound) and whose names
+ * all resolve; everything else is left as it is, errors included. All in
+ * the statement arena. */
+#include "aggregate.h"
+#include "exec_int.h"
+#include "functions.h"
+#include "parser.h"
+
+#include <stdio.h>
+#include <string.h>
+
+enum { NODES = 4000, HEIGHT = 300, LEVELS = 12, ITEMS = 8 };
+
+typedef struct Fold {
+    Db *db;
+    Arena *a;
+    int nodes; /* expressions copied so far */
+} Fold;
+
+/* A folded query: its tables (their ONs and all expressions name columns by
+ * the table's number there: Expr.star) and what it shows. */
+typedef struct Folded {
+    FromItem *items;
+    int nitems;
+    Expr *where;
+    const char **names;
+    Expr **cols;
+    int ncols;
+    OrderTerm *order;
+    int norder;
+} Folded;
+
+/* What a name in one query's FROM reaches. */
+typedef struct Reach {
+    const char *name;    /* NULL: nothing by `name.` */
+    const Table *t;      /* a table, number at, or … */
+    int at;
+    const Folded *sub;   /* … a folded query */
+} Reach;
+
+static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
+/* ---- expressions ---- */
+
+typedef struct Taking {
+    Fold *f;
+    const Reach *r; /* names are looked up here (NULL: the expression has none left) */
+    int nr;
+} Taking;
+
+static Expr *take(const Taking *t, const Expr *e, int height);
+
+static Expr *take_column(const Taking *t, const Expr *e, int height) {
+    const Reach *hit = NULL;
+    int col = -1;
+    for (int i = 0; i < t->nr; i++) {
+        const Reach *r = &t->r[i];
+        if (e->table && (!r->name || !same(r->name, e->table))) continue;
+        int c = -1;
+        if (r->t) c = table_find_column(r->t, e->name);
+        for (int j = 0; r->sub && j < r->sub->ncols && c < 0; j++) {
+            if (same(r->sub->names[j], e->name)) c = j;
+        }
+        if (c < 0) continue;
+        if (hit) return NULL; /* ambiguous */
+        hit = r;
+        col = c;
+    }
+    if (!hit && is_rowid_name(e->name)) {
+        for (int i = 0; i < t->nr; i++) {
+            if (e->table ? !t->r[i].name || !same(t->r[i].name, e->table) : t->nr > 1) continue;
+            if (hit || !t->r[i].t) return NULL;
+            hit = &t->r[i];
+        }
+    }
+    if (!hit) return NULL;
+    if (hit->sub) {
+        const Taking all = {t->f, NULL, 0};
+        return take(&all, hit->sub->cols[col], height);
+    }
+    Expr *c = arena_alloc(t->f->a, sizeof *c);
+    c->kind = EX_COLUMN;
+    c->off = e->off;
+    c->end = e->end;
+    c->name = col >= 0 ? hit->t->cols[col].name : e->name;
+    c->star = col >= 0 ? col + 1 : -1;
+    c->star_src = hit->at;
+    return c;
+}
+
+/* A copy of e with its names resolved, or NULL: something in it cannot be
+ * moved (a subquery, an aggregate, a function that differs from call to
+ * call or costs too much to run for each place it is named). */
+static Expr *take(const Taking *t, const Expr *e, int height) {
+    if (height > HEIGHT || ++t->f->nodes > NODES) return NULL;
+    if (e->sub || e->win || e->nagg_order || e->rown || e->subcol) return NULL;
+    switch (e->kind) {
+    case EX_COLUMN:
+        if (t->r) return e->star ? NULL : take_column(t, e, height);
+        break;
+    case EX_LITERAL: case EX_UNARY: case EX_BINARY: case EX_IN: case EX_BETWEEN: case EX_LIKE: case EX_CASE: case EX_CAST: case EX_COLLATE: break;
+    case EX_FUNC: {
+        DbError scratch = {0};
+        if (e->star_arg || e->distinct || e->agg_filter || aggregate_kind(e) != AGG_NONE) return NULL;
+        const FuncDef *d = check_function(e, &scratch);
+        if (!d || d->nondet || same(e->name, "embed")) return NULL;
+        break;
+    }
+    default: return NULL;
+    }
+    Expr *c = arena_alloc_raw(t->f->a, sizeof *c);
+    *c = *e;
+    c->cache = NULL;
+    c->konst = false;
+    if (e->in) c->in = arena_alloc(t->f->a, sizeof *c->in);
+    const Expr *kid[3] = {e->a, e->b, e->c};
+    Expr **to[3] = {&c->a, &c->b, &c->c};
+    for (int i = 0; i < 3; i++) {
+        if (kid[i] && !(*to[i] = take(t, kid[i], height + 1))) return NULL;
+    }
+    if (e->nargs) c->args = arena_alloc_raw(t->f->a, sizeof(Expr *) * (size_t)e->nargs);
+    for (int i = 0; i < e->nargs; i++) {
+        if (!(c->args[i] = take(t, e->args[i], height + 1))) return NULL;
+    }
+    return c;
+}
+
+/* The tables e names get numbers that much higher. */
+static void shift(Expr *e, int by) {
+    if (!e || !by) return;
+    if (e->star) e->star_src += by;
+    shift(e->a, by);
+    shift(e->b, by);
+    shift(e->c, by);
+    for (int i = 0; i < e->nargs; i++) shift(e->args[i], by);
+}
+
+static void shift_all(Folded *q, int by) {
+    shift(q->where, by);
+    for (int i = 0; i < q->nitems; i++) shift(q->items[i].on, by);
+    for (int i = 0; i < q->ncols; i++) shift(q->cols[i], by);
+    for (int i = 0; i < q->norder; i++) shift(q->order[i].e, by);
+}
+
+static void placed(Expr *e, uint32_t off, uint32_t end, int depth) {
+    if (!e) return;
+    e->off = off;
+    e->end = end;
+    if (e->star) e->star_depth = depth;
+    placed(e->a, off, end, depth);
+    placed(e->b, off, end, depth);
+    placed(e->c, off, end, depth);
+    for (int i = 0; i < e->nargs; i++) placed(e->args[i], off, end, depth);
+}
+
+/* e, 1 or -1 say, stands in ORDER BY or GROUP BY as a value, not as the
+ * number of a column (term_number). */
+static void no_number(Expr *e) {
+    while (e->kind == EX_UNARY && e->a) e = e->a;
+    if (e->kind == EX_LITERAL) e->bound = true;
+}
+
+Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth) {
+    Fold one = {NULL, f->a, 0};
+    const Taking all = {&one, NULL, 0};
+    Expr *e = take(&all, f->cols[c], 0);
+    placed(e, off, end, depth); /* (errors point at the name; the subquery may be another text: a view's) */
+    e->as = f->names[c];
+    no_number(e);
+    return e;
+}
+
+static Expr *both(Arena *a, Expr *l, Expr *r) {
+    if (!l || !r) return l ? l : r;
+    Expr *e = arena_alloc(a, sizeof *e);
+    e->kind = EX_BINARY;
+    e->op = OP_AND;
+    e->a = l;
+    e->b = r;
+    e->off = l->off;
+    e->end = r->end;
+    return e;
+}
+
+/* ---- queries ---- */
+
+/* What a FROM item names: a table, or a query to fold (with the names a
+ * WITH table's or view's column list gives). False: neither. */
+typedef struct Named {
+    const Table *t;
+    const Select *q;
+    size_t scope; /* WITH tables in sight in q */
+    const char **cols;
+    int ncols;
+} Named;
+
+static bool find_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
+    memset(n, 0, sizeof *n);
+    n->scope = scope;
+    if (it->is_func || it->natural || it->nusing || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return false;
+    if (it->sub) {
+        n->q = it->sub;
+        return true;
+    }
+    for (size_t i = it->schema || it->real ? 0 : scope; i-- > 0;) {
+        const Cte *c = f->db->ctes.items[i];
+        if (!same(c->name, it->name)) continue;
+        if (c->recursive && cte_is_recursive(c)) return false;
+        if (c->stored || c->busy || c->working) return false;
+        n->q = c->sel;
+        n->scope = c->scope;
+        n->cols = c->cols;
+        n->ncols = c->cols ? c->ncols : 0;
+        return true;
+    }
+    const Table *t = catalog_find(&f->db->catalog, it->name);
+    if (!t || t->fts || it->schema) return false;
+    if (!t->view_sql) {
+        n->t = t;
+        return true;
+    }
+    DbError scratch = {0};
+    const Stmt *st = parse_statement(f->a, t->view_sql, strlen(t->view_sql), &scratch);
+    if (!st || st->kind != ST_CREATE_VIEW) return false;
+    n->q = st->view->select;
+    n->scope = 0; /* (a view sees no WITH table) */
+    if (t->ncols) {
+        n->cols = arena_alloc(f->a, sizeof(char *) * (size_t)t->ncols);
+        for (int i = 0; i < t->ncols; i++) n->cols[i] = t->cols[i].name;
+        n->ncols = t->ncols;
+    }
+    return true;
+}
+
+static bool plain_columns(const Folded *q) {
+    for (int i = 0; i < q->ncols; i++) {
+        if (!q->cols[i]->star) return false;
+    }
+    return true;
+}
+
+static bool fold_query(Fold *f, const Named *n, int level, Folded *out);
+
+/* The items of a query's FROM put where item `it` stands, after the nat
+ * ones before it: joined as it was, on its condition `on`. False if a LEFT
+ * JOIN cannot take them so. */
+static bool splice(Fold *f, const FromItem *it, Folded *sub, int nat, Expr *on, FromItem *to, Expr **where) {
+    const bool left = it->join == JOIN_LEFT && nat;
+    if (left && (sub->nitems != 1 || !plain_columns(sub))) return false; /* (its row of NULLs has NULL for every column) */
+    if (nat + sub->nitems > ITEMS && sub->nitems > 1) return false;
+    shift_all(sub, nat);
+    for (int i = 0; i < sub->nitems; i++) to[i] = sub->items[i];
+    to[0].join = it->join;
+    to[0].comma = it->comma;
+    if (sub->nitems == 1) {
+        to[0].on = left ? both(f->a, on, sub->where) : on;
+        if (!left) *where = both(f->a, *where, sub->where);
+    } else {
+        *where = both(f->a, both(f->a, *where, on), sub->where);
+    }
+    return true;
+}
+
+static bool show(Fold *f, Folded *out, const char *name, Expr *e, int cap, bool as_is) {
+    if (!e || out->ncols == cap) return false;
+    if (!as_is) { /* a name taken before gets ":1" …, as in a stored result (unique_column_name) */
+        const char *want = name;
+        for (int n = 1, i = 0; i < out->ncols; i++) {
+            if (!same(out->names[i], name)) continue;
+            char *s = arena_alloc_raw(f->a, strlen(want) + 16);
+            snprintf(s, strlen(want) + 16, "%s:%d", want, n++);
+            name = s;
+            i = -1;
+        }
+    }
+    out->names[out->ncols] = name;
+    out->cols[out->ncols++] = e;
+    return true;
+}
+
+/* The result column an ORDER BY term names by number or alias, or -1. */
+static int order_column(const Select *q, const Folded *out, const Expr *e) {
+    int64_t num;
+    if (term_number(e, &num)) return num >= 1 && num <= out->ncols ? (int)num - 1 : -1;
+    if (e->kind != EX_COLUMN || e->table) return -1;
+    for (int i = 0; i < q->ncols; i++) {
+        if (q->cols[i].e->kind == EX_STAR) return -1;
+        if (q->cols[i].alias && same(q->cols[i].alias, e->name)) return i;
+    }
+    return -1;
+}
+
+static bool foldable(const Select *q) {
+    return !q->distinct && !q->ngroup && !q->having && !q->limit && !q->offset && !q->compound && !q->values && !q->nctes && !q->nwin && !q->nested &&
+           q->nfrom > 0 && q->nfrom <= ITEMS;
+}
+
+static bool fold_query(Fold *f, const Named *n, int level, Folded *out) {
+    const Select *q = n->q;
+    memset(out, 0, sizeof *out);
+    if (level > LEVELS || !foldable(q)) return false;
+    Reach *r = arena_alloc(f->a, sizeof *r * (size_t)q->nfrom);
+    const Taking t = {f, r, 0};
+    Taking in = t;
+    out->items = arena_alloc(f->a, sizeof(FromItem) * (ITEMS * 2));
+    int cap = 0;
+    for (int j = 0; j < q->nfrom; j++) {
+        const FromItem *it = &q->from[j];
+        Named named;
+        if (it->real || !find_named(f, it, n->scope, &named)) return false;
+        r[j].name = it->alias ? it->alias : it->name;
+        in.nr = j + 1;
+        const int at = out->nitems;
+        Folded *sub = NULL;
+        if (named.q) {
+            sub = arena_alloc(f->a, sizeof *sub);
+            if (!fold_query(f, &named, level + 1, sub)) return false;
+            r[j].sub = sub;
+            cap += sub->ncols;
+        } else {
+            r[j].t = named.t;
+            r[j].at = at;
+            cap += named.t->ncols;
+        }
+        if (at + (sub ? sub->nitems : 1) > ITEMS) return false;
+        if (sub) { /* (its columns have their numbers here before the ON names them) */
+            Folded moved = *sub;
+            Expr *on = NULL;
+            const bool ok = splice(f, it, &moved, at, NULL, &out->items[at], &out->where);
+            if (!ok) return false;
+            if (it->on && !(on = take(&in, it->on, 0))) return false;
+            FromItem *first = &out->items[at];
+            if (sub->nitems == 1) first->on = both(f->a, on, first->on);
+            else out->where = both(f->a, out->where, on);
+            out->nitems += sub->nitems;
+        } else {
+            FromItem *x = &out->items[out->nitems++];
+            *x = (FromItem){.name = named.t->name, .off = it->off, .alias = it->alias, .join = it->join, .comma = it->comma, .real = true,
+                            .indexed_by = it->indexed_by, .indexed_by_off = it->indexed_by_off};
+            if (it->on && !(x->on = take(&in, it->on, 0))) return false;
+        }
+    }
+    if (q->where) {
+        Expr *w = take(&in, q->where, 0);
+        if (!w) return false;
+        out->where = both(f->a, out->where, w);
+    }
+    cap += q->ncols;
+    out->names = arena_alloc(f->a, sizeof(char *) * (size_t)cap);
+    out->cols = arena_alloc(f->a, sizeof(Expr *) * (size_t)cap);
+    const Taking all = {f, NULL, 0};
+    for (int i = 0; i < q->ncols; i++) {
+        const ResultCol *rc = &q->cols[i];
+        if (rc->e->kind != EX_STAR) {
+            Expr *e = take(&in, rc->e, 0);
+            if (!e) return false;
+            const char *name = rc->alias ? rc->alias : rc->text;
+            if (!rc->alias && rc->e->kind == EX_COLUMN) { /* the table's spelling */
+                name = e->star ? e->name : rc->e->name;
+                for (int j = 0; j < in.nr && name; j++) {
+                    for (int c = 0; r[j].sub && c < r[j].sub->ncols; c++) {
+                        if (same(r[j].sub->names[c], rc->e->name)) name = r[j].sub->names[c];
+                    }
+                }
+            }
+            if (!name || !show(f, out, name, e, cap, n->cols)) return false;
+            continue;
+        }
+        bool found = false;
+        for (int j = 0; j < in.nr; j++) {
+            if (rc->e->table && !(r[j].name && same(r[j].name, rc->e->table))) continue;
+            found = true;
+            for (int c = 0; c < (r[j].t ? r[j].t->ncols : r[j].sub->ncols); c++) {
+                Expr *e;
+                if (r[j].t) {
+                    e = arena_alloc(f->a, sizeof *e);
+                    e->kind = EX_COLUMN;
+                    e->name = r[j].t->cols[c].name;
+                    e->star = c + 1;
+                    e->star_src = r[j].at;
+                } else {
+                    e = take(&all, r[j].sub->cols[c], 0);
+                }
+                if (!e || !show(f, out, r[j].t ? r[j].t->cols[c].name : r[j].sub->names[c], e, cap, n->cols)) return false;
+            }
+        }
+        if (!found) return false;
+    }
+    if (n->cols) {
+        if (n->ncols != out->ncols) return false;
+        out->names = n->cols;
+    }
+    out->order = q->norder ? arena_alloc(f->a, sizeof(OrderTerm) * (size_t)q->norder) : NULL;
+    for (int i = 0; i < q->norder; i++) {
+        const int c = order_column(q, out, q->order[i].e);
+        int64_t num;
+        if (c < 0 && term_number(q->order[i].e, &num)) return false;
+        out->order[i] = q->order[i];
+        out->order[i].e = c >= 0 ? take(&all, out->cols[c], 0) : take(&in, q->order[i].e, 0);
+        if (!out->order[i].e) return false;
+        no_number(out->order[i].e);
+    }
+    out->norder = q->norder;
+    if (!q->norder && q->nfrom == 1 && r[0].sub) { /* the only thing read keeps its order */
+        out->order = r[0].sub->order;
+        out->norder = r[0].sub->norder;
+    }
+    return true;
+}
+
+/* ---- the query that reads them ---- */
+
+/* May q drop or take over the ORDER BY of the only thing it reads? */
+static bool order_goes(const Select *q, bool joined) {
+    if (q->ngroup || q->having || q->nwin) return false;
+    for (int i = 0; i < q->ncols; i++) {
+        if (agg_find(q->cols[i].e) || has_window(q->cols[i].e)) return false;
+    }
+    return joined || q->norder || !q->distinct;
+}
+
+void fold_from(Db *db, Select *s, Arena *a) {
+    if (s->fold_tried || name_probe) return; /* (that one collects places in one text) */
+    s->fold_tried = true;
+    bool any = false;
+    for (int k = 0; k < s->nfrom; k++) {
+        const FromItem *it = &s->from[k];
+        if (it->is_func || it->natural || it->nusing || it->join == JOIN_RIGHT || it->join == JOIN_FULL) return;
+        const Table *t = it->sub || db->ctes.len ? NULL : catalog_find(&db->catalog, it->name);
+        any = any || it->sub || db->ctes.len || (t && t->view_sql);
+    }
+    if (!any || s->nested) return;
+    Fold f = {db, a, 0};
+    FromItem *items = arena_alloc(a, sizeof *items * (size_t)(s->nfrom + ITEMS * s->nfrom));
+    int n = 0;
+    bool folded = false;
+    for (int k = 0; k < s->nfrom; k++) {
+        const FromItem *it = &s->from[k];
+        Named named;
+        Folded sub;
+        f.nodes = 0;
+        items[n] = *it;
+        Expr *where = s->where;
+        if (!find_named(&f, it, db->ctes.len, &named) || !named.q || !fold_query(&f, &named, 1, &sub) ||
+            (sub.norder && !order_goes(s, s->nfrom > 1)) || !splice(&f, it, &sub, n, it->on, &items[n], &where)) {
+            items[n++] = *it;
+            continue;
+        }
+        s->where = where;
+        Flat *flat = arena_alloc(a, sizeof *flat);
+        *flat = (Flat){.name = it->alias ? it->alias : it->sub ? "" : it->name, .names = sub.names, .cols = sub.cols, .ncols = sub.ncols, .a = a};
+        items[n].flat = flat;
+        for (int i = 1; i < sub.nitems; i++) items[n + i].part = true;
+        n += sub.nitems;
+        folded = true;
+        if (sub.norder && s->nfrom == 1 && !s->norder) {
+            s->order = sub.order;
+            s->norder = sub.norder;
+        }
+    }
+    if (!folded) return;
+    s->from = items;
+    s->nfrom = n;
+}

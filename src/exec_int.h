@@ -50,6 +50,7 @@ struct Db {
     VEC(Table *) temps; /* temporary tables of the running statement,
                            freed when it ends (rows may point into them) */
     VEC(Cte *) ctes;    /* WITH tables in scope (innermost last) */
+    bool memo;          /* a query runs that nothing changes the data of: memo.c may keep subqueries' results */
     int dry;            /* > 0: dry run of a subquery that never ran, to report
                            its binding errors as SQLite does at prepare: scans
                            yield no rows, nothing is cached (select.c) */
@@ -353,8 +354,25 @@ typedef struct Source {
     Arena *a;
     const char *const *from;   /* a bracketed join: per column its table's name there (Select.nest_from) */
     const unsigned char *kind; /* … and NEST_* */
+    const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
+    bool part;        /* a further table of one: no name reaches it */
     bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
+
+/* fold.c: what a subquery folded into its query shows: names and their
+ * expressions, whose columns are Expr.star references. */
+typedef struct Flat {
+    const char *name;
+    const char *const *names;
+    Expr *const *cols;
+    int ncols;
+    Arena *a;
+} Flat;
+/* Folds what it can of s's FROM (once; before its tables open). */
+void fold_from(Db *db, struct Select *s, Arena *a);
+/* Column c's expression, to be bound where its name stands (a query
+ * `depth` levels further in than the one that reads the subquery). */
+Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth);
 
 typedef struct SourceList {
     Source *src;
@@ -381,6 +399,7 @@ bool bind_expr(Expr *e, const SourceList *sl, DbError *err);
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err);
 /* Adds "columns of t: a, b, ..." as the error hint. */
 void column_list_hint(DbError *err, const Table *t, const char *want);
+void source_list_hint(DbError *err, const Source *s, const char *want);
 /* "did you mean …? tables: …" for an unknown table name. */
 void table_list_hint(Db *db, DbError *err, const char *want);
 
@@ -430,7 +449,7 @@ typedef struct Scan {
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
-    int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none) */
+    int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none), rev0: from its end */
     const uint32_t *cover_ix;
     size_t cover_n;
     size_t rev_lo, rev_hi; /* reverse without ix: positions [rev_lo, rev_hi) */
@@ -440,6 +459,7 @@ typedef struct Scan {
     uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
+    const Expr *own;    /* … outer's WHERE */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */
@@ -451,7 +471,14 @@ typedef struct Scan {
     uint32_t *cc_buf;   /* positions of the current block that the terms do not reject */
     size_t cc_lo, cc_bn, cc_bi; /* next block's first position; rows in the buffer; next one */
     size_t cc_end, cc_step;     /* the scan's end (positions, or entries of ix); entries of the next block of ix */
+    bool counts;        /* joins: the last level's rows are only counted (joincount.c): one comes for all that its lookup finds, … */
+    size_t alike;       /* … standing for so many (1 when it is a row of its own) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
+    int *on_lvl;        /* … the level where item j's ON has all its tables */
+    bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
+    const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
+    bool walk_back;     /* … from its end */
+    bool **autos;       /* joins: the columns SQLite's automatic index on source k would look up (NULL: none) */
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
@@ -471,7 +498,7 @@ typedef struct Scan {
     bool rj_phase;
     size_t rj_pos;
     bool started, done;
-    bool lateral_failed; /* a lateral table function failed (ctx->err set) */
+    bool level_failed; /* a lateral table function failed (ctx->err set) */
 } Scan;
 
 void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *ctx);
@@ -490,8 +517,11 @@ int64_t scan_skip(Scan *sc, int64_t n);
 /* The rows a narrowed one-table scan found, in the order of index k. */
 void scan_by_key(Scan *sc, const TableKey *k);
 /* A join whose rows come by the rowid of its outermost table: is e that
- * rowid? desc: the outermost table is walked backwards from now on. */
-bool scan_join_by(Scan *sc, const Expr *e, bool desc);
+ * rowid? desc: the outermost table is walked backwards from now on. Also
+ * an indexed column of that table, when the first keep rows are wanted (0:
+ * not known) and are likely to be found soon (scan_walk_for, covering.c). */
+bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
+bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
  * source): bounds (lo > hi: none), or a sorted list from an IN; false if
  * there is no such term. */
@@ -534,6 +564,10 @@ bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *
  * DISTINCT): the scan visits only the rows whose distance can be among the
  * first k (vecscan.c). Leaves the scan alone when it can't tell. */
 bool scan_vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);
+/* A term `vec_distance_*(column, constant) < number` of WHERE: the scan
+ * visits only the rows it can keep (their distances, or bounds, computed
+ * in one loop), unless scan_vec_topk serves an ORDER BY such a distance. */
+void scan_vec_below(Scan *sc, const Expr *where);
 /* After scan_vec_topk, for SELECT … FROM t [WHERE numeric column terms]
  * ORDER BY col [, …] LIMIT k with col a numeric column no index leads
  * (aggscan.c): from col's copy, the scan visits only the rows whose col
@@ -566,6 +600,9 @@ typedef struct GroupOut {
 } GroupOut;
 bool group_scan_copies(Scan *sc, const Select *s, Expr *const *calls, const AggKind *kinds, int nagg, int bare_agg,
                        Arena *a, GroupOut **out, size_t *nout, bool *ok);
+/* joincount.c, after scan_narrow: of the last level of the join s reads,
+ * nothing is wanted but how many rows there are (Scan.counts, alike). */
+bool scan_counts(Scan *sc, const Select *s, const ResultCol *rcs, int ncols, const int *ref, Expr *const *calls, const AggKind *kinds, int nagg);
 /* Joins (access.c): plans each level's access path from ON and WHERE
  * (sets sc->paths, or leaves it NULL when every level scans); starts a
  * level's round (its keys read the earlier levels' current rows); next
@@ -577,15 +614,26 @@ void access_plan_join(Scan *sc, const Expr *where);
  * windows. lvl: loop level of each source (NULL: FROM order). */
 bool access_key_ok(const SourceList *sl, const int *lvl, int k, const Expr *e);
 bool access_conv_col(int col_aff, const Expr *key);
-/* joincost.c, once the order is known: the sources that SQLite would read
- * through an automatic index: keys[s] marks the columns looked up (else NULL). */
-void access_auto_levels(Scan *sc, const Expr *where, bool **keys);
-/* Before access_plan_join: a two-table inner join may loop the second
- * table outside (Scan.ord), as SQLite's planner would. */
+/* joincost.c, before access_plan_join: which LEFT JOINs may give rows of
+ * NULLs (Scan.fills), the order of the loops (Scan.ord, lvl, on_lvl), as
+ * SQLite's planner without statistics picks it, and the tables it would
+ * read through an automatic index (Scan.autos). */
 void access_plan_order(Scan *sc, const Expr *where);
-/* Are all items joined by inner joins (or a LEFT JOIN that WHERE makes one)
- * without lateral functions, and does e read no table but source k? */
-bool access_all_inner(const Scan *sc, const Expr *where);
+/* One table whose rows WHERE finds in no other way: the index holding all
+ * columns read that SQLite scans in place of the table, or NULL. */
+const struct TableKey *access_walk(Scan *sc, const Expr *where);
+/* Condition j (0: WHERE, else item j's ON) if level k's rows may be found
+ * by it: not WHERE for a LEFT JOIN's table, no other item's LEFT JOIN. */
+const Expr *access_cond(const Scan *sc, const Expr *where, int k, int j);
+/* The sources whose columns e names, a bit each (with a subquery in it: all). */
+uint32_t access_reads(const SourceList *sl, const Expr *e);
+/* The condition that is true for exactly the rows level k's index lookup
+ * finds, or NULL; whether no other condition names source k; the rows
+ * left of its current round, which ends (1: they have to be tested). */
+const Expr *access_exact_term(const Scan *sc, int k);
+bool access_only_term(const Scan *sc, int k, const Expr *term);
+size_t access_level_rest(Scan *sc, int k);
+/* Does e read no table but source k? */
 bool access_local_to(const SourceList *sl, int k, const Expr *e);
 /* joinplan.c: the AND terms of WHERE and the ONs (Scan.terms), and the bit
  * of one. A term that holds for the current rows because of how they were
@@ -600,7 +648,7 @@ void access_derive(Scan *sc);
 /* joinplan.c, after access_plan_join: the terms on the outermost table alone
  * may find its rows as in a query of one table (rowids, indexes, column
  * copies): Scan.outer. */
-void access_plan_outer(Scan *sc, const Expr *where);
+void access_plan_outer(Scan *sc);
 /* Whether join level k has no lookup path (it scans its table). */
 bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
@@ -608,8 +656,9 @@ bool access_level_scans(const Scan *sc, int k);
 bool scan_index_order(Scan *sc, int col);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
-/* covering.c: a one-table scan in the order of the one index that holds
- * every column the query reads, as SQLite's covering index scans. */
+/* covering.c: small tables are scanned in the order of an index where
+ * SQLite does (one that holds every column the query reads; in joins also
+ * one walked for ORDER BY or GROUP BY). */
 struct Select;
 void scan_covering(Scan *sc, const struct Select *s);
 /* After scan_sorted_by: yield the rows in the opposite order. */
@@ -673,9 +722,20 @@ bool run_select(Db *db, Select *s, RowSink *sink, DbError *err, EvalCtx *outer);
  * statement, so that its errors (unknown names, column counts) are
  * reported even when no row ever needed it. ctx: the query e belongs to. */
 bool check_unrun(EvalCtx *ctx, Expr *e);
-/* Binds the subqueries of ctx's query that did not run yet (their errors
- * are reported when it ends). */
-void bind_unrun(EvalCtx *ctx);
+/* memo.c: q, a correlated subquery, reads column e of the enclosing query
+ * depth levels out (noted when it binds), or what a query inside it reads.
+ * memo_find: its result for these columns' current values, if kept; else,
+ * once it ran, memo_keep keeps it (vals: in the statement arena). */
+enum { OUTER_MAX = 4 };
+void outer_note(struct Select *q, const Expr *e, int depth, Arena *a);
+void outer_merge(struct Select *q, const struct Select *inner, Arena *a);
+/* ctx's query and those around it give other results from run to run (random()). */
+void outer_unsteady(const EvalCtx *ctx);
+bool memo_find(EvalCtx *ctx, struct Select *q, const Value **vals, size_t *n);
+void memo_keep(EvalCtx *ctx, struct Select *q, const Value *vals, size_t n);
+/* Binds the subqueries of ctx's query that did not run yet; false on an
+ * unknown name in one. */
+bool bind_unrun(EvalCtx *ctx);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);
@@ -865,6 +925,7 @@ static inline const char *nth(int i) { return i == 0 ? "st" : i == 1 ? "nd" : i 
  * initial select (one or more cores not naming c), then UNION [ALL] and
  * the cores that name c in their FROM. */
 bool cte_is_recursive(const Cte *c);
+bool has_window(const Expr *e); /* a window function in it (scan.c) */
 /* Materializes it (SQLite's queue: ORDER BY, LIMIT, OFFSET of the
  * recursive select); NULL on error. The table goes to db->temps. With
  * lazy, the table starts empty and its rows come when a scan asks

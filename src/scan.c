@@ -79,7 +79,7 @@ static Table *cte_open(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
     return t;
 }
 
-static bool has_window(const Expr *e) {
+bool has_window(const Expr *e) {
     if (!e) return false;
     if (e->kind == EX_FUNC && e->win) return true;
     if (has_window(e->a) || has_window(e->b) || has_window(e->c)) return true;
@@ -121,7 +121,11 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         RowSink sink = {.begin = table_sink_begin, .row = table_sink_row, .ud = &ts, .err = ctx->err, .typed = true};
         /* a FROM subquery sees the enclosing queries, not its siblings */
         const bool ok = run_select(db, it->sub, &sink, ctx->err, ctx->parent);
-        if (it->sub->correlated && ctx->sel) ctx->sel->correlated = true; /* (and so does this query, through it) */
+        if (it->sub->no_memo) outer_unsteady(ctx);
+        if (it->sub->correlated && ctx->sel) { /* (and so does this query, through it) */
+            ctx->sel->correlated = true;
+            outer_merge(ctx->sel, it->sub, ctx->arena);
+        }
         return ok ? ts.t : NULL;
     }
     if (it->is_func) {
@@ -134,7 +138,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         table_list_hint(db, ctx->err, it->name);
         return NULL;
     }
-    for (size_t i = it->schema ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
+    for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
         Cte *c = db->ctes.items[i];
         if (ascii_casecmp_n(c->name, strlen(c->name), it->name, strlen(it->name)) == 0) {
             return cte_open(db, c, ctx, streams_alone(ctx->sel, it));
@@ -361,6 +365,7 @@ static int lateral_args(Db *db, Select *s, FromItem *it, SourceList *sl, int k, 
 bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
     Arena *a = ctx->arena;
     memset(sl, 0, sizeof *sl);
+    fold_from(db, s, a);
     sl->n = s->nfrom;
     sl->src = arena_alloc(a, sizeof(Source) * (size_t)(s->nfrom + 1));
     for (int k = 0; k < s->nfrom; k++) {
@@ -381,8 +386,10 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         }
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
-        if (s->nfrom > 1 && !it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
+        if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
         sl->src[k].used = it->used;
+        sl->src[k].flat = it->flat;
+        sl->src[k].part = it->part;
         sl->src[k].t = t;
         sl->src[k].name = it->alias ? it->alias : t->name;
         if (it->sub && !it->alias) sl->src[k].name = "";
@@ -427,6 +434,8 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
         sc->wide = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(sl->width + 1));
         sc->pos = arena_alloc(ctx->arena, sizeof(long) * (size_t)sl->n);
         sc->matched = arena_alloc(ctx->arena, sizeof(bool) * (size_t)sl->n);
+        sc->fills = arena_alloc(ctx->arena, sizeof(bool) * (size_t)sl->n);
+        for (int k = 1; k < sl->n; k++) sc->fills[k] = items[k].join == JOIN_LEFT || items[k].join == JOIN_FULL;
         ctx->row = sc->wide;
         JoinKind last = sc->items[sl->n - 1].join;
         sc->rj = last == JOIN_RIGHT || last == JOIN_FULL;
@@ -459,7 +468,7 @@ static void lateral_run(Scan *sc, int k) {
     ctx->row = row0;
     Table *t = src->t;
     if (!fresh) {
-        sc->lateral_failed = true;
+        sc->level_failed = true;
         fresh = table_function_shape(src->lateral);
     }
     __typeof__(t->rows) keep = t->rows;
@@ -486,7 +495,7 @@ static const Row *level_next(Scan *sc, int k) {
     }
     if (k == sc->cover_src) { /* the outermost table in covering index order */
         size_t i = (size_t)++sc->pos[k];
-        return i < sc->cover_n ? t->rows.items[sc->cover_ix[i]] : NULL;
+        return i < sc->cover_n ? t->rows.items[sc->cover_ix[sc->rev0 ? sc->cover_n - 1 - i : i]] : NULL;
     }
     if (k == 0 && sc->semi_ix && access_level_scans(sc, 0)) { /* rows the semi-join filter listed */
         size_t i = (size_t)++sc->pos[0];
@@ -501,22 +510,25 @@ static const Row *level_next(Scan *sc, int k) {
     return i < t->rows.len ? t->rows.items[i] : NULL;
 }
 
-bool scan_join_by(Scan *sc, const Expr *e, bool desc) {
+bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep) {
     if (sc->sl->n < 2 || sc->rj || sc->cover_src >= 0 || sc->started || sc->done || sc->failed) return false;
     const int k = sc->ord ? sc->ord[0] : 0;
     Table *t = sc->sl->src[k].t;
-    if (sc->sl->src[k].lateral || t->stream || t->gen || (sc->outer && sc->outer->ix)) return false; /* (in an index's order) */
+    if (sc->sl->src[k].lateral || t->stream || t->gen) return false;
     const int c = access_level_col(sc->sl, k, e);
-    if ((c != t->ncols && (c < 0 || c != t->ipk)) || !colidx_rowid_ordered(t)) return false;
+    if (c < 0) return false;
+    if (c != t->ncols && c != t->ipk) return !e->coll && keep > 0 && scan_walk_for(sc, k, c, desc, keep);
+    if ((sc->outer && sc->outer->ix) || !colidx_rowid_ordered(t)) return false; /* (in an index's order) */
     if (sc->outer && desc) scan_reverse(sc->outer); /* (a range of rowids, or rows by their column copies) */
     sc->rev0 = desc;
     return true;
 }
 
-/* The ON of every item, once all levels are filled (a reordered inner
- * join: ONs are plain conditions then). */
-static int ons_pass(Scan *sc) {
+/* Loops in another order: the inner joins' ONs that can be tested once
+ * level L has a row, too. */
+static int ons_pass(Scan *sc, int L) {
     for (int j = 1; j < sc->sl->n; j++) {
+        if (sc->fills[j] || sc->on_lvl[j] != L) continue;
         const int pass = access_on_passes(sc, j);
         if (pass != 1) return pass;
     }
@@ -567,16 +579,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
-            if (sc->ord) {
-                if (L == n - 1) {
-                    int pass = ons_pass(sc);
-                    if (pass < 0) {
-                        *ok = false;
-                        return false;
-                    }
-                    if (!pass) continue;
-                }
-            } else if (sc->items[k].on) {
+            if (sc->items[k].on && (!sc->ord || sc->fills[k])) {
                 const int pass = access_on_passes(sc, k);
                 if (pass < 0) {
                     *ok = false;
@@ -584,12 +587,20 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 }
                 if (!pass) continue;
             }
-            sc->matched[k] = true;
+            sc->matched[k] = true; /* (a LEFT JOIN's row that another ON drops is no missing one) */
             produced = true;
-        } else if ((sc->items[k].join == JOIN_LEFT || sc->items[k].join == JOIN_FULL) && !sc->matched[k] && !sc->ord) {
+        } else if (sc->fills[k] && !sc->matched[k]) {
             sc->matched[k] = true;
             scan_fill(sc, k, NULL);
             produced = true;
+        }
+        if (produced && sc->ord) {
+            const int pass = ons_pass(sc, L);
+            if (pass < 0) {
+                *ok = false;
+                return false;
+            }
+            if (!pass) continue;
         }
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) {
@@ -599,10 +610,13 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             hm_put(sc->rj_hit, (const char *)&r->rowid, 8, NULL);
         }
         if (produced) {
-            if (L == n - 1) return true;
+            if (L == n - 1) {
+                sc->alike = sc->counts && r ? access_level_rest(sc, k) : 1;
+                return true;
+            }
             L++;
             level_start(sc, sc->ord ? sc->ord[L] : L);
-            if (sc->lateral_failed) {
+            if (sc->level_failed) {
                 *ok = false;
                 return false;
             }

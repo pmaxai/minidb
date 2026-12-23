@@ -35,25 +35,25 @@ void access_terms(Scan *sc, const Expr *where) {
     sc->terms = all ? t : NULL;
 }
 
-/* What follows from an equality holds for rows that satisfy it, but not
- * for one that a LEFT JOIN fills with NULLs (which WHERE is to drop). */
-static bool filled_up(const Scan *sc) {
-    for (int j = 1; j < sc->sl->n && !sc->ord; j++) {
-        if (sc->items[j].join == JOIN_LEFT) return true;
-    }
-    return false;
-}
-
 uint32_t access_term_bit(const Scan *sc, const Expr *w) {
     const struct JoinTerms *t = sc->terms;
     if (!t || !w) return 0;
     for (int i = 0; i < t->n; i++) {
         if (t->w[i] == w) return 1u << i;
     }
-    for (int i = 0; i < t->nmore && !filled_up(sc); i++) {
+    for (int i = 0; i < t->nmore; i++) {
         if (t->more[i] == w) return 1u << t->of[i];
     }
     return 0;
+}
+
+bool access_only_term(const Scan *sc, int k, const Expr *term) {
+    const struct JoinTerms *t = sc->terms;
+    if (!t) return false;
+    for (int i = 0; i < t->n; i++) {
+        if ((access_reads(sc->sl, t->w[i]) >> k & 1) && t->w[i] != term) return false;
+    }
+    return access_term_bit(sc, term) != 0;
 }
 
 /* The conditions that hold for the current rows because of how they were
@@ -153,6 +153,7 @@ void access_derive(Scan *sc) {
     const Expr *eq[TERMS];
     int neq = 0, consts = 0;
     for (int i = 0; i < t->n; i++) {
+        if (sc->fills[t->from[i]]) continue; /* (it holds only where that LEFT JOIN found a row) */
         if (equal_cols(sl, t->w[i])) eq[neq++] = t->w[i];
         else if (const_term(t->w[i])) consts++;
     }
@@ -160,7 +161,7 @@ void access_derive(Scan *sc) {
     Arena *a = sc->ctx->arena;
     Expr *chain = NULL;
     for (int i = 0; i < t->n; i++) {
-        Expr *const *at = equal_cols(sl, t->w[i]) ? NULL : const_term(t->w[i]);
+        Expr *const *at = sc->fills[t->from[i]] || equal_cols(sl, t->w[i]) ? NULL : const_term(t->w[i]);
         if (!at) continue;
         const Expr *reach[TERMS + 1] = {*at}; /* the columns equal to it */
         int n = 1;
@@ -224,7 +225,7 @@ static bool own_term(const SourceList *sl, int k, const Expr *w) {
     return access_local_to(sl, k, w);
 }
 
-void access_plan_outer(Scan *sc, const Expr *where) {
+void access_plan_outer(Scan *sc) {
     const SourceList *sl = sc->sl;
     const int k = sc->ord ? sc->ord[0] : 0;
     const Source *s = &sl->src[k];
@@ -232,16 +233,16 @@ void access_plan_outer(Scan *sc, const Expr *where) {
     const struct JoinTerms *jt = sc->terms;
     sc->outer = NULL;
     sc->by_outer = 0;
-    if (!jt || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 16) return;
+    if (!jt || sc->rj || s->lateral || t->stream || t->gen || t->rows.len < 2) return;
     Arena *a = sc->ctx->arena;
     Expr *own = NULL;
-    const bool big = t->rows.len >= BIG_ROWS && colcache_on(), inner = access_all_inner(sc, where);
+    const bool big = t->rows.len >= BIG_ROWS && colcache_on();
     for (int i = 0; i < jt->n + jt->nmore; i++) {
         const bool more = i >= jt->n;
         const Expr *w = more ? jt->more[i - jt->n] : jt->w[i];
-        if ((!more && jt->from[i] && !inner) || !own_term(sl, k, w) || (!big && !finds(sl, w))) continue;
+        if ((!more && sc->fills[jt->from[i]]) || !own_term(sl, k, w) || (!big && !finds(sl, w))) continue;
         own = and_also(a, own, rebased(a, w, s));
-        if (!more || !filled_up(sc)) sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
+        sc->by_outer |= 1u << (more ? jt->of[i - jt->n] : i);
     }
     if (!own) return;
     Source *src = arena_alloc(a, sizeof *src);
@@ -256,4 +257,5 @@ void access_plan_outer(Scan *sc, const Expr *where) {
     scan_narrow(o, own);
     if (o->failed) sc->failed = true;
     else if (o->narrowed || o->cc_n) sc->outer = o;
+    sc->own = own;
 }

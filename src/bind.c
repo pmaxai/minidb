@@ -26,7 +26,22 @@ void column_list_hint(DbError *err, const Table *t, const char *want) {
     name_hint_set(&h, err, what);
 }
 
+void source_list_hint(DbError *err, const Source *s, const char *want) {
+    if (!s->flat) {
+        column_list_hint(err, s->t, want);
+        return;
+    }
+    NameHint h;
+    name_hint_init(&h, want);
+    for (int i = 0; i < s->flat->ncols; i++) name_hint_add(&h, s->flat->names[i]);
+    char what[160];
+    snprintf(what, sizeof what, "columns of %s", *s->flat->name ? s->flat->name : "(subquery)");
+    name_hint_set(&h, err, what);
+}
+
 bool source_named(const Source *s, const char *table) {
+    if (s->part) return false;
+    if (s->flat) return *s->flat->name && same_name(s->flat->name, table);
     if (!s->from) return same_name(s->name, table);
     for (int c = 0; c < s->t->ncols; c++) {
         if (s->from[c] && same_name(s->from[c], table)) return true;
@@ -35,6 +50,11 @@ bool source_named(const Source *s, const char *table) {
 }
 
 int source_column(const Source *s, const char *table, const char *name, int at) {
+    if (s->part || (s->flat && table && !source_named(s, table))) return -1;
+    for (int c = at; s->flat && c < s->flat->ncols; c++) {
+        if (same_name(s->flat->names[c], name)) return c;
+    }
+    if (s->flat) return -1;
     if (!s->from) {
         if (at > 0 || (table && !same_name(s->name, table))) return -1;
         const int c = table_find_column(s->t, name);
@@ -53,11 +73,12 @@ static void source_columns_hint(DbError *err, const SourceList *sl, const char *
     name_hint_init(&h, want);
     for (int k = 0; k < sl->n; k++) {
         const Source *s = &sl->src[k];
-        for (int c = 0; c < s->t->ncols; c++) {
+        for (int c = 0; !s->part && c < (s->flat ? s->flat->ncols : s->t->ncols); c++) {
             if (s->hidden && s->hidden[c]) continue;
+            const char *name = s->flat ? s->flat->names[c] : s->t->cols[c].name;
             bool dup = false; /* the same name in an earlier table */
-            for (int j = 0; j < k && !dup; j++) dup = table_find_column(sl->src[j].t, s->t->cols[c].name) >= 0;
-            if (!dup) name_hint_add(&h, s->t->cols[c].name);
+            for (int j = 0; j < k && !dup; j++) dup = source_column(&sl->src[j], NULL, name, 0) >= 0;
+            if (!dup) name_hint_add(&h, name);
         }
     }
     name_hint_set(&h, err, "columns available here");
@@ -97,6 +118,9 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
     e->name = s->t->cols[c].name; /* the table's spelling, as SQLite reports it */
 }
 
+/* A subquery's, WITH table's or view's rows have no rowid. */
+static bool no_rowid(const Source *s) { return s->part || s->flat || s->t->auto_index; }
+
 /* "ambiguous column name" with the sources that have the column as hint. */
 static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
     db_error(err, "ambiguous_column", e->off, "ambiguous column name: %s", e->name);
@@ -110,8 +134,8 @@ static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
             }
             continue;
         }
-        if (table_find_column(s->t, e->name) < 0 && !is_rowid_name(e->name)) continue;
-        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", s->name, e->name);
+        if (source_column(s, NULL, e->name, 0) < 0 && (no_rowid(s) || !is_rowid_name(e->name))) continue;
+        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", s->flat ? s->flat->name : s->name, e->name);
     }
     buf[o < sizeof buf ? o : sizeof buf - 1] = 0;
     db_error_hint(err, "qualify the name: %s", buf);
@@ -127,9 +151,9 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
             const Source *s = &sl->src[k];
             if (!source_named(s, e->table)) continue;
             int c = source_column(s, e->table, e->name, 0);
-            if (c < 0 && (s->from || !is_rowid_name(e->name))) {
+            if (c < 0 && (s->from || no_rowid(s) || !is_rowid_name(e->name))) {
                 db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
-                column_list_hint(err, s->t, e->name);
+                source_list_hint(err, s, e->name);
                 return -1;
             }
             /* the same name twice in FROM (no aliases): t.x is ambiguous,
@@ -160,8 +184,11 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
         hit_c = c;
     }
     if (hit_k < 0 && n >= 1 && is_rowid_name(e->name)) {
-        if (n > 1) return ambiguous(e, sl, err) ? 1 : -1;
-        hit_k = 0;
+        for (int k = 0; k < n; k++) {
+            if (no_rowid(&sl->src[k])) continue;
+            if (hit_k >= 0) return ambiguous(e, sl, err) ? 1 : -1;
+            hit_k = k;
+        }
     }
     if (hit_k < 0) return 0;
     *kp = hit_k;
@@ -192,19 +219,43 @@ static void using_coalesce(Expr *e, const SourceList *sl, int k, int c) {
     e->coll = l->coll;
 }
 
+/* e as column c of source k of the enclosing query e->depth levels out:
+ * this query and the ones between depend on that one's row. */
+static bool bind_outer(Expr *e, const BindScope *sc, int k, int c) {
+    const EvalCtx *o = sc->outer;
+    for (int d = 1; d < e->depth; d++) o = o->parent;
+    bind_to(e, o->scope, k, c);
+    if (e->as) e->name = e->as;
+    o = sc->outer;
+    for (int d = 0; d < e->depth; d++) { /* (d: levels between that query and this one) */
+        Select *q = d ? o->sel : sc->sel;
+        if (d) o = o->parent;
+        if (!q) continue;
+        q->correlated = true;
+        outer_note(q, e, e->depth - d, sc->outer->arena);
+    }
+    return true;
+}
+
 static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
     int k, c;
     if (e->star) {
         k = e->star_src;
-        c = e->star - 1;
-        e->depth = 0;
+        c = e->star < 0 ? -1 : e->star - 1;
+        e->depth = e->star_depth;
+        if (e->depth) return bind_outer(e, sc, k, c);
         if (!e->table && sc->sl->src[k].using_k && sc->sl->src[k].using_k[c]) using_coalesce(e, sc->sl, k, c);
         else bind_to(e, sc->sl, k, c);
+        if (e->as) e->name = e->as;
         return true;
     }
     if (e->table && bind_rank(e, sc)) return true;
     int r = lookup(sc->sl, e, &k, &c, err);
     if (r < 0) return false;
+    if (r > 0 && sc->sl->src[k].flat) {
+        *e = *flat_column(sc->sl->src[k].flat, c, e->off, e->end, 0);
+        return bind_scoped(e, sc, err);
+    }
     if (r > 0) {
         e->depth = 0;
         if (!e->table && c >= 0 && sc->sl->src[k].using_k && sc->sl->src[k].using_k[c]) {
@@ -221,18 +272,17 @@ static bool bind_column(Expr *e, const BindScope *sc, DbError *err) {
         r = lookup(o->scope, e, &k, &c, err);
         if (r < 0) return false;
         if (r == 0) continue;
-        e->depth = depth;
-        bind_to(e, o->scope, k, c);
-        /* this query and the ones between it and o depend on o's row */
-        if (sc->sel) sc->sel->correlated = true;
-        for (const EvalCtx *m = sc->outer; m != o; m = m->parent) {
-            if (m->sel) m->sel->correlated = true;
+        const SourceList *sl = o->scope;
+        if (sl->src[k].flat) {
+            *e = *flat_column(sl->src[k].flat, c, e->off, e->end, depth);
+            return bind_scoped(e, sc, err);
         }
-        return true;
+        e->depth = depth;
+        return bind_outer(e, sc, k, c);
     }
     if (e->table) return db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
     db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
-    if (sc->sl && sc->sl->n == 1) column_list_hint(err, sc->sl->src[0].t, e->name);
+    if (sc->sl && sc->sl->n == 1) source_list_hint(err, &sc->sl->src[0], e->name);
     else if (sc->sl && sc->sl->n > 1) source_columns_hint(err, sc->sl, e->name);
     return false;
 }
@@ -569,6 +619,7 @@ static bool bind_row_parent(Expr *e, const BindScope *sc, DbError *err) {
 
 bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     if (!e) return true;
+    if (e->sub && sc->sel) sc->sel->subs = true;
     if (e->kind == EX_COLUMN) return bind_column(e, sc, err);
     if (e->kind == EX_ROW) {
         db_error(err, "syntax_error", e->off, "row value misused");
@@ -601,6 +652,10 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
     AggKind akind = e->kind == EX_FUNC ? aggregate_kind(e) : AGG_NONE;
     bool scalar_func = e->kind == EX_FUNC && akind == AGG_NONE;
     if (scalar_func && !(e->fdef = check_function(e, err))) return false;
+    if (e->fdef && e->fdef->nondet) { /* (its queries' results differ from run to run) */
+        if (sc->sel) sc->sel->no_memo = true;
+        outer_unsteady(sc->outer);
+    }
     if (akind != AGG_NONE && !agg_check_args(e, akind, err)) return false;
     if (!bind_scoped(e->a, sc, err) || !bind_scoped(e->b, sc, err) || !bind_scoped(e->c, sc, err)) {
         return false;

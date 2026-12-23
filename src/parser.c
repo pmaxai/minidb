@@ -521,11 +521,12 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
             syntax_error(p, "AS");
             break;
         }
-        if (accept_kw(p, "NOT") && !tok_is_kw(&p->tok, "MATERIALIZED")) { /* (a hint SQLite may follow: no effect here) */
+        const bool not = accept_kw(p, "NOT");
+        if (not && !tok_is_kw(&p->tok, "MATERIALIZED")) {
             syntax_error(p, "MATERIALIZED");
             break;
         }
-        accept_kw(p, "MATERIALIZED");
+        c.stored = accept_kw(p, "MATERIALIZED") && !not;
         if (!expect_op(p, "(")) break;
         c.sel = parse_query(p);
         if (!c.sel || !expect_op(p, ")")) break;

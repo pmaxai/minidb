@@ -370,6 +370,7 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
     const bool first_groups = !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
+    const bool counts = !wins->len && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
     if (!wins->len && !one_end && !first_groups) { /* aggregates of a whole slice from column copies */
         AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
@@ -466,9 +467,13 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         }
         AggState *gst = groups.items[g].states;
         for (int i = 0; i < nagg; i++) {
+            const int64_t before = gst[i].count;
             if (!agg_step(&gst[i], kinds[i], calls.items[i], ctx)) {
                 ok = false;
                 break;
+            }
+            if (counts && sc.alike > 1 && (kinds[i] == AGG_COUNT_STAR || (kinds[i] == AGG_COUNT && !calls.items[i]->distinct))) {
+                gst[i].count += (gst[i].count - before) * (int64_t)(sc.alike - 1);
             }
         }
         /* Bare columns as in SQLite: the group's first row, or with min()/
