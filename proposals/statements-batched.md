@@ -1,6 +1,6 @@
 # Proposal: statements batched
-Status: in progress
-Checked at: - (being checked; merged with main at -)
+Status: ready
+Checked at: 751504b (merged with main at ee60b3e; the commits after it change only this file)
 Switch: MINIDB_STATEMENTS=batched (new; the default on this branch) | ahead (the default of main) | parallel | serial; asks to become the default: yes
 
 ## Idea
@@ -76,8 +76,9 @@ Three approaches to the cost of talking to the client during a run:
 The machine is noisy (the same program differs by 10% between minutes,
 benchmarks that this branch does not touch move by up to 10% between the
 two columns), so the methods alternate: tests/bench.py, 8 runs each,
-medians, best times in brackets, milliseconds. At 3e0e3f9 (before the
-merge with main).
+medians, best times in brackets, milliseconds. This table at 3e0e3f9
+(before the merge with main, which touches none of this code); the merged
+commit is measured below it.
 
 | Benchmark | current default (ahead) | this method (batched) |
 |---|---|---|
@@ -99,6 +100,20 @@ are written at once by both methods, in the first A/B below it was
 x1.12).
 Command to repeat them: `python3 tools/statements_ab.py -n 8 --modes ahead,batched --only "vec1m*,vec_exact,vec_index_build,vec_index_query,vec_filter50,vec_filter1,keyword,hybrid,range,join3,group_by,pk_lookup,index_lookup"`
 
+At the merged commit 751504b (12:15-12:42 CET, the same way):
+- 6 runs each: vec1m_r95 6.9 (5.8) -> 7.2 (4.9) x0.96, the other eleven
+  vec1m searches x1.26-1.55 (r99 9.0 -> 5.9, exact 9.3 -> 7.4, exact_f10
+  8.8 -> 6.1, r95_f1 6.6 -> 4.6), vec1m_scan 10.0 -> 8.0 x1.24,
+  vec_filter50 4.9 -> 3.4 x1.41, vec_index_query 8.8 -> 8.2 x1.07, hybrid
+  13.6 -> 12.6 x1.08, join3 8.9 -> 6.3 x1.42; keyword 17.3 (15.8) -> 19.1
+  (15.0) x0.90 and range 25.6 -> 27.8 x0.92 in that half hour, so these
+  again:
+- 10 runs each of keyword, range, join3, group_by alone: keyword 16.2
+  (14.7) -> 15.9 (14.6) x1.02, range 27.8 (26.1) -> 26.7 (23.6) x1.05,
+  join3 7.5 (6.4) -> 6.6 (5.3) x1.14, group_by 81.4 -> 81.6 x1.00.
+So: vector searches and joins x1.1-1.4, keyword and range searches the
+same within the noise (+-10% between runs here), nothing slower.
+
 How the batch size was chosen (the same bench, earlier versions of the
 method; geometric mean over the same benchmarks):
 - batches of 16 or 1 ms, written with the lock held, 6 runs each: x1.06
@@ -117,18 +132,25 @@ The engine alone is not changed by it: 24,000 keyword searches from a file
 73 us each serial, 45-55 ahead, 45 batched.
 
 ## Tests
-At the commit named above, after the merge with main: -
-Before the merge (3e0e3f9): tools/gate.sh ok with the default (batched)
-and with MINIDB_STATEMENTS=ahead (full run 6388/6388, checking quick run
-1820/1820, statements_diff, statements_ahead, statements_batches,
-row_write_same, sql_regress). tools/statements_check.sh --quick on
-./minidb: ok (1494 scripts with parallel, ahead and batched against serial,
-0 of 56160 lines differ; stress 12 seeds; statements_procs). On
-./minidb-check: statements_diff --modes batched 0 of 18720 lines differ,
-stress 2 seeds, statements_batches ok. ./minidb-threads (race detector):
-see the log. `CC=clang ./build.sh` ok; `CC=clang ./build.sh check`
-compiles, but this machine has no clang sanitizer library to link with;
-no gcc-12 here.
+At the commit named above (751504b, main merged): tools/gate.sh ok with the
+default (batched) and with MINIDB_STATEMENTS=ahead: full run 6388/6388,
+checking quick run 1820/1820, statements_diff, statements_ahead,
+statements_batches, row_write_same, sql_regress.
+./minidb-threads (race detector, built at 751504b): statements_diff
+--modes batched on the files of stages 3, 5, 8 and 11 (60 scripts, 4888
+lines, 0 differ, no report); before the merge also statements_stress
+--modes batched --seeds 2 and statements_batches (ok, no report). Over
+all test files that tool does not finish on this build: one script's
+serial run (nested replace() over long texts) takes more than the tool's
+600 s under the race detector.
+Before the merge (3e0e3f9, the same code in src/pipeline.c):
+tools/statements_check.sh --quick on ./minidb ok (1494 scripts with
+parallel, ahead and batched against serial, 0 of 56160 lines differ;
+stress 12 seeds; statements_procs; statements_ahead); on ./minidb-check
+statements_diff --modes batched 0 of 18720 lines differ, stress 2 seeds,
+statements_batches ok.
+`CC=clang ./build.sh` ok; `CC=clang ./build.sh check` compiles, but this
+machine has no clang sanitizer library to link with; no gcc-12 here.
 tools/statements_batches.py (new, in the gate): 300 bursts of 1-40
 statements, each answered whole before the next is sent; 5 quick
 statements with two slow ones behind them answered in under 1% of the
@@ -187,9 +209,11 @@ MINIDB_STATEMENTS_BATCH_US), docs/ARCHITECTURE.md the module pipeline.
     100-130 us after 2 ms or more.
 
 ## Log (newest first)
+2026-12-23 12:45 CET: main merged (ee60b3e), the gate on and off, the race
+detector's run, the bench again at the merged commit: ready. Nothing left
+to do here; the ideas found on the way are under "Risks and open points".
 2026-12-23 11:50 CET: gate with the method on and off, statements_check
-on the fast and checking builds, bench A/B of 8 rounds. Next: the race
-detector's run, merge main (7 commits since), gate again, mark ready.
+on the fast and checking builds, bench A/B of 8 rounds.
 2026-12-23 11:05 CET: batch by the statements' time (4 to 64, 4 ms) after
 the three-way A/B; writes without the lock; tools/statements_batches.py.
 2026-12-23 10:55 CET: first version (16 answers or 1 ms, lock held),
