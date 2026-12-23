@@ -1,0 +1,38 @@
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table-valued function: generate_series", "line": 3, "column": 117, "hint": "create the table first, or check its name"}}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id"], "rows": [[7003]]}
+{"ok": true, "columns": ["id"], "rows": [[7003]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX t_abd (a=? AND b=? AND d<?)"]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[7003, 3], [7002, 2]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[7003, 3], [7002, 2]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX t_ad (a=?)"], [3, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+{"ok": true, "columns": ["id", "b", "d"], "rows": []}
+{"ok": true, "columns": ["id", "b", "d"], "rows": []}
+{"ok": true, "columns": ["id"], "rows": [[7001]]}
+{"ok": true, "columns": ["id"], "rows": [[7001]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["id"], "rows": [[7002]]}
+{"ok": true, "columns": ["id"], "rows": [[7003]]}
+{"ok": true, "columns": ["min(d)", "max(d)"], "rows": [[null, null]]}
+{"ok": true, "columns": ["max(d)"], "rows": [[null]]}
+{"ok": true, "columns": ["max(d)"], "rows": [[null]]}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "d"], "rows": [[8002, -5], [7003, 3]]}
+{"ok": true, "columns": ["id", "d"], "rows": [[8001, 20001], [7003, 3], [7002, 2], [8002, -5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["id", "(SELECT max(x.d) FROM t x WHERE x.a = o.a AND x.d < o.d)"], "rows": [[1, 3], [2, null], [3, null], [4, 20001]]}
+{"ok": true, "columns": ["id", "(SELECT x.id FROM t x WHERE x.a = o.a AND x.d <= o.d ORDER BY x.d DESC LIMIT 1)"], "rows": [[1, 7003], [2, null], [3, null], [4, 8001]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table-valued function: generate_series", "line": 38, "column": 117, "hint": "create the table first, or check its name"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "(SELECT sum(x.d) FROM s x WHERE x.a = o.a)"], "rows": [[1, null], [2, null], [3, null], [4, null]]}
+{"ok": true, "columns": ["max(d)"], "rows": [[null]]}
+{"ok": true, "columns": ["id", "d"], "rows": []}

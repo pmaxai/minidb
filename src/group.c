@@ -231,7 +231,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
             if (!scan_index_order(sc, x->col)) return false;
         }
     }
-    if (!scan_sorted_by(sc, &x->col, 1)) return false;
+    if (!scan_sorted_by(sc, &x->col, 1) && !(sc->ix_n > 16 && scan_order_index(sc, s->where, &x->col, 1, false))) return false;
     if (kinds[0] == AGG_MAX) scan_reverse(sc);
     return true;
 }

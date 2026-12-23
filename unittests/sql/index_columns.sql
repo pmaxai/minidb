@@ -1,0 +1,42 @@
+-- lookups by several columns of an index (ixpick.c), as sqlite3 finds them
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b TEXT, c REAL, d);
+INSERT INTO t SELECT value, value % 7, 'k' || (value * 13 % 50), (value * 31 % 97) / 2.0, value * 7919 % 10007 FROM generate_series(1, 6000);
+INSERT INTO t VALUES (7001, NULL, 'k1', 1, 1), (7002, 3, NULL, 2, 2), (7003, 3, 'k5', NULL, 3);
+CREATE INDEX t_abd ON t(a, b, d);
+CREATE INDEX t_ad ON t(a, d);
+CREATE UNIQUE INDEX t_db ON t(d, b, c);
+CREATE INDEX t_c ON t(c);
+SELECT id FROM t WHERE a = 3 AND b = 'k5' AND d < 900 ORDER BY id;
+SELECT id FROM t WHERE a = 3 AND b = 'k5' AND d < 900 ORDER BY id;
+EXPLAIN QUERY PLAN SELECT id FROM t WHERE a = 3 AND b = 'k5' AND d < 900;
+SELECT id, d FROM t WHERE a = 3 ORDER BY d DESC LIMIT 4;
+SELECT id, d FROM t WHERE a = 3 ORDER BY d DESC LIMIT 4;
+EXPLAIN QUERY PLAN SELECT id, d FROM t WHERE a = 3 ORDER BY d DESC LIMIT 4;
+SELECT id, b, d FROM t WHERE a IN (3, 5, 3, NULL) AND b = 'k7' AND d BETWEEN 100 AND 1500 ORDER BY id;
+SELECT id, b, d FROM t WHERE a IN (3, 5, 3, NULL) AND b = 'k7' AND d BETWEEN 100 AND 1500 ORDER BY id;
+SELECT id FROM t WHERE a IS NULL;
+SELECT id FROM t WHERE a IS NULL AND b = 'k1';
+SELECT count(*) FROM t WHERE a = NULL AND b = 'k1';
+SELECT id FROM t WHERE a = 3 AND b IS NULL;
+SELECT id FROM t WHERE a = 3 AND b = 'k5' AND c IS NULL;
+SELECT min(d), max(d) FROM t WHERE a = 4;
+SELECT max(d) FROM t WHERE a = 4 AND d < 500;
+SELECT max(d) FROM t WHERE a = 4 AND d < 500;
+-- changes in between: the index follows
+INSERT INTO t VALUES (8001, 3, 'k5', 0, 20001), (8002, 3, 'k5', 0, -5);
+UPDATE t SET d = 20002 WHERE id = 3;
+DELETE FROM t WHERE a = 3 AND b = 'k5' AND d BETWEEN 100 AND 200;
+SELECT id, d FROM t WHERE a = 3 AND b = 'k5' AND d < 300 ORDER BY d;
+SELECT id, d FROM t WHERE a = 3 ORDER BY d DESC LIMIT 4;
+-- correlated: each outer row looks up both columns
+CREATE TABLE o (id INTEGER PRIMARY KEY, a INT, d INT);
+INSERT INTO o VALUES (1, 3, 100), (2, 4, 50), (3, NULL, 5), (4, 3, 30000);
+SELECT id, (SELECT max(x.d) FROM t x WHERE x.a = o.a AND x.d < o.d) FROM o;
+SELECT id, (SELECT x.id FROM t x WHERE x.a = o.a AND x.d <= o.d ORDER BY x.d DESC LIMIT 1) FROM o;
+-- a small table with an automatic index, then an index walked for max()
+CREATE TABLE s (id INTEGER PRIMARY KEY, a INT, b TEXT, d);
+INSERT INTO s SELECT value, value % 3, substr('zzxy', value % 4 + 1, 1 + (value % 4 = 0)), value * 7919 % 1009 FROM generate_series(1, 400);
+CREATE INDEX s_bda ON s(b, d, a);
+SELECT o.id, (SELECT sum(x.d) FROM s x WHERE x.a = o.a) FROM o;
+SELECT max(d) FROM s x WHERE x.b <> 'zz' AND x.a = 1;
+SELECT id, d FROM s WHERE b <> 'zz' AND a = 1 ORDER BY d DESC LIMIT 2;

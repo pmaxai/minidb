@@ -29,6 +29,7 @@ for b in fast check; do
     python3 tools/probe_fts_change.py --file --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
     python3 tools/probe_join_filters.py --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
     python3 tools/probe_index_tail.py --bin "$tmp/$b" --rounds "$rounds" --rows 400 --seed "$secs" | tail -n 3
+    python3 tools/probe_index_pick.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
 done
 echo "== threads"
 python3 tools/probe_server.py --bin "$tmp/threads" --clients 12 --seconds "$secs" --seed 5 | tail -n 40

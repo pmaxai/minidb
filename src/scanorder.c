@@ -55,18 +55,8 @@ bool presorted_scan(const Select *s, const SourceList *sl, const ResultCol *rcs,
     if (n == 0) return true; /* every term fixed: any order is sorted */
     if (ndesc && ndesc != n) return false;
     Table *t = sl->src[0].t;
-    /* a DESC walk needs the index now (its tie order is SQLite's) */
-    if (ndesc && !sc->narrowed && cols[0] >= 0 && cols[0] != t->ipk && colidx_of(t, cols[0])) {
-        colidx_build_now(t, cols[0]);
-    }
-    if (!sc->narrowed && scan_index_order(sc, cols[0]) && !scan_sorted_by(sc, cols, n)) {
-        sc->ix = NULL; /* back to a plain scan */
-        sc->ix_n = 0;
-        sc->ix_key = NULL;
-        sc->narrowed = false;
-        sc->order_col = -1;
-    }
-    if (!scan_sorted_by(sc, cols, n)) return false;
+    /* (a DESC walk needs the index now: its tie order is SQLite's) */
+    if (!scan_sorted_by(sc, cols, n) && !(cols[0] >= 0 && cols[0] != t->ipk && scan_order_index(sc, s->where, cols, n, ndesc))) return false;
     if (ndesc) scan_reverse(sc);
     return nfirst == 0;
 }

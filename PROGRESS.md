@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 10:57 UTC
+Updated: 2026-12-23 11:47 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -20,9 +20,22 @@ lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
 table.
 
 ## Current task
-None open.
+Lookups that scan, one after the other: (1) NOCASE/RTRIM columns, indexes on
+expressions, partial indexes (design: EXPERIMENTS Ideas "expressions as
+access paths"), (2) join levels by several columns, (3) OR of indexed
+conditions, IN lists of row values, (a, b) > (x, y), LIKE/GLOB prefixes.
 
 ## Done (latest 10, newest first)
+- 11:47 (23 Dec) speed: every index is a candidate with all its columns
+  (ixpick.c, colidx_find.c), not only the first index on a column with that
+  column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->
+  0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
+  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Conditions that read
+  no row are tested once. tools/probe_index_pick.py (300,000 statements 0
+  differ). Found by timing everyday queries on a multi-tenant table; also
+  seen, all 1000x behind sqlite3: NOCASE columns, indexes on expressions,
+  partial ones, OR of indexed conditions, IN lists of pairs, joins by two
+  columns (next).
 - 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
   than the tests' (3.52-3.54): what differs is listed in
   docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
@@ -67,9 +80,6 @@ None open.
   LIMIT 5 100 -> 0.08 ms, a range 15 -> 0.1 ms, equality 0.8 -> 0.1 ms.
   Fix: REPLACE INTO t SELECT … FROM t stored texts of freed rows (wrong
   data!), found by tools/probe_index_tail.py, which knows all changes now.
-- 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
-  others (subquery.c subs_last), UPDATE and DELETE keep the results of
-  correlated subqueries while they look for rows: 50 -> 5 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

@@ -28,6 +28,16 @@ int colidx_cmp(const void *a, const void *b);
  * the prefix holds in full. */
 SortItem colidx_item(const Table *t, const TableKey *k, size_t pos, bool *ints);
 
+/* The valid index k, built now if it was wanted before at this version;
+ * NULL (also for k NULL) if a scan should be used this time. view: it may
+ * be behind the rows (the caller looks at the notes, too). */
+ColIndex *colidx_usable(Table *t, const TableKey *k, bool view);
+/* n more rows looked at because ci is behind; all of them so far. */
+size_t colidx_looked_at(ColIndex *ci, size_t n);
+/* The prefix kp of key decides alone which entries of ci have it in the
+ * first column. */
+bool colidx_key_whole(const ColIndex *ci, Value key, uint64_t kp);
+
 /* How many of the ascending numbers a[0..n) are below p. */
 size_t colidx_rank(const uint32_t *a, size_t n, uint32_t p);
 static inline bool colidx_in(const uint32_t *a, size_t n, uint32_t p) {

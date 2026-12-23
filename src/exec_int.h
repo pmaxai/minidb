@@ -473,8 +473,11 @@ typedef struct Scan {
     const uint32_t *ix; /* one source: visit only these row positions (index lookup) */
     size_t ix_n;
     const int *ix_key;  /* ix comes in this index order (ix_nkey columns, then rowid) */
-    int ix_nkey;
-    int order_col;      /* one source: ix is this column's index, for ORDER BY (-1 = not) */
+    int ix_nkey, ix_neq; /* … the first ix_neq columns have one value */
+    bool picked;        /* one source: narrowed by scan_pick (ixpick.c); */
+    size_t note_at;     /* … EXPLAIN's line of it */
+    int order_col;      /* one source: ix is an index that starts with this column, for ORDER BY (-1 = not) */
+    const struct TableKey *order_key; /* … which (NULL: colidx_key_for's) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
@@ -793,6 +796,11 @@ bool access_level_scans(const Scan *sc, int k);
 /* One table, not narrowed: visit the rows in the order of the index on
  * col (for ORDER BY col … LIMIT). False if no index is usable. */
 bool scan_index_order(Scan *sc, int col);
+/* ixpick.c: the scan takes an index that gives its rows in the order of
+ * cols (rowid: -1), where conditions of WHERE fix all columns before them,
+ * and that finds no more than about twice the rows it reads now. now:
+ * build the index if it is not. */
+bool scan_order_index(Scan *sc, const Expr *where, const int *cols, int n, bool now);
 /* Whether a one-table scan yields rows in ascending order of these
  * columns (rowid = -1) as far as they go. */
 /* covering.c: small tables are scanned in the order of an index where
