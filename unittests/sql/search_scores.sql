@@ -1,0 +1,22 @@
+-- Scores made of a distance or a rank (score.c): 1 - d, 1 / (1 + d), round(...), -rank, in ORDER BY, WHERE, joins and groups.
+CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT, lang TEXT);
+CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, e VECTOR(2));
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 90) INSERT INTO docs SELECT v, 'doc ' || v, CASE v % 3 WHEN 0 THEN 'en' WHEN 1 THEN 'de' END FROM g;
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 2000) INSERT INTO chunks SELECT v, v * 7 % 97, vector('[' || (v * 37 % 211) || ',' || (v * 53 % 199) || ']') FROM g;
+SELECT id, round(1 - vec_distance_cosine(e, '[50,60]'), 6) AS score FROM chunks ORDER BY 1 - vec_distance_cosine(e, '[50,60]') DESC, id LIMIT 4;
+SELECT id, round(1 - vec_distance_cosine(e, '[50,60]'), 2) AS score FROM chunks ORDER BY score DESC LIMIT 4;
+SELECT id, round(1 / (1 + vec_distance_l2(e, '[50,60]')), 4) AS score FROM chunks ORDER BY 1 / (1 + vec_distance_l2(e, '[50,60]')) DESC LIMIT 4;
+SELECT id FROM chunks ORDER BY -vec_distance_l2(e, '[50,60]') LIMIT 3;
+SELECT id FROM chunks ORDER BY 100 - 2 * vec_distance_l2(e, '[50,60]') LIMIT 3;
+SELECT id, round(100 * (1 - vec_distance_l2(e, '[50,60]') / 300), 3) AS pct FROM chunks WHERE 100 * (1 - vec_distance_l2(e, '[50,60]') / 300) >= 98 ORDER BY 100 * (1 - vec_distance_l2(e, '[50,60]') / 300) DESC LIMIT 9;
+SELECT count(*) FROM chunks WHERE 1 - vec_distance_cosine(e, '[50,60]') > 0.9999;
+SELECT count(*) FROM chunks WHERE 1 / (1 + vec_distance_l2(e, '[50,60]')) > 2;
+SELECT count(*) FROM chunks WHERE 1 / (1 + vec_distance_l2(e, '[50,60]')) > -1;
+SELECT count(*) FROM chunks WHERE 0.1 < 1 / (1 + vec_distance_l2(e, '[50,60]'));
+SELECT d.title, c.id FROM docs d JOIN chunks c ON d.id = c.doc WHERE d.lang = 'en' ORDER BY 1 / (1 + vec_distance_l2(c.e, '[50,60]')) DESC LIMIT 3;
+SELECT doc, round(max(1 / (1 + vec_distance_l2(e, '[50,60]'))), 4) AS score, id FROM chunks GROUP BY doc ORDER BY max(1 / (1 + vec_distance_l2(e, '[50,60]'))) DESC LIMIT 3;
+SELECT doc, round(100 - min(vec_distance_l2(e, '[50,60]')), 3) AS score FROM chunks GROUP BY doc ORDER BY score DESC LIMIT 3;
+CREATE VIRTUAL TABLE f USING fts5(body);
+WITH RECURSIVE g(v) AS (SELECT 1 UNION ALL SELECT v + 1 FROM g WHERE v < 1200) INSERT INTO f (rowid, body) SELECT v, substr('ant bee cat dog eel fox gnu hen ibis jay kit', 1 + v * 5 % 23, 6 + v % 17) || CASE WHEN v % 11 = 0 THEN ' ant ant' ELSE '' END FROM g;
+SELECT rowid, round(-rank, 4) FROM f WHERE f MATCH 'ant' ORDER BY -rank DESC LIMIT 4;
+SELECT d.title, f.rowid FROM docs d JOIN f ON d.id = f.rowid WHERE f MATCH 'cat OR eel' ORDER BY -1.0 * bm25(f) DESC LIMIT 4;

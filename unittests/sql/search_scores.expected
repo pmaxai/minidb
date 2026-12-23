@@ -1,0 +1,21 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 90}
+{"ok": true, "changes": 2000}
+{"ok": true, "columns": ["id", "score"], "rows": [[573, 1.0], [1639, 1.0], [276, 1.0], [1618, 0.999999]]}
+{"ok": true, "columns": ["id", "score"], "rows": [[1, 1.0], [2, 1.0], [3, 1.0], [45, 1.0]]}
+{"ok": true, "columns": ["id", "score"], "rows": [[891, 0.5], [737, 0.25], [1045, 0.2171], [1946, 0.1952]]}
+{"ok": true, "columns": ["id"], "rows": [[901], [1956], [747]]}
+{"ok": true, "columns": ["id"], "rows": [[901], [1956], [747]]}
+{"ok": true, "columns": ["id", "pct"], "rows": [[891, 99.667], [737, 99.0], [1045, 98.798], [1946, 98.626]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[45]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2000]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[8]]}
+{"ok": true, "columns": ["title", "id"], "rows": [["doc 18", 737], ["doc 42", 1946], ["doc 51", 1199]]}
+{"ok": true, "columns": ["doc", "score", "id"], "rows": [[29, 0.5, 891], [18, 0.25, 737], [40, 0.2171, 1045]]}
+{"ok": true, "columns": ["doc", "score"], "rows": [[29, 99.0], [18, 97.0], [40, 96.394]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1200}
+{"ok": true, "columns": ["rowid", "round(-rank, 4)"], "rows": [[1012, 2.7143], [88, 2.6286], [121, 2.6286], [154, 2.6286]]}
+{"ok": true, "columns": ["title", "rowid"], "rows": [["doc 1", 1], ["doc 19", 19], ["doc 52", 52], ["doc 6", 6]]}

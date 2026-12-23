@@ -7,6 +7,7 @@
 #include "util.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdint.h>
 #include <string.h>
 #include <poll.h>
@@ -15,6 +16,7 @@
 #include <unistd.h>
 
 enum { S_NORMAL, S_SQUOTE, S_DQUOTE, S_BACKTICK, S_BRACKET, S_LINE_COMMENT, S_BLOCK_COMMENT };
+enum { CHUNK = 65536, WIDE = 1 << 20 }; /* bytes a read asks for; after reader_widen */
 
 void reader_init(StmtReader *r, int fd) {
     memset(r, 0, sizeof *r);
@@ -22,6 +24,18 @@ void reader_init(StmtReader *r, int fd) {
     sb_init(&r->buf);
     r->line = 1;
     r->col = 1;
+    r->chunk = CHUNK;
+}
+
+void reader_widen(StmtReader *r) {
+    if (r->chunk == WIDE) return;
+    r->chunk = WIDE;
+#ifdef F_SETPIPE_SZ
+    struct stat st;
+    if (fstat(r->fd, &st) != 0 || !S_ISFIFO(st.st_mode)) return;
+    /* (refused where the user's pipes may not grow: then it stays) */
+    if (fcntl(r->fd, F_SETPIPE_SZ, WIDE) < 0) (void)fcntl(r->fd, F_SETPIPE_SZ, WIDE / 4);
+#endif
 }
 
 void reader_free(StmtReader *r) { sb_free(&r->buf); }
@@ -65,10 +79,10 @@ static bool fill(StmtReader *r) {
         r->scan -= r->start;
         r->start = 0;
     }
-    sb_reserve(&r->buf, 65536);
+    sb_reserve(&r->buf, r->chunk);
     if (r->idle) r->idle(r->idle_ud);
     for (;;) {
-        ssize_t n = read(r->fd, r->buf.buf + r->buf.len, 65536);
+        ssize_t n = read(r->fd, r->buf.buf + r->buf.len, r->chunk);
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) {
             r->eof = true;
@@ -229,7 +243,8 @@ static bool fill_ready(StmtReader *r) {
 bool reader_next_ready(StmtReader *r, const char **text, size_t *len, int *line, int *col) {
     drop_taken(r);
     size_t end = r->ahead ? r->ahead : scan(r);
-    r->ahead = 0;
+    r->ahead = r->ahead2;
+    r->ahead2 = 0;
     if (!end && fill_ready(r)) end = scan(r);
     return end && hand_out(r, end, text, len, line, col);
 }
@@ -241,11 +256,21 @@ bool reader_peek(StmtReader *r, const char **text, size_t *len) {
     return true;
 }
 
+bool reader_peek2(StmtReader *r, const char **text, size_t *len) {
+    if (!reader_more(r)) return false;
+    if (!r->ahead2) r->ahead2 = scan(r);
+    if (!r->ahead2) return false;
+    *text = r->buf.buf + r->ahead;
+    *len = r->ahead2 - r->ahead;
+    return true;
+}
+
 bool reader_next(StmtReader *r, const char **text, size_t *len, int *line, int *col) {
     drop_taken(r);
     if (r->ahead) {
         size_t end = r->ahead;
-        r->ahead = 0;
+        r->ahead = r->ahead2;
+        r->ahead2 = 0;
         return hand_out(r, end, text, len, line, col);
     }
     for (;;) {

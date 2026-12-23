@@ -1539,3 +1539,10 @@ search, keyword index from the file, column indexes through writes).
   commit path of single inserts (0.1 ms each) and server_commit_8, below
   its 3x target in some runs; 3. WITHOUT ROWID; 4. time other everyday
   statements on 1M rows (OFFSET pages, DISTINCT, IN lists, LIKE).
+
+## Done entries moved 2026-12-23 02:12 UTC
+- 22:43 UTC reviewed exp/statements-parallel (area statements: waiting
+  SELECTs on all cores): new default; statements that wait for a column
+  copy help to make it (threads_shared).
+- 22:09 UTC wrong answer of 21:05 fixed: t LEFT JOIN o WHERE o.id > 5
+  kept rows without a match (carried-over conditions, joinplan.c).

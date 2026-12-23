@@ -28,7 +28,8 @@
 | join | the last level of a join that is only counted: an index lookup's rows are taken at once (joincount.c, 2026-12-23) | default | 1M orders per customer: `c LEFT JOIN o … GROUP BY c.id` with count(o.id) 147 -> 13 ms (sqlite3 40), count(*) of the orders of 1000 customers 15 -> 1.2 ms (4.3) | main |
 | sort | presorted scan: index/rowid order matches ORDER BY → stop after offset+limit rows; scans over position lists prefetch the row pointer 16 and the row block 8 entries ahead | default | quick range 0.45 → 0.04 s; full range (half of them aggregate ~3500 rows found by the index) 0.84/0.98 → 0.32/0.15 s with prefetch (2026-12-19) | main |
 | storage | shared (format 2, 2026-12-21): copy-on-write pages in one mmap, several processes (fcntl locks past 2^61), snapshots = pinned generations, tree entries with row counts and generations (a commit applies only the change log, readers catch up on changed subtrees only), tables read on first use, rows shared between table versions in O(1) (rows.c) | default | full bench alternated with format 1 (2 cores Xeon 2.10 GHz): pk_lookup 0.306 -> 0.221, single_inserts 1.396 -> 1.190 s, vec_index_build 0.27 -> 0.285 s, the rest equal; open of a 1M-row file 2 ms | exp/storage-shared |
-| statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | default | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
+| statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | default | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
+| statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | kept (default before 2026-12-23) | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
 | statements | serial: one statement after the other | kept (default before 2026-12-22) | see above | main |
 | commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | default | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
 | commits | single: a sync for every statement outside a transaction | kept (default before 2026-12-22) | see above | main |
@@ -316,6 +317,12 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- storage: **the COMMIT of a load** (from exp/statements-ahead, 2026-12-23):
+  more than half of load_rows now, 1.2G of 4.2G instructions: rows are
+  encoded into a batch buffer, each copied into a malloc'ed cell (btree.c
+  make_cell), a page buffer and the pager's buffer. Appended rows could be
+  encoded as cells at once on several threads and packed into pages
+  without the copies.
 - Release a correlated subquery's memory after each run: with a million
   different keys (no use for the memo) a subquery over a join takes more
   than 1.5 KB a run, so the statement ends with "too_complex" at 1536 MB.
@@ -2413,6 +2420,40 @@ share costs 1/8 of the throughput; it helps only when the main thread
 happens to take a statement 60 times as long as those behind it. If a
 machine with 8 cores or more shows workers waiting (statements_bench.py
 with a mixed batch), hand out from the workers instead.
+
+## statements: long statements parsed ahead (proposal exp/statements-ahead at da5b9ba, reviewed 01:46-02:10 UTC, 2026-12-23)
+Idea (the explorer's; approach C of "waiting SELECTs on all cores"): a load
+of INSERTs with many literal rows spends 35% of its instructions parsing
+them. Parsing needs no table, so while the main thread runs a statement a
+second one parses the next two into arenas of its own; the main thread
+takes the tree when the statement's turn has come, or parses itself when
+the other has not begun. What it took: two statements ahead (with one,
+x1.04), input in pieces of 1 MB once such a statement was seen (the next
+one was whole in memory for 35% of the statements with a 64 KB pipe, now
+for 96%), the thread awake for 0.1 ms after a parse (waking it takes 20-60
+us). How it works and when it leaves statements alone: src/ahead.h.
+Numbers at the review (main a00aa56 against its merge with the proposal,
+2 cores Xeon 2.30 GHz, medians in turn):
+
+| | main | ahead |
+|---|---|---|
+| load_rows, 5 and 9 runs each | 0.663, 0.603 s (best 0.592, 0.509) | 0.520, 0.498 s (best 0.491, 0.447) |
+| tools/statements_load.py: before the COMMIT / the COMMIT | 0.290 / 0.276 s | 0.195 / 0.287 s |
+| the same in memory | 0.327 s | 0.198 s |
+| pk_lookup, single_inserts, keyword, hybrid, range | 0.265, 0.032, 0.017, 0.014, 0.035 | 0.262, 0.036, 0.018, 0.017, 0.030 (best times equal) |
+
+Checked: the gate; the full tests for ahead, parallel, serial and with
+every statement parsed ahead (also in the checking build);
+statements_check.sh; clang. The explorer's runs under the thread
+sanitizer had no report.
+Strengths: bulk loads from any client that does not wait for each answer.
+Weaknesses: one thread more, and up to three trees in memory; nothing for
+short statements, `--requests` and the server; the COMMIT is now more than
+half of a load.
+Decision: new default. Next for loads: the COMMIT encodes each row into a
+buffer, copies it into a malloc'ed cell, then into a page, then into the
+pager's buffer; appended rows could be encoded as cells at once and packed
+into pages without the copies, on several threads (under "Ideas").
 
 ## join: SQLite's planner modelled, and the order of its automatic indexes (22:50-00:05 UTC, main)
 

@@ -1,6 +1,7 @@
 /* ORDER BY a distance or an fts5 rank LIMIT k over a join: SELECT d.title
  * FROM chunks c JOIN docs d ON d.id = c.doc_id ORDER BY
- * vec_distance_cosine(c.emb, …) LIMIT 10. The nearest (best) rows of that
+ * vec_distance_cosine(c.emb, …) LIMIT 10; also by a score made of one
+ * (1 - distance, score.c), then of one table as well. The nearest (best) rows of that
  * one table are found as in a query of it alone (vector index, int8 copy,
  * postings), some more than k, and only they are joined. If too few come
  * through the join, more of them are taken, up to an eighth of the table;
@@ -9,6 +10,7 @@
 #include "cold.h"
 #include "exec_int.h"
 #include "fts_match.h"
+#include "select_int.h"
 
 #include <string.h>
 
@@ -37,12 +39,14 @@ static int ranked_source(const Scan *sc, const Expr *e, const Expr **own) {
     return -1;
 }
 
-bool same_distance(const Scan *sc, const Expr *x, const Expr *y) {
+bool same_score(const Scan *sc, const Expr *x, const Expr *y) {
     if (x == y) return true;
+    Score s1, s2;
+    if (!score_of(sc->ctx, x, &s1) || !score_of(sc->ctx, y, &s2) || !score_steps_same(&s1, &s2)) return false;
     const Expr *a, *b, *p, *q;
     int m1, m2, c1, c2;
-    const int k = ranked_source(sc, x, &a);
-    if (k < 0 || ranked_source(sc, y, &b) != k || a->kind != EX_FUNC || b->kind != EX_FUNC) return false;
+    const int k = ranked_source(sc, s1.in, &a);
+    if (k < 0 || ranked_source(sc, s2.in, &b) != k || a->kind != EX_FUNC || b->kind != EX_FUNC) return false;
     const Source *src = &sc->sl->src[k];
     if (!vec_distance_term(a, src, &m1, &c1, &p) || !vec_distance_term(b, src, &m2, &c2, &q) || m1 != m2 || c1 != c2) return false;
     Value u, v;
@@ -53,13 +57,21 @@ bool same_distance(const Scan *sc, const Expr *x, const Expr *y) {
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most) {
     const SourceList *sl = sc->sl;
     if (!sl->n || sc->rj || sc->done || most < 1) return false;
-    j->src = ranked_source(sc, e, &j->e);
+    Score in;
+    if (!score_of(sc->ctx, e, &in) || in.agg) return false;
+    j->src = ranked_source(sc, in.in, &j->e);
     if (j->src < 0) return false;
     const Table *t = sl->src[j->src].t;
     j->rows = t->origin ? (size_t)t->origin->root_rows : t->rows.len;
     if (t->gen || j->rows < 256 || (uint64_t)most > j->rows / 32) return false;
-    j->order = *by;
+    j->order = j->by = *by;
     j->order.e = (Expr *)j->e;
+    j->score = NULL;
+    if (in.n) {
+        j->score = access_rebased(sc->ctx->arena, e, &sl->src[j->src]);
+        j->order.desc = by->desc != in.down; /* (NULLs: no distance of a row left is one, take_best) */
+        j->order.nulls = 0;
+    }
     j->take = (size_t)most * 4 + 32;
     return true;
 }
@@ -134,9 +146,43 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     return true;
 }
 
+/* Of the rows taken, those with the last score go: rows left out may have
+ * it too (1 - d is the same number for distances that differ little), and
+ * which of them come first is not decided by the distance. */
+static bool drop_last(const JoinTopk *j, Scan *o) {
+    EvalCtx *ctx = o->ctx;
+    const Value *row = ctx->row;
+    const int64_t rowid = ctx->rowid;
+    const SortSpec by = {&j->by, 1};
+    Value *v = arena_alloc_raw(ctx->arena, sizeof *v * (o->ix_n + 1));
+    size_t worst = 0, n = 0;
+    bool ok = true;
+    for (size_t i = 0; ok && i < o->ix_n; i++) {
+        const Row *r = o->sl->src[0].t->rows.items[o->ix[i]];
+        ctx->row = r->vals;
+        ctx->rowid = r->rowid;
+        ok = eval_expr(ctx, j->score, &v[i]);
+        if (ok && compare_keys(&by, &v[i], &v[worst]) > 0) worst = i;
+    }
+    ctx->row = row;
+    ctx->rowid = rowid;
+    if (!ok) return false;
+    uint32_t *ix = arena_alloc_raw(ctx->arena, sizeof *ix * (o->ix_n + 1));
+    for (size_t i = 0; i < o->ix_n; i++) {
+        if (compare_keys(&by, &v[i], &v[worst]) < 0) ix[n++] = o->ix[i];
+    }
+    o->ix = ix;
+    o->ix_n = n;
+    return true;
+}
+
 bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     cold_unfill(sc);
-    const bool ok = best_joined(j, sc, s, all);
+    bool ok = best_joined(j, sc, s, all);
+    if (ok && j->score && !*all) {
+        ok = drop_last(j, sc->sl->n > 1 ? sc->outer : sc);
+        if (!ok) sc->failed = true;
+    }
     if (!ok) cold_unfill(sc);
     return ok;
 }

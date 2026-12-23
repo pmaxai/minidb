@@ -317,8 +317,12 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
     const SourceList *sl = ctx->scope;
     JoinTopk j;
     Scan sc;
+    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    Score one;
+    if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one) || !one.n)) return 0;
     scan_init(&sc, sl, s->from, ctx);
-    if (!join_topk_plan(&j, &sc, ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
+    if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
+    if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     for (;; j.take *= 8) {
         bool all, ok = true;
         if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) return sc.failed ? -1 : 0;
@@ -343,7 +347,7 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
     Collector c;
     collector_init(&c, s, rcs, ncols, ref, ctx, limit, offset);
     bool ok = true;
-    if (sl->n > 1 && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
+    if (sl->n && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
         const int got = join_topk(s, rcs, ncols, ref, ctx, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);

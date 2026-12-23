@@ -296,7 +296,8 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
 }
 
 /* w is `vec_distance_*(column, constant) < number` (or <=, or turned
- * round) on source src. */
+ * round, or of a score: 1 - distance > number) on source src: true for no
+ * distance above `below`, and for all below one that passes. */
 typedef struct DistanceCap {
     int metric, col;
     Value q;
@@ -304,13 +305,15 @@ typedef struct DistanceCap {
 } DistanceCap;
 
 static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, DistanceCap *out) {
-    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE) return false;
-    const bool less = w->op == OP_LT || w->op == OP_LE;
-    const Expr *d = less ? w->a : w->b, *c = less ? w->b : w->a, *qe;
+    if (w->kind != EX_BINARY || w->op < OP_LT || w->op > OP_GE || w->a->konst == w->b->konst) return false;
+    const bool turned = w->a->konst;
+    const Expr *d = turned ? w->b : w->a, *c = turned ? w->a : w->b, *qe;
+    const OpKind op = !turned ? w->op : w->op == OP_LT ? OP_GT : w->op == OP_LE ? OP_GE : w->op == OP_GT ? OP_LT : OP_LE;
     Value v;
-    if (!c->konst || !vec_distance_term(d, src, &out->metric, &out->col, &qe)) return false;
+    Score s;
+    if (!score_of(ctx, d, &s) || s.agg || !vec_distance_term(s.in, src, &out->metric, &out->col, &qe)) return false;
     if (!eval_silent(ctx, c, &v) || (v.type != VT_INT && v.type != VT_REAL) || !eval_silent(ctx, qe, &out->q)) return false;
-    out->below = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    if (!score_below(&s, op, v.type == VT_INT ? (double)v.u.i : v.u.r, &out->below)) return false;
     DbError scratch = {0};
     if (out->q.type == VT_TEXT && !vector_from_json(ctx->arena, out->q.u.s, out->q.n, &out->q, &scratch, qe->off)) return false;
     return out->q.type == VT_VECTOR;
