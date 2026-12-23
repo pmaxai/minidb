@@ -10,6 +10,8 @@ tail -n 1 /tmp/gate.run
 grep -q "total.*100.0%" /tmp/gate.run || { echo "gate: tests failed (/tmp/gate.run)"; exit 1; }
 # area statements: the method parallel prints what serial prints (every test file as one script)
 python3 tools/statements_diff.py > /tmp/gate.sd 2>&1 || { echo "gate: statements_diff failed (/tmp/gate.sd)"; exit 1; }
+# area row_write: the methods values and cells write the same file, byte for byte
+python3 tools/row_write_same.py --loads 3 > /tmp/gate.rw 2>&1 || { echo "gate: row_write_same failed (/tmp/gate.rw)"; exit 1; }
 ./build.sh check > /tmp/gate.cbuild 2>&1 || { echo "gate: checking build failed (/tmp/gate.cbuild)"; exit 1; }
 sh tools/sql_regress.sh > /tmp/gate.sr 2>&1 || { echo "gate: sql_regress failed:"; grep FAIL /tmp/gate.sr; exit 1; }
 python3 tests/run.py --check --quick > /tmp/gate.rc 2>&1

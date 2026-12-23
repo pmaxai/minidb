@@ -28,13 +28,23 @@ void enc_str(StrBuf *sb, const char *s) {
     sb_append(sb, s, n);
 }
 
+/* (one store where the bytes are in this order already: the loops stayed
+ * loops at -O2, 30 instructions a value of every row a commit encodes) */
 static char *put_u32(char *p, uint32_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(p, &v, 4);
+#else
     for (int i = 0; i < 4; i++) p[i] = (char)(v >> (8 * i));
+#endif
     return p + 4;
 }
 
 static char *put_u64(char *p, uint64_t v) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    memcpy(p, &v, 8);
+#else
     for (int i = 0; i < 8; i++) p[i] = (char)(v >> (8 * i));
+#endif
     return p + 8;
 }
 
