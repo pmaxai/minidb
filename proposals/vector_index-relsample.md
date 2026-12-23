@@ -1,6 +1,6 @@
 # Proposal: vector_index relsample
-Status: in progress
-Checked at: -
+Status: ready
+Checked at: f162e25 (merged with main at fc23d6a)
 Switch: MINIDB_IVF_SAMPLE=lists gives the sample as it was (default: rel; ab with MINIDB_VTIME: every other search the old way, timed apart); asks to become the default: yes (it is one on this branch)
 
 ## Idea
@@ -63,7 +63,42 @@ tests/bench.py once: vec_index_query recall 0.980, vec_filter50 1.000,
 vec_filter1 0.994, vec1m_r95 0.976, vec1m_r99 0.994 (as before).
 
 ## Tests
-See the log.
+At f162e25:
+- tools/gate.sh ok with the default (6388/6388, checking quick run
+  1820/1820, gate_probes.sh included). With MINIDB_IVF_SAMPLE=lists the full
+  run 6388/6388 and every other step ok, except that the gate's run of
+  main's gate_probes.sh stopped at a crash that main has too (below);
+  gate_probes.sh again (another seed), tools/sql_regress.sh and tests/run.py
+  --check --quick with MINIDB_IVF_SAMPLE=lists: ok. At 1a94b1f (before the
+  merge of fc23d6a) the gate was ok both ways.
+- `CC=clang ./build.sh` ok; tools/macos.sh ok; tools/warnings.sh on the
+  eight sources of ivf*.c and vindex.c that this and the two merged
+  proposals touch: no warnings. No gcc-12 here.
+- tools/probe_groups.py (answers with groups = without, exact ones = the
+  scan's; rows inserted afterwards): ok, also on ./minidb-check, there also
+  with MINIDB_IVF_SAMPLE=ab and --metric l2, and on the portable build under
+  valgrind (the float kernels: IvfEst.rel without rel8): no error.
+- tests/run.py --check --quick with MINIDB_IVF_GROUPS=8: 1820/1820.
+- tools/probe_recall.py --rounds 30 with MINIDB_IVF_GROUPS=8: ivf_est 0 of
+  360 groups below the target with either sample; ivf_rank 6 below with
+  either (the six that main has: seeds 20, 23, 30).
+- The upkeep, in a scratch build that compared after every
+  ivf_est_added: the relative sample is vec - mean for all rows (97 calls
+  in tools/probe_groups.py and three rounds of tools/probe_recall.py; 236
+  of 256 sample rows redone after 600 inserts; worst difference 2.4e-7).
+
+**Seen on the way, in main (not from this branch; for the main agent): a
+crash.** `python3 tools/probe_cold_ends.py --rounds 8 --seed 63951` ends
+with "exit -11" on main at fc23d6a (and here, with either sample), at its
+seed 63953: `SELECT max(name) FROM t WHERE url IN ('https://example.com/item/15',
+… 9 addresses …) AND r < (0 + 35 * 2.220446049250313e-16)` on a table still
+in the file. ./minidb-check: heap-use-after-free in in_set_probe
+(src/inset.c:118) from eval_in, where_ok (collect.c:295), group_rows
+(groupscan.c:88); the memory was freed by arena_free in first_passing
+(src/cold_index.c:265, from passing_by_order, cold_by_index, cold_find_need):
+the IN list's set is made while first_passing tests rows with an arena of
+its own, stays on the expression, and is read again by the query after
+that arena is gone.
 
 ## Changes
 - src/ivf_est.h: IvfEst.rel, rel8; EstGroups.lists_too.
@@ -92,7 +127,8 @@ read has no groups anyway), build.sh, tests/ or the core types.
   rows, the pass over 894 means at 200,000.
 
 ## Log (newest first)
-2026-12-23 21:50 UTC: branch from main at ee19140 (the groups merged);
-built and measured (above). Next: the gate with the default and with
-MINIDB_IVF_SAMPLE=lists, clang, the checking build with tools/probe_groups.py,
-valgrind on the portable build (the float path), then ready.
+2026-12-23 22:25 UTC: main merged (fc23d6a), the gate both ways, clang,
+macos.sh, warnings.sh: ready at f162e25. A crash of main found by its own
+probe on the way: see "Tests".
+2026-12-23 21:30 UTC: branch from main at ee19140 (the groups merged
+there); built and measured (above).
