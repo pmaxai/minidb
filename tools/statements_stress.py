@@ -4,7 +4,7 @@ that two reader sessions meet everything a SELECT builds on first use at the sam
 indexes, column copies, the keyword index, int8 copies and vector index data, recent embed()
 results), and so that every kind of barrier is crossed (writes, transactions, PRAGMA
 vector_recall, branches, statements given back). Each script runs with MINIDB_STATEMENTS=serial
-and =parallel or =ahead in turn (MINIDB_STATEMENTS_MIN_US=0, MINIDB_STATEMENTS_AHEAD_MIN=0), in memory and
+and =parallel, =ahead or =batched in turn (MINIDB_STATEMENTS_MIN_US=0, MINIDB_STATEMENTS_AHEAD_MIN=0), in memory and
 on a file; the outputs must be equal.
 
     python3 tools/statements_stress.py [--seeds 20] [--first 1] [--bin ./minidb] [--no-embed] [--size 3000]

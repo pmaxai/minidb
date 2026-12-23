@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Area statements: the method parallel must print what serial prints. Every public test file's SQL
 and every script in unittests/sql is sent as one script (so its SELECTs wait together) to ./minidb --json twice, MINIDB_STATEMENTS=serial
-and =parallel, then serial and =ahead, with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run)
+and =parallel, then serial and =ahead, then serial and =batched, with MINIDB_STATEMENTS_MIN_US=0 (every pair of waiting SELECTs starts a run)
 and MINIDB_STATEMENTS_AHEAD_MIN=0 (every waiting statement is parsed ahead), in memory
 and on a new database file, and the outputs are compared line by line.
 
