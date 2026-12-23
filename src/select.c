@@ -712,6 +712,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     if (wins.len) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         bool ok = resolve_order(s, &base, rcs, ncols, ref, err);
+        s->order_ref = ref;
         if (ok) pin_vectors(&ctx, sl, s, rcs, ncols, pins);
         if (ok && grouped) ok = select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         else if (ok) ok = select_windowed(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
@@ -721,6 +722,7 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
     if (grouped || s->norder || s->distinct) {
         int *ref = arena_alloc(a, sizeof(int) * (size_t)(s->norder + 1));
         if (!resolve_order(s, &base, rcs, ncols, ref, err)) return false;
+        s->order_ref = ref;
         pin_vectors(&ctx, sl, s, rcs, ncols, pins);
         if (grouped) return select_grouped(s, sl, rcs, ncols, ref, &ctx, &wins, limit, offset, sink);
         return select_buffered(s, sl, rcs, ncols, ref, &ctx, limit, offset, sink, false);

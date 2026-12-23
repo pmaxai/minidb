@@ -9,6 +9,7 @@
  * Costs are nanoseconds. How many rows pass a table's own conditions is
  * tried on a sample; how many rows a key has is read off a built index, or
  * estimated from equal values in a sample. */
+#include "functions.h"
 #include "aggregate.h"
 #include "colindex.h"
 #include "exec_int.h"
@@ -39,41 +40,67 @@ static bool alike(const Expr *e) {
     return true;
 }
 
-/* Is column e of the current query one value per group? */
-static bool grouped_by(const SourceList *sl, const Select *q, const Expr *e) {
-    const int s = access_src_of_col(sl, e->col);
-    for (int i = 0; i < q->ngroup && s >= 0; i++) {
-        const Expr *g = q->group[i];
-        if (g->kind != EX_COLUMN || g->depth) continue;
-        if (g->col == e->col) return true;
-        const int c = access_level_col(sl, s, g), n = sl->src[s].t->ncols;
-        if (c >= 0 && (c == n || c == sl->src[s].t->ipk)) return true;
+/* Is column c of t (its number of columns: the rowid) different for each row? */
+static bool one_row(const Table *t, int c) {
+    if (c < 0) return false;
+    if (c == t->ncols || c == t->ipk) return true;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].n == 1 && t->keys.items[i].cols[0] == c && !key_coll(t, &t->keys.items[i], 0)) return true;
     }
     return false;
 }
 
-static bool shows(const SourceList *sl, const Select *q, const Expr *e) {
+/* Is column e of the current query one value per group? It is a GROUP BY
+ * term, or its table has one row per group: by such a term, or by an
+ * equality of its key with a column of which this is true (SELECT u.name …
+ * JOIN users u ON u.id = c.user_id GROUP BY c.user_id). seen: tables this
+ * is being asked for already. */
+static bool grouped_by(const Scan *sc, const Select *q, const Expr *e, uint32_t seen) {
+    const SourceList *sl = sc->sl;
+    const int s = access_src_of_col(sl, e->col);
+    if (s < 0) return false;
+    const Table *t = sl->src[s].t;
+    for (int i = 0; i < q->ngroup; i++) {
+        const Expr *g = q->group[i];
+        if (g->kind != EX_COLUMN || g->depth) continue;
+        const int c = access_level_col(sl, s, g);
+        if (g->col == e->col || (one_row(t, c) && (c == t->ncols || c == t->ipk || t->cols[c].not_null))) return true;
+    }
+    if (!sc->terms || s >= 32 || (seen >> s & 1)) return false;
+    const Expr *w;
+    int from;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll || (sc->fills[from] ? from != s : sc->fills[s])) continue;
+        for (int side = 0; side < 2; side++) {
+            const Expr *own = side ? w->b : w->a, *key = side ? w->a : w->b;
+            if (key->kind == EX_COLUMN && !key->depth && one_row(t, access_level_col(sl, s, own)) && grouped_by(sc, q, key, seen | 1u << s)) return true;
+        }
+    }
+    return false;
+}
+
+static bool shows(const Scan *sc, const Select *q, const Expr *e) {
     if (!e || e->konst) return false;
     for (int i = 0; i < q->ngroup; i++) {
         if (e == q->group[i]) return false;
     }
-    if (e->kind == EX_COLUMN) return e->depth == 0 && !grouped_by(sl, q, e);
+    if (e->kind == EX_COLUMN) return e->depth == 0 && !grouped_by(sc, q, e, 0);
     if (e->win || e->sub) return true;
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
         const AggKind k = aggregate_kind(e);
         if (k == AGG_MIN || k == AGG_MAX) return !alike(e->args[0]);
         return k != AGG_COUNT_STAR && k != AGG_COUNT && k != AGG_SUM && k != AGG_AVG && k != AGG_TOTAL;
     }
-    if (shows(sl, q, e->a) || shows(sl, q, e->b) || shows(sl, q, e->c)) return true;
+    if (e->kind == EX_FUNC && e->fdef && e->fdef->nondet) return true;
+    if (shows(sc, q, e->a) || shows(sc, q, e->b) || shows(sc, q, e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
-        if (shows(sl, q, e->args[i])) return true;
+        if (shows(sc, q, e->args[i])) return true;
     }
     return false;
 }
 
 bool own_order_free(const Scan *sc) {
     const Select *q = sc->ctx->sel;
-    const SourceList *sl = sc->sl;
     if (!q || q->from != sc->items || !q->nres || q->distinct || q->outer_aggs || q->correlated) return false;
     bool grouped = q->ngroup > 0;
     for (int i = 0; i < q->nres && !grouped; i++) grouped = agg_find(q->res[i]) != NULL;
@@ -82,12 +109,12 @@ bool own_order_free(const Scan *sc) {
         if (!alike(q->group[i])) return false;
     }
     for (int i = 0; i < q->nres; i++) {
-        if (shows(sl, q, q->res[i])) return false;
+        if (shows(sc, q, q->res[i])) return false;
     }
     for (int i = 0; i < q->norder; i++) {
-        if (shows(sl, q, q->order[i].e)) return false;
+        if (!(q->order_ref && q->order_ref[i] >= 0) && shows(sc, q, q->order[i].e)) return false;
     }
-    return !shows(sl, q, q->having);
+    return !shows(sc, q, q->having);
 }
 
 /* ---- sizes ---- */
@@ -112,8 +139,9 @@ static double passing(const Scan *sc, const Table *t, const Expr *own) {
     return pass ? (double)pass / (double)tries : 0.4 / (double)tries;
 }
 
-/* How many of t's rows have the same value in column c, on average. */
-static double per_key(const Table *t, int c, Arena *a) {
+double own_share(Scan *sc, int s) { return sc->fills[s] ? 1 : passing(sc, sc->sl->src[s].t, access_own_terms(sc, s)); }
+
+double own_per_key(const Table *t, int c, Arena *a) {
     const size_t n = t->rows.len;
     if (c == t->ncols || c == t->ipk || !n) return 1;
     for (size_t i = 0; i < t->keys.len; i++) {
@@ -172,7 +200,7 @@ static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
     const int s = __builtin_ctz(at), c = access_level_col(sc->sl, s, mine);
     const Table *t = sc->sl->src[s].t;
     const double n = o->rows[s];
-    Way x = {.src = s, .need = need, .matches = c >= 0 ? per_key(t, c, sc->ctx->arena) : n / 100 + 1};
+    Way x = {.src = s, .need = need, .matches = c >= 0 ? own_per_key(t, c, sc->ctx->arena) : n / 100 + 1};
     const bool rowid = c == t->ncols || (c >= 0 && c == t->ipk);
     if (rowid) {
         x.look = 15 + miss(n);

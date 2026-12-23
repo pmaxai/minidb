@@ -139,38 +139,6 @@ bool colidx_value_whole(Value v) { return v.type == VT_NULL || prefix_whole(coli
 /* The prefix of key decides alone which entries of ci are equal to it. */
 bool colidx_key_whole(const ColIndex *ci, Value key, uint64_t kp) { return !kp || prefix_whole(kp) || (ci->ints && small_int(key)); }
 
-static _Thread_local const TableKey *sort_key; /* for colidx_cmp (qsort has no context) */
-static _Thread_local bool sort_ints, sort_by_pos; /* (ColIndex.ints; the rows are in rowid order) */
-
-void colidx_sort_by(const TableKey *k, bool ints, bool by_pos) {
-    sort_key = k;
-    sort_ints = ints;
-    sort_by_pos = by_pos;
-}
-
-/* Index order: all index columns, then rowid, as SQLite's index lookups
- * return rows. */
-int colidx_cmp(const void *a, const void *b) {
-    uint64_t pa = ((const SortItem *)a)->p, pb = ((const SortItem *)b)->p;
-    if (pa != pb) return pa < pb ? -1 : 1;
-    const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
-    const bool whole = prefix_whole(pa) || (sort_ints && (pa >> 61) <= 1); /* (NULL, a number) */
-    if (whole && sort_key->n == 1 && sort_by_pos) { /* (no row is read) */
-        const uint32_t i = ((const SortItem *)a)->pos, k = ((const SortItem *)b)->pos;
-        return (i > k) - (i < k);
-    }
-    for (int j = whole ? 1 : 0; j < sort_key->n; j++) {
-        int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
-        if (c) return c;
-    }
-    return (x->rowid > y->rowid) - (x->rowid < y->rowid);
-}
-
-void colidx_sort(SortItem *items, size_t n, const TableKey *k, bool ints, bool by_pos) {
-    colidx_sort_by(k, ints, by_pos);
-    qsort(items, n, sizeof *items, colidx_cmp);
-}
-
 SortItem colidx_item(const Table *t, const TableKey *k, size_t pos, bool *ints) {
     const Row *r = t->rows.items[pos];
     const Value v = r->vals[k->cols[0]];
@@ -331,14 +299,10 @@ static bool automatic(const Table *t, const TableKey *k) {
 static void build(Table *t, ColIndex *ci, const TableKey *k) {
     if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && !automatic(t, k)) made = true;
     size_t n = t->rows.len;
-    SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
-    bool ints = true, ordered = true;
-    for (size_t i = 0; i < n; i++) {
-        items[i] = colidx_item(t, k, i, &ints);
-        ordered = ordered && (!i || items[i - 1].r->rowid < items[i].r->rowid);
-    }
+    KeyAt *a = mem_alloc(sizeof *a * (n + 1));
+    bool ints;
+    colidx_sort_rows(t, k, &ints, a);
     ci->ints = ints;
-    colidx_sort(items, n, k, ints, ordered);
     if (ci->pos && ci->version == t->version) colidx_data_keep(ci);
     else colidx_data_release(ci);
     free(ci->gone); /* (a node made again: what was noted before is in it now) */
@@ -353,10 +317,10 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     ci->refs = xmalloc(sizeof *ci->refs);
     *ci->refs = 1;
     for (size_t i = 0; i < n; i++) {
-        ci->pos[i] = items[i].pos;
-        ci->pfx[i] = items[i].p;
+        ci->pos[i] = a[i].at;
+        ci->pfx[i] = a[i].p;
     }
-    mem_free(items);
+    mem_free(a);
     ci->nrows = n;
     __atomic_store_n(&ci->version, t->version, __ATOMIC_RELEASE);
 }

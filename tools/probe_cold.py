@@ -3,7 +3,7 @@
 
 A database file with a few tables of 5000 to 9000 rows; random queries
 that need few rows (rowid lookups, ranges, IN lists, LIMIT, joins by
-rowid, subqueries, aggregates over ranges, wrong ones). Each batch runs in
+rowid, subqueries run per row, aggregates over ranges, wrong ones). Each batch runs in
 a fresh process, where the tables are read only as far as a query needs
 (cold.c), and in one that reads every table first. Answers must be equal,
 in order too. Some batches change rows on the way.
@@ -129,7 +129,32 @@ def fused(r):
     return f"SELECT a.id, x.s, y.s, a.n FROM {few()} x {j()} a ON {on('x')} {j()} {few()} y ON {on('y')} WHERE {w} ORDER BY a.id, x.s, y.s LIMIT 300"
 
 
+def nested(r):
+    """Subqueries run for each row, whose rows in the file are let go after
+    each run while their results stay."""
+    n = r.randint(1, 5000)
+    outer = r.choice([f"a WHERE a.id BETWEEN {n} AND {n + r.choice([4, 40, 90, 400])}", f"a WHERE a.n = {r.randint(0, 999)}",
+                      "(SELECT id, aid AS n, 'x' AS t FROM small) a WHERE 1"])
+    scalar = lambda: r.choice([
+        "(SELECT count(*) FROM b WHERE b.aid = a.id)", "(SELECT v FROM b WHERE b.aid = a.id ORDER BY b.rowid DESC LIMIT 1)",
+        f"(SELECT max(v) FROM b WHERE aid = a.id AND k > (SELECT min(k) FROM b WHERE aid = {r.randint(1, 5000)}))",
+        "(SELECT q.t FROM a q WHERE q.id = a.n + 1)", f"(SELECT q.id || t || (SELECT v FROM b WHERE b.rowid = {n}) FROM a q WHERE q.n = a.n ORDER BY q.id LIMIT 1)",
+        f"(SELECT group_concat(v) FROM (SELECT v FROM b WHERE aid = a.id AND k IN (SELECT n FROM a WHERE id < {r.randint(1, 60)}) ORDER BY rowid))",
+        "(SELECT sum(r) FROM a q JOIN b ON b.rowid = q.id WHERE q.n = a.n)", "(SELECT substr(body, 1, 8) FROM c WHERE c.id = a.id)"])
+    cond = lambda: r.choice([
+        "EXISTS (SELECT 1 FROM b WHERE b.aid = a.id)", "NOT EXISTS (SELECT 1 FROM b WHERE b.aid = a.id)", "a.n IN (SELECT k FROM b WHERE b.aid = a.id)",
+        "EXISTS (SELECT 1 FROM b WHERE b.aid = a.id AND k > 25)", "a.t IN (SELECT q.t FROM a q WHERE q.n = a.n AND q.id <> a.id)",
+        "a.t = (SELECT v FROM b WHERE b.rowid = a.id)", f"EXISTS (SELECT 1 FROM b WHERE b.aid = a.id AND EXISTS (SELECT 1 FROM a q WHERE q.n = b.k AND q.t = '{r.choice(['red', 'w4'])}'))",
+        f"a.id NOT IN (SELECT aid FROM b WHERE k = {r.randint(0, 50)})"])
+    s = f"SELECT a.id, {', '.join(scalar() for _ in range(r.randint(1, 3)))} FROM {outer}"
+    if r.random() < 0.5:
+        s += f" AND {cond()}"
+    return s + " ORDER BY a.id" + r.choice(["", "", " LIMIT 10"])
+
+
 def query(r):
+    if r.random() < 0.15:
+        return nested(r)
     if r.random() < 0.35:
         return by_index(r)
     if r.random() < 0.15:
@@ -215,7 +240,8 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     bad = total = 0
-    load = ["SELECT max(n) FROM a WHERE n < 0", "SELECT max(k) FROM b WHERE k < 0", "SELECT max(aid) FROM c WHERE aid < 0"]
+    load = ["SELECT count(*) FROM a x, a y WHERE x.r = y.r + 1000000", "SELECT count(*) FROM b x, b y WHERE x.v = y.k || 'nope'",
+            "SELECT count(*) FROM c x, c y WHERE x.body = y.id || 'nope'"]  # (joins no index can help)
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(a.seed, a.seed + a.rounds):
             r = random.Random(seed)

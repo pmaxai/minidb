@@ -25,7 +25,8 @@
  * that would have (cold_charge).
  *
  * Ownership: stand-ins belong to the Db and are used again by later
- * statements; their rows go when the statement ends (cold_end). */
+ * statements; their rows go when the statement ends (cold_end), those of a
+ * subquery after each run of it (cold_release). */
 #ifndef MINIDB_COLD_H
 #define MINIDB_COLD_H
 
@@ -46,6 +47,9 @@ bool cold_charge(Table *t, uint64_t rows);
 /* Table.stream: the next rows of the one source, in place of the last
  * ones; false at the end, or with *ok = false on an error. */
 bool cold_next(Scan *sc, bool *ok);
+/* A subquery has run: the stand-ins taken since Db.cold_uses was `since`
+ * are free again (but for fts5 tables). No value may point into them. */
+void cold_release(Db *db, uint64_t since);
 void cold_end(Db *db);
 void cold_free(Db *db);
 

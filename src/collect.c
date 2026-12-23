@@ -22,28 +22,35 @@ int compare_keys(const SortSpec *sp, const Value *a, const Value *b) {
     return 0;
 }
 
-/* Stable merge sort (keeps insertion order for equal keys). */
-static void merge_sort(SortRow *v, SortRow *tmp, size_t n, const SortSpec *sp) {
-    if (n < 2) return;
-    size_t h = n / 2;
-    merge_sort(v, tmp, h, sp);
-    merge_sort(v + h, tmp, n - h, sp);
-    size_t i = 0, j = h, k = 0;
-    while (i < h && j < n) {
-        if (compare_keys(sp, v[j].keys, v[i].keys) < 0) tmp[k++] = v[j++];
-        else tmp[k++] = v[i++];
+void sort_by_terms(KeySort by, const OrderTerm *terms, int nterms, KeyAt *a, size_t n) {
+    bool some[16], *flag = nterms <= 8 ? some : xmalloc(sizeof *flag * 2 * (size_t)nterms);
+    int few[8], *coll = nterms <= 8 ? few : xmalloc(sizeof *coll * (size_t)nterms);
+    for (int i = 0; i < nterms; i++) {
+        flag[i] = terms[i].desc;
+        flag[nterms + i] = terms[i].nulls ? terms[i].nulls == 2 : terms[i].desc;
+        coll[i] = terms[i].e ? expr_collation(terms[i].e) : 0;
     }
-    while (i < h) tmp[k++] = v[i++];
-    while (j < n) tmp[k++] = v[j++];
-    memcpy(v, tmp, n * sizeof(SortRow));
+    by.n = nterms;
+    by.desc = flag;
+    by.nulls_last = flag + nterms;
+    by.coll = coll;
+    key_sort(&by, a, n, false);
+    if (flag != some) free(flag);
+    if (coll != few) free(coll);
 }
+
+static const Value *row_keys(const void *ud, uint32_t at) { return ((const SortRow *)ud)[at].keys; }
 
 void sort_rows(SortRow *rows, size_t n, const OrderTerm *terms, int nterms) {
     if (n < 2) return;
-    SortSpec sp = {terms, nterms};
-    SortRow *tmp = xmalloc(sizeof(SortRow) * n);
-    merge_sort(rows, tmp, n, &sp);
-    free(tmp);
+    KeyAt *a = xmalloc(sizeof *a * n);
+    for (size_t i = 0; i < n; i++) a[i].at = (uint32_t)i;
+    sort_by_terms((KeySort){.vals = row_keys, .ud = rows}, terms, nterms, a, n);
+    SortRow *was = xmalloc(sizeof *was * n);
+    memcpy(was, rows, sizeof *was * n);
+    for (size_t i = 0; i < n; i++) rows[i] = was[a[i].at];
+    free(was);
+    free(a);
 }
 
 /* Serializes a row so that rows equal for DISTINCT give equal bytes. */
@@ -74,6 +81,8 @@ void distinct_key(StrBuf *sb, const Value *vals, int n) {
     }
 }
 
+enum { HEAP_MOST = 256 };
+
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     int64_t limit, int64_t offset) {
     memset(c, 0, sizeof *c);
@@ -86,6 +95,7 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     sb_init(&c->key);
     if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
         c->k = (size_t)(limit + offset);
+        c->big = c->k > HEAP_MOST;
         c->plain = true;
         for (int i = 0; i < ncols; i++) c->plain = c->plain && (rcs[i].e->kind == EX_COLUMN || rcs[i].e->kind == EX_LITERAL);
         for (int i = 0; i < s->norder; i++) {
@@ -131,8 +141,22 @@ static void heap_down(Collector *c, const SortSpec *sp, size_t i, size_t n) {
     }
 }
 
+/* The best k rows of all, sorted. */
+static void cut_down(Collector *c) {
+    sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
+    if (c->rows.len < c->k) return;
+    c->rows.len = c->k;
+    c->cut = c->rows.items[c->k - 1].keys;
+}
+
 static void heap_add(Collector *c, SortRow sr) {
     SortSpec sp = {c->s->order, c->s->norder};
+    if (c->big) {
+        if (c->cut && compare_keys(&sp, sr.keys, c->cut) >= 0) return;
+        vec_push(&c->rows, sr);
+        if (c->rows.len >= 2 * c->k) cut_down(c);
+        return;
+    }
     size_t seq = c->seq++;
     if (c->rows.len == c->k) {
         /* full: the new row (latest seq) must beat the worst on top */
@@ -160,6 +184,7 @@ static void heap_sort_out(Collector *c) {
 
 void collector_sorted(Collector *c) {
     c->sorted = true;
+    c->big = false;
     c->k = 0;
 }
 
@@ -193,13 +218,13 @@ bool collect_row(Collector *c) {
         vec_push(&c->rows, sr);
         return true;
     }
-    if (c->plain && c->rows.len == c->k && c->k) {
+    if (c->plain && c->k && (c->big ? c->cut != NULL : c->rows.len == c->k)) {
         const SortSpec sp = {c->s->order, c->s->norder};
         for (int i = 0; i < c->s->norder; i++) {
             if (!eval_expr(c->ctx, c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e, &c->keys[i])) return false;
         }
         c->last = c->keys;
-        if (compare_keys(&sp, c->keys, c->rows.items[0].keys) >= 0) {
+        if (compare_keys(&sp, c->keys, c->big ? c->cut : c->rows.items[0].keys) >= 0) {
             c->seq++;
             return true;
         }
@@ -247,11 +272,13 @@ bool collect_row(Collector *c) {
 
 bool collector_past(const Collector *c, int n) {
     const SortSpec sp = {c->s->order, n};
-    return c->k && c->rows.len == c->k && compare_keys(&sp, c->last, c->rows.items[0].keys) > 0;
+    if (!c->k || c->rows.len < c->k) return false;
+    return compare_keys(&sp, c->last, c->rows.items[c->big ? c->k - 1 : 0].keys) > 0; /* (big: they came in that order) */
 }
 
 bool collector_finish(Collector *c, int64_t limit, int64_t offset, RowSink *sink) {
-    if (c->k) heap_sort_out(c);
+    if (c->big) cut_down(c);
+    else if (c->k) heap_sort_out(c);
     else if (!c->sorted && c->s->norder && c->rows.len > 1) sort_rows(c->rows.items, c->rows.len, c->s->order, c->s->norder);
     int64_t produced = 0;
     for (size_t i = (size_t)offset; i < c->rows.len && limit != 0; i++) {

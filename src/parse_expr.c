@@ -455,6 +455,7 @@ static bool parse_filter(Parser *p, Expr *e) {
     }
     Expr *w = new_expr(p, EX_CASE, c->off);
     w->nargs = 2;
+    w->agg_filter = true;
     w->args = arena_alloc(p->a, sizeof(Expr *) * 3);
     w->args[0] = c;
     if (k == AGG_COUNT_STAR) {
