@@ -1,6 +1,6 @@
 # Proposal: statements ahead
 Status: ready
-Checked at: f79a87e (merged with main at 3f64f18)
+Checked at: bf8e4e8 (merged with main at 4040129)
 Switch: MINIDB_STATEMENTS=ahead (new; the default on this branch) | parallel (the default of main) | serial; asks to become the default: yes
 
 ## Idea
@@ -47,8 +47,10 @@ for; with MINIDB_THREADS=1 there is none.
 ## Results (2026-12-23 00:23-01:30 UTC, one run; 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz, AVX-512 + AMX; full sizes)
 The machine is noisy (the same program differs by 10-20% between
 minutes), so every comparison alternates the two methods; medians, best
-times in brackets. The first three lines are of the commit named above,
-the others of the same code before main's last six commits were merged.
+times in brackets. The first three lines are of f79a87e (main at
+3f64f18 merged), the others of the same code before that merge; at the
+commit named above, 6 runs each in a noisy quarter of an hour: load_rows
+0.591 (0.483) -> 0.514 s (0.441), x1.15.
 
 | Benchmark | current default (parallel) | this method (ahead) |
 |---|---|---|
@@ -94,9 +96,13 @@ transaction, on a file; 4.22G instructions): parse 35.6%, exec_insert
 3.4%.
 
 ## Tests
-On 2 cores, gcc 13.3 unless said. All at the commit named above, except
-where "(61779df)" says: that is the same code before main's last six
-commits were merged (of the parser they change one local variable).
+On 2 cores, gcc 13.3 unless said. The gate three ways, CC=clang
+./build.sh and statements_ahead (fast, clang) at the commit named above;
+everything else at f79a87e, that is before main's commits dccfc64 and
+4040129 were merged (they touch none of the files this branch changes
+and nothing of the parser), except where "(61779df)" says: the same code
+before main's six commits up to 3f64f18 (of the parser they change one
+local variable).
 - tools/gate.sh (fast build and full tests 6388/6388, statements_diff,
   statements_ahead, checking build, sql_regress, quick checking run
   1820/1820): ok with the method on (default), off
@@ -185,6 +191,9 @@ Nothing in the file format, build.sh, tests/ or the core types.
   several threads, and packed into pages without the copies.
 
 ## Log (newest first)
+2026-12-23 01:52 UTC: main moved twice while the checks ran (dccfc64,
+4040129): merged, gate on/off/forced and clang again at bf8e4e8, ok.
+
 2026-12-23 01:35 UTC: main's six new commits (3f64f18) merged, the
 checks repeated at the merge (list under Tests), load_rows measured
 again (x1.19, x1.18), status ready. Nothing open on my side. If it is
