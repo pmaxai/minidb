@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 500}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(o.amount)", "min(o.id)", "max(c.name)"], "rows": [[60, 1379.5, 57, "cust 99"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING INDEX o_cust (cust=?)"]]}
+{"ok": true, "columns": ["city", "count(*)", "total(o.amount)"], "rows": [["0", 119, 2627.0]]}
+{"ok": true, "columns": ["id", "name", "count(DISTINCT o.amount)"], "rows": [[35, "cust 35", 1], [328, "cust 328", 1], [370, "cust 370", 1], [412, "cust 412", 1], [454, "cust 454", 1], [496, "cust 496", 1]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING INDEX o_cust (cust=?)"], [4, 0, 0, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY"]]}
+{"ok": true, "columns": ["count(*)", "count(c.id)"], "rows": [[12, 1]]}
+{"ok": true, "columns": ["count(*)", "count(o.id)"], "rows": [[0, 0]]}
+{"ok": true, "columns": ["city", "group_concat(o.id)"], "rows": [["0", "50,79,129,158,208,237,287,316,395,474,553,582,632,661"]]}
+{"ok": true, "columns": ["city", "id", "max(o.id)"], "rows": [["0", 5928, 5928]]}
+{"ok": true, "columns": ["note", "count(*)", "min(o.note)"], "rows": [[null, 29, null], ["a", 60, "a"], ["b", 30, "b"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[6]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN c"], [3, 0, 0, "SEARCH o USING INDEX o_cust (cust=?)"]]}
+{"ok": true, "columns": ["count(*)", "sum(a.id)"], "rows": [[1176, 5880]]}

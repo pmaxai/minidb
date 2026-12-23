@@ -188,22 +188,6 @@ static void find_handles(const Plan *p, Term *t) {
     }
 }
 
-/* Does the order of the rows show in e, a result column of a query without
- * GROUP BY? Not in counts, sums and the like. */
-static bool order_shows(const Expr *e) {
-    if (!e || e->konst) return false;
-    if (e->kind == EX_COLUMN) return e->depth == 0;
-    if (e->kind == EX_FUNC && !e->win && aggregate_kind(e) != AGG_NONE) {
-        const AggKind k = aggregate_kind(e);
-        return !(k == AGG_COUNT_STAR || k == AGG_COUNT || k == AGG_MIN || k == AGG_MAX || k == AGG_SUM || k == AGG_AVG || k == AGG_TOTAL);
-    }
-    if (e->win || e->sub || order_shows(e->a) || order_shows(e->b) || order_shows(e->c)) return true;
-    for (int i = 0; i < e->nargs; i++) {
-        if (order_shows(e->args[i])) return true;
-    }
-    return false;
-}
-
 /* L: how much a condition that no loop uses is thought to lower the number
  * of rows: a little, for each byte of a LIKE or GLOB pattern that stands
  * for itself (a [class] counts as one) to three quarters. */
@@ -790,9 +774,7 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     p->n = sc->sl->n;
     p->nt = p->nl = p->want.n = 0;
     p->want.any = p->want.group = p->raw = false;
-    const Select *q = sc->ctx->sel;
-    p->own = q && !q->ngroup && q->nres > 0 && q->from == sc->items;
-    for (int i = 0; p->own && i < q->nres; i++) p->own = !order_shows(q->res[i]);
+    p->own = p->n > 1 && own_order_free(sc);
     for (int k = 0; k < p->n; k++) {
         const Table *t = sc->sl->src[k].t;
         p->rows[k] = t->auto_index && t->expected ? t->expected - ZERO : N_ROWS;
@@ -850,12 +832,17 @@ static void plan_order(Scan *sc, const Expr *where) {
     uint32_t placed = 0;
     bool moved = false;
     int *ord = arena_alloc(a, sizeof(int) * (size_t)n), *lvl = arena_alloc(a, sizeof(int) * (size_t)n);
+    for (int L = 0; L < n; L++) ord[L] = p->l[best.loop[L]].src;
+    const bool own = access_reorders(sc) && own_order(sc, ord);
+    if (own) {
+        sc->walk = NULL;
+        sc->walk_back = false;
+    }
     for (int L = 0; L < n; L++) {
         const Loop *l = &p->l[best.loop[L]];
-        ord[L] = l->src;
-        lvl[l->src] = L;
-        moved = moved || l->src != L;
-        if (l->autos) sc->autos[l->src] = auto_columns(sc, p, l->src, placed);
+        lvl[ord[L]] = L;
+        moved = moved || ord[L] != L;
+        if (l->autos && !own) sc->autos[l->src] = auto_columns(sc, p, l->src, placed);
         placed |= 1u << l->src;
     }
     if (!moved) return;

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 06:18 UTC
+Updated: 2026-12-23 07:08 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 07:08 UTC (23 Dec) speed: joins whose result does not show the order of
+  the rows (counts, sums, groups) loop by the tables' real sizes
+  (joinown.c): 38 -> 2.3 ms, 82 -> 13 ms. Conditions on the outermost
+  table are tested before its row is copied. SQLite's LIKE estimate.
 - 06:18 UTC (23 Dec) joins with stored subqueries loop in SQLite's order
   (joincost.c access_expected: GROUP BY counts as 100 rows, LIMIT n as n):
   53 -> 0 of 162 plans differ, small results come first (1 ms -> 0.01).
@@ -53,9 +57,6 @@ None open.
   subquery, a one-row WITH table, a row found by id or the enclosing row
   (pinvec.c) work like those with a constant one: 160 -> 17 ms for 50
   searches, 42 -> 2 ms for the first on a file; so does min(distance).
-- 03:18 UTC (23 Dec) speed: aggregates over moving window frames take rows
-  out again (min/max: a queue) and RANGE bounds are found by halving; both
-  were quadratic: 20,000 rows 490-1990 -> 5 ms. tools/probe_window_frames.py.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

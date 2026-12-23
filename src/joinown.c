@@ -1,0 +1,347 @@
+/* The order of a join's loops by the tables' real sizes, for queries whose
+ * result does not show the order of the rows: counts, sums, minima and
+ * maxima of all rows or of groups. Everywhere else the loops follow
+ * SQLite's planner (joincost.c), which without statistics takes every table
+ * for a million rows: SELECT count(*) FROM o JOIN c ON c.id = o.cust WHERE
+ * c.name LIKE '%99%' reads all orders there, here those of the few
+ * customers that pass.
+ *
+ * Costs are nanoseconds. How many rows pass a table's own conditions is
+ * tried on a sample; how many rows a key has is read off a built index, or
+ * estimated from equal values in a sample. */
+#include "aggregate.h"
+#include "colindex.h"
+#include "exec_int.h"
+#include "hashjoin.h"
+
+#include <math.h>
+#include <string.h>
+
+#ifndef OWN_ROWS
+#define OWN_ROWS 4096
+#endif
+
+enum { TABLES = 6, WAYS = 24, SAMPLE = 128, PAIRS = 128, SIZE_CACHED = 16384, FEW = 2000 };
+
+/* ---- does the order show? ---- */
+
+static bool plain_aff(int aff) { return aff == AFF_INTEGER || aff == AFF_REAL || aff == AFF_NUMERIC || aff == AFF_TEXT; }
+
+/* Values that are equal look alike: no 1 and 1.0, no 'a' and 'A'. */
+static bool alike(const Expr *e) {
+    if (!e || e->konst) return true;
+    if (expr_collation(e)) return false;
+    if (e->kind == EX_COLUMN) return plain_aff(e->aff);
+    if (e->sub || e->win || !alike(e->a) || !alike(e->b) || !alike(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!alike(e->args[i])) return false;
+    }
+    return true;
+}
+
+/* Is column e of the current query one value per group? */
+static bool grouped_by(const SourceList *sl, const Select *q, const Expr *e) {
+    const int s = access_src_of_col(sl, e->col);
+    for (int i = 0; i < q->ngroup && s >= 0; i++) {
+        const Expr *g = q->group[i];
+        if (g->kind != EX_COLUMN || g->depth) continue;
+        if (g->col == e->col) return true;
+        const int c = access_level_col(sl, s, g), n = sl->src[s].t->ncols;
+        if (c >= 0 && (c == n || c == sl->src[s].t->ipk)) return true;
+    }
+    return false;
+}
+
+static bool shows(const SourceList *sl, const Select *q, const Expr *e) {
+    if (!e || e->konst) return false;
+    for (int i = 0; i < q->ngroup; i++) {
+        if (e == q->group[i]) return false;
+    }
+    if (e->kind == EX_COLUMN) return e->depth == 0 && !grouped_by(sl, q, e);
+    if (e->win || e->sub) return true;
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
+        const AggKind k = aggregate_kind(e);
+        if (k == AGG_MIN || k == AGG_MAX) return !alike(e->args[0]);
+        return k != AGG_COUNT_STAR && k != AGG_COUNT && k != AGG_SUM && k != AGG_AVG && k != AGG_TOTAL;
+    }
+    if (shows(sl, q, e->a) || shows(sl, q, e->b) || shows(sl, q, e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (shows(sl, q, e->args[i])) return true;
+    }
+    return false;
+}
+
+bool own_order_free(const Scan *sc) {
+    const Select *q = sc->ctx->sel;
+    const SourceList *sl = sc->sl;
+    if (!q || q->from != sc->items || !q->nres || q->distinct || q->outer_aggs || q->correlated) return false;
+    bool grouped = q->ngroup > 0;
+    for (int i = 0; i < q->nres && !grouped; i++) grouped = agg_find(q->res[i]) != NULL;
+    if (!grouped) return false;
+    for (int i = 0; i < q->ngroup; i++) {
+        if (!alike(q->group[i])) return false;
+    }
+    for (int i = 0; i < q->nres; i++) {
+        if (shows(sl, q, q->res[i])) return false;
+    }
+    for (int i = 0; i < q->norder; i++) {
+        if (shows(sl, q, q->order[i].e)) return false;
+    }
+    return !shows(sl, q, q->having);
+}
+
+/* ---- sizes ---- */
+
+/* The share of t's rows that pass own (NULL: all). */
+static double passing(const Scan *sc, const Table *t, const Expr *own) {
+    const size_t n = t->rows.len;
+    if (!own || !n) return 1;
+    EvalCtx ctx = *sc->ctx;
+    DbError scratch = {0};
+    ctx.err = &scratch;
+    const size_t tries = n < SAMPLE ? n : SAMPLE;
+    size_t pass = 0;
+    for (size_t i = 0; i < tries; i++) {
+        const Row *r = t->rows.items[(size_t)((double)i * (double)n / (double)tries)];
+        Value v;
+        ctx.row = r->vals;
+        ctx.rowid = r->rowid;
+        if (!eval_expr(&ctx, own, &v)) return 1;
+        pass += value_truth(v) == 1;
+    }
+    return pass ? (double)pass / (double)tries : 0.4 / (double)tries;
+}
+
+/* How many of t's rows have the same value in column c, on average. */
+static double per_key(const Table *t, int c, Arena *a) {
+    const size_t n = t->rows.len;
+    if (c == t->ncols || c == t->ipk || !n) return 1;
+    for (size_t i = 0; i < t->keys.len; i++) {
+        if (t->keys.items[i].n == 1 && t->keys.items[i].cols[0] == c) return 1;
+    }
+    const TableKey *k = colidx_of(t, c);
+    if (k && colidx_built(t, k)) { /* (rows of the keys of some rows: many rows' keys come up more often, so by their inverse) */
+        double sum = 0;
+        int tried = 0;
+        for (int i = 0; i < 16; i++) {
+            const uint32_t *pos;
+            size_t m = 0;
+            const Value v = t->rows.items[n * (size_t)i / 16]->vals[c];
+            if (v.type == VT_NULL || !colidx_equal((Table *)t, c, v, a, &pos, &m) || !m) continue;
+            sum += 1 / (double)m;
+            tried++;
+        }
+        return tried ? tried / sum : 1;
+    }
+    /* the fewer values there are, the more pairs of a sample are equal */
+    Value v[PAIRS];
+    const size_t tries = n < PAIRS ? n : PAIRS;
+    size_t pairs = 0;
+    for (size_t i = 0; i < tries; i++) {
+        v[i] = t->rows.items[(size_t)((double)i * (double)n / (double)tries)]->vals[c];
+        for (size_t j = 0; j < i && v[i].type != VT_NULL; j++) pairs += v[j].type == v[i].type && value_compare(v[i], v[j]) == 0;
+    }
+    const double same = (double)n * (double)pairs * 2 / ((double)tries * (double)(tries - 1) + 1);
+    return same > 1 ? same : 1;
+}
+
+/* ---- costs ---- */
+
+/* A way to find the rows of source src by an equality with others. */
+typedef struct Way {
+    int src;
+    uint32_t need;
+    double matches, look, setup;
+} Way;
+
+typedef struct Own {
+    const Scan *sc;
+    int n, nways;
+    double rows[TABLES], pass[TABLES]; /* pass: the share of its rows that its own conditions let through */
+    double first[TABLES], start[TABLES]; /* as the outermost table: so many rows, read in so many ns */
+    uint32_t before[TABLES];                          /* a LEFT JOIN's table comes after those */
+    Way way[WAYS];
+} Own;
+
+static double miss(double rows) { return rows > SIZE_CACHED ? 45 : 5; }
+
+static void add_way(Own *o, const Expr *mine, const Expr *key, const Expr *w) {
+    const Scan *sc = o->sc;
+    const uint32_t need = access_reads(sc->sl, key), at = access_reads(sc->sl, mine);
+    if (!need || !at || (at & (at - 1)) || (need & at) || o->nways == WAYS) return;
+    const int s = __builtin_ctz(at), c = access_level_col(sc->sl, s, mine);
+    const Table *t = sc->sl->src[s].t;
+    const double n = o->rows[s];
+    Way x = {.src = s, .need = need, .matches = c >= 0 ? per_key(t, c, sc->ctx->arena) : n / 100 + 1};
+    const bool rowid = c == t->ncols || (c >= 0 && c == t->ipk);
+    if (rowid) {
+        x.look = 15 + miss(n);
+    } else if (c >= 0 && colidx_covers(t, c) && !w->coll && !access_conv_col(mine->aff, key)) {
+        x.look = 60 + 3 * log2(n + 2) + 2 * miss(n);
+    } else if (join_hash_usable(mine, key)) {
+        x.look = 50 + 2 * miss(n);
+        x.setup = 45 * n;
+    } else {
+        return;
+    }
+    o->way[o->nways++] = x;
+}
+
+/* The cost of the loops in the order at[0 .. n). */
+static double cost(const Own *o, const int *at) {
+    uint32_t placed = 1u << at[0];
+    double rows = o->first[at[0]], ns = o->start[at[0]];
+    for (int L = 1; L < o->n; L++) {
+        const int s = at[L];
+        const double read = rows * o->rows[s];
+        double best = read * 8 + 20 * o->rows[s] + 10 * read * o->pass[s], out = read * o->pass[s] * 0.3; /* (scanned again and again) */
+        bool found = false;
+        for (int i = 0; i < o->nways; i++) {
+            const Way *w = &o->way[i];
+            if (w->src != s || (w->need & ~placed)) continue;
+            const double m = rows * w->matches, c = w->setup + rows * w->look + m * (35 + miss(o->rows[s]));
+            if (!found || c < best) best = c;
+            if (!found || m * o->pass[s] < out) out = m * o->pass[s]; /* (any other equality has to hold, too) */
+            found = true;
+        }
+        ns += best;
+        rows = o->sc->fills[s] && out < rows ? rows : out;
+        placed |= 1u << s;
+    }
+    return ns + rows * 25;
+}
+
+static void try_all(const Own *o, int *at, int L, uint32_t placed, double *least, int *best) {
+    if (L == o->n) {
+        const double c = cost(o, at);
+        if (c < *least) {
+            *least = c;
+            memcpy(best, at, sizeof(int) * (size_t)o->n);
+        }
+        return;
+    }
+    for (int s = 0; s < o->n; s++) {
+        if ((placed >> s & 1) || (o->before[s] & ~placed)) continue;
+        at[L] = s;
+        try_all(o, at, L + 1, placed | 1u << s, least, best);
+    }
+}
+
+/* Can an index find the rows of source s for WHERE's constants? */
+static bool found_by(const Scan *sc, int s, const Expr *own) {
+    if (!own) return false;
+    if (own->kind == EX_BINARY && own->op == OP_AND) return found_by(sc, s, own->a) || found_by(sc, s, own->b);
+    const Table *t = sc->sl->src[s].t;
+    const Expr *c = own->kind == EX_BETWEEN || own->kind == EX_IN || (own->kind == EX_BINARY && own->b->konst) ? own->a
+                    : own->kind == EX_BINARY ? own->b : NULL;
+    if (!c || own->negated || c->kind != EX_COLUMN || c->depth || (own->kind == EX_BINARY && (own->op == OP_NE || own->op > OP_GE || own->op < OP_EQ))) return false;
+    return c->col < 0 || c->col == t->ipk || colidx_covers(t, c->col); /* (rebased: as in a query of s alone) */
+}
+
+/* The conditions on source s alone, those that follow from others (Scan.derived)
+ * among them, as a scan of s by itself reads them. */
+static const Expr *all_own(const Scan *sc, int s, const Expr *own, const Expr *more) {
+    if (!more) return own;
+    if (more->kind == EX_BINARY && more->op == OP_AND) return all_own(sc, s, all_own(sc, s, own, more->a), more->b);
+    if (sc->fills[s] || !access_local_to(sc->sl, s, more)) return own;
+    const Expr *e = access_rebased(sc->ctx->arena, more, &sc->sl->src[s]);
+    if (!own) return e;
+    Expr *both = arena_alloc(sc->ctx->arena, sizeof *both);
+    *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = (Expr *)own, .b = (Expr *)e};
+    return both;
+}
+
+/* How many rows of source s an index finds for its conditions all: -1 if
+ * none does. */
+static double found_first(Scan *sc, int s, const Expr *all) {
+    if (!found_by(sc, s, all)) return -1;
+    Arena *a = sc->ctx->arena;
+    Source *src = arena_alloc(a, sizeof *src);
+    *src = sc->sl->src[s];
+    src->base = 0;
+    SourceList *one = arena_alloc(a, sizeof *one);
+    *one = (SourceList){.src = src, .n = 1, .width = src->t->ncols + 1};
+    EvalCtx *ctx = arena_alloc(a, sizeof *ctx);
+    *ctx = *sc->ctx;
+    Scan *x = arena_alloc(a, sizeof *x);
+    scan_init(x, one, &sc->items[s], ctx);
+    Db *db = ctx->db;
+    const __typeof__(db->plan) plan = db->plan;
+    db->plan = NULL; /* (not what is done) */
+    scan_narrow(x, all);
+    db->plan = plan;
+    if (x->failed || !x->narrowed) return -1;
+    return x->ix ? (double)x->ix_n : (double)(x->end - x->next);
+}
+
+/* What it takes to read source s first. */
+static void read_first(Own *o, Scan *sc, int s, const Expr *own) {
+    const double n = o->rows[s];
+    const Expr *all = all_own(sc, s, own, sc->derived);
+    const double found = found_first(sc, s, all);
+    o->first[s] = n * (all == own ? o->pass[s] : passing(sc, sc->sl->src[s].t, all));
+    if (found >= 0 && found < o->first[s]) o->first[s] = found;
+    o->start[s] = found >= 0 ? 200 + found * (10 + miss(n)) : n * (all ? 45 : 12);
+}
+
+/* Does w bound a rowid or an indexed column by other tables' values? How
+ * many rows such a range has (joinrange.c) is not known here. */
+static bool by_range(const Scan *sc, const Expr *w) {
+    const bool between = w->kind == EX_BETWEEN && !w->negated;
+    if (!between && !(w->kind == EX_BINARY && w->op >= OP_LT && w->op <= OP_GE)) return false;
+    const uint32_t all = access_reads(sc->sl, w);
+    if (!(all & (all - 1))) return false;
+    const Expr *part[3] = {w->a, w->b, between ? w->c : NULL};
+    for (int i = 0; i < 3; i++) {
+        const int s = part[i] && part[i]->kind == EX_COLUMN && !part[i]->depth ? access_src_of_col(sc->sl, part[i]->col) : -1;
+        if (s < 0) continue;
+        const Table *t = sc->sl->src[s].t;
+        const int c = access_level_col(sc->sl, s, part[i]);
+        if (between || c == t->ncols || c == t->ipk || colidx_covers(t, c)) return true;
+    }
+    return false;
+}
+
+bool own_order(Scan *sc, int *ord) {
+    const SourceList *sl = sc->sl;
+    const int n = sl->n;
+    size_t all = 0;
+    if (n < 2 || n > TABLES || sc->rj || sc->first || !sc->terms || !own_order_free(sc)) return false;
+    for (int s = 0; s < n; s++) {
+        const Table *t = sl->src[s].t;
+        if (t->fts || t->stream || t->gen || t->origin || t->partial || sl->src[s].lateral || sc->items[s].indexed_by) return false;
+        if (sc->items[s].join == JOIN_CROSS && !sc->items[s].comma) return false; /* (the way to fix an order) */
+        all += t->rows.len;
+    }
+    if (all < OWN_ROWS) return false;
+    const double few = found_first(sc, ord[0], all_own(sc, ord[0], access_own_terms(sc, ord[0]), sc->derived));
+    if (few >= 0 && few <= (FEW < OWN_ROWS ? FEW : OWN_ROWS)) return false; /* (nothing to gain) */
+    Own o = {.sc = sc, .n = n};
+    for (int s = 0; s < n; s++) {
+        const Table *t = sl->src[s].t;
+        const Expr *own = access_own_terms(sc, s);
+        o.rows[s] = (double)t->rows.len;
+        o.pass[s] = passing(sc, t, own);
+        read_first(&o, sc, s, own);
+        o.before[s] = sc->fills[s] ? (1u << s) - 1 : 0;
+    }
+    const Expr *w;
+    int from;
+    for (int i = 0; access_term(sc, i, &w, &from); i++) {
+        if (by_range(sc, w)) return false;
+        if (w->kind != EX_BINARY || w->op != OP_EQ || w->konst) continue;
+        const int was = o.nways;
+        add_way(&o, w->a, w->b, w);
+        add_way(&o, w->b, w->a, w);
+        for (int j = was; j < o.nways; j++) { /* (WHERE finds no rows of a LEFT JOIN's table, its ON none of the others) */
+            if (sc->fills[from] ? o.way[j].src != from : sc->fills[o.way[j].src]) o.way[j--] = o.way[--o.nways];
+        }
+    }
+    int at[TABLES], best[TABLES];
+    double least = INFINITY;
+    const double now = cost(&o, ord);
+    try_all(&o, at, 0, 0, &least, best);
+    if (!(least < now * 0.6)) return false;
+    memcpy(ord, best, sizeof(int) * (size_t)n);
+    return true;
+}

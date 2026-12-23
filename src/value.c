@@ -344,6 +344,7 @@ int value_compare(Value a, Value b) {
 
 
 Value value_to_text(Arena *a, Value v) {
+    if (v.type == VT_TEXT || v.type == VT_NULL) return v;
     if (v.type == VT_INT) { /* (no StrBuf: integers are converted often) */
         char buf[24];
         size_t n = fmt_i64(buf, v.u.i);
@@ -352,10 +353,8 @@ Value value_to_text(Arena *a, Value v) {
     StrBuf sb;
     sb_init(&sb);
     switch (v.type) {
-    case VT_NULL: return v;
-    case VT_TEXT: return v;
     case VT_BLOB: return v_text(v.u.s, v.n);
-    case VT_INT: break;
+    case VT_NULL: case VT_TEXT: case VT_INT: break;
     case VT_REAL: format_real(&sb, v.u.r); break;
     case VT_VECTOR: vector_to_json(&sb, v.u.v, v.n); break;
     }

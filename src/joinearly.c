@@ -24,6 +24,7 @@ typedef struct Early {
     uint32_t bit;
     int level;  /* loop level after whose row it is tested */
     int item;   /* start: the LEFT JOIN whose level it starts, else 0 */
+    const Expr *alone; /* level 0: as a scan of the outermost table by itself reads it (NULL: it needs the wide row) */
 } Early;
 
 struct EarlyTerms {
@@ -32,6 +33,7 @@ struct EarlyTerms {
     bool failed;        /* one gave an error */
     Early late[TERMS];  /* with subqueries, not tested yet */
     int nlate;
+    EvalCtx *ctx;       /* for the terms alone: its row is the table's */
     uint64_t made[LEVELS], look; /* rows per level; the next look at late at so many of the last */
 };
 
@@ -67,6 +69,7 @@ void early_plan(Scan *sc) {
     const SourceList *sl = sc->sl;
     sc->early = NULL;
     sc->early_at = 0;
+    sc->early_first = false;
     sc->by_early = 0;
     sc->early_more = false;
     if (sc->rj || sl->n < 2 || sl->n > LEVELS || sc->done || sc->failed) return;
@@ -86,7 +89,9 @@ void early_plan(Scan *sc) {
             et = arena_alloc(sc->ctx->arena, sizeof *et);
             et->look = WAKE;
         }
-        const Early e = {w, 1u << i, L, start ? from : 0};
+        const int first = sc->ord ? sc->ord[0] : 0;
+        const bool alone = !sub && !L && !start && access_local_to(sl, first, w);
+        const Early e = {w, 1u << i, L, start ? from : 0, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
         if (sub) {
             et->late[et->nlate++] = e;
         } else {
@@ -95,15 +100,18 @@ void early_plan(Scan *sc) {
         any = any || sub || L < usual;
     }
     if (!any) return;
+    et->ctx = arena_alloc(sc->ctx->arena, sizeof *et->ctx);
+    *et->ctx = *sc->ctx;
+    for (int i = 0; i < et->n; i++) sc->early_first |= et->t[i].alone != NULL;
     sc->early = et;
     sc->early_more = et->nlate > 0;
     sc->early_at = et->nlate ? UINT64_MAX : 0; /* (their rows are counted) */
-    for (int i = 0; i < et->n; i++) sc->early_at |= 1ull << et->t[i].level;
+    for (int i = 0; i < et->n; i++) sc->early_at |= et->t[i].alone ? 0 : 1ull << et->t[i].level;
 }
 
-/* False: w is false or NULL for the current rows. */
-static bool holds(Scan *sc, const Expr *w) {
-    EvalCtx *ctx = sc->ctx;
+/* False: w is false or NULL for the current rows (ctx: sc's, or that of the
+ * terms alone). */
+static bool holds(Scan *sc, EvalCtx *ctx, const Expr *w) {
     DbError *was = ctx->err, scratch = {0};
     Value v;
     ctx->err = &scratch;
@@ -118,13 +126,27 @@ static void passed(Scan *sc, const Early *e) {
     sc->by_early = sc->early->failed ? 0 : sc->by_early | e->bit;
 }
 
+bool early_row(Scan *sc, const Row *r) {
+    struct EarlyTerms *et = sc->early;
+    const uint32_t found = access_held_found(sc);
+    et->ctx->row = r->vals;
+    et->ctx->rowid = r->rowid;
+    for (int i = 0; i < et->n; i++) {
+        const Early *e = &et->t[i];
+        if (!e->alone || (found & e->bit)) continue;
+        if (!holds(sc, et->ctx, e->alone)) return false;
+        passed(sc, e);
+    }
+    return true;
+}
+
 bool early_pass(Scan *sc, int L) {
     struct EarlyTerms *et = sc->early;
     const uint32_t found = access_held_found(sc);
     for (int i = 0; i < et->n; i++) {
         const Early *e = &et->t[i];
-        if (e->level != L || e->item || (found & e->bit)) continue;
-        if (!holds(sc, e->w)) return false;
+        if (e->level != L || e->item || e->alone || (found & e->bit)) continue;
+        if (!holds(sc, sc->ctx, e->w)) return false;
         passed(sc, e);
     }
     et->made[L]++;
@@ -135,7 +157,7 @@ bool early_start(Scan *sc, int k) {
     struct EarlyTerms *et = sc->early;
     for (int i = 0; i < et->n; i++) {
         if (et->t[i].item != k || !k) continue;
-        if (!holds(sc, et->t[i].w)) return false;
+        if (!holds(sc, sc->ctx, et->t[i].w)) return false;
         passed(sc, &et->t[i]);
     }
     return true;
@@ -189,7 +211,7 @@ bool early_look(Scan *sc) {
     sc->early_more = m > 0;
     if (m) return true;
     sc->early_at = 0;
-    for (int i = 0; i < et->n; i++) sc->early_at |= 1ull << et->t[i].level;
+    for (int i = 0; i < et->n; i++) sc->early_at |= et->t[i].alone ? 0 : 1ull << et->t[i].level;
     return true;
 }
 

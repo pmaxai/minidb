@@ -475,6 +475,7 @@ typedef struct Scan {
     struct EarlyTerms *early; /* … those tested before the last level has a row (joinearly.c; NULL: none) */
     uint32_t by_early;        /* … the bits of those that passed; */
     uint64_t early_at;        /* … the levels where early_pass has something to do; */
+    bool early_first;         /* … early_row has: terms on the outermost table alone, tested before its row is copied */
     bool early_more;          /* … some may still become early (early_look) */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
@@ -697,6 +698,12 @@ short access_expected(EvalCtx *ctx, const SourceList *sl, const Select *s, bool 
 short expected_sum(short a, short b);
 short expected_limit(short e, const Expr *limit);
 short expected_rows(uint64_t n);
+/* joinown.c: whether the result is the same in whatever order the rows of
+ * the join come (aggregates, all bound); then, if another order of the
+ * loops than ord (level by level the sources) is thought to be much
+ * faster by the tables' real sizes, puts it there. */
+bool own_order_free(const Scan *sc);
+bool own_order(Scan *sc, int *ord);
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives
  * ORDER BY's order or holds all it reads (covering.c follows it). */
@@ -748,6 +755,7 @@ bool ahead_plan(Scan *sc);
 void ahead_fetch(Scan *sc);
 /* The key by which level k finds its rows by rowid, or NULL. */
 const Expr *access_rowid_key(const Scan *sc, int k);
+bool early_row(Scan *sc, const Row *r);
 bool early_pass(Scan *sc, int L);
 bool early_start(Scan *sc, int k);
 bool early_look(Scan *sc);

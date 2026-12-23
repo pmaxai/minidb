@@ -415,7 +415,11 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   gives its rows in that index's order (tables up to 4096 rows): the
   joined columns, then the others the query reads. So rows without
   `ORDER BY`, ties and `group_concat` come as from SQLite, as far as SQL
-  leaves them open.
+  leaves them open. A query of counts, sums, `min` and `max`, whole or by
+  groups, cannot show that order: from 4096 rows on it starts from the
+  table that leaves the least to do by the tables' real sizes (`SELECT
+  count(*) FROM orders o JOIN customers c ON c.id = o.cust WHERE c.name
+  LIKE '%ann%'` from the customers that pass). `CROSS JOIN` fixes the order.
 - `col IN (constant, …)` on the rowid or an indexed column reads only
   the rows of the listed keys (sorted, each key once, converted by the
   column's affinity as `=` would); `NULL` in the list matches nothing.

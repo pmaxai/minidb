@@ -608,7 +608,8 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         int k = sc->ord ? sc->ord[L] : L;
         const Row *r = sc->empty >> (k & 63) & 1 ? NULL : level_next(sc, k);
         bool produced = false;
-        if (sc->ahead && r && L == 0) ahead_fetch(sc);
+        if (sc->early_first && r && L == 0 && !early_row(sc, r)) continue;
+        if (sc->ahead && r && L == 0) ahead_fetch(sc); /* (rows that pass: where few do, few are fetched) */
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
