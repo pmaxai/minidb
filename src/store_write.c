@@ -7,6 +7,7 @@
 #include "colidx_file.h"
 #include "fts_file.h"
 #include "fts_index.h"
+#include "methods.h"
 #include "colindex.h"
 
 #include <stdlib.h>
@@ -130,7 +131,14 @@ static size_t find_rowid(const Table *t, size_t from, int64_t rowid) {
 }
 
 /* Encoded changes on their way into a tree, applied in batches of ~32 MB
- * (a whole table encoded at once took as much memory again as its rows). */
+ * (a whole table encoded at once took as much memory again as its rows).
+ *
+ * Area row_write. Method values: a row's values are encoded into the
+ * batch, and bt_apply makes a cell of them (an allocation and a copy a
+ * row). Method cells: a row that fits a leaf is encoded as the finished
+ * cell at once, which bt_apply takes as it is. The batches end at the
+ * same rows and the changes come in the same order either way, so the
+ * file is the same byte for byte (tools/row_write_same.py). */
 typedef struct Writer {
     Pager *p;
     const BtShare *sh;
@@ -138,7 +146,11 @@ typedef struct Writer {
     VEC(BtChange) ch;
     VEC(size_t) off;
     StrBuf sb;
+    bool cells;   /* method cells */
+    size_t bytes; /* the values' bytes in the batch (cell headers not counted): where it ends */
 } Writer;
+
+static bool row_write_cells(void) { return strcmp(default_method("row_write"), "cells") == 0; }
 
 static bool writer_flush(Writer *w) {
     for (size_t i = 0; i < w->ch.len; i++) {
@@ -146,17 +158,33 @@ static bool writer_flush(Writer *w) {
     }
     bool ok = bt_apply(w->p, &w->tree, w->ch.items, w->ch.len, w->sh, &w->tree);
     w->ch.len = w->off.len = 0;
+    w->bytes = 0;
     sb_clear(&w->sb);
     return ok;
 }
 
 static bool writer_put(Writer *w, const Table *t, const Row *r) {
     enum { BATCH_BYTES = 32 << 20 };
-    size_t at = w->sb.len;
+    size_t at = w->sb.len, n = 0;
     vec_push(&w->off, at);
-    for (int c = 0; c < t->ncols; c++) enc_value(&w->sb, r->vals[c]);
-    vec_push(&w->ch, ((BtChange){r->rowid, false, NULL, (uint32_t)(w->sb.len - at)}));
-    return w->sb.len < BATCH_BYTES || writer_flush(w);
+    if (w->cells) {
+        for (int c = 0; c < t->ncols; c++) n += enc_value_size(r->vals[c]);
+    }
+    if (w->cells && n <= BT_LOCAL_MAX) {
+        sb_reserve(&w->sb, BT_CELL_HDR + n);
+        uint8_t *p = (uint8_t *)w->sb.buf + at;
+        bt_cell_header(p, r->rowid, (uint32_t)n);
+        p += BT_CELL_HDR;
+        for (int c = 0; c < t->ncols; c++) p = enc_value_at(p, r->vals[c]);
+        w->sb.len = at + BT_CELL_HDR + n;
+        vec_push(&w->ch, ((BtChange){r->rowid, false, NULL, (uint32_t)(BT_CELL_HDR + n), true}));
+    } else { /* (also a value for a chain: bt_apply writes it) */
+        for (int c = 0; c < t->ncols; c++) enc_value(&w->sb, r->vals[c]);
+        n = w->sb.len - at;
+        vec_push(&w->ch, ((BtChange){r->rowid, false, NULL, (uint32_t)n, false}));
+    }
+    w->bytes += n;
+    return w->bytes < BATCH_BYTES || writer_flush(w);
 }
 
 /* The rows whose rowids are in log[0 .. n), as they are in t now. */
@@ -174,7 +202,7 @@ static bool put_changes(Writer *w, const Table *t, int64_t *log, size_t n) {
             ok = writer_put(w, t, t->rows.items[pos]);
         } else {
             vec_push(&w->off, w->sb.len);
-            vec_push(&w->ch, ((BtChange){log[i], true, NULL, 0}));
+            vec_push(&w->ch, ((BtChange){log[i], true, NULL, 0, false}));
         }
     }
     return ok;
@@ -192,7 +220,7 @@ static bool write_table(StoreCommit *c, const Branch *b, const Table *t, BtTree 
     ShareCtx s = {0};
     BtShare sh = {page_shared, &s};
     if (file->root && c->n > 1 && !other_trees(c, b, t->uid, &s)) return false;
-    Writer w = {.p = c->pager, .sh = s.roots.len ? &sh : NULL, .tree = *out};
+    Writer w = {.p = c->pager, .sh = s.roots.len ? &sh : NULL, .tree = *out, .cells = row_write_cells()};
     sb_init(&w.sb);
     bool ok = true;
     if (whole) {

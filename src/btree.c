@@ -8,8 +8,8 @@
 #define HDR PAGE_HDR
 #define ENTRY 24 /* u32 child, u32 rows, i64 max rowid, u64 gen */
 #define FANOUT ((PAGE_SIZE - HDR) / ENTRY)
-#define CELL_HDR 14
-#define LOCAL_MAX (PAGE_SIZE - HDR - CELL_HDR) /* larger values go to a chain */
+#define CELL_HDR BT_CELL_HDR
+#define LOCAL_MAX BT_LOCAL_MAX
 #define MAX_DEPTH 32
 #define LOW_FILL ((PAGE_SIZE - HDR) / 4) /* leaves below this join a neighbour */
 
@@ -91,6 +91,12 @@ static bool free_chain(const Ctx *x, PageNo first, int64_t key) {
     const uint8_t *c = pager_new_page(x->p, first);
     if (!c) return false;
     return is_shared(x, first, true, key, pg_gen(c)) || pager_free_chain(x->p, first);
+}
+
+void bt_cell_header(uint8_t *cell, int64_t rowid, uint32_t len) {
+    put_i64(cell, rowid);
+    pg_put_u32(cell + 8, len);
+    pg_put_u16(cell + 12, (uint16_t)len);
 }
 
 /* Builds the cell for a new value (its chain is written now). */
@@ -190,7 +196,9 @@ static bool apply_leaf(const Ctx *x, const uint8_t *leaf, const BtChange *ch, si
             if (chain) ok = free_chain(x, chain, old.rowid);
             off += old.size, i++;
         }
-        if (!ch[j].del) {
+        if (!ch[j].del && ch[j].cell) { /* (made by the caller: row_write cells) */
+            vec_push(&cells, ((Cell){.rowid = ch[j].rowid, .bytes = ch[j].data, .size = ch[j].len}));
+        } else if (!ch[j].del) {
             Cell c = {.rowid = ch[j].rowid};
             uint8_t *bytes = make_cell(x->p, &ch[j], &c.size);
             if (!bytes) {

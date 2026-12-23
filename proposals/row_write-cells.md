@@ -24,7 +24,7 @@ free per row. Values too long for a leaf (chains) go the old way. Batch
 ends, change order and so page numbers stay as they are: the file must
 come out the same byte for byte, which is the test.
 
-## Results (premise only; 2026-12-23 02:00 UTC, 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz)
+## Results (first numbers; 2026-12-23 01:54-02:05 UTC, 2 cores, Intel(R) Xeon(R) Processor @ 2.30GHz)
 Where the COMMIT of tests/bench.py's load_rows goes (1M rows of 4
 columns in one transaction, 52 MB file; main a00aa56 with timers around
 the steps, three runs; the COMMIT is 0.25-0.28 s of load_rows' 0.49 s,
@@ -45,9 +45,13 @@ tighter and runs on all threads (140 -> 35-50 ms on 2 cores): COMMIT 0.30
 -> about 0.13 s, load_rows 0.49 -> about 0.33 s (with ahead 0.41 ->
 0.25).
 
-| Benchmark | current default | this method |
+| Benchmark | current default (values) | this method (cells), one thread so far |
 |---|---|---|
-| load_rows | 0.49-0.52 s | not built |
+| the COMMIT of the load (1M rows; scratch script, 7 runs each in turn, medians, best in brackets) | 0.261 s (0.238) | 0.174 s (0.149) |
+
+The two database files of that load (52.7 MB) are the same byte for
+byte; so are two files of the method values (a file does not depend on
+the time or on addresses).
 
 ## Tests
 None yet. Planned: a tool that runs every test file and unit SQL script
@@ -78,7 +82,16 @@ build.sh, tests/ or the core types.
   was last changed on 2026-12-22 07:34.
 
 ## Log (newest first)
-2026-12-23 02:00 UTC: premise measured (above), plan written, nothing
-built. Next step: BtChange.cell and apply_leaf taking finished cells;
-the one-thread encoder of cells in store_write.c behind the switch; the
-byte-for-byte tool; then the pieces on several threads.
+2026-12-23 02:05 UTC: first step built: BtChange.cell (apply_leaf takes
+a finished cell as it is), enc_value_size and enc_value_at (codec.c;
+enc_value now calls enc_value_at, one encoder for both methods),
+writer_put encodes cells on one thread when MINIDB_ROW_WRITE=cells (the
+default on this branch); batches end by the values' bytes as before
+(Writer.bytes). The load's file is the same byte for byte, its COMMIT
+0.261 -> 0.174 s. Not run yet: any test. Next step:
+tools/row_write_same.py (every test file and unit script on a file with
+both methods, files compared), the gate on and off, then the encoding on
+several threads (plan under "Idea"; the risks under "Risks").
+
+2026-12-23 01:54 UTC: premise measured (above), plan written, nothing
+built.

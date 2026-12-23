@@ -40,6 +40,8 @@ static const MethodInfo methods[] = {
     {"commits", "single", "a sync for every such statement"},
     {"text_index", "postings", "fts5 tables: term -> rows posting lists built on first use per table version; MATCH reads only candidate rows, bm25 statistics from the postings"},
     {"text_index", "scan", "fts5 tables: MATCH and bm25 tokenize every row per query"},
+    {"row_write", "cells", "a commit encodes a changed row that fits a leaf as the finished cell at once (one size pass, one reserve), and the tree takes it as it is; the file is the same byte for byte"},
+    {"row_write", "values", "a commit encodes a row's values into the batch, and the tree makes a cell of them (an allocation and a copy a row)"},
     {"statements", "parallel", "SELECTs that wait in the input together (a client that does not wait for each answer) run on all cores at once, each on a session of its own over the same tables; answers in input order; anything else runs alone, after all before it (--json; statements shorter than MINIDB_STATEMENTS_MIN_US, default 20, stay serial)"},
     {"statements", "serial", "one statement after the other on one thread"},
 };

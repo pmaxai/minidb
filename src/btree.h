@@ -26,7 +26,15 @@ typedef struct BtChange {
     bool del;            /* delete; otherwise insert or replace */
     const uint8_t *data;
     uint32_t len;
+    bool cell;           /* data is the finished leaf cell, len bytes of it (bt_cell_header and
+                            the value behind it): taken as it is, not copied before the page */
 } BtChange;
+
+/* A leaf cell of a value that fits a leaf (at most BT_LOCAL_MAX bytes):
+ * BT_CELL_HDR bytes written by bt_cell_header, then the value. */
+enum { BT_CELL_HDR = 14 };
+#define BT_LOCAL_MAX (PAGE_SIZE - PAGE_HDR - BT_CELL_HDR) /* larger values go to a chain */
+void bt_cell_header(uint8_t *cell, int64_t rowid, uint32_t len);
 
 /* A tree: its root page (0 = empty), the generation that wrote that page
  * and the number of rows. */

@@ -24,6 +24,10 @@ void enc_i64(StrBuf *sb, int64_t v);
 /* u32 length + bytes; NULL is encoded as length 0xFFFFFFFF. */
 void enc_str(StrBuf *sb, const char *s);
 void enc_value(StrBuf *sb, Value v);
+/* The same in two steps, for many values written into one reserved place:
+ * the bytes enc_value writes for v, and v written at p (the end returned). */
+size_t enc_value_size(Value v);
+uint8_t *enc_value_at(uint8_t *p, Value v);
 
 /* Reader over a byte range; any read past the end clears ok. */
 typedef struct Dec {

@@ -38,12 +38,30 @@ static char *put_u64(char *p, uint64_t v) {
     return p + 8;
 }
 
+size_t enc_value_size(Value v) {
+    switch (v.type) {
+    case VT_NULL: return 1;
+    case VT_INT:
+    case VT_REAL: return 9;
+    case VT_TEXT:
+    case VT_BLOB: return 5 + (size_t)v.n;
+    case VT_VECTOR: return 5 + (size_t)v.n * 4;
+    }
+    return 1;
+}
+
 /* One reserve per value, bytes written in place (rows are encoded on
  * every insert and update: one sb_append per piece cost ~9% of a load). */
 void enc_value(StrBuf *sb, Value v) {
     size_t n = v.type == VT_TEXT || v.type == VT_BLOB ? v.n : v.type == VT_VECTOR ? (size_t)v.n * 4 : 0;
     sb_reserve(sb, 9 + n);
-    char *p = sb->buf + sb->len;
+    sb->len = (size_t)((char *)enc_value_at((uint8_t *)sb->buf + sb->len, v) - sb->buf);
+    sb->buf[sb->len] = 0;
+}
+
+uint8_t *enc_value_at(uint8_t *at, Value v) {
+    size_t n = v.type == VT_TEXT || v.type == VT_BLOB ? v.n : v.type == VT_VECTOR ? (size_t)v.n * 4 : 0;
+    char *p = (char *)at;
     switch (v.type) {
     case VT_NULL: *p++ = TAG_NULL; break;
     case VT_INT:
@@ -79,8 +97,7 @@ void enc_value(StrBuf *sb, Value v) {
 #endif
         break;
     }
-    sb->len = (size_t)(p - sb->buf);
-    sb->buf[sb->len] = 0;
+    return (uint8_t *)p;
 }
 
 static const uint8_t *take(Dec *d, size_t n) {
