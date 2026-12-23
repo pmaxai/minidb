@@ -1,32 +1,34 @@
 # Progress
-Updated: 2026-12-23 16:48 UTC
+Updated: 2026-12-23 17:12 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
-Last run: unfinished: this run is still working (14:40 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (16:57 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (10:52 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX),
-full size, all ok (range of three runs since 07:41): vec1m_r95 0.008-0.015 s
-(recall 0.972) | r99 0.008-0.011 | exact 0.010-0.014 | vec_index_query
-0.007-0.012 (0.979) | keyword 0.016-0.021 | hybrid 0.015-0.017 |
-embed_docs_minilm 3.1-3.9 | load_rows 0.53-0.55 | join3 0.007-0.010 | server
-lookups 8 clients 1.0-1.6 million/s | server_commit_8 2.5-3.7x one client
-(target 3x: 3.3x in the last run, not met in every run). README.md has the
-table.
+Benchmarks (16:55 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX),
+full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99 0.006 (0.998) |
+exact 0.008 | vec_index_query 0.008 (0.979) | keyword 0.020 | hybrid 0.015 |
+embed_docs_minilm 2.8 | load_rows 0.51 | join3 0.007 | group_by 0.078 |
+server lookups 8 clients 1.1 million/s | server_commit_8 3.2x one client
+(target 3x, not met in every run). README.md has the table.
 
 ## Current task
-None open. Left of "lookups that scan" (small): (a, b) > (x, y) beyond its
-first column, GROUP BY and DISTINCT of an expression or NOCASE column with a
-LIMIT by its index, row order of small tables as SQLite's with indexes on
-expressions or partial ones (joincost.c does not know them:
-probe_index_values.py --order 86%).
+None open. Small things left of "lookups that scan": (a, b) > (x, y) beyond
+its first column, GROUP BY and DISTINCT of an expression or NOCASE column
+with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 17:12 UTC (23 Dec) speed: a correlated subquery that aggregates the rows of one
+  key is computed for all keys at once when its runs have cost as much
+  (subgroups.c): a count per task, 200k tasks, 374 -> 141 ms. Fix: since
+  16:53 a process that read a changed table with its stored index could
+  crash (colidx_load.c, no sort key). The gate runs short probes with new
+  random numbers now (tools/gate_probes.sh), which find such things.
 - 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
   indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
   (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
@@ -79,10 +81,6 @@ probe_index_values.py --order 86%).
   NOCASE name 6.3 -> 0.03. Fix: BETWEEN compares each side with its own
   collation. tools/probe_index_values.py (300,000 statements, 1 differs:
   SQLite's own LIMIT quirk).
-- 12:15 UTC (23 Dec) speed: join levels are found by several columns of an index
-  and bounds on the next (joinkeys.c): 5000 rows joined by (tenant, email)
-  over 200k rows 3470 -> 10 ms (sqlite3 6.5), count per row of a range
-  behind an equality 710 -> 2.3 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
@@ -126,25 +124,24 @@ probe_index_values.py --order 86%).
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-23 10:57 UTC, reflection 43 (same run, 9 commits since the last).
-- Deep checks at ee60b3e: full checking run 6388/6388, fuzzer 15 min
-  (14,144 scripts, 0 problems), small_limits ok, all probes: only known
-  quirks and what SQLite 3.55 changed. arm64 and threads last at 05-07 UTC.
-- Gains: random statements that CHANGE data, compared with sqlite3
-  (probe_self_change, probe_upsert, probe_alter, probe_index_tail): more
-  than ten bugs in a few hours, some of them wrong data that was stored,
-  while all 6388 tests passed. Until now nearly all probes only read.
-  Speed: indexes that follow changes (100x on change + lookup), bulk
-  upserts (7x), recursion (10x), unique keys in slot tables (3x).
-- Waste: ~40 min following SQLite 3.55 (the container's Python was
-  updated) before checking which version the tests are from. Ask both
-  Pythons and tests/ first (docs/DEVELOPMENT.md "Which SQLite").
-- Recurring: a pointer to an old row kept over a change of that row (3 of
-  the bugs): take the copy, or swap the pointer, before the row is freed.
-  Work per row over arrays of the whole table (flags, keys, positions).
-- Design: fits. What is written as "expression = value" is the last common
-  lookup without an index (lower(email), json_extract(...)).
-- Next: 1. indexes on expressions and partial indexes as access paths;
-  2. closing the gap in Table.rows; 3. EXCEPT / INTERSECT with ORDER BY
-  and LIMIT; 4. first groups under HAVING; 5. memory of correlated
-  subqueries.
+2026-12-23 16:57 UTC, reflection 44 (same run, 13 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 15 min (11,133 scripts,
+  0 problems), threads, arm64 and small_limits (now with six more probes) ok.
+- Gains: timing everyday queries of an application (112 of them on a
+  multi-tenant schema, 1.3M rows) against sqlite3, warm and one per
+  process: gaps of 10-1000x that no benchmark or test showed (indexes by
+  several columns, NOCASE, expressions, partial ones, OR, joins by two
+  columns, long texts in stored indexes, sorts). Now 1.0 s against 1.8 for
+  all of them when warm; one per process about 1.5 against 0.95 (80 of
+  them; whole tables are read).
+- Found on the way: unique indexes on expressions were not checked in a new
+  process (duplicates stored), FILTER lost collations, a probe whose two
+  sides did the same thing. Probes that run a process per statement find
+  what those with one long session cannot.
+- Waste: optimizing by guess what a sample could tell (grouping before a
+  join made selective queries 20x slower until it asked for the share).
+- Recurring: a shortcut for one caller, written again for the next (range
+  walks, sorts): keysort.c, ix_picks and cold_entries replaced 3-5 each.
+- Next: 1. subqueries per row as one grouped pass (counts per parent);
+  2. joins and GROUP BY one per process without reading whole tables;
+  3. groups along an index; 4. closing the gap in Table.rows (DELETE).

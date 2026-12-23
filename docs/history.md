@@ -1617,3 +1617,27 @@ search, keyword index from the file, column indexes through writes).
   2. EXCEPT / INTERSECT with ORDER BY and LIMIT from both sides' first
   rows; 3. first groups under HAVING and running windows; 4. memory of
   correlated subqueries; 5. conditions into UNION ALL views.
+
+## Reflection 43
+2026-12-23 10:57 UTC, reflection 43 (same run, 9 commits since the last).
+- Deep checks at ee60b3e: full checking run 6388/6388, fuzzer 15 min
+  (14,144 scripts, 0 problems), small_limits ok, all probes: only known
+  quirks and what SQLite 3.55 changed. arm64 and threads last at 05-07 UTC.
+- Gains: random statements that CHANGE data, compared with sqlite3
+  (probe_self_change, probe_upsert, probe_alter, probe_index_tail): more
+  than ten bugs in a few hours, some of them wrong data that was stored,
+  while all 6388 tests passed. Until now nearly all probes only read.
+  Speed: indexes that follow changes (100x on change + lookup), bulk
+  upserts (7x), recursion (10x), unique keys in slot tables (3x).
+- Waste: ~40 min following SQLite 3.55 (the container's Python was
+  updated) before checking which version the tests are from. Ask both
+  Pythons and tests/ first (docs/DEVELOPMENT.md "Which SQLite").
+- Recurring: a pointer to an old row kept over a change of that row (3 of
+  the bugs): take the copy, or swap the pointer, before the row is freed.
+  Work per row over arrays of the whole table (flags, keys, positions).
+- Design: fits. What is written as "expression = value" is the last common
+  lookup without an index (lower(email), json_extract(...)).
+- Next: 1. indexes on expressions and partial indexes as access paths;
+  2. closing the gap in Table.rows; 3. EXCEPT / INTERSECT with ORDER BY
+  and LIMIT; 4. first groups under HAVING; 5. memory of correlated
+  subqueries.
