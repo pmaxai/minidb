@@ -33,6 +33,15 @@ typedef struct ColIdxFile {
     uint64_t head; /* where the prefixes start */
 } ColIdxFile;
 
+/* The values of an index on expressions, with a collation or a WHERE
+ * (xvals.h) are stored the same way, their first items in the places of
+ * the first columns, and COLIDX_VALUES as the column; of a partial index
+ * only the rows it holds. Their number in the directory is that of the
+ * index with this bit. */
+#define COLIDX_VALUES 0x7FFFFFFF
+#define VALUES_SEQ ((uint64_t)1 << 62)
+bool colidx_encode_values(const Table *t, uint64_t seq, StrBuf *sb);
+
 /* false: damaged, or not of this column. */
 bool colidx_file_open(ColIdxFile *f, Pager *p, PageNo root, uint64_t len, int col);
 /* How many entries have a prefix below pfx (upto: or equal to it). after:
@@ -41,7 +50,7 @@ bool colidx_file_rank(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t aft
 /* The same for the second prefix among the entries [from, to), whose first
  * one is the same (CF_TWO and CF_WHOLE). */
 bool colidx_file_rank2(const ColIdxFile *f, uint64_t from, uint64_t to, uint64_t pfx, bool upto, uint64_t *pos);
-/* Entries from … from + n − 1; either array may be NULL. */
-bool colidx_file_read(const ColIdxFile *f, uint64_t from, size_t n, uint64_t *pfx, int64_t *rowids);
+/* Entries from … from + n − 1; any array may be NULL (second: CF_TWO). */
+bool colidx_file_read(const ColIdxFile *f, uint64_t from, size_t n, uint64_t *pfx, uint64_t *second, int64_t *rowids);
 
 #endif

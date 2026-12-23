@@ -45,8 +45,11 @@ typedef struct XPath {
 /* The value table's column of item i. */
 static inline int xpath_col(const XPath *p, int i) { return p->where ? i + 1 : i; }
 
-/* t's indexes of these kinds, *n of them (kept for the statement). */
+/* t's indexes of these kinds, *n of them (kept for the statement); of a
+ * stand-in (cold.h), too, whose value tables are never made. */
 const XPath *xpaths_of(struct Db *db, Table *t, int *n);
+/* The value table of index seq, if it is there and up to date; *partial. */
+const Table *xvals_ready(const Table *t, uint64_t seq, bool *partial);
 /* The value table of p with all rows of t; NULL: not worth making it yet,
  * or an item cannot be computed for some row (the scan reports it if it
  * matters). */

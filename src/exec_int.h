@@ -571,14 +571,11 @@ void scan_by_key(Scan *sc, const TableKey *k);
 bool scan_join_by(Scan *sc, const Expr *e, bool desc, int64_t keep);
 bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
 /* narrow.c: the rowids WHERE's AND terms on a constant allow (t: the one
- * source): bounds (lo > hi: none), or a sorted list from an IN; false if
- * there is no such term. */
+ * source): bounds (lo > hi: none), or a sorted list from an IN (of a
+ * subquery: only with subs); false if there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
-bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n);
-/* The values WHERE's AND terms allow for an indexed column (its first
- * column's index), as ranges of prefixes (colindex.h colidx_prefix), both
- * ends included: from an equality, else an IN list, else bounds; a
- * superset. False if there is no such term. */
+bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n);
+/* A range of prefixes (colindex.h colidx_prefix), both ends included. */
 typedef struct KeyRange {
     uint64_t lo, hi;
 } KeyRange;
@@ -586,7 +583,6 @@ typedef struct KeyRange {
 const Expr *fts_match_term(const Expr *w, const Table *t);
 /* Is e the plain rank (rank, bm25(t)) of the MATCH fc? */
 bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc);
-bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);
 /* access.c: which column of source k a join's expression is (ncols: the

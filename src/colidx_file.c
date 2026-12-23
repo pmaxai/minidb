@@ -3,12 +3,56 @@
 #include "blob.h"
 #include "cacheset.h"
 #include "colindex.h"
+#include "xvals.h"
 
 #include <string.h>
 
 #define COLIDX_FILE_MAGIC 0x32584943u /* "CIX2" */
 #define COLIDX_FILE_FIRST 0x31584943u /* "CIX1" */
 enum { HEAD1 = 16, HEAD = 24 };
+
+/* The entries of ci (an index of t) from number `from` on, with columns c0
+ * and c1 (-1: none) as their items. */
+static bool put_entries(const Table *t, const ColIndex *ci, size_t from, int c0, int c1, bool ints, int col, StrBuf *sb) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
+    (void)t, (void)ci, (void)from, (void)c0, (void)c1, (void)ints, (void)col, (void)sb;
+    return false;
+#else
+    const size_t n = ci->nrows - from;
+    const bool two = c1 >= 0, own = ci->key[0] == c0; /* (its prefixes are the first item's) */
+    const size_t each = two ? 24 : 16;
+    sb_reserve(sb, HEAD + each * n + 1);
+    char *p = sb->buf + sb->len, *first = p + HEAD, *second = first + 8 * n, *ids = first + (each - 8) * n;
+    bool whole = true;
+    const Row *last = NULL;
+    uint64_t before = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (from + i + 16 < ci->nrows) __builtin_prefetch(t->rows.items[ci->pos[from + i + 16]]);
+        const Row *r = t->rows.items[ci->pos[from + i]];
+        const uint64_t q = own ? ci->pfx[from + i] : colidx_prefix(r->vals[c0]);
+        memcpy(first + 8 * i, &q, 8);
+        memcpy(ids + 8 * i, &r->rowid, 8);
+        if (!two) continue;
+        const uint64_t q1 = colidx_prefix(r->vals[c1]);
+        memcpy(second + 8 * i, &q1, 8);
+        whole = whole && (!last || q != before || value_compare(last->vals[c0], r->vals[c0]) == 0);
+        last = r;
+        before = q;
+    }
+    const uint32_t head[2] = {COLIDX_FILE_MAGIC, (uint32_t)col};
+    const uint32_t flags[2] = {(ints ? CF_INTS : 0) | (two ? CF_TWO : 0) | (two && whole ? CF_WHOLE : 0), 0};
+    const uint64_t rows = n;
+    memcpy(p, head, 8);
+    memcpy(p + 8, &rows, 8);
+    memcpy(p + 16, flags, 8);
+    /* (in memory equal prefixes are in the order of the whole key; here
+     * nothing but the prefixes count, and that order when no row changed
+     * since: colidx_load.c) */
+    sb->len += HEAD + each * n;
+    sb->buf[sb->len] = 0;
+    return true;
+#endif
+}
 
 static bool encode(const Table *t, const TableKey *k, StrBuf *sb);
 
@@ -27,45 +71,19 @@ bool colidx_encode(const Table *t, const TableKey *k, StrBuf *sb) {
 }
 
 static bool encode(const Table *t, const TableKey *k, StrBuf *sb) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
-    (void)t, (void)k, (void)sb;
-    return false;
-#else
     const ColIndex *ci = colidx_built(t, k);
+    return ci && put_entries(t, ci, 0, k->cols[0], k->n > 1 ? k->cols[1] : -1, ci->ints, k->cols[0], sb);
+}
+
+bool colidx_encode_values(const Table *t, uint64_t seq, StrBuf *sb) {
+    bool partial;
+    const Table *v = xvals_ready(t, seq, &partial);
+    const ColIndex *ci = v ? colidx_built(v, &v->indexes.items[0]) : NULL;
     if (!ci) return false;
-    const size_t n = ci->nrows;
-    const bool two = k->n > 1;
-    const size_t each = two ? 24 : 16;
-    sb_reserve(sb, HEAD + each * n + 1);
-    char *p = sb->buf + sb->len;
-    uint64_t *second = (uint64_t *)(void *)(p + HEAD + 8 * n);
-    char *ids = p + HEAD + (each - 8) * n;
-    bool whole = true;
-    const Row *last = NULL;
-    if (n) memcpy(p + HEAD, ci->pfx, 8 * n);
-    for (size_t i = 0; i < n; i++) {
-        if (i + 16 < n) __builtin_prefetch(t->rows.items[ci->pos[i + 16]]);
-        const Row *r = t->rows.items[ci->pos[i]];
-        memcpy(ids + 8 * i, &r->rowid, 8);
-        if (!two) continue;
-        const uint64_t q = colidx_prefix(r->vals[k->cols[1]]);
-        memcpy(&second[i], &q, 8);
-        whole = whole && (!last || ci->pfx[i] != ci->pfx[i - 1] || value_compare(last->vals[k->cols[0]], r->vals[k->cols[0]]) == 0);
-        last = r;
-    }
-    const uint32_t head[2] = {COLIDX_FILE_MAGIC, (uint32_t)ci->col};
-    const uint32_t flags[2] = {(ci->ints ? CF_INTS : 0) | (two ? CF_TWO : 0) | (two && whole ? CF_WHOLE : 0), 0};
-    const uint64_t rows = n;
-    memcpy(p, head, 8);
-    memcpy(p + 8, &rows, 8);
-    memcpy(p + 16, flags, 8);
-    /* (in memory equal prefixes are in the order of the whole key; here
-     * nothing but the prefixes count, and that order when no row changed
-     * since: colidx_load.c) */
-    sb->len += HEAD + each * n;
-    sb->buf[sb->len] = 0;
-    return true;
-#endif
+    size_t from = 0;
+    while (partial && from < ci->nrows && !ci->pfx[from]) from++; /* (the rows it does not hold: NULL comes first) */
+    const int c0 = partial ? 1 : 0;
+    return put_entries(v, ci, from, c0, v->ncols > c0 + 1 ? c0 + 1 : -1, false, COLIDX_VALUES, sb);
 }
 
 bool colidx_file_open(ColIdxFile *f, Pager *p, PageNo root, uint64_t len, int col) {
@@ -130,9 +148,10 @@ bool colidx_file_rank2(const ColIdxFile *f, uint64_t from, uint64_t to, uint64_t
     return rank(f, f->head + 8 * f->n, pfx, upto, from, to, pos);
 }
 
-bool colidx_file_read(const ColIdxFile *f, uint64_t from, size_t n, uint64_t *pfx, int64_t *rowids) {
-    if (from + n > f->n) return false;
+bool colidx_file_read(const ColIdxFile *f, uint64_t from, size_t n, uint64_t *pfx, uint64_t *second, int64_t *rowids) {
+    if (from + n > f->n || (second && !(f->flags & CF_TWO))) return false;
     const uint64_t ids = f->head + 8 * f->n * (f->flags & CF_TWO ? 2 : 1);
     return (!pfx || blob_read(f->p, f->root, f->head + 8 * from, 8 * n, pfx)) &&
+           (!second || blob_read(f->p, f->root, f->head + 8 * f->n + 8 * from, 8 * n, second)) &&
            (!rowids || blob_read(f->p, f->root, ids + 8 * from, 8 * n, rowids));
 }

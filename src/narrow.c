@@ -74,24 +74,6 @@ bool narrow_converted(EvalCtx *ctx, const Expr *k, int aff, Value *v) {
     return true;
 }
 
-/* An `indexed column = fixed value` term of an AND chain: the column, and
- * the value as narrow_value converts it, so rows match exactly when their
- * stored value compares equal to *key. */
-static bool index_term(const Expr *w, Table *t, EvalCtx *ctx, int *colno, Value *key) {
-    if (!w || w->kind != EX_BINARY) return false;
-    if (w->op == OP_AND) return index_term(w->a, t, ctx, colno, key) || index_term(w->b, t, ctx, colno, key);
-    if (w->op != OP_EQ || w->coll) return false; /* (column indexes are in BINARY order) */
-    const Expr *col = w->a, *k = w->b;
-    if (col->kind != EX_COLUMN || col->depth != 0) {
-        col = w->b;
-        k = w->a;
-    }
-    if (col->kind != EX_COLUMN || col->depth != 0 || col->col < 0 || col->col == t->ipk || !narrow_fixed(k)) return false;
-    if (!colidx_covers(t, col->col) || !narrow_value(ctx, k, col->aff, key)) return false;
-    *colno = col->col;
-    return true;
-}
-
 /* A range term on the rowid (col -1) or an indexed column: bounds with
  * the constants converted as the comparisons convert them. */
 typedef struct {
@@ -367,79 +349,11 @@ static const Expr *rowid_in_term(const Expr *w, const Table *t) {
     return e && (e->a->col == -1 || e->a->col == t->ipk) ? e : NULL;
 }
 
-bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, const int64_t **ids, int *n) {
+bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n) {
     const Expr *w = rowid_in_term(where, t);
     int64_t *ik;
-    if (!w || !narrow_rowids(sc->ctx, w, narrow_lookups_max(t), &ik, n)) return false;
+    if (!w || (w->sub && !subs) || !narrow_rowids(sc->ctx, w, narrow_lookups_max(t), &ik, n)) return false;
     *ids = ik;
-    return true;
-}
-
-/* Bounds of all range terms on one indexed column (the first one's). */
-static bool index_bounds(EvalCtx *ctx, Table *t, const Expr *w, int *col, KeyRange *k) {
-    if (!w) return false;
-    if (w->kind == EX_BINARY && w->op == OP_AND) {
-        bool a = index_bounds(ctx, t, w->a, col, k), b = index_bounds(ctx, t, w->b, col, k);
-        return a || b;
-    }
-    RangeTerm r;
-    if (!range_term(w, t, ctx, &r) || r.col < 0 || (*col >= 0 && *col != r.col)) return false;
-    *col = r.col;
-    if ((r.lo && r.lo->type == VT_NULL) || (r.hi && r.hi->type == VT_NULL)) {
-        *k = (KeyRange){1, 0};
-        return true;
-    }
-    uint64_t lo = r.lo ? colidx_prefix(*r.lo) : 1, hi = r.hi ? colidx_prefix(*r.hi) : UINT64_MAX;
-    if (lo > k->lo) k->lo = lo;
-    if (hi < k->hi) k->hi = hi;
-    return true;
-}
-
-static const Expr *index_in_term(const Expr *w, const Table *t) {
-    if (w && w->kind == EX_BINARY && w->op == OP_AND) {
-        const Expr *e = index_in_term(w->a, t);
-        return e ? e : index_in_term(w->b, t);
-    }
-    const Expr *e = in_term(w, t);
-    return e && e->a->col >= 0 && e->a->col != t->ipk ? e : NULL;
-}
-
-static int cmp_range(const void *a, const void *b) {
-    uint64_t x = ((const KeyRange *)a)->lo, y = ((const KeyRange *)b)->lo;
-    return (x > y) - (x < y);
-}
-
-bool scan_index_need(Scan *sc, Table *t, const Expr *where, int *col, const KeyRange **ranges, int *n) {
-    EvalCtx *ctx = sc->ctx;
-    Value key;
-    KeyRange *r = arena_alloc(ctx->arena, sizeof *r);
-    *ranges = r;
-    *n = 1;
-    if (index_term(where, t, ctx, col, &key)) { /* (= NULL is never true) */
-        if (key.type == VT_NULL) *n = 0;
-        else r->lo = r->hi = colidx_prefix(key);
-        return true;
-    }
-    const Expr *w = index_in_term(where, t);
-    if (w) {
-        Value *vals;
-        if (!narrow_in_list(ctx, w, w->a->aff, narrow_lookups_max(t), &vals, n)) return false;
-        r = arena_alloc(ctx->arena, sizeof *r * ((size_t)*n + 1));
-        for (int i = 0; i < *n; i++) r[i].lo = r[i].hi = colidx_prefix(vals[i]);
-        qsort(r, (size_t)*n, sizeof *r, cmp_range);
-        int o = 0;
-        for (int i = 0; i < *n; i++) {
-            if (!o || r[i].lo != r[o - 1].lo) r[o++] = r[i];
-        }
-        *n = o;
-        *ranges = r;
-        *col = w->a->col;
-        return true;
-    }
-    *r = (KeyRange){1, UINT64_MAX};
-    *col = -1;
-    if (!index_bounds(ctx, t, where, col, r)) return false;
-    if (r->lo > r->hi) *n = 0;
     return true;
 }
 

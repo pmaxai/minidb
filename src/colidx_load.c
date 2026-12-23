@@ -68,7 +68,7 @@ static ColIndex *load(const Table *t, const TableKey *k, const ColIdxFile *f, co
     SortItem *add = mem_alloc(sizeof *add * (changed->n + 1));
     int64_t *ids = mem_alloc(sizeof *ids * (size_t)(f->n + 1));
     uint64_t *pfx = f->n <= n ? ci->pfx : mem_alloc(sizeof *pfx * (size_t)f->n);
-    bool ints = f->flags & CF_INTS, ok = colidx_file_read(f, 0, (size_t)f->n, pfx, ids);
+    bool ints = f->flags & CF_INTS, ok = colidx_file_read(f, 0, (size_t)f->n, pfx, NULL, ids);
     size_t m = 0, o = 0;
     for (size_t i = 0; i < changed->n; i++) {
         const uint32_t p = place_of(at, changed->id[i]);

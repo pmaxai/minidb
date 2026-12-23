@@ -433,6 +433,78 @@ bool ix_find(Scan *sc, Table *t, Terms *ts, const Pick *p, Found *f) {
     return true;
 }
 
+/* The prefixes item j of p's index has in the rows it finds, as ranges in
+ * out: how many (-1: any). */
+static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
+    enum { CLASS = 61 };
+    int n = 0, extra = 0;
+    if (j < p->n) {
+        const Term *x = &ts->t[p->at[j]];
+        extra = x->converts;
+        if (x->how == T_IN) {
+            for (int i = 0; i < x->nlist; i++) out[n].lo = out[n].hi = colidx_prefix(x->list[i]), n++;
+        } else {
+            out[n].lo = out[n].hi = colidx_prefix(x->v), n++;
+        }
+    } else if (j == p->n && p->range) {
+        KeyProbe q = {0};
+        if (!ix_tighten(ts, p->on_items, &q)) return 0;
+        for (int i = 0; i < ts->n; i++) {
+            const Term *x = &ts->t[i];
+            if (!(p->on_items >> i & 1) || x->how != T_RANGE) continue;
+            extra |= x->converts | (x->like ? XV_NUMBERS : 0);
+            if (x->like) out[n].lo = (uint64_t)3 << CLASS, out[n].hi = ((uint64_t)4 << CLASS) - 1, n++; /* (blobs, too) */
+        }
+        out[n].lo = q.lo ? colidx_prefix(*q.lo) : 1;
+        out[n].hi = q.hi ? colidx_prefix(*q.hi) : UINT64_MAX;
+        n++;
+    } else {
+        return -1;
+    }
+    /* (values that the comparison converts lie elsewhere) */
+    if (extra & XV_NUMBERS) out[n].lo = (uint64_t)1 << CLASS, out[n].hi = ((uint64_t)2 << CLASS) - 1, n++;
+    if (extra & XV_TEXTS) out[n].lo = (uint64_t)2 << CLASS, out[n].hi = ((uint64_t)3 << CLASS) - 1, n++;
+    return n;
+}
+
+static int cmp_pair(const void *a, const void *b) {
+    const KeyPair *x = a, *y = b;
+    return x->lo0 != y->lo0 ? (x->lo0 > y->lo0) - (x->lo0 < y->lo0) : (x->lo1 > y->lo1) - (x->lo1 < y->lo1);
+}
+
+bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, const KeyPair **out, int *n) {
+    enum { MOST = 4096 };
+    Arena *a = sc->ctx->arena;
+    size_t room = 8;
+    *n = 0;
+    *out = NULL;
+    for (int i = 0; i < ts->n; i++) {
+        Term *x = &ts->t[i];
+        if (!(p->on_items >> i & 1)) continue;
+        if (!make_values(sc->ctx, t, x)) return false;
+        if (x->none) return true;
+        if (x->how == T_IN) room += (size_t)x->nlist;
+    }
+    room += (size_t)ts->n;
+    KeyRange *r0 = arena_alloc_raw(a, sizeof *r0 * room), *r1 = arena_alloc_raw(a, sizeof *r1 * room);
+    int n0 = item_ranges(ts, p, 0, r0), n1 = item_ranges(ts, p, 1, r1);
+    if (n0 < 0) r0[0] = (KeyRange){0, UINT64_MAX}, n0 = 1; /* (a partial index read whole) */
+    if (n1 < 0 || (uint64_t)n0 * (uint64_t)n1 > MOST) r1[0] = (KeyRange){0, UINT64_MAX}, n1 = 1;
+    KeyPair *k = arena_alloc_raw(a, sizeof *k * ((size_t)n0 * (size_t)n1 + 1));
+    int m = 0;
+    for (int i = 0; i < n0; i++) {
+        for (int j = 0; j < n1; j++) k[m++] = (KeyPair){r0[i].lo, r0[i].hi, r1[j].lo, r1[j].hi};
+    }
+    if (m > 1) qsort(k, (size_t)m, sizeof *k, cmp_pair);
+    int o = 0; /* (texts that share their first bytes: each once) */
+    for (int i = 0; i < m; i++) {
+        if (!o || cmp_pair(&k[i], &k[o - 1]) != 0) k[o++] = k[i];
+    }
+    *out = k;
+    *n = o;
+    return true;
+}
+
 /* t's index number i (keys, others, automatic ones, those with values of
  * their own: nxp of them); false after the last. */
 bool ix_at(const Table *t, const XPath *xp, int nxp, size_t i, Index *ix) {

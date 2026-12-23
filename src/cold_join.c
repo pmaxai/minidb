@@ -4,6 +4,7 @@
 #include "fts_cold.h"
 #include "store.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* ---- joins ----
@@ -38,60 +39,131 @@ typedef struct JoinFill {
     const bool *open;  /* per source: a stand-in still empty */
 } JoinFill;
 
-/* The rows of k whose column col equals key for some row of source j
- * (j < 0: key is a constant): by the values the key takes over j's rows. */
-static bool key_values(const JoinFill *f, int j, const Expr *c, bool rowid, const Expr *key, Need *need) {
-    Scan *sc = f->sc;
-    EvalCtx *ctx = sc->ctx;
-    const Table *from = j >= 0 ? sc->sl->src[j].t : NULL;
-    size_t n = from ? from->rows.len : 1;
-    if (n * cold_descent(ctx->db, f->t) > f->t->root_rows) return false;
-    /* what the comparison converts (as access.c eq_term) */
-    int fa = rowid ? AFF_INTEGER : c->aff;
-    int fb = key->kind == EX_COLUMN ? key->aff : key->kind == EX_CAST ? key->cast_aff : -1;
-    bool num_a = fa >= AFF_NUMERIC, num_b = fb >= AFF_NUMERIC;
-    if ((num_b && !num_a) || (fa == -1 && fb == AFF_TEXT)) return false; /* the column's side */
-    int64_t *ids = arena_alloc_raw(ctx->arena, sizeof *ids * (n + 1));
-    KeyRange *r = rowid ? NULL : arena_alloc_raw(ctx->arena, sizeof *r * (n + 1));
-    size_t m = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (from) scan_fill(sc, j, from->rows.items[i]);
-        Value v;
-        DbError *saved = ctx->err, scratch = {0};
-        ctx->err = &scratch;
-        bool ok = eval_expr(ctx, key, &v);
-        ctx->err = saved;
-        if (!ok) return false; /* (the join reports it) */
-        if (num_a) v = apply_affinity(ctx->arena, v, AFF_NUMERIC);
-        else if (fa == AFF_TEXT && fb == -1) v = apply_affinity(ctx->arena, v, AFF_TEXT);
-        if (v.type == VT_NULL) continue;
-        if (r) ids[m++] = (int64_t)colidx_prefix(v);
-        else if (v.type == VT_INT) ids[m++] = v.u.i;
+/* A term own = key: own an expression of k's columns (a column: col, the
+ * rowid: the table's number of columns, else -1), key one of source j
+ * (-1: a constant). */
+typedef struct JoinKey {
+    const Expr *own, *key;
+    int col, coll, j;
+} JoinKey;
+
+static int join_keys(const JoinFill *f, const Expr *w, JoinKey *out) {
+    const SourceList *sl = f->sc->sl;
+    const Expr *t[AND_TERMS];
+    const int nt = narrow_terms(w, t, 0);
+    int n = 0;
+    for (int i = 0; i < nt; i++) {
+        if (t[i]->kind != EX_BINARY || t[i]->op != OP_EQ) continue;
+        for (int side = 0; side < 2; side++) {
+            const Expr *own = side ? t[i]->b : t[i]->a, *key = side ? t[i]->a : t[i]->b;
+            while (own->kind == EX_COLLATE) own = own->a;
+            if (one_source(sl, own) != f->k) continue;
+            const int j = one_source(sl, key);
+            if (j == -2 || j == f->k || (j >= 0 && (f->open[j] || sl->src[j].lateral))) continue;
+            if (narrow_converts(key, expr_affinity_of(own))) continue; /* (the column's side) */
+            out[n++] = (JoinKey){own, key, access_level_col(sl, f->k, own), t[i]->coll, j};
+            break;
+        }
     }
-    m = (size_t)cold_unique_ids(ids, m);
-    if (!r) {
-        need->ids = ids;
-        need->nids = (int)m;
-        return true;
-    }
-    for (size_t i = 0; i < m; i++) r[i].lo = r[i].hi = (uint64_t)ids[i];
-    bool missing;
-    return cold_index_rows(ctx->db, ctx->arena, f->t, access_level_col(sc->sl, f->k, c), r, (int)m, need, &missing);
+    return n;
 }
 
+/* The value of x's key now, as the comparison converts it. */
+static bool key_now(EvalCtx *ctx, const JoinKey *x, bool rowid, Value *v) {
+    if (!narrow_converted(ctx, x->key, rowid ? AFF_INTEGER : expr_affinity_of(x->own), v)) return false; /* (the join reports it) */
+    *v = value_coll_key(ctx->arena, *v, x->coll);
+    return true;
+}
+
+/* How many rows x's key comes from; false: too many to look up a value of
+ * each. */
+static bool key_rows(const JoinFill *f, int j, size_t *n) {
+    *n = j >= 0 ? f->sc->sl->src[j].t->rows.len : 1;
+    return *n * cold_descent(f->sc->ctx->db, f->t) <= f->t->root_rows;
+}
+
+static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
+    Scan *sc = f->sc;
+    size_t n, m = 0;
+    if (!key_rows(f, x->j, &n)) return false;
+    int64_t *ids = arena_alloc_raw(sc->ctx->arena, sizeof *ids * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        if (x->j >= 0) scan_fill(sc, x->j, sc->sl->src[x->j].t->rows.items[i]);
+        Value v;
+        if (!key_now(sc->ctx, x, true, &v)) return false;
+        if (v.type == VT_INT) ids[m++] = v.u.i;
+    }
+    need->ids = ids;
+    need->nids = cold_unique_ids(ids, m);
+    return true;
+}
+
+static int cmp_pair(const void *a, const void *b) {
+    const KeyPair *x = a, *y = b;
+    return x->lo0 != y->lo0 ? (x->lo0 > y->lo0) - (x->lo0 < y->lo0) : (x->lo1 > y->lo1) - (x->lo1 < y->lo1);
+}
+
+/* The rows of k whose items 0 and 1 (NULL: any) in index ix have the values
+ * of their keys for some row of the keys' source. */
+static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const JoinKey *y, Need *need) {
+    Scan *sc = f->sc;
+    EvalCtx *ctx = sc->ctx;
+    const int j = x->j >= 0 ? x->j : y ? y->j : -1;
+    size_t n, m = 0;
+    ColdIndex c;
+    if (!key_rows(f, j, &n) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
+    KeyPair *p = arena_alloc_raw(ctx->arena, sizeof *p * (n + 1));
+    for (size_t i = 0; i < n; i++) {
+        if (j >= 0) scan_fill(sc, j, sc->sl->src[j].t->rows.items[i]);
+        Value v, u = v_null();
+        if (!key_now(ctx, x, false, &v) || (y && !key_now(ctx, y, false, &u))) return false;
+        if (v.type == VT_NULL || (y && u.type == VT_NULL)) continue;
+        const uint64_t a = colidx_prefix(v), b = y ? colidx_prefix(u) : 0;
+        p[m++] = (KeyPair){a, a, b, y ? b : UINT64_MAX};
+    }
+    if (m > 1) qsort(p, m, sizeof *p, cmp_pair);
+    size_t o = 0;
+    for (size_t i = 0; i < m; i++) {
+        if (!o || cmp_pair(&p[i], &p[o - 1]) != 0) p[o++] = p[i];
+    }
+    uint64_t total;
+    return cold_index_count(&c, ctx->arena, p, (int)o, cold_index_most(ctx->db, f->t), &total) && cold_index_ids(&c, ctx->arena, need);
+}
+
+/* The key for item i of ix that comes from source j or a constant (j -2:
+ * from any). */
+static const JoinKey *key_for(const JoinFill *f, const JoinKey *x, int n, const Index *ix, int i, int j) {
+    const Source *s = &f->sc->sl->src[f->k];
+    for (int k = 0; i < ix->n && k < n; k++) {
+        if (j != -2 && x[k].j >= 0 && x[k].j != j && j >= 0) continue;
+        if (ix->k ? !x[k].coll && !key_coll(s->t, ix->k, i) && x[k].col >= 0 && x[k].col == ix->k->cols[i]
+                  : x[k].coll == ix->xp->coll[i] && xpath_same(x[k].own, ix->xp->e[i], s->base)) {
+            return &x[k];
+        }
+    }
+    return NULL;
+}
+
+/* The rows of k that the terms of the AND chain w allow: `k.id = key`, or
+ * through an index, by its first two items if it can be. */
 static bool join_term(const JoinFill *f, const Expr *w, Need *need) {
-    if (!w || w->kind != EX_BINARY) return false;
-    if (w->op == OP_AND) return join_term(f, w->a, need) || join_term(f, w->b, need);
-    if (w->op != OP_EQ || w->coll) return false;
-    const SourceList *sl = f->sc->sl;
-    for (int side = 0; side < 2; side++) {
-        const Expr *c = side ? w->b : w->a, *key = side ? w->a : w->b;
-        int col = access_level_col(sl, f->k, c);
-        bool rowid = col == f->t->ncols || col == f->t->ipk;
-        if (col < 0 || (!rowid && !colidx_of(f->t, col))) continue;
-        int j = one_source(sl, key);
-        if (j == -2 || j == f->k || (j >= 0 && (f->open[j] || sl->src[j].lateral))) continue;
-        if (key_values(f, j, c, rowid, key, need)) return true;
+    if (!w) return false;
+    JoinKey x[AND_TERMS];
+    const int n = join_keys(f, w, x);
+    for (int i = 0; i < n; i++) {
+        if ((x[i].col == f->t->ncols || (x[i].col >= 0 && x[i].col == f->t->ipk)) && by_rowid(f, &x[i], need)) return true;
+    }
+    if (!n) return false;
+    Table *to = f->sc->sl->src[f->k].t;
+    int nxp;
+    const XPath *xp = xpaths_of(f->sc->ctx->db, to, &nxp);
+    for (int two = 1; two >= 0; two--) {
+        Index ix;
+        for (size_t i = 0; ix_at(to, xp, nxp, i, &ix); i++) {
+            if (ix.automatic || (ix.xp && ix.xp->where)) continue; /* (partial: its condition may not hold) */
+            const JoinKey *a = key_for(f, x, n, &ix, 0, -2), *b = a ? key_for(f, x, n, &ix, 1, a->j) : NULL;
+            if (a && (b != NULL) == two && by_index(f, &ix, a, b, need)) return true;
+        }
     }
     return false;
 }

@@ -182,6 +182,8 @@ static bool same_cols(const ColIndex *ci, const TableKey *k) {
 
 static _Thread_local bool made;
 
+void colidx_note_made(void) { made = true; }
+
 bool colidx_made(void) {
     bool m = made;
     made = false;

@@ -35,6 +35,7 @@ typedef struct XVals {
     uint64_t wanted_at;
     int wants;
     bool built;          /* it was made once */
+    bool partial;        /* v's first column tells whether the index holds the row */
 } XVals;
 
 /* What changes a value table that another thread may be cloning the table
@@ -155,7 +156,7 @@ const XPath *xpaths_of(Db *db, Table *t, int *n) {
     size_t m = t->xindexes.len;
     for (size_t i = 0; i < t->keys.len; i++) m += collated(t, &t->keys.items[i]);
     for (size_t i = 0; i < t->indexes.len; i++) m += collated(t, &t->indexes.items[i]);
-    if (!m || t->auto_index || t->origin || t->stream || t->gen || t->fts || !db) return NULL;
+    if (!m || t->auto_index || t->stream || t->gen || t->fts || !db) return NULL;
     for (BoundPaths *b = db->xpaths; b; b = b->next) {
         if (b->t != t || b->seq != t->seq) continue;
         *n = b->n;
@@ -353,6 +354,7 @@ static bool make(Maker *m, XVals *x) {
         x->none = fresh.none;
         x->numbers = fresh.numbers;
         x->texts = fresh.texts;
+        x->partial = m->of->where != NULL;
         read_columns(x, m->t, m->of);
         x->version = m->t->version;
     }
@@ -382,7 +384,7 @@ static bool pays(const Table *t, XVals *x) {
 }
 
 Table *xvals_table(Db *db, Table *t, const XPath *p) {
-    if (!t->rows.len || t->rows.len > UINT32_MAX) return NULL;
+    if (!t->rows.len || t->rows.len > UINT32_MAX || t->origin) return NULL;
     XVals *x = node_of(t, p->seq);
     if (x && __atomic_load_n(&x->ready, __ATOMIC_ACQUIRE) == t->version) return x->v;
     CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
@@ -404,6 +406,7 @@ Table *xvals_table(Db *db, Table *t, const XPath *p) {
                 ok = make(&m, x);
             }
             maker_end(&m);
+            if (ok && !have && t->uid && t->rows.len >= LARGE_TABLE_ROWS) colidx_note_made(); /* (it is stored then) */
             if (ok) __atomic_store_n(&x->ready, t->version, __ATOMIC_RELEASE);
             else x->failed = t->version;
         }
@@ -417,6 +420,13 @@ bool xvals_have(const Table *t, const XPath *p, int i, int kinds) {
     const XVals *x = node_of(t, p->seq);
     const uint32_t bit = 1u << (i < 31 ? i : 31);
     return !x || ((kinds & XV_NUMBERS) && (x->numbers & bit)) || ((kinds & XV_TEXTS) && (x->texts & bit));
+}
+
+const Table *xvals_ready(const Table *t, uint64_t seq, bool *partial) {
+    const XVals *x = node_of(t, seq);
+    if (!x || __atomic_load_n(&x->ready, __ATOMIC_ACQUIRE) != t->version) return NULL;
+    *partial = x->partial;
+    return x->v;
 }
 
 /* ---- following the table ---- */
@@ -500,7 +510,7 @@ void xvals_clone(Table *c, const Table *t) {
     struct XVals **tail = &c->xvals;
     for (const XVals *x = __atomic_load_n(&t->xvals, __ATOMIC_ACQUIRE); x; x = x->next) {
         XVals *n = xcalloc(1, sizeof *n);
-        *n = (XVals){.seq = x->seq, .version = UINT64_MAX, .ready = UINT64_MAX, .failed = UINT64_MAX, .ncols = x->ncols, .built = true};
+        *n = (XVals){.seq = x->seq, .version = UINT64_MAX, .ready = UINT64_MAX, .failed = UINT64_MAX, .ncols = x->ncols, .built = true, .partial = x->partial};
         n->reads = xmalloc((size_t)x->ncols + 1);
         memcpy(n->reads, x->reads, (size_t)x->ncols + 1);
         if (x->v && x->version == t->version) {

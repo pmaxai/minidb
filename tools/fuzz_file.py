@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Damaged database files must give errors, never crashes.
 
-Builds a small database (tables, a column index, an fts5 table, a
-vector index, a branch), then for N rounds damages a copy (flipped bits,
-zeroed / random / swapped 4 KB pages, a cut-off end, a damaged header)
-and runs a few queries and writes on it. A run counts as a problem when
+Builds a small database (tables, indexes on a column, on an expression
+and a partial one, an fts5 table, a vector index, a branch), then for N
+rounds damages a copy (flipped bits, zeroed / random / swapped 4 KB
+pages, a cut-off end, a damaged header) and runs a few queries and writes on it. A run counts as a problem when
 the program dies from a signal, reports a sanitizer error, hangs, exits
 non-zero, or prints other than one JSON line per statement (a file it
 cannot open answers internal_error to each).
@@ -24,6 +24,8 @@ import tempfile
 SETUP = """
 CREATE TABLE t(id INTEGER PRIMARY KEY, a TEXT, b REAL, e VECTOR(8));
 CREATE INDEX ta ON t(a);
+CREATE UNIQUE INDEX tl ON t(lower(a), id);
+CREATE INDEX tp ON t(b) WHERE a = 'name7';
 CREATE VIRTUAL TABLE d USING fts5(body);
 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<3000) INSERT INTO t SELECT x, 'name' || (x % 97), x * 0.5, vector('[' || x || ',1,2,3,4,5,6,' || (x%7) || ']') FROM c;
 WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x<2000) INSERT INTO d(rowid, body) SELECT x, 'word' || (x % 13) || ' other text ' || x FROM c;
@@ -36,6 +38,9 @@ DELETE FROM t WHERE id % 3 = 0;
 QUERIES = """
 SELECT count(*), sum(b) FROM t;
 SELECT id FROM t WHERE a = 'name5' LIMIT 3;
+SELECT id FROM t WHERE lower(a) = 'name9' AND id > 5;
+SELECT id FROM t WHERE a = 'name7' AND b < 100;
+SELECT count(*) FROM t x JOIN t y ON lower(y.a) = x.a AND y.id = x.id + 97 WHERE x.id < 20;
 SELECT rowid FROM d WHERE d MATCH 'word3' ORDER BY rank LIMIT 3;
 SELECT id FROM t ORDER BY vec_distance_l2(e, '[5,1,2,3,4,5,6,1]') LIMIT 3;
 USE BRANCH b1;

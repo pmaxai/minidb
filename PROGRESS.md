@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 11:47 UTC
+Updated: 2026-12-23 14:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
-Last run: unfinished: this run is still working (10:57 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (14:40 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -24,9 +24,21 @@ None open. Left of "lookups that scan" (small): (a, b) > (x, y) beyond its
 first column, GROUP BY and DISTINCT of an expression or NOCASE column with a
 LIMIT by its index, row order of small tables as SQLite's with indexes on
 expressions or partial ones (joincost.c does not know them:
-probe_index_values.py --order 86%), value indexes in the file.
+probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 14:40 UTC (23 Dec) speed: indexes on expressions, NOCASE / RTRIM and partial
+  ones are stored in the file as well, and what reads a large table in part
+  uses the first two items of every index (cold_index.c): one statement per
+  process on 300k rows by a partial index 22.5 -> 2.0 ms. Fix, wrong data
+  stored: a new process did not check unique indexes on expressions or
+  partial ones when it wrote to a large table it had not read
+  (probe_cold_write.py and probe_index_alter.py find it now).
+- 14:18 UTC (23 Dec) speed: a table read whole from the file takes its column
+  indexes from there, too (colidx_load.c), and all of them are stored, with
+  the prefixes of two columns ("CIX2"; older files are read): queries in a
+  process of their own that need two whole tables of 200-300k rows and an
+  index 150-515 -> 50-97 ms.
 - 14:02 UTC (23 Dec) speed: `x IN (SELECT col FROM t)` and EXISTS look values up in
   t's index while they are few beside its rows (a set of all of them only
   after that; EXISTS with more conditions runs per row for as long as that
@@ -51,12 +63,8 @@ probe_index_values.py --order 86%), value indexes in the file.
   (ixpick.c, colidx_find.c), not only the first index on a column with that
   column alone: `tenant = 5 AND email = …` over an index on both 0.9-20 ->
   0.03 ms on 200k rows (a full round trip), `tenant = 5 ORDER BY ts DESC
-  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Conditions that read
-  no row are tested once. tools/probe_index_pick.py (300,000 statements 0
-  differ). Found by timing everyday queries on a multi-tenant table; also
-  seen, all 1000x behind sqlite3: NOCASE columns, indexes on expressions,
-  partial ones, OR of indexed conditions, IN lists of pairs, joins by two
-  columns (next).
+  LIMIT 3` 0.6 -> 0.03, correlated max() 2.6 -> 0.04. Found by
+  timing everyday queries on a multi-tenant table (tools/probe_index_pick.py).
 - 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
   than the tests' (3.52-3.54): what differs is listed in
   docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
@@ -76,16 +84,6 @@ probe_index_values.py --order 86%), value indexes in the file.
   statements 0 differ): generated columns that read an automatic id were
   NULL (!), a rowid that is no integer fails before any conflict, changes()
   is 0 after every failure, `rowid` alone in DO UPDATE.
-- 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
-  hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
-  UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->
-  55 ms, ROLLBACK TO 205 -> 3 ms (the lookups go back to the old table). An
-  index is built for the second lookup also when rows changed in between.
-- 09:09 UTC (23 Dec) speed: WITH RECURSIVE runs no query per row (cte.c):
-  series and splitting evaluate their expressions directly (1M rows 0.96 ->
-  0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
-  queued rows at once (19,500 rows 58 -> 3.3 ms, sqlite3 8). Limit 10M rows
-  or 1 GB instead of 1M rows. probe_recursive knows graph walks.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

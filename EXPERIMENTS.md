@@ -19,6 +19,7 @@
 | embed | static (model2vec mean of rows); 2026-12-20: an INSERT's texts on two threads (prefetch), f32 row sums (AVX-512/AVX2), word-wise hash_bytes | default for potion | embed_docs_potion 0.01 s; 2026-12-20: full embed_docs_potion medians of 3 alternated 0.042 -> 0.033 s (+ SQL text speedups: 0.027 s in the full run) | main |
 | access path | rowid binary search for WHERE ipk = const (hit = the row; miss needs ordered rows); column index: row positions sorted by index columns + rowid, lazily built, invalidated by Table.version; 8-byte order-keeping key prefixes beside the positions (binary search and build sort read rows only on equal prefixes); CREATE INDEX keeps the other indexes built | default | quick pk_lookup 9.4 → 0.014 s (5000 q; 2.52 s with an O(n) order check per query); quick index_lookup 16.6 → 0.040 s (5000 q); full index_lookup 0.97/1.08 → 0.70/0.54 s (2026-12-19: a second CREATE INDEX had invalidated the first, so the bench's first lookups scanned and rebuilt) | main |
 | access path | column index stored in the file (colidx_file.c, 2026-12-21): 8-byte prefix of the first column + rowid per row, sorted; written once, later changes found by page births; `=`, IN, ranges, ORDER BY … LIMIT and joins on cold tables | default for tables not in memory | 1M rows / 1.4 GB, fresh process: rows by an indexed value 0.8 s -> 5-45 ms (10k rows found), ORDER BY indexed LIMIT 6 ms; 16 MB per 1M rows | main |
+| access path | value indexes in the file (cold_index.c, 2026-12-23 14:45 UTC): indexes on expressions, NOCASE / RTRIM and partial ones stored as the column indexes are (two 8-byte prefixes + rowid); cold lookups, joins and uniqueness checks use the first two items of every index | default for tables not in memory | one statement per process, 300k rows, 135 MB: by a partial index 22.5 -> 2.0 ms, a NOCASE name 4.0 -> 1.8; 80 everyday queries 1745 -> 1575 ms in all (sqlite3 949; what is left reads whole tables) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
@@ -338,12 +339,6 @@ memmove, positions instead of slots because scans read it in order.
   cycles a row) could read 4-bit groups of signs through pshufb tables of
   the query's partial sums, 64 rows at once. Keyword searches side by side
   wait for each other now and then: which lock is not known.
-- engine: **value indexes in the file** (2026-12-23): xvals.c's tables
-  (expressions, NOCASE, partial) live in memory only, so a new process that
-  looks up one NOCASE name in 1M rows reads the table (cold.c knows column
-  indexes only, and of those the first per leading column, by its first
-  column). Stored runs per index with the prefix of each item, or the whole
-  key bytes, would make it a few pages.
 - storage: **the COMMIT of a load, continued** (from exp/row_write-cells,
   2026-12-23; 0.19 of load_rows' 0.43 s): rows encoded on several threads
   (pieces of the sorted change log from a shared counter, each thread's

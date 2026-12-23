@@ -142,10 +142,10 @@ def change(r, few, idx, ids, state):
         return r.choice(["SAVEPOINT p", "SAVEPOINT p"])
     if k < 0.4:
         rows = ["(%d, %s)" % (next(ids) if r.random() < 0.9 else r.randint(1, 300), ", ".join(column(r, c, few) for c in "abcdefj")) for _ in range(r.choice([1, 1, 5, 60]))]
-        return "INSERT OR IGNORE INTO t VALUES " + ", ".join(rows)
+        return "INSERT %sINTO t VALUES " % r.choice(["OR IGNORE ", "OR IGNORE ", ""]) + ", ".join(rows)
     if k < 0.65:
         c = r.choice("abcdefj")
-        return "UPDATE t SET %s = %s WHERE %s" % (c, column(r, c, few), r.choice(["id = %d" % r.randint(1, 400), where(r, few, idx)]))
+        return "UPDATE t SET %s = %s WHERE %s" % (c, column(r, c, few), r.choice(["id = %d" % r.randint(1, 400), where(r, few, idx)] if not state["unique"] else ["id = %d" % r.randint(1, 400)]))
     if k < 0.7:
         return "UPDATE t SET id = id + 100000 WHERE id = %d" % r.randint(1, 400)
     if k < 0.75:
@@ -182,8 +182,11 @@ def main():
             items = r.sample(ITEMS, r.choice([1, 1, 2, 2, 3]))
             cond = r.choice(CONDS) if r.random() < 0.45 else None
             idx.append((items, cond))
-            setup.append("CREATE INDEX i%d ON t(%s)%s" % (i, ", ".join(items), " WHERE " + cond if cond else ""))
-        script, state = [], {"in": False, "never": a.file}
+            unique = rows <= 300 and r.random() < 0.25  # (if the rows hold)
+            setup.append("CREATE %sINDEX i%d ON t(%s)%s" % ("UNIQUE " if unique else "", i, ", ".join(items), " WHERE " + cond if cond else ""))
+        if r.random() < 0.3:
+            setup.append("CREATE UNIQUE INDEX u ON t(%s)%s" % (r.choice(["a + d, b COLLATE NOCASE", "d, e", "abs(d), lower(b)", "e, a + d"]), r.choice(["", " WHERE a > 1", " WHERE f IS NOT NULL"])))
+        script, state = [], {"in": False, "never": a.file, "unique": any("UNIQUE" in x for x in setup)}
         for _ in range(12):
             for _ in range(4):
                 q = query(r, few, idx, rows)
@@ -197,7 +200,8 @@ def main():
                 db.execute(s)
                 kept.append(s)
             except sqlite3.Error as e:
-                print("seed %d: %s: %s" % (seed, s[:200], e))
+                if "UNIQUE" not in s:
+                    print("seed %d: %s: %s" % (seed, s[:200], e))
         if a.file:  # (every few statements by a new process, which finds the table and its indexes in the file)
             path = tempfile.mktemp(suffix=".db")
             parts, i = [kept], 0
@@ -217,6 +221,10 @@ def main():
             print("seed %d: %d answers for %d statements" % (seed, len(out), len(kept) + len(script)))
             bad += 1
             continue
+        for q, line in zip(kept, out):
+            if not json.loads(line).get("ok"):
+                print("seed %d: %s: %s" % (seed, q[:200], line[:200]))
+                bad += 1
         for (q, by), line in zip(script, out[len(kept):]):
             got = json.loads(line)
             try:

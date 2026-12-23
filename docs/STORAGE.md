@@ -123,10 +123,12 @@ commit that could not be written, `store_reset` drops the tables in memory.
 A table of more than 4096 rows that was not read yet enters FROM as a
 stand-in without rows. When the scan starts, the stand-in gets the rows
 that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
-for a LIMIT in rowid order, by an indexed column (the same terms, or
-`ORDER BY col LIMIT k`), a vector search or a `MATCH` through the index
-stored in the file (`colidx_file.c`, `vec_cold.c`, `fts_cold.c`), or in a join those the other side's
-few rows name (`cold_join.c`; also through an OR of terms that each need
+for a LIMIT in rowid order, by an index (terms on its first two items, be
+they columns or expressions, also of a partial index the query implies, or
+`ORDER BY col LIMIT k`: `cold_index.c`), a vector search or a `MATCH`,
+each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
+`fts_cold.c`), or in a join those the other side's few rows name, by one
+or two columns (`cold_join.c`; also through an OR of terms that each need
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 `LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how
 the stage 8 hybrid search reads 60 rows of its table). Phrases are found
@@ -140,19 +142,21 @@ as much as reading the table (`cold_charge`), or the query needs more
 
 A single INSERT ... VALUES, UPDATE or DELETE on such a table works on a
 stand-in too, which takes the table's place in the catalog for the
-statement. It gets the rows WHERE can keep; an UPDATE of a key column needs
-all rows. For an INSERT it gets those that could collide: with rowids
-given that are not above the largest one, or by unique keys through their
-stored index, and the last rows (the next rowid follows them). The commit
+statement. It gets the rows WHERE can keep; an UPDATE of a column that a
+key or a unique index reads needs all rows. For an INSERT it gets those
+that could collide: with rowids given that are not above the largest one,
+or by unique keys and unique indexes of all kinds through their stored
+index, and the last rows (the next rowid follows them). The commit
 applies the change log to the tree as ever, then the table comes back with
 the new root, still not read. `DELETE` without WHERE needs no rows at all.
 
 ### Indexes in the file
 
 An index on a large table (a vector index `ivf`, a column index or
-unique key as prefixes of its first column with rowids, the keyword index
-of an fts5 table: `ivf_file.h`, `colidx_file.h`, `fts_file.h`) is stored once its
-data is in memory and up to date, and again when more than an eighth of the
+unique key as prefixes of its first two columns with rowids, an index on
+expressions, with a collation or a WHERE in the same way with the values
+of its items, `VALUES_SEQ`, the keyword index of an fts5 table:
+`ivf_file.h`, `colidx_file.h`, `fts_file.h`) is stored once its data is in memory and up to date, and again when more than an eighth of the
 rows changed. That can take a while, so the statement or commit that made
 it only notes that it is to be done (`Db.index_built`); it happens when no
 input comes for 0.1 s, or at the end of the run (`db_idle`, `db_done`), if
@@ -163,6 +167,11 @@ anywhere either: pages born after the index's generation tell
 (`store_changed_rows`), and their rows are tested one by one, or placed
 into the lists anew when the index is taken into memory. A writer that
 does not have the index in memory thus need not know about it.
+
+When a table is read whole, its column indexes come with it
+(`colidx_load.c`): the stored rowids as positions, the rows that changed
+since sorted into them, a few milliseconds instead of sorting every row
+again.
 
 A keyword search needs more than the rows it finds: bm25 counts rows and
 words of the whole table. So the stand-in gets a posting index of its own

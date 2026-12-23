@@ -380,6 +380,14 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             }
         }
     }
+    int nxp;
+    const XPath *xp = xpaths_of(db, t, &nxp); /* (and those of unique indexes on expressions, partial ones) */
+    for (int x = 0; x < nxp; x++) {
+        for (int c = 0; c < xp[x].nreads && xp[x].unique; c++) {
+            keyed |= t->cols[xp[x].reads[c]].gen_sql != NULL;
+            for (int i = 0; i < u->n; i++) keyed |= xp[x].reads[c] == target[i];
+        }
+    }
     bool ok_cold = cold_write_rows(t, &sl, where, &ctx, keyed || !where);
     if (!ok_cold) {
         if (u->from) hm_free(&from_vals);

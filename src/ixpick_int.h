@@ -93,6 +93,13 @@ bool ix_at(const Table *t, const XPath *xp, int nxp, size_t i, Index *ix);
 bool ix_tighten(const Terms *ts, uint32_t set, KeyProbe *q);
 /* The rows p finds; false if it cannot now. */
 bool ix_find(Scan *sc, Table *t, Terms *ts, const Pick *p, Found *f);
+/* The prefixes (colidx_prefix) that the rows p finds have in the first two
+ * items of its index: lists of ranges, a row has to be in one; none: no
+ * row can match. A superset. False if a value is not to be had. */
+typedef struct KeyPair {
+    uint64_t lo0, hi0, lo1, hi1;
+} KeyPair;
+bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, const KeyPair **out, int *n);
 /* 10 * log2 of n; rows left of `rows` (such a number) by bounds. */
 int ix_log(uint64_t n);
 int ix_bounded(int rows, bool both);

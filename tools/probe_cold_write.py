@@ -2,10 +2,11 @@
 """Changing a table still in the file must do what changing one in memory does.
 
 A database file with tables of 4500 to 7000 rows (rowids given or not,
-unique columns, indexes of several kinds, a CHECK, a generated column).
+unique columns, indexes of several kinds with expressions, NOCASE and
+partial ones, a CHECK, a generated column).
 Random INSERT, UPDATE and DELETE statements run once each on their own
-in a fresh process, where only the rows they need are read
-(cold_write.c), and once inside BEGIN and COMMIT, where the whole table
+in a fresh process, where only the rows they need are read (cold_write.c,
+cold_index.c), and once inside BEGIN and COMMIT, where the whole table
 is. Both answers and both files must be equal afterwards, and pass
 integrity_check.
 
@@ -36,7 +37,11 @@ def setup(r):
          gen(3) + "INSERT INTO w (name, n) SELECT 'name-long-' || x, x % 300 FROM s",
          gen(4) + "INSERT INTO d SELECT x, x % 13, CASE WHEN x % 2 THEN 'Word' ELSE 'word' END || x FROM s"]
     s += [i for i in ["CREATE INDEX a_n ON a (n)", "CREATE INDEX a_t ON a (t, n)", "CREATE INDEX b_k ON b (k, x)", "CREATE INDEX u_n ON u (n)",
-                      "CREATE UNIQUE INDEX b_v ON b (v)", "CREATE UNIQUE INDEX a_id ON a (r)"] if r.random() < 0.6]
+                      "CREATE UNIQUE INDEX b_v ON b (v)", "CREATE UNIQUE INDEX a_id ON a (r)",
+                      "CREATE UNIQUE INDEX w_low ON w (lower(name))", "CREATE UNIQUE INDEX u_half ON u (code COLLATE NOCASE) WHERE m > 50",
+                      "CREATE UNIQUE INDEX b_two ON b (k, lower(v)) WHERE x IS NOT NULL", "CREATE UNIQUE INDEX a_sum ON a (n + id, t) WHERE n > 20",
+                      "CREATE INDEX b_some ON b (v) WHERE k = 7", "CREATE INDEX a_off ON a (abs(n - 500))", "CREATE INDEX d_low ON d (lower(t), n)"]
+          if r.random() < 0.5]
     return s
 
 
@@ -54,11 +59,11 @@ def value(r, col):
     if col in ("id", "rowid"):
         return r.choice([rowid(r), rowid(r), "NULL", str(r.randint(7000, 30000))])
     if col == "code":
-        return r.choice([f"'code{r.randint(1, 8000)}'", f"'code{r.randint(1, 5000) * 7}'", f"'new{r.randint(1, 99999)}'"])
+        return r.choice([f"'code{r.randint(1, 8000)}'", f"'CODE{r.randint(1, 5000) * 7}'", f"'code{r.randint(1, 5000) * 7}'", f"'new{r.randint(1, 99999)}'"])
     if col == "v":
-        return r.choice([f"'v{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
+        return r.choice([f"'v{r.randint(1, 6000)}'", f"'V{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
     if col == "name":
-        return r.choice([f"'name-long-{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
+        return r.choice([f"'name-long-{r.randint(1, 6000)}'", f"'Name-Long-{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
     if col == "t":
         return r.choice([f"'word{r.randint(1, 6000)}'", f"'fresh{r.randint(1, 99999)}'"])
     if col == "m":
