@@ -103,15 +103,18 @@ typedef struct Plan {
     Wanted want;
 } Plan;
 
-/* The tables whose columns e names; with a subquery in it, all. */
+/* The tables whose columns e names; with a subquery that is not bound yet
+ * or reads too much to have it listed (Select.outer), all. */
 static uint32_t reads(const SourceList *sl, const Expr *e) {
     if (!e || e->konst) return 0;
     if (e->kind == EX_COLUMN) {
         const int s = e->depth ? -1 : access_src_of_col(sl, e->col);
         return s < 0 ? 0 : 1u << s;
     }
-    if (e->sub || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return UINT32_MAX;
+    if (e->kind == EX_MATCH && e->a && e->b && e->b->konst) return reads(sl, e->a);
+    if ((e->sub && (!e->sub->ran || e->sub->no_memo)) || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return UINT32_MAX;
     uint32_t r = reads(sl, e->a) | reads(sl, e->b) | reads(sl, e->c);
+    for (int i = 0; e->sub && i < e->sub->nouter; i++) r |= reads(sl, e->sub->outer[i]);
     for (int i = 0; i < e->nargs; i++) r |= reads(sl, e->args[i]);
     return r;
 }
@@ -122,6 +125,16 @@ uint32_t access_reads(const SourceList *sl, const Expr *e) { return reads(sl, e)
 static int column(const SourceList *sl, int s, const Expr *e) {
     const int c = access_level_col(sl, s, e);
     return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
+}
+
+/* A lookup's key: evaluated for each round, so without subqueries. */
+static bool has_sub(const Expr *e) {
+    if (!e) return false;
+    if (e->sub || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_sub(e->args[i])) return true;
+    }
+    return false;
 }
 
 /* e, a side of w, as the column looked up by the other side(s), which read need. */
@@ -139,11 +152,12 @@ static void find_handles(const Plan *p, Term *t) {
     const SourceList *sl = p->sc->sl;
     const Expr *w = t->w;
     if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) {
+        if (has_sub(w->a) || has_sub(w->b)) return;
         const uint32_t ra = reads(sl, w->a), rb = reads(sl, w->b);
         const bool less = w->op == OP_LT || w->op == OP_LE;
         add_handle(p, t, &t->h[0], w->a, w->op == OP_EQ ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
         add_handle(p, t, &t->h[1], w->b, w->op == OP_EQ ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
-    } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown) {
+    } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown && !has_sub(w)) {
         add_handle(p, t, &t->h[0], w->a, H_BETWEEN, reads(sl, w->b) | reads(sl, w->c), false);
     } else if (w->kind == EX_IN && !w->negated && !w->rown && !(w->sub && w->sub->correlated)) {
         for (int i = 0; i < w->nargs; i++) {
@@ -302,6 +316,34 @@ static bool covered(const Source *s, const TableKey *k) {
     return true;
 }
 
+/* Does index k of source s hold every column of s that e reads? */
+static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr *e) {
+    if (!e) return true;
+    if (e->sub || e->win) return false;
+    const int c = access_level_col(sl, s, e);
+    if (c >= 0) {
+        if (c == sl->src[s].t->ipk || c == sl->src[s].t->ncols) return true;
+        for (int j = 0; j < k->n; j++) {
+            if (k->cols[j] == c) return true;
+        }
+        return false;
+    }
+    if (!in_index(sl, s, k, e->a) || !in_index(sl, s, k, e->b) || !in_index(sl, s, k, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!in_index(sl, s, k, e->args[i])) return false;
+    }
+    return true;
+}
+
+/* L of reading the table's rows while index k is walked: the first
+ * conditions that need nothing else of the row (also those on other
+ * tables) spare some. */
+static int walk_rows(const Plan *p, int s, const TableKey *k) {
+    int n = N_ROWS + 16;
+    for (int i = 0; i < p->nt && !p->t[i].derived && in_index(p->sc->sl, s, k, p->t[i].w); i++) n -= p->t[i].eq ? 20 : 1;
+    return n;
+}
+
 /* Is the index's first column the first thing sorted by? */
 static bool gives_order(const Plan *p, int s, const TableKey *k) {
     for (int i = 0; i < p->want.n; i++) {
@@ -330,8 +372,19 @@ static void source_loops(Plan *p, int s) {
     int wide = t->ipk < 0;
     for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
     wide = lest((uint64_t)wide * 4);
+    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked) */
+        add_loop(p, (Loop){.src = s, .need = before, .run = 199, .out = 46, .order = BY_ROWID});
+        for (int i = 0; i < p->nt; i++) {
+            const Term *x = &p->t[i];
+            const bool match = x->w->kind == EX_MATCH && for_source(p, x, s) && x->reads == 1u << s;
+            const Handle *h = handle(x, s, t->ncols);
+            if (match) add_loop(p, (Loop){.src = s, .need = before, .terms = 1ull << i, .run = 100, .out = 46, .finds = true, .order = BY_ROWID});
+            else if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .run = 33, .finds = true, .order = BY_ONE_ROW});
+        }
+        return;
+    }
     bool tied = false;
-    for (int i = 0; i < p->nt && !t->fts && !it->indexed_by; i++) {
+    for (int i = 0; i < p->nt && !it->indexed_by; i++) {
         for (int x = 0; x < 2; x++) {
             const Handle *h = &p->t[i].h[x];
             if (!h->autos || h->src != s) continue;
@@ -341,7 +394,7 @@ static void source_loops(Plan *p, int s) {
             break;
         }
     }
-    for (int i = 0; i < p->nt && !tied && !t->fts; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: after the others) */
+    for (int i = 0; i < p->nt && !tied; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: after the others) */
         const Term *x = &p->t[i];
         for (int side = 0; side < 2 && x->w->kind == EX_BINARY && x->w->op == OP_EQ && !x->derived && for_source(p, x, s); side++) {
             const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
@@ -352,7 +405,7 @@ static void source_loops(Plan *p, int s) {
     }
     add_loop(p, (Loop){.src = s, .need = before, .run = N_ROWS + 16, .out = N_ROWS, .order = BY_ROWID});
     index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_ROWID}, true, 0, 0);
-    if (t->auto_index || t->fts) return;
+    if (t->auto_index) return;
     const size_t nk = t->keys.len, all = nk + t->indexes.len;
     uint64_t last = UINT64_MAX;
     for (size_t left = all, at_last = all; left--;) { /* (SQLite looks at the newest first: ties) */
@@ -372,7 +425,7 @@ static void source_loops(Plan *p, int s) {
         const int at = 15 * kw / (wide ? wide : 1);
         if ((covers && kw < wide) || gives_order(p, s, k)) {
             const int walk = N_ROWS + 1 + at;
-            add_loop(p, (Loop){.src = s, .need = before, .run = covers ? walk : lsum(walk, N_ROWS + 16), .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique});
+            add_loop(p, (Loop){.src = s, .need = before, .run = covers ? walk : lsum(walk, walk_rows(p, s, k)), .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique});
         }
         index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique}, covers, at, 0);
     }
@@ -615,13 +668,35 @@ static bool *auto_columns(Scan *sc, const Plan *p, int k, uint32_t placed) {
     return any ? cols : NULL;
 }
 
-/* The columns a table's index has to hold are those the subqueries read,
- * too. */
-static bool bind_for_indexes(Scan *sc) {
-    bool any = false;
-    for (int k = 0; k < sc->sl->n; k++) any = any || sc->sl->src[k].t->indexes.len || sc->sl->src[k].t->keys.len;
-    if (any && !bind_unrun(sc->ctx)) sc->failed = true;
+/* What the subqueries read counts, too: the columns an index has to hold,
+ * the tables a condition needs. */
+static bool bind_subqueries(Scan *sc) {
+    if (!bind_unrun(sc->ctx)) sc->failed = true;
     return !sc->failed;
+}
+
+/* Each inner join's ON is tested as soon as its tables have a row. That may
+ * be after its own table's level: the loops have another order, or it
+ * names a table further to the right. */
+static void place_ons(Scan *sc) {
+    const int n = sc->sl->n;
+    if (sc->rj || n > 32) return;
+    int *at = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    bool late = false;
+    for (int j = 1; j < n; j++) {
+        if (sc->fills[j]) continue;
+        const uint32_t r = reads(sc->sl, sc->items[j].on);
+        for (int k = 0; k < n; k++) {
+            const int level = sc->lvl ? sc->lvl[k] : k;
+            if ((r >> k & 1) && level > at[j]) at[j] = level;
+        }
+        late = late || at[j] > j;
+    }
+    sc->on_lvl = at;
+    if (sc->ord || !late) return;
+    sc->ord = arena_alloc(sc->ctx->arena, sizeof(int) * (size_t)n);
+    for (int k = 0; k < n; k++) sc->ord[k] = k;
+    sc->lvl = sc->ord;
 }
 
 static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
@@ -634,6 +709,9 @@ static void plan_init(Plan *p, const Scan *sc, const Expr *where) {
     add_terms(p, sc->derived, 0, true);
     find_wanted(p);
     for (int k = 0; k < p->n; k++) source_loops(p, k);
+    for (int i = 0; sc->first && i < p->nl; i++) { /* (that one before all others) */
+        if (p->l[i].src != sc->first - 1) p->l[i].need |= 1u << (sc->first - 1);
+    }
 }
 
 /* The best order for the rows alone, then with the cost of sorting them. */
@@ -655,7 +733,7 @@ static bool plan_best(Plan *p, Path *best) {
 const TableKey *access_walk(Scan *sc, const Expr *where) {
     static bool none[1];
     const Table *t = sc->sl->src[0].t;
-    if ((!t->indexes.len && !t->keys.len) || !bind_for_indexes(sc)) return NULL;
+    if ((!t->indexes.len && !t->keys.len) || !bind_subqueries(sc)) return NULL;
     sc->fills = none;
     Plan p;
     Path best;
@@ -674,9 +752,8 @@ static void plan_order(Scan *sc, const Expr *where) {
     if (access_reorders(sc)) drop_fills(sc, where);
     access_terms(sc, where);
     if (access_reorders(sc)) access_derive(sc);
-    if (n < 2 || n > PLANNED || sc->rj) return;
+    if (n < 2 || !bind_subqueries(sc) || n > PLANNED || sc->rj) return;
     Arena *a = sc->ctx->arena;
-    if (!bind_for_indexes(sc)) return;
     Plan plan, *p = &plan; /* (not in the arena: a subquery is planned in each run) */
     plan_init(p, sc, where);
     if (!access_reorders(sc)) {
@@ -704,13 +781,6 @@ static void plan_order(Scan *sc, const Expr *where) {
     if (!moved) return;
     sc->ord = ord;
     sc->lvl = lvl;
-    sc->on_lvl = arena_alloc(a, sizeof(int) * (size_t)n);
-    for (int j = 1; j < n; j++) { /* an ON is tested as soon as its tables have a row */
-        const uint32_t r = reads(sl, sc->items[j].on) & ((1u << n) - 1);
-        for (int k = 0; k < n; k++) {
-            if ((r >> k & 1) && lvl[k] > sc->on_lvl[j]) sc->on_lvl[j] = lvl[k];
-        }
-    }
 }
 
 /* A subquery that runs again for each outer row keeps the first run's plan:
@@ -735,11 +805,13 @@ static void take_plan(Scan *sc, const Scan *from) {
 void access_plan_order(Scan *sc, const Expr *where) {
     Select *q = sc->ctx->sel;
     if (q && q->from != sc->items) q = NULL;
+    if (sc->first) q = NULL;
     if (q && q->plan && q->plan->where == where) {
         take_plan(sc, &q->plan->as);
         return;
     }
     plan_order(sc, where);
+    if (!sc->failed) place_ons(sc);
     if (!q || !q->correlated || sc->failed) return;
     q->plan = arena_alloc(sc->ctx->arena, sizeof *q->plan);
     q->plan->where = where;

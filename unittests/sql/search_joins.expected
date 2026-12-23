@@ -1,0 +1,19 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 90}
+{"ok": true, "changes": 2000}
+{"ok": true, "columns": ["title", "id", "dist"], "rows": [["doc 29", 891, 1.0], ["doc 18", 737, 3.0], ["doc 40", 1045, 3.6056], ["doc 42", 1946, 4.1231], ["doc 7", 583, 6.0828], ["doc 51", 1199, 6.7082]]}
+{"ok": true, "columns": ["title", "id"], "rows": [["doc 51", 1199], ["doc 75", 1826], ["doc 51", 617], ["doc 42", 1364]]}
+{"ok": true, "columns": ["title", "id"], "rows": [["doc 89", 276], ["doc 74", 1618], ["doc 82", 1342], ["doc 76", 870], ["doc 69", 1936]]}
+{"ok": true, "columns": ["title", "id"], "rows": [["doc 7", 583], ["doc 7", 1165], ["doc 7", 1]]}
+{"ok": true, "columns": ["title", "id"], "rows": []}
+{"ok": true, "columns": ["title", "id"], "rows": [["doc 2", 901], ["doc 15", 1956], ["doc 88", 747]]}
+{"ok": true, "columns": ["title", "dist", "id"], "rows": [["doc 29", 1.0, 891], ["doc 18", 3.0, 737], ["doc 40", 3.6055512754639891, 1045], ["doc 42", 4.1231056256176606, 1946]]}
+{"ok": true, "columns": ["doc", "dist", "id"], "rows": [[29, 1.0, 891], [18, 3.0, 737], [40, 3.6056, 1045], [42, 4.1231, 1946]]}
+{"ok": true, "columns": ["doc", "dist", "count(*)"], "rows": [[29, 1.0, 21], [18, 3.0, 21]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1200}
+{"ok": true, "columns": ["title", "rowid"], "rows": [["doc 88", 88], ["doc 55", 55], ["doc 69", 69], ["doc 22", 22], ["doc 77", 77]]}
+{"ok": true, "columns": ["title", "rowid"], "rows": [["doc 1", 1], ["doc 19", 19], ["doc 52", 52], ["doc 70", 70], ["doc 10", 10]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[40]]}
+{"ok": true, "columns": ["title"], "rows": []}

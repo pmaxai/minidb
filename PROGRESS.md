@@ -21,6 +21,15 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 01:34 UTC (23 Dec) speed: searches over joins (chunks JOIN docs ORDER BY
+  distance LIMIT 10; fts5 JOIN docs ORDER BY rank) and by groups
+  (min(distance)) find the best rows first: 5.8 and 54 -> 0.3 ms.
+- 01:34 UTC (23 Dec) aggregates of an enclosing query inside a subquery
+  (aggouter.c) and inner joins whose ON names a later table gave wrong
+  answers; ON of a LEFT JOIN naming one is an error now, as in SQLite.
+  Costs of walking an index as SQLite's (joincost.c walk_rows).
+- 01:06 UTC (23 Dec) speed: lookups through an index stored in the file:
+  5000 on a 1M-row file 0.17 -> 0.12 s.
 - 01:00 UTC (23 Dec) speed: joins that only count their last table take an
   index lookup's rows at once (joincount.c): 147 -> 13 ms.
 - 00:52 UTC (23 Dec) speed: correlated subqueries run once per different
@@ -41,22 +50,6 @@ None open.
   copy help to make it (threads_shared).
 - 22:09 UTC wrong answer of 21:05 fixed: t LEFT JOIN o WHERE o.id > 5
   kept rows without a match (carried-over conditions, joinplan.c).
-- 21:46 UTC speed: range 0.048 -> 0.029 s: ordcopy.c (running sums in
-  index order), answers of quick statements handed over together
-  (output.h out_next), realtext.c (doubles to text, exact, 60 ns).
-- 21:05 UTC speed: join3 0.028-0.039 -> 0.010 s: joinplan.c, hashjoin.c,
-  the outermost table read as a one-table scan. tools/probe_join_plans.py.
-- 20:11 UTC wrong answer (older): BETWEEN on another table's column with a
-  table without INTEGER PRIMARY KEY outermost.
-- 20:04 UTC speed: area commits (grouped): waiting single changes share a
-  sync, single_inserts 0.96 -> 0.041 s. tools/probe_commit_groups.py.
-- 19:25 UTC server: two readers that need an automatic index at once no
-  longer crash. tools/probe_server_reads.py.
-- 19:17 UTC speed: first groups, DISTINCT and running totals with LIMIT
-  from the start of an index. tools/probe_first_groups.py.
-- 19:08 UTC speed (three commits): pages and ends of tables, texts and
-  NULLs in WHERE on column copies, lookups. tools/everyday.py (84
-  statements against sqlite3 on 1M rows).
 - Older entries: docs/history.md ("Done entries moved ...").
 
 ## Next (at most 10)
@@ -102,21 +95,28 @@ None open.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-22 18:24 UTC, reflection 40 (build session after 9 commits).
-- Deep checks: full checking run 6388/6388; fuzzer 3 x 10-15 min (35,736
-  runs, 0 problems), now also mutating whole scripts so that statements
-  find their tables.
-- Gains: probes that build whole random programs (probe_nested,
-  probe_conflict, probe_keyidx) found more wrong answers in an hour than
-  a day of single features. Timing one-row statements on 1M rows showed
-  a 1000x gap to SQLite that no benchmark has.
-- Waste: a commit before the gate had finished (chain them); two bugs of
-  my own that only the larger probe tables and small_limits.sh showed.
-- Recurring: checks that fail quietly: small_limits.sh hid a crash behind
-  a pipe (now pipefail); documented "known differences" that were gone.
-- Design: fits. Table.rows as one array is the last thing that grows with
-  the table on a change (0.4 ms at 1M rows).
-- Next: 1. review exp/statements-parallel when it is ready; 2. fsync and
-  commit path of single inserts (0.1 ms each) and server_commit_8, below
-  its 3x target in some runs; 3. WITHOUT ROWID; 4. time other everyday
-  statements on 1M rows (OFFSET pages, DISTINCT, IN lists, LIKE).
+2026-12-23 01:34 UTC, reflection 41 (same run, 18 commits since the last).
+- Deep checks at dccfc64: full checking run 6388/6388, small_limits,
+  threads and arm64 ok, thread sanitizer 0 reports, fuzzer 4 runs of 10-12
+  min (about 35,000 scripts, 0 problems).
+- Gains: modelling SQLite's planner (joincost.c) instead of tuning a score
+  made the order of rows equal in 99-100% of the probe's queries, and the
+  plans it picks are the faster ones, too. Folding subqueries (fold.c) and
+  keeping correlated results (memo.c) were 10-1000x on statements people
+  write every day, on 1M rows; no benchmark has them.
+  The largest gap was in search itself: a distance or a rank ordered
+  over a join (how searches are usually written) scored every row; found
+  by writing down queries of an application, not of a benchmark.
+- Waste: three wrong answers of my own (a carried-over condition, an ON
+  tested after a LEFT JOIN's row of NULLs, unknown names in subqueries
+  that never run); each found by the next larger probe, none by the 6388
+  tests. Conditions that hold for NULLs (IS, IS NULL, OR) were missing in
+  the join probes and are in them now.
+- Recurring: subqueries bind late, so everything that has to know what a
+  query reads (indexes that cover it, ONs, memo, aggregates of an
+  enclosing query) must call bind_unrun first.
+- Design: fits. Next to grow: memory of correlated subqueries (Ideas).
+- Next: 1. release a subquery's memory after each run; 2. first groups
+  with running windows (GROUP BY day … OVER (ORDER BY day) LIMIT 10: 62
+  against 5 ms); 3. EXCEPT / INTERSECT by hash without sorting (128
+  against 39 ms); 4. `x IS y` as a lookup in joins; 5. WITHOUT ROWID.

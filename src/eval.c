@@ -748,8 +748,9 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
             *out = ctx->win_vals[e->win_slot - 1];
             return true;
         }
-        if (e->agg) {
-            if (!ctx->agg_vals) {
+        if (e->agg || e->agg_out) {
+            for (int d = 0; d < e->agg_out && ctx->parent; d++) ctx = ctx->parent; /* (an enclosing query's: aggouter.c) */
+            if (!ctx->agg_vals || !e->agg) {
                 db_error(ctx->err, "misuse_of_aggregate", e->off, "misuse of aggregate: %s()", e->name);
                 db_error_hint(ctx->err, "aggregates are allowed in the SELECT list, HAVING and ORDER BY");
                 return false;
@@ -767,6 +768,10 @@ bool eval_expr(EvalCtx *ctx, const Expr *e, Value *out) {
         }
         if (c && c->row && e->col == -1) {
             *out = v_int(c->rowid);
+            return true;
+        }
+        if (c && e->depth) { /* (a subquery that is only bound: the enclosing query has no row) */
+            *out = v_null();
             return true;
         }
         if (e->table) {

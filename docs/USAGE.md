@@ -446,6 +446,13 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   costs that search nothing (the nearest `k` are found, then those over
   the number dropped); without the `ORDER BY … LIMIT` the rows under the
   number are found the same way, in one loop (tables of 1024 rows or more).
+- The same over joins: `SELECT d.title FROM chunks c JOIN docs d ON d.id =
+  c.doc_id ORDER BY vec_distance_cosine(c.emb, constant) LIMIT 10`, also
+  with conditions on `docs`, finds the nearest chunks first (through a
+  vector index if there is one) and joins only those, more of them if too
+  few pass; so do `ORDER BY rank` (or `bm25(f)`) `LIMIT k` of an fts5 table
+  joined to others, and `GROUP BY c.doc_id ORDER BY min(vec_distance_…)
+  LIMIT k` (the nearest chunk of each document).
 - A join whose `WHERE` requires `a.x IS NOT NULL OR b.y IS NOT NULL`, with
   `a` and `b` joined to the first table by `a.k = t.col` / `b.k = t.col`
   (numeric keys), skips the first table's rows whose key is in neither

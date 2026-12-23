@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Searches over joins (jointopk.c): ORDER BY a vector distance or an fts5
+rank of one table LIMIT k, joined with others. Distances: each query must
+answer as the same one with the distance written (… + 0), which nothing
+recognises; ranks: as sqlite3. With a unique ORDER BY the rows must be
+equal, else (ties) their distances or ranks. Random tables have duplicate
+vectors and texts, NULL and zero vectors, rows without a partner or with
+many; conditions on every table, LEFT JOINs, DESC, OFFSET, further terms,
+subqueries, GROUP BY with min(distance). Exit 1 on a wrong answer.
+
+usage: tools/probe_search_joins.py [--bin B] [--seed S] [--rounds N] [--queries N]"""
+import argparse
+import json
+import os
+import random
+import sqlite3
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WORDS = "ant bee cat dog eel fox gnu hen ibis jay kit lynx".split()
+
+
+def run(binary, stmts):
+    out = subprocess.run([binary, "--json"], input=";\n".join(stmts) + ";\n", capture_output=True, text=True).stdout.splitlines()
+    return [json.loads(x) for x in out]
+
+
+def joins(r, m, vec):
+    """FROM lists with table m (the searched one; key column `doc`) and docs d, tags t."""
+    left = r.choice(["JOIN", "LEFT JOIN"])
+    return r.choice([(m + " %s docs d ON d.id = m.doc" % left, "md"), ("docs d JOIN " + m + " ON m.doc = d.id", "md"), (m + ", docs d WHERE d.id = m.doc", "md"),
+                     (m + " JOIN docs d ON d.id = m.doc %s tags t ON t.doc = d.id" % left, "mdt"), (m + " %s tags t ON t.doc = m.doc" % left, "mt"),
+                     ("docs d LEFT JOIN " + m + " ON m.doc = d.id", "md"), ("tags t JOIN docs d ON d.id = t.doc JOIN " + m + " ON m.doc = d.id", "mdt")])
+
+
+def query(r, m, key, rowid, more):
+    frm, ts = joins(r, m, True)
+    w = [x for x in more]
+    for _ in range(r.choice([0, 0, 1, 1, 2])):
+        t = r.choice(ts)
+        w.append(r.choice({"m": ["m.%s %% 3 <> 1" % rowid, "m.doc < 40", "m.%s < 900" % rowid, "m.doc IN (3, 4, 5, 6, 7)"], "d": ["d.lang = 'en'", "d.id > 20", "d.title LIKE 't1%'", "d.lang IS NULL",
+                           "d.lang = 'xx'"], "t": ["t.tag = 'a'", "t.tag IS NULL OR t.tag <> 'b'", "t.rowid % 2 = 0"]}[t]))
+    if w:
+        frm += (" AND " if " WHERE " in frm else " WHERE ") + " AND ".join("(%s)" % x for x in w)
+    desc = r.choice(["", "", "", " DESC"])
+    ids = ["m." + rowid] + (["d.id"] if "d" in ts else []) + (["t.rowid"] if "t" in ts else [])
+    full = r.random() < 0.5
+    order = key + desc + (", " + ", ".join(ids) if full else r.choice(["", "", ", m.doc"]))
+    lim = " LIMIT %d" % r.choice([1, 3, 5, 10, 10, 25]) + r.choice(["", "", " OFFSET %d" % r.randint(1, 20)])
+    cols = [key + " AS k"] + ids + (["d.title"] if "d" in ts else [])
+    return "SELECT %s FROM %s ORDER BY %s%s" % (", ".join(cols), frm, order, lim), full, desc
+
+
+def tables(r, n, nd):
+    out = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, title TEXT, lang TEXT)", "CREATE TABLE tags (doc INT, tag TEXT)",
+           "INSERT INTO docs VALUES " + ", ".join("(%d, 't%d', %s)" % (i, r.randint(1, 60), r.choice(["'en'", "'de'", "NULL"])) for i in range(1, nd + 1)),
+           "INSERT INTO tags VALUES " + ", ".join("(%d, '%s')" % (r.randint(1, nd + 5), r.choice("abc")) for i in range(nd))]
+    if r.random() < 0.5:
+        out.append("CREATE INDEX tags_doc ON tags (doc)")
+    return out
+
+
+def vectors(r, binary, nq):
+    d, n, nd = r.randint(2, 5), r.choice([700, 1500, 5000]), r.choice([30, 300, 2000])
+    vec = lambda: "[" + ",".join(str(r.choice([-1, 0, 1, 2, 0.5, -0.25]) if r.random() < 0.7 else round(r.gauss(0, 1), 2)) for _ in range(d)) + "]"
+    odd = r.random() < 0.3
+    row = lambda i: "(%d, %s, %s)" % (i, r.choice(["NULL"] + [str(r.randint(1, nd + 3))] * 20), "NULL" if odd and r.random() < 0.01 else "vector('%s')" % vec())
+    start = tables(r, n, nd) + ["CREATE TABLE chunks (id INTEGER PRIMARY KEY, doc INT, e VECTOR(%d))" % d] + \
+        ["INSERT INTO chunks VALUES " + ", ".join(row(i) for i in range(b, min(b + 500, n + 1))) for b in range(1, n + 1, 500)]
+    if r.random() < 0.5:
+        start.append("CREATE INDEX chunks_doc ON chunks (doc)")
+    if r.random() < 0.4 and not odd:
+        start += ["CREATE VECTOR INDEX vi ON chunks (e)", "PRAGMA vector_recall = 1"]
+    pairs = []
+    for _ in range(nq):
+        key = r.choice(["vec_distance_cosine(m.e, vector('%s'))", "vec_distance_l2(vector('%s'), m.e)"]) % vec()
+        if r.random() < 0.15:
+            by = r.choice(["m.doc", "d.id"])
+            q = "SELECT %s, min(%s) AS k FROM chunks m JOIN docs d ON d.id = m.doc%s GROUP BY %s ORDER BY k LIMIT %d" % (by, key, r.choice(["", " WHERE d.lang = 'en'"]), by, r.choice([1, 5, 10]))
+            full = False
+        else:
+            q, full, _ = query(r, "chunks m", key, "id", ["%s < %s" % (key, r.choice(["1", "0.5", "3"]))] if r.random() < 0.2 else [])
+        pairs.append((q, q.replace(key, "(%s + 0)" % key), full))
+    res = run(binary, start + [x for p in pairs for x in p[:2]])[len(start):]
+    return [(p[0], p[2], res[2 * i], res[2 * i + 1]) for i, p in enumerate(pairs)]
+
+
+def ranks(r, binary, nq):
+    n, nd = r.choice([700, 1500, 4000]), r.choice([30, 300, 2000])
+    text = lambda: " ".join(WORDS[min(11, int(r.expovariate(0.5)))] for _ in range(r.randint(1, 12)))
+    ext = r.random() < 0.5  # the fts5 table's rowid is the document's id, else a table between them
+    start = tables(r, n, nd if not ext else n) + ["CREATE VIRTUAL TABLE f USING fts5(body)"] + \
+        ["INSERT INTO f (rowid, body) VALUES " + ", ".join("(%d, '%s')" % (i, text()) for i in range(b, min(b + 500, n + 1))) for b in range(1, n + 1, 500)]
+    qs = []
+    for _ in range(nq):
+        match = "f MATCH '%s'" % r.choice(["%s", "%s OR %s", "%s AND %s", "%s NOT %s", '"%s %s"']).replace("%s", "{}").format(*r.sample(WORDS, 2))
+        q, full, _ = query(r, "f m", r.choice(["bm25(f)", "rank"]), "rowid", [match])
+        q = q.replace("f m ", "f ").replace("f m,", "f,").replace("m.doc", "f.rowid").replace("m.rowid", "f.rowid").replace("rank", "f.rank")
+        qs.append((q, full))
+    res = run(binary, start + [q for q, _ in qs])[len(start):]
+    db = sqlite3.connect(":memory:", isolation_level=None)
+    for s in start:
+        db.execute(s)
+    out = []
+    for (q, full), got in zip(qs, res):
+        try:
+            out.append((q, full, got, {"rows": [list(x) for x in db.execute(q)]}))
+        except sqlite3.Error as e:
+            out.append((q, full, got, {"error": str(e)}))
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--rounds", type=int, default=60)
+    ap.add_argument("--queries", type=int, default=30)
+    a = ap.parse_args()
+    total = wrong = 0
+    close = lambda x, y: x == y or (isinstance(x, float) and isinstance(y, float) and abs(x - y) <= 1e-9 * max(abs(x), abs(y), 1e-9))
+    for seed in range(a.seed, a.seed + a.rounds):
+        r = random.Random(seed)
+        for q, full, got, want in (vectors if seed % 2 else ranks)(r, a.bin, a.queries):
+            total += 1
+            g, w = got.get("rows"), want.get("rows")
+            if g is None or w is None: # (sqlite3 refuses MATCH on the right side of a LEFT JOIN)
+                bad = (g is None) != (w is None) and "unable to use function MATCH" not in str(want)
+            else:
+                part = (lambda x: x) if full else (lambda x: [v for v in x if isinstance(v, float)][:1])
+                bad = len(g) != len(w) or not all(all(map(close, part(x), part(y))) for x, y in zip(g, w))
+            if bad:
+                wrong += 1
+                if wrong < 6:
+                    print("WRONG seed %d: %s\n  want %s\n  got  %s" % (seed, q, str(want)[:300], str(got)[:300]))
+    print("%d queries, %d wrong" % (total, wrong))
+    sys.exit(1 if wrong or total < a.rounds * a.queries else 0)
+
+
+if __name__ == "__main__":
+    main()

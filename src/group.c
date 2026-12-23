@@ -18,7 +18,7 @@ bool has_aggregate(const Expr *e) {
         }
         return false;
     }
-    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return true;
+    if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) return !e->agg_out;
     if (has_aggregate(e->a) || has_aggregate(e->b) || has_aggregate(e->c)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (has_aggregate(e->args[i])) return true;
@@ -35,6 +35,7 @@ static void collect_aggs(Expr *e, ExprList *calls) {
         return;
     }
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
+        if (e->agg_out) return;
         vec_push(calls, e);
         e->agg = (int)calls->len;
         return;
@@ -283,8 +284,47 @@ static bool groups_first(Scan *sc, const Select *s, const ResultCol *rcs, const 
     return scan_first_keys(sc, (const Expr *const *)s->group, s->ngroup, desc, keep);
 }
 
+/* GROUP BY … ORDER BY min(distance) LIMIT k: groups from the nearest rows
+ * alone (jointopk.c). A group's nearest row is among them if any of its
+ * rows is, so k groups are the answer if there are as many. */
+typedef struct Nearest {
+    size_t take;   /* so many rows (0: as many as seems right) */
+    bool again;    /* too few groups in them: take more */
+    bool off;      /* not that kind of query, or no use */
+} Nearest;
+
+static bool nearest_scan(Nearest *near, Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, Expr *const *calls,
+                         const AggKind *kinds, int nagg, int64_t most, bool *all) {
+    JoinTopk j;
+    const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
+    if (e->kind != EX_FUNC || !e->agg || s->order[0].desc || s->order[0].nulls == 2) return false;
+    for (int i = 0; i < nagg; i++) {
+        if (kinds[i] != AGG_MIN || calls[i]->nargs != 1 || !same_distance(sc, calls[i]->args[0], e->args[0])) return false;
+    }
+    if (!join_topk_plan(&j, sc, e->args[0], &s->order[0], most)) return false;
+    if (near->take) j.take = near->take;
+    near->take = j.take;
+    return j.take <= j.rows / 8 && join_topk_round(&j, sc, s, all);
+}
+
+static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near);
+
 bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
                     ExprList *wins, int64_t limit, int64_t offset, RowSink *sink) {
+    Nearest near = {0};
+    near.off = limit < 1 || limit >= INT64_MAX - offset || !s->ngroup || !s->norder || s->having || s->distinct || wins->len;
+    while (!near.off) {
+        near.again = false;
+        const bool ok = grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, &near);
+        if (!ok || !near.again) return ok;
+        near.take *= 8;
+    }
+    return grouped(s, sl, rcs, ncols, ref, ctx, wins, limit, offset, sink, NULL);
+}
+
+static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx,
+                    ExprList *wins, int64_t limit, int64_t offset, RowSink *sink, Nearest *near) {
     Arena *a = ctx->arena;
     DbError *err = ctx->err;
     ExprList calls = {0};
@@ -292,6 +332,13 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     collect_aggs(s->having, &calls);
     for (int i = 0; i < s->norder; i++) {
         if (ref[i] < 0) collect_aggs(s->order[i].e, &calls);
+    }
+    if (s->outer_aggs) {
+        for (int i = 0; i < ncols; i++) agg_pull(rcs[i].e, &calls, a);
+        agg_pull(s->having, &calls, a);
+        for (int i = 0; i < s->norder; i++) {
+            if (ref[i] < 0) agg_pull(s->order[i].e, &calls, a);
+        }
     }
     for (size_t i = 0; i < calls.len; i++) { /* sum(count(*)): as SQLite's prepare */
         const Expr *c = calls.items[i], *in = NULL;
@@ -363,16 +410,24 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     scan_init(&sc, sl, s->from, ctx);
     sc.can_stream = !wins->len;
     sc.end_rows = !wins->len && !s->ngroup && sl->n == 1 && rowid_ends(calls.items, kinds, nagg, sl->src[0].t->ipk);
-    scan_narrow(&sc, s->where);
-    scan_covering(&sc, s);
-    const bool bare = reads_bare(s, rcs, ncols, ref);
-    const bool one_end = !wins->len && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
-    group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset;
-    const bool first_groups = !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
-    const bool counts = !wins->len && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
+    bool near_all = false;
+    if (near && !nearest_scan(near, &sc, s, rcs, ref, calls.items, kinds, nagg, most, &near_all)) {
+        near->off = near->again = true;
+        vec_free(&calls);
+        hm_free(&index);
+        sb_free(&key);
+        return !sc.failed;
+    }
+    if (!near) scan_narrow(&sc, s->where);
+    if (!near) scan_covering(&sc, s);
+    const bool bare = reads_bare(s, rcs, ncols, ref);
+    const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
+    if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
+    const bool first_groups = !near && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
+    const bool counts = !wins->len && !near && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     const Table *streamed = sl->n == 1 && sl->src[0].t->stream ? sl->src[0].t : NULL; /* (its rows do not stay) */
-    if (!wins->len && !one_end && !first_groups) { /* aggregates of a whole slice from column copies */
+    if (!wins->len && !one_end && !first_groups && !near) { /* aggregates of a whole slice from column copies */
         AggState *states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
         size_t rowpos;
         bool any;
@@ -496,6 +551,15 @@ bool select_grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     hm_free(&index);
     free(ikeys);
     free(igrp);
+    if (near && ok && !near_all && (int64_t)groups.len < most) {
+        for (size_t g = 0; g < groups.len; g++) {
+            for (int i = 0; i < nagg; i++) agg_free(&groups.items[g].states[i]);
+        }
+        vec_free(&groups);
+        vec_free(&calls);
+        near->again = true;
+        return true;
+    }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && groups.len > 1) {
         GroupOrder go = {s->ngroup, any_coll ? gcoll : NULL};
