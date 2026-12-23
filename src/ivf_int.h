@@ -94,6 +94,8 @@ struct Ivf {
     float *coarse;   /* ncoarse × dims */
     uint32_t *gstart; /* group g's centroids: gmem[gstart[g] .. gstart[g + 1]) */
     uint32_t *gmem;
+    /* a level above the lists for searches (ivf_groups.c); NULL: none */
+    struct IvfGroups *groups;
     RowSlots slots;  /* the rows (rowslots.h) */
     IvfEntry *ent;   /* by slot, slots.cap of them */
     uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
@@ -160,12 +162,29 @@ static inline double ivf_reach(bool l2, double kth, double dhi) {
 }
 /* The error of |q|² + |c|² − 2 q·c computed from f32 products. */
 static inline double ivf_d2_error(double qq, double cc) { return 1e-6 * (qq + cc); }
+/* Groups: a level above the lists (ivf_groups.c). Group k has a centre and
+ * a radius: every row of each of its lists is within the radius of the
+ * centre, as an L2 distance of the vectors as the index sees them. */
+typedef struct IvfGroups IvfGroups;
+/* Makes ix->groups from the centroids and the coarse groups (NULL: few
+ * lists, nothing to gain, or MINIDB_IVF_GROUPS=0). */
+void ivf_groups_make(Ivf *ix);
+void ivf_groups_free(IvfGroups *g);
+void ivf_groups_raised(Ivf *ix, uint32_t c); /* list c's radius was raised */
+int ivf_groups_count(const IvfGroups *g);
+const uint32_t *ivf_groups_lists(const IvfGroups *g, int group, uint32_t *n);
+double ivf_groups_radius(const IvfGroups *g, int group);
+/* The squared L2 distances from the query qn (qq = |qn|²) to the groups'
+ * centres as intervals (room for ivf_groups_count each). */
+void ivf_groups_d2(const Ivf *ix, const float *qn, double qq, Arena *a, double *d2lo, double *d2hi);
+
 /* List c's radius raised to r (never lowered), with its float copy. */
 static inline void ivf_raise(Ivf *ix, uint32_t c, double r) {
     if (r <= ix->lists[c].radius) return;
     ix->lists[c].radius = r;
     float f = (float)r;
     ix->rad[c] = (double)f < r ? nextafterf(f, INFINITY) : f;
+    if (ix->groups) ivf_groups_raised(ix, c);
 }
 /* The estimate (method ivf_est, ivf_est.c): how many of the nearest rows
  * are likely to be in lists not read yet. A search reads the most

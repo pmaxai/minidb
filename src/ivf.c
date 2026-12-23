@@ -606,6 +606,7 @@ static void finish_centroids(Ivf *ix) {
     centre(ix);
     ix->lists = xcalloc((size_t)ix->nlist, sizeof(IvfList));
     ix->rad = xcalloc((size_t)ix->nlist + 1, sizeof(float));
+    ivf_groups_make(ix);
 }
 
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent) {
@@ -759,6 +760,7 @@ void ivf_free(Ivf *ix) {
     free(ix->curve);
     ivf_est_free(ix->est);
     free_coarse(ix);
+    ivf_groups_free(ix->groups);
     slots_free(&ix->slots);
     mem_free(ix->ent);
     mem_free(ix->posof);
