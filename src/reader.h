@@ -28,6 +28,9 @@ typedef struct StmtReader {
     size_t ahead2;      /* end of the one after that (reader_peek2), else 0 */
     bool ended;         /* reader_next_ready saw the end of the input */
     size_t chunk;       /* bytes asked for in one read */
+    bool widen_full;    /* reader_widen as soon as a read comes back full (the
+                           client sends faster than its pipe lets it: method
+                           batched of area statements, pipeline.h) */
 } StmtReader;
 
 void reader_init(StmtReader *r, int fd);

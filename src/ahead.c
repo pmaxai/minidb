@@ -111,7 +111,8 @@ static void *parser_main(void *arg) {
 }
 
 Ahead *ahead_new(void) {
-    if (strcmp(default_method("statements"), "ahead") != 0 || threads_max() < 2) return NULL;
+    const char *method = default_method("statements"); /* (batched: ahead, and answers in batches: pipeline.h) */
+    if ((strcmp(method, "ahead") != 0 && strcmp(method, "batched") != 0) || threads_max() < 2) return NULL;
     Ahead *a = xcalloc(1, sizeof *a);
     a->min = 4096;
     a->backoff = SKIP_FIRST;
