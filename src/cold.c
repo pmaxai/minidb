@@ -174,7 +174,7 @@ bool cold_index_rows(Db *db, Arena *a, const Table *t, int col, const KeyRange *
     if (!open_index(db, t, col, &f, &made, missing)) return false;
     uint64_t *from = arena_alloc_raw(a, sizeof *from * 2 * ((size_t)n + 1));
     for (int i = 0; i < n; i++) {
-        if (!colidx_file_rank(&f, r[i].lo, false, &from[2 * i]) || !colidx_file_rank(&f, r[i].hi, true, &from[2 * i + 1])) {
+        if (!colidx_file_rank(&f, r[i].lo, false, 0, &from[2 * i]) || !colidx_file_rank(&f, r[i].hi, true, from[2 * i], &from[2 * i + 1])) {
             return false;
         }
         total += from[2 * i + 1] - from[2 * i];

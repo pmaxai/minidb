@@ -65,9 +65,32 @@ bool colidx_file_open(ColIdxFile *f, Pager *p, PageNo root, uint64_t len, int co
     return h[0] == COLIDX_FILE_MAGIC && h[1] == (uint32_t)col && f->n < (uint64_t)1 << 40 && len == HEAD + 16 * f->n;
 }
 
-bool colidx_file_rank(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t *pos) {
-    uint64_t lo = 0, hi = f->n;
+/* The entries lo to lo + n - 1 (at most NEAR, one read): *pos the first of
+ * them past pfx, or lo + n. */
+enum { NEAR = 256 };
+static bool rank_near(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t lo, size_t n, uint64_t *pos) {
+    uint64_t p[NEAR];
+    if (n && !blob_read(f->p, f->root, HEAD + 8 * lo, 8 * n, p)) return false;
+    size_t a = 0, b = n;
+    while (a < b) {
+        const size_t mid = (a + b) / 2;
+        if (p[mid] < pfx || (upto && p[mid] == pfx)) a = mid + 1;
+        else b = mid;
+    }
+    *pos = lo + a;
+    return true;
+}
+
+bool colidx_file_rank(const ColIdxFile *f, uint64_t pfx, bool upto, uint64_t after, uint64_t *pos) {
+    uint64_t lo = after, hi = f->n;
+    if (after) { /* (the end of a few equal entries) */
+        const size_t n = hi - lo < 64 ? (size_t)(hi - lo) : 64;
+        if (!rank_near(f, pfx, upto, lo, n, pos)) return false;
+        if (*pos < lo + n || lo + n == f->n) return true;
+        lo += n;
+    }
     while (lo < hi) {
+        if (hi - lo <= NEAR) return rank_near(f, pfx, upto, lo, (size_t)(hi - lo), pos);
         uint64_t mid = lo + (hi - lo) / 2, p;
         if (!blob_read(f->p, f->root, HEAD + 8 * mid, 8, &p)) return false;
         if (p < pfx || (upto && p == pfx)) lo = mid + 1;
