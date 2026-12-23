@@ -863,6 +863,9 @@ void memo_keep(EvalCtx *ctx, struct Select *q, const Value *vals, size_t n);
 /* Binds the subqueries of ctx's query that did not run yet; false on an
  * unknown name in one. */
 bool bind_unrun(EvalCtx *ctx);
+/* where (not bound yet) with the terms that hold subqueries after all
+ * others: those cost more, and the others may spare them (as in SQLite). */
+Expr *subs_last(Arena *a, Expr *where);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);

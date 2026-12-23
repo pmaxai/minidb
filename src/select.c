@@ -642,6 +642,8 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         if (!bind_scoped(rcs[i].e, &base, err)) return false;
     }
     BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
+    if (!s->subs_last) s->where = subs_last(a, s->where);
+    s->subs_last = true;
     if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_limit(&ctx, s->limit, &limit)) return false;

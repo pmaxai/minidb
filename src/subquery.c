@@ -311,3 +311,56 @@ bool check_unrun_select(EvalCtx *ctx, Select *s) {
 }
 
 bool bind_unrun(EvalCtx *ctx) { return !ctx->sel || check_unrun_select(ctx, ctx->sel); }
+
+/* ---- conditions with subqueries last ---- */
+
+/* Does e hold a subquery that reads tables? (One without FROM costs
+ * nothing, and may be part of a constant condition, tested first.) */
+static bool holds_sub(const Expr *e) {
+    if (!e) return false;
+    if (e->sub && (e->sub->nfrom || e->sub->compound)) return true;
+    if (holds_sub(e->a) || holds_sub(e->b) || holds_sub(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (holds_sub(e->args[i])) return true;
+    }
+    return false;
+}
+
+enum { AND_TERMS = 32 };
+
+static bool and_list(Expr *w, Expr **out, int *n, bool *joined) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        *joined |= w->joined;
+        return and_list(w->a, out, n, joined) && and_list(w->b, out, n, joined);
+    }
+    if (*n == AND_TERMS || w->kind == EX_LITERAL) return false; /* (x AND 0 has rules of its own: check_unrun) */
+    out[(*n)++] = w;
+    return true;
+}
+
+Expr *subs_last(Arena *a, Expr *where) {
+    Expr *t[AND_TERMS];
+    int n = 0;
+    bool joined = false;
+    if (!where || where->kind != EX_BINARY || where->op != OP_AND || !and_list(where, t, &n, &joined)) return where;
+    bool sub[AND_TERMS], moved = false;
+    for (int i = 0; i < n; i++) {
+        sub[i] = holds_sub(t[i]);
+        moved = moved || (i && sub[i - 1] && !sub[i]);
+    }
+    if (!moved) return where;
+    Expr *all = NULL;
+    for (int last = 0; last < 2; last++) {
+        for (int i = 0; i < n; i++) {
+            if (sub[i] != last) continue;
+            if (!all) {
+                all = t[i];
+                continue;
+            }
+            Expr *both = arena_alloc(a, sizeof *both);
+            *both = (Expr){.kind = EX_BINARY, .op = OP_AND, .joined = joined, .off = where->off, .end = where->end, .a = all, .b = t[i]};
+            all = both;
+        }
+    }
+    return all;
+}

@@ -290,6 +290,7 @@ typedef struct Select {
     bool correlated;       /* refers to columns of an enclosing query */
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
+    bool subs_last;        /* WHERE's terms with subqueries stand last (subs_last) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;
     int nouter;

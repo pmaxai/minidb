@@ -22,6 +22,9 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
+  others (subquery.c subs_last), UPDATE and DELETE keep the results of
+  correlated subqueries while they look for rows: 50 -> 5 ms.
 - 07:34 UTC (23 Dec) speed: views, WITH tables and subqueries made of
   UNION ALL get the query's conditions, ORDER BY and LIMIT into each part
   (push.c): one row of two tables 7.8 -> 0.02 ms, the newest 7 6 -> 0.03.
@@ -56,8 +59,6 @@ None open.
   index or clusters: 5,000 rows with themselves 1301 -> 27 ms.
 - 04:12 UTC (23 Dec) fix: use after free when a statement built an index
   again that it was reading (rows deleted and appended since; fuzzer).
-- 03:40 UTC (23 Dec) reviewed exp/row_write-cells (rows encoded as finished
-  page cells): new default, load_rows 0.53 -> 0.43 s, same files.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

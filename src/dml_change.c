@@ -83,11 +83,17 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
     scan_init(&sc, sl, NULL, ctx);
     scan_narrow(&sc, where);
     if (key) *key = sc.ix ? sc.ix_key : NULL, *nkey = sc.ix ? sc.ix_nkey : 0;
+    Db *db = ctx->db;
+    const bool memo = db->memo;
+    db->memo = true; /* (nothing changes while the rows are looked for) */
     bool ok = true;
     while (scan_next(&sc, &ok)) {
         if (where) {
             Value w;
-            if (!eval_expr(ctx, where, &w)) return false;
+            if (!eval_expr(ctx, where, &w)) {
+                ok = false;
+                break;
+            }
             if (value_truth(w) != 1) continue;
         }
         if (sel[sc.cur]) continue;
@@ -95,6 +101,7 @@ static bool match_rows(EvalCtx *ctx, const SourceList *sl, Expr *where, bool *se
         (*n)++;
         sel[sc.cur] = true;
     }
+    db->memo = memo;
     return ok;
 }
 
@@ -122,6 +129,7 @@ bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
+    d->where = subs_last(ctx.arena, d->where);
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
     uint64_t all = !d->where && !db->ret ? cold_delete_all(t) : 0;
     if (all) {
@@ -323,6 +331,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (int i = 0; i < u->n && !u->from; i++) {
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
+    if (!u->from) u->where = subs_last(&db->stmt_arena, u->where);
     if (!u->from && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
     HashMap from_vals;
