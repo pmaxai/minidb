@@ -33,6 +33,7 @@ for b in fast check; do
     python3 tools/probe_index_values.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
     python3 tools/probe_index_pick.py --file --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
     python3 tools/probe_index_values.py --file --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
+    python3 tools/probe_cold_ends.py --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
     python3 tools/probe_index_alter.py --bin "$tmp/$b" --rounds "$secs" --seed "$secs" | tail -n 3
 done
 echo "== threads"

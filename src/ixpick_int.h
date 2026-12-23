@@ -98,8 +98,14 @@ bool ix_find(Scan *sc, Table *t, Terms *ts, const Pick *p, Found *f);
  * row can match. A superset. False if a value is not to be had. */
 typedef struct KeyPair {
     uint64_t lo0, hi0, lo1, hi1;
+    const Value *lo[2], *hi[2]; /* the values behind them; one pointer for both: this value (NULL: no bound, or only the prefixes are known) */
+    bool lo_strict, hi_strict;  /* … of the item with bounds */
 } KeyPair;
-bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, const KeyPair **out, int *n);
+bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, KeyPair **out, int *n);
+/* The rows with these values in the first items (b NULL: only one). */
+KeyPair ix_pair(const Value *a, const Value *b);
+/* Sorts k and leaves each once; returns how many. */
+int ix_pairs_sort(KeyPair *k, int n);
 /* 10 * log2 of n; rows left of `rows` (such a number) by bounds. */
 int ix_log(uint64_t n);
 int ix_bounded(int rows, bool both);

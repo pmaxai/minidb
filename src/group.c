@@ -456,9 +456,17 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         sb_free(&key);
         return !sc.failed;
     }
+    const bool bare = reads_bare(s, rcs, ncols, ref);
+    if (nagg == 1 && !wins->len && !s->ngroup && sl->n == 1 && (kinds[0] == AGG_MAX || kinds[0] == AGG_MIN) &&
+        calls.items[0]->args[0]->kind == EX_COLUMN && !calls.items[0]->args[0]->depth && calls.items[0]->args[0]->col >= 0) {
+        sc.first_rows = 1; /* (the rows with the greatest value, or the smallest that is one) */
+        sc.last_rows = kinds[0] == AGG_MAX;
+        sc.order_by = calls.items[0]->args[0]->col;
+        sc.order_coll = expr_collation(calls.items[0]->args[0]);
+        sc.order_nulls = !sc.last_rows;
+    }
     if (!near) scan_narrow(&sc, s->where);
     if (!near) scan_covering(&sc, s);
-    const bool bare = reads_bare(s, rcs, ncols, ref);
     const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const bool first_groups = !near && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);

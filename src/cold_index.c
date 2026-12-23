@@ -31,6 +31,8 @@ bool cold_index_open(Db *db, const Table *t, const Index *ix, ColdIndex *c) {
     memset(c, 0, sizeof *c);
     c->db = db;
     c->t = t;
+    c->k = ix->k;
+    c->xp = ix->xp;
     c->col = ix->k ? ix->k->cols[0] : -1;
     c->missing = true;
     const DirEntry *e = store_index(db, t, ix->k ? ix->k->seq : VALUES_SEQ | ix->xp->seq);
@@ -38,17 +40,8 @@ bool cold_index_open(Db *db, const Table *t, const Index *ix, ColdIndex *c) {
     c->missing = false;
     c->made = e->src_gen;
     if (!colidx_file_open(&c->f, db->pager, e->root, (uint64_t)e->last_rowid, ix->k ? c->col : COLIDX_VALUES)) return false;
-    c->pairs = c->f.flags & CF_TWO && c->f.flags & CF_WHOLE;
+    c->pairs = c->f.flags & CF_WHOLE;
     return true;
-}
-
-/* The entries [*from, *to) that p asks for (all with its first value, if
- * the file cannot tell more). */
-static bool entries(const ColdIndex *c, const KeyPair *p, uint64_t *from, uint64_t *to) {
-    if (!colidx_file_rank(&c->f, p->lo0, false, 0, from) || !colidx_file_rank(&c->f, p->hi0, true, *from, to)) return false;
-    if (!c->pairs || p->lo0 != p->hi0 || *from == *to || (!p->lo1 && p->hi1 == UINT64_MAX)) return true;
-    const uint64_t end = *to;
-    return colidx_file_rank2(&c->f, *from, end, p->lo1, false, from) && colidx_file_rank2(&c->f, *from, end, p->hi1, true, to);
 }
 
 uint64_t cold_index_most(Db *db, const Table *t) { return t->root_rows / 8 / cold_descent(db, t) + 100; }
@@ -58,13 +51,20 @@ bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t 
     c->p = p;
     c->n = n;
     *total = 0;
-    for (int i = 0; i < n; i++) {
-        if (!entries(c, &p[i], &c->run[2 * i], &c->run[2 * i + 1])) return false;
-        *total += c->run[2 * i + 1] - c->run[2 * i];
-        if (*total > most) return false;
+    ColdLook l;
+    cold_look_begin(&l, c);
+    bool ok = true;
+    for (int i = 0; i < n && ok; i++) {
+        uint64_t *r = &c->run[2 * i];
+        ok = cold_entries(&l, &p[i], &r[0], &r[1]);
+        if (!ok) *total = 0;
+        else if (i && r[0] == r[-2] && r[1] == r[-1]) r[0] = r[1]; /* (values that share a prefix: the rows once) */
+        else *total += r[1] - r[0];
+        ok = ok && *total <= most;
     }
+    cold_look_end(&l);
     c->total = *total;
-    return true;
+    return ok;
 }
 
 /* Rows changed since the index was stored: those whose first column is in
@@ -116,63 +116,59 @@ bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
         }
         need->nids = cold_unique_ids(ids, m);
         need->ids = ids;
+        need->looked = c->looked;
     }
     vec_free(&l.ids);
     return ok;
 }
 
-static bool in_ids(const int64_t *v, size_t n, int64_t x) {
-    size_t lo = 0, hi = n;
-    while (lo < hi) {
-        const size_t mid = lo + (hi - lo) / 2;
-        if (v[mid] < x) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo < n && v[lo] == x;
-}
-
-static bool seen_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
-    (void)rowid, (void)data, (void)len;
-    *(bool *)ud = true;
-    return true;
-}
-
-bool cold_index_first(const ColdIndex *c, Arena *a, uint64_t from, uint64_t to, bool second, uint64_t k, bool back, Need *need) {
+bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i, uint64_t k, bool back, Need *need) {
     enum { BATCH = 64 };
-    Db *db = c->db;
-    const uint64_t most = cold_index_most(db, c->t);
+    const uint64_t most = cold_index_most(c->db, c->t);
     Later l;
-    if (k > most || (second && !c->pairs)) return false;
-    bool ok = changed_since(c, true, most, &l);
+    if (k > most || (i > 0 && !c->one)) return false;
+    bool ok = changed_since(c, !c->p, most, &l);
+    ColdLook look;
+    cold_look_begin(&look, c);
     VEC(int64_t) ids = {0};
-    uint64_t pfx[BATCH], last = 0, got = 0;
+    const bool two = i > 0 && c->f.flags & CF_TWO; /* (older files lack those prefixes) */
+    uint64_t pfx[BATCH] = {0}, last = 0, got = 0;
     int64_t rid[BATCH];
+    Value lastv;
     bool more = k > 0;
     for (uint64_t at = 0; ok && more && at < to - from;) {
         const size_t n = to - from - at < BATCH ? (size_t)(to - from - at) : BATCH;
-        ok = colidx_file_read(&c->f, back ? to - at - n : from + at, n, second ? NULL : pfx, second ? pfx : NULL, rid);
+        ok = colidx_file_read(&c->f, back ? to - at - n : from + at, n, i > 0 ? NULL : pfx, two ? pfx : NULL, rid);
         for (size_t j = 0; j < n && ok && more; j++) {
-            const size_t i = back ? n - 1 - j : j;
-            if (got >= k && pfx[i] != last) {
-                more = false;
-                break;
+            const size_t e = back ? n - 1 - j : j;
+            more = got < k || (i >= 0 && pfx[e] == last);
+            if (!more) break;
+            look.from = look.n = 0;
+            if (i >= 0 && got + 1 >= k) { /* (the last one's value is needed) */
+                look.from = i;
+                look.n = i + 1;
+                look.v[i] = &lastv;
             }
-            last = pfx[i];
-            if (l.ids.len && in_ids(l.ids.items, l.ids.len, rid[i])) continue;
-            bool there = false; /* (it may have been deleted) */
-            ok = bt_get(db->pager, c->t->root, rid[i], seen_row, &there) && ids.len < most * 2;
-            if (!there) continue;
-            vec_push(&ids, rid[i]);
+            look.keep = got + 1 == k ? &lastv : NULL;
+            look.keep_in = a;
+            ok = cold_look(&look, rid[e]) && ids.len < most * 2;
+            if (!ok || !look.found) continue; /* (deleted or changed) */
+            if (got >= k && look.cmp) more = false;
+            if (!more) break;
+            last = pfx[e];
+            vec_push(&ids, rid[e]);
             got++;
         }
         at += n;
     }
+    cold_look_end(&look);
     if (ok) {
         int64_t *all = arena_alloc_raw(a, sizeof *all * (ids.len + l.ids.len + 1));
         if (ids.len) memcpy(all, ids.items, sizeof *all * ids.len);
         if (l.ids.len) memcpy(all + ids.len, l.ids.items, sizeof *all * l.ids.len);
         need->nids = cold_unique_ids(all, ids.len + l.ids.len);
         need->ids = all;
+        need->looked = c->looked;
     }
     vec_free(&ids);
     vec_free(&l.ids);
@@ -181,15 +177,59 @@ bool cold_index_first(const ColdIndex *c, Arena *a, uint64_t from, uint64_t to, 
 
 /* ---- which index, for a query of one table ---- */
 
-/* ORDER BY … LIMIT behind the pick's equalities: only the first rows of
- * its run matter, if WHERE lets all of the run through (or none: all have
- * the same first value). */
-static bool first_of_run(const Scan *sc, const ColdIndex *c, const Terms *ts, const Pick *p, Need *need) {
-    if (sc->first_rows < 0 || sc->order_by < 0 || !ts->all || p->range || p->in >= 0 || p->n != 1 || c->n != 1 || p->ix.n < 2) return false;
-    if (p->used != (1u << ts->n) - 1 || c->p[0].lo0 != c->p[0].hi0) return false;
-    const Expr *item = p->ix.xp ? p->ix.xp->e[1] : NULL;
-    if (item ? item->kind != EX_COLUMN || item->col != sc->order_by || p->ix.xp->coll[1] : p->ix.k->cols[1] != sc->order_by || key_coll(c->t, p->ix.k, 1)) return false;
-    return cold_index_first(c, sc->ctx->arena, c->run[0], c->run[1], true, (uint64_t)sc->first_rows, sc->last_rows, need);
+/* Is item i of ix what the scan's order is by? */
+static bool orders(const Scan *sc, const Table *t, const Index *ix, int i) {
+    if (ix->k) return ix->k->cols[i] == sc->order_by && !sc->order_coll && !key_coll(t, ix->k, i);
+    const Expr *e = ix->xp->e[i];
+    return e->kind == EX_COLUMN && e->col == sc->order_by && ix->xp->coll[i] == sc->order_coll;
+}
+
+/* ORDER BY … LIMIT by the item that is not fixed, or by the rowid if all
+ * are: only the first rows of the pick's run matter, if WHERE lets all of
+ * the run through. */
+static bool first_of_run(const Scan *sc, ColdIndex *c, const Terms *ts, const Pick *p, Need *need) {
+    const bool rowid = sc->order_rowid && p->n == p->ix.n;
+    const int i = p->n;
+    if (sc->first_rows < 0 || !ts->all || p->in >= 0 || c->n != 1 || p->used != (1u << ts->n) - 1 || !c->exact || (i && !c->one)) return false;
+    if (!rowid && (sc->order_by < 0 || i > 1 || i >= p->ix.n || !orders(sc, c->t, &p->ix, i))) return false;
+    if (rowid && i > 2) return false;
+    for (int j = 0; j < ts->n; j++) {
+        if (p->on_items >> j & 1 && !ts->t[j].exact) return false;
+    }
+    uint64_t from = c->run[0];
+    if (sc->order_nulls && !(i ? c->f.flags & CF_TWO && colidx_file_rank2(&c->f, from, c->run[1], 0, true, &from) : colidx_file_rank(&c->f, 0, true, 0, &from))) return false;
+    if (from < c->run[0]) from = c->run[0];
+    return cold_index_first(c, sc->ctx->arena, from, c->run[1], rowid ? -1 : i, (uint64_t)sc->first_rows, sc->last_rows, need) && need->nids;
+}
+
+bool cold_by_order(Scan *sc, const Table *t, Need *need) {
+    Table *to = sc->sl->src[0].t;
+    int nxp;
+    const XPath *xp = xpaths_of(sc->ctx->db, to, &nxp);
+    Index ix;
+    for (size_t i = 0; ix_at(to, xp, nxp, i, &ix); i++) {
+        if (ix.automatic || (ix.xp && ix.xp->where) || !orders(sc, t, &ix, 0)) continue;
+        ColdIndex c;
+        uint64_t from = 0;
+        if (cold_index_open(sc->ctx->db, t, &ix, &c)) {
+            return (!sc->order_nulls || colidx_file_rank(&c.f, 0, true, 0, &from)) &&
+                   cold_index_first(&c, sc->ctx->arena, from, c.f.n, 0, (uint64_t)sc->first_rows, sc->last_rows, need) && need->nids;
+        }
+        if (c.missing && !need->make.k && !need->make.xp) need->make = ix;
+    }
+    return false;
+}
+
+/* x IS NOT NULL is a range without its ends here (in memory it is none, as
+ * for SQLite: the order of rows would show it). */
+static void not_null_terms(Terms *ts, const Table *t, bool exprs) {
+    for (int i = 0; i < ts->n; i++) {
+        Term *x = &ts->t[i];
+        const Expr *w = x->w;
+        if (x->e || w->kind != EX_BINARY || w->op != OP_ISNOT || w->b->kind != EX_LITERAL || w->b->lit.type != VT_NULL) continue;
+        if (!ix_own_side(w->a, t, exprs, x) || x->col == ROWID) x->e = NULL;
+        else x->how = T_RANGE, x->ready = x->exact = true;
+    }
 }
 
 bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
@@ -200,6 +240,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     const XPath *xp = xpaths_of(db, to, &nxp);
     Terms ts;
     ix_terms(a, where, to, nxp > 0, &ts);
+    not_null_terms(&ts, to, nxp > 0);
     Pick p[PICKS];
     const int n = ix_picks(to, xp, nxp, &ts, p);
     uint32_t tried = 0;
@@ -215,7 +256,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
         const Pick *q = &p[at];
         if ((!q->ix.k && !q->ix.xp) || q->ix.automatic) continue; /* (rowids: cold_find_need) */
         if (have >= 0 && (best.total <= 16 || (q->in >= 0 && ts.t[q->at[q->in]].in->sub))) continue;
-        const KeyPair *pairs;
+        KeyPair *pairs;
         int np;
         if (!ix_pairs(sc, to, &ts, q, &pairs, &np)) continue;
         ColdIndex c;
@@ -224,17 +265,14 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
             if (c.missing && !need->make.k && !need->make.xp && have < 0) need->make = q->ix;
             continue;
         }
-        if (!cold_index_count(&c, a, pairs, np, have >= 0 ? best.total : most, &total)) {
-            /* (too many rows, but the first of them may do) */
-            if (have < 0 && np == 1 && entries(&c, &pairs[0], &c.run[0], &c.run[1]) && first_of_run(sc, &c, &ts, q, need)) return true;
-            continue;
-        }
+        c.exactly = sc->first_rows >= 0 && (sc->order_by >= 0 || sc->order_rowid);
+        const bool fewer = cold_index_count(&c, a, pairs, np, have >= 0 ? best.total : most, &total);
+        if (total > 64 && (have < 0 || best.total / 2 > (uint64_t)sc->first_rows) && first_of_run(sc, &c, &ts, q, need)) return true;
+        if (!fewer) continue;
         best = c;
         have = at;
     }
-    if (have < 0) return false;
-    if (best.total > 64 && first_of_run(sc, &best, &ts, &p[have], need)) return true;
-    return cold_index_ids(&best, a, need);
+    return have >= 0 && cold_index_ids(&best, a, need);
 }
 
 /* ---- made anew ---- */

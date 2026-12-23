@@ -433,6 +433,19 @@ bool ix_find(Scan *sc, Table *t, Terms *ts, const Pick *p, Found *f) {
     return true;
 }
 
+/* A range of prefixes (colindex.h colidx_prefix), both ends included, and
+ * the values they come from. */
+typedef struct KeyRange {
+    uint64_t lo, hi;
+    const Value *vlo, *vhi;
+    bool lo_strict, hi_strict;
+} KeyRange;
+
+static KeyRange only(const Value *v) {
+    const uint64_t p = colidx_prefix(*v);
+    return (KeyRange){.lo = p, .hi = p, .vlo = v, .vhi = v};
+}
+
 /* The prefixes item j of p's index has in the rows it finds, as ranges in
  * out: how many (-1: any). */
 static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
@@ -442,9 +455,9 @@ static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
         const Term *x = &ts->t[p->at[j]];
         extra = x->converts;
         if (x->how == T_IN) {
-            for (int i = 0; i < x->nlist; i++) out[n].lo = out[n].hi = colidx_prefix(x->list[i]), n++;
+            for (int i = 0; i < x->nlist; i++) out[n++] = only(&x->list[i]);
         } else {
-            out[n].lo = out[n].hi = colidx_prefix(x->v), n++;
+            out[n++] = only(&x->v);
         }
     } else if (j == p->n && p->range) {
         KeyProbe q = {0};
@@ -453,26 +466,56 @@ static int item_ranges(const Terms *ts, const Pick *p, int j, KeyRange *out) {
             const Term *x = &ts->t[i];
             if (!(p->on_items >> i & 1) || x->how != T_RANGE) continue;
             extra |= x->converts | (x->like ? XV_NUMBERS : 0);
-            if (x->like) out[n].lo = (uint64_t)3 << CLASS, out[n].hi = ((uint64_t)4 << CLASS) - 1, n++; /* (blobs, too) */
+            if (x->like) out[n++] = (KeyRange){.lo = (uint64_t)3 << CLASS, .hi = ((uint64_t)4 << CLASS) - 1}; /* (blobs, too) */
         }
-        out[n].lo = q.lo ? colidx_prefix(*q.lo) : 1;
-        out[n].hi = q.hi ? colidx_prefix(*q.hi) : UINT64_MAX;
-        n++;
+        out[n++] = (KeyRange){q.lo ? colidx_prefix(*q.lo) : 1, q.hi ? colidx_prefix(*q.hi) : UINT64_MAX, q.lo, q.hi, q.lo_strict, q.hi_strict};
     } else {
         return -1;
     }
     /* (values that the comparison converts lie elsewhere) */
-    if (extra & XV_NUMBERS) out[n].lo = (uint64_t)1 << CLASS, out[n].hi = ((uint64_t)2 << CLASS) - 1, n++;
-    if (extra & XV_TEXTS) out[n].lo = (uint64_t)2 << CLASS, out[n].hi = ((uint64_t)3 << CLASS) - 1, n++;
+    if (extra & XV_NUMBERS) out[n++] = (KeyRange){.lo = (uint64_t)1 << CLASS, .hi = ((uint64_t)2 << CLASS) - 1};
+    if (extra & XV_TEXTS) out[n++] = (KeyRange){.lo = (uint64_t)2 << CLASS, .hi = ((uint64_t)3 << CLASS) - 1};
     return n;
+}
+
+static int cmp_prefix(uint64_t a, uint64_t b) { return (a > b) - (a < b); }
+
+static int cmp_bound(const Value *a, const Value *b) {
+    if (!a || !b) return (a != NULL) - (b != NULL);
+    return a == b ? 0 : value_compare(*a, *b);
 }
 
 static int cmp_pair(const void *a, const void *b) {
     const KeyPair *x = a, *y = b;
-    return x->lo0 != y->lo0 ? (x->lo0 > y->lo0) - (x->lo0 < y->lo0) : (x->lo1 > y->lo1) - (x->lo1 < y->lo1);
+    int c = cmp_prefix(x->lo0, y->lo0);
+    if (!c) c = cmp_bound(x->lo[0], y->lo[0]);
+    if (!c) c = cmp_prefix(x->lo1, y->lo1);
+    if (!c) c = cmp_bound(x->lo[1], y->lo[1]);
+    if (!c) c = cmp_prefix(x->hi0, y->hi0);
+    return c ? c : cmp_prefix(x->hi1, y->hi1);
 }
 
-bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, const KeyPair **out, int *n) {
+int ix_pairs_sort(KeyPair *k, int n) {
+    if (n > 1) qsort(k, (size_t)n, sizeof *k, cmp_pair);
+    int o = 0;
+    for (int i = 0; i < n; i++) {
+        if (!o || cmp_pair(&k[i], &k[o - 1]) != 0) k[o++] = k[i];
+    }
+    return o;
+}
+
+static KeyPair pair_of(const KeyRange *a, const KeyRange *b) {
+    return (KeyPair){a->lo, a->hi, b->lo, b->hi, {a->vlo, b->vlo}, {a->vhi, b->vhi}, a->lo_strict || b->lo_strict, a->hi_strict || b->hi_strict};
+}
+
+static const KeyRange ANY = {.lo = 0, .hi = UINT64_MAX};
+
+KeyPair ix_pair(const Value *a, const Value *b) {
+    const KeyRange x = only(a), y = b ? only(b) : ANY;
+    return pair_of(&x, &y);
+}
+
+bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, KeyPair **out, int *n) {
     enum { MOST = 4096 };
     Arena *a = sc->ctx->arena;
     size_t room = 8;
@@ -488,20 +531,15 @@ bool ix_pairs(Scan *sc, Table *t, Terms *ts, const Pick *p, const KeyPair **out,
     room += (size_t)ts->n;
     KeyRange *r0 = arena_alloc_raw(a, sizeof *r0 * room), *r1 = arena_alloc_raw(a, sizeof *r1 * room);
     int n0 = item_ranges(ts, p, 0, r0), n1 = item_ranges(ts, p, 1, r1);
-    if (n0 < 0) r0[0] = (KeyRange){0, UINT64_MAX}, n0 = 1; /* (a partial index read whole) */
-    if (n1 < 0 || (uint64_t)n0 * (uint64_t)n1 > MOST) r1[0] = (KeyRange){0, UINT64_MAX}, n1 = 1;
+    if (n0 < 0) r0[0] = ANY, n0 = 1; /* (a partial index read whole) */
+    if (n1 < 0 || (uint64_t)n0 * (uint64_t)n1 > MOST) r1[0] = ANY, n1 = 1;
     KeyPair *k = arena_alloc_raw(a, sizeof *k * ((size_t)n0 * (size_t)n1 + 1));
     int m = 0;
     for (int i = 0; i < n0; i++) {
-        for (int j = 0; j < n1; j++) k[m++] = (KeyPair){r0[i].lo, r0[i].hi, r1[j].lo, r1[j].hi};
-    }
-    if (m > 1) qsort(k, (size_t)m, sizeof *k, cmp_pair);
-    int o = 0; /* (texts that share their first bytes: each once) */
-    for (int i = 0; i < m; i++) {
-        if (!o || cmp_pair(&k[i], &k[o - 1]) != 0) k[o++] = k[i];
+        for (int j = 0; j < n1; j++) k[m++] = pair_of(&r0[i], &r1[j]);
     }
     *out = k;
-    *n = o;
+    *n = ix_pairs_sort(k, m);
     return true;
 }
 

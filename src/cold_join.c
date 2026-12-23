@@ -98,11 +98,6 @@ static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
     return true;
 }
 
-static int cmp_pair(const void *a, const void *b) {
-    const KeyPair *x = a, *y = b;
-    return x->lo0 != y->lo0 ? (x->lo0 > y->lo0) - (x->lo0 < y->lo0) : (x->lo1 > y->lo1) - (x->lo1 < y->lo1);
-}
-
 /* The rows of k whose items 0 and 1 (NULL: any) in index ix have the values
  * of their keys for some row of the keys' source. */
 static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const JoinKey *y, Need *need) {
@@ -115,19 +110,12 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
     KeyPair *p = arena_alloc_raw(ctx->arena, sizeof *p * (n + 1));
     for (size_t i = 0; i < n; i++) {
         if (j >= 0) scan_fill(sc, j, sc->sl->src[j].t->rows.items[i]);
-        Value v, u = v_null();
-        if (!key_now(ctx, x, false, &v) || (y && !key_now(ctx, y, false, &u))) return false;
-        if (v.type == VT_NULL || (y && u.type == VT_NULL)) continue;
-        const uint64_t a = colidx_prefix(v), b = y ? colidx_prefix(u) : 0;
-        p[m++] = (KeyPair){a, a, b, y ? b : UINT64_MAX};
-    }
-    if (m > 1) qsort(p, m, sizeof *p, cmp_pair);
-    size_t o = 0;
-    for (size_t i = 0; i < m; i++) {
-        if (!o || cmp_pair(&p[i], &p[o - 1]) != 0) p[o++] = p[i];
+        Value *v = arena_alloc_raw(ctx->arena, sizeof *v * 2);
+        if (!key_now(ctx, x, false, &v[0]) || (y && !key_now(ctx, y, false, &v[1]))) return false;
+        if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
     }
     uint64_t total;
-    return cold_index_count(&c, ctx->arena, p, (int)o, cold_index_most(ctx->db, f->t), &total) && cold_index_ids(&c, ctx->arena, need);
+    return cold_index_count(&c, ctx->arena, p, ix_pairs_sort(p, (int)m), cold_index_most(ctx->db, f->t), &total) && cold_index_ids(&c, ctx->arena, need);
 }
 
 /* The key for item i of ix that comes from source j or a constant (j -2:
@@ -243,7 +231,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             }
             JoinFill f = {sc, k, t, open};
             Need need;
-            if (!join_need(&f, where, &need) || !cold_charge(t, (uint64_t)need.nids * cold_descent(db, t))) continue;
+            if (!join_need(&f, where, &need) || !cold_charge(t, cold_cost(db, t, &need))) continue;
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }

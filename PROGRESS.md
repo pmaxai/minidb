@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 14:40 UTC
+Updated: 2026-12-23 15:11 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -27,6 +27,12 @@ expressions or partial ones (joincost.c does not know them:
 probe_index_values.py --order 86%).
 
 ## Done (latest 10, newest first)
+- 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
+  index's run are found by reading a few rows where its 8-byte prefixes are
+  alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
+  read their rows only: 300k rows, one statement per process: a web address
+  21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
+  42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
 - 14:40 UTC (23 Dec) speed: indexes on expressions, NOCASE / RTRIM and partial
   ones are stored in the file as well, and what reads a large table in part
   uses the first two items of every index (cold_index.c): one statement per
@@ -77,13 +83,6 @@ probe_index_values.py --order 86%).
   expressions, a rename changed functions of that name, the rowid in
   generated columns, STORED columns added to empty tables, DEFAULT of an
   INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
-- 09:41 UTC (23 Dec) speed: upserts of several rows are worked out together,
-  then stored as one INSERT and one UPDATE (upsert_bulk.c): 20,000 rows that
-  all conflict 177 -> 24 ms with a CHECK and a generated column, 2 rows into
-  1M 0.83 -> 0.035 ms. Fixes found by the new tools/probe_upsert.py (144,000
-  statements 0 differ): generated columns that read an automatic id were
-  NULL (!), a rowid that is no integer fails before any conflict, changes()
-  is 0 after every failure, `rowid` alone in DO UPDATE.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

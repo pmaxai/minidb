@@ -527,7 +527,10 @@ typedef struct Scan {
      * order are looked at (-1 = not known); set before scan_narrow */
     int64_t first_rows;
     bool last_rows;
-    int order_by;       /* … in the order of this indexed column (-1: rowid order; ties by rowid) */
+    int order_by;       /* … in the order of this column (-1: rowid order; ties by rowid), */
+    int order_coll;     /* … under this collation */
+    bool order_nulls;   /* … NULLs do not count (min of the column) */
+    bool order_rowid;   /* ORDER BY the rowid it is, also with a WHERE */
     bool end_rows;      /* … only the first and the last row are (min and max of the rowid) */
     const Expr *topk_e; /* … ORDER BY topk_e ascending LIMIT topk_k (all rows else) */
     int64_t topk_k;
@@ -575,10 +578,6 @@ bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep);
  * subquery: only with subs); false if there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
 bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n);
-/* A range of prefixes (colindex.h colidx_prefix), both ends included. */
-typedef struct KeyRange {
-    uint64_t lo, hi;
-} KeyRange;
 /* A `t MATCH constant` term of the AND chain w; NULL: none. */
 const Expr *fts_match_term(const Expr *w, const Table *t);
 /* Is e the plain rank (rank, bm25(t)) of the MATCH fc? */

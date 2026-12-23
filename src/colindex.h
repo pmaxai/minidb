@@ -83,6 +83,9 @@ void colidx_describe_key(const Table *t, const TableKey *k, char *buf, size_t n)
 /* An 8-byte prefix that keeps the order of value_compare: a < b gives
  * prefix(a) <= prefix(b), equal values equal prefixes. */
 uint64_t colidx_prefix(Value v);
+/* No other value (of these: NULL, integers up to 2^50, texts and blobs up
+ * to 7 bytes) has v's prefix. */
+bool colidx_value_whole(Value v);
 /* The declared index (or key) whose data lookups on col use, NULL if none
  * leads with it; and that data, if it is in memory and up to date. */
 const TableKey *colidx_of(const Table *t, int col);

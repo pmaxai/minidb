@@ -102,7 +102,7 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
-        cold_charge(t->origin, need.ids ? (uint64_t)need.nids * cold_descent(db, t->origin) : need.n + 32)) {
+        cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
         ok = fill_need(db, t, &need);
     } else if (ok) {
         ok = fill_whole(db, t);
@@ -130,11 +130,11 @@ static bool add_id(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     return true;
 }
 
-/* The first two items of unique index ix for a new row, as prefixes; false:
+/* The first two items of unique index ix for a new row; false:
  * the row is not in it, or equal to none (a NULL); *ok = false: an item
  * cannot be computed. */
 static bool new_key(EvalCtx *ctx, const Table *t, const Index *ix, const Value *row, KeyPair *p, bool *ok) {
-    uint64_t q[2] = {0, 0};
+    Value *q = arena_alloc(ctx->arena, sizeof *q * 2);
     ctx->row = row;
     ctx->rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
     for (int i = 0; ix->xp && i < ix->xp->nreads && t->ipk >= 0; i++) {
@@ -151,9 +151,9 @@ static bool new_key(EvalCtx *ctx, const Table *t, const Index *ix, const Value *
         else if (!eval_expr(ctx, ix->xp->e[i], &v)) return *ok = false;
         if (v.type == VT_NULL) return false;
         if (ix->k && ix->k->cols[i] == t->ipk) return false; /* (the rowid is unique itself) */
-        q[i] = colidx_prefix(ix->xp ? value_coll_key(ctx->arena, v, ix->xp->coll[i]) : v);
+        q[i] = ix->xp ? value_coll_key(ctx->arena, v, ix->xp->coll[i]) : v;
     }
-    *p = (KeyPair){q[0], q[0], q[1], ix->n > 1 ? q[1] : UINT64_MAX};
+    *p = ix_pair(&q[0], ix->n > 1 ? &q[1] : NULL);
     return true;
 }
 
@@ -169,6 +169,7 @@ static bool equal_rows(Db *db, Arena *a, Table *t, const Index *ix, Value *const
     for (size_t r = 0; r < n && ok; r++) m += new_key(&ctx, t, ix, rows[r], &p[m], &ok);
     if (!ok) return false;
     if (!m) return true;
+    m = ix_pairs_sort(p, m);
     const Table *from = t->origin;
     Need need = {0};
     ColdIndex c;

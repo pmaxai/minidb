@@ -124,8 +124,11 @@ A table of more than 4096 rows that was not read yet enters FROM as a
 stand-in without rows. When the scan starts, the stand-in gets the rows
 that can matter: by rowid terms (`=`, `IN`, ranges), the first or last ones
 for a LIMIT in rowid order, by an index (terms on its first two items, be
-they columns or expressions, also of a partial index the query implies, or
-`ORDER BY col LIMIT k`: `cold_index.c`), a vector search or a `MATCH`,
+they columns or expressions, also of a partial index the query implies;
+with `ORDER BY … LIMIT`, `min()` or `max()` along the index only its first
+or last rows: `cold_index.c`; where the 8 bytes stored of a value leave
+many entries alike, a binary search reads a few of their rows:
+`cold_edge.c`), a vector search or a `MATCH`,
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
 `fts_cold.c`), or in a join those the other side's few rows name, by one
 or two columns (`cold_join.c`; also through an OR of terms that each need

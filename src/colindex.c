@@ -134,6 +134,8 @@ static bool small_int(Value v) {
     return v.type == VT_REAL && v.u.r >= (double)-most && v.u.r <= (double)most && v.u.r == (double)(int64_t)v.u.r;
 }
 
+bool colidx_value_whole(Value v) { return v.type == VT_NULL || prefix_whole(colidx_prefix(v)) || small_int(v); }
+
 /* The prefix of key decides alone which entries of ci are equal to it. */
 bool colidx_key_whole(const ColIndex *ci, Value key, uint64_t kp) { return !kp || prefix_whole(kp) || (ci->ints && small_int(key)); }
 

@@ -205,11 +205,16 @@ static bool select_buffered(Select *s, const SourceList *sl, ResultCol *rcs, int
         if (e->kind == EX_COLUMN && e->depth == 0 && (e->col == -1 || e->col == sl->src[0].t->ipk)) {
             sc.first_rows = limit + offset; /* ORDER BY the rowid */
             sc.last_rows = s->order[0].desc;
-        } else if (e->kind == EX_COLUMN && e->depth == 0 && !e->coll && !s->order[0].nulls &&
-                   colidx_of(sl->src[0].t, e->col)) {
-            sc.first_rows = limit + offset;
-            sc.last_rows = s->order[0].desc;
-            sc.order_by = e->col;
+            sc.order_rowid = true;
+        } else if (!s->order[0].nulls) {
+            const int coll = expr_collation(e);
+            while (e->kind == EX_COLLATE) e = e->a;
+            if (e->kind == EX_COLUMN && e->depth == 0) {
+                sc.first_rows = limit + offset;
+                sc.last_rows = s->order[0].desc;
+                sc.order_by = e->col;
+                sc.order_coll = coll;
+            }
         }
     }
     if (limit >= 0 && limit < INT64_MAX - offset && !s->distinct && !s->order[0].desc) {

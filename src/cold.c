@@ -37,6 +37,11 @@ uint64_t cold_descent(Db *db, const Table *t) {
     return 1 + 2000 / (100 + bytes * 7 / 10);
 }
 
+uint64_t cold_cost(Db *db, const Table *t, const Need *need) {
+    const uint64_t one = cold_descent(db, t);
+    return need->ids ? ((uint64_t)need->nids + need->looked) * one : need->n + 2 * one;
+}
+
 Table *cold_source(Db *db, Table *t) {
     if (!db->pager || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->root_rows < COLD_MIN || t->view_sql) {
         return NULL;
@@ -119,15 +124,7 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
         need->ends = sc->end_rows;
         if (need->ends) return true;
         if (sc->first_rows < 0) return false;
-        if (sc->order_by >= 0) {
-            const Table *to = sc->sl->src[0].t;
-            const Index ix = {.k = colidx_of(to, sc->order_by)};
-            ColdIndex c;
-            if (!ix.k) return false;
-            if (cold_index_open(db, t, &ix, &c)) return cold_index_first(&c, sc->ctx->arena, 0, c.f.n, false, (uint64_t)sc->first_rows, sc->last_rows, need);
-            if (c.missing) need->make = ix;
-            return false;
-        }
+        if (sc->order_by >= 0) return cold_by_order(sc, t, need);
         need->n = (uint64_t)sc->first_rows < t->root_rows ? (uint64_t)sc->first_rows : t->root_rows;
         need->from = sc->last_rows ? t->root_rows - need->n : 0;
         return true;
@@ -144,7 +141,7 @@ bool cold_find_need(Scan *sc, const Table *t, const Expr *where, Need *need, boo
     need->n = *ok && end > need->from ? end - need->from : 0;
     if (need->n > 1024) { /* (many: an index may know fewer) */
         Need other = {0};
-        if (cold_by_index(sc, t, where, &other) && (uint64_t)other.nids * cold_descent(db, t) < need->n) *need = other;
+        if (cold_by_index(sc, t, where, &other) && cold_cost(db, t, &other) < need->n) *need = other;
     }
     return true;
 }
@@ -203,7 +200,7 @@ bool cold_fill(Scan *sc, const Expr *where) {
     }
     bool known = cold_find_need(sc, t, where, &need, &ok);
     if (known && ok && need.n <= t->root_rows / 4 &&
-        cold_charge(t, need.ids ? (uint64_t)need.nids * cold_descent(db, t) : need.n + 2 * cold_descent(db, t))) {
+        cold_charge(t, cold_cost(db, t, &need))) {
         ok = cold_read(db, t, to, &need);
     } else if (ok && vector_search(sc, t, to, where)) {
         to->cold_work = 1;
