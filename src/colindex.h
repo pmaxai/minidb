@@ -3,10 +3,11 @@
  *
  * A ColIndex (catalog.h) is a table's row positions sorted by one column,
  * built from the rows when a lookup wants it and cached in the Table.
- * table_touch invalidates it; it is rebuilt only when wanted twice
- * without a change in between, so alternating writes and lookups stay at
- * scan speed instead of paying a sort per lookup. Results never depend on
- * it: callers still apply the whole WHERE to every row it yields.
+ * INSERTs, UPDATEs and DELETEs of not too many rows keep it valid: it
+ * notes their rows (colidx_follow.c). Other changes (table_touch)
+ * invalidate it; it is then rebuilt only when wanted twice without a
+ * change in between. Results never depend on it: callers still apply the
+ * whole WHERE to every row it yields.
  *
  * Ownership: the Table owns its ColIndex array (freed by table_free).
  * Returned positions point into the cache and stay valid until the table
@@ -35,16 +36,16 @@ void colidx_auto_add(Table *t, int col);
 /* Positions (into t->rows, in index order: index columns, then rowid) of the rows whose
  * column col compares equal to key under value_compare. False when no
  * index is usable now (too few rows, not indexed, or not built yet).
- * Rows appended since the index was built are looked at one by one, up
- * to a few thousand (then it is built again); their matches come last
- * (largest rowids), copied with the others into a. */
+ * When rows changed since the index was built, a few lookups read it as it
+ * is and look at the changed rows one by one (the result is then made in
+ * a); others have it put right first. */
 bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n);
 
 /* Positions of the rows whose column col lies between lo and hi (bounds as
  * in colidx_rowid_span), in index order; rows holding NULL may be among
  * them when there is no lower bound. False as for colidx_equal. */
 bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
-                  const uint32_t **pos, size_t *n);
+                  Arena *a, const uint32_t **pos, size_t *n);
 
 /* Of the built index of col: how many entries from its start (back: its
  * end) hold its first `keys` values; SIZE_MAX if more than most (or it
@@ -71,9 +72,13 @@ const ColIndex *colidx_built(const Table *t, const TableKey *k);
 void colidx_clone(Table *c, const Table *t);
 void colidx_free_all(ColIndex *first);
 /* A DELETE took the rows at pos[0..n) (ascending) out of t's old_len rows;
- * the indexes valid at v_start (before it) note them and stay valid: the
- * next lookup takes them out in one pass. */
+ * the indexes valid at v_start (before it) note them and stay valid
+ * (colindex_int.h). */
 void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *pos, size_t n);
+/* The rows at pos[0..n) (any order) were replaced in place by fresh (NULL:
+ * not that one), which differ in the columns cols[c] (NULL: maybe all);
+ * the indexes valid at v_start note them and stay valid. */
+void colidx_changed(Table *t, uint64_t v_start, const bool *cols, const size_t *pos, Row *const *fresh, size_t n);
 /* Was a declared index of a large table in a file sorted since the last
  * call (by this thread)? */
 bool colidx_made(void);

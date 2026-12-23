@@ -102,8 +102,14 @@ typedef struct ColIndex {
                                 holds in full: equal prefixes are equal numbers (colindex.c) */
     bool wanted;             /* a lookup wanted it at version wanted_at */
     uint64_t wanted_at;
-    uint32_t *gone;          /* rows deleted since (DELETE), as numbered in pos, ascending: */
-    size_t ngone;            /* … the next lookup takes them out (colindex.c) */
+    size_t cap;              /* entries pos and pfx have room for */
+    uint64_t used;           /* the last statement that got a pointer into pos (colidx_statement) */
+    /* notes of changes since (colindex_int.h), rows as numbered in pos, ascending: */
+    uint32_t *gone;          /* rows deleted */
+    size_t ngone;
+    uint32_t *redo;          /* rows whose key columns changed */
+    size_t nredo;
+    size_t looked;           /* rows looked at besides the arrays because of them */
 } ColIndex;
 
 /* A unique key's rows by key value, for single-row uniqueness checks

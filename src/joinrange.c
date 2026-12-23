@@ -157,7 +157,7 @@ RangeRows range_level_rows(Scan *sc, int k, RangeLevel *r) {
         out.how = colidx_rowid_span(t, lo, r->lo.strict, hi, r->hi.strict, &out.from, &out.to) ? RANGE_SPAN : RANGE_UNKNOWN;
         return out;
     }
-    if (!colidx_range(t, r->col, lo, r->lo.strict, hi, r->hi.strict, &out.list, &out.n)) return (RangeRows){.how = RANGE_UNKNOWN};
+    if (!colidx_range(t, r->col, lo, r->lo.strict, hi, r->hi.strict, sc->ctx->arena, &out.list, &out.n)) return (RangeRows){.how = RANGE_UNKNOWN};
     if (!lo) skip_nulls(t, r->col, &out);
     if (!r->automatic || out.n < 2) return out;
     if (out.n > t->rows.len / 8) return (RangeRows){.how = RANGE_UNKNOWN}; /* (sorting them costs more than testing all) */

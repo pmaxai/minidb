@@ -579,13 +579,7 @@ bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     t->rows.len = o;
     if (rowid_set) table_touch(t);
     else table_touch_ordered(t);
-    /* rows changed in place, none of an index's columns: its positions and
-     * keys are still right */
-    for (ColIndex *ci = in_place && !rowid_set ? t->colidx : NULL; ci; ci = ci->next) {
-        bool keys = false;
-        for (int i = 0; i < ci->nkey; i++) keys |= changed[ci->key[i]];
-        if (ci->version == v_start && !keys) ci->version = t->version;
-    }
+    if (in_place && !rowid_set) colidx_changed(t, v_start, changed, order, fresh, keep);
     if (in_place) keys_in(t, v_start, order, fresh, keep);
     if (xmove) xkeys_rows_in(&cs.ctx, cs.xkeys, cs.nxkeys, t, v_start, fresh, keep);
     for (j = 0; j < keep; j++) ret_add(db, fresh[j]); /* (in update order) */

@@ -1,6 +1,7 @@
 /* INSERT, also from a SELECT, OR …, and with ON CONFLICT clauses (upserts). */
 #include "dml.h"
 #include "cold_write.h"
+#include "colindex.h"
 #include "fts_index.h"
 #include "keyidx.h"
 #include "rows.h"
@@ -158,16 +159,21 @@ static int by_pos(const void *a, const void *b) {
 
 /* The rows that REPLACE deletes (cs->gone) leave the table. A new row with
  * the rowid of one of them (as nearly always) takes its place at once:
- * placed[j] = its Row (NULL: new row j is still to be added). */
-static void take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowids, const bool *skip, size_t n,
+ * placed[j] = its Row (NULL: new row j is still to be added). The deleted
+ * ones, given back, live until those are added (let_go): their values may
+ * be texts of these rows (REPLACE INTO t SELECT … FROM t). */
+static Row **take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowids, const bool *skip, size_t n,
                           Row **placed) {
     Arena *a = cs->ctx.arena;
     const size_t m = cs->ngone;
-    if (!m) return;
+    if (!m) return NULL;
     size_t *pos = cs->gone;
     qsort(pos, m, sizeof *pos, by_pos);
     Row **old = arena_alloc(a, sizeof(Row *) * m), **fresh = arena_alloc(a, sizeof(Row *) * m);
-    for (size_t i = 0; i < m; i++) old[i] = t->rows.items[pos[i]];
+    for (size_t i = 0; i < m; i++) {
+        old[i] = t->rows.items[pos[i]];
+        row_ref(old[i]);
+    }
     size_t left = m;
     for (size_t j = 0; j < n && !t->unsorted; j++) {
         if (skip[j]) continue;
@@ -195,8 +201,10 @@ static void take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowid
     if (left == 0) {
         table_touch_ordered(t);
         keys_in(t, v0, pos, fresh, m);
-        return;
+        colidx_changed(t, v0, NULL, pos, fresh, m);
+        return old;
     }
+    const size_t old_len = t->rows.len;
     size_t o = 0, r = 0;
     for (size_t i = 0; i <= m; i++) { /* the rows between two deleted ones at once */
         if (i < m && fresh[i]) continue;
@@ -210,6 +218,17 @@ static void take_replaced(Table *t, Cons *cs, Value **vals, const int64_t *rowid
     table_touch_ordered(t);
     if (left == m) keys_carry(t, v0);
     table_reset_last_rowid(t);
+    colidx_changed(t, v0, NULL, pos, fresh, m);
+    size_t k = 0;
+    for (size_t i = 0; i < m; i++) {
+        if (!fresh[i]) pos[k++] = pos[i];
+    }
+    colidx_deleted(t, t->version, old_len, pos, k);
+    return old;
+}
+
+static void let_go(Row **old, size_t n) {
+    for (size_t i = 0; old && i < n; i++) row_unref(old[i]);
 }
 
 static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
@@ -232,19 +251,20 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
-            take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
+            Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
             for (size_t r = 0; r < cs.at; r++) {
                 if (skip[r]) continue;
                 if (!placed[r]) table_insert_rowid(t, b->rows.items[r], rowids[r]);
                 db->last_insert_rowid = rowids[r];
             }
+            let_go(old, cs.ngone);
             if (cs.done_rows && t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);
             db->partial |= cs.done_rows > 0;
             out->changes = (long long)cs.done_rows;
         }
         return false;
     }
-    take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
+    Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
     /* changes = rows inserted, also new rows a later one replaced */
     const long long changes = (long long)cs.done_rows;
     RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
@@ -254,6 +274,7 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
     }
+    let_go(old, cs.ngone);
     if (t->autoinc && cs.auto_max > t->last_rowid) t->last_rowid = cs.auto_max;
     /* keyword index: new rows are indexed now, not at the next query */
     if (t->fts && !t->partial) fts_index_get(t, &db->stmt_arena);

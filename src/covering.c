@@ -122,7 +122,7 @@ void scan_covering(Scan *sc, const Select *s) {
     const TableKey *k = sc->walk;
     if (k->cols[0] == t->ipk) return;
     if (!plain_walk(t, k)) sc->cover_ix = key_order(sc, t, k);
-    else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
+    else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
     sc->cover_n = t->rows.len;
     sc->cover_src = src;
     sc->rev0 = sc->walk_back;
@@ -167,7 +167,7 @@ bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep) {
     if (!sc->walk || sc->walk->cols[0] != col || !colidx_of(t, col) || (uint64_t)keep > n / 16 || n < 1024) return false;
     const uint32_t *run;
     size_t nrun = 0;
-    if (!colidx_range(t, col, NULL, false, NULL, false, &sc->cover_ix, &sc->cover_n) || sc->cover_n != n) return false;
+    if (!colidx_range(t, col, NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != n) return false;
     const Row *last = t->rows.items[sc->cover_ix[desc ? n - (size_t)keep : (size_t)keep - 1]]; /* its equals are read, too */
     if (!colidx_equal(t, col, last->vals[col], sc->ctx->arena, &run, &nrun) || ((size_t)keep + nrun) > n / 16) return false;
     if (!found_soon(sc, t, desc, keep)) return false;

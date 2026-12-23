@@ -22,6 +22,13 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 08:33 UTC (23 Dec) speed: column indexes follow every kind of change
+  (colidx_follow.c): INSERT, UPDATE of indexed columns, DELETE, REPLACE and
+  upsert note their rows; lookups read the arrays with the notes or merge
+  them in one pass. 300k rows, one change and one lookup: ORDER BY day DESC
+  LIMIT 5 100 -> 0.08 ms, a range 15 -> 0.1 ms, equality 0.8 -> 0.1 ms.
+  Fix: REPLACE INTO t SELECT … FROM t stored texts of freed rows (wrong
+  data!), found by tools/probe_index_tail.py, which knows all changes now.
 - 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
   others (subquery.c subs_last), UPDATE and DELETE keep the results of
   correlated subqueries while they look for rows: 50 -> 5 ms.
@@ -50,25 +57,13 @@ None open.
   300k orders with 200k customers 95 -> 26 ms. Fixes: a UNION of which one
   row is wanted (LIMIT 1, scalar subquery) gives SQLite's row (the first
   core's first); unknown names in subqueries over a folded `WHERE 0`.
-- 04:56 UTC (23 Dec) speed: conditions of a join are tested as soon as
-  their tables have a row (joinearly.c); LIKE, IN, OR, functions and
-  subqueries were only tested on finished pairs: 75 -> 3 ms, joins without
-  an equality 38.8 s -> 16 ms. tools/probe_join_filters.py.
-- 04:37 UTC (23 Dec) speed: rows under a distance of another row (vecnear.c:
-  near-duplicates, `JOIN b ON dist(a.e, b.e) < c`, EXISTS) come through the
-  index or clusters: 5,000 rows with themselves 1301 -> 27 ms.
-- 04:12 UTC (23 Dec) fix: use after free when a statement built an index
-  again that it was reading (rows deleted and appended since; fuzzer).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
    means for the r95 centroid pass (EXPERIMENTS Ideas): for the explorer.
-2. Column indexes after writes (1M rows, lookup 25 us): kept through
-   appends, UPDATEs of other columns and clones (transactions, every server
-   write: 300k rows, lookup after an INSERT 2.1 ms -> 63 us) and DELETEs
-   (3.1 ms on 1M rows: one pass making the arrays again; a DELETE of one
-   row costs 0.4 ms itself: closing the gap in Table.rows, Ideas "storage"). After a DELETE the caches still compare all
-   Row pointers once (memcmp; a journal of deleted positions would skip it).
+2. A DELETE of one row in 1M costs 0.4 ms itself: closing the gap in
+   Table.rows (Ideas "storage"), and the caches then compare all Row
+   pointers once (memcmp; a journal of deleted positions would skip it).
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their

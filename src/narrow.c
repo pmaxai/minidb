@@ -227,11 +227,11 @@ static int and_terms(const Expr *w, const Expr **out, int n) {
 }
 
 /* How many rows the range holds, SIZE_MAX if that cannot be told. */
-static size_t range_rows(Table *t, const RangeTerm *r) {
+static size_t range_rows(Table *t, const RangeTerm *r, Arena *a) {
     size_t from, to;
     const uint32_t *pos;
     if (r->col < 0) return colidx_rowid_span(t, r->lo, r->lo_strict, r->hi, r->hi_strict, &from, &to) ? to - from : SIZE_MAX;
-    return colidx_range(t, r->col, r->lo, r->lo_strict, r->hi, r->hi_strict, &pos, &to) ? to : SIZE_MAX;
+    return colidx_range(t, r->col, r->lo, r->lo_strict, r->hi, r->hi_strict, a, &pos, &to) ? to : SIZE_MAX;
 }
 
 /* The range to use if WHERE bounds several columns: one with both bounds
@@ -252,8 +252,8 @@ static bool best_range(Scan *sc, Table *t, const Expr *where, RangeTerm *best, b
         seen[found++] = r.col;
         const bool only = range_tighten(where, t, sc->ctx, &r);
         if (found > 1) {
-            if (found == 2) rows = range_rows(t, best);
-            const size_t m = range_rows(t, &r);
+            if (found == 2) rows = range_rows(t, best, sc->ctx->arena);
+            const size_t m = range_rows(t, &r, sc->ctx->arena);
             const bool two = r.lo && r.hi, btwo = best->lo && best->hi;
             if (m == SIZE_MAX || (two == btwo ? m >= rows : btwo)) continue;
             rows = m;
@@ -277,7 +277,7 @@ static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
         sc->end = to;
         plan_note(sc->ctx->db, "SEARCH %s USING INTEGER PRIMARY KEY (%s)", sc->sl->src[0].name,
                   range_text(&r, "rowid", sc->ctx->arena));
-    } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, &sc->ix, &sc->ix_n)) {
+    } else if (colidx_range(t, r.col, r.lo, r.lo_strict, r.hi, r.hi_strict, sc->ctx->arena, &sc->ix, &sc->ix_n)) {
         sc->ix_key = colidx_key(t, r.col, &sc->ix_nkey);
         char ix[160];
         colidx_describe(t, r.col, ix, sizeof ix);
@@ -294,7 +294,7 @@ static bool narrow_by_range(Scan *sc, Table *t, const Expr *where) {
 bool scan_index_order(Scan *sc, int col) {
     if (sc->sl->n != 1 || sc->narrowed || col < 0) return false;
     Table *t = sc->sl->src[0].t;
-    if (col == t->ipk || !colidx_range(t, col, NULL, false, NULL, false, &sc->ix, &sc->ix_n)) return false;
+    if (col == t->ipk || !colidx_range(t, col, NULL, false, NULL, false, sc->ctx->arena, &sc->ix, &sc->ix_n)) return false;
     sc->ix_key = colidx_key(t, col, &sc->ix_nkey);
     sc->narrowed = true;
     sc->order_col = col;
@@ -370,7 +370,7 @@ static bool narrow_by_index(Scan *sc, Table *t, const Expr *where) {
         }
         RangeTerm r;
         bool only;
-        if (n > 64 && best_range(sc, t, where, &r, &only) && range_rows(t, &r) < n / 8) return false;
+        if (n > 64 && best_range(sc, t, where, &r, &only) && range_rows(t, &r, sc->ctx->arena) < n / 8) return false;
     }
     sc->ix = pos;
     sc->ix_n = n;

@@ -2554,3 +2554,28 @@ the tables as subqueries (probe_row_order --subs 0.4): 94.4 -> 96.3%.
 Weakness: an expression named in several places is computed for each
 (SQLite does the same); embed() is left out for that reason.
 Decision: default, no switch (stored tables remain for the rest).
+
+## storage: column indexes that follow every change (08:33 UTC 23 Dec, main)
+
+Idea: an index is two arrays sorted by key (positions, 8-byte prefixes),
+quicker to search and to walk than a B-tree, but until now any change of an
+indexed column, and any range or walk after an INSERT, sorted all rows again
+(1M rows: 550 ms). A change now only leaves a note (row appended, changed or
+deleted; deleted rows keep their number in the arrays). A lookup then either
+reads its few entries and looks at the noted rows one by one, or, when it is
+wide or many lookups have paid for the notes, merges them in: entries
+dropped and renumbered in blocks of 1024 (vector code), new ones put in from
+the end with memmove, in place unless a clone or the running statement reads
+the arrays.
+Results (300k rows, one change and one lookup, ms, before -> after; sqlite3):
+INSERT + ORDER BY day DESC LIMIT 5 102 -> 0.08 (0.02), UPDATE of the day + the
+same 101 -> 0.39 (0.02), INSERT + range 15 -> 0.08 (0.10), UPDATE + equality
+0.79 -> 0.12 (0.06), DELETE + range 17 -> 0.17 (0.12). 1M rows: merge 0.3 ms
+at the end of the order, 1.6 ms in the middle.
+Considered: a B-tree per index (each change log n, but lookups and walks two to
+three times slower, and more memory); a second small sorted array beside the
+large one (every reader would have to merge; the notes do that only for the
+few lookups after a change).
+Weakness: a walk over the whole order after a change in the middle still moves
+half of the arrays (1-2 ms per million rows).
+Decision: default, replaces "wanted twice, then sorted" for these changes.

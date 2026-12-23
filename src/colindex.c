@@ -1,6 +1,7 @@
 #include "colindex.h"
 
 #include "bigmem.h"
+#include "colindex_int.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,7 +16,9 @@
  * first want (cheap), above only on the second at one table version, so
  * alternating writes and lookups on big tables stay at scan speed. */
 #define COLIDX_MIN_ROWS 1
+#ifndef COLIDX_EAGER /* (small in tests of what larger tables do: tools/small_limits.sh) */
 #define COLIDX_EAGER 4096
+#endif
 
 /* The index a lookup on col uses: the first key (PRIMARY KEY, UNIQUE,
  * unique index) starting with col, else the first plain index. */
@@ -89,12 +92,6 @@ void colidx_describe(const Table *t, int col, char *buf, size_t n) {
     snprintf(buf, n, "AUTOMATIC INDEX");
 }
 
-typedef struct {
-    const Row *r;
-    uint32_t pos;
-    uint64_t p;      /* key_prefix of the first key column */
-} SortItem;
-
 /* An 8-byte prefix that keeps value_compare's order (a < b ⇒ p(a) ≤
  * p(b), equal values give equal prefixes): type class (NULL, number,
  * text, blob, vector) in the top 3 bits, then the number as an ordered
@@ -139,12 +136,18 @@ static bool small_int(Value v) {
 /* The prefix of key decides alone which entries of ci are equal to it. */
 static bool key_whole(const ColIndex *ci, Value key, uint64_t kp) { return prefix_whole(kp) || (ci->ints && small_int(key)); }
 
-static _Thread_local const TableKey *sort_key; /* for cmp_item (qsort has no context) */
+static _Thread_local const TableKey *sort_key; /* for colidx_cmp (qsort has no context) */
 static _Thread_local bool sort_ints, sort_by_pos; /* (ColIndex.ints; the rows are in rowid order) */
+
+void colidx_sort_by(const TableKey *k, bool ints, bool by_pos) {
+    sort_key = k;
+    sort_ints = ints;
+    sort_by_pos = by_pos;
+}
 
 /* Index order: all index columns, then rowid, as SQLite's index lookups
  * return rows. */
-static int cmp_item(const void *a, const void *b) {
+int colidx_cmp(const void *a, const void *b) {
     uint64_t pa = ((const SortItem *)a)->p, pb = ((const SortItem *)b)->p;
     if (pa != pb) return pa < pb ? -1 : 1;
     const Row *x = ((const SortItem *)a)->r, *y = ((const SortItem *)b)->r;
@@ -160,12 +163,25 @@ static int cmp_item(const void *a, const void *b) {
     return (x->rowid > y->rowid) - (x->rowid < y->rowid);
 }
 
-static _Thread_local const Table *sort_rows; /* for cmp_pos */
+void colidx_sort(SortItem *items, size_t n, const TableKey *k, bool ints, bool by_pos) {
+    colidx_sort_by(k, ints, by_pos);
+    qsort(items, n, sizeof *items, colidx_cmp);
+}
 
-/* Positions of rows equal in the first key column, in index order. */
+SortItem colidx_item(const Table *t, const TableKey *k, size_t pos, bool *ints) {
+    const Row *r = t->rows.items[pos];
+    const Value v = r->vals[k->cols[0]];
+    *ints = *ints && ((v.type != VT_INT && v.type != VT_REAL) || small_int(v));
+    return (SortItem){r, (uint32_t)pos, colidx_prefix(v)};
+}
+
+static _Thread_local const Table *sort_rows; /* for cmp_pos */
+static _Thread_local int sort_from;
+
+/* Positions of rows equal in the key columns before sort_from, in index order. */
 static int cmp_pos(const void *a, const void *b) {
     const Row *x = sort_rows->rows.items[*(const uint32_t *)a], *y = sort_rows->rows.items[*(const uint32_t *)b];
-    for (int j = 1; j < sort_key->n; j++) {
+    for (int j = sort_from; j < sort_key->n; j++) {
         int c = value_compare(x->vals[sort_key->cols[j]], y->vals[sort_key->cols[j]]);
         if (c) return c;
     }
@@ -184,18 +200,21 @@ bool colidx_made(void) {
     return m;
 }
 
-/* Positions of indexes built again while they were valid: a scan of the
+/* Positions of indexes made anew while they were valid: a scan of the
  * running statement may still read them (an index that rows were appended
- * to answers its first lookup as it is, and is built anew by a second), so
- * they go when the statement ends. */
+ * to answers its first lookups as it is, and is put right by a later one),
+ * so they go when the statement ends. */
 typedef struct Kept {
     ColIndex was;
     struct Kept *next;
 } Kept;
 static _Thread_local Kept *kept;
+static _Thread_local uint64_t statement = 1;
+
+uint64_t colidx_statement(void) { return statement; }
 
 /* ci lets go of its positions (the last one frees them). */
-static void data_release(ColIndex *ci) {
+void colidx_data_release(ColIndex *ci) {
     if (ci->refs && __atomic_sub_fetch(ci->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         mem_free(ci->pos);
         mem_free(ci->pfx);
@@ -206,7 +225,7 @@ static void data_release(ColIndex *ci) {
     ci->refs = NULL;
 }
 
-static void data_keep(ColIndex *ci) {
+void colidx_data_keep(ColIndex *ci) {
     Kept *k = xcalloc(1, sizeof *k);
     k->was.pos = ci->pos, k->was.pfx = ci->pfx, k->was.refs = ci->refs;
     k->next = kept;
@@ -215,10 +234,11 @@ static void data_keep(ColIndex *ci) {
 }
 
 void colidx_statement_end(void) {
+    statement++;
     while (kept) {
         Kept *k = kept;
         kept = k->next;
-        data_release(&k->was);
+        colidx_data_release(&k->was);
         free(k);
     }
 }
@@ -226,66 +246,12 @@ void colidx_statement_end(void) {
 void colidx_free_all(ColIndex *first) {
     for (ColIndex *ci = first, *next; ci; ci = next) {
         next = ci->next;
-        data_release(ci);
+        colidx_data_release(ci);
         free(ci->key);
         free(ci->gone);
+        free(ci->redo);
         free(ci);
     }
-}
-
-void colidx_deleted(Table *t, uint64_t v_start, size_t old_len, const size_t *pos, size_t n) {
-    for (ColIndex *ci = t->colidx; ci; ci = ci->next) {
-        if (!ci->pos || ci->version != v_start || ci->nrows - ci->ngone != old_len || ci->ngone + n > 1024 + ci->nrows / 256) {
-            continue; /* (stale, rows appended since, or so many that building it again pays) */
-        }
-        uint32_t *g = xmalloc(sizeof *g * (ci->ngone + n + 1));
-        size_t m = 0, k = 0, idx = 0, cur = 0;
-        for (size_t i = 0; i < n; i++) { /* the deleted ones, numbered as in ci->pos, merged with those before */
-            idx += pos[i] - cur; /* (the positions between, which are no gone ones) */
-            cur = pos[i];
-            while (k < ci->ngone && ci->gone[k] <= idx) g[m++] = ci->gone[k++], idx++;
-            g[m++] = (uint32_t)idx;
-        }
-        while (k < ci->ngone) g[m++] = ci->gone[k++];
-        free(ci->gone);
-        ci->gone = g;
-        ci->ngone = m;
-        ci->version = t->version;
-    }
-}
-
-/* ci with its deleted rows taken out (new arrays: the old ones may be
- * shared). */
-static void take_out(ColIndex *ci) {
-    uint32_t *to = xmalloc(sizeof *to * (ci->nrows + 1)); /* old position → new one */
-    for (size_t p = 0, k = 0, shift = 0; p < ci->nrows; p++) {
-        if (k < ci->ngone && ci->gone[k] == p) {
-            to[p] = UINT32_MAX;
-            k++, shift++;
-        } else {
-            to[p] = (uint32_t)(p - shift);
-        }
-    }
-    const size_t n = ci->nrows - ci->ngone;
-    uint32_t *pos = mem_alloc(sizeof *pos * (n + 1));
-    uint64_t *pfx = mem_alloc(sizeof *pfx * (n + 1));
-    size_t m = 0;
-    for (size_t i = 0; i < ci->nrows; i++) {
-        const uint32_t p = to[ci->pos[i]];
-        if (p == UINT32_MAX) continue;
-        pos[m] = p;
-        pfx[m++] = ci->pfx[i];
-    }
-    free(to);
-    data_release(ci);
-    ci->pos = pos;
-    ci->pfx = pfx;
-    ci->refs = xmalloc(sizeof *ci->refs);
-    *ci->refs = 1;
-    ci->nrows = n;
-    free(ci->gone);
-    ci->gone = NULL;
-    ci->ngone = 0;
 }
 
 /* A node for col in front of t's others (the first one counts). */
@@ -302,7 +268,7 @@ static void build(Table *t, ColIndex *ci, const TableKey *k);
 
 /* The index of col built now. With other threads about (the server), a
  * node in the list is never changed but its version: they read it without
- * a lock (also one whose rows were appended to since, with_tail, and
+ * a lock (also one that is behind the rows, view_pays, and
  * table_clone), so a new node is built and put in front; the old ones go
  * with the table. */
 static ColIndex *build_node(Table *t, ColIndex *ci, int col, const TableKey *k) {
@@ -318,13 +284,19 @@ static ColIndex *build_node(Table *t, ColIndex *ci, int col, const TableKey *k) 
     return n;
 }
 
+static uint32_t *notes_copy(const uint32_t *a, size_t n) {
+    if (!n) return NULL;
+    uint32_t *b = xmalloc(sizeof *b * n);
+    memcpy(b, a, sizeof *b * n);
+    return b;
+}
+
 void colidx_clone(Table *c, const Table *t) {
     ColIndex **tail = &c->colidx;
     for (const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE); ci; ci = ci->next) {
         bool seen = false; /* (only the first node of a column counts) */
         for (const ColIndex *x = c->colidx; x && !seen; x = x->next) seen = x->col == ci->col;
-        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows > t->rows.len ||
-            ci->ngone) {
+        if (seen || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || colidx_old(ci) > t->rows.len) {
             continue;
         }
         ColIndex *n = xcalloc(1, sizeof *n);
@@ -336,7 +308,12 @@ void colidx_clone(Table *c, const Table *t) {
         n->pos = ci->pos;
         n->pfx = ci->pfx;
         n->refs = ci->refs;
+        n->cap = ci->cap;
         n->ints = ci->ints;
+        n->gone = notes_copy(ci->gone, ci->ngone);
+        n->ngone = ci->ngone;
+        n->redo = notes_copy(ci->redo, ci->nredo);
+        n->nredo = ci->nredo;
         __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
         n->version = c->version; /* (the same rows at its version) */
         *tail = n;
@@ -350,24 +327,22 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
     bool ints = true, ordered = true;
     for (size_t i = 0; i < n; i++) {
-        const Value v = t->rows.items[i]->vals[k->cols[0]];
-        items[i].r = t->rows.items[i];
-        items[i].pos = (uint32_t)i;
-        items[i].p = colidx_prefix(v);
-        ints = ints && ((v.type != VT_INT && v.type != VT_REAL) || small_int(v));
+        items[i] = colidx_item(t, k, i, &ints);
         ordered = ordered && (!i || items[i - 1].r->rowid < items[i].r->rowid);
     }
-    ci->ints = sort_ints = ints;
-    sort_by_pos = ordered;
-    sort_key = k;
-    qsort(items, n, sizeof(SortItem), cmp_item);
-    if (ci->pos && ci->version == t->version) data_keep(ci);
-    else data_release(ci);
-    free(ci->gone); /* (a node made again: rows deleted before are in no position now) */
-    ci->gone = NULL;
-    ci->ngone = 0;
-    ci->pos = mem_alloc(sizeof(uint32_t) * (n + 1));
-    ci->pfx = mem_alloc(sizeof(uint64_t) * (n + 1));
+    ci->ints = ints;
+    colidx_sort(items, n, k, ints, ordered);
+    if (ci->pos && ci->version == t->version) colidx_data_keep(ci);
+    else colidx_data_release(ci);
+    free(ci->gone); /* (a node made again: what was noted before is in it now) */
+    free(ci->redo);
+    ci->gone = ci->redo = NULL;
+    ci->ngone = ci->nredo = 0;
+    ci->used = 0;
+    ci->looked = 0;
+    ci->cap = n + n / 8 + 64;
+    ci->pos = mem_alloc(sizeof(uint32_t) * ci->cap);
+    ci->pfx = mem_alloc(sizeof(uint64_t) * ci->cap);
     ci->refs = xmalloc(sizeof *ci->refs);
     *ci->refs = 1;
     for (size_t i = 0; i < n; i++) {
@@ -385,13 +360,53 @@ static void build(Table *t, ColIndex *ci, const TableKey *k) {
     __atomic_store_n(&ci->version, t->version, __ATOMIC_RELEASE);
 }
 
-static ColIndex *fresh_index(const Table *t, int col, const TableKey *k) {
+static ColIndex *first_node(const Table *t, int col) {
     ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
-    for (; ci; ci = ci->next) {
-        if (ci->col == col) break;
+    while (ci && ci->col != col) ci = ci->next;
+    return ci;
+}
+
+/* Does ci hold the rows of t, with what it notes (colindex_int.h)? */
+static bool valid(const Table *t, const ColIndex *ci, const TableKey *k) {
+    return ci && __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version && ci->pos && colidx_old(ci) <= t->rows.len &&
+           same_cols(ci, k);
+}
+
+static ColIndex *fresh_index(const Table *t, int col, const TableKey *k) {
+    ColIndex *ci = first_node(t, col);
+    return valid(t, ci, k) && colidx_current(t, ci) ? ci : NULL;
+}
+
+/* n more rows looked at because ci is behind; all of them so far. */
+static size_t looked_at(ColIndex *ci, size_t n) {
+    if (rows_threaded) return __atomic_add_fetch(&ci->looked, n, __ATOMIC_RELAXED);
+    return ci->looked += n;
+}
+
+/* Is a lookup in ci, which is behind the rows, still cheaper than putting
+ * it right? Few rows to look at besides, and not for the thousandth time. */
+static bool view_pays(const Table *t, ColIndex *ci) {
+    const size_t behind = colidx_behind(t, ci);
+    if (ci->nrows <= COLIDX_EAGER || behind + ci->ngone > 1024 + ci->nrows / 1024) return false;
+    return looked_at(ci, behind + 1) <= ci->nrows / 2;
+}
+
+/* ci put right (with other threads about: a new node, as build_node). */
+static ColIndex *refreshed(Table *t, ColIndex *ci, const TableKey *k) {
+    if (colidx_behind(t, ci) > ci->nrows / 2 + 64) return build_node(t, ci, ci->col, k);
+    if (!rows_threaded) {
+        colidx_refresh(t, k, ci, ci);
+        return ci;
     }
-    if (!ci || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->ngone) return NULL;
-    return ci->nrows == t->rows.len && same_cols(ci, k) ? ci : NULL;
+    ColIndex *n = xcalloc(1, sizeof *n);
+    n->col = ci->col;
+    n->key = xmalloc(sizeof(int) * (size_t)ci->nkey);
+    memcpy(n->key, ci->key, sizeof(int) * (size_t)ci->nkey);
+    n->nkey = ci->nkey;
+    colidx_refresh(t, k, ci, n);
+    n->next = t->colidx;
+    __atomic_store_n(&t->colidx, n, __ATOMIC_RELEASE);
+    return n;
 }
 
 /* Builds the index of col if it was wanted before at this version, else
@@ -409,43 +424,22 @@ static ColIndex *make_index(Table *t, int col, const TableKey *k) {
 }
 
 /* The valid index of col, built now if it was wanted before at this
- * version; NULL if a scan should be used this time. */
-static ColIndex *usable(Table *t, int col) {
+ * version; NULL if a scan should be used this time. view: it may be behind
+ * the rows (the caller looks at the notes, too). */
+static ColIndex *usable(Table *t, int col, bool view) {
     size_t min = t->auto_index ? 16 : COLIDX_MIN_ROWS;
     if (t->rows.len < min || t->rows.len > UINT32_MAX || col < 0 || col >= t->ncols) return NULL;
     const TableKey *k = key_for(t, col);
     if (!k) return NULL;
-    ColIndex *ci = fresh_index(t, col, k);
-    if (ci) return ci;
+    ColIndex *ci = first_node(t, col);
+    if (valid(t, ci, k) && (colidx_current(t, ci) || (view && view_pays(t, ci)))) return ci;
     /* made or built by one thread at a time (several may read a committed
      * table; its indexes are never changed once built) */
     CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
     if (cs) cache_build_lock(cs);
-    ci = fresh_index(t, col, k);
-    ColIndex *x = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
-    while (!ci && x && x->col != col) x = x->next;
-    if (!ci && x && x->pos && x->ngone && x->version == t->version && x->nrows - x->ngone <= t->rows.len && same_cols(x, k)) {
-        if (rows_threaded) { /* (a node others may read is not changed) */
-            ColIndex *n = new_node(t, col);
-            n->key = xmalloc(sizeof(int) * (size_t)x->nkey);
-            memcpy(n->key, x->key, sizeof(int) * (size_t)x->nkey);
-            n->nkey = x->nkey;
-            n->nrows = x->nrows;
-            n->pos = x->pos, n->pfx = x->pfx, n->refs = x->refs, n->ints = x->ints;
-            __atomic_add_fetch(n->refs, 1, __ATOMIC_RELAXED);
-            n->gone = xmalloc(sizeof *n->gone * (x->ngone + 1));
-            memcpy(n->gone, x->gone, sizeof *n->gone * x->ngone);
-            n->ngone = x->ngone;
-            x = n;
-        }
-        take_out(x);
-        __atomic_store_n(&x->version, t->version, __ATOMIC_RELEASE);
-        ci = fresh_index(t, col, k); /* (NULL with rows appended since: with_tail) */
-        if (cs) cache_build_unlock(cs);
-        cacheset_release(cs);
-        return ci;
-    }
-    if (!ci) ci = make_index(t, col, k);
+    ci = first_node(t, col);
+    if (!valid(t, ci, k)) ci = make_index(t, col, k);
+    else if (!colidx_current(t, ci)) ci = refreshed(t, ci, k);
     if (cs) cache_build_unlock(cs);
     cacheset_release(cs);
     return ci;
@@ -457,44 +451,39 @@ const ColIndex *colidx_built(const Table *t, const TableKey *k) {
 }
 
 void colidx_build_now(Table *t, int col) {
-    if (!usable(t, col)) usable(t, col); /* the second want builds it */
+    if (!usable(t, col, false)) usable(t, col, false); /* the second want builds it */
 }
 
-/* First position whose value is >= key (or > key when after). */
+/* The row of entry i; NULL if it was deleted or has another key now. */
+static const Row *entry_row(const Table *t, const ColIndex *ci, size_t i, uint32_t *now) {
+    const uint32_t p = ci->pos[i];
+    if (colidx_in(ci->redo, ci->nredo, p)) return NULL;
+    const size_t g = ci->ngone ? colidx_rank(ci->gone, ci->ngone, p) : 0;
+    if (g < ci->ngone && ci->gone[g] == p) return NULL;
+    *now = p - (uint32_t)g;
+    return t->rows.items[*now];
+}
+
+/* First entry whose value is >= key (or > key when after). */
 static size_t bound(const Table *t, const ColIndex *ci, Value key, bool after) {
     size_t lo = 0, hi = ci->nrows;
     uint64_t kp = colidx_prefix(key);
     const bool whole = key_whole(ci, key, kp);
     while (lo < hi) {
-        size_t mid = lo + (hi - lo) / 2;
+        const size_t mid = lo + (hi - lo) / 2;
+        size_t m = mid; /* the entry that decides: mid, or the next one with its prefix that has a row */
         uint64_t p = ci->pfx[mid];
-        int c = p != kp ? (p < kp ? -1 : 1)
-                : whole ? 0
-                : value_compare(t->rows.items[ci->pos[mid]]->vals[ci->col], key);
-        if (c < 0 || (after && c == 0)) lo = mid + 1;
+        int c = p != kp ? (p < kp ? -1 : 1) : 0;
+        if (!c && !whole) {
+            uint32_t now;
+            const Row *r = NULL;
+            while (m < hi && ci->pfx[m] == kp && !(r = entry_row(t, ci, m, &now))) m++;
+            c = r ? value_compare(r->vals[ci->col], key) : 1;
+        }
+        if (c < 0 || (after && c == 0)) lo = m + 1;
         else hi = mid;
     }
     return lo;
-}
-
-/* The index of col built before rows were appended to t (table_insert_bulk
- * keeps its version: the positions it has stay right), if those are few
- * enough to be looked at one by one; when more came, it is built again. */
-static ColIndex *with_tail(Table *t, int col) {
-    const TableKey *k = key_for(t, col);
-    ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
-    while (ci && ci->col != col) ci = ci->next;
-    if (!k || !ci || !ci->pos || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version || ci->nrows >= t->rows.len ||
-        ci->ngone || !same_cols(ci, k) || t->rows.len > UINT32_MAX) {
-        return NULL;
-    }
-    if (t->rows.len - ci->nrows <= 1024 + ci->nrows / 1024) return ci;
-    CacheSet *cs = rows_threaded ? cacheset_share(t) : NULL;
-    if (cs) cache_build_lock(cs);
-    if (__atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) == t->version && ci->nrows < t->rows.len) ci = build_node(t, ci, col, k);
-    if (cs) cache_build_unlock(cs);
-    cacheset_release(cs);
-    return ci;
 }
 
 /* The first entry from lo on (the first that may have it) without the
@@ -513,58 +502,144 @@ static size_t prefix_end(const ColIndex *ci, size_t lo, uint64_t kp) {
     return b;
 }
 
-bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n) {
-    ColIndex *ci = usable(t, col);
-    if (!ci) ci = with_tail(t, col);
-    if (!ci) return false;
-    size_t lo = bound(t, ci, key, false), hi = lo;
-    uint64_t kp = colidx_prefix(key);
-    const bool ends = key_whole(ci, key, kp), whole = prefix_whole(kp); /* (whole: also for rows appended since) */
-    if (ends) hi = prefix_end(ci, lo, kp);
-    while (!ends && hi < ci->nrows && ci->pfx[hi] == kp &&
-           value_compare(t->rows.items[ci->pos[hi]]->vals[ci->col], key) == 0) {
-        hi++;
+/* What a lookup is for: values from lo to hi (NULL: no bound; the same
+ * pointer: equal to it). */
+typedef struct {
+    const Value *lo, *hi;
+    bool lo_strict, hi_strict;
+} Bounds;
+
+static bool in_bounds(const Bounds *b, Value v) {
+    if (b->lo) {
+        const int c = value_compare(v, *b->lo);
+        if (b->lo == b->hi) return c == 0;
+        if (c < 0 || (c == 0 && b->lo_strict)) return false;
     }
-    *pos = ci->pos + lo;
-    *n = hi - lo;
-    uint32_t *all = NULL;
-    for (size_t r = ci->nrows; r < t->rows.len; r++) { /* (appended since) */
-        const Value v = t->rows.items[r]->vals[ci->col];
-        if (colidx_prefix(v) != kp || !(whole || value_compare(v, key) == 0)) continue;
-        if (!all) {
-            all = arena_alloc_raw(a, sizeof *all * (*n + t->rows.len - r + 1));
-            if (*n) memcpy(all, *pos, sizeof *all * *n);
-            *pos = all;
+    if (!b->hi) return true;
+    const int c = value_compare(v, *b->hi);
+    return c < 0 || (c == 0 && !b->hi_strict);
+}
+
+/* The rows in bounds that ci's arrays lack: *n positions; *last: they come
+ * after all others in rowid order. */
+static uint32_t *came_since(const Table *t, const ColIndex *ci, const Bounds *b, Arena *a, size_t *n, bool *last) {
+    const uint64_t plo = b->lo ? colidx_prefix(*b->lo) : 0, phi = b->hi ? colidx_prefix(*b->hi) : UINT64_MAX;
+    const size_t behind = colidx_behind(t, ci), old = colidx_old(ci);
+    uint32_t *came = NULL;
+    *n = 0;
+    *last = true;
+    for (size_t i = 0, g = 0; i < behind; i++) {
+        size_t r = old + i - ci->nredo;
+        if (i < ci->nredo) {
+            while (g < ci->ngone && ci->gone[g] < ci->redo[i]) g++;
+            if (g < ci->ngone && ci->gone[g] == ci->redo[i]) continue; /* (deleted later) */
+            r = ci->redo[i] - g;
         }
-        all[(*n)++] = (uint32_t)r;
+        const Value v = t->rows.items[r]->vals[ci->col];
+        const uint64_t p = colidx_prefix(v);
+        if (p < plo || p > phi || !in_bounds(b, v)) continue;
+        if (!came) came = arena_alloc_raw(a, sizeof *came * behind);
+        came[(*n)++] = (uint32_t)r;
+        *last = *last && i >= ci->nredo;
     }
-    if (all && ci->nkey > 1) { /* (in the order of the other index columns, then rowid) */
-        sort_key = key_for(t, col);
-        sort_rows = t;
-        qsort(all, *n, sizeof *all, cmp_pos);
+    return came;
+}
+
+/* The entries [from, to) of ci, which is behind, as they are now: without
+ * the rows that left, with those that came. */
+static void view(const Table *t, ColIndex *ci, const TableKey *k, size_t from, size_t to, const Bounds *b, Arena *a,
+                 const uint32_t **pos, size_t *n) {
+    size_t m, have = 0;
+    bool last;
+    uint32_t *came = came_since(t, ci, b, a, &m, &last);
+    const bool as_is = !ci->ngone && !ci->nredo; /* (rows were only appended) */
+    if (!m && as_is) {
+        if (!rows_threaded) ci->used = statement;
+        *pos = ci->pos + from;
+        *n = to - from;
+        return;
     }
+    uint32_t *all = arena_alloc_raw(a, sizeof *all * (to - from + m + 1));
+    if (as_is) {
+        have = to - from;
+        memcpy(all, ci->pos + from, sizeof *all * have);
+    } else {
+        for (size_t i = from; i < to; i++) have += entry_row(t, ci, i, &all[have]) != NULL;
+    }
+    looked_at(ci, to - from);
+    *pos = all;
+    *n = have + m;
+    if (!m) return;
+    const bool equal = b->lo && b->lo == b->hi;
+    if (last && equal && ci->nkey == 1) {
+        memcpy(all + have, came, sizeof *all * m);
+        return;
+    }
+    colidx_sort_by(k, false, false);
+    sort_rows = t;
+    sort_from = equal ? 1 : 0;
+    qsort(came, m, sizeof *came, cmp_pos);
+    for (size_t o = have + m; m > 0;) { /* merged from the end */
+        if (have && cmp_pos(&all[have - 1], &came[m - 1]) > 0) all[--o] = all[--have];
+        else all[--o] = came[--m];
+    }
+}
+
+/* The entries [from, to) of ci, the usable index of col, for a lookup of b.
+ * False: too many for a view, ci is another index now (put right). */
+static bool take(Table *t, int col, ColIndex **ci, size_t from, size_t to, const Bounds *b, Arena *a, const uint32_t **pos,
+                 size_t *n) {
+    ColIndex *x = *ci;
+    if (to < from) to = from;
+    if (!colidx_current(t, x)) {
+        if (to - from > x->nrows / 16) {
+            *ci = usable(t, col, false);
+            return false;
+        }
+        view(t, x, key_for(t, col), from, to, b, a, pos, n);
+        return true;
+    }
+    if (!rows_threaded) x->used = statement;
+    *pos = x->pos + from;
+    *n = to - from;
     return true;
 }
 
-bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict,
-                  const uint32_t **pos, size_t *n) {
-    ColIndex *ci = usable(t, col);
-    if (!ci) return false;
-    *pos = ci->pos;
-    *n = 0;
-    if ((lo && lo->type == VT_NULL) || (hi && hi->type == VT_NULL)) return true;
-    size_t from = lo ? bound(t, ci, *lo, lo_strict) : 0, to = hi ? bound(t, ci, *hi, !hi_strict) : ci->nrows;
-    if (to > from) {
-        *pos = ci->pos + from;
-        *n = to - from;
+bool colidx_equal(Table *t, int col, Value key, Arena *a, const uint32_t **pos, size_t *n) {
+    const Bounds b = {&key, &key, false, false};
+    const uint64_t kp = colidx_prefix(key);
+    for (ColIndex *ci = usable(t, col, true); ci;) {
+        const size_t lo = bound(t, ci, key, false);
+        size_t hi = lo;
+        if (key_whole(ci, key, kp)) hi = prefix_end(ci, lo, kp);
+        else {
+            uint32_t now;
+            for (const Row *r; hi < ci->nrows && ci->pfx[hi] == kp; hi++) {
+                if ((r = entry_row(t, ci, hi, &now)) && value_compare(r->vals[ci->col], key) != 0) break;
+            }
+        }
+        if (take(t, col, &ci, lo, hi, &b, a, pos, n)) return true;
     }
-    return true;
+    return false;
+}
+
+bool colidx_range(Table *t, int col, const Value *lo, bool lo_strict, const Value *hi, bool hi_strict, Arena *a,
+                  const uint32_t **pos, size_t *n) {
+    const Bounds b = {lo, hi, lo_strict, hi_strict};
+    for (ColIndex *ci = usable(t, col, lo || hi); ci;) {
+        *pos = ci->pos;
+        *n = 0;
+        if ((lo && lo->type == VT_NULL) || (hi && hi->type == VT_NULL)) return true;
+        const size_t from = lo ? bound(t, ci, *lo, lo_strict) : 0, to = hi ? bound(t, ci, *hi, !hi_strict) : ci->nrows;
+        if (take(t, col, &ci, from, to, &b, a, pos, n)) return true;
+    }
+    return false;
 }
 
 size_t colidx_first_keys(const Table *t, int col, bool back, size_t keys, size_t most) {
-    const ColIndex *ci = __atomic_load_n(&t->colidx, __ATOMIC_ACQUIRE);
-    while (ci && ci->col != col) ci = ci->next;
-    if (!ci || !ci->pfx || keys > 4096 || __atomic_load_n(&ci->version, __ATOMIC_ACQUIRE) != t->version) return SIZE_MAX;
+    const TableKey *key = key_for(t, col);
+    const ColIndex *ci = key ? fresh_index(t, col, key) : NULL;
+    if (!ci || keys > 4096) return SIZE_MAX;
     size_t i = 0; /* entries gone past, all of whole keys */
     for (size_t k = 0; k < keys; k++) {
         if (i >= ci->nrows || i > most) return SIZE_MAX;
