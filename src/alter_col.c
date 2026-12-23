@@ -26,6 +26,15 @@ static char *tok_name(Arena *a, const Token *tk) {
     return s;
 }
 
+/* Is tk, the token after prev, a name of something else than a column: a
+ * function, a collation, the type of a CAST? */
+static bool other_name(const Lexer *at, const Token *prev, const Token *tk) {
+    if (tok_is_kw(prev, "COLLATE") || tok_is_kw(prev, "AS")) return true;
+    Lexer lx = *at;
+    const Token nx = lexer_next(&lx);
+    return tk->kind == TK_IDENT && nx.kind == TK_OP && nx.n == 1 && nx.p[0] == '(';
+}
+
 /* Walks the names in a CHECK text: counts references to column col of t
  * (*hits) and to its other columns (*others). With new_name, returns the
  * text with references to col renamed (malloc'd), else NULL. */
@@ -37,10 +46,13 @@ static char *scan_check(Arena *a, const Table *t, const char *text, int col, con
     sb_init(&sb);
     size_t done = 0;
     *hits = *others = 0;
-    for (;;) {
-        Token tk = lexer_next(&lx);
-        if (tk.kind == TK_EOF || tk.kind == TK_ERROR) break;
-        if (tk.kind != TK_IDENT && tk.kind != TK_QIDENT) continue;
+    Token prev = {0};
+    for (Token tk = lexer_next(&lx), next; tk.kind != TK_EOF && tk.kind != TK_ERROR; tk = next) {
+        const Token before = prev;
+        const Lexer here = lx;
+        next = lexer_next(&lx);
+        prev = tk;
+        if ((tk.kind != TK_IDENT && tk.kind != TK_QIDENT) || other_name(&here, &before, &tk)) continue;
         int c = table_find_column(t, tok_name(a, &tk));
         if (c < 0) continue;
         if (c != col) {
@@ -82,9 +94,9 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
     if (!views_rename(db, t, col, al->new_name, err)) return false;
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
-        char *fresh = scan_check(&db->stmt_arena, t, t->checks[i], col, al->new_name, &hits, &others);
-        free(t->checks[i]);
-        t->checks[i] = fresh;
+        char *fresh = scan_check(&db->stmt_arena, t, t->checks[i].sql, col, al->new_name, &hits, &others);
+        free(t->checks[i].sql);
+        t->checks[i].sql = fresh;
     }
     for (int i = 0; i < t->ncols; i++) { /* generated column expressions */
         if (!t->cols[i].gen_sql) continue;
@@ -123,6 +135,11 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
     if (t->ncols == 1) {
         return db_error(err, "syntax_error", off, "cannot drop column \"%s\": no other columns exist", name);
     }
+    int others = 0; /* columns that are written */
+    for (int i = 0; i < t->ncols; i++) others += i != col && !t->cols[i].gen_sql;
+    if (!others) {
+        return db_error(err, "syntax_error", off, "error in table %s after drop column: must have at least one non-generated column", t->name);
+    }
     if (t->ipk == col) return db_error(err, "syntax_error", off, "cannot drop PRIMARY KEY column: \"%s\"", name);
     for (size_t i = 0; i < t->keys.len; i++) {
         const TableKey *k = &t->keys.items[i];
@@ -155,8 +172,8 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
     }
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
-        scan_check(&db->stmt_arena, t, t->checks[i], col, NULL, &hits, &others);
-        if (hits && others) {
+        scan_check(&db->stmt_arena, t, t->checks[i].sql, col, NULL, &hits, &others);
+        if (hits && (t->checks[i].col == CHECK_ANYWHERE ? others > 0 : t->checks[i].col != col)) {
             return db_error(err, "syntax_error", off, "error in table %s after drop column: no such column: %s",
                             t->name, name);
         }
@@ -185,13 +202,18 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
         return false;
     }
     if (!views_drop_ok(db, t, col, al->column_off, err)) return false;
-    /* a CHECK that names only this column goes with it (a column CHECK) */
+    /* its own CHECKs go with it (as far as is known, else those that name only it) */
     int keep = 0;
     for (int i = 0; i < t->nchecks; i++) {
-        int hits, others;
-        scan_check(&db->stmt_arena, t, t->checks[i], col, NULL, &hits, &others);
-        if (hits) free(t->checks[i]);
-        else t->checks[keep++] = t->checks[i];
+        TableCheck c = t->checks[i];
+        int hits = c.col == col, others;
+        if (c.col == CHECK_ANYWHERE) scan_check(&db->stmt_arena, t, c.sql, col, NULL, &hits, &others);
+        if (hits) {
+            free(c.sql);
+            continue;
+        }
+        c.col -= c.col > col;
+        t->checks[keep++] = c;
     }
     t->nchecks = keep;
     int old_n = t->ncols;

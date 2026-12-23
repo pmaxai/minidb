@@ -41,10 +41,12 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_keys(sb, t->keys.items, t->keys.len);
     enc_keys(sb, t->indexes.items, t->indexes.len);
     enc_u32(sb, (uint32_t)t->nchecks);
-    for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i]);
+    for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i].sql);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
-    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts) { /* (later additions: older records end before them) */
+    bool places = false; /* (where the CHECKs were written) */
+    for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -55,11 +57,13 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
         }
         /* table flags: 1 = STRICT, 2 = AUTOINCREMENT, 4 = the constraints'
          * ON CONFLICT actions follow (NOT NULL per column, the INTEGER
-         * PRIMARY KEY, every key) */
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2));
+         * PRIMARY KEY, every key), 8 = after them, the column of each CHECK
+         * (TableCheck.col + 2; since 2026-12-23) */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3));
         for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
         if (t->conflicts) enc_u8(sb, t->ipk_conflict);
         for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
+        for (int i = 0; places && i < t->nchecks; i++) enc_u32(sb, (uint32_t)(t->checks[i].col + 2));
     }
 }
 
@@ -127,10 +131,10 @@ static bool dec_columns(Dec *d, Arena *a, Table *t) {
 static bool dec_checks(Dec *d, Arena *a, Table *t) {
     uint32_t n = dec_u32(d);
     if (!d->ok || n > (uint32_t)(d->end - d->p)) return d->ok = false;
-    if (n) t->checks = xmalloc(sizeof(char *) * n);
+    if (n) t->checks = xmalloc(sizeof *t->checks * n);
     for (uint32_t i = 0; i < n; i++) {
         char *s = dec_str(d, a);
-        t->checks[t->nchecks++] = xstrndup(s ? s : "", s ? strlen(s) : 0);
+        t->checks[t->nchecks++] = (TableCheck){xstrndup(s ? s : "", s ? strlen(s) : 0), CHECK_ANYWHERE};
     }
     return d->ok;
 }
@@ -188,6 +192,10 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
         if (flags & 1) table_set_strict(t, NULL);
         t->autoinc = (flags & 2) != 0;
         if (flags & 4) dec_conflicts(d, t);
+        for (int i = 0; (flags & 8) && i < t->nchecks && d->ok; i++) {
+            const uint32_t at = dec_u32(d);
+            t->checks[i].col = at < (uint32_t)t->ncols + 2 ? (int)at - 2 : CHECK_ANYWHERE;
+        }
         ok = ok && d->ok;
     }
     if (ok) return t;

@@ -221,8 +221,14 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
   tables and indexes together in creation order, as SQLite's
   `sqlite_schema`: an index created after a later table comes after that
-  table; a table dropped and created again moves to the end). Also
-  `minidb_methods`
+  table; a table dropped and created again moves to the end).
+  `sqlite_schema` and `sqlite_master` are the same list as SQLite's tools
+  ask for it (`type`, `name`, `tbl_name`, `rootpage`, `sql`; with the
+  automatic indexes of keys, without a text, and `sqlite_sequence`):
+  ```
+  SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';
+  ```
+  Also `minidb_methods`
   and `minidb_models` (below). The columns of a table or view, as SQLite
   gives them: `PRAGMA table_info(t)` or `SELECT … FROM
   pragma_table_info('t')` (cid, name, declared type, notnull, the DEFAULT

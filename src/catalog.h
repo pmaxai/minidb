@@ -130,6 +130,12 @@ typedef struct KeyIdx {
     size_t nrows;     /* rows indexed */
 } KeyIdx;
 
+typedef struct TableCheck {
+    char *sql;         /* the CHECK's expression */
+    int col;           /* the column it was written at (it is dropped with that), */
+} TableCheck;
+enum { CHECK_OF_TABLE = -1, CHECK_ANYWHERE = -2 }; /* … none, not known (files written before 2026-12-23) */
+
 typedef struct Table {
     char *name;
     int ncols;
@@ -174,7 +180,7 @@ typedef struct Table {
      * SQLite's transient automatic indexes: never stored, listed or
      * cloned; dropped when columns change */
     VEC(TableKey) auto_keys;
-    char **checks;      /* CHECK expression texts */
+    TableCheck *checks;
     int nchecks;
     int txn_level;      /* created or copied at this savepoint level of the open
                            transaction (1 = BEGIN's), 0 = before it (txn.c) */

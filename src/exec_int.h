@@ -272,6 +272,8 @@ bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, Db
 int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a);
 
 struct SourceList;
+/* ADD COLUMN's CHECKs and generated column: the same (sl: the table with the column). */
+bool added_exprs_ok(Db *db, const struct SourceList *sl, const CreateTable *c, DbError *err);
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
@@ -1074,7 +1076,8 @@ bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, co
  * index (vector indexes included), tables by name, each followed by its
  * indexes. The sql is rebuilt from the catalog (so ALTER TABLE shows).
  * Caller frees the table. */
-Table *schema_table(Db *db);
+/* sqlite: as sqlite_schema / sqlite_master (tbl_name, rootpage, the automatic indexes). */
+Table *schema_table(Db *db, bool sqlite);
 /* sqlite_sequence (schema.c): the AUTOINCREMENT tables' largest rowids. */
 Table *sequence_table(Db *db);
 /* A name as SQL reads it back: in quotes if it has to be. */

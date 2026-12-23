@@ -104,7 +104,7 @@ bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
     bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
     for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
     for (int c = 0; c < t->ncols; c++) {
-        if (given[c] || !cs->defaults[c]) continue;
+        if (given[c] || !cs->defaults[c] || c == t->ipk) continue; /* (an INTEGER PRIMARY KEY gets the next number) */
         for (size_t r = 0; r < b->rows.len; r++) {
             Value v;
             if (!cons_default(cs, c, &v)) return false;

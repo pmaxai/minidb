@@ -366,6 +366,7 @@ typedef struct CreateTable {
     int nkeys;
     const char **checks;   /* CHECK expression source texts */
     uint32_t *check_offs;  /* where each starts in the statement */
+    int *check_cols;       /* the column (its number) each was written at; -1: none */
     int nchecks;
     /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
      * arguments as raw source texts (split at top-level commas), and the

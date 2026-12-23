@@ -70,7 +70,10 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
             put_conflict(sb, c->nn_conflict);
         }
         if (c->default_sql) sb_printf(sb, " DEFAULT %s", c->default_sql);
-        if (c->gen_sql) sb_printf(sb, " GENERATED ALWAYS AS (%s) STORED", c->gen_sql);
+        for (int k = 0; k < t->nchecks; k++) {
+            if (t->checks[k].col == i) sb_printf(sb, " CHECK (%s)", t->checks[k].sql);
+        }
+        if (c->gen_sql) sb_printf(sb, " GENERATED ALWAYS AS (%s)%s", c->gen_sql, c->gen_stored ? " STORED" : "");
     }
     for (size_t k = 0; k < t->keys.len; k++) {
         const TableKey *key = &t->keys.items[k];
@@ -79,16 +82,35 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         put_cols(sb, t, key->cols, key->n, key->colls, key->desc);
         put_conflict(sb, key->conflict);
     }
-    for (int i = 0; i < t->nchecks; i++) sb_printf(sb, ", CHECK (%s)", t->checks[i]);
+    for (int i = 0; i < t->nchecks; i++) {
+        if (t->checks[i].col < 0) sb_printf(sb, ", CHECK (%s)", t->checks[i].sql);
+    }
     sb_putc(sb, ')');
     if (t->strict) sb_puts(sb, " STRICT");
 }
 
+/* sql empty: SQLite's own index of a UNIQUE or PRIMARY KEY, without a text. */
 static void add_row(Table *out, const char *type, const char *name, const char *table, StrBuf *sql) {
-    Value vals[4] = {v_text(type, (uint32_t)strlen(type)), v_text(name, (uint32_t)strlen(name)),
-                     v_text(table, (uint32_t)strlen(table)), v_text(sb_cstr(sql), (uint32_t)sql->len)};
+    Value vals[5] = {v_text(type, (uint32_t)strlen(type)), v_text(name, (uint32_t)strlen(name)),
+                     v_text(table, (uint32_t)strlen(table))};
+    int n = 3;
+    if (out->ncols == 5) vals[n++] = v_int(strcmp(type, "view") == 0 ? 0 : out->last_rowid + 2); /* (rootpage: any number of its own) */
+    vals[n] = sql->len ? v_text(sb_cstr(sql), (uint32_t)sql->len) : v_null();
     table_insert(out, vals);
     sb_clear(sql);
+}
+
+/* The indexes that SQLite lists for keys without a name of their own. */
+static void add_autoindexes(Table *out, const Table *t, StrBuf *sql) {
+    StrBuf name;
+    sb_init(&name);
+    for (size_t k = 0; k < t->keys.len; k++) {
+        if (t->keys.items[k].name) continue;
+        sb_clear(&name);
+        sb_printf(&name, "sqlite_autoindex_%s_%zu", t->name, k + 1);
+        add_row(out, "index", sb_cstr(&name), t->name, sql);
+    }
+    sb_free(&name);
 }
 
 static void add_index(Table *out, const Table *t, const TableKey *k, bool unique, StrBuf *sql) {
@@ -163,12 +185,14 @@ static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql)
 /* Rows in creation order of tables and indexes together, as
  * sqlite_schema's rowids: an index created after a later table comes
  * after that table. */
-Table *schema_table(Db *db) {
-    Table *out = table_new("minidb_schema");
+Table *schema_table(Db *db, bool sqlite) {
+    Table *out = table_new(sqlite ? "sqlite_schema" : "minidb_schema");
     table_add_column(out, "type", "TEXT");
     table_add_column(out, "name", "TEXT");
-    table_add_column(out, "table_name", "TEXT");
+    table_add_column(out, sqlite ? "tbl_name" : "table_name", "TEXT");
+    if (sqlite) table_add_column(out, "rootpage", "INT");
     table_add_column(out, "sql", "TEXT");
+    bool sequence = false; /* an AUTOINCREMENT table was listed */
     size_t n = db->catalog.tables.len, it = 0, k = 0;
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
@@ -199,6 +223,12 @@ Table *schema_table(Db *db) {
                 schema_table_sql(&sql, nt);
             }
             add_row(out, nt->view_sql ? "view" : "table", nt->name, nt->name, &sql);
+            if (sqlite) add_autoindexes(out, nt, &sql);
+            if (sqlite && nt->autoinc && !sequence) {
+                sb_puts(&sql, "CREATE TABLE sqlite_sequence(name,seq)");
+                add_row(out, "table", "sqlite_sequence", "sqlite_sequence", &sql);
+                sequence = true;
+            }
             next_table++;
             continue;
         }

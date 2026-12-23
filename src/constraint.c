@@ -72,8 +72,8 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
         }
     }
     if (c->nchecks) {
-        t->checks = xmalloc(sizeof(char *) * (size_t)c->nchecks);
-        for (int i = 0; i < c->nchecks; i++) t->checks[i] = xstrndup(c->checks[i], strlen(c->checks[i]));
+        t->checks = xmalloc(sizeof *t->checks * (size_t)c->nchecks);
+        for (int i = 0; i < c->nchecks; i++) t->checks[i] = (TableCheck){xstrndup(c->checks[i], strlen(c->checks[i])), c->check_cols[i]};
         t->nchecks = c->nchecks;
     }
     return true;
@@ -151,7 +151,7 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
     }
     cs->checks = arena_alloc(a, sizeof(Expr *) * (size_t)(t->nchecks + 1));
     for (int i = 0; i < t->nchecks; i++) {
-        cs->checks[i] = parse_expression(a, t->checks[i], strlen(t->checks[i]), err);
+        cs->checks[i] = parse_expression(a, t->checks[i].sql, strlen(t->checks[i].sql), err);
         if (!cs->checks[i] || !bind_expr(cs->checks[i], sl, err)) return false;
     }
     cs->gens = arena_alloc(a, sizeof(Expr *) * (size_t)(t->ncols + 1));
@@ -596,23 +596,38 @@ static OnConflict action_of(OnConflict stmt, int own) {
     return stmt != OC_NONE ? stmt : own != OC_NONE ? (OnConflict)own : OC_ABORT;
 }
 
+/* A NOT NULL column c that is NULL: 1 = it has its DEFAULT now (ON CONFLICT
+ * REPLACE), -1: the row is ignored, 0: an error. */
+static int null_found(Cons *cs, Value *vals, int c, OnConflict stmt, uint32_t off, DbError *err) {
+    const Table *t = cs->t;
+    const OnConflict oc = cs->failed = action_of(stmt, t->cols[c].nn_conflict);
+    if (oc == OC_IGNORE) return -1;
+    if (oc == OC_REPLACE && cs->defaults[c]) {
+        Value d;
+        if (!cons_default(cs, c, &d)) return 0;
+        vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
+        if (vals[c].type != VT_NULL) return 1;
+    }
+    db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name, t->cols[c].name);
+    db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name, t->cols[c].name, t->name);
+    return 0;
+}
+
 int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint32_t off, DbError *err) {
     Table *t = cs->t;
-    for (int c = 0; c < t->ncols; c++) {
-        if (!t->cols[c].not_null || vals[c].type != VT_NULL) continue;
-        const OnConflict oc = cs->failed = action_of(stmt, t->cols[c].nn_conflict);
-        if (oc == OC_IGNORE) return -1;
-        if (oc == OC_REPLACE && cs->defaults[c]) {
-            Value d;
-            if (!cons_default(cs, c, &d)) return 0;
-            vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
-            if (vals[c].type != VT_NULL) continue;
+    bool other = false; /* a value is not what the generated columns were computed from */
+    for (int gen = 0; gen < 2; gen++) { /* (the generated ones after the others) */
+        for (int c = 0; c < t->ncols; c++) {
+            if (!t->cols[c].not_null || vals[c].type != VT_NULL || (cs->gens[c] != NULL) != gen) continue;
+            const int now = null_found(cs, vals, c, stmt, off, err);
+            if (now != 1) return now;
+            other = true;
         }
-        db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name,
-                 t->cols[c].name);
-        db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name,
-                      t->cols[c].name, t->name);
-        return 0;
+        for (int g = 0; g < cs->ngens && other && !gen; g++) {
+            const int c = cs->gen_order[g];
+            Value v;
+            if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, t, c, v, &vals[c], err, off)) return 0;
+        }
     }
     cs->ctx.row = vals;
     cs->ctx.rowid = rowid;
@@ -622,7 +637,7 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
         if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return 0;
         if (value_truth(r) != 0) continue;
         if (oc == OC_IGNORE) return -1;
-        db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k]);
+        db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k].sql);
         /* the values of the columns the constraint reads */
         bool used[256] = {false};
         StrBuf shown = {0};
@@ -632,7 +647,7 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
             sb_printf(&shown, "%s%s = ", shown.len ? ", " : "", t->cols[c].name);
             value_to_json(&shown, vals[c]);
         }
-        db_error_hint(err, "table %s, constraint CHECK (%s)%s%s", t->name, t->checks[k], shown.len ? "; values: " : "",
+        db_error_hint(err, "table %s, constraint CHECK (%s)%s%s", t->name, t->checks[k].sql, shown.len ? "; values: " : "",
                       sb_cstr(&shown));
         sb_free(&shown);
         return 0;

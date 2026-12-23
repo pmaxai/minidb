@@ -68,7 +68,7 @@ void table_free(Table *t) {
     vec_free(&t->xindexes);
     for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
     vec_free(&t->auto_keys);
-    for (int i = 0; i < t->nchecks; i++) free(t->checks[i]);
+    for (int i = 0; i < t->nchecks; i++) free(t->checks[i].sql);
     free(t->checks);
     fts_table_free(t->fts);
     vec_free(&t->log);
@@ -231,8 +231,8 @@ static Table *copy_def(Table *t) {
         vec_push(&c->xindexes, x);
     }
     c->nchecks = t->nchecks;
-    c->checks = t->nchecks ? xmalloc(sizeof(char *) * (size_t)t->nchecks) : NULL;
-    for (int i = 0; i < t->nchecks; i++) c->checks[i] = dup_or_null(t->checks[i]);
+    c->checks = t->nchecks ? xmalloc(sizeof *c->checks * (size_t)t->nchecks) : NULL;
+    for (int i = 0; i < t->nchecks; i++) c->checks[i] = (TableCheck){dup_or_null(t->checks[i].sql), t->checks[i].col};
     c->fts = fts_table_clone(t->fts);
     c->view_sql = dup_or_null(t->view_sql);
     if (t->strict) table_set_strict(c, NULL);

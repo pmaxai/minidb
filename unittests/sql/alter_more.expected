@@ -1,0 +1,48 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table u after drop column: no such column: a", "line": 8, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'a'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table u after drop column: no such column: d", "line": 9, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'd'"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: c > 1", "line": 11, "column": 1, "hint": "table u, constraint CHECK (c > 1); values: c = 1"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: d <> ''", "line": 14, "column": 1, "hint": "table u, constraint CHECK (d <> ''); values: d = \"\""}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "d"], "rows": [[1, "x"], [0, "z"], [7, "k"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: length(\"Order\") < 9", "line": 22, "column": 1, "hint": "table t, constraint CHECK (length(\"Order\") < 9); values: Order = \"1234567890\""}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "Order", "a \"b\"", "g"], "rows": [[2, "123", 3, 126]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in index i after drop column: no such column: a \"b\"", "line": 25, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'a \"b\"'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table t after drop column: no such column: Order", "line": 28, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'Order'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "select", "g"], "rows": [[1, "12", 14], [2, "123", 126]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 31, "column": 29, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 34, "column": 25, "hint": "check the column name and the tables in FROM"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 35, "column": 23, "hint": "check the column name and the tables in FROM"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["a", "b", "c"], "rows": [[5, 10, 11], [5, 10, 11]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 40, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["name", "hidden"], "rows": [["a", 0], ["b", 3], ["c", 3]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table r after drop column: must have at least one non-generated column", "line": 42, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'a'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["a", "b"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table only1 after drop column: must have at least one non-generated column", "line": 47, "column": 31, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'a'"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["type", "name", "tbl_name", "sql IS NULL", "rootpage > 0"], "rows": [["index", "ri", "r", 0, 1], ["index", "sqlite_autoindex_au_1", "au", 1, 1], ["index", "sqlite_autoindex_au_2", "au", 1, 1], ["table", "au", "au", 0, 1], ["table", "k", "k", 0, 1], ["table", "only1", "only1", 0, 1], ["table", "r", "r", 0, 1], ["table", "sqlite_sequence", "sqlite_sequence", 0, 1], ["table", "t", "t", 0, 1], ["table", "u", "u", 0, 1], ["view", "v", "v", 0, 0]]}
+{"ok": true, "columns": ["name"], "rows": [["au"], ["k"], ["only1"], ["r"], ["t"], ["u"]]}
+{"ok": true, "columns": ["name", "group_concat(p.name)"], "rows": [["au", "id,u,g h"], ["k", "a,b"], ["only1", "a"], ["r", "a"], ["t", "id,select"], ["u", "a,d"]]}

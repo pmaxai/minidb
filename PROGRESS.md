@@ -22,6 +22,13 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 09:54 UTC (23 Dec) `sqlite_schema` / `sqlite_master` (tools and agents ask for
+  them first). Fixes found by the new tools/probe_alter.py (198,000
+  statements 0 differ): DROP COLUMN left the column's CHECK behind (files
+  know now where a CHECK was written), renames to keywords broke index
+  expressions, a rename changed functions of that name, the rowid in
+  generated columns, STORED columns added to empty tables, DEFAULT of an
+  INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
 - 09:41 UTC (23 Dec) speed: upserts of several rows are worked out together,
   then stored as one INSERT and one UPDATE (upsert_bulk.c): 20,000 rows that
   all conflict 177 -> 24 ms with a CHECK and a generated column, 2 rows into
@@ -58,10 +65,6 @@ None open.
 - 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
   others (subquery.c subs_last), UPDATE and DELETE keep the results of
   correlated subqueries while they look for rows: 50 -> 5 ms.
-- 07:34 UTC (23 Dec) speed: views, WITH tables and subqueries made of
-  UNION ALL get the query's conditions, ORDER BY and LIMIT into each part
-  (push.c): one row of two tables 7.8 -> 0.02 ms, the newest 7 6 -> 0.03.
-  Compounds with several VALUES rows have no affinity, as in SQLite.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

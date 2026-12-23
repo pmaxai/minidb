@@ -18,7 +18,7 @@ static void undo_add(Table *t, int nchecks_before) {
     free(c->gen_sql);
     free(c->gen_model);
     free(c->gen_fp);
-    while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks]);
+    while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks].sql);
 }
 
 static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbError *err) {
@@ -32,7 +32,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     }
     Value dflt;
     if (!added_default(t, cd, a, &dflt, err)) return false;
-    if (cd->gen_sql && cd->gen_stored) {
+    if (cd->gen_sql && cd->gen_stored && t->rows.len) {
         return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
     }
     if (cd->not_null && dflt.type == VT_NULL && t->rows.len && !cd->gen_sql) {
@@ -57,15 +57,16 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     if (cd->default_sql) col->default_sql = xstrndup(cd->default_sql, strlen(cd->default_sql));
     if (cd->gen_sql) {
         col->gen_sql = xstrndup(cd->gen_sql, strlen(cd->gen_sql));
+        col->gen_stored = cd->gen_stored;
         if (!column_track_model(col, cd->gen_off, err)) {
             undo_add(t, t->nchecks);
             return false;
         }
     }
     if (c->nchecks) {
-        t->checks = xrealloc(t->checks, sizeof(char *) * (size_t)(t->nchecks + c->nchecks));
+        t->checks = xrealloc(t->checks, sizeof *t->checks * (size_t)(t->nchecks + c->nchecks));
         for (int i = 0; i < c->nchecks; i++) {
-            t->checks[t->nchecks++] = xstrndup(c->checks[i], strlen(c->checks[i]));
+            t->checks[t->nchecks++] = (TableCheck){xstrndup(c->checks[i], strlen(c->checks[i])), t->ncols - 1};
         }
     }
     Value v = apply_affinity(a, dflt, col->aff);
@@ -87,7 +88,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     sl.n = 1;
     sl.width = t->ncols + 1;
     Cons cs;
-    bool ok = cons_prepare(db, t, &sl, &cs, err);
+    bool ok = added_exprs_ok(db, &sl, c, err) && cons_prepare(db, t, &sl, &cs, err);
     for (size_t r = 0; ok && cd->gen_sql && r < n; r++) {
         Value g;
         ok = cons_generated(&cs, t->ncols - 1, vals[r], rowids[r], &g);

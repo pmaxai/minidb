@@ -133,6 +133,14 @@ bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
     return true;
 }
 
+bool added_exprs_ok(Db *db, const SourceList *sl, const CreateTable *c, DbError *err) {
+    const ColumnDef *cd = &c->cols[0];
+    for (int i = 0; i < c->nchecks; i++) {
+        if (!bound_text(db, sl, c->checks[i], c->check_offs[i], "CHECK constraints", 0, err)) return false;
+    }
+    return !cd->gen_sql || bound_text(db, sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID, err);
+}
+
 /* What SQLite finds out without running it (sqlite3ValueFromExpr): the
  * value rows that are there already get. */
 static bool plain_value(const Expr *e) {
