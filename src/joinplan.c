@@ -286,7 +286,7 @@ void access_plan_outer(Scan *sc) {
     scan_init(o, one, &sc->items[k], ctx);
     scan_narrow(o, own);
     if (o->failed) sc->failed = true;
-    else if (o->narrowed || o->cc_n) sc->outer = o;
+    else if (o->narrowed || o->cc_n || o->cc_nlike) sc->outer = o;
     sc->own = own;
 }
 

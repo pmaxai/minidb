@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 5}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

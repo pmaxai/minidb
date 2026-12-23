@@ -77,40 +77,56 @@ static bool ascii_ieq(const char *p, const char *s, size_t n) {
     return true;
 }
 
-static bool all_ascii(const char *s, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        if ((unsigned char)s[i] >= 0x80) return false;
+/* Is m[0..k), ASCII, somewhere in s, letters folded? Eight bytes at a time
+ * are tested for its first character. (No byte of another character is an
+ * ASCII one.) */
+static bool ascii_ifind(const char *m, size_t k, const char *s, size_t n) {
+    if (k > n) return false;
+    if (!k) return true;
+    const uint64_t ONES = 0x0101010101010101ULL, HIGH = 0x8080808080808080ULL;
+    const unsigned char c = (unsigned char)fold((unsigned char)m[0]);
+    const uint64_t first = c * ONES, lower = c >= 'a' && c <= 'z' ? 0x20 * ONES : 0;
+    const size_t last = n - k; /* (the last place it can start at) */
+    size_t i = 0;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    for (; i <= last && i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, s + i, 8);
+        w = (w | lower) ^ first;
+        for (uint64_t hit = (w - ONES) & ~w & HIGH; hit; hit &= hit - 1) { /* (a zero byte; those above it may be mistaken for one) */
+            const size_t at = i + (size_t)__builtin_ctzll(hit) / 8;
+            if (at <= last && ascii_ieq(m, s + at, k)) return true;
+        }
+    }
+#endif
+    for (; i <= last; i++) {
+        if (ascii_ieq(m, s + i, k)) return true;
+    }
+    return false;
+}
+
+bool like_plain(const char *pat, size_t pn, LikePlain *p) {
+    p->lead = pn > 0 && pat[0] == '%';
+    p->trail = pn > (size_t)p->lead && pat[pn - 1] == '%';
+    p->m = pat + p->lead;
+    p->k = pn - p->lead - p->trail;
+    for (size_t i = 0; i < p->k; i++) {
+        const unsigned char c = (unsigned char)p->m[i];
+        if (c >= 0x80 || c == '%' || c == '_') return false;
     }
     return true;
 }
 
-/* A pattern of ASCII characters without '_' whose '%' are only at its
- * ends (`abc`, `abc%`, `%abc`, `%abc%`), compared byte by byte: 1 or 0, -1
- * for any other pattern (or, where texts would be searched, a text with
- * other characters: their bytes are the general matcher's). */
-static int like_simple(const char *pat, size_t pn, const char *s, size_t sn) {
-    const bool lead = pn > 0 && pat[0] == '%', trail = pn > (size_t)lead && pat[pn - 1] == '%';
-    const size_t a = lead, b = pn - trail;
-    for (size_t i = a; i < b; i++) {
-        unsigned char c = (unsigned char)pat[i];
-        if (c >= 0x80 || c == '%' || c == '_') return -1;
-    }
-    const char *m = pat + a;
-    const size_t k = b - a;
-    if (!lead && !trail) return sn == k && ascii_ieq(m, s, k); /* (a byte >= 0x80 in s: no match either way) */
-    if (!lead) return sn >= k && ascii_ieq(m, s, k);
-    if (!all_ascii(s, sn)) return -1;
-    if (!trail) return sn >= k && ascii_ieq(m, s + sn - k, k);
-    for (size_t i = 0; i + k <= sn; i++) {
-        if (ascii_ieq(m, s + i, k)) return 1;
-    }
-    return 0;
+bool like_plain_match(const LikePlain *p, const char *s, size_t n) {
+    if (p->lead && p->trail) return ascii_ifind(p->m, p->k, s, n);
+    if (p->lead) return n >= p->k && ascii_ieq(p->m, s + n - p->k, p->k);
+    return (p->trail ? n >= p->k : n == p->k) && ascii_ieq(p->m, s, p->k);
 }
 
 /* Iterative matcher with backtracking to the last '%' (linear-ish, no recursion). */
 bool like_match(const char *pat, size_t pn, const char *s, size_t sn, uint32_t esc) {
-    const int simple = esc ? -1 : like_simple(pat, pn, s, sn);
-    if (simple >= 0) return simple;
+    LikePlain plain;
+    if (!esc && like_plain(pat, pn, &plain)) return like_plain_match(&plain, s, sn);
     size_t p = 0, i = 0;
     size_t star_p = (size_t)-1, star_i = 0;
     while (i < sn) {

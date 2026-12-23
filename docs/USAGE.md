@@ -1041,7 +1041,12 @@ B SELECT sum(v) FROM t;
 ```
 
 `PRAGMA integrity_check;` checks the whole file (row trees, branches,
-free pages) and returns the row `ok`, or one row per problem.
+free pages) and the rows of the current branch (`NOT NULL`, unique keys and
+indexes), and returns the row `ok`, or one row per problem, as
+`non-unique entry in index i`. (Versions before 2026-12-23 14:45 UTC could
+store duplicates in a unique index on expressions or a partial one when a
+new process wrote to a table of more than 4096 rows: `REINDEX` does not
+remove them, `DELETE` the rows that are too many.)
 
 ## Large databases
 

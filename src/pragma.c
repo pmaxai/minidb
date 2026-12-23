@@ -94,7 +94,9 @@ static bool integrity_check(Db *db, Output *out) {
     const HmEntry *e;
     while (hm_next(&db->catalog.tables, &it, &e)) { /* the rows can be read */
         const Table *t = e->value;
-        if (!db_table(db, t->name)) sb_printf(&sb, "table %s: its rows are damaged\n", t->name);
+        Table *rows = db_table(db, t->name);
+        if (!rows) sb_printf(&sb, "table %s: its rows are damaged\n", t->name);
+        else if (!rows->view_sql && !rows->fts) integrity_of_rows(db, rows, &sb);
     }
     out_begin_rows(out, 1, names);
     if (!sb.len) sb_puts(&sb, "ok\n");

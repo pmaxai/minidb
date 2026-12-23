@@ -2,6 +2,7 @@
 
 #include "colindex.h"
 #include "fts_cold.h"
+#include "keymap.h"
 #include "store.h"
 
 #include <stdlib.h>
@@ -34,10 +35,20 @@ static int one_source(const SourceList *sl, const Expr *e) {
 
 typedef struct JoinFill {
     Scan *sc;
+    const Expr *where;
     int k;             /* the source to fill */
     const Table *t;    /* its table in the file */
     const bool *open;  /* per source: a stand-in still empty */
+    struct KeyRows *rows; /* per source: its rows that a result can have (key_rows) */
 } JoinFill;
+
+/* The rows of a source that pass the conditions on it, as far as they can
+ * be tested. */
+typedef struct KeyRows {
+    int known; /* 1 + how many sources were open then (0: not known) */
+    size_t n;
+    const Row **row;
+} KeyRows;
 
 /* A term own = key: own an expression of k's columns (a column: col, the
  * rowid: the table's number of columns, else -1), key one of source j
@@ -75,20 +86,145 @@ static bool key_now(EvalCtx *ctx, const JoinKey *x, bool rowid, Value *v) {
     return true;
 }
 
-/* How many rows x's key comes from; false: too many to look up a value of
- * each. */
-static bool key_rows(const JoinFill *f, int j, size_t *n) {
-    *n = j >= 0 ? f->sc->sl->src[j].t->rows.len : 1;
+/* Is row r (of source j, in the wide row) one that no result has, by the
+ * terms of w that read j alone? Errors are the join's to report. */
+static bool ruled_out(const JoinFill *f, int j, const Expr *const *w, int n) {
+    EvalCtx ctx = *f->sc->ctx;
+    DbError scratch = {0};
+    ctx.err = &scratch;
+    for (int i = 0; i < n; i++) {
+        Value v;
+        if (!w[i]->konst && one_source(f->sc->sl, w[i]) == j && eval_expr(&ctx, w[i], &v) && value_truth(v) != 1) return true;
+    }
+    return false;
+}
+
+/* The terms that every row of a result fulfils that has a row of source j:
+ * WHERE's, those of its own ON and of inner joins'. */
+static int terms_on(const JoinFill *f, int j, const Expr **w) {
+    const Scan *sc = f->sc;
+    int n = narrow_terms(f->where, w, 0);
+    for (int i = 1; i < sc->sl->n; i++) {
+        if (i == j || sc->items[i].join != JOIN_LEFT) n = narrow_terms(sc->items[i].on, w, n);
+    }
+    return n;
+}
+
+/* Values of both sides that are equal are the same key of a KeyMap. */
+static bool same_kind(const Expr *a, const Expr *b) {
+    return a->kind == EX_COLUMN && b->kind == EX_COLUMN && ((a->aff >= AFF_NUMERIC && b->aff >= AFF_NUMERIC) || (a->aff == AFF_TEXT && b->aff == AFF_TEXT));
+}
+
+static const KeyRows *passing(const JoinFill *f, int j);
+
+/* Leaves those rows of source j whose side of the equality w is the other
+ * one's for some row of source i. */
+static void only_matching(const JoinFill *f, KeyRows *k, int j, const Expr *own, const Expr *key, int i) {
+    enum { FEW = 4096 };
+    Scan *sc = f->sc;
+    const KeyRows *o = passing(f, i);
+    if (o->n > FEW || o->n > k->n) return;
+    KeyMap m;
+    bool fresh;
+    keymap_init(&m);
+    const int kc = access_level_col(sc->sl, i, key), jc = access_level_col(sc->sl, j, own);
+    for (size_t r = 0; r < o->n; r++) {
+        const Value v = kc == sc->sl->src[i].t->ncols ? v_int(o->row[r]->rowid) : o->row[r]->vals[kc];
+        if (v.type != VT_NULL) keymap_add(&m, &v, 1, &fresh);
+    }
+    size_t n = 0;
+    for (size_t r = 0; r < k->n; r++) {
+        const Value v = jc == sc->sl->src[j].t->ncols ? v_int(k->row[r]->rowid) : k->row[r]->vals[jc];
+        if (v.type != VT_NULL && keymap_find(&m, &v, 1) != SIZE_MAX) k->row[n++] = k->row[r];
+    }
+    k->n = n;
+    keymap_free(&m);
+}
+
+/* The rows of source j, which is there, that can be in a result: WHERE
+ * p.org_id = 7 leaves few projects, whose tasks then are few, too. */
+static const KeyRows *passing(const JoinFill *f, int j) {
+    enum { MOST = 1 << 15 }; /* (more of them would not be looked up anyway) */
+    KeyRows *k = &f->rows[j];
+    Scan *sc = f->sc;
+    int left = 1;
+    for (int i = 0; i < sc->sl->n; i++) left += f->open[i];
+    if (k->known == left) return k;
+    const Table *t = sc->sl->src[j].t;
+    const Expr *w[AND_TERMS];
+    const int n = terms_on(f, j, w);
+    k->known = left; /* (also while it is being found out: all rows then) */
+    k->n = t->rows.len;
+    k->row = arena_alloc_raw(sc->ctx->arena, sizeof *k->row * (t->rows.len + 1));
+    if (t->rows.len) memcpy(k->row, t->rows.items, sizeof *k->row * t->rows.len);
+    if (t->rows.len > MOST) return k;
+    size_t m = 0;
+    for (size_t i = 0; i < t->rows.len; i++) {
+        scan_fill(sc, j, t->rows.items[i]);
+        if (!ruled_out(f, j, w, n)) k->row[m++] = t->rows.items[i];
+    }
+    k->n = m;
+    for (int i = 0; i < n; i++) {
+        if (w[i]->kind != EX_BINARY || w[i]->op != OP_EQ || w[i]->coll || !same_kind(w[i]->a, w[i]->b)) continue;
+        const int a = one_source(sc->sl, w[i]->a), b = one_source(sc->sl, w[i]->b);
+        if (a == j && b >= 0 && b != j && !f->open[b]) only_matching(f, k, j, w[i]->a, w[i]->b, b);
+        else if (b == j && a >= 0 && a != j && !f->open[a]) only_matching(f, k, j, w[i]->b, w[i]->a, a);
+    }
+    return k;
+}
+
+/* Is w, a term on one source, not true for a row of NULLs? */
+static bool rejects_null(const Expr *w) {
+    const bool col = w->a && w->a->kind == EX_COLUMN;
+    if (w->kind == EX_IN || w->kind == EX_BETWEEN || w->kind == EX_LIKE) return col && !w->negated;
+    return w->kind == EX_BINARY && w->op >= OP_EQ && w->op <= OP_GE && (col || w->b->kind == EX_COLUMN);
+}
+
+/* The rows of k by the terms on it alone, as a scan of that table finds
+ * them. */
+static bool own_terms(const JoinFill *f, Need *need, bool *ok) {
+    Scan *sc = f->sc;
+    Arena *a = sc->ctx->arena;
+    const Expr *w[AND_TERMS];
+    const int k = f->k, n = terms_on(f, k, w);
+    const JoinKind join = k ? sc->items[k].join : JOIN_INNER;
+    Expr *own = NULL;
+    for (int i = 0; i < n; i++) {
+        if (w[i]->konst || one_source(sc->sl, w[i]) != k || (join == JOIN_LEFT && !rejects_null(w[i]))) continue;
+        Expr *e = access_rebased(a, w[i], &sc->sl->src[k]), *and = own ? arena_alloc(a, sizeof *and) : e;
+        if (own) *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = e, .off = e->off};
+        own = and;
+    }
+    if (!own) return false;
+    Source *src = arena_alloc(a, sizeof *src);
+    *src = sc->sl->src[k];
+    src->base = 0;
+    SourceList *one = arena_alloc(a, sizeof *one);
+    *one = (SourceList){.src = src, .n = 1, .width = src->t->ncols + 1};
+    EvalCtx *ctx = arena_alloc(a, sizeof *ctx);
+    *ctx = *sc->ctx;
+    Scan *x = arena_alloc(a, sizeof *x);
+    scan_init(x, one, &sc->items[k], ctx);
+    return cold_find_need(x, f->t, own, need, ok) && *ok;
+}
+
+/* The rows x's key comes from (j < 0: a constant, *n is 1); false: too
+ * many to look up a value of each. */
+static bool key_rows(const JoinFill *f, int j, const Row *const **row, size_t *n) {
+    const KeyRows *k = j >= 0 ? passing(f, j) : NULL;
+    *n = k ? k->n : 1;
+    *row = k ? k->row : NULL;
     return *n * cold_descent(f->sc->ctx->db, f->t) <= f->t->root_rows;
 }
 
 static bool by_rowid(const JoinFill *f, const JoinKey *x, Need *need) {
     Scan *sc = f->sc;
     size_t n, m = 0;
-    if (!key_rows(f, x->j, &n)) return false;
+    const Row *const *row;
+    if (!key_rows(f, x->j, &row, &n)) return false;
     int64_t *ids = arena_alloc_raw(sc->ctx->arena, sizeof *ids * (n + 1));
     for (size_t i = 0; i < n; i++) {
-        if (x->j >= 0) scan_fill(sc, x->j, sc->sl->src[x->j].t->rows.items[i]);
+        if (row) scan_fill(sc, x->j, row[i]);
         Value v;
         if (!key_now(sc->ctx, x, true, &v)) return false;
         if (v.type == VT_INT) ids[m++] = v.u.i;
@@ -105,11 +241,12 @@ static bool by_index(const JoinFill *f, const Index *ix, const JoinKey *x, const
     EvalCtx *ctx = sc->ctx;
     const int j = x->j >= 0 ? x->j : y ? y->j : -1;
     size_t n, m = 0;
+    const Row *const *row;
     ColdIndex c;
-    if (!key_rows(f, j, &n) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
+    if (!key_rows(f, j, &row, &n) || !cold_index_open(ctx->db, f->t, ix, &c)) return false;
     KeyPair *p = arena_alloc_raw(ctx->arena, sizeof *p * (n + 1));
     for (size_t i = 0; i < n; i++) {
-        if (j >= 0) scan_fill(sc, j, sc->sl->src[j].t->rows.items[i]);
+        if (row) scan_fill(sc, j, row[i]);
         Value *v = arena_alloc_raw(ctx->arena, sizeof *v * 2);
         if (!key_now(ctx, x, false, &v[0]) || (y && !key_now(ctx, y, false, &v[1]))) return false;
         if (v[0].type != VT_NULL && (!y || v[1].type != VT_NULL)) p[m++] = ix_pair(&v[0], y ? &v[1] : NULL);
@@ -209,6 +346,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
     int n = sc->sl->n, left = 0;
     bool *open = arena_alloc(sc->ctx->arena, sizeof(bool) * (size_t)n);
+    KeyRows *rows = arena_alloc(sc->ctx->arena, sizeof *rows * (size_t)n);
     for (int k = 0; k < n; k++) {
         const Table *to = sc->sl->src[k].t;
         left += open[k] = to->origin && !to->cold_work;
@@ -229,9 +367,17 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
                 got = k;
                 break;
             }
-            JoinFill f = {sc, k, t, open};
-            Need need;
-            if (!join_need(&f, where, &need) || !cold_charge(t, cold_cost(db, t, &need))) continue;
+            const JoinFill f = {sc, where, k, t, open, rows};
+            Need need = {0}, keys = {0};
+            bool ok = true;
+            const bool own = own_terms(&f, &need, &ok);
+            if (!ok) return cold_unreadable(sc);
+            if ((!own || cold_cost(db, t, &need) > 1000) && join_need(&f, where, &keys)) {
+                if (!own || cold_cost(db, t, &keys) < cold_cost(db, t, &need)) need = keys;
+            } else if (!own || (!need.ids && need.n > t->root_rows / 4)) {
+                continue;
+            }
+            if (!cold_charge(t, cold_cost(db, t, &need))) continue;
             if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
             got = k;
         }
