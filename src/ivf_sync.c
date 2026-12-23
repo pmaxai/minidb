@@ -102,23 +102,6 @@ void ivf_pack(Ivf *ix) {
     free(map);
 }
 
-const uint32_t *ivf_positions(Ivf *ix) {
-    if (!ix->slots.dead.len) return NULL;
-    if (ix->cset) cache_build_lock(ix->cset);
-    if (!ix->posof) {
-        const RowSlots *s = &ix->slots;
-        uint32_t *p = mem_alloc(sizeof *p * (s->n + 1)), gaps = 0;
-        size_t i = 0;
-        for (; gaps < s->dead.len; gaps++) {
-            for (; i <= s->dead.items[gaps]; i++) p[i] = (uint32_t)i - gaps;
-        }
-        for (; i < s->n; i++) p[i] = (uint32_t)i - gaps;
-        ix->posof = p;
-    }
-    if (ix->cset) cache_build_unlock(ix->cset);
-    return ix->posof;
-}
-
 /* Entry s out of its list; it has another row soon, or none. */
 static void leave(Ivf *ix, int col, uint32_t s) {
     if (ix->ent[s].list == UINT32_MAX) ivf_none_drop(ix, col, s);
@@ -140,7 +123,7 @@ static bool update(Ivf *ix, const Table *t, int col) {
     RowDiff d = {0};
     const bool grown = table_grown_since(t, ix->version) && ix->slots.live <= t->rows.len;
     if (grown) d.from = ix->slots.live; /* (only rows appended since: no pass over the others) */
-    bool ok = grown || slots_diff(&ix->slots, t, ix->slots.live / 8 + 64, &d);
+    bool ok = grown || slots_diff(&ix->slots, t, ix->version, ix->slots.live / 8 + 64, &d);
     if (ok) {
         VEC(uint32_t) todo = {0};
         for (size_t i = 0; i < d.gone.len; i++) leave(ix, col, d.gone.items[i]);
@@ -203,8 +186,6 @@ static void match_all(Ivf *ix, const Table *t, int col) {
 
 void ivf_sync(Ivf *ix, const Table *t, int col) {
     if (ivf_in_sync(ix, t)) return;
-    mem_free(ix->posof);
-    ix->posof = NULL;
     if (!update(ix, t, col)) match_all(ix, t, col);
     ix->version = t->version;
 }

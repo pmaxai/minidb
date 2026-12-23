@@ -360,12 +360,13 @@ memmove, positions instead of slots because scans read it in order.
   the statement's; ASan with the arena freed after each run would find
   what was missed. It would also save page faults (about 0.2 of 0.7 us).
 - storage: **rows without gaps to close** (2026-12-22 18:00 UTC): deleting a
-  row, or inserting one in the middle, moves the pointers of all rows
-  after it (8 MB for 1M rows: 0.3-0.4 ms, the largest cost left of a
-  single-row change). Blocks of some hundred pointers with a small table
-  of their first positions, or deleted rows left as marks until enough
-  have come together (the column indexes do this already), would make it
-  a few microseconds; every reader of Table.rows by position is touched.
+  row, or inserting one in the middle, moves the pointers of the rows
+  before or after it, whichever are fewer (since 2026-12-23 18:50 UTC; the
+  oldest or newest row costs nothing, one in the middle of 1M 0.2-0.4 ms),
+  and the copies of columns 20 bytes a row in the same way. Blocks of some
+  hundred entries with a small table of their first positions would make
+  every delete a few microseconds; every reader of Table.rows and of the
+  copies by position is touched.
 - embed: **the encoder sideways** (2026-12-22 15:55 UTC, from the phase
   times below): TDPBSSD of W's rows with X in the interleaved layout gives
   dims x tokens instead of tokens x dims. Queries as columns and values as
@@ -2831,3 +2832,31 @@ Risks and open points
     other" for some keyword runs; which lock is not known.
   - Thread wake-ups here: 11 us when the core was busy 0.1 ms ago,
     100-130 us after 2 ms or more.
+
+## search: copies follow single changes by notes (2026-12-23 18:20-18:50 UTC, main)
+Found by timing searches with a change between them (1M x 384 of the bench,
+medians of 25, 2 cores): after one UPDATE or DELETE a search compared all
+Row pointers of the table with each copy's (1 ms a copy), and a DELETE
+moved the int8 codes of all later rows (up to 384 MB), those of filtered
+columns, and made a table of all rows' positions anew.
+Now a Table notes the last 256 rowids replaced or deleted with their
+versions (rownotes.c; a copy for a transaction continues the notes), and
+every copy looks up just these; the int8 copy keeps slots that die
+(rowslots.c, packed after about 1000 deletes) instead of closing gaps;
+Table.rows and the column copies move their shorter side; positions of
+slots come from counts per 256 of them.
+| ms a statement | before | now |
+|---|---|---|
+| search after an UPDATE, no index | 6.0 | 0.45 |
+| … with WHERE cat = 7 | 2.5 | 0.62 |
+| search after a DELETE, no index | 29 (oldest row: 55) | 0.45 (0.37) |
+| … with WHERE | 3.3 (4.7) | 1.2 (0.70) |
+| search after an UPDATE, index | 1.17 | 0.41 |
+| … with WHERE | 1.7 | 0.29 |
+| search after a DELETE, index | 1.02 | 0.28 |
+| … with WHERE | 2.2 (2.1) | 0.62 (0.28) |
+| the DELETE of the oldest rows | 0.41-0.91 | 0.06 |
+Quick benchmarks unchanged (each minimum of 2 runs, all within noise).
+The checking build compares what the notes say with all rows and stops at
+a difference; it found that a rolled back transaction's versions were
+taken for this table's.

@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "neon.h"
+#include "rowslots.h"
 #include "util.h"
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -24,18 +25,18 @@ struct VCache {
     bool l2;
     uint32_t dims;
     uint64_t version;
-    size_t n, cap;
-    int8_t *codes;     /* n × dims */
+    /* the arrays below are by slot: a deleted row's slot is dead until many
+     * are (rowslots.h), as closing its gap moves the codes of all later rows */
+    RowSlots slots;
+    size_t cap;        /* room in the arrays */
+    int8_t *codes;     /* slots × dims */
     float *inv;        /* per row: the codes times inv give the vector */
     float *err;        /* per row: |x − codes·inv| (rounded up) */
     uint32_t pad4;     /* 4-bit copy (VNNI only, else 0): dims rounded up to 128 */
-    uint8_t *codes4;   /* n × pad4/2: codes −7…7 + 8 as nibbles (code4_row) */
+    uint8_t *codes4;   /* slots × pad4/2: codes −7…7 + 8 as nibbles (code4_row) */
     float *inv4, *err4;
     double *norm2;     /* l2: |x|² */
     int32_t *csum;     /* VNNI and dims ≤ 512: per row Σ codes (dot_vnni_cs) */
-    Row **rows;        /* the row each position held when coded; a reference
-                          is held, so its address cannot come back as a
-                          different row (rows are immutable) */
     size_t none;       /* rows without a distance (inv 0) */
     size_t nodd;       /* … or with one, but without codes (inv 0, err < 0) */
 };

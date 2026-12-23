@@ -475,7 +475,7 @@ static void pack(FtsIndex *ix) {
 static bool update(FtsIndex *ix, const Table *t, Arena *a) {
     RowDiff d = {0};
     const size_t live = ix->slots.live;
-    bool ok = slots_diff(&ix->slots, t, live / 2 + 16, &d) && (d.changed.len <= 16 || d.changed.len < live / 200);
+    bool ok = slots_diff(&ix->slots, t, ix->ver, live / 2 + 16, &d) && (d.changed.len <= 16 || d.changed.len < live / 200);
     if (ok) {
         const bool lists = d.gone.len <= 16 || d.gone.len < live / 1000;
         for (size_t i = 0; i < d.changed.len; i++) {

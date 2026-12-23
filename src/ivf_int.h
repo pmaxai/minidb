@@ -96,7 +96,6 @@ struct Ivf {
     uint32_t *gmem;
     RowSlots slots;  /* the rows (rowslots.h) */
     IvfEntry *ent;   /* by slot, slots.cap of them */
-    uint32_t *posof; /* their positions by slot, made when needed and slots are dead (ivf_positions) */
     uint64_t version; /* of the table the slots are up to date with */
     size_t made_rows; /* rows when the lists were made */
     VEC(uint32_t) none; /* the slots of the rows without a distance (NULL, zero for cosine), ascending; in no list */
@@ -275,10 +274,8 @@ static inline void ivf_minus(float *x, const float *y, uint32_t dims) {
 bool ivf_query(bool l2, const float *q, uint32_t dims, float *qn);
 /* ivf_sync.c: the entries for t's rows, none of them in a list yet; */
 void ivf_entries(Ivf *ix, const Table *t);
-/* no dead slots: every row's slot is its position; */
+/* no dead slots: every row's slot is its position. */
 void ivf_pack(Ivf *ix);
-/* the positions by slot, NULL if they are the same. */
-const uint32_t *ivf_positions(Ivf *ix);
 
 /* An index with these centroids (copied) and empty lists, no entries. */
 Ivf *ivf_shell(uint32_t dims, bool l2, int nlist, const float *cent);

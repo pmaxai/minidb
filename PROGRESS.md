@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 17:42 UTC
+Updated: 2026-12-23 18:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -23,6 +23,14 @@ its first column, GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 18:52 UTC (23 Dec) speed: searches and filters after single changes: what is
+  made from rows follows the last 256 rowids changed (rownotes.c) instead of
+  comparing all rows, and nothing moves the codes of a million rows for one
+  DELETE: 1M vectors without an index 6-55 -> 0.4 ms after a change, with one
+  1.1 -> 0.3, filtered 1.7-2.2 -> 0.3-0.6. tools/probe_changes.py (in the gate).
+- 18:33 UTC (23 Dec) fix: filters gave wrong rows after about 20 single DELETEs in
+  a large table whose column has NULLs or reals (a block's count came back
+  to 0; since 22 Dec 06:34).
 - 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
   table and the few rows they leave of the small ones (cold_join.c): one per
   process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms
@@ -83,9 +91,8 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
    means for the r95 centroid pass (EXPERIMENTS Ideas): for the explorer.
-2. A DELETE of one row in 1M costs 0.4 ms itself: closing the gap in
-   Table.rows (Ideas "storage"), and the caches then compare all Row
-   pointers once (memcmp; a journal of deleted positions would skip it).
+2. A DELETE in the middle of 1M rows costs 0.2 ms for Table.rows, and a
+   filtered search after it 0.3 ms for the column's copy (Ideas "storage").
    Also: ivf_file_load taking codes and statistics from the file; NEON for
    ivf_bits.c and ivf_bytes.c.
 3. Hub sessions store no indexes yet (index data is written inside their
