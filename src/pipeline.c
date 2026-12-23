@@ -29,8 +29,10 @@ enum {
     PROBE = 8,         /* later one in so many, */
     PROBES = 8,        /* and after this many answers the run is judged by them */
     SAMPLE = 4,        /* the main loop times one candidate in so many */
-    BATCH = 16,        /* method batched: answers that wait to be written together, at most, */
-    BATCH_US = 1000,   /* and for how long (looked at when a statement ends) */
+    BATCH = 64,        /* method batched: answers that wait to be written together, at most, */
+    BATCH_US = 4000,   /* for how long (looked at when a statement ends), */
+    BATCH_LEAST = 4,   /* and at least so many if they come in time: */
+    BATCH_STEP_NS = 4000, /* one more for every so much time a statement of the run takes */
 };
 #define STACK_BYTES ((size_t)16 << 20) /* (as the server's sessions) */
 /* Answers that wait for an earlier one: when they hold more than this, no
@@ -237,10 +239,20 @@ static void slot_clear(StrBuf *sb) {
  * would wake on one of them), unless enough answers have come together,
  * the first of them has waited long enough, or the statements are not
  * quick ones (waking the client is little next to such a statement, and
- * its answer should not wait for another). */
+ * its answer should not wait for another).
+ * Enough: what the client has to read when the engine is done is work
+ * that could have been done meanwhile, so the batch grows with the time
+ * the run's statements take: at some microseconds of the client's time an
+ * answer, a batch then costs it about as long as two statements take the
+ * engine. (Searches of 150 us: 37 answers; of 40 us: 10.) */
 static bool due(const Pipeline *p, int64_t now) {
-    return p->next == p->tail || p->unsent >= p->batch_most || now - p->unsent_at >= p->batch_ns ||
-           p->run_ns >= (int64_t)p->run_jobs * p->batch_ns;
+    if (p->next == p->tail || now - p->unsent_at >= p->batch_ns) return true;
+    const int64_t each = p->run_jobs ? p->run_ns / (int64_t)p->run_jobs : 0;
+    if (each >= p->batch_ns) return true;
+    uint64_t most = (uint64_t)(each / BATCH_STEP_NS);
+    if (most < BATCH_LEAST) most = BATCH_LEAST;
+    if (most > p->batch_most) most = p->batch_most;
+    return p->unsent >= most;
 }
 
 /* Hands the waiting answers to the system. Lock held, and let go of while
