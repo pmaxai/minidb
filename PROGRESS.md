@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-23 20:32 UTC
+Updated: 2026-12-23 20:51 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/statements-batched at f8ac4c2 merged 13:00 UTC 23 Dec, new default)
+Proposals: none waiting (exp/vector_index-tree at 298ae46, -place at 6280b3f merged 20:51 UTC 23 Dec)
 Last run: unfinished: this run is still working (20:32 UTC); everything so far is pushed and passed the gate
 
 ## Status
@@ -22,6 +22,9 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 20:51 UTC (23 Dec) proposals merged, both as defaults: exp/vector_index-tree
+  (groups of lists: searches at 1M vectors x1.2-2.4 with the same answers) and
+  exp/vector_index-place (without AMX tiles: hybrid 0.096 -> 0.014 s).
 - 20:32 UTC (23 Dec) speed: queries in a process of their own: a LIMIT along an
   index or the rowids stops when enough rows pass; groups, counts and sets
   come from an index's stored data alone if it has the columns (cold_cover.c):
@@ -83,8 +86,8 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
 
 ## Next (at most 10)
-1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
-   means for the r95 centroid pass (EXPERIMENTS Ideas): for the explorer.
+1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
+   sample relative to its lists' means (EXPERIMENTS Ideas): for the explorer.
 2. A DELETE in the middle of 1M rows costs 0.2 ms for Table.rows, and a
    filtered search after it 0.3 ms for the column's copy (Ideas "storage").
    Also: ivf_file_load taking codes and statistics from the file; NEON for

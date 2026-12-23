@@ -157,6 +157,9 @@ probe_strings, probe_upsert).
 | `tools/probe_col_topk.py [--bin B] [--seed S] [--queries N]` | `ORDER BY col [, …] LIMIT k [OFFSET o]` on a 6500-row table (the column-copy top-k): ties, NULLs, NULLS FIRST/LAST, DESC, WHERE of numeric or other terms, vs sqlite3 and vs `MINIDB_FILTER_SCAN=rows`, in order |
 | `tools/probe_colagg.py [--bin B] [--seed S] [--queries N]` | one-table aggregates (count/sum/total/avg/min/max, DISTINCT, HAVING), also with GROUP BY (one or two keys col / col % c / col / c, text keys with shared 8-byte prefixes and NULs, bare columns, WHERE on an unindexed column; each run twice so the copies get built) over a 6000-row table with mixed values, with and without column copies, against sqlite3 |
 | `tools/sim_resid4.py QUERIES.jsonl [N] [LISTS]` | numpy simulation: rows a 4-bit first pass keeps for far queries with absolute vs centroid-residual codes (EXPERIMENTS Ideas) |
+| `tools/groups_ab.py [-n N] [--parts TARGET:FILTER,…]` | searches in one process with and without the groups of lists in turn: CPU per search |
+| `tools/probe_groups.py [--metric l2] [--far] [--bin B]` | the same answers with groups of lists as without, the exact ones as the scan's, on small clustered indexes |
+| `tools/probe_place.py [--metric l2] [--rows N] [--clusters N] [--dims D]` | lists and rows an exact search reads with rows placed without AMX tiles, checked and not |
 | `tools/probe_vec_index.py [--area vector_index\|vector_scan] [--method ivf\|sq8] [--bin B] [--seed S] [--rows N] [--rounds R] [--dims D …]` | a random vector script (clustered/uniform data, cosine and l2 indexes, filters, LIMIT/OFFSET, DESC, INSERT/UPDATE/DELETE, NULL and zero vectors, rollback) run with the reference (`MINIDB_VECTOR_INDEX=flat`, or `MINIDB_VECTOR_SCAN=f32` with `--area vector_scan`: 20000-row tables, some without an index) and with the method: every line must be equal (exit 1 otherwise); prints how many queries the index or the int8 copy answered |
 | `tools/probe_vec_cold.py` | random tables with vector indexes changed by several processes and on branches: searches through the index in the file, through the one made from it, and exact scans must agree; integrity_check |
 | `tools/small_limits.sh` | builds with the limit for "large" tables (partial reads and changes, stored indexes) at 40 rows and runs the process, server, vector and change probes on them, with the sanitizers too |
@@ -241,7 +244,11 @@ sq8 scan's int8 dot product in AVX2 instead of AVX-512),
 no 4-bit copy), `MINIDB_SQ8_NO_4BIT=1` (no 4-bit first filter),
 `MINIDB_FTS_PAIRS=0` (fts5 posting index without word pairs),
 `MINIDB_IVF_NO_AMX=1` (ivf places rows through coarse centroid groups in
-f32 instead of on AMX tiles), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
+f32 instead of on AMX tiles), `MINIDB_IVF_PLACE=fast` (… and rows far from the
+centroid found there are not tried against all), `MINIDB_IVF_GROUPS=0` (no
+groups of lists above the lists; a number N: from N lists on, for tests on
+small indexes; `ab` with `MINIDB_VTIME=1`: every other search without them,
+timed apart), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
 query's pass over the centroids in f32 instead of 8 bits / bf16 with
 error bounds), `MINIDB_IVF_BF16_CENTROIDS=1` (the exact search's pass in
 bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2` (the vector instructions

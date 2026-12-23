@@ -798,6 +798,10 @@ Ivf *ivf_build(const Table *t, int col, bool l2, int nlist, bool codes) {
      * column's copy, as the first query of every list would make) */
     ivf_place(ix, t, col, todo, n, vcache_peek((Table *)t, col, l2));
     free(todo);
+    /* (last: its memory after the lists' and their codes', which searches
+     * below recall 1 read: made before them, those searches took 10-30%
+     * longer, by where the codes then lay) */
+    ivf_groups_make(ix);
     return ix;
 }
 
@@ -822,6 +826,7 @@ void ivf_free(Ivf *ix) {
     free(ix->curve);
     ivf_est_free(ix->est);
     free_coarse(ix);
+    ivf_groups_free(ix->groups);
     slots_free(&ix->slots);
     mem_free(ix->ent);
     vec_free(&ix->none);

@@ -10,6 +10,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "util.h"
 
@@ -98,6 +99,12 @@ void ivf_bytes_set(IvfBytes *b, int r, const float *x) {
     b->scale[r] = s;
 }
 
+void ivf_bytes_copy(IvfBytes *to, int i, const IvfBytes *from, int j) {
+    memcpy(to->code + (size_t)i * to->pad, from->code + (size_t)j * from->pad, to->pad);
+    to->scale[i] = from->scale[j];
+    to->sum[i] = from->sum[j];
+}
+
 #ifdef HAVE_X86
 #define VNNI __attribute__((target("avx512f,avx512bw,avx512vnni")))
 /* out[r] = Σ q·code of row r, q in 0 … 255. */
@@ -120,6 +127,38 @@ VNNI static void dots_vnni(const uint8_t *q, const int8_t *c, uint32_t pad, int 
         out[r + 3] = _mm512_reduce_add_epi32(a3);
     }
     for (; r < n; r++, c += pad) {
+        __m512i a = _mm512_setzero_si512();
+        for (uint32_t i = 0; i < pad; i += 64) a = _mm512_dpbusd_epi32(a, _mm512_loadu_si512(q + i), _mm512_loadu_si512(c + i));
+        out[r] = _mm512_reduce_add_epi32(a);
+    }
+}
+
+/* out[i] = Σ q·code of row rows[i]: rows scattered over the codes, so the
+ * next four are fetched while four are multiplied. */
+VNNI static void dots_at_vnni(const uint8_t *q, const int8_t *code, uint32_t pad, const uint32_t *rows, int m, int32_t *out) {
+    int r = 0;
+    for (; r + 4 <= m; r += 4) {
+        const int8_t *c0 = code + (size_t)rows[r] * pad, *c1 = code + (size_t)rows[r + 1] * pad;
+        const int8_t *c2 = code + (size_t)rows[r + 2] * pad, *c3 = code + (size_t)rows[r + 3] * pad;
+        for (int k = r + 4; k < r + 8 && k < m; k++) {
+            const char *next = (const char *)code + (size_t)rows[k] * pad;
+            for (uint32_t i = 0; i < pad; i += 64) _mm_prefetch(next + i, _MM_HINT_T0);
+        }
+        __m512i a0 = _mm512_setzero_si512(), a1 = a0, a2 = a0, a3 = a0;
+        for (uint32_t i = 0; i < pad; i += 64) {
+            __m512i x = _mm512_loadu_si512(q + i);
+            a0 = _mm512_dpbusd_epi32(a0, x, _mm512_loadu_si512(c0 + i));
+            a1 = _mm512_dpbusd_epi32(a1, x, _mm512_loadu_si512(c1 + i));
+            a2 = _mm512_dpbusd_epi32(a2, x, _mm512_loadu_si512(c2 + i));
+            a3 = _mm512_dpbusd_epi32(a3, x, _mm512_loadu_si512(c3 + i));
+        }
+        out[r] = _mm512_reduce_add_epi32(a0);
+        out[r + 1] = _mm512_reduce_add_epi32(a1);
+        out[r + 2] = _mm512_reduce_add_epi32(a2);
+        out[r + 3] = _mm512_reduce_add_epi32(a3);
+    }
+    for (; r < m; r++) {
+        const int8_t *c = code + (size_t)rows[r] * pad;
         __m512i a = _mm512_setzero_si512();
         for (uint32_t i = 0; i < pad; i += 64) a = _mm512_dpbusd_epi32(a, _mm512_loadu_si512(q + i), _mm512_loadu_si512(c + i));
         out[r] = _mm512_reduce_add_epi32(a);
@@ -173,4 +212,22 @@ void ivf_bytes_dots(const IvfBytes *b, const uint8_t *q, float step, Arena *a, f
 #endif
         dots_plain(q, b->code, b->pad, b->n, s);
     for (int r = 0; r < b->n; r++) out[r] = (float)(s[r] - 128 * b->sum[r]) * (b->scale[r] * step);
+}
+
+void ivf_bytes_dots_at(const IvfBytes *b, const uint8_t *q, float step, const uint32_t *rows, int m, float *out) {
+    enum { PART = 64 };
+    int32_t s[PART];
+    for (int at = 0; at < m; at += PART) {
+        const int n = m - at < PART ? m - at : PART;
+#ifdef HAVE_X86
+        if (quick()) dots_at_vnni(q, b->code, b->pad, rows + at, n, s);
+        else
+#endif
+            for (int r = 0; r < n; r++) dots_plain(q, b->code + (size_t)rows[at + r] * b->pad, b->pad, 1, s + r);
+        /* (the integers are exact: the same numbers as ivf_bytes_dots gives) */
+        for (int r = 0; r < n; r++) {
+            const uint32_t row = rows[at + r];
+            out[at + r] = (float)(s[r] - 128 * b->sum[row]) * (b->scale[row] * step);
+        }
+    }
 }

@@ -139,7 +139,7 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
 /* Whether reading all rows the filter keeps, on all cores, is quicker than
  * this search is likely to be; the k-th nearest is within D (squared). In
  * nanoseconds per row: tested and, if it passes, looked at. */
-static bool scan_better(const Ivf *ix, const IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
+static bool scan_better(const Ivf *ix, IvfEstQuery *e, const IvfMode *mode, bool tests, double D) {
     double rows = (double)ivf_est_rows(e, D), all = (double)(ix->slots.live - ix->none.len);
     return tests ? rows * (8 + mode->share * 100) > all * (0.1 + mode->share * 60) : rows > all / 4;
 }
@@ -160,7 +160,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     ivf_minus(rel, ix->from, ix->dims);
     const double rr = ivf_dotf(rel, rel, ix->dims);
     IvfEstQuery e;
-    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a);
+    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a, ix, qn, qq);
     BitQuery bq;
     if (ix->stride) bits_query(&bq, rel, ix->dims, a);
     double errs2;
@@ -325,7 +325,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     ivf_minus(rel, ix->from, ix->dims);
     const double rr = ivf_dotf(rel, rel, ix->dims);
     IvfEstQuery e;
-    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a);
+    ivf_est_begin(&e, ix->est, rel, rr, top->k, mode, a, ix, qn, qq);
     BitQuery bq;
     bits_query(&bq, rel, ix->dims, a);
     double errs2;

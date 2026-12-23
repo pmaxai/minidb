@@ -4,6 +4,7 @@
 |---|---|---|---|---|
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
+| vector_index | groups of lists (ivf_groups.c, ivf_est_groups.c, 2026-12-23): lists whose centroids lie together share a bound; exact searches walk groups and lists in one order, those below recall 1 open a group only when the estimate cannot do without its lists; same answers; from 256 lists on when they are clusters; `MINIDB_IVF_GROUPS=0`: without | default (all ivf methods) | one process, 1M, CPU per search: r95 128 -> 100 us, r99 150 -> 125, exact 233 -> 190, with cat < 10 120 -> 84, 109 -> 84, 139 -> 71, exact cat = 7 105 -> 44 | exp/vector_index-tree at 298ae46 |
 | vector_index | placement by groups checked (ivf.c assign_run, 2026-12-23): without AMX tiles a row farther than 3x the usual squared distance from the centroid its near groups gave is tried against all; `MINIDB_IVF_PLACE=fast`: not | default (without tiles) | no tiles, 1M: exact search 68 -> 6 lists; hybrid 0.096 -> 0.014 s (0.207 -> 0.037 on the explorer's machine) | exp/vector_index-place at 6280b3f |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
@@ -341,9 +342,11 @@ memmove, positions instead of slots because scans read it in order.
 - search: **what a search reads every time** (from exp/statements-batched,
   2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
   the engine alone, as the client shares the caches; the largest part that
-  every query reads is the lists' means (768 KB at 1M rows). A level above
-  the lists with rigorous bounds would shrink it to ~100 KB (groups as fine
-  as the data's ~300 clusters; 44 coarse ones failed). The 1-bit scan (25
+  every query read was the lists' means (768 KB at 1M rows; the groups of
+  lists of 2026-12-23 leave ~320 KB, of which the 256 sample rows and their
+  lists' means are half: with the sample relative to its lists' means the
+  estimate would need no sample lists and gain at 200,000 rows, too). The
+  1-bit scan (25
   cycles a row) could read 4-bit groups of signs through pshufb tables of
   the query's partial sums, 64 rows at once. Keyword searches side by side
   wait for each other now and then: which lock is not known.
@@ -3004,3 +3007,131 @@ Risks:
   typ2 (0.49). FAR 2 would move it and check more rows of real data.
 Decision: new default (it only acts on processors without tiles, where it
 wins by far and costs nothing measurable); `fast` stays as the other method.
+
+## vector_index: groups of lists (proposal exp/vector_index-tree at 298ae46, reviewed 20:36-20:51 UTC, 2026-12-23)
+Idea: Every index search begins with a pass over all lists: the query times
+every list's centroid (exact search: 8-bit centroids with rigorous error
+bounds) or every list's mean (below recall 1: ivf_est_begin), 768 KB at
+1M rows, then arrays of nlist numbers. It is what every search reads
+whatever the query, and it has to come back into the second-level cache
+after every search (measured here: 118-160k of the 940k cycles of an r95
+search, 71 cycles a list where 10 would do from the cache).
+
+A level above the lists: groups of lists whose centroids lie together
+(src/ivf_groups.c: the bench's 2000 lists are 300 data clusters of 5-13
+lists each, and come out as 331 groups). A search multiplies with the
+groups' centres and with the lists of a group only when the group can
+matter. Tried before as "groups for the centroid pass"
+(exp/vector_index-groups, dropped): 44 coarse groups and a bound taken
+before any row was read, which excludes nothing. What works is opening
+groups on the way, by what the walk knows then:
+
+**Exact search** (ivf_search.c): the walk's heap holds groups and lists; a
+group's bound is |q - g| - R (R: the farthest row of its lists from the
+centre; triangle inequality, so below every bound of its lists and the
+proof of the exact search stays); a group that comes up is replaced by
+its lists. Of equal bounds the nearest centre comes first (many lists and
+groups have bound 0: the query is inside). When the walk has to count the
+rows that may still matter (the test that sends far queries to the scan),
+the groups within the k-th distance are opened first, or the pass over
+all lists is made after all when they hold more than a quarter of them.
+
+**Below recall 1** (ivf_est_groups.c; the estimate of ivf_est.c): a list
+has five numbers there, made from the query's product with the mean of
+its rows, used for "which list next" (the least key) and for "how many of
+the nearest rows are expected in the lists not read" (a sum over all
+lists through tail tables, by z = (mid - D) * isd). The lists of a group
+share bounds for both from one product with the group's centre G: mid =
+|q - m|^2 + E >= (|q - G| - rho)^2 + E_min, less what 8-bit products can
+be off; key >= that - 2.5 sv * the largest sd; z >= (that - D) * the least
+isd. A group is opened (its lists get their numbers: the same ones as
+the pass gives them, by the same function and the same integer products)
+only when the search cannot do without:
+- the next list: while a group's key bound is not above the least key
+  known. When the lists near the query are read and the next list is one
+  of all the far ones, the bounds (0.6-0.9 for keys of 1.6 here) would
+  open every group in turn: more than 4 at once, and the pass over all
+  lists is made instead (4% of the r95 searches);
+- the rows expected within D: until the groups not opened can hold next
+  to nothing of them (a millionth of the least limit there is, by the
+  largest tail at their z bound: one distance per group, worked out when
+  the search begins);
+- the rows a search will read (ivf_est_rows): the same, and no group may
+  reach down to the lists that count there;
+- a row the query was made from (kin_left): the groups near enough to
+  count there.
+Until then a group's lists stand in the query's arrays as lists read
+do, and the loops of the estimate (least key, the sum, the row count) go
+only over the blocks of 16 lists that hold a list of an opened group. So
+the search reads the same lists and stops at the same place as without
+groups: only a sum within a millionth of its limit could fall the other
+way. Not for filters keeping under 2% (the walk asks at once for what
+takes every list), nor where groups, sample lists and a few more are over
+half the lists (the estimate then goes without: 200,000 bench rows).
+
+What a search below recall 1 multiplies at 1M bench rows: 331 groups'
+centres, the 256 sample rows and the means of their ~238 lists (the
+spread needs them; kept side by side, 91 KB), and 7-14 lists of the
+groups opened: 830 products in 320 KB against 2256 in 866 KB.
+
+Other approaches for the same pass, not built: (B) the means in 4 bits
+(half the bytes, looser estimates); (C, unusual) the pass for all waiting
+searches at once as one matrix product (needs the queries' vectors before
+their statements run). Left for later here: the sample rows relative to
+their lists' means (one product a row instead of two: no sample lists at
+all; changes the estimate's numbers slightly, also without groups), the
+groups' centres relative to the index's `from` (one conversion of the
+query instead of two).
+
+Results of the explorer (Xeon 2.80 GHz without AMX, MINIDB_IVF_GROUPS=ab: both
+ways in one process, CPU per search, medians of 3 processes): r95 422 -> 388
+us, r99 491 -> 471, exact 544 -> 299, r95 cat < 10 233 -> 203, r99 cat < 10
+256 -> 224, exact cat < 10 404 -> 156, exact cat = 7 334 -> 109.
+Where the estimate's time goes (cycles per r95 search, rdtsc in a scratch
+build, the engine alone): without groups the pass over the means 118-160k
+(of 940k for the search), the lists' numbers 18-23k, least keys 5k, the
+stop tests 21-23k (their sums 13-15k), the row count for "scan instead?"
+18k. With groups, before the loops went by blocks: sample rows and lists
+33k, groups' centres with their bounds and the first group 49k.
+
+Measured again here (Xeon 2.10 GHz with AMX):
+- tools/groups_ab.py -n 3: r95 128.5 -> 100.4 us (x1.28), r99 150.2 -> 125.2
+  (x1.20), exact 233.2 -> 189.5 (x1.23); with cat < 10: 119.6 -> 83.8 (x1.43),
+  108.8 -> 84.3 (x1.29), 138.5 -> 71.3 (x1.94); exact with cat = 7 105.4 ->
+  44.4 (x2.37). Every process faster in every row.
+- tests/bench.py, main and the branch in turn, 4 runs each (medians, ms):
+  vec1m_scan 13 -> 9, r95 5.5 -> 5, r95_f10 5.5 -> 4.5, r99 6 -> 6, r99_f10
+  5.5 -> 4.5, exact 8.5 -> 7, exact_f10 6 -> 4, exact_f1 4 -> 3, the rest
+  equal or within a millisecond (vec1m_build 92.5 -> 88, vec_index_build 39
+  -> 36, vec_index_insert 66 -> 61.5, hybrid 12.5 -> 13.5).
+- single searches over a pipe, 600 each, two runs: r95 0.28-0.40 -> 0.26-0.27
+  ms, exact 0.51-0.57 -> 0.41-0.45, exact cat < 10 0.31-0.48 -> 0.17-0.30.
+- the same answers with and without (tools/probe_groups.py: cosine, l2, far
+  queries, checking build), tests/run.py --quick with all five methods in
+  both builds 1820/1820, probe_vec_index with MINIDB_IVF_GROUPS=8 and methods
+  ivf, ivf_rank, ivf_est 0 differ, probe_changes with it 0 differ,
+  probe_recall ivf_rank 0 of 144 groups below the target.
+Risks and open points:
+- Data without clusters, or with one list per cluster: no groups are made
+  (ivf_groups.c: the middle group's lists must lie within a quarter of the
+  way to the next group), nothing changes. Clusters of other shapes than
+  the bench's were only tried in tools/probe_groups.py and
+  tools/probe_recall.py (answers, not times).
+- Queries far from every cluster (the bench's hybrid): every group may
+  matter. Exact: the walk makes the pass over all lists when it has to
+  count (after 4 lists), and after 64 searches most of which did, the
+  next 1024 go without groups; below recall 1 the same by the pass over
+  all lists. Such a search pays the groups' centres on top (331 of 2000
+  products). hybrid: 23 -> 22.5 ms here.
+- "Identical" rests on the tails falling with z (a group's bound uses the
+  largest tail at its z bound; ivf_est_make.c tail_from makes them fall)
+  and on a millionth of the limit being nothing.
+- 200,000-row indexes get nothing below recall 1 (the sample's lists are
+  a quarter of all lists there). With the sample kept relative to its
+  lists' means (see "Idea", last paragraph) they would.
+- Memory: per index the groups' centres in floats and 8 bits (630 KB at
+  1M rows) and the sample lists' means again (91 KB).
+- Not measured on a processor with AMX tiles since the first run (the
+  exact search only, then): tools/groups_ab.py there.
+Decision: new default: every kind of search is faster and the answers are the
+same. `MINIDB_IVF_GROUPS=0` keeps the search without groups.
