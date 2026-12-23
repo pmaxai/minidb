@@ -368,6 +368,39 @@ static bool agg_add(AggState *st, AggKind kind, Value v, Value sep, EvalCtx *ctx
     return true;
 }
 
+bool agg_unsteps(AggKind kind, const Expr *call) {
+    return !call->distinct && !call->nagg_order &&
+           (kind == AGG_COUNT || kind == AGG_COUNT_STAR || kind == AGG_SUM || kind == AGG_TOTAL || kind == AGG_AVG);
+}
+
+bool agg_unstep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx) {
+    if (kind == AGG_COUNT_STAR) {
+        st->count--;
+        return true;
+    }
+    Value v;
+    if (!eval_expr(ctx, call->args[0], &v)) return false;
+    if (v.type == VT_NULL) return true;
+    st->count--;
+    if (kind == AGG_COUNT) return true;
+    const Value n = value_to_numeric(v);
+    if (!st->approx) { /* (all were integers) */
+        if (!__builtin_sub_overflow(st->isum, n.u.i, &st->isum)) return true;
+        st->isum = (int64_t)((uint64_t)st->isum + (uint64_t)n.u.i);
+        kbn_init(st, st->isum);
+        st->approx = st->overflow = true;
+    }
+    if (n.type == VT_REAL) {
+        agg_kbn_step(st, -n.u.r);
+    } else if (n.u.i != INT64_MIN) {
+        kbn_step_int(st, -n.u.i);
+    } else {
+        kbn_step_int(st, INT64_MAX);
+        kbn_step_int(st, 1);
+    }
+    return true;
+}
+
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out) {
     if (st->nord) {
         size_t w = 2 + (size_t)call->nagg_order, n = st->nord;

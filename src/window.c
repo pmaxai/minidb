@@ -151,31 +151,28 @@ static bool frame_offset(EvalCtx *ctx, const WindowSpec *win, const Expr *n, boo
 
 /* Value of a RANGE bound: the first (lo) or one past the last row of the
  * partition idx[ps..pe) whose key is within off of row j's (the single
- * ORDER BY term; NULL keys only reach each other). */
+ * ORDER BY term; keys that are not numbers only reach their equals,
+ * [gs, ge)). The rows are sorted by it. */
 static size_t range_edge(const Value *const *keys, const size_t *idx, size_t ps, size_t pe, size_t j, int col,
-                         const OrderTerm *ot, double off, bool lo, bool preceding) {
+                         const OrderTerm *ot, double off, bool lo, bool preceding, size_t gs, size_t ge) {
     bool desc = ot->desc;
     bool nulls_first = ot->nulls ? ot->nulls == 1 : !desc;
     Value kj = keys[idx[j]][col];
+    if (kj.type != VT_INT && kj.type != VT_REAL) return lo ? gs : ge;
     double c = kj.type == VT_INT ? (double)kj.u.i : kj.u.r;
     /* the bound's value: earlier rows (PRECEDING) are smaller ascending */
     double bound = (preceding != desc) ? c - off : c + off;
-    for (size_t x = ps; x < pe; x++) {
+    while (ps < pe) {
+        const size_t x = ps + (pe - ps) / 2;
         Value v = keys[idx[x]][col];
         bool num = v.type == VT_INT || v.type == VT_REAL;
-        if (kj.type == VT_NULL) { /* NULL: its peers */
-            bool in = v.type == VT_NULL;
-            if (lo && in) return x;
-            if (!lo && !in && x > j) return x;
-            continue;
-        }
         double d = !num ? 0 : v.type == VT_INT ? (double)v.u.i : v.u.r;
         /* position of v relative to bound in the window's order */
         int after = num ? (desc ? (d < bound) - (d > bound) : (d > bound) - (d < bound))
                     : v.type == VT_NULL ? (nulls_first ? -1 : 1)
                                         : (desc ? -1 : 1); /* (text and blobs sort after numbers) */
-        if (lo && after >= 0) return x;
-        if (!lo && after > 0) return x;
+        if (lo ? after >= 0 : after > 0) pe = x;
+        else ps = x + 1;
     }
     return pe;
 }
@@ -187,6 +184,7 @@ static size_t range_edge(const Value *const *keys, const size_t *idx, size_t ps,
 typedef struct Frames {
     size_t *fs, *fe, *gs, *ge;
     bool grows; /* every frame starts at ps and the ends do not go back */
+    bool moves; /* neither the starts nor the ends go back */
 } Frames;
 
 static bool frame_bounds(EvalCtx *ctx, const WindowSpec *win, const size_t *idx, const Value *const *keys, size_t ps,
@@ -219,6 +217,7 @@ static bool frame_bounds(EvalCtx *ctx, const WindowSpec *win, const size_t *idx,
     int fstart = win->frame ? win->fstart : FB_UNBOUNDED_PRECEDING, fend = win->frame ? win->fend : FB_CURRENT;
     int frame = win->frame ? win->frame : FR_RANGE;
     f->grows = fstart == FB_UNBOUNDED_PRECEDING;
+    f->moves = true;
     const OrderTerm *ot = win->norder ? &win->order[0] : NULL;
     for (size_t j = ps; j < pe; j++) {
         size_t i = j - ps, fs = ps, fe = pe;
@@ -229,12 +228,12 @@ static bool frame_bounds(EvalCtx *ctx, const WindowSpec *win, const size_t *idx,
         case FB_PRECEDING:
             if (frame == FR_ROWS) fs = (double)(j - ps) >= so ? j - (size_t)so : ps;
             else if (frame == FR_GROUPS) fs = (double)g >= so ? gfirst[g - (int64_t)so] : ps;
-            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, true);
+            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, true, f->gs[i], f->ge[i]);
             break;
         default: /* FOLLOWING */
             if (frame == FR_ROWS) fs = (double)(pe - j) > so ? j + (size_t)so : pe;
             else if (frame == FR_GROUPS) fs = (double)(ng - (size_t)g) > so ? gfirst[g + (int64_t)so] : pe;
-            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, false);
+            else fs = range_edge(keys, idx, ps, pe, j, win->npart, ot, so, true, false, f->gs[i], f->ge[i]);
             break;
         }
         switch (fend) { /* one past the last row */
@@ -243,17 +242,18 @@ static bool frame_bounds(EvalCtx *ctx, const WindowSpec *win, const size_t *idx,
         case FB_FOLLOWING:
             if (frame == FR_ROWS) fe = (double)(pe - j - 1) > eo ? j + 1 + (size_t)eo : pe;
             else if (frame == FR_GROUPS) fe = (double)(ng - 1 - (size_t)g) > eo ? gfirst[g + (int64_t)eo + 1] : pe;
-            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, false);
+            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, false, f->gs[i], f->ge[i]);
             break;
         default: /* PRECEDING */
             if (frame == FR_ROWS) fe = (double)(j - ps) >= eo ? j + 1 - (size_t)eo : ps;
             else if (frame == FR_GROUPS) fe = (double)g >= eo ? gfirst[g - (int64_t)eo + 1] : ps;
-            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, true);
+            else fe = range_edge(keys, idx, ps, pe, j, win->npart, ot, eo, false, true, f->gs[i], f->ge[i]);
             break;
         }
         f->fs[i] = fs;
         f->fe[i] = fe;
-        if (i && fe < f->fe[i - 1]) f->grows = false;
+        if (i && fe < f->fe[i - 1]) f->grows = f->moves = false;
+        if (i && fs < f->fs[i - 1]) f->moves = false;
     }
     return true;
 }
@@ -266,10 +266,39 @@ static bool frame_excluded(const WindowSpec *win, const Frames *f, size_t ps, si
            (win->exclude == FX_TIES && peer && x != j);
 }
 
+/* min or max over frames that move on: the values that can still be the
+ * answer wait in a queue, the best at its front (of equals the first for
+ * min, the last for max, as from SQLite). */
+static bool win_moving_best(EvalCtx *ctx, const Expr *call, bool max, const WinRow *rows, const size_t *idx, size_t ps, size_t pe,
+                            const Frames *f, Value *wvals, size_t nw, size_t w) {
+    const int coll = expr_collation(call->args[0]);
+    Value *v = arena_alloc_raw(ctx->arena, sizeof *v * (pe - ps + 1));
+    size_t *q = arena_alloc_raw(ctx->arena, sizeof *q * (pe - ps + 1)), head = 0, tail = 0, added = ps;
+    for (size_t j = ps; j < pe; j++) {
+        const size_t i = j - ps;
+        for (; added < f->fe[i]; added++) {
+            Value *x = &v[added - ps];
+            win_set(ctx, &rows[idx[added]]);
+            if (!eval_expr(ctx, call->args[0], x)) return false;
+            if (x->type == VT_NULL) continue;
+            while (tail > head) {
+                const int c = value_compare_coll(v[q[tail - 1] - ps], *x, coll);
+                if (max ? c > 0 : c <= 0) break;
+                tail--;
+            }
+            q[tail++] = added;
+        }
+        while (head < tail && q[head] < f->fs[i]) head++;
+        wvals[idx[j] * nw + w] = head < tail && f->fs[i] < f->fe[i] ? v[q[head] - ps] : v_null();
+    }
+    return true;
+}
+
 /* An aggregate OVER (…) for the partition idx[ps..pe): per row, the
  * aggregate of its frame, into wvals[row * nw + w]. Frames that all start
- * at the partition's start grow one aggregate; others are computed per
- * row. */
+ * at the partition's start grow one aggregate; where they move on, the
+ * rows left behind are taken out of it again if that can be done; others
+ * are computed per row. */
 static bool win_aggregate(EvalCtx *ctx, const Expr *call, const WindowSpec *win, const WinRow *rows,
                           const size_t *idx, const Value *const *keys, size_t ps, size_t pe, Value *wvals, size_t nw,
                           size_t w) {
@@ -278,11 +307,20 @@ static bool win_aggregate(EvalCtx *ctx, const Expr *call, const WindowSpec *win,
     Frames f;
     if (!frame_bounds(ctx, win, idx, keys, ps, pe, &f)) return false;
     bool grows = f.grows && win->exclude == FX_NO_OTHERS && !call->nagg_order;
+    const bool moves = !grows && f.moves && win->exclude == FX_NO_OTHERS;
+    if (moves && (kind == AGG_MIN || kind == AGG_MAX)) return win_moving_best(ctx, call, kind == AGG_MAX, rows, idx, ps, pe, &f, wvals, nw, w);
+    const bool back = moves && agg_unsteps(kind, call);
     AggState *st = arena_alloc(a, sizeof(AggState));
-    size_t added = ps;
+    size_t added = ps, out = ps;
     for (size_t j = ps; j < pe; j++) {
         size_t i = j - ps;
-        if (!grows) {
+        if (back) {
+            for (; out < f.fs[i] && out < added; out++) {
+                win_set(ctx, &rows[idx[out]]);
+                if (!agg_unstep(st, kind, call, ctx)) return false;
+            }
+            if (out < f.fs[i]) out = added = f.fs[i]; /* (rows between frames were never in one) */
+        } else if (!grows) {
             memset(st, 0, sizeof *st);
             added = f.fs[i];
         }

@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-23 02:57 UTC
+Updated: 2026-12-23 03:18 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/statements-ahead merged at da5b9ba, new default)
-Last run: unfinished: this run is still working (02:57 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (03:18 UTC); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -21,6 +21,9 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 03:18 UTC (23 Dec) speed: aggregates over moving window frames take rows
+  out again (min/max: a queue) and RANGE bounds are found by halving; both
+  were quadratic: 20,000 rows 490-1990 -> 5 ms. tools/probe_window_frames.py.
 - 03:14 UTC (23 Dec) speed: a table with some missing vectors (NULL, zero)
   is searched through its index, clusters and int8 copy like any other
   (before: every distance computed): 30k x 64 1.3-2.5 -> 0.06 ms. Exact

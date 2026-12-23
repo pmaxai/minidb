@@ -60,6 +60,11 @@ bool agg_step(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 /* agg_step with the argument's value given (v = what call->args[0]
  * evaluates to for the row; not for count(*)). */
 bool agg_step_value(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value v);
+/* May rows be taken out of the aggregate again (a window's frame that moves
+ * on), in the order they were stepped? agg_unstep does it for the current
+ * row, as SQLite's xInverse. */
+bool agg_unsteps(AggKind kind, const Expr *call);
+bool agg_unstep(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx);
 bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value *out);
 void agg_free(AggState *st);
 
