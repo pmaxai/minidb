@@ -456,7 +456,11 @@ void scan_init(Scan *sc, const SourceList *sl, const FromItem *items, EvalCtx *c
 void scan_fill(Scan *sc, int k, const Row *r) {
     const Source *s = &sc->sl->src[k];
     Value *dst = sc->wide + s->base;
-    if (r) {
+    const FillCols *few = sc->cols ? sc->cols[k] : NULL;
+    if (r && few) { /* (the others stay NULL: nothing reads them) */
+        for (int i = 0; i < few->n; i++) dst[few->col[i]] = r->vals[few->col[i]];
+        dst[s->t->ncols] = v_int(r->rowid);
+    } else if (r) {
         memcpy(dst, r->vals, sizeof(Value) * (size_t)s->t->ncols);
         dst[s->t->ncols] = v_int(r->rowid);
     } else {
@@ -495,9 +499,9 @@ static void level_start(Scan *sc, int k) {
     sc->pos[k] = -1;
     sc->matched[k] = false;
     if (sc->early) {
-        sc->empty &= ~(1u << k);
+        sc->empty &= ~(1ull << (k & 63));
         if (!early_start(sc, k)) {
-            sc->empty |= 1u << k;
+            sc->empty |= 1ull << (k & 63);
             return;
         }
     }
@@ -588,6 +592,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         sc->started = true;
         const Db *db = sc->ctx->db;
         if (db && db->plan) access_plan_note(sc);
+        if (!ahead_plan(sc)) {
+            *ok = false;
+            return false;
+        }
         L = 0;
         level_start(sc, sc->ord ? sc->ord[0] : 0);
     } else {
@@ -595,8 +603,9 @@ static bool scan_next_join(Scan *sc, bool *ok) {
     }
     for (;;) {
         int k = sc->ord ? sc->ord[L] : L;
-        const Row *r = sc->empty >> k & 1 ? NULL : level_next(sc, k);
+        const Row *r = sc->empty >> (k & 63) & 1 ? NULL : level_next(sc, k);
         bool produced = false;
+        if (sc->ahead && r && L == 0) ahead_fetch(sc);
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
@@ -623,7 +632,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
             }
             if (!pass) continue;
         }
-        if (produced && sc->early && !early_pass(sc, L)) continue;
+        if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L)) continue;
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
             if (!sc->rj_hit) {
                 sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof(HashMap));
@@ -634,7 +643,7 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (produced) {
             if (L == n - 1) {
                 sc->alike = sc->counts && r ? access_level_rest(sc, k) : 1;
-                if (sc->early && !early_look(sc)) {
+                if (sc->early_more && !early_look(sc)) {
                     *ok = false;
                     return false;
                 }

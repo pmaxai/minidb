@@ -1,0 +1,22 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["(SELECT 5 UNION SELECT 1)", "(SELECT z FROM b UNION SELECT 1)", "(SELECT z FROM b WHERE id > 1 UNION SELECT 1)"], "rows": [[5, 30, 10]]}
+{"ok": true, "columns": ["z"], "rows": [[30]]}
+{"ok": true, "columns": ["z"], "rows": [[30]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": true, "columns": ["z"], "rows": [[1], [10]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": true, "columns": ["z"], "rows": [[30]]}
+{"ok": true, "columns": ["z"], "rows": [[0]]}
+{"ok": true, "columns": ["z"], "rows": [[1]]}
+{"ok": true, "columns": ["z"], "rows": [[31]]}
+{"ok": true, "columns": ["(SELECT z FROM b UNION SELECT 1 LIMIT 2)", "(SELECT z FROM b UNION SELECT 1 LIMIT 0)", "(SELECT z FROM b UNION SELECT 1 ORDER BY 1)"], "rows": [[1, null, 1]]}
+{"ok": true, "columns": ["1"], "rows": [[1]]}
+{"ok": true, "columns": ["30 IN (SELECT z FROM b UNION SELECT 1 LIMIT 1)", "30 IN (SELECT z FROM b UNION SELECT 1 LIMIT 2)"], "rows": [[1, 0]]}
+{"ok": true, "columns": ["z"], "rows": [[30]]}
+{"ok": true, "columns": ["id", "(SELECT x.z UNION SELECT 0)"], "rows": [[1, 30], [2, 10]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 21, "column": 30, "hint": "columns of b: id, z"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 21, "column": 52, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["(SELECT z FROM b WHERE id > 9 UNION SELECT z FROM b WHERE id > 10)"], "rows": [[null]]}

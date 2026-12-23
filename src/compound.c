@@ -17,6 +17,7 @@ typedef struct RowBuf {
     VEC(Value *) rows;
     int *aff;                 /* the compound's column affinities so far (-1 none) */
     const char **decl0;       /* the first core's declared types (NULL: unknown) */
+    bool first_only;          /* one row is enough */
 } RowBuf;
 
 static bool num_aff(int a) { return a == AFF_NUMERIC || a == AFF_INTEGER || a == AFF_REAL; }
@@ -46,7 +47,24 @@ static bool buf_row(RowSink *k, const Value *vals) {
     Value *copy = arena_alloc_raw(b->a, sizeof(Value) * (size_t)(b->ncols + 1));
     memcpy(copy, vals, sizeof(Value) * (size_t)b->ncols);
     vec_push(&b->rows, copy);
-    return true;
+    return !b->first_only; /* (false without an error: stop) */
+}
+
+/* The rows of UNIONs of which only the first is wanted (LIMIT 1, a scalar
+ * subquery) need no order and no DISTINCT: SQLite makes them UNION ALL,
+ * and so the first core that has a row gives it. Not for a LIMIT that is
+ * an expression, nor when the last operator is another one (3.55). */
+static bool first_row_only(const Select *w, const RowSink *sink) {
+    if (w->norder || w->offset) return false;
+    const Expr *l = w->limit;
+    while (l && l->kind == EX_UNARY && l->op == OP_POS) l = l->a;
+    if (l ? l->kind != EX_LITERAL || l->bound || l->truefalse || l->lit.type != VT_INT || l->lit.u.i != 1 : !sink->one) return false;
+    CompoundOp last = CO_UNION_ALL;
+    for (const Select *c = w->compound; c->next; c = c->next) {
+        last = c->next_op;
+        if (last != CO_UNION && last != CO_UNION_ALL) return false;
+    }
+    return last == CO_UNION;
 }
 
 static const char *op_name(CompoundOp op) {
@@ -328,10 +346,12 @@ static const char **compound_types(const Select *first, const char *const *decl0
 
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer) {
     Arena *a = &db->stmt_arena;
-    RowBuf acc = {.a = a, .ncols = -1, .op = "UNION"};
+    const bool one = first_row_only(w, sink);
+    RowBuf acc = {.a = a, .ncols = -1, .op = "UNION", .first_only = one};
     RowSink ask = {.begin = buf_begin, .row = buf_row, .ud = &acc, .err = err, .typed = sink->typed};
     Select *core = w->compound;
-    bool ok = run_select(db, core, &ask, err, outer);
+    bool ok = run_select(db, core, &ask, err, outer) || (acc.rows.len && !err->set);
+    bool have = one && acc.rows.len;
     w->correlated |= core->correlated;
     outer_merge(w, core, a);
     /* every core runs first: the columns' collations (for UNION, INTERSECT,
@@ -339,9 +359,12 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     VEC(RowBuf) bufs = {0};
     for (Select *c = core; ok && c->next; c = c->next) {
         Select *right = c->next;
-        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff};
+        RowBuf rb = {.a = a, .ncols = acc.ncols, .names = acc.names, .op = op_name(c->next_op), .aff = acc.aff, .first_only = one};
         RowSink rsk = {.begin = buf_begin, .row = buf_row, .ud = &rb, .err = err, .typed = sink->typed};
-        ok = run_select(db, right, &rsk, err, outer);
+        db->dry += have; /* (it only binds then) */
+        ok = run_select(db, right, &rsk, err, outer) || (rb.rows.len && !err->set);
+        db->dry -= have;
+        have = have || (one && rb.rows.len);
         w->correlated |= right->correlated;
         outer_merge(w, right, a);
         vec_push(&bufs, rb);
@@ -365,10 +388,10 @@ bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer
     size_t b = 0;
     bool distinct = false, appended = false; /* a UNION, INTERSECT or EXCEPT; a UNION ALL after it */
     for (; core->next && b < bufs.len; core = core->next, b++) {
-        if (ok) combine(&acc, &bufs.items[b], core->next_op, colls);
+        if (ok) combine(&acc, &bufs.items[b], one ? CO_UNION_ALL : core->next_op, colls);
         vec_free(&bufs.items[b].rows);
         appended = distinct && core->next_op == CO_UNION_ALL;
-        distinct = distinct || core->next_op != CO_UNION_ALL;
+        distinct = !one && (distinct || core->next_op != CO_UNION_ALL);
     }
     vec_free(&bufs);
     /* with any of them SQLite merges sorted inputs: all rows come in order

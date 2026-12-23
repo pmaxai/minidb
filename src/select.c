@@ -736,7 +736,7 @@ static bool subquery_hook(EvalCtx *ctx, const Expr *e, size_t max, const Value *
     /* row values: a row subquery's or `(a, b) IN (SELECT …)`'s columns, rows one after another */
     const int want = e->kind == EX_EXISTS ? 0 : e->rown;
     ListSink ls = {.max = max, .one_col = e->kind != EX_EXISTS && want == 0, .want = want, .setrow = e->setrow, .off = e->off};
-    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err};
+    RowSink sink = {.begin = list_begin, .row = list_row, .ud = &ls, .err = ctx->err, .one = e->kind == EX_SUBQUERY};
     bool ok = run_select(ctx->db, sub, &sink, ctx->err, ctx);
     if (!ok && ctx->err->set) {
         vec_free(&ls.vals);
@@ -1002,7 +1002,7 @@ bool check_unrun(EvalCtx *ctx, Expr *e) {
     if (!e) return true;
     /* SQLite's parser folds `x AND 0` (integer 0 or FALSE) to 0 before
      * binding, so names below it are never checked */
-    if (e->kind == EX_BINARY && e->op == OP_AND && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
+    if (e->kind == EX_BINARY && e->op == OP_AND && !e->joined && (is_false_literal(e->a) || is_false_literal(e->b))) return true;
     if (e->sub && !e->sub->ran) {
         Db *db = ctx->db;
         const int want = e->kind == EX_EXISTS ? 0 : e->rown;

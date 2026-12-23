@@ -29,7 +29,6 @@ typedef struct Early {
 struct EarlyTerms {
     Early t[TERMS];
     int n;
-    uint32_t held;      /* the bits of those that passed: they are tested on every row of their level from then on */
     bool failed;        /* one gave an error */
     Early late[TERMS];  /* with subqueries, not tested yet */
     int nlate;
@@ -67,6 +66,9 @@ static int last_level(const Scan *sc, uint32_t reads) {
 void early_plan(Scan *sc) {
     const SourceList *sl = sc->sl;
     sc->early = NULL;
+    sc->early_at = 0;
+    sc->by_early = 0;
+    sc->early_more = false;
     if (sc->rj || sl->n < 2 || sl->n > LEVELS || sc->done || sc->failed) return;
     const Expr *w;
     int from;
@@ -92,10 +94,12 @@ void early_plan(Scan *sc) {
         }
         any = any || sub || L < usual;
     }
-    if (any) sc->early = et;
+    if (!any) return;
+    sc->early = et;
+    sc->early_more = et->nlate > 0;
+    sc->early_at = et->nlate ? UINT64_MAX : 0; /* (their rows are counted) */
+    for (int i = 0; i < et->n; i++) sc->early_at |= 1ull << et->t[i].level;
 }
-
-uint32_t early_held(const Scan *sc) { return sc->early && !sc->early->failed ? sc->early->held : 0; }
 
 /* False: w is false or NULL for the current rows. */
 static bool holds(Scan *sc, const Expr *w) {
@@ -109,6 +113,11 @@ static bool holds(Scan *sc, const Expr *w) {
     return !ok || value_truth(v) == 1;
 }
 
+/* e passed: it holds from now on, as every row of its level is tested. */
+static void passed(Scan *sc, const Early *e) {
+    sc->by_early = sc->early->failed ? 0 : sc->by_early | e->bit;
+}
+
 bool early_pass(Scan *sc, int L) {
     struct EarlyTerms *et = sc->early;
     const uint32_t found = access_held_found(sc);
@@ -116,7 +125,7 @@ bool early_pass(Scan *sc, int L) {
         const Early *e = &et->t[i];
         if (e->level != L || e->item || (found & e->bit)) continue;
         if (!holds(sc, e->w)) return false;
-        et->held |= e->bit;
+        passed(sc, e);
     }
     et->made[L]++;
     return true;
@@ -127,7 +136,7 @@ bool early_start(Scan *sc, int k) {
     for (int i = 0; i < et->n; i++) {
         if (et->t[i].item != k || !k) continue;
         if (!holds(sc, et->t[i].w)) return false;
-        et->held |= et->t[i].bit;
+        passed(sc, &et->t[i]);
     }
     return true;
 }
@@ -160,7 +169,7 @@ static bool sub_reads(const SourceList *sl, const Expr *e, uint32_t *reads) {
 bool early_look(Scan *sc) {
     struct EarlyTerms *et = sc->early;
     const int last = sc->sl->n - 1;
-    if (!et->nlate || et->made[last] < et->look) return true;
+    if (et->made[last] < et->look) return true;
     et->look *= 4;
     if (!bind_unrun(sc->ctx)) return false;
     int m = 0;
@@ -177,6 +186,10 @@ bool early_look(Scan *sc) {
         et->t[et->n++] = e; /* (from the next row of its level on) */
     }
     et->nlate = m;
+    sc->early_more = m > 0;
+    if (m) return true;
+    sc->early_at = 0;
+    for (int i = 0; i < et->n; i++) sc->early_at |= 1ull << et->t[i].level;
     return true;
 }
 

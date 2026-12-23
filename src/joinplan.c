@@ -15,6 +15,7 @@ struct JoinTerms {
     const Expr *w[TERMS]; /* the AND terms of WHERE, then those of each ON */
     int from[TERMS + 1];  /* 0: WHERE, else the number of the FROM item */
     int n;
+    uint32_t of_item[TERMS + 1]; /* the bits of WHERE's terms, of each ON's (those of items past that: from tells) */
     const Expr *more[MORE]; /* terms that follow from w[of[i]] and equalities (access_derive) */
     int of[MORE], nmore;
 };
@@ -32,6 +33,9 @@ void access_terms(Scan *sc, const Expr *where) {
     struct JoinTerms *t = arena_alloc(sc->ctx->arena, sizeof *t);
     bool all = sc->sl->n <= 64 && split(t, where, 0);
     for (int j = 1; j < sc->sl->n && all; j++) all = split(t, sc->items[j].on, j);
+    for (int i = 0; i < t->n; i++) {
+        if (t->from[i] <= TERMS) t->of_item[t->from[i]] |= 1u << i;
+    }
     sc->terms = all ? t : NULL;
 }
 
@@ -62,7 +66,7 @@ uint32_t access_held_found(const Scan *sc) {
 
 /* The conditions that hold for the current rows because of how they were
  * found, or because they were tested early. */
-static uint32_t held(const Scan *sc) { return access_held_found(sc) | early_held(sc); }
+static uint32_t held(const Scan *sc) { return access_held_found(sc) | sc->by_early; }
 
 bool access_term(const Scan *sc, int i, const Expr **w, int *from) {
     const struct JoinTerms *t = sc->terms;
@@ -74,12 +78,7 @@ bool access_term(const Scan *sc, int i, const Expr **w, int *from) {
 
 bool access_where_holds(const Scan *sc) {
     const struct JoinTerms *t = sc->terms;
-    if (!t || sc->rj) return false;
-    const uint32_t h = held(sc);
-    for (int i = 0; i < t->n && t->from[i] == 0; i++) {
-        if (!(h >> i & 1)) return false;
-    }
-    return true;
+    return t && !sc->rj && !(t->of_item[0] & ~held(sc));
 }
 
 int access_on_passes(Scan *sc, int item) {
@@ -90,9 +89,10 @@ int access_on_passes(Scan *sc, int item) {
         if (!eval_expr(sc->ctx, sc->items[item].on, &v)) return -1;
         return value_truth(v) == 1;
     }
-    const uint32_t h = held(sc);
-    for (int i = 0; i < t->n; i++) {
-        if (t->from[i] != item || (h >> i & 1)) continue;
+    for (uint32_t left = (item <= TERMS ? t->of_item[item] : UINT32_MAX) & ~held(sc); left; left &= left - 1) {
+        const int i = __builtin_ctz(left);
+        if (i >= t->n) break;
+        if (t->from[i] != item) continue;
         if (!eval_expr(sc->ctx, t->w[i], &v)) return -1;
         if (value_truth(v) != 1) return 0;
     }

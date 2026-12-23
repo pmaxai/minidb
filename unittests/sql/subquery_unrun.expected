@@ -26,3 +26,5 @@
 {"ok": true, "changes": 1}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["id", "(SELECT count(*) FROM b WHERE b.id = o.id AND EXISTS (SELECT 1 FROM c WHERE k = b.id))"], "rows": [[1, 0], [3, 1], [5, 1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 30, "column": 67, "hint": "columns of b: id, y"}}
+{"ok": true, "columns": ["id"], "rows": []}

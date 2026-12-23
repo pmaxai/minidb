@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-23 04:56 UTC
+Updated: 2026-12-23 05:25 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -21,6 +21,10 @@ lookups 8 clients 1.3 million/s | server_commit_8 2.5-3.5x one client
 None open.
 
 ## Done (latest 10, newest first)
+- 05:25 UTC (23 Dec) speed: joins by rowid fetch rows ahead (joinahead.c):
+  300k orders with 200k customers 95 -> 26 ms. Fixes: a UNION of which one
+  row is wanted (LIMIT 1, scalar subquery) gives SQLite's row (the first
+  core's first); unknown names in subqueries over a folded `WHERE 0`.
 - 04:56 UTC (23 Dec) speed: conditions of a join are tested as soon as
   their tables have a row (joinearly.c); LIKE, IN, OR, functions and
   subqueries were only tested on finished pairs: 75 -> 3 ms, joins without
@@ -51,9 +55,6 @@ None open.
   need (wintop.c), stored subqueries only what the query can use (push.c):
   numbered searches 14-17 -> 0.3 ms, newest order per customer (1M rows)
   1000 -> 30 ms, one group of a view 20 -> 0.1 ms. tools/probe_push.py.
-- 02:21 UTC (23 Dec) speed: scores made of a distance or rank (1 - d DESC,
-  1 / (1 + d), round(), -rank; score.c) search like it, also in WHERE,
-  joins and groups (max(1 - d)): 30k x 64 3.3 -> 0.5 ms.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list

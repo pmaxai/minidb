@@ -367,6 +367,10 @@ const Expr *access_exact_term(const Scan *sc, int k) {
     return p->kind == LP_INDEX && !p->by ? p->term : NULL;
 }
 
+const Expr *access_rowid_key(const Scan *sc, int k) {
+    return sc->paths && sc->paths[k].kind == LP_ROWID ? sc->paths[k].key : NULL;
+}
+
 size_t access_level_rest(Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
     if (p->mode != LM_LIST || (sc->unsure >> (k & 63) & 1)) return 1;

@@ -69,6 +69,7 @@ struct Expr {
     Value lit;             /* EX_LITERAL */
     Expr *a, *b, *c;       /* operands */
     bool negated;          /* NOT IN, NOT BETWEEN, NOT LIKE */
+    bool joined;           /* AND of the conditions of two queries (fold.c), not the parser's */
     bool glob;             /* EX_LIKE: GLOB instead of LIKE */
     int cast_aff;          /* EX_CAST: target Affinity */
     int agg;               /* EX_FUNC: 1 + aggregate slot, 0 if not one */

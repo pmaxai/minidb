@@ -15,4 +15,4 @@
 {"ok": true, "columns": ["count(*)"], "rows": [[1]]}
 {"ok": true, "columns": ["(SELECT (SELECT i FROM a LIMIT 1)) = '5'"], "rows": [[1]]}
 {"ok": true, "columns": ["(SELECT * FROM (SELECT i FROM a) LIMIT 1) = '5'"], "rows": [[1]]}
-{"ok": true, "columns": ["(SELECT i FROM a UNION SELECT 9) = '5'"], "rows": [[null]]}
+{"ok": true, "columns": ["(SELECT i FROM a UNION SELECT 9) = '5'"], "rows": [[0]]}

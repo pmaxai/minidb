@@ -438,6 +438,9 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx);
  * buffer that the next call overwrites: copy it to keep it. No FROM gives
  * exactly one row. */
 typedef struct LevelPath LevelPath; /* access.c */
+typedef struct FillCols {
+    int n, col[];
+} FillCols;
 
 typedef struct Scan {
     const SourceList *sl;
@@ -470,6 +473,9 @@ typedef struct Scan {
     uint32_t by_paths, by_outer; /* … those that hold for rows the levels' lookups, the outer scan found */
     uint32_t by_lists;  /* … those tested on all rows of a level (LevelPath.mask) */
     struct EarlyTerms *early; /* … those tested before the last level has a row (joinearly.c; NULL: none) */
+    uint32_t by_early;        /* … the bits of those that passed; */
+    uint64_t early_at;        /* … the levels where early_pass has something to do; */
+    bool early_more;          /* … some may still become early (early_look) */
     uint64_t unsure;    /* … levels whose lookup could not be used in the current round */
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     const Expr *own;    /* … outer's WHERE */
@@ -489,7 +495,9 @@ typedef struct Scan {
     int first;          /* joins: 1 + the source that has to be the outermost (0: any; before scan_narrow) */
     int *ord, *lvl;     /* joins in another loop order: ord[level] = source, lvl[source] = level (NULL = FROM order) */
     int *on_lvl;        /* … the level where item j's ON has all its tables */
-    uint32_t empty;     /* … levels without rows in their current round (early_start) */
+    FillCols **cols;    /* … per source the columns the wide row takes (NULL: all; joinahead.c) */
+    struct JoinAhead *ahead; /* … rows of the second level fetched ahead (NULL: none) */
+    uint64_t empty;     /* … levels without rows in their current round (early_start) */
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
     bool walk_back;     /* … from its end */
@@ -725,7 +733,12 @@ uint32_t access_held_found(const Scan *sc); /* the bits of those that hold by th
  * the rows of t that pass them (in the order given, NULL: the table's);
  * NULL if one gives an error. */
 void early_plan(Scan *sc);
-uint32_t early_held(const Scan *sc);
+/* joinahead.c: as the loops start, then after each row of the outermost
+ * table (sc->ahead set). False: an error. */
+bool ahead_plan(Scan *sc);
+void ahead_fetch(Scan *sc);
+/* The key by which level k finds its rows by rowid, or NULL. */
+const Expr *access_rowid_key(const Scan *sc, int k);
 bool early_pass(Scan *sc, int L);
 bool early_start(Scan *sc, int k);
 bool early_look(Scan *sc);
@@ -791,6 +804,7 @@ struct RowSink {
     bool (*row)(RowSink *k, const Value *vals);
     void *ud;
     DbError *err;
+    bool one;   /* a scalar subquery: its first row is all that is read */
     bool typed; /* the columns' affinities and collations matter (a temporary table): scalar subqueries among them are bound first */
     /* set by the query for begin(): per result column its comparison
      * affinity (-1 = none); NULL = unknown (compounds) */

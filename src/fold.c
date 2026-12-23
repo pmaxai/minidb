@@ -192,6 +192,7 @@ static Expr *both(Arena *a, Expr *l, Expr *r) {
     Expr *e = arena_alloc(a, sizeof *e);
     e->kind = EX_BINARY;
     e->op = OP_AND;
+    e->joined = true;
     e->a = l;
     e->b = r;
     e->off = l->off;
