@@ -446,6 +446,12 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   costs that search nothing (the nearest `k` are found, then those over
   the number dropped); without the `ORDER BY … LIMIT` the rows under the
   number are found the same way, in one loop (tables of 1024 rows or more).
+- Scores made of a distance or a rank count as that distance: `SELECT id,
+  1 - vec_distance_cosine(emb, constant) AS score … WHERE score > 0.5
+  ORDER BY score DESC LIMIT 10`, also `100 * (1 - d / 2)`, `1 / (1 + d)`,
+  `round(d, 3)`, `-rank`: one distance (or rank) with `+ - * /` and
+  constants or `round()` around it. So do `max(1 - d)` and `1 - min(d)`
+  with `GROUP BY`.
 - The same over joins: `SELECT d.title FROM chunks c JOIN docs d ON d.id =
   c.doc_id ORDER BY vec_distance_cosine(c.emb, constant) LIMIT 10`, also
   with conditions on `docs`, finds the nearest chunks first (through a
