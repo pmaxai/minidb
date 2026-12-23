@@ -93,6 +93,18 @@ lists 108-114 us without against 117-144 with, in 6 alternations; with
 the groups made after the lists (as now) medians of 6 alternations 120.7
 against 130.4, best 110.3 against 111.5. Noise is 20% between runs here,
 so this is not settled: see "Risks".
+The bench again in alternating order, 8 runs each (14:15-14:25 CET,
+medians, ms): vec1m_exact 9.1 -> 6.95 (x1.31), exact_f10 6.4 -> 4.85
+(x1.32), exact_f1 5.05 -> 3.1 (x1.63), exact_f01 3.55 -> 3.55, vec1m_scan
+8.8 -> 7.35 (x1.20); the searches below recall 1 at 1M x0.89-1.09 (r95
+5.35 -> 5.1, r99 6.05 -> 6.2, r95_f1 4.6 -> 5.15, r99_f10 5.8 -> 5.3),
+vec_index_query 7.1 -> 7.1, vec_filter1 4.4 -> 4.45, hybrid 13.7 -> 13.1,
+builds equal; but vec_filter50 3.65 -> 4.7 (x0.78) again. That search
+(200,000 rows, WHERE cat < 50) goes the way below recall 1 and uses no
+groups; engine alone, 1020 searches each query once, CPU per search, three
+processes each: 57.6 / 55.3 / 57.9 us without groups, 77.8 / 69.4 / 54.0
+with them (identical answers): the same code is a third slower in some
+processes when the groups' memory was allocated before the estimate's.
 Command to repeat them: `MINIDB_IVF_GROUPS=0 python3 tests/bench.py --only "vec1m*,vec_exact,vec_index_build,vec_index_query,vec_filter50,vec_filter1,vec_index_insert,hybrid"` and the same without the variable, in turn.
 
 ## Tests
@@ -114,12 +126,23 @@ other compilers, a unit test for ivf_groups.c, probe_recall.
 Nothing in the file format, build.sh, tests/ or the core types.
 
 ## Risks and open points
-- **Searches below recall 1 may have become slower although their code is
-  the same** (numbers under "Results"). If it is real it is memory: where
-  the lists' codes and the estimate's tables lie after the groups'
-  allocations, or their pages. To settle: tools/statements_blocks.py and
-  the bench with the groups on and off in alternating order, 10+ rounds;
-  a build that allocates the groups' memory but never uses it.
+- **Some searches below recall 1 are slower in some processes although
+  their code is the same** (numbers under "Results": at 1M within the
+  noise in 8 alternating runs, at 200,000 rows with a 50% filter x0.78 in
+  the bench and 54-78 us against 55-58 in the engine alone). It is where
+  memory lies: the groups are allocated after the lists and before the
+  estimate's tables (ivf_est_make) and the calibration, and what comes
+  after them moves. Two loops of the walk whose buffers lie a multiple of
+  4096 bytes apart wait for each other on this processor (a load that
+  looks like it reads what a store just wrote), and malloc decides that
+  distance. Not from this branch as such: without groups the same
+  searches take 110-158 us between processes (r95, 1M). To do first in the
+  next run: find the pair (a scratch build that allocates a block of
+  0-4032 bytes in steps of 64 before ivf_est_make, CPU per search against
+  the size), then give those buffers a fixed place relative to each other
+  (one allocation, or an offset by a cache line), which would help main
+  as well; until then the groups' arrays could come from mem_alloc
+  (pages of their own), so that they move nothing.
 - The plan for the searches below recall 1 (step 3), worked out but not
   built: in ivf_est_begin the per-list arrays (mid, isd, key, left, near)
   start as "no rows" (key INFINITY, left 0) and are filled for a group's
@@ -156,6 +179,9 @@ Nothing in the file format, build.sh, tests/ or the core types.
   after loading, or stored (a file format change: to be avoided).
 
 ## Log (newest first)
+2026-12-23 14:30 CET: the bench in alternating order (8 runs): exact
+searches x1.2-1.6, the others at 1M unchanged, vec_filter50 x0.78: memory
+placement (see "Risks", first point: to do first). End of this run.
 2026-12-23 14:10 CET: groups made after the lists are filled (end of
 ivf_build, after loading); bench A/B and the open question about the
 searches below recall 1 (see "Results" and "Risks"); tools/gate.sh ok with
