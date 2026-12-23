@@ -1,0 +1,69 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 120000}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4286, 12858]]}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4286, 12858]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4286, 12858]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4286, 12858]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4285, 12855]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4284, 12852]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4283, 12849]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)", "sum(b)"], "rows": [[4283, 12849]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[58785]]}

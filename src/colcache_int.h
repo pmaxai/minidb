@@ -21,7 +21,7 @@ typedef struct ColCache {
     Row **rows;        /* the row each position held when read (a reference) */
     uint64_t *bver;    /* per block: Table.version it was read at (UINT64_MAX: never, or
                           its summaries are to be made again: its rows changed) */
-    uint32_t *bnonint; /* per block: rows whose kind is not 1 */
+    uint32_t *bnonint; /* per block: 0 if every row's kind is 1 */
     int8_t *i8;        /* the integer when it fits in a byte (else 0) */
     uint8_t *bsmall;   /* per block: every row's integer fits in i8 (and bnonint == 0) */
     int16_t *i16;      /* the integer when it fits in 16 bits (else 0) */

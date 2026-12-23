@@ -187,7 +187,7 @@ static void cc_close_gaps(ColCache *c, const Table *t) {
             const bool two = b + 1 < nb, redo = gone.len >= CC_B || b >= cc_nblocks(to) || c->bver[b] == UINT64_MAX ||
                                               (two && c->bver[b + 1] == UINT64_MAX);
             if (!redo && two) {
-                c->bnonint[b] += c->bnonint[b + 1];
+                c->bnonint[b] |= c->bnonint[b + 1]; /* (0 or not is what counts; a sum came back to 0 after 20 or so) */
                 c->bsmall[b] = c->bsmall[b] && c->bsmall[b + 1];
                 c->bmed[b] = c->bmed[b] && c->bmed[b + 1];
             }
