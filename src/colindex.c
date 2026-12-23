@@ -319,8 +319,13 @@ void colidx_clone(Table *c, const Table *t) {
     }
 }
 
+static bool automatic(const Table *t, const TableKey *k) {
+    const size_t n = __atomic_load_n(&t->auto_keys.len, __ATOMIC_ACQUIRE);
+    return n && k >= t->auto_keys.items && k < t->auto_keys.items + n;
+}
+
 static void build(Table *t, ColIndex *ci, const TableKey *k) {
-    if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && colidx_of(t, k->cols[0]) == k) made = true;
+    if (t->uid && t->rows.len >= LARGE_TABLE_ROWS && !automatic(t, k)) made = true;
     size_t n = t->rows.len;
     SortItem *items = mem_alloc(sizeof(SortItem) * (n + 1));
     bool ints = true, ordered = true;
@@ -425,6 +430,17 @@ ColIndex *colidx_usable(Table *t, const TableKey *k, bool view) {
     if (cs) cache_build_unlock(cs);
     cacheset_release(cs);
     return ci;
+}
+
+void colidx_put(Table *t, const TableKey *k, ColIndex *ci) {
+    ci->col = k->cols[0];
+    ci->nkey = k->n;
+    ci->key = xmalloc(sizeof(int) * (size_t)k->n);
+    memcpy(ci->key, k->cols, sizeof(int) * (size_t)k->n);
+    ci->built = true;
+    ci->version = t->version;
+    ci->next = t->colidx;
+    __atomic_store_n(&t->colidx, ci, __ATOMIC_RELEASE);
 }
 
 const ColIndex *colidx_built(const Table *t, const TableKey *k) {

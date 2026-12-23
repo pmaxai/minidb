@@ -62,6 +62,9 @@ void colidx_data_keep(ColIndex *ci);
 /* The running statement's number (this thread's): ColIndex.used. */
 uint64_t colidx_statement(void);
 
+/* ci, with its arrays and nothing else set, becomes t's index k. */
+void colidx_put(Table *t, const TableKey *k, ColIndex *ci);
+
 /* Brings the arrays of `from` (valid, behind) up to date in `to`: the same
  * node, or a new one if other threads may read from. */
 void colidx_refresh(const Table *t, const TableKey *k, const ColIndex *from, ColIndex *to);

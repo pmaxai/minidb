@@ -365,14 +365,13 @@ static bool encode_column_index(const Table *t, uint64_t seq, BlobOut *o) {
     return false;
 }
 
-/* The indexes that lookups on their first columns use. */
 static void write_column_indexes(IndexJob *j, size_t i) {
     const Table *t = j->nc->t[i];
     for (int plain = 0; plain < 2; plain++) {
         size_t n = plain ? t->indexes.len : t->keys.len;
         const TableKey *k = plain ? t->indexes.items : t->keys.items;
         for (size_t x = 0; x < n; x++) {
-            if (colidx_of(t, k[x].cols[0]) == &k[x]) write_index(j, i, k[x].seq, encode_column_index);
+            write_index(j, i, k[x].seq, encode_column_index);
         }
     }
 }

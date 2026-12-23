@@ -6,8 +6,8 @@ UPDATEs and DELETEs by such conditions, changes in between; every answer
 compared with sqlite3's. Rows without a full order are compared sorted, with
 a LIMIT by their ORDER BY columns.
 
-usage: tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--script FILE]"""
-import argparse, json, random, sqlite3, subprocess
+usage: tools/probe_index_pick.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--file] [--script FILE]"""
+import argparse, json, os, random, sqlite3, subprocess, tempfile
 
 COLS = "abcd"
 
@@ -126,6 +126,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--rows", type=int, default=0)
     ap.add_argument("--show", type=int, default=5)
+    ap.add_argument("--file", action="store_true", help="in a file, with a new process every few statements")
     ap.add_argument("--script", help="write the statements up to the first difference here")
     a = ap.parse_args()
     n = bad = 0
@@ -158,7 +159,21 @@ def main():
                 kept.append(s)
             except sqlite3.Error:
                 pass
-        out = subprocess.run([a.bin, "--json"], input=";\n".join(kept + [q for q, _ in script]) + ";\n", capture_output=True, text=True).stdout.splitlines()
+        if a.file:  # (every few statements by a new process, which finds the table and its indexes in the file)
+            path = tempfile.mktemp(suffix=".db")
+            parts, i = [kept], 0
+            while i < len(script):
+                k = r.choice([1, 2, 5, 20])
+                parts.append([q for q, _ in script[i : i + k]])
+                i += k
+            out = []
+            for part in parts:
+                out += subprocess.run([a.bin, "--json", path], input=";\n".join(part) + ";\n", capture_output=True, text=True).stdout.splitlines()
+            for end in ("", "-lock", "-journal"):
+                if os.path.exists(path + end):
+                    os.unlink(path + end)
+        else:
+            out = subprocess.run([a.bin, "--json"], input=";\n".join(kept + [q for q, _ in script]) + ";\n", capture_output=True, text=True).stdout.splitlines()
         if len(out) != len(kept) + len(script):
             print("seed %d: %d answers for %d statements" % (seed, len(out), len(kept) + len(script)))
             bad += 1

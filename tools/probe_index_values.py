@@ -6,8 +6,8 @@ nearly do), changes, transactions and savepoints rolled back in between;
 every answer compared with sqlite3's. Rows without a full order are compared
 sorted, with a LIMIT by their ORDER BY terms.
 
-usage: tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--order] [--script FILE]"""
-import argparse, json, random, sqlite3, subprocess
+usage: tools/probe_index_values.py [--bin B] [--seed S] [--rounds N] [--rows N] [--show N] [--order] [--file] [--script FILE]"""
+import argparse, json, os, random, sqlite3, subprocess, tempfile
 
 ITEMS = ["lower(b)", "upper(b)", "a % 5", "a + d", "json_extract(j, '$.k')", "j ->> '$.k'", "j -> '$.k'", "b COLLATE NOCASE", "b COLLATE RTRIM", "e",
          "e COLLATE BINARY", "abs(d)", "length(b)", "coalesce(a, 0)", "CAST(b AS INTEGER)", "substr(b, 1, 3)", "b || a", "a", "b", "d", "c",
@@ -132,7 +132,7 @@ def query(r, few, idx, rows):
 
 def change(r, few, idx, ids, state):
     k = r.random()
-    if k < 0.12:
+    if k < 0.12 and not state["never"]:
         if not state["in"]:
             state["in"] = True
             return "BEGIN"
@@ -163,6 +163,7 @@ def main():
     ap.add_argument("--rows", type=int, default=0)
     ap.add_argument("--show", type=int, default=5)
     ap.add_argument("--order", action="store_true", help="also count the queries that leave the order open and give sqlite3's")
+    ap.add_argument("--file", action="store_true", help="in a file, with a new process every few statements")
     ap.add_argument("--script", help="write the statements up to the first difference here")
     a = ap.parse_args()
     n = bad = free = same = 0
@@ -182,7 +183,7 @@ def main():
             cond = r.choice(CONDS) if r.random() < 0.45 else None
             idx.append((items, cond))
             setup.append("CREATE INDEX i%d ON t(%s)%s" % (i, ", ".join(items), " WHERE " + cond if cond else ""))
-        script, state = [], {"in": False}
+        script, state = [], {"in": False, "never": a.file}
         for _ in range(12):
             for _ in range(4):
                 q = query(r, few, idx, rows)
@@ -197,7 +198,21 @@ def main():
                 kept.append(s)
             except sqlite3.Error as e:
                 print("seed %d: %s: %s" % (seed, s[:200], e))
-        out = subprocess.run([a.bin, "--json"], input=";\n".join(kept + [q for q, _ in script]) + ";\n", capture_output=True, text=True).stdout.splitlines()
+        if a.file:  # (every few statements by a new process, which finds the table and its indexes in the file)
+            path = tempfile.mktemp(suffix=".db")
+            parts, i = [kept], 0
+            while i < len(script):
+                k = r.choice([1, 2, 5, 20])
+                parts.append([q for q, _ in script[i : i + k]])
+                i += k
+            out = []
+            for part in parts:
+                out += subprocess.run([a.bin, "--json", path], input=";\n".join(part) + ";\n", capture_output=True, text=True).stdout.splitlines()
+            for end in ("", "-lock", "-journal"):
+                if os.path.exists(path + end):
+                    os.unlink(path + end)
+        else:
+            out = subprocess.run([a.bin, "--json"], input=";\n".join(kept + [q for q, _ in script]) + ";\n", capture_output=True, text=True).stdout.splitlines()
         if len(out) != len(kept) + len(script):
             print("seed %d: %d answers for %d statements" % (seed, len(out), len(kept) + len(script)))
             bad += 1

@@ -220,6 +220,7 @@ bool store_read_rows(Db *db, Table *t) {
     if (ok) {
         drop_until(&l, t->rows.len);
         loader_finish(&l);
+        if (l.all_new) store_load_indexes(db, t);
         __atomic_store_n(&t->cold, false, __ATOMIC_RELAXED);
         __atomic_store_n(&t->mem_gen, db->view.gen, __ATOMIC_RELEASE); /* (last: others wait for it) */
     } else {
