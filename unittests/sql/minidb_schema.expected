@@ -3,11 +3,11 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "users", "users", "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT DEFAULT 'x', v VECTOR(3), UNIQUE (email), CHECK (length(name) > 0))"], ["index", "users_name", "users", "CREATE INDEX users_name ON users (name)"], ["index", "odd name", "users", "CREATE UNIQUE INDEX \"odd name\" ON users (name, email)"], ["index", "users_v", "users", "CREATE VECTOR INDEX users_v ON users (v) METRIC cosine USING ivf_rank"], ["table", "a", "a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y) STORED, PRIMARY KEY (x, y))"]]}
+{"ok": true, "columns": ["type", "name", "table_name", "sql"], "rows": [["table", "users", "users", "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, name TEXT DEFAULT 'x', v VECTOR(3), UNIQUE (email), CHECK (length(name) > 0))"], ["index", "users_name", "users", "CREATE INDEX users_name ON users (name)"], ["index", "odd name", "users", "CREATE UNIQUE INDEX \"odd name\" ON users (name, email)"], ["index", "users_v", "users", "CREATE VECTOR INDEX users_v ON users (v) METRIC cosine USING ivf_rank"], ["table", "a", "a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y), PRIMARY KEY (x, y))"]]}
 {"ok": true, "columns": ["type", "name", "table_name"], "rows": [["index", "odd name", "users"], ["index", "users_name", "users"], ["index", "users_v", "users"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["name", "sql"], "rows": [["a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y) STORED, w TEXT, PRIMARY KEY (x, y))"]]}
+{"ok": true, "columns": ["name", "sql"], "rows": [["a", "CREATE TABLE a (x, y, z GENERATED ALWAYS AS (x + y), w TEXT, PRIMARY KEY (x, y))"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["type", "name"], "rows": [["table", "users"], ["index", "odd name"], ["index", "users_v"]]}

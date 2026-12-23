@@ -20,9 +20,6 @@ typedef struct Arena {
 void arena_init(Arena *a, size_t block_size);
 /* Returns zeroed memory aligned to 16 bytes. Aborts on out-of-memory. */
 void *arena_alloc(Arena *a, size_t n);
-/* The same for large arrays of which few places are ever used (a flag per
- * table row): only the pages that are touched cost anything. */
-void *arena_alloc_sparse(Arena *a, size_t n);
 /* Like arena_alloc but not zeroed. */
 void *arena_alloc_raw(Arena *a, size_t n);
 char *arena_strndup(Arena *a, const char *s, size_t n);

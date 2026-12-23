@@ -1,0 +1,15 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 500}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["count(*)", "sum(id)", "max(lvl)"], "rows": [[364, 99463, 5]]}
+{"ok": true, "columns": ["id", "lvl"], "rows": [[2, 0], [6, 1], [7, 1], [8, 1], [18, 2], [19, 2], [20, 2], [21, 2], [22, 2], [23, 2], [24, 2], [25, 2], [26, 2], [54, 3], [55, 3], [56, 3], [57, 3], [58, 3], [59, 3], [60, 3]]}
+{"ok": true, "columns": ["id", "path"], "rows": [[1, "e1"], [3, "e1/e3"], [10, "e1/e3/e10"], [31, "e1/e3/e10/e31"], [94, "e1/e3/e10/e31/e94"], [283, "e1/e3/e10/e31/e94/e283"], [284, "e1/e3/e10/e31/e94/e284"], [95, "e1/e3/e10/e31/e95"], [285, "e1/e3/e10/e31/e95/e285"], [286, "e1/e3/e10/e31/e95/e286"], [287, "e1/e3/e10/e31/e95/e287"], [32, "e1/e3/e10/e32"]]}
+{"ok": true, "columns": ["id", "w"], "rows": [[1, 0], [0, 1]]}
+{"ok": true, "columns": ["id", "n"], "rows": [[7, 3], [8, 3], [9, 3], [10, 3], [11, 3], [9, 3], [10, 3], [11, 3], [14, 3], [21, 3], [22, 3], [23, 3], [24, 3], [25, 3], [28, 3], [29, 3], [30, 3], [31, 3], [32, 3], [35, 3], [28, 3], [29, 3], [30, 3], [31, 3], [32, 3], [35, 3], [42, 3], [43, 3], [44, 3], [63, 3], [64, 3], [65, 3], [66, 3], [67, 3], [70, 3], [71, 3], [72, 3], [73, 3], [74, 3], [77, 3]]}
+{"ok": true, "columns": ["group_concat(id)"], "rows": [["499,166,55,18,6,2"]]}
+{"ok": true, "columns": ["count(*)", "sum(i)"], "rows": [[1200000, 720000600000]]}
+{"ok": true, "columns": ["w"], "rows": [[""], ["one"], ["two"], [""], ["three"]]}
+{"ok": true, "columns": ["x"], "rows": [[1], [2], [10], [3], [20], [4], [30], [5]]}
+{"ok": true, "columns": ["x"], "rows": [[9223372036854775800], [9223372036854775801], [9223372036854775802], [9223372036854775803], [9223372036854775804], [9223372036854775805], [9223372036854775806], [9223372036854775807], [9.2233720368547758e+18]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 17, "column": 51, "hint": "columns of a: x"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 18, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}

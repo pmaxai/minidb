@@ -100,8 +100,9 @@ typedef struct ColIndex {
                                 first key column (colindex.c key_prefix) */
     bool ints;               /* every number in the first key column is an integer the prefix
                                 holds in full: equal prefixes are equal numbers (colindex.c) */
-    bool wanted;             /* a lookup wanted it at version wanted_at */
-    uint64_t wanted_at;
+    uint64_t wanted_at;      /* a lookup wanted it at this version (0: none did) */
+    int wants;               /* how many did since it was built last */
+    bool built;              /* it was once (its clones: or theirs) */
     size_t cap;              /* entries pos and pfx have room for */
     uint64_t used;           /* the last statement that got a pointer into pos (colidx_statement) */
     /* notes of changes since (colindex_int.h), rows as numbered in pos, ascending: */
@@ -116,12 +117,24 @@ typedef struct ColIndex {
  * and upsert targets (constraint.c key_index): covers rows [0, nrows)
  * while version is the table's; table_insert_rowid keeps it valid across
  * appended rows, which the next lookup indexes. Owned by the Table. */
+typedef struct KeySlot {
+    uint64_t h;       /* keyidx.h key_hash */
+    Row *row;         /* NULL: an empty slot */
+} KeySlot;
 typedef struct KeyIdx {
-    HashMap map;      /* key bytes (NULL-free keys only) → Row* */
+    KeySlot *slot;    /* the rows by the hash of their key (NULL-free keys only), open addressing */
+    size_t cap, n;    /* slots (a power of two; 0: none yet), rows in them */
+    HashMap map;      /* of a unique XIndex instead: key bytes → Row* (xindex.c) */
     uint64_t version; /* Table.version it is valid at */
     uint64_t seq;     /* TableKey.seq of its key */
     size_t nrows;     /* rows indexed */
 } KeyIdx;
+
+typedef struct TableCheck {
+    char *sql;         /* the CHECK's expression */
+    int col;           /* the column it was written at (it is dropped with that), */
+} TableCheck;
+enum { CHECK_OF_TABLE = -1, CHECK_ANYWHERE = -2 }; /* … none, not known (files written before 2026-12-23) */
 
 typedef struct Table {
     char *name;
@@ -167,7 +180,7 @@ typedef struct Table {
      * SQLite's transient automatic indexes: never stored, listed or
      * cloned; dropped when columns change */
     VEC(TableKey) auto_keys;
-    char **checks;      /* CHECK expression texts */
+    TableCheck *checks;
     int nchecks;
     int txn_level;      /* created or copied at this savepoint level of the open
                            transaction (1 = BEGIN's), 0 = before it (txn.c) */

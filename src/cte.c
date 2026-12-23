@@ -12,11 +12,16 @@
 #include <string.h>
 
 #include "exec_int.h"
+#include "select_int.h"
+#include "astwalk.h"
+#include "rows.h"
 
-/* The CTE is materialized before the outer query reads it: a recursion
- * that only an outer LIMIT would end is stopped here. */
-#define CTE_MAX_ROWS 1000000
-#define CTE_MAX_QUEUE 4000000
+/* A recursion that does not end by itself is stopped here (its rows are
+ * kept until the statement ends): by its rows, its steps that needed a
+ * query of their own, or its memory. */
+#define CTE_MAX_ROWS 10000000
+#define CTE_MAX_STEPS 1000000
+#define CTE_MAX_BYTES ((size_t)1 << 30)
 
 typedef struct QRow {
     Row *r;
@@ -46,7 +51,13 @@ typedef struct CteGen {
     Table *work;
     int64_t limit, offset, added, skipped;
     bool done;
+    bool stepped, plain; /* the recursive selects ran (are bound); they are plain_step */
+    size_t steps, bytes;
+    bool batch;          /* the recursive select runs for many rows at once (batch_step) */
+    RowBulk bulk;        /* (the rows of a long recursion lie together) */
 } Rec;
+
+enum { FEW_ROWS = 256, BATCH = 4096 };
 
 void ctes_push(Db *db, Cte *ctes, int n, const EvalCtx *outer) {
     for (int i = 0; i < n; i++) {
@@ -143,18 +154,23 @@ static void heap_down(Rec *rc, size_t i) {
     }
 }
 
+static bool too_long(Rec *rc, size_t n, const char *what) {
+    db_error(rc->err, "too_complex", ERR_AT_STATEMENT, "recursive table %s has more than %zu %s", rc->c->name, n, what);
+    db_error_hint(rc->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
+    return false;
+}
+
 static bool enqueue(Rec *rc, const Value *vals) {
     if (rc->distinct) {
         distinct_key(&rc->key, vals, rc->ncols);
         if (hm_get(&rc->seen, rc->key.buf, rc->key.len, NULL)) return true;
         hm_put(&rc->seen, rc->key.buf, rc->key.len, NULL);
     }
-    if (rc->qn - rc->qhead >= CTE_MAX_QUEUE) {
-        db_error(rc->err, "too_complex", ERR_AT_STATEMENT, "recursive table %s has more than %d rows waiting", rc->c->name,
-                 CTE_MAX_QUEUE);
-        db_error_hint(rc->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
-        return false;
+    rc->bytes += sizeof(Row) + sizeof(Value) * (size_t)rc->ncols;
+    for (int i = 0; i < rc->ncols; i++) {
+        if (vals[i].type == VT_TEXT || vals[i].type == VT_BLOB || vals[i].type == VT_VECTOR) rc->bytes += vals[i].n * (vals[i].type == VT_VECTOR ? 4ull : 1ull);
     }
+    if (rc->bytes > CTE_MAX_BYTES) return too_long(rc, CTE_MAX_BYTES >> 20, "MB");
     if (!rc->norder && rc->qhead > 0 && rc->qhead * 2 >= rc->qn) { /* FIFO: drop the taken front */
         memmove(rc->q, rc->q + rc->qhead, sizeof(QRow) * (rc->qn - rc->qhead));
         rc->qn -= rc->qhead;
@@ -164,7 +180,7 @@ static bool enqueue(Rec *rc, const Value *vals) {
         rc->qcap = rc->qcap ? rc->qcap * 2 : 64;
         rc->q = xrealloc(rc->q, sizeof(QRow) * rc->qcap);
     }
-    rc->q[rc->qn] = (QRow){row_new(rc->result, vals, 0), rc->seq++};
+    rc->q[rc->qn] = (QRow){row_new_bulk(rc->seq < FEW_ROWS ? NULL : &rc->bulk, rc->result, vals, 0), rc->seq++};
     if (rc->norder) heap_up(rc, rc->qn);
     rc->qn++;
     return true;
@@ -276,44 +292,129 @@ bool cte_is_recursive(const Cte *c) {
     return false;
 }
 
-/* One row out of the queue: added (or skipped for OFFSET) and given to
- * the recursive select(s). False on an error. rc->done when no row can
- * come any more. */
-static bool gen_one(Rec *rc) {
+/* Is s, bound, no more than expressions on the recursive table's row? Then
+ * a step evaluates them and needs no query: what most recursions are (a
+ * series of numbers or dates, splitting a text). */
+static bool plain_step(const Cte *c, const Select *s) {
+    if (s->nfrom != 1 || !refs_cte(s, c->name) || s->ngroup || s->having || s->distinct || s->norder || s->limit || s->offset ||
+        s->outer_aggs || s->nwin || !s->res || expr_has_subquery(s->where)) {
+        return false;
+    }
+    for (int i = 0; i < s->nres; i++) {
+        if (expr_has_subquery(s->res[i]) || has_aggregate(s->res[i]) || has_window(s->res[i])) return false;
+    }
+    return true;
+}
+
+static bool run_plain(Rec *rc, const Row *r) {
+    Source src = {.t = rc->work, .name = rc->c->name};
+    SourceList sl = {&src, 1, rc->ncols + 1};
+    EvalCtx ctx;
+    eval_ctx_for(&ctx, rc->db, &sl, rc->err);
+    ctx.parent = rc->parent;
+    ctx.row = r->vals;
+    ctx.rowid = 1;
+    Value few[16], *vals = rc->ncols <= 16 ? few : arena_alloc(ctx.arena, sizeof *vals * (size_t)rc->ncols);
+    for (const Select *s = rc->first_step; s; s = s->next) {
+        if (s->where) {
+            if (!eval_expr(&ctx, s->where, &vals[0])) return false;
+            if (value_truth(vals[0]) != 1) continue;
+        }
+        for (int i = 0; i < s->nres; i++) {
+            if (!eval_expr(&ctx, s->res[i], &vals[i])) return false;
+        }
+        if (!enqueue(rc, vals)) return false;
+    }
+    return true;
+}
+
+/* r goes into the result, which takes over the reference. */
+static void add_row(Table *result, Row *r) {
+    r->rowid = ++result->last_rowid;
+    rows_push(result, r);
+    table_touch_grown(result, 1);
+}
+
+/* r, out of the queue, is added to the result, or skipped for OFFSET.
+ * rc->done when the recursion stops with it; false on an error. */
+static bool take_row(Rec *rc, Row *r) {
+    Table *result = rc->result;
+    if (rc->skipped < rc->offset) {
+        rc->skipped++;
+        r->rowid = ++result->last_rowid;
+        return true;
+    }
+    if (result->rows.len >= CTE_MAX_ROWS) return too_long(rc, CTE_MAX_ROWS, "rows");
+    row_ref(r);
+    add_row(result, r);
+    rc->added++;
+    rc->done = rc->limit >= 0 && rc->added >= rc->limit;
+    return true;
+}
+
+/* May the recursive select s run for many rows of the queue at once? It
+ * gives the same rows in the same order as run for one after the other if
+ * the recursive table is its outermost loop (as it was for the first row;
+ * then it is kept there) and nothing in it sees which rows come together. */
+static bool batch_step(const Rec *rc, Select *s) {
+    const char *name = rc->c->name;
+    if (rc->norder || s->next || s->ngroup || s->having || s->distinct || s->norder || s->limit || s->offset || s->outer_aggs ||
+        s->nwin || s->nested || s->nfrom < 2 || !s->res || s->outermost < 1 || s->outermost > s->nfrom) {
+        return false;
+    }
+    FromItem *own = &s->from[s->outermost - 1];
+    if (own->sub || own->is_func || !own->name || ascii_casecmp_n(own->name, strlen(own->name) + 1, name, strlen(name) + 1) != 0 ||
+        own->join == JOIN_LEFT) {
+        return false;
+    }
+    for (int i = 0; i < s->nfrom; i++) {
+        const FromItem *it = &s->from[i];
+        if (it->join == JOIN_RIGHT || it->join == JOIN_FULL || it->lateral || expr_reads_table(it->on, name)) return false;
+        if (it != own && (it->sub ? select_reads_table(it->sub, name) : it->name && ascii_casecmp_n(it->name, strlen(it->name) + 1, name, strlen(name) + 1) == 0)) {
+            return false;
+        }
+    }
+    if (expr_reads_table(s->where, name)) return false;
+    for (int i = 0; i < s->nres; i++) {
+        if (expr_reads_table(s->res[i], name) || has_aggregate(s->res[i]) || has_window(s->res[i])) return false;
+    }
+    own->leads = true;
+    return true;
+}
+
+/* One row out of the queue, or many: added (or skipped for OFFSET) and
+ * given to the recursive select(s). False on an error. rc->done when no
+ * row can come any more. */
+static bool gen_more(Rec *rc) {
     Cte *c = rc->c;
-    Table *result = rc->result, *work = rc->work;
+    Table *work = rc->work;
     if (rc->limit >= 0 && rc->added >= rc->limit) {
         rc->done = true;
         return true;
     }
-    Row *r = dequeue(rc);
-    if (!r) {
+    if (rc->plain) {
+        Row *r = dequeue(rc);
+        rc->done = !r;
+        if (!r) return true;
+        const bool fine = take_row(rc, r) && (rc->done || run_plain(rc, r));
+        row_unref(r);
+        return fine;
+    }
+    for (size_t i = 0; i < work->rows.len; i++) row_unref(work->rows.items[i]);
+    work->rows.len = 0;
+    const size_t most = rc->batch ? BATCH : 1;
+    for (Row *r; work->rows.len < most && (r = dequeue(rc));) {
+        rows_push(work, r);
+        if (!take_row(rc, r)) return false;
+        if (rc->done) return true; /* (at once: LIMIT) */
+    }
+    table_touch(work);
+    if (!work->rows.len) {
         rc->done = true;
         return true;
     }
-    if (rc->skipped < rc->offset) {
-        rc->skipped++;
-    } else {
-        if (result->rows.len >= CTE_MAX_ROWS) {
-            row_unref(r);
-            db_error(rc->err, "too_complex", ERR_AT_STATEMENT, "recursive table %s has more than %d rows", c->name, CTE_MAX_ROWS);
-            db_error_hint(rc->err, "end the recursion with a WHERE condition or a LIMIT inside the WITH");
-            return false;
-        }
-        table_insert(result, r->vals);
-        rc->added++;
-        if (rc->limit >= 0 && rc->added >= rc->limit) { /* the recursion stops at once */
-            row_unref(r);
-            rc->done = true;
-            return true;
-        }
-    }
-    /* the recursive select(s) with this row alone as the table */
-    for (size_t i = 0; i < work->rows.len; i++) row_unref(work->rows.items[i]);
-    work->rows.len = 0;
-    work->last_rowid = 0;
-    table_insert(work, r->vals);
-    row_unref(r);
+    if (rc->steps++ >= CTE_MAX_STEPS) return too_long(rc, CTE_MAX_STEPS, "steps");
+    /* the recursive select(s) with these rows alone as the table */
     RowSink step_sink = {.begin = step_begin, .row = step_row, .ud = rc, .err = rc->err};
     bool ok = true;
     c->working = work;
@@ -324,6 +425,11 @@ static bool gen_one(Rec *rc) {
     }
     c->working = NULL;
     ctes_show(rc->db, hidden);
+    if (ok && !rc->stepped) {
+        rc->stepped = rc->plain = true;
+        for (const Select *s = rc->first_step; s; s = s->next) rc->plain = rc->plain && plain_step(c, s);
+        rc->batch = !rc->plain && batch_step(rc, rc->first_step);
+    }
     return ok;
 }
 
@@ -331,6 +437,7 @@ void cte_gen_free(struct CteGen *rc) {
     if (!rc) return;
     for (size_t i = rc->norder ? 0 : rc->qhead; i < rc->qn; i++) row_unref(rc->q[i].r);
     free(rc->q);
+    row_bulk_end(&rc->bulk);
     hm_free(&rc->seen);
     sb_free(&rc->key);
     free(rc);
@@ -339,7 +446,7 @@ void cte_gen_free(struct CteGen *rc) {
 bool cte_gen_more(Table *t, bool *ok) {
     Rec *rc = t->gen;
     size_t before = t->rows.len;
-    while (*ok && !rc->done && t->rows.len == before) *ok = gen_one(rc);
+    while (*ok && !rc->done && t->rows.len == before) *ok = gen_more(rc);
     return *ok && t->rows.len > before;
 }
 
@@ -385,7 +492,7 @@ Table *cte_recursive(Db *db, Cte *c, EvalCtx *ctx, bool lazy) {
         result->gen = rc;
         return result;
     }
-    while (ok && !rc->done) ok = gen_one(rc);
+    while (ok && !rc->done) ok = gen_more(rc);
     cte_gen_free(rc);
     return ok ? result : NULL;
 }

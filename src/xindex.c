@@ -35,7 +35,7 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
     bool plain = true;
     for (int i = 0; i < d->nexprs; i++) {
         Expr *e = d->exprs[i];
-        if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS, err)) return false;
+        if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS | NO_ROWID, err)) return false;
         int c = expr_own_collation(e);
         k->colls[i] = c >= 0 ? c : COLL_BINARY;
         const Expr *x = e->kind == EX_COLLATE ? e->a : e;
@@ -295,10 +295,8 @@ bool xindex_reads(Db *db, const Table *t, const XIndex *x, const char *name) {
 }
 
 static void put_ident(StrBuf *sb, const char *s, bool quote) {
-    bool plain = !quote && lexer_name_start(s[0]);
-    for (const char *p = s; *p && plain; p++) plain = lexer_name_char(*p);
-    if (plain) {
-        sb_puts(sb, s);
+    if (!quote) {
+        sb_name(sb, s); /* (quotes where the name needs them) */
         return;
     }
     sb_putc(sb, '"');

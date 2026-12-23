@@ -227,6 +227,7 @@ typedef struct FromItem {
     struct Flat *flat;     /* a subquery, WITH table or view folded into this query (fold.c): what it shows; its tables are this item … */
     bool part;             /* … and those after it with this set (no name reaches them) */
     bool real;             /* name is a stored table's, whatever WITH has */
+    bool leads;            /* its loop is the outermost: a recursion's step over many rows at once (cte.c) */
     bool *used;            /* per column of the table: named somewhere in the query (set by binding; Source.used) */
 } FromItem;
 
@@ -290,6 +291,7 @@ typedef struct Select {
     bool correlated;       /* refers to columns of an enclosing query */
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
+    short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
     bool subs_last;        /* WHERE's terms with subqueries stand last (subs_last) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;
@@ -364,6 +366,7 @@ typedef struct CreateTable {
     int nkeys;
     const char **checks;   /* CHECK expression source texts */
     uint32_t *check_offs;  /* where each starts in the statement */
+    int *check_cols;       /* the column (its number) each was written at; -1: none */
     int nchecks;
     /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
      * arguments as raw source texts (split at top-level commas), and the
@@ -456,6 +459,9 @@ typedef struct Update {
     int n;
     Expr *where;
     struct Select *from;   /* UPDATE … FROM items (its from list and joins), or NULL */
+    /* an upsert's (upsert_bulk.c): the rows by position, and each one's values for cols */
+    size_t *at, nat;
+    Value **to;
 } Update;
 
 /* DELETE FROM table [WHERE where] */

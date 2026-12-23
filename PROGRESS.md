@@ -22,6 +22,43 @@ embed_docs_minilm 3.3-3.9 | load_rows 0.53 | join3 0.010 | server lookups
 None open.
 
 ## Done (latest 10, newest first)
+- 10:14 UTC (23 Dec) the Python of this container has SQLite 3.55 now, newer
+  than the tests' (3.52-3.54): what differs is listed in
+  docs/DEVELOPMENT.md; excluded.* shows the values as given again after a
+  rowid conflict (09:45 followed 3.55), except with a CHECK or a generated
+  column, as SQLite 3.45 to 3.54.
+- 09:54 UTC (23 Dec) `sqlite_schema` / `sqlite_master` (tools and agents ask for
+  them first). Fixes found by the new tools/probe_alter.py (198,000
+  statements 0 differ): DROP COLUMN left the column's CHECK behind (files
+  know now where a CHECK was written), renames to keywords broke index
+  expressions, a rename changed functions of that name, the rowid in
+  generated columns, STORED columns added to empty tables, DEFAULT of an
+  INTEGER PRIMARY KEY, generated columns after OR REPLACE put in a DEFAULT.
+- 09:41 UTC (23 Dec) speed: upserts of several rows are worked out together,
+  then stored as one INSERT and one UPDATE (upsert_bulk.c): 20,000 rows that
+  all conflict 177 -> 24 ms with a CHECK and a generated column, 2 rows into
+  1M 0.83 -> 0.035 ms. Fixes found by the new tools/probe_upsert.py (144,000
+  statements 0 differ): generated columns that read an automatic id were
+  NULL (!), a rowid that is no integer fails before any conflict, changes()
+  is 0 after every failure, `rowid` alone in DO UPDATE.
+- 09:24 UTC (23 Dec) speed: unique keys in slot tables of row pointers and
+  hashes instead of maps of key bytes (keyidx.c, newkeys.c): 1M rows with a
+  UNIQUE text 1.9 -> 0.57 s (sqlite3 0.8), the first INSERT after it 300 ->
+  55 ms, ROLLBACK TO 205 -> 3 ms (the lookups go back to the old table). An
+  index is built for the second lookup also when rows changed in between.
+- 09:09 UTC (23 Dec) speed: WITH RECURSIVE runs no query per row (cte.c):
+  series and splitting evaluate their expressions directly (1M rows 0.96 ->
+  0.10 s, sqlite3 0.13), joins with trees and graphs run for up to 4096
+  queued rows at once (19,500 rows 58 -> 3.3 ms, sqlite3 8). Limit 10M rows
+  or 1 GB instead of 1M rows. probe_recursive knows graph walks.
+- 08:59 UTC (23 Dec) fix + speed: an upsert of 2000 rows into a table of
+  100,000 ran out of memory (arrays of a flag per table row for each row):
+  flags are kept and only those set are unset (rowflags.c). 1000 rows into
+  100,000: 103 -> 3.6 ms, DO NOTHING 27 -> 0.8 ms.
+- 08:41 UTC (23 Dec) fixes found by the new tools/probe_self_change.py
+  (statements that change the table they read): last_insert_rowid() after an
+  INSERT that failed on a later row, ON CONFLICT clauses checked without
+  rows, RETURNING of new rows that a later one replaced.
 - 08:33 UTC (23 Dec) speed: column indexes follow every kind of change
   (colidx_follow.c): INSERT, UPDATE of indexed columns, DELETE, REPLACE and
   upsert note their rows; lookups read the arrays with the notes or merge
@@ -32,31 +69,6 @@ None open.
 - 08:08 UTC (23 Dec) speed: conditions with subqueries are tested after the
   others (subquery.c subs_last), UPDATE and DELETE keep the results of
   correlated subqueries while they look for rows: 50 -> 5 ms.
-- 07:34 UTC (23 Dec) speed: views, WITH tables and subqueries made of
-  UNION ALL get the query's conditions, ORDER BY and LIMIT into each part
-  (push.c): one row of two tables 7.8 -> 0.02 ms, the newest 7 6 -> 0.03.
-  Compounds with several VALUES rows have no affinity, as in SQLite.
-- 07:08 UTC (23 Dec) speed: joins whose result does not show the order of
-  the rows (counts, sums, groups) loop by the tables' real sizes
-  (joinown.c): 38 -> 2.3 ms, 82 -> 13 ms. Conditions on the outermost
-  table are tested before its row is copied. SQLite's LIKE estimate.
-- 06:18 UTC (23 Dec) joins with stored subqueries loop in SQLite's order
-  (joincost.c access_expected: GROUP BY counts as 100 rows, LIMIT n as n):
-  53 -> 0 of 162 plans differ, small results come first (1 ms -> 0.01).
-  ORDER BY day, id LIMIT k walks an index on day under any WHERE, too.
-- 06:05 UTC (23 Dec) speed, all found by tools/probe_slow.py: compounds
-  with ORDER BY … LIMIT read each part's first rows (7.8 -> 0.06 ms),
-  row values in IN by a hash set (310 -> 3.3 ms), first groups under any
-  WHERE by an index walk, IN sets hold each value once (was quadratic).
-- 05:54 UTC (23 Dec) speed: join levels bounded by other tables' values
-  (`e.at BETWEEN s.a AND s.b`) read a range of rowids or of an index
-  (joinrange.c): 1086 -> 0.2 ms. Found by the new tools/probe_slow.py
-  (random queries, worst ratios to sqlite3). Fix: a race when the int8
-  copy of changed vectors was made on several threads (leaked rows).
-- 05:25 UTC (23 Dec) speed: joins by rowid fetch rows ahead (joinahead.c):
-  300k orders with 200k customers 95 -> 26 ms. Fixes: a UNION of which one
-  row is wanted (LIMIT 1, scalar subquery) gives SQLite's row (the first
-  core's first); unknown names in subqueries over a folded `WHERE 0`.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), 4-bit list
@@ -77,6 +89,8 @@ None open.
    expressions / partial ones are no access path yet (their unique keys
    are kept through appends and in-place UPDATEs, made again after a
    DELETE).
+   An UPDATE of an AUTOINCREMENT id counts for the next one (SQLite's
+   sequence knows INSERTs only).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
    SQLite can hit a UNIQUE error midway.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows

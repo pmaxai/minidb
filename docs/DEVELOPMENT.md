@@ -59,6 +59,22 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 
 ## Comparison tools (references allowed by SPEC hard rule 2)
 
+**Which SQLite.** The tests come from a SQLite between 3.52 and 3.54; the
+Python here may bring another one (`python3 -c "import sqlite3;
+print(sqlite3.sqlite_version)"`: 3.55.0 in the containers since 2026-12-23,
+3.53.1 before; `/usr/bin/python3` has 3.45.1). Before following a
+difference, ask both and look for it in `tests/`. 3.55 differs from the
+tests' version in these, where minidb stays with the tests: `date('2024-02-30',
+'subsec')` and other modifiers without effect (3.55 makes it 03-01), `floor`
+after `weekday` or `start of`, `%g`, `%Y` and julian days of years before 0,
+`printf('%.0e', 1500.0)` (2e+03), `%#04x`, too large widths (an error instead
+of NULL), `substr(x'', 1)` (an empty blob), `substr(x, -9223372036854775808)`,
+`log(b, x)` with b < 1, JSON reals (17 digits instead of 15), the key of
+`json_tree(x, '$[#-1]')`, and `excluded.*` after a conflict on the rowid (the
+columns' types instead of the values as given). So the `*diff.py` tools below
+report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
+probe_strings, probe_upsert).
+
 | Tool | Compares |
 |---|---|
 | `tools/difftest.py [--seeds N]` | random tables and queries vs Python's sqlite3 |
@@ -166,6 +182,9 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 | `tools/probe_index_agg.py [--bin B] [--seed S] [--rounds N]` | count, sum, avg, min, max over ranges of an index asked often (values kept in the index's order, running sums) while the table changes, vs sqlite3 |
 | `tools/probe_first_groups.py [--bin B] [--seed S] [--rounds N]` | `SELECT DISTINCT … ORDER BY … LIMIT`, `GROUP BY … LIMIT` and running totals with LIMIT, answered from the first rows of an index, over random tables, indexes and WHERE terms, vs sqlite3, in order |
 | `tools/probe_text_filter.py [--bin B] [--seed S] [--rounds N]` | WHERE terms decided by the column copies (texts by their first 8 bytes, numbers, `IS NULL`) on full, index, rowid-range and backward scans of a table that changes, vs sqlite3 and vs `MINIDB_FILTER_SCAN=rows` (same order) |
+| `tools/probe_upsert.py [--bin] [--seed] [--rounds] [--steps]` | INSERT … ON CONFLICT of several rows that meet the table's and each other, every kind of key, constraint, generated and automatic column, errors in the middle, changes() and last_insert_rowid(), vs sqlite3 |
+| `tools/probe_alter.py [--bin] [--seed] [--rounds] [--steps]` | random CREATE TABLE, ALTER TABLE (ADD, DROP, RENAME), indexes (also partial, on expressions), views and transactions among INSERTs, UPDATEs and DELETEs: rows, PRAGMA table_xinfo, index_list and sqlite_schema after every statement, vs sqlite3 |
+| `tools/probe_self_change.py [--bin] [--seed] [--rounds] [--steps] [--rows]` | statements that change the table they read (INSERT, REPLACE, upsert … SELECT from it, UPDATE and DELETE with subqueries over it), RETURNING, savepoints, vs sqlite3; best with `--bin ./minidb-check` |
 | `tools/probe_keyidx.py [SEED] [BIN] [ROUNDS]` | the kept unique-key lookups: tables of 60–3000 rows with keys of one and two columns and unique expression indexes under every kind of change (many rows, REPLACE, upserts, moved rowids, rollbacks), a file opened again and again, vs sqlite3 |
 | `tools/probe_conflict.py [SEED] [BIN] [ROUNDS]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE, upserts and constraints with ON CONFLICT actions of their own, with transactions, `changes()` and files reopened half way, vs sqlite3 |
 | `tools/gen_unicode.py > src/unicode_data.c` | regenerates the Unicode tables of the text models |

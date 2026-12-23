@@ -2,7 +2,9 @@
 """Random WITH RECURSIVE queries against Python's sqlite3 (SPEC hard rule
 2; stage 4): initial selects of one or two cores (VALUES, constants, a
 table), UNION or UNION ALL, one or two recursive cores (arithmetic,
-joins with a tree table, NULLs), the recursive select's ORDER BY (column
+joins with a tree table, NULLs), walks over a tree and a graph (joins of
+every kind and order, further tables, subqueries, with and without indexes:
+cte.c batch_step), the recursive select's ORDER BY (column
 numbers, names of the initial select's result, DESC, NULLS FIRST/LAST),
 LIMIT and OFFSET, and outer queries that read the CTE (plain, WHERE,
 LIMIT/OFFSET that ends a recursion that would not end by itself,
@@ -33,7 +35,41 @@ def main():
         rows.append(f"({i}, {'NULL' if parent is None else parent}, 'n{i}', {r.choice(['NULL', str(r.randint(0, 9))])})")
     setup.append("INSERT INTO tree VALUES " + ", ".join(rows) + ";")
 
+    setup.append("CREATE TABLE edge (a INTEGER, b INTEGER, w INTEGER);")
+    setup.append("INSERT INTO edge VALUES " + ", ".join(f"({r.randint(1, 30)}, {r.randint(1, 30)}, {r.randint(0, 9)})" for _ in range(r.choice([20, 60, 90]))) + ";")
+    setup.append(r.choice(["CREATE INDEX edge_a ON edge (a);", "CREATE INDEX edge_ab ON edge (a, b);", "SELECT 1;"]))
+    setup.append(r.choice(["CREATE INDEX tree_p ON tree (parent);", "SELECT 1;"]))
+
+    def walk():
+        """A walk over the graph; its rows are compared in order."""
+        start = r.choice([f"SELECT {r.randint(1, 9)} AS id, 0 AS d", f"SELECT id, 0 AS d FROM tree WHERE parent = {r.randint(1, 4)}",
+                          "VALUES(1, 0), (2, 0), (3, 1)", f"SELECT a, 0 FROM edge WHERE w = {r.randint(0, 9)}"])
+        k = r.randint(1, 3)
+        col = "e.b"
+        frm = r.choice([
+            "c JOIN edge e ON e.a = c.id", "edge e JOIN c ON e.a = c.id", "c, edge e", "edge e, c", "c CROSS JOIN edge e ON e.a = c.id",
+            "edge e CROSS JOIN c ON e.a = c.id", "c LEFT JOIN edge e ON e.a = c.id", "edge e LEFT JOIN c ON e.a = c.id AND c.d < 2",
+            "c JOIN edge e ON e.a = c.id JOIN tree t ON t.id = e.b", "tree t JOIN edge e ON t.id = e.b JOIN c ON e.a = c.id",
+            "c JOIN edge e ON e.a = c.id LEFT JOIN tree t ON t.parent = e.b AND t.w > 4", "c JOIN edge e ON e.a BETWEEN c.id AND c.id + 1",
+            "c JOIN (SELECT a, max(b) AS b, 1 AS w FROM edge GROUP BY a) e ON e.a = c.id", "c JOIN (SELECT a, b, w FROM edge WHERE w > 2) e ON e.a = c.id",
+            "edge e JOIN c ON e.a + 0 = c.id", "c JOIN edge e ON e.w = c.d", "c JOIN tree e2 ON e2.parent = c.id JOIN edge e ON e.a = e2.id",
+            "c RIGHT JOIN edge e ON e.a = c.id AND c.d < 1"])  # (compared without order: SQLite makes it another join)
+        cond = [f"c.d < {k}"]
+        if "ON" not in frm:
+            cond.append("e.a = c.id")
+        cond += r.sample(["e.w <> 3", "e.b % 7 > 0", "NOT EXISTS (SELECT 1 FROM tree x WHERE x.id = e.b AND x.w = c.d)", "e.b NOT IN (SELECT id FROM tree WHERE w = 5)",
+                          "c.id < e.b"], r.choice([0, 0, 1, 2]))
+        d = r.choice(["c.d + 1", "c.d + 1", "c.d + 1", "c.d + 1 + (SELECT count(*) FROM tree x WHERE x.parent = e.b) / 9"])
+        op = r.choice(["UNION ALL", "UNION ALL", "UNION"])
+        tail = r.choice(["", "", "", " LIMIT 40", " LIMIT 25 OFFSET 7", " ORDER BY 2 DESC", " ORDER BY 1 LIMIT 30"])
+        cte = f"WITH RECURSIVE c(id, d) AS ({start} {op} SELECT {col}, {d} FROM {frm} WHERE {' AND '.join(cond)}{tail}) "
+        return cte + r.choice(["SELECT * FROM c;", "SELECT * FROM c;", f"SELECT * FROM c LIMIT {r.randint(1, 60)};", "SELECT count(*), sum(id), max(d) FROM c;",
+                               "SELECT d, count(*) FROM c GROUP BY d ORDER BY d;", "SELECT DISTINCT id FROM c ORDER BY id;"] if "RIGHT" not in frm else ["SELECT * FROM c ORDER BY d, id;"] if "LIMIT" not in tail else
+                              ["SELECT count(*) FROM c;"]), True
+
     def query():
+        if r.random() < 0.4:
+            return walk()
         op = r.choice(["UNION ALL", "UNION ALL", "UNION"])
         kind = r.choice(["count", "count", "tree", "pair"])
         inner_tail = ""

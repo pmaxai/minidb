@@ -3,7 +3,9 @@
  * new rows first and check them here before anything is stored, so a
  * failing statement changes nothing. */
 #include "xindex.h"
+#include "dml.h"
 #include "keyidx.h"
+#include "newkeys.h"
 #include "colindex.h"
 #include "embed.h"
 #include "exec_int.h"
@@ -70,8 +72,8 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err) {
         }
     }
     if (c->nchecks) {
-        t->checks = xmalloc(sizeof(char *) * (size_t)c->nchecks);
-        for (int i = 0; i < c->nchecks; i++) t->checks[i] = xstrndup(c->checks[i], strlen(c->checks[i]));
+        t->checks = xmalloc(sizeof *t->checks * (size_t)c->nchecks);
+        for (int i = 0; i < c->nchecks; i++) t->checks[i] = (TableCheck){xstrndup(c->checks[i], strlen(c->checks[i])), c->check_cols[i]};
         t->nchecks = c->nchecks;
     }
     return true;
@@ -149,7 +151,7 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
     }
     cs->checks = arena_alloc(a, sizeof(Expr *) * (size_t)(t->nchecks + 1));
     for (int i = 0; i < t->nchecks; i++) {
-        cs->checks[i] = parse_expression(a, t->checks[i], strlen(t->checks[i]), err);
+        cs->checks[i] = parse_expression(a, t->checks[i].sql, strlen(t->checks[i].sql), err);
         if (!cs->checks[i] || !bind_expr(cs->checks[i], sl, err)) return false;
     }
     cs->gens = arena_alloc(a, sizeof(Expr *) * (size_t)(t->ncols + 1));
@@ -162,8 +164,26 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
     int loop;
     cs->gen_order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
     cs->ngens = gen_order(t, cs->gens, cs->gen_order, &loop, a);
+    for (int g = 0; g < cs->ngens && t->ipk >= 0; g++) {
+        const int c = cs->gen_order[g];
+        if (!cs->late) {
+            cs->late = arena_alloc(a, (size_t)t->ncols + 1);
+            cs->late[t->ipk] = true;
+        }
+        cs->late[c] = cons_gen_reads(cs, c, cs->late);
+    }
     eval_ctx_for(&cs->ctx, db, sl, err);
     return xkeys_prepare(db, t, sl, &cs->xkeys, &cs->nxkeys, err);
+}
+
+bool cons_late(Cons *cs, Value *vals, int64_t rowid, uint32_t off, DbError *err) {
+    for (int g = 0; g < cs->ngens && cs->late; g++) {
+        const int c = cs->gen_order[g];
+        Value v;
+        if (!cs->late[c]) continue;
+        if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, cs->t, c, v, &vals[c], err, off)) return false;
+    }
+    return true;
 }
 
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out) {
@@ -337,6 +357,31 @@ static bool key_error(Cons *cs, const TableKey *k, const Value *vals, uint32_t o
     return false;
 }
 
+/* A rowid that is no integer. */
+static bool no_integer(const Table *t, Value v, uint32_t off, DbError *err) {
+    db_error(err, "primary_key_violation", off, "datatype mismatch");
+    StrBuf sb;
+    sb_init(&sb);
+    value_to_json(&sb, v);
+    char shown[64];
+    snprintf(shown, sizeof shown, "%s", sb_cstr(&sb));
+    sb_free(&sb);
+    if (t->ipk >= 0) {
+        db_error_hint(err, "table %s, column %s (INTEGER PRIMARY KEY) takes integers only; value: %s", t->name,
+                      t->cols[t->ipk].name, shown);
+    } else {
+        db_error_hint(err, "table %s, the rowid takes integers only; value: %s", t->name, shown);
+    }
+    return false;
+}
+
+bool cons_number_ok(const Cons *cs, const Value *vals, uint32_t off, DbError *err) {
+    const Table *t = cs->t;
+    if (t->ipk < 0 && !cs->rowid_given) return true;
+    const Value v = vals[t->ipk >= 0 ? t->ipk : t->ncols];
+    return v.type == VT_NULL || v.type == VT_INT || no_integer(t, v, off, err);
+}
+
 /* Sets rowids[i] for INSERT (assign_rowids) or takes the rowid alias
  * column for UPDATE; returns false on a non-integer alias value. */
 /* The rowid of a row being written: the INTEGER PRIMARY KEY or the given
@@ -344,44 +389,16 @@ static bool key_error(Cons *cs, const TableKey *k, const Value *vals, uint32_t o
 static bool rowid_of(Cons *cs, Value *vals, int64_t *rowid, int64_t *next, bool assign, int64_t auto_id,
                      uint32_t off, DbError *err) {
     const Table *t = cs->t;
-    if (t->ipk >= 0) {
-        Value v = vals[t->ipk];
-        if (v.type == VT_NULL && assign) {
-            /* the next free number, below */
-        } else if (v.type == VT_INT) {
+    if (t->ipk < 0 && !assign && !cs->rowid_given) return true; /* UPDATE keeps the rowid */
+    if (t->ipk >= 0 || cs->rowid_given) {
+        const Value v = vals[t->ipk >= 0 ? t->ipk : t->ncols];
+        if (v.type == VT_INT) {
             *rowid = v.u.i;
             if (*rowid > *next) *next = *rowid;
             return true;
-        } else {
-            db_error(err, "primary_key_violation", off, "datatype mismatch");
-            StrBuf shown_sb;
-            sb_init(&shown_sb);
-            value_to_json(&shown_sb, v);
-            char shown[64];
-            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
-            sb_free(&shown_sb);
-            db_error_hint(err, "table %s, column %s (INTEGER PRIMARY KEY) takes integers only; value: %s", t->name,
-                          t->cols[t->ipk].name, shown);
-            return false;
         }
-    } else if (!assign && !cs->rowid_given) {
-        return true; /* UPDATE keeps the rowid */
-    } else if (cs->rowid_given && (vals[t->ncols].type != VT_NULL || !assign)) {
-        if (vals[t->ncols].type != VT_INT) {
-            db_error(err, "primary_key_violation", off, "datatype mismatch");
-            StrBuf shown_sb;
-            sb_init(&shown_sb);
-            value_to_json(&shown_sb, vals[t->ncols]);
-            char shown[64];
-            snprintf(shown, sizeof shown, "%s", sb_cstr(&shown_sb));
-            sb_free(&shown_sb);
-            db_error_hint(err, "table %s, the rowid takes integers only; value: %s", t->name, shown);
-            return false;
-        }
-        *rowid = vals[t->ncols].u.i;
-        if (*rowid > *next) *next = *rowid;
-        return true;
-    }
+        if (v.type != VT_NULL || !assign) return no_integer(t, v, off, err);
+    } /* the next free number: */
     if (auto_id == INT64_MIN) return db_error(err, "internal_error", off, "database or disk is full: no free rowid");
     *rowid = auto_id;
     if (*rowid > *next) *next = *rowid;
@@ -463,57 +480,7 @@ static bool key_match(const Table *t, int k, const Value *v, int64_t rid, const 
     return keys_equal(t, v, vi, &t->keys.items[k]);
 }
 
-/* Statements with many new rows find clashes among those through a hash
- * of their key values (and rowids) instead of a scan of the ones before
- * each. Entries: the new row j (added once checked). Chains are filtered
- * by skip when read. */
-typedef struct KeyHash {
-    HashMap map;  /* probe bytes -> 1 + index of the chain's first entry */
-    VEC(size_t) row;
-    VEC(size_t) next; /* 1 + index of the next entry, 0 = end */
-    StrBuf sb;
-} KeyHash;
-
-enum { KEYHASH_MIN_ROWS = 16 };
-
-/* Probe bytes for key k (k < 0: the rowid); false if a key part is NULL. */
-static bool kh_probe(KeyHash *h, const Table *t, int k, const Value *vals, int64_t rowid) {
-    sb_clear(&h->sb);
-    sb_append(&h->sb, (const char *)&k, sizeof k);
-    if (k < 0) {
-        sb_append(&h->sb, (const char *)&rowid, sizeof rowid);
-        return true;
-    }
-    return key_bytes(&h->sb, t, &t->keys.items[k], vals);
-}
-
-static void kh_add(KeyHash *h, const Cons *cs, const Value *vals, int64_t rowid, size_t j) {
-    const Table *t = cs->t;
-    for (int k = -1; k < (int)t->keys.len; k++) {
-        if ((k >= 0 && cs->same_key && cs->same_key[k]) || !kh_probe(h, t, k, vals, rowid)) continue;
-        void *head = NULL;
-        hm_get(&h->map, h->sb.buf, h->sb.len, &head);
-        vec_push(&h->row, j);
-        vec_push(&h->next, (size_t)(uintptr_t)head);
-        hm_put(&h->map, h->sb.buf, h->sb.len, (void *)(uintptr_t)h->row.len);
-    }
-}
-
-static KeyHash *kh_new(void) {
-    KeyHash *h = xcalloc(1, sizeof *h);
-    hm_init(&h->map, false);
-    sb_init(&h->sb);
-    return h;
-}
-
-static void kh_free(KeyHash *h) {
-    if (!h) return;
-    hm_free(&h->map);
-    vec_free(&h->row);
-    vec_free(&h->next);
-    sb_free(&h->sb);
-    free(h);
-}
+enum { NEWKEYS_MIN_ROWS = 16 }; /* (a few new rows are compared one by one) */
 
 /* The constraints find_among looks at: all, or those (not) written ON
  * CONFLICT REPLACE. */
@@ -529,7 +496,7 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                        bool check_rowid, Among which, long *r_out, long *j_out, const TableKey **key, int *xk,
                        DbError *err) {
     Table *t = cs->t;
-    KeyHash *h = cs->kh;
+    NewKeys *nk = cs->newkeys;
     int nkeys = (int)t->keys.len;
     *r_out = *j_out = -1;
     *key = NULL;
@@ -569,7 +536,9 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                 return true;
             }
         } else if (k >= 0) { /* a unique key: the table's lookup for it */
-            Row *hit = key_find(t, *key, vals[i], h != NULL, &used);
+            uint64_t h;
+            if (nk && !newkeys_hash(nk, k, i, &h)) continue; /* (a NULL in it) */
+            Row *hit = nk ? key_find_hash(t, *key, vals[i], h, true, &used) : key_find(t, *key, vals[i], false, &used);
             long r = hit ? row_position(t, hit) : -1;
             if (r >= 0 && !(gone && gone[r])) {
                 *r_out = r;
@@ -583,16 +552,10 @@ static bool find_among(Cons *cs, Value **vals, const int64_t *rowids, size_t i, 
                 return true;
             }
         }
-        if (h) {
-            void *head = NULL;
-            if (!kh_probe(h, t, k, vals[i], rowids[i]) || !hm_get(&h->map, h->sb.buf, h->sb.len, &head)) continue;
-            size_t best = SIZE_MAX;
-            for (size_t e = (size_t)(uintptr_t)head; e; e = h->next.items[e - 1]) {
-                size_t j = h->row.items[e - 1];
-                if (j < best && !(skip && skip[j]) && key_match(t, k, vals[j], rowids[j], vals[i], rowids[i])) best = j;
-            }
-            if (best == SIZE_MAX) continue;
-            *j_out = (long)best;
+        if (nk) {
+            const size_t j = newkeys_find(nk, k, i);
+            if (j == SIZE_MAX) continue;
+            *j_out = (long)j;
             return true;
         }
         for (size_t j = 0; j < i; j++) {
@@ -633,23 +596,38 @@ static OnConflict action_of(OnConflict stmt, int own) {
     return stmt != OC_NONE ? stmt : own != OC_NONE ? (OnConflict)own : OC_ABORT;
 }
 
+/* A NOT NULL column c that is NULL: 1 = it has its DEFAULT now (ON CONFLICT
+ * REPLACE), -1: the row is ignored, 0: an error. */
+static int null_found(Cons *cs, Value *vals, int c, OnConflict stmt, uint32_t off, DbError *err) {
+    const Table *t = cs->t;
+    const OnConflict oc = cs->failed = action_of(stmt, t->cols[c].nn_conflict);
+    if (oc == OC_IGNORE) return -1;
+    if (oc == OC_REPLACE && cs->defaults[c]) {
+        Value d;
+        if (!cons_default(cs, c, &d)) return 0;
+        vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
+        if (vals[c].type != VT_NULL) return 1;
+    }
+    db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name, t->cols[c].name);
+    db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name, t->cols[c].name, t->name);
+    return 0;
+}
+
 int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint32_t off, DbError *err) {
     Table *t = cs->t;
-    for (int c = 0; c < t->ncols; c++) {
-        if (!t->cols[c].not_null || vals[c].type != VT_NULL) continue;
-        const OnConflict oc = cs->failed = action_of(stmt, t->cols[c].nn_conflict);
-        if (oc == OC_IGNORE) return -1;
-        if (oc == OC_REPLACE && cs->defaults[c]) {
-            Value d;
-            if (!cons_default(cs, c, &d)) return 0;
-            vals[c] = apply_affinity(cs->ctx.arena, d, t->cols[c].aff);
-            if (vals[c].type != VT_NULL) continue;
+    bool other = false; /* a value is not what the generated columns were computed from */
+    for (int gen = 0; gen < 2; gen++) { /* (the generated ones after the others) */
+        for (int c = 0; c < t->ncols; c++) {
+            if (!t->cols[c].not_null || vals[c].type != VT_NULL || (cs->gens[c] != NULL) != gen) continue;
+            const int now = null_found(cs, vals, c, stmt, off, err);
+            if (now != 1) return now;
+            other = true;
         }
-        db_error(err, "not_null_violation", off, "NOT NULL constraint failed: %s.%s", t->name,
-                 t->cols[c].name);
-        db_error_hint(err, "column %s.%s of table %s cannot be NULL (value: null)", t->name,
-                      t->cols[c].name, t->name);
-        return 0;
+        for (int g = 0; g < cs->ngens && other && !gen; g++) {
+            const int c = cs->gen_order[g];
+            Value v;
+            if (!cons_generated(cs, c, vals, rowid, &v) || !convert_for_column(cs->ctx.arena, t, c, v, &vals[c], err, off)) return 0;
+        }
     }
     cs->ctx.row = vals;
     cs->ctx.rowid = rowid;
@@ -659,7 +637,7 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
         if (!eval_expr(&cs->ctx, cs->checks[k], &r)) return 0;
         if (value_truth(r) != 0) continue;
         if (oc == OC_IGNORE) return -1;
-        db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k]);
+        db_error(err, "check_violation", off, "CHECK constraint failed: %s", t->checks[k].sql);
         /* the values of the columns the constraint reads */
         bool used[256] = {false};
         StrBuf shown = {0};
@@ -669,7 +647,7 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict stmt, uint3
             sb_printf(&shown, "%s%s = ", shown.len ? ", " : "", t->cols[c].name);
             value_to_json(&shown, vals[c]);
         }
-        db_error_hint(err, "table %s, constraint CHECK (%s)%s%s", t->name, t->checks[k], shown.len ? "; values: " : "",
+        db_error_hint(err, "table %s, constraint CHECK (%s)%s%s", t->name, t->checks[k].sql, shown.len ? "; values: " : "",
                       sb_cstr(&shown));
         sb_free(&shown);
         return 0;
@@ -727,7 +705,9 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 if (t->autoinc && cs->auto_max > m) m = cs->auto_max; /* (past every rowid ever) */
                 auto_id = m == INT64_MAX ? random_free_rowid(t, gone, rowids, skip, i) : m + 1;
             }
+            const bool unnamed = assign && cs->late && vals[i][t->ipk].type != VT_INT;
             if (!rowid_of(cs, vals[i], &rowids[i], &next, assign, auto_id, off, err)) return false;
+            if (unnamed && !cons_late(cs, vals[i], rowids[i], off, err)) return false;
             if (rowids[i] > cs->auto_max) cs->auto_max = rowids[i];
         }
         int ok = cons_row_checks(cs, vals[i], rowids[i], stmt, off, err);
@@ -744,13 +724,14 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
             cs->done_rows++;
-            if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
+            cs->done_rowid = rowids[i];
+            if (cs->newkeys) newkeys_add(cs->newkeys, i);
             continue;
         }
-        if (!cs->kh && i >= KEYHASH_MIN_ROWS) {
-            cs->kh = kh_new();
+        if (!cs->newkeys && i >= NEWKEYS_MIN_ROWS) {
+            cs->newkeys = newkeys_new(t, n, vals, rowids, skip, cs->same_key);
             for (size_t x = 0; x < i; x++) {
-                if (!(skip && skip[x])) kh_add(cs->kh, cs, vals[x], rowids[x], x);
+                if (!(skip && skip[x])) newkeys_add(cs->newkeys, x);
             }
         }
         long r, j;
@@ -773,13 +754,17 @@ static bool check_rows(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *
                 gone[r] = edirty = any_gone = true;
                 note_gone(cs, (size_t)r);
             }
-            else skip[j] = true, ndirty = true;
+            else {
+                skip[j] = ndirty = true;
+                if (cs->later) cs->later[j] = true;
+            }
         }
         if (!skip || !skip[i]) {
             if (!nany || rowids[i] > nmax) nmax = rowids[i];
             nany = true;
             cs->done_rows++;
-            if (cs->kh) kh_add(cs->kh, cs, vals[i], rowids[i], i);
+            cs->done_rowid = rowids[i];
+            if (cs->newkeys) newkeys_add(cs->newkeys, i);
             for (int x = 0; x < cs->nxkeys; x++) xkey_add(&cs->ctx, &cs->xkeys[x], vals[i], rowids[i], i);
         }
     }
@@ -797,11 +782,11 @@ bool cons_check(Cons *cs, Value **vals, int64_t *rowids, size_t n, bool *gone, b
             for (int j = 0; j < key->n; j++) cs->same_key[k] &= key->cols[j] >= 0 && !cs->changed[key->cols[j]];
         }
     }
-    cs->kh = NULL; /* (made when it is needed) */
+    cs->newkeys = NULL; /* (made when they are needed) */
     xkeys_free(cs->xkeys, cs->nxkeys); /* (each call starts from the table's rows) */
     bool ok = check_rows(cs, vals, rowids, n, gone, skip, oc, assign, rowid_set, off, err);
-    kh_free(cs->kh);
-    cs->kh = NULL;
+    newkeys_free(cs->newkeys);
+    cs->newkeys = NULL;
     xkeys_free(cs->xkeys, cs->nxkeys);
     return ok;
 }

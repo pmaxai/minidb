@@ -13,6 +13,7 @@
 #include "aggregate.h"
 #include "ast.h"
 #include "catalog.h"
+#include "rowflags.h"
 #include "rowmem.h"
 #include "error.h"
 #include "exec.h"
@@ -96,6 +97,7 @@ struct Db {
     bool dirty;                   /* changes since the last commit */
     CommitGroup group;            /* commits.h */
     RowBulk bulk;                 /* the rows of INSERTs of many rows */
+    RowFlags flags;               /* rows matched and deleted by the running statement */
     bool (*over)(void *ud);       /* db_set_over */
     void *over_ud;
     char *loaded;                 /* the table with vectors that an INSERT went to (malloc'd; else NULL), … */
@@ -198,12 +200,16 @@ typedef struct Cons {
     Expr **checks;    /* t->nchecks */
     Expr **gens;      /* per column: generated column expression, else NULL */
     int *gen_order, ngens; /* those columns, each after the ones it reads */
+    bool *late;       /* per column: a generated one that reads the INTEGER PRIMARY KEY (NULL: none), */
+                      /* computed once a new row has its number: cons_late */
     EvalCtx ctx;
     /* UPDATE: the table row each new row replaces. Rows are then checked
      * one after another as SQLite does (row i sees the new values of the
      * rows before it and the old values of the rows after it). */
     const size_t *src_rows;
-    size_t done_rows; /* new rows written (UPDATE's change count) */
+    size_t done_rows; /* new rows written (UPDATE's change count), */
+    int64_t done_rowid; /* … and the last one's rowid */
+    bool *later;      /* RETURNING (else NULL): the new rows that a later one replaced */
     OnConflict failed; /* cons_check returned false: what the constraint asked for, */
     size_t at;         /* and the new row that broke it */
     bool taken;        /* UPDATE: a row was gone (REPLACE) when its turn came */
@@ -215,7 +221,7 @@ typedef struct Cons {
                         * replaced (AUTOINCREMENT counts on from there) */
     size_t *gone;      /* the table rows REPLACE deleted, by position (statement arena) */
     size_t ngone, gone_cap;
-    struct KeyHash *kh; /* cons_check only: key hash for big statements */
+    struct NewKeys *newkeys; /* cons_check only: the keys of a big statement's rows */
     struct XKey *xkeys; /* unique indexes on expressions / partial (xindex.h) */
     int nxkeys;
     /* INSERT naming rowid (no INTEGER PRIMARY KEY): each new row's rowid is
@@ -250,8 +256,9 @@ bool views_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
 /* ---- ddl_check.c ---- */
 /* False (with an error) for what SQLite does not take in the expressions of
  * `what`, e.g. "index expressions": subqueries and aggregates, also
- * NO_NONDET functions that are not deterministic, NO_ROWS row values. */
-enum { NO_NONDET = 1, NO_ROWS = 2 };
+ * NO_NONDET functions that are not deterministic, NO_ROWS row values,
+ * NO_ROWID the rowid by that name. */
+enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4 };
 bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err);
 /* CREATE TABLE's expressions (CHECK, DEFAULT, generated columns), parsed
  * and bound against the new table, errors at their place in the
@@ -265,6 +272,8 @@ bool added_default(const Table *t, const ColumnDef *cd, Arena *a, Value *out, Db
 int gen_order(const Table *t, Expr *const *gens, int *order, int *loop, Arena *a);
 
 struct SourceList;
+/* ADD COLUMN's CHECKs and generated column: the same (sl: the table with the column). */
+bool added_exprs_ok(Db *db, const struct SourceList *sl, const CreateTable *c, DbError *err);
 bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
@@ -273,6 +282,11 @@ bool cons_default(Cons *cs, int col, Value *out);
  * affinity. Computed in Cons.gen_order, a generated column may read
  * others. */
 bool cons_generated(Cons *cs, int col, const Value *vals, int64_t rowid, Value *out);
+/* Is the number that new row vals names (if it does) an integer? */
+bool cons_number_ok(const Cons *cs, const Value *vals, uint32_t off, DbError *err);
+/* The generated columns of new row vals that wait for its number (rowid),
+ * which vals has by now. */
+bool cons_late(Cons *cs, Value *vals, int64_t rowid, uint32_t off, DbError *err);
 /* Before cons_generated over n rows: computes the texts of the embed()
  * calls of generated column col for all rows at once (embed_prefetch, on
  * all cores). rowids may be NULL (then the INTEGER PRIMARY KEY or 0). Any
@@ -356,6 +370,7 @@ typedef struct Source {
     const unsigned char *kind; /* … and NEST_* */
     const struct Flat *flat; /* a folded subquery: the columns that names reach (not t's) */
     bool part;        /* a further table of one: no name reaches it */
+    bool by_name;     /* only name.column reaches it (excluded): not the rowid alone either (see hidden) */
     bool *used;       /* per column: the query names it (FromItem.used; not the rowid; what subqueries name once they are bound) */
 } Source;
 
@@ -929,9 +944,16 @@ bool returning_emit(Db *db, const Stmt *st, const char *table, RetRows *rr, Outp
  * with under ON CONFLICT clause u (*hit NULL if none). */
 bool upsert_find(Db *db, Table *t, const struct Upsert *u, const Value *row, bool rowid_known, int64_t rowid,
                  Row **hit, DbError *err);
+/* What can be wrong with clause u whatever the rows are: its target, names. */
+bool upsert_check(Db *db, Table *t, const struct Upsert *u, DbError *err);
+/* The key of t that u's target names, found by hash (NULL: the rowid); false with an error. */
+bool upsert_key(const Table *t, const struct Upsert *u, const TableKey **key, DbError *err);
+/* The row of t with row's key k (NULL: none), with this rowid. */
+Row *row_with_key(Table *t, const TableKey *k, const Value *row, bool many);
+Row *row_with_rowid(const Table *t, int64_t rowid);
 /* DO UPDATE: the SET values for row old (excluded = proposed) into out[u->n];
  * *apply false when the clause's WHERE rejects it. */
-bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Row *old, const Value *proposed, int64_t prowid,
+bool upsert_values(Db *db, Table *t, const struct Upsert *u, const Value *old, int64_t old_rowid, const Value *proposed, int64_t prowid,
                    Value *out, bool *apply, DbError *err);
 /* An internal savepoint around one statement (upserts): undone on failure. */
 void txn_stmt_begin(Db *db);
@@ -1054,7 +1076,8 @@ bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, co
  * index (vector indexes included), tables by name, each followed by its
  * indexes. The sql is rebuilt from the catalog (so ALTER TABLE shows).
  * Caller frees the table. */
-Table *schema_table(Db *db);
+/* sqlite: as sqlite_schema / sqlite_master (tbl_name, rootpage, the automatic indexes). */
+Table *schema_table(Db *db, bool sqlite);
 /* sqlite_sequence (schema.c): the AUTOINCREMENT tables' largest rowids. */
 Table *sequence_table(Db *db);
 /* A name as SQL reads it back: in quotes if it has to be. */

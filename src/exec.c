@@ -224,6 +224,7 @@ void db_close(Db *db) {
     ivf_file_free(db->ivf_file);
     fts_file_free(db->fts_file);
     row_bulk_end(&db->bulk);
+    flags_free(&db->flags);
     free(db->loaded);
     free(db->behind);
     branch_free_all(db);
@@ -402,6 +403,16 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     arena_reset(&db->stmt_arena);
 }
 
+/* Was it a row's value that failed, not the statement's text? */
+static bool while_running(const DbError *err) {
+    static const char *const others[] = {"datatype mismatch", "integer overflow", "malformed JSON", "string or blob too big"};
+    if (is_constraint_error(err) || err->off == ERR_AT_STATEMENT || strcmp(err->code, "vector_dimension_mismatch") == 0) return true;
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        if (strcmp(err->message, others[i]) == 0) return true;
+    }
+    return false;
+}
+
 /* INSERT, UPDATE, DELETE; with RETURNING, the changed rows are kept and
  * returned as rows instead of the count. */
 static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
@@ -434,7 +445,7 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
      * constraint) leaves 0 or what OR FAIL kept, one refused before it ran
      * leaves them */
     const bool stay = ok || db->partial;
-    if (stay || is_constraint_error(err)) db->last_changes = stay ? changes : 0;
+    if (stay || while_running(err)) db->last_changes = stay ? changes : 0;
     if (stay) db->total_changes += changes;
     return ok;
 }
@@ -556,6 +567,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     embed_prefetch_clear();
     cold_end(db);
     cache_end();
+    flags_end(&db->flags);
     arena_reset(&db->stmt_arena);
     if (db->hub) hub_statement(db, false);
 }

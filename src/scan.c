@@ -173,7 +173,11 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         vec_push(&db->temps, t);
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_schema", 13) == 0) {
-        t = schema_table(db);
+        t = schema_table(db, false);
+        vec_push(&db->temps, t);
+    }
+    if (!t && (ascii_casecmp_n(it->name, strlen(it->name), "sqlite_schema", 13) == 0 || ascii_casecmp_n(it->name, strlen(it->name), "sqlite_master", 13) == 0)) {
+        t = schema_table(db, true);
         vec_push(&db->temps, t);
     }
     if (!t && strlen(it->name) == 15 && ascii_casecmp_n(it->name, 15, "sqlite_sequence", 15) == 0) {

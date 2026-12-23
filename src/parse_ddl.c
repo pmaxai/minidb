@@ -348,6 +348,7 @@ CreateTable *parse_create_table(Parser *p) {
     KeyVec keys = {0};
     TextVec checks = {0};
     OffVec check_offs = {0};
+    VEC(int) check_cols = {0};
     for (bool constraints = false;;) {
         if (is_table_constraint(&p->tok)) {
             constraints = true;
@@ -361,6 +362,7 @@ CreateTable *parse_create_table(Parser *p) {
             parse_column_constraints(p, &cd, &keys, &checks, &check_offs);
             vec_push(&cols, cd);
         }
+        while (check_cols.len < checks.len) vec_push(&check_cols, constraints ? -1 : (int)cols.len - 1);
         if (failed(p) || !accept_op(p, ",")) break;
     }
     if (!failed(p)) expect_op(p, ")");
@@ -392,11 +394,14 @@ CreateTable *parse_create_table(Parser *p) {
         if (checks.len) memcpy(c->checks, checks.items, sizeof(char *) * checks.len);
         c->check_offs = arena_alloc(p->a, sizeof(uint32_t) * (checks.len + 1));
         if (check_offs.len) memcpy(c->check_offs, check_offs.items, sizeof(uint32_t) * check_offs.len);
+        c->check_cols = arena_alloc(p->a, sizeof(int) * (checks.len + 1));
+        if (check_cols.len) memcpy(c->check_cols, check_cols.items, sizeof(int) * check_cols.len);
     }
     vec_free(&cols);
     vec_free(&keys);
     vec_free(&checks);
     vec_free(&check_offs);
+    vec_free(&check_cols);
     return failed(p) ? NULL : c;
 }
 

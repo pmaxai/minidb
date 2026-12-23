@@ -8,18 +8,21 @@
 #define MINIDB_KEYIDX_H
 
 #include "catalog.h"
-#include "strbuf.h"
 
 /* Equal, non-NULL values of a and b in every column of k? */
 bool keys_equal(const Table *t, const Value *a, const Value *b, const TableKey *k);
-/* The bytes of key's value in vals, in the key's collations (equal keys,
- * equal bytes), appended to out; false if a key part is NULL. */
-bool key_bytes(StrBuf *out, const Table *t, const TableKey *key, const Value *vals);
+/* A hash of key's value in vals, in the key's collations (equal keys, equal
+ * hashes); false if a part of it is NULL. int_hash: of a rowid. */
+bool key_hash(const Table *t, const TableKey *key, const Value *vals, uint64_t *h);
+uint64_t int_hash(int64_t i);
 
 /* The row of t whose key equals vals' (NULL: none, or vals has a NULL in
  * it); *used = false: no lookup (a small table, or one that changes more
  * than it is searched) and the caller scans. many: more searches follow. */
 Row *key_find(Table *t, const TableKey *key, const Value *vals, bool many, bool *used);
+/* The same with key_hash's h of vals (which has no NULL in the key). */
+Row *key_find_hash(Table *t, const TableKey *key, const Value *vals, uint64_t h, bool many, bool *used);
+void keyidx_free(KeyIdx *ki);
 /* The position of the row with this rowid, -1 = none: for tables in rowid
  * order (not Table.unsorted). */
 long rowid_position(const Table *t, int64_t rowid);
@@ -41,5 +44,10 @@ void keys_settle(Table *t);
 /* After the rows moved (keys_settle) or left (keys_deleted), and the touch:
  * the lookups right at version v are right now, too. */
 void keys_carry(Table *t, uint64_t v);
+
+/* ROLLBACK: `to` is the table again that `from` was made a copy of and took
+ * the lookups from (txn.c table_for_write); it gets them back without
+ * from's changes, if those are few. */
+void keys_return(Table *to, Table *from);
 
 #endif

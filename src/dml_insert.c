@@ -1,5 +1,5 @@
 /* INSERT, also from a SELECT, OR …, and with ON CONFLICT clauses (upserts). */
-#include "dml.h"
+#include "insert_int.h"
 #include "cold_write.h"
 #include "colindex.h"
 #include "fts_index.h"
@@ -11,26 +11,47 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Rows to insert, built completely before any is stored, so a failing
- * row stores nothing. */
-typedef struct InsertBuf {
-    Arena *a;
-    Table *t;
-    const Insert *ins;
-    const int *target; /* value i goes to column target[i] */
-    const bool *again; /* value i's column was named before: it is not used (NULL: none was) */
-    int ntarget;
-    uint32_t off;      /* error position */
-    VEC(Value *) rows;
-    VEC(Value *) given; /* with an upsert: each row's values as given, per target
-                           (excluded.* reads them without column affinity, as SQLite) */
-} InsertBuf;
+/* Does clause u look for the rowid (alone)? */
+static bool rowid_clause(const Table *t, const Upsert *u) {
+    if (u->ntarget != 1) return !u->ntarget;
+    const int c = table_find_column(t, u->target[0]);
+    return c >= 0 ? c == t->ipk : is_rowid_name(u->target[0]);
+}
+
+/* SQLite (of the tests, up to 3.54) looks for the rowid before it gives a new
+ * row's values their columns' types, unless a CHECK or a generated column
+ * needs them first: after a conflict on the rowid excluded.* has the values
+ * as given. */
+static bool shows_given(const Table *t, const Insert *ins) {
+    bool any = false;
+    for (int k = 0; k < ins->nups; k++) any |= ins->ups[k].do_update && rowid_clause(t, &ins->ups[k]);
+    for (int c = 0; c < t->ncols; c++) any = any && !t->cols[c].gen_sql;
+    return any && !t->nchecks;
+}
 
 static void keep_given(InsertBuf *b, const Value *src) {
-    if (!b->ins->nups) return;
+    if (!b->as_given) return;
     Value *g = arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1));
     for (int i = 0; i < b->ntarget; i++) g[i] = value_copy(b->a, src[i]);
     vec_push(&b->given, g);
+}
+
+Value *insert_excluded(const InsertBuf *b, const Upsert *u, size_t r, Value *full, int64_t own, bool rowid_known,
+                       int64_t hit) {
+    const Table *t = b->t;
+    Value *excl = full;
+    if (b->as_given && rowid_known && hit == own && rowid_clause(t, u)) {
+        excl = arena_alloc_raw(b->a, sizeof(Value) * (size_t)(t->ncols + 1));
+        memcpy(excl, full, sizeof(Value) * (size_t)(t->ncols + 1));
+        for (int i = 0; i < b->ntarget; i++) {
+            const int c = b->target[i];
+            if (c == t->ncols || c == t->ipk || (b->again && b->again[i])) continue;
+            const Value v = b->given.items[r][i];
+            excl[c] = v.type == VT_INT && t->cols[c].aff == AFF_REAL ? v_real((double)v.u.i) : v; /* (reading a REAL column makes it one) */
+        }
+    }
+    if (t->ipk >= 0 && !rowid_known) excl[t->ipk] = v_int(own);
+    return excl;
 }
 
 static bool count_error(InsertBuf *b, int nvals, DbError *err) {
@@ -107,7 +128,7 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
             keep_given(b, ins->lits[r]);
             continue;
         }
-        Value *given = ins->nups ? arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1)) : NULL;
+        Value *given = b->as_given ? arena_alloc(b->a, sizeof(Value) * (size_t)(b->ntarget + 1)) : NULL;
         for (int i = 0; i < b->ntarget; i++) {
             Expr *e = ins->rows[r][i];
             Value v;
@@ -124,14 +145,14 @@ static bool insert_values(Db *db, InsertBuf *b, DbError *err) {
 /* DEFAULT values for the columns the INSERT leaves out, then the
  * constraint checks; stores the rows only if all pass. */
 /* Defaults and generated columns of every row of b. */
-static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
+bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
     Cons *cs = csp;
     Table *t = b->t;
     for (int i = 0; i < b->ntarget; i++) cs->rowid_given |= b->target[i] == t->ncols;
     bool *given = arena_alloc(b->a, (size_t)t->ncols + 1);
     for (int i = 0; i < b->ntarget; i++) given[b->target[i]] = true;
     for (int c = 0; c < t->ncols; c++) {
-        if (given[c] || !cs->defaults[c]) continue;
+        if (given[c] || !cs->defaults[c] || c == t->ipk) continue; /* (an INTEGER PRIMARY KEY gets the next number) */
         for (size_t r = 0; r < b->rows.len; r++) {
             Value v;
             if (!cons_default(cs, c, &v)) return false;
@@ -144,6 +165,10 @@ static bool insert_fill(InsertBuf *b, Cons *csp, DbError *err) {
         cons_embed_prefetch(cs, c, b->rows.items, NULL, b->rows.len);
         for (size_t r = 0; r < b->rows.len; r++) {
             Value v, *row = b->rows.items[r];
+            if (cs->late && cs->late[c] && row[t->ipk].type != VT_INT) { /* (cons_late, when it has its number) */
+                row[c] = v_null();
+                continue;
+            }
             int64_t rowid = t->ipk >= 0 && row[t->ipk].type == VT_INT ? row[t->ipk].u.i : 0;
             if (!cons_generated(cs, c, row, rowid, &v)) return false;
             if (!convert_for_column(b->a, t, c, v, &row[c], err, b->off)) return false;
@@ -231,14 +256,14 @@ static void let_go(Row **old, size_t n) {
     for (size_t i = 0; old && i < n; i++) row_unref(old[i]);
 }
 
-static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
+bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Table *t = b->t;
     SourceList sl;
     Source src;
     Cons cs;
     if (!single_source(db, t->name, 0, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
-    if (!insert_fill(b, &cs, err)) return false;
+    if (!b->filled && !insert_fill(b, &cs, err)) return false;
     size_t n = b->rows.len;
     int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
     if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, err)) return false;
@@ -246,10 +271,12 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     bool *skip = arena_alloc(b->a, n + 1);
     /* (only REPLACE deletes rows) */
     const bool replaces = b->ins->conflict == OC_REPLACE || (b->ins->conflict == OC_NONE && t->conflicts);
-    bool *gone = replaces ? arena_alloc_sparse(b->a, t->rows.len + 1) : NULL;
+    bool *gone = replaces ? flags_take(&db->flags, t->rows.len + 1) : NULL;
     Row **placed = arena_alloc(b->a, sizeof(Row *) * (n + 1));
+    if (db->ret) cs.later = arena_alloc(b->a, n + 1);
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
+        if (cs.done_rows) db->last_insert_rowid = cs.done_rowid; /* (SQLite had stored those before) */
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
             Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
             for (size_t r = 0; r < cs.at; r++) {
@@ -264,12 +291,22 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         return false;
     }
+    if (gone) {
+        flags_unset(gone, cs.gone, cs.ngone);
+        flags_give(&db->flags, gone);
+    }
     Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, n, placed);
     /* changes = rows inserted, also new rows a later one replaced */
     const long long changes = (long long)cs.done_rows;
     RowBulk *bulk = n >= 256 ? &db->bulk : NULL; /* (many rows lie together, and most stay) */
     for (size_t r = 0; r < n; r++) {
-        if (skip[r]) continue;
+        if (skip[r]) {
+            if (!cs.later || !cs.later[r]) continue;
+            Row *was = row_new(t, b->rows.items[r], rowids[r]);
+            ret_add(db, was);
+            row_unref(was);
+            continue;
+        }
         if (!placed[r]) table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
         db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
@@ -282,6 +319,19 @@ static bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     return true;
 }
 
+bool insert_rowid(const InsertBuf *b, const Value *raw, const Value *full, int64_t *rowid) {
+    const Table *t = b->t;
+    bool known = false;
+    for (int i = 0; i < b->ntarget; i++) {
+        const int c = b->target[i];
+        const Value v = c == t->ncols ? raw[t->ncols] : full[c];
+        if ((c != t->ncols && c != t->ipk) || v.type != VT_INT) continue;
+        known = true;
+        *rowid = v.u.i;
+    }
+    return known;
+}
+
 /* INSERT … ON CONFLICT: row by row, each sees the rows before it: a row
  * that conflicts (on a clause's target, tried in order) is skipped (DO
  * NOTHING) or turns into an UPDATE of the row it meets (DO UPDATE, with
@@ -292,9 +342,16 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
     const char *tname = b->t->name;
     /* (a single row fails or not as a whole: nothing to undo, and no copy
      * of the table's row pointers for it) */
+    for (int k = 0; k < ins->nups; k++) {
+        if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
+    }
+    long long changes = 0;
+    if (upsert_bulk(db, b, &changes, err)) {
+        if (!err->set) out_changes(out, changes);
+        return !err->set;
+    }
     const bool undo = b->rows.len > 1;
     if (undo) txn_stmt_begin(db);
-    long long changes = 0;
     bool ok = true, stay = false; /* stay: FAIL keeps the rows before the failing one */
     for (size_t r = 0; r < b->rows.len && ok; r++) {
         Table *t = table_for_write(db, db_table(db, tname));
@@ -311,23 +368,20 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         Cons cs;
         ok = single_source(db, tname, 0, b->off, &sl, &src, err) && cons_prepare(db, t, &sl, &cs, err) &&
              insert_fill(&one, &cs, err);
-        bool rowid_known = false;
+        for (int i = 0; ok && i < b->ntarget; i++) cs.rowid_given |= b->target[i] == t->ncols;
+        ok = ok && cons_number_ok(&cs, full, b->off, err);
         int64_t rowid = 0;
-        for (int i = 0; ok && i < b->ntarget; i++) {
-            int c = b->target[i];
-            Value v = c == t->ncols ? raw[t->ncols] : full[c];
-            if ((c == t->ncols || c == t->ipk) && v.type == VT_INT) {
-                rowid_known = true;
-                rowid = v.u.i;
-            }
-        }
+        const bool rowid_known = ok && insert_rowid(b, raw, full, &rowid);
         /* excluded's rowid if the row brings none: the one it would get */
         const int64_t own = rowid_known ? rowid : (t->rows.len || t->autoinc) && t->last_rowid < INT64_MAX ? t->last_rowid + 1 : 1;
         /* NOT NULL and CHECK count before any conflict, as in SQLite */
         int checked = 1;
         if (ok) {
-            if (t->ipk >= 0 && !rowid_known) full[t->ipk] = v_int(own);
-            checked = cons_row_checks(&cs, full, own, ins->conflict, b->off, err);
+            if (t->ipk >= 0 && !rowid_known) {
+                full[t->ipk] = v_int(own);
+                ok = cons_late(&cs, full, own, b->off, err);
+            }
+            checked = ok ? cons_row_checks(&cs, full, own, ins->conflict, b->off, err) : 0;
             if (t->ipk >= 0 && !rowid_known) full[t->ipk] = v_null();
             ok = checked != 0;
             if (!ok && is_constraint_error(err)) db->failed = cs.failed, stay = cs.failed == OC_FAIL;
@@ -359,25 +413,8 @@ static bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!u->do_update) continue; /* DO NOTHING */
         Value *nv = arena_alloc(a, sizeof(Value) * (size_t)(u->n + 1));
         bool apply;
-        /* excluded.*: SQLite checks the rowid before it applies column
-         * affinity, so a rowid conflict shows the values as given (the
-         * rowid as an integer); a key conflict shows them converted */
-        bool via_rowid = rowid_known && hit->rowid == rowid;
-        if (via_rowid && u->ntarget) {
-            int c0 = table_find_column(t, u->target[0]);
-            via_rowid = u->ntarget == 1 && ((c0 >= 0 && c0 == t->ipk) || (c0 < 0 && is_rowid_name(u->target[0])));
-        }
-        Value *excl = full;
-        if (via_rowid && r < b->given.len) {
-            excl = arena_alloc_raw(a, sizeof(Value) * (size_t)(t->ncols + 1));
-            memcpy(excl, full, sizeof(Value) * (size_t)(t->ncols + 1));
-            for (int i = 0; i < b->ntarget; i++) {
-                int c = b->target[i];
-                if (c != t->ncols && c != t->ipk && !(b->again && b->again[i])) excl[c] = b->given.items[r][i];
-            }
-        }
-        if (t->ipk >= 0 && !rowid_known) excl[t->ipk] = v_int(own);
-        ok = upsert_values(db, t, u, hit, excl, own, nv, &apply, err);
+        const Value *excl = insert_excluded(b, u, r, full, own, rowid_known, hit->rowid);
+        ok = upsert_values(db, t, u, hit->vals, hit->rowid, excl, own, nv, &apply, err);
         if (!ok || !apply) continue;
         /* UPDATE t SET cols = values WHERE rowid = the row's */
         Update up = {0};
@@ -465,7 +502,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             again[i] = true;
         }
     }
-    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off};
+    InsertBuf b = {.a = a, .t = t, .ins = ins, .target = target, .again = again, .ntarget = ntarget, .off = st->off, .as_given = shows_given(t, ins)};
     bool ok;
     if (ins->select) {
         b.off = ins->select_off;

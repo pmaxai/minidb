@@ -2579,3 +2579,57 @@ few lookups after a change).
 Weakness: a walk over the whole order after a change in the middle still moves
 half of the arrays (1-2 ms per million rows).
 Decision: default, replaces "wanted twice, then sorted" for these changes.
+
+## executor: recursions without a query per row (09:09 UTC 23 Dec, main)
+
+Idea: SQLite's queue gives the recursive select one row at a time. Here each
+row was a whole run_select: names bound, joins planned (2.5-3 us, 9,000
+instructions). (1) A recursive select that is only expressions on the
+recursive table (most: series, dates, splitting a text) is evaluated
+directly on the row once its first run has bound it. (2) A join runs for up
+to 4096 rows of the queue at once when the recursive table is its outermost
+loop: the same rows in the same order as one after the other, and one
+generation of a tree becomes an ordinary join (index lookups in bulk, hash
+tables). It stays outermost (FromItem.leads); the select may not see which
+rows come together (no DISTINCT, ORDER BY, right side of LEFT JOIN, RIGHT
+JOIN, subquery on the recursive table).
+Results (ms, before -> after, sqlite3 in brackets): 1M numbers 964 -> 101
+(133), UNION over 300,000 562 -> 154 (297), 73,000 dates 107 -> 31 (27), a
+tree of 41,000 rows 87 -> 7.4 (19), a graph walk of 29,500 rows 92 -> 4.5
+(15), the same without an index 11 -> 2.4 (3.7).
+Weakness: a chain (each row leads to one other) still runs a query per row
+(3 us), as do depth-first walks (ORDER BY in the recursion).
+Ideas: keep the planned Scan between steps; drop rows of a recursion read
+once by a plain scan (they are kept until the statement ends).
+
+## storage: unique keys by row pointer and hash (09:24 UTC 23 Dec, main)
+
+Idea: the lookups for duplicates (one kept per table and key, one per
+statement for its own new rows) were hash maps that copied each key's bytes:
+a malloc and 90 bytes per key and row, 60% of a load. Now both are open
+addressing over 16-byte slots {hash, Row *} (kept) and 8-byte slots {tag,
+row number} (statement); keys are compared in the rows, and a key's hash is
+computed once per new row for all three uses.
+Results (1M rows, name TEXT UNIQUE; before -> after, sqlite3): load 1.87 ->
+0.57 s (0.80), making the kept lookup 300 -> 55 ms, dropping it with a rolled
+back table 205 -> 3 ms (now it goes back to the table as it was, minus the
+changes: keyidx.c keys_return).
+Weakness: a slot may point to a row that was just replaced: rows that keep
+their key take over its slot before the old row goes (keys_out).
+Decision: default; the maps stay for unique indexes on expressions.
+
+## executor: upserts of many rows together (09:41 UTC 23 Dec, main)
+
+Idea: INSERT … ON CONFLICT ran row by row (each sees the rows before it):
+names bound, constraints parsed, an INSERT or UPDATE of one row, 2-9 us, in a
+savepoint that copies the table's row pointers. Now (1) defaults and
+generated columns of all rows, (2) row after row in memory what it meets (the
+kept key lookup, a hash of the new rows so far) and what that row becomes,
+with every check, (3) one INSERT of the new rows, one UPDATE of the changed.
+Nothing is stored before (3), so whatever does not fit (several clauses,
+RETURNING, OR …, subqueries, a DO UPDATE of a key, FTS tables) and every error
+simply goes the old way, which reports it in SQLite's order.
+Results (ms, before -> after, sqlite3): 20,000 conflicts 45 -> 21 (24-31), with
+CHECK, NOT NULL, a generated column 177 -> 24 (16), new rows 59 -> 11 (16), DO
+NOTHING 31 -> 7 (8); two rows into 1M 0.83 -> 0.035 (0.028).
+Decision: default; the old loop stays for the rest.
