@@ -1,6 +1,6 @@
 # Proposal: vector_index tables
 Status: ready
-Checked at: 6777557 (merged with main at debe268)
+Checked at: fa06951 (merged with main at 1cef9bb)
 Switch: MINIDB_IVF_SCAN=planes (the scan as it was) | ab (both, timed apart in one process); asks to become the default: yes (on this branch it is, wherever the processor has AVX2 and FMA)
 
 ## Idea
@@ -84,14 +84,17 @@ Commands to repeat them: `python3 tools/scan_ab.py --recall` (1M; `--rows 200000
 ivf_scan planes tables -n 4 --only …`
 
 ## Tests
-At 6777557 (main debe268 merged; the gates and clang at this commit, the other runs at
-87d451d or 9f1cb88, one or three merges of main earlier, none of which touched this code
-but for one line of `ivf_walk.c`'s rounding):
+At fa06951 (main 1cef9bb merged, which has exp/vector_index-relsample: two conflicts,
+in `vindex.c` and `ivf_search.c`, where both add an in-process comparison; all three
+(`MINIDB_IVF_GROUPS`, `_SAMPLE`, `_SCAN` = ab) work side by side now). The gates, clang,
+the sanitizer runs, the valgrind probe and the recall probes were repeated at this
+commit; the thread sanitizer, the portability scripts and the unit tests ran at
+6777557 or earlier (main debe268 and before):
 - `tools/gate.sh` passes with the default (tables) and with `MINIDB_IVF_SCAN=planes`:
   full run 6388/6388, statements and row_write checks, checking build, the probes,
-  sql_regress, quick checking run 1820/1820. (Three merges earlier the planes' run stopped
-  once at a random probe that fails on main too, see Risks; its other steps and the
-  later gates passed.)
+  sql_regress, quick checking run 1820/1820. Two of main's random probes failed once
+  each on the way, and fail the same way on main (see Risks); the gate's steps after
+  them were run again and passed.
 - `CC=clang ./build.sh` ok; no gcc-12 here (gcc 13.3). `tools/warnings.sh` on the 7
   sources touched: no warnings; `tools/macos.sh` ok; `tools/arm64.sh` 1820/1820 (no
   kernel there: the planes).
@@ -152,13 +155,20 @@ but for one line of `ivf_walk.c`'s rounding):
   70136` (its seed 70159: `SELECT id, b FROM t WHERE b COLLATE NOCASE IN ('zz', 'K28',
   'Abcdefghi') ORDER BY b DESC LIMIT 3` in a process of its own gives three 'zz' rows
   where the other run gives two 'zz' and a 'Zz': 2 of 2584 statements differ).
+- The default's gate at fa06951 stopped at main's file fuzzer, which fails the same way
+  on main 1cef9bb, also on an idle machine: `python3 tools/fuzz_file.py --bin
+  ./minidb-check --rounds 100 --seed 79720` -> "PROBLEM 79 fields timeout" (a damaged
+  file that keeps the engine busy for more than 60 s).
 - `bits_query` itself takes 15,600 cycles a query (5.6 us of a 100-240 us search); its
-  4-bit planes are only needed where a list is scanned by planes or few rows pass a
-  filter. An idea for later: make them when first needed.
+  planes are needed by every refinement, but can be made 3.4 times faster:
+  exp/vector_index-qplanes (fits this branch: merged on a scratch branch without
+  conflict, unit checks of both pass).
 - `tools/groups_ab.py` is untouched (exp/vector_index-relsample changes it):
   `tools/scan_ab.py` is a file of its own, so the two merge without conflict.
 
 ## Log (newest first)
+2026-12-24 03:05 UTC: main 1cef9bb (relsample merged there) merged, conflicts resolved,
+gates and checks again: ready at fa06951. 200k after the merge: 0.95 x1.20, 0.99 x1.09.
 2026-12-24 01:50 UTC: main debe268 merged; both gates and clang pass at 6777557: ready.
 Next experiment (its own branch): `bits_query` makes the query's planes one dimension
 at a time in doubles, 15,600 cycles a query, which is 9% of a search at 60k rows and 2%
