@@ -3406,3 +3406,24 @@ Seen and left: `ORDER BY 1 - distance DESC` searches exactly whatever
 function itself only): 115 us. Triggers on a bulk load (4.9 us a row with two
 statements) have a flat profile, 7,000 instructions a statement; leaving out the
 set-up for a WHEN that is not there: -1.4%, not kept.
+
+## Searches as applications write them (2026-12-24, main)
+Idea: the shapes of tools/probe_fts_shapes.py and probe_vec_shapes.py (aliases,
+joins, subqueries, WITH, windows, scores, conditions) run on larger tables, and
+every query that takes far longer than the search in it looked into
+(10,000 documents; 20,000 x 384; 2 cores Xeon @ 2.10 GHz).
+Results: keyword shapes 200 queries 2.8-4.1 -> 0.4 s (sqlite3 2.6), vector shapes
+200 queries 1.0 -> 0.5 s. What was slow, and what it is now:
+- `MATCH` + further conditions, `ORDER BY rank LIMIT k`: all matches scored ->
+  the best 4k + 32 tested first, eight times as many if too few pass (4.8 -> 0.4 ms).
+- `qs JOIN f ON f MATCH qs.q`: every row tested per query -> the postings (60 -> 1 ms).
+- `row_number() OVER (PARTITION BY a.id ORDER BY distance(b.v, a.v))`, rn <= k: all
+  pairs -> a search per row (200 x 20,000: 940 -> 40 ms; 20,000 x 20,000: 94 -> 4 s).
+- `qs JOIN c ON distance < x WHERE c.v IS NOT NULL`: the planner put c outside
+  (50-70 -> 1 ms).
+- `WHERE round(1 - distance, 2) > x`: no bound known through round() (10 -> 1 ms).
+- A condition on the distance tested before cheap ones: last now.
+- A slow condition that many rows pass (functions, OR): tested on all rows before
+  the distances -> on the nearest rows first (3 -> 0.8 ms).
+Not worth it: a cap on one distance and the order by another by two searches
+(only when under a quarter of the rows pass the cap).

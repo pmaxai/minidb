@@ -1748,6 +1748,10 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
+  for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
+  search; an ORDER BY term written out as in the result list is computed once
+  (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
 - 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
   content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
   way to a keyword index over an existing table works now. Triggers run

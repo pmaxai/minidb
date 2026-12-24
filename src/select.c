@@ -164,13 +164,18 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
     Scan sc;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     Score one;
-    if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one) || (!one.n && e->kind != EX_FTS_AUX))) return 0;
+    const Expr *own = NULL;
+    double share = 0.5;
+    if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one))) return 0;
     scan_init(&sc, sl, s->from, ctx);
-    const bool filtered = sl->n == 1 && one.in->kind == EX_FTS_AUX && scan_rank_filtered(&sc, s->where);
-    if (sl->n == 1 && !filtered && !one.n) return 0;
+    const bool late = sl->n == 1 && (one.in->kind == EX_FTS_AUX ? scan_rank_late(&sc, s->where, &own) : scan_vec_late(&sc, s->where, one.in, &own, &share));
+    if (sl->n == 1 && !late && !one.n) return 0;
     if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
     j.exact = j.exact || c->keep;
-    if (sl->n == 1 && !filtered) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
+    j.late = late;
+    j.own = own;
+    if (late) j.take = (size_t)((double)most * 1.5 / share) + 32;
+    else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     for (;; j.take *= 8) {
         bool all, ok = true;
         if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) return sc.failed ? -1 : 0;
@@ -657,9 +662,13 @@ static bool select_on_rows(Db *db, Select *s, const SourceList *sl, RowSink *sin
         if (!bind_scoped(rcs[i].e, &base, err)) return false;
     }
     BindScope where_scope = {sl, rcs, ncols, ctx.parent, s};
-    if (!s->subs_last) s->where = subs_last(a, s->where);
-    s->subs_last = true;
+    const bool again = s->costly_last;
+    if (!again) s->where = costly_last(a, s->where);
+    s->costly_last = true;
     if (!bind_scoped(s->where, &where_scope, err) || !agg_check_where(s->where, err)) return false;
+    bool flat = false; /* (columns of a folded subquery show what they cost now) */
+    for (int k = 0; k < sl->n; k++) flat = flat || sl->src[k].flat;
+    if (flat && !again) s->where = costly_last(a, s->where);
     int64_t limit = -1, offset = 0;
     if (s->limit && !eval_limit(&ctx, s->limit, &limit)) return false;
     if (s->offset && !eval_limit(&ctx, s->offset, &offset)) return false;

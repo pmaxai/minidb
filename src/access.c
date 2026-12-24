@@ -37,7 +37,7 @@ struct LevelPath {
     RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
     struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
-    uint32_t mask;            /* LP_SCAN, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
+    uint32_t mask;            /* LP_SCAN, LP_NEAR, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
     int starts;
     const uint32_t *own;      /* … the rows that pass, nown of them */
     size_t nown;
@@ -281,6 +281,28 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     if (p->hash) join_hash_ordered(p->hash, p->order);
 }
 
+/* Evaluates e; false (and no error reported) if it fails. */
+static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
+    DbError *saved = ctx->err, scratch = {0};
+    ctx->err = &scratch;
+    bool ok = eval_expr(ctx, e, v);
+    ctx->err = saved;
+    return ok;
+}
+
+/* Does the path look up one constant by an automatic index, and find more
+ * rows than it is worth when a distance can find them? */
+static bool many_found(Scan *sc, int k, const LevelPath *p) {
+    Table *t = sc->sl->src[k].t;
+    Value key;
+    const uint32_t *rows;
+    size_t n;
+    if (p->kind != LP_INDEX || p->keyed || !p->key->konst || !eval_quiet(sc->ctx, p->key, &key) || key.type == VT_NULL) return false;
+    if (p->to_num && key.type == VT_TEXT) key = apply_affinity(sc->ctx->arena, key, AFF_NUMERIC);
+    else if (p->to_text) key = apply_affinity(sc->ctx->arena, key, AFF_TEXT);
+    return colidx_equal(t, p->col, key, sc->ctx->arena, &rows, &n) && n > t->rows.len / 16;
+}
+
 void access_plan_join(Scan *sc, const Expr *where) {
     const SourceList *sl = sc->sl;
     LevelPath *paths = arena_alloc(sc->ctx->arena, sizeof(LevelPath) * (size_t)sl->n);
@@ -305,7 +327,10 @@ void access_plan_join(Scan *sc, const Expr *where) {
             p->kind = LP_MATCH;
             p->term = match_level_term(p->match);
         }
-        if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
+        if (!p->by && (p->kind == LP_SCAN || many_found(sc, k, p))) {
+            struct NearLevel *near = near_level_find(sc, k, where);
+            if (near) *p = (LevelPath){.kind = LP_NEAR, .near = near, .mask = early_own(sc, k)};
+        }
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
         if (many && !sl->src[k].t->gen && !sl->src[k].t->stream) p->mask = early_own(sc, k);
@@ -317,15 +342,6 @@ void access_plan_join(Scan *sc, const Expr *where) {
         if (paths[k].kind == LP_RANGE) sc->by_paths |= range_level_bits(sc, paths[k].range);
         if (paths[k].keyed) sc->by_paths |= keyed_level_bits(sc, paths[k].keyed);
     }
-}
-
-/* Evaluates e; false (and no error reported) if it fails. */
-static bool eval_quiet(EvalCtx *ctx, const Expr *e, Value *v) {
-    DbError *saved = ctx->err, scratch = {0};
-    ctx->err = &scratch;
-    bool ok = eval_expr(ctx, e, v);
-    ctx->err = saved;
-    return ok;
 }
 
 bool access_level_scans(const Scan *sc, int k) {
@@ -376,6 +392,14 @@ static void order_rows(Scan *sc, const Table *t, const TableKey *key, LevelPath 
     p->list = p->sorted;
 }
 
+/* The rows that pass the terms on table k alone, if there are few: only
+ * their distances count then. */
+static void own_few(Scan *sc, int k, LevelPath *p, size_t few) {
+    p->own = early_list(sc, k, p->mask, NULL, &p->nown);
+    if (p->own && p->nown > few) p->own = NULL;
+    if (p->own) sc->by_lists |= p->mask;
+}
+
 static void find_level_rows(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     Table *t = sc->sl->src[k].t;
@@ -402,7 +426,11 @@ static void find_level_rows(Scan *sc, int k) {
         return;
     }
     if (p->kind == LP_NEAR) {
-        if (near_level_rows(sc, k, p->near, &p->list, &p->n)) p->mode = LM_LIST;
+        const size_t few = t->rows.len / 8;
+        if (p->mask && ++p->starts == 2) own_few(sc, k, p, few);
+        if (near_level_rows(sc, k, p->near, p->own, p->nown, &p->list, &p->n)) p->mode = LM_LIST;
+        if (p->starts == 1 && (p->mode == LM_ALL || p->n > few)) own_few(sc, k, p, few), p->starts = 2;
+        if (p->own && (p->mode == LM_ALL || p->n > p->nown)) p->mode = LM_LIST, p->list = p->own, p->n = p->nown;
         return;
     }
     if (p->kind == LP_MATCH) {

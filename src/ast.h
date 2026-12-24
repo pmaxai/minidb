@@ -308,7 +308,7 @@ typedef struct Select {
     short expected;        /* stored for a FROM item: Table.expected of its result (joincost.c) */
     bool fold_tried;       /* fold_from has seen it */
     short outermost;       /* 1 + the FROM item that was the outermost loop when it ran last */
-    bool subs_last;        /* WHERE's terms with subqueries stand last (subs_last) */
+    bool costly_last;      /* WHERE's terms with subqueries stand last (costly_last) */
     /* correlated: the enclosing queries' columns it reads (as the next one out sees them), for the results kept by them (memo.c) */
     struct Expr **outer;
     int nouter;

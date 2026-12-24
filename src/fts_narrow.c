@@ -114,9 +114,9 @@ static size_t by_rowid(Scan *sc, Table *t, const Expr *where, uint32_t **pos, si
     return m;
 }
 
-bool scan_rank_filtered(Scan *sc, const Expr *where) {
+bool scan_rank_late(Scan *sc, const Expr *where, const Expr **own) {
     Table *t = sc->sl->src[0].t;
-    const Expr *m = t->fts ? fts_match_term(where, t, true) : NULL;
+    const Expr *m = *own = t->fts ? fts_match_term(where, t, true) : NULL;
     int64_t lo, hi;
     const int64_t *ids;
     int nids;

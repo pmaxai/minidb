@@ -3,6 +3,7 @@
  * SQLite's planner thinks they cost without statistics (joincost.c). */
 #include "hashjoin.h"
 #include "joincost_int.h"
+#include "vecscan.h"
 #include "labels.h"
 
 static int most(int a, int b) { return a > b ? a : b; }
@@ -323,6 +324,10 @@ void jc_source_loops(Plan *p, int s) {
             if (access_reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
             add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = 2 * N_ROWS + 5, .run = jc_sum(halves, 43), .out = 43, .autos = true, .ours = true});
         }
+    }
+    for (int i = 0; i < p->nt; i++) { /* (rows near a vector of other tables, vecnear.c: the larger table after the other) */
+        const uint32_t need = jc_for_source(p, &p->t[i], s) ? near_level_needs(sc, s, p->t[i].w) : 0;
+        if (need && need <= (1u << sc->sl->n) - 1) add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .run = rows - 40, .out = rows - 20, .order = BY_ROWID});
     }
     if (!t->norowid) {
         const int sort = gives_order(p, s, NULL);

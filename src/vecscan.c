@@ -296,6 +296,44 @@ static bool index_pays(EvalCtx *ctx, Table *t, int col, int metric, const Expr *
     return false;
 }
 
+/* A term `col IS NOT NULL` of w, or NULL. */
+static const Expr *not_null_term(const Expr *w, int col) {
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        const Expr *e = not_null_term(w->a, col);
+        return e ? e : not_null_term(w->b, col);
+    }
+    return is_not_null(w, col) ? w : NULL;
+}
+
+bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own, double *share) {
+    enum { FEW = 2048, SAMPLE = 128 };
+    const Source *src = &sc->sl->src[0];
+    Table *t = src->t;
+    EvalCtx *ctx = sc->ctx;
+    int metric, col;
+    const Expr *q;
+    const char *name, *how;
+    if (!where || t->rows.len < FEW || t->origin || t->stream || t->gen || !vec_distance_term(e, src, &metric, &col, &q)) return false;
+    if (vindex_find(ctx->db, t, col, metric == 1, &name, &how)) return false; /* (it tests WHERE as it goes) */
+    bool gone = false, all = false;
+    const Expr *rest = without_not_null(ctx, where, col, &gone);
+    if (!rest) return false;
+    NumTerm nt[8];
+    if (colcache_on()) (void)colcache_terms(ctx, rest, t, nt, 8, false, &all);
+    if (all) return false; /* (quick to test) */
+    KeepCtx kc = {ctx, t, rest, 0};
+    const Value *row0 = ctx->row;
+    const int64_t rowid0 = ctx->rowid;
+    size_t kept = 0;
+    bool err = false;
+    for (size_t i = 0; i < SAMPLE && !err; i++) kept += keep_row(&kc, (uint32_t)(i * t->rows.len / SAMPLE), &err);
+    ctx->row = row0;
+    ctx->rowid = rowid0;
+    *share = (double)kept / SAMPLE;
+    *own = gone ? not_null_term(where, col) : NULL;
+    return !err && kept >= SAMPLE / 8;
+}
+
 /* Rows a (found) and b, without a common one, into one array, in the order
  * of the scan. */
 static uint32_t *join_rows(const Scan *sc, Arena *a, const uint32_t *x, size_t nx, const uint32_t *y, size_t ny) {

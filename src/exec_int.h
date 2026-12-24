@@ -676,9 +676,9 @@ bool reads_no_row(const SourceList *sl, const Expr *e);
 /* A `t MATCH constant` term of the AND chain w; NULL: none. runs: the query
  * may be another one each time this (sub)query runs (reads_no_row). */
 const Expr *fts_match_term(const Expr *w, const Table *t, bool runs);
-/* One table: a MATCH with other conditions, which leave most of its rowids:
- * its best rows are worth testing first. */
-bool scan_rank_filtered(Scan *sc, const Expr *where);
+/* One table: a MATCH (*own) with other conditions, which leave most of its
+ * rowids: its best rows are worth testing first. */
+bool scan_rank_late(Scan *sc, const Expr *where, const Expr **own);
 /* A join level (fts_narrow.c, access.c LP_MATCH) whose rows match a text of
  * the levels before it: … FROM topics q JOIN docs_fts f ON f MATCH q.text.
  * Its term; when it starts anew, the positions (ascending) of the rows that
@@ -752,15 +752,29 @@ typedef struct JoinTopk {
     OrderTerm by;
     size_t take, rows; /* rows: the table's */
     bool nones;        /* a round took rows without a distance, too */
+    bool late;         /* one table: the best of all rows that satisfy own (NULL: of all), WHERE to be tested on them */
+    const Expr *own;
     bool exact;        /* Scan.topk_exact */
 } JoinTopk;
 bool join_topk_plan(JoinTopk *j, Scan *sc, const Expr *e, const OrderTerm *by, int64_t most);
 bool same_score(const Scan *sc, const Expr *x, const Expr *y); /* … the same one, of the same source */
 bool join_topk_round(JoinTopk *j, Scan *sc, const Select *s, bool *all);
+/* o, a scan of one table not narrowed yet: only its rows that satisfy own
+ * and are among the best j->take, ties included (*all: every such row).
+ * False: not possible, or o->failed. */
+bool join_topk_best(JoinTopk *j, Scan *o, const Expr *own, bool *all);
+/* One table, ORDER BY the distance e: with no index, and a WHERE that takes
+ * longer to test than a distance to compute and that many rows pass (*share),
+ * the nearest rows are worth testing first (JoinTopk.late, own). */
+bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own, double *share);
 /* A term `vec_distance_*(column, constant) < number` of WHERE: the scan
  * visits only the rows it can keep (their distances, or bounds, computed
  * in one loop), unless scan_vec_topk serves an ORDER BY such a distance. */
 void scan_vec_below(Scan *sc, const Expr *where);
+/* The scan visits the rows with the least distance e, ties included: does
+ * where put a number on e that one of them is above? Then no other row
+ * passes. */
+bool scan_past_cap(Scan *sc, const Expr *where, const Expr *e);
 /* After scan_vec_topk, for SELECT … FROM t [WHERE numeric column terms]
  * ORDER BY col [, …] LIMIT k with col a numeric column no index leads
  * (aggscan.c): from col's copy, the scan visits only the rows whose col
@@ -1010,8 +1024,9 @@ void memo_keep(EvalCtx *ctx, struct Select *q, const Value *vals, size_t n);
  * unknown name in one. */
 bool bind_unrun(EvalCtx *ctx);
 /* where (not bound yet) with the terms that hold subqueries after all
- * others: those cost more, and the others may spare them (as in SQLite). */
-Expr *subs_last(Arena *a, Expr *where);
+ * others: those cost more, and the others may spare them (as in SQLite);
+ * before them those on distances between vectors. */
+Expr *costly_last(Arena *a, Expr *where);
 /* HAVING's terms (bound) on GROUP BY terms alone: those that can find rows
  * become WHERE's, *keys are others, *rest what needs the aggregates
  * (having.c). */
@@ -1187,6 +1202,8 @@ bool vindex_within(Db *db, const Table *t, int col, bool l2, const float *q, uin
                    uint32_t **pos, size_t *n);
 /* w without its AND terms `column col IS NOT NULL` (NULL: nothing else is
  * left; *gone: there was one). */
+/* Is w `col IS NOT NULL`? */
+bool is_not_null(const Expr *w, int col);
 const Expr *without_not_null(EvalCtx *ctx, const Expr *w, int col, bool *gone);
 /* Automatic clusters (area vector_scan, method clusters; vclusters.c): a
  * table of many vectors gets the lists of an ivf index while it is loaded,

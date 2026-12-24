@@ -14,6 +14,7 @@
 #include "colindex.h"
 #include "exec_int.h"
 #include "hashjoin.h"
+#include "vecscan.h"
 
 #include <math.h>
 #include <string.h>
@@ -357,6 +358,9 @@ bool own_order(Scan *sc, int *ord) {
     int from;
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         if (by_range(sc, w)) return false;
+        for (int s = 0; s < n; s++) {
+            if (near_level_needs(sc, s, w)) return false; /* (joinloops.c has a way for them) */
+        }
         if (w->kind != EX_BINARY || w->op != OP_EQ || w->konst) continue;
         const int was = o.nways;
         add_way(&o, w->a, w->b, w);

@@ -214,6 +214,12 @@ typedef struct WinNeed {
 bool window_need(const Select *s, const SourceList *sl, const ResultCol *rcs, const int *ref, const ExprList *wins,
                  int64_t limit, int64_t offset, Arena *a, WinNeed *need);
 bool window_first_of_each(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need, WinRows *rows);
+/* nearest.c: the rows window_first_of_each needs if they are the nearest of
+ * one table for each row of another (NULL: not so); each stands in ctx->row
+ * and satisfies WHERE. */
+struct Nearest *nearest_begin(Select *s, const SourceList *sl, EvalCtx *ctx, const WinNeed *need);
+bool nearest_next(struct Nearest *x, bool *ok);
+void nearest_end(struct Nearest *x);
 /* select.c: the first k rows of s (its FROM and WHERE) by these terms, in
  * that order. */
 bool select_first_rows(const Select *s, const SourceList *sl, EvalCtx *ctx, const OrderTerm *by, int nby, int64_t k, WinRows *rows);

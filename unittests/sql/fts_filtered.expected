@@ -10,7 +10,7 @@
 {"ok": true, "columns": ["rowid"], "rows": []}
 {"ok": true, "columns": ["rowid"], "rows": []}
 {"ok": true, "columns": ["rowid", "-rank > 0"], "rows": [[35, 1], [105, 1]]}
-{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH f USING FTS5 POSTINGS (MATCH)"], [3, 0, 0, "TOP 44 BY rank FROM THE POSTINGS"], [4, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH f USING FTS5 POSTINGS (MATCH)"], [3, 0, 0, "TOP 41 BY rank FROM THE POSTINGS"], [4, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[1286]]}
 {"ok": true, "columns": ["count(*)", "count(*) + 1", "min(rowid)"], "rows": [[857, 858, 5]]}
 {"ok": true, "columns": ["count(*)", "title"], "rows": [[429, "beta alpha"]]}
