@@ -32,6 +32,8 @@ void ivf_est_free(IvfEst *e) {
     free(e->stat);
     free(e->vec);
     ivf_bytes_free(e->vec8);
+    free(e->rel);
+    ivf_bytes_free(e->rel8);
     free(e->norm2);
     free(e->list);
     est_groups_free(e->grp);
@@ -111,6 +113,26 @@ static void make_means(const Ivf *ix, IvfEst *e, int col) {
     e->mean8 = ivf_bytes_make(e->mean, ix->nlist, ix->dims, false);
 }
 
+int ivf_sample_mode(void) {
+    static int mode = -1; /* (read once; the same for every index and thread) */
+    int m = __atomic_load_n(&mode, __ATOMIC_RELAXED);
+    if (m < 0) {
+        const char *env = getenv("MINIDB_IVF_SAMPLE");
+        m = !env ? 0 : strcmp(env, "lists") == 0 ? 1 : strcmp(env, "ab") == 0 ? 2 : 0;
+        __atomic_store_n(&mode, m, __ATOMIC_RELAXED);
+    }
+    return m;
+}
+
+/* Sample row i less the mean of its list, as it is now. */
+static void sample_rel(IvfEst *e, int i) {
+    const uint32_t d = e->dims;
+    const float *x = e->vec + (size_t)i * d, *m = e->mean + (size_t)e->list[i] * d;
+    float *r = e->rel + (size_t)i * d;
+    for (uint32_t k = 0; k < d; k++) r[k] = x[k] - m[k];
+    if (e->rel8) ivf_bytes_set(e->rel8, i, r);
+}
+
 void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n) {
     IvfEst *e = ix->est;
     if (!e || !n) return;
@@ -136,6 +158,9 @@ void ivf_est_added(Ivf *ix, int col, const uint32_t *todo, size_t n) {
         mean_changed(ix, e, c);
         if (e->mean8) ivf_bytes_set(e->mean8, c, e->mean + (size_t)c * d);
         est_groups_moved(ix, c);
+    }
+    for (int i = 0; e->rel && i < e->ns; i++) {
+        if (touched[e->list[i]]) sample_rel(e, i);
     }
     free(more);
     free(touched);
@@ -478,6 +503,11 @@ void ivf_est_make(Ivf *ix, int col) {
         return;
     }
     e->vec8 = ivf_bytes_make(e->vec, SPREAD_ROWS, dims, false);
+    if (ivf_sample_mode() != 1) {
+        e->rel = xcalloc((size_t)SPREAD_ROWS * dims + 1, sizeof(float));
+        e->rel8 = ivf_bytes_make(e->rel, SPREAD_ROWS, dims, false); /* (rows set here:) */
+        for (int i = 0; i < e->ns; i++) sample_rel(e, i);
+    }
     ix->est = e;
     ivf_est_lists(ix);
     count_tail(ix, e, col);

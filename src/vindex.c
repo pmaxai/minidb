@@ -405,7 +405,8 @@ typedef struct VTime {
     long n, refined, exact, groups, lists;
 } VTime;
 extern _Thread_local long ivf_walk_refined, ivf_walk_exact, ivf_tree_groups, ivf_tree_lists;
-extern _Thread_local bool ivf_groups_skip;
+extern _Thread_local bool ivf_groups_skip, ivf_sample_lists;
+int ivf_sample_mode(void); /* (ivf_int.h) */
 /* MINIDB_IVF_GROUPS=ab with MINIDB_VTIME: the searches of a thread in pairs,
  * one of each pair without the groups of ivf_groups.c and timed apart (the
  * same process and memory for both: between processes the same code
@@ -486,13 +487,16 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         static _Thread_local int timing = -1; /* (per thread: sessions search at the same time) */
         if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
         const char *label = vi->method;
-        if (timing && (groups_ab() || ivf_scan_mode() == 2)) {
+        if (timing && (groups_ab() || ivf_sample_mode() == 2 || ivf_scan_mode() == 2)) {
             static _Thread_local unsigned searches;
             const unsigned pair = searches / 2, first = searches++ % 2 == 0;
             const bool other = (pair % 2 == 0) != first;
             if (groups_ab()) {
                 ivf_groups_skip = other;
                 label = other ? "without groups" : "with groups";
+            } else if (ivf_sample_mode() == 2) { /* (MINIDB_IVF_SAMPLE=ab: the estimate's sample, ivf_est.h IvfEst.rel) */
+                ivf_sample_lists = other;
+                label = other ? "sample and lists" : "sample relative";
             } else { /* (MINIDB_IVF_SCAN=ab: the scan of the first codes, ivf_bits.h; set before
                       * search_mode, which takes the slack measured with that scan) */
                 ivf_scan_planes = other;
@@ -512,7 +516,7 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (timing) vtime_add(label, vector_recall(), sel, thread_ns() - t0);
-        ivf_groups_skip = ivf_scan_planes = false;
+        ivf_groups_skip = ivf_sample_lists = ivf_scan_planes = false;
         if (have) vcache_query_free(&vq);
         if (ok) none_too(ix, col, none, st, a);
         return ok;

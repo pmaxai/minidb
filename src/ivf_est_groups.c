@@ -127,24 +127,32 @@ void ivf_est_groups(Ivf *ix) {
     g->max_nm = xcalloc((size_t)est_padded(n) + 1, sizeof(float));
     g->max_err = xcalloc((size_t)est_padded(n) + 1, sizeof(float));
     g->rows = xcalloc((size_t)est_padded(n) + 1, sizeof(float));
-    /* the sample's lists, each once, in the order of the sample */
-    g->slist = xmalloc(sizeof(uint32_t) * (SPREAD_ROWS + 1));
-    g->spos = xmalloc(sizeof(int) * (size_t)(e->nlist + 1));
-    for (int c = 0; c < e->nlist; c++) g->spos[c] = -1;
-    for (int i = 0; i < e->ns; i++) {
-        if (g->spos[e->list[i]] >= 0) continue;
-        g->spos[e->list[i]] = g->nslist;
-        g->slist[g->nslist++] = e->list[i];
+    /* What a query multiplies with: the groups' centres and the lists of a
+     * few groups, against all lists. Under half of them, or the estimate
+     * goes without groups. */
+    const bool rel = e->rel != NULL;
+    bool pays = ivf_groups_any_size() || (n + 64) * 2 <= e->nlist;
+    if (!rel || ivf_sample_mode() == 2) {
+        /* without the sample relative to its lists' means (MINIDB_IVF_SAMPLE):
+         * the sample's lists, each once, in the order of the sample; they are
+         * multiplied with, too (200,000 bench rows: 894 lists in 300
+         * groups, 250 lists in the sample: no gain) */
+        g->slist = xmalloc(sizeof(uint32_t) * (SPREAD_ROWS + 1));
+        g->spos = xmalloc(sizeof(int) * (size_t)(e->nlist + 1));
+        for (int c = 0; c < e->nlist; c++) g->spos[c] = -1;
+        for (int i = 0; i < e->ns; i++) {
+            if (g->spos[e->list[i]] >= 0) continue;
+            g->spos[e->list[i]] = g->nslist;
+            g->slist[g->nslist++] = e->list[i];
+        }
+        g->lists_too = ivf_groups_any_size() || (n + g->nslist + 64) * 2 <= e->nlist;
+        if (!rel) pays = g->lists_too;
+        if (e->mean8 && g->lists_too) g->smean8 = ivf_bytes_make(e->mean, g->nslist, e->dims, true); /* (rows set below: est_groups_moved) */
     }
-    /* What a query multiplies with: the groups' centres, the sample's lists
-     * and those of a few groups, against all lists. Under half of them, or
-     * the estimate goes without groups (200,000 bench rows: 894 lists in
-     * 300 groups, 250 lists in the sample). */
-    if (!ivf_groups_any_size() && (n + g->nslist + 64) * 2 > e->nlist) {
+    if (!pays) {
         est_groups_free(g);
         return;
     }
-    if (e->mean8) g->smean8 = ivf_bytes_make(e->mean, g->nslist, e->dims, true); /* (rows set below: est_groups_moved) */
     for (int i = 0; i < IVF_TAIL; i++) {
         for (int near = 0; near < NEARS; near++) g->tmax[i] = e->tail[near][i] > g->tmax[i] ? e->tail[near][i] : g->tmax[i];
     }

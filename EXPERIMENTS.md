@@ -4,7 +4,7 @@
 |---|---|---|---|---|
 | distance | avx2_f32b (cosine and L2: f32 FMAs over blocks of 32, blocks summed in f64) | default (if CPU has AVX2) | quick, medians of 3 vs avx2_f64: vec_exact 0.045 → 0.036 s, vec_index_query 0.267 → 0.211 s, vec_filter50 0.083 → 0.031 s; L2: 120 queries over 20k×384 incl. load 803 → 516 ms; distances within 8e-9 relative | main |
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
-| vector_index | groups of lists (ivf_groups.c, ivf_est_groups.c, 2026-12-23): lists whose centroids lie together share a bound; exact searches walk groups and lists in one order, those below recall 1 open a group only when the estimate cannot do without its lists; same answers; from 256 lists on when they are clusters; `MINIDB_IVF_GROUPS=0`: without | default (all ivf methods) | one process, 1M, CPU per search: r95 128 -> 100 us, r99 150 -> 125, exact 233 -> 190, with cat < 10 120 -> 84, 109 -> 84, 139 -> 71, exact cat = 7 105 -> 44 | exp/vector_index-tree at 298ae46 |
+| vector_index | groups of lists (ivf_groups.c, ivf_est_groups.c, 2026-12-23; the estimate's sample relative to its lists' means, 2026-12-24, MINIDB_IVF_SAMPLE): lists whose centroids lie together share a bound; exact searches walk groups and lists in one order, those below recall 1 open a group only when the estimate cannot do without its lists; same answers; from 256 lists on when they are clusters; `MINIDB_IVF_GROUPS=0`: without | default (all ivf methods) | one process, 1M, CPU per search: r95 128 -> 100 us, r99 150 -> 125, exact 233 -> 190, with cat < 10 120 -> 84, 109 -> 84, 139 -> 71, exact cat = 7 105 -> 44; the relative sample x1.03-1.09 more | exp/vector_index-tree at 298ae46, exp/vector_index-relsample at f162e25 |
 | vector_index | placement by groups checked (ivf.c assign_run, 2026-12-23): without AMX tiles a row farther than 3x the usual squared distance from the centroid its near groups gave is tried against all; `MINIDB_IVF_PLACE=fast`: not | default (without tiles) | no tiles, 1M: exact search 68 -> 6 lists; hybrid 0.096 -> 0.014 s (0.207 -> 0.037 on the explorer's machine) | exp/vector_index-place at 6280b3f |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
@@ -343,10 +343,8 @@ memmove, positions instead of slots because scans read it in order.
   2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
   the engine alone, as the client shares the caches; the largest part that
   every query read was the lists' means (768 KB at 1M rows; the groups of
-  lists of 2026-12-23 leave ~320 KB, of which the 256 sample rows and their
-  lists' means are half: with the sample relative to its lists' means the
-  estimate would need no sample lists and gain at 200,000 rows, too). The
-  1-bit scan (25
+  lists of 2026-12-23 leave ~230 KB since the sample is relative to its lists' means,
+  2026-12-24). The 1-bit scan (25
   cycles a row) could read 4-bit groups of signs through pshufb tables of
   the query's partial sums, 64 rows at once. Keyword searches side by side
   wait for each other now and then: which lock is not known.
@@ -3135,3 +3133,88 @@ Risks and open points:
   exact search only, then): tools/groups_ab.py there.
 Decision: new default: every kind of search is faster and the answers are the
 same. `MINIDB_IVF_GROUPS=0` keeps the search without groups.
+
+## vector_index: the estimate's sample relative to its lists' means (proposal exp/vector_index-relsample at f162e25, reviewed 01:32-01:34 UTC, 2026-12-24)
+PROGRESS.md "Next" 1 and EXPERIMENTS.md "Ideas" (what a search reads every
+time). A search below recall 1 needs the query's spread v before anything
+else (ivf_est.c): over 256 sample rows x of all lists, the mean of z^2 with
+z = (OFF - |x|^2 - 2 q.m + 2 q.x) * ISD, m the mean of the row's list. So
+two products per sample row: with the row (256 x 384 bytes side by side)
+and with its list's mean. Without groups the second is there anyway (the
+pass over all means). With groups (ivf_est_groups.c, merged 2026-12-23)
+it is what is left of that pass: the means of the sample's ~238 lists, 91
+KB kept side by side, and at 200,000 rows (894 lists, 311 groups, 250
+sample lists) more than the groups save, so that searches below recall 1
+there go without groups.
+
+q.x - q.m = q.(x - m): the sample is kept relative to its lists' means
+(IvfEst.rel, in 8 bits rel8; made with the estimate, a row redone when
+its list's mean moves: ivf_est_added). One product per sample row, no
+sample lists, and the estimate goes by groups wherever groups and 64
+lists are under half the lists: also at 200,000 rows. The number differs
+from before only by rounding (one 8-bit product of a shorter vector for
+the difference of two): none of 2,800 answers changed.
+
+Approaches thought of:
+- (A, this one) the sample relative to the means. The same statistic.
+- (B) fewer sample rows (128 or 64): halves the sample again, but v is a
+  mean of squares over the sample: its error goes from 9% to 12-18%, and
+  with it how soon searches stop. Not tried.
+- (C, unusual) no sample per query: v from the query's products with the
+  first few principal directions of the rows' scatter around their means
+  (16 products instead of 256). Another statistic (pooled over lists, no
+  list's own width): the tails and the targets would have to be measured
+  again. Not tried.
+
+Results (2026-12-23, 2 cores, Intel(R) Xeon(R) Processor @ 2.80GHz, model 85: AVX-512 VNNI, no AMX; bench data)
+Both ways in one process (`python3 tools/groups_ab.py --sample -n 3 …`:
+MINIDB_IVF_SAMPLE=ab, every query once each way, the engine alone, one
+thread, thread CPU time per search in microseconds; three processes of
+400 queries; groups as by default in both):
+| Search | sample and lists, as main (3 processes) | sample relative | medians | |
+|---|---|---|---|---|
+| 1M rows, r95 | 318 358 486 | 308 359 476 | 358.5 -> 359.4 | x1.00 |
+| 1M, r99 | 374 488 514 | 368 481 503 | 487.8 -> 480.7 | x1.02 |
+| 1M, r95, cat < 10 | 173 250 196 | 167 242 189 | 195.9 -> 189.1 | x1.04 |
+| 1M, r99, cat < 10 | 185 203 218 | 180 200 213 | 203.2 -> 200.0 | x1.02 |
+| 200,000 rows, r95 | 138 144 149 | 135 140 148 | 144.3 -> 139.8 | x1.03 |
+| 200,000, r95, cat < 50 | 130 140 152 | 128 135 142 | 140.3 -> 135.1 | x1.04 |
+| 200,000, r95, cat < 10 | 64 65 75 | 57 58 71 | 64.6 -> 57.9 | x1.12 |
+| 200,000, r99 | 124 132 171 | 119 126 165 | 131.8 -> 126.0 | x1.05 |
+(--parts "0.95:,0.99:,0.95:_f10,0.99:_f10" and, with --rows 200000,
+"0.95:,0.95:_f50,0.95:_f10,0.99:".) 23 of the 24 pairs of numbers from one
+process are faster with the relative sample, one is equal. At 200,000
+rows the searches now go by groups: 311 centres and 3-6 lists instead of
+894 lists.
+Answers: 1M bench rows, 400 queries each of r95, r99, r95 and r99 with
+cat < 10 and cat = 7 (2,800 searches): the same byte for byte with
+MINIDB_IVF_SAMPLE=lists and without the variable; and with and without
+groups (MINIDB_IVF_GROUPS=0) in the new mode.
+tests/bench.py once: vec_index_query recall 0.980, vec_filter50 1.000,
+vec_filter1 0.994, vec1m_r95 0.976, vec1m_r99 0.994 (as before).
+
+Risks and open points (explorer):
+- v changes in its last digits for every search below recall 1 in
+  memory, with or without groups. No answer of the 2,800 changed, and
+  tools/probe_recall.py gives the same groups below target both ways (see
+  the log); other data could show single answers that differ.
+- Memory: 393 KB per index for the relative sample in floats (kept for
+  the upkeep and for processors without the 8-bit kernel) and 98 KB in 8
+  bits; the sample lists' 91 KB are no longer made.
+- Small gains (1-5%, 12% in one case): one product of two is saved at 1M
+  rows, the pass over 894 means at 200,000.
+
+Review (main at debe268, merged in a scratch worktree; Xeon @ 2.10GHz with AMX,
+2 cores, `tools/groups_ab.py --sample -n 3`, medians, us per search, relative
+sample / sample and lists): 1M rows r95 101 / 104 (x1.03), r99 128 / 135
+(x1.06), r95 cat < 10 85 / 90 (x1.06), r99 cat < 10 81 / 84 (x1.03); 200,000
+rows r95 61 / 65 (x1.07), cat < 50 75 / 82 (x1.09), cat < 10 47 / 50 (x1.07),
+r99 68 / 70 (x1.03): faster in 23 of 24 pairs. Full run 6388/6388 with
+every vector_index method and with MINIDB_IVF_SAMPLE=lists, checking quick run
+1820/1820 (ivf_rank, ivf_est); probe_vec_index, probe_vec_huge,
+probe_changes and probe_groups with MINIDB_IVF_GROUPS=8: 0 differ;
+probe_recall 0 of 120 groups below the target.
+Decision: default. Small gains, but on every search below recall 1 and with
+less read from the caches the client shares; `MINIDB_IVF_SAMPLE=lists` keeps
+the sample as it was. (The crash it names was fixed on main at 22:38 UTC 23
+December.)

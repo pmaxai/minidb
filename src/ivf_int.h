@@ -200,6 +200,11 @@ const float *ivf_groups_centre(const IvfGroups *g, int group); /* dims floats */
 void ivf_groups_d2(const Ivf *ix, const float *qn, double qq, Arena *a, double *d2lo, double *d2hi);
 /* This thread's next search goes without the groups (vindex.c: MINIDB_IVF_GROUPS=ab). */
 extern _Thread_local bool ivf_groups_skip;
+/* … takes its spread from the sample rows and their lists' means, not from
+ * the rows relative to the means (vindex.c: MINIDB_IVF_SAMPLE=ab). */
+extern _Thread_local bool ivf_sample_lists;
+/* MINIDB_IVF_SAMPLE: 0 rel (the default), 1 lists (as before 2026-12-23), 2 ab (both made). */
+int ivf_sample_mode(void);
 /* Counts for MINIDB_VTIME: a search's products with groups' centres and with lists' centroids or means. */
 extern _Thread_local long ivf_tree_groups, ivf_tree_lists;
 
