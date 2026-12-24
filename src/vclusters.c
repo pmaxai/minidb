@@ -25,6 +25,17 @@ bool vector_scan_codes(void) {
 
 static bool on(void) { return strcmp(default_method("vector_scan"), "clusters") == 0; }
 
+/* MINIDB_CLUSTERS_PREPARED=0: a bulk load makes the lists only; what
+ * searches below recall 1 need of them is measured by CREATE VECTOR INDEX. */
+static bool prepared(void) {
+    static _Thread_local int p = -1;
+    if (p < 0) {
+        const char *e = getenv("MINIDB_CLUSTERS_PREPARED");
+        p = !(e && strcmp(e, "0") == 0);
+    }
+    return p;
+}
+
 /* Lists made by k-means over some rows fit until the table is four times
  * as large. Rows are placed when a 32nd of all waits for that, so that
  * no search has to place many. */
@@ -55,6 +66,9 @@ void vclusters_grow(Db *db, Table *t, int col) {
         *slot = ivf_build(t, col, false, 0, true);
         if (*slot) ivf_in_set(*slot, cs);
     }
+    /* (what an index of the default method measures when it takes the lists
+     * over: found made then, or made again if the table has changed much) */
+    if (*slot && !indexed && prepared()) vindex_measure(t, col, *slot);
     cache_build_unlock(cs);
 }
 

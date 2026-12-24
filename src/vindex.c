@@ -354,6 +354,14 @@ static IvfMode search_mode(const VecIndex *vi, Ivf *ix, const Table *t, size_t k
     return m;
 }
 
+void vindex_measure(const Table *t, int col, Ivf *ix) {
+    const char *method = method_find("vector_index", default_method("vector_index"));
+    if (!method || !has_codes(method)) return;
+    const VecIndex vi = {.col = col, .method = method};
+    search_mode(&vi, ix, t, 10, 1, NULL);
+    if (strcmp(method, "ivf_rank") == 0) rank_prepare(&vi, ix, t);
+}
+
 void indexes_prepare(Db *db, Table *t) {
     if (t->fts) fts_index_get(t, &db->stmt_arena);
     size_t it = 0;

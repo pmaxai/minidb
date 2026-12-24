@@ -1225,6 +1225,11 @@ void vclusters_make(Table *t, int col);
 /* The same for the data of t.col's vector indexes in memory; false: there
  * is none. ivf_grow: for one. (cs's build lock held.) */
 bool vindex_grow(Db *db, struct CacheSet *cs, const Table *t, int col);
+/* What CREATE VECTOR INDEX of the default method (cosine) measures on its
+ * lists before the first search: the estimate's numbers, ivf_rank's
+ * slacks. For lists that a bulk load made (vclusters_grow), so that the
+ * index only takes them over; nothing for methods without codes. */
+void vindex_measure(const Table *t, int col, struct Ivf *ix);
 void vindex_sync(Db *db, struct CacheSet *cs, const Table *t, int col); /* ivf_sync all */
 /* What searches through t's vector and keyword indexes need is made in memory. */
 void indexes_prepare(Db *db, Table *t);
