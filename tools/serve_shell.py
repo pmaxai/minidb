@@ -8,7 +8,10 @@ to all. Any probe can use it:
 
     MINIDB_BIN=./minidb python3 tools/probe_changes.py --bin tools/serve_shell.py
 
-MINIDB_CONNECTIONS=N (default 3).
+MINIDB_CONNECTIONS=N (default 3). MINIDB_ALL_AT_ONCE=1: every query goes to
+all connections at the same time (races: a build of ./build.sh threads);
+an answer the connections differ in is an error (rows equal in ORDER BY may
+come in another order while one of them makes an index: the probe shows it).
 """
 import json
 import os
@@ -25,6 +28,7 @@ from cold_shell import SESSION, WORD, Splitter  # noqa: E402
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 BIN = os.environ.get("MINIDB_BIN") or os.path.join(ROOT, "minidb")
 NCONN = int(os.environ.get("MINIDB_CONNECTIONS") or 3)
+ALL = os.environ.get("MINIDB_ALL_AT_ONCE") == "1"
 
 
 class Shell:
@@ -51,6 +55,26 @@ class Shell:
         c.flush()
         return c.readline()
 
+    @staticmethod
+    def in_any_order(line):
+        # (one connection may still make an index while the others read the table: another order)
+        x = json.loads(line)
+        return json.dumps([x["ok"], sorted(json.dumps(r) for r in x.get("rows") or [])])
+
+    def ask_all(self, request):
+        """The same query on every connection at once: they make and read the
+        same copies and indexes side by side, and must say the same."""
+        text = (json.dumps(request) + "\n").encode("utf-8", "surrogatepass")
+        for c in self.conn:
+            c.write(text)
+        for c in self.conn:
+            c.flush()
+        lines = [c.readline() for c in self.conn]
+        if any(x != lines[0] for x in lines) and (b"ORDER BY" in text.upper() or len({self.in_any_order(x) for x in lines}) > 1):
+            sys.stderr.write(f"serve_shell: the connections' answers differ: {request} {[x[:300] for x in lines]}\n")
+            return b'{"ok": false, "error": {"code": "internal_error", "message": "serve_shell: the answers differ"}}\n'
+        return lines[0]
+
     def run(self, sql):
         if not re.sub(r"--[^\n]*|/\*.*?\*/|[\s;]", "", sql, flags=re.S):
             return
@@ -59,7 +83,10 @@ class Shell:
             self.k = 0
         elif not self.depth:
             self.k = (self.k + 1) % NCONN
-        line = self.ask(self.k, {"sql": sql})
+        if ALL and not self.depth and word in ("SELECT", "VALUES") and not SESSION.search(sql) and not re.search(r"\brandom", sql, re.I):
+            line = self.ask_all({"sql": sql})
+        else:
+            line = self.ask(self.k, {"sql": sql})
         sys.stdout.buffer.write(line)
         sys.stdout.buffer.flush()
         if not line.startswith(b'{"ok": true'):
@@ -92,7 +119,10 @@ def main():
             sh.run(sp.text)
         if sh.p.poll() is None:
             sh.p.terminate()
-        return sh.p.wait()
+        code = sh.p.wait()
+        if code:
+            sys.stderr.write(f"serve_shell: the server ended with {code}\n")
+        return code
 
 
 if __name__ == "__main__":
