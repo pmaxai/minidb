@@ -47,6 +47,17 @@ static void put_conflict(StrBuf *sb, int oc) {
     if (oc != OC_NONE) sb_printf(sb, " ON CONFLICT %s", word[oc]);
 }
 
+static bool col_in_pk(const Table *t, int c) {
+    if (c == t->ipk) return true;
+    for (size_t k = 0; k < t->keys.len; k++) {
+        const TableKey *key = &t->keys.items[k];
+        for (int i = 0; key->primary && i < key->n; i++) {
+            if (key->cols[i] == c) return true;
+        }
+    }
+    return false;
+}
+
 void schema_table_sql(StrBuf *sb, const Table *t) {
     if (t->fts) {
         sb_puts(sb, t->fts->sql);
@@ -66,7 +77,7 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
             put_conflict(sb, t->ipk_conflict);
             if (t->autoinc) sb_puts(sb, " AUTOINCREMENT");
         }
-        if (c->not_null) {
+        if (c->not_null && !(t->norowid && col_in_pk(t, i))) {
             sb_puts(sb, " NOT NULL");
             put_conflict(sb, c->nn_conflict);
         }
@@ -97,7 +108,8 @@ void schema_table_sql(StrBuf *sb, const Table *t) {
         fk_sql(sb, f);
     }
     sb_putc(sb, ')');
-    if (t->strict) sb_puts(sb, " STRICT");
+    if (t->norowid) sb_puts(sb, t->strict ? " WITHOUT ROWID, STRICT" : " WITHOUT ROWID");
+    else if (t->strict) sb_puts(sb, " STRICT");
 }
 
 /* sql empty: SQLite's own index of a UNIQUE or PRIMARY KEY, without a text. */
@@ -116,7 +128,7 @@ static void add_autoindexes(Table *out, const Table *t, StrBuf *sql) {
     StrBuf name;
     sb_init(&name);
     for (size_t k = 0; k < t->keys.len; k++) {
-        if (t->keys.items[k].name) continue;
+        if (t->keys.items[k].name || (t->norowid && t->keys.items[k].primary)) continue; /* (that one is the table) */
         sb_clear(&name);
         sb_printf(&name, "sqlite_autoindex_%s_%zu", t->name, k + 1);
         add_row(out, "index", sb_cstr(&name), t->name, sql);
@@ -266,17 +278,6 @@ Table *schema_table(Db *db, bool sqlite) {
 static void json_str(StrBuf *sb, const char *s) {
     if (s) sb_json_string(sb, s, strlen(s));
     else sb_puts(sb, "null");
-}
-
-static bool col_in_pk(const Table *t, int c) {
-    if (c == t->ipk) return true;
-    for (size_t k = 0; k < t->keys.len; k++) {
-        const TableKey *key = &t->keys.items[k];
-        for (int i = 0; key->primary && i < key->n; i++) {
-            if (key->cols[i] == c) return true;
-        }
-    }
-    return false;
 }
 
 static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool unique) {

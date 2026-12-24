@@ -153,7 +153,7 @@ static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const
         int n = t->fts ? 2 : 0; /* (its hidden columns: its own name and rank) */
         ok = pragma_table_info_rows(db, t->name, true, count_row, &n, err);
         const Value row[6] = {text(t->temp ? "temp" : "main"), text(t->name), text(t->fts ? "virtual" : t->view_sql ? "view" : "table"),
-                              v_int(n), v_int(0), v_int(t->strict)};
+                              v_int(n), v_int(t->norowid), v_int(t->strict)};
         if (ok) emit(ud, row);
     }
     vec_free(&v);

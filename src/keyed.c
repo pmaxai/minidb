@@ -54,7 +54,7 @@ bool keyed_select(Db *db, const Stmt *st, Output *out) {
     const char *as = f->alias ? f->alias : f->name;
     int kc = plain_column(c, t, as);
     bool mine = !c->table || ascii_casecmp_n(c->table, strlen(c->table), as, strlen(as)) == 0;
-    if (kc >= 0 ? kc != t->ipk : !mine || !is_rowid_name(c->name)) return false;
+    if (kc >= 0 ? kc != t->ipk : !mine || !names_rowid(t, c->name)) return false;
     enum { MAX = 64 };
     const char *names[MAX];
     int cols[MAX], n = 0;

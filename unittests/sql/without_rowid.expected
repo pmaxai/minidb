@@ -1,0 +1,55 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["k", "n"], "rows": [["a", 4], ["c", 2], ["m", 1], ["x", 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["k", "n"], "rows": [["a", 4], ["c", 2], ["d", 5], ["m", 1], ["x", 3]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 6, "column": 8, "hint": "columns of w: k, n"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: w.oid", "line": 7, "column": 8, "hint": "columns of w: k, n"}}
+{"ok": true, "columns": ["last_insert_rowid()"], "rows": [[0]]}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.k", "line": 9, "column": 1, "hint": "column w.k of table w cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "primary_key_violation", "message": "UNIQUE constraint failed: w.k", "line": 10, "column": 1, "hint": "table w already has a row with w.k = \"d\""}}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["k", "n"], "rows": [["a", 4], ["b", 8], ["c", 2], ["d", 7], ["m", 1], ["x", 3]]}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["k", "n"], "rows": [["az", 4], ["bz", 8], ["c", 2], ["dz", 7], ["m", 1], ["xz", 3]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["k", "n"], "rows": [["bz", 8], ["c", 2], ["dz", 7], ["m", 1], ["xz", 3], ["zz", 4]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["k", "n"], "rows": [["bz", 8], ["c", 2], ["dz", 7], ["m", 1], ["xz", 3], ["zz", 13]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["k", "n"], "rows": [["c", 2], ["xz", 3], ["bz", 8], ["zz", 13]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: a.x", "line": 22, "column": 1, "hint": "column a.x of table a cannot be NULL (value: null)"}}
+{"ok": true, "changes": 3}
+{"ok": true, "columns": ["x", "y"], "rows": [[-5, 3], [3, 2], [7, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["x", "y", "z"], "rows": [[0, 2, "e"], [1, 2, "c"], [2, 2, "b"], [1, 1, "a"], [3, 0, "d"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "PRIMARY KEY missing on table bad", "line": 28, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "AUTOINCREMENT not allowed on WITHOUT ROWID tables", "line": 29, "column": 55, "hint": "expected INTEGER PRIMARY KEY AUTOINCREMENT, with the type INTEGER; ids count up without AUTOINCREMENT, too"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "cannot store TEXT value in INT column st.n", "line": 32, "column": 1, "hint": "st is a STRICT table: column n takes INT values (or NULL)"}}
+{"ok": true, "columns": ["name", "wr", "strict"], "rows": [["st", 1, 1], ["st2", 1, 1], ["w", 1, 0]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "k", "TEXT", 1, null, 1], [1, "n", "INTEGER", 0, null, 0]]}
+{"ok": true, "columns": ["seq", "name", "unique", "origin", "partial"], "rows": [[0, "sqlite_autoindex_b_1", 1, "pk", 0]]}
+{"ok": true, "columns": ["type", "name"], "rows": [["table", "w"], ["table", "a"], ["table", "b"], ["table", "st"], ["table", "st2"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "table w has no column named rowid", "line": 37, "column": 15, "hint": "columns of w: k, n"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 38, "column": 14, "hint": "columns of w: k, n"}}
+{"ok": true, "columns": ["k", "n"], "rows": [["q", 1]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 40, "column": 41, "hint": "columns of w: k, n"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["k", "n"], "rows": [["p", 1], ["q", 1], ["q2", 1]]}
+{"ok": true, "columns": ["k"], "rows": [["p"], ["q"], ["q2"], ["c"], ["xz"], ["bz"], ["zz"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["y"], "rows": [["q2>aa"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: new.rowid", "line": 49, "column": 1, "hint": "in trigger t2 of w"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["y"], "rows": [["new 0"], ["new q4"], ["q2>aa"]]}
+{"ok": true, "columns": ["k", "n"], "rows": [["aa", 1], ["p", 1], ["q", 1], ["q4", 1], ["0", 2], ["c", 2], ["xz", 3], ["bz", 8], ["zz", 13]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}

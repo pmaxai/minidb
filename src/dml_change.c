@@ -10,6 +10,7 @@
 #include "rows.h"
 #include "store.h"
 #include "fkey.h"
+#include "labels.h"
 #include "trigger.h"
 
 #include <stdlib.h>
@@ -236,7 +237,7 @@ static bool update_from_values(Db *db, Update *u, Table *t, HashMap *map, Value 
     q->cols = arena_alloc(a, sizeof(ResultCol) * (size_t)(q->ncols + 1));
     Expr *rid = arena_alloc(a, sizeof(Expr));
     rid->kind = EX_COLUMN;
-    rid->name = "rowid";
+    rid->name = OWN_ROWID;
     rid->table = t->name;
     rid->off = u->table_off;
     q->cols[0] = (ResultCol){rid, NULL, "rowid"};
@@ -279,7 +280,7 @@ static bool update_by_rowid(Db *db, const Update *u, Expr *const *set, const int
         Update one = *u;
         one.exprs = copy_exprs(a, set, u->n);
         Expr *rid = arena_alloc(a, sizeof *rid), *key = arena_alloc(a, sizeof *key), *eq = arena_alloc(a, sizeof *eq);
-        *rid = (Expr){.kind = EX_COLUMN, .name = "_rowid_", .off = off};
+        *rid = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .off = off};
         *key = (Expr){.kind = EX_LITERAL, .lit = v_int(rowids[j]), .off = off};
         *eq = (Expr){.kind = EX_BINARY, .op = OP_EQ, .a = rid, .b = key, .off = off};
         one.where = eq;
@@ -328,6 +329,23 @@ static void unflag(Db *db, bool *sel, const size_t *order, size_t n, bool *gone,
     flags_give(&db->flags, gone);
 }
 
+/* An UPDATE of a WITHOUT ROWID table: where the rows at order[0 … n) go whose
+ * keys change (labels.h). False: none does. */
+static bool new_labels(Table *t, const size_t *order, Value **vals, size_t n, const bool *changed, Arena *a) {
+    const TableKey *k = labels_key(t);
+    bool any = false;
+    for (int j = 0; j < k->n; j++) any |= changed[k->cols[j]];
+    if (!any) return false;
+    bool *moves = arena_alloc(a, n + 1);
+    int64_t *labels = arena_alloc(a, sizeof *labels * (n + 1));
+    any = false;
+    for (size_t j = 0; j < n; j++) any |= moves[j] = labels_compare(t, k, t->rows.items[order[j]]->vals, vals[j]) != 0;
+    if (!any) return false;
+    labels_find(t, vals, moves, n, false, labels, a);
+    for (size_t j = 0; j < n; j++) vals[j][t->ncols] = v_int(moves[j] ? labels[j] : t->rows.items[order[j]]->rowid);
+    return true;
+}
+
 bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     Arena *a = &db->stmt_arena;
     SourceList sl;
@@ -340,7 +358,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         target[i] = table_find_column(t, u->cols[i]);
         /* SET rowid / oid / _rowid_: the INTEGER PRIMARY KEY, else the
          * rowid itself (slot ncols of the new values) */
-        if (target[i] < 0 && is_rowid_name(u->cols[i]) && !t->fts) target[i] = t->ipk >= 0 ? t->ipk : t->ncols;
+        if (target[i] < 0 && names_rowid(t, u->cols[i]) && !t->fts) target[i] = t->ipk >= 0 ? t->ipk : t->ncols;
         if (target[i] >= 0 && (target[i] == t->ipk || target[i] == t->ncols)) rowid_set = true;
         if (target[i] < 0) {
             db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
@@ -421,8 +439,10 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         n = u->nat;
         order = u->at;
         for (size_t x = 0; x < n; x++) sel[order[x]] = true;
-    } else if (!match_rows(&ctx, &sl, u->where, db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) {
-        return false;
+    } else {
+        const bool in_order = db->ret || u->conflict == OC_IGNORE || u->conflict == OC_FAIL;
+        if (!match_rows(&ctx, &sl, u->where, in_order, sel, &n, &order, &key, &nkey) || !check_unrun(&ctx, u->where)) return false;
+        if (in_order) change_order(&ctx, &sl, u->where, u->exprs, u->n, order, n, &key, &nkey);
     }
     /* SQLite updates in its scan's order in one pass, but collects the
      * rowids first (and then goes in rowid order) when the scan's index
@@ -434,6 +454,10 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
         for (int i = 0; own->conflict == OC_REPLACE && i < u->n; i++) {
             for (int j = 0; j < own->n; j++) two_pass |= own->cols[j] == target[i];
         }
+    }
+    const TableKey *own_key = t->norowid ? labels_key(t) : NULL;
+    for (int i = 0; own_key && i < u->n; i++) {
+        for (int j = 0; j < own_key->n; j++) two_pass |= own_key->cols[j] == target[i];
     }
     for (int k = 0; k < nkey && !two_pass; k++) {
         for (int i = 0; i < u->n; i++) two_pass |= key[k] == target[i];
@@ -544,6 +568,10 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             if (!convert_for_column(a, t, c, v, &vals[j][c], err, stmt_off)) return false;
         }
     }
+    if (t->norowid && new_labels(t, order, vals, n, changed, a)) {
+        rowid_set = cs.rowid_given = changed[t->ncols] = true;
+        for (j = 0; j < n; j++) rowids[j] = t->rows.items[order[j]]->rowid;
+    }
     cs.src_rows = src_rows;
     cs.changed = changed;
     size_t keep = n; /* OR FAIL: the rows updated before the failing one stay */
@@ -640,6 +668,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     if (in_place) keys_in(t, v_start, order, fresh, keep);
     if (xmove) xkeys_rows_in(&cs.ctx, cs.xkeys, cs.nxkeys, t, v_start, fresh, keep);
     for (j = 0; j < keep; j++) { /* (in update order) */
+        if (fresh[j]) db->stored_rowid = fresh[j]->rowid;
         ret_add(db, later && later[j] ? later[j] : fresh[j]);
         if (later && later[j]) row_unref(later[j]);
     }

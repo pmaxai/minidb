@@ -94,7 +94,8 @@ static bool parse_key_columns(Parser *p, KeyDef *k) {
     VEC(const char *) names = {0};
     VEC(uint32_t) offs = {0};
     VEC(int) colls = {0};
-    bool any_coll = false;
+    VEC(bool) descs = {0};
+    bool any_coll = false, any_desc = false;
     for (;;) {
         const char *n;
         uint32_t off;
@@ -104,7 +105,9 @@ static bool parse_key_columns(Parser *p, KeyDef *k) {
             if ((coll = parse_collation(p)) < 0) break;
             any_coll = true;
         }
-        if (!accept_kw(p, "ASC")) accept_kw(p, "DESC");
+        const bool desc = !accept_kw(p, "ASC") && accept_kw(p, "DESC");
+        any_desc |= desc;
+        vec_push(&descs, desc);
         vec_push(&names, n);
         vec_push(&offs, off);
         vec_push(&colls, coll);
@@ -123,9 +126,14 @@ static bool parse_key_columns(Parser *p, KeyDef *k) {
         k->colls = arena_alloc(p->a, sizeof(int) * (names.len + 1));
         memcpy(k->colls, colls.items, sizeof(int) * names.len);
     }
+    if (any_desc && names.len) {
+        k->descs = arena_alloc(p->a, sizeof(bool) * (names.len + 1));
+        memcpy(k->descs, descs.items, sizeof(bool) * names.len);
+    }
     vec_free(&names);
     vec_free(&offs);
     vec_free(&colls);
+    vec_free(&descs);
     return !failed(p);
 }
 
@@ -478,9 +486,8 @@ CreateTable *parse_create_table(Parser *p) {
                 syntax_error(p, "ROWID");
                 break;
             }
-            db_error(p->err, "syntax_error", at, "WITHOUT ROWID tables are not supported yet");
-            db_error_hint(p->err, "leave out WITHOUT ROWID: the PRIMARY KEY stays unique (rows then come in rowid order)");
-            break;
+            advance(p);
+            c->norowid = at + 1;
         }
         if (!accept_op(p, ",")) break;
     }

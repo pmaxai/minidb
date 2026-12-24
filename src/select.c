@@ -545,7 +545,7 @@ static void expand_nested(Arena *a, Select *s, const SourceList *sl, uint32_t of
             vec_push(&from, table);
             vec_push(&kind, as);
         }
-        if (!src->from && !src->t->auto_index) { /* a table's rowid */
+        if (!src->from && !src->t->auto_index && !src->t->norowid) { /* a table's rowid */
             ResultCol x = {0};
             x.e = arena_alloc(a, sizeof(Expr));
             x.e->kind = EX_COLUMN;

@@ -128,7 +128,7 @@ static bool target_cols(const Table *t, const Upsert *u, int *cols, const TableK
     *match = NULL;
     for (int i = 0; i < u->ntarget; i++) {
         cols[i] = table_find_column(t, u->target[i]);
-        if (cols[i] < 0 && is_rowid_name(u->target[i])) cols[i] = t->ipk;
+        if (cols[i] < 0 && names_rowid(t, u->target[i])) cols[i] = t->ipk;
         if (cols[i] < 0) {
             db_error(err, "no_such_column", u->target_offs[i], "no such column: %s", u->target[i]);
             column_list_hint(err, t, u->target[i]);
@@ -196,31 +196,32 @@ bool upsert_find(Db *db, Table *t, const Upsert *u, const Value *row, bool rowid
         *hit = row_with_key(t, key, row, false);
         return true;
     }
-    /* no target: the rowid, then every uniqueness constraint */
+    /* no target: the rowid, then every uniqueness constraint, the newest
+     * first (as SQLite's index list) */
     if (rowid_known && (*hit = row_with_rowid(t, rowid))) return true;
-    for (size_t k = 0; k < t->keys.len && !*hit; k++) {
-        const TableKey *key = &t->keys.items[k];
-        *hit = row_with_key(t, key, row, false);
-    }
-    if (!*hit && t->xindexes.len) { /* unique indexes on expressions / partial ones */
-        Source src = {.t = t, .name = t->name};
-        SourceList sl = {&src, 1, t->ncols + 1};
-        XKey *xk;
-        int nx;
+    XKey *xk = NULL; /* unique indexes on expressions / partial ones */
+    int nx = 0;
+    EvalCtx ctx;
+    Source src = {.t = t, .name = t->name};
+    SourceList sl = {&src, 1, t->ncols + 1};
+    if (t->xindexes.len) {
         if (!xkeys_prepare(db, t, &sl, &xk, &nx, err)) return false;
-        EvalCtx ctx;
         eval_ctx_for(&ctx, db, &sl, err);
-        bool ok = true;
-        for (int x = nx - 1; ok && x >= 0 && !*hit; x--) {
+    }
+    bool ok = true;
+    int x = nx - 1;
+    for (size_t k = t->keys.len; ok && !*hit && (k > 0 || x >= 0);) {
+        if (k == 0 || (x >= 0 && xk[x].x->seq > t->keys.items[k - 1].seq)) {
             long r, j;
             bool found;
-            ok = xkey_clash(&ctx, &xk[x], t, row, rowid_known ? rowid : 0, NULL, NULL, &r, &j, &found, err);
+            ok = xkey_clash(&ctx, &xk[x--], t, row, rowid_known ? rowid : 0, NULL, NULL, &r, &j, &found, err);
             if (ok && found && r >= 0) *hit = t->rows.items[r];
+        } else {
+            *hit = row_with_key(t, &t->keys.items[--k], row, false);
         }
-        xkeys_free(xk, nx);
-        return ok;
     }
-    return true;
+    if (t->xindexes.len) xkeys_free(xk, nx);
+    return ok;
 }
 
 /* The names a DO UPDATE may use: the row's and excluded's. */
@@ -255,7 +256,7 @@ bool upsert_check(Db *db, Table *t, const Upsert *u, DbError *err) {
     if (u->ntarget && !target_cols(t, u, cols, &key, err)) return false;
     if (!u->do_update) return true;
     for (int i = 0; i < u->n; i++) {
-        if (table_find_column(t, u->cols[i]) >= 0 || is_rowid_name(u->cols[i])) continue;
+        if (table_find_column(t, u->cols[i]) >= 0 || names_rowid(t, u->cols[i])) continue;
         db_error(err, "no_such_column", u->col_offs[i], "no such column: %s", u->cols[i]);
         column_list_hint(err, t, u->cols[i]);
         return false;

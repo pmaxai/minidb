@@ -137,7 +137,7 @@ static bool columns_set(Db *db, const Table *t, const Update *u, const bool **ou
     for (int i = 0; i < u->n; i++) {
         const int c = table_find_column(t, u->cols[i]);
         if (c >= 0) set[c] = true;
-        else if (is_rowid_name(u->cols[i])) set[t->ipk >= 0 ? t->ipk : t->ncols] = true;
+        else if (names_rowid(t, u->cols[i])) set[t->ipk >= 0 ? t->ipk : t->ncols] = true;
         else return false;
     }
     for (int c = 0; c < t->ncols; c++) set[c] |= t->cols[c].gen_sql != NULL; /* (it may read one of them) */
@@ -195,7 +195,7 @@ static bool own_ok(Db *db, const Table *t, const bool *set, uint32_t off, bool *
 static bool finds_one(const Table *t, const Expr *w) {
     if (!w || w->kind != EX_BINARY || w->op != OP_EQ) return false;
     const Expr *c = w->a->kind == EX_COLUMN ? w->a : w->b, *v = c == w->a ? w->b : w->a;
-    return c->kind == EX_COLUMN && v->kind == EX_LITERAL && (is_rowid_name(c->name) || (t->ipk >= 0 && same(t->cols[t->ipk].name, c->name)));
+    return c->kind == EX_COLUMN && v->kind == EX_LITERAL && (names_rowid(t, c->name) || (t->ipk >= 0 && same(t->cols[t->ipk].name, c->name)));
 }
 
 bool fk_plan(Db *db, const Table *t, StmtKind kind, const Update *u, const Expr *where, OnConflict oc, uint32_t off, FkPlan *plan, DbError *err) {

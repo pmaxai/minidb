@@ -7,6 +7,7 @@
 #include "rows.h"
 #include "store.h"
 #include "fkey.h"
+#include "labels.h"
 #include "trigger.h"
 #include "vcache.h"
 
@@ -18,7 +19,7 @@
 static bool rowid_clause(const Table *t, const Upsert *u) {
     if (u->ntarget != 1) return !u->ntarget;
     const int c = table_find_column(t, u->target[0]);
-    return c >= 0 ? c == t->ipk : is_rowid_name(u->target[0]);
+    return c >= 0 ? c == t->ipk : names_rowid(t, u->target[0]);
 }
 
 /* SQLite (of the tests, up to 3.54) looks for the rowid before it gives a new
@@ -266,6 +267,23 @@ static void let_go(Row **old, size_t n) {
     for (size_t i = 0; old && i < n; i++) row_unref(old[i]);
 }
 
+static void note_stored(Db *db, const Table *t, int64_t rowid) {
+    db->stored_rowid = rowid;
+    if (!t->norowid) db->last_insert_rowid = rowid; /* (last_insert_rowid()) */
+}
+
+/* Where the new rows of a WITHOUT ROWID table go (labels.h). */
+static void find_labels(InsertBuf *b, Cons *cs) {
+    Table *t = b->t;
+    const size_t n = b->rows.len;
+    const TableKey *k = labels_key(t);
+    int64_t *labels = arena_alloc(b->a, sizeof *labels * (n + 1));
+    const int oc = b->ins->conflict == OC_NONE ? k->conflict : (int)b->ins->conflict;
+    labels_find(t, b->rows.items, NULL, n, oc == OC_REPLACE, labels, b->a);
+    for (size_t r = 0; r < n; r++) b->rows.items[r][t->ncols] = v_int(labels[r]);
+    cs->rowid_given = true;
+}
+
 bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     Table *t = b->t;
     SourceList sl;
@@ -274,6 +292,7 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!single_source(db, t->name, 0, b->off, &sl, &src, err)) return false;
     if (!cons_prepare(db, t, &sl, &cs, err)) return false;
     if (!b->filled && !insert_fill(b, &cs, err)) return false;
+    if (t->norowid) find_labels(b, &cs);
     size_t n = b->rows.len;
     int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
     if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, err)) return false;
@@ -287,14 +306,14 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (!cons_check(&cs, b->rows.items, rowids, n, gone, skip, b->ins->conflict, true, false, b->off, err)) {
         const bool notes = fk_noting(db);
         db->failed = is_constraint_error(err) ? cs.failed : OC_NONE;
-        if (cs.done_rows) db->last_insert_rowid = cs.done_rowid; /* (SQLite had stored those before) */
+        if (cs.done_rows && !t->norowid) db->last_insert_rowid = cs.done_rowid; /* (SQLite had stored those before) */
         if (db->failed == OC_FAIL) { /* the rows before the failing one stay */
             Row **old = take_replaced(t, &cs, b->rows.items, rowids, skip, cs.at, placed);
             for (size_t r = 0; r < cs.at; r++) {
                 if (skip[r]) continue;
                 if (!placed[r]) table_insert_rowid(t, b->rows.items[r], rowids[r]);
                 if (notes) fk_row(db, t, NULL, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1], NULL);
-                db->last_insert_rowid = rowids[r];
+                note_stored(db, t, rowids[r]);
             }
             for (size_t i = 0; notes && i < cs.ngone; i++) fk_row(db, t, old[i], NULL, NULL);
             let_go(old, cs.ngone);
@@ -314,7 +333,7 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         const bool single = !late && !replaces && b->ins->nrows == 1 && !b->ins->select && !b->ins->nups;
         for (size_t r = n; r-- > 0 && !single;) {
             if (skip[r]) continue;
-            db->last_insert_rowid = rowids[r];
+            note_stored(db, t, rowids[r]);
             break;
         }
         return false;
@@ -335,7 +354,7 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!placed[r]) table_insert_bulk(bulk, t, b->rows.items[r], rowids[r]);
         ret_add(db, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1]);
         if (notes) fk_row(db, t, NULL, placed[r] ? placed[r] : t->rows.items[t->rows.len - 1], NULL);
-        db->last_insert_rowid = rowids[r]; /* (last_insert_rowid()) */
+        note_stored(db, t, rowids[r]);
     }
     for (size_t i = 0; notes && i < cs.ngone; i++) fk_row(db, t, old[i], NULL, NULL);
     let_go(old, cs.ngone);
@@ -462,7 +481,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         }
         Expr *rid = arena_alloc(a, sizeof(Expr)), *key = arena_alloc(a, sizeof(Expr)), *eq = arena_alloc(a, sizeof(Expr));
         rid->kind = EX_COLUMN;
-        rid->name = "_rowid_";
+        rid->name = OWN_ROWID;
         rid->off = b->off;
         key->kind = EX_LITERAL;
         key->lit = v_int(hit->rowid);
@@ -522,7 +541,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
             continue;
         }
         target[i] = table_find_column(t, ins->cols[i]);
-        if (target[i] < 0 && is_rowid_name(ins->cols[i])) {
+        if (target[i] < 0 && names_rowid(t, ins->cols[i])) {
             target[i] = t->ipk >= 0 ? t->ipk : t->ncols; /* named twice: the last value wins */
             if (target[i] == t->ncols) continue;
         }

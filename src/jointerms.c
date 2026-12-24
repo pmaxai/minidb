@@ -1,0 +1,161 @@
+/* What WHERE and ON can find rows by, for the planner of loops (joincost.c). */
+#include "joincost_int.h"
+
+/* The tables whose columns e names; with a subquery that is not bound yet
+ * or reads too much to have it listed (Select.outer), all. */
+static uint32_t reads(const SourceList *sl, const Expr *e) {
+    if (!e || e->konst) return 0;
+    if (e->kind == EX_COLUMN) {
+        const int s = e->depth ? -1 : access_src_of_col(sl, e->col);
+        return s < 0 ? 0 : 1u << s;
+    }
+    if (e->kind == EX_MATCH && e->a && e->b && e->b->konst) return reads(sl, e->a);
+    if ((e->sub && (!e->sub->ran || e->sub->no_memo)) || e->win || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return UINT32_MAX;
+    uint32_t r = reads(sl, e->a) | reads(sl, e->b) | reads(sl, e->c);
+    for (int i = 0; e->sub && i < e->sub->nouter; i++) r |= reads(sl, e->sub->outer[i]);
+    for (int i = 0; i < e->nargs; i++) r |= reads(sl, e->args[i]);
+    return r;
+}
+
+uint32_t access_reads(const SourceList *sl, const Expr *e) { return reads(sl, e); }
+
+/* The column of source s that e is (its number of columns: the rowid), or -1. */
+int jc_column(const SourceList *sl, int s, const Expr *e) {
+    const int c = access_level_col(sl, s, e);
+    return c >= 0 && c == sl->src[s].t->ipk ? sl->src[s].t->ncols : c;
+}
+
+/* A lookup's key: evaluated for each round, so without subqueries. */
+static bool has_sub(const Expr *e) {
+    if (!e) return false;
+    if (e->sub || has_sub(e->a) || has_sub(e->b) || has_sub(e->c)) return true;
+    for (int i = 0; i < e->nargs; i++) {
+        if (has_sub(e->args[i])) return true;
+    }
+    return false;
+}
+
+/* SQLite makes no automatic index on a column that an index starts with
+ * already (though its collation may not fit). */
+static bool leads(const Table *t, int c) {
+    for (size_t k = 0; k < t->keys.len; k++) {
+        if (t->keys.items[k].cols[0] == c) return true;
+    }
+    for (size_t k = 0; k < t->indexes.len; k++) {
+        if (t->indexes.items[k].cols[0] == c) return true;
+    }
+    return false;
+}
+
+/* e, a side of w, as the column looked up by the other side(s), which read need. */
+static void add_handle(const Plan *p, Term *t, Handle *h, const Expr *e, int how, uint32_t need, bool conv) {
+    const SourceList *sl = p->sc->sl;
+    if (e->kind != EX_COLUMN || e->depth) return;
+    const int s = access_src_of_col(sl, e->col);
+    if (s < 0 || (need >> s & 1) || (p->sc->fills[s] ? t->outer != s : t->outer)) return;
+    const int c = jc_column(sl, s, e);
+    const bool rowid = c == sl->src[s].t->ncols;
+    *h = (Handle){.src = s, .col = c, .how = how, .need = need, .index = rowid || !conv, .coll = t->w->coll,
+                   .autos = how == H_EQ && !rowid && !conv && !t->derived && !leads(sl->src[s].t, c)};
+}
+
+/* x IS NULL, x IS NOT NULL. */
+bool jc_is_null(const Expr *w) {
+    return w->kind == EX_BINARY && (w->op == OP_IS || w->op == OP_ISNOT) && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL && !w->b->bound;
+}
+
+/* … of a column that cannot be: SQLite drops such a condition (or knows
+ * that it holds for no row). */
+static bool never_null(const Plan *p, const Expr *w) {
+    if (!jc_is_null(w) || w->a->kind != EX_COLUMN || w->a->depth) return false;
+    const int s = access_src_of_col(p->sc->sl, w->a->col);
+    if (s < 0 || (p->sc->fills && p->sc->fills[s])) return false;
+    const Table *t = p->sc->sl->src[s].t;
+    const int c = jc_column(p->sc->sl, s, w->a);
+    return c == t->ncols || (c >= 0 && t->cols[c].not_null);
+}
+
+static bool other_affinity(const Expr *col, const Expr *value) {
+    const int aff = access_expr_aff(value);
+    return aff >= 0 && aff != access_expr_aff(col);
+}
+
+static void find_handles(const Plan *p, Term *t) {
+    const SourceList *sl = p->sc->sl;
+    const Expr *w = t->w;
+    if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) {
+        if (has_sub(w->a) || has_sub(w->b)) return;
+        const uint32_t ra = reads(sl, w->a), rb = reads(sl, w->b);
+        const bool less = w->op == OP_LT || w->op == OP_LE;
+        add_handle(p, t, &t->h[0], w->a, w->op == OP_EQ ? H_EQ : less ? H_BELOW : H_ABOVE, rb, w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
+        add_handle(p, t, &t->h[1], w->b, w->op == OP_EQ ? H_EQ : less ? H_ABOVE : H_BELOW, ra, w->b->kind == EX_COLUMN && access_conv_col(w->b->aff, w->a));
+        t->h[0].other = other_affinity(w->a, w->b);
+        t->h[1].other = other_affinity(w->b, w->a);
+    } else if (w->kind == EX_BINARY && (jc_is_null(w) || (w->op == OP_IS && w->b->konst && !w->b->truefalse && !has_sub(w->b)))) {
+        const bool null = jc_is_null(w);
+        add_handle(p, t, &t->h[0], w->a, w->op == OP_IS ? H_EQ : H_ABOVE, 0, !null && w->a->kind == EX_COLUMN && access_conv_col(w->a->aff, w->b));
+        t->h[0].null = null;
+        t->h[0].is = !null;
+        t->h[0].other = !null && other_affinity(w->a, w->b);
+        t->h[0].autos &= !null;
+        if (null && w->a->kind == EX_COLUMN) t->h[0].coll = expr_collation(w->a), t->h[0].index = true;
+    } else if (w->kind == EX_BETWEEN && !w->negated && !w->rown && w->coll_lo == w->coll_hi && !has_sub(w)) {
+        add_handle(p, t, &t->h[0], w->a, H_BETWEEN, reads(sl, w->b) | reads(sl, w->c), false);
+    } else if (w->kind == EX_IN && !w->negated && !w->rown && !(w->sub && w->sub->correlated)) {
+        for (int i = 0; i < w->nargs; i++) {
+            if (!w->args[i]->konst) return;
+        }
+        add_handle(p, t, &t->h[0], w->a, H_IN, 0, false);
+        t->h[0].many = w->sub ? 46 : jc_l((uint64_t)w->nargs);
+    }
+}
+
+/* L: how much a condition that no loop uses is thought to lower the number
+ * of rows: a little, for each byte of a LIKE or GLOB pattern that stands
+ * for itself (a [class] counts as one) to three quarters. */
+static int lowers(const Expr *w) {
+    if (w->kind != EX_LIKE || w->negated || w->b->kind != EX_LITERAL || w->b->lit.type != VT_TEXT) return 1;
+    const char *s = w->b->lit.u.s;
+    const uint32_t n = w->b->lit.n;
+    int by = 1;
+    for (uint32_t i = 0; i < n; i++) {
+        if (w->glob ? s[i] == '*' || s[i] == '?' : s[i] == '%' || s[i] == '_') continue;
+        if (w->glob && s[i] == '[') {
+            while (i + 1 < n && s[i] != ']') i++;
+        }
+        by += 2;
+    }
+    return by;
+}
+
+void jc_add_terms(Plan *p, const Expr *w, int outer, bool derived) {
+    if (!w) return;
+    if (w->kind == EX_BINARY && w->op == OP_AND) {
+        jc_add_terms(p, w->a, outer, derived);
+        jc_add_terms(p, w->b, outer, derived);
+        return;
+    }
+    if (p->nt == TERMS || w->konst || never_null(p, w)) return;
+    Term *t = &p->t[p->nt++];
+    *t = (Term){.w = w, .reads = reads(p->sc->sl, w) | (outer ? 1u << outer : 0), .outer = outer, .derived = derived, .lowers = p->own ? 1 : lowers(w)};
+    if (w->kind == EX_BINARY && (w->op == OP_EQ || (w->op == OP_IS && !jc_is_null(w))) && ((w->a->kind == EX_COLUMN && !w->a->depth) || (w->b->kind == EX_COLUMN && !w->b->depth))) {
+        const Expr *k = w->b->konst ? w->b : w->a;
+        t->eq = true;
+        t->small = k->kind == EX_LITERAL && k->lit.type == VT_INT && k->lit.u.i >= -1 && k->lit.u.i <= 1;
+    }
+    find_handles(p, t);
+}
+
+/* May the condition find rows of source s? */
+bool jc_for_source(const Plan *p, const Term *t, int s) {
+    return (t->reads >> s & 1) && (p->sc->fills[s] ? t->outer == s : !t->outer);
+}
+
+/* How t finds rows of source s by column c and an index on it, or NULL. */
+const Handle *jc_handle(const Term *t, int s, int c) {
+    for (int x = 0; x < 2; x++) {
+        const Handle *h = &t->h[x];
+        if (h->how && h->src == s && h->col == c && h->index) return h;
+    }
+    return NULL;
+}

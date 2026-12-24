@@ -79,7 +79,7 @@ static Expr *take_column(const Taking *t, const Expr *e, int height) {
     if (!hit && is_rowid_name(e->name)) {
         for (int i = 0; i < t->nr; i++) {
             if (e->table ? !t->r[i].name || !same(t->r[i].name, e->table) : t->nr > 1) continue;
-            if (hit || !t->r[i].t) return NULL;
+            if (hit || !t->r[i].t || !names_rowid(t->r[i].t, e->name)) return NULL;
             hit = &t->r[i];
         }
     }

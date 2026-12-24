@@ -305,7 +305,16 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT * FROM seen;
   {"ok": true, "columns": ["url", "hits"], "rows": [["/a", 5], ["/b", 1]]}
   ```
-  Not yet: `WITHOUT ROWID` tables.
+- `WITHOUT ROWID` tables keep their rows in the order of the `PRIMARY KEY`
+  (also `DESC`, `COLLATE`, several columns), which has to be there and whose
+  columns are never `NULL`; they have no `rowid`, and `last_insert_rowid()`
+  does not change:
+  ```sql
+  CREATE TABLE word (text TEXT PRIMARY KEY, n INT) WITHOUT ROWID;
+  INSERT INTO word VALUES ('pear', 2), ('apple', 5), ('fig', 1);
+  SELECT * FROM word;
+  {"ok": true, "columns": ["text", "n"], "rows": [["apple", 5], ["fig", 1], ["pear", 2]]}
+  ```
 - Operators: all of SQLite's, including `IS [NOT] DISTINCT FROM`. `LIMIT`
   and `OFFSET` take an integer (or text or a real that is one); `NULL`,
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
@@ -446,9 +455,13 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   `DISTINCT` values, `group_concat`) come in the order of the index that
   SQLite would read the table by: one that finds the rows `WHERE` asks
   for, gives `ORDER BY`'s order (also backwards) or holds every column the
-  query reads (EXPLAIN: `SCAN t USING COVERING INDEX i`); for one table and
-  the outermost table of a join, up to 4096 rows. Window functions
-  read their rows in the same way.
+  query reads (EXPLAIN: `SCAN t USING COVERING INDEX i`), also an index with
+  `DESC`; so do the rows that `UPDATE OR IGNORE` changes, one after the
+  other, and those of each table of a join; for tables of up to 4096 rows.
+  Window functions read their rows in the same way. Groups without
+  `ORDER BY` come sorted by the `GROUP BY` terms, or in the order of an
+  index that holds each group's rows together (`GROUP BY b, a` with an
+  index on `(a, b DESC)`: by `a`, then `b` downwards).
 - Joins of up to 8 tables run in the order SQLite's planner picks without
   statistics, also around LEFT JOINs (one whose rows of NULLs `WHERE` or a
   later `ON` drops is an inner join), and a table SQLite would read
@@ -1427,5 +1440,5 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-`WITHOUT ROWID` tables; `ALTER TABLE` that rewrites triggers; `TEMP`
+`ALTER TABLE` that rewrites triggers; `TEMP`
 triggers on stored tables; a stored `rank` function for fts5 tables.

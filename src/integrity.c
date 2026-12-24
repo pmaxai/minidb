@@ -1,6 +1,7 @@
 /* PRAGMA integrity_check, what the rows of a table have to fulfil: NOT
  * NULL and unique keys. (The file itself: store_check.c.) */
 #include "exec_int.h"
+#include "labels.h"
 #include "ixpick_int.h"
 #include "keymap.h"
 #include "pragma.h"
@@ -43,6 +44,7 @@ void integrity_of_rows(Db *db, Table *t, StrBuf *out) {
         for (size_t i = 0; i < t->rows.len && t->cols[c].not_null && c != t->ipk; i++) nulls += t->rows.items[i]->vals[c].type == VT_NULL;
         if (nulls) sb_printf(out, "NULL value in %s.%s\n", t->name, t->cols[c].name);
     }
+    if (t->norowid && !labels_ok(t)) sb_printf(out, "rows of %s are not in the order of its PRIMARY KEY\n", t->name);
     int nxp;
     const XPath *xp = xpaths_of(db, t, &nxp);
     Index ix;

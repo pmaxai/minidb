@@ -79,7 +79,7 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
         return false;
     }
     for (int i = 0; i < d->ncols && !t->view_sql; i++) {
-        if (table_find_column(t, d->cols[i]) >= 0 || is_rowid_name(d->cols[i])) continue;
+        if (table_find_column(t, d->cols[i]) >= 0 || names_rowid(t, d->cols[i])) continue;
         db_error(err, "no_such_column", d->col_offs[i], "no such column: %s", d->cols[i]);
         column_list_hint(err, t, d->cols[i]);
         return false;

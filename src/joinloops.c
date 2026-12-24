@@ -1,0 +1,350 @@
+/* The ways to go through one table: its rowids, each of its indexes by the
+ * conditions they fit or from end to end, an automatic index; with what
+ * SQLite's planner thinks they cost without statistics (joincost.c). */
+#include "hashjoin.h"
+#include "joincost_int.h"
+#include "labels.h"
+
+static int most(int a, int b) { return a > b ? a : b; }
+
+/* Whether b need not be looked at where a is there. */
+static bool beats(const Loop *a, const Loop *b) {
+    if ((a->need & ~b->need) || a->sort != b->sort) return false;
+    if (b->autos && a->finds) return true;
+    return a->setup <= b->setup && a->run <= b->run && a->out <= b->out;
+}
+
+/* How many conditions l finds rows by (BETWEEN is two); *whole: these. */
+static int nterms(const Plan *p, const Loop *l, uint64_t *whole) {
+    int n = 0;
+    *whole = 0;
+    for (int i = 0; i < p->nt; i++) {
+        const bool two = p->t[i].w->kind == EX_BETWEEN && !(l->halves >> i & 1);
+        if (!(l->terms >> i & 1)) continue;
+        n += 1 + two;
+        *whole |= (uint64_t)two << i;
+    }
+    return n;
+}
+
+/* Does index loop b use all that a finds rows by, and more? */
+static bool uses_more(const Plan *p, const Loop *a, const Loop *b) {
+    uint64_t wa, wb;
+    return !(a->terms & ~b->terms) && nterms(p, a, &wa) < nterms(p, b, &wb) && !(wa & ~wb) && !(a->run > b->run && a->out > b->out) && (!a->covers || b->covers);
+}
+
+/* Then it is taken to be the better one. */
+static void rate(const Plan *p, Loop *l, int from) {
+    for (int i = from; i < p->nl && l->key; i++) {
+        const Loop *o = &p->l[i];
+        if (!o->key) continue;
+        if (uses_more(p, o, l)) {
+            if (o->run < l->run) l->run = o->run;
+            if (o->out - 1 < l->out) l->out = o->out - 1;
+        } else if (uses_more(p, l, o)) {
+            if (o->run > l->run) l->run = o->run;
+            if (o->out + 1 > l->out) l->out = o->out + 1;
+        }
+    }
+}
+
+/* Rows out: each condition on what is there by then drops some, an equality
+ * leaves a quarter of the table at most. */
+static void add_loop(Plan *p, Loop l) {
+    const uint32_t there = l.need | 1u << l.src;
+    int drop = 0;
+    for (int i = 0; i < p->nt && !l.autos && !p->raw; i++) {
+        const Term *t = &p->t[i];
+        if (t->derived || !(t->reads >> l.src & 1) || (t->reads & ~there) || (l.terms >> i & 1)) continue;
+        l.out -= t->lowers;
+        if (t->eq && drop < (t->small ? 10 : 20)) drop = t->small ? 10 : 20;
+    }
+    if (l.out > p->rows[l.src] - drop && !l.autos) l.out = p->rows[l.src] - drop;
+    int kept = p->nl;
+    while (kept > 0 && p->l[kept - 1].src == l.src) kept--;
+    rate(p, &l, kept);
+    int at = kept; /* (it takes the place of the first it beats: of those that cost the same the first is used) */
+    for (; at < p->nl; at++) {
+        if (beats(&p->l[at], &l)) return;
+        if (beats(&l, &p->l[at])) break;
+    }
+    if (at == LOOPS) return;
+    if (at == p->nl) p->nl++;
+    p->l[at] = l;
+    kept = at + 1;
+    for (int i = kept; i < p->nl; i++) {
+        if (!beats(&l, &p->l[i])) p->l[kept++] = p->l[i];
+    }
+    p->nl = kept;
+}
+
+/* How wide a column is thought to be (an integer: 1). */
+static int width(const Column *c) {
+    if (c->aff != AFF_TEXT && c->aff != AFF_NONE) return 1;
+    if (!*c->decl_type) return 1;
+    for (const char *s = c->decl_type; *s; s++) {
+        if (*s < '0' || *s > '9') continue;
+        long v = 0;
+        for (; *s >= '0' && *s <= '9' && v < 100000; s++) v = v * 10 + (*s - '0');
+        return v / 4 + 1 > 255 ? 255 : (int)(v / 4 + 1);
+    }
+    for (const char *s = c->decl_type; *s; s++) {
+        if ((s[0] | 32) == 'c' && (s[1] | 32) == 'h') return 1; /* (CHAR without a size) */
+    }
+    return 5;
+}
+
+static int bounded(int rows, int how, bool from_null) { /* a range: a quarter for each side (IS NOT NULL: all), another for both */
+    const int less = rows - (how == H_BETWEEN ? 60 : 20) + (from_null ? 20 : 0), least = rows - (how == H_BETWEEN ? 2 : 1);
+    const int r = less < 10 ? 10 : less;
+    return r < least ? r : least;
+}
+
+/* The loops over index l.key (or the rowids: NULL) from its column number
+ * l.neq on, l's columns before it fixed. at: L-cost of an entry, many: of
+ * the IN lists so far. */
+static void index_loops(Plan *p, Loop l, bool covers, int at, int many) {
+    const TableKey *k = l.key;
+    const Table *t = p->sc->sl->src[l.src].t;
+    const int nkey = k ? k->n : 1, c = k ? (k->cols[l.neq] == t->ipk ? t->ncols : k->cols[l.neq]) : t->ncols;
+    static const unsigned char fan[5] = {33, 32, 30, 28, 27}; /* rows of one key: 10, 9, 8, 7, 6 */
+    const int found = l.out;
+    for (int i = 0; i < p->nt; i++) {
+        const Handle *h = l.terms >> i & 1 ? NULL : jc_handle(&p->t[i], l.src, c);
+        if (!h || (k && h->coll != key_coll(t, k, l.neq) && !(h->null && h->how == H_EQ))) continue;
+        const bool range = h->how < H_EQ;
+        const int in = h->how == H_IN ? h->many : 0;
+        Loop m = l;
+        m.need |= h->need;
+        m.terms |= 1ull << i;
+        if (range) {
+            m.ranges = true;
+            int both = h->how;
+            bool from_null = false;
+            for (int j = i + 1; j < p->nt && both != H_BETWEEN; j++) { /* the other side */
+                const Handle *o = jc_handle(&p->t[j], l.src, c);
+                if (!o || o->how >= H_EQ || (o->how | both) != H_BETWEEN || (k && o->coll != h->coll)) continue;
+                m.need |= o->need;
+                m.terms |= 1ull << j;
+                if (o->how == H_BETWEEN) m.halves |= 1ull << j;
+                from_null = o->null;
+                both = H_BETWEEN;
+            }
+            m.out = bounded(found, both, h->null || from_null);
+        } else {
+            m.finds = true;
+            m.neq++;
+            const bool whole = m.neq == nkey && (!k || l.unique);
+            m.out = (whole ? 0 : m.neq <= 5 ? fan[m.neq - 1] : 23) + (h->null ? 10 : 0);
+            m.nulls |= h->null || h->is;
+            if (whole && !in && !many && !m.nulls) m.order = BY_ONE_ROW;
+        }
+        const int rows = m.out;
+        m.run = jc_sum(N_LOG, rows + (k ? 1 + at : 16)); /* (the table's own rows are wider than its search needs) */
+        if (k && !covers) m.run = jc_sum(m.run, rows + 16);
+        m.run += in + many;
+        m.out += in + many;
+        add_loop(p, m);
+        if (k && !range && m.neq < k->n) {
+            m.out = rows;
+            m.order = BY_INDEX;
+            index_loops(p, m, covers, at, many + in);
+        }
+    }
+}
+
+/* (Every index of a WITHOUT ROWID table holds its key, that one all columns.
+ * SQLite does not see so of UNIQUE in the table's own definition.) */
+bool jc_covered(const Source *s, const TableKey *k) {
+    const Table *t = s->t;
+    if (t->norowid && k->primary) return true;
+    bool all = false; /* (for SQLite a generated column reads all others) */
+    for (int c = 0; c < t->ncols; c++) all |= s->used && s->used[c] && t->cols[c].gen_sql;
+    for (int c = 0; c < t->ncols; c++) {
+        if (all && t->cols[c].gen_sql && !t->cols[c].gen_stored) return false;
+        bool in = !s->used || (!s->used[c] && !all) || c == t->ipk || (k->name && labels_hold(t, c));
+        for (int j = 0; j < k->n && !in; j++) in = k->cols[j] == c;
+        if (!in) return false;
+    }
+    return true;
+}
+
+/* Does index k of source s hold every column of s that e reads? */
+static bool in_index(const SourceList *sl, int s, const TableKey *k, const Expr *e) {
+    if (!e) return true;
+    if (e->sub || e->win) return false;
+    const int c = access_level_col(sl, s, e);
+    if (c >= 0) {
+        if (c == sl->src[s].t->ipk || c == sl->src[s].t->ncols || labels_hold(sl->src[s].t, c) || (sl->src[s].t->norowid && k->primary)) return true;
+        for (int j = 0; j < k->n; j++) {
+            if (k->cols[j] == c) return true;
+        }
+        return false;
+    }
+    if (!in_index(sl, s, k, e->a) || !in_index(sl, s, k, e->b) || !in_index(sl, s, k, e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!in_index(sl, s, k, e->args[i])) return false;
+    }
+    return true;
+}
+
+/* Is w = (or <, ...) between two columns? For SQLite that is two conditions,
+ * one for each. BETWEEN is three. */
+static int copies(const Expr *w) {
+    if (w->kind == EX_BETWEEN && !w->negated && !w->rown) return 2;
+    if (jc_is_null(w) && w->op == OP_ISNOT) return w->a->kind == EX_COLUMN && !w->a->depth; /* (… also x > NULL) */
+    if (w->kind != EX_BINARY || !(w->op == OP_EQ || (w->op >= OP_LT && w->op <= OP_GE))) return 0;
+    return w->a->kind == EX_COLUMN && w->b->kind == EX_COLUMN && !w->a->depth && !w->b->depth;
+}
+
+/* L of reading the table's rows while index k is walked: the first
+ * conditions that need nothing else of the row (also those on other tables)
+ * spare some, equalities the most. */
+static int walk_rows(const Plan *p, int s, const TableKey *k) {
+    int n = N_ROWS + 16, more = 0;
+    for (int i = 0; i < p->nt && !p->t[i].derived; i++) {
+        const Expr *w = p->t[i].w;
+        if (!in_index(p->sc->sl, s, k, w)) return n;
+        const int by = p->t[i].eq && !(access_reads(p->sc->sl, w->a) & access_reads(p->sc->sl, w->b)) ? 20 : 1;
+        n -= by;
+        more += copies(w) * by;
+    }
+    return n - more;
+}
+
+/* The column of source s that the wanted term i is, in whatever collation. */
+int jc_wanted_column(const Plan *p, int s, int i) {
+    const Expr *e = p->want.e[i];
+    while (e->kind == EX_COLLATE) e = e->a;
+    return jc_column(p->sc->sl, s, e);
+}
+
+/* May walking the index (NULL: the rowids) help with what is sorted by?
+ * SQLite tries it where any of its columns, or the rowid, is among that. */
+static bool gives_order(const Plan *p, int s, const TableKey *k) {
+    for (int i = 0; i < p->want.n; i++) {
+        const int c = jc_wanted_column(p, s, i);
+        if (c == p->sc->sl->src[s].t->ncols) return true;
+        for (int j = 0; k && j < k->n && c >= 0; j++) {
+            if (c == k->cols[j]) return true;
+        }
+    }
+    return false;
+}
+
+/* A subquery in FROM that SQLite folds into the query (then its table's
+ * loops count) rather than storing its rows. */
+static bool folded(const Select *q) {
+    return !q->distinct && !q->ngroup && !q->limit && !q->compound && !q->having && !q->nvalues && q->nfrom == 1;
+}
+
+/* The table's index number i: the unique ones, then the others. */
+#define KEY_AT(t, i) ((i) < (t)->keys.len ? &(t)->keys.items[i] : &(t)->indexes.items[(i) - (t)->keys.len])
+
+
+int jc_sort_columns(const Table *t, const TableKey *k, SortCol *c) {
+    int n = 0;
+    for (int j = 0; k && j < k->n && n < SORT_COLS - 1; j++) c[n++] = (SortCol){k->cols[j] == t->ipk ? t->ncols : k->cols[j], key_coll(t, k, j), k->desc && k->desc[j]};
+    if (!t->norowid || !k) {
+        c[n++] = (SortCol){t->ncols, 0, false};
+        return n;
+    }
+    const int own = n;
+    const TableKey *pk = labels_key(t);
+    for (int j = 0; j < pk->n && n < SORT_COLS && !k->primary; j++) {
+        bool there = false;
+        for (int i = 0; i < own; i++) there |= c[i].col == pk->cols[j] && c[i].coll == key_coll(t, pk, j);
+        if (!there) c[n++] = (SortCol){pk->cols[j], key_coll(t, pk, j), !labels_forward(t, k) && pk->desc && pk->desc[j]};
+    }
+    for (int i = 0; i < t->ncols && n < SORT_COLS && k->primary; i++) { /* (the table itself) */
+        if (!labels_hold(t, i) && !(t->cols[i].gen_sql && !t->cols[i].gen_stored)) c[n++] = (SortCol){i, 0, false};
+    }
+    return n;
+}
+
+/* How wide an entry of index k is. */
+static int index_width(const Table *t, const TableKey *k) {
+    int w = 0;
+    if (t->norowid && k->primary) { /* (the table itself) */
+        for (int c = 0; c < t->ncols; c++) w += t->cols[c].gen_sql && !t->cols[c].gen_stored ? 0 : width(&t->cols[c]);
+        return w;
+    }
+    SortCol c[SORT_COLS];
+    const int n = jc_sort_columns(t, k, c);
+    for (int j = 0; j < n; j++) w += c[j].col >= 0 && c[j].col < t->ncols ? width(&t->cols[c[j].col]) : 1;
+    return w;
+}
+
+void jc_source_loops(Plan *p, int s) {
+    const Scan *sc = p->sc;
+    const Source *src = &sc->sl->src[s];
+    const Table *t = src->t;
+    const FromItem *it = &sc->items[s];
+    uint32_t before = sc->fills[s] || (it->join == JOIN_CROSS && !it->comma && s) ? (1u << s) - 1 : 0;
+    for (int i = 0; i < sc->sl->n; i++) before |= i != s && sc->items[i].leads ? 1u << i : 0;
+    const bool stored = t->auto_index && !(it->sub && folded(it->sub));
+    const int rows = p->rows[s], halves = jc_log(rows);
+    int wide = t->ipk < 0;
+    for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
+    wide = jc_l((uint64_t)wide * 4);
+    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked) */
+        add_loop(p, (Loop){.src = s, .need = before, .run = 199, .out = 46, .order = BY_ROWID});
+        for (int i = 0; i < p->nt; i++) {
+            const Term *x = &p->t[i];
+            const bool match = x->w->kind == EX_MATCH && jc_for_source(p, x, s) && x->reads == 1u << s;
+            const Handle *h = jc_handle(x, s, t->ncols);
+            if (match) add_loop(p, (Loop){.src = s, .need = before, .terms = 1ull << i, .run = 100, .out = 46, .finds = true, .order = BY_ROWID});
+            else if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .run = 33, .finds = true, .order = BY_ONE_ROW});
+        }
+        return;
+    }
+    bool tied = false;
+    for (int i = 0; i < p->nt && !it->indexed_by; i++) {
+        for (int x = 0; x < 2; x++) {
+            const Handle *h = &p->t[i].h[x];
+            if (!h->autos || h->src != s) continue;
+            add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .setup = most(halves + rows + (stored ? -25 : 28), 0),
+                               .run = jc_sum(halves, 43), .out = 43, .autos = true});
+            tied = true;
+            break;
+        }
+    }
+    for (int i = 0; i < p->nt && !tied; i++) { /* (no lookup in SQLite, but a hash table here, hashjoin.h: before scanning again and again) */
+        const Term *x = &p->t[i];
+        for (int side = 0; side < 2 && x->w->kind == EX_BINARY && x->w->op == OP_EQ && !x->derived && jc_for_source(p, x, s); side++) {
+            const Expr *own = side ? x->w->b : x->w->a, *key = side ? x->w->a : x->w->b;
+            const uint32_t need = access_reads(sc->sl, key);
+            if (access_reads(sc->sl, own) != 1u << s || !need || (need >> s & 1) || !join_hash_usable(own, key)) continue;
+            add_loop(p, (Loop){.src = s, .need = before | need, .terms = 1ull << i, .setup = 2 * N_ROWS + 5, .run = jc_sum(halves, 43), .out = 43, .autos = true, .ours = true});
+        }
+    }
+    if (!t->norowid) {
+        const int sort = gives_order(p, s, NULL);
+        add_loop(p, (Loop){.src = s, .need = before, .run = rows + 16, .out = rows, .order = BY_ROWID, .sort = sort});
+        index_loops(p, (Loop){.src = s, .need = before, .out = N_ROWS, .order = BY_ROWID, .sort = sort}, true, 0, 0);
+    }
+    if (t->auto_index) return;
+    const size_t nk = t->keys.len, all = nk + t->indexes.len;
+    uint64_t last = UINT64_MAX;
+    for (size_t left = all, at_last = all; left--;) { /* (SQLite looks at the newest first: ties) */
+        size_t hit = all;
+        for (size_t i = 0; i < all; i++) {
+            const uint64_t q = KEY_AT(t, i)->seq;
+            if ((q < last || (q == last && i < at_last)) && (hit == all || q >= KEY_AT(t, hit)->seq)) hit = i;
+        }
+        const TableKey *k = KEY_AT(t, hit);
+        const bool unique = hit < nk;
+        last = k->seq;
+        at_last = hit;
+        const int kw = jc_l((uint64_t)index_width(t, k) * 4);
+        const bool covers = jc_covered(src, k);
+        const int at = 15 * kw / (wide ? wide : 1);
+        Loop l = {.src = s, .need = before, .out = N_ROWS, .order = BY_INDEX, .key = k, .unique = unique, .sort = gives_order(p, s, k) ? (int)hit + 2 : 0, .width = kw, .covers = covers};
+        if ((covers && kw < wide && !sc->changes) || t->norowid || l.sort) {
+            const int walk = N_ROWS + 1 + at;
+            l.run = covers ? walk : jc_sum(walk, walk_rows(p, s, k));
+            add_loop(p, l);
+        }
+        index_loops(p, l, covers, at, 0);
+    }
+}

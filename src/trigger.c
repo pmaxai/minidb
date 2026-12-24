@@ -299,7 +299,7 @@ static TrigRow row_of(Db *db, const Table *t, const Value *vals, Value rowid) {
         names[i] = arena_strndup(a, t->cols[i].name, strlen(t->cols[i].name));
         colls[i] = t->cols[i].coll;
     }
-    return (TrigRow){t->ncols, names, vals, colls, true, rowid};
+    return (TrigRow){t->ncols, names, vals, colls, !t->norowid, rowid};
 }
 
 bool trig_action(Db *db, const Table *t, const char *text, const Row *old, const Row *now, DbError *err) {
@@ -381,7 +381,7 @@ static bool new_row(Db *db, const InsertBuf *b, const Value *raw, bool check, Tr
 
 static Expr *rowid_of(Arena *a, const char *table, uint32_t off) {
     Expr *e = arena_alloc(a, sizeof *e);
-    *e = (Expr){.kind = EX_COLUMN, .name = "_rowid_", .table = table, .off = off};
+    *e = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .table = table, .off = off};
     return e;
 }
 
@@ -489,10 +489,11 @@ bool trig_insert(Db *db, InsertBuf *b, const TrigSet *s, Output *out, DbError *e
             ok = ins->nups ? insert_upsert(db, &one, &count, err) : insert_store(db, &one, &count, err);
             changes += count.changes;
             const bool stored = ins->nups ? one.stored > 0 : count.changes > 0;
+            const int64_t at = db->stored_rowid;
             out_free(&count);
             settle(db);
             ok = ok && fk_actions(db, false, err);
-            Row *row = ok && stored && s->n[TR_AFTER] ? row_with_rowid(db_table(db, name), db->last_insert_rowid) : NULL;
+            Row *row = ok && stored && s->n[TR_AFTER] ? row_with_rowid(db_table(db, name), at) : NULL;
             if (row) {
                 row_ref(row);
                 const Table *t = db_table(db, name);
@@ -547,7 +548,7 @@ static bool find_rows(Db *db, const char *table, char schema, uint32_t off, cons
 /* The column of t that cols[i] names; ncols: the rowid; -1: none. */
 static int target_of(const Table *t, const char *name) {
     const int c = table_find_column(t, name);
-    return c >= 0 ? c : !is_rowid_name(name) ? -1 : t->ipk >= 0 ? t->ipk : t->ncols;
+    return c >= 0 ? c : !names_rowid(t, name) ? -1 : t->ipk >= 0 ? t->ipk : t->ncols;
 }
 
 /* NEW of an UPDATE: the row with SET's values, generated columns after them. */
@@ -623,18 +624,12 @@ static bool update_one(Db *db, const Update *u, const char *name, const TrigSet 
         skip = skip || (ok && !row_with_rowid(t, rowid));
     }
     if (ok && !skip) {
-        int64_t now = rowid; /* its rowid after the change */
-        for (int i = 0; i < one.n; i++) {
-            const int c = target_of(t, one.cols[i]);
-            if (c < 0 || (c != t->ipk && c != t->ncols)) continue;
-            const Value v = apply_affinity(&db->stmt_arena, one.exprs[i]->lit, AFF_INTEGER);
-            if (v.type == VT_INT) now = v.u.i;
-        }
         Output count;
         out_init(&count, NULL, true);
         ok = update_rows(db, &one, off, &count, err);
         *changes += count.changes;
         const bool done = ok && count.changes > 0;
+        const int64_t now = done ? db->stored_rowid : rowid; /* its rowid after the change */
         out_free(&count);
         settle(db);
         ok = ok && fk_actions(db, false, err);

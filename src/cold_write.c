@@ -52,7 +52,7 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
     const char *name = target_table(st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
-        t->refs != 1 || table_changed(t) || t->conflicts || t->triggers.len || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
+        t->refs != 1 || table_changed(t) || t->conflicts || t->norowid || t->triggers.len || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
         return NULL;
     }
     if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;

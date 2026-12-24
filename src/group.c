@@ -136,23 +136,37 @@ static bool group_by_index(const Select *s, const SourceList *sl, Arena *a) {
 }
 
 /* SQLite sorts the rows into groups, so groups come out in ascending
- * GROUP BY order (NULLs first) when nothing else orders them; keys are
- * distinct, so an unstable sort is enough. With one GROUP BY term, a
- * sorter, and ORDER BY one DESC term, SQLite's groups come in descending
- * order (seen with 3.53: ties of `GROUP BY k ORDER BY count(*) DESC` come
- * last k first), so they are reversed then. */
+ * GROUP BY order (NULLs first) when nothing else orders them; or it reads
+ * the rows in the order of an index that keeps the groups together, whose
+ * order they have then (o). Its sorter takes the directions from as many
+ * terms of ORDER BY: ties of `GROUP BY k ORDER BY count(*) DESC` come last
+ * k first. */
 static const Value *group_key(const void *ud, uint32_t at) { return ((const Group *)ud)[at].key; }
 
-static void sort_groups(GroupScan *g, int nkeys) {
+static void sort_groups(GroupScan *g, const GroupOrder *o) {
     const size_t n = g->groups.len;
+    const Select *s = g->s;
+    const int nkeys = s->ngroup;
+    bool *desc = NULL;
+    int *coll = NULL;
+    if (o ? o->odd : s->norder == nkeys) {
+        desc = xmalloc(sizeof *desc * (size_t)nkeys);
+        coll = xmalloc(sizeof *coll * (size_t)nkeys);
+        for (int i = 0; i < nkeys; i++) {
+            desc[i] = o ? o->desc[i] : s->order[i].desc;
+            coll[i] = g->coll ? g->coll[o ? o->term[i] : i] : 0;
+        }
+    }
     KeyAt *a = xmalloc(sizeof *a * n);
     for (size_t i = 0; i < n; i++) a[i].at = (uint32_t)i;
-    key_sort(&(KeySort){.vals = group_key, .ud = g->groups.items, .n = nkeys, .coll = g->coll}, a, n, false);
+    key_sort(&(KeySort){.vals = group_key, .ud = g->groups.items, .col = desc && o ? o->term : NULL, .n = nkeys, .coll = desc ? coll : g->coll, .desc = desc}, a, n, false);
     Group *was = xmalloc(sizeof *was * n);
     memcpy(was, g->groups.items, sizeof *was * n);
     for (size_t i = 0; i < n; i++) g->groups.items[i] = was[a[i].at];
     free(was);
     free(a);
+    free(desc);
+    free(coll);
 }
 
 /* All aggregates are min() or max() of the rowid. */
@@ -236,6 +250,18 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
     return true;
 }
 
+/* ORDER BY has the GROUP BY terms, in the other direction than the index
+ * that the rows of the groups are read by (o): it is walked backwards. */
+static bool walked_back(const Select *s, const ResultCol *rcs, const int *ref, const GroupOrder *o) {
+    if (!o || s->norder != s->ngroup) return false;
+    for (int j = 0; j < o->n; j++) {
+        const int i = o->term[j];
+        const Expr *g = s->group[i], *by = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        if (!by || g->kind != EX_COLUMN || by->kind != EX_COLUMN || g->depth || by->depth || g->col != by->col || s->order[i].desc == o->desc[j]) return false;
+    }
+    return true;
+}
+
 /* GROUP BY a column that SQLite walks an index for (group_by_index): the
  * rows of a group then come in the index's order, or backwards for ORDER
  * BY that column DESC. Followed when it shows: a bare column or an
@@ -243,7 +269,7 @@ static bool scan_to_end(Scan *sc, const Select *s, Expr *const *calls, const Agg
  * or backwards. */
 static void group_walk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, const AggKind *kinds, int nagg,
                        bool bare, Arena *a) {
-    if (s->ngroup != 1 || sc->sl->n != 1 || sc->done || sc->failed) return;
+    if (s->ngroup != 1 || sc->sl->n != 1 || sc->done || sc->failed || sc->planned) return;
     for (int i = 0; i < nagg; i++) bare = bare || kinds[i] == AGG_GROUP_CONCAT;
     const Expr *g = s->group[0];
     Table *t = sc->sl->src[0].t;
@@ -474,7 +500,14 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (!near) scan_covering(&sc, s);
     const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
-    const bool first_groups = !near && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
+    const GroupOrder *order = sc.groups;
+    if (s->ngroup && sl->n == 1 && !near) {
+        Scan one;
+        scan_init(&one, sl, s->from, ctx);
+        order = access_row_order(&one, s->where).groups;
+        if (sc.planned && walked_back(s, rcs, ref, order)) scan_reverse(&sc);
+    }
+    const bool first_groups = !near && !(order && order->odd) && !wins->len && !any_coll && limit > 0 && most < INT64_MAX && groups_first(&sc, s, rcs, ref, most);
     const bool counts = !wins->len && !near && scan_counts(&sc, s, rcs, ncols, ref, calls.items, kinds, nagg);
     struct JoinGroups *pre = NULL;
     GroupScan gs = {.sc = &sc, .s = s, .calls = calls.items, .kinds = kinds, .nagg = nagg, .bare_agg = bare_agg, .coll = any_coll ? gcoll : NULL,
@@ -502,14 +535,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     }
     if (s->ngroup && !first_groups) plan_note(ctx->db, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY");
     if (ok && s->ngroup && gs.groups.len > 1) {
-        sort_groups(&gs, s->ngroup);
-        if (s->ngroup == 1 && s->norder == 1 && s->order[0].desc && !group_by_index(s, sl, a)) {
-            for (size_t i = 0, j = gs.groups.len - 1; i < j; i++, j--) {
-                Group tmp = gs.groups.items[i];
-                gs.groups.items[i] = gs.groups.items[j];
-                gs.groups.items[j] = tmp;
-            }
-        }
+        sort_groups(&gs, order);
     }
     if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};

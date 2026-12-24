@@ -10,8 +10,10 @@
 bool is_rowid_name(const char *n) {
     size_t len = strlen(n);
     return ascii_casecmp_n(n, len, "rowid", 5) == 0 || ascii_casecmp_n(n, len, "oid", 3) == 0 ||
-           ascii_casecmp_n(n, len, "_rowid_", 7) == 0;
+           ascii_casecmp_n(n, len, "_rowid_", 7) == 0 || strcmp(n, OWN_ROWID) == 0;
 }
+
+bool names_rowid(const Table *t, const char *n) { return is_rowid_name(n) && (!t->norowid || strcmp(n, OWN_ROWID) == 0); }
 
 static bool same_name(const char *a, const char *b) {
     return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0;
@@ -148,8 +150,8 @@ static void bind_to(Expr *e, const SourceList *sl, int k, int c) {
     e->name = s->t->cols[c].name; /* the table's spelling, as SQLite reports it */
 }
 
-/* A subquery's, WITH table's or view's rows have no rowid. */
-static bool no_rowid(const Source *s) { return s->part || s->flat || s->t->auto_index; }
+/* Is name the rowid of s? A subquery's, WITH table's or view's rows have none. */
+static bool has_rowid(const Source *s, const char *name) { return !s->part && !s->flat && !s->t->auto_index && names_rowid(s->t, name); }
 
 /* "ambiguous column name" with the sources that have the column as hint. */
 static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
@@ -164,7 +166,7 @@ static bool ambiguous(Expr *e, const SourceList *sl, DbError *err) {
             }
             continue;
         }
-        if (source_column(s, NULL, e->name, 0) < 0 && (no_rowid(s) || !is_rowid_name(e->name))) continue;
+        if (source_column(s, NULL, e->name, 0) < 0 && !has_rowid(s, e->name)) continue;
         o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s.%s", o ? ", " : "", s->flat ? s->flat->name : s->name, e->name);
     }
     buf[o < sizeof buf ? o : sizeof buf - 1] = 0;
@@ -181,7 +183,7 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
             const Source *s = &sl->src[k];
             if (!source_named(s, e->table)) continue;
             int c = source_column(s, e->table, e->name, 0);
-            if (c < 0 && (s->from || no_rowid(s) || !is_rowid_name(e->name))) {
+            if (c < 0 && (s->from || !has_rowid(s, e->name))) {
                 db_error(err, "no_such_column", e->off, "no such column: %s.%s", e->table, e->name);
                 source_list_hint(err, s, e->name);
                 return -1;
@@ -215,7 +217,7 @@ static int lookup(const SourceList *sl, Expr *e, int *kp, int *cp, DbError *err)
     }
     if (hit_k < 0 && n >= 1 && is_rowid_name(e->name)) {
         for (int k = 0; k < n; k++) {
-            if (no_rowid(&sl->src[k]) || sl->src[k].by_name) continue;
+            if (!has_rowid(&sl->src[k], e->name) || sl->src[k].by_name) continue;
             if (hit_k >= 0) return ambiguous(e, sl, err) ? 1 : -1;
             hit_k = k;
         }

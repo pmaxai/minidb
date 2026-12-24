@@ -68,5 +68,11 @@ tools/param_shell.py probe_triggers.py --rounds 8
 tools/serve_shell.py probe_fkeys.py --rounds 6 --plain
 tools/param_shell.py probe_fkeys.py --rounds 6
 ./minidb probe_fkeys.py --rounds 8 --process
+./minidb probe_norowid.py --rounds 150
+./minidb-check probe_norowid.py --rounds 30 --file
+tools/serve_shell.py probe_norowid.py --rounds 8
+tools/param_shell.py probe_norowid.py --rounds 8
+./minidb probe_orders.py --rounds 200
+./minidb-check probe_orders.py --rounds 40
 LIST
 [ $bad = 0 ] || exit 1

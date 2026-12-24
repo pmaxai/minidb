@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 06:55 UTC
+Updated: 2026-12-24 07:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 07:48 UTC (24 Dec) WITHOUT ROWID tables (labels.c: rows in PRIMARY KEY order;
+  tools/probe_norowid.py: 110,000 statements, 0 differ), and rows without
+  ORDER BY as SQLite gives them in more cases: IS NULL, IS NOT NULL, IS;
+  indexes with DESC (also in joins); GROUP BY and DISTINCT of several columns;
+  UPDATE OR IGNORE. The planner is in three files now (jointerms, joinloops,
+  joincost). tools/probe_orders.py: 0.08% of queries in another order (before:
+  8%). Fix: ON CONFLICT DO UPDATE without a target took the oldest of several
+  unique keys that a row breaks, SQLite the newest: another row was changed.
 - 06:55 UTC (24 Dec) functions agents try: generate_series, median,
   percentile, percentile_cont/_disc (also over windows), like(), glob(),
   if(), unistr(), iif of any length, dates with 'end of month' and
@@ -77,15 +85,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   in 32 bits; distance.c computes those again in 64). tools/twist_shell.py:
   the same work in roundabout ways (rollbacks, branches, views, style); all
   four stand-ins also work in a conversation; in the gate.
-- 23:55 UTC (23 Dec) fixes, found with stand-ins for the program that any probe
-  can use (tools/cold_shell.py: a process per query; param_shell.py: literals
-  as parameters of prepared statements; serve_shell.py: through a server): a
-  join of a large table in the file with a derived table by a REAL key was
-  empty (since 23 Dec 17:42); preparing a compound query with LIMIT ? or
-  read_vectors(?, ?) failed; LIMIT (SELECT …) of a compound was refused;
-  searches at recall 0.95 found none of the nearest rows where numbers of 1e6
-  stand next to differences of 1 (floats cannot tell the lists apart: exact
-  search then).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -97,10 +96,8 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   WITHOUT ROWID tables (rows in key order), TEMP triggers on stored
-   tables, ALTER TABLE that rewrites triggers, TEMP tables in the server, a stored rank function of fts5 tables; GROUP
-   BY DESC-reversal quirk with a key collation differing from the
-   column's; compounds with a COLLATE term in ORDER BY or 4+ cores of
+   TEMP triggers on stored tables, ALTER TABLE that rewrites triggers,
+   TEMP tables in the server, a stored rank function of fts5 tables; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). The unique keys of
    indexes on expressions / partial ones (xindex.c) are kept through
    appends and in-place UPDATEs, made again after a DELETE.

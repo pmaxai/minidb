@@ -66,6 +66,7 @@ struct Db {
     OnConflict failed;  /* what the broken constraint asked for (FAIL, ROLLBACK …) */
     /* last_insert_rowid(), changes(), total_changes() (func_conn.c) */
     int64_t last_insert_rowid;
+    int64_t stored_rowid; /* of the last row stored (last_insert_rowid but for WITHOUT ROWID tables and UPDATEs) */
     int64_t last_changes;
     int64_t total_changes;
     HashMap snap_tables;   /* name → Table* (shared with the catalog until copied) */
@@ -241,6 +242,10 @@ typedef struct Cons {
 
 /* rowid, oid or _rowid_ (any case). */
 bool is_rowid_name(const char *n);
+/* … of t: a WITHOUT ROWID table has none, but its rows are found by their
+ * labels (labels.h) under a name that no statement can write. */
+#define OWN_ROWID "\x01rowid"
+bool names_rowid(const Table *t, const char *n);
 /* Names starting with sqlite_ are not for tables, indexes and views. */
 bool name_allowed(const char *name, uint32_t off, DbError *err);
 /* ---- view_rename.c ---- */
@@ -494,6 +499,7 @@ typedef struct Scan {
     const struct XPath *xp; /* … by an index on expressions, a collated or a partial one (NULL: not) */
     int order_col;      /* one source: ix is an index that starts with this column, for ORDER BY (-1 = not) */
     bool reverse;       /* one source: yield the rows last to first (ORDER BY … DESC) */
+    bool changes;       /* for joincost.c: the rows are to be updated (SQLite walks no index for that) */
     bool covering;      /* scanned in a covering index's order (covering.c scan_covering) */
     bool rev0;          /* joins: the outermost table's rows last to first (scan_join_by) */
     int cover_src;      /* joins: the outermost source walked in cover_ix order (-1 = none), rev0: from its end */
@@ -537,6 +543,10 @@ typedef struct Scan {
     bool *fills;        /* joins: source k gives a row of NULLs where nothing matches (LEFT JOIN, FULL) */
     const struct TableKey *walk; /* joins: SQLite walks the outermost table in the order of this index (NULL: no index), */
     bool walk_back;     /* … from its end */
+    const struct TableKey **by_key; /* joins: the index SQLite reads source k by, whose order the rows have (small tables; NULL: none; joincost.c) */
+    const struct GroupOrder *groups; /* joins: the order of GROUP BY's groups if it is the loops' */
+    bool by_rowids;     /* joins: SQLite reads the outermost table by its rowids */
+    bool planned;       /* one source: the rows come in the order SQLite plans (covering.c) */
     bool **autos;       /* joins: the columns SQLite's automatic index on source k would look up (NULL: none) */
     /* one source without WHERE: only the first (last) so many rows in rowid
      * order are looked at (-1 = not known); set before scan_narrow */
@@ -586,6 +596,15 @@ void scan_narrow(Scan *sc, const Expr *where);
 int64_t scan_skip(Scan *sc, int64_t n);
 /* The rows a narrowed one-table scan found, in the order of index k. */
 void scan_by_key(Scan *sc, const TableKey *k);
+/* … and n row positions of t. */
+void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n);
+bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n);
+/* Every row's position in the order of index k (equal keys by rowid). */
+const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k);
+/* The n rows an UPDATE of a small table changes, in the order SQLite finds
+ * them in: what OR IGNORE keeps depends on it. *key: the columns of the
+ * index it does so by (not: NULL). set: the new values' expressions. */
+void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *const *set, int nset, size_t *pos, size_t n, const int **key, int *nkey);
 /* A join whose rows come by the rowid of its outermost table: is e that
  * rowid? desc: the outermost table is walked backwards from now on. Also
  * an indexed column of that table, when the first keep rows are wanted (0:
@@ -748,12 +767,19 @@ bool own_order(Scan *sc, int *ord);
 /* The order SQLite reads the rows of a one-table query in: rowids, or an
  * index's keys (backwards: back), by which it finds them, or which gives
  * ORDER BY's order or holds all it reads (covering.c follows it). */
+typedef struct GroupOrder { /* the order of groups without ORDER BY that come from sorted rows: */
+    int *term;  /* by which of the GROUP BY terms first, … */
+    bool *desc; /* … greatest first */
+    int n;
+    bool odd;   /* not simply by all terms, ascending */
+} GroupOrder;
 typedef struct RowOrder {
     enum { ROWS_AS_THEY_ARE, ROWS_BY_ROWID, ROWS_BY_INDEX } how; /* (the first: not known) */
     const struct TableKey *key;
     bool back;
     bool finds;  /* the key finds rows for WHERE (else it is walked) */
     bool covers; /* … walked, and holds all that is read */
+    const GroupOrder *groups; /* GROUP BY: rows come sorted by it (NULL: SQLite sorts them) */
 } RowOrder;
 RowOrder access_row_order(Scan *sc, const Expr *where);
 /* joinplan.c: may the loops run in any order (no RIGHT or FULL JOIN, no

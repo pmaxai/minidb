@@ -360,6 +360,7 @@ typedef struct KeyDef {
     const char **cols;
     uint32_t *offs;
     int *colls;              /* per column: an explicit COLLATE (Collation) or -1; NULL: none */
+    bool *descs;             /* per column: written DESC; NULL: none */
     int n;
     bool primary;
     bool desc;               /* a column's PRIMARY KEY DESC: no rowid alias, even on an INTEGER */
@@ -389,6 +390,7 @@ typedef struct CreateTable {
     bool temp;             /* CREATE TEMP TABLE / temp.name: never written to the file */
     char schema;           /* as FromItem.schema */
     bool strict;           /* … ) STRICT: column types enforced */
+    uint32_t norowid;      /* … ) WITHOUT ROWID: 1 + where that stands */
     bool if_not_exists;
     ColumnDef *cols;
     int ncols;

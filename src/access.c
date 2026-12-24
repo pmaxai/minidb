@@ -12,6 +12,7 @@
  * match; when a path can't be used this round, the level is scanned. */
 #include "colcache.h"
 #include "colindex.h"
+#include "labels.h"
 #include "exec_int.h"
 #include "hashjoin.h"
 #include "joinkeys.h"
@@ -46,6 +47,9 @@ struct LevelPath {
     size_t from, to;          /* LM_RANGE: row positions [from, to) */
     const uint32_t *list;     /* LM_LIST: n row positions */
     size_t n;
+    uint32_t *sorted;         /* … in the order of Scan.by_key: room for them */
+    const uint32_t *walk;     /* … or all rows */
+    size_t room;
 };
 
 static bool num_aff(int a) {
@@ -260,7 +264,7 @@ static void make_order(Scan *sc, int k, LevelPath *p) {
     int n = 0;
     for (int c = 0; c < t->ncols; c++) {
         const bool key = p->by[c];
-        if (s->used[c] && !key) p->by[n++] = c;
+        if ((s->used[c] || labels_hold(t, c)) && !key) p->by[n++] = c;
     }
     p->nby = n;
     if (!n) {
@@ -358,7 +362,16 @@ static void range_start(Scan *sc, int k, LevelPath *p) {
     }
 }
 
-void access_level_start(Scan *sc, int k) {
+/* The rows found in the order of SQLite's index (ours may be another one, and has no DESC). */
+static void order_rows(Scan *sc, const Table *t, const TableKey *key, LevelPath *p) {
+    if (rows_in_key_order(t, key, p->list, p->n)) return;
+    if (p->n > p->room) p->sorted = arena_alloc_raw(sc->ctx->arena, sizeof *p->sorted * (p->room = p->n * 2));
+    memcpy(p->sorted, p->list, sizeof *p->sorted * p->n);
+    rows_by_key(t, key, p->sorted, p->n);
+    p->list = p->sorted;
+}
+
+static void find_level_rows(Scan *sc, int k) {
     LevelPath *p = &sc->paths[k];
     Table *t = sc->sl->src[k].t;
     EvalCtx *ctx = sc->ctx;
@@ -417,6 +430,21 @@ void access_level_start(Scan *sc, int k) {
         return;
     }
     sc->unsure &= ~(1ull << (k & 63));
+}
+
+void access_level_start(Scan *sc, int k) {
+    find_level_rows(sc, k);
+    LevelPath *p = &sc->paths[k];
+    if (!sc->by_key || !sc->by_key[k]) return;
+    const Table *t = sc->sl->src[k].t;
+    if (p->mode == LM_LIST && p->n > 1) {
+        order_rows(sc, t, sc->by_key[k], p);
+    } else if (p->mode == LM_ALL) {
+        if (!p->walk) p->walk = key_order(sc->ctx->arena, t, sc->by_key[k]);
+        p->mode = LM_LIST;
+        p->list = p->walk;
+        p->n = t->rows.len;
+    }
 }
 
 uint32_t access_exact_terms(const Scan *sc, int k) {

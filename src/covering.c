@@ -1,6 +1,7 @@
 /* Scans that read only an index's columns, in SQLite's order: see scan_covering in exec_int.h. */
 #include "select_int.h"
 #include "colindex.h"
+#include "labels.h"
 
 #include <string.h>
 
@@ -12,16 +13,38 @@
 static _Thread_local const Table *cw_table;
 static _Thread_local const TableKey *cw_key;
 
-static int cw_cmp(const void *a, const void *b) {
-    const Row *x = cw_table->rows.items[*(const uint32_t *)a], *y = cw_table->rows.items[*(const uint32_t *)b];
-    for (int j = 0; j < cw_key->n; j++) {
-        int col = cw_key->cols[j];
+static int by_columns(const Row *x, const Row *y, const TableKey *k, const bool *desc) {
+    for (int j = 0; j < k->n; j++) {
+        int col = k->cols[j];
         Value u = col == cw_table->ipk ? v_int(x->rowid) : x->vals[col];
         Value v = col == cw_table->ipk ? v_int(y->rowid) : y->vals[col];
-        int c = value_compare_coll(u, v, key_coll(cw_table, cw_key, j));
-        if (c) return cw_key->desc && cw_key->desc[j] ? -c : c;
+        int c = value_compare_coll(u, v, key_coll(cw_table, k, j));
+        if (c) return desc && desc[j] ? -c : c;
     }
+    return 0;
+}
+
+static int cw_cmp(const void *a, const void *b) {
+    const Row *x = cw_table->rows.items[*(const uint32_t *)a], *y = cw_table->rows.items[*(const uint32_t *)b];
+    int c = by_columns(x, y, cw_key, cw_key->desc);
+    if (!c && labels_forward(cw_table, cw_key)) c = by_columns(x, y, labels_key(cw_table), NULL);
+    if (c) return c;
     return (x->rowid > y->rowid) - (x->rowid < y->rowid);
+}
+
+void rows_by_key(const Table *t, const TableKey *k, uint32_t *pos, size_t n) {
+    cw_table = t;
+    cw_key = k;
+    qsort(pos, n, sizeof *pos, cw_cmp);
+}
+
+bool rows_in_key_order(const Table *t, const TableKey *k, const uint32_t *pos, size_t n) {
+    cw_table = t;
+    cw_key = k;
+    for (size_t i = 1; i < n; i++) {
+        if (cw_cmp(&pos[i - 1], &pos[i]) > 0) return false;
+    }
+    return true;
 }
 
 void scan_by_key(Scan *sc, const TableKey *k) {
@@ -29,9 +52,7 @@ void scan_by_key(Scan *sc, const TableKey *k) {
     const size_t n = sc->ix ? sc->ix_n : sc->end - sc->next;
     uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (n + 1));
     for (size_t i = 0; i < n; i++) pos[i] = sc->ix ? sc->ix[i] : (uint32_t)(sc->next + i);
-    cw_table = t;
-    cw_key = k;
-    qsort(pos, n, sizeof *pos, cw_cmp);
+    rows_by_key(t, k, pos, n);
     sc->ix = pos;
     sc->ix_n = n;
     sc->ix_key = NULL;
@@ -43,6 +64,7 @@ void scan_by_key(Scan *sc, const TableKey *k) {
 /* Is walking k the same as walking our index on its first column? Those
  * are ascending in BINARY order. */
 static bool plain_walk(Table *t, const TableKey *k) {
+    if (labels_forward(t, k)) return false;
     for (int i = 0; i < k->n; i++) {
         if (key_coll(t, k, i) || (k->desc && k->desc[i])) return false;
     }
@@ -52,14 +74,11 @@ static bool plain_walk(Table *t, const TableKey *k) {
     return key && nkey == k->n && memcmp(key, k->cols, sizeof(int) * (size_t)nkey) == 0;
 }
 
-/* Every row's position in the order of index k (equal keys by rowid). */
-static const uint32_t *key_order(Scan *sc, const Table *t, const TableKey *k) {
+const uint32_t *key_order(Arena *a, const Table *t, const TableKey *k) {
     const size_t n = t->rows.len;
-    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (n + 1));
+    uint32_t *pos = arena_alloc_raw(a, sizeof *pos * (n + 1));
     for (size_t i = 0; i < n; i++) pos[i] = (uint32_t)i;
-    cw_table = t;
-    cw_key = k;
-    qsort(pos, n, sizeof *pos, cw_cmp);
+    rows_by_key(t, k, pos, n);
     return pos;
 }
 
@@ -68,22 +87,29 @@ static int cmp_pos(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+/* The rows found by an index in the order of the table. */
+static void scan_by_rowid(Scan *sc) {
+    uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * (sc->ix_n + 1));
+    memcpy(pos, sc->ix, sizeof *pos * sc->ix_n);
+    qsort(pos, sc->ix_n, sizeof *pos, cmp_pos);
+    sc->ix = pos;
+    sc->ix_key = NULL;
+    sc->ix_neq = 0;
+    sc->xp = NULL;
+    sc->next = 0;
+}
+
+enum { SMALL = 4096 }; /* rows: larger tables are read in whatever order is fast */
+
 static void one_table(Scan *sc, Table *t, const Select *s) {
     const size_t n = sc->ix ? sc->ix_n : sc->narrowed ? sc->end - sc->next : t->rows.len;
     if (n < 2 || t->stream || t->gen) return;
     const RowOrder o = access_row_order(sc, s->where);
     if (sc->failed || o.how == ROWS_AS_THEY_ARE) return;
     sc->picked = false; /* (this index is to stay: scan_order_index) */
+    sc->planned = true;
     if (o.how == ROWS_BY_ROWID || o.key->cols[0] == t->ipk) {
-        if (!sc->ix) return; /* (backwards: presorted_scan) */
-        uint32_t *pos = arena_alloc_raw(sc->ctx->arena, sizeof *pos * n);
-        memcpy(pos, sc->ix, sizeof *pos * n);
-        qsort(pos, n, sizeof *pos, cmp_pos);
-        sc->ix = pos;
-        sc->ix_key = NULL;
-        sc->ix_neq = 0;
-        sc->xp = NULL;
-        sc->next = 0;
+        if (sc->ix) scan_by_rowid(sc); /* (backwards: presorted_scan) */
         return;
     }
     const bool plain = plain_walk(t, o.key);
@@ -101,7 +127,7 @@ static void one_table(Scan *sc, Table *t, const Select *s) {
         if (plain) {
             if (!scan_index_order(sc, o.key->cols[0])) return;
         } else {
-            sc->ix = key_order(sc, t, o.key);
+            sc->ix = key_order(sc->ctx->arena, t, o.key);
             sc->ix_n = n;
             sc->ix_key = NULL;
             sc->ix_neq = 0; /* (not in BINARY order: no ORDER BY from it) */
@@ -120,20 +146,27 @@ void scan_covering(Scan *sc, const Select *s) {
     const SourceList *sl = sc->sl;
     if (sc->done || sc->failed || !sl->n || s->from != sc->items) return;
     const int src = sc->ord ? sc->ord[0] : 0; /* the outermost table */
-    if (sl->n > 1 && (!sc->walk || !access_level_scans(sc, src))) return;
+    const TableKey *k = sc->walk;
+    if (sl->n > 1 && sc->by_key && sc->by_key[src]) k = sc->by_key[src];
+    if (sl->n > 1 && k && sc->outer && sc->outer->narrowed && sl->src[src].t->rows.len <= SMALL && k->cols[0] != sl->src[src].t->ipk) { /* (found by an index, but in its order) */
+        if (!sc->outer->ix || !rows_in_key_order(sl->src[src].t, k, sc->outer->ix, sc->outer->ix_n)) scan_by_key(sc->outer, k);
+        if (k == sc->walk && sc->walk_back) scan_reverse(sc->outer);
+        return;
+    }
+    if (sl->n > 1 && sc->by_rowids && sc->outer && sc->outer->ix && sl->src[src].t->rows.len <= SMALL) scan_by_rowid(sc->outer);
+    if (sl->n > 1 && (!k || !access_level_scans(sc, src))) return;
     Table *t = sl->src[src].t;
-    if (t->fts || t->auto_index || t->origin || t->rows.len < 2 || t->rows.len > 4096) return;
+    if (t->fts || t->auto_index || t->origin || t->rows.len < 2 || t->rows.len > SMALL) return;
     if (sl->n == 1) {
         one_table(sc, t, s);
         return;
     }
-    const TableKey *k = sc->walk;
     if (k->cols[0] == t->ipk) return;
-    if (!plain_walk(t, k)) sc->cover_ix = key_order(sc, t, k);
+    if (!plain_walk(t, k)) sc->cover_ix = key_order(sc->ctx->arena, t, k);
     else if (!colidx_range(t, k->cols[0], NULL, false, NULL, false, sc->ctx->arena, &sc->cover_ix, &sc->cover_n) || sc->cover_n != t->rows.len) return;
     sc->cover_n = t->rows.len;
     sc->cover_src = src;
-    sc->rev0 = sc->walk_back;
+    sc->rev0 = k == sc->walk && sc->walk_back;
     sc->outer = NULL; /* (it only had terms on column copies) */
     sc->order_col = k->cols[0]; /* (for EXPLAIN) */
     sc->covering = true;
@@ -184,4 +217,43 @@ bool scan_walk_for(Scan *sc, int k, int col, bool desc, int64_t keep) {
     sc->outer = NULL;
     sc->order_col = col;
     return true;
+}
+
+/* The columns of the one table that e reads (a subquery in it: all). */
+static void mark_columns(const Expr *e, bool *used, int ncols) {
+    if (!e) return;
+    if (e->sub) memset(used, true, (size_t)ncols);
+    if (e->kind == EX_COLUMN && !e->depth && e->col < ncols) used[e->col] = true;
+    mark_columns(e->a, used, ncols);
+    mark_columns(e->b, used, ncols);
+    mark_columns(e->c, used, ncols);
+    for (int i = 0; i < e->nargs; i++) mark_columns(e->args[i], used, ncols);
+}
+
+void change_order(EvalCtx *ctx, const SourceList *sl, const Expr *where, Expr *const *set, int nset, size_t *pos, size_t n, const int **key, int *nkey) {
+    const Table *t = sl->src[0].t;
+    if (n < 2 || t->rows.len > SMALL) return;
+    Source src = sl->src[0];
+    src.used = arena_alloc(ctx->arena, (size_t)t->ncols + 1);
+    mark_columns(where, src.used, t->ncols);
+    for (int i = 0; i < nset; i++) mark_columns(set[i], src.used, t->ncols);
+    const SourceList one = {&src, 1, sl->width};
+    static const FromItem none;
+    Scan sc;
+    scan_init(&sc, &one, &none, ctx);
+    sc.changes = true;
+    Select *was = ctx->sel;
+    ctx->sel = NULL;
+    const RowOrder o = access_row_order(&sc, where);
+    ctx->sel = was;
+    if (sc.failed) return;
+    uint32_t *at = arena_alloc_raw(ctx->arena, sizeof *at * n);
+    for (size_t i = 0; i < n; i++) at[i] = (uint32_t)pos[i];
+    const bool by_key = o.how == ROWS_BY_INDEX && o.key->cols[0] != t->ipk;
+    if (by_key) rows_by_key(t, o.key, at, n);
+    else qsort(at, n, sizeof *at, cmp_pos);
+    for (size_t i = 0; i < n; i++) pos[i] = at[i];
+    const bool other = by_key && !(t->norowid && o.key->primary); /* (not the table itself) */
+    *key = other ? o.key->cols : NULL;
+    *nkey = other ? o.key->n : 0;
 }

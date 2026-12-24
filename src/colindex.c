@@ -84,6 +84,10 @@ void colidx_describe_key(const Table *t, const TableKey *k, char *buf, size_t n)
         snprintf(buf, n, "INDEX %s", k->name);
         return;
     }
+    if (k && k->primary && t->norowid) {
+        snprintf(buf, n, "PRIMARY KEY");
+        return;
+    }
     for (size_t i = 0; k && i < t->keys.len; i++) {
         if (&t->keys.items[i] == k) {
             snprintf(buf, n, "INDEX sqlite_autoindex_%s_%zu", t->name, i + 1);

@@ -199,6 +199,7 @@ typedef struct Table {
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
     VEC(Trigger) triggers; /* in creation order (owned) */
     VEC(ForeignKey) fkeys; /* as written (owned) */
+    bool norowid;          /* CREATE TABLE … WITHOUT ROWID: rowids are labels in key order (labels.h) */
     bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
     bool temp;             /* CREATE TEMP TABLE: this process's own, never written to the file
                             * (kept when the catalog is read again), not in minidb_schema */

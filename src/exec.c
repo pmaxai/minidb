@@ -173,7 +173,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     int64_t key;
     if (!point_key(s->where, f, &col, &key)) return false;
     int c = table_find_column(t, col);
-    if (!((c >= 0 && c == t->ipk) || (c < 0 && is_rowid_name(col)))) return false;
+    if (!((c >= 0 && c == t->ipk) || (c < 0 && names_rowid(t, col)))) return false;
     if (!cold_charge(t, 16)) return false;
     Table *one = store_point(db, t, key);
     if (!one) {

@@ -20,8 +20,10 @@ bool any_desc(const Select *s) {
 static bool fixed_col(const Expr *w, int col) {
     if (!w) return false;
     if (w->kind == EX_BINARY && w->op == OP_AND) return fixed_col(w->a, col) || fixed_col(w->b, col);
-    if (w->kind != EX_BINARY || w->op != OP_EQ || w->coll) return false; /* (NOCASE: 'a' and 'A' pass) */
+    if (w->kind != EX_BINARY || (w->op != OP_EQ && w->op != OP_IS)) return false;
     const Expr *a = w->a, *b = w->b;
+    if (w->op == OP_IS && (a->truefalse || b->truefalse)) return false; /* (IS TRUE: every number but 0) */
+    if (w->coll && !(w->op == OP_IS && b->kind == EX_LITERAL && b->lit.type == VT_NULL)) return false; /* (NOCASE: 'a' and 'A' pass) */
     return (a->kind == EX_COLUMN && a->depth == 0 && a->col == col && b->konst) ||
            (b->kind == EX_COLUMN && b->depth == 0 && b->col == col && a->konst);
 }

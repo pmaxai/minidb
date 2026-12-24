@@ -4,6 +4,7 @@
 #include "error.h"
 #include "fts.h"
 #include "hashmap.h"
+#include "labels.h"
 #include "parser.h"
 
 #include <string.h>
@@ -56,7 +57,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_str(sb, t->fts ? t->fts->sql : NULL);
     bool places = false; /* (where the CHECKs were written) */
     for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
-    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len || t->fkeys.len) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len || t->fkeys.len || t->norowid) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -69,8 +70,9 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
          * ON CONFLICT actions follow (NOT NULL per column, the INTEGER
          * PRIMARY KEY, every key), 8 = after them, the column of each CHECK
          * (TableCheck.col + 2; since 2026-12-23), 16 = after them, the
-         * triggers, 32 = after them, the foreign keys (both since 2026-12-24) */
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4 | (t->fkeys.len > 0) << 5));
+         * triggers, 32 = after them, the foreign keys (both since 2026-12-24),
+         * 64 = WITHOUT ROWID */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4 | (t->fkeys.len > 0) << 5 | t->norowid << 6));
         for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
         if (t->conflicts) enc_u8(sb, t->ipk_conflict);
         for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
@@ -258,6 +260,8 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
         uint8_t flags = ok && d->p < d->end ? dec_u8(d) : 0;
         if (flags & 1) table_set_strict(t, NULL);
         t->autoinc = (flags & 2) != 0;
+        t->norowid = (flags & 64) != 0;
+        if (t->norowid && !labels_key(t)) d->ok = false;
         if (flags & 4) dec_conflicts(d, t);
         for (int i = 0; (flags & 8) && i < t->nchecks && d->ok; i++) {
             const uint32_t at = dec_u32(d);
