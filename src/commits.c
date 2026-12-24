@@ -7,6 +7,7 @@
 
 #include "fkey.h"
 #include "store.h"
+#include "temp.h"
 
 enum {
     GROUP_US = 2000,        /* a group is written after this long … */
@@ -51,7 +52,7 @@ static const Table *group_table(Db *db, const Stmt *st) {
                        : st->kind == ST_DELETE ? st->del->table
                                                : NULL;
     const Table *t = name ? catalog_find(&db->catalog, name) : NULL;
-    return t && !t->triggers.len && !fk_matters(db, t) && store_table_ready(t) ? t : NULL;
+    return t && !has_triggers(db, t) && !fk_matters(db, t) && store_table_ready(t) ? t : NULL;
 }
 
 /* May the group stay open after the running statement? */
@@ -122,7 +123,8 @@ void commits_enter(Db *db, const Stmt *st, Output *out) {
 
 bool commits_put_off(Db *db, const Stmt *st, bool slow) {
     CommitGroup *g = &db->group;
-    if (slow || !g->more || !group_table(db, st) || !goes_on(db)) return false;
+    const Table *t = slow || !g->more ? NULL : group_table(db, st);
+    if (!t || (t->temp && !g->open) || !goes_on(db)) return false; /* (a TEMP table's rows need no commit, and took no lock) */
     if (!g->open) g->since = g->start;
     return g->open = true;
 }

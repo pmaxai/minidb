@@ -122,11 +122,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   readings of the clock are errors, as in SQLite: they would say another thing
   tomorrow); SQL keywords are names only in quotes (`"order"`), and the error
   says so; `INTEGER PRIMARY KEY AUTOINCREMENT` (rowids never
-  used again, also after a `DELETE`; `sqlite_sequence` lists the largest);
-  `CREATE TEMP TABLE` (also `AS SELECT`: the process's own table, never
-  written to the file, not in `minidb_schema`, gone when the process ends;
-  also `CREATE TABLE temp.t`; no TEMP table under a name a table already
-  has, and not in the server yet, whose sessions share one catalog);
+  used again, also after a `DELETE`; `sqlite_sequence` lists the largest, and
+  `DELETE FROM sqlite_sequence WHERE name = 't'` lets an emptied table start
+  from 1 again, `UPDATE … SET seq` from another number);
+  `CREATE TEMP TABLE` (see "TEMP tables, views and triggers");
   names may carry SQLite's schemas, `main.t` (the file's tables) and
   `temp.t` (TEMP tables), also `main.t.col`; `temp.t` of a table in the
   file is "no such table: temp.t", as SQLite;
@@ -770,7 +769,39 @@ UPDATE stock SET qty = qty - 4;
   a column that a trigger reads cannot be dropped. A trigger that names
   what is not there fails the statement before anything is changed, also
   when its `WHEN` would not hold.
-- Not as in SQLite: `TEMP` triggers only on `TEMP` tables.
+- `CREATE TEMP TRIGGER` on a stored table: see the next section.
+
+### TEMP tables, views and triggers
+
+`CREATE TEMP TABLE` (also `CREATE TABLE temp.t`, `AS SELECT`, `USING fts5`),
+`CREATE TEMP VIEW` and `CREATE TEMP TRIGGER` make something of the session's
+own: a process, or a client of the server. Nobody else sees it, and it is gone
+when the session ends:
+
+```sql
+CREATE TABLE orders (id INTEGER PRIMARY KEY, total REAL);
+CREATE TEMP TABLE seen (id INTEGER, was REAL);
+CREATE TEMP TRIGGER watch AFTER UPDATE ON orders BEGIN INSERT INTO seen VALUES (old.id, old.total); END;
+INSERT INTO orders VALUES (1, 9.5), (2, 20);
+UPDATE orders SET total = 10 WHERE id = 1;
+SELECT * FROM seen;
+-- {"ok": true, "columns": ["id", "was"], "rows": [[1, 9.5]]}
+SELECT type, name, tbl_name FROM sqlite_temp_schema;
+-- {"ok": true, "columns": ["type", "name", "tbl_name"], "rows": [["table", "seen", "seen"], ["trigger", "watch", "orders"]]}
+```
+
+- Changes to them write nothing to the file, take no write lock and so wait
+  for nobody. They take part in the session's transactions, have indexes,
+  vector indexes and foreign keys like others, and stay over `USE BRANCH`.
+- `sqlite_temp_schema` (also `temp.sqlite_schema`) lists them;
+  `sqlite_schema` and `minidb_schema` do not.
+- Stored views and triggers do not see them ("no such table: main.seen"), as
+  in SQLite: only TEMP ones do.
+- TEMP triggers on a stored table run before its own, in the order they were
+  made.
+- Not as in SQLite: a TEMP table cannot have the name of a stored table that
+  is there; if another session makes a stored table of that name later, the
+  TEMP one goes.
 
 ### Foreign keys
 
@@ -1487,4 +1518,4 @@ built in memory first; add a `LIMIT`).
 
 ## Planned (not done yet)
 
-`TEMP` triggers on stored tables; a stored `rank` function for fts5 tables.
+A stored `rank` function for fts5 tables.

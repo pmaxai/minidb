@@ -33,12 +33,6 @@ All public tests pass, in the fast build and in the checking build
 | 15 | several programs on one file | 135/135 |
 | 16 | server (`./minidb serve`) | 92/92 |
 
-Also there, though the stages do not ask for it: triggers, foreign keys,
-`WITHOUT ROWID` tables, keyword tables over an existing table (external
-content), `ALTER TABLE` with constraints, binary JSON, `sqlite_schema` with
-the statements as written. An error about words of another database
-(`ILIKE`, `now()`, `<=>`, `SHOW TABLES` …) says how it is done here.
-
 Beyond the public tests, probes in `tools/` compare random SQL with
 SQLite, searches with slower ways of finding the same, and processes and
 server clients with a model; a fuzzer, damaged files and kills during

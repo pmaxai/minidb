@@ -1,0 +1,61 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["seq", "name"], "rows": [[0, "main"], [1, "temp"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "temporary trigger may not have qualified name", "line": 10, "column": 21, "hint": "expected CREATE TRIGGER name"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 11, "column": 40, "hint": "b is a TEMP table: expected temp.b, or the name alone"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "y"], "rows": [[1, 2], [3, "second 3"], [4, 100], [5, "second 100"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 17, "column": 1, "hint": "in trigger te of a: b is a TEMP table, which stored views and triggers do not see: expected temp.b, or CREATE TEMP VIEW, CREATE TEMP TRIGGER"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 20, "column": 17, "hint": "b is a TEMP table, which stored views and triggers do not see: expected temp.b, or CREATE TEMP VIEW, CREATE TEMP TRIGGER"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 21, "column": 31, "hint": "b is a TEMP table, which stored views and triggers do not see: expected temp.b, or CREATE TEMP VIEW, CREATE TEMP TRIGGER"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "temporary table name must be unqualified", "line": 23, "column": 18, "hint": "CREATE TEMP VIEW name, or CREATE VIEW temp.name"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["k"], "rows": [[2], ["second 3"], [100], ["second 100"]]}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.v", "line": 26, "column": 20, "hint": "v is a TEMP view: expected temp.v, or the name alone"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such view: main.v", "line": 27, "column": 16, "hint": "did you mean 'v'? tables: b, a, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["type", "name", "tbl_name", "sql"], "rows": [["table", "a", "a", "CREATE TABLE a(id INTEGER PRIMARY KEY, x)"]]}
+{"ok": true, "columns": ["type", "name", "tbl_name", "sql"], "rows": [["table", "b", "b", "CREATE TABLE b(id INTEGER PRIMARY KEY AUTOINCREMENT, y, v VECTOR(2))"], ["table", "sqlite_sequence", "sqlite_sequence", "CREATE TABLE sqlite_sequence(name,seq)"], ["index", "bv", "b", "CREATE VECTOR INDEX bv ON b (v) METRIC l2 USING ivf_rank"], ["trigger", "ta", "a", "CREATE TRIGGER ta AFTER INSERT ON a BEGIN INSERT INTO b(y) VALUES (new.x); END"], ["trigger", "tb", "a", "CREATE TRIGGER tb AFTER INSERT ON main.a BEGIN INSERT INTO b(y) SELECT 'second ' || new.x; END"], ["trigger", "td", "b", "CREATE TRIGGER td AFTER INSERT ON b WHEN new.y = 100 BEGIN DELETE FROM b WHERE y = 3; END"], ["view", "v", "v", "CREATE VIEW v(k) AS SELECT y FROM b"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[7]]}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.sqlite_temp_schema", "line": 32, "column": 20, "hint": "tables: b, a, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["schema", "name", "type"], "rows": [["main", "a", "table"], ["temp", "b", "table"], ["temp", "v", "view"], ["main", "sqlite_schema", "table"], ["temp", "sqlite_temp_schema", "table"]]}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": []}
+{"ok": true, "columns": ["cid", "name", "type", "notnull", "dflt_value", "pk"], "rows": [[0, "id", "INTEGER", 0, null, 1], [1, "y", "", 0, null, 0], [2, "v", "VECTOR(2)", 0, null, 0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "unknown database nosuch", "line": 36, "column": 8, "hint": "the schemas are main and temp, or leave the name unqualified"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["y"], "rows": [["second 6"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["y"], "rows": [[7], ["second 7"]]}
+{"ok": true, "columns": ["id"], "rows": [[1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "tbl_name", "sql"], "rows": [["ta", "aa", "CREATE TRIGGER ta AFTER INSERT ON \"aa\" BEGIN INSERT INTO b(y) VALUES (new.x); END"], ["tb", "aa", "CREATE TRIGGER tb AFTER INSERT ON main.\"aa\" BEGIN INSERT INTO b(y) SELECT 'second ' || new.x; END"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[8]]}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 55, "column": 24, "hint": "b is a TEMP table: expected temp.b, or the name alone"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_index", "message": "no such index: main.i", "line": 57, "column": 17, "hint": "did you mean 'i'? indexes: i, bv"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such trigger: main.ta", "line": 59, "column": 19, "hint": "did you mean 'ta'? triggers: td, ta, tb"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.b", "line": 60, "column": 17, "hint": "b is a TEMP table: expected temp.b, or the name alone"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name"], "rows": [["b"], ["sqlite_sequence"], ["bv"], ["td"], ["v"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["count(*)"], "rows": [[8]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["seq", "name"], "rows": [[0, "main"], [1, "temp"]]}

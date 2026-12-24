@@ -44,6 +44,8 @@ bool table_sink_row(RowSink *k, const Value *vals) {
     return true;
 }
 
+static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
+
 static Table *cte_table(Db *db, Cte *c, const FromItem *it, EvalCtx *ctx, bool lazy) {
     if (c->working) return c->working;
     if (c->table && c->table->gen) { /* read again: the rows the first reader has not asked for yet too */
@@ -140,8 +142,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         return t;
     }
     if (it->schema && schema_mismatch(catalog_find(&db->catalog, it->name), it->schema)) {
-        db_error(ctx->err, "no_such_table", it->off, "no such table: %s%s", schema_prefix(it->schema), it->name);
-        table_list_hint(db, ctx->err, it->name);
+        table_not_there(db, it->schema, it->name, it->off, ctx->err);
         return NULL;
     }
     for (size_t i = it->schema || it->real ? 0 : db->ctes.len; i-- > 0;) { /* (main.x / temp.x is never a CTE) */
@@ -151,6 +152,10 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         }
     }
     Table *cold = catalog_find(&db->catalog, it->name);
+    if (cold && cold->temp && it->stored) {
+        table_not_there(db, 's', it->name, it->off, ctx->err);
+        return NULL;
+    }
     if (cold && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = db_table(db, it->name);
     if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);
@@ -174,11 +179,15 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         vec_push(&db->temps, t);
     }
     if (!t && ascii_casecmp_n(it->name, strlen(it->name), "minidb_schema", 13) == 0) {
-        t = schema_table(db, false);
+        t = schema_table(db, false, false);
         vec_push(&db->temps, t);
     }
-    if (!t && (ascii_casecmp_n(it->name, strlen(it->name), "sqlite_schema", 13) == 0 || ascii_casecmp_n(it->name, strlen(it->name), "sqlite_master", 13) == 0)) {
-        t = schema_table(db, true);
+    if (!t && (same_text(it->name, "sqlite_schema") || same_text(it->name, "sqlite_master"))) {
+        t = schema_table(db, true, it->schema == 't');
+        vec_push(&db->temps, t);
+    }
+    if (!t && it->schema != 'm' && (same_text(it->name, "sqlite_temp_schema") || same_text(it->name, "sqlite_temp_master"))) {
+        t = schema_table(db, true, true);
         vec_push(&db->temps, t);
     }
     if (!t && pragma_list_alone(pragma_kind_of(it->name))) { /* pragma_table_list without () */
@@ -186,12 +195,11 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         vec_push(&db->temps, t);
     }
     if (!t && strlen(it->name) == 15 && ascii_casecmp_n(it->name, 15, "sqlite_sequence", 15) == 0) {
-        t = sequence_table(db);
-        vec_push(&db->temps, t);
+        t = sequence_table(db, it->schema);
+        if (t) vec_push(&db->temps, t);
     }
     if (!t) {
-        db_error(ctx->err, "no_such_table", it->off, "no such table: %s%s", schema_prefix(it->schema), it->name);
-        table_list_hint(db, ctx->err, it->name);
+        table_not_there(db, it->schema, it->name, it->off, ctx->err);
     }
     if (t && it->indexed_by && !index_name_used(db, it->indexed_by)) {
         db_error(ctx->err, "syntax_error", it->indexed_by_off, "no such index: %s", it->indexed_by);
@@ -230,8 +238,6 @@ static Expr *column_ref(Arena *a, const SourceList *sl, int k, int c, uint32_t o
 
 /* JOIN … USING (cols) → ON left.col = right.col AND …; the right columns
  * are hidden from * and from unqualified names. */
-static bool same_text(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
-
 /* NATURAL JOIN: the right table's columns that a visible column of an
  * earlier table also has, as a USING list. */
 static void natural_using(Arena *a, const SourceList *sl, FromItem *it, int k) {

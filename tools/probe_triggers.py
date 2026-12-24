@@ -8,11 +8,14 @@ total_changes(), last_insert_rowid(), and what is in all tables.
 Every fourth round: a keyword table with external content (fts5(…, content =
 'docs')) that triggers keep in step with its table, and MATCH queries.
 
-usage: tools/probe_triggers.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file]"""
+--temp: some of the tables, the view and some of the triggers are TEMP.
+
+usage: tools/probe_triggers.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--temp]"""
 import argparse
 import json
 import os
 import random
+import re
 import sqlite3
 import subprocess
 import sys
@@ -102,6 +105,30 @@ def aliased(r, q):
     return q.replace("UPDATE t SET", "UPDATE t AS k SET").replace("DELETE FROM t WHERE", "DELETE FROM t AS k WHERE k.id > 0 AND").replace("INSERT INTO t(", "INSERT INTO t AS k(")
 
 
+def tempered(r, s):
+    """Some of the CREATE statements of s with TEMP (with at most
+    three triggers in the TEMP schema: from the fifth on, and RETURNING makes
+    one, SQLite's order of them is a hash table's)."""
+    share = r.choice([0.3, 0.5, 0.8])
+    left = [3]
+    names = set()
+
+    def some(q):
+        if not q.startswith(("CREATE TABLE", "CREATE VIEW", "CREATE TRIGGER")):
+            return q
+        temp = r.random() < share
+        if q.startswith("CREATE TRIGGER"):
+            temp = temp or q.split(" ON ")[1].split()[0] in names
+            left[0] -= temp
+            if left[0] < 0:
+                return "SELECT 1;"
+        elif temp:
+            names.add(re.split("[ (]", q)[2])
+        return q.replace("CREATE ", "CREATE TEMP ", 1) if temp else q
+
+    return [some(q) for q in s] + ["SELECT type, name, tbl_name, sql FROM sqlite_temp_schema ORDER BY name;", "SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name;"]
+
+
 def script(r, steps):
     s = ["CREATE TABLE t(id INTEGER PRIMARY KEY, a%s, b TEXT%s%s, c INTEGER%s);" % (r.choice(["", " INTEGER"]), r.choice(["", "", " COLLATE NOCASE", " COLLATE RTRIM"]), r.choice(["", " DEFAULT 'dd'", " UNIQUE"]), r.choice(["", " DEFAULT 3"])),
          "CREATE TABLE u(id INTEGER PRIMARY KEY, a INTEGER, b%s, c);" % r.choice(["", "", " COLLATE NOCASE"]), "CREATE TABLE log(n INTEGER PRIMARY KEY, m TEXT);",
@@ -166,7 +193,7 @@ def content_script(r, steps):
 
 
 LOOKS = ["SELECT changes(), total_changes(), last_insert_rowid();", "SELECT * FROM t ORDER BY id;", "SELECT * FROM u ORDER BY id;", "SELECT * FROM log ORDER BY n;"]
-AGAIN = LOOKS[1:] + ["SELECT * FROM docs ORDER BY id;"]
+AGAIN = [q.replace("FROM ", "FROM main.") for q in LOOKS[1:] + ["SELECT * FROM docs ORDER BY id;"]]
 
 
 def main():
@@ -176,10 +203,13 @@ def main():
     ap.add_argument("--rounds", type=int, default=100)
     ap.add_argument("--steps", type=int, default=25)
     ap.add_argument("--file", action="store_true")
+    ap.add_argument("--temp", action="store_true")
     a = ap.parse_args()
     asked = failed = differ = 0
     for seed in range(a.seed, a.seed + a.rounds):
-        s = (content_script if seed % 4 == 0 else script)(random.Random(seed), a.steps)
+        s = (content_script if seed % 4 == 0 and not a.temp else script)(random.Random(seed), a.steps)
+        if a.temp:
+            s = tempered(random.Random(seed), s)
         db = sqlite3.connect(":memory:", isolation_level=None)
         with tempfile.TemporaryDirectory() as d:
             path = [os.path.join(d, "t.db")] if a.file else []
@@ -201,7 +231,7 @@ def main():
             if same and not got["ok"]:
                 failed += 1
                 m = got["error"]["message"]
-                same = m == want or "constraint failed" in want or "datatype" in want
+                same = m == want or "constraint failed" in want or "datatype" in want or "no such table" in m and "no such table" in want
             if q not in LOOKS:
                 last = q
             if not same:

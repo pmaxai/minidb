@@ -6,12 +6,15 @@
 #include "parser.h"
 #include "util.h"
 
-/* A trigger's name; its schema (main.) is let go. */
+/* A trigger's name. CREATE TRIGGER temp.name makes a TEMP one. */
 static bool trigger_name(Parser *p, TriggerDef *t, bool create) {
     QualName q;
     if (!parse_qualified(p, &q, "a trigger name", create)) return false;
-    t->name = q.name, t->name_off = q.off;
-    if (!t->temp || q.off == q.qual_off) return true;
+    t->name = q.name, t->name_off = q.off, t->schema = q.schema;
+    if (!t->temp || q.off == q.qual_off) {
+        t->temp |= create && q.schema == 't';
+        return true;
+    }
     db_error(p->err, "syntax_error", q.qual_off, "temporary trigger may not have qualified name");
     db_error_hint(p->err, "expected CREATE TRIGGER name");
     return false;
@@ -24,8 +27,8 @@ static bool update_of(Parser *p, TriggerDef *t) {
     VEC(const char *) names = {0};
     VEC(uint32_t) offs = {0};
     do {
-        const char *n;
-        uint32_t off;
+        const char *n = NULL;
+        uint32_t off = 0;
         if (!parse_name(p, &n, &off, "a column name")) break;
         vec_push(&names, n);
         vec_push(&offs, off);
@@ -58,6 +61,9 @@ static Stmt *step(Parser *p) {
     if (!st) return NULL;
     const char schema = st->insert ? st->insert->schema : st->update ? st->update->schema : st->del ? st->del->schema : 0;
     const uint32_t off = st->insert ? st->insert->table_off : st->update ? st->update->table_off : st->del ? st->del->table_off : 0;
+    if (p->stored && st->insert) st->insert->schema = 'm';
+    if (p->stored && st->update) st->update->schema = 'm';
+    if (p->stored && st->del) st->del->schema = 'm';
     if (schema) {
         db_error(p->err, "syntax_error", off, "qualified table names are not allowed on INSERT, UPDATE, and DELETE statements within triggers");
         db_error_hint(p->err, "write the table's name without main. in front");
@@ -96,7 +102,9 @@ TriggerDef *parse_create_trigger(Parser *p, bool temp) {
     }
     if (!event(p, t)) return NULL;
     if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
-    if (!parse_name(p, &t->table, &t->table_off, "a table name")) return NULL;
+    QualName q;
+    if (!parse_qualified(p, &q, "a table name", false)) return NULL;
+    t->table = q.name, t->table_off = q.off, t->table_schema = q.schema;
     if (accept_kw(p, "FOR")) {
         if (!accept_kw(p, "EACH") || !accept_kw(p, "ROW")) return syntax_error(p, "EACH ROW");
     }

@@ -4,10 +4,10 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["type", "name", "sql"], "rows": [["table", "t", "CREATE TABLE t(a)"], ["index", "i", "CREATE INDEX i ON t(a)"], ["view", "v", "CREATE VIEW v AS SELECT 1"], ["table", "t2", "CREATE TABLE \"t2\"(b)"]]}
 {"ok": true, "columns": ["a", "a"], "rows": []}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 7, "column": 20, "hint": "did you mean 't'? tables: t, t2, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 7, "column": 20, "hint": "t is a stored table: expected main.t, or the name alone"}}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 9, "column": 18, "hint": "did you mean 't'? tables: t, t2, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 10, "column": 17, "hint": "did you mean 't'? tables: t, t2, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 9, "column": 18, "hint": "t is a stored table: expected main.t, or the name alone"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 10, "column": 17, "hint": "t is a stored table: expected main.t, or the name alone"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
@@ -16,14 +16,14 @@
 {"ok": true, "columns": ["a"], "rows": [[2]]}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["z"], "rows": [[1]]}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.y", "line": 19, "column": 20, "hint": "did you mean 'y'? tables: x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.y", "line": 19, "column": 20, "hint": "y is a TEMP table: expected temp.y, or the name alone"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: temporary.y", "line": 20, "column": 15, "hint": "tables: x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "temporary table name must be unqualified", "line": 21, "column": 24, "hint": "CREATE TEMP TABLE name, or CREATE TABLE temp.name"}}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 23, "column": 18, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 23, "column": 18, "hint": "q is a TEMP table: expected temp.q, or the name alone"}}
 {"ok": true, "changes": 1}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 25, "column": 13, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 26, "column": 18, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 25, "column": 13, "hint": "q is a TEMP table: expected temp.q, or the name alone"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 26, "column": 18, "hint": "q is a TEMP table: expected temp.q, or the name alone"}}
 {"ok": true, "columns": ["a"], "rows": [[1]]}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: foo.q.a", "line": 28, "column": 8, "hint": "tables in FROM: q; did you mean 'a'? columns of q: a"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: foo.t", "line": 29, "column": 15, "hint": "tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
@@ -31,9 +31,9 @@
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: foo.t", "line": 31, "column": 12, "hint": "tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: foo.t", "line": 32, "column": 13, "hint": "tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.c", "line": 33, "column": 41, "hint": "did you mean 'c'? tables: q, x, t, t2, y, c, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 34, "column": 27, "hint": "did you mean 'q'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.q", "line": 34, "column": 27, "hint": "q is a TEMP table: expected temp.q, or the name alone"}}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "columns": ["a", "c"], "rows": []}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.y", "line": 38, "column": 17, "hint": "did you mean 'y'? tables: q, x, t, t2, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.y", "line": 38, "column": 17, "hint": "y is a TEMP table: expected temp.y, or the name alone"}}
 {"ok": true, "changes": 0}

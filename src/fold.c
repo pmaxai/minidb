@@ -232,13 +232,13 @@ static bool find_named(Fold *f, const FromItem *it, size_t scope, Named *n) {
         return true;
     }
     const Table *t = catalog_find(&f->db->catalog, it->name);
-    if (!t || t->fts || it->schema) return false;
+    if (!t || t->fts || it->schema || (it->stored && t->temp)) return false;
     if (!t->view_sql) {
         n->t = t;
         return true;
     }
     DbError scratch = {0};
-    const Stmt *st = parse_statement(f->a, t->view_sql, strlen(t->view_sql), &scratch);
+    const Stmt *st = parse_kept(f->a, t->view_sql, t->temp, &scratch);
     if (!st || st->kind != ST_CREATE_VIEW) return false;
     n->q = st->view->select;
     n->scope = 0; /* (a view sees no WITH table) */

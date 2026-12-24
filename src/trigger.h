@@ -29,6 +29,8 @@ typedef struct TrigSet {
 } TrigSet;
 /* u: an UPDATE's (for UPDATE OF), else NULL. False: a text is damaged. */
 bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *s, DbError *err);
+/* … of the DO UPDATEs of an INSERT (just whether there are any). */
+bool trig_set_upserts(Db *db, const Table *t, const Insert *ins, TrigSet *s, DbError *err);
 static inline bool trig_any(const TrigSet *s) { return s->n[0] + s->n[1] + s->n[2] > 0; }
 
 /* INSERT, UPDATE and DELETE on a table with triggers for them. b: the rows
@@ -68,11 +70,15 @@ void nest_begin(Db *db, Nest *n, bool ret);
 void nest_end(Db *db, Nest *n);
 
 /* ---- trigger_ddl.c ---- */
+/* The table (or view) that keeps the trigger called name, and its place
+ * there. */
+Table *trigger_find(Db *db, const char *name, size_t *at);
+void trigger_remove(Table *t, size_t at);
 bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, DbError *err);
 bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err);
 /* ---- trigger_names.c ---- */
-/* Whether all that trigger tr of table of names is there. */
-bool trigger_names_ok(Db *db, const Table *of, const Trigger *tr, DbError *err);
+/* Whether all that trigger tr on table of names is there. */
+bool trigger_names_ok(Db *db, const Table *of, bool temp, const Trigger *tr, DbError *err);
 /* Before column col of t (col -1: t itself) is called new_name: every
  * trigger's text says so, its own table's or that of others. False if one
  * does not bind (nothing is changed). */

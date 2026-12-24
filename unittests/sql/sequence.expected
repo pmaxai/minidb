@@ -1,0 +1,51 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "seq"], "rows": []}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["name", "seq"], "rows": [["d", 2]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "x"], "rows": [[1, 4]]}
+{"ok": true, "columns": ["name", "seq"], "rows": [["c", 101]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "x"], "rows": [[1, 4], [102, 5]]}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 2}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["max(id)"], "rows": [[501]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["name", "seq"], "rows": [["c", 1000], ["d", 1000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "seq"], "rows": [["c", 501], ["d", 2]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 25, "column": 28, "hint": "did you mean 'name'? columns of sqlite_sequence: name, seq"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_sequence may not be modified", "line": 26, "column": 13, "hint": "it is made when it is read, from what minidb knows"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["name", "seq"], "rows": [["e", 7]]}
+{"ok": true, "columns": ["name", "seq"], "rows": [["c", 501], ["d", 2]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[7], [21]]}
+{"ok": true, "columns": ["name", "seq"], "rows": [["c", 501], ["d", 2]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_sequence may not be dropped", "line": 35, "column": 12, "hint": "it is made when it is read, from what minidb knows"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_sequence may not be indexed", "line": 36, "column": 19, "hint": "it is made when it is read, from what minidb knows"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be modified", "line": 37, "column": 13, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_temp_master may not be modified", "line": 38, "column": 13, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be dropped", "line": 39, "column": 12, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be altered", "line": 40, "column": 13, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table minidb_methods may not be modified", "line": 41, "column": 8, "hint": "it is made when it is read, from what minidb knows"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nosuch", "line": 46, "column": 15, "hint": "tables: c, e, d, w, f, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["changes()"], "rows": [[3]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: main.nosuch", "line": 51, "column": 1, "hint": "in trigger t2 of f: tables: c, e, d, w, g, f, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["changes()", "last_insert_rowid()"], "rows": [[3, 3]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 1}

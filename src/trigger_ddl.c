@@ -4,12 +4,12 @@
 
 #include "parser.h"
 #include "store.h"
+#include "temp.h"
 #include "trigger.h"
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
-/* The table (or view) with the trigger called name, and its place there. */
-static Table *find_trigger(Db *db, const char *name, size_t *at) {
+Table *trigger_find(Db *db, const char *name, size_t *at) {
     size_t it = 0;
     const HmEntry *e;
     while (hm_next(&db->catalog.tables, &it, &e)) {
@@ -22,6 +22,12 @@ static Table *find_trigger(Db *db, const char *name, size_t *at) {
         }
     }
     return NULL;
+}
+
+void trigger_remove(Table *t, size_t at) {
+    trigger_clear(&t->triggers.items[at]);
+    memmove(&t->triggers.items[at], &t->triggers.items[at + 1], sizeof(Trigger) * (t->triggers.len - at - 1));
+    t->triggers.len--;
 }
 
 /* The text kept, as SQLite does: from the name on, without IF NOT EXISTS. */
@@ -38,7 +44,7 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
     const TriggerDef *d = st->trigger;
     if (!name_allowed(d->name, d->name_off, err)) return false;
     size_t at;
-    if (find_trigger(db, d->name, &at)) {
+    if (trigger_find(db, d->name, &at)) {
         if (d->if_not_exists) {
             out_changes(out, 0);
             return true;
@@ -54,19 +60,12 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
         return false;
     }
     Table *t = db_table(db, d->table);
-    if (!t) {
-        db_error(err, "no_such_table", d->table_off, "no such table: main.%s", d->table);
-        table_list_hint(db, err, d->table);
-        return false;
+    if (!t || schema_mismatch(t, d->table_schema) || (t->temp && d->schema == 'm')) {
+        return table_not_there(db, d->table_schema ? d->table_schema : d->temp ? 0 : 'm', d->table, d->table_off, err);
     }
     if (t->fts) {
         db_error(err, "syntax_error", d->table_off, "cannot create triggers on virtual tables");
         db_error_hint(err, "expected an ordinary table, or a view");
-        return false;
-    }
-    if (d->temp && !t->temp) {
-        db_error(err, "syntax_error", st->off, "TEMP triggers on stored tables are not supported");
-        db_error_hint(err, "CREATE TRIGGER (without TEMP) and DROP TRIGGER %s when it is no longer wanted", d->name);
         return false;
     }
     if (t->view_sql ? d->time != TR_INSTEAD : d->time == TR_INSTEAD) {
@@ -82,8 +81,9 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
         column_list_hint(err, t, d->cols[i]);
         return false;
     }
-    Table *w = table_for_write(db, t);
-    vec_push(&w->triggers, ((Trigger){xstrndup(d->name, strlen(d->name)), kept_text(d, text), (int)d->event, catalog_next_seq()}));
+    char *on = d->temp && !t->temp ? xstrndup(t->name, strlen(t->name)) : NULL;
+    Table *w = d->temp ? temp_triggers_for(db, t) : table_for_write(db, t);
+    vec_push(&w->triggers, ((Trigger){xstrndup(d->name, strlen(d->name)), kept_text(d, text), on, (int)d->event, catalog_next_seq()}));
     out_changes(out, 0);
     return true;
 }
@@ -91,13 +91,13 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
 bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err) {
     const TriggerDef *d = st->trigger;
     size_t at;
-    Table *t = find_trigger(db, d->name, &at);
-    if (!t) {
+    Table *t = trigger_find(db, d->name, &at);
+    if (!t || schema_mismatch(t, d->schema)) {
         if (d->if_exists) {
             out_changes(out, 0);
             return true;
         }
-        db_error(err, "syntax_error", d->name_off, "no such trigger: %s", d->name);
+        db_error(err, "syntax_error", d->name_off, "no such trigger: %s%s", schema_prefix(d->schema), d->name);
         NameHint h;
         name_hint_init(&h, d->name);
         size_t it = 0;
@@ -110,9 +110,7 @@ bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err) {
         return false;
     }
     t = table_for_write(db, t->cold ? db_table(db, t->name) : t);
-    trigger_clear(&t->triggers.items[at]);
-    memmove(&t->triggers.items[at], &t->triggers.items[at + 1], sizeof(Trigger) * (t->triggers.len - at - 1));
-    t->triggers.len--;
+    trigger_remove(t, at);
     out_changes(out, 0);
     return true;
 }

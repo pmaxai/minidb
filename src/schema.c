@@ -3,6 +3,7 @@
 #include "exec_int.h"
 #include "fkey.h"
 #include "store.h"
+#include "temp.h"
 #include "model.h"
 #include "parse_int.h"
 
@@ -205,7 +206,7 @@ static Listed *table_indexes(Db *db, const Table *t, bool triggers, size_t *n) {
 static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql) {
     if (x->tr) {
         sb_puts(sql, x->tr->sql);
-        add_row(out, "trigger", x->tr->name, t->name, sql);
+        add_row(out, "trigger", x->tr->name, x->tr->on ? x->tr->on : t->name, sql);
         return;
     }
     if (x->x) { /* (as written, as SQLite keeps it) */
@@ -230,8 +231,8 @@ static void add_listed(Table *out, const Table *t, const Listed *x, StrBuf *sql)
 /* Rows in creation order of tables and indexes together, as
  * sqlite_schema's rowids: an index created after a later table comes
  * after that table. */
-Table *schema_table(Db *db, bool sqlite) {
-    Table *out = table_new(sqlite ? "sqlite_schema" : "minidb_schema");
+Table *schema_table(Db *db, bool sqlite, bool temp) {
+    Table *out = table_new(temp ? "sqlite_temp_schema" : sqlite ? "sqlite_schema" : "minidb_schema");
     table_add_column(out, "type", "TEXT");
     table_add_column(out, "name", "TEXT");
     table_add_column(out, sqlite ? "tbl_name" : "table_name", "TEXT");
@@ -243,7 +244,8 @@ Table *schema_table(Db *db, bool sqlite) {
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) {
         const Table *t = e->value;
-        if (!t->temp && !is_hidden_name(t->name)) ts[k++] = e->value; /* (TEMP tables: not in the schema, as SQLite's sqlite_schema) */
+        const bool own = strcmp(t->name, TEMP_TRIGGERS) == 0; /* (its triggers, not the table) */
+        if (t->temp == temp && (own || !is_hidden_name(t->name))) ts[k++] = e->value;
     }
     qsort(ts, k, sizeof *ts, by_seq);
     /* every table's index list, merged by seq with the tables */
@@ -262,6 +264,10 @@ Table *schema_table(Db *db, bool sqlite) {
         }
         if (next_table < k && ts[next_table]->seq < bs) {
             const Table *nt = ts[next_table];
+            if (is_hidden_name(nt->name)) {
+                next_table++;
+                continue;
+            }
             if (nt->view_sql) {
                 sb_clear(&sql);
                 sb_puts(&sql, nt->view_sql);
@@ -433,26 +439,4 @@ bool db_describe(Db *db, FILE *f) {
     fflush(f);
     sb_free(&sb);
     return true;
-}
-
-/* sqlite_sequence: an AUTOINCREMENT table's largest rowid ever, once it
- * had a row (read only here), in creation order. */
-Table *sequence_table(Db *db) {
-    Table *out = table_new("sqlite_sequence");
-    table_add_column(out, "name", "");
-    table_add_column(out, "seq", "");
-    VEC(Table *) ts = {0};
-    size_t it = 0;
-    const HmEntry *e;
-    while (hm_next(&db->catalog.tables, &it, &e)) {
-        Table *t = e->value;
-        if (t->autoinc && (t->last_rowid != 0 || t->rows.len)) vec_push(&ts, t);
-    }
-    if (ts.len > 1) qsort(ts.items, ts.len, sizeof *ts.items, by_seq);
-    for (size_t i = 0; i < ts.len; i++) {
-        Value vals[2] = {v_text(ts.items[i]->name, (uint32_t)strlen(ts.items[i]->name)), v_int(ts.items[i]->last_rowid)};
-        table_insert(out, vals);
-    }
-    vec_free(&ts);
-    return out;
 }

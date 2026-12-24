@@ -42,6 +42,7 @@ void table_key_free(TableKey *k) {
 void trigger_clear(Trigger *t) {
     free(t->name);
     free(t->sql);
+    free(t->on);
 }
 
 void fkey_clear(ForeignKey *f) {
@@ -256,6 +257,7 @@ static Table *copy_def(Table *t) {
         Trigger x = t->triggers.items[i];
         x.name = dup_or_null(x.name);
         x.sql = dup_or_null(x.sql);
+        x.on = dup_or_null(x.on);
         vec_push(&c->triggers, x);
     }
     for (size_t i = 0; i < t->fkeys.len; i++) {

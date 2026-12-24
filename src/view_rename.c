@@ -15,7 +15,7 @@ _Thread_local NameProbe *name_probe;
 /* The places in v's text of the probe's names; false if v does not bind. */
 static bool probe_view(Db *db, const Table *v, NameProbe *p, const char *when, DbError *err) {
     DbError inner = {0};
-    Stmt *st = parse_statement(&db->stmt_arena, v->view_sql, strlen(v->view_sql), &inner);
+    Stmt *st = parse_kept(&db->stmt_arena, v->view_sql, v->temp, &inner);
     bool ok = st && st->kind == ST_CREATE_VIEW;
     if (ok) {
         Output scratch;

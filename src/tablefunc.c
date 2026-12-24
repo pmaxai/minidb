@@ -215,7 +215,7 @@ int pragma_kind_of(const char *name) {
 }
 
 Table *table_function_shape(const FromItem *s) {
-    bool tree, binary;
+    bool tree = false, binary = false;
     if (is_each(s, &tree, &binary)) {
         Table *t = table_new(binary ? (tree ? "jsonb_tree" : "jsonb_each") : tree ? "json_tree" : "json_each");
         static const char *const cols[] = {"key", "value", "type", "atom", "id", "parent", "fullkey", "path"};
@@ -277,7 +277,7 @@ bool no_table_function(const FromItem *s, DbError *err) {
 }
 
 Table *table_function(FromItem *s, EvalCtx *ctx) {
-    bool tree, binary;
+    bool tree = false, binary = false;
     if (is_each(s, &tree, &binary)) return json_each_fn(s, ctx, tree, binary);
     if (is_series(s)) return series_fn(s, ctx);
     int kind = pragma_kind_of(s->name);

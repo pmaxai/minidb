@@ -38,6 +38,7 @@ typedef struct Parser {
         struct WithList *next;
     } *withs;
     bool in_trigger; /* RAISE() may stand here */
+    bool stored; /* the kept text of a stored view or trigger: its tables are stored ones */
 } Parser;
 
 /* parser.c: the statement at p->tok, up to what follows it. */

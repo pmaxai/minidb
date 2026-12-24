@@ -51,6 +51,14 @@ bool index_name_used(Db *db, const char *name) {
     return hm_get(&db->vindexes, name, strlen(name), NULL) || find_index(db, name, &t, &u, &pos);
 }
 
+const Table *index_table(Db *db, const char *name) {
+    Table *t;
+    bool u;
+    size_t pos;
+    const char *of = vindex_table(db, name);
+    return of ? catalog_find(&db->catalog, of) : find_index(db, name, &t, &u, &pos) ? t : NULL;
+}
+
 static _Thread_local const TableKey *sort_key; /* for cmp_rows (qsort has no context) */
 
 static _Thread_local const Table *sort_table;
@@ -99,12 +107,8 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         }
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
-    Table *t = db_table(db, d->table);
-    if (!t) {
-        db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
-        table_list_hint(db, err, d->table);
-        return false;
-    }
+    Table *t = db_table_in(db, d->table, d->schema);
+    if (!t) return no_table(db, d->schema, d->table, d->table_off, "indexed", err);
     if (t->view_sql) {
         db_error(err, "syntax_error", d->table_off, "views may not be indexed");
         db_error_hint(err, "index the tables the view %s reads", t->name);

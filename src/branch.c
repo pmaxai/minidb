@@ -18,6 +18,7 @@
 #include "exec_int.h"
 #include "store.h"
 #include "strbuf.h"
+#include "temp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +102,7 @@ bool branch_use(Db *db, const char *name, uint32_t off, DbError *err) {
     catalog_init(&to->cat);
     hm_init(&to->vindexes, true);
     db->cur_branch = (size_t)k;
+    temps_move(&cur->cat, &cur->vindexes, &db->catalog, &db->vindexes);
     return true;
 }
 
@@ -144,6 +146,7 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
         size_t it = 0;
         const HmEntry *e;
         while (hm_next(tables, &it, &e)) {
+            if (((const Table *)e->value)->temp) continue; /* (the session's, on whatever branch it is) */
             Table *c = table_clone(e->value);
             cacheset_release(c->caches); /* (the branches change apart) */
             c->caches = NULL;
@@ -151,7 +154,7 @@ static bool branch_create(Db *db, const BranchStmt *s, DbError *err) {
             catalog_put(&b->cat, c);
         }
         hm_free(&b->vindexes);
-        vindex_map_copy(&b->vindexes, vindexes);
+        vindex_map_copy_stored(&b->vindexes, vindexes);
     }
     if (store_branch_create(db, b, from, err)) return true;
     branch_free(b);

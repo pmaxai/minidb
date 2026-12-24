@@ -6,6 +6,9 @@
  * in CREATE VIEW v(a, b)). */
 #include "exec_int.h"
 #include "parser.h"
+#include "store.h"
+#include "temp.h"
+#include "trigger.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +17,9 @@
 
 static _Thread_local int view_depth; /* views opened inside views (a circular definition stops here) */
 
-bool view_write_error(const Table *t, uint32_t off, DbError *err) {
+bool view_write_error(Db *db, const Table *t, uint32_t off, DbError *err) {
+    TrigRow none;
+    if (!trig_no_row(db, t, &none, err)) return false; /* (SQLite looks at what it reads first) */
     db_error(err, "syntax_error", off, "cannot modify %s because it is a view", t->name);
     db_error_hint(err, "a view is a stored query: change the tables it reads instead");
     return false;
@@ -37,23 +42,19 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
         db_error(err, "index_exists", v->name_off, "there is already an index named %s", v->name);
         return false;
     }
-    size_t s = v->sql_off, e = len;
+    size_t s = v->name_off, e = len;
     while (e > s && (text[e - 1] == ';' || text[e - 1] == ' ' || text[e - 1] == '\n' || text[e - 1] == '\t' ||
                      text[e - 1] == '\r')) {
         e--;
     }
     Table *t = catalog_create(&db->catalog, v->name);
+    t->temp = v->temp;
     txn_mark_new(db, t);
-    if (v->cut_len && v->cut_off > s && v->cut_off + v->cut_len <= e) { /* CREATE VIEW main.v: kept as v */
-        size_t head = v->cut_off - s, tail = e - v->cut_off - v->cut_len;
-        char *sql = xmalloc(head + tail + 1);
-        memcpy(sql, text + s, head);
-        memcpy(sql + head, text + v->cut_off + v->cut_len, tail);
-        sql[head + tail] = 0;
-        t->view_sql = sql;
-    } else {
-        t->view_sql = xstrndup(text + s, e - s);
-    }
+    StrBuf sql; /* (from the name on, as SQLite keeps it) */
+    sb_init(&sql);
+    sb_puts(&sql, "CREATE VIEW ");
+    sb_append(&sql, text + s, e - s);
+    t->view_sql = sb_take(&sql);
     for (int i = 0; i < v->ncols; i++) table_add_column(t, v->cols[i], "");
     out_changes(out, 0);
     return true;
@@ -62,7 +63,8 @@ bool exec_create_view(Db *db, Stmt *st, const char *text, size_t len, Output *ou
 bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err) {
     ViewDef *v = st->view;
     Table *t = catalog_find(&db->catalog, v->name);
-    if (!t || !t->view_sql) {
+    if (!t || !t->view_sql || schema_mismatch(t, v->schema)) {
+        if (t && schema_mismatch(t, v->schema)) t = NULL;
         if (!t && v->if_exists) {
             out_changes(out, 0);
             return true;
@@ -72,10 +74,11 @@ bool exec_drop_view(Db *db, Stmt *st, Output *out, DbError *err) {
             db_error_hint(err, "%s is a table, not a view", v->name);
             return false;
         }
-        db_error(err, "no_such_table", v->name_off, "no such view: %s", v->name);
+        db_error(err, "no_such_table", v->name_off, "no such view: %s%s", schema_prefix(v->schema), v->name);
         table_list_hint(db, err, v->name);
         return false;
     }
+    temp_triggers_drop(db, v->name);
     txn_drop_table(db, t);
     out_changes(out, 0);
     return true;
@@ -95,7 +98,7 @@ Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx) {
         return NULL;
     }
     DbError perr = {0};
-    Stmt *st = parse_statement(&db->stmt_arena, view->view_sql, strlen(view->view_sql), &perr);
+    Stmt *st = parse_kept(&db->stmt_arena, view->view_sql, view->temp, &perr);
     if (!st || st->kind != ST_CREATE_VIEW) {
         db_error(err, "internal_error", off, "the definition of view %s cannot be read", view->name);
         return NULL;

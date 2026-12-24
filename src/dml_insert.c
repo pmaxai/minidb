@@ -6,6 +6,7 @@
 #include "keyidx.h"
 #include "rows.h"
 #include "store.h"
+#include "temp.h"
 #include "fkey.h"
 #include "labels.h"
 #include "trigger.h"
@@ -392,7 +393,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         if (!upsert_check(db, b->t, &ins->ups[k], err)) return false;
     }
     long long changes = 0;
-    if (!b->t->triggers.len && !fk_matters(db, b->t) && upsert_bulk(db, b, &changes, err)) {
+    if (!has_triggers(db, b->t) && !fk_matters(db, b->t) && upsert_bulk(db, b, &changes, err)) {
         if (!err->set) out_changes(out, changes);
         return !err->set;
     }
@@ -507,15 +508,12 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     Insert *ins = st->insert;
     Arena *a = &db->stmt_arena;
     Table *t = db_table_in(db, ins->table, ins->schema);
-    if (!t) {
-        db_error(err, "no_such_table", ins->table_off, "no such table: %s%s", schema_prefix(ins->schema), ins->table);
-        table_list_hint(db, err, ins->table);
-        return false;
-    }
+    if (!t) return no_table(db, ins->schema, ins->table, ins->table_off, "modified", err);
     TrigSet trig = {0};
-    if (t->triggers.len && !trig_set(db, t, ST_INSERT, NULL, &trig, err)) return false;
-    TrigSet updates = {0}; /* (DO UPDATE starts UPDATE triggers) */
-    if (t->triggers.len && ins->nups && !trig_set(db, t, ST_UPDATE, NULL, &updates, err)) return false;
+    const bool triggers = has_triggers(db, t);
+    if (triggers && !trig_set(db, t, ST_INSERT, NULL, &trig, err)) return false;
+    TrigSet updates = {0};
+    if (triggers && !trig_set_upserts(db, t, ins, &updates, err)) return false;
     FkPlan fk;
     if (!fk_plan(db, t, ST_INSERT, NULL, NULL, ins->conflict, ins->table_off, &fk, err)) return false;
     for (int k = 0; k < ins->nups && fk < FK_AFTER && ins->ups[k].do_update; k++) { /* (what its UPDATE is in for) */
@@ -525,8 +523,8 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
         if (then >= FK_AFTER) fk = FK_BY_ROW;
     }
     const bool by_row = trig_any(&trig) || trig_any(&updates) || fk == FK_BY_ROW;
-    if (t->view_sql) return trig_any(&trig) ? trig_view_insert(db, ins, &trig, st->off, out, err) : view_write_error(t, ins->table_off, err);
-    if (ins->batch && (t->conflicts || t->triggers.len || fk > FK_BEFORE || fk_reads_itself(db, t))) return db_error(err, "internal_error", st->off, "one row at a time");
+    if (t->view_sql) return trig_any(&trig) ? trig_view_insert(db, ins, &trig, st->off, out, err) : view_write_error(db, t, ins->table_off, err);
+    if (ins->batch && (t->conflicts || triggers || fk > FK_BEFORE || fk_reads_itself(db, t))) return db_error(err, "internal_error", st->off, "one row at a time");
     if (is_fts_command(t, ins)) return fts_command(db, t, ins, out, err);
     t = table_for_write(db, t);
     /* without a column list: every column except the generated ones */

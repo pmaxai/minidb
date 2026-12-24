@@ -18,6 +18,7 @@
 #include "prep.h"
 #include "reader.h"
 #include "store.h"
+#include "temp.h"
 #include "fkey.h"
 #include "trigger.h"
 
@@ -341,15 +342,21 @@ static void file_damaged(DbError *err, uint32_t off) {
     db_error(err, "internal_error", off, "cannot read the database file: database file is corrupt");
 }
 
-/* Brings the session to the state of the file the statement works on. */
-static bool begin_for(Db *db, const Stmt *st, DbError *err) {
+/* Brings the session to the state of the file the statement works on, as
+ * the writer if it changes more than TEMP objects (*writes: as it seemed
+ * before). */
+static bool begin_for(Db *db, const Stmt *st, bool *writes, DbError *err) {
     if (db->open_error) {
         db_error(err, "internal_error", st->off, "%s", db->open_error);
         db_error_hint(err, "the file must be a minidb database, or a new path to create one; nothing was changed");
         return false;
     }
     if (!stmt_reads(db, st)) return true;
-    if (!store_begin(db, stmt_writes(st), st->off, err)) return false;
+    if (!store_begin(db, *writes, st->off, err)) return false;
+    if (!*writes && stmt_writes(st) && !temp_only(db, st)) { /* (another session's table has the name now) */
+        *writes = true;
+        if (!store_begin(db, true, st->off, err)) return false;
+    }
     if (!db->branch_gone || st->kind == ST_USE_BRANCH) return true;
     db_error(err, "no_such_branch", st->off, "the current branch was dropped by another process");
     db_error_hint(err, "USE BRANCH main (or another branch) first");
@@ -365,7 +372,8 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
         db_error(&err, "syntax_error", 0, "the request holds no statement");
         db_error_hint(&err, "expected one SQL statement in \"sql\"");
     }
-    if (st) ok = begin_for(db, st, &err);
+    bool writes = st && stmt_writes(st) && !temp_only(db, st);
+    if (st) ok = begin_for(db, st, &writes, &err);
     if (ok && st->kind == ST_SELECT) {
         ctes_push(db, st->ctes, st->nctes, NULL);
         Output scratch;
@@ -416,11 +424,15 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
 /* Was it a row's value that failed, not the statement's text? */
 static bool while_running(const DbError *err) {
     static const char *const others[] = {"datatype mismatch", "integer overflow", "malformed JSON", "string or blob too big"};
-    if (is_constraint_error(err) || err->off == ERR_AT_STATEMENT || strcmp(err->code, "vector_dimension_mismatch") == 0) return true;
+    static const char *const before[] = {"no_such_table", "no_such_column", "syntax_error"}; /* (what a trigger names is not there …) */
+    if (is_constraint_error(err) || strcmp(err->code, "vector_dimension_mismatch") == 0) return true;
     for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
         if (strcmp(err->message, others[i]) == 0) return true;
     }
-    return false;
+    for (size_t i = 0; i < sizeof before / sizeof before[0]; i++) {
+        if (strcmp(err->code, before[i]) == 0) return false;
+    }
+    return err->off == ERR_AT_STATEMENT;
 }
 
 /* INSERT, UPDATE, DELETE; with RETURNING, the changed rows are kept and
@@ -430,9 +442,14 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     Output scratch;
     Output *o = out;
     const char *table = st->kind == ST_INSERT ? st->insert->table : st->kind == ST_UPDATE ? st->update->table : st->del->table;
+    const char schema = st->kind == ST_INSERT ? st->insert->schema : st->kind == ST_UPDATE ? st->update->schema : st->del->schema;
     bool undo = false; /* RETURNING may fail when the changes are made */
+    const bool counts = sequence_open(db, table, schema);
     if (st->nret) {
-        if (!returning_check(db, st, table, err)) return false;
+        if (!returning_check(db, st, table, err)) {
+            if (counts) sequence_close(db, false);
+            return false;
+        }
         undo = returning_may_fail(st);
         if (undo) txn_stmt_begin(db);
         db->ret = &rr;
@@ -455,6 +472,7 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
      * constraint) leaves 0 or what OR FAIL kept, one refused before it ran
      * leaves them */
     const bool stay = ok || db->partial;
+    if (counts) sequence_close(db, stay);
     if (stay || while_running(err)) db->last_changes = stay ? changes : 0;
     if (stay) db->total_changes += changes;
     return ok;
@@ -480,11 +498,15 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         st = NULL;
         writes = false;
     }
+    if (writes && temp_only(db, st)) { /* (from here on it means: something of the file) */
+        writes = false;
+        db->temp_used = true;
+    }
     if (st && st->kind != ST_SELECT && st->kind != ST_INSERT && st->kind != ST_UPDATE && st->kind != ST_DELETE) db->ddl++;
     const bool reads = st && stmt_reads(db, st);
     const bool waits = writes && db->pager && !(db->in_txn && db->locked) && !db->group.open;
     if (waits) out_sync(out); /* (it may wait for the write lock) */
-    if (st && !begin_for(db, st, &err)) st = NULL;
+    if (st && !begin_for(db, st, &writes, &err)) st = NULL;
     if (st && keyed_select(db, st, out)) st = NULL, ok = out->brief = true;
     else if (!out->streak) out_sync(out);
     if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */

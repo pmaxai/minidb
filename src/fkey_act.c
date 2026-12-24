@@ -8,6 +8,7 @@
 #include "dml.h"
 #include "inset.h"
 #include "store.h"
+#include "temp.h"
 #include "trigger.h"
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -90,11 +91,11 @@ static bool run_move(Db *db, const FkMoves *m, size_t i, DbError *err) {
 
 /* What f of child wants done: is it done by looking its column up, and by
  * changing (or deleting) the rows found? */
-static bool set_ok(const Table *parent, const Table *child, const ForeignKey *f, int action, bool update) {
+static bool set_ok(Db *db, const Table *parent, const Table *child, const ForeignKey *f, int action, bool update) {
     int *cols = fk_parent_key(parent, f);
     const Column *c = &child->cols[f->cols[0]];
     const bool ok = cols && f->n == 1 && !c->coll && fk_is_plain(parent, child, f, cols) &&
-                    (action == FK_RESTRICT || (!child->triggers.len && !child->conflicts)) &&
+                    (action == FK_RESTRICT || (!has_triggers(db, child) && !child->conflicts)) &&
                     (action == FK_RESTRICT || (action == FK_CASCADE && !update) || (!c->gen_sql && f->cols[0] != child->ipk)) &&
                     (action != FK_SET_DEFAULT || !c->default_sql);
     free(cols);
@@ -125,14 +126,14 @@ typedef VEC(const Table *) Tables;
 static bool reach(Db *db, const Table *t, bool update, bool one, bool inside, Tables *seen) {
     size_t it = 0;
     const HmEntry *e;
-    if (t->triggers.len || t->conflicts || seen->len > 50) return false;
+    if (has_triggers(db, t) || t->conflicts || seen->len > 50) return false;
     while (hm_next(&db->catalog.tables, &it, &e)) {
         const Table *c = e->value;
         for (size_t i = 0; i < c->fkeys.len; i++) {
             const ForeignKey *f = &c->fkeys.items[i];
             const int action = same(f->parent, t->name) ? fk_action_of(db->fk, f, update) : FK_NO_ACTION;
             if (action == FK_NO_ACTION) continue;
-            if (!set_ok(t, c, f, action, update)) return false;
+            if (!set_ok(db, t, c, f, action, update)) return false;
             const bool deletes = action == FK_CASCADE && !update;
             size_t met = 0;
             for (size_t k = 1; k < seen->len; k++) met += seen->items[k] == c;

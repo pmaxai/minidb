@@ -7,11 +7,46 @@
 #include "func_more.h"
 #include "functions.h"
 #include "parser.h"
+#include "store.h"
 
 bool name_allowed(const char *name, uint32_t off, DbError *err) {
     if (ascii_casecmp_n(name, strlen(name) < 7 ? strlen(name) : 7, "sqlite_", 7) != 0) return true;
     db_error(err, "syntax_error", off, "object name reserved for internal use: %s", name);
     db_error_hint(err, "names may not start with sqlite_; choose another one");
+    return false;
+}
+
+static bool one_of(const char *name, const char *const *list, int n) {
+    for (int i = 0; i < n; i++) {
+        if (ascii_casecmp_n(name, strlen(name), list[i], strlen(list[i])) == 0) return true;
+    }
+    return false;
+}
+
+bool no_table(Db *db, char schema, const char *name, uint32_t off, const char *what, DbError *err) {
+    static const char *const main[] = {"sqlite_schema", "sqlite_master"}, *const temp[] = {"sqlite_temp_schema", "sqlite_temp_master"};
+    static const char *const own[] = {"minidb_schema", "minidb_methods", "minidb_models", "minidb_branches", "minidb_sessions", "sqlite_sequence"};
+    const bool of_main = one_of(name, main, 2), of_temp = one_of(name, temp, 2) && schema != 'm';
+    if (of_main || of_temp) {
+        db_error(err, "syntax_error", off, "table %s may not be %s", of_temp || schema == 't' ? "sqlite_temp_master" : "sqlite_master", what);
+        db_error_hint(err, "it lists what is there: CREATE, ALTER TABLE and DROP change it");
+    } else if (one_of(name, own, 6)) {
+        db_error(err, "syntax_error", off, "table %s may not be %s", name, what);
+        db_error_hint(err, "it is made when it is read, from what minidb knows");
+    } else {
+        return table_not_there(db, schema, name, off, err);
+    }
+    return false;
+}
+
+bool table_not_there(Db *db, char schema, const char *name, uint32_t off, DbError *err) {
+    db_error(err, "no_such_table", off, "no such table: %s%s", schema == 's' ? "main." : schema_prefix(schema), name);
+    const Table *t = catalog_find(&db->catalog, name);
+    if (!t) table_list_hint(db, err, name);
+    else if (t->temp && schema != 's') db_error_hint(err, "%s is a TEMP %s: expected temp.%s, or the name alone", name, t->view_sql ? "view" : "table", name);
+    else if (t->temp) db_error_hint(err, "%s is a TEMP %s, which stored views and triggers do not see: expected temp.%s, or CREATE TEMP VIEW, CREATE TEMP TRIGGER", name,
+                                     t->view_sql ? "view" : "table", name);
+    else db_error_hint(err, "%s is a stored %s: expected main.%s, or the name alone", name, t->view_sql ? "view" : "table", name);
     return false;
 }
 

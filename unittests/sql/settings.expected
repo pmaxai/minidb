@@ -5,7 +5,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["application_id"], "rows": [[19778]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
-{"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "sqlite_schema", "table", 5, 0, 0]]}
+{"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "sqlite_schema", "table", 5, 0, 0], ["temp", "sqlite_temp_schema", "table", 5, 0, 0]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}

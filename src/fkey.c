@@ -6,6 +6,7 @@
 
 #include "codec.h"
 #include "store.h"
+#include "temp.h"
 
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
@@ -305,7 +306,7 @@ void fk_row(Db *db, const Table *t, Row *old, Row *now, const bool *changed) {
         if (stays) continue;
         const int action = fk_action_of(s, f, now != NULL);
         /* (CASCADE and SET NULL leave no row with that key) */
-        if (!r->plain || r->child->triggers.len || (action != FK_CASCADE && action != FK_SET_NULL)) note(put_off(db, f) ? &s->later : &s->now, r->child->name, r->fk, v, f->n);
+        if (!r->plain || has_triggers(db, r->child) || (action != FK_CASCADE && action != FK_SET_NULL)) note(put_off(db, f) ? &s->later : &s->now, r->child->name, r->fk, v, f->n);
         if (action == FK_NO_ACTION) continue;
         if (!r->moves) {
             vec_push(&s->moves, ((FkMoves){xstrndup(t->name, strlen(t->name)), xstrndup(r->child->name, strlen(r->child->name)), r->fk, now != NULL, {0}, {0}}));

@@ -75,8 +75,8 @@ static bool parse_using(Parser *p, FromItem *it) {
     VEC(const char *) names = {0};
     VEC(uint32_t) offs = {0};
     for (;;) {
-        const char *n;
-        uint32_t off;
+        const char *n = NULL;
+        uint32_t off = 0;
         if (!parse_name(p, &n, &off, "a column name")) break;
         vec_push(&names, n);
         vec_push(&offs, off);
@@ -128,6 +128,7 @@ static bool parse_from_name(Parser *p, FromItem *it) {
     it->name = q.name;
     it->off = q.off;
     it->schema = q.schema;
+    it->stored = p->stored;
     parse_name_read(p, q.name);
     return true;
 }
@@ -413,7 +414,7 @@ static Select *parse_core_rest(Parser *p, Select *s) {
         VEC(WindowSpec *) specs = {0};
         for (;;) {
             const char *name;
-            uint32_t off;
+            uint32_t off = 0;
             if (!parse_name(p, &name, &off, "a window name")) break;
             if (!accept_kw(p, "AS")) {
                 syntax_error(p, "AS");
@@ -535,13 +536,13 @@ static bool parse_with_list(Parser *p, Cte **out, int *nout) {
     VEC(Cte) ctes = {0};
     for (;;) {
         Cte c = {0};
-        uint32_t off;
+        uint32_t off = 0;
         if (!parse_name(p, &c.name, &off, "a table name")) break;
         c.recursive = recursive;
         if (accept_op(p, "(")) {
             VEC(const char *) names = {0};
             for (;;) {
-                const char *n;
+                const char *n = NULL;
                 if (!parse_name(p, &n, &off, "a column name")) break;
                 vec_push(&names, n);
                 if (!accept_op(p, ",")) break;
@@ -660,8 +661,8 @@ static int parse_assignments(Parser *p, const char ***cols_out, uint32_t **offs_
     VEC(uint32_t) offs = {0};
     VEC(Expr *) exprs = {0};
     for (;;) {
-        const char *n;
-        uint32_t off;
+        const char *n = NULL;
+        uint32_t off = 0;
         if (accept_op(p, "(")) { /* (a, b) = … */
             size_t first = cols.len;
             for (;;) {
@@ -784,8 +785,8 @@ static Insert *parse_insert(Parser *p, bool replace) {
         VEC(const char *) names = {0};
         VEC(uint32_t) offs = {0};
         for (;;) {
-            const char *n;
-            uint32_t off;
+            const char *n = NULL;
+            uint32_t off = 0;
             if (!parse_name(p, &n, &off, "a column name")) break;
             vec_push(&names, n);
             vec_push(&offs, off);
@@ -926,8 +927,8 @@ static bool parse_upserts(Parser *p, Insert *ins) {
             VEC(const char *) names = {0};
             VEC(uint32_t) offs = {0};
             for (;;) {
-                const char *n;
-                uint32_t off;
+                const char *n = NULL;
+                uint32_t off = 0;
                 if (!parse_name(p, &n, &off, "a column name")) break;
                 vec_push(&names, n);
                 vec_push(&offs, off);
@@ -998,7 +999,17 @@ Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err) {
 static PragmaStmt *parse_pragma(Parser *p) {
     PragmaStmt *pr = arena_alloc(p->a, sizeof *pr);
     if (!parse_name(p, &pr->name, &pr->name_off, "a pragma name")) return NULL;
-    if (accept_op(p, ".") && !parse_name(p, &pr->name, &pr->name_off, "a pragma name")) return NULL;
+    if (accept_op(p, ".")) {
+        const char *in = pr->name;
+        const uint32_t off = pr->name_off;
+        if (!parse_name(p, &pr->name, &pr->name_off, "a pragma name")) return NULL;
+        pr->schema = ascii_casecmp_n(in, strlen(in), "main", 4) == 0 ? 'm' : ascii_casecmp_n(in, strlen(in), "temp", 4) == 0 ? 't' : 0;
+        if (!pr->schema) {
+            db_error(p->err, "syntax_error", off, "unknown database %s", in);
+            db_error_hint(p->err, "the schemas are main and temp, or leave the name unqualified");
+            return NULL;
+        }
+    }
     bool paren = false;
     if (accept_op(p, "=") || (paren = accept_op(p, "("))) {
         pr->has_value = true;
@@ -1018,11 +1029,19 @@ static PragmaStmt *parse_pragma(Parser *p) {
     return pr;
 }
 
+static Stmt *parse_statement_p(Parser *pp);
+
 Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err) {
     return parse_statement_params(a, src, len, NULL, err);
 }
 
-static Stmt *parse_statement_p(Parser *pp);
+Stmt *parse_kept(Arena *a, const char *text, bool temp, DbError *err) {
+    Parser p = {.a = a, .err = err, .stored = !temp};
+    lexer_init(&p.lx, text, strlen(text));
+    Stmt *st = parse_statement_p(&p);
+    if (st) count_reads(&p);
+    return st;
+}
 
 /* Is the CREATE at p->tok followed by [TEMP|TEMPORARY] word? (lexer peek) */
 static bool create_ahead(Parser *p, const char *word) {
@@ -1106,13 +1125,11 @@ Stmt *parse_one(Parser *p) {
         if (!st->select) return NULL;
     } else if (tok_is_kw(&p->tok, "CREATE") && p->lx.pos < p->lx.len && create_ahead(p, "VIEW")) {
         /* CREATE [TEMP] VIEW [IF NOT EXISTS] name [(cols)] AS select */
-        uint32_t start = p->tok.off;
         advance(p);
-        if (!accept_kw(p, "TEMP")) accept_kw(p, "TEMPORARY");
+        const bool temp = accept_kw(p, "TEMP") || accept_kw(p, "TEMPORARY");
         advance(p); /* VIEW */
         st->kind = ST_CREATE_VIEW;
         ViewDef *v = st->view = arena_alloc(a, sizeof(ViewDef));
-        v->sql_off = start;
         if (accept_kw(p, "IF")) {
             if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "NOT EXISTS");
             v->if_not_exists = true;
@@ -1120,13 +1137,18 @@ Stmt *parse_one(Parser *p) {
         QualName q;
         if (!parse_qualified(p, &q, "a view name", true)) return NULL;
         v->name = q.name, v->name_off = q.off;
-        v->cut_off = q.qual_off, v->cut_len = q.off - q.qual_off;
+        if (temp && q.schema) {
+            db_error(p->err, "syntax_error", q.qual_off, "temporary table name must be unqualified");
+            db_error_hint(p->err, "CREATE TEMP VIEW name, or CREATE VIEW temp.name");
+            return NULL;
+        }
+        v->temp = temp || q.schema == 't';
         if (accept_op(p, "(")) {
             VEC(const char *) names = {0};
             VEC(uint32_t) offs = {0};
             for (;;) {
-                const char *n;
-                uint32_t off;
+                const char *n = NULL;
+                uint32_t off = 0;
                 if (!parse_name(p, &n, &off, "a column name")) break;
                 vec_push(&names, n);
                 vec_push(&offs, off);
@@ -1241,7 +1263,7 @@ Stmt *parse_one(Parser *p) {
             }
             QualName q;
             if (!parse_qualified(p, &q, "a view name", false)) return NULL;
-            v->name = q.name, v->name_off = q.off;
+            v->name = q.name, v->name_off = q.off, v->schema = q.schema;
             goto done;
         }
         if (accept_kw(p, "TRIGGER")) {
@@ -1269,7 +1291,7 @@ Stmt *parse_one(Parser *p) {
             }
             QualName q;
             if (!parse_qualified(p, &q, "an index name", false)) return NULL;
-            st->drop_index->name = q.name, st->drop_index->name_off = q.off;
+            st->drop_index->name = q.name, st->drop_index->name_off = q.off, st->drop_index->schema = q.schema;
             goto done;
         }
         if (!accept_kw(p, "TABLE")) return syntax_error(p, "TABLE");
@@ -1296,7 +1318,7 @@ Stmt *parse_one(Parser *p) {
         st->kind = ST_PRAGMA;
         st->pragma = arena_alloc(p->a, sizeof *st->pragma);
         st->pragma->name = vacuum ? "vacuum" : "analyze";
-        const char *n;
+        const char *n = NULL;
         uint32_t o;
         if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
             if (!tok_is_kw(&p->tok, "INTO")) {

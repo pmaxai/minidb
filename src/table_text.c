@@ -20,7 +20,7 @@ static bool says_models(const Table *t, const CreateTable *c) {
 }
 
 void table_text_keep(Table *t, const char *src, const CreateTable *c) {
-    if (t->temp || c->end <= c->name_off || !says_models(t, c)) return;
+    if (c->end <= c->name_off || !says_models(t, c)) return;
     StrBuf sb;
     sb_init(&sb);
     sb_puts(&sb, "CREATE TABLE ");
@@ -55,7 +55,6 @@ static void put_ident(StrBuf *sb, const char *s) {
 }
 
 void table_text_of_query(Table *t) {
-    if (t->temp) return;
     size_t width = strlen(t->name) + 2; /* (SQLite's measure of a line that is short enough) */
     for (const char *q = t->name; (q = strchr(q, '"')); q++) width++;
     for (int i = 0; i < t->ncols; i++) {

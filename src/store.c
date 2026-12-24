@@ -12,6 +12,7 @@
 #include "pager.h"
 #include "rows.h"
 #include "store_write.h"
+#include "temp.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,6 +120,7 @@ static bool read_branches(Db *db) {
             if (db->branches.items[k]->uid == list[i]->uid) store_branch_adopt(list[i], db->branches.items[k]);
         }
     }
+    if (cur == SIZE_MAX) temps_move(&current(db)->cat, &current(db)->vindexes, &list[0]->cat, &list[0]->vindexes);
     for (size_t i = 0; i < db->branches.len; i++) branch_free(db->branches.items[i]);
     vec_free(&db->branches);
     db->branches.items = list;
@@ -191,8 +193,9 @@ static Table *table_from(const DirEntry *e, Dec *def, Table *was, Arena *a) {
 
 bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
     if (b->mem_gen == b->cat_gen) return true;
-    HashMap old = b->cat.tables; /* by name */
+    HashMap old = b->cat.tables, vold = b->vindexes; /* by name */
     catalog_init(&b->cat);
+    hm_init(&b->vindexes, true);
     HashMap by_uid;
     hm_init(&by_uid, false);
     size_t it = 0;
@@ -223,20 +226,11 @@ bool store_load_branch(Pager *p, const PagerView *v, Branch *b) {
             d.p += e[i].def_len;
         }
         ok = ok && vindex_decode(&b->vindexes, &d, &a);
-    } else {
-        vindex_map_free(&b->vindexes);
-        hm_init(&b->vindexes, true);
     }
-    it = 0;
-    while (hm_next(&old, &it, &he)) {
-        Table *t = he->value;
-        if (t->temp && ok && !catalog_find(&b->cat, t->name)) { /* (TEMP tables are not in the file: they stay) */
-            catalog_put(&b->cat, t);
-            continue;
-        }
-        table_free(t); /* (those that stay were counted again) */
-    }
-    hm_free(&old);
+    Catalog was = {.tables = old};
+    temps_move(&was, &vold, &b->cat, &b->vindexes); /* (TEMP tables are not in the file: they stay) */
+    catalog_free(&was); /* (those that stay were counted again) */
+    vindex_map_free(&vold);
     hm_free(&by_uid);
     if (ok) {
         /* (once set they stay: a commit may be reading them) */
@@ -494,7 +488,7 @@ void store_name_tables(Catalog *cat, uint64_t *next_uid) {
     const HmEntry *he;
     while (hm_next(&cat->tables, &it, &he)) {
         Table *t = he->value;
-        if (!t->uid) table_set_uid(t, (*next_uid)++);
+        if (!t->uid && !t->temp) table_set_uid(t, (*next_uid)++);
     }
 }
 
@@ -600,10 +594,13 @@ void store_reset(Db *db) {
     if (!db->pager) return;
     unpin(db);
     if (db->hub) hub_reset(db);
-    catalog_free(&db->catalog);
+    Catalog was = db->catalog;
+    HashMap vwas = db->vindexes;
     catalog_init(&db->catalog);
-    vindex_free_all(db);
     hm_init(&db->vindexes, true);
+    temps_move(&was, &vwas, &db->catalog, &db->vindexes);
+    catalog_free(&was);
+    vindex_map_free(&vwas);
     current(db)->mem_gen = NO_CATALOG;
     db->all_ready = false;
     db->dirty = false;

@@ -5,6 +5,7 @@
 #include "fts_index.h"
 #include "parser.h"
 #include "store.h"
+#include "temp.h"
 
 #include <string.h>
 
@@ -66,11 +67,6 @@ static bool ctas_row(RowSink *k, const Value *vals) {
 }
 
 bool exec_create_table(Db *db, CreateTable *c, const char *text, Output *out, DbError *err) {
-    if (c->temp && db->hub) { /* (the server's sessions share one catalog) */
-        db_error(err, "syntax_error", c->name_off, "TEMP tables are not supported by the server yet");
-        db_error_hint(err, "create a table with a name of the session's own and drop it at the end");
-        return false;
-    }
     if (!name_allowed(c->name, c->name_off, err)) return false;
     if (catalog_find(&db->catalog, c->name)) {
         if (c->if_not_exists) {
@@ -134,12 +130,11 @@ bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err) {
             out_changes(out, 0);
             return true;
         }
-        db_error(err, "no_such_table", d->name_off, "no such table: %s%s", schema_prefix(d->schema), d->name);
-        table_list_hint(db, err, d->name);
-        return false;
+        return no_table(db, d->schema, d->name, d->name_off, "dropped", err);
     }
     if (!fk_drop_rows(db, found, err)) return false;
     drop_table_indexes(db, d->name);
+    temp_triggers_drop(db, d->name);
     txn_drop_table(db, catalog_find(&db->catalog, d->name));
     out_changes(out, 0);
     return true;

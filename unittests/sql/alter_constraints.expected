@@ -131,7 +131,7 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 135, "column": 29, "hint": "expected end of statement, found 'CHECK'"}}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "near ',': syntax error", "line": 137, "column": 45, "hint": "expected end of statement, found ','; one change in each ALTER TABLE statement"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: sqlite_schema", "line": 138, "column": 13, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be altered", "line": 138, "column": 13, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "cannot edit constraints of view \"v\"", "line": 140, "column": 13, "hint": "constraints belong to the tables that v reads"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "cannot edit constraints of view \"v\"", "line": 141, "column": 13, "hint": "constraints belong to the tables that v reads"}}

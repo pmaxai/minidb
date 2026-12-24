@@ -198,7 +198,7 @@ static void dec_triggers(Dec *d, Arena *a, Table *t) {
             break;
         }
         catalog_seen_seq(seq);
-        vec_push(&t->triggers, ((Trigger){dup_opt(name), dup_opt(sql), ev == 0 ? ST_INSERT : ev == 1 ? ST_UPDATE : ST_DELETE, seq}));
+        vec_push(&t->triggers, ((Trigger){dup_opt(name), dup_opt(sql), NULL, ev == 0 ? ST_INSERT : ev == 1 ? ST_UPDATE : ST_DELETE, seq}));
     }
 }
 

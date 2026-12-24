@@ -13,6 +13,7 @@
 #include "func_json.h"
 #include "parser.h"
 #include "store.h"
+#include "temp.h"
 
 /* Triggers (and actions of foreign keys) started by statements of others:
  * as deep as SQLite, but no deeper than fits the stack. */
@@ -21,6 +22,7 @@ enum { DEPTH_MAX = 1000, STACK_MOST = 5 << 20, ARENAS_KEPT = 16 };
 /* A trigger parsed: only copies of it run. */
 typedef struct TrigProg {
     char *sql; /* (def points into it) */
+    bool temp; /* it may name TEMP tables */
     Arena a;
     const TriggerDef *def;
     uint64_t checked; /* 1 + Db.ddl when all it names was there */
@@ -62,16 +64,17 @@ void trig_free(Db *db) {
 
 static bool same(const char *a, const char *b) { return ascii_casecmp_n(a, strlen(a), b, strlen(b)) == 0; }
 
-static TrigProg *program(Db *db, const char *sql, const char *name, DbError *err) {
+static TrigProg *program(Db *db, const char *sql, const char *name, bool temp, DbError *err) {
     struct Trig *g = state(db);
     for (size_t i = 0; i < g->progs.len; i++) {
-        if (strcmp(g->progs.items[i]->sql, sql) == 0) return g->progs.items[i];
+        if (g->progs.items[i]->temp == temp && strcmp(g->progs.items[i]->sql, sql) == 0) return g->progs.items[i];
     }
     TrigProg *p = xcalloc(1, sizeof *p);
     p->sql = xstrndup(sql, strlen(sql));
+    p->temp = temp;
     arena_init(&p->a, 16 * 1024);
     DbError perr = {0};
-    const Stmt *st = parse_statement(&p->a, p->sql, strlen(p->sql), &perr);
+    const Stmt *st = parse_kept(&p->a, p->sql, temp, &perr);
     if (!st || st->kind != ST_CREATE_TRIGGER) {
         arena_free(&p->a);
         free(p->sql);
@@ -93,20 +96,59 @@ static bool sets_one_of(const Update *u, const TriggerDef *d) {
     return !d->ncols;
 }
 
-bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *s, DbError *err) {
-    memset(s, 0, sizeof *s);
-    for (int time = 0; time < 3; time++) s->at[time] = arena_alloc(&db->stmt_arena, sizeof *s->at[time] * (t->triggers.len + 1));
-    for (size_t i = t->triggers.len; i-- > 0;) { /* (the newest first) */
-        const Trigger *x = &t->triggers.items[i];
-        if (x->event != (int)event) continue;
-        TrigProg *p = program(db, x->sql, x->name, err);
+/* What the statements of a trigger start in turn, and so on: whether all
+ * that these name is there, too, is asked before anything runs. */
+static bool starts_ok(Db *db, const TriggerDef *d, DbError *err) {
+    TrigSet s;
+    for (int i = 0; i < d->nbody; i++) {
+        const Stmt *st = d->body[i];
+        if (st->kind == ST_SELECT) continue;
+        const char *name = st->insert ? st->insert->table : st->update ? st->update->table : st->del->table;
+        const Table *t = db_table(db, name);
+        if (t && (!trig_set(db, t, st->kind, st->update, &s, err) || (st->insert && !trig_set_upserts(db, t, st->insert, &s, err)))) return false;
+    }
+    return true;
+}
+
+/* Those on t that table `from` keeps, the newest first; the session's own on
+ * a stored table the oldest first (as SQLite's list of them comes out). */
+static bool set_from(Db *db, const Table *t, const Table *from, StmtKind event, const Update *u, TrigSet *s, DbError *err) {
+    const size_t n = from->triggers.len;
+    for (size_t i = 0; i < n; i++) {
+        const Trigger *x = &from->triggers.items[from == t ? n - 1 - i : i];
+        if (x->event != (int)event || (x->on && !same(x->on, t->name))) continue;
+        TrigProg *p = program(db, x->sql, x->name, from->temp, err);
         if (!p) return false;
         if (u && !sets_one_of(u, p->def)) continue;
         if (p->checked != db->ddl + 1) {
-            if (!trigger_names_ok(db, t, x, err)) return false;
-            p->checked = db->ddl + 1;
+            if (!trigger_names_ok(db, t, from->temp, x, err)) return false;
+            p->checked = db->ddl + 1; /* (they may start each other) */
+            if (!starts_ok(db, p->def, err)) {
+                p->checked = 0;
+                return false;
+            }
         }
         s->at[p->def->time][s->n[p->def->time]++] = p;
+    }
+    return true;
+}
+
+bool trig_set(Db *db, const Table *t, StmtKind event, const Update *u, TrigSet *s, DbError *err) {
+    const Table *own = temp_triggers(db); /* (the session's come first) */
+    const size_t most = t->triggers.len + (own ? own->triggers.len : 0) + 1;
+    memset(s, 0, sizeof *s);
+    for (int time = 0; time < 3; time++) s->at[time] = arena_alloc(&db->stmt_arena, sizeof *s->at[time] * most);
+    return (!own || set_from(db, t, own, event, u, s, err)) && set_from(db, t, t, event, u, s, err);
+}
+
+bool trig_set_upserts(Db *db, const Table *t, const Insert *ins, TrigSet *s, DbError *err) {
+    memset(s, 0, sizeof *s);
+    for (int k = 0; k < ins->nups; k++) {
+        const Update u = {.cols = ins->ups[k].cols, .n = ins->ups[k].n};
+        TrigSet one;
+        if (!ins->ups[k].do_update) continue;
+        if (!trig_set(db, t, ST_UPDATE, &u, &one, err)) return false;
+        if (trig_any(&one)) *s = one;
     }
     return true;
 }
@@ -250,7 +292,7 @@ void trig_leave(Db *db) { db->trig->running.len--; }
 /* A failed statement of p: where, and as SQLite says it. */
 static void place_error(const TrigProg *p, DbError *err) {
     if (!err->set) db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
-    if (strncmp(err->message, "no such table: ", 15) == 0 && !strstr(err->message, "main.")) {
+    if (!p->temp && strncmp(err->message, "no such table: ", 15) == 0 && !strstr(err->message, "main.")) {
         char what[sizeof err->message];
         snprintf(what, sizeof what, "%s", err->message + 15);
         snprintf(err->message, sizeof err->message, "no such table: main.%.200s", what);
@@ -310,7 +352,7 @@ static TrigRow row_of(Db *db, const Table *t, const Value *vals, Value rowid) {
 bool trig_action(Db *db, const Table *t, const char *text, const Row *old, const Row *now, DbError *err) {
     struct Trig *g = state(db);
     char name[] = "foreign key";
-    const TrigProg *p = program(db, text, name, err);
+    const TrigProg *p = program(db, text, name, t->temp, err);
     if (!p || !room_for_more(g, err)) return false;
     Nest n; /* (for the names) */
     nest_begin(db, &n, false);

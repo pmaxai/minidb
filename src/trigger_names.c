@@ -10,6 +10,7 @@
 
 #include "parser.h"
 #include "store.h"
+#include "temp.h"
 #include "trigger.h"
 
 typedef struct Probe {
@@ -17,6 +18,7 @@ typedef struct Probe {
     NameProbe *p;
     DbError *err;
     bool strict; /* the columns that are written are looked up, the values counted */
+    bool temp;   /* a TEMP trigger: it may name TEMP tables */
 } Probe;
 
 static bool count_columns(RowSink *k, int ncols, const char *const *names) {
@@ -61,12 +63,8 @@ static bool reads(const Probe *x, Expr **e, int n, const char *table, const char
 /* The table that a statement changes, and the columns it writes there (for
  * ALTER TABLE one that is not there is no error, as in SQLite). */
 static bool target(const Probe *x, const char *table, uint32_t off, const char **cols, const uint32_t *offs, int n, bool inserts) {
-    Table *t = db_table(x->db, table);
-    if (!t) {
-        db_error(x->err, "no_such_table", off, "no such table: main.%s", table);
-        table_list_hint(x->db, x->err, table);
-        return false;
-    }
+    Table *t = db_table_in(x->db, table, x->temp ? 0 : 'm');
+    if (!t) return table_not_there(x->db, x->temp ? 0 : 's', table, off, x->err);
     if (t == x->p->t && x->p->col < 0) vec_push(&x->p->places, off | PLACE_FROM);
     for (int i = 0; i < n && !t->view_sql; i++) {
         const int c = table_find_column(t, cols[i]);
@@ -126,20 +124,20 @@ static bool statement(const Probe *x, Stmt *st) {
     }
 }
 
-/* The places in the text of trigger tr of table of (p->places); false if it
- * does not bind. when: goes into the error (NULL: before the trigger is
+/* The places in the text of trigger tr on table of (p->places); false if it
+ * does not bind. temp: a TEMP one. when: goes into the error (NULL: before the trigger is
  * used, the error alone). */
-static bool probe_trigger(Db *db, const Table *of, const Trigger *tr, NameProbe *p, const char *when, DbError *err) {
+static bool probe_trigger(Db *db, const Table *of, bool temp, const Trigger *tr, NameProbe *p, const char *when, DbError *err) {
     DbError inner = {0};
     if (!trig_enter(db, err)) return false;
     Nest outer;
     nest_begin(db, &outer, false);
     Arena *a = &db->stmt_arena; /* (of the names: the statements have others) */
-    const Stmt *st = parse_statement(a, tr->sql, strlen(tr->sql), &inner);
+    const Stmt *st = parse_kept(a, tr->sql, temp, &inner);
     bool ok = st && st->kind == ST_CREATE_TRIGGER;
     if (ok) {
         const TriggerDef *d = st->trigger;
-        const Probe x = {db, p, &inner, !when};
+        const Probe x = {db, p, &inner, !when, temp};
         TrigRow none;
         ok = trig_no_row(db, of, &none, &inner);
         const TrigRow *nw = d->event == ST_DELETE ? NULL : &none, *old = d->event == ST_INSERT ? NULL : &none;
@@ -165,11 +163,11 @@ static bool probe_trigger(Db *db, const Table *of, const Trigger *tr, NameProbe 
     nest_end(db, &outer);
     trig_leave(db);
     if (!ok && !when) {
-        const bool table = strncmp(inner.message, "no such table: ", 15) == 0 && strncmp(inner.message + 15, "main.", 5) != 0;
+        const bool table = !temp && strncmp(inner.message, "no such table: ", 15) == 0 && strncmp(inner.message + 15, "main.", 5) != 0;
         db_error(err, inner.code, ERR_AT_STATEMENT, "%s%s", table ? "no such table: main." : "", inner.message + (table ? 15 : 0));
         db_error_hint(err, "in trigger %s of %s%s%s", tr->name, of->name, *inner.hint ? ": " : "", inner.hint);
     } else if (!ok) {
-        const bool table = strncmp(inner.message, "no such table: ", 15) == 0 && strncmp(inner.message + 15, "main.", 5) != 0;
+        const bool table = !temp && strncmp(inner.message, "no such table: ", 15) == 0 && strncmp(inner.message + 15, "main.", 5) != 0;
         db_error(err, "syntax_error", ERR_AT_STATEMENT, "error in trigger %s%s: %s%s", tr->name, when, table ? "no such table: main." : "", inner.message + (table ? 15 : 0));
         db_error_hint(err, "DROP TRIGGER %s, or make what it names again, before you change the tables", tr->name);
     }
@@ -177,8 +175,9 @@ static bool probe_trigger(Db *db, const Table *of, const Trigger *tr, NameProbe 
 }
 
 typedef struct Ref {
-    Table *of;
-    size_t at; /* in of->triggers */
+    const Table *of; /* the table it is kept by … */
+    size_t at;       /* … in of->triggers */
+    const Table *on; /* the table it is on */
 } Ref;
 typedef VEC(Ref) Refs;
 
@@ -189,14 +188,19 @@ static int by_seq(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-/* Every trigger, the oldest first. */
+/* Every trigger, the oldest first (but TEMP ones on a table that another
+ * session dropped). */
 static Refs all_triggers(Db *db) {
     Refs v = {0};
     size_t it = 0;
     const HmEntry *e;
     while (hm_next(&db->catalog.tables, &it, &e)) {
         Table *t = e->value;
-        for (size_t k = 0; k < t->triggers.len; k++) vec_push(&v, ((Ref){t, k}));
+        for (size_t k = 0; k < t->triggers.len; k++) {
+            const char *on = t->triggers.items[k].on;
+            const Table *x = on ? db_table(db, on) : t;
+            if (x) vec_push(&v, ((Ref){t, k, x}));
+        }
     }
     if (v.len > 1) qsort(v.items, v.len, sizeof *v.items, by_seq);
     return v;
@@ -206,6 +210,7 @@ bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError
     typedef struct Fresh {
         char *name, *sql;
         size_t at;
+        bool on; /* the table it is on changes its name */
     } Fresh;
     VEC(Fresh) fresh = {0};
     Refs all = all_triggers(db);
@@ -213,8 +218,9 @@ bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError
     for (size_t i = 0; i < all.len && ok; i++) {
         const Ref *r = &all.items[i];
         NameProbe p = {.t = t, .col = col};
-        ok = probe_trigger(db, r->of, trigger_of(r), &p, "", err);
-        if (ok && p.places.len) vec_push(&fresh, ((Fresh){xstrndup(r->of->name, strlen(r->of->name)), names_replaced(trigger_of(r)->sql, &p, to), r->at}));
+        ok = probe_trigger(db, r->on, r->of->temp, trigger_of(r), &p, "", err);
+        const bool on = col < 0 && r->on == t && r->on != r->of;
+        if (ok && p.places.len) vec_push(&fresh, ((Fresh){xstrndup(r->of->name, strlen(r->of->name)), names_replaced(trigger_of(r)->sql, &p, to), r->at, on}));
         vec_free(&p.places);
     }
     vec_free(&all);
@@ -222,8 +228,10 @@ bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError
         Fresh *f = &fresh.items[i];
         if (ok) {
             Table *w = table_for_write(db, db_table(db, f->name));
-            free(w->triggers.items[f->at].sql);
-            w->triggers.items[f->at].sql = f->sql;
+            Trigger *x = &w->triggers.items[f->at];
+            free(x->sql);
+            x->sql = f->sql;
+            if (f->on) free(x->on), x->on = xstrndup(to->s, strlen(to->s));
             table_touch(w);
         } else {
             free(f->sql);
@@ -240,7 +248,7 @@ bool triggers_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *er
     for (size_t i = 0; i < all.len && ok; i++) {
         const Trigger *tr = trigger_of(&all.items[i]);
         NameProbe p = {.t = t, .col = col, .read = true};
-        ok = probe_trigger(db, all.items[i].of, tr, &p, "", err);
+        ok = probe_trigger(db, all.items[i].on, all.items[i].of->temp, tr, &p, "", err);
         if (ok && p.places.len) {
             ok = db_error(err, "syntax_error", off, "error in trigger %s after drop column: no such column: %s", tr->name, name_written(&db->stmt_arena, tr->sql, &p));
             db_error_hint(err, "DROP TRIGGER %s first: it names %s.%s", tr->name, t->name, t->cols[col].name);
@@ -263,16 +271,16 @@ bool triggers_bind(Db *db, const char *when, DbError *err) {
     bool ok = true;
     for (size_t i = 0; i < all.len && ok; i++) {
         NameProbe none = {0};
-        ok = probe_trigger(db, all.items[i].of, trigger_of(&all.items[i]), &none, when, err);
+        ok = probe_trigger(db, all.items[i].on, all.items[i].of->temp, trigger_of(&all.items[i]), &none, when, err);
     }
     vec_free(&all);
     return ok;
 }
 
-bool trigger_names_ok(Db *db, const Table *of, const Trigger *tr, DbError *err) {
+bool trigger_names_ok(Db *db, const Table *of, bool temp, const Trigger *tr, DbError *err) {
     NameProbe none = {0};
     NameProbe *was = name_probe;
-    const bool ok = probe_trigger(db, of, tr, &none, NULL, err);
+    const bool ok = probe_trigger(db, of, temp, tr, &none, NULL, err);
     name_probe = was;
     return ok;
 }

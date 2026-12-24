@@ -97,8 +97,8 @@ static bool parse_key_columns(Parser *p, KeyDef *k) {
     VEC(bool) descs = {0};
     bool any_coll = false, any_desc = false;
     for (;;) {
-        const char *n;
-        uint32_t off;
+        const char *n = NULL;
+        uint32_t off = 0;
         if (!parse_name(p, &n, &off, "a column name")) break;
         int coll = -1;
         if (accept_kw(p, "COLLATE")) {
@@ -232,7 +232,7 @@ static bool parse_references(Parser *p, FkDef *f) {
     if (tok_is_op(&p->tok, "(") && !fk_columns(p, &f->to, &f->to_offs, &f->nto)) return false;
     while (!failed(p)) {
         const char *skipped;
-        uint32_t off;
+        uint32_t off = 0;
         if (accept_kw(p, "MATCH")) { /* (says nothing, as in SQLite) */
             if (!parse_name(p, &skipped, &off, "SIMPLE, PARTIAL or FULL")) return false;
             continue;
@@ -266,7 +266,7 @@ static void add_span(Parser *p, Parts *x, uint32_t from, const char *name, ConsK
 
 /* CONSTRAINT name, if it is there. */
 static bool constraint_name(Parser *p, const char **name) {
-    uint32_t off;
+    uint32_t off = 0;
     return !accept_kw(p, "CONSTRAINT") || parse_name(p, name, &off, "a constraint name");
 }
 
@@ -692,7 +692,7 @@ IndexDef *parse_index(Parser *p, bool unique, uint32_t start) {
     }
     QualName q;
     if (!parse_qualified(p, &q, "an index name", true)) return NULL;
-    d->name = q.name, d->name_off = q.off;
+    d->name = q.name, d->name_off = q.off, d->schema = q.schema;
     if (!accept_kw(p, "ON")) return syntax_error(p, "ON");
     if (!parse_name(p, &d->table, &d->table_off, "a table name")) return NULL;
     d->key.primary = false;

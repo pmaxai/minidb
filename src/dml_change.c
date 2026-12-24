@@ -9,6 +9,7 @@
 #include "xvals.h"
 #include "rows.h"
 #include "store.h"
+#include "temp.h"
 #include "fkey.h"
 #include "labels.h"
 #include "trigger.h"
@@ -58,12 +59,8 @@ bool convert_for_column(Arena *a, const Table *t, int col, Value v, Value *out, 
 
 bool single_source(Db *db, const char *name, char schema, uint32_t off, SourceList *sl, Source *src, DbError *err) {
     Table *t = db_table_in(db, name, schema);
-    if (!t) {
-        db_error(err, "no_such_table", off, "no such table: %s%s", schema_prefix(schema), name);
-        table_list_hint(db, err, name);
-        return false;
-    }
-    if (t->view_sql) return view_write_error(t, off, err);
+    if (!t) return no_table(db, schema, name, off, "modified", err);
+    if (t->view_sql) return view_write_error(db, t, off, err);
     t = table_for_write(db, t);
     memset(src, 0, sizeof *src);
     src->t = t;
@@ -710,7 +707,7 @@ static bool noted(Db *db, Update *u, uint32_t off, Delete *d, FkPlan fk, Output 
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err) {
     const Table *t = db_table_in(db, u->table, u->schema);
     TrigSet s = {0};
-    if (t && t->triggers.len && !trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
+    if (t && has_triggers(db, t) && !trig_set(db, t, ST_UPDATE, u, &s, err)) return false;
     FkPlan fk;
     if (!fk_plan(db, t, ST_UPDATE, u, u->where, (OnConflict)u->conflict, u->table_off, &fk, err)) return false;
     if (trig_any(&s) && t->view_sql) return trig_view_update(db, u, &s, stmt_off, out, err);
@@ -727,7 +724,7 @@ static bool delete_with(Db *db, Delete *d, FkPlan fk, Output *out, DbError *err)
 bool exec_delete(Db *db, Delete *d, Output *out, DbError *err) {
     const Table *t = db_table_in(db, d->table, d->schema);
     TrigSet s = {0};
-    if (t && t->triggers.len && !trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
+    if (t && has_triggers(db, t) && !trig_set(db, t, ST_DELETE, NULL, &s, err)) return false;
     FkPlan fk;
     if (!fk_plan(db, t, ST_DELETE, NULL, d->where, OC_NONE, d->table_off, &fk, err)) return false;
     if (!trig_any(&s)) return delete_with(db, d, fk, out, err);

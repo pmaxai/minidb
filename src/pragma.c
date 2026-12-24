@@ -128,6 +128,7 @@ static bool listing(Db *db, const PragmaStmt *pr, int kind, Output *out, DbError
         if (!bind_expr(pr->value, NULL, err) || !eval_expr(&ctx, pr->value, &v)) return false;
         if (v.type == VT_TEXT) name = arena_strndup(&db->stmt_arena, v.u.s, v.n);
     }
+    if (name && schema_mismatch(catalog_find(&db->catalog, name), pr->schema)) name = "";
     out_begin_rows(out, ncols, names);
     if (!pragma_list_rows(db, kind, name, emit_out, out, err)) return false;
     out_end_rows(out);
@@ -251,7 +252,7 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (t && t->view_sql) {
         DbError perr = {0};
-        Stmt *st = parse_statement(&db->stmt_arena, t->view_sql, strlen(t->view_sql), &perr);
+        Stmt *st = parse_kept(&db->stmt_arena, t->view_sql, t->temp, &perr);
         ViewCols vc = {emit, ud, t};
         RowSink sink = {.begin = view_cols_begin, .row = view_cols_row, .ud = &vc, .err = err};
         if (!st || st->kind != ST_CREATE_VIEW || (!run_select(db, st->view->select, &sink, err, NULL) && err->set)) return false;

@@ -6,6 +6,7 @@
 #include "ivf_int.h"
 #include "store.h"
 #include "store_write.h"
+#include "temp.h"
 #include "threads.h"
 #include "vcache_int.h"
 
@@ -160,13 +161,16 @@ Branch *hub_shell(const Branch *b) {
     return c;
 }
 
-/* c gets references to the tables in from, and the vector indexes. */
+/* c gets references to the tables in from, and the vector indexes (but not
+ * what is a session's own: TEMP tables). */
 void hub_share_tables(Branch *c, const HashMap *tables, const HashMap *vindexes) {
     size_t it = 0;
     const HmEntry *e;
-    while (hm_next(tables, &it, &e)) catalog_put(&c->cat, table_ref(e->value));
+    while (hm_next(tables, &it, &e)) {
+        if (!((const Table *)e->value)->temp) catalog_put(&c->cat, table_ref(e->value));
+    }
     hm_free(&c->vindexes);
-    vindex_map_copy(&c->vindexes, vindexes);
+    vindex_map_copy_stored(&c->vindexes, vindexes);
 }
 
 /* A copy of b with other file pages (page = where its catalog record is,
@@ -266,7 +270,7 @@ static void take_tables(Db *db, Branch *b, BranchVec *dead) {
         it = 0;
         while (hm_next(&db->catalog.tables, &it, &e)) {
             const Table *t = e->value;
-            if (catalog_find(&b->cat, t->name) != t) vec_push(&gone, e->value);
+            if (!t->temp && catalog_find(&b->cat, t->name) != t) vec_push(&gone, e->value);
         }
         for (size_t i = 0; i < gone.len; i++) {
             catalog_detach(&db->catalog, gone.items[i]->name);
@@ -274,8 +278,10 @@ static void take_tables(Db *db, Branch *b, BranchVec *dead) {
         }
         vec_free(&gone);
     }
-    vindex_free_all(db);
+    HashMap vold = db->vindexes;
     vindex_map_copy(&db->vindexes, &b->vindexes);
+    vindex_temps_move(&vold, &db->vindexes, &db->catalog);
+    vindex_map_free(&vold);
     if (db->hub_branch) hub_drop(db->hub_branch, dead);
     db->hub_branch = hub_hold(b);
     /* (freed after the lock, with the branch objects) */

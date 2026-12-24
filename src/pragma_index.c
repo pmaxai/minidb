@@ -141,7 +141,7 @@ static int by_seq(const void *a, const void *b) {
 }
 
 /* The tables and views (only the one of that name), in creation order, then
- * sqlite_schema. */
+ * those of the schemas. */
 static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const Value *), void *ud, DbError *err) {
     VEC(Table *) v = {0};
     size_t it = 0;
@@ -151,18 +151,25 @@ static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const
     }
     if (v.len) qsort(v.items, v.len, sizeof *v.items, by_seq);
     bool ok = true;
-    for (size_t i = 0; ok && i < v.len; i++) {
-        const Table *t = v.items[i];
-        if (only && !same(only, t->name)) continue;
+    for (size_t i = 0; ok && i < 2 * v.len; i++) { /* (first main's, then the session's own) */
+        const Table *t = v.items[i % v.len];
+        if (t->temp != (i >= v.len) || (only && !same(only, t->name))) continue;
         int n = t->fts ? 2 : 0; /* (its hidden columns: its own name and rank) */
         ok = pragma_table_info_rows(db, t->name, true, count_row, &n, err);
+        if (!ok && t->view_sql) { /* (what it reads is gone) */
+            memset(err, 0, sizeof *err);
+            ok = true;
+        }
         const Value row[6] = {text(t->temp ? "temp" : "main"), text(t->name), text(t->fts ? "virtual" : t->view_sql ? "view" : "table"),
                               v_int(n), v_int(t->norowid), v_int(t->strict)};
         if (ok) emit(ud, row);
     }
     vec_free(&v);
-    const Value own[6] = {text("main"), text("sqlite_schema"), text("table"), v_int(5), v_int(0), v_int(0)};
-    if (ok && (!only || same(only, "sqlite_schema"))) emit(ud, own);
+    const char *const own[2] = {"sqlite_schema", "sqlite_temp_schema"};
+    for (int k = 0; k < 2 && ok; k++) {
+        const Value row[6] = {text(k ? "temp" : "main"), text(own[k]), text("table"), v_int(5), v_int(0), v_int(0)};
+        if (!only || same(only, own[k])) emit(ud, row);
+    }
     return ok;
 }
 
@@ -222,7 +229,10 @@ const char *const *pragma_list_cols(int kind, int *ncols) {
 bool pragma_list_rows(Db *db, int kind, const char *arg, void (*emit)(void *, const Value *), void *ud, DbError *err) {
     switch (kind) {
     case PL_TABLE_LIST: return table_list_rows(db, arg, emit, ud, err);
-    case PL_DATABASE_LIST: emit(ud, (const Value[3]){v_int(0), text("main"), text(db->path ? db->path : "")}); return true;
+    case PL_DATABASE_LIST:
+        emit(ud, (const Value[3]){v_int(0), text("main"), text(db->path ? db->path : "")});
+        if (db->temp_used) emit(ud, (const Value[3]){v_int(1), text("temp"), text("")});
+        return true;
     case PL_TABLE_INFO:
     case PL_TABLE_XINFO: return pragma_table_info_rows(db, arg, kind == PL_TABLE_XINFO, emit, ud, err);
     case PL_INDEX_LIST: return index_list_rows(db, arg, emit, ud);

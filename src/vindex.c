@@ -29,6 +29,7 @@ typedef struct VecIndex {
     const char *method; /* static name from the method registry */
     uint64_t seq;       /* creation order (catalog_next_seq); names its data in
                            the cache set */
+    bool temp;          /* of a TEMP table: the session's own, as the table */
 } VecIndex;
 
 /* Methods whose lists carry the short codes (ivf_est and ivf_rank read them). */
@@ -75,6 +76,33 @@ static void *index_copy(void *v, void *ud) {
     c->name = xstrndup(vi->name, strlen(vi->name));
     c->table = xstrndup(vi->table, strlen(vi->table));
     return c;
+}
+
+/* The indexes of TEMP tables stay out of what sessions share. */
+void vindex_map_copy_stored(HashMap *dst, const HashMap *src) {
+    hm_init(dst, true);
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(src, &it, &he)) {
+        const VecIndex *vi = he->value;
+        if (!vi->temp) hm_put(dst, vi->name, strlen(vi->name), index_copy(he->value, NULL));
+    }
+}
+
+void vindex_temps_move(HashMap *from, HashMap *to, Catalog *cat) {
+    HashMap rest;
+    hm_init(&rest, true);
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(from, &it, &he)) {
+        VecIndex *vi = he->value;
+        const Table *t = vi->temp ? catalog_find(cat, vi->table) : NULL;
+        const bool stays = t && t->temp && !hm_get(to, vi->name, strlen(vi->name), NULL);
+        if (vi->temp && !stays) vindex_free(vi);
+        else hm_put(stays ? to : &rest, vi->name, strlen(vi->name), vi);
+    }
+    hm_free(from);
+    *from = rest;
 }
 
 /* The same, walked in src's order (a search takes the first index that
@@ -344,11 +372,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
         return db_error(err, "index_exists", d->name_off, "index %s already exists", d->name);
     }
     Table *t = db_table(db, d->table);
-    if (!t) {
-        db_error(err, "no_such_table", d->table_off, "no such table: %s", d->table);
-        table_list_hint(db, err, d->table);
-        return false;
-    }
+    if (!t) return no_table(db, 0, d->table, d->table_off, "indexed", err);
     if (t->fts) return fts_refuse(t, "indexed", d->table_off, err);
     int col = table_find_column(t, d->column);
     if (col < 0) {
@@ -380,6 +404,7 @@ bool exec_create_vector_index(Db *db, VecIndexDef *d, Output *out, DbError *err)
     vi->seq = catalog_next_seq();
     vi->name = xstrndup(d->name, strlen(d->name));
     vi->table = xstrndup(t->name, strlen(t->name));
+    vi->temp = t->temp;
     vi->col = col;
     vi->l2 = l2;
     vi->method = method;
@@ -579,10 +604,17 @@ static void index_list_hint(Db *db, DbError *err, const char *want) {
     name_hint_set(&h, err, "indexes");
 }
 
+const char *vindex_table(Db *db, const char *name) {
+    void *v = NULL;
+    return hm_get(&db->vindexes, name, strlen(name), &v) ? ((const VecIndex *)v)->table : NULL;
+}
+
 bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
     void *v = NULL;
-    if (!hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
-        if (drop_plain_index(db, d->name)) {
+    const Table *t = d->schema ? index_table(db, d->name) : NULL;
+    const bool elsewhere = schema_mismatch(t, d->schema);
+    if (elsewhere || !hm_remove(&db->vindexes, d->name, strlen(d->name), &v)) {
+        if (!elsewhere && drop_plain_index(db, d->name)) {
             out_changes(out, 0);
             return true;
         }
@@ -590,7 +622,7 @@ bool exec_drop_index(Db *db, DropIndex *d, Output *out, DbError *err) {
             out_changes(out, 0);
             return true;
         }
-        db_error(err, "no_such_index", d->name_off, "no such index: %s", d->name);
+        db_error(err, "no_such_index", d->name_off, "no such index: %s%s", schema_prefix(d->schema), d->name);
         index_list_hint(db, err, d->name);
         return false;
     }
@@ -639,7 +671,9 @@ void vindex_encode(const HashMap *vindexes, StrBuf *sb) {
     VecIndex **v = xmalloc(sizeof(VecIndex *) * (vindexes->len + 1));
     size_t it = 0, n = 0;
     const HmEntry *he;
-    while (hm_next(vindexes, &it, &he)) v[n++] = he->value;
+    while (hm_next(vindexes, &it, &he)) {
+        if (!((const VecIndex *)he->value)->temp) v[n++] = he->value;
+    }
     if (n > 1) qsort(v, n, sizeof *v, by_seq);
     enc_u32(sb, (uint32_t)n);
     for (size_t i = 0; i < n; i++) {

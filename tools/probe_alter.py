@@ -204,6 +204,7 @@ def main():
     ap.add_argument("--rounds", type=int, default=100)
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--triggers", type=float, default=0.5, help="share of the rounds with triggers")
+    ap.add_argument("--temp", type=float, default=0, help="share of the triggers and views that are TEMP")
     ap.add_argument("--messages", action="store_true", help="also compare the errors' texts")
     ap.add_argument("--dump", action="store_true", help="print the statements of a round that differs")
     a = ap.parse_args()
@@ -214,6 +215,8 @@ def main():
         sts, want = [], []
 
         def add(st):
+            if a.temp and st.startswith(("CREATE TRIGGER", "CREATE VIEW")) and r.random() < a.temp:
+                st = "CREATE TEMP" + st[6:]
             sts.append(st)
             try:
                 want.append([[z.hex() if isinstance(z, bytes) else z for z in row] for row in db.execute(st).fetchall()])
@@ -245,6 +248,8 @@ def main():
             add(f"PRAGMA table_xinfo({m.t})")
             add(f"PRAGMA index_list({m.t})")
             add("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name")
+            if a.temp:
+                add("SELECT type, name, tbl_name, sql FROM sqlite_temp_schema ORDER BY name")
             for v in m.views[-2:]:
                 add(f"SELECT * FROM {v}")
         p = subprocess.run([a.bin, "--json"], input=";\n".join(sts) + ";\n", capture_output=True, text=True, errors="replace")

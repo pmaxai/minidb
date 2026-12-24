@@ -4,9 +4,11 @@
 Clients run at full speed on their own connections: money transfers in
 transactions, inserts, prepared lookups, GROUP BY, indexed ranges, vector
 searches (with an index), keyword searches, embed(), schema changes,
-branches, broken requests, sudden disconnects. Checked: the sum of all
+branches, broken requests, sudden disconnects, and TEMP tables that all
+clients call the same, with a TEMP trigger on a stored table. Checked: the sum of all
 balances in every answer, rows a client inserted are there after its
-commit, answers inside a transaction do not change, nobody gets an
+commit, a TEMP table has what its client put there, answers inside a
+transaction do not change, nobody gets an
 unexpected error, PRAGMA integrity_check, and that the server ends with
 code 0. With ./minidb-threads (./build.sh threads) every data race is
 reported.
@@ -91,9 +93,59 @@ def work(sock, seed, until, models, counts):
         if need(got, where) and got["rows"][0][0] != got["rows"][0][1]:
             problems.append(f"client {seed}: {where} ({state}): balance % 10: {got['rows']}")
 
+    own = []  # the rows of TEMP TABLE mine, or empty: none made
+
+    def temp_step():
+        if not own:
+            for sql in ("CREATE TEMP TABLE mine (x INTEGER PRIMARY KEY, y, v VECTOR(4))", "CREATE INDEX mine_y ON mine (y)",
+                        "CREATE VECTOR INDEX mine_v ON mine (v) METRIC l2", "CREATE TEMP VIEW big AS SELECT * FROM mine WHERE y > 500",
+                        "CREATE TEMP TRIGGER seen AFTER UPDATE ON accounts WHEN new.balance = old.balance BEGIN INSERT INTO mine (y) VALUES (new.id); END",
+                        f"INSERT INTO mine (y, v) VALUES ({seed}, '[1,2,3,4]')"):
+                need(c.ask(sql), sql)  # (never busy: nobody else is asked)
+            own.append(seed)
+        op = r.random()
+        if op < 0.3:
+            k = r.choice([1, 1, 3, 100])
+            need(c.ask("INSERT INTO mine (y, v) VALUES " + ", ".join(f"({i}, '[{i},2,{seed},4]')" for i in range(k))), "TEMP insert")
+            own.extend(range(k))
+        elif op < 0.4:
+            need(c.ask("DELETE FROM mine WHERE y = 0"), "TEMP delete")
+            own[:] = [y for y in own if y != 0]
+        elif op < 0.6:  # the trigger on what all share
+            ids = sorted({r.randint(1, N), r.randint(1, N)})
+            got = c.ask(f"UPDATE accounts SET balance = balance WHERE id IN ({', '.join(map(str, ids))})")
+            if need(got, "TEMP trigger", RETRY):
+                own.extend(ids)
+        elif op < 0.8:  # rolled back
+            need(c.ask("BEGIN"), "BEGIN")
+            need(c.ask("INSERT INTO mine (y) SELECT id FROM accounts"), "TEMP insert")
+            if r.random() < 0.5:
+                need(c.ask("DROP TRIGGER seen"), "DROP TRIGGER")
+            if r.random() < 0.3:
+                need(c.ask("DROP TABLE mine"), "DROP TABLE")
+            need(c.ask("ROLLBACK"), "ROLLBACK")
+        elif op < 0.9:
+            got = c.ask("SELECT count(*) FROM mine m JOIN accounts a ON a.id = m.y WHERE a.id <= 200")
+            if need(got, "TEMP join") and got["rows"] != [[sum(1 <= y <= N for y in own)]]:
+                problems.append(f"client {seed}: TEMP join {got['rows']}")
+        elif len(own) > 1000:
+            for sql in ("DROP VIEW big", "DROP TRIGGER seen", "DROP TABLE mine"):
+                need(c.ask(sql), sql)
+            own.clear()
+            return
+        got = c.ask("SELECT count(*), sum(y), (SELECT count(*) FROM big) FROM mine")
+        if need(got, "TEMP table") and got["rows"] != [[len(own), sum(own), sum(y > 500 for y in own)]]:
+            problems.append(f"client {seed}: TEMP table {got['rows']}, wanted {len(own)}, {sum(own)}")
+        if r.random() < 0.2:
+            got = c.ask("SELECT x FROM mine WHERE v IS NOT NULL ORDER BY vec_distance_l2(v, '[1,2,3,4]') LIMIT 1")
+            if need(got, "TEMP vectors") and got["rows"] != [[1]]:
+                problems.append(f"client {seed}: TEMP vectors {got['rows']}")
+
     try:
         need(c.raw(b'{"prepare": "acc", "sql": "SELECT balance FROM accounts WHERE id = ?"}'), "prepare")
         while time.monotonic() < until and len(problems) < 5:
+            if r.random() < 0.15:
+                temp_step()
             op = r.random()
             counts[0] += 1
             if op < 0.18:  # a transfer
@@ -179,6 +231,7 @@ def work(sock, seed, until, models, counts):
                     c.s.sendall(b'{"sql": "SELECT * FROM log"}\n{"sql": "SEL')
                 c.close()
                 c = Client(sock)
+                own.clear()
                 need(c.raw(b'{"prepare": "acc", "sql": "SELECT balance FROM accounts WHERE id = ?"}'), "prepare")
         c.close()
     except Exception as e:  # noqa: BLE001

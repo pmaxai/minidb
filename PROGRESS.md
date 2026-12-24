@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 10:30 UTC
+Updated: 2026-12-24 08:34 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,32 +22,6 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
-- 10:30 UTC (24 Dec) speed: the keyword index's word pairs are found when a
-  phrase asks for one, and all at once only when that has cost half as much
-  (fts_pairs.c, flat arrays); a stored index is decoded on several threads:
-  200,000 documents loaded and searched 556 -> 344 ms, a process that asks 55
-  searches of a file 252 -> 121 ms, 200 different phrases 272 -> 228.
-- 09:48 UTC (24 Dec) errors: statements as PostgreSQL, MySQL, SQL Server,
-  pgvector or sqlite-vec have them (ILIKE, x::text, now(), <=>, SHOW TABLES,
-  ON DUPLICATE KEY, vec0 …: ~100 words, ~300 functions; dialect.c) say how it
-  is said here, after what was expected and found. unittests/sql/dialect_ways
-  runs every form the hints recommend. "Ann" as a text is told apart, too.
-- 09:40 UTC (24 Dec) SQLite's binary JSON (jsonb.c): the jsonb_ functions,
-  blobs of it wherever JSON is taken, jsonb_each, jsonb_tree,
-  json_array_insert; PRAGMA function_list, compile_options, collation_list.
-  tools/probe_jsonb.py: 400,000 statements byte for byte, 0 differ.
-- 09:13 UTC (24 Dec) sqlite_schema shows CREATE TABLE and CREATE INDEX as they
-  were written, with what ALTER TABLE changed, letter for letter as SQLite
-  (table_text.c; tools/probe_alter.py compares them now: a million statements,
-  0 differ); ALTER TABLE ADD [CONSTRAINT x] CHECK, DROP CONSTRAINT, ALTER c SET /
-  DROP NOT NULL (SQLite 3.53; ADD CONSTRAINT had made a column of that name).
-  Fix: NEW.rowid and NEW.id compared with a text without a rowid's affinity.
-- 09:01 UTC (24 Dec) names and stored expressions as in SQLite: a keyword is a
-  name only in quotes (tools/probe_keywords.py: 147 words in 38 places, 2,000
-  of 5,600 statements were taken that SQLite refuses; the error says how to
-  write it); 'now' in a CHECK, generated column or index is an error (an index
-  on it gave wrong rows later); fix: RENAME of a table or column named in a
-  CHECK as t.a left a table that took no more rows.
 - 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
   application_id are kept in the database, with transactions and branches (the
   way applications number their schema; both answered nothing before);
@@ -81,6 +55,34 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   server, files, a process per statement). Actions run for all rows of a table
   at once where nobody can tell: a tree of 100,000 rows goes in 13 ms (row by
   row 806, SQLite 235). NEW.x and OLD.x in triggers have their column's collation.
+- 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
+  for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
+  search; an ORDER BY term written out as in the result list is computed once
+  (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
+- 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
+  content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
+  way to a keyword index over an existing table works now. Triggers run
+  statements inside statements, row by row; tables without cost nothing.
+  tools/probe_triggers.py: 600,000 random statements against SQLite, also
+  through a server, with parameters, a process per statement and on files:
+  0 differ but one (a subquery SQLite runs once per statement).
+- 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
+  by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
+  VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
+  gate now (test_realtext had failed unseen for an hour).
+  exp/vector_index-qplanes merged as default, too (the query's planes with
+  AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
+- 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
+  million numbers of 11 classes, before 1-7% of a class differed;
+  tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
+  become part of WHERE (HAVING k = 17, 200,000 rows: 1.8 ms -> 10 us, by the
+  index), others are checked before the sums are finished, so groups they
+  drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
+  A damaged row count in the file could make a DELETE run for hours
+  (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
+- 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
+  estimate's sample relative to its lists' means: searches below recall 1
+  x1.03-1.09, 200,000 rows now by groups, too).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

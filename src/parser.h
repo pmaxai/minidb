@@ -25,6 +25,10 @@ Stmt *parse_statement(Arena *a, const char *src, size_t len, DbError *err);
  * must match the number of parameters. */
 Stmt *parse_statement_params(Arena *a, const char *src, size_t len, const Params *params, DbError *err);
 
+/* The kept text of a view or trigger. One that is not TEMP itself names no
+ * TEMP tables (FromItem.stored; the schema of what a trigger changes). */
+Stmt *parse_kept(Arena *a, const char *text, bool temp, DbError *err);
+
 /* Parses one whole expression (stored DEFAULT and CHECK texts). */
 Expr *parse_expression(Arena *a, const char *src, size_t len, DbError *err);
 

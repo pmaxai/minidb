@@ -148,11 +148,7 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
 
 static bool alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err) {
     Table *t = db_table_in(db, al->table, al->schema);
-    if (!t) {
-        db_error(err, "no_such_table", al->table_off, "no such table: %s%s", schema_prefix(al->schema), al->table);
-        table_list_hint(db, err, al->table);
-        return false;
-    }
+    if (!t) return no_table(db, al->schema, al->table, al->table_off, "altered", err);
     if (t->view_sql && al->cons) {
         db_error(err, "syntax_error", al->table_off, "cannot edit constraints of view \"%s\"", al->table);
         db_error_hint(err, "constraints belong to the tables that %s reads", al->table);

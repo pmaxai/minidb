@@ -219,6 +219,7 @@ typedef struct FromItem {
     const char *name;      /* table or table-function name */
     uint32_t off;
     char schema;           /* written main.name ('m') / temp.name ('t'), else 0 */
+    bool stored;           /* read by a stored view or trigger: no TEMP table is meant (temp.h) */
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */
     const char *indexed_by; /* INDEXED BY name (checked to exist), or NULL */
@@ -563,6 +564,7 @@ typedef struct VecIndexDef {
 typedef struct IndexDef {
     const char *name;
     uint32_t name_off;
+    char schema;           /* as FromItem.schema */
     const char *table;
     uint32_t table_off;
     bool unique;
@@ -581,6 +583,7 @@ typedef struct IndexDef {
 typedef struct DropIndex {
     const char *name;
     uint32_t name_off;
+    char schema;           /* as FromItem.schema */
     bool if_exists;
 } DropIndex;
 
@@ -626,6 +629,7 @@ typedef struct TriggerDef {
     int ncols;
     const char *table;
     uint32_t table_off;
+    char schema, table_schema; /* of its name, and of the table's: as FromItem.schema */
     struct Expr *when;
     struct Stmt **body;
     int nbody;
@@ -641,8 +645,8 @@ typedef struct ViewDef {
     uint32_t *col_offs;
     int ncols;
     struct Select *select;
-    uint32_t sql_off;      /* where the CREATE text starts */
-    uint32_t cut_off, cut_len; /* "main." / "temp." before the name: left out of the kept text */
+    bool temp;             /* CREATE TEMP VIEW v, CREATE VIEW temp.v */
+    char schema;           /* as FromItem.schema */
 } ViewDef;
 
 /* Values for the parameters of a statement (?, ?NNN, :name, @name,
@@ -675,6 +679,7 @@ typedef struct ParamSites {
 typedef struct PragmaStmt {
     const char *name;
     uint32_t name_off;
+    char schema;            /* as FromItem.schema: PRAGMA temp.table_info(t) */
     bool has_value;
     bool is_name;
     const char *name_value; /* is_name: the bare name */

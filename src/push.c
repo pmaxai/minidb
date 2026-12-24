@@ -45,7 +45,7 @@ static const Table *stored(Db *db, const FromItem *it) {
         if (same(((const Cte *)db->ctes.items[i])->name, it->name)) return NULL;
     }
     const Table *t = catalog_find(&db->catalog, it->name);
-    return t && !t->view_sql && !t->fts ? t : NULL;
+    return t && !t->view_sql && !t->fts && !(it->stored && t->temp) ? t : NULL;
 }
 
 /* Is there a column of that name in the item? 1, 0, or -1: not known. */

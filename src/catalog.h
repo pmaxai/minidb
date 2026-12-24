@@ -70,6 +70,7 @@ typedef struct XIndex {
 typedef struct Trigger {
     char *name;
     char *sql;         /* its text as SQLite keeps it (parsed again by who runs it) */
+    char *on;          /* a TEMP one on a stored table: that table (temp.h); else NULL: the table it is kept by */
     int event;         /* StmtKind: ST_INSERT, ST_UPDATE, ST_DELETE */
     uint64_t seq;      /* creation order among tables, indexes and triggers */
 } Trigger;

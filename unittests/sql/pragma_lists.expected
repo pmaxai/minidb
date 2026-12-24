@@ -3,13 +3,13 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "t", "table", 3, 0, 0], ["main", "v", "view", 1, 0, 0], ["main", "f", "virtual", 4, 0, 0], ["main", "s", "table", 1, 0, 1], ["temp", "tt", "table", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0]]}
+{"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "t", "table", 3, 0, 0], ["main", "v", "view", 1, 0, 0], ["main", "f", "virtual", 4, 0, 0], ["main", "s", "table", 1, 0, 1], ["temp", "tt", "table", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0], ["temp", "sqlite_temp_schema", "table", 5, 0, 0]]}
 {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "t", "table", 3, 0, 0]]}
 {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": []}
 {"ok": true, "columns": ["name", "type", "ncol"], "rows": [["f", "virtual", 4], ["s", "table", 1], ["sqlite_schema", "table", 5], ["t", "table", 3], ["v", "view", 1]]}
 {"ok": true, "columns": ["name"], "rows": [["t"]]}
 {"ok": true, "columns": ["name", "count(*)"], "rows": [["s", 1], ["t", 2], ["tt", 1]]}
-{"ok": true, "columns": ["seq", "name"], "rows": [[0, "main"]]}
+{"ok": true, "columns": ["seq", "name"], "rows": [[0, "main"], [1, "temp"]]}
 {"ok": true, "columns": ["quick_check"], "rows": [["ok"]]}
 {"ok": true, "columns": ["quick_check"], "rows": [["ok"]]}
 {"ok": true, "columns": ["encoding"], "rows": [["UTF-8"]]}

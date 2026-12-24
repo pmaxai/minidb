@@ -58,6 +58,8 @@ struct Db {
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
     struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
+    bool temp_used;     /* there has been a TEMP object: PRAGMA database_list has a line temp */
+    bool temp_triggers; /* there may be TEMP triggers on stored tables (temp.h) */
     struct FkState *fk; /* PRAGMA foreign_keys (fkey.c; NULL: never on) */
     struct BoundPaths *xpaths; /* indexes on expressions and the like bound by the running statement (xvals.c, in stmt_arena) */
     VEC(Table *) temps; /* temporary tables of the running statement,
@@ -259,6 +261,12 @@ bool is_rowid_name(const char *n);
 bool names_rowid(const Table *t, const char *n);
 /* Names starting with sqlite_ are not for tables, indexes and views. */
 bool name_allowed(const char *name, uint32_t off, DbError *err);
+/* The error for a table that is not there, or that is only made when it is
+ * read (sqlite_schema …): "table x may not be <what>". False. */
+bool no_table(Db *db, char schema, const char *name, uint32_t off, const char *what, DbError *err);
+/* … "no such table: main.x" (or temp.x) alone, which may be in the other schema
+ * (schema 's': named by a stored view or trigger, which means main). */
+bool table_not_there(Db *db, char schema, const char *name, uint32_t off, DbError *err);
 /* ---- view_rename.c ---- */
 /* While it is set, binding notes where in the statement's text the names
  * of column col of t stand (col -1: the names of t itself; PLACE_FROM: one
@@ -390,6 +398,10 @@ int cons_row_checks(Cons *cs, Value *vals, int64_t rowid, OnConflict oc, uint32_
 bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err);
 /* Any index (vector or plain) with this name? */
 bool index_name_used(Db *db, const char *name);
+/* The table of the index called name (a vector index: vindex_table its
+ * name), or NULL. */
+const Table *index_table(Db *db, const char *name);
+const char *vindex_table(Db *db, const char *name);
 /* Drops a plain index; false if there is none with that name. */
 bool drop_plain_index(Db *db, const char *name);
 
@@ -1071,7 +1083,7 @@ Table *view_open(Db *db, const Table *view, const FromItem *it, EvalCtx *ctx);
 /* scan.c: runs a view's query into a statement temp table. */
 bool view_run(Db *db, Select *s, Table **out, DbError *err);
 /* "cannot modify v because it is a view" */
-bool view_write_error(const Table *t, uint32_t off, DbError *err);
+bool view_write_error(Db *db, const Table *t, uint32_t off, DbError *err);
 
 /* ---- pragma.c ---- */
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
@@ -1092,6 +1104,10 @@ void vindex_shift_column(Db *db, const char *table, int col);
 void vindex_free_all(Db *db);
 void vindex_map_copy(HashMap *dst, const HashMap *src);
 void vindex_map_copy_same(HashMap *dst, const HashMap *src); /* (dst: an empty map) */
+/* … but not the indexes of TEMP tables; … and those out of from into to,
+ * where cat has their tables (else they go). */
+void vindex_map_copy_stored(HashMap *dst, const HashMap *src);
+void vindex_temps_move(HashMap *from, HashMap *to, Catalog *cat);
 void vindex_map_free(HashMap *m);
 /* ROLLBACK TO: the vector indexes become a copy of snap (built index
  * data moves over from the current ones). */
@@ -1187,10 +1203,17 @@ bool vindex_find(Db *db, const Table *t, int col, bool l2, const char **name, co
  * index (vector indexes included), tables by name, each followed by its
  * indexes. The sql is rebuilt from the catalog (so ALTER TABLE shows).
  * Caller frees the table. */
-/* sqlite: as sqlite_schema / sqlite_master (tbl_name, rootpage, the automatic indexes). */
-Table *schema_table(Db *db, bool sqlite);
-/* sqlite_sequence (schema.c): the AUTOINCREMENT tables' largest rowids. */
-Table *sequence_table(Db *db);
+/* sqlite: as sqlite_schema / sqlite_master (tbl_name, rootpage, the automatic
+ * indexes); temp: of the TEMP objects (sqlite_temp_schema), not the others. */
+Table *schema_table(Db *db, bool sqlite, bool temp);
+/* sqlite_sequence (sequence.c): the AUTOINCREMENT tables' largest rowids, of
+ * one schema ('m', 't'; 0: temp if there is such a table); NULL: no
+ * temp.sqlite_sequence. */
+Table *sequence_table(Db *db, char schema);
+/* Around a statement that changes it: if table is its name, it stands in
+ * the catalog in between; keep: the tables get what is written there. */
+bool sequence_open(Db *db, const char *table, char schema);
+void sequence_close(Db *db, bool keep);
 /* A name as SQL reads it back: in quotes if it has to be. */
 void sb_name(StrBuf *sb, const char *s);
 /* … always in quotes. */

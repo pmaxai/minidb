@@ -77,7 +77,7 @@ Table *sub_table(const EvalCtx *ctx, const Select *sub, int i) {
         if (ascii_casecmp_n(name, strlen(name), it->name, strlen(it->name)) == 0) return NULL;
     }
     Table *t = catalog_find(&db->catalog, it->name);
-    return !t || t->view_sql || t->fts || t->stream || t->origin ? NULL : t;
+    return !t || t->view_sql || t->fts || t->stream || t->origin || (it->stored && t->temp) ? NULL : t;
 }
 
 /* The stored table that a subquery reads alone, if it is in memory. */
