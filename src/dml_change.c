@@ -391,7 +391,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */
     if (u->from) {
         hm_init(&from_vals, false);
-        bool sorted = !t->unsorted && !t->cold;
+        bool sorted = !t->unsorted && !t->cold && !t->origin; /* (a stand-in has no rows yet) */
         if (sorted) from_pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
         bool ok = update_from_values(db, u, t, &from_vals, from_pre, err);
         if (!ok) {
@@ -419,7 +419,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             for (int i = 0; i < u->n; i++) keyed |= xp[x].reads[c] == target[i];
         }
     }
-    bool ok_cold = cold_write_rows(t, &sl, where, &ctx, keyed || !where);
+    bool ok_cold = u->from ? cold_write_ids(db, t, &from_vals, keyed, err) : cold_write_rows(t, &sl, where, &ctx, keyed || !where);
     if (!ok_cold) {
         if (u->from) hm_free(&from_vals);
         return false;

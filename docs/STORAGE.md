@@ -168,6 +168,10 @@ or by unique keys and unique indexes of all kinds through their stored
 index, and the last rows (the next rowid follows them). The commit
 applies the change log to the tree as ever, then the table comes back with
 the new root, still not read. `DELETE` without WHERE needs no rows at all.
+Subqueries, `UPDATE … FROM` (whose join runs first and names the rows) and
+`INSERT … SELECT` read the table as it was (`cold_write_source`), since they
+are done before the first row changes; a SET whose subquery reads the table
+that changes, `ON CONFLICT` and WITHOUT ROWID tables read it whole.
 
 ### Indexes in the file
 

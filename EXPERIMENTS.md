@@ -3586,3 +3586,12 @@ for the index would fall, because it does not count the load, and that is no rea
 (Clusters moved the lists into the load for a gain of its own: exact searches without
 an index became 9-24 times faster.) The code is small and correct, so the part that
 would help is under Ideas: the same call in idle time.
+
+## storage: changes of a process per statement (2026-12-24, main)
+Everyday writes on the same file, a process each, next to sqlite3. Found first: `UPDATE t
+SET … FROM u …` on a table of more than 4096 rows that was not read yet changed nothing
+or crashed (the join ran on the stand-in, which had no rows; since stand-ins for writes
+exist, 21 Dec; tools/probe_cold_write.py had no FROM). Now the join runs on the table and
+names the rows to change. Statements with subqueries, WITH, or INSERT … SELECT take
+stand-ins, too: UPDATE of 200 posts with a count of their comments 40 -> 4 ms, DELETE …
+WHERE author IN (SELECT …) AND id < 5000 29 -> 6, INSERT of 2,000 rows from a SELECT 32 -> 9.

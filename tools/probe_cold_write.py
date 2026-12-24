@@ -74,10 +74,26 @@ def value(r, col):
     return str(r.randint(0, 60))
 
 
+def inner(r, t, k=None):
+    """A subquery's value: of any table, the one that is changed too, often for
+    each row (t's), sometimes through WITH's table (cte)."""
+    o = r.choice(list(TABLES))
+    c = r.choice([x for x in TABLES[o] if x != "rowid"])
+    own = {"a": "a.id", "b": "b.rowid", "u": "u.id", "w": "w.rowid", "d": "d.id"}[t]
+    return r.choice([f"(SELECT max(z.{c}) FROM {o} z WHERE z.rowid < {r.randint(1, 5000)})", f"(SELECT count(*) FROM {o} z WHERE z.rowid <= {own} AND z.rowid > {own} - 5)",
+                     f"(SELECT z.{c} FROM {o} z WHERE z.rowid = {own} + {r.randint(0, 3)})", f"(SELECT min(z.n) FROM a z WHERE z.n > {r.randint(0, 900)})"])
+
+
 def where(r, t):
     cols = TABLES[t]
     key = cols[0]
     k = r.random()
+    if r.random() < 0.12:
+        o = r.choice(list(TABLES))
+        few = f"SELECT z.rowid FROM {o} z WHERE {r.choice(['z.rowid IN (' + ', '.join(rowid(r) for _ in range(4)) + ')', 'z.n = ' + str(r.randint(0, 40)) if o != 'b' else 'z.k = 7'])}"
+        c = r.choice(cols[1:])
+        return r.choice([f"{key} IN ({few})", f"{key} IN ({few}) AND {c} IS NOT NULL", f"{key} = {inner(r, t)}", f"{c} > {inner(r, t)} AND {key} < {r.randint(1, 900)}",
+                         f"{key} NOT IN ({few}) AND {key} < 50", f"EXISTS ({few} AND z.rowid = {t}.rowid)", f"{key} BETWEEN 10 AND {inner(r, t)}"])
     if k < 0.3:
         s = f"{key} = {rowid(r)}"
     elif k < 0.4:
@@ -112,7 +128,14 @@ def write(r):
         use = [c for c in cols if r.random() < 0.8] or cols[:2]
         rows = r.choice([1, 1, 1, 2, 5, 30])
         s = f"INSERT{how} INTO {t} ({', '.join(use)}) VALUES " + ", ".join(
-            f"({', '.join(value(r, c) for c in use)})" for _ in range(rows))
+            f"({', '.join(value(r, c) if r.random() < 0.97 else inner(r, t) if '.' not in t else value(r, c) for c in use)})" for _ in range(rows))
+        if r.random() < 0.25: # (rows of a query, often of the same table)
+            o = r.choice([t, r.choice(list(TABLES))])
+            with_, src = r.choice([("", o), ("", o), (f"WITH q AS (SELECT rowid AS r, * FROM {o} WHERE rowid < {r.randint(1, 6000)}) ", "q")])
+            pick = lambda c: r.choice([value(r, c), c if c in TABLES[o] else value(r, c), f"{c} || 'y'" if c in ("code", "v", "t", "name") and c in TABLES[o] else value(r, c)])
+            of = "r" if src == "q" else "rowid"
+            s = (f"{with_}INSERT{how} INTO {t} ({', '.join(use)}) SELECT {', '.join(pick(c) for c in use)} FROM {src} "
+                 f"WHERE {of} {r.choice(['=', '<', 'BETWEEN 30 AND'])} {r.choice([r.randint(1, 60), r.randint(1, 60), r.randint(1, 3000)])} ORDER BY {of}")
         if r.random() < 0.05 and "id" in use:
             s += " ON CONFLICT DO NOTHING"
         return s + ret(r, t)
@@ -120,7 +143,14 @@ def write(r):
         use = r.sample(cols, r.choice([1, 1, 2]))
         sets = ", ".join(f"{c} = " + r.choice([value(r, c), f"{c} + 1" if c not in ("code", "v", "t", "name") else f"{c} || 'x'", value(r, c)])
                          for c in use)
+        if r.random() < 0.15:
+            sets = f"{use[0]} = {inner(r, t)}"
         s = f"UPDATE{how} {t} SET {sets}" + (f" WHERE {where(r, t)}" if r.random() < 0.95 else "")
+        if r.random() < 0.2: # (one partner for each row)
+            o = r.choice(list(TABLES))
+            c = r.choice([x for x in TABLES[o] if x != "rowid"])
+            end = r.choice(["", f" AND z.rowid < {r.randint(1, 7000)}", f" AND {t}.rowid IN ({rowid(r)}, {rowid(r)}, {rowid(r)})", f" AND z.{c} = {value(r, c)}"])
+            s = f"UPDATE{how} {t} SET {use[0]} = {r.choice(['z.' + c, 'z.rowid', value(r, use[0])])} FROM {o} z WHERE z.rowid = {t}.rowid{r.choice(['', ' + 1', ' - 7'])}{end}"
         return s + ret(r, t)
     return f"DELETE FROM {t}" + (f" WHERE {where(r, t)}" if r.random() < 0.98 else "") + ret(r, t)
 

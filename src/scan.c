@@ -2,6 +2,7 @@
  * (nested loops). See exec_int.h. */
 #include "astwalk.h"
 #include "cold.h"
+#include "cold_write.h"
 #include "colcache.h"
 #include "colindex.h"
 #include "fts_index.h"
@@ -158,6 +159,7 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
         table_not_there(db, 's', it->name, it->off, ctx->err);
         return NULL;
     }
+    if (cold && cold->origin) return cold_write_source(db, cold, ctx->err);
     if (cold && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = db_table(db, it->name);
     if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);

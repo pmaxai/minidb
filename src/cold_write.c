@@ -1,5 +1,6 @@
 #include "cold_write.h"
 
+#include "astwalk.h"
 #include "btree.h"
 #include "cold_int.h"
 #include "colindex.h"
@@ -10,24 +11,53 @@
 
 #include <string.h>
 
-static const char *target_table(const Stmt *st) {
-    if (st->explain || st->nctes || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
-    if (st->kind == ST_DELETE) return cold_plain(st->del->where) ? st->del->table : NULL;
+/* No MATCH in e, and no subquery that lists tables (which would show the
+ * stand-in). */
+static bool plain(const Expr *e) {
+    static const char *const lists[] = {"minidb_schema", "minidb_branches", "minidb_sessions", "sqlite_schema", "sqlite_master", "sqlite_sequence"};
+    if (!e) return true;
+    if (e->win || e->kind == EX_MATCH || !plain(e->a) || !plain(e->b) || !plain(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!plain(e->args[i])) return false;
+    }
+    for (size_t i = 0; e->sub && i < sizeof lists / sizeof *lists; i++) {
+        if (select_reads_table(e->sub, lists[i])) return false;
+    }
+    return true;
+}
+
+/* Could e, which is computed while the rows of table `name` change, read
+ * it: by its name, a view's or a WITH table's? */
+static bool may_read(const Db *db, const Stmt *st, const Expr *e, const char *name) {
+    if (!expr_has_subquery(e)) return false;
+    if (st->nctes || expr_reads_table(e, name)) return true;
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->catalog.tables, &it, &he)) {
+        const Table *t = he->value;
+        if (t->view_sql && expr_reads_table(e, t->name)) return true;
+    }
+    return false;
+}
+
+static const char *target_table(const Db *db, const Stmt *st) {
+    if (st->explain || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
+    if (st->kind == ST_DELETE) return plain(st->del->where) ? st->del->table : NULL;
     if (st->kind == ST_UPDATE) {
         const Update *u = st->update;
-        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !cold_plain(u->where)) return NULL;
+        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !plain(u->where)) return NULL;
         for (int i = 0; i < u->n; i++) {
-            if (!cold_plain(u->exprs[i])) return NULL;
+            if (!plain(u->exprs[i]) || (!u->from && may_read(db, st, u->exprs[i], u->table))) return NULL;
         }
         return u->table;
     }
     if (st->kind != ST_INSERT) return NULL;
     const Insert *ins = st->insert;
-    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups || ins->select) return NULL;
+    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups) return NULL;
     for (int r = 0; r < ins->nrows; r++) {
         if (ins->lits && ins->lits[r]) continue;
         for (int i = 0; i < ins->row_len; i++) {
-            if (!cold_plain(ins->rows[r][i])) return NULL;
+            if (!plain(ins->rows[r][i])) return NULL;
         }
     }
     return ins->table;
@@ -50,7 +80,7 @@ enum { SYNC_ROWS = 500 };
 
 Table *cold_write_begin(Db *db, const Stmt *st) {
     if (!db->pager || db->hub || db->in_txn) return NULL;
-    const char *name = target_table(st);
+    const char *name = target_table(db, st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
         t->refs != 1 || table_changed(t) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
@@ -66,6 +96,14 @@ Table *cold_write_begin(Db *db, const Stmt *st) {
 }
 
 static bool filled(const Table *t) { return t->cold_work != 0; }
+
+Table *cold_write_source(Db *db, Table *t, DbError *err) {
+    Table *was = t->origin, *c = cold_source(db, was);
+    if (c || store_ready(db, was)) return c ? c : was;
+    db->load_failed = true;
+    db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+    return NULL;
+}
 
 /* All rows of the table into the stand-in, which is a table like any
  * other then. */
@@ -92,6 +130,7 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
+    if (!t->origin->cold) whole = true; /* (a subquery had it read) */
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
         cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
         ok = fill_need(db, t, &need);
@@ -101,6 +140,19 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
         if (ok && !whole && (need.make.k || need.make.xp)) cold_make_index(db, t, &need.make);
     }
     return ok || cold_unreadable(&sc);
+}
+
+bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError *err) {
+    if (!t->origin || filled(t)) return true;
+    int64_t *ids = arena_alloc_raw(&db->stmt_arena, sizeof *ids * (rowids->len + 1));
+    size_t n = 0, it = 0;
+    const HmEntry *he;
+    while (hm_next(rowids, &it, &he)) memcpy(&ids[n++], he->key, sizeof *ids);
+    Need need = {.ids = ids, .nids = cold_unique_ids(ids, n)};
+    const bool few = !whole && t->origin->cold && n < t->origin->root_rows && cold_charge(t->origin, n * cold_descent(db, t->origin));
+    if (few ? fill_need(db, t, &need) : fill_whole(db, t)) return true;
+    db->load_failed = true;
+    return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
 }
 
 uint64_t cold_delete_all(Table *t) {
@@ -182,7 +234,7 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
     Arena *a = &db->stmt_arena;
     const Table *from = t->origin;
     RowIds ids = {0};
-    bool known = n < from->root_rows, ok = true;
+    bool known = n < from->root_rows && from->cold, ok = true;
     for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
         Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
         if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(&ids, v.u.i);
@@ -266,6 +318,11 @@ void cold_write_end(Db *db, Table *t, bool ok) {
         t->cold_work = 0;
         table_free(was);
         return;
+    }
+    if (ok && !was->cold) { /* (a subquery had read all its rows, as they were) */
+        Table *again = table_shell(was);
+        table_free(was);
+        was = again;
     }
     if (ok) { /* (t->tree, shared, is the new one already) */
         was->root = t->root;

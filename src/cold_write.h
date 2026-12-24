@@ -10,9 +10,11 @@
  * not known (a unique key without a stored index, WHERE on a column
  * without one), the stand-in gets all rows and stays as the table.
  *
- * Not for statements with a subquery (it could read the table), ON
- * CONFLICT clauses and OR FAIL / OR ROLLBACK, nor in the server (its
- * tables are shared). */
+ * What subqueries, UPDATE … FROM and INSERT … SELECT read of the table is
+ * the table as it was (cold_write_source): they are done before the first
+ * row changes. Not for a SET whose subquery reads the table (SQLite shows it
+ * the rows that have changed), ON CONFLICT clauses and OR FAIL / OR
+ * ROLLBACK, nor in the server (its tables are shared). */
 #ifndef MINIDB_COLD_WRITE_H
 #define MINIDB_COLD_WRITE_H
 
@@ -24,6 +26,11 @@ Table *cold_write_begin(Db *db, const Stmt *st);
 /* t (from the catalog; nothing is done if it is no stand-in) gets the
  * rows WHERE can keep, all rows with whole. */
 bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, bool whole);
+/* … those with these rowids (UPDATE … FROM: the keys of the map). */
+bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError *err);
+/* The stand-in t in FROM: the table it stands for, or a stand-in for
+ * reading that; NULL: an error. */
+Table *cold_write_source(Db *db, Table *t, DbError *err);
 /* DELETE of every row: t becomes an empty table; how many there were, 0 if
  * t is no stand-in. */
 uint64_t cold_delete_all(Table *t);
