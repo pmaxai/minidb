@@ -29,25 +29,41 @@ typedef struct PairPost {
     uint16_t *tf;
 } PairPost;
 
-/* Every pair at once: those of term a are first[a] … first[a + 1] − 1, the
- * later terms ascending in second; the rows of pair i are pos[start[i]] …
- * pos[start[i + 1] − 1]. Terms from nterms on came later. */
-typedef struct AllPairs {
-    uint32_t nterms;
-    uint32_t *first, *second, *start, *pos;
+/* The pairs of the slots from … to − 1, sorted: pair i is key[i] (term a
+ * << 32 | term b, ascending), its rows pos[start[i]] … pos[start[i + 1] −
+ * 1] with how often each has it. every[j] is key[j << PAIR_STEP]: where to
+ * look. */
+enum { PAIR_STEP = 5 };
+typedef struct PairRun {
+    uint32_t from, to;
+    uint32_t n;      /* neighbours counted: its size */
+    uint32_t npairs;
+    bool small;      /* one of the last ones, which a large one will replace */
+    uint64_t *key, *every;
+    uint32_t *start, *pos;
     uint16_t *tf;
-} AllPairs;
+} PairRun;
 
 typedef struct FtsPairs {
-    /* pairs with a list of their own: those that phrases asked for before
-     * `all` was made, then those that changed since: (a << 32 | b) + 1 →
-     * lists[] (open addressing, 0 = empty) */
+    /* pairs with a list of their own: those that phrases asked for, and
+     * those of rows in runs that changed since: (a << 32 | b) + 1 →
+     * lists[] (open addressing, 0 = empty). Such a list has all rows of
+     * its pair and follows every change. */
     uint64_t *key;
     uint32_t *val;
     size_t cap, n;
     VEC(PairPost) lists;
-    AllPairs *all; /* NULL: not made */
-    uint64_t work; /* what finding pairs one by one has cost, in ns */
+    /* The other pairs: in the runs, which hold the slots below `covered`
+     * one range after the other (large ones, then the small ones of the
+     * rows that came since), and in the rows after them, where they are
+     * found when a phrase asks (fts_pairs.c). */
+    VEC(PairRun *) runs;
+    size_t nsmall;
+    uint64_t large_n, small_n; /* the sizes of the runs of each kind */
+    uint32_t covered;
+    int64_t ntok_at; /* FtsIndex.ntok when the last run was made */
+    bool lazy;       /* no runs until phrases have asked often enough (an index from the file, or packed) */
+    uint64_t work;   /* what finding pairs in the rows after the runs has cost since, in ns */
 } FtsPairs;
 
 /* An index whose words are read from the file as they are asked for
@@ -86,8 +102,16 @@ static inline size_t fts_map_slot(const FtsIndex *ix, uintptr_t key) {
     uint64_t h = (uint64_t)key * 0x9E3779B97F4A7C15ull;
     return (size_t)(h >> 20) & (ix->mcap - 1);
 }
-/* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
+/* The pair index. MINIDB_FTS_PAIRS=0: without it, for measurements; lazy:
+ * no run before phrases have asked for half of what it costs; runs (the
+ * default): rows that are tokenized get their runs as they come. */
 bool fts_pairs_on(void);
+/* Rows were added at the end (fts_build.c add_rows): runs for them once
+ * there are enough. Build lock held. */
+void fts_pairs_grown(FtsIndex *ix);
+/* How many runs there are, how many of them small, and the slots in them
+ * (tests). */
+size_t fts_pairs_runs(const FtsIndex *ix, size_t *small, uint32_t *covered);
 /* The rows of a right before b: false if they are not known (a cold index
  * whose file makes no sense, counts too large). Finds them if need be. */
 bool fts_pair_find(FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf, size_t *n);
@@ -95,8 +119,9 @@ bool fts_pair_find(FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, c
  * here on. */
 void fts_pair_put(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t *pos, uint16_t *tf, uint32_t n);
 /* Upkeep, one row after the other: a is right before b (once more) in slot
- * s; slot s goes. Nothing to do while no pairs are kept. */
-static inline bool fts_pairs_kept(const FtsPairs *p) { return p->n || p->all; }
+ * s; slot s goes. Nothing to do for a slot after the runs while no pair has
+ * a list of its own. */
+static inline bool fts_pairs_kept(const FtsPairs *p, uint32_t s) { return p->n || s < p->covered; }
 void fts_pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s);
 void fts_pair_drop(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s);
 void fts_pairs_free(FtsPairs *p);

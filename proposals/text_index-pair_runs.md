@@ -67,7 +67,16 @@ Approaches considered:
 (to come)
 
 ## Log (newest first)
+2026-12-24 13:05 CET: runs built (`src/fts_pairs.c`): a small run per statement of rows (a
+packed 64-bit record per neighbour, sorted by bytes), a large one in place of the small
+ones at 200,000 words; a phrase's pair is copied from the runs into a list of its own,
+all runs looked up in step. `MINIDB_FTS_PAIRS=lazy`: no run before phrases have asked
+for half of its cost. bench keyword / hybrid, three runs in turn: before 0.018 / 0.013,
+main 0.037-0.050 / 0.057-0.064, this 0.016-0.020 / 0.013-0.020 s. Full run 6388/6388,
+quick checking run 1820/1820, `tools/probe_fts_change.py` with run sizes 100 to 30,000
+words (also the checking build and --file): 0 differ; `./build.sh threads` with 3,600
+searches side by side: no report. The load takes about 60 ms more than main's (of 510;
+7c6c3d3: 755). Next: the gate with runs and lazy, clang, the write-up; then the runs of
+a load on the second core, which is idle while rows are loaded.
 2026-12-24 12:35 CET: found the regression above while looking for the next experiment
-(numbers above, `first.py`-style driver to become `tools/fts_pairs_ab.py`). Next: runs in
-`src/fts_pairs.c` (PairRun instead of AllPairs, `covered` slots, eager in `add_rows`,
-lazy rule for what is not covered), then load and query times for lazy / runs.
+(numbers above; `tools/fts_pairs_ab.py` repeats the one-process table).

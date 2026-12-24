@@ -1,0 +1,43 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 20000}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[259, 2587928]]}
+{"ok": true, "changes": 20000}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[519, 10381038]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[279, 5577489]]}
+{"ok": true, "changes": 20000}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[779, 23379348]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[419, 12570419]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[923, 27691846]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[0, null]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[84, 2545242]]}
+{"ok": true, "columns": ["rowid", "round(bm25(f), 5)"], "rows": [[76, -4.33039], [153, -4.33039], [230, -4.33039], [307, -4.33039]]}
+{"ok": true, "changes": 7}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 11}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[786, 23588816]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[7, 209468]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[429, 12849117]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[7, 209468]]}
+{"ok": true, "columns": ["rowid", "round(bm25(f), 5)"], "rows": [[5, -5.20911], [9978, -5.20911], [19951, -5.20911], [29924, -5.20911]]}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[788, 23728819]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[420, 12640421]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[1, 70003]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[780, 23463374]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[84, 2562494]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "round(bm25(f), 5)"], "rows": [[70004, -14.5703]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[779, 23393370]]}
+{"ok": true, "changes": 1000}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[31, 2485226]]}
+{"ok": true, "changes": 1000}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[61, 4930151]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[814, 25835456]]}
+{"ok": true, "changes": 20665}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[543, 17212904]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[61, 4930151]]}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[279, 8380289]]}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["count(*)", "sum(rowid)"], "rows": [[545, 17392907]]}
+{"ok": true, "columns": ["rowid", "round(bm25(f), 5)"], "rows": [[70001, -7.21234], [80029, -7.21234], [80062, -7.21234]]}

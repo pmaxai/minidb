@@ -213,7 +213,7 @@ static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a)
         if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(a, v);
         size_t first = ix->ids.len;
         fts_tokenize(f->tok, v.u.s, v.n, &b, add_token);
-        if (!fts_pairs_kept(&ix->pairs)) continue;
+        if (!fts_pairs_kept(&ix->pairs, s)) continue;
         for (size_t k = first + 1; k < ix->ids.len; k++) fts_pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], s);
     }
     cs[f->ncols] = ix->ids.len;
@@ -232,7 +232,7 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
         Posting *p = ix->byid.items[ids[k]];
         fts_list_drop(p->pos, p->tf, &p->n, s);
     }
-    for (int c = 0; lists && c < ix->ncols && fts_pairs_kept(&ix->pairs); c++) {
+    for (int c = 0; lists && c < ix->ncols && fts_pairs_kept(&ix->pairs, s); c++) {
         for (size_t k = cs[c] + 1; k < cs[c + 1]; k++) fts_pair_drop(ix, ids[k - 1], ids[k], s);
     }
     ix->len.items[s] = 0;
@@ -253,6 +253,7 @@ static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a) {
     ix->len.len = end;
     ix->slots.n = end;
     ix->slots.live += n;
+    fts_pairs_grown(ix);
 }
 
 /* Slots numbered anew without the dead ones, whose entries may still be in
@@ -279,7 +280,10 @@ static void pack(FtsIndex *ix) {
         Posting *p = ix->byid.items[i];
         list_map(p->pos, p->tf, &p->n, map);
     }
-    if (gaps) fts_pairs_free(&ix->pairs); /* (made again when phrases want them) */
+    if (gaps) { /* (made again when phrases want them) */
+        fts_pairs_free(&ix->pairs);
+        ix->pairs.lazy = true;
+    }
     free(ix->ids.items);
     ix->ids.items = ids.items, ix->ids.len = ids.len, ix->ids.cap = ids.cap;
     ix->cs.len = ix->slots.n * w;
@@ -433,6 +437,7 @@ bool fts_build_from(FtsIndex *ix, const Table *t, const FtsFile *f) {
         ix->ntok = (int64_t)f->ntok;
         ix->ver = t->version;
         ix->serial = fts_new_serial();
+        ix->pairs.lazy = true; /* (a process that asks no phrase sorts no pairs) */
     }
     free(start);
     if (!ok) { /* (damaged: made from the rows after all) */
