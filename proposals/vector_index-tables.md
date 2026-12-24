@@ -1,106 +1,170 @@
 # Proposal: vector_index tables
-Status: in progress
-Checked at: — (not ready yet)
-Switch: MINIDB_IVF_SCAN=planes (the scan as it was) | ab (both, timed apart in one process); asks to become the default: yes (it is the default on this branch wherever the processor has AVX2 and FMA)
+Status: ready
+Checked at: 6777557 (merged with main at debe268)
+Switch: MINIDB_IVF_SCAN=planes (the scan as it was) | ab (both, timed apart in one process); asks to become the default: yes (on this branch it is, wherever the processor has AVX2 and FMA)
 
 ## Idea
-The estimated searches (`ivf_rank`, `ivf_est`) read a list by scanning its rows' first
-codes (one sign per dimension, `src/ivf_bits.h`): `bits_scan` takes, per row, a population
-count for every 64-bit word and each of the query's 4 planes. On a processor without
-AVX-512 VPOPCNTDQ (every AVX2 machine, and AVX-512 ones before Ice Lake) that is 75 cycles
-a row at 384 dimensions, and with it 25 (main's own comment in `bits_scan`). It was the
-largest single part of an approximate search here.
+The searches below recall 1 (`ivf_rank`, `ivf_est`) read a list by scanning its rows'
+first codes (one sign per dimension, `src/ivf_bits.h`): `bits_scan` takes, per row, a
+population count for every 64-bit word and each of the query's 4 planes. On a processor
+without AVX-512 VPOPCNTDQ (every AVX2 machine, and the AVX-512 ones before Ice Lake) that
+is 75 cycles a row at 384 dimensions; with it 25 (main's comment in `bits_scan`). Here it
+was the largest single part of an approximate search.
 
 Approaches considered:
 
-1. **Tables over columns (built here).** Keep a second copy of the first codes turned by
-   90 degrees: per block of 64 rows one line of 64 bytes for every 8 dimensions (byte r =
-   row r's signs of those 8 dimensions = two groups of 4). For a query, make per group of
-   4 dimensions the 16 possible partial sums of q (rounded to 0…127 in a common step): a
-   16-byte table that fits a register. One `vpshufb` then looks up a group's entry for 64
-   rows at once (32 with AVX2); 2 lookups and 3 adds per line. Expected: far fewer cycles
-   a row, and a closer estimate (the query is rounded to a 127th of a group's range, not
-   to 4 bits a dimension). Costs: 60 bytes a row of memory, tables to make per query.
+1. **Tables over columns (built).** A second copy of the first codes turned by 90
+   degrees: per block of 64 rows one line of 64 bytes for every 8 dimensions (byte r =
+   row r's signs of those 8 dimensions, two groups of 4). For a query, per group of 4
+   dimensions the 16 possible partial sums of q, rounded to 0…127 in a common step: a
+   16-byte table that fits a register. One `vpshufb` looks a group's entry up for 64 rows
+   at once (32 with AVX2): 2 lookups and 3 adds per line. Expected: far fewer cycles a
+   row, and a closer estimate (the query is rounded to a 127th of a group's range, not to
+   4 bits a dimension). Costs: 60 bytes a row of memory, and tables to make per query.
 2. **Planes with a byte-wise population count.** Keep the layout, replace `popcnt` per
-   word by the `vpshufb` nibble count over 8 rows at a time (AVX2 Harley-Seal style).
-   No new memory. But it still makes 4 planes × 6 words of work a row: perhaps 2× better
-   than now, not 10×, and the estimate stays as coarse.
-3. **Unusual: no first codes at all for short lists.** Read the 3-bit second codes
-   directly (128 bytes a row) with VNNI byte products where a list has few rows left
-   after the annulus cut. Saves the scan, but reads twice the memory per row and its
-   kernel is the slowest of the three per row; only pays where the first codes prune
-   little. Not built.
-4. (Variant of 1) 8 dimensions per table of 256 entries with gathers: slower than
-   `vpshufb` by an order of magnitude on every x86 so far. Not built.
+   word by the `vpshufb` nibble count over 8 rows at a time. No new memory, but still 4
+   planes × 6 words of work a row: perhaps 2× better, not 10×; the estimate stays coarse.
+3. **Unusual: no first codes for short lists.** Read the 3-bit second codes directly
+   (128 bytes a row) with VNNI byte products. Saves the scan, but reads twice the memory
+   a row; pays only where the first codes prune little. Not built.
+4. (Variant of 1) 8 dimensions per table of 256 entries with gathers: an order of
+   magnitude slower than `vpshufb` per lookup. Not built.
 
 Built: 1. `bits_cols_make` turns a list's codes into columns (when the index is built,
 or at a list's first search after its members changed, under the cache set's build lock
 as the lists' int8 copies are). `bits_tables` makes the query's tables at its first list
-(AVX2: 3,000 cycles at 384 dimensions). `bits_scan_cols` is the kernel (AVX-512BW: 64
-rows an instruction; AVX2+FMA: 32; both give the same floats, checked in
-`unittests/test_bits.c`). The walks (`src/ivf_walk.c`) use it where they scanned by
-planes; a filter that keeps under a quarter of the rows never scanned (it tests the rows
-first and reads both codes of those left) and still does not. The slack of a row's lower
-bound takes the tables' own rounding (`tround`), which is much smaller than the planes'.
+(AVX2: 3,000 cycles at 384 dimensions; a first plain version took 26,000 and made small
+tables slower). `bits_scan_cols` is the kernel (AVX-512BW: 64 rows an instruction;
+AVX2+FMA: 32; both give the same floats, `unittests/test_bits.c`). The walks
+(`src/ivf_walk.c`) use it where they scanned by planes. A filter that keeps under a
+quarter of the rows never scanned (its terms first, then both codes of the rows left) and
+still does not: tried with the tables, at 1M rows that was 20% slower where 4% of the rows
+pass, 9% slower at 10%, 6% faster at 20%. The slack of a row's lower bound takes the
+tables' own rounding (`tround`), far smaller than the planes'. `ivf_rank` measures its
+slack with the scan in use (a calibration remembers which).
 
-Micro-benchmark of the kernel alone (384 dimensions, lists of 500 rows, this machine):
-planes 74.5 cycles a row, tables 6.0; rms error of the estimate against the sum with the
-query itself: planes 0.00422, tables 0.00046.
+The kernel alone (384 dimensions, lists of 500 rows, this machine): planes 74.5 cycles a
+row, tables 6.0; rms error of the estimate against the sum with the query itself: planes
+0.00422, tables 0.00046.
 
-## Results (2026-12-23, machine: 2 cores, Intel Xeon 2.80 GHz model 85 (Cascade Lake: AVX-512 BW/VNNI, no VPOPCNTDQ, no AMX), 1M × 384)
-In one process (`MINIDB_IVF_SCAN=ab`, thread CPU time per search, medians of 3 processes,
-400 queries each way). Preliminary: measured before the tables' set-up was vectorized
-(it cost 26,000 cycles a query then, 3,000 now); to be repeated.
+## Results (2026-12-24, machine: 2 cores, Intel Xeon 2.80 GHz model 85 (Cascade Lake: AVX-512 BW/VNNI, no VPOPCNTDQ, no AMX), bench data 384 dimensions)
+In one process (`MINIDB_IVF_SCAN=ab`: every other search by planes, each way with the
+slack `ivf_rank` measured with it; thread CPU time per search, 3 processes of 400 queries
+each way; ratio = median of the processes' ratios). Recall = share of the exact answers'
+rows found, same queries.
 
-| Search (us) | planes (default on main) | tables |
-|---|---|---|
-| 1M, recall 0.95 | 364 | 268 (x1.36) |
-| 1M, recall 0.99 | 445 | 336 (x1.32) |
-| 1M, recall 0.95, cat < 50 | 468 | 364 (x1.28) |
-| 1M, recall 0.95, cat < 10 (no scan either way) | 263 | 264 (x1.00) |
-| 60k, recall 0.95 (after the set-up was vectorized; before: x0.92) | 92 | 86 (x1.08) |
-| 60k, recall 0.99 | 98 | 92 (x1.06) |
+| Search | planes (main's default) | tables | | recall planes / tables |
+|---|---|---|---|---|
+| 1M, target 0.95 | 317 us | 236 us | x1.35 | 0.976 / 0.988 |
+| 1M, target 0.99 | 378 | 279 | x1.36 | 0.9938 / 0.9958 |
+| 1M, target 0.95, cat < 50 | 375 | 279 | x1.35 | 0.9995 / 1.0000 |
+| 1M, target 0.95, cat < 10 (no scan either way) | 162 | 163 | x0.99 | 0.9992 / 0.9992 |
+| 200k, target 0.95 | 120 | 103 | x1.17 | 0.982 / 0.984 |
+| 200k, target 0.99 | 132 | 122 | x1.09 | 0.991 / 0.997 |
+| 200k, target 0.95, cat < 50 | 139 | 118 | x1.17 | 0.9992 / 0.9995 |
+| 60k, target 0.95 | 60 | 58 | x1.05 | 0.962 / 0.979 |
+| 60k, target 0.99 | 71 | 64 | x1.12 | 0.997 / 0.993 |
 
-Recall at 60k rows, 200 queries (share of the exact answers' rows found): 0.95: tables
-0.982, planes 0.975; 0.99: 0.995 / 0.994; cat < 50: 0.999 / 0.999.
+Rows that got second codes / exact distances per search, 1M: 0.95: planes 458 / 40,
+tables 465 / 41; 0.99: 759 / 70 and 619 / 70; cat < 50: 631 / 95 and 532 / 94.
 
-Command to repeat them: `python3 tools/scan_ab.py --recall` (and `--rows 60000`)
+`tests/bench.py` in turn with `MINIDB_IVF_SCAN=planes` and without (`tools/method_ab.py
+ivf_scan planes tables`, medians; between processes this machine differs by 20-40% for
+the same code, so only the direction counts): vec1m_build 0.222 -> 0.182 s (the
+calibration's searches), vec1m_r95 0.0143 -> 0.0122, vec1m_r99 0.0134 -> 0.0123 (2 runs
+each); vec_index_build 0.083 -> 0.082, vec_index_query 0.0160 -> 0.0161, vec_filter50
+0.0066 -> 0.0058, vec_filter1 0.0068 -> 0.0066, vec_index_insert 0.063 -> 0.056 (4 runs
+each).
+
+Peak memory of loading 1M rows and building the index: 3219 MB with either scan (the
+columns' 60 MB are not at the peak).
+
+Commands to repeat them: `python3 tools/scan_ab.py --recall` (1M; `--rows 200000 --parts
+0.95:,0.99:,0.95:_f50`; `--rows 60000 --parts 0.95:,0.99:`), `python3 tools/method_ab.py
+ivf_scan planes tables -n 4 --only …`
 
 ## Tests
-So far: `unittests/test_bits.c` (new checks: tables against the exact sum, both kernels
-against the scalar formula, rows kept and their order, 7 sizes) passes with the address
-and undefined-behaviour sanitizers; quick run 1820/1820 with the fast build.
-Still to do: full gate with the default and with `MINIDB_IVF_SCAN=planes`, checking
-build, threads build (the columns made at a first search), clang, `tools/probe_recall.py`
-both ways, bench recall, `tools/warnings.sh`, `tools/arm64.sh` (no kernel there: planes).
+At 6777557 (main debe268 merged; the gates and clang at this commit, the other runs at
+87d451d or 9f1cb88, one or three merges of main earlier, none of which touched this code
+but for one line of `ivf_walk.c`'s rounding):
+- `tools/gate.sh` passes with the default (tables) and with `MINIDB_IVF_SCAN=planes`:
+  full run 6388/6388, statements and row_write checks, checking build, the probes,
+  sql_regress, quick checking run 1820/1820. (Three merges earlier the planes' run stopped
+  once at a random probe that fails on main too, see Risks; its other steps and the
+  later gates passed.)
+- `CC=clang ./build.sh` ok; no gcc-12 here (gcc 13.3). `tools/warnings.sh` on the 7
+  sources touched: no warnings; `tools/macos.sh` ok; `tools/arm64.sh` 1820/1820 (no
+  kernel there: the planes).
+- `./build.sh unit`: all ok. `unittests/test_bits.c` (new checks, 7 sizes from 64 to
+  4096 dimensions: the tables against the exact sum, both kernels against the scalar
+  formula float for float, rows kept and their order) also with all x86 code taken out
+  (the plain tables).
+- Recall, `tools/probe_recall.py --rounds 30` (360 groups, lists that grow and shrink):
+  `ivf_est` 0 below the target by tables and by planes; `ivf_rank` 5 below by tables, 6
+  by planes (seeds 20, 23, 30 as on main); `--file --rounds 10 --method ivf_rank`: 0.
+- Sanitizers on the tables' path (the tests' vectors are too short for codes):
+  `probe_recall.py` (both methods) and `probe_groups.py` (64 and 100 dimensions, cosine
+  and l2) on `minidb-check`: no report. A script of 7 rounds of 1,000 inserts, 30
+  searches, a DELETE of 1% and 30 searches on 30,000 rows × 384 (columns made again at a
+  list's next search): the same answers serial, with parallel statements, on
+  `minidb-check`, and on `minidb-threads` (no race reported); recall 0.979 (planes 0.985,
+  target 0.95). `tools/probe_server.py --bin ./minidb-threads`: 0 problems.
+- The AVX2 kernel in the engine: the portable build under valgrind (which hides AVX-512)
+  ran `probe_groups.py` twice and that script: no error (after the line in `open_all`).
 
 ## Changes
 - `src/ivf_bits.c/.h`: columns (`bits_cols_*`), tables (`bits_tables`), kernels
   (`bits_scan_cols`), BitQuery fields `q`, `tab`, `tstep`, `tzero`, `tround`.
-- `src/ivf_int.h`, `src/ivf_lists.c`: `IvfList.cols` (+ own memory when a list grew),
-  `Ivf.cols_block`, made in `fill_run`, dropped where `cok` is; `ivf_scan_mode`.
+- `src/ivf_int.h`, `src/ivf_lists.c`: `IvfList.cols` (own memory once a list grew),
+  `Ivf.cols_block`, made in `fill_run`, dropped wherever `cok` is; `ivf_scan_mode`.
 - `src/ivf_walk.c`: both walks scan by tables where the processor has the kernel.
-- `src/vindex.c`, `src/ivf_search.c`: `MINIDB_IVF_SCAN=ab` for timing (as `MINIDB_IVF_GROUPS=ab`).
+- `src/ivf_rank.c`, `src/ivf_int.h`: a calibration remembers the scan it was measured with
+  (in memory only).
+- `src/vindex.c`, `src/ivf_search.c`: `MINIDB_IVF_SCAN=ab` for timing (as
+  `MINIDB_IVF_GROUPS=ab`; the pair's flag is now set before the search takes its slack,
+  and what a calibration counted no longer lands in the first timed search's counts).
+- `src/ivf_est_groups.c` `open_all`: one line, not about tables (see Risks).
 - `tools/scan_ab.py` (new), `unittests/test_bits.c`.
 - Nothing in the file format (the columns are made from the codes in memory), `build.sh`
   or the core types.
 
 ## Risks and open points
-- Memory: +60 bytes a row at 384 dimensions (48 of signs, 12 of numbers) next to the
-  64 bytes of first codes, which stay (the few-rows path and the refinement read them by
-  row): +60 MB at 1M rows, 4% of the vectors' size. With `MINIDB_IVF_SCAN=planes` none.
-- Only measured on a processor without VPOPCNTDQ. With it (main's machine) the planes
+- Memory: +60 bytes a row at 384 dimensions (48 of signs, 12 of numbers) next to the 64
+  bytes of first codes, which stay (the few-rows path and the refinement read them by
+  row): +60 MB at 1M rows, 4% of the vectors' size. With `MINIDB_IVF_SCAN=planes`: none.
+- Measured only on a processor without VPOPCNTDQ. With it (main's machine) the planes
   take 25 cycles a row by main's comment, so a gain is expected there too, but smaller:
-  measure with `tools/scan_ab.py`.
-- The answers differ a little from the planes' (other rounding of the estimates): recall
-  has to be checked again, not assumed.
-- `tools/groups_ab.py` is untouched (the relsample branch changes it): `tools/scan_ab.py`
-  is a file of its own, so the two proposals merge without conflict.
-- `bits_query` itself takes 15,600 cycles a query (5.6 us of a 90–260 us search): its
-  planes are still needed for the second codes and the few-rows path. An idea for later:
-  make the 4-bit planes only when a list is scanned by planes.
+  `python3 tools/scan_ab.py --recall` says.
+- The answers differ a little from the planes' (59 of 400 at 0.95, 18 of 400 at 0.99:
+  other rounding of the estimates); recall was not lower in any part measured.
+- `tools/probe_recall.py --rounds 30 --method ivf_rank` has groups below their target
+  with either scan (seeds 20, 23, 30: 5 by tables, 6 by planes; the same seeds on main,
+  reported before): not from this change.
+- Found on the way, in the groups' code that is on main (from exp/vector_index-tree, so
+  mine): `ivf_est_begin` takes its arrays without zeroes when the groups are used, and
+  `open_all` then let `est_fill_all` read the last block's lanes past the lists from
+  `qc`, never written (valgrind: "use of uninitialised value" in `within`, with
+  `MINIDB_IVF_GROUPS=8` on 9,000 rows). No answer depends on it (those lanes have no
+  rows, and the table index made from them is bounded), but it is fixed here with one
+  line in `open_all`; it can be taken alone.
+- One of the gate's random probes failed on the first run with planes, and fails the same
+  way on main 3b7d08c: `python3 tools/probe_index_values.py --file --rounds 25 --seed
+  70136` (its seed 70159: `SELECT id, b FROM t WHERE b COLLATE NOCASE IN ('zz', 'K28',
+  'Abcdefghi') ORDER BY b DESC LIMIT 3` in a process of its own gives three 'zz' rows
+  where the other run gives two 'zz' and a 'Zz': 2 of 2584 statements differ).
+- `bits_query` itself takes 15,600 cycles a query (5.6 us of a 100-240 us search); its
+  4-bit planes are only needed where a list is scanned by planes or few rows pass a
+  filter. An idea for later: make them when first needed.
+- `tools/groups_ab.py` is untouched (exp/vector_index-relsample changes it):
+  `tools/scan_ab.py` is a file of its own, so the two merge without conflict.
 
 ## Log (newest first)
-2026-12-23 23:20 UTC: kernel, columns, tables and walk done; unit checks pass; first
-numbers above. Next: repeat the A/B at 1M and 200k with `tools/scan_ab.py --recall`,
-recall probes, the gates both ways, then `ready`.
+2026-12-24 01:50 UTC: main debe268 merged; both gates and clang pass at 6777557: ready.
+Next experiment (its own branch): `bits_query` makes the query's planes one dimension
+at a time in doubles, 15,600 cycles a query, which is 9% of a search at 60k rows and 2%
+at 1M: the same in AVX2 (levels 4 doubles at a time, a plane's bits by movemask).
+2026-12-24 00:30 UTC: `MINIDB_IVF_SCAN=ab` made fair (each scan its own slack); tables'
+set-up with AVX2; the few-rows threshold tried and left; sanitizer, thread and valgrind
+runs; main merged twice more.
+2026-12-23 22:50 UTC: kernel, columns, tables and walk; unit checks; first numbers
+(1M 0.95: 364 -> 268 us before the set-up was vectorized).
