@@ -3,6 +3,8 @@
 
 #include "bert_pool.h"
 #include "catalog.h"
+#include "embed.h"
+#include "embed_ahead.h"
 #include "hub.h"
 #include "methods.h"
 #include "pragma.h"
@@ -77,6 +79,7 @@ struct Pipeline {
     size_t held_bytes;    /* answers ready and not printed */
     /* method batched: answers printed into the output's buffer and not
      * handed to the system yet, and since when the first of them waits */
+    bool embeds;          /* area embed_queries, method together: embed() calls of handed-out statements are noted */
     bool batches;
     StrBuf pend, sending; /* the answers that wait, and those a thread is writing */
     bool writing;         /* a thread writes (without the lock) */
@@ -472,6 +475,7 @@ Pipeline *pipeline_new(Db *db, Output *out) {
         if (!*end && us >= 0 && us <= 1000000000) p->min_ns = (int64_t)us * 1000;
     }
     p->batches = strcmp(default_method("statements"), "batched") == 0;
+    p->embeds = embed_ahead_on();
     p->batch_most = BATCH;
     p->batch_ns = (int64_t)BATCH_US * 1000;
     env = getenv("MINIDB_STATEMENTS_BATCH");
@@ -502,6 +506,12 @@ void pipeline_trace(const Pipeline *p) {
     if (p->batches) {
         fprintf(stderr, "minidb: statements batched: %llu answers of runs handed over in %llu writes\n",
                 (unsigned long long)p->n_sent, (unsigned long long)p->n_writes);
+    }
+    if (p->embeds) {
+        uint64_t n[EMBED_AHEAD_COUNTS];
+        embed_ahead_counts(n);
+        fprintf(stderr, "minidb: embed_queries together: %llu texts noted, %llu made in %llu batches, %llu times by two threads\n",
+                (unsigned long long)n[0], (unsigned long long)n[1], (unsigned long long)n[2], (unsigned long long)n[3]);
     }
 }
 
@@ -603,12 +613,14 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
     bool stop = false; /* no more are handed out in this run */
     bool held = false; /* … because its statements wait for each other */
     for (;;) {
+        const bool handing = !p->back && have && !stop && p->tail - p->head < p->window;
+        if (p->embeds) embed_ahead_coming(handing);
         if (p->back) {
             if (p->running == 0) break;
             wait_for(p, 0, -1);
             continue;
         }
-        if (have && !stop && p->tail - p->head < p->window) {
+        if (handing) {
             bool light = p->run_jobs >= LIGHT_AFTER && p->run_ns / (int64_t)p->run_jobs < p->min_ns / 2;
             /* statements most of which went to sleep, and that had the
              * processor for well under the time they took, waited for each
@@ -623,6 +635,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             Job *j = &p->jobs[p->tail % p->window];
             slot_clear(&j->text);
             sb_append(&j->text, *text, *len);
+            if (p->embeds) embed_ahead_scan(*text, *len);
             j->line = *line;
             j->col = *col;
             j->state = J_QUEUED;
@@ -662,6 +675,10 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
         }
     }
     p->active = false;
+    if (p->embeds) {
+        embed_ahead_coming(false);
+        embed_ahead_clear(); /* (no statement runs now) */
+    }
     if (p->batches) send_all(p);
     bool back = p->back;
     uint64_t from = p->head, to = p->tail, done = p->run_jobs;

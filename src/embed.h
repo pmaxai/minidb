@@ -40,6 +40,8 @@ void embed_prefetch_clear(void);
 /* Forgets the prefetched vectors of these texts (a streaming SELECT's
  * batch, done with them). */
 void embed_prefetch_forget(LoadedModel *m, const char *const *texts, const size_t *lens, size_t n);
+/* The model if it is loaded already, else NULL (loads nothing). */
+LoadedModel *embed_loaded(const ModelInfo *info);
 /* The model's weights fingerprint, computed once per process. */
 const char *embed_fingerprint(const ModelInfo *info);
 /* Is the model `name` present with weights fingerprint fp? */

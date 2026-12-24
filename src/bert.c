@@ -463,3 +463,65 @@ void bert_embed_many(Bert *m, const int32_t *const *ids, const int *lens, int n,
     pool_run(many_run, &job);
     pool_nosplit = false;
 }
+
+/* ---- a batch shared by the threads that want it ---- */
+
+struct BertBatch {
+    const Bert *m;
+    const int32_t *const *ids;
+    const int *lens;
+    int n, threads;
+    float *outs;
+    int *left;              /* rows of text i and of all after it */
+    atomic_int next, inside; /* the first text not taken; threads at work */
+};
+
+/* A pass of fewer rows than this reads the weights (10 MB of minilm's in 8
+ * bits, from the third-level cache) for too little. */
+enum { PASS_LEAST = 64 };
+
+BertBatch *bert_batch_new(const Bert *m, const int32_t *const *ids, const int *lens, int n, float *outs, int threads) {
+    BertBatch *b = xcalloc(1, sizeof *b);
+    b->m = m;
+    b->ids = ids;
+    b->lens = lens;
+    b->n = n;
+    b->threads = threads > 1 ? threads : 1;
+    b->outs = outs;
+    b->left = xmalloc(sizeof *b->left * (size_t)(n + 1));
+    b->left[n] = 0;
+    for (int i = n - 1; i >= 0; i--) b->left[i] = b->left[i + 1] + lens[i];
+    atomic_init(&b->next, 0);
+    atomic_init(&b->inside, 0);
+    return b;
+}
+
+void bert_batch_work(BertBatch *b) {
+    const int budget = batch_rows() > 1 ? batch_rows() : 1;
+    const bool nosplit = pool_nosplit;
+    pool_nosplit = true; /* (whole passes side by side, as bert_embed_many's) */
+    atomic_fetch_add(&b->inside, 1);
+    for (;;) {
+        int i = atomic_load(&b->next), e;
+        do {
+            if (i >= b->n) {
+                atomic_fetch_sub(&b->inside, 1);
+                pool_nosplit = nosplit;
+                return;
+            }
+            const int sharers = i == 0 ? b->threads : atomic_load(&b->inside);
+            int want = (b->left[i] + sharers - 1) / (sharers > 0 ? sharers : 1), rows = 0;
+            if (want < PASS_LEAST) want = PASS_LEAST;
+            if (want > budget) want = budget;
+            e = i;
+            while (e < b->n && (e == i || rows + b->lens[e] <= want)) rows += b->lens[e++];
+        } while (!atomic_compare_exchange_weak(&b->next, &i, e));
+        forward(b->m, b->ids + i, b->lens + i, e - i, b->outs + (size_t)i * (size_t)b->m->hidden);
+    }
+}
+
+void bert_batch_free(BertBatch *b) {
+    if (!b) return;
+    free(b->left);
+    free(b);
+}
