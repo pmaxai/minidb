@@ -1,0 +1,11 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true}
+{"ok": true, "columns": ["a"], "rows": [[3], [2]]}
+{"ok": true, "columns": ["a"], "rows": [[4]]}
+{"ok": true}
+{"ok": true, "columns": ["(SELECT a FROM t EXCEPT SELECT 1 ORDER BY 1 LIMIT :n)"], "rows": [[2]]}
+{"ok": true}
+{"ok": false, "error": {"code": "internal_error", "message": "read_vectors(): cannot open no such file", "line": 1, "column": 35, "hint": "check the path (relative paths start at the current directory) and that it is readable"}}
+{"ok": true, "columns": ["a"], "rows": [[2], [3]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "datatype mismatch", "line": 1, "column": 1, "hint": "expected an integer for LIMIT or OFFSET, found text"}}

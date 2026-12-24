@@ -1662,3 +1662,41 @@ search, keyword index from the file, column indexes through writes).
   stored: a new process did not check unique indexes on expressions or
   partial ones when it wrote to a large table it had not read
   (probe_cold_write.py and probe_index_alter.py find it now).
+
+## Done entries moved 2026-12-24 00:30 UTC
+- 15:48 UTC (23 Dec) speed: a correlated subquery on a large table still in the
+  file reads its few rows anew for each run and lets them go (cold_release),
+  instead of reading the table at its 65th run: a count, the last or no
+  comment per task 40 -> 3-4 ms in a process of its own. Fixes: FILTER made
+  aggregates of a NOCASE column compare its texts as BINARY (count(DISTINCT),
+  max, group_concat(DISTINCT)); tools/probe_cold.py compared half its queries
+  with a run that had not read the tables either.
+- 15:11 UTC (23 Dec) speed: in a large table still in the file, the ends of an
+  index's run are found by reading a few rows where its 8-byte prefixes are
+  alike (cold_edge.c), and ORDER BY … LIMIT, min() and max() along an index
+  read their rows only: 300k rows, one statement per process: a web address
+  21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
+  42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
+
+## Reflection 44
+2026-12-23 16:57 UTC, reflection 44 (same run, 13 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 15 min (11,133 scripts,
+  0 problems), threads, arm64 and small_limits (now with six more probes) ok.
+- Gains: timing everyday queries of an application (112 of them on a
+  multi-tenant schema, 1.3M rows) against sqlite3, warm and one per
+  process: gaps of 10-1000x that no benchmark or test showed (indexes by
+  several columns, NOCASE, expressions, partial ones, OR, joins by two
+  columns, long texts in stored indexes, sorts). Now 1.0 s against 1.8 for
+  all of them when warm; one per process about 1.5 against 0.95 (80 of
+  them; whole tables are read).
+- Found on the way: unique indexes on expressions were not checked in a new
+  process (duplicates stored), FILTER lost collations, a probe whose two
+  sides did the same thing. Probes that run a process per statement find
+  what those with one long session cannot.
+- Waste: optimizing by guess what a sample could tell (grouping before a
+  join made selective queries 20x slower until it asked for the share).
+- Recurring: a shortcut for one caller, written again for the next (range
+  walks, sorts): keysort.c, ix_picks and cold_entries replaced 3-5 each.
+- Next: 1. subqueries per row as one grouped pass (counts per parent);
+  2. joins and GROUP BY one per process without reading whole tables;
+  3. groups along an index; 4. closing the gap in Table.rows (DELETE).

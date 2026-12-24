@@ -45,5 +45,11 @@ done << 'LIST'
 ./minidb-check fuzz_file.py --rounds 100
 ./minidb probe_cold_kept.py --rounds 2
 ./minidb-check probe_cold_kept.py --rounds 1
+tools/cold_shell.py probe_sub_groups.py --rounds 2 --queries 30
+tools/param_shell.py probe_index_pick.py --rounds 8
+tools/serve_shell.py probe_index_values.py --rounds 8
+tools/serve_shell.py probe_txn.py
+tools/param_shell.py probe_upsert.py --rounds 8
+tools/serve_shell.py probe_upsert.py --rounds 8
 LIST
 [ $bad = 0 ] || exit 1

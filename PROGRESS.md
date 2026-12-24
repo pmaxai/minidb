@@ -1,27 +1,36 @@
 # Progress
-Updated: 2026-12-23 22:40 UTC
+Updated: 2026-12-24 00:20 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tree at 298ae46, -place at 6280b3f merged 20:51 UTC 23 Dec)
-Last run: unfinished: this run is still working (20:32 UTC); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (00:20 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
-tools/arm64.sh ok; no gcc-12 here.
-Benchmarks (16:55 UTC 23 Dec, 2 cores, Intel Xeon @ 2.10GHz, AVX-512 + AMX),
-full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99 0.006 (0.998) |
-exact 0.008 | vec_index_query 0.008 (0.979) | keyword 0.020 | hybrid 0.015 |
-embed_docs_minilm 2.8 | load_rows 0.51 | join3 0.007 | group_by 0.078 |
-server lookups 8 clients 1.1 million/s | server_commit_8 3.2x one client
-(target 3x, not met in every run). README.md has the table.
+tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
+Benchmarks (00:25 UTC 24 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
+AVX-512 + AMX), full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99
+0.007 (0.998) | exact 0.010 | vec_index_query 0.009 (0.979) | keyword 0.019 |
+hybrid 0.016 | embed_docs_minilm 3.3 | load_rows 0.50 | join3 0.007 |
+group_by 0.110 | server lookups 8 clients 0.9 million/s | server_commit_8 3.8x
+one client. README.md has the table.
 
 ## Current task
 None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 23:55 UTC (23 Dec) fixes, found with stand-ins for the program that any probe
+  can use (tools/cold_shell.py: a process per query; param_shell.py: literals
+  as parameters of prepared statements; serve_shell.py: through a server): a
+  join of a large table in the file with a derived table by a REAL key was
+  empty (since 23 Dec 17:42); preparing a compound query with LIMIT ? or
+  read_vectors(?, ?) failed; LIMIT (SELECT …) of a compound was refused;
+  searches at recall 0.95 found none of the nearest rows where numbers of 1e6
+  stand next to differences of 1 (floats cannot tell the lists apart: exact
+  search then).
 - 22:38 UTC (23 Dec) fixes: since 20:32 a query in a process of its own along an
   index with a long IN list or a function of constants could crash or give
   wrong rows (sets kept in an arena that was reset: `eval_borrow`, eval.h;
@@ -121,24 +130,21 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   SQLite since 2026-12-19.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-23 16:57 UTC, reflection 44 (same run, 13 commits since the last).
-- Deep checks: full checking run 6388/6388, fuzzer 15 min (11,133 scripts,
-  0 problems), threads, arm64 and small_limits (now with six more probes) ok.
-- Gains: timing everyday queries of an application (112 of them on a
-  multi-tenant schema, 1.3M rows) against sqlite3, warm and one per
-  process: gaps of 10-1000x that no benchmark or test showed (indexes by
-  several columns, NOCASE, expressions, partial ones, OR, joins by two
-  columns, long texts in stored indexes, sorts). Now 1.0 s against 1.8 for
-  all of them when warm; one per process about 1.5 against 0.95 (80 of
-  them; whole tables are read).
-- Found on the way: unique indexes on expressions were not checked in a new
-  process (duplicates stored), FILTER lost collations, a probe whose two
-  sides did the same thing. Probes that run a process per statement find
-  what those with one long session cannot.
-- Waste: optimizing by guess what a sample could tell (grouping before a
-  join made selective queries 20x slower until it asked for the share).
-- Recurring: a shortcut for one caller, written again for the next (range
-  walks, sorts): keysort.c, ix_picks and cold_entries replaced 3-5 each.
-- Next: 1. subqueries per row as one grouped pass (counts per parent);
-  2. joins and GROUP BY one per process without reading whole tables;
-  3. groups along an index; 4. closing the gap in Table.rows (DELETE).
+2026-12-24 00:20 UTC, reflection 45 (same run, 13 commits since the last).
+- Deep checks at 23:55 UTC: full checking run 6388/6388, fuzzer 15 min
+  (11,035 scripts, 0 problems), small_limits, threads, arm64, all 30 methods,
+  the full run on builds that see no AVX2, no AVX-512, no AMX: ok.
+- Gains: speed first (transactions, single changes, queries in a process of
+  their own: 10-100x), then 9 wrong answers or crashes found in 4 hours by
+  running old probes in new ways: stand-ins for the program (a process per
+  query, literals as parameters, a server), damage aimed at the pages'
+  fields, other compile settings, macOS's types.
+- Lesson: three of the nine were this run's own (23 Dec 17:42-20:32), each in
+  a new short cut for tables still in the file, each past a green gate. A new
+  short cut needs the stand-ins at once, not a probe of its own only (which
+  asks what its author thought of).
+- Waste: chasing the order of ties; SQL leaves it open and SQLite's own
+  versions differ.
+- Next: 1. compounds and joins with ORDER BY … LIMIT that read everything
+  (probe_slow: INTERSECT 2 ms against 0.02); 2. the text model with FP16
+  (Ideas, for the explorer); 3. groups of a join of large cold tables.

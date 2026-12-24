@@ -10,6 +10,13 @@
 #include <string.h>
 #include <sys/mman.h>
 
+static Table *vectors_table(void) {
+    Table *t = table_new("read_vectors");
+    table_add_column(t, "n", "INTEGER");
+    table_add_column(t, "v", "");
+    return t;
+}
+
 /* read_vectors('file.f32', dims): rows (n, v) from raw little-endian
  * float32 data. Returns a temporary table the caller frees. */
 static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
@@ -24,6 +31,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
         !eval_expr(ctx, s->args[0], &path) || !eval_expr(ctx, s->args[1], &dims)) {
         return NULL;
     }
+    if (((Db *)ctx->db)->dry && (path.type == VT_NULL || dims.type == VT_NULL)) return vectors_table(); /* (prepare: no values yet) */
     int64_t d = value_as_int(dims);
     if (path.type != VT_TEXT || d <= 0 || d > 65536) {
         db_error(err, "syntax_error", s->off, "read_vectors(): expected a file name and dimensions > 0");
@@ -54,9 +62,7 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
         db_error_hint(err, "check the number of dimensions");
         return NULL;
     }
-    Table *t = table_new("read_vectors");
-    table_add_column(t, "n", "INTEGER");
-    table_add_column(t, "v", "");
+    Table *t = vectors_table();
     size_t count = (size_t)size / row_bytes;
     rows_reserve(t, count);
     /* the rows' vectors point into the file mapped (no copy of them all

@@ -92,6 +92,15 @@ typedef struct Cands {
     uint32_t n;
 } Cands;
 
+/* The rounding of the numbers themselves in the estimates of L's rows: rr
+ * and cc are the squared lengths of the query and L's centre from ix->from.
+ * (It counts where a few numbers are far larger than the distances: some
+ * 1e6, the others about 1.) */
+static float rounding(const IvfList *L, double rr, double cc, double qq) {
+    const double far = sqrt(cc) + L->radius; /* (of any of its rows) */
+    return (float)(ivf_d2_error(rr, far * far) + 1e-7 * (qq + 1));
+}
+
 static float refine(const Ivf *ix, const BitQuery *bq, const ListView *v, uint32_t m, float *low) {
     ivf_walk_refined++;
     float err, d = bits_refine(bq, v->codes + (size_t)m * ix->stride, v->codes2 + (size_t)m * ix->stride2, v->base, &err);
@@ -230,7 +239,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
         }
         const double p = ivf_dotf(rel, ix->rel + (size_t)at * ix->dims, ix->dims), cc = ix->rnorm[at];
         const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
-        const float more = (float)(ivf_d2_error(rr, cc) + 1e-7 * (qq + 1)); /* the rounding of the numbers themselves */
+        const float more = rounding(L, rr, cc, qq);
         const uint8_t *cols = tables && L->n ? columns(ix, &ix->lists[at]) : NULL;
         if (cols && !bq.tab) bits_tables(&bq, a);
         ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + (cols ? bq.tround : bq.round))),
@@ -401,7 +410,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
         st->rows_tested += L->n;
         const double p = ivf_dotf(rel, ix->rel + (size_t)at * ix->dims, ix->dims), cc = ix->rnorm[at];
         const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
-        const float lmore = (float)(ivf_d2_error(rr, cc) + 1e-7 * (qq + 1));
+        const float lmore = rounding(L, rr, cc, qq);
         if (lmore > more) more = lmore;
         const uint8_t *cols = tables && L->n ? columns(ix, &ix->lists[at]) : NULL;
         if (cols && !bq.tab) bits_tables(&bq, a);

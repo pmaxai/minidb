@@ -94,6 +94,14 @@ void ivf_est_begin(IvfEstQuery *s, const IvfEst *e, const float *q, double q2, s
     s->best = s->key[ivf_argmin(s->key, nl)];
 }
 
+bool ivf_est_blurred(const IvfEst *e, double from2, double q2, double D) {
+    if (!(D > 0)) return false; /* (rows like the query are all in one list) */
+    const float *len = e->stat + S_OFF * est_padded(e->nlist);
+    float most = 0;
+    for (int c = 0; c < e->nlist; c++) most = len[c] > most ? len[c] : most;
+    return D < 2 * ivf_d2_error(q2 + from2, (double)most + from2);
+}
+
 int ivf_argmin(const float *v, int n) {
     int at = 0, c = 0;
     float m = INFINITY;

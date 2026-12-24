@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""A stand-in for `minidb --json` in which every query has a process of its
+own: what changes data goes to one session as usual, but each SELECT,
+VALUES or WITH … SELECT outside a transaction is answered by a new process on
+the same file, which finds the tables cold. So any probe or the public tests
+try the paths that read parts of a file:
+
+    MINIDB_BIN=./minidb tools/probe_nested.py --bin tools/cold_shell.py
+    MINIDB_BIN=… python3 tests/run.py --bin "$PWD/tools/cold_shell.py" --quick
+
+(best with a build with small limits, see tools/small_limits.sh: tables of
+40 rows then count as large). MINIDB_COLD_LOG=FILE notes what died.
+Other modes than --json run the program itself.
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+BIN = os.environ.get("MINIDB_BIN") or os.path.join(ROOT, "minidb")
+# what only the session knows
+SESSION = re.compile(r"\b(changes|total_changes|last_insert_rowid)\s*\(", re.I)
+WORD = re.compile(r"(?:\s+|--[^\n]*\n?|/\*.*?(?:\*/|$))*([A-Za-z]*)", re.S)
+
+
+def blank(s):
+    return re.sub(r"[^\n]", " ", s)
+
+
+class Splitter:
+    """Finds the ends of statements in text that comes in pieces."""
+
+    def __init__(self):
+        self.text, self.at, self.inside = "", 0, None
+
+    def feed(self, s):
+        self.text += s
+        out, i, t = [], self.at, self.text
+        start = 0
+        while i < len(t):
+            c = t[i]
+            if self.inside:
+                if self.inside == "--":
+                    if c == "\n":
+                        self.inside = None
+                elif self.inside == "/*":
+                    if c == "*" and i + 1 >= len(t):
+                        break
+                    if t.startswith("*/", i):
+                        self.inside = None
+                        i += 1
+                elif c == self.inside:
+                    self.inside = None  # (a doubled quote starts it again)
+            elif c in "'\"`":
+                self.inside = c
+            elif c == "[":
+                self.inside = "]"
+            elif c in "-/" and i + 1 >= len(t):
+                break
+            elif t.startswith("--", i) or t.startswith("/*", i):
+                self.inside = t[i:i + 2]
+                i += 1
+            elif c == ";":
+                out.append(t[start:i + 1])
+                start = i + 1
+            i += 1
+        self.text, self.at = t[start:], i - start
+        return out
+
+
+class Shell:
+    def __init__(self, args, path):
+        self.args, self.path, self.branch = args, path, None
+        if "--branch" in args:
+            self.branch = args[args.index("--branch") + 1]
+        self.session = subprocess.Popen([BIN, *args, path], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.done = ""  # the text so far, blank
+        self.depth = 0
+        self.stay = False
+
+    def own(self, sql, word):
+        if self.depth or self.stay or SESSION.search(sql):
+            return False
+        if word == "WITH":
+            return not re.search(r"\b(INSERT|UPDATE|DELETE|REPLACE)\b", re.sub(r"'[^']*'", "", sql), re.I)
+        return word in ("SELECT", "VALUES")
+
+    def run(self, sql):
+        word = WORD.match(sql).group(1).upper()
+        empty = not re.sub(r"--[^\n]*|/\*.*?\*/|[\s;]", "", sql, flags=re.S)
+        if empty:
+            self.feed(sql)
+        elif self.own(sql, word):
+            self.feed(blank(sql))
+            args = [a for i, a in enumerate(self.args) if a != "--branch" and (i == 0 or self.args[i - 1] != "--branch")]
+            if self.branch:
+                args += ["--branch", self.branch]
+            p = subprocess.run([BIN, *args, self.path], input=(self.done + sql).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            sys.stderr.buffer.write(p.stderr)
+            if p.returncode or p.stdout.count(b"\n") != 1:
+                self.died(sql, p)
+            sys.stdout.buffer.write(p.stdout)
+        else:
+            self.feed(sql)
+            line = self.session.stdout.readline()
+            sys.stdout.buffer.write(line)
+            self.follow(sql, word, line.startswith(b'{"ok": true'))
+        sys.stdout.buffer.flush()
+        self.done += blank(sql)
+
+    def died(self, sql, p):
+        log = os.environ.get("MINIDB_COLD_LOG")
+        if log:
+            keep = tempfile.mkdtemp(prefix="cold-", dir=os.path.dirname(os.path.abspath(log)))
+            subprocess.run(["cp", self.path, keep + "/x.db"])
+            with open(keep + "/x.sql", "w", errors="surrogateescape") as f:
+                f.write(sql)
+            with open(log, "a", errors="surrogateescape") as f:
+                f.write(f"{keep}: exit {p.returncode}, {len(p.stdout.splitlines())} lines: {sql[:300]!r}\n{p.stderr[-3000:].decode(errors='replace')}\n")
+        sys.stdout.buffer.flush()
+        os.kill(os.getpid(), 11)
+
+    def feed(self, s):
+        try:
+            self.session.stdin.write(s.encode("utf-8", "surrogateescape"))
+            self.session.stdin.flush()
+        except BrokenPipeError:
+            pass
+
+    def follow(self, sql, word, ok):
+        """Transactions, the branch, settings of the session."""
+        if not ok:
+            return
+        if word == "BEGIN" or word == "SAVEPOINT":
+            self.depth += 1
+        elif word in ("COMMIT", "END") or (word == "ROLLBACK" and not re.search(r"\bTO\b", sql, re.I)):
+            self.depth = 0
+        elif word == "RELEASE":
+            self.depth = max(self.depth - 1, 0)
+        elif word == "USE":
+            m = re.search(r"USE\s+BRANCH\s+(\"[^\"]*\"|\w+)", sql, re.I)
+            self.branch = m.group(1).strip('"') if m else self.branch
+        elif word in ("PRAGMA", "SET") and "=" in sql:
+            self.stay = True
+
+
+def main():
+    args = sys.argv[1:]
+    if "--json" not in args:
+        os.execv(BIN, [BIN, *args])
+    i, path = 0, None
+    keep = []
+    while i < len(args):
+        if args[i] == "--branch":
+            keep += args[i:i + 2]
+            i += 2
+            continue
+        if args[i].startswith("--"):
+            keep.append(args[i])
+        else:
+            path = args[i]
+        i += 1
+    with tempfile.TemporaryDirectory() as tmp:
+        sh = Shell(keep, path or os.path.join(tmp, "x.db"))
+        sp = Splitter()
+        rest = b""
+        while True:
+            piece = os.read(0, 1 << 20)
+            rest += piece
+            cut = len(rest)
+            if piece:  # (not in the middle of a character)
+                while cut and len(rest) - cut < 4 and rest[cut - 1] & 0xC0 == 0x80:
+                    cut -= 1
+                if cut and rest[cut - 1] >= 0xC0:
+                    cut -= 1
+                else:
+                    cut = len(rest)
+            text, rest = rest[:cut].decode("utf-8", "surrogateescape"), rest[cut:]
+            for sql in sp.feed(text):
+                sh.run(sql)
+            if not piece:
+                break
+        if sp.text.strip():
+            sh.run(sp.text)
+        sh.session.stdin.close()
+        out = sh.session.stdout.read()
+        sys.stdout.buffer.write(out)
+        sys.stdout.buffer.flush()
+        return sh.session.wait()
+
+
+if __name__ == "__main__":
+    code = main()
+    sys.exit(code if code >= 0 else 128 - code)
