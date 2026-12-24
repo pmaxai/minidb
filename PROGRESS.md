@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 08:14 UTC
+Updated: 2026-12-24 08:34 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
+  application_id are kept in the database, with transactions and branches (the
+  way applications number their schema; both answered nothing before);
+  query_only refuses writes; journal_mode, synchronous, cache_size … answer
+  as SQLite does and change nothing.
 - 08:14 UTC (24 Dec) ALTER TABLE … RENAME rewrites triggers as SQLite does
   (trigger_names.c; tools/probe_alter.py has triggers now: 210,000 statements,
   1 differs); UPDATE t AS x, DELETE FROM t AS x, INSERT INTO t AS x, INDEXED
@@ -78,14 +83,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
   estimate's sample relative to its lists' means: searches below recall 1
   x1.03-1.09, 200,000 rows now by groups, too).
-- 01:17 UTC (24 Dec) errors: two swapped letters count as one edit and names as
-  close are all suggested (conut() gave concat(), dtae() tan()); fts5, JSON
-  aggregate, window and table functions are suggested, too; 45 errors that
-  only said "check the statement" say the way out now; a wrong number of
-  values names the columns. tools/probe_typos.py: 8,195 misspelt names in the
-  tests' queries, 742 problems -> 0 (in the gate). A wrong table name before a
-  column (u.id) says what the tables of FROM are called; SELECTs of another
-  number of columns are pointed to themselves, not to the line before.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

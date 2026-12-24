@@ -315,7 +315,7 @@ static bool stmt_writes(const Stmt *st) {
     case ST_DROP_TRIGGER:
     case ST_CREATE_BRANCH:
     case ST_DROP_BRANCH: return true;
-    case ST_PRAGMA: return pragma_is_check(st->pragma); /* (nobody commits while pages are counted) */
+    case ST_PRAGMA: return pragma_is_check(st->pragma) || pragma_stores(st->pragma); /* (nobody commits while pages are counted) */
     default: return false;
     }
 }
@@ -473,6 +473,12 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     commits_enter(db, st, out);
     bool ok = false, put_off = false;
     bool writes = st && stmt_writes(st);
+    if (writes && pragma_query_only(db) && !(st->kind == ST_PRAGMA && pragma_is_check(st->pragma))) {
+        db_error(&err, "read_only", st->off, "attempt to write a readonly database");
+        db_error_hint(&err, "PRAGMA query_only = 0 lets this session write again");
+        st = NULL;
+        writes = false;
+    }
     if (st && st->kind != ST_SELECT && st->kind != ST_INSERT && st->kind != ST_UPDATE && st->kind != ST_DELETE) db->ddl++;
     const bool reads = st && stmt_reads(db, st);
     const bool waits = writes && db->pager && !(db->in_txn && db->locked) && !db->group.open;
@@ -481,7 +487,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     if (st && keyed_select(db, st, out)) st = NULL, ok = out->brief = true;
     else if (!out->streak) out_sync(out);
     if (st && point_select(db, st, out, &err, &ok)) st = NULL; /* answered from one row */
-    bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && st->kind != ST_PRAGMA;
+    bool rows_change = writes && st && st->kind != ST_CREATE_BRANCH && st->kind != ST_DROP_BRANCH && !(st->kind == ST_PRAGMA && !pragma_stores(st->pragma));
     if (rows_change && db->hub && !db->in_txn) hub_implicit(db);
     if (st && st->explain) {
         ctes_push(db, st->ctes, st->nctes, NULL);

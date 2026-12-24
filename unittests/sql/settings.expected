@@ -1,0 +1,71 @@
+{"ok": true, "columns": ["user_version"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[5]]}
+{"ok": true, "columns": ["application_id"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["application_id"], "rows": [[19778]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "sqlite_schema", "table", 5, 0, 0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[6]]}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[5]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[8]]}
+{"ok": true, "columns": ["user_version"], "rows": [[8]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[-5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["user_version"], "rows": [[12]]}
+{"ok": true, "columns": ["journal_mode"], "rows": [["memory"]]}
+{"ok": true, "columns": ["journal_mode"], "rows": [["memory"]]}
+{"ok": true, "columns": ["synchronous"], "rows": [[2]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["synchronous"], "rows": [[1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["synchronous"], "rows": [[2]]}
+{"ok": true, "columns": ["cache_size"], "rows": [[-2000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["cache_size"], "rows": [[-64000]]}
+{"ok": true, "columns": ["timeout"], "rows": [[5000]]}
+{"ok": true, "columns": ["timeout"], "rows": [[5000]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["temp_store"], "rows": [[2]]}
+{"ok": true, "columns": ["locking_mode"], "rows": [["normal"]]}
+{"ok": true, "columns": ["locking_mode"], "rows": [["exclusive"]]}
+{"ok": true, "columns": ["busy", "log", "checkpointed"], "rows": [[0, -1, -1]]}
+{"ok": true, "columns": ["page_size"], "rows": [[4096]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["page_size"], "rows": [[4096]]}
+{"ok": true, "columns": ["auto_vacuum"], "rows": [[0]]}
+{"ok": true, "columns": ["secure_delete"], "rows": [[2]]}
+{"ok": true, "columns": ["secure_delete"], "rows": [[2]]}
+{"ok": true, "columns": ["wal_autocheckpoint"], "rows": [[5]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["query_only"], "rows": [[1]]}
+{"ok": false, "error": {"code": "read_only", "message": "attempt to write a readonly database", "line": 62, "column": 1, "hint": "PRAGMA query_only = 0 lets this session write again"}}
+{"ok": false, "error": {"code": "read_only", "message": "attempt to write a readonly database", "line": 63, "column": 1, "hint": "PRAGMA query_only = 0 lets this session write again"}}
+{"ok": false, "error": {"code": "read_only", "message": "attempt to write a readonly database", "line": 64, "column": 1, "hint": "PRAGMA query_only = 0 lets this session write again"}}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["user_version"], "rows": [[12]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nope", "line": 71, "column": 15, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}

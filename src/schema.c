@@ -232,7 +232,8 @@ Table *schema_table(Db *db, bool sqlite) {
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
     while (k < n && hm_next(&db->catalog.tables, &it, &e)) {
-        if (!((const Table *)e->value)->temp) ts[k++] = e->value; /* (TEMP tables: not in the schema, as SQLite's sqlite_schema) */
+        const Table *t = e->value;
+        if (!t->temp && !is_hidden_name(t->name)) ts[k++] = e->value; /* (TEMP tables: not in the schema, as SQLite's sqlite_schema) */
     }
     qsort(ts, k, sizeof *ts, by_seq);
     /* every table's index list, merged by seq with the tables */
@@ -391,7 +392,9 @@ bool db_describe(Db *db, FILE *f) {
     size_t n = db->catalog.tables.len, it = 0, k = 0;
     Table **ts = xmalloc(sizeof(Table *) * (n + 1));
     const HmEntry *e;
-    while (k < n && hm_next(&db->catalog.tables, &it, &e)) ts[k++] = e->value;
+    while (k < n && hm_next(&db->catalog.tables, &it, &e)) {
+        if (!is_hidden_name(((const Table *)e->value)->name)) ts[k++] = e->value;
+    }
     qsort(ts, k, sizeof *ts, by_seq);
     size_t shown = 0;
     for (size_t i = 0; i < k; i++) {

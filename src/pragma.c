@@ -79,7 +79,7 @@ bool pragma_is_check(const PragmaStmt *pr) {
     return ascii_casecmp_n(pr->name, n, "integrity_check", 15) == 0 || ascii_casecmp_n(pr->name, n, "quick_check", 11) == 0;
 }
 
-bool pragma_reads(const PragmaStmt *pr) { return pragma_is_check(pr) || pragma_list_kind(pr->name, strlen(pr->name)) >= 0; }
+bool pragma_reads(const PragmaStmt *pr) { return pragma_is_check(pr) || pragma_stored(pr) || pragma_list_kind(pr->name, strlen(pr->name)) >= 0; }
 
 /* As SQLite's: one row "ok", or a row per problem. */
 static bool integrity_check(Db *db, const char *name, Output *out) {
@@ -178,6 +178,9 @@ bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     if (!pr->has_value && ascii_casecmp_n(pr->name, nl, "encoding", 8) == 0) return one_value(out, "encoding", v_text("UTF-8", 5));
     const bool defer = ascii_casecmp_n(pr->name, nl, "defer_foreign_keys", 18) == 0;
     if (defer || ascii_casecmp_n(pr->name, nl, "foreign_keys", 12) == 0) return foreign_keys(db, pr, defer, out, err);
+    bool known;
+    if (!pragma_setting(db, pr, out, err, &known)) return false;
+    if (known) return true;
     if (ascii_casecmp_n(pr->name, nl, "vector_recall", 13) != 0) {
         out_changes(out, 0); /* as SQLite: an unknown pragma does nothing */
         return true;

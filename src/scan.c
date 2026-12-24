@@ -205,7 +205,10 @@ void table_list_hint(Db *db, DbError *err, const char *want) {
     name_hint_init(&h, want);
     size_t it = 0;
     const HmEntry *e;
-    while (hm_next(&db->catalog.tables, &it, &e)) name_hint_add(&h, ((const Table *)e->value)->name);
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        const char *name = ((const Table *)e->value)->name;
+        if (!is_hidden_name(name)) name_hint_add(&h, name);
+    }
     for (size_t i = 0; i < db->ctes.len; i++) name_hint_add(&h, ((const Cte *)db->ctes.items[i])->name);
     name_hint_add(&h, "minidb_methods");
     name_hint_add(&h, "minidb_models");

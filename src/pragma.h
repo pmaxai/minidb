@@ -18,6 +18,18 @@ bool pragma_is_check(const struct PragmaStmt *pr);
 /* … or one that lists the schema (table_info etc.): both read the file. */
 bool pragma_reads(const struct PragmaStmt *pr);
 
+/* pragma_settings.c: user_version, journal_mode and the like (*known: is it
+ * one of them?); whether its
+ * value is kept in the database, and whether it writes it; whether PRAGMA
+ * query_only = 1 holds. */
+struct Db;
+struct DbError;
+struct Output;
+bool pragma_setting(struct Db *db, const struct PragmaStmt *pr, struct Output *out, struct DbError *err, bool *known);
+bool pragma_stored(const struct PragmaStmt *pr);
+bool pragma_stores(const struct PragmaStmt *pr);
+bool pragma_query_only(const struct Db *db);
+
 /* PRAGMA table_info's rows (cid, name, type, notnull, dflt_value, pk) for
  * table or view name (NULL: none), each to emit; also the table function
  * pragma_table_info. Rows have a 7th value, hidden (table_xinfo: with

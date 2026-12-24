@@ -43,6 +43,15 @@ typedef struct CommitGroup {
 /* A stand-in (cold.c). */
 struct ColdTable;
 
+enum { SETTINGS_MOST = 32 };
+typedef struct SessionSetting { /* PRAGMA … = v (pragma_settings.c) */
+    int64_t v;
+    bool set;
+} SessionSetting;
+/* A table named so is the engine's own: nothing lists it. */
+#define HIDDEN_NAME "\x01"
+static inline bool is_hidden_name(const char *n) { return n[0] == HIDDEN_NAME[0]; }
+
 struct Db {
     char *path;       /* NULL for an in-memory database */
     Catalog catalog;
@@ -62,6 +71,7 @@ struct Db {
      * (level 1), and the savepoints on top (levels 2.. as savepoints[1..];
      * savepoints[0] is level 1: BEGIN's, or the SAVEPOINT that began it) */
     bool in_txn;
+    SessionSetting settings[SETTINGS_MOST]; /* pragma_settings.c */
     uint64_t ddl;       /* statements so far that may have changed the schema (or the branch) */
     bool partial;       /* the failed statement (OR FAIL) left changes that stay */
     OnConflict failed;  /* what the broken constraint asked for (FAIL, ROLLBACK …) */

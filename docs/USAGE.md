@@ -271,9 +271,19 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "emp", "table", 2, 0, 0], ["main", "names", "view", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0]]}
   ```
   `PRAGMA database_list` and `encoding` answer too, and those of foreign
-  keys (see "Foreign keys"). Every other SQLite PRAGMA
-  (`journal_mode`, `synchronous`, `user_version` …) is accepted and does
-  nothing.
+  keys (see "Foreign keys"). `PRAGMA user_version` and `application_id`
+  keep a number each in the database (part of the transaction, and of the
+  branch):
+  ```sql
+  PRAGMA user_version = 5;
+  PRAGMA user_version;
+  {"ok": true, "columns": ["user_version"], "rows": [[5]]}
+  ```
+  After `PRAGMA query_only = 1` the session cannot change the database.
+  `journal_mode`, `synchronous`, `cache_size`, `busy_timeout`, `temp_store`,
+  `locking_mode`, `wal_checkpoint` … are answered as SQLite answers them, and
+  change nothing here: a commit is always in the file when it is answered.
+  Any other PRAGMA is accepted and does nothing.
 - Changes: `INSERT [OR ABORT|FAIL|IGNORE|REPLACE|ROLLBACK] … VALUES /
   SELECT / DEFAULT VALUES`, `UPDATE [OR …]`, `DELETE`, also after `WITH`.
   As in SQLite, `OR FAIL` keeps the rows done before the failing one and

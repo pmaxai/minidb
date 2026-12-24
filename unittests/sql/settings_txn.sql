@@ -1,0 +1,14 @@
+PRAGMA user_version = 5;
+PRAGMA user_version = 6;
+PRAGMA user_version;
+BEGIN;
+PRAGMA application_id = 7;
+PRAGMA application_id = 8;
+ROLLBACK;
+PRAGMA application_id;
+BEGIN;
+PRAGMA application_id = 7;
+CREATE TABLE t(a);
+PRAGMA application_id = 8;
+COMMIT;
+PRAGMA application_id;

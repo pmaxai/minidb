@@ -144,7 +144,9 @@ static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const
     VEC(Table *) v = {0};
     size_t it = 0;
     const HmEntry *e;
-    while (hm_next(&db->catalog.tables, &it, &e)) vec_push(&v, (Table *)e->value);
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        if (!is_hidden_name(((const Table *)e->value)->name)) vec_push(&v, (Table *)e->value);
+    }
     if (v.len) qsort(v.items, v.len, sizeof *v.items, by_seq);
     bool ok = true;
     for (size_t i = 0; ok && i < v.len; i++) {
