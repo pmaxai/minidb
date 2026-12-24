@@ -256,7 +256,7 @@ uint64_t cold_delete_all(Table *t) {
     if (!t->origin || filled(t) || t->partial) return 0;
     t->cold_work = 1;
     t->partial = false;
-    t->last_rowid = 0;
+    if (!t->autoinc) t->last_rowid = 0;
     table_log_all(t);
     table_touch(t);
     return t->root_rows;

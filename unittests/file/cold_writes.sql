@@ -67,3 +67,15 @@ COMMIT;
 SELECT rowid, * FROM b2 WHERE rowid < 3 OR k < 0;
 SELECT count(*), max(rowid) FROM b2;
 PRAGMA integrity_check;
+-- process: AUTOINCREMENT numbers are not used again after every row went
+CREATE TABLE au(id INTEGER PRIMARY KEY AUTOINCREMENT, n INT);
+INSERT INTO au(n) SELECT k FROM b;
+-- process
+DELETE FROM au;
+-- process
+INSERT INTO au(n) VALUES (1) RETURNING id;
+BEGIN;
+DELETE FROM au;
+INSERT INTO au(n) VALUES (2) RETURNING id;
+COMMIT;
+SELECT * FROM sqlite_sequence;

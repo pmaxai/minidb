@@ -3629,8 +3629,10 @@ had it: the look at the file's last row did not pass over rows the transaction h
 deleted (in 14e5dd2 only, two hours). INSERT OR REPLACE of a NULL into a NOT NULL UNIQUE
 column with a DEFAULT kept the row that already had the default's value: the conflict
 was looked up with the NULL (since 21 Dec; found by the explorer's run of
-tools/probe_cold_write.py with seed 145202). The probe now makes both cases often, and
-has triggers.
+tools/probe_cold_write.py with seed 145202). DELETE of all rows of an AUTOINCREMENT table
+let the numbers begin at 1 again (since 21 Dec). The probe now makes the first two cases
+often, and has triggers, ON CONFLICT … DO UPDATE, AUTOINCREMENT and sqlite_sequence:
+about 100,000 statements without a difference after the fixes.
 Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
 ROWID tables.
 
