@@ -57,7 +57,7 @@ scan to the rows that can reach the first k. Each decision calls
 | `hub`, `hub_commit`, `server` | `./minidb serve`: a thread and a `Db` per connection; the hub has the committed state (immutable table versions) readers take and the head the next writer starts from, one writer at a time, group commit, `minidb_sessions`; the server accepts connections (Unix socket, TCP with a token) and runs `requests` on each |
 | `value`, `realtext` (doubles to text: 64-bit powers of ten in `pow10_tab.h`, made by `tools/gen_pow10.py`) | `Value` type, text↔number (`parse_double`: exact 128-bit decimal → double for ≤ 19 digits and \|exp\| ≤ 19, strtod otherwise), comparison order, real formatting (digit for digit as SQLite 3.52+: 17, or fewer after 99 or 000 if they read back) |
 | `methods`, `threads` | method registry (area, name, note), `MINIDB_<AREA>` defaults, `minidb_methods`; `threads_max` (MINIDB_THREADS, else the cores this process may use) and `threads_run` for every thread pool; `threads_shared`: jobs that statements waiting for the same copy join |
-| `error`, `arena`, `strbuf`, `hashmap`, `util` | `DbError {code, message, hint, off}` (`off` → line/column; `NameHint`: "did you mean …?"); foundations (Vec, `sort_with`, `file_sync`), unit-tested in `unittests/` |
+| `error`, `dialect`, `arena`, `strbuf`, `hashmap`, `util` | `DbError {code, message, hint, off}` (`off` → line/column; `NameHint`: "did you mean …?"; `dialect`: tables of other databases' words and functions with how it is said here); foundations (Vec, `sort_with`, `file_sync`), unit-tested in `unittests/` |
 
 ## Memory
 

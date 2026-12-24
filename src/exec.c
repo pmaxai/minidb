@@ -395,6 +395,7 @@ void db_prepare_check(Db *db, const char *text, size_t len, Output *out) {
     } else {
         if (!err.set) db_error(&err, "internal_error", 0, "statement failed");
         if (err.off == ERR_AT_STATEMENT) err.off = st ? st->off : 0;
+        db_error_dialect_hint(&err, text, len, 0);
         db_error_default_hint(&err);
         out_discard(out);
         int l, c;
@@ -559,6 +560,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     store_end(db);
     if (err.set && err.off == ERR_AT_STATEMENT) err.off = stmt_start;
     if (err.set) {
+        db_error_dialect_hint(&err, text, len, stmt_start);
         db_error_default_hint(&err);
         out_discard(out);
         int l, c;

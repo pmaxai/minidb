@@ -1431,6 +1431,16 @@ SELECT * FORM t;
 {"ok": false, "error": {"code": "syntax_error", "message": "near 'FORM': syntax error", "line": 1, "column": 10, "hint": "expected FROM, found 'FORM'"}}
 ```
 
+Words, operators and functions of other databases (PostgreSQL, MySQL, SQL
+Server, pgvector, sqlite-vec: some 300 names) get how the same is said here:
+
+```
+SELECT * FROM t WHERE name ILIKE 'a%';
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'ILIKE': syntax error", "line": 1, "column": 28, "hint": "expected end of statement, found 'ILIKE'; LIKE ignores the case of ASCII letters already"}}
+SELECT now();
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: now", "line": 2, "column": 8, "hint": "datetime('now') is the time as 'YYYY-MM-DD HH:MM:SS' (UTC), date('now') the day, unixepoch() its seconds; as a DEFAULT: CURRENT_TIMESTAMP; did you mean pow()?"}}
+```
+
 As in SQLite, names are checked for the whole statement, also inside
 subqueries that never run (here `t` is empty, so the `IN` list is never
 needed). The one exception is SQLite's own: below `… AND 0` (a literal

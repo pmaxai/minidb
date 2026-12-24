@@ -79,7 +79,8 @@ parent's column would take it); its error for more than 1000 levels, "triggers
 nested too deep", is the older "too many levels of trigger recursion" here.
 Told earlier than in SQLite, on purpose: an index on `date('now')` or
 `'localtime'` is refused when it is made (SQLite: with the first row), an
-unknown collation when it is parsed. So the `*diff.py` tools below
+unknown collation when it is parsed, and `"Ann"` where no column has the name
+is an error with a hint (SQLite takes it as a text). So the `*diff.py` tools below
 report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
 probe_strings, probe_upsert).
 

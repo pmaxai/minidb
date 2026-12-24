@@ -44,6 +44,9 @@ bool db_error(DbError *e, const char *code, uint32_t off, const char *fmt, ...)
     __attribute__((format(printf, 4, 5)));
 /* Gives an error without a hint the generic hint of its code. */
 void db_error_default_hint(DbError *e);
+/* If the statement (it starts at start in text) failed over a word or
+ * function that another database has: how that is said here (dialect.c). */
+void db_error_dialect_hint(DbError *e, const char *text, size_t len, size_t start);
 void db_error_hint(DbError *e, const char *fmt, ...)
     __attribute__((format(printf, 2, 3)));
 

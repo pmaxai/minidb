@@ -15,8 +15,8 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "invalid Unicode escape", "line": 16, "column": 8, "hint": "expected \\XXXX, \\uXXXX, \\+XXXXXX or \\UXXXXXXXX (hexadecimal digits), or \\\\ for a backslash"}}
 {"ok": true, "columns": ["unistr(null)", "unistr(12)", "typeof(unistr(12))", "hex(unistr('\\0000x'))"], "rows": [[null, "12", "text", "0078"]]}
 {"ok": true, "columns": ["unistr_quote('abc')", "unistr_quote('a''b')", "unistr_quote(1.5)", "unistr_quote(null)", "unistr_quote(x'00ff')", "unistr_quote('a\\b')", "unistr_quote('a\\b'||char(9,27,127,1))"], "rows": [["'abc'", "'a''b'", "1.5", "NULL", "X'00FF'", "'a\\b'", "unistr('a\\\\b\\u0009\\u001b\\u0001')"]]}
-{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 19, "column": 12, "hint": "no function with a similar name exists; check the name"}}
-{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 20, "column": 14, "hint": "no function with a similar name exists; check the name"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 19, "column": 12, "hint": "there are no regular expressions: LIKE 'a%', GLOB '[0-9]*', instr(), replace() and substr() do the most common"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 20, "column": 14, "hint": "there are no regular expressions: LIKE 'a%', GLOB '[0-9]*', instr(), replace() and substr() do the most common"}}
 {"ok": true, "columns": ["g", "median(x)"], "rows": [[1, 2.0], [2, 5.0], [4, null], [5, 1.5]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "input to median() is not numeric", "line": 22, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
 {"ok": true, "columns": ["median(x)"], "rows": [[null]]}

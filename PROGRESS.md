@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 09:40 UTC
+Updated: 2026-12-24 09:48 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:48 UTC (24 Dec) errors: statements as PostgreSQL, MySQL, SQL Server,
+  pgvector or sqlite-vec have them (ILIKE, x::text, now(), <=>, SHOW TABLES,
+  ON DUPLICATE KEY, vec0 …: ~100 words, ~300 functions; dialect.c) say how it
+  is said here, after what was expected and found. unittests/sql/dialect_ways
+  runs every form the hints recommend. "Ann" as a text is told apart, too.
 - 09:40 UTC (24 Dec) SQLite's binary JSON (jsonb.c): the jsonb_ functions,
   blobs of it wherever JSON is taken, jsonb_each, jsonb_tree,
   json_array_insert; PRAGMA function_list, compile_options, collation_list.
@@ -75,13 +80,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
   search; an ORDER BY term written out as in the result list is computed once
   (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
-- 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
-  content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
-  way to a keyword index over an existing table works now. Triggers run
-  statements inside statements, row by row; tables without cost nothing.
-  tools/probe_triggers.py: 600,000 random statements against SQLite, also
-  through a server, with parameters, a process per statement and on files:
-  0 differ but one (a subquery SQLite runs once per statement).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

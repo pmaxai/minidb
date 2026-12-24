@@ -19,7 +19,7 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "prefix length out of range (max 999)", "line": 19, "column": 38, "hint": "fts5 arguments are column names (optionally UNINDEXED) and options tokenize = '…', prefix = '…', content = 'table', content_rowid = 'column'"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "multiple tokenize=... directives", "line": 20, "column": 56, "hint": "fts5 arguments are column names (optionally UNINDEXED) and options tokenize = '…', prefix = '…', content = 'table', content_rowid = 'column'"}}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "syntax_error", "message": "near ')': syntax error", "line": 22, "column": 37, "hint": "expected a module argument, found ')'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ')': syntax error", "line": 22, "column": 37, "hint": "expected a module argument, found ')'; leave the comma before ')' out"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "virtual tables may not be indexed", "line": 23, "column": 19, "hint": "t is an fts5 table; it can be queried, inserted into, updated, deleted from, renamed and dropped (DROP TABLE t, then CREATE VIRTUAL TABLE again)"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "virtual tables may not be altered", "line": 24, "column": 13, "hint": "t is an fts5 table; it can be queried, inserted into, updated, deleted from, renamed and dropped (DROP TABLE t, then CREATE VIRTUAL TABLE again)"}}
 {"ok": true, "changes": 0}
