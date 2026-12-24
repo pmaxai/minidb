@@ -59,8 +59,9 @@ input already holds another `INSERT`, `UPDATE` or `DELETE`, a short change
 outside a transaction leaves its commit to a later one: the write lock and
 the view stay, the changes stay noted in the tables' logs, the answer is
 held back (`Db.group`). The group is written as one generation when no such
-statement follows, 2 ms after its first one, or when a statement took over
-1 ms; then the lock is given back, and only then the answers are printed
+statement follows, 2 ms after its first one (100 ms while fewer than 32
+answers are held back, method `wide`), or when a statement took over 20 ms
+(method `grouped`: 1 ms); then the lock is given back, and only then the answers are printed
 (their reader may be waiting for another process). If the write fails, all
 of the group's changes are gone and their answers say so. Changes through
 stand-ins (`cold_write.c`) commit by themselves; while others wait, such a

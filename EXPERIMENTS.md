@@ -28,7 +28,7 @@
 | row_write | cells (store_write.c, 2026-12-23): a commit encodes a changed row that fits a leaf as the finished leaf cell, which the tree takes as it is (one reserve, no malloc, copy and free a row) | default | COMMIT of 1M rows 0.258 -> 0.189 s; load_rows 0.530 -> 0.429 s (medians of 7 in turn; best 0.499 -> 0.384); the file is the same byte for byte | main (exp/row_write-cells) |
 | statements | batched (pipeline.c, 2026-12-23): ahead, and the answers of SELECTs that run side by side are handed to the client in batches (more the longer the statements take, never while a core is free) | default | the 12 vec1m searches x1.02-1.45 (r95 0.0069 -> 0.0063 s, exact_f10 0.0107 -> 0.0074), keyword, hybrid, range, join3, loads the same within +-10% | exp/statements-batched (f8ac4c2) |
 | statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | kept (default before 2026-12-23 13:00) | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
-| commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | default | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
+| commits | wide (commits.c, 2026-12-24): as grouped, and a group that holds back fewer than 32 answers lasts up to 100 ms, of statements of up to 20 ms and 1 MB of text each | default | medians of 9 in turn, twice: vec_index_insert 0.056 -> 0.041 and 0.046 -> 0.039 s, embed_docs_potion 0.051 -> 0.041 and 0.053 -> 0.046, single_inserts the same | exp/commits-wide (a8ad38e) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
 | server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
@@ -70,6 +70,7 @@ Status is one of: default, kept, dropped, in progress.
 | row_write | values: the values encoded into the batch, a cell made of them by the tree | kept (default before 2026-12-23) | see above | main |
 | statements | parallel (pipeline.c, 2026-12-22): SELECTs that wait in the input together run on several reader sessions, answers in order | kept (default before 2026-12-23) | search benchmarks x1.3-2.0 on 2 cores (vec1m_* 0.008-0.020 -> 0.004-0.013 s, hybrid 0.030 -> 0.015, group_by 0.126 -> 0.093) | exp/statements-parallel (3cd9d78) |
 | statements | serial: one statement after the other | kept (default before 2026-12-22) | see above | main |
+| commits | grouped (commits.c, 2026-12-22): single changes that wait in the input share a sync, their answers printed after it | kept (default before 2026-12-24) | single_inserts 0.96 -> 0.041 s; 10,000 inserts into a 100,000-row file 1.0 -> 0.05 s, 3000 random UPDATEs 0.33 -> 0.097 | main |
 | commits | single: a sync for every statement outside a transaction | kept (default before 2026-12-22) | see above | main |
 | vector_scan | searches over joins: the nearest 4k + 32 rows (or the best by rank) of the searched table joined first, 8 times as many while fewer than k come through, a full join past 1/8 of the table (jointopk.c, 2026-12-23); also GROUP BY … ORDER BY min(distance), and scores made of a distance (score.c: 1 - d, 1 / (1 + d), round(d, 3), -rank) in ORDER BY and WHERE | default | chunks JOIN docs, 30k x 64: 5.8 -> 0.3 ms; fts5 JOIN docs, 60k texts: 54 -> 0.3 ms (sqlite3 7.3); ORDER BY 1 - d DESC, 30k x 64: 3.3 -> 0.5 ms | main |
 | vector_scan | query vectors from a scalar subquery, a one-row table, a row found by its id or the enclosing query count as constants (pinvec.c, 2026-12-23); min(distance) without GROUP BY from the nearest rows | default | 30k x 64: "more like row 7" 2.1-3.3 -> 0.5 ms (as with the vector written out); the nearest other row for 50 rows 160 -> 17 ms; first such search on a file of 100k x 128 42 -> 2 ms, the process included | main |
@@ -3500,3 +3501,21 @@ subquery in WHERE that reads a column two levels out gave the first row's result
 for all; `UPDATE t SET x = EXISTS (SELECT … FROM t …)` looked in a set of the
 old values; max() of a NOCASE column takes the last of equal texts, as SQLite's
 walk of the index does.
+
+## commits: wide (2026-12-24, exp/commits-wide at a8ad38e, new default)
+Idea (the explorer's): method grouped takes statements of up to 1 ms and 16 KB of
+text into groups of up to 2 ms, so INSERTs of a thousand vectors or a hundred
+texts, sent one after the other, each paid for a sync of their own. A group that
+holds back few answers (under 32) may go on for up to 100 ms, with statements of up
+to 20 ms and 1 MB. Many quick statements are grouped as before: one group of 100 ms
+for 10,000 of them made 2 syncs instead of 17 and was slower (0.053 -> 0.069 s), as
+the client then reads no answers while the next statements run.
+The explorer's numbers (2 cores Xeon 2.80 GHz, medians of 9): vec_index_insert
+0.042 -> 0.033 s, embed_docs_potion 0.050 -> 0.037, single_inserts the same; syncs
+16-18 -> 2 and 20 -> 4; the keyword documents' load 1.07-1.19 -> 0.82-0.93 s.
+Main's (reviewed at a8ad38e; 2 cores Xeon @ 2.10 GHz): x1.37 and
+x1.18, x1.24 and x1.15 in two rounds (table above).
+Weakness: answers are held back for up to 100 ms, though only for a client that
+sent the next statement already.
+Not built: a group over the end of a read (a statement whose successor has only
+begun to arrive commits alone), about 1 ms of embed_docs_potion.
