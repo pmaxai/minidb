@@ -275,6 +275,168 @@ void bits_query(BitQuery *b, const float *q, uint32_t dims, Arena *a) {
     b->round2 = (float)(planes(q, dims, 6, 5, b->pad, b->plane2, &step, &sum) / 0.038);
     b->step2 = (float)step;
     b->zero2 = (float)(-3.5 * sum);
+    b->q = q;
+    b->tab = NULL;
+}
+
+/* ---- the scan by tables ---- */
+
+enum { COLS_DIMS_MOST = 2048 }; /* (a row's entries are summed in 16 bits) */
+
+/* The kernel of this processor: 2 with AVX-512 (64 rows an instruction),
+ * 1 with AVX2 (32), 0: none. */
+static int cols_isa(void) {
+#ifdef HAVE_X86
+    if (__builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq") &&
+        __builtin_cpu_supports("avx512vl")) {
+        return 2;
+    }
+    if (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) return 1;
+#endif
+    return 0;
+}
+
+/* (VPOPCNTDQ: the planes' scan is limited by the memory's speed then, as
+ * the tables' is, and needs no second copy of the codes) */
+bool bits_cols_faster(void) {
+#ifdef HAVE_X86
+    return !__builtin_cpu_supports("avx512vpopcntdq");
+#else
+    return true;
+#endif
+}
+
+bool bits_cols_have(uint32_t dims) { return dims >= MIN_DIMS && dims <= COLS_DIMS_MOST && cols_isa() > 0; }
+
+/* Lines of signs per block: one for every 8 dimensions. */
+static size_t cols_lines(uint32_t dims) { return words_of(dims) * 8; }
+size_t bits_cols_block(uint32_t dims) { return (cols_lines(dims) + 3 * sizeof(float)) * BITS_BLOCK; }
+size_t bits_cols_room(uint32_t dims, uint32_t n) { return bits_cols_block(dims) * (((size_t)n + BITS_BLOCK - 1) / BITS_BLOCK); }
+
+void bits_cols_make(const uint8_t *codes, uint32_t n, uint32_t dims, uint8_t *cols) {
+    const size_t lines = cols_lines(dims), block = bits_cols_block(dims), stride = bits_stride(dims);
+    memset(cols, 0, bits_cols_room(dims, n));
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *c = codes + (size_t)i * stride;
+        uint8_t *at = cols + (size_t)(i / BITS_BLOCK) * block;
+        const uint32_t r = i % BITS_BLOCK;
+        for (size_t p = 0; p < lines; p++) at[p * BITS_BLOCK + r] = c[p];
+        BitNum num;
+        memcpy(&num, c + lines, sizeof num);
+        float *f = (float *)(void *)(at + lines * BITS_BLOCK); /* (blocks are aligned to 64) */
+        f[r] = num.a, f[BITS_BLOCK + r] = num.b, f[2 * BITS_BLOCK + r] = num.err;
+    }
+}
+
+/* The tables of the query q (zeros up to its last group's end): a group's
+ * 16 sums lie between the sum of its negative numbers and that of its
+ * positive ones; tab has them counted from the first, in steps of a 127th
+ * of the widest group's range. range: that range; least: Σ of the negative
+ * numbers; all: Σ q; lost: Σ over all entries of (what rounding moved it
+ * by)², in steps. */
+static void tables_plain(const float *q, uint32_t groups, uint8_t *tab, float *range, double *least, double *all, float *lost) {
+    *range = 0, *least = 0, *all = 0, *lost = 0;
+    for (uint32_t g = 0; g < groups; g++) {
+        float neg = 0, size = 0;
+        for (uint32_t i = 4 * g; i < 4 * g + 4; i++) {
+            neg += q[i] < 0 ? q[i] : 0, size += q[i] < 0 ? -q[i] : q[i];
+            *all += q[i];
+        }
+        *least += neg;
+        *range = size > *range ? size : *range;
+    }
+    const float inv = *range > 0 ? 127 / *range : 0;
+    for (uint32_t g = 0; g < groups; g++) {
+        float q4[4], zero = 0;
+        for (uint32_t k = 0; k < 4; k++) {
+            q4[k] = q[4 * g + k] * inv;
+            zero -= q4[k] < 0 ? q4[k] : 0;
+        }
+        for (int m = 0; m < 16; m++) { /* entry m: the sum over m's bits, from the least one */
+            const float e = zero + (float)(m & 1) * q4[0] + (float)(m >> 1 & 1) * q4[1] + (float)(m >> 2 & 1) * q4[2] +
+                            (float)(m >> 3 & 1) * q4[3];
+            const int u = (int)(e + 0.5f);
+            tab[16 * (size_t)g + m] = (uint8_t)(u > 127 ? 127 : u < 0 ? 0 : u);
+            *lost += ((float)tab[16 * (size_t)g + m] - e) * ((float)tab[16 * (size_t)g + m] - e);
+        }
+    }
+}
+
+#ifdef HAVE_X86
+/* The same, a group's 16 entries at once (measured for 384 dimensions:
+ * 3,000 cycles, where tables_plain takes 24,000, a tenth of a search that
+ * reads few lists). */
+__attribute__((target("avx2,fma"))) static void tables_avx2(const float *q, uint32_t groups, uint8_t *tab, float *range,
+                                                            double *least, double *all, float *lost) {
+    const __m256 sign = _mm256_set1_ps(-0.0f), none = _mm256_setzero_ps();
+    __m256 widest = none;
+    __m256d negs = _mm256_setzero_pd(), sum = negs;
+    for (uint32_t i = 0; i < 4 * groups; i += 8) { /* (groups: a multiple of 16) */
+        const __m256 x = _mm256_loadu_ps(q + i), size = _mm256_andnot_ps(sign, x), neg = _mm256_min_ps(x, none);
+        __m256 t = _mm256_add_ps(size, _mm256_permute_ps(size, 0x4E)); /* a group's 4 are a half of the register */
+        t = _mm256_add_ps(t, _mm256_permute_ps(t, 0xB1));
+        widest = _mm256_max_ps(widest, t);
+        negs = _mm256_add_pd(negs, _mm256_add_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(neg)), _mm256_cvtps_pd(_mm256_extractf128_ps(neg, 1))));
+        sum = _mm256_add_pd(sum, _mm256_add_pd(_mm256_cvtps_pd(_mm256_castps256_ps128(x)), _mm256_cvtps_pd(_mm256_extractf128_ps(x, 1))));
+    }
+    _Alignas(32) float w[8];
+    _Alignas(32) double d[4];
+    _mm256_store_ps(w, widest);
+    *range = w[0] > w[4] ? w[0] : w[4];
+    _mm256_store_pd(d, negs);
+    *least = d[0] + d[1] + d[2] + d[3];
+    _mm256_store_pd(d, sum);
+    *all = d[0] + d[1] + d[2] + d[3];
+    const __m128 inv = _mm_set1_ps(*range > 0 ? 127 / *range : 0);
+    const __m256 half = _mm256_set1_ps(0.5f), bit0 = _mm256_setr_ps(0, 1, 0, 1, 0, 1, 0, 1), bit1 = _mm256_setr_ps(0, 0, 1, 1, 0, 0, 1, 1),
+                 bit2 = _mm256_setr_ps(0, 0, 0, 0, 1, 1, 1, 1);
+    const __m256i most = _mm256_set1_epi32(127);
+    __m256 moved = none;
+    for (uint32_t g = 0; g < groups; g++) {
+        const __m128 x = _mm_mul_ps(_mm_loadu_ps(q + 4 * (size_t)g), inv);
+        __m128 n = _mm_min_ps(x, _mm_setzero_ps());
+        n = _mm_add_ps(n, _mm_movehl_ps(n, n));
+        n = _mm_add_ss(n, _mm_shuffle_ps(n, n, 1));
+        const __m256 zero = _mm256_sub_ps(none, _mm256_broadcastss_ps(n));
+        const __m256 lo = _mm256_fmadd_ps(bit2, _mm256_broadcastss_ps(_mm_shuffle_ps(x, x, 2)),
+                                          _mm256_fmadd_ps(bit1, _mm256_broadcastss_ps(_mm_shuffle_ps(x, x, 1)),
+                                                          _mm256_fmadd_ps(bit0, _mm256_broadcastss_ps(x), zero)));
+        const __m256 hi = _mm256_add_ps(lo, _mm256_broadcastss_ps(_mm_shuffle_ps(x, x, 3)));
+        const __m256i ulo = _mm256_min_epi32(_mm256_cvttps_epi32(_mm256_add_ps(lo, half)), most),
+                      uhi = _mm256_min_epi32(_mm256_cvttps_epi32(_mm256_add_ps(hi, half)), most);
+        const __m256 dlo = _mm256_sub_ps(_mm256_cvtepi32_ps(ulo), lo), dhi = _mm256_sub_ps(_mm256_cvtepi32_ps(uhi), hi);
+        moved = _mm256_add_ps(moved, _mm256_fmadd_ps(dlo, dlo, _mm256_mul_ps(dhi, dhi)));
+        /* entries 0 … 3 and 8 … 11, then 4 … 7 and 12 … 15: into their order */
+        const __m256i u = _mm256_permute4x64_epi64(_mm256_packs_epi32(ulo, uhi), 0xD8);
+        _mm_store_si128((void *)(tab + 16 * (size_t)g), _mm_packus_epi16(_mm256_castsi256_si128(u), _mm256_extracti128_si256(u, 1)));
+    }
+    _mm256_store_ps(w, moved);
+    *lost = w[0] + w[1] + w[2] + w[3] + w[4] + w[5] + w[6] + w[7];
+}
+#endif
+
+void bits_tables(BitQuery *b, Arena *a) {
+    const uint32_t groups = (uint32_t)cols_lines(b->dims) * 2;
+    char *mem = arena_alloc_raw(a, (size_t)groups * 16 + 64);
+    uint8_t *tab = (uint8_t *)(mem + (64 - (uintptr_t)mem % 64) % 64);
+    float *q = arena_alloc_raw(a, sizeof(float) * 4 * (size_t)groups);
+    memcpy(q, b->q, sizeof(float) * b->dims);
+    memset(q + b->dims, 0, sizeof(float) * (4 * (size_t)groups - b->dims));
+    float range, lost;
+    double least, all;
+#ifdef HAVE_X86
+    if (cols_isa() > 0) tables_avx2(q, groups, tab, &range, &least, &all, &lost);
+    else
+#endif
+        tables_plain(q, groups, tab, &range, &least, &all, &lost);
+    /* s·q = 2 · (q's sum over the + signs) − Σ q; what the rounding adds
+     * to the errors (a row has one of a group's 16 entries): as bits_query
+     * has it for the planes */
+    const double step = range > 0 ? (double)range / 127 : 1;
+    b->tstep = (float)(2 * step);
+    b->tzero = (float)(2 * least - all);
+    b->tround = (float)(4 * (lost / 16) * step * step / 0.36);
+    b->tab = tab;
 }
 
 static inline float estimate(const BitQuery *b, uint32_t u, const BitNum *n, float base) {
@@ -483,4 +645,121 @@ float bits_refine(const BitQuery *b, const uint8_t *code, const uint8_t *code2, 
     if (__builtin_cpu_supports("popcnt")) return estimate2(b, refine_popcnt(b, code, code2), &n, base);
 #endif
     return estimate2(b, refine_words(b, code, code2), &n, base);
+}
+
+#ifdef HAVE_X86
+/* The next block is asked for while this one is added up. */
+static inline void cols_ahead(const uint8_t *cols, size_t block) {
+    for (size_t o = 0; o < block; o += 64) _mm_prefetch((const char *)cols + block + o, _MM_HINT_T0);
+}
+
+#define VT __attribute__((target("avx512f,avx512bw,avx512dq,avx512vl")))
+VT static uint32_t scan_cols(const BitQuery *b, const uint8_t *cols, uint32_t n, Bound g, uint32_t *out, float *est, float *low) {
+    const size_t lines = cols_lines(b->dims), block = bits_cols_block(b->dims);
+    const __m512i nib = _mm512_set1_epi8(0x0F), byte = _mm512_set1_epi16(0x00FF);
+    const __m512 step = _mm512_set1_ps(b->tstep), zero = _mm512_set1_ps(b->tzero), base = _mm512_set1_ps(g.base),
+                 slack = _mm512_set1_ps(g.slack), lim = _mm512_set1_ps(g.lim);
+    const __m512i iota = _mm512_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    uint32_t o = 0;
+    for (uint32_t at = 0; at < n; at += BITS_BLOCK, cols += block) {
+        /* every row's sum of table entries: the rows are the bytes of a line;
+         * two groups' entries (each at most 127) added as bytes, then the
+         * even and the odd rows' sums in 16 bits */
+        __m512i even = _mm512_setzero_si512(), odd = even;
+        cols_ahead(cols, block);
+        for (size_t p = 0; p < lines; p++) {
+            const __m512i x = _mm512_load_si512((const void *)(cols + p * BITS_BLOCK));
+            const __m512i t0 = _mm512_broadcast_i32x4(_mm_load_si128((const void *)(b->tab + 32 * p)));
+            const __m512i t1 = _mm512_broadcast_i32x4(_mm_load_si128((const void *)(b->tab + 32 * p + 16)));
+            const __m512i s = _mm512_add_epi8(_mm512_shuffle_epi8(t0, _mm512_and_si512(x, nib)),
+                                              _mm512_shuffle_epi8(t1, _mm512_and_si512(_mm512_srli_epi16(x, 4), nib)));
+            even = _mm512_add_epi16(even, _mm512_and_si512(s, byte));
+            odd = _mm512_add_epi16(odd, _mm512_srli_epi16(s, 8));
+        }
+        /* rows 16l … 16l + 7 in lane l of lo, 16l + 8 … 16l + 15 in lane l of hi */
+        _Alignas(64) uint16_t lo[32], hi[32];
+        _mm512_store_si512((void *)lo, _mm512_unpacklo_epi16(even, odd));
+        _mm512_store_si512((void *)hi, _mm512_unpackhi_epi16(even, odd));
+        const float *num = (const float *)(const void *)(cols + lines * BITS_BLOCK);
+        const uint32_t rows = n - at < BITS_BLOCK ? n - at : BITS_BLOCK;
+        for (uint32_t k = 0; k < rows; k += 16) {
+            const __m512i u = _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_cvtepu16_epi32(_mm_load_si128((const void *)(lo + k / 2)))),
+                                                 _mm256_cvtepu16_epi32(_mm_load_si128((const void *)(hi + k / 2))), 1);
+            const __m512 sq = _mm512_fmadd_ps(_mm512_cvtepi32_ps(u), step, zero);
+            const __m512 d = _mm512_fnmadd_ps(_mm512_load_ps(num + k), sq, _mm512_add_ps(base, _mm512_load_ps(num + BITS_BLOCK + k)));
+            const __m512 l = _mm512_fnmadd_ps(slack, _mm512_load_ps(num + 2 * BITS_BLOCK + k), d);
+            __mmask16 m = _mm512_cmp_ps_mask(l, lim, _CMP_LE_OQ);
+            if (rows - k < 16) m &= (__mmask16)((1u << (rows - k)) - 1);
+            _mm512_mask_compressstoreu_epi32(out + o, m, _mm512_add_epi32(iota, _mm512_set1_epi32((int)(at + k))));
+            _mm512_mask_compressstoreu_ps(est + o, m, d);
+            _mm512_mask_compressstoreu_ps(low + o, m, l);
+            o += (uint32_t)__builtin_popcount(m);
+        }
+    }
+    return o;
+}
+#endif
+
+#ifdef HAVE_X86
+/* The same with AVX2: 32 rows an instruction; a row's numbers one by one,
+ * with the fused multiply-adds of the kernel above, so that both give the
+ * same floats. */
+#define VT2 __attribute__((target("avx2,fma")))
+VT2 static uint32_t scan_cols_avx2(const BitQuery *b, const uint8_t *cols, uint32_t n, Bound g, uint32_t *out, float *est,
+                                   float *low) {
+    const size_t lines = cols_lines(b->dims), block = bits_cols_block(b->dims);
+    const __m256i nib = _mm256_set1_epi8(0x0F), byte = _mm256_set1_epi16(0x00FF);
+    uint32_t o = 0;
+    for (uint32_t at = 0; at < n; at += BITS_BLOCK, cols += block) {
+        __m256i even0 = _mm256_setzero_si256(), odd0 = even0, even1 = even0, odd1 = even0;
+        cols_ahead(cols, block);
+        for (size_t p = 0; p < lines; p++) {
+            const __m256i t0 = _mm256_broadcastsi128_si256(_mm_load_si128((const void *)(b->tab + 32 * p)));
+            const __m256i t1 = _mm256_broadcastsi128_si256(_mm_load_si128((const void *)(b->tab + 32 * p + 16)));
+            const __m256i x0 = _mm256_load_si256((const void *)(cols + p * BITS_BLOCK));
+            const __m256i x1 = _mm256_load_si256((const void *)(cols + p * BITS_BLOCK + 32));
+            const __m256i s0 = _mm256_add_epi8(_mm256_shuffle_epi8(t0, _mm256_and_si256(x0, nib)),
+                                               _mm256_shuffle_epi8(t1, _mm256_and_si256(_mm256_srli_epi16(x0, 4), nib)));
+            const __m256i s1 = _mm256_add_epi8(_mm256_shuffle_epi8(t0, _mm256_and_si256(x1, nib)),
+                                               _mm256_shuffle_epi8(t1, _mm256_and_si256(_mm256_srli_epi16(x1, 4), nib)));
+            even0 = _mm256_add_epi16(even0, _mm256_and_si256(s0, byte));
+            odd0 = _mm256_add_epi16(odd0, _mm256_srli_epi16(s0, 8));
+            even1 = _mm256_add_epi16(even1, _mm256_and_si256(s1, byte));
+            odd1 = _mm256_add_epi16(odd1, _mm256_srli_epi16(s1, 8));
+        }
+        _Alignas(32) uint16_t ev[32], od[32]; /* row r: (r odd ? od : ev)[r / 2] */
+        _mm256_store_si256((void *)ev, even0), _mm256_store_si256((void *)(ev + 16), even1);
+        _mm256_store_si256((void *)od, odd0), _mm256_store_si256((void *)(od + 16), odd1);
+        const float *num = (const float *)(const void *)(cols + lines * BITS_BLOCK);
+        const uint32_t rows = n - at < BITS_BLOCK ? n - at : BITS_BLOCK;
+        for (uint32_t r = 0; r < rows; r++) {
+            const float sq = __builtin_fmaf((float)(r & 1 ? od : ev)[r / 2], b->tstep, b->tzero);
+            const float d = __builtin_fmaf(-num[r], sq, g.base + num[BITS_BLOCK + r]);
+            const float l = __builtin_fmaf(-g.slack, num[2 * BITS_BLOCK + r], d);
+            out[o] = at + r, est[o] = d, low[o] = l;
+            o += l <= g.lim;
+        }
+    }
+    return o;
+}
+#endif
+
+uint32_t bits_scan_cols_isa(int isa, const BitQuery *b, const uint8_t *cols, uint32_t n, float base, float slack, float lim,
+                            uint32_t *out, float *est, float *low) {
+#ifdef HAVE_X86
+    if (isa == 2) return scan_cols(b, cols, n, (Bound){base, slack, lim}, out, est, low);
+    if (isa == 1) return scan_cols_avx2(b, cols, n, (Bound){base, slack, lim}, out, est, low);
+#endif
+    (void)isa, (void)b, (void)cols, (void)n, (void)base, (void)slack, (void)lim, (void)out, (void)est, (void)low;
+    return 0; /* (bits_cols_have says no) */
+}
+
+int bits_cols_kernel(void) { return cols_isa(); }
+
+uint32_t bits_scan_cols(const BitQuery *b, const uint8_t *cols, uint32_t n, float base, float slack, float lim, uint32_t *out,
+                        float *est, float *low) {
+    static int isa = -1; /* (the same for every thread) */
+    int k = __atomic_load_n(&isa, __ATOMIC_RELAXED);
+    if (k < 0) __atomic_store_n(&isa, k = cols_isa(), __ATOMIC_RELAXED);
+    return bits_scan_cols_isa(k, b, cols, n, base, slack, lim, out, est, low);
 }

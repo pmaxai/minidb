@@ -6,10 +6,10 @@
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | groups of lists (ivf_groups.c, ivf_est_groups.c, 2026-12-23; the estimate's sample relative to its lists' means, 2026-12-24, MINIDB_IVF_SAMPLE): lists whose centroids lie together share a bound; exact searches walk groups and lists in one order, those below recall 1 open a group only when the estimate cannot do without its lists; same answers; from 256 lists on when they are clusters; `MINIDB_IVF_GROUPS=0`: without | default (all ivf methods) | one process, 1M, CPU per search: r95 128 -> 100 us, r99 150 -> 125, exact 233 -> 190, with cat < 10 120 -> 84, 109 -> 84, 139 -> 71, exact cat = 7 105 -> 44; the relative sample x1.03-1.09 more | exp/vector_index-tree at 298ae46, exp/vector_index-relsample at f162e25 |
 | vector_index | placement by groups checked (ivf.c assign_run, 2026-12-23): without AMX tiles a row farther than 3x the usual squared distance from the centroid its near groups gave is tried against all; `MINIDB_IVF_PLACE=fast`: not | default (without tiles) | no tiles, 1M: exact search 68 -> 6 lists; hybrid 0.096 -> 0.014 s (0.207 -> 0.037 on the explorer's machine) | exp/vector_index-place at 6280b3f |
+| vector_index | first codes scanned by tables (ivf_bits.c bits_scan_cols, 2026-12-24): the signs by columns, 8 dimensions of 64 rows a line, partial sums of the query looked up with vpshufb; `MINIDB_IVF_SCAN=tables`/`planes` | default without VPOPCNTDQ, else kept | 1M, one process, CPU per search: imitated Cascade Lake r95 234 -> 152 us, r99 289 -> 187; AVX2 only 277 -> 183, 338 -> 241; with VPOPCNTDQ x0.97-1.01 | exp/vector_index-tables at fa06951 |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
-| vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | embed | bert_amx: linear layers and attention (QKᵀ, PV) on AMX tiles in bf16 with f32 sums (weights packed once at load on all cores, activations rounded per product, AVX-512 softmax), the rest f32; bert_f32 when the CPU has no AMX-BF16; 64-byte aligned buffers, texts batched ~512 rows per pass | kept (default 2026-12-19 to 2026-12-21; takes over where 8 bits are too coarse for a model) | 20:00 aligned buffers + batches: quick embed_docs_minilm 0.615/0.593 → 0.530/0.498 s; full, 2 alternations vs bert_f32: embed_docs_minilm 55.9/53.4 → 7.05/6.86 s, embed_query 5 → 2 ms, open_embed 13–16 → 18–21 ms (packing ~5 ms), hybrid 1.16/0.96 → 0.87/0.96 s; stage7 worst cosine 0.99997 (f32 1.00000); 2026-12-20: polynomial GELU, cubic 2^x softmax, transposed K packing, fused residual+layernorm: full embed_docs_minilm alternated 5.38/5.38 -> 4.70/4.61 s, worst cosine 0.99997 | exp/embed-amx |
 | embed | bert_amx8 (mat8_avx512.c, bert8.c, 2026-12-21): weights and inputs in 8 bits on AMX tiles, the few large inputs cut off and multiplied in 16 bits, GELU straight into unsigned bytes; attention in bf16 with queries as columns; a longer single text shared by rows | default (2026-12-21) | embed_docs_minilm 5.8 → 2.9 s; a statement embedding a text of 3 / 20 / 60 / 200 words 1.04 / 1.47 / 2.98 / 12.5 → 0.61 / 0.84 / 1.26 / 4.6 ms; first embed() of a process 17 → 11 ms; stage 7 cosines worst 0.9974, average 0.9996. (bert_amx_int8, 2026-12-19: the same without cutting off, worst 0.9900: dropped) | main |
 | embed | bert_int8 (mat8_avx512.c, mat8_avx2.c, mat8_neon.c; 2026-12-22): bert_amx8's 8-bit products without tiles: AVX-512 VNNI, AVX-VNNI, AVX2 (weights scaled by their largest pair of neighbours, so 16 bits never overflow), NEON dot products; attention in f32, queries as columns | kept; what bert_amx8 is on processors without AMX (before: bf16 or f32) | one machine, 400 texts of 100 words / of 3-8 words (whole process, medians of 7): tiles 638 / 218 ms, VNNI 1402 / 185, AVX-VNNI 2093 / 245, AVX2 3365 / 323, bf16 without tiles 7882 / 984, f32 11373 / 1161; worst cosine 0.9978 / 0.9973 / 0.9969 (VNNI / AVX-VNNI / AVX2) | main |
@@ -20,7 +20,6 @@
 | access path | value indexes in the file (cold_index.c, 2026-12-23 14:45 UTC): indexes on expressions, NOCASE / RTRIM and partial ones stored as the column indexes are (two 8-byte prefixes + rowid); cold lookups, joins and uniqueness checks use the first two items of every index | default for tables not in memory | one statement per process, 300k rows, 135 MB: by a partial index 22.5 -> 2.0 ms, a NOCASE name 4.0 -> 1.8; 80 everyday queries 1745 -> 1575 ms in all (sqlite3 949; what is left reads whole tables) | main |
 | access path | ends of a stored index by its rows (cold_edge.c, 2026-12-23 15:10 UTC): entries that share a bound's 8-byte prefix are searched by reading ~2 log2(n) of their rows (one changed since is passed over), so runs are exact; ORDER BY … LIMIT (also along NOCASE and partial indexes, or by rowid behind equalities), min() and max() then read only the rows they need | default for tables not in memory | one statement per process, 300k rows: a text among many that start alike (https://…) 21.9 -> 2.0 ms, a day's 1440 of a year's times 32.5 -> 2.7, the last three 42.9 -> 1.8 (all read the table before) | main |
 | filter_scan | columns: contiguous numeric copies of columns (kind byte + 8-byte number per row, blocks of 4096 rows brought up to date on first read, rows referenced); WHERE's leading `col op number` terms pick the rows of a scan block by block, the vector top-k's WHERE pass and the semi-join level-0 list read them; WHERE still runs on the rows found | default (2026-12-19) | full, 2 alternations vs rows: vec_filter1 0.29/0.21 → 0.047/0.040 s, hybrid 0.90/1.07 → 0.62/0.74 s, the rest within noise; 1M rows `count(*) WHERE a = 7` 21 → 2.3 ms, `WHERE a < 3 AND b > 1000` 26 → 4.1 ms, `LIMIT 3` 0.1 → 0.2 ms | exp/filter_scan-columns |
-| filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | join | index nested loop: per level rowid / column-index lookup from ON (+ WHERE if not LEFT), level 0 rowid ranges (access.c); plain nested loops stay for levels without a usable term (kept; join3 > 60 s without the index loop) | default | quick join3 timeout (>60 s) → 0.020 s (20 q); group_by now runs: 0.032 s | main |
 | join | loop order by the tables' real sizes where the result cannot show the order of the rows (joinown.c, 2026-12-23): own conditions tried on 128 rows, rows per key from the index or equal pairs of a sample, exact counts for what an index finds; taken if thought to cost less than 0.6 of SQLite's order; not for queries that start from 2,000 rows or fewer | default | 300,000 orders, 30,000 customers: count for customers LIKE '%99%' 38 -> 2.3 ms (sqlite3 17), sum for vip customers 18-38 -> 9-11, every 1000th order by city 82 -> 13 | main |
 | join | loop order and access of each table from a model of SQLite's planner (joincost.c, 2026-12-22): costs as 10·log2, best partial orders by level, sorting included; stored subqueries by the rows SQLite expects of them (access_expected, 2026-12-23: GROUP BY 100, DISTINCT an eighth, LIMIT n, UNION the sum), before a million each; replaces scoring every permutation of up to 4 inner tables | default | same order of rows as sqlite3 where SQL leaves it open: 79.5 / 87.6 / 67.0 -> 100 / 99.8 / 100% (probe_row_order); LEFT + INNER joins x3-10 | main |
@@ -48,6 +47,8 @@ Status is one of: default, kept, dropped, in progress.
 
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
+| vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
+| filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | filter_scan | `column LIKE 'text%' / '%text%'` tested block by block on the rows the column copies leave (scan_cc.c, 2026-12-23 17:55 UTC): rows and texts prefetched 24 and 10 ahead, eight bytes at a time looked at for the pattern's first character | default (ASCII patterns without `_`) | 200k rows: count with '%fix login%' 14.3-16.7 -> 5.7 ms, '%1234 ship%' 16.1 -> 2.8, 'Task 1234%' 12.0 -> 4.6 (sqlite3 12-17) | main |
 | access path | joins on tables in the file (cold_join.c, 2026-12-23 17:40 UTC): a table's rows are found by its own conditions with constants, too, and the rows of the other tables count only as far as their conditions and joins let them | default for tables not in memory | one statement per process: comments of one organization's tasks 87 -> 17 ms, tasks by the name of a tag 53 -> 5, four tasks with their tags 57 -> 3 | main |
 | subqueries | `(SELECT aggregate FROM … WHERE k = outer.c AND …)` for all keys at once (subgroups.c, 2026-12-23 17:20 UTC): when the runs per row have cost what one GROUP BY k over the tables does (60 ns a row, 150 in a file), that runs once and its results are looked up | default (integer, real or text keys, no group_concat) | 200k tasks with a count of 300k comments 374 -> 141 ms, 20k users: count with a partial index 58 -> 39, over a join 226 -> 134 (sqlite3 83, 11, 975) | main |
@@ -3208,3 +3209,119 @@ Decision: default. Small gains, but on every search below recall 1 and with
 less read from the caches the client shares; `MINIDB_IVF_SAMPLE=lists` keeps
 the sample as it was. (The crash it names was fixed on main at 22:38 UTC 23
 December.)
+
+## vector_index: the first codes scanned by tables (proposal exp/vector_index-tables at fa06951, reviewed 2026-12-24 03:10-03:45 UTC)
+The searches below recall 1 (`ivf_rank`, `ivf_est`) read a list by scanning its rows'
+first codes (one sign per dimension, `src/ivf_bits.h`): `bits_scan` takes, per row, a
+population count for every 64-bit word and each of the query's 4 planes. On a processor
+without AVX-512 VPOPCNTDQ (every AVX2 machine, and the AVX-512 ones before Ice Lake) that
+is 75 cycles a row at 384 dimensions; with it 25 (main's comment in `bits_scan`). Here it
+was the largest single part of an approximate search.
+
+Approaches considered:
+
+1. **Tables over columns (built).** A second copy of the first codes turned by 90
+   degrees: per block of 64 rows one line of 64 bytes for every 8 dimensions (byte r =
+   row r's signs of those 8 dimensions, two groups of 4). For a query, per group of 4
+   dimensions the 16 possible partial sums of q, rounded to 0…127 in a common step: a
+   16-byte table that fits a register. One `vpshufb` looks a group's entry up for 64 rows
+   at once (32 with AVX2): 2 lookups and 3 adds per line. Expected: far fewer cycles a
+   row, and a closer estimate (the query is rounded to a 127th of a group's range, not to
+   4 bits a dimension). Costs: 60 bytes a row of memory, and tables to make per query.
+2. **Planes with a byte-wise population count.** Keep the layout, replace `popcnt` per
+   word by the `vpshufb` nibble count over 8 rows at a time. No new memory, but still 4
+   planes × 6 words of work a row: perhaps 2× better, not 10×; the estimate stays coarse.
+3. **Unusual: no first codes for short lists.** Read the 3-bit second codes directly
+   (128 bytes a row) with VNNI byte products. Saves the scan, but reads twice the memory
+   a row; pays only where the first codes prune little. Not built.
+4. (Variant of 1) 8 dimensions per table of 256 entries with gathers: an order of
+   magnitude slower than `vpshufb` per lookup. Not built.
+
+Built: 1. `bits_cols_make` turns a list's codes into columns (when the index is built,
+or at a list's first search after its members changed, under the cache set's build lock
+as the lists' int8 copies are). `bits_tables` makes the query's tables at its first list
+(AVX2: 3,000 cycles at 384 dimensions; a first plain version took 26,000 and made small
+tables slower). `bits_scan_cols` is the kernel (AVX-512BW: 64 rows an instruction;
+AVX2+FMA: 32; both give the same floats, `unittests/test_bits.c`). The walks
+(`src/ivf_walk.c`) use it where they scanned by planes. A filter that keeps under a
+quarter of the rows never scanned (its terms first, then both codes of the rows left) and
+still does not: tried with the tables, at 1M rows that was 20% slower where 4% of the rows
+pass, 9% slower at 10%, 6% faster at 20%. The slack of a row's lower bound takes the
+tables' own rounding (`tround`), far smaller than the planes'. `ivf_rank` measures its
+slack with the scan in use (a calibration remembers which).
+
+The kernel alone (384 dimensions, lists of 500 rows, this machine): planes 74.5 cycles a
+row, tables 6.0; rms error of the estimate against the sum with the query itself: planes
+0.00422, tables 0.00046.
+
+Results (explorer, 2026-12-24, machine: 2 cores, Intel Xeon 2.80 GHz model 85 (Cascade Lake: AVX-512 BW/VNNI, no VPOPCNTDQ, no AMX), bench data 384 dimensions)
+In one process (`MINIDB_IVF_SCAN=ab`: every other search by planes, each way with the
+slack `ivf_rank` measured with it; thread CPU time per search, 3 processes of 400 queries
+each way; ratio = median of the processes' ratios). Recall = share of the exact answers'
+rows found, same queries.
+
+| Search | planes (main's default) | tables | | recall planes / tables |
+|---|---|---|---|---|
+| 1M, target 0.95 | 317 us | 236 us | x1.35 | 0.976 / 0.988 |
+| 1M, target 0.99 | 378 | 279 | x1.36 | 0.9938 / 0.9958 |
+| 1M, target 0.95, cat < 50 | 375 | 279 | x1.35 | 0.9995 / 1.0000 |
+| 1M, target 0.95, cat < 10 (no scan either way) | 162 | 163 | x0.99 | 0.9992 / 0.9992 |
+| 200k, target 0.95 | 120 | 103 | x1.17 | 0.982 / 0.984 |
+| 200k, target 0.99 | 132 | 122 | x1.09 | 0.991 / 0.997 |
+| 200k, target 0.95, cat < 50 | 139 | 118 | x1.17 | 0.9992 / 0.9995 |
+| 60k, target 0.95 | 60 | 58 | x1.05 | 0.962 / 0.979 |
+| 60k, target 0.99 | 71 | 64 | x1.12 | 0.997 / 0.993 |
+
+Rows that got second codes / exact distances per search, 1M: 0.95: planes 458 / 40,
+tables 465 / 41; 0.99: 759 / 70 and 619 / 70; cat < 50: 631 / 95 and 532 / 94.
+
+`tests/bench.py` in turn with `MINIDB_IVF_SCAN=planes` and without (`tools/method_ab.py
+ivf_scan planes tables`, medians; between processes this machine differs by 20-40% for
+the same code, so only the direction counts): vec1m_build 0.222 -> 0.182 s (the
+calibration's searches), vec1m_r95 0.0143 -> 0.0122, vec1m_r99 0.0134 -> 0.0123 (2 runs
+each); vec_index_build 0.083 -> 0.082, vec_index_query 0.0160 -> 0.0161, vec_filter50
+0.0066 -> 0.0058, vec_filter1 0.0068 -> 0.0066, vec_index_insert 0.063 -> 0.056 (4 runs
+each).
+
+Peak memory of loading 1M rows and building the index: 3219 MB with either scan (the
+columns' 60 MB are not at the peak).
+
+Commands to repeat them: `python3 tools/scan_ab.py --recall` (1M; `--rows 200000 --parts
+0.95:,0.99:,0.95:_f50`; `--rows 60000 --parts 0.95:,0.99:`), `python3 tools/method_ab.py
+ivf_scan planes tables -n 4 --only …`
+
+Risks and open points (explorer):
+- Memory: +60 bytes a row at 384 dimensions (48 of signs, 12 of numbers) next to the 64
+  bytes of first codes, which stay (the few-rows path and the refinement read them by
+  row): +60 MB at 1M rows, 4% of the vectors' size. With `MINIDB_IVF_SCAN=planes`: none.
+- The answers differ a little from the planes' (59 of 400 at 0.95, 18 of 400 at 0.99:
+  other rounding of the estimates); recall was not lower in any part measured.
+- `bits_query` itself takes 15,600 cycles a query (5.6 us of a 100-240 us search); its
+  planes are needed by every refinement, but can be made 3.4 times faster:
+  exp/vector_index-qplanes (fits this branch: merged on a scratch branch without
+  conflict, unit checks of both pass).
+
+Review (merged with main at 05324a2 in a scratch worktree; Xeon @ 2.10GHz with
+AVX-512 VPOPCNTDQ and AMX, 2 cores; `tools/scan_ab.py`, us per search, medians):
+- As proposed, 1M rows, tables / planes: r95 120 / 103 (x0.84), r99 157 / 137
+  (x0.88), cat < 50 170 / 151 (x0.88): slower here. The kernels alone: lists in
+  the cache 1.7 / 3.9 ns a row, lists from memory 8.9 / 8.3.
+- Two things were missing, added in the merge: the table scan asks for the whole
+  next block while it adds up one (it asked for one line of 60; from memory
+  8.9 -> 5.9 ns a row), and the walks prefetch the first codes of the rows to
+  refine, which a plane scan has just read and a table scan has not. Then 1M: r95
+  119 / 117 (x0.97), r99 135 / 136 (x1.00), cat < 50 138 / 139 (x1.01); 200,000
+  rows x0.97-0.98; 60,000 x0.95-1.01. Recall 0.990 / 0.980 at r95, the same else.
+- Older processors, imitated by builds that hide instructions (Cascade Lake: no
+  VPOPCNTDQ, no AMX; Haswell: AVX2 only), 1M rows: r95 152 / 234 (x1.55) and 183 /
+  277 (x1.51), r99 187 / 289 (x1.55) and 241 / 338 (x1.37), cat < 50 194 / 281
+  (x1.44) and 278 / 374 (x1.35).
+- Full run 6388/6388 with the tables forced here and on both imitations; checking
+  quick run with ivf, ivf_est and ivf_rank; probe_vec_index, probe_vec_huge,
+  probe_groups (also MINIDB_IVF_GROUPS=8, checking build), probe_recall (0 of 240
+  groups below the target).
+Decision: default where the processor lacks VPOPCNTDQ (`bits_cols_faster`), else the
+planes, which need no second copy of the codes (60 bytes a row).
+`MINIDB_IVF_SCAN=tables`, `planes` or `ab` choose. (The two failures of main's probes it
+names: the hang of damaged files was fixed at 05324a2; probe_index_values --seed
+70159 is looked at next.)

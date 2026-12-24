@@ -25,7 +25,7 @@ perf/results.csv     benchmark history (bench.py --csv)
 | `./build.sh check` | `./minidb-check`: `-O1 -g -fsanitize=address,undefined`; stops at the first memory error, reports leaks |
 | `./build.sh portable` | `./minidb` for `-march=x86-64-v2` (or `armv8-a`): SIMD code is in functions with `__attribute__((target(…)))` chosen at run time (`__builtin_cpu_supports`), so this build loses nothing measurable; no `#ifdef __AVX2__` in the sources |
 | `./build.sh threads` | `./minidb-threads`: `-fsanitize=thread`, reports data races (run `tools/probe_server.py --bin ./minidb-threads`) |
-| `./build.sh unit` | builds and runs `unittests/test_*.c` against the engine (sanitizers on) |
+| `./build.sh unit` | builds and runs `unittests/test_*.c` against the engine (sanitizers on); `tools/unit_tests.sh` does it with the checking build that is there (in the gate) |
 
 `build.sh` compiles every file on all cores into `build/<mode>/` and links.
 
@@ -158,6 +158,7 @@ probe_strings, probe_upsert).
 | `tools/probe_col_topk.py [--bin B] [--seed S] [--queries N]` | `ORDER BY col [, …] LIMIT k [OFFSET o]` on a 6500-row table (the column-copy top-k): ties, NULLs, NULLS FIRST/LAST, DESC, WHERE of numeric or other terms, vs sqlite3 and vs `MINIDB_FILTER_SCAN=rows`, in order |
 | `tools/probe_colagg.py [--bin B] [--seed S] [--queries N]` | one-table aggregates (count/sum/total/avg/min/max, DISTINCT, HAVING), also with GROUP BY (one or two keys col / col % c / col / c, text keys with shared 8-byte prefixes and NULs, bare columns, WHERE on an unindexed column; each run twice so the copies get built) over a 6000-row table with mixed values, with and without column copies, against sqlite3 |
 | `tools/sim_resid4.py QUERIES.jsonl [N] [LISTS]` | numpy simulation: rows a 4-bit first pass keeps for far queries with absolute vs centroid-residual codes (EXPERIMENTS Ideas) |
+| `tools/scan_ab.py [--rows N] [--parts TARGET:FILTER,…] [-n N] [--recall]` | searches in one process that read the lists' first codes by tables and by planes in turn (`MINIDB_IVF_SCAN=ab`): CPU per search, rows refined, recall of each |
 | `tools/groups_ab.py [-n N] [--parts TARGET:FILTER,…] [--sample]` | searches in one process with and without the groups of lists (--sample: with either sample of the estimate) in turn: CPU per search |
 | `tools/probe_groups.py [--metric l2] [--far] [--bin B]` | the same answers with groups of lists as without, the exact ones as the scan's, on small clustered indexes |
 | `tools/probe_place.py [--metric l2] [--rows N] [--clusters N] [--dims D]` | lists and rows an exact search reads with rows placed without AMX tiles, checked and not |
@@ -258,7 +259,9 @@ groups of lists above the lists; a number N: from N lists on, for tests on
 small indexes; `ab` with `MINIDB_VTIME=1`: every other search without them,
 timed apart), `MINIDB_IVF_SAMPLE=lists` (the estimate below recall 1 takes a
 query's spread from the sample rows and their lists' means, not from the rows
-relative to the means; `ab` as above), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
+relative to the means; `ab` as above), `MINIDB_IVF_SCAN=tables`/`planes` (how
+searches below recall 1 read a list's first codes; default tables without AVX-512
+VPOPCNTDQ, else planes; `ab` as above: `tools/scan_ab.py`), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
 query's pass over the centroids in f32 instead of 8 bits / bf16 with
 error bounds), `MINIDB_IVF_BF16_CENTROIDS=1` (the exact search's pass in
 bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2` (the vector instructions

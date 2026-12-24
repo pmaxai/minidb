@@ -449,6 +449,8 @@ static void open_within(const Ivf *ix, const float *qn, double qq, double kth, c
 _Thread_local bool ivf_groups_skip;
 /* … with MINIDB_IVF_SAMPLE=ab: takes its spread as before 2026-12-23 (ivf_est.c). */
 _Thread_local bool ivf_sample_lists;
+/* … with MINIDB_IVF_SCAN=ab: scans the first codes by planes (ivf_walk.c). */
+_Thread_local bool ivf_scan_planes;
 
 bool ivf_search(Ivf *ix, const Table *t, int col, const float *q, uint32_t dims, size_t k, IvfKeep keep, void *ud,
                 Arena *a, uint32_t **pos, size_t *n, IvfStats *st, const struct VcQuery *vq, const IvfMode *mode) {

@@ -97,6 +97,66 @@ static void try(uint32_t dims, float spread, bool near) {
     arena_free(&a);
 }
 
+/* The scan by tables (bits_scan_cols): every row's estimate is the one its
+ * signs and the query's tables give, with every kernel this processor has;
+ * the rows kept are those within the limit, in order; and it is as near
+ * the sum with the query itself as the tables allow (the planes' scan is
+ * much farther). */
+static void columns(uint32_t dims, uint32_t n) {
+    Arena a;
+    arena_init(&a, 1 << 16);
+    const size_t stride = bits_stride(dims), stride2 = bits_stride2(dims), words = (dims + 63) / 64;
+    float *c = malloc(sizeof(float) * dims), *x = malloc(sizeof(float) * dims), *q = malloc(sizeof(float) * dims);
+    uint8_t *codes = calloc(n + 1, stride), *code2 = calloc(1, stride2);
+    float mm = 0;
+    for (uint32_t i = 0; i < dims; i++) c[i] = gauss() * 0.05f, mm += c[i] * c[i];
+    for (uint32_t r = 0; r < n; r++) {
+        for (uint32_t i = 0; i < dims; i++) x[i] = c[i] + gauss() * 0.02f;
+        bits_code(x, c, c, mm, dims, codes + r * stride, code2);
+    }
+    for (uint32_t i = 0; i < dims; i++) q[i] = c[i] + gauss() * 0.02f;
+    BitQuery b;
+    bits_query(&b, q, dims, &a);
+    bits_tables(&b, &a);
+    CHECK(b.tab != NULL && ((uintptr_t)b.tab & 63) == 0 && b.tround >= 0);
+    uint8_t *cols = aligned_alloc(64, bits_cols_room(dims, n) + 64);
+    bits_cols_make(codes, n, dims, cols);
+    uint32_t *out = malloc(sizeof(uint32_t) * (n + 64)), *kept = malloc(sizeof(uint32_t) * (n + 64));
+    float *est = malloc(sizeof(float) * (n + 64)), *low = malloc(sizeof(float) * (n + 64)), *want = malloc(sizeof(float) * (n + 1));
+    float *e2 = malloc(sizeof(float) * (n + 64)), *l2 = malloc(sizeof(float) * (n + 64));
+    const float base = 0.37f, slack = 0.4f;
+    double off = 0, exact2 = 0;
+    for (uint32_t r = 0; r < n; r++) { /* what the tables say, and the sum with q itself */
+        const uint8_t *code = codes + r * stride;
+        BitNum num;
+        memcpy(&num, code + 8 * words, sizeof num);
+        uint32_t sum = 0;
+        double sq = 0;
+        for (size_t g = 0; g < words * 16; g++) sum += b.tab[16 * g + (code[g / 2] >> (4 * (g % 2)) & 15)];
+        for (uint32_t i = 0; i < dims; i++) sq += (code[i / 8] >> (i % 8) & 1 ? 1.0 : -1.0) * q[i];
+        want[r] = fmaf(-num.a, fmaf((float)sum, b.tstep, b.tzero), base + num.b);
+        const double exact = base + num.b - num.a * sq;
+        off += (want[r] - exact) * (want[r] - exact), exact2 += exact * exact;
+    }
+    CHECK(off < 1e-4 * exact2); /* (a hundredth of the estimates' size) */
+    CHECK(bits_cols_have(dims) == (bits_cols_kernel() > 0 && dims <= 2048));
+    for (int isa = 1; isa <= bits_cols_kernel() && bits_cols_have(dims); isa++) {
+        CHECK(bits_scan_cols_isa(isa, &b, cols, n, base, slack, INFINITY, out, est, low) == n);
+        for (uint32_t r = 0; r < n; r++) CHECK(out[r] == r && est[r] == want[r] && low[r] <= est[r]);
+        float lim = low[n / 3]; /* some row's: it and all not above are kept */
+        uint32_t m = 0;
+        for (uint32_t r = 0; r < n; r++) {
+            if (low[r] <= lim) kept[m++] = r;
+        }
+        const uint32_t got = bits_scan_cols_isa(isa, &b, cols, n, base, slack, lim, out, e2, l2);
+        CHECK(got == m);
+        for (uint32_t i = 0; i < got && i < m; i++) CHECK(out[i] == kept[i] && e2[i] == est[kept[i]] && l2[i] == low[kept[i]]);
+    }
+    free(c), free(x), free(q), free(codes), free(code2), free(cols), free(out), free(kept), free(est), free(low), free(want);
+    free(e2), free(l2);
+    arena_free(&a);
+}
+
 int main(void) {
     CHECK(bits_stride(63) == 0 && bits_stride(384) == 64 && bits_stride2(384) == 128);
     const uint32_t dims[] = {64, 100, 384, 385, 512, 768, 1025};
@@ -105,5 +165,12 @@ int main(void) {
         try(dims[i], 0.45f, false);
         try(dims[i], 1.5f, false);
     }
+    columns(384, 1000);
+    columns(384, 64);
+    columns(64, 1);
+    columns(100, 129);
+    columns(1025, 70);
+    columns(2048, 65);
+    columns(4096, 10); /* (too many dimensions for the kernels: only the tables are checked) */
     return failed;
 }

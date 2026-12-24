@@ -1,9 +1,9 @@
 # Progress
-Updated: 2026-12-24 03:09 UTC
+Updated: 2026-12-24 03:46 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_index-relsample at f162e25 merged 01:55 UTC 24 Dec; exp/vector_index-tables in progress)
+Proposals: none waiting (exp/vector_index-tables at fa06951 merged 03:34 UTC 24 Dec; exp/vector_index-qplanes in progress)
 Last run: unfinished: this run is still working (01:55 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
+  by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
+  VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
+  gate now (test_realtext had failed unseen for an hour).
 - 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
   million numbers of 11 classes, before 1-7% of a class differed;
   tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
@@ -80,14 +84,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   writing all the time, filtered searches 540-645 -> 2200-2600/s. A stored
   vector index is loaded without the int8 copy (first search 1.5 -> 0.9 s).
   PRAGMA table_list, database_list, quick_check, encoding, foreign_keys.
-- 18:52 UTC (23 Dec) speed: searches and filters after single changes: what is
-  made from rows follows the last 256 rowids changed (rownotes.c) instead of
-  comparing all rows, and nothing moves the codes of a million rows for one
-  DELETE: 1M vectors without an index 6-55 -> 0.4 ms after a change, with one
-  1.1 -> 0.3, filtered 1.7-2.2 -> 0.3-0.6. tools/probe_changes.py (in the gate).
-- 18:33 UTC (23 Dec) fix: filters gave wrong rows after about 20 single DELETEs in
-  a large table whose column has NULLs or reals (a block's count came back
-  to 0; since 22 Dec 06:34).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

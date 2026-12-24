@@ -1,5 +1,7 @@
-/* format_real's exact 192-bit path must print what the C library's digits
- * give (15 digits if they read back, else 19 rounded twice). */
+/* What format_real and format_real_short print reads back as the same
+ * double, for all sizes and kinds of numbers, the short one with 15 to 17
+ * digits at most, about as few as the C library needs. (That the digits are
+ * SQLite's: tools/realtext.py.) */
 #include "strbuf.h"
 #include "value.h"
 
@@ -19,52 +21,37 @@ static uint64_t next(void) {
     return rng;
 }
 
-/* As format_real, by printf and strtod alone. */
-static void reference(char *out, double r) {
-    char buf[64], d[32];
-    snprintf(buf, sizeof buf, "%.14e", fabs(r));
-    bool use15 = strtod(buf, NULL) == fabs(r) && fabs(r) >= DBL_MIN;
-    if (!use15) snprintf(buf, sizeof buf, "%.24e", fabs(r));
-    int nd = 0;
-    const char *p = buf;
-    for (; *p != 'e'; p++) {
-        if (*p != '.' && nd < 30) d[nd++] = *p;
+static int digits(const char *s) { /* from the first that is not 0 to the last */
+    int n = 0, zeros = 0;
+    for (; *s && *s != 'e'; s++) {
+        if (*s < '0' || *s > '9' || (*s == '0' && !n)) continue;
+        n++;
+        zeros = *s == '0' ? zeros + 1 : 0;
     }
-    int e = atoi(p + 1);
-    if (!use15) {
-        for (nd = 19; nd > 17; nd--) {
-            if (d[nd - 1] < '5') continue;
-            int j = nd - 2;
-            while (j >= 0 && d[j] == '9') d[j--] = '0';
-            if (j >= 0) d[j]++;
-            else memmove(d + 1, d, (size_t)nd - 1), d[0] = '1', e++;
-        }
-    }
-    while (nd > 1 && d[nd - 1] == '0') nd--;
-    d[nd] = 0;
-    char *o = out;
-    if (r < 0) *o++ = '-';
-    if (e < -4 || e >= 17) {
-        sprintf(o, "%c.%se%c%02d", d[0], nd > 1 ? d + 1 : "0", e < 0 ? '-' : '+', abs(e));
-    } else if (e < 0) {
-        sprintf(o, "0.%.*s%s", -e - 1, "0000", d);
-    } else {
-        for (int i = 0; i <= e; i++) *o++ = i < nd ? d[i] : '0';
-        sprintf(o, ".%s", nd > e + 1 ? d + e + 1 : "0");
-    }
+    return n - zeros;
+}
+
+static void wrong(const char *what, double r, const char *got) {
+    if (failures++ < 20) fprintf(stderr, "%s(%.25g) = %s\n", what, r, got);
 }
 
 static void check(double r) {
     if (isnan(r) || isinf(r) || r == 0) return;
-    char want[96];
-    reference(want, r);
-    StrBuf sb = {0};
+    StrBuf sb = {0}, brief = {0};
     format_real(&sb, r);
-    if (strcmp(sb_cstr(&sb), want) != 0) {
-        if (failures < 20) fprintf(stderr, "format_real(%.25g) = %s, want %s\n", r, sb_cstr(&sb), want);
-        failures++;
+    format_real_short(&brief, r);
+    const char *s = sb_cstr(&sb), *b = sb_cstr(&brief);
+    if (strtod(s, NULL) != r || digits(s) > 17) wrong("format_real", r, s);
+    int most = 15;
+    for (char c[40]; most < 17; most++) {
+        snprintf(c, sizeof c, "%.*e", most - 1, r);
+        if (strtod(c, NULL) == r) break;
     }
+    /* (one more where the last digit left out is 5 and nothing: rounded the other way) */
+    if (strtod(b, NULL) != r || digits(b) > most + 1 || digits(b) > digits(s)) wrong("format_real_short", r, b);
+    if (!strpbrk(b, ".") || !strpbrk(s, ".")) wrong("no point", r, b);
     sb_free(&sb);
+    sb_free(&brief);
 }
 
 static void around(double r) {

@@ -264,6 +264,11 @@ void vindex_sync(Db *db, CacheSet *cs, const Table *t, int col) {
     }
 }
 
+/* (ivf_int.h) MINIDB_IVF_SCAN: 2 is ab, where every other search of a thread
+ * scans the first codes by planes: the thread's next one does if the flag is set. */
+extern _Thread_local bool ivf_scan_planes;
+int ivf_scan_mode(void);
+
 static double thread_ns(void);
 
 /* ivf_rank: the rows of the best estimates that get an exact distance first. */
@@ -284,6 +289,11 @@ static void rank_prepare(const VecIndex *vi, Ivf *ix, const Table *t) {
     for (int i = 0; i < 2; i++) ranks[i] = rank_rows(targets[i], 10), misses[i] = ivf_est_miss(targets[i]);
     T0 = thread_ns();
     ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
+    if (ivf_scan_mode() == 2) { /* (MINIDB_IVF_SCAN=ab: each of the two scans gets the slack measured with it) */
+        ivf_scan_planes = true;
+        ivf_rank_calibrate(ix, t, vi->col, 10, targets, ranks, misses, 2);
+        ivf_scan_planes = false;
+    }
     if (getenv("MINIDB_VTIME")) fprintf(stderr, "calibrate %.1f ms\n", (thread_ns() - T0) / 1e6);
     cache_build_unlock(cs);
 }
@@ -474,31 +484,39 @@ bool vindex_topk(Db *db, const Table *t, int col, bool l2, const float *q, uint3
         if (!ix) return false;
         *name = vi->name;
         *method = vi->method;
-        IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
-        /* the column's int8 copy (an approximate search has better codes
-         * and does not need it) */
-        VCache *vc = ivf_estimates(ix, &mode) ? NULL : t->rows.len >= 16384 ? vcache_get((Table *)t, col, l2) : vcache_peek((Table *)t, col, l2);
-        VcQuery vq;
-        bool have = vc && vcache_query(vc, q, dims, &vq);
         static _Thread_local int timing = -1; /* (per thread: sessions search at the same time) */
         if (timing < 0) timing = getenv("MINIDB_VTIME") != NULL;
         const char *label = vi->method;
-        if (timing && (groups_ab() || ivf_sample_mode() == 2)) {
+        if (timing && (groups_ab() || ivf_sample_mode() == 2 || ivf_scan_mode() == 2)) {
             static _Thread_local unsigned searches;
             const unsigned pair = searches / 2, first = searches++ % 2 == 0;
             const bool other = (pair % 2 == 0) != first;
             if (groups_ab()) {
                 ivf_groups_skip = other;
                 label = other ? "without groups" : "with groups";
-            } else { /* (MINIDB_IVF_SAMPLE=ab: the estimate's sample, ivf_est.h IvfEst.rel) */
+            } else if (ivf_sample_mode() == 2) { /* (MINIDB_IVF_SAMPLE=ab: the estimate's sample, ivf_est.h IvfEst.rel) */
                 ivf_sample_lists = other;
                 label = other ? "sample and lists" : "sample relative";
+            } else { /* (MINIDB_IVF_SCAN=ab: the scan of the first codes, ivf_bits.h; set before
+                      * search_mode, which takes the slack measured with that scan) */
+                ivf_scan_planes = other;
+                label = other ? "scan by planes" : "scan by tables";
             }
+        }
+        IvfMode mode = search_mode(vi, ix, t, k, sel, tests);
+        /* the column's int8 copy (an approximate search has better codes
+         * and does not need it) */
+        VCache *vc = ivf_estimates(ix, &mode) ? NULL : t->rows.len >= 16384 ? vcache_get((Table *)t, col, l2) : vcache_peek((Table *)t, col, l2);
+        VcQuery vq;
+        bool have = vc && vcache_query(vc, q, dims, &vq);
+        if (timing) { /* (what measuring a slack counted, at CREATE or just now, is not this search's) */
+            ivf_walk_refined = ivf_walk_exact = 0;
+            ivf_tree_groups = ivf_tree_lists = 0;
         }
         double t0 = timing ? thread_ns() : 0;
         bool ok = ivf_search(ix, t, col, q, dims, k, keep, ud, a, pos, n, st, have ? &vq : NULL, &mode);
         if (timing) vtime_add(label, vector_recall(), sel, thread_ns() - t0);
-        ivf_groups_skip = ivf_sample_lists = false;
+        ivf_groups_skip = ivf_sample_lists = ivf_scan_planes = false;
         if (have) vcache_query_free(&vq);
         if (ok) none_too(ix, col, none, st, a);
         return ok;

@@ -260,6 +260,9 @@ static void open_all(IvfEstQuery *s) {
     const IvfEst *e = t->e;
     if (t->q8) ivf_bytes_dots(e->mean8, t->q8, t->step, t->a, t->qc);
     else ivf_dots(t->q, e->mean, e->dims, e->nlist, t->qc);
+    /* (the last block's lanes past the lists: est_fill_all reads them; they
+     * have no rows, so any number gives the same sums, but not one never written) */
+    for (int c = e->nlist; c < est_padded(e->nlist); c++) t->qc[c] = 0;
     est_fill_all(s, t->qc, t->qq, t->sv, t->share);
     for (int i = 0; i < s->nread; i++) s->key[s->read[i]] = INFINITY, s->left[s->read[i]] = 0;
     ivf_tree_lists += e->nlist;

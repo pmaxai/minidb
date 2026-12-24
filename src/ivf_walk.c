@@ -8,9 +8,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "cacheset.h"
 #include "colcache.h"
 
 enum { BATCH = 4 }; /* rows read together: their misses overlap */
+/* A filter that keeps less: its terms first, then both codes of the rows
+ * left. (The scan by tables for these too, at 1M rows: 20% slower where 4%
+ * of the rows pass, 9% slower at 10%, 6% faster at 20%.) */
+#define FEW_SHARE 0.25
 
 /* Counts for MINIDB_VTIME (per thread; read and reset by vindex.c). */
 _Thread_local long ivf_walk_refined, ivf_walk_exact;
@@ -73,6 +78,7 @@ static float limit(const Walk *w) {
 typedef struct ListView {
     float base, slack, slack2; /* see ivf_bits.h */
     const uint8_t *codes, *codes2;
+    const uint8_t *cols; /* the first codes by columns, for the scan by tables (NULL: by planes) */
     const uint32_t *ent;
     const RowSlots *slots; /* for the entries' positions (NULL: the same) */
     uint32_t n;
@@ -109,7 +115,8 @@ static void candidates(const Ivf *ix, const BitQuery *bq, const ListView *v, con
     enum { AHEAD = 6 };
     *fine = tests && few;
     if (!*fine) {
-        c->n = bits_scan(bq, v->codes, v->n, v->base, v->slack, lim, c->pick, c->est, c->low);
+        c->n = v->cols ? bits_scan_cols(bq, v->cols, v->n, v->base, v->slack, lim, c->pick, c->est, c->low)
+                       : bits_scan(bq, v->codes, v->n, v->base, v->slack, lim, c->pick, c->est, c->low);
         if (!tests) return;
         /* the filter's terms for those left */
         for (uint32_t i = 0; i < c->n; i++) tmp[i] = v->ent[c->pick[i]];
@@ -156,6 +163,26 @@ static bool scan_better(const Ivf *ix, IvfEstQuery *e, const IvfMode *mode, bool
 static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                       const IvfMode *mode, IvfTop *top, IvfStats *st);
 
+/* Whether this search scans the first codes by tables (ivf_bits.h): the
+ * query's tables are made at its first list. */
+bool ivf_by_tables(const Ivf *ix) {
+    return ix->stride && ivf_scan_mode() != 1 && !ivf_scan_planes && bits_cols_have(ix->dims);
+}
+
+/* Whether a filter keeps so few rows that its terms come first and the
+ * rows left get both codes at once (candidates), with no scan. */
+static bool few_pass(const IvfMode *mode, const ColTests *tests) { return tests && mode->share < FEW_SHARE; }
+
+/* List L's columns, made now if they are not there or its members changed. */
+static const uint8_t *columns(const Ivf *ix, IvfList *L) {
+    if (!__atomic_load_n(&L->colsok, __ATOMIC_ACQUIRE)) {
+        if (ix->cset) cache_build_lock(ix->cset);
+        if (!L->colsok) ivf_list_cols(ix, L);
+        if (ix->cset) cache_build_unlock(ix->cset);
+    }
+    return L->cols;
+}
+
 bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, double qq, IvfKeep keep, void *ud,
                   const IvfMode *mode, IvfTop *top, IvfStats *st) {
     enum { PART = 2048, AHEAD = 8 };
@@ -181,6 +208,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
     Cands c = {arena_alloc_raw(a, sizeof(uint32_t) * PART), arena_alloc_raw(a, sizeof(float) * PART),
                arena_alloc_raw(a, sizeof(float) * PART), 0};
     Walk w = {ix, col, q, keep, ud, top, {0}, {0}, 0};
+    const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     bool asked = false;
     if (tests && mode->share < 0.02) { /* so few rows that the k nearest may be all over the lists */
         asked = true;
@@ -212,15 +240,18 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
         const double p = ivf_dotf(rel, ix->rel + (size_t)at * ix->dims, ix->dims), cc = ix->rnorm[at];
         const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
         const float more = rounding(L, rr, cc, qq);
-        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
+        const uint8_t *cols = tables && L->n ? columns(ix, &ix->lists[at]) : NULL;
+        if (cols && !bq.tab) bits_tables(&bq, a);
+        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + (cols ? bq.tround : bq.round))),
                       .slack2 = (float)(errs2 * sqrt(d2 + bq.round2)), .slots = slots};
         for (uint32_t from = 0; from < L->n; from += PART) {
             v.n = L->n - from < PART ? L->n - from : PART;
             v.codes = L->bits + (size_t)from * ix->stride, v.codes2 = L->bits2 + (size_t)from * ix->stride2;
+            v.cols = cols ? cols + from / BITS_BLOCK * bits_cols_block(ix->dims) : NULL;
             v.ent = L->ent + from;
             float lim = limit(&w) + more;
             bool fine;
-            candidates(ix, &bq, &v, tests, mode->share < 0.25, lim, tmp, &c, &fine);
+            candidates(ix, &bq, &v, tests, few, lim, tmp, &c, &fine);
             /* until there are k rows: the ones that look nearest, so that
              * the limit is tight for all others */
             for (uint32_t tried = 0; top->hn < top->k && tried < c.n; tried++) {
@@ -240,6 +271,7 @@ bool ivf_est_walk(const Ivf *ix, int col, const float *q, const float *qn, doubl
                         const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
                         __builtin_prefetch(next);
                         __builtin_prefetch(next + 64);
+                        if (v.cols) __builtin_prefetch(v.codes + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride); /* (not read yet) */
                     }
                     float low;
                     refine(ix, &bq, &v, m, &low);
@@ -355,6 +387,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
     uint32_t nkth = 0, nall = 0, cap = 1024;
     Ranked *all = arena_alloc_raw(a, sizeof(Ranked) * cap);
     float more = 0; /* (the largest of the lists'; a few ulps) */
+    const bool few = few_pass(mode, tests), tables = ivf_by_tables(ix) && !few;
     bool asked = false;
     if (tests && mode->share < 0.02) {
         asked = true;
@@ -380,15 +413,18 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
         const double d2 = rr + cc - 2 * p > 0 ? rr + cc - 2 * p : 0;
         const float lmore = rounding(L, rr, cc, qq);
         if (lmore > more) more = lmore;
-        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + bq.round)),
+        const uint8_t *cols = tables && L->n ? columns(ix, &ix->lists[at]) : NULL;
+        if (cols && !bq.tab) bits_tables(&bq, a);
+        ListView v = {.base = (float)(rr / 2 - p), .slack = (float)(errs * sqrt(d2 + (cols ? bq.tround : bq.round))),
                       .slack2 = (float)(errs2 * sqrt(d2 + bq.round2)), .slots = slots};
         for (uint32_t from = 0; from < L->n; from += PART) {
             v.n = L->n - from < PART ? L->n - from : PART;
             v.codes = L->bits + (size_t)from * ix->stride, v.codes2 = L->bits2 + (size_t)from * ix->stride2;
+            v.cols = cols ? cols + from / BITS_BLOCK * bits_cols_block(ix->dims) : NULL;
             v.ent = L->ent + from;
             float lim = (nkth == k ? kth[0] : INFINITY) + lmore;
             bool fine;
-            candidates(ix, &bq, &v, tests, mode->share < 0.25, lim, tmp, &c, &fine);
+            candidates(ix, &bq, &v, tests, few, lim, tmp, &c, &fine);
             if (nall + c.n > cap) {
                 uint32_t nc = cap;
                 while (nall + c.n > nc) nc *= 2;
@@ -404,6 +440,7 @@ static bool rank_walk(const Ivf *ix, int col, const float *q, const float *qn, d
                         const uint8_t *next = v.codes2 + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride2;
                         __builtin_prefetch(next);
                         __builtin_prefetch(next + 64);
+                        if (v.cols) __builtin_prefetch(v.codes + (size_t)(c.pick[i + AHEAD] & ~CC_UNDECIDED) * ix->stride); /* (not read yet) */
                     }
                     est = refine(ix, &bq, &v, m, &low);
                     if (low > lim) continue;
