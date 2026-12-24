@@ -12,7 +12,13 @@
 - a file system that gets full: a statement whose line says ok is there.
   (root only, a small tmpfs)
 
-usage: tools/probe_commit_groups.py [--bin B] [--seed S] [--rounds N]
+With --big the scripts also hold statements of many rows (some thousand
+rows by generate_series or in one VALUES list of up to 300 KB, 1-20 ms
+each), which method wide lets wait in a group, and the kills hit such
+groups. --method names the method to compare with single (default: the
+program's default).
+
+usage: tools/probe_commit_groups.py [--bin B] [--seed S] [--rounds N] [--big] [--method M]
 Exit 1 on a problem."""
 import argparse
 import json
@@ -60,6 +66,22 @@ def statement(r, k):
                      "EXPLAIN QUERY PLAN DELETE FROM a", "-- nothing\nINSERT INTO b (v) VALUES ('after; a comment')", "/* c */ UPDATE b SET v = 1 WHERE id = 1"])
 
 
+def big_statement(r, k):
+    """One that changes many rows (b has no rule that the rows of another statement could break; a has)."""
+    kind, n = r.random(), r.choice([50, 400, 3000, 12000])
+    if kind < 0.35:
+        return "INSERT INTO b (v, u) SELECT 'g' || value, value %% 97 FROM generate_series(1, %d)" % n
+    if kind < 0.6:
+        return "INSERT INTO b (v, u) VALUES " + ", ".join("('%s', %d)" % ("y" * r.choice([3, 40]) + str(i), i % 89) for i in range(n // 2))
+    if kind < 0.7:
+        return "UPDATE b SET u = u + 1 WHERE id %% %d = %d" % (r.choice([2, 7, 31]), k % 2)
+    if kind < 0.8:
+        return "DELETE FROM b WHERE id %% %d = 1" % r.choice([3, 11, 50])
+    if kind < 0.9: # (fails for most rows it would add: u is UNIQUE)
+        return "INSERT %sINTO a (v, u) SELECT 'h', value FROM generate_series(%d, %d)" % (r.choice(["", "OR IGNORE "]), r.randint(0, 60), r.randint(40, 900))
+    return "INSERT INTO b (v) SELECT v FROM b WHERE id %% 9 = %d LIMIT %d" % (k % 9, n)
+
+
 SETUP = """CREATE TABLE a (id INTEGER PRIMARY KEY, v, u INT UNIQUE CHECK (u >= 0));
 CREATE TABLE b (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT NOT NULL DEFAULT 'd', u INT);
 CREATE TABLE s (id INTEGER PRIMARY KEY, v INT UNIQUE ON CONFLICT ROLLBACK, u REAL) STRICT;
@@ -67,12 +89,13 @@ CREATE TABLE s (id INTEGER PRIMARY KEY, v INT UNIQUE ON CONFLICT ROLLBACK, u REA
 LOOK = "SELECT * FROM a ORDER BY id; SELECT * FROM b ORDER BY id; SELECT * FROM s ORDER BY id; SELECT name, sql FROM minidb_schema ORDER BY name; SELECT name FROM minidb_branches; PRAGMA integrity_check;"
 
 
-def same_as_single(binary, tmp, seed):
+def same_as_single(binary, tmp, seed, method, big):
     r = random.Random(seed)
     sep = r.choice([";\n", ";", "; "])
-    sql = SETUP + sep.join(statement(r, k) for k in range(r.choice([30, 200, 600]))) + ";\n"
+    share = r.choice([0.05, 0.3, 0.9]) if big else 0
+    sql = SETUP + sep.join(big_statement(r, k) if r.random() < share else statement(r, k) for k in range(r.choice([30, 200, 600] if not big else [20, 60, 150]))) + ";\n"
     got = []
-    for method in ("grouped", "single"):
+    for method in (method, "single"):
         db = os.path.join(tmp, method + ".db")
         if os.path.exists(db):
             os.unlink(db)
@@ -82,7 +105,7 @@ def same_as_single(binary, tmp, seed):
         k = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), min(len(a), len(b)))
         with open("/tmp/commit_groups_%d.sql" % seed, "w") as f:
             f.write(sql)
-        problems.append("seed %d: line %d differs (/tmp/commit_groups_%d.sql)\n  grouped %s\n  single  %s" % (seed, k + 1, seed, a[k:k + 1], b[k:k + 1]))
+        problems.append("seed %d: line %d differs (/tmp/commit_groups_%d.sql)\n  %s %s\n  single  %s" % (seed, k + 1, seed, method, str(a[k:k + 1])[:300], str(b[k:k + 1])[:300]))
     return len(got[0][0])
 
 
@@ -122,14 +145,49 @@ def killed(binary, tmp, seed):
             return
 
 
-def together(binary, tmp, seed):
+def killed_big(binary, tmp, seed):
+    """kill -9 while statements of 2,000 rows each run (odd: rows k * 10000 + 1 …, even: the counter): the file
+    holds the first m statements whole, m at least the number of lines seen."""
+    r = random.Random(seed)
+    db = os.path.join(tmp, "killbig.db")
+    if os.path.exists(db):
+        os.unlink(db)
+    run(binary, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT); CREATE TABLE n (id INTEGER PRIMARY KEY, k INT); INSERT INTO n VALUES (1, 0);")
+    per, done = r.choice([300, 2000, 6000]), 0
+    for _ in range(4):
+        sql = []
+        for k in range(done + 1, done + 120):
+            sql.append("INSERT INTO t SELECT %d + value, 'row' FROM generate_series(1, %d);" % (k * 10000, per) if k % 2 else "UPDATE n SET k = %d WHERE id = 1;" % k)
+        p = subprocess.Popen([binary, "--json", db], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        p.stdin.write("\n".join(sql).encode() + b"\n")
+        p.stdin.flush()
+        want, lines = r.randint(1, 100), 0
+        while lines < want and p.stdout.readline():
+            lines += 1
+        time.sleep(r.choice([0, 0, 0.0003, 0.002, 0.01]))
+        p.kill()
+        lines += len([x for x in p.stdout.read().split(b"\n") if x.endswith(b"}")])
+        p.wait()
+        seen = done + lines
+        rows = [json.loads(x) for x in run(binary, db, "SELECT count(*), max(id) / 10000, count(DISTINCT id / 10000), min(c) FROM (SELECT id, count(*) OVER (PARTITION BY id / 10000) AS c FROM t); SELECT k FROM n; PRAGMA integrity_check;")]
+        n, last, groups, least = rows[0]["rows"][0]
+        k = rows[1]["rows"][0][0]
+        done = max(last or 0, k)
+        whole = n == per * groups and (least or per) == per and groups == (done + 1) // 2
+        if done < seen or abs((last or 0) - k) > 1 or not whole or rows[2]["rows"] != [["ok"]]:
+            problems.append("kill of big statements, seed %d: %d lines seen, %d rows a statement, but %s" % (seed, seen, per, rows))
+            return
+
+
+def together(binary, tmp, seed, per=1):
     db = os.path.join(tmp, "many.db")
     if os.path.exists(db):
         os.unlink(db)
     run(binary, db, "CREATE TABLE t (id INTEGER PRIMARY KEY, who INT); CREATE TABLE n (id INTEGER PRIMARY KEY, k INT); INSERT INTO n VALUES (1, 0);")
-    ps = []
+    ps, times = [], 1500 if per == 1 else 150
     for who in range(3):
-        sql = "".join("INSERT INTO t (who) VALUES (%d);\nUPDATE n SET k = k + 1 WHERE id = 1;\n" % who for _ in range(1500))
+        row = "INSERT INTO t (who) VALUES (%d);" % who if per == 1 else "INSERT INTO t (who) SELECT %d FROM generate_series(1, %d);" % (who, per)
+        sql = "".join(row + "\nUPDATE n SET k = k + 1 WHERE id = 1;\n" for _ in range(times))
         f = open(os.path.join(tmp, "in%d" % who), "w+")
         f.write(sql)
         f.seek(0)
@@ -139,7 +197,7 @@ def together(binary, tmp, seed):
         if p.wait() != 0 or bad:
             problems.append("process %d of several: exit code %s, %d failed, %s" % (who, p.returncode, len(bad), bad[:1]))
     got = run(binary, db, "SELECT who, count(*) FROM t GROUP BY who; SELECT k FROM n;")
-    if [json.loads(x)["rows"] for x in got] != [[[0, 1500], [1, 1500], [2, 1500]], [[4500]]]:
+    if [json.loads(x)["rows"] for x in got] != [[[0, times * per], [1, times * per], [2, times * per]], [[3 * times]]]:
         problems.append("several processes: %s" % got)
 
 
@@ -169,21 +227,26 @@ def main():
     ap.add_argument("--bin", default=os.path.join(ROOT, "minidb"))
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--rounds", type=int, default=100)
+    ap.add_argument("--big", action="store_true")
+    ap.add_argument("--method")
     a = ap.parse_args()
     binary = os.path.abspath(a.bin)
+    method = a.method or json.loads(subprocess.run([binary, "--json"], input=b"SELECT name FROM minidb_methods WHERE area = 'commits' AND is_default;",
+                                                   capture_output=True).stdout)["rows"][0][0]
+    os.environ["MINIDB_COMMITS"] = method
     tmp = tempfile.mkdtemp(prefix="minidb-groups-")
     lines = 0
     for seed in range(a.seed, a.seed + a.rounds):
-        lines += same_as_single(binary, tmp, seed)
+        lines += same_as_single(binary, tmp, seed, method, a.big)
         if seed % 5 == 0:
-            killed(binary, tmp, seed)
+            (killed_big if a.big else killed)(binary, tmp, seed)
         if seed % 20 == 0:
-            together(binary, tmp, seed)
+            together(binary, tmp, seed, 2000 if a.big else 1)
         if len(problems) > 5:
             break
     disk = full(binary, a.seed)
     shutil.rmtree(tmp)
-    print("%d rounds, %d lines, full disk %s, %d problems" % (a.rounds, lines, "tried" if disk else "skipped", len(problems)))
+    print("%s%s: %d rounds, %d lines, full disk %s, %d problems" % (method, ", big statements" if a.big else "", a.rounds, lines, "tried" if disk else "skipped", len(problems)))
     for p in problems[:5]:
         print(p)
     sys.exit(1 if problems else 0)

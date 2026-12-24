@@ -13,8 +13,23 @@ enum {
     GROUP_US = 2000,        /* a group is written after this long … */
     QUICK_US = 1000,        /* … or once a statement took this long */
     LINES_MAX = 1 << 20,    /* … or with this many bytes of answers */
-    TEXT_MAX = 1 << 14      /* longer statements are worth a commit of their own */
+    TEXT_MAX = 1 << 14,     /* longer statements are worth a commit of their own */
+    /* Method wide: a group of few statements may last longer (1,000 vectors
+     * or 100 texts with their embed() each: a sync costs milliseconds,
+     * which ten such statements one after the other pay ten times). Many
+     * quick ones are grouped as ever: their answers are many, and the
+     * client reads them while the next statements run. */
+    WIDE_HELD = 32,         /* with fewer answers held back a group goes on after GROUP_US … */
+    WIDE_GROUP_US = 100000, /* … for this long at most, … */
+    WIDE_QUICK_US = 20000,  /* … made of statements that take no longer than this … */
+    WIDE_TEXT_MAX = 1 << 20 /* … and are not longer than this */
 };
+
+static bool wide(void) {
+    static _Thread_local int w = -1;
+    if (w < 0) w = strcmp(default_method("commits"), "wide") == 0;
+    return w;
+}
 
 static int64_t now_us(void) {
     struct timespec t;
@@ -40,7 +55,7 @@ bool db_groups_commits(const Db *db) {
 
 void db_next_is(Db *db, const char *text, size_t len) {
     CommitGroup *g = &db->group;
-    g->more = text && len <= TEXT_MAX && looks_like_dml(text, len);
+    g->more = text && len <= (wide() ? WIDE_TEXT_MAX : TEXT_MAX) && looks_like_dml(text, len);
     if (g->more || g->open) g->start = now_us();
 }
 
@@ -60,7 +75,12 @@ static bool goes_on(const Db *db) {
     const CommitGroup *g = &db->group;
     if (!g->more || g->lines.len > LINES_MAX) return false;
     const int64_t now = now_us();
-    if (now - g->start > QUICK_US || (g->open && now - g->since > GROUP_US)) return false;
+    if (wide()) {
+        if (now - g->start > WIDE_QUICK_US) return false;
+        if (g->open && now - g->since > GROUP_US && (g->held.len >= WIDE_HELD || now - g->since > WIDE_GROUP_US)) return false;
+    } else if (now - g->start > QUICK_US || (g->open && now - g->since > GROUP_US)) {
+        return false;
+    }
     return !pager_lock_wanted(db->pager);
 }
 
