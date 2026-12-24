@@ -48,7 +48,7 @@ static const char *parse_default(Parser *p) {
     if (p->tok.kind == TK_QIDENT || (p->tok.kind == TK_IDENT && !tok_is_kw(&p->tok, "TRUE") && !tok_is_kw(&p->tok, "FALSE") &&
                                      !tok_is_kw(&p->tok, "NULL") && !tok_is_kw(&p->tok, "CURRENT_DATE") &&
                                      !tok_is_kw(&p->tok, "CURRENT_TIME") && !tok_is_kw(&p->tok, "CURRENT_TIMESTAMP"))) {
-        if (is_reserved_word(&p->tok)) return syntax_error(p, "a default value");
+        if (is_reserved_word(&p->tok) || is_join_word(&p->tok)) return syntax_error(p, "a default value");
         StrBuf q;
         sb_init(&q);
         sb_putc(&q, '\'');
@@ -460,7 +460,7 @@ CreateTable *parse_create_table(Parser *p) {
     VEC(ColumnDef) cols = {0};
     Parts x = {0};
     for (bool constraints = false;;) {
-        if (is_table_constraint(&p->tok)) {
+        if (is_table_constraint(&p->tok) && cols.len) {
             constraints = true;
             while (!failed(p) && is_table_constraint(&p->tok)) parse_table_constraint(p, &x); /* (commas between them may be left out) */
         } else if (constraints) {
@@ -550,11 +550,13 @@ AlterTable *parse_alter(Parser *p) {
     if (accept_kw(p, "RENAME")) {
         al->rename = true;
         if (accept_kw(p, "TO")) {
+            al->new_quoted = true; /* (tables' new names always, as SQLite) */
             return parse_name(p, &al->new_name, &al->new_name_off, "a table name") ? al : NULL;
         }
         accept_kw(p, "COLUMN");
         if (!parse_name(p, &al->column, &al->column_off, "a column name")) return NULL;
         if (!accept_kw(p, "TO")) return syntax_error(p, "TO");
+        al->new_quoted = p->tok.kind != TK_IDENT;
         return parse_name(p, &al->new_name, &al->new_name_off, "a column name") ? al : NULL;
     }
     if (accept_kw(p, "DROP")) {

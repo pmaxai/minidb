@@ -4,6 +4,7 @@
 
 #include "dml.h"
 #include "exec_int.h"
+#include "func_more.h"
 #include "functions.h"
 #include "parser.h"
 
@@ -20,8 +21,13 @@ bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *er
     if (e->kind == EX_FUNC && (e->win || aggregate_kind(e) != AGG_NONE)) {
         return db_error(err, "misuse_of_aggregate", e->off, "misuse of %s function %s()", e->win ? "window" : "aggregate", e->name);
     }
-    if ((refuse & NO_NONDET) && e->kind == EX_FUNC && e->fdef && e->fdef->nondet) {
+    if (e->kind == EX_FUNC && (((refuse & NO_NONDET) && e->fdef && e->fdef->nondet) || ((refuse & NO_CLOCK) && e->clock))) {
         return db_error(err, "syntax_error", e->off, "non-deterministic functions prohibited in %s", what);
+    }
+    if ((refuse & NO_QUALIFIER) && e->kind == EX_COLUMN && e->table) {
+        db_error(err, "syntax_error", e->off, "the \".\" operator prohibited in %s", what);
+        db_error_hint(err, "write the column alone: %s", e->name);
+        return false;
     }
     if ((refuse & NO_ROWID) && e->kind == EX_COLUMN && e->col < 0) return db_error(err, "no_such_column", e->off, "no such column: %s", e->name);
     if (e->kind == EX_MATCH || e->kind == EX_FTS_AUX || ((refuse & NO_ROWS) && (e->kind == EX_ROW || e->kind == EX_ROWCMP))) {
@@ -33,6 +39,34 @@ bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *er
     }
     for (int i = 0; i < e->nargs; i++) {
         if (!expr_restricted_ok(e->args[i], what, refuse, err)) return false;
+    }
+    return true;
+}
+
+void expr_pure(Expr *e, enum PureUse use) {
+    if (!e) return;
+    if (e->kind == EX_FUNC && !e->clock) e->pure = (unsigned char)use;
+    expr_pure(e->a, use);
+    expr_pure(e->b, use);
+    expr_pure(e->c, use);
+    for (int i = 0; i < e->nargs; i++) expr_pure(e->args[i], use);
+}
+
+static bool is_word(const Expr *e, const char *w) {
+    return e->kind == EX_LITERAL && e->lit.type == VT_TEXT && e->lit.n == strlen(w) && ascii_casecmp_n(e->lit.u.s, e->lit.n, w, strlen(w)) == 0;
+}
+
+bool expr_clock_ok(const Expr *e, DbError *err) {
+    if (!e) return true;
+    if (e->kind == EX_FUNC && e->pure && e->fdef >= date_functions && e->fdef < date_functions + n_date_functions) {
+        const int first = strcmp(e->fdef->name, "strftime") == 0; /* (its format) */
+        bool reads = e->nargs <= first;
+        for (int i = first; i < e->nargs; i++) reads |= is_word(e->args[i], "now") || is_word(e->args[i], "localtime") || is_word(e->args[i], "utc");
+        if (reads) return clock_error(e, err);
+    }
+    if (!expr_clock_ok(e->a, err) || !expr_clock_ok(e->b, err) || !expr_clock_ok(e->c, err)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!expr_clock_ok(e->args[i], err)) return false;
     }
     return true;
 }
@@ -117,7 +151,7 @@ bool create_exprs_ok(Db *db, Table *t, const CreateTable *c, DbError *err) {
     for (int i = 0; i < c->ncols; i++) {
         const ColumnDef *cd = &c->cols[i];
         if (cd->default_sql && !default_text(cd, a, err)) return false;
-        if (cd->gen_sql && !(gens[i] = bound_text(db, &sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID, err))) return false;
+        if (cd->gen_sql && !(gens[i] = bound_text(db, &sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID | NO_CLOCK | NO_QUALIFIER, err))) return false;
     }
     int loop, *order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));
     gen_order(t, gens, order, &loop, a);
@@ -138,7 +172,7 @@ bool added_exprs_ok(Db *db, const SourceList *sl, const CreateTable *c, DbError 
     for (int i = 0; i < c->nchecks; i++) {
         if (!bound_text(db, sl, c->checks[i], c->check_offs[i], "CHECK constraints", 0, err)) return false;
     }
-    return !cd->gen_sql || bound_text(db, sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID, err);
+    return !cd->gen_sql || bound_text(db, sl, cd->gen_sql, cd->gen_expr_off, "generated columns", NO_NONDET | NO_ROWID | NO_CLOCK | NO_QUALIFIER, err);
 }
 
 /* What SQLite finds out without running it (sqlite3ValueFromExpr): the

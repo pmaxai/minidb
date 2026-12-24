@@ -35,7 +35,8 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
     bool plain = true;
     for (int i = 0; i < d->nexprs; i++) {
         Expr *e = d->exprs[i];
-        if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS | NO_ROWID, err)) return false;
+        if (!bind_expr(e, sl, err) || !expr_restricted_ok(e, "index expressions", NO_NONDET | NO_ROWS | NO_ROWID | NO_CLOCK | NO_QUALIFIER, err)) return false;
+        expr_pure(e, PURE_INDEX);
         int c = expr_own_collation(e);
         k->colls[i] = c >= 0 ? c : COLL_BINARY;
         const Expr *x = e->kind == EX_COLLATE ? e->a : e;
@@ -43,7 +44,8 @@ static bool bind_def(const IndexDef *d, const SourceList *sl, Arena *a, XKey *k,
         plain = plain && cols[i] >= 0;
     }
     k->cols = plain ? cols : NULL;
-    if (d->where && (!bind_expr(d->where, sl, err) || !expr_restricted_ok(d->where, "partial index WHERE clauses", NO_NONDET | NO_ROWS, err))) return false;
+    if (d->where && (!bind_expr(d->where, sl, err) || !expr_restricted_ok(d->where, "partial index WHERE clauses", NO_NONDET | NO_ROWS | NO_CLOCK, err))) return false;
+    expr_pure(d->where, PURE_INDEX);
     return true;
 }
 
@@ -260,7 +262,10 @@ bool xindex_create(Db *db, Table *t, const IndexDef *d, DbError *err) {
     Source src;
     one_source(t, &sl, &src);
     XKey k;
-    if (!bind_def(d, &sl, a, &k, err)) return false;
+    if (!bind_def(d, &sl, a, &k, err) || !expr_clock_ok(d->where, err)) return false;
+    for (int i = 0; i < d->nexprs; i++) {
+        if (!expr_clock_ok(d->exprs[i], err)) return false;
+    }
     XIndex x = {.name = xstrndup(d->name, strlen(d->name)), .sql = xstrndup(d->sql, strlen(d->sql)), .unique = d->unique,
                 .partial = d->where != NULL, .seq = 0};
     k.x = &x;
@@ -295,7 +300,7 @@ bool xindex_create(Db *db, Table *t, const IndexDef *d, DbError *err) {
 
 static bool reads_name(const Expr *e, const char *name) {
     if (!e) return false;
-    if (e->kind == EX_COLUMN && !e->table && ascii_casecmp_n(e->name, strlen(e->name), name, strlen(name)) == 0) return true;
+    if (e->kind == EX_COLUMN && ascii_casecmp_n(e->name, strlen(e->name), name, strlen(name)) == 0) return true;
     if (reads_name(e->a, name) || reads_name(e->b, name) || reads_name(e->c, name)) return true;
     for (int i = 0; i < e->nargs; i++) {
         if (reads_name(e->args[i], name)) return true;
@@ -313,77 +318,6 @@ bool xindex_reads(Db *db, const Table *t, const XIndex *x, const char *name) {
     }
     return reads_name(d->where, name);
 }
-
-static void put_ident(StrBuf *sb, const char *s, bool quote) {
-    if (!quote) {
-        sb_name(sb, s); /* (quotes where the name needs them) */
-        return;
-    }
-    sb_putc(sb, '"');
-    for (const char *p = s; *p; p++) {
-        if (*p == '"') sb_putc(sb, '"');
-        sb_putc(sb, *p);
-    }
-    sb_putc(sb, '"');
-}
-
-/* The name a token spells (quotes removed) equals name. */
-static bool tok_names(const Token *t, const char *name) {
-    size_t n = strlen(name);
-    if (t->kind == TK_IDENT) return t->n == n && ascii_casecmp_n(t->p, t->n, name, n) == 0;
-    if (t->kind != TK_QIDENT || t->n < 2) return false;
-    char q = t->p[0] == '[' ? ']' : t->p[0];
-    char buf[256];
-    size_t o = 0;
-    for (size_t i = 1; i + 1 < t->n && o < sizeof buf - 1; i++) {
-        buf[o++] = t->p[i];
-        if (t->p[i] == q && q != ']' && i + 2 < t->n && t->p[i + 1] == q) i++;
-    }
-    return o == n && ascii_casecmp_n(buf, o, name, n) == 0;
-}
-
-/* Rewrites x->sql: the table name after ON (table = true), or column
- * names inside the parentheses and the WHERE (not function or
- * collation names). */
-static char *rewrite(const XIndex *x, bool table, const char *old, const char *new_name) {
-    const char *s = x->sql;
-    size_t len = strlen(s), copied = 0;
-    StrBuf out;
-    sb_init(&out);
-    Lexer lx;
-    lexer_init(&lx, s, len);
-    int state = 0; /* 0 before ON, 1 the table name, 2 after it */
-    Token prev = {0};
-    for (Token t = lexer_next(&lx); t.kind != TK_EOF && t.kind != TK_ERROR; prev = t, t = lexer_next(&lx)) {
-        bool hit = false;
-        if (state == 0) {
-            if (tok_is_kw(&t, "ON")) state = 1;
-        } else if (state == 1) {
-            hit = table;
-            state = 2;
-        } else if (!table && (t.kind == TK_IDENT || t.kind == TK_QIDENT) && tok_names(&t, old) &&
-                   !tok_is_kw(&prev, "COLLATE")) {
-            size_t save = lx.pos;
-            Token nx = lexer_next(&lx);
-            lx.pos = save;
-            hit = !(t.kind == TK_IDENT && nx.kind == TK_OP && nx.n == 1 && nx.p[0] == '('); /* (not a function) */
-        }
-        if (!hit) continue;
-        sb_append(&out, s + copied, t.off - copied);
-        put_ident(&out, new_name, table || t.kind == TK_QIDENT);
-        copied = t.off + t.n;
-    }
-    sb_append(&out, s + copied, len - copied);
-    char *r = xstrndup(out.buf ? out.buf : "", out.len);
-    sb_free(&out);
-    return r;
-}
-
-char *xindex_rename_column(const XIndex *x, const char *old, const char *new_name) {
-    return rewrite(x, false, old, new_name);
-}
-
-char *xindex_rename_table(const XIndex *x, const char *new_name) { return rewrite(x, true, NULL, new_name); }
 
 bool xindex_items(Db *db, Table *t, const XIndex *x, int *n, int **cids, int **colls, bool **desc, DbError *err) {
     Arena *a = &db->stmt_arena;

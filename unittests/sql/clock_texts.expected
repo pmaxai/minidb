@@ -1,0 +1,35 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of date() in an index", "line": 4, "column": 1, "hint": "'now' and 'localtime' give another value every time: keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of date() in an index", "line": 5, "column": 1, "hint": "'now' and 'localtime' give another value every time: keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of strftime() in an index", "line": 6, "column": 1, "hint": "'now' and 'localtime' give another value every time: keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of unixepoch() in an index", "line": 7, "column": 1, "hint": "'now' and 'localtime' give another value every time: keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in index expressions", "line": 8, "column": 22, "hint": "expected functions that give the same for the same row (not random() or datetime('now')): use DEFAULT for such values"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in partial index WHERE clauses", "line": 10, "column": 35, "hint": "expected functions that give the same for the same row (not random() or datetime('now')): use DEFAULT for such values"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of date() in a generated column", "line": 13, "column": 1, "hint": "'now' and 'localtime' give another value every time: keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of date() in a CHECK constraint", "line": 15, "column": 1, "hint": "'now' and 'localtime' give another value every time: compare with the time in a BEFORE INSERT trigger, or in the statement"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of strftime() in a CHECK constraint", "line": 17, "column": 1, "hint": "'now' and 'localtime' give another value every time: compare with the time in a BEFORE INSERT trigger, or in the statement"}}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of strftime() in a CHECK constraint", "line": 19, "column": 1, "hint": "'now' and 'localtime' give another value every time: compare with the time in a BEFORE INSERT trigger, or in the statement"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in generated columns", "line": 22, "column": 26, "hint": "expected functions that give the same for the same row (not random() or datetime('now')): use DEFAULT for such values"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "the \".\" operator prohibited in index expressions", "line": 24, "column": 22, "hint": "write the column alone: a"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "the \".\" operator prohibited in generated columns", "line": 25, "column": 26, "hint": "write the column alone: a"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: \"n 1\".a > 0", "line": 29, "column": 1, "hint": "table n 1, constraint CHECK (\"n 1\".a > 0); values: a = -1"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: \"n 1\".c > 0", "line": 32, "column": 1, "hint": "table n 1, constraint CHECK (\"n 1\".c > 0); values: c = -1"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in index ai after drop column: no such column: d", "line": 35, "column": 31, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'd'"}}
+{"ok": true, "columns": ["d", "b"], "rows": [[3, 4], [5, 4]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE \"n 1\" (d, b, CHECK (\"n 1\".\"d\" > 0), CHECK (b < \"n 1\".\"d\" + 10))"], ["CREATE INDEX ai ON \"n 1\"(b) WHERE \"n 1\".\"d\" > 1"]]}

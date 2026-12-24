@@ -50,8 +50,16 @@ void parse_name_read(Parser *p, const char *name);
 
 void advance(Parser *p);
 bool failed(Parser *p);
-/* SQLite keywords that are never names (parse_expr.c). */
+/* SQLite keywords that are names only in quotes (parse_expr.c). */
 bool is_reserved_word(const Token *t);
+/* Keywords of joins: names, but not where a bare alias or a type may stand. */
+bool is_join_word(const Token *t);
+/* May t name something: a word that is no keyword, or anything in quotes? */
+static inline bool is_name(const Token *t) {
+    return t->kind == TK_QIDENT || (t->kind == TK_IDENT && !is_reserved_word(t));
+}
+/* As syntax_error, where a name was expected: a keyword is told to need quotes. */
+void *name_error(Parser *p, const char *expected);
 /* Sets a syntax_error ("expected X, found Y" hint); returns NULL. */
 void *syntax_error(Parser *p, const char *expected);
 /* Consume the current token if it is kw / op (inline: callers pass

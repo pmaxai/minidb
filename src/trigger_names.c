@@ -202,7 +202,7 @@ static Refs all_triggers(Db *db) {
     return v;
 }
 
-bool triggers_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err) {
+bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError *err) {
     typedef struct Fresh {
         char *name, *sql;
         size_t at;
@@ -214,7 +214,7 @@ bool triggers_rename(Db *db, const Table *t, int col, const char *new_name, DbEr
         const Ref *r = &all.items[i];
         NameProbe p = {.t = t, .col = col};
         ok = probe_trigger(db, r->of, trigger_of(r), &p, "", err);
-        if (ok && p.places.len) vec_push(&fresh, ((Fresh){xstrndup(r->of->name, strlen(r->of->name)), names_replaced(trigger_of(r)->sql, &p, new_name), r->at}));
+        if (ok && p.places.len) vec_push(&fresh, ((Fresh){xstrndup(r->of->name, strlen(r->of->name)), names_replaced(trigger_of(r)->sql, &p, to), r->at}));
         vec_free(&p.places);
     }
     vec_free(&all);

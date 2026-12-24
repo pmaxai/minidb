@@ -76,7 +76,10 @@ columns' types instead of the values as given), and a -0.0 in an INTEGER or
 NUMERIC column (3.55 keeps the REAL, 3.45 and minidb store 0). Foreign keys
 between columns of different types follow 3.55 (a child's value counts as the
 parent's column would take it); its error for more than 1000 levels, "triggers
-nested too deep", is the older "too many levels of trigger recursion" here. So the `*diff.py` tools below
+nested too deep", is the older "too many levels of trigger recursion" here.
+Told earlier than in SQLite, on purpose: an index on `date('now')` or
+`'localtime'` is refused when it is made (SQLite: with the first row), an
+unknown collation when it is parsed. So the `*diff.py` tools below
 report a few differences with 3.55 (datediff, jsondiff, funcdiff, printfdiff,
 probe_strings, probe_upsert).
 
@@ -214,6 +217,7 @@ probe_strings, probe_upsert).
 | `tools/probe_text_filter.py [--bin B] [--seed S] [--rounds N]` | WHERE terms decided by the column copies (texts by their first 8 bytes, numbers, `IS NULL`) on full, index, rowid-range and backward scans of a table that changes, vs sqlite3 and vs `MINIDB_FILTER_SCAN=rows` (same order) |
 | `tools/probe_upsert.py [--bin] [--seed] [--rounds] [--steps]` | INSERT … ON CONFLICT of several rows that meet the table's and each other, every kind of key, constraint, generated and automatic column, errors in the middle, changes() and last_insert_rowid(), vs sqlite3 |
 | `tools/probe_alter.py [--bin] [--seed] [--rounds] [--steps]` | random CREATE TABLE, ALTER TABLE (ADD, DROP, RENAME), indexes (also partial, on expressions), views, triggers (on a table ALTERed too) and transactions among INSERTs, UPDATEs and DELETEs: rows, PRAGMA table_xinfo, index_list and sqlite_schema after every statement, vs sqlite3 |
+| `tools/probe_keywords.py [--bin] [--show]` | every SQL keyword as a name in 38 places (tables, columns, aliases, constraints, windows …): taken or refused, vs sqlite3 |
 | `tools/probe_self_change.py [--bin] [--seed] [--rounds] [--steps] [--rows]` | statements that change the table they read (INSERT, REPLACE, upsert … SELECT from it, UPDATE and DELETE with subqueries over it), RETURNING, savepoints, vs sqlite3; best with `--bin ./minidb-check` |
 | `tools/probe_keyidx.py [SEED] [BIN] [ROUNDS]` | the kept unique-key lookups: tables of 60–3000 rows with keys of one and two columns and unique expression indexes under every kind of change (many rows, REPLACE, upserts, moved rowids, rollbacks), a file opened again and again, vs sqlite3 |
 | `tools/probe_conflict.py [SEED] [BIN] [ROUNDS]` | INSERT/UPDATE OR FAIL/ROLLBACK/ABORT/IGNORE/REPLACE, upserts and constraints with ON CONFLICT actions of their own, with transactions, `changes()` and files reopened half way, vs sqlite3 |

@@ -205,6 +205,7 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
     for (int i = 0; i < t->nchecks; i++) {
         cs->checks[i] = parse_expression(a, t->checks[i].sql, strlen(t->checks[i].sql), err);
         if (!cs->checks[i] || !bind_expr(cs->checks[i], sl, err)) return false;
+        expr_pure(cs->checks[i], PURE_CHECK);
     }
     cs->gens = arena_alloc(a, sizeof(Expr *) * (size_t)(t->ncols + 1));
     for (int i = 0; i < t->ncols; i++) {
@@ -212,6 +213,7 @@ bool cons_prepare(Db *db, Table *t, const SourceList *sl, Cons *cs, DbError *err
         if (!g) continue;
         cs->gens[i] = parse_expression(a, g, strlen(g), err);
         if (!cs->gens[i] || !bind_expr(cs->gens[i], sl, err)) return false;
+        expr_pure(cs->gens[i], PURE_GENERATED);
     }
     int loop;
     cs->gen_order = arena_alloc(a, sizeof(int) * (size_t)(t->ncols + 1));

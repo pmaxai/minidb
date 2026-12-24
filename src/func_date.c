@@ -259,7 +259,10 @@ static void clear_ymd_hms_tz(DateTime *p) {
     p->tz = 0;
 }
 
+static _Thread_local bool clock_read; /* 'now', 'localtime' or 'utc' was used */
+
 static int set_now(DateTime *p) {
+    clock_read = true;
     p->iJD = current_jd();
     p->validJD = true;
     p->isUtc = true;
@@ -449,6 +452,7 @@ static int parse_modifier(const char *z, DateTime *p, int idx) {
         break;
     case 'l':
         if (streq_nocase(z, "localtime")) {
+            clock_read = true;
             rc = p->isLocal ? 0 : to_localtime(p);
             p->isUtc = false;
             p->isLocal = true;
@@ -466,6 +470,7 @@ static int parse_modifier(const char *z, DateTime *p, int idx) {
                 rc = 0;
             }
         } else if (streq_nocase(z, "utc")) {
+            clock_read = true;
             if (!p->isUtc) {
                 compute_jd(p);
                 int64_t orig = p->iJD, guess = orig, err = 0;
@@ -676,8 +681,23 @@ static const char *arg_text(EvalCtx *ctx, Value v) {
     return z;
 }
 
-/* The time value and modifiers → p; false: the result is NULL. */
-static bool is_date(EvalCtx *ctx, int argc, const Value *argv, DateTime *p) {
+bool clock_error(const Expr *call, DbError *err) {
+    static const char *const where[] = {"", "a CHECK constraint", "a generated column", "an index"};
+    db_error(err, "syntax_error", ERR_AT_STATEMENT, "non-deterministic use of %s() in %s", call->name, where[call->pure]);
+    db_error_hint(err, "'now' and 'localtime' give another value every time: %s",
+                  call->pure == PURE_CHECK ? "compare with the time in a BEFORE INSERT trigger, or in the statement" : "keep the time in a column of its own (DEFAULT CURRENT_TIMESTAMP), or compute with 'now' in the query");
+    return false;
+}
+
+/* Did call read the clock where the answer must stay the same? (Then the
+ * error is set.) */
+static bool clock_refused(EvalCtx *ctx, const Expr *call) {
+    return clock_read && call->pure && !clock_error(call, ctx->err);
+}
+
+/* The time value and modifiers → p; false: the result is NULL (or an
+ * error: undated). */
+static bool read_date(EvalCtx *ctx, int argc, const Value *argv, DateTime *p) {
     memset(p, 0, sizeof *p);
     if (argc == 0) return set_now(p) == 0;
     if (argv[0].type == VT_INT || argv[0].type == VT_REAL) {
@@ -696,29 +716,32 @@ static bool is_date(EvalCtx *ctx, int argc, const Value *argv, DateTime *p) {
     return true;
 }
 
+static bool is_date(EvalCtx *ctx, const Expr *call, int argc, const Value *argv, DateTime *p) {
+    clock_read = false;
+    return read_date(ctx, argc, argv, p) && !clock_refused(ctx, call);
+}
+
+/* What a function returns after is_date was false: NULL, or the error. */
+static bool undated(EvalCtx *ctx, const Expr *call, Value *out) {
+    *out = v_null();
+    return !clock_refused(ctx, call);
+}
+
 static Value text_result(EvalCtx *ctx, const char *s, size_t n) {
     return v_text(arena_strndup(ctx->arena, s, n), (uint32_t)n);
 }
 
 static bool fn_julianday(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     DateTime x;
-    if (!is_date(ctx, argc, argv, &x)) {
-        *out = v_null();
-        return true;
-    }
+    if (!is_date(ctx, call, argc, argv, &x)) return undated(ctx, call, out);
     compute_jd(&x);
     *out = v_real((double)x.iJD / 86400000.0);
     return true;
 }
 
 static bool fn_unixepoch(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     DateTime x;
-    if (!is_date(ctx, argc, argv, &x)) {
-        *out = v_null();
-        return true;
-    }
+    if (!is_date(ctx, call, argc, argv, &x)) return undated(ctx, call, out);
     compute_jd(&x);
     if (x.useSubsec) *out = v_real((double)(x.iJD - 210866760000000LL) / 1000.0);
     else *out = v_int(x.iJD / 1000 - 210866760000LL);
@@ -739,12 +762,8 @@ static int fmt_hms(char *b, const DateTime *x) {
 }
 
 static bool fn_datetime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     DateTime x;
-    if (!is_date(ctx, argc, argv, &x)) {
-        *out = v_null();
-        return true;
-    }
+    if (!is_date(ctx, call, argc, argv, &x)) return undated(ctx, call, out);
     compute_ymd_hms(&x);
     char b[48];
     int n = fmt_ymd(b, &x);
@@ -755,12 +774,8 @@ static bool fn_datetime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
 }
 
 static bool fn_date(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     DateTime x;
-    if (!is_date(ctx, argc, argv, &x)) {
-        *out = v_null();
-        return true;
-    }
+    if (!is_date(ctx, call, argc, argv, &x)) return undated(ctx, call, out);
     compute_ymd(&x);
     char b[24];
     int n = fmt_ymd(b, &x);
@@ -769,12 +784,8 @@ static bool fn_date(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value
 }
 
 static bool fn_time(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     DateTime x;
-    if (!is_date(ctx, argc, argv, &x)) {
-        *out = v_null();
-        return true;
-    }
+    if (!is_date(ctx, call, argc, argv, &x)) return undated(ctx, call, out);
     compute_hms(&x);
     char b[24];
     int n = fmt_hms(b, &x);
@@ -813,12 +824,12 @@ static void put_g16(StrBuf *sb, double r) {
 }
 
 static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call;
     *out = v_null();
     if (argc == 0) return true;
     const char *f = arg_text(ctx, argv[0]);
     DateTime x;
-    if (!f || !is_date(ctx, argc - 1, argv + 1, &x)) return true;
+    if (!f) return true;
+    if (!is_date(ctx, call, argc - 1, argv + 1, &x)) return undated(ctx, call, out);
     compute_jd(&x);
     compute_ymd_hms(&x);
     StrBuf sb;
@@ -900,10 +911,10 @@ static bool fn_strftime(EvalCtx *ctx, const Expr *call, int argc, Value *argv, V
 }
 
 static bool fn_timediff(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
-    (void)call, (void)argc;
+    (void)argc;
     *out = v_null();
     DateTime d1, d2;
-    if (!is_date(ctx, 1, &argv[0], &d1) || !is_date(ctx, 1, &argv[1], &d2)) return true;
+    if (!is_date(ctx, call, 1, &argv[0], &d1) || !is_date(ctx, call, 1, &argv[1], &d2)) return undated(ctx, call, out);
     compute_ymd_hms(&d1);
     compute_ymd_hms(&d2);
     char sign;

@@ -272,13 +272,20 @@ typedef struct NameProbe {
 } NameProbe;
 #define PLACE_FROM 0x80000000u
 extern _Thread_local NameProbe *name_probe;
-/* text with new_name at the places found. */
-char *names_replaced(const char *text, NameProbe *p, const char *new_name);
+/* What ALTER … RENAME TO says: quoted: in quotes there (then it is quoted
+ * wherever it goes, as in SQLite, and else where the old name was). */
+typedef struct NewName {
+    const char *s;
+    bool quoted;
+} NewName;
+void sb_new_name(StrBuf *sb, const NewName *to, bool was_quoted);
+/* text with the new name at the places found. */
+char *names_replaced(const char *text, NameProbe *p, const NewName *to);
 /* The name at the first place, as it is written there (t.a), in the arena. */
 const char *name_written(Arena *a, const char *text, NameProbe *p);
-/* Before column col of t (col -1: t itself) is called new_name: the views'
+/* Before column col of t (col -1: t itself) is called something else: the views'
  * texts say so. False if a view does not bind (nothing is changed). */
-bool views_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err);
+bool views_rename(Db *db, const Table *t, int col, const NewName *to, DbError *err);
 /* Whether every view binds; `when` goes into the error. */
 bool views_bind(Db *db, const char *when, DbError *err);
 bool views_exist(Db *db);
@@ -289,9 +296,15 @@ bool views_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
 /* False (with an error) for what SQLite does not take in the expressions of
  * `what`, e.g. "index expressions": subqueries and aggregates, also
  * NO_NONDET functions that are not deterministic, NO_ROWS row values,
- * NO_ROWID the rowid by that name. */
-enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4 };
+ * NO_ROWID the rowid by that name, NO_CLOCK CURRENT_DATE …, NO_QUALIFIER t.a. */
+enum { NO_NONDET = 1, NO_ROWS = 2, NO_ROWID = 4, NO_CLOCK = 8, NO_QUALIFIER = 16 };
 bool expr_restricted_ok(const Expr *e, const char *what, int refuse, DbError *err);
+/* Marks e's functions: reading the clock ('now', 'localtime') is an error
+ * when they run ("non-deterministic use of date() in an index"). */
+void expr_pure(Expr *e, enum PureUse use);
+/* That error at once, where e says 'now' itself (CREATE INDEX: SQLite finds
+ * it with the first row). */
+bool expr_clock_ok(const Expr *e, DbError *err);
 /* CREATE TABLE's expressions (CHECK, DEFAULT, generated columns), parsed
  * and bound against the new table, errors at their place in the
  * statement. */
@@ -1060,6 +1073,9 @@ bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
 bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
 /* ---- alter_col.c ---- */
 bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
+/* t's CHECKs, generated columns and indexes on expressions, after its column
+ * (or, with table, t itself) old got the name `to`. */
+void alter_texts(Table *t, const char *old, bool table, const NewName *to);
 bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
 /* vindex.c helpers for DROP COLUMN */
 const char *vindex_on_column(Db *db, const char *table, int col);

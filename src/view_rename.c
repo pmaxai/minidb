@@ -59,7 +59,7 @@ static Token name_token(const char *text, uint32_t at, bool table, bool in_from)
     return table && !in_from ? before : t;
 }
 
-char *names_replaced(const char *text, NameProbe *p, const char *new_name) {
+char *names_replaced(const char *text, NameProbe *p, const NewName *to) {
     if (p->places.len > 1) qsort(p->places.items, p->places.len, sizeof *p->places.items, by_place);
     StrBuf sb;
     sb_init(&sb);
@@ -70,8 +70,7 @@ char *names_replaced(const char *text, NameProbe *p, const char *new_name) {
         const Token t = name_token(text, at, p->col < 0, (p->places.items[i] & PLACE_FROM) != 0);
         if (t.off < done || (t.kind != TK_IDENT && t.kind != TK_QIDENT)) continue;
         sb_append(&sb, text + done, t.off - done);
-        if (p->col < 0 || t.kind == TK_QIDENT) sb_quoted(&sb, new_name); /* (as SQLite) */
-        else sb_name(&sb, new_name);
+        sb_new_name(&sb, to, p->col < 0 || t.kind == TK_QIDENT); /* (as SQLite: tables always in quotes) */
         done = t.off + t.n;
     }
     sb_puts(&sb, text + done);
@@ -97,14 +96,14 @@ static Views all_views(Db *db) {
     return v;
 }
 
-bool views_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err) {
+bool views_rename(Db *db, const Table *t, int col, const NewName *to, DbError *err) {
     Views views = all_views(db);
     char **fresh = xcalloc(views.len + 1, sizeof *fresh);
     bool ok = true;
     for (size_t i = 0; i < views.len && ok; i++) {
         NameProbe p = {.t = t, .col = col};
         ok = probe_view(db, views.items[i], &p, "", err);
-        if (ok && p.places.len) fresh[i] = names_replaced(views.items[i]->view_sql, &p, new_name);
+        if (ok && p.places.len) fresh[i] = names_replaced(views.items[i]->view_sql, &p, to);
         vec_free(&p.places);
     }
     for (size_t i = 0; i < views.len; i++) {

@@ -1,0 +1,24 @@
+-- keywords are names only in quotes, as in SQLite (a name that is only looked up may be one: the answer lists the tables)
+CREATE TABLE t(order int);
+CREATE TABLE t(a, select);
+CREATE TABLE t(CONSTRAINT foo CHECK (1));
+CREATE TABLE t("order" int, a);
+INSERT INTO t VALUES (1, 2);
+SELECT t.order FROM t;
+SELECT order FROM t;
+SELECT max(order), 1 FROM t;
+SELECT a FROM t WHERE a IN (order);
+SELECT a AS group FROM t;
+SELECT a FROM t AS set;
+SELECT 1 left;
+SELECT 1 AS left;
+INSERT INTO t(order) VALUES (1);
+UPDATE t SET order = 1;
+CREATE INDEX values ON t(a);
+CREATE INDEX i ON t(order);
+CREATE TRIGGER table AFTER INSERT ON t BEGIN SELECT 1; END;
+ALTER TABLE t ADD COLUMN default TEXT;
+SELECT * FROM order;
+SELECT CASE WHEN 1 THEN 2 END end, 1 key FROM t;
+CREATE TABLE l(left int, right text, key, value, date, "index", a GENERATED, b GENERATED ALWAYS AS (1));
+SELECT name, type FROM pragma_table_xinfo('l');

@@ -71,7 +71,5 @@ bool xindex_items(struct Db *db, Table *t, const XIndex *x, int *n, int **cids, 
 bool xindex_reads(struct Db *db, const Table *t, const XIndex *x, const char *name);
 /* x's text with column old renamed to new / its table renamed to new
  * (malloc'd), as SQLite rewrites the stored text. */
-char *xindex_rename_column(const XIndex *x, const char *old, const char *new_name);
-char *xindex_rename_table(const XIndex *x, const char *new_name);
 
 #endif

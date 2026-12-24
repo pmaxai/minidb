@@ -118,7 +118,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
 
 - Tables: `CREATE TABLE [IF NOT EXISTS]` with `PRIMARY KEY` (an `INTEGER
   PRIMARY KEY` is the rowid), `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT`,
-  generated columns; `INTEGER PRIMARY KEY AUTOINCREMENT` (rowids never
+  generated columns (in those, a `CHECK` and an index `date('now')` and other
+  readings of the clock are errors, as in SQLite: they would say another thing
+  tomorrow); SQL keywords are names only in quotes (`"order"`), and the error
+  says so; `INTEGER PRIMARY KEY AUTOINCREMENT` (rowids never
   used again, also after a `DELETE`; `sqlite_sequence` lists the largest);
   `CREATE TEMP TABLE` (also `AS SELECT`: the process's own table, never
   written to the file, not in `minidb_schema`, gone when the process ends;

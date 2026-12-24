@@ -55,6 +55,7 @@ tools/twist_shell.py probe_index_pick.py --rounds 6
 tools/twist_shell.py probe_changes.py --steps 200
 ./minidb probe_typos.py --rounds 1
 ./minidb-check probe_typos.py --rounds 1
+./minidb probe_keywords.py
 ./minidb probe_having.py --rounds 20
 ./minidb-check probe_having.py --rounds 5
 ./minidb realtext.py --n 4000

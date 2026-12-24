@@ -7,9 +7,9 @@
 #include "util.h"
 
 /* A trigger's name; its schema (main.) is let go. */
-static bool trigger_name(Parser *p, TriggerDef *t) {
+static bool trigger_name(Parser *p, TriggerDef *t, bool create) {
     QualName q;
-    if (!parse_qualified(p, &q, "a trigger name", false)) return false;
+    if (!parse_qualified(p, &q, "a trigger name", create)) return false;
     t->name = q.name, t->name_off = q.off;
     if (!t->temp || q.off == q.qual_off) return true;
     db_error(p->err, "syntax_error", q.qual_off, "temporary trigger may not have qualified name");
@@ -85,7 +85,7 @@ TriggerDef *parse_create_trigger(Parser *p, bool temp) {
         if (!accept_kw(p, "NOT") || !accept_kw(p, "EXISTS")) return syntax_error(p, "NOT EXISTS");
         t->if_not_exists = true;
     }
-    if (!trigger_name(p, t)) return NULL;
+    if (!trigger_name(p, t, true)) return NULL;
     if (accept_kw(p, "AFTER")) {
         t->time = TR_AFTER;
     } else if (accept_kw(p, "INSTEAD")) {
@@ -127,5 +127,5 @@ TriggerDef *parse_drop_trigger(Parser *p) {
         if (!accept_kw(p, "EXISTS")) return syntax_error(p, "EXISTS");
         t->if_exists = true;
     }
-    return trigger_name(p, t) ? t : NULL;
+    return trigger_name(p, t, false) ? t : NULL;
 }

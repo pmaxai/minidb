@@ -37,6 +37,15 @@ void *syntax_error(Parser *p, const char *expected) {
     return NULL;
 }
 
+void *name_error(Parser *p, const char *expected) {
+    syntax_error(p, expected);
+    if (is_reserved_word(&p->tok)) {
+        const int n = (int)p->tok.n;
+        db_error_hint(p->err, "expected %s, found the keyword '%.*s'; as a name it needs quotes: \"%.*s\"", expected, n, p->tok.p, n, p->tok.p);
+    }
+    return NULL;
+}
+
 bool expect_op(Parser *p, const char *op) {
     if (accept_op(p, op)) return true;
     char want[16];
@@ -531,10 +540,7 @@ static Expr *parse_function(Parser *p, const Token *name_tok) {
         if (tok_is_op(&next, "(")) {
             advance(p);
             if (!(e->win = parse_window_spec(p))) return NULL;
-        } else if ((next.kind == TK_IDENT || next.kind == TK_QIDENT) && !tok_is_kw(&next, "FROM") &&
-                   !tok_is_kw(&next, "WHERE") && !tok_is_kw(&next, "GROUP") && !tok_is_kw(&next, "HAVING") &&
-                   !tok_is_kw(&next, "ORDER") && !tok_is_kw(&next, "LIMIT") && !tok_is_kw(&next, "WINDOW") &&
-                   !tok_is_kw(&next, "UNION") && !tok_is_kw(&next, "EXCEPT") && !tok_is_kw(&next, "INTERSECT")) {
+        } else if (is_name(&next) && !tok_is_kw(&next, "WINDOW")) {
             advance(p);
             e->win = arena_alloc(p->a, sizeof *e->win);
             e->win->ref_off = p->tok.off;
@@ -607,19 +613,22 @@ static Expr *parse_cast(Parser *p) {
 /* SQLite keywords that are never names (no fallback to an identifier):
  * as a bare word where an expression starts they are a syntax error. */
 bool is_reserved_word(const Token *t) {
-    /* by length (2..10), so most names compare against nothing */
-    static const char *const words[11] = {
+    /* by length (2..13), so most names compare against nothing */
+    static const char *const words[14] = {
         [2] = "AS IN IS ON OR TO ",
-        [3] = "ADD ALL AND SET ",
-        [4] = "DROP ELSE FROM INTO JOIN THEN WHEN ",
+        [3] = "ADD ALL AND NOT SET ",
+        [4] = "CASE DROP ELSE FROM INTO JOIN NULL THEN WHEN ",
         [5] = "ALTER CHECK GROUP INDEX LIMIT ORDER TABLE UNION USING WHERE ",
-        [6] = "COMMIT CREATE DELETE ESCAPE EXCEPT HAVING INSERT ISNULL SELECT UNIQUE UPDATE VALUES ",
-        [7] = "BETWEEN COLLATE DEFAULT FOREIGN NOTNULL PRIMARY ",
+        [6] = "COMMIT CREATE DELETE ESCAPE EXCEPT EXISTS HAVING INSERT ISNULL SELECT UNIQUE UPDATE VALUES ",
+        [7] = "BETWEEN COLLATE DEFAULT FOREIGN NOTHING NOTNULL PRIMARY ",
         [8] = "DISTINCT ",
-        [9] = "INTERSECT ",
-        [10] = "CONSTRAINT REFERENCES ",
+        [9] = "INTERSECT RETURNING ",
+        [10] = "CONSTRAINT DEFERRABLE REFERENCES ",
+        [11] = "TRANSACTION ",
+        [12] = "",
+        [13] = "AUTOINCREMENT ",
     };
-    if (t->kind != TK_IDENT || t->n < 2 || t->n > 10) return false;
+    if (t->kind != TK_IDENT || t->n < 2 || t->n > 13) return false;
     for (const char *w = words[t->n]; *w; w += t->n + 1) {
         uint32_t k = 0;
         while (k < t->n && (t->p[k] & ~0x20) == w[k]) k++;
@@ -870,6 +879,7 @@ static Expr *parse_primary(Parser *p) {
         }
         if (tok_is_kw(&t, "CURRENT_DATE") || tok_is_kw(&t, "CURRENT_TIME") || tok_is_kw(&t, "CURRENT_TIMESTAMP")) {
             e = new_expr(p, EX_FUNC, t.off); /* date(), time(), datetime(): now */
+            e->clock = true;
             e->name = t.n == 12 && (t.p[8] | 0x20) == 'd' ? "date" : t.n == 12 ? "time" : "datetime";
             advance(p);
             e->end = p->prev.off + p->prev.n;
@@ -894,14 +904,12 @@ static Expr *parse_primary(Parser *p) {
                 advance(p);
                 return e;
             }
-            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) {
-                return syntax_error(p, "a column name");
-            }
+            if (!is_name(&p->tok)) return name_error(p, "a column name");
             e->table = e->name;
             e->name = tok_name(p, &p->tok);
             advance(p);
             if (accept_op(p, ".")) { /* schema.table.column: the schema as in FROM (main/temp) */
-                if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "a column name");
+                if (!is_name(&p->tok)) return name_error(p, "a column name");
                 const char *sch = e->table;
                 size_t n = strlen(sch);
                 e->table = e->name;
@@ -935,6 +943,11 @@ static Expr *parse_primary(Parser *p) {
         }
         break;
     default: break;
+    }
+    if (p->tok.kind == TK_IDENT) { /* (SELECT order FROM t, WHERE order = 1: meant as a name) */
+        Lexer ahead = p->lx;
+        const Token next = lexer_next(&ahead);
+        if (tok_is_kw(&next, "FROM") || (next.kind == TK_OP && !tok_is_op(&next, "(") && !tok_is_op(&next, "*") && !tok_is_op(&next, "-") && !tok_is_op(&next, "+"))) return name_error(p, "an expression");
     }
     return syntax_error(p, "an expression");
 }
@@ -1068,7 +1081,7 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
         e = new_expr(p, EX_IN, left->off);
         e->a = left;
         e->in = arena_alloc(p->a, sizeof *e->in); /* (kept out of every other Expr) */
-        if (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
+        if (is_name(&p->tok)) {
             /* x IN table: shorthand for x IN (SELECT * FROM table) */
             Select *s = arena_alloc(p->a, sizeof(Select));
             s->ncols = 1;
@@ -1308,13 +1321,13 @@ Expr *parse_expr(Parser *p, int min_prec) {
 /* Declared type: any words, plus an optional (n) or (n, m). */
 const char *parse_type_name(Parser *p) {
     if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return "";
-    static const char *stop[] = {"PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT",
-                                 "COLLATE", "REFERENCES", "GENERATED", "AS", "CONSTRAINT", NULL};
     uint32_t start = p->tok.off, end = start;
-    while (p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT) {
-        bool is_stop = false;
-        for (int i = 0; stop[i]; i++) is_stop = is_stop || tok_is_kw(&p->tok, stop[i]);
-        if (is_stop) break;
+    while (is_name(&p->tok) && !is_join_word(&p->tok) && !tok_is_kw(&p->tok, "INDEXED")) {
+        if (tok_is_kw(&p->tok, "GENERATED")) { /* (a type's word but before ALWAYS) */
+            Lexer ahead = p->lx;
+            const Token next = lexer_next(&ahead);
+            if (tok_is_kw(&next, "ALWAYS")) break;
+        }
         end = p->tok.off + p->tok.n;
         advance(p);
     }

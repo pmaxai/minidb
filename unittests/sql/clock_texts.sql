@@ -1,0 +1,37 @@
+-- 'now' in what must always say the same: an error as in SQLite, when it is read (an index: at once)
+CREATE TABLE t(a, b);
+INSERT INTO t VALUES (1, 2);
+CREATE INDEX j1 ON t(date(a, 'localtime'));
+CREATE INDEX j2 ON t(a) WHERE date('now') > '2000';
+CREATE INDEX j3 ON t(strftime('%Y'));
+CREATE INDEX j4 ON t(unixepoch());
+CREATE INDEX j5 ON t(CURRENT_TIMESTAMP);
+CREATE INDEX j6 ON t(date(a), strftime('%Y', a, '+1 day'));
+CREATE INDEX j7 ON t(a) WHERE a < CURRENT_DATE;
+CREATE TABLE y2(a, b AS (coalesce(a, date('now'))));
+INSERT INTO y2 VALUES (1);
+INSERT INTO y2 VALUES (NULL);
+CREATE TABLE y3(a DEFAULT (date('now')), CHECK (a <= date('now')));
+INSERT INTO y3 DEFAULT VALUES;
+CREATE TABLE y4(a, CHECK (strftime('%s', a) > 0));
+INSERT INTO y4 VALUES ('now');
+INSERT INTO y4 VALUES ('2020-01-01');
+UPDATE y4 SET a = 'now';
+CREATE TABLE y5(a CHECK (a < CURRENT_TIMESTAMP), b);
+INSERT INTO y5 VALUES ('2020-01-01', 1);
+CREATE TABLE y6(a, b AS (CURRENT_DATE));
+-- names with their table in them
+CREATE INDEX i1 ON t(t.a);
+CREATE TABLE x2(a, b AS (x2.a));
+CREATE TABLE a(a, b, CHECK (a.a > 0), CHECK (b < a.a + 10));
+CREATE INDEX ai ON a(b) WHERE a.a > 1;
+ALTER TABLE a RENAME TO "n 1";
+INSERT INTO "n 1" VALUES (-1, 2);
+INSERT INTO "n 1" VALUES (3, 4);
+ALTER TABLE "n 1" RENAME a TO c;
+INSERT INTO "n 1" VALUES (-1, 2);
+INSERT INTO "n 1" VALUES (5, 4);
+ALTER TABLE "n 1" RENAME c TO "d";
+ALTER TABLE "n 1" DROP COLUMN d;
+SELECT * FROM "n 1" INDEXED BY ai WHERE d > 1;
+SELECT sql FROM sqlite_schema WHERE tbl_name = 'n 1';

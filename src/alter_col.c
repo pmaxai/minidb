@@ -1,78 +1,47 @@
 /* ALTER TABLE … RENAME [COLUMN] a TO b and DROP [COLUMN] a (see exec_int.h).
  * CHECK texts name columns, so renames rewrite them token by token; keys,
  * indexes and vector indexes refer to columns by number. */
+#include "def_text.h"
 #include "xindex.h"
 #include "exec_int.h"
 #include "fkey.h"
 #include "rows.h"
-#include "lexer.h"
 #include "trigger.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* The name a TK_IDENT / TK_QIDENT token stands for (quotes removed). */
-static char *tok_name(Arena *a, const Token *tk) {
-    if (tk->kind == TK_IDENT) return arena_strndup(a, tk->p, tk->n);
-    if (tk->n < 2) return arena_strndup(a, "", 0);
-    StrBuf sb;
-    sb_init(&sb);
-    char q = tk->p[0] == '[' ? ']' : tk->p[0];
-    for (uint32_t i = 1; i + 1 < tk->n; i++) {
-        sb_putc(&sb, tk->p[i]);
-        if (tk->p[i] == q && i + 2 < tk->n && tk->p[i + 1] == q) i++;
-    }
-    char *s = arena_strndup(a, sb.buf ? sb.buf : "", sb.len);
-    sb_free(&sb);
-    return s;
-}
-
-/* Is tk, the token after prev, a name of something else than a column: a
- * function, a collation, the type of a CAST? */
-static bool other_name(const Lexer *at, const Token *prev, const Token *tk) {
-    if (tok_is_kw(prev, "COLLATE") || tok_is_kw(prev, "AS")) return true;
-    Lexer lx = *at;
-    const Token nx = lexer_next(&lx);
-    return tk->kind == TK_IDENT && nx.kind == TK_OP && nx.n == 1 && nx.p[0] == '(';
-}
-
-/* Walks the names in a CHECK text: counts references to column col of t
- * (*hits) and to its other columns (*others). With new_name, returns the
- * text with references to col renamed (malloc'd), else NULL. */
-static char *scan_check(Arena *a, const Table *t, const char *text, int col, const char *new_name, int *hits,
-                        int *others) {
-    Lexer lx;
-    lexer_init(&lx, text, strlen(text));
-    StrBuf sb;
-    sb_init(&sb);
-    size_t done = 0;
+/* Counts what a CHECK or generated column's text reads: column col of t
+ * (*hits) and its other columns (*others). */
+static void count_names(const Table *t, const char *text, int col, int *hits, int *others) {
     *hits = *others = 0;
-    Token prev = {0};
-    for (Token tk = lexer_next(&lx), next; tk.kind != TK_EOF && tk.kind != TK_ERROR; tk = next) {
-        const Token before = prev;
-        const Lexer here = lx;
-        next = lexer_next(&lx);
-        prev = tk;
-        if ((tk.kind != TK_IDENT && tk.kind != TK_QIDENT) || other_name(&here, &before, &tk)) continue;
-        int c = table_find_column(t, tok_name(a, &tk));
-        if (c < 0) continue;
-        if (c != col) {
-            (*others)++;
-            continue;
-        }
-        (*hits)++;
-        if (!new_name) continue;
-        sb_append(&sb, text + done, tk.off - done);
-        sb_name(&sb, new_name);
-        done = tk.off + tk.n;
+    for (int c = 0; c < t->ncols; c++) {
+        NamePlaces p = {0};
+        expr_names(text, 0, UINT32_MAX, t->cols[c].name, false, &p);
+        *(c == col ? hits : others) += (int)p.len;
+        vec_free(&p);
     }
-    if (!new_name) {
-        sb_free(&sb);
-        return NULL;
+}
+
+void alter_texts(Table *t, const char *old, bool table, const NewName *to) {
+    for (int i = 0; i < t->nchecks; i++) {
+        char *fresh = expr_text_renamed(t->checks[i].sql, old, table, to);
+        free(t->checks[i].sql);
+        t->checks[i].sql = fresh;
     }
-    sb_puts(&sb, text + done);
-    return sb_take(&sb);
+    for (int i = 0; i < t->ncols; i++) { /* generated column expressions */
+        if (!t->cols[i].gen_sql) continue;
+        char *fresh = expr_text_renamed(t->cols[i].gen_sql, old, table, to);
+        free(t->cols[i].gen_sql);
+        t->cols[i].gen_sql = fresh;
+    }
+    for (size_t i = 0; i < t->xindexes.len; i++) { /* index expressions and WHEREs */
+        XIndex *x = &t->xindexes.items[i];
+        char *fresh = index_text_renamed(x->sql, old, table, to);
+        free(x->sql);
+        x->sql = fresh;
+    }
 }
 
 static int find_col(const Table *t, const AlterTable *al, DbError *err) {
@@ -93,26 +62,9 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
         db_error_hint(err, "expected a name no other column of %s has, found '%s'", t->name, al->new_name);
         return false;
     }
-    if (!triggers_rename(db, t, col, al->new_name, err) || !views_rename(db, t, col, al->new_name, err)) return false;
-    for (int i = 0; i < t->nchecks; i++) {
-        int hits, others;
-        char *fresh = scan_check(&db->stmt_arena, t, t->checks[i].sql, col, al->new_name, &hits, &others);
-        free(t->checks[i].sql);
-        t->checks[i].sql = fresh;
-    }
-    for (int i = 0; i < t->ncols; i++) { /* generated column expressions */
-        if (!t->cols[i].gen_sql) continue;
-        int hits, others;
-        char *fresh = scan_check(&db->stmt_arena, t, t->cols[i].gen_sql, col, al->new_name, &hits, &others);
-        free(t->cols[i].gen_sql);
-        t->cols[i].gen_sql = fresh;
-    }
-    for (size_t i = 0; i < t->xindexes.len; i++) { /* index expressions and WHEREs, as SQLite rewrites them */
-        XIndex *x = &t->xindexes.items[i];
-        char *fresh = xindex_rename_column(x, t->cols[col].name, al->new_name);
-        free(x->sql);
-        x->sql = fresh;
-    }
+    const NewName to = {al->new_name, al->new_quoted};
+    if (!triggers_rename(db, t, col, &to, err) || !views_rename(db, t, col, &to, err)) return false;
+    alter_texts(t, t->cols[col].name, false, &to);
     fk_rename(db, t, t->cols[col].name, al->new_name);
     free(t->cols[col].name);
     t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
@@ -175,7 +127,7 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
     }
     for (int i = 0; i < t->nchecks; i++) {
         int hits, others;
-        scan_check(&db->stmt_arena, t, t->checks[i].sql, col, NULL, &hits, &others);
+        count_names(t, t->checks[i].sql, col, &hits, &others);
         if (hits && (t->checks[i].col == CHECK_ANYWHERE ? others > 0 : t->checks[i].col != col)) {
             return db_error(err, "syntax_error", off, "error in table %s after drop column: no such column: %s",
                             t->name, name);
@@ -184,7 +136,7 @@ static bool drop_allowed(Db *db, const Table *t, int col, const AlterTable *al, 
     for (int i = 0; i < t->ncols; i++) {
         if (i == col || !t->cols[i].gen_sql) continue;
         int hits, others;
-        scan_check(&db->stmt_arena, t, t->cols[i].gen_sql, col, NULL, &hits, &others);
+        count_names(t, t->cols[i].gen_sql, col, &hits, &others);
         if (hits) {
             return db_error(err, "syntax_error", off, "error in table %s after drop column: no such column: %s",
                             t->name, name);
@@ -211,7 +163,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     for (int i = 0; i < t->nchecks; i++) {
         TableCheck c = t->checks[i];
         int hits = c.col == col, others;
-        if (c.col == CHECK_ANYWHERE) scan_check(&db->stmt_arena, t, c.sql, col, NULL, &hits, &others);
+        if (c.col == CHECK_ANYWHERE) count_names(t, c.sql, col, &hits, &others);
         if (hits) {
             free(c.sql);
             continue;

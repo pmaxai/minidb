@@ -76,7 +76,7 @@ bool trigger_names_ok(Db *db, const Table *of, const Trigger *tr, DbError *err);
 /* Before column col of t (col -1: t itself) is called new_name: every
  * trigger's text says so, its own table's or that of others. False if one
  * does not bind (nothing is changed). */
-bool triggers_rename(Db *db, const Table *t, int col, const char *new_name, DbError *err);
+bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError *err);
 /* Whether no trigger names column col of t. */
 bool triggers_drop_ok(Db *db, const Table *t, int col, uint32_t off, DbError *err);
 bool triggers_exist(Db *db);

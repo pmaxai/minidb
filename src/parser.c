@@ -20,16 +20,17 @@ static bool is_reserved_after_expr(const Token *t) {
 }
 
 /* A table or column name (bare or quoted). */
-bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what) {
-    if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT && p->tok.kind != TK_STRING) {
-        syntax_error(p, what);
-        return false;
-    }
+/* read: the name is only looked up, so a keyword is taken, too: "no such
+ * table: order" with the tables there are says more than "near order". */
+static bool parse_any_name(Parser *p, const char **name, uint32_t *off, const char *what, bool read) {
+    if (!is_name(&p->tok) && p->tok.kind != TK_STRING && !(read && p->tok.kind == TK_IDENT)) return name_error(p, what);
     *off = p->tok.off;
     *name = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
     advance(p);
     return true;
 }
+
+bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what) { return parse_any_name(p, name, off, what, false); }
 
 /* [schema.]name. The schemas are SQLite's main (the file's tables) and
  * temp (the process's own); they share one name space here, so the
@@ -39,14 +40,14 @@ bool parse_name(Parser *p, const char **name, uint32_t *off, const char *what) {
 bool parse_qualified(Parser *p, QualName *q, const char *what, bool create) {
     memset(q, 0, sizeof *q);
     bool bare = p->tok.kind == TK_IDENT || p->tok.kind == TK_QIDENT;
-    if (!parse_name(p, &q->name, &q->off, what)) return false;
+    if (!parse_any_name(p, &q->name, &q->off, what, !create)) return false;
     q->qual_off = q->off;
     if (!bare || !tok_is_op(&p->tok, ".")) return true;
     const char *sch = q->name;
     uint32_t soff = q->off;
     size_t n = strlen(sch);
     advance(p);
-    if (!parse_name(p, &q->name, &q->off, what)) return false;
+    if (!parse_any_name(p, &q->name, &q->off, what, !create)) return false;
     if (n == 4 && ascii_casecmp_n(sch, 4, "main", 4) == 0) {
         q->schema = 'm';
     } else if (n == 4 && ascii_casecmp_n(sch, 4, "temp", 4) == 0) {
@@ -93,10 +94,10 @@ static bool parse_using(Parser *p, FromItem *it) {
     return !failed(p);
 }
 
-static bool is_join_word(const Token *t) {
+bool is_join_word(const Token *t) {
     return tok_is_kw(t, "JOIN") || tok_is_kw(t, "LEFT") || tok_is_kw(t, "INNER") || tok_is_kw(t, "RIGHT") ||
            tok_is_kw(t, "FULL") || tok_is_kw(t, "CROSS") || tok_is_kw(t, "ON") || tok_is_kw(t, "USING") ||
-           tok_is_kw(t, "NATURAL");
+           tok_is_kw(t, "NATURAL") || tok_is_kw(t, "OUTER");
 }
 
 void parse_name_read(Parser *p, const char *name) {
@@ -168,7 +169,7 @@ static bool parse_indexed(Parser *p, const char **name, uint32_t *off) {
 /* [AS name] after the table that a statement changes. */
 static bool parse_changed_alias(Parser *p, const char **alias) {
     if (!accept_kw(p, "AS")) return true;
-    if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) return syntax_error(p, "an alias");
+    if (!is_name(&p->tok)) return name_error(p, "an alias");
     *alias = tok_name(p, &p->tok);
     advance(p);
     return true;
@@ -221,14 +222,10 @@ static bool parse_from_item(Parser *p, FromItem *it) {
         if (failed(p)) return false;
     }
     if (accept_kw(p, "AS")) {
-        if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT) {
-            syntax_error(p, "an alias");
-            return false;
-        }
+        if (!is_name(&p->tok)) return name_error(p, "an alias");
         it->alias = tok_name(p, &p->tok);
         advance(p);
-    } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok) &&
-                !tok_is_kw(&p->tok, "INDEXED") && !tok_is_kw(&p->tok, "NOT")) ||
+    } else if ((is_name(&p->tok) && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok) && !tok_is_kw(&p->tok, "INDEXED")) ||
                p->tok.kind == TK_QIDENT) {
         it->alias = tok_name(p, &p->tok);
         advance(p);
@@ -350,13 +347,13 @@ static bool parse_result_cols(Parser *p, ResultCol **out, int *nout) {
         uint32_t end = p->prev.off + p->prev.n;
         rc.text = arena_strndup(p->a, p->lx.src + start, end - start);
         if (accept_kw(p, "AS")) {
-            if (p->tok.kind != TK_IDENT && p->tok.kind != TK_QIDENT && p->tok.kind != TK_STRING) {
-                syntax_error(p, "an alias name");
+            if (!is_name(&p->tok) && p->tok.kind != TK_STRING) {
+                name_error(p, "an alias name");
                 break;
             }
             rc.alias = p->tok.kind == TK_STRING ? string_literal(p, &p->tok).u.s : tok_name(p, &p->tok);
             advance(p);
-        } else if ((p->tok.kind == TK_IDENT && !is_reserved_after_expr(&p->tok) && !is_reserved_word(&p->tok)) ||
+        } else if ((is_name(&p->tok) && !is_reserved_after_expr(&p->tok) && !is_join_word(&p->tok) && !tok_is_kw(&p->tok, "INDEXED")) ||
                    p->tok.kind == TK_QIDENT || p->tok.kind == TK_STRING) {
             /* `SELECT a FORM t`: an alias that looks like a misspelled FROM
              * and is followed by a name is reported as that typo */

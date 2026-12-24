@@ -39,12 +39,17 @@ class Model:
     def col(self):
         return q(self.r.choice(self.cols)) if self.cols and self.r.random() < 0.95 else self.r.choice(["nope", "rowid"])
 
+    def renamed(self):
+        n = self.name()
+        return f'"{n}"' if self.r.random() < 0.15 else q(n)
+
     def lit(self):
         return self.r.choice(["NULL", "1", "2", "-7", "3.5", "0", "'x'", "'abc'", "'12'", "x'0102'", "1e3", "'A'", "' b '"])
 
-    def expr(self):
+    def expr(self, named=False):
+        """named: columns may be called by their table, too (CHECKs, partial indexes)."""
         r = self.r
-        c = self.col()
+        c = (self.t + "." if named and r.random() < 0.3 else "") + self.col()
         return r.choice([f"{c} + 1", f"{c} || 'x'", f"upper({c})", f"coalesce({c}, {self.lit()})", f"length({c}) * 2", f"{c} > {self.lit()}", f"CASE WHEN {c} THEN 1 ELSE {self.col()} END",
                          f"{c} || '-' || {self.col()}", f"abs({c})", f"{c} IS NULL", f"substr({c}, 1, 2)", "7", f"{c} IN (1, 2, 'x')", f"{c} COLLATE NOCASE = 'X'"])
 
@@ -56,7 +61,7 @@ class Model:
         if k < 0.25:
             s += " " + r.choice(["AS", "GENERATED ALWAYS AS"]) + f" ({self.expr()})" + r.choice(["", " STORED", " VIRTUAL"])
         else:
-            for x in r.sample([f" DEFAULT {self.lit()}", " DEFAULT (1 + 2)", " NOT NULL", " UNIQUE", f" CHECK ({self.expr()})", " COLLATE NOCASE", " DEFAULT 'it''s'", " DEFAULT -5"],
+            for x in r.sample([f" DEFAULT {self.lit()}", " DEFAULT (1 + 2)", " NOT NULL", " UNIQUE", f" CHECK ({self.expr(True)})", " COLLATE NOCASE", " DEFAULT 'it''s'", " DEFAULT -5"],
                               r.choice([0, 0, 1, 1, 2])):
                 s += x
         return n, s
@@ -72,7 +77,7 @@ class Model:
             defs.append(s)
             self.cols.append(n)
         if r.random() < 0.2:
-            defs.append(r.choice([f"UNIQUE ({self.col()}, {self.col()})", f"CHECK ({self.expr()})", f"PRIMARY KEY ({self.col()})"]))
+            defs.append(r.choice([f"UNIQUE ({self.col()}, {self.col()})", f"CHECK ({self.expr(True)})", f"PRIMARY KEY ({self.col()})"]))
         return f"CREATE TABLE t ({', '.join(defs)})"
 
     def trigger(self):
@@ -124,14 +129,14 @@ class Model:
         if k < 0.7:
             return f"ALTER TABLE {t} DROP COLUMN {self.col()}"
         if k < 0.8:
-            return f"ALTER TABLE {t} RENAME {r.choice(['', 'COLUMN '])}{self.col()} TO {q(self.name())}"
+            return f"ALTER TABLE {t} RENAME {r.choice(['', 'COLUMN '])}{self.col()} TO {self.renamed()}"
         if k < 0.83:
             self.n += 1
             return f"ALTER TABLE {t} RENAME TO t{self.n}"
         if k < 0.9:
             self.n += 1
             return f"CREATE {r.choice(['', '', 'UNIQUE '])}INDEX i{self.n} ON {t} ({r.choice([self.col(), self.col(), self.col() + ' DESC, ' + self.col(), self.expr()])})" + r.choice(
-                ["", "", f" WHERE {self.expr()}"])
+                ["", "", f" WHERE {self.expr(True)}"])
         if k < 0.92:
             return f"DROP INDEX i{r.randint(1, self.n + 1)}"
         if k < 0.95:

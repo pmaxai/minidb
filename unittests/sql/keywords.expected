@@ -1,0 +1,23 @@
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 2, "column": 16, "hint": "expected a column name, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'select': syntax error", "line": 3, "column": 19, "hint": "expected a column name, found the keyword 'select'; as a name it needs quotes: \"select\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CONSTRAINT': syntax error", "line": 4, "column": 16, "hint": "expected a column name, found the keyword 'CONSTRAINT'; as a name it needs quotes: \"CONSTRAINT\""}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 7, "column": 10, "hint": "expected a column name, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 8, "column": 8, "hint": "expected an expression, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 9, "column": 12, "hint": "expected an expression, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 10, "column": 29, "hint": "expected an expression, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'group': syntax error", "line": 11, "column": 13, "hint": "expected an alias name, found the keyword 'group'; as a name it needs quotes: \"group\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'set': syntax error", "line": 12, "column": 20, "hint": "expected an alias, found the keyword 'set'; as a name it needs quotes: \"set\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'left': syntax error", "line": 13, "column": 10, "hint": "expected end of statement, found 'left'"}}
+{"ok": true, "columns": ["left"], "rows": [[1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 15, "column": 15, "hint": "expected a column name, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 16, "column": 14, "hint": "expected a column name, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'values': syntax error", "line": 17, "column": 14, "hint": "expected an index name, found the keyword 'values'; as a name it needs quotes: \"values\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'order': syntax error", "line": 18, "column": 21, "hint": "expected an expression, found the keyword 'order'; as a name it needs quotes: \"order\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'table': syntax error", "line": 19, "column": 16, "hint": "expected a trigger name, found the keyword 'table'; as a name it needs quotes: \"table\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'default': syntax error", "line": 20, "column": 26, "hint": "expected a column name, found the keyword 'default'; as a name it needs quotes: \"default\""}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: order", "line": 21, "column": 15, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "columns": ["end", "key"], "rows": [[2, 1]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "type"], "rows": [["left", "int"], ["right", "text"], ["key", ""], ["value", ""], ["date", ""], ["index", ""], ["a", "GENERATED"], ["b", ""]]}

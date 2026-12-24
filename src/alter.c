@@ -127,18 +127,14 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
         return db_error(err, "table_exists", al->new_name_off,
                         "there is already another table or index with this name: %s", al->new_name);
     }
-    if (!triggers_rename(db, t, -1, al->new_name, err) || !views_rename(db, t, -1, al->new_name, err)) return false;
+    const NewName to = {al->new_name, true};
+    if (!triggers_rename(db, t, -1, &to, err) || !views_rename(db, t, -1, &to, err)) return false;
+    alter_texts(t, t->name, true, &to);
     fk_rename(db, t, NULL, al->new_name);
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
     free(t->name);
     t->name = xstrndup(al->new_name, strlen(al->new_name));
-    for (size_t i = 0; i < t->xindexes.len; i++) { /* (SQLite: ON "new") */
-        XIndex *x = &t->xindexes.items[i];
-        char *fresh = xindex_rename_table(x, t->name);
-        free(x->sql);
-        x->sql = fresh;
-    }
     if (t->fts) fts_table_rename(t->fts, t->name);
     hm_put(&db->catalog.tables, t->name, strlen(t->name), t);
     out_changes(out, 0);

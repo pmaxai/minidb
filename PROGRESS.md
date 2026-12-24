@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 08:34 UTC
+Updated: 2026-12-24 09:02 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,12 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:02 UTC (24 Dec) names and stored expressions as in SQLite: a keyword is a
+  name only in quotes (tools/probe_keywords.py: 147 words in 38 places, 2,000
+  of 5,600 statements were taken that SQLite refuses; the error says how to
+  write it); 'now' in a CHECK, generated column or index is an error (an index
+  on it gave wrong rows later); fix: RENAME of a table or column named in a
+  CHECK as t.a left a table that took no more rows.
 - 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
   application_id are kept in the database, with transactions and branches (the
   way applications number their schema; both answered nothing before);
@@ -80,9 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
   A damaged row count in the file could make a DELETE run for hours
   (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
-- 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
-  estimate's sample relative to its lists' means: searches below recall 1
-  x1.03-1.09, 200,000 rows now by groups, too).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

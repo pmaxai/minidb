@@ -65,6 +65,8 @@ struct InCache {
 
 typedef struct Expr Expr;
 
+enum PureUse { PURE_CHECK = 1, PURE_GENERATED, PURE_INDEX };
+
 struct Expr {
     ExprKind kind;
     OpKind op;
@@ -109,6 +111,8 @@ struct Expr {
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column: it has the column's collation (coll) */
+    bool clock;            /* EX_FUNC: CURRENT_DATE, _TIME, _TIMESTAMP (not date() …) */
+    unsigned char pure;    /* EX_FUNC in a text that must always say the same (PureUse): 'now' is an error */
     int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
                             * other nodes: SQLite's collation of the expression (bind) */
     bool has_coll;         /* an explicit COLLATE in the tree (SQLite's EP_Collate; bind) */
@@ -428,6 +432,7 @@ typedef struct AlterTable {
     uint32_t column_off;
     const char *new_name;
     uint32_t new_name_off;
+    bool new_quoted;       /* new_name stands in quotes */
     CreateTable *add;      /* ADD COLUMN: one column and its constraints */
 } AlterTable;
 

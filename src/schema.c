@@ -35,6 +35,11 @@ void sb_name(StrBuf *sb, const char *s) {
     sb_quoted(sb, s);
 }
 
+void sb_new_name(StrBuf *sb, const NewName *to, bool was_quoted) {
+    if (to->quoted || was_quoted) sb_quoted(sb, to->s);
+    else sb_puts(sb, to->s);
+}
+
 static void put_cols(StrBuf *sb, const Table *t, const int *cols, int n, const int *colls, const bool *desc) {
     sb_puts(sb, " (");
     for (int i = 0; i < n; i++) {
