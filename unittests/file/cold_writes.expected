@@ -53,3 +53,12 @@
 {"ok": true, "columns": ["rowid", "k", "w"], "rows": [[1, 1, 1], [2, 2, 2], [5986, -4, 77002], [5987, -5, 77003]]}
 {"ok": true, "columns": ["count(*)", "max(rowid)"], "rows": [[5987, 5987]]}
 {"ok": true, "columns": ["integrity_check"], "rows": [["ok"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6000}
+{"ok": true, "changes": 6000}
+{"ok": true, "columns": ["id"], "rows": [[6001]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id"], "rows": [[6002]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["name", "seq"], "rows": [["au", 6002]]}

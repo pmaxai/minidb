@@ -1748,6 +1748,19 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+
+- 12:10 UTC (24 Dec) keyword search as applications write it: MATCH by the
+  table's name when it has an alias, rank / bm25() / highlight() in subqueries
+  that run again (both were errors), rank of a LEFT JOIN's missing row is NULL;
+  the rank function can be set (INSERT INTO t(t, rank) …, rank MATCH 'bm25(10, 1)').
+  Speed: bm25() with weights from the postings: 200 searches of 200,000 documents
+  6.6 -> 1.0 s, one in a process of its own 148 -> 19 ms. Fix: word pairs are
+  made when a load ends, not in the searches (keyword 0.036 -> 0.015 s, hybrid
+  0.057 -> 0.013). The dump of an SQLite database loads, with fts5 tables (restore.c).
+- 11:56 UTC (24 Dec) TEMP tables, views and triggers are a session's own
+  everywhere (temp.c): in the server, TEMP triggers on stored tables, over USE
+  BRANCH; changes to them take no lock. sqlite_sequence can be written.
+  tools/probe_temp.py, probe_triggers.py --temp: 300,000 statements, 0 differ.
 - 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
   application_id are kept in the database, with transactions and branches (the
   way applications number their schema; both answered nothing before);

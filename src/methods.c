@@ -25,6 +25,8 @@ static const MethodInfo methods[] = {
     {"vector_scan", "f32", "scans compute every exact distance from the stored 32-bit vectors"},
     {"filter_scan", "columns", "`column op number` terms of a scan's WHERE read contiguous numeric copies of the columns (9 bytes per row, built on first use); other rows and terms as rows"},
     {"filter_scan", "rows", "WHERE terms read each row's values (row blocks)"},
+    {"vector_text", "digits", "a vector's numbers as text by integer arithmetic: the digits of a 32-bit float from 128-bit integers, the same bytes as printf writes (\"%.9g\" in a row, the fewest digits that read back in a text); numbers below 1.1e-22 as printf"},
+    {"vector_text", "printf", "a vector's numbers written by the C library: one snprintf per number in a row, up to nine snprintf and strtod per number in a text"},
     {"distance", "scalar_f64", "reference loop in 64-bit floats"},
     {"distance", "avx2_f64", "AVX2 + FMA, 4 doubles per register"},
     {"distance", "avx512_f32b", "avx2_f32b with 16 lanes (AVX-512F), blocks of 64; when the processor has AVX-512"},

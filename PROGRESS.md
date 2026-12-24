@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 19:10 UTC
+Updated: 2026-12-24 22:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/commits-wide merged, exp/vector_scan-prepared dropped 18:20 UTC 24 Dec)
-Last run: unfinished: this run is still working (19:10 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_text-digits merged as default 22:50 UTC 24 Dec; exp/embed_queries-together in progress)
+Last run: unfinished: this run is still working (22:50 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,15 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 22:50 UTC (24 Dec) four bugs in statements on tables that were not read yet (a
+  process of its own, > 4096 rows): a transaction that deleted the last rows and then
+  inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
+  a UNIQUE column's DEFAULT doubled it, DELETE of all rows made AUTOINCREMENT begin
+  at 1 again (both since 21 Dec); a keyword search by rank with
+  further conditions missed rows (since 12:40 UTC; tools/probe_fts_cold.py).
+  exp/vector_text-digits merged as default (vectors in answers 3x, as text 16x faster,
+  the same bytes). EXISTS over joins as a set (512 -> 134 ms on a file), ORDER BY
+  created DESC, id LIMIT 20 of rows in time order 58 -> 38 ms.
 - 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
   table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
   they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,
@@ -78,18 +87,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   0.1 ms), MATCH by a text of an enclosing query or of another table of a join
   (access.c LP_MATCH: 60 -> 1 ms), snippet() only for the rows of the answer
   (collect.c: sort keys first), rank in joins from the forward index.
-- 12:10 UTC (24 Dec) keyword search as applications write it: MATCH by the
-  table's name when it has an alias, rank / bm25() / highlight() in subqueries
-  that run again (both were errors), rank of a LEFT JOIN's missing row is NULL;
-  the rank function can be set (INSERT INTO t(t, rank) …, rank MATCH 'bm25(10, 1)').
-  Speed: bm25() with weights from the postings: 200 searches of 200,000 documents
-  6.6 -> 1.0 s, one in a process of its own 148 -> 19 ms. Fix: word pairs are
-  made when a load ends, not in the searches (keyword 0.036 -> 0.015 s, hybrid
-  0.057 -> 0.013). The dump of an SQLite database loads, with fts5 tables (restore.c).
-- 11:56 UTC (24 Dec) TEMP tables, views and triggers are a session's own
-  everywhere (temp.c): in the server, TEMP triggers on stored tables, over USE
-  BRANCH; changes to them take no lock. sqlite_sequence can be written.
-  tools/probe_temp.py, probe_triggers.py --temp: 300,000 statements, 0 differ.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

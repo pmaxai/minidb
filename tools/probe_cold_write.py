@@ -28,11 +28,12 @@ from probe_cold import ROOT, run
 def setup(r):
     n = [r.randint(4500, 7000) for _ in range(6)]
     gen = lambda k: f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[k]}) "
-    s = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT, r REAL CHECK (r IS NULL OR r > -5))",
-         "CREATE TABLE b (k INTEGER, v TEXT NOT NULL DEFAULT 'dflt', x)",
+    auto = lambda: r.choice(["", "", "", " AUTOINCREMENT"])
+    s = [f"CREATE TABLE a (id INTEGER PRIMARY KEY{auto()}, n INTEGER, t TEXT, r REAL CHECK (r IS NULL OR r > -5))",
+         f"CREATE TABLE b (k INTEGER, v TEXT NOT NULL {r.choice(['', '', 'ON CONFLICT REPLACE '])}DEFAULT 'dflt', x)",
          "CREATE TABLE u (id INTEGER PRIMARY KEY, code TEXT UNIQUE, n INTEGER, m, UNIQUE (n, m))",
          "CREATE TABLE w (name TEXT PRIMARY KEY, n INTEGER, g INTEGER GENERATED ALWAYS AS (n * 2) STORED)",
-         "CREATE TABLE d (id INTEGER PRIMARY KEY, n INTEGER, t TEXT COLLATE NOCASE UNIQUE)",
+         f"CREATE TABLE d (id INTEGER PRIMARY KEY{auto()}, n INTEGER, t TEXT COLLATE NOCASE UNIQUE)",
          gen(0) + f"INSERT INTO a SELECT x * {r.choice([1, 1, 3])} - {r.choice([0, 100])}, x * 7919 % 1000, 't' || (x % 91), x / 8.0 FROM s",
          gen(1) + "INSERT INTO b SELECT x % 50, 'v' || x, CASE x % 3 WHEN 0 THEN x WHEN 1 THEN x / 2.0 ELSE NULL END FROM s",
          gen(2) + "INSERT INTO u SELECT x, CASE WHEN x % 11 = 0 THEN NULL ELSE 'code' || (x * 7) END, x % 40, x / 40 FROM s",
@@ -130,6 +131,21 @@ def ret(r, t):
     return r.choice(["", "", "", f" RETURNING {TABLES[t][0]}", " RETURNING rowid, *"])
 
 
+def upsert(r, t):
+    """ON CONFLICT … for one or two of t's keys (some are no key in every file)."""
+    cols = TABLES[t]
+    keys = {"a": ["(id)", "(r)"], "b": ["(v)"], "u": ["(id)", "(code)", "(n, m)"], "w": ["(name)", "(lower(name))"], "d": ["(id)", "(t)"], "f": ["(id)"]}[t]
+    s = ""
+    for key in r.sample(keys, r.choice([1, 1, min(2, len(keys))])):
+        c = r.choice(cols)
+        to = r.choice([f"excluded.{c}", value(r, c), f"{t}.{c}", f"coalesce(excluded.{c}, {t}.{c})", f"excluded.{r.choice(cols)}"])
+        s += f" ON CONFLICT {key} DO " + r.choice(["NOTHING", f"UPDATE SET {c} = {to}", f"UPDATE SET {c} = {to}", f"UPDATE SET {c} = {to}, {cols[-1]} = {value(r, cols[-1])}",
+                                                  f"UPDATE SET {c} = {to} WHERE {t}.{r.choice(cols)} <> {value(r, cols[-1])}"])
+    if r.random() < 0.15:
+        s += f" ON CONFLICT DO UPDATE SET {cols[-1]} = {value(r, cols[-1])}"
+    return s
+
+
 def write(r):
     t = r.choice(list(TABLES))
     cols = TABLES[t]
@@ -149,6 +165,8 @@ def write(r):
                  f"WHERE {of} {r.choice(['=', '<', 'BETWEEN 30 AND'])} {r.choice([r.randint(1, 60), r.randint(1, 60), r.randint(1, 3000)])} ORDER BY {of}")
         if r.random() < 0.05 and "id" in use:
             s += " ON CONFLICT DO NOTHING"
+        elif r.random() < 0.25:
+            s = s.replace(f"INSERT{how}", "INSERT", 1) + upsert(r, t)
         return s + ret(r, t)
     if k < 0.75:
         use = r.sample(cols, r.choice([1, 1, 2]))
@@ -232,7 +250,7 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args()
     total = errors = 0
-    dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES]
+    dump = [f"SELECT rowid, * FROM {t} ORDER BY rowid" for t in TABLES] + ["SELECT * FROM sqlite_sequence"]
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(a.seed, a.seed + a.rounds):
             r = random.Random(seed)

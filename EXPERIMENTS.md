@@ -29,6 +29,7 @@
 | statements | batched (pipeline.c, 2026-12-23): ahead, and the answers of SELECTs that run side by side are handed to the client in batches (more the longer the statements take, never while a core is free) | default | the 12 vec1m searches x1.02-1.45 (r95 0.0069 -> 0.0063 s, exact_f10 0.0107 -> 0.0074), keyword, hybrid, range, join3, loads the same within +-10% | exp/statements-batched (f8ac4c2) |
 | statements | ahead (ahead.c, 2026-12-23): parallel, and the next two waiting statements of 4 KB or more that are not SELECTs are parsed by a second thread while one runs | kept (default before 2026-12-23 13:00) | load_rows 0.603 -> 0.498 s (medians of 9 in turn; best 0.509 -> 0.447); the same load in memory 0.327 -> 0.198 s; nothing else changes | main (exp/statements-ahead) |
 | commits | wide (commits.c, 2026-12-24): as grouped, and a group that holds back fewer than 32 answers lasts up to 100 ms, of statements of up to 20 ms and 1 MB of text each | default | medians of 9 in turn, twice: vec_index_insert 0.056 -> 0.041 and 0.046 -> 0.039 s, embed_docs_potion 0.051 -> 0.041 and 0.053 -> 0.046, single_inserts the same | exp/commits-wide (a8ad38e) |
+| vector_text | digits (vecfmt.c, 2026-12-24): the digits of a 32-bit float from 128-bit integers instead of printf and strtod, the same bytes | default (before: printf, kept) | `SELECT v` of 5,000 x 384 0.336 -> 0.101 s, `vec_to_json(v)` 2.76 -> 0.16, 200 searches that return vectors 0.327 -> 0.230; embed_query_potion 0.102 -> 0.077 ms, minilm the same | exp/vector_text-digits (0b661c1) |
 | statements | prepared: the syntax tree is kept as an image and put back before each run (prep.c); requests of the usual shapes read without a JSON tree; `SELECT cols FROM t WHERE id = n` answered without planner or bound expressions (keyed.c); INSERT with `many` run as one multi-row INSERT; answers of instant statements written together | default (2026-12-21) | 300k lookups in 1M rows incl. ~0.17 s load: prepared 1.07 -> 0.31 s, as text 0.96 -> 0.52 s (2.4x per lookup); 100k rows by `many` 0.23 -> 0.045 s, 5000 vectors 0.35 -> 0.085 s; server 290k -> 490k lookups/s, 8 clients 650k -> 1.18M/s | main |
 | server | thread per connection, tables shared as immutable versions, commits grouped: one writer at a time builds on the newest (not yet synced) state, a flusher writes all waiting ones with one fdatasync; each waiter has its own condition variable and is woken only when its turn comes; 2026-12-21: while commits follow each other, the hub's thread writes and sends the answers, sessions do not wait | default | 8 clients: 512k-590k lookups/s (3.2x one client), 12.4k commits/s (2.4x one client's 5.1k; CPU-bound: ~70 us server + ~60 us client per commit on 2 cores); 2026-12-21: 15.9k → 18.4k commits/s (21k over 32,000 commits); broadcasts and shared condvars before: 10.7k commits/s, 92 us per commit | exp/storage-shared |
 | branch_pages | page owner + birth per page allocated in the session; a branch frees eagerly the pages it wrote after its last fork (pager_set_owner), the rest leaks until the sweep (dropped first try: keep all pages while 2+ branches exist, sweep at open, d06643d) | default | 2000 single-row UPDATEs on a branch of a 0.5 MB file: keep-all 0.52 → 25.1 MB, 0.50 s; default 0.52 → 1.01 MB, 0.27 s (2 cores Xeon @ 2.10GHz, 2026-12-19) | main |
@@ -3628,8 +3629,10 @@ had it: the look at the file's last row did not pass over rows the transaction h
 deleted (in 14e5dd2 only, two hours). INSERT OR REPLACE of a NULL into a NOT NULL UNIQUE
 column with a DEFAULT kept the row that already had the default's value: the conflict
 was looked up with the NULL (since 21 Dec; found by the explorer's run of
-tools/probe_cold_write.py with seed 145202). The probe now makes both cases often, and
-has triggers.
+tools/probe_cold_write.py with seed 145202). DELETE of all rows of an AUTOINCREMENT table
+let the numbers begin at 1 again (since 21 Dec). The probe now makes the first two cases
+often, and has triggers, ON CONFLICT … DO UPDATE, AUTOINCREMENT and sqlite_sequence:
+about 100,000 statements without a difference after the fixes.
 Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
 ROWID tables.
 
@@ -3642,3 +3645,19 @@ probe_fts_shapes.py --file has fewer documents than tables that stay in the file
 Now each round empties it, and what bm25 kept of an index that was opened belongs to that
 one. Found by running all probes with a process per statement on a build with small limits
 (tools/procs_shell.py, small_limits.sh).
+
+## vector_text: digits (proposal exp/vector_text-digits at 0b661c1, reviewed 2026-12-24 22:35 UTC, new default)
+Idea (the explorer's): an answer that holds a vector was mostly printf: one `%.9g` a
+number in a row (0.2 us), up to nine printf and nine strtod a number for a text (3 us).
+A float is m * 2^e with m < 2^24, so its first nine decimal digits and the exact rest are
+integers of at most 128 bits. From them the nine digits are rounded as printf rounds,
+and for a text the fewest digits whose decimal lies inside the float's rounding interval.
+Below 1.1e-22, and within 2^-20 of an interval's edge (1,772 floats), printf still writes.
+The explorer compared all 2^32 floats with printf: 0 differ (tools/vecfmt_all.sh).
+Main's numbers (merged with 9608e93; 2 cores Xeon @ 2.10 GHz, medians in turn): table
+above; best of 21 for embed_query_potion 0.075 -> 0.054 ms, printf on the branch as main.
+Main's own check: 84 million floats in rows and 8.6 million in texts at prime strides, 0
+differ; the outputs of all queries have the same md5.
+Decision: new default; the same bytes, faster everywhere it is used, slower nowhere.
+Not built: the shortest digits in rows too (Ryu, Schubfach): answers a tenth shorter to
+read for the client, but other bytes than now.
