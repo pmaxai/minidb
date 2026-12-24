@@ -2,7 +2,7 @@
 # Area vector_text, method digits: every one of the 2^32 floats written by
 # vecfmt.c's integers is compared with printf (unittests/test_vecfmt.c, mode
 # `all`), in an optimized build of the test against the fast build's objects.
-# About 25 minutes of each core.   tools/vecfmt_all.sh [THREADS, default all cores]
+# About 40 minutes of each core.   tools/vecfmt_all.sh [THREADS, default all cores]
 cd "$(dirname "$0")/.." || exit 2
 [ -f build/fast/vecfmt.o ] || ./build.sh > /dev/null || exit 2
 threads=${1:-$(getconf _NPROCESSORS_ONLN)}
