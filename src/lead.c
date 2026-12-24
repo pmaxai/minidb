@@ -15,7 +15,7 @@ static int leader(const Select *s, const SourceList *sl, const ResultCol *rcs, c
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     if (e->kind != EX_COLUMN || e->depth) return -1;
     const int k = access_src_of_col(sl, e->col);
-    if (k < 0 || !sl->src[k].t->origin || sl->src[k].t->cold_work || (k && s->from[k].join == JOIN_LEFT)) return -1;
+    if (k < 0 || !sl->src[k].t->origin || sl->src[k].t->origin->part || sl->src[k].t->cold_work || (k && s->from[k].join == JOIN_LEFT)) return -1;
     *col = access_level_col(sl, k, e);
     return k;
 }

@@ -168,6 +168,24 @@ or by unique keys and unique indexes of all kinds through their stored
 index, and the last rows (the next rowid follows them). The commit
 applies the change log to the tree as ever, then the table comes back with
 the new root, still not read. `DELETE` without WHERE needs no rows at all.
+Subqueries, `UPDATE … FROM` (whose join runs first and names the rows) and
+`INSERT … SELECT` read the table as it was (`cold_write_source`), since they
+are done before the first row changes; a SET whose subquery reads the table
+that changes, `ON CONFLICT` and WITHOUT ROWID tables read it whole.
+In a transaction the stand-in stays after its statement (`cold_txn.c`): the
+table is cold, but has the rows changed so far, whose rowids its change log
+names (`Table.part`). The next write at the same level of savepoints adds
+the rows it needs from the file, but for the logged ones; a query of this
+table alone gets the rows WHERE names from the file and all changed ones;
+anything else that reads it has the rest of the rows added first
+(`store_ready`). After COMMIT it is a cold table again.
+Where no index knows WHERE's rows, a scan of the file finds their rowids
+first, without keeping a row; if they are many, the table is read.
+
+`RENAME`, `DROP INDEX`, `CREATE TRIGGER` and `ADD COLUMN` with nothing but
+NULL in it change the definition alone: a table that was not read stays so
+(`table_for_def`), and its rows stay as they are in the file, where values
+that are missing at a row's end are NULL.
 
 ### Indexes in the file
 

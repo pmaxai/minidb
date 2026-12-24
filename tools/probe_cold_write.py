@@ -6,9 +6,10 @@ unique columns, indexes of several kinds with expressions, NOCASE and
 partial ones, a CHECK, a generated column).
 Random INSERT, UPDATE and DELETE statements run once each on their own
 in a fresh process, where only the rows they need are read (cold_write.c,
-cold_index.c), and once inside BEGIN and COMMIT, where the whole table
-is. Both answers and both files must be equal afterwards, and pass
-integrity_check.
+cold_index.c), and once inside BEGIN and COMMIT where the whole tables
+were read first. Half of the batches are transactions: some statements after
+BEGIN, reads between them, savepoints, COMMIT or ROLLBACK (cold_txn.c). Both
+answers and both files must be equal afterwards, and pass integrity_check.
 
   tools/probe_cold_write.py [--bin ./minidb] [--rounds N] [--seed N]
 """
@@ -25,7 +26,7 @@ from probe_cold import ROOT, run
 
 
 def setup(r):
-    n = [r.randint(4500, 7000) for _ in range(5)]
+    n = [r.randint(4500, 7000) for _ in range(6)]
     gen = lambda k: f"WITH RECURSIVE s(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM s WHERE x < {n[k]}) "
     s = ["CREATE TABLE a (id INTEGER PRIMARY KEY, n INTEGER, t TEXT, r REAL CHECK (r IS NULL OR r > -5))",
          "CREATE TABLE b (k INTEGER, v TEXT NOT NULL DEFAULT 'dflt', x)",
@@ -36,7 +37,11 @@ def setup(r):
          gen(1) + "INSERT INTO b SELECT x % 50, 'v' || x, CASE x % 3 WHEN 0 THEN x WHEN 1 THEN x / 2.0 ELSE NULL END FROM s",
          gen(2) + "INSERT INTO u SELECT x, CASE WHEN x % 11 = 0 THEN NULL ELSE 'code' || (x * 7) END, x % 40, x / 40 FROM s",
          gen(3) + "INSERT INTO w (name, n) SELECT 'name-long-' || x, x % 300 FROM s",
-         gen(4) + "INSERT INTO d SELECT x, x % 13, CASE WHEN x % 2 THEN 'Word' ELSE 'word' END || x FROM s"]
+         gen(4) + "INSERT INTO d SELECT x, x % 13, CASE WHEN x % 2 THEN 'Word' ELSE 'word' END || x FROM s",
+         f"CREATE TABLE f (id INTEGER PRIMARY KEY, did INT REFERENCES d (id) {r.choice(['', 'ON DELETE CASCADE', 'ON DELETE SET NULL', 'ON UPDATE CASCADE', 'DEFERRABLE INITIALLY DEFERRED'])}, "
+         "code TEXT REFERENCES u (code), n INT)",
+         gen(5) + "INSERT INTO f SELECT x, CASE x % 9 WHEN 0 THEN NULL ELSE x * 7 % 4400 + 1 END, CASE x % 50 WHEN 1 THEN 'code' || (x * 7) END, x % 70 FROM s"]
+    s += [i for i in ["CREATE INDEX f_did ON f (did)", "CREATE INDEX f_code ON f (code)"] if r.random() < 0.7]
     s += [i for i in ["CREATE INDEX a_n ON a (n)", "CREATE INDEX a_t ON a (t, n)", "CREATE INDEX b_k ON b (k, x)", "CREATE INDEX u_n ON u (n)",
                       "CREATE UNIQUE INDEX b_v ON b (v)", "CREATE UNIQUE INDEX a_id ON a (r)",
                       "CREATE UNIQUE INDEX w_low ON w (lower(name))", "CREATE UNIQUE INDEX u_half ON u (code COLLATE NOCASE) WHERE m > 50",
@@ -47,7 +52,7 @@ def setup(r):
 
 
 TABLES = {"a": ["id", "n", "t", "r"], "b": ["rowid", "k", "v", "x"], "u": ["id", "code", "n", "m"], "w": ["rowid", "name", "n"],
-          "d": ["id", "n", "t"]}
+          "d": ["id", "n", "t"], "f": ["id", "did", "code", "n"]}
 
 
 def rowid(r, top=7000):
@@ -74,10 +79,26 @@ def value(r, col):
     return str(r.randint(0, 60))
 
 
+def inner(r, t, k=None):
+    """A subquery's value: of any table, the one that is changed too, often for
+    each row (t's), sometimes through WITH's table (cte)."""
+    o = r.choice(list(TABLES))
+    c = r.choice([x for x in TABLES[o] if x != "rowid"])
+    own = {"a": "a.id", "b": "b.rowid", "u": "u.id", "w": "w.rowid", "d": "d.id", "f": "f.id"}[t]
+    return r.choice([f"(SELECT max(z.{c}) FROM {o} z WHERE z.rowid < {r.randint(1, 5000)})", f"(SELECT count(*) FROM {o} z WHERE z.rowid <= {own} AND z.rowid > {own} - 5)",
+                     f"(SELECT z.{c} FROM {o} z WHERE z.rowid = {own} + {r.randint(0, 3)})", f"(SELECT min(z.n) FROM a z WHERE z.n > {r.randint(0, 900)})"])
+
+
 def where(r, t):
     cols = TABLES[t]
     key = cols[0]
     k = r.random()
+    if r.random() < 0.12:
+        o = r.choice(list(TABLES))
+        few = f"SELECT z.rowid FROM {o} z WHERE {r.choice(['z.rowid IN (' + ', '.join(rowid(r) for _ in range(4)) + ')', 'z.n = ' + str(r.randint(0, 40)) if o != 'b' else 'z.k = 7'])}"
+        c = r.choice(cols[1:])
+        return r.choice([f"{key} IN ({few})", f"{key} IN ({few}) AND {c} IS NOT NULL", f"{key} = {inner(r, t)}", f"{c} > {inner(r, t)} AND {key} < {r.randint(1, 900)}",
+                         f"{key} NOT IN ({few}) AND {key} < 50", f"EXISTS ({few} AND z.rowid = {t}.rowid)", f"{key} BETWEEN 10 AND {inner(r, t)}"])
     if k < 0.3:
         s = f"{key} = {rowid(r)}"
     elif k < 0.4:
@@ -112,7 +133,14 @@ def write(r):
         use = [c for c in cols if r.random() < 0.8] or cols[:2]
         rows = r.choice([1, 1, 1, 2, 5, 30])
         s = f"INSERT{how} INTO {t} ({', '.join(use)}) VALUES " + ", ".join(
-            f"({', '.join(value(r, c) for c in use)})" for _ in range(rows))
+            f"({', '.join(value(r, c) if r.random() < 0.97 else inner(r, t) if '.' not in t else value(r, c) for c in use)})" for _ in range(rows))
+        if r.random() < 0.25: # (rows of a query, often of the same table)
+            o = r.choice([t, r.choice(list(TABLES))])
+            with_, src = r.choice([("", o), ("", o), (f"WITH q AS (SELECT rowid AS r, * FROM {o} WHERE rowid < {r.randint(1, 6000)}) ", "q")])
+            pick = lambda c: r.choice([value(r, c), c if c in TABLES[o] else value(r, c), f"{c} || 'y'" if c in ("code", "v", "t", "name") and c in TABLES[o] else value(r, c)])
+            of = "r" if src == "q" else "rowid"
+            s = (f"{with_}INSERT{how} INTO {t} ({', '.join(use)}) SELECT {', '.join(pick(c) for c in use)} FROM {src} "
+                 f"WHERE {of} {r.choice(['=', '<', 'BETWEEN 30 AND'])} {r.choice([r.randint(1, 60), r.randint(1, 60), r.randint(1, 3000)])} ORDER BY {of}")
         if r.random() < 0.05 and "id" in use:
             s += " ON CONFLICT DO NOTHING"
         return s + ret(r, t)
@@ -120,7 +148,14 @@ def write(r):
         use = r.sample(cols, r.choice([1, 1, 2]))
         sets = ", ".join(f"{c} = " + r.choice([value(r, c), f"{c} + 1" if c not in ("code", "v", "t", "name") else f"{c} || 'x'", value(r, c)])
                          for c in use)
+        if r.random() < 0.15:
+            sets = f"{use[0]} = {inner(r, t)}"
         s = f"UPDATE{how} {t} SET {sets}" + (f" WHERE {where(r, t)}" if r.random() < 0.95 else "")
+        if r.random() < 0.2: # (one partner for each row)
+            o = r.choice(list(TABLES))
+            c = r.choice([x for x in TABLES[o] if x != "rowid"])
+            end = r.choice(["", f" AND z.rowid < {r.randint(1, 7000)}", f" AND {t}.rowid IN ({rowid(r)}, {rowid(r)}, {rowid(r)})", f" AND z.{c} = {value(r, c)}"])
+            s = f"UPDATE{how} {t} SET {use[0]} = {r.choice(['z.' + c, 'z.rowid', value(r, use[0])])} FROM {o} z WHERE z.rowid = {t}.rowid{r.choice(['', ' + 1', ' - 7'])}{end}"
         return s + ret(r, t)
     return f"DELETE FROM {t}" + (f" WHERE {where(r, t)}" if r.random() < 0.98 else "") + ret(r, t)
 
@@ -128,8 +163,46 @@ def write(r):
 def read(r):
     t = r.choice(list(TABLES))
     c = r.choice(TABLES[t])
+    if r.random() < 0.3:
+        o = r.choice(list(TABLES))
+        return r.choice([f"SELECT count(*) FROM {t}", f"SELECT x.rowid, y.rowid, y.{r.choice(TABLES[o])} FROM {t} x JOIN {o} y ON y.rowid = x.rowid + 1 WHERE x.rowid IN ({rowid(r)}, {rowid(r)}) ORDER BY 1",
+                         f"SELECT rowid, {inner(r, t)} FROM {t} WHERE rowid BETWEEN 50 AND 53 ORDER BY rowid", f"SELECT x.rowid FROM {t} x LEFT JOIN {o} y ON y.rowid = x.rowid WHERE y.rowid IS NULL ORDER BY 1 LIMIT 7",
+                         f"SELECT did, count(*) FROM f WHERE did IN ({r.randint(1, 4400)}, {r.randint(1, 4400)}) GROUP BY did ORDER BY did"])
     return r.choice([f"SELECT count(*), max(rowid), min({c}) FROM {t}", f"SELECT rowid, * FROM {t} WHERE {where(r, t)} ORDER BY rowid LIMIT 50",
                      f"SELECT rowid, {c} FROM {t} ORDER BY rowid DESC LIMIT 5", f"SELECT rowid FROM {t} ORDER BY {c}, rowid LIMIT 5"])
+
+
+# (no stand-in for a statement that lists tables: they are read whole)
+WARM = [f"DELETE FROM {t} WHERE EXISTS (SELECT 1 FROM sqlite_master WHERE 0)" for t in TABLES]
+
+
+def transaction(r):
+    """What stands between BEGIN and the end, and the end."""
+    s, open_, t = [], 0, None
+    for _ in range(r.choice([2, 3, 5, 8, 20])):
+        k = r.random()
+        if k < 0.08:
+            s.append("SAVEPOINT p")
+            open_ += 1
+        elif k < 0.16 and open_:
+            how = r.choice(["ROLLBACK TO p", "RELEASE p"])
+            s.append(how)
+            open_ -= how == "RELEASE p"
+        elif k < 0.2:
+            o = r.choice(list(TABLES))
+            s.append(r.choice([f"CREATE INDEX IF NOT EXISTS late{r.randint(1, 3)} ON {o} ({r.choice([x for x in TABLES[o] if x != 'rowid'])})", f"DROP INDEX IF EXISTS late{r.randint(1, 3)}",
+                               f"CREATE TEMP TABLE IF NOT EXISTS kept AS SELECT * FROM {o} WHERE rowid < 9", "PRAGMA integrity_check", f"WITH q AS (SELECT * FROM {o} WHERE rowid < 60) SELECT count(*) FROM q"]))
+        elif k < 0.8:
+            q = write(r)
+            while t and r.random() < 0.6 and f" {t} " not in q: # (often the same table)
+                q = write(r)
+            t = q.split(" FROM ")[1].split()[0] if q.startswith("DELETE") else q.split(" INTO ")[1].split()[0] if " INTO " in q else q.split(" SET ")[0].split()[-1]
+            if " OR ROLLBACK" in q:
+                q = q.replace(" OR ROLLBACK", "")
+            s.append(q)
+        else:
+            s.append(read(r))
+    return s, r.choice(["COMMIT", "COMMIT", "COMMIT", "ROLLBACK"])
 
 
 def other_order(q, p, s):
@@ -162,11 +235,20 @@ def main():
                 return 1
             shutil.copy(one, two)
             for batch in range(a.batches):
-                sql = [write(r) if r.random() < 0.75 else read(r) for _ in range(r.choice([1, 1, 1, 2, 4]))]
-                x = run(a.bin, one, sql)
-                y = run(a.bin, two, [q for s in sql for q in ("BEGIN", s, "COMMIT")])
+                keys = "PRAGMA foreign_keys = " + r.choice(["OFF", "OFF", "ON"])
+                if r.random() < 0.5:
+                    sql, end = transaction(r)
+                    x = run(a.bin, one, [keys, "BEGIN"] + sql + [end])
+                    y = run(a.bin, two, [keys, "BEGIN"] + WARM + sql + [end])
+                    x, y = x and x[2:], y and [""] + [z for q in y[2 + len(WARM):] for z in (q, "", "")]
+                    sql.append(end)
+                else:
+                    sql = [write(r) if r.random() < 0.75 else read(r) for _ in range(r.choice([1, 1, 1, 2, 4]))]
+                    x = run(a.bin, one, [keys] + sql)
+                    y = run(a.bin, two, [keys, "BEGIN"] + WARM + ["COMMIT"] + sql)
+                    x, y = x and x[1:], y and [""] + [z for q in y[3 + len(WARM):] for z in (q, "", "")]
                 if x is None or y is None:
-                    print(f"seed {seed} batch {batch}: {sql}")
+                    print(f"seed {seed} batch {batch}: {sql}\n  {'cold' if x is None else 'warm'} died")
                     return 1
                 for q, p, s in zip(sql, x, y[1::3]):
                     p, s = (re.sub(r'"line": \d+', "", o) for o in (p, s))

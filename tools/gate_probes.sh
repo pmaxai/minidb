@@ -48,6 +48,8 @@ done << 'LIST'
 ./minidb probe_cold_join.py --rounds 12
 ./minidb-check probe_cold_join.py --rounds 2
 tools/cold_shell.py probe_sub_groups.py --rounds 2 --queries 30
+tools/procs_shell.py probe_alter.py --rounds 4
+tools/procs_shell.py probe_txn.py --statements 300
 tools/param_shell.py probe_index_pick.py --rounds 8
 tools/serve_shell.py probe_index_values.py --rounds 8
 tools/serve_shell.py probe_txn.py

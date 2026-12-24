@@ -1,5 +1,7 @@
 #include "cold_write.h"
 
+#include "ast_copy.h"
+#include "astwalk.h"
 #include "btree.h"
 #include "cold_int.h"
 #include "colindex.h"
@@ -10,24 +12,53 @@
 
 #include <string.h>
 
-static const char *target_table(const Stmt *st) {
-    if (st->explain || st->nctes || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
-    if (st->kind == ST_DELETE) return cold_plain(st->del->where) ? st->del->table : NULL;
+/* No MATCH in e, and no subquery that lists tables (which would show the
+ * stand-in). */
+static bool plain(const Expr *e) {
+    static const char *const lists[] = {"minidb_schema", "minidb_branches", "minidb_sessions", "sqlite_schema", "sqlite_master", "sqlite_sequence"};
+    if (!e) return true;
+    if (e->win || e->kind == EX_MATCH || !plain(e->a) || !plain(e->b) || !plain(e->c)) return false;
+    for (int i = 0; i < e->nargs; i++) {
+        if (!plain(e->args[i])) return false;
+    }
+    for (size_t i = 0; e->sub && i < sizeof lists / sizeof *lists; i++) {
+        if (select_reads_table(e->sub, lists[i])) return false;
+    }
+    return true;
+}
+
+/* Could e, which is computed while the rows of table `name` change, read
+ * it: by its name, a view's or a WITH table's? */
+static bool may_read(const Db *db, const Stmt *st, const Expr *e, const char *name) {
+    if (!expr_has_subquery(e)) return false;
+    if (st->nctes || expr_reads_table(e, name)) return true;
+    size_t it = 0;
+    const HmEntry *he;
+    while (hm_next(&db->catalog.tables, &it, &he)) {
+        const Table *t = he->value;
+        if (t->view_sql && expr_reads_table(e, t->name)) return true;
+    }
+    return false;
+}
+
+static const char *target_table(const Db *db, const Stmt *st) {
+    if (st->explain || returning_may_fail(st)) return NULL; /* (undoing needs the table) */
+    if (st->kind == ST_DELETE) return plain(st->del->where) ? st->del->table : NULL;
     if (st->kind == ST_UPDATE) {
         const Update *u = st->update;
-        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !cold_plain(u->where)) return NULL;
+        if (u->conflict == OC_FAIL || u->conflict == OC_ROLLBACK || !plain(u->where)) return NULL;
         for (int i = 0; i < u->n; i++) {
-            if (!cold_plain(u->exprs[i])) return NULL;
+            if (!plain(u->exprs[i]) || (!u->from && may_read(db, st, u->exprs[i], u->table))) return NULL;
         }
         return u->table;
     }
     if (st->kind != ST_INSERT) return NULL;
     const Insert *ins = st->insert;
-    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups || ins->select) return NULL;
+    if (ins->conflict == OC_FAIL || ins->conflict == OC_ROLLBACK || ins->nups) return NULL;
     for (int r = 0; r < ins->nrows; r++) {
         if (ins->lits && ins->lits[r]) continue;
         for (int i = 0; i < ins->row_len; i++) {
-            if (!cold_plain(ins->rows[r][i])) return NULL;
+            if (!plain(ins->rows[r][i])) return NULL;
         }
     }
     return ins->table;
@@ -48,29 +79,82 @@ static bool replaces_rowids(const Table *t, const Update *u) {
  * takes, 60-100 us, in rows read while the whole table is. */
 enum { SYNC_ROWS = 500 };
 
+/* A statement that reads nothing but the table's rows it changes. */
+static bool alone(const Stmt *st) {
+    if (st->nctes) return false;
+    if (st->kind == ST_DELETE) return !expr_has_subquery(st->del->where);
+    if (st->kind == ST_UPDATE) {
+        const Update *u = st->update;
+        if (u->from || expr_has_subquery(u->where)) return false;
+        for (int i = 0; i < u->n; i++) {
+            if (expr_has_subquery(u->exprs[i])) return false;
+        }
+        return true;
+    }
+    const Insert *ins = st->insert;
+    if (ins->select) return false;
+    for (int r = 0; r < ins->nrows; r++) {
+        for (int i = 0; i < ins->row_len && !(ins->lits && ins->lits[r]); i++) {
+            if (expr_has_subquery(ins->rows[r][i])) return false;
+        }
+    }
+    return true;
+}
+
+/* t, kept by the transaction, goes on. */
+static Table *again(Db *db, const Stmt *st, Table *t) {
+    enum { FEW = 4096 }; /* (each statement looks at all rows that are here) */
+    if (t->txn_level != txn_level(db) || t->rows.len > FEW || t->unsorted || !alone(st)) return NULL;
+    Table *file = table_shell(t);
+    file->log.len = 0;
+    file->cold_work = t->part_work;
+    if (!cold_charge(file, 0)) {
+        table_free(file);
+        return NULL;
+    }
+    db->part_file = t->origin = file;
+    t->part = t->cold = false;
+    t->cold_work = 0;
+    return t;
+}
+
 Table *cold_write_begin(Db *db, const Stmt *st) {
-    if (!db->pager || db->hub || db->in_txn) return NULL;
-    const char *name = target_table(st);
+    if (!db->pager || db->hub) return NULL;
+    const char *name = target_table(db, st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
-        t->refs != 1 || table_changed(t) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
+        t->refs != 1 || (table_changed(t) && !t->part) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
         return NULL;
     }
     if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;
+    if (t->part) return again(db, st, t);
     Table *to = table_shell(t);
     to->cold = false;
     to->mem_gen = to->root_gen;
     to->origin = t;
+    to->txn_level = txn_level(db);
     catalog_put(&db->catalog, to);
     return to;
 }
 
 static bool filled(const Table *t) { return t->cold_work != 0; }
 
+Table *cold_write_source(Db *db, Table *t, DbError *err) {
+    Table *was = t->origin, *c = cold_source(db, was);
+    if (c || store_ready(db, was)) return c ? c : was;
+    db->load_failed = true;
+    db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+    return NULL;
+}
+
 /* All rows of the table into the stand-in, which is a table like any
  * other then. */
 static bool fill_whole(Db *db, Table *to) {
     Table *t = to->origin;
+    if (to->partial) { /* (kept by a transaction) */
+        to->cold_work = 1;
+        return cold_write_complete(db, to);
+    }
     if (!store_ready(db, t)) return false;
     rows_share(t, to);
     to->mem_gen = t->mem_gen;
@@ -81,19 +165,71 @@ static bool fill_whole(Db *db, Table *to) {
 }
 
 static bool fill_need(Db *db, Table *to, const Need *need) {
+    if (to->partial) return cold_write_more(db, to, need);
     to->partial = true;
     return cold_read(db, to->origin, to, need);
 }
 
-bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, bool whole) {
+const Expr *cold_write_asked(Db *db, const Table *t, const Expr *where) {
+    return !t->origin || filled(t) || !where || expr_has_subquery(where) ? NULL : ast_copy_expr(&db->stmt_arena, where, NULL, NULL);
+}
+
+typedef struct FoundIds {
+    Arena *a;
+    int64_t *id;
+    int n, cap;
+} FoundIds;
+
+static bool no_names(RowSink *k, int ncols, const char *const *names) {
+    (void)k, (void)ncols, (void)names;
+    return true;
+}
+
+static bool found_id(RowSink *k, const Value *vals) {
+    FoundIds *f = k->ud;
+    if (f->n < f->cap && vals[0].type == VT_INT) f->id[f->n++] = vals[0].u.i;
+    return true;
+}
+
+/* The rows of the table in the file that WHERE keeps, by a scan that keeps
+ * no row; false: too many of them, or an error (which the statement meets
+ * again). */
+static bool scanned(Db *db, const Table *t, const Source *src, const Expr *asked, Need *need) {
+    const uint64_t most = cold_index_most(db, t->origin);
+    Arena *a = &db->stmt_arena;
+    FoundIds f = {a, NULL, 0, (int)most + 1};
+    f.id = arena_alloc_raw(a, sizeof *f.id * ((size_t)f.cap + 1));
+    Select *q = arena_alloc(a, sizeof *q);
+    Expr *id = arena_alloc(a, sizeof *id), *limit = arena_alloc(a, sizeof *limit);
+    *id = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .table = src->name};
+    *limit = (Expr){.kind = EX_LITERAL, .lit = v_int(f.cap)};
+    q->ncols = q->nfrom = 1;
+    q->cols = arena_alloc(a, sizeof *q->cols * 2);
+    q->cols[0] = (ResultCol){id, NULL, "rowid"};
+    q->from = arena_alloc(a, sizeof *q->from * 2);
+    q->from[0].name = t->name;
+    q->from[0].alias = src->name;
+    q->where = (Expr *)asked;
+    q->limit = limit;
+    DbError err = {0};
+    RowSink sink = {.begin = no_names, .row = found_id, .ud = &f, .err = &err};
+    if (!run_select(db, q, &sink, &err, NULL) || f.n == f.cap) return false;
+    *need = (Need){.ids = f.id, .nids = cold_unique_ids(f.id, (size_t)f.n)};
+    return true;
+}
+
+bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, const Expr *asked, EvalCtx *ctx, bool whole) {
     if (!t->origin || filled(t)) return true;
     Db *db = ctx->db;
     Need need;
     bool ok = true;
     Scan sc;
     scan_init(&sc, sl, NULL, ctx);
+    if (!t->origin->cold) whole = true; /* (a subquery had it read) */
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
         cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
+        ok = fill_need(db, t, &need);
+    } else if (ok && !whole && asked && !need.make.k && !need.make.xp && cold_stream_pays(db, t->origin) && scanned(db, t, &sl->src[0], asked, &need) && t->origin->cold) {
         ok = fill_need(db, t, &need);
     } else if (ok) {
         ok = fill_whole(db, t);
@@ -103,8 +239,21 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
     return ok || cold_unreadable(&sc);
 }
 
+bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError *err) {
+    if (!t->origin || filled(t)) return true;
+    int64_t *ids = arena_alloc_raw(&db->stmt_arena, sizeof *ids * (rowids->len + 1));
+    size_t n = 0, it = 0;
+    const HmEntry *he;
+    while (hm_next(rowids, &it, &he)) memcpy(&ids[n++], he->key, sizeof *ids);
+    Need need = {.ids = ids, .nids = cold_unique_ids(ids, n)};
+    const bool few = !whole && t->origin->cold && n < t->origin->root_rows && cold_charge(t->origin, n * cold_descent(db, t->origin));
+    if (few ? fill_need(db, t, &need) : fill_whole(db, t)) return true;
+    db->load_failed = true;
+    return db_error(err, "internal_error", ERR_AT_STATEMENT, "statement failed");
+}
+
 uint64_t cold_delete_all(Table *t) {
-    if (!t->origin || filled(t)) return 0;
+    if (!t->origin || filled(t) || t->partial) return 0;
     t->cold_work = 1;
     t->partial = false;
     t->last_rowid = 0;
@@ -182,7 +331,7 @@ bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_
     Arena *a = &db->stmt_arena;
     const Table *from = t->origin;
     RowIds ids = {0};
-    bool known = n < from->root_rows, ok = true;
+    bool known = n < from->root_rows && from->cold, ok = true;
     for (size_t r = 0; r < n && known; r++) { /* rowids given that may be taken (larger ones are free) */
         Value v = rowid_col >= 0 ? rows[r][rowid_col] : v_null();
         if (v.type == VT_INT && v.u.i <= from->last_rowid) vec_push(&ids, v.u.i);
@@ -262,10 +411,21 @@ void cold_write_settle(Db *db, Table *t) {
 void cold_write_end(Db *db, Table *t, bool ok) {
     Table *was = t->origin;
     t->origin = NULL;
-    if (filled(t) && !t->partial) { /* all rows are here: it is the table now */
+    const bool whole = filled(t) && !t->partial, own = !db->in_txn || was == db->part_file || was->txn_level == txn_level(db); /* (else a snapshot has it) */
+    if (whole || (db->in_txn && (ok || was == db->part_file))) {
         t->cold_work = 0;
-        table_free(was);
+        if (!whole) {
+            t->part = t->cold = db->parts = true;
+            t->part_work = was->cold_work;
+        }
+        if (own) table_free(was);
+        db->part_file = NULL;
         return;
+    }
+    if (ok && !was->cold) { /* (a subquery had read all its rows, as they were) */
+        Table *again = table_shell(was);
+        table_free(was);
+        was = again;
     }
     if (ok) { /* (t->tree, shared, is the new one already) */
         was->root = t->root;

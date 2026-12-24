@@ -102,8 +102,8 @@ void fk_rename(Db *db, const Table *t, const char *from, const char *to) {
     }
     char *parent = copy_of(t->name);
     for (size_t x = 0; x < names.len; x++) {
-        Table *c = db_table(db, names.items[x]);
-        if (c) c = table_for_write(db, c);
+        Table *c = catalog_find(&db->catalog, names.items[x]);
+        if (c) c = table_for_def(db, c);
         for (size_t i = 0; c && i < c->fkeys.len; i++) {
             ForeignKey *f = &c->fkeys.items[i];
             if (!same(f->parent, parent)) continue;

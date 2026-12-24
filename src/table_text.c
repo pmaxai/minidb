@@ -192,7 +192,7 @@ void table_texts_renamed(Db *db, const Table *t, const char *old, bool table, co
         if (hit && c->sql) vec_push(&names, arena_strndup(&db->stmt_arena, c->name, strlen(c->name)));
     }
     for (size_t i = 0; i < names.len; i++) {
-        Table *c = db_table(db, names.items[i]);
+        Table *c = catalog_find(&db->catalog, names.items[i]);
         DbError err = {0};
         const CreateTable *def = c && c->sql ? table_text_parsed(db, c->sql, &err) : NULL;
         if (!def) continue;
@@ -204,7 +204,7 @@ void table_texts_renamed(Db *db, const Table *t, const char *old, bool table, co
         }
         parent_places(c->sql, def, was, table ? NULL : old, &p);
         if (!p.len) continue;
-        c = table_for_write(db, c);
+        c = table_for_def(db, c);
         table_text_set(db, c, text_renamed(c->sql, &p, to));
     }
     vec_free(&names);

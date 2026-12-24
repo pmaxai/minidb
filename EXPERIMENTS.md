@@ -343,6 +343,14 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- storage: **foreign keys' actions on stand-ins** (2026-12-24): a DELETE whose
+  key has ON DELETE CASCADE / SET NULL reads both tables whole (35 ms at 200,000
+  rows; sqlite3 1.1), as its actions run in a savepoint of their own. The
+  stand-ins of cold_txn.c could be made inside it.
+- storage: **ADD COLUMN … DEFAULT without writing rows** (2026-12-24): 200 ms at
+  200,000 rows (sqlite3 1.3). The catalog record would keep the value for rows
+  that end before the column, and every reader of stored rows (9 places) use it;
+  older programs must refuse such a file (the directory's format number).
 - vector_index: **the default index's numbers in idle time** (from
   exp/vector_scan-prepared, 2026-12-24): the 40-110 ms that CREATE VECTOR INDEX
   still measures could be done when no input comes after a load (vectors_idle).
@@ -3586,3 +3594,24 @@ for the index would fall, because it does not count the load, and that is no rea
 (Clusters moved the lists into the load for a gain of its own: exact searches without
 an index became 9-24 times faster.) The code is small and correct, so the part that
 would help is under Ideas: the same call in idle time.
+
+## storage: changes of a process per statement (2026-12-24, main)
+Everyday writes on the same file, a process each, next to sqlite3. Found first: `UPDATE t
+SET … FROM u …` on a table of more than 4096 rows that was not read yet changed nothing
+or crashed (the join ran on the stand-in, which had no rows; since stand-ins for writes
+exist, 21 Dec; tools/probe_cold_write.py had no FROM). Now the join runs on the table and
+names the rows to change. Statements with subqueries, WITH, or INSERT … SELECT take
+stand-ins, too: UPDATE of 200 posts with a count of their comments 40 -> 4 ms, DELETE …
+WHERE author IN (SELECT …) AND id < 5000 29 -> 6, INSERT of 2,000 rows from a SELECT 32 -> 9.
+A condition without an index: the rows to change are found by a scan of the file that keeps
+no row (UPDATE … WHERE id % 1000 = 0: 41 -> 21 ms, sqlite3 16). RENAME (COLUMN), DROP INDEX,
+CREATE TRIGGER, ADD COLUMN without a DEFAULT neither read nor write rows: 34-209 -> 3-7 ms;
+in memory the file is not written anew for such a column either.
+Transactions keep their stand-ins until COMMIT (cold_txn.c): BEGIN, two UPDATEs by key,
+an INSERT with a foreign key, COMMIT: 57-70 -> 3.4 ms (sqlite3 1.7).
+Found by the probe when it got foreign keys: a statement inside another (the look at a
+parent row, a trigger) let go of the rows that the outer INSERT … SELECT had read from a
+table in the file, so their texts were stored damaged (since 21 Dec). Now it ends only
+what it took itself (cold_nest_end). unittests/file: tests of several processes on a file.
+Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
+ROWID tables.

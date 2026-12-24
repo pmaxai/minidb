@@ -36,13 +36,14 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
     }
     Value dflt;
     if (!added_default(t, cd, a, &dflt, err)) return false;
-    if (cd->gen_sql && cd->gen_stored && t->rows.len) {
+    const bool filled = store_count(db, t) > 0;
+    if (cd->gen_sql && cd->gen_stored && filled) {
         return db_error(err, "syntax_error", cd->gen_off, "cannot add a STORED column");
     }
-    if (cd->not_null && dflt.type == VT_NULL && t->rows.len && !cd->gen_sql) {
+    if (cd->not_null && dflt.type == VT_NULL && filled && !cd->gen_sql) {
         return db_error(err, "not_null_violation", cd->off, "cannot add a NOT NULL column with default value NULL");
     }
-    if (c->nfks && fk_on(db) && t->rows.len && dflt.type != VT_NULL) {
+    if (c->nfks && fk_on(db) && filled && dflt.type != VT_NULL) {
         return db_error(err, "syntax_error", cd->off, "Cannot add a REFERENCES column with non-NULL default value");
     }
     /* schema first, so the constraint checks see the new column */
@@ -117,7 +118,7 @@ static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text,
         rows_put(t, fresh);
         t->rows.items[r] = fresh;
     }
-    table_log_all(t);
+    if (v.type != VT_NULL || cd->gen_sql) table_log_all(t); /* (else: rows in the file whose last values are missing have NULL there) */
     table_touch(t);
     table_text_added(db, t, text + al->from, al->to - al->from);
     out_changes(out, 0);
@@ -146,8 +147,19 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
     return true;
 }
 
+/* The table if al changes nothing but its definition and its rows were not
+ * read yet: they need not be. */
+static Table *def_only(Db *db, const AlterTable *al) {
+    Table *t = catalog_find(&db->catalog, al->table);
+    if (!t || !table_def_only(db, t) || schema_mismatch(t, al->schema) || al->cons || al->drop_column) return NULL;
+    const CreateTable *c = al->add;
+    return al->rename || (c && !c->nkeys && !c->nchecks && !c->cols[0].gen_sql && !c->cols[0].not_null && !c->cols[0].default_sql) ? t : NULL;
+}
+
 static bool alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err) {
-    Table *t = db_table_in(db, al->table, al->schema);
+    Table *t = def_only(db, al);
+    const bool def = t != NULL;
+    if (!t) t = db_table_in(db, al->table, al->schema);
     if (!t) return no_table(db, al->schema, al->table, al->table_off, "altered", err);
     if (t->view_sql && al->cons) {
         db_error(err, "syntax_error", al->table_off, "cannot edit constraints of view \"%s\"", al->table);
@@ -160,7 +172,7 @@ static bool alter_table(Db *db, AlterTable *al, const char *text, Output *out, D
         return false;
     }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
-    t = table_for_write(db, t);
+    t = def ? table_for_def(db, t) : table_for_write(db, t);
     if (al->cons) return alter_constraint(db, t, al, text, out, err);
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);

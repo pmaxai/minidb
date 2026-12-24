@@ -155,7 +155,7 @@ bool drop_plain_index(Db *db, const char *name) {
     bool unique;
     size_t pos = 0;
     if (!find_index(db, name, &t, &unique, &pos)) return false;
-    t = table_for_write(db, t); /* a copy keeps the order of keys */
+    t = table_for_def(db, t); /* a copy keeps the order of keys */
     if (!unique && pos >= t->indexes.len) {
         size_t i = pos - t->indexes.len;
         xvals_drop(t, t->xindexes.items[i].seq);

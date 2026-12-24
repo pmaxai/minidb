@@ -60,7 +60,7 @@ bool store_table_ready(const struct Table *t);
  * another process? (Always true without a file.) */
 bool store_all_ready(const Db *db);
 /* The rows of t, also when they were not read yet. */
-uint64_t store_count(const Db *db, const struct Table *t);
+uint64_t store_count(Db *db, struct Table *t);
 
 /* For a table whose rows are not in memory: a table with its definition
  * (not in the catalog; owned by db, good until the next call) holding just

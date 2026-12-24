@@ -15,6 +15,7 @@
  * of their own. A new branch names the source's catalog record: nothing
  * else is written. */
 #include "cacheset.h"
+#include "cold_write.h"
 #include "exec_int.h"
 #include "store.h"
 #include "strbuf.h"
@@ -185,6 +186,10 @@ static bool branch_drop(Db *db, const BranchStmt *s, DbError *err) {
 bool exec_branch(Db *db, const Stmt *st, Output *out, DbError *err) {
     const BranchStmt *s = st->branch;
     bool ok;
+    if (!cold_write_complete_all(db)) {
+        db->load_failed = true;
+        return db_error(err, "internal_error", st->off, "cannot read the database file: database file is corrupt");
+    }
     if (st->kind == ST_USE_BRANCH) {
         if (db->in_txn) {
             db_error(err, "transaction_error", st->off, "cannot change branches within a transaction");
