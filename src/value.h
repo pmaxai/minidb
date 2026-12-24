@@ -95,9 +95,12 @@ Value value_coll_key(Arena *a, Value v, int coll);
  * Text compares byte by byte (BINARY collation). */
 int value_compare(Value a, Value b);
 
-/* Shortest digits that read back as the same double, SQLite style:
- * always with ".0" or an exponent ("1.0e+20"). */
+/* The digits SQLite 3.52+ prints (realtext.c), always with ".0" or an
+ * exponent ("1.0e+20"). */
 void format_real(StrBuf *sb, double r);
+/* The same with as few digits as read back (15 to 17 at most): rows. */
+void format_real_short(StrBuf *sb, double r);
+bool decimal_fast(uint64_t w, int e10, double *out); /* (value.c) */
 /* Converts any value to its text form (as CAST(x AS TEXT) does). */
 Value value_to_text(Arena *a, Value v);
 

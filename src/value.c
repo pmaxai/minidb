@@ -71,7 +71,7 @@ static double scaled(uint64_t q, int e) { return (double)q * pow2(e); }
 
 /* w * 10^e10 correctly rounded, w != 0, for the cases exact 128-bit
  * integer arithmetic covers; false otherwise (caller uses strtod). */
-static bool decimal_fast(uint64_t w, int e10, double *out) {
+bool decimal_fast(uint64_t w, int e10, double *out) {
     int bw = 64 - __builtin_clzll(w);
     if (e10 >= 0) {
         if (e10 > 19) return false;
@@ -369,7 +369,7 @@ static void json_real(StrBuf *sb, double r) {
     } else if (isinf(r)) {
         sb_puts(sb, r < 0 ? "-1e999" : "1e999");
     } else {
-        format_real(sb, r);
+        format_real_short(sb, r);
     }
 }
 

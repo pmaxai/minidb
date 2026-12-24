@@ -462,28 +462,18 @@ memmove, positions instead of slots because scans read it in order.
   5% rule). Next: keep a run's bound result columns, names and
   affinities on the Select when its sources are the same tables (no
   CTE, lateral or fts5 source), so later runs skip binding and set-up.
-- **REAL -> text as SQLite 3.53 (studied 2026-12-22 02:55 UTC)**: with
-  Python's sqlite3 (3.53.1) as the oracle, `printf('%!.30g', r)` shows
-  the digits SQLite makes: a u64 of 18 or 19 significant digits, the
-  exact value rounded there (with a few units of error in some cases:
-  6.35632183908046 -> ...4596|70 where exact is ...459668), the count
-  depending on the scaling path (1.43 -> 18 digits, 1.2e-5 -> 19). CAST
-  rounds those digits half-up to 17 (3.0476190476190474 -> ...475, not
-  the correct ...474); 15 digits are used when its own AtoF reads them
-  back, which differs from strtod in a few percent. A Python model of
-  3.44's Dekker FpDecode/AtoF matched worse than minidb now (5-30%
-  differ); next: fit the scaling (powers of ten per step) to the digit
-  counts and errors seen, in Python first, against 100k values.
-  Fitted (02:59 UTC, /tmp-style scripts): the digits are v = r * 10^k
-  rounded to nearest, k = 17 - floor(e2 * log10 2) (e2: binary exponent),
-  matching SQLite for 100% of values with k in 10..24 (decimal exponents
-  about -7..7) and ~97% outside (its scaling there is inexact). The
-  15-or-17 choice is not a parse round-trip: on the values SQLite prints
-  with 17 digits, every parse (correct, s/10^e, s*10^-e, Dekker) reads
-  the 15 digits back exactly. "Digits 16+ within 1.5 units of the 17th
-  digit of a 15-digit boundary" predicts it for 96.8%. Using the fitted
-  digits alone: a/b 2915 -> 2929 of 3000 equal; not adopted (the choice
-  is most of the difference).
+- **REAL -> text as SQLite 3.52+ (solved 2026-12-24 02:30 UTC, in
+  realtext.c)**: found with Python's sqlite3 as the oracle, by its answers
+  only. The digits (`printf('%!.30g', r)`): r = m * 2^e with m's highest of
+  64 bits set, times a power of ten of 64 bits (the exact one cut off), the
+  high 64 bits of the product shifted to one bit more than needed, that bit
+  rounded up: 18 or 19 digits, equal for 160,000 random doubles of every
+  size. The text: those rounded to 17, unless digits 15-16 are 99 or 14-16
+  are 000 (from 1e17 on 14-15 are 00) and the shortened number reads back.
+  2.6 million values in 11 classes: 0 differ (before: 1-7% of a class).
+  10 ns a number faster than the exact 192-bit arithmetic it replaces (1M
+  short ones 100 -> 97 ms, quotients 112 -> 99 ms with the statement).
+  Rows (--json) get 15, 16 or 17 of these digits, the fewest that read back.
 - **Vector literal parsing (tried 2026-12-22 01:45 UTC, dropped)**: a
   query with a 384-float literal costs ~19.6 us on a 1-row table against
   1.4 us for `SELECT n` (5-8 us of it parsing the floats, 13-20 ns each;

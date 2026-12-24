@@ -4,13 +4,13 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(b)", "total(a)", "count(a)", "c"], "rows": [[1471, 11764, 255.0, 0, 500.0, 11764.0, 1471, "x86"]]}
 {"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(b)", "total(a)", "count(a)", "c"], "rows": [[1471, 11764, 255.0, 0, 500.0, 11764.0, 1471, "x86"]]}
-{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(a)", "c", "id"], "rows": [[3003, 9.2233720368548e+18, 3.3311125916055962e+304, 0, "abc", "7", 5001]]}
+{"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(a)", "max(a)", "c", "id"], "rows": [[3003, 9.2233720368548e+18, 3.331112591605596e+304, 0, "abc", "7", 5001]]}
 {"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(c)", "max(a)", "c", "id"], "rows": [[1901, 15193, 350.0, "x0", 16, "x0", 101]]}
 {"ok": true, "columns": ["count(*)", "sum(a)", "avg(b)", "min(c)", "max(a)", "c", "id"], "rows": [[1901, 15193, 350.0, "x0", 16, "x0", 101]]}
 {"ok": true, "columns": ["max(a)", "c", "id"], "rows": [["abc", "7", 5001]]}
 {"ok": true, "columns": ["max(a)", "c", "id"], "rows": [["abc", "7", 5001]]}
-{"ok": true, "columns": ["sum(a)"], "rows": [[9.2233720368547758e+18]]}
-{"ok": true, "columns": ["sum(a)"], "rows": [[9.2233720368547983e+18]]}
+{"ok": true, "columns": ["sum(a)"], "rows": [[9.223372036854776e+18]]}
+{"ok": true, "columns": ["sum(a)"], "rows": [[9.223372036854798e+18]]}
 {"ok": true, "columns": ["min(b)", "max(b)", "sum(b)", "c"], "rows": [[100.33333333333333, "zz", 1.0e+308, "7"]]}
 {"ok": true, "columns": ["min(b)", "max(b)", "sum(b)", "c"], "rows": [[100.33333333333333, "zz", 1.0e+308, "7"]]}
 {"ok": true, "columns": ["count(*)"], "rows": [[149]]}

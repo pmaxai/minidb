@@ -8,7 +8,7 @@
 {"ok": true, "columns": ["title", "id"], "rows": [["doc 7", 583], ["doc 7", 1165], ["doc 7", 1]]}
 {"ok": true, "columns": ["title", "id"], "rows": []}
 {"ok": true, "columns": ["title", "id"], "rows": [["doc 2", 901], ["doc 15", 1956], ["doc 88", 747]]}
-{"ok": true, "columns": ["title", "dist", "id"], "rows": [["doc 29", 1.0, 891], ["doc 18", 3.0, 737], ["doc 40", 3.6055512754639891, 1045], ["doc 42", 4.1231056256176606, 1946]]}
+{"ok": true, "columns": ["title", "dist", "id"], "rows": [["doc 29", 1.0, 891], ["doc 18", 3.0, 737], ["doc 40", 3.605551275463989, 1045], ["doc 42", 4.123105625617661, 1946]]}
 {"ok": true, "columns": ["doc", "dist", "id"], "rows": [[29, 1.0, 891], [18, 3.0, 737], [40, 3.6056, 1045], [42, 4.1231, 1946]]}
 {"ok": true, "columns": ["doc", "dist", "count(*)"], "rows": [[29, 1.0, 21], [18, 3.0, 21]]}
 {"ok": true, "changes": 0}

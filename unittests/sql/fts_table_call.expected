@@ -3,7 +3,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 3}
 {"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"], ["foo bar", "hello"]]}
-{"ok": true, "columns": ["a", "bm25(ft)"], "rows": [["hello world", -9.5135135135135131e-07], ["foo bar", -9.5135135135135131e-07]]}
+{"ok": true, "columns": ["a", "bm25(ft)"], "rows": [["hello world", -9.513513513513513e-07], ["foo bar", -9.513513513513513e-07]]}
 {"ok": true, "columns": ["a", "b"], "rows": [["hello world", "x"], ["foo bar", "hello"], ["baz", "qux"]]}
 {"ok": false, "error": {"code": "wrong_argument_count", "message": "too many arguments to fts5 table ft()", "line": 8, "column": 15, "hint": "ft('query') takes one argument, the MATCH query"}}
 {"ok": true, "columns": ["a"], "rows": [["foo bar"]]}

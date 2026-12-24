@@ -1,16 +1,22 @@
-/* Doubles as SQLite 3.52+ prints them: format_real (value.h).
+/* Doubles as SQLite 3.52+ prints them (format_real, value.h), or with only
+ * the digits that a reader needs (format_real_short: rows).
  *
- * 15 significant digits if they read back as r, else 17. Its 17 digits
- * come from rounding the first 19 digits of the exact value one place at a
- * time (19 -> 18 -> 17), which differs from one correct rounding when the
- * 18th digit is a 4 that the 19th rounds up (1/3.0 ->
- * 0.33333333333333332); checked with tools/realtext.py. */
-#include <float.h>
+ * Found out from what it prints (EXPERIMENTS.md, 2026-12-24): the first 18
+ * or 19 digits are the 53 bits times a power of ten of 64 bits, cut off,
+ * the product's last bit rounded. 17 of them are printed, unless the 15th
+ * and 16th are 99, or the 14th to 16th 000: then the number may be a short
+ * one, and what is before them is printed (one up after 99) if it reads
+ * back as the same double. So 0.1 + 0.2 is 0.30000000000000004, 0.3 is 0.3
+ * and 172 / 21.0 is 8.1904761904761898, although 8.19047619047619 reads
+ * back, too. From 1e17 on, 14th and 15th 00 are enough (this matters just
+ * above powers of two that begin with a 9: 9.136e+279 has digits
+ * 9136000000000000999). tools/realtext.py compares. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "pow10_tab.h"
 #include "value.h"
 
 typedef unsigned __int128 u128;
@@ -18,125 +24,74 @@ typedef unsigned __int128 u128;
 /* The digits to print, d (no zeros at the end), and the first one's power
  * of ten. */
 typedef struct Digits {
-    char d[32];
+    char d[24];
     int n, exp10;
 } Digits;
 
-/* By the C library, for any r. */
-static void digits_slow(double r, Digits *o) {
-    char buf[64];
-    snprintf(buf, sizeof buf, "%.14e", r);
-    /* subnormals: SQLite's check rejects 15 digits (~98% of them) */
-    bool use15 = strtod(buf, NULL) == r && r >= DBL_MIN;
-    if (!use15) snprintf(buf, sizeof buf, "%.24e", r); /* glibc: exact digits */
-    /* buf = d[.ddd]e[+-]xx; collect the digits and the exponent */
-    int nd = 0;
-    const char *p = buf;
-    for (; *p && *p != 'e'; p++) {
-        if (*p >= '0' && *p <= '9' && nd < 30) o->d[nd++] = *p;
+static const uint64_t tens[20] = {1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull,
+                                  10000000000ull, 100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull,
+                                  1000000000000000ull, 10000000000000000ull, 100000000000000000ull, 1000000000000000000ull,
+                                  10000000000000000000ull};
+
+/* The first 18 or 19 digits of r > 0; r is about that times 10^-*p. */
+static uint64_t first_digits(double r, int *p) {
+    uint64_t m;
+    memcpy(&m, &r, sizeof m);
+    int e = (int)(m >> 52); /* r = m * 2^e with m's highest bit set */
+    if (e) {
+        m = m << 11 | 1ull << 63;
+        e -= 1086;
+    } else {
+        const int up = __builtin_clzll(m);
+        m <<= up;
+        e = -1074 - up;
     }
-    int exp10 = atoi(p + 1);
-    if (!use15) {
-        if (nd > 19) nd = 19;
-        for (; nd > 17; nd--) {
-            if (o->d[nd - 1] < '5') continue;
-            int j = nd - 2;
-            while (j >= 0 && o->d[j] == '9') o->d[j--] = '0';
-            if (j >= 0) {
-                o->d[j]++;
-            } else { /* 99…9 rounds up to 100…0 */
-                memmove(o->d + 1, o->d, (size_t)nd - 1);
-                o->d[0] = '1';
-                exp10++;
-            }
-        }
-    }
-    while (nd > 1 && o->d[nd - 1] == '0') nd--;
-    o->n = nd;
-    o->exp10 = exp10;
+    *p = 17 - (((e + 63) * 78913) >> 18);              /* log10(2) * 2^18 */
+    const int down = -e - ((*p * 108853) >> 15) - 2;  /* log2(10) * 2^15 */
+    const uint64_t h = (uint64_t)((u128)m * pow10_top[*p - POW10_FIRST] >> 64) >> down;
+    return h / 2 + h % 2;
 }
 
-/* 5^i for i < 28 (in 64 bits), and 5^27 for the rest. */
-static const uint64_t pow5[28] = {
-    1ull, 5ull, 25ull, 125ull, 625ull, 3125ull, 15625ull, 78125ull, 390625ull, 1953125ull, 9765625ull, 48828125ull, 244140625ull,
-    1220703125ull, 6103515625ull, 30517578125ull, 152587890625ull, 762939453125ull, 3814697265625ull, 19073486328125ull,
-    95367431640625ull, 476837158203125ull, 2384185791015625ull, 11920928955078125ull, 59604644775390625ull,
-    298023223876953125ull, 1490116119384765625ull, 7450580596923828125ull};
-
-/* r = m * 2^e with 10^exp10 <= r < 10^(exp10 + 1) and exp10 from -36 to 14:
- * m * 5^s (s = 18 - exp10 <= 54) fits in three words, so the first 19
- * digits of r's exact value and what follows them are exact. False in the
- * few cases that need more care than that. */
-static bool digits_fast(double r, Digits *o) {
-    uint64_t bits;
-    memcpy(&bits, &r, sizeof bits);
-    const uint64_t m = (bits & 0xfffffffffffffull) | (1ull << 52);
-    const int e = (int)(bits >> 52) - 1075;
-    /* log10(2) = 0.30103: the power of ten, or one too small */
-    int exp10 = (int)(((int64_t)(e + 52) * 1292913986) >> 32);
-    if (exp10 < -37 || exp10 > 14 || m == 1ull << 52) return false; /* (a power of two: its neighbours are not equally far) */
-    uint64_t t = 0, frac = 0;
-    bool more = false; /* anything below frac */
-    for (int again = 0;; again++) {
-        const int s = 18 - exp10;
-        if (s > 54) return false;
-        /* p = m * 5^s, as p2:p1:p0 */
-        const u128 a = (u128)m * pow5[s > 27 ? 27 : s];
-        uint64_t p0 = (uint64_t)a, p1 = (uint64_t)(a >> 64), p2 = 0;
-        if (s > 27) {
-            const u128 lo = (u128)p0 * pow5[s - 27], hi = (u128)p1 * pow5[s - 27] + (uint64_t)(lo >> 64);
-            p0 = (uint64_t)lo, p1 = (uint64_t)hi, p2 = (uint64_t)(hi >> 64);
-        }
-        /* t.frac = p * 2^(e + s): below 10^19 or so, hence a shift to the right */
-        const int down = -(e + s);
-        if (down <= 0 || down >= 192) return false;
-        uint64_t w[5] = {0, p0, p1, p2, 0}; /* (one word below the point) */
-        const int words = down / 64, sh = down % 64;
-        uint64_t x[2];
-        for (int k = 0; k < 2; k++) {
-            const int at = words + k; /* frac: from bit down - 64 on */
-            const uint64_t lo = at < 5 ? w[at] : 0, hi = at + 1 < 5 ? w[at + 1] : 0;
-            x[k] = sh ? lo >> sh | hi << (64 - sh) : lo;
-        }
-        frac = x[0], t = x[1];
-        more = false;
-        for (int k = 1; k < words && k < 5; k++) more = more || w[k];
-        if (sh && words >= 1 && words < 5) more = more || (w[words] & ((1ull << sh) - 1));
-        const uint64_t top = words + 2 < 5 ? w[words + 2] : 0;
-        if ((sh ? top >> sh : top) || t >= 10000000000000000000ull) { /* 20 digits: the power was one too small */
-            if (again) return false;
-            exp10++;
-            continue;
-        }
-        break;
-    }
-    if (t < 1000000000000000000ull) return false;
-    if (frac >= UINT64_MAX - UINT64_MAX / 1000000) return false; /* (…999999: %.24e rounds up) */
-    /* 15 digits: correctly rounded, ties to even */
-    uint64_t d = t / 10000;
-    const uint64_t rest = t % 10000;
-    if (rest > 5000 || (rest == 5000 && (frac || more || (d & 1)))) d++;
-    /* they read back as r if they are less than half a step of r away: a
-     * step is r / m, or t / m in units of the 19th digit */
-    const double off = rest > 5000 || (rest == 5000 && d * 10000 > t) ? (double)(10000 - rest) - (double)frac * 0x1p-64
-                                                                     : (double)rest + (double)frac * 0x1p-64;
-    const double half = (double)t / (double)(2 * m);
-    int nd = 15;
-    if (off > half - 1e-3 && off < half + 1e-3) return false;
-    if (off >= half) {
-        d = t / 10 + (t % 10 >= 5);
-        d = d / 10 + (d % 10 >= 5);
-        nd = 17;
-    }
-    if (d == (nd == 15 ? 1000000000000000ull : 100000000000000000ull)) d /= 10, exp10++;
-    while (d % 10 == 0) d /= 10, nd--;
-    for (int i = nd; i-- > 0; d /= 10) o->d[i] = (char)('0' + d % 10);
-    o->n = nd;
-    o->exp10 = exp10;
-    return true;
+/* Is w * 10^q r, read as a decimal number? */
+static bool reads_back(uint64_t w, int q, double r) {
+    double d;
+    if (decimal_fast(w, q, &d)) return d == r;
+    char buf[48];
+    snprintf(buf, sizeof buf, "%llue%d", (unsigned long long)w, q);
+    return strtod(buf, NULL) == r;
 }
 
-void format_real(StrBuf *sb, double r) {
+/* v without its last `cut` digits, rounded. */
+static uint64_t shorter(uint64_t v, int cut) { return v / tens[cut] + (v / tens[cut - 1] % 10 >= 5); }
+
+static void digits_of(double r, bool brief, Digits *o) {
+    int p;
+    const uint64_t v = first_digits(r, &p);
+    const int all = v >= tens[18] ? 19 : 18;
+    const uint64_t sixteen = v / tens[all - 16];
+    uint64_t w = 0;
+    int cut = 0; /* digits left out of w */
+    if (sixteen % 100 == 99) w = sixteen / 10 + 1, cut = all - 15;
+    else if (sixteen % 1000 == 0 || (sixteen % 1000 < 10 && all - p > 17)) w = sixteen / 1000, cut = all - 13;
+    if (!cut || !reads_back(w, cut - p, r)) {
+        cut = all - 17;
+        w = shorter(v, cut);
+        for (int more = brief ? 2 : 0; more; more--) {
+            const uint64_t few = shorter(v, cut + more);
+            if (!reads_back(few, cut + more - p, r)) continue;
+            w = few, cut += more;
+            break;
+        }
+    }
+    while (w % 10 == 0) w /= 10, cut++;
+    int n = 1;
+    while (n < 20 && w >= tens[n]) n++;
+    o->n = n;
+    o->exp10 = n - 1 + cut - p;
+    for (int i = n; i-- > 0; w /= 10) o->d[i] = (char)('0' + w % 10);
+}
+
+static void put_real(StrBuf *sb, double r, bool brief) {
     if (isnan(r)) {
         sb_puts(sb, "NaN");
         return;
@@ -150,8 +105,7 @@ void format_real(StrBuf *sb, double r) {
         return;
     }
     Digits x;
-    const double a = fabs(r);
-    if (!digits_fast(a, &x)) digits_slow(a, &x);
+    digits_of(fabs(r), brief, &x);
     const int nd = x.n, exp10 = x.exp10;
     char out[64];
     int n = 0;
@@ -176,3 +130,6 @@ void format_real(StrBuf *sb, double r) {
     }
     sb_append(sb, out, (size_t)n);
 }
+
+void format_real(StrBuf *sb, double r) { put_real(sb, r, false); }
+void format_real_short(StrBuf *sb, double r) { put_real(sb, r, true); }

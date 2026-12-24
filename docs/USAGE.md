@@ -95,8 +95,9 @@ vector text, `LIMIT 'x'` or an integer overflow).
 minidb follows SQLite's behaviour (types and affinity, NULL rules,
 integer overflow to REAL, comparison and sort order). Two number rules
 follow SQLite 3.52+ (the version the tests come from): a REAL turned into
-text has 15 significant digits when they read back as the same number,
-else 17, rounded as SQLite rounds them; and `sum`/`total`/`avg` add with
+text has the 17 digits SQLite prints, or the short number behind them
+(`0.3`, but `(0.1 + 0.2) || ''` is `0.30000000000000004`; a REAL in a row
+has only as many digits as it needs); and `sum`/`total`/`avg` add with
 error compensation, so ten times `0.1` sums to exactly `1.0`.
 
 ```

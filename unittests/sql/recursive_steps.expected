@@ -10,6 +10,6 @@
 {"ok": true, "columns": ["count(*)", "sum(i)"], "rows": [[1200000, 720000600000]]}
 {"ok": true, "columns": ["w"], "rows": [[""], ["one"], ["two"], [""], ["three"]]}
 {"ok": true, "columns": ["x"], "rows": [[1], [2], [10], [3], [20], [4], [30], [5]]}
-{"ok": true, "columns": ["x"], "rows": [[9223372036854775800], [9223372036854775801], [9223372036854775802], [9223372036854775803], [9223372036854775804], [9223372036854775805], [9223372036854775806], [9223372036854775807], [9.2233720368547758e+18]]}
+{"ok": true, "columns": ["x"], "rows": [[9223372036854775800], [9223372036854775801], [9223372036854775802], [9223372036854775803], [9223372036854775804], [9223372036854775805], [9223372036854775806], [9223372036854775807], [9.223372036854776e+18]]}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 17, "column": 51, "hint": "columns of a: x"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "SELECTs to the left and right of UNION do not have the same number of result columns", "line": 18, "column": 44, "hint": "expected as many columns in every SELECT of UNION, INTERSECT and EXCEPT: add NULL AS name where one is missing"}}
