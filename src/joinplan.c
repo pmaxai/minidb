@@ -317,6 +317,13 @@ static bool rejects_nulls(const SourceList *sl, int k, const Expr *w) {
     return null_with(sl, k, w);
 }
 
+/* A FULL JOIN is a LEFT JOIN and a RIGHT JOIN an inner join if WHERE drops
+ * the rows whose items before it are all NULL: then conditions may be
+ * checked, and tables ordered, as in any join. */
+void access_drop_right(Scan *sc, const Expr *where) {
+    for (int k = 0; k + 1 < sc->sl->n && sc->rj; k++) sc->rj = !rejects_nulls(sc->sl, k, where);
+}
+
 /* A LEFT JOIN whose rows of NULLs WHERE or the ON of an inner join drops
  * is an inner join: its table may be looped over first, too. */
 void access_drop_fills(Scan *sc, const Expr *where) {

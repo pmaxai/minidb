@@ -1,0 +1,18 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 4}
+{"ok": true, "changes": 1000}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN a"], [3, 0, 0, "LEFT-JOIN SCAN b"]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, 1], [4, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 2], [2, 1], [4, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, 1], [4, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 2], [null, 3], [3, null]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, 2], [2, 1], [4, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[2, 1], [4, 4]]}
+{"ok": true, "columns": ["id", "id"], "rows": [[null, null], [null, null]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[800]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}

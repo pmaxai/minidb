@@ -625,6 +625,10 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         if (r && L == 0 && sc->semi && !access_semi_pass(sc->semi, r)) continue;
         if (r) {
             scan_fill(sc, k, r);
+            if (sc->early_more && !early_tests(sc, L)) {
+                *ok = false;
+                return false;
+            }
             if (sc->items[k].on && (!sc->ord || sc->fills[k])) {
                 const int pass = access_on_passes(sc, k);
                 if (pass < 0) {
@@ -666,11 +670,13 @@ static bool scan_next_join(Scan *sc, bool *ok) {
                 return true;
             }
             L++;
-            level_start(sc, sc->ord ? sc->ord[L] : L);
+            k = sc->ord ? sc->ord[L] : L;
+            level_start(sc, k);
             if (sc->level_failed) {
                 *ok = false;
                 return false;
             }
+            if (sc->paths && access_level_void(sc, k)) return false;
             continue;
         }
         if (L == 0) return sc->rj && right_unmatched(sc);

@@ -105,7 +105,7 @@ static int terms_on(const JoinFill *f, int j, const Expr **w) {
     const Scan *sc = f->sc;
     int n = narrow_terms(f->where, w, 0);
     for (int i = 1; i < sc->sl->n; i++) {
-        if (i == j || sc->items[i].join != JOIN_LEFT) n = narrow_terms(sc->items[i].on, w, n);
+        if (i == j || !sc->fills[i]) n = narrow_terms(sc->items[i].on, w, n);
     }
     return n;
 }
@@ -187,10 +187,9 @@ static bool own_terms(const JoinFill *f, Need *need, bool *ok) {
     Arena *a = sc->ctx->arena;
     const Expr *w[AND_TERMS];
     const int k = f->k, n = terms_on(f, k, w);
-    const JoinKind join = k ? sc->items[k].join : JOIN_INNER;
     Expr *own = NULL;
     for (int i = 0; i < n; i++) {
-        if (w[i]->konst || one_source(sc->sl, w[i]) != k || (join == JOIN_LEFT && !rejects_null(w[i]))) continue;
+        if (w[i]->konst || one_source(sc->sl, w[i]) != k || (sc->fills[k] && !rejects_null(w[i]))) continue;
         Expr *e = access_rebased(a, w[i], &sc->sl->src[k]), *and = own ? arena_alloc(a, sizeof *and) : e;
         if (own) *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = e, .off = e->off};
         own = and;
@@ -352,6 +351,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         const Table *to = sc->sl->src[k].t;
         left += open[k] = to->origin && !to->cold_work;
     }
+    access_drop_right(sc, where);
     for (int k = 0; sc->rj && k < n; k++) { /* RIGHT / FULL JOIN: every row of every item */
         if (open[k] && !cold_give_way(sc, k)) return false;
         if (open[k]) open[k] = false, left--;

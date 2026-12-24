@@ -839,6 +839,8 @@ bool access_local_to(const SourceList *sl, int k, const Expr *e);
 void access_terms(Scan *sc, const Expr *where);
 /* … clears Scan.fills of the LEFT JOINs whose rows of NULLs a condition drops. */
 void access_drop_fills(Scan *sc, const Expr *where);
+/* … Scan.rj of a RIGHT or FULL JOIN whose unmatched rows WHERE drops. */
+void access_drop_right(Scan *sc, const Expr *where);
 uint32_t access_term_bit(const Scan *sc, const Expr *w);
 bool access_where_holds(const Scan *sc);
 bool access_term(const Scan *sc, int i, const Expr **w, int *from); /* term i; from: 0 WHERE, else an item's ON; false: no more */
@@ -861,6 +863,8 @@ bool early_row(Scan *sc, const Row *r);
 bool early_pass(Scan *sc, int L);
 bool early_start(Scan *sc, int k);
 bool early_look(Scan *sc);
+/* A row of level L is tested on the ONs there: the same for their terms. */
+bool early_tests(Scan *sc, int L);
 uint32_t early_own(const Scan *sc, int k);
 const uint32_t *early_list(Scan *sc, int k, uint32_t terms, const uint32_t *order, size_t *n);
 int access_on_passes(Scan *sc, int item);
@@ -891,6 +895,9 @@ void scan_covering(Scan *sc, const struct Select *s);
 void scan_reverse(Scan *sc);
 bool scan_sorted_by(Scan *sc, const int *cols, int n);
 void access_level_start(Scan *sc, int k);
+/* … it has no row now and will never have one (a constant key that is not
+ * there, or its own conditions pass none), and the join needs one. */
+bool access_level_void(const Scan *sc, int k);
 const Row *access_level_next(Scan *sc, int k);
 /* Joins (semijoin.c): a WHERE AND-term `a.x IS NOT NULL OR b.y IS NOT NULL OR …` over
  * levels whose ON has `level_col = level0_col` lets a level-0 row through

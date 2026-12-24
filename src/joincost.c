@@ -390,6 +390,7 @@ static void plan_order(Scan *sc, const Expr *where) {
     sc->groups = NULL;
     sc->by_rowids = false;
     sc->walk = NULL;
+    access_drop_right(sc, where);
     if (access_reorders(sc)) access_drop_fills(sc, where);
     access_terms(sc, where);
     if (access_reorders(sc)) access_derive(sc);

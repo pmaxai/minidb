@@ -9,7 +9,8 @@
  *
  * Terms with a subquery wait until the join turns out to give more rows
  * than the level they would be tested at (then they have run, so that it
- * is known what they read; before, most rows may find no partner).
+ * is known what they read; before, most rows may find no partner). Those of
+ * an ON count the rows that it is tested on.
  *
  * An error in a term tested early is not reported here: the term counts as
  * passed, from then on nothing holds early, and whoever tests the finished
@@ -24,6 +25,7 @@ typedef struct Early {
     uint32_t bit;
     int level;  /* loop level after whose row it is tested */
     int item;   /* start: the LEFT JOIN whose level it starts, else 0 */
+    int usual;  /* of an inner join's ON: the level where that is tested; else -1 */
     const Expr *alone; /* level 0: as a scan of the outermost table by itself reads it (NULL: it needs the wide row) */
 } Early;
 
@@ -34,7 +36,8 @@ struct EarlyTerms {
     Early late[TERMS];  /* with subqueries, not tested yet */
     int nlate;
     EvalCtx *ctx;       /* for the terms alone: its row is the table's */
-    uint64_t made[LEVELS], look; /* rows per level; the next look at late at so many of the last */
+    uint64_t made[LEVELS], look; /* rows per level; the next look at late at so many of the last … */
+    uint64_t tested[LEVELS], look_on; /* … or of a level with an ON: rows that this was tested on */
 };
 
 /* Is e made of columns, constants, operators and functions that always
@@ -80,18 +83,18 @@ void early_plan(Scan *sc) {
     for (int i = 0; access_term(sc, i, &w, &from); i++) {
         bool sub = false;
         if (!plain(w, true, &sub)) continue;
-        if (sub && (from || sc->fills[from])) continue;
+        if (sub && sc->fills[from]) continue;
         const int L = sub ? sl->n - 1 : last_level(sc, access_reads(sl, w));
         const bool start = from && sc->fills[from];
         const int usual = from ? (sc->ord && !start ? sc->on_lvl[from] : level_of(sc, from)) : sl->n - 1; /* where it is tested anyway */
-        if (from && L >= usual) continue;
+        if (from && !sub && L >= usual) continue;
         if (!et) {
             et = arena_alloc(sc->ctx->arena, sizeof *et);
-            et->look = WAKE;
+            et->look = et->look_on = WAKE;
         }
         const int first = sc->ord ? sc->ord[0] : 0;
         const bool alone = !sub && !L && !start && access_local_to(sl, first, w);
-        const Early e = {w, 1u << i, L, start ? from : 0, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
+        const Early e = {w, 1u << i, L, start ? from : 0, from && !start ? usual : -1, alone ? access_rebased(sc->ctx->arena, w, &sl->src[first]) : NULL};
         if (sub) {
             et->late[et->nlate++] = e;
         } else {
@@ -188,11 +191,10 @@ static bool sub_reads(const SourceList *sl, const Expr *e, uint32_t *reads) {
     return true;
 }
 
-bool early_look(Scan *sc) {
+/* Which of the terms with subqueries are tested early from now on? */
+static bool look(Scan *sc) {
     struct EarlyTerms *et = sc->early;
     const int last = sc->sl->n - 1;
-    if (et->made[last] < et->look) return true;
-    et->look *= 4;
     if (!bind_unrun(sc->ctx)) return false;
     int m = 0;
     for (int i = 0; i < et->nlate; i++) {
@@ -200,8 +202,9 @@ bool early_look(Scan *sc) {
         uint32_t reads = 0;
         if (!sub_reads(sc->sl, e.w, &reads)) continue; /* (never) */
         e.level = last_level(sc, reads);
-        if (e.level == last) continue;
-        if (et->made[e.level] * 2 > et->made[last]) {
+        if (e.level >= (e.usual < 0 ? last : e.usual)) continue;
+        const uint64_t there = e.usual < 0 ? et->made[last] : et->tested[e.usual];
+        if (there < WAKE || et->made[e.level] * 2 > there) {
             et->late[m++] = e; /* (not worth it so far) */
             continue;
         }
@@ -213,6 +216,20 @@ bool early_look(Scan *sc) {
     sc->early_at = 0;
     for (int i = 0; i < et->n; i++) sc->early_at |= et->t[i].alone ? 0 : 1ull << et->t[i].level;
     return true;
+}
+
+bool early_look(Scan *sc) {
+    struct EarlyTerms *et = sc->early;
+    if (et->made[sc->sl->n - 1] < et->look) return true;
+    et->look *= 4;
+    return look(sc);
+}
+
+bool early_tests(Scan *sc, int L) {
+    struct EarlyTerms *et = sc->early;
+    if (++et->tested[L] < et->look_on) return true;
+    et->look_on *= 4;
+    return look(sc);
 }
 
 uint32_t early_own(const Scan *sc, int k) {

@@ -447,6 +447,12 @@ void access_level_start(Scan *sc, int k) {
     }
 }
 
+bool access_level_void(const Scan *sc, int k) {
+    const LevelPath *p = &sc->paths[k];
+    if (p->n || p->mode != LM_LIST || sc->fills[k] || sc->rj || (sc->unsure >> (k & 63) & 1)) return false;
+    return (p->own && !p->nown) || ((p->kind == LP_HASH || p->kind == LP_INDEX) && !p->keyed && p->key->konst);
+}
+
 uint32_t access_exact_terms(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
     if (p->kind != LP_INDEX || p->by) return 0;
