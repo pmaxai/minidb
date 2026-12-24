@@ -234,6 +234,9 @@ typedef struct Table {
     void *mapped;
     size_t mapped_len;
     bool last_unsure;   /* … and last_rowid is to be found again */
+    bool part;          /* … kept by a transaction from one statement to the next (cold_write.h): cold, but
+                         * with the rows changed so far (and others); store_ready adds the rest */
+    uint64_t part_work; /* … its cold_work */
     struct Table *origin; /* this is a stand-in for a cold table, with only the rows a statement
                            needs (cold.h); */
     bool matched;       /* … with a MATCH on it, */

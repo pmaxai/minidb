@@ -9,7 +9,9 @@ try the paths that read parts of a file:
     MINIDB_BIN=… python3 tests/run.py --bin "$PWD/tools/cold_shell.py" --quick
 
 (best with a build with small limits, see tools/small_limits.sh: tables of
-40 rows then count as large). MINIDB_COLD_LOG=FILE notes what died.
+40 rows then count as large). With MINIDB_COLD_WRITES=1 statements that change
+something have a process of their own, too, and a transaction has one from BEGIN
+to its end. MINIDB_COLD_LOG=FILE notes what died.
 Other modes than --json run the program itself.
 """
 import os
@@ -117,6 +119,8 @@ class Shell:
         self.done = ""  # the text so far, blank
         self.depth = 0
         self.stay = False
+        self.writes = bool(os.environ.get("MINIDB_COLD_WRITES"))
+        self.settings, self.txn = "", None  # (PRAGMAs for each process; the process of the open transaction)
 
     def own(self, sql, word):
         if self.depth or self.stay or SESSION.search(sql):
@@ -130,11 +134,11 @@ class Shell:
         empty = not re.sub(r"--[^\n]*|/\*.*?\*/|[\s;]", "", sql, flags=re.S)
         if empty:
             self.feed(sql)
+        elif self.writes and self.alone(sql, word):
+            pass
         elif self.own(sql, word):
             self.feed(blank(sql))
-            args = [a for i, a in enumerate(self.args) if a != "--branch" and (i == 0 or self.args[i - 1] != "--branch")]
-            if self.branch:
-                args += ["--branch", self.branch]
+            args = self.arguments()
             p = subprocess.run([BIN, *args, self.path], input=(self.done + sql).encode("utf-8", "surrogateescape"), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             sys.stderr.buffer.write(p.stderr)
             if p.returncode or p.stdout.count(b"\n") != 1:
@@ -147,6 +151,46 @@ class Shell:
             self.follow(sql, word, line.startswith(b'{"ok": true'))
         sys.stdout.buffer.flush()
         self.done += blank(sql)
+
+    def arguments(self):
+        args = [a for i, a in enumerate(self.args) if a != "--branch" and (i == 0 or self.args[i - 1] != "--branch")]
+        return args + ["--branch", self.branch] if self.branch else args
+
+    def alone(self, sql, word):
+        """In a process of its own, or in that of the open transaction; False: not this one."""
+        if not self.txn and (self.stay or SESSION.search(sql) or word == "USE" or re.search(r"\bTEMP(ORARY)?\b", sql, re.I)):
+            self.stay = self.stay or word != "USE"  # (what is TEMP, changes(): the session has it from here on)
+            if self.settings:
+                self.session.stdin.write(self.settings.encode())
+                self.session.stdin.flush()
+                for _ in range(self.settings.count(";")):
+                    self.session.stdout.readline()
+                self.settings = ""
+            return False
+        self.feed(blank(sql))
+        p, first = self.txn, ""
+        if not p:
+            p = subprocess.Popen([BIN, *self.arguments(), self.path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            first = self.settings + self.done
+        p.stdin.write((first + sql).encode("utf-8", "surrogateescape"))
+        p.stdin.flush()
+        if first:
+            for _ in range(self.settings.count(";")):
+                p.stdout.readline()
+        line = p.stdout.readline()
+        ok = line.startswith(b'{"ok": true')
+        if word == "PRAGMA" and "=" in sql and ok:
+            self.settings += re.sub(r"\s+", " ", re.sub(r"--[^\n]*|/\*.*?\*/", " ", sql, flags=re.S)).strip()
+        else:
+            self.follow(sql, word, ok)
+        self.txn = p if self.depth else None
+        if not self.txn or not line:
+            out, err = p.communicate()
+            sys.stderr.buffer.write(err)
+            if p.returncode or out or not line:
+                self.died(sql, subprocess.CompletedProcess([], p.returncode, line + out, err))
+        sys.stdout.buffer.write(line)
+        return True
 
     def died(self, sql, p):
         log = os.environ.get("MINIDB_COLD_LOG")

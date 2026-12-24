@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
+  table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
+  they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,
+  DROP INDEX and ADD COLUMN no row (34-209 -> 3-7 ms). Two bad bugs on the way, both
+  from 21 Dec: UPDATE … FROM on a table that was not read yet changed nothing or
+  crashed; INSERT … SELECT from such a table stored damaged texts if a foreign key or
+  a trigger ran a statement between. tools/probe_cold_write.py has transactions,
+  foreign keys, FROM; unittests/file tests several processes on one file.
 - 18:20 UTC (24 Dec) joins and lookups of a process per query (cold_join.c, lead.c,
   cold_index.c): ORDER BY … LIMIT of a join, also with GROUP BY, begins with the
   first rows of the table it orders by (200,000 posts: 38-295 -> 0.1-3 ms), counts
@@ -82,15 +90,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   everywhere (temp.c): in the server, TEMP triggers on stored tables, over USE
   BRANCH; changes to them take no lock. sqlite_sequence can be written.
   tools/probe_temp.py, probe_triggers.py --temp: 300,000 statements, 0 differ.
-- 11:28 UTC (24 Dec) FULL and RIGHT JOINs become LEFT and inner joins where
-  WHERE allows it (75 s -> 0.1 ms for one of the probe's); conditions with a
-  subquery in an ON are tested early; a join ends when a table has no row for a
-  constant key.
-- 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
-  application_id are kept in the database, with transactions and branches (the
-  way applications number their schema; both answered nothing before);
-  query_only refuses writes; journal_mode, synchronous, cache_size … answer
-  as SQLite does and change nothing.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

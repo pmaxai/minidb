@@ -6,6 +6,7 @@
 #include "btree.h"
 #include "cacheset.h"
 #include "catrec.h"
+#include "cold_write.h"
 #include "codec.h"
 #include "exec_int.h"
 #include "hub.h"
@@ -408,6 +409,7 @@ bool store_all_ready(const Db *db) {
  * version: one of them reads them.) */
 bool store_ready(Db *db, Table *t) {
     if (!db->pager || is_ready(t)) return true;
+    if (t->part) return cold_write_complete(db, t);
     CacheSet *cs = db->hub ? cacheset_share(t) : NULL;
     if (cs) {
         __atomic_add_fetch(&t->preparing, 1, __ATOMIC_ACQ_REL);
@@ -445,7 +447,10 @@ Table *db_table_in(Db *db, const char *name, char schema) {
 
 const char *schema_prefix(char schema) { return schema == 'm' ? "main." : schema == 't' ? "temp." : ""; }
 
-uint64_t store_count(const Db *db, const Table *t) { return db->pager && !is_ready(t) ? t->root_rows : t->rows.len; }
+uint64_t store_count(Db *db, Table *t) {
+    if (t->part && !store_ready(db, t)) return 0;
+    return db->pager && !is_ready(t) ? t->root_rows : t->rows.len;
+}
 
 typedef struct PointCtx {
     Table *t;

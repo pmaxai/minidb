@@ -89,8 +89,10 @@ CacheSet *cache_peek(const Table *t) {
     return __atomic_load_n(&t->caches, __ATOMIC_ACQUIRE) ? cache_use(t) : NULL;
 }
 
-void cache_end(void) {
-    while (held.len) {
+size_t cache_held(void) { return held.len; }
+
+void cache_end_to(size_t n) {
+    while (held.len > n) {
         Held h = held.items[--held.len];
         if (!h.denied) {
             pthread_mutex_lock(&h.cs->mu);
@@ -99,6 +101,10 @@ void cache_end(void) {
         }
         cacheset_release(h.cs);
     }
+}
+
+void cache_end(void) {
+    cache_end_to(0);
     vec_free(&held);
 }
 

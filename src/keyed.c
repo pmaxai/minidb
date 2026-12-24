@@ -24,7 +24,7 @@ static bool count_all(Db *db, const Select *s, Output *out) {
         ascii_casecmp_n(e->name, strlen(e->name), "count", 5) != 0) {
         return false;
     }
-    const Table *t = catalog_find(&db->catalog, s->from[0].name);
+    Table *t = catalog_find(&db->catalog, s->from[0].name);
     if (!t || t->fts || t->view_sql) return false;
     const char *name = rc->alias ? rc->alias : rc->text;
     Value n = v_int((int64_t)store_count(db, t));

@@ -164,7 +164,7 @@ static bool point_select(Db *db, Stmt *st, Output *out, DbError *err, bool *ok) 
     const FromItem *f = &s->from[0];
     if (f->is_func || f->sub || !f->name) return false;
     Table *t = catalog_find(&db->catalog, f->name);
-    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->fts || t->view_sql) return false;
+    if (!t || !__atomic_load_n(&t->cold, __ATOMIC_RELAXED) || t->part || t->fts || t->view_sql) return false;
     for (int i = 0; i < s->ncols; i++) {
         if (!expr_table_free(s->cols[i].e)) return false;
     }
@@ -583,6 +583,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
     if (db->load_failed && !ok) file_damaged(&err, stmt_start);
     db->load_failed = false; /* (a later statement may use other tables) */
     if (commit_failed) store_reset(db); /* the rows in memory are not what the file has */
+    else if (!db->in_txn && !put_off) cold_write_cool(db);
     store_end(db);
     if (err.set && err.off == ERR_AT_STATEMENT) err.off = stmt_start;
     if (err.set) {

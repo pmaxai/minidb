@@ -163,7 +163,7 @@ void nest_begin(Db *db, Nest *n, bool ret) {
         *own = xmalloc(sizeof **own);
         arena_init(*own, 32 * 1024);
     }
-    *n = (Nest){db->stmt_arena, db->xpaths, db->temps, db->ctes, db->sub_groups, db->memo, db->steady, db->ret, db->plan};
+    *n = (Nest){db->stmt_arena, db->xpaths, db->temps, db->ctes, db->sub_groups, db->memo, db->steady, db->cold_uses, cache_held(), db->ret, db->plan};
     db->stmt_arena = **own;
     db->xpaths = NULL;
     memset(&db->temps, 0, sizeof db->temps);
@@ -183,8 +183,8 @@ void nest_end(Db *db, Nest *n) {
     vec_free(&db->sub_groups);
     vec_free(&db->ctes);
     embed_prefetch_clear();
-    cold_end(db);
-    cache_end();
+    cold_nest_end(db, n->colds);
+    cache_end_to(n->caches);
     json_statement_start();
     arena_reset(&db->stmt_arena);
     Arena *own = g->arenas.items[--g->depth];

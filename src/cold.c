@@ -3,6 +3,7 @@
 #include "aggregate.h"
 #include "bigmem.h"
 #include "btree.h"
+#include "cold_write.h"
 #include "catrec.h"
 #include "codec.h"
 #include "colidx_file.h"
@@ -200,6 +201,19 @@ bool cold_fill(Scan *sc, const Expr *where) {
         if (fts_cold_fill(sc, 0, t, to, where, &ok)) return true;
         return ok ? cold_give_way(sc, 0) : cold_unreadable(sc);
     }
+    if (t->part) { /* (what the transaction changed is not in the file, nor what comes first in an index) */
+        const Scan was = *sc;
+        sc->first_rows = -1;
+        sc->end_rows = sc->order_rowid = false;
+        sc->order_by = -1;
+        const bool found = where && cold_find_need(sc, t, where, &need, &ok) && ok && need.n <= t->root_rows / 4;
+        sc->first_rows = was.first_rows;
+        sc->end_rows = was.end_rows;
+        sc->order_rowid = was.order_rowid;
+        sc->order_by = was.order_by;
+        if (ok && !(found && cold_charge(t, cold_cost(db, t, &need)))) return cold_give_way(sc, 0);
+        return (ok && cold_part_rows(db, t, to, &need)) || cold_unreadable(sc);
+    }
     bool known = cold_find_need(sc, t, where, &need, &ok);
     if (known && ok && need.n <= t->root_rows / 4 &&
         cold_charge(t, cold_cost(db, t, &need))) {
@@ -244,6 +258,15 @@ void cold_release(Db *db, uint64_t since) {
     for (size_t i = 0; i < db->colds.len; i++) {
         struct ColdTable *c = &db->colds.items[i];
         if (c->busy > since && !c->t->fts) stand_in_end(c);
+    }
+}
+
+void cold_nest_end(Db *db, uint64_t since) {
+    for (size_t i = 0; i < db->colds.len; i++) {
+        struct ColdTable *c = &db->colds.items[i];
+        if (c->busy <= since) continue;
+        stand_in_end(c);
+        c->named = false;
     }
 }
 

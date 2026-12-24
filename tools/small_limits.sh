@@ -22,6 +22,7 @@ build threads "-U_FORTIFY_SOURCE -O1 -g -fsanitize=thread"
 rounds=$((secs * 2))
 for b in fast check; do
     echo "== $b"
+    MINIDB_BIN="$tmp/$b" python3 tests/run.py --bin "$PWD/tools/procs_shell.py" --quick | tail -n 2 # (the check build is too slow for one time limit of stage 15)
     python3 tools/probe_procs.py --bin "$tmp/$b" --rounds "$rounds" --seed "$secs" | tail -n 3
     python3 tools/probe_server.py --bin "$tmp/$b" --clients 8 --seconds "$secs" | tail -n 3
     python3 tools/probe_vec_cold.py --bin "$tmp/$b" --rounds "$secs" --seed 77 | tail -n 3

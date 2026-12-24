@@ -149,6 +149,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
     Table *t = src.t;
     EvalCtx ctx;
     eval_ctx_for(&ctx, db, &sl, err);
+    const Expr *asked = cold_write_asked(db, t, d->where);
     d->where = costly_last(ctx.arena, d->where);
     if (!bind_expr(d->where, &sl, err) || !agg_check_where(d->where, err)) return false;
     uint64_t all = !d->where && !db->ret && !fk_matters(db, t) ? cold_delete_all(t) : 0;
@@ -156,7 +157,7 @@ bool delete_rows(Db *db, Delete *d, Output *out, DbError *err) {
         out_changes(out, (long long)all);
         return true;
     }
-    if (!cold_write_rows(t, &sl, d->where, &ctx, !d->where)) return false;
+    if (!cold_write_rows(t, &sl, d->where, asked, &ctx, !d->where)) return false;
     const uint64_t v_start = t->version;
     const size_t old_len = t->rows.len;
     bool *del = flags_take(&db->flags, old_len + 1);
@@ -384,6 +385,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     for (int i = 0; i < u->n && exprs; i++) {
         if (!bind_expr(u->exprs[i], &sl, err)) return false;
     }
+    const Expr *asked = exprs ? cold_write_asked(db, t, u->where) : NULL;
     if (exprs) u->where = costly_last(&db->stmt_arena, u->where);
     if (exprs && (!bind_expr(u->where, &sl, err) || !agg_check_where(u->where, err))) return false;
     /* UPDATE … FROM: the new values of the rows the join reaches, first */
@@ -391,7 +393,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
     Value **from_pre = NULL; /* (rows in rowid order: values by position) */
     if (u->from) {
         hm_init(&from_vals, false);
-        bool sorted = !t->unsorted && !t->cold;
+        bool sorted = !t->unsorted && !t->cold && !t->origin; /* (a stand-in has no rows yet) */
         if (sorted) from_pre = arena_alloc(a, sizeof(Value *) * (t->rows.len + 1));
         bool ok = update_from_values(db, u, t, &from_vals, from_pre, err);
         if (!ok) {
@@ -419,7 +421,7 @@ bool update_rows(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err
             for (int i = 0; i < u->n; i++) keyed |= xp[x].reads[c] == target[i];
         }
     }
-    bool ok_cold = cold_write_rows(t, &sl, where, &ctx, keyed || !where);
+    bool ok_cold = u->from ? cold_write_ids(db, t, &from_vals, keyed, err) : cold_write_rows(t, &sl, where, asked, &ctx, keyed || !where);
     if (!ok_cold) {
         if (u->from) hm_free(&from_vals);
         return false;

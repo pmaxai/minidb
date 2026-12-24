@@ -1,0 +1,43 @@
+-- Tables of more than 4096 rows that a process has not read yet (cold_write.c)
+CREATE TABLE u(id INTEGER PRIMARY KEY, name TEXT, team INT);
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 6000) INSERT INTO u SELECT i, 'a longer name of the user ' || i, CASE WHEN i % 7 THEN i % 5 END FROM c;
+CREATE TABLE src(id INTEGER PRIMARY KEY, uid INT, t TEXT);
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 9000) INSERT INTO src SELECT i, i % 5000 + 1, 'some text that belongs to ' || i FROM c;
+CREATE TABLE dst(id INTEGER PRIMARY KEY, uid INT REFERENCES u(id), t TEXT);
+CREATE INDEX u_team ON u(team);
+CREATE INDEX src_uid ON src(uid);
+-- process: each parent is looked up while the rows of src wait to be stored
+PRAGMA foreign_keys = ON;
+INSERT INTO dst(uid, t) SELECT uid, t FROM src WHERE id BETWEEN 100 AND 105;
+SELECT * FROM dst;
+-- process: UPDATE … FROM names the rows by its join
+UPDATE src SET t = u.name FROM u WHERE u.id = src.uid AND src.id IN (7, 8, 6000);
+SELECT * FROM src WHERE id IN (7, 8, 9, 6000);
+-- process: partners that are there, with NULL in the column asked for
+SELECT s.id, u.id, u.team FROM src s LEFT JOIN u ON u.id = s.uid WHERE u.team IS NULL AND s.id < 30 ORDER BY s.id;
+SELECT count(*), count(u.id) FROM src s LEFT JOIN u ON u.id = s.uid WHERE u.team IS NULL;
+-- process: a transaction and what it reads of its own changes
+BEGIN;
+UPDATE src SET uid = 77777 WHERE id = 5;
+DELETE FROM src WHERE id = 6;
+INSERT INTO src VALUES (9500, 77777, 'new');
+SELECT id, uid FROM src WHERE uid = 77777;
+SELECT id FROM src WHERE id BETWEEN 4 AND 8;
+SAVEPOINT s;
+UPDATE src SET uid = 88888 WHERE uid = 77777;
+SELECT count(*) FROM src WHERE uid IN (77777, 88888);
+ROLLBACK TO s;
+SELECT count(*), max(id) FROM src;
+COMMIT;
+-- process
+SELECT id, uid FROM src WHERE uid = 77777;
+SELECT count(*), max(id) FROM src;
+-- process: definitions change, the rows stay as they are in the file
+ALTER TABLE src ADD COLUMN extra TEXT;
+ALTER TABLE src RENAME COLUMN t TO body;
+DROP INDEX src_uid;
+-- process
+SELECT * FROM src WHERE id IN (1, 9500);
+UPDATE src SET extra = 'x' WHERE id = 1;
+SELECT count(*), count(extra), min(length(body)) FROM src;
+PRAGMA integrity_check;

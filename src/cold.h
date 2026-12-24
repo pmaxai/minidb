@@ -53,6 +53,9 @@ bool cold_next(Scan *sc, bool *ok);
 /* A subquery has run: the stand-ins taken since Db.cold_uses was `since`
  * are free again (but for fts5 tables). No value may point into them. */
 void cold_release(Db *db, uint64_t since);
+/* A statement inside another ends (trigger.h Nest): all taken since then;
+ * the outer one's rows may still be read. */
+void cold_nest_end(Db *db, uint64_t since);
 void cold_end(Db *db);
 void cold_free(Db *db);
 

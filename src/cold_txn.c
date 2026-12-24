@@ -1,0 +1,176 @@
+/* Stand-ins for writes that a transaction keeps (cold_write.h). Between its
+ * statements such a table is cold as before (Table.part), but holds the rows
+ * that were changed, inserted or looked at so far; its log names what
+ * changed or went. A later write on it at the same level of savepoints adds
+ * the rows it needs from the file, but for those the log names; whatever
+ * else reads it gets all others first (store_ready). After COMMIT it is a
+ * cold table again, at its new place in the file. */
+#include "btree.h"
+#include "cold_int.h"
+#include "cold_write.h"
+#include "rows.h"
+#include "store.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* The rowids that t's changes name, ascending, each once. */
+static int64_t *logged(const Table *t, int *n) {
+    int64_t *ids = xmalloc(sizeof *ids * (t->log.len + 1));
+    if (t->log.len) memcpy(ids, t->log.items, sizeof *ids * t->log.len);
+    *n = cold_unique_ids(ids, t->log.len);
+    return ids;
+}
+
+static bool among(const int64_t *ids, int n, int64_t id) {
+    int lo = 0, hi = n;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (ids[mid] < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < n && ids[lo] == id;
+}
+
+typedef struct Adding {
+    Fill f;
+    const int64_t *ids; /* the changed rows, */
+    int n;
+    size_t had;         /* … and the first ones of the table, which were here before */
+} Adding;
+
+static bool add_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    Adding *a = ud;
+    const Table *t = a->f.to;
+    size_t lo = 0, hi = a->had;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (t->rows.items[mid]->rowid < rowid) lo = mid + 1;
+        else hi = mid;
+    }
+    if ((lo < a->had && t->rows.items[lo]->rowid == rowid) || among(a->ids, a->n, rowid)) return true;
+    return cold_fill_row(&a->f, rowid, data, len);
+}
+
+/* The rows from position had on (ascending) go into their places. */
+static void into_place(Table *t, size_t had) {
+    const size_t n = t->rows.len - had;
+    if (!n || !had || t->rows.items[had]->rowid > t->rows.items[had - 1]->rowid) return;
+    rows_writable(t);
+    Row **rows = t->rows.items, **new = xmalloc(sizeof *new * n);
+    memcpy(new, rows + had, sizeof *new * n);
+    size_t i = had, j = n;
+    while (j) {
+        if (i && rows[i - 1]->rowid > new[j - 1]->rowid) rows[i + j - 1] = rows[i - 1], i--;
+        else rows[i + j - 1] = new[j - 1], j--;
+    }
+    free(new);
+}
+
+bool cold_write_more(Db *db, Table *t, const Need *need) {
+    Adding a = {.had = t->rows.len};
+    int64_t *ids = logged(t, &a.n);
+    a.ids = ids;
+    cold_fill_begin(&a.f, t);
+    bool ok = true;
+    if (need->ids) {
+        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], add_row, &a);
+    } else {
+        ok = bt_slice(db->pager, t->root, need->from, need->n, add_row, &a);
+    }
+    cold_fill_end(&a.f);
+    free(ids);
+    into_place(t, a.had);
+    t->cold_work = 1; /* (filled) */
+    table_touch(t);
+    return ok;
+}
+
+bool cold_part_rows(Db *db, const Table *t, Table *to, const Need *need) {
+    int n;
+    int64_t *ids = logged(t, &n);
+    Adding a = {.ids = ids, .n = n};
+    cold_fill_begin(&a.f, to);
+    bool ok = true;
+    if (need->ids) {
+        for (int i = 0; i < need->nids && ok; i++) ok = bt_get(db->pager, t->root, need->ids[i], add_row, &a);
+    } else {
+        ok = bt_slice(db->pager, t->root, need->from, need->n, add_row, &a);
+    }
+    cold_fill_end(&a.f);
+    const size_t had = to->rows.len;
+    for (size_t i = 0; i < t->rows.len; i++) {
+        Row *r = t->rows.items[i];
+        if (!among(ids, n, r->rowid)) continue;
+        row_ref(r);
+        rows_push(to, r);
+    }
+    free(ids);
+    into_place(to, had);
+    to->cold_work = 1;
+    to->last_rowid = t->last_rowid;
+    table_touch(to);
+    return ok;
+}
+
+bool cold_write_complete(Db *db, Table *t) {
+    Table *file = table_shell(t);
+    file->log.len = 0;
+    if (!store_ready(db, file)) {
+        table_free(file);
+        return false;
+    }
+    int n;
+    int64_t *ids = logged(t, &n);
+    const size_t nf = file->rows.len, nt = t->rows.len;
+    Row **all = xmalloc(sizeof *all * (nf + nt + 1));
+    size_t m = 0, j = 0;
+    int k = 0;
+    for (size_t i = 0; i <= nf; i++) { /* t's changed rows go before file row i */
+        for (; j < nt && (i == nf || t->rows.items[j]->rowid <= file->rows.items[i]->rowid); j++) {
+            if (among(ids, n, t->rows.items[j]->rowid)) all[m++] = t->rows.items[j];
+        }
+        if (i == nf) break;
+        const int64_t id = file->rows.items[i]->rowid;
+        while (k < n && ids[k] < id) k++;
+        if (k == n || ids[k] != id) all[m++] = file->rows.items[i];
+    }
+    for (size_t i = 0; i < m; i++) row_ref(all[i]);
+    rows_free(t);
+    rows_reserve(t, m);
+    for (size_t i = 0; i < m; i++) rows_push(t, all[i]);
+    free(all);
+    free(ids);
+    t->mem_gen = file->mem_gen;
+    t->cold = t->part = t->partial = false;
+    table_free(file);
+    table_touch(t);
+    return true;
+}
+
+void cold_write_cool(Db *db) {
+    if (!db->parts) return;
+    db->parts = false;
+    VEC(Table *) parts = {0};
+    size_t it = 0;
+    const HmEntry *e;
+    while (hm_next(&db->catalog.tables, &it, &e)) {
+        Table *t = e->value;
+        if (t->part) vec_push(&parts, t);
+    }
+    for (size_t i = 0; i < parts.len; i++) {
+        Table *t = parts.items[i], *cold = table_shell(t);
+        cold->cold_work = t->part_work;
+        catalog_put(&db->catalog, cold);
+        table_free(t);
+    }
+    vec_free(&parts);
+}
+
+bool cold_write_complete_all(Db *db) {
+    bool ok = true;
+    size_t it = 0;
+    const HmEntry *e;
+    while (db->parts && ok && hm_next(&db->catalog.tables, &it, &e)) ok = !((Table *)e->value)->part || store_ready(db, e->value);
+    return ok;
+}

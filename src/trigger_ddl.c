@@ -59,7 +59,8 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
         db_error_hint(err, "expected one of the database's own tables or views");
         return false;
     }
-    Table *t = db_table(db, d->table);
+    Table *t = catalog_find(&db->catalog, d->table);
+    if (t && !table_def_only(db, t)) t = db_table(db, d->table);
     if (!t || schema_mismatch(t, d->table_schema) || (t->temp && d->schema == 'm')) {
         return table_not_there(db, d->table_schema ? d->table_schema : d->temp ? 0 : 'm', d->table, d->table_off, err);
     }
@@ -82,7 +83,7 @@ bool exec_create_trigger(Db *db, const Stmt *st, const char *text, Output *out, 
         return false;
     }
     char *on = d->temp && !t->temp ? xstrndup(t->name, strlen(t->name)) : NULL;
-    Table *w = d->temp ? temp_triggers_for(db, t) : table_for_write(db, t);
+    Table *w = d->temp ? temp_triggers_for(db, t) : table_for_def(db, t);
     vec_push(&w->triggers, ((Trigger){xstrndup(d->name, strlen(d->name)), kept_text(d, text), on, (int)d->event, catalog_next_seq()}));
     out_changes(out, 0);
     return true;
@@ -109,7 +110,7 @@ bool exec_drop_trigger(Db *db, const Stmt *st, Output *out, DbError *err) {
         name_hint_set(&h, err, "triggers");
         return false;
     }
-    t = table_for_write(db, t->cold ? db_table(db, t->name) : t);
+    t = table_for_def(db, t);
     trigger_remove(t, at);
     out_changes(out, 0);
     return true;
