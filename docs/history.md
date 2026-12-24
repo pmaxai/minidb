@@ -1748,6 +1748,7 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+
 - 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
   application_id are kept in the database, with transactions and branches (the
   way applications number their schema; both answered nothing before);

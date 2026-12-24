@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 19:10 UTC
+Updated: 2026-12-24 22:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/commits-wide merged, exp/vector_scan-prepared dropped 18:20 UTC 24 Dec)
-Last run: unfinished: this run is still working (19:10 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_text-digits merged as default 22:50 UTC 24 Dec; exp/embed_queries-together in progress)
+Last run: unfinished: this run is still working (22:50 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 22:50 UTC (24 Dec) three bugs in statements on tables that were not read yet (a
+  process of its own, > 4096 rows): a transaction that deleted the last rows and then
+  inserted replaced row 1 (since 21:40 UTC); INSERT OR REPLACE of a NULL that becomes
+  a UNIQUE column's DEFAULT doubled it (since 21 Dec); a keyword search by rank with
+  further conditions missed rows (since 12:40 UTC; tools/probe_fts_cold.py).
+  exp/vector_text-digits merged as default (vectors in answers 3x, as text 16x faster,
+  the same bytes). EXISTS over joins as a set (512 -> 134 ms on a file), ORDER BY
+  created DESC, id LIMIT 20 of rows in time order 58 -> 38 ms.
 - 21:40 UTC (24 Dec) writes of a process per statement (cold_write.c, cold_txn.c,
   table_for_def): with subqueries, FROM, SELECT, without an index and in transactions
   they read what they need of a large table (30-70 -> 3-9 ms at 200,000 rows), RENAME,
