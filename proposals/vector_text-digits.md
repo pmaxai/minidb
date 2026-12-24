@@ -1,6 +1,6 @@
 # Proposal: vector_text digits
 Status: ready
-Checked at: 0b661c1 (merged with main at 14e5dd2; the commit after it changes only this file)
+Checked at: 0b661c1 (merged with main at 14e5dd2; the commits after it change only this file and a comment in `tools/vecfmt_all.sh`)
 Switch: MINIDB_VECTOR_TEXT=digits (new) | printf (what main does); asks to become the default: yes (on this branch it is: first in `methods.c`)
 
 ## Idea
