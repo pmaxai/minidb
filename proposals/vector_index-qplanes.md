@@ -51,11 +51,23 @@ The answers of all 1,200 searches are the same, byte for byte, in all 16 process
 Command to repeat them: `python3 tools/qplanes_ab.py` (`--rows 200000` for more rows)
 
 ## Tests
-So far: `unittests/test_bits.c` (new: both ways give the same planes for 7 sizes from 64
-to 4095 dimensions and 4 kinds of queries, among them numbers far beyond the cut-off,
-all zeros, a single number; step and sums equal to 1e-12 and 1e-9) passes with the
-address and undefined-behaviour sanitizers; quick run 1820/1820.
-Still to do: the gate both ways, clang, warnings, macOS and ARM64 checks, recall probes.
+At 7cfd6d5 (main debe268):
+- `tools/gate.sh` passes with the default (AVX2) and with `MINIDB_IVF_QPLANES=plain`
+  (full run 6388/6388, statements and row_write checks, checking build, the probes,
+  sql_regress, quick checking run 1820/1820).
+- `CC=clang ./build.sh` ok (no gcc-12 here); `tools/warnings.sh src/ivf_bits.c`: none;
+  `tools/macos.sh` ok; `tools/arm64.sh` 1820/1820 (no AVX2 there: the plain loop).
+- `./build.sh unit`: all ok. `unittests/test_bits.c`, new: both ways give the same
+  planes for 7 sizes from 64 to 4095 dimensions and 4 kinds of queries (numbers far
+  beyond the cut-off, all zeros, a single number); step and sums equal to 1e-12 and 1e-9.
+- `tools/probe_recall.py --rounds 30`, `ivf_rank` and `ivf_est`: the probe prints the
+  same, line for line, with AVX2 and plain (`ivf_rank`: the 6 groups below target that
+  main has, seeds 20, 23, 30; `ivf_est`: 0).
+- Sanitizers where the planes are made (the tests' vectors are too short for codes):
+  `probe_recall.py` on `minidb-check` (both methods) and a script of inserts, deletes
+  and 420 searches on 30,000 rows × 384: no report.
+- Merged with exp/vector_index-tables on a scratch branch: no conflict, builds, the
+  unit checks of both and the quick run pass.
 
 ## Changes
 - `src/ivf_bits.c`: `planes_plain` (renamed), `planes_avx2`, `planes` (choice),
@@ -74,6 +86,7 @@ Still to do: the gate both ways, clang, warnings, macOS and ARM64 checks, recall
   branch yet).
 
 ## Log (newest first)
-2026-12-24 02:20 UTC: built and measured (above). Next: gates both ways, the other
-compilers and checks, a merge with exp/vector_index-tables on a scratch branch to see
-that they fit, then `ready`.
+2026-12-24 02:30 UTC: gates both ways, compilers, portability checks, recall probes and
+sanitizer runs pass at 7cfd6d5 (above). Main has moved (1cef9bb): next, merge it, the
+gates again, then `ready`.
+2026-12-24 01:55 UTC: built and measured.
