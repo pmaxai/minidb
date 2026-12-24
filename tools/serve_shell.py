@@ -23,7 +23,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cold_shell import SESSION, WORD, Splitter  # noqa: E402
+from cold_shell import SESSION, WORD, Splitter, statements  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 BIN = os.environ.get("MINIDB_BIN") or os.path.join(ROOT, "minidb")
@@ -111,9 +111,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         sh = Shell(os.path.abspath(paths[0]) if paths else os.path.join(tmp, "x.db"), tmp)
         sp = Splitter()
-        text = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
-        sh.one = bool(SESSION.search(text))
-        for sql in sp.feed(text):
+        for sql in statements(sp, lambda text: setattr(sh, "one", bool(SESSION.search(text)))):
             sh.run(sql)
         if sp.text.strip():
             sh.run(sp.text)

@@ -65,25 +65,30 @@ int ascii_casecmp_n(const char *a, size_t an, const char *b, size_t bn) {
 }
 
 int name_distance(const char *a, const char *b, int max) {
-    size_t an = strlen(a), bn = strlen(b);
+    const size_t an = strlen(a), bn = strlen(b);
     if (an > 63 || bn > 63) return max + 1;
-    int row[64];
-    for (size_t j = 0; j <= bn; j++) row[j] = (int)j;
+    int rows[3][64], *prev = rows[0], *row = rows[1], *before = rows[2]; /* (before: two letters of a ago) */
+    int least = 0;
+    for (size_t j = 0; j <= bn; j++) prev[j] = (int)j;
     for (size_t i = 1; i <= an; i++) {
-        int diag = row[0], best = row[0] = (int)i;
+        const int x = ascii_lower((unsigned char)a[i - 1]), wasleast = least;
+        least = row[0] = (int)i;
         for (size_t j = 1; j <= bn; j++) {
-            int up = row[j];
-            int cost = ascii_lower((unsigned char)a[i - 1]) != ascii_lower((unsigned char)b[j - 1]);
-            int v = diag + cost;
-            if (up + 1 < v) v = up + 1;
+            const int y = ascii_lower((unsigned char)b[j - 1]);
+            int v = prev[j - 1] + (x != y);
+            if (prev[j] + 1 < v) v = prev[j] + 1;
             if (row[j - 1] + 1 < v) v = row[j - 1] + 1;
+            if (i > 1 && j > 1 && x != y && x == ascii_lower((unsigned char)b[j - 2]) && y == ascii_lower((unsigned char)a[i - 2]) && before[j - 2] + 1 < v) {
+                v = before[j - 2] + 1; /* two letters that changed places */
+            }
             row[j] = v;
-            diag = up;
-            if (v < best) best = v;
+            if (v < least) least = v;
         }
-        if (best > max) return max + 1;
+        if (least > max && wasleast >= max) return max + 1;
+        int *t = before;
+        before = prev, prev = row, row = t;
     }
-    return row[bn] <= max ? row[bn] : max + 1;
+    return prev[bn] <= max ? prev[bn] : max + 1;
 }
 
 char *read_whole_file(const char *path, size_t *len) {

@@ -8,6 +8,7 @@
 #include "store.h"
 #include "vcache.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,11 +56,22 @@ Value *insert_excluded(const InsertBuf *b, const Upsert *u, size_t r, Value *ful
 }
 
 static bool count_error(InsertBuf *b, int nvals, DbError *err) {
-    if (b->ins->cols) {
-        return db_error(err, "syntax_error", b->off, "%d values for %d columns", nvals, b->ntarget);
+    const Table *t = b->t;
+    char list[400];
+    size_t n = 0;
+    for (int i = 0; i < b->ntarget && n < sizeof list; i++) {
+        const int c = b->target[i];
+        n += (size_t)snprintf(list + n, sizeof list - n, "%s%s", i ? ", " : "", c == t->ncols ? "rowid" : t->cols[c].name);
     }
-    return db_error(err, "syntax_error", b->off, "table %s has %d columns but %d values were supplied",
-                    b->t->name, b->ntarget, nvals);
+    if (b->ins->cols) {
+        db_error(err, "syntax_error", b->off, "%d values for %d columns", nvals, b->ntarget);
+        db_error_hint(err, "expected %d value%s per row, found %d; the columns named: %s", b->ntarget, b->ntarget == 1 ? "" : "s", nvals, list);
+        return false;
+    }
+    db_error(err, "syntax_error", b->off, "table %s has %d columns but %d values were supplied", t->name, b->ntarget, nvals);
+    db_error_hint(err, "expected %d value%s per row, found %d; columns of %s: %s (to leave some out, name the others: INSERT INTO %s (…))", b->ntarget,
+                  b->ntarget == 1 ? "" : "s", nvals, t->name, list, t->name);
+    return false;
 }
 
 static bool insert_sink_begin(RowSink *k, int ncols, const char *const *names) {

@@ -28,7 +28,7 @@
 {"ok": true, "columns": ["a", "w"], "rows": [[5, "one"], [5, "Uno"], [7, "three"], [5, null]]}
 {"ok": true, "columns": ["n", "more", "m"], "rows": [[2, null, null], [3, 8, 7], [4, 6, 5], [5, 2, 1]]}
 {"ok": true, "columns": ["more", "m"], "rows": [[null, null], [8, 7], [6, 5], [2, 1]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: t", "line": 32, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: t", "line": 32, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
 {"ok": true, "columns": ["id", "(SELECT max(k) FROM v WHERE v.dbl = t.a * 2)"], "rows": [[2, null], [5, 5], [1, 4], [4, 4], [3, 3]]}
 {"ok": true, "columns": ["id", "(SELECT s.b FROM (SELECT * FROM t WHERE a = 5) s WHERE s.id >= t.id ORDER BY s.id LIMIT 1)"], "rows": [[2, "z"], [5, null], [1, "x"], [4, "z"], [3, "z"]]}
 {"ok": true, "columns": ["k", "(SELECT group_concat(w) FROM u WHERE tid = k)"], "rows": [[1, "one,Uno"]]}
@@ -50,7 +50,7 @@
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 51, "column": 8, "hint": "columns of v: k, dbl, b"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.rowid", "line": 52, "column": 8, "hint": "columns of v: k, dbl, b"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 53, "column": 8, "hint": "columns of v: k, dbl, b"}}
-{"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.a", "line": 54, "column": 8, "hint": "did you mean 'k'? columns of v: k, dbl, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: v.a", "line": 54, "column": 8, "hint": "did you mean 'k' or 'b'? columns of v: k, dbl, b"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: tt.id", "line": 55, "column": 8, "hint": "check the column name and the tables in FROM"}}
 {"ok": false, "error": {"code": "ambiguous_column", "message": "ambiguous column name: k", "line": 56, "column": 8, "hint": "qualify the name: x.k, y.k"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 57, "column": 27, "hint": "columns of t: id, a, b, c"}}

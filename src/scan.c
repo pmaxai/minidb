@@ -389,7 +389,7 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         if (k > 0 && it->lateral) {
             /* json_each(t.col): run again for each row of the items before */
             Table *t = table_function_shape(it);
-            if (!t) return db_error(ctx->err, "no_such_table", it->off, "no such table-valued function: %s", it->name);
+            if (!t) return no_table_function(it, ctx->err);
             vec_push(&db->temps, t);
             sl->src[k].t = t;
             sl->src[k].lateral = it;

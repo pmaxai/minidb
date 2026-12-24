@@ -1,7 +1,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 1}
-{"ok": false, "error": {"code": "syntax_error", "message": "table t has 3 columns but 4 values were supplied", "line": 8, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "table t has 3 columns but 4 values were supplied", "line": 8, "column": 1, "hint": "expected 3 values per row, found 4; columns of t: id, a, b (to leave some out, name the others: INSERT INTO t (…))"}}
 {"ok": false, "error": {"code": "generated_column", "message": "cannot write to generated column \"c\"", "line": 9, "column": 19, "hint": "t.c is computed from (a * 2); write the columns it is computed from instead"}}
 {"ok": true, "columns": ["id", "a", "b", "c", "d"], "rows": [[1, 1, "x", 2, "X2"], [2, 2, "y", 4, "Y4"], [3, 3, "z", 6, "Z6"]]}
 {"ok": true, "changes": 1}
@@ -11,11 +11,11 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["x", "y", "z"], "rows": [[1, 2, 20], [null, null, null]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "generated column y cannot have a default value", "line": 18, "column": 24, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated column y cannot have a default value", "line": 18, "column": 24, "hint": "expected either DEFAULT or AS (…): a generated column is always computed"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 0}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 22, "column": 29, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 22, "column": 29, "hint": "expected a VIRTUAL generated column in ALTER TABLE ADD COLUMN; for STORED ones make a new table and copy the rows"}}
 {"ok": true, "columns": ["a", "b", "c", "d"], "rows": [[1, 2, "p", 10], [5, 6, "q", 50]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}

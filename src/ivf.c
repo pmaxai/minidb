@@ -125,7 +125,7 @@ bool ivf_row_vec(const Row *r, int col, uint32_t dims, bool l2, float *out) {
         memcpy(out, v.u.v, sizeof(float) * dims);
         return true;
     }
-    if (!(ss > 0) || !isfinite(ss)) return false;
+    if (!(ss > 1e-30f) || !isfinite(ss)) return false; /* (less: a sum of squares that floats lose) */
     float inv = (float)(1.0 / sqrt((double)ss));
     for (uint32_t i = 0; i < dims; i++) out[i] = v.u.v[i] * inv;
     return true;

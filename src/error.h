@@ -26,14 +26,16 @@ typedef struct DbError {
  * the closest name within 2 edits, and up to 20 names listed. */
 typedef struct NameHint {
     const char *want;
-    const char *best;
-    int best_d;
+    const char *best[3]; /* the closest, if several are as close */
+    int nbest, best_d;
     char list[400];
     size_t len;
     int count;
 } NameHint;
 void name_hint_init(NameHint *h, const char *want);
 void name_hint_add(NameHint *h, const char *name);
+/* "'a', 'b' or 'c'": the closest names, each between before and after. */
+void name_hint_best(const NameHint *h, const char *before, const char *after, char *out, size_t size);
 /* Sets err's hint; `what` names the list, e.g. "tables". */
 void name_hint_set(NameHint *h, DbError *err, const char *what);
 

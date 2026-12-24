@@ -12,13 +12,13 @@
 {"ok": true, "columns": ["count(*)"], "rows": [[2]]}
 {"ok": false, "error": {"code": "check_violation", "message": "cannot store TEXT value in INT column t.a", "line": 13, "column": 1, "hint": "t is a STRICT table: column a takes INT values (or NULL)"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "unknown datatype for u.a: \"varchar(10)\"", "line": 14, "column": 1, "hint": "a STRICT table takes INT, INTEGER, REAL, TEXT, BLOB or ANY"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "missing datatype for v.a", "line": 15, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "missing datatype for v.a", "line": 15, "column": 1, "hint": "expected one of INT, INTEGER, REAL, TEXT, BLOB and ANY after the column's name: STRICT tables need a type"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["f", "typeof(f)"], "rows": [[1.0, "real"]]}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["c", "typeof(c)"], "rows": [[3.0, "real"]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "error in table t after add column: unknown datatype for t.g: \"foo\"", "line": 21, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "error in table t after add column: unknown datatype for t.g: \"foo\"", "line": 21, "column": 26, "hint": "expected a column that suits the rows there are: check its default value and constraints"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["g", "typeof(g)"], "rows": [["1", "text"]]}

@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cold_shell import WORD, Splitter  # noqa: E402
+from cold_shell import WORD, Splitter, statements  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 BIN = os.environ.get("MINIDB_BIN") or os.path.join(ROOT, "minidb")
@@ -118,7 +118,7 @@ def main():
         os.execv(BIN, [BIN, *args])
     sh = Shell(["--requests" if a == "--json" else a for a in args])
     sp = Splitter()
-    for sql in sp.feed(sys.stdin.buffer.read().decode("utf-8", "surrogateescape")):
+    for sql in statements(sp):
         sh.run(sql)
     if sp.text.strip():
         sh.run(sp.text)

@@ -51,7 +51,8 @@ void vec_grow_(void **items, size_t *cap, size_t elem, size_t need);
 
 /* Case-insensitive comparison for ASCII letters only (SQL keywords, names). */
 int ascii_casecmp_n(const char *a, size_t an, const char *b, size_t bn);
-/* Case-insensitive edit distance (insert, delete, substitute), capped at
+/* Case-insensitive edit distance (insert, delete, substitute, swap two
+ * neighbours), capped at
  * max + 1 (names longer than 63 bytes count as far apart). */
 int name_distance(const char *a, const char *b, int max);
 /* v % c (C's sign rule, as SQL's %) for c > 0, rc = 1.0 / c: a multiply

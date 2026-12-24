@@ -11,5 +11,5 @@
 {"ok": true, "columns": ["count(*)", "sum(x)"], "rows": [[51, 29182]]}
 {"ok": true, "columns": ["x"], "rows": [[1], [2], [11], [12], [21], [22], [31], [32]]}
 {"ok": true, "columns": ["group_concat(x, ' ')"], "rows": [["r rb rbb rba rbc ra rab raa rac rc rcb rca rcc"]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 18, "column": 85, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 18, "column": 85, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}

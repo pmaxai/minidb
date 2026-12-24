@@ -11,3 +11,4 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["id"], "rows": [[9001], [9002]]}
+{"ok": true, "columns": ["far", "near", "small", "large"], "rows": [[6.3246, 6.3246, 0.292893, 0.292893]]}
