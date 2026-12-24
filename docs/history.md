@@ -1748,6 +1748,12 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 08:14 UTC (24 Dec) ALTER TABLE … RENAME rewrites triggers as SQLite does
+  (trigger_names.c; tools/probe_alter.py has triggers now: 210,000 statements,
+  1 differs); UPDATE t AS x, DELETE FROM t AS x, INSERT INTO t AS x, INDEXED
+  BY there; a trigger that names what is not there fails before anything is
+  changed; the same key written twice is one index. Speed: grouped joins of
+  small tables 180 -> 9 us (a table was sorted for nothing since 07:48).
 - 07:48 UTC (24 Dec) WITHOUT ROWID tables (labels.c: rows in PRIMARY KEY order;
   tools/probe_norowid.py: 110,000 statements, 0 differ), and rows without
   ORDER BY as SQLite gives them in more cases: IS NULL, IS NOT NULL, IS;
@@ -1798,3 +1804,25 @@ search, keyword index from the file, column indexes through writes).
 - 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
   estimate's sample relative to its lists' means: searches below recall 1
   x1.03-1.09, 200,000 rows now by groups, too).
+
+## Reflection 46
+2026-12-24 12:10 UTC, reflection 46 (same run, 22 commits since the last).
+- Deep checks at 11:17 UTC: full checking run 6388/6388, fuzzer 11 min (8,053
+  scripts, 0 problems), damaged files, small_limits, threads, arm64, macOS,
+  all methods: ok. warnings.sh found variables another gcc may warn about
+  (fixed), small_limits.sh a query that took 75 s (FULL JOIN, fixed).
+- Wasted, and worse: my speed step b2a513e moved work out of the load into the
+  first searches. The quick benchmark (20,000 documents) said "level"; the full
+  one was 2.5x slower on keyword and 4x on hybrid for an hour and a half, until
+  the explorer wrote it down. Rule (docs/DEVELOPMENT.md): after a change to what
+  is made when, run that group of the FULL benchmark, `bench.py --only …`.
+- Gains: probes that write queries as applications do (probe_fts_shapes.py)
+  found in its first minute that `FROM docs_fts f … WHERE docs_fts MATCH 'x'` and
+  every subquery with rank or bm25() that runs twice were errors, since stage 8.
+  Older probes varied the query text, never the way the table is named.
+- Returning kind of failure: names. Aliases, hidden columns, NEW, keywords, TEMP:
+  each module had its own idea of what a name reaches.
+- Next: 1. shapes for the other parts (JSON, dates, windows as applications write
+  them); 2. a rule in tools/ab.py or gate.sh that runs the full keyword, vector
+  and hybrid benchmarks when their sources changed; 3. the explorer's pair_runs;
+  4. ORDER BY a.id, b.id LIMIT k over a cross join reads a whole group.

@@ -24,8 +24,8 @@ typedef struct EmbedRows {
 static void er_init(EmbedRows *er, const ReadySelect *r, EvalCtx *ctx) {
     er->on = r->embeds;
     er->n = 0;
-    if (!er->on) return;
-    er->width = r->sl->n > 1 ? r->sl->width : 0;
+    er->width = er->on && r->sl->n > 1 ? r->sl->width : 0;
+    er->copies = NULL;
     if (er->width) er->copies = arena_alloc_raw(ctx->arena, sizeof(Value) * (size_t)er->width * EMBED_ROWS);
 }
 

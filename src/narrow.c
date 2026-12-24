@@ -288,7 +288,9 @@ bool narrow_rowids(EvalCtx *ctx, const Expr *w, size_t max, int64_t **ids, int *
 }
 
 size_t narrow_lookups_max(const Table *t) {
-    return (size_t)((t->rows.len > t->root_rows ? t->rows.len : t->root_rows) / 8 + 64);
+    /* (a stand-in's table in the file; a commit writes root_rows of others) */
+    const uint64_t rows = t->origin && t->root_rows > t->rows.len ? t->root_rows : t->rows.len;
+    return (size_t)(rows / 8 + 64);
 }
 
 /* The smallest integer not below bound v (above it if strict) into *lo;

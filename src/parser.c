@@ -417,7 +417,7 @@ static Select *parse_core_rest(Parser *p, Select *s) {
         VEC(const char *) names = {0};
         VEC(WindowSpec *) specs = {0};
         for (;;) {
-            const char *name;
+            const char *name = NULL;
             uint32_t off = 0;
             if (!parse_name(p, &name, &off, "a window name")) break;
             if (!accept_kw(p, "AS")) {

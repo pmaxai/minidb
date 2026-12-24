@@ -173,7 +173,7 @@ bool scan_narrow_match(Scan *sc, Table *t, const Expr *where) {
     }
     ctx->err = saved;
     if (!tree) return false; /* WHERE reports it */
-    uint32_t *pos;
+    uint32_t *pos = NULL;
     bool exact;
     if (!found_by(ix, w, tree, ctx->arena, &pos, &n, &exact)) return false;
     sc->exact = exact && w == where;

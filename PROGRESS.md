@@ -1,27 +1,35 @@
 # Progress
-Updated: 2026-12-24 16:30 UTC
+Updated: 2026-12-24 19:10 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/commits-wide merged 16:30 UTC 24 Dec, exp/text_index-pair_runs dropped)
-Last run: unfinished: this run is still working (16:30 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/commits-wide merged, exp/vector_scan-prepared dropped 18:20 UTC 24 Dec)
+Last run: unfinished: this run is still working (19:10 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
 `./build.sh threads` (probe_server clean), tools/small_limits.sh and
 tools/arm64.sh ok; no gcc-12 here (tools/warnings.sh and tools/macos.sh instead: ok).
-Benchmarks (00:25 UTC 24 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
-AVX-512 + AMX), full size, all ok: vec1m_r95 0.006 s (recall 0.972) | r99
-0.007 (0.998) | exact 0.010 | vec_index_query 0.009 (0.979) | keyword 0.019 |
-hybrid 0.016 | embed_docs_minilm 3.3 | load_rows 0.50 | join3 0.007 |
-group_by 0.110 | server lookups 8 clients 0.9 million/s | server_commit_8 3.8x
-one client. README.md has the table.
+Benchmarks (19:00 UTC 24 Dec, medians of 3, 2 cores, Intel Xeon @ 2.10GHz,
+AVX-512 + AMX), full size, all ok: vec1m_r95 0.005 s (recall 0.972) | r99
+0.006 (0.998) | exact 0.008 | vec_index_query 0.007 (0.979) | keyword 0.016 |
+hybrid 0.016 | embed_docs_minilm 3.3 | embed_docs_potion 0.043 | load_rows 0.52 |
+join3 0.009 | group_by 0.110 | server lookups 8 clients 1.0 million/s |
+server_commit_8 2.1-3.5x one client. README.md has the table.
 
 ## Current task
 None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an expression or NOCASE column
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 18:20 UTC (24 Dec) joins and lookups of a process per query (cold_join.c, lead.c,
+  cold_index.c): ORDER BY … LIMIT of a join, also with GROUP BY, begins with the
+  first rows of the table it orders by (200,000 posts: 38-295 -> 0.1-3 ms), counts
+  from an index's entries, indexes stored again when a few hundred changes all over
+  the table made them old (every lookup read the table: 20-100 -> 2-3 ms). Fixes:
+  LEFT JOIN p … WHERE p.x IS NULL, ORDER BY … LIMIT along an old index; JSON of
+  1000 levels, Inf / QNaN / SNaN, json_error_position() as sqlite3.
+  tools/probe_cold_join.py. exp/vector_scan-prepared dropped (a shift of work).
 - 16:30 UTC (24 Dec) exp/commits-wide merged as default (INSERTs of many rows or of
   texts that wait share a sync: vec_index_insert 0.056 -> 0.041 s, embed_docs_potion
   0.051 -> 0.041). Aggregates and GROUP BY keys that are computed (products, CASE,
@@ -83,12 +91,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   way applications number their schema; both answered nothing before);
   query_only refuses writes; journal_mode, synchronous, cache_size … answer
   as SQLite does and change nothing.
-- 08:14 UTC (24 Dec) ALTER TABLE … RENAME rewrites triggers as SQLite does
-  (trigger_names.c; tools/probe_alter.py has triggers now: 210,000 statements,
-  1 differs); UPDATE t AS x, DELETE FROM t AS x, INSERT INTO t AS x, INDEXED
-  BY there; a trigger that names what is not there fails before anything is
-  changed; the same key written twice is one index. Speed: grouped joins of
-  small tables 180 -> 9 us (a table was sorted for nothing since 07:48).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -125,23 +127,21 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-24 12:10 UTC, reflection 46 (same run, 22 commits since the last).
-- Deep checks at 11:17 UTC: full checking run 6388/6388, fuzzer 11 min (8,053
-  scripts, 0 problems), damaged files, small_limits, threads, arm64, macOS,
-  all methods: ok. warnings.sh found variables another gcc may warn about
-  (fixed), small_limits.sh a query that took 75 s (FULL JOIN, fixed).
-- Wasted, and worse: my speed step b2a513e moved work out of the load into the
-  first searches. The quick benchmark (20,000 documents) said "level"; the full
-  one was 2.5x slower on keyword and 4x on hybrid for an hour and a half, until
-  the explorer wrote it down. Rule (docs/DEVELOPMENT.md): after a change to what
-  is made when, run that group of the FULL benchmark, `bench.py --only …`.
-- Gains: probes that write queries as applications do (probe_fts_shapes.py)
-  found in its first minute that `FROM docs_fts f … WHERE docs_fts MATCH 'x'` and
-  every subquery with rank or bm25() that runs twice were errors, since stage 8.
-  Older probes varied the query text, never the way the table is named.
-- Returning kind of failure: names. Aliases, hidden columns, NEW, keywords, TEMP:
-  each module had its own idea of what a name reaches.
-- Next: 1. shapes for the other parts (JSON, dates, windows as applications write
-  them); 2. a rule in tools/ab.py or gate.sh that runs the full keyword, vector
-  and hybrid benchmarks when their sources changed; 3. the explorer's pair_runs;
-  4. ORDER BY a.id, b.id LIMIT k over a cross join reads a whole group.
+2026-12-24 19:10 UTC, reflection 47 (same run, 9 commits since the last).
+- Deep checks: full checking run 6388/6388, fuzzer 10 min (7,696 scripts, 0
+  problems), arm64, macOS, all methods: ok. small_limits.sh found a data race
+  under the thread checker (narrow.c read what a commit writes, only for an
+  estimate; since 21 Dec), warnings.sh four variables gcc 12 may warn about, one
+  of them only since a function next to it moved: both fixed.
+- Gains: everyday queries next to sqlite3, in one process and in a process each
+  on a file (day.py, coldj.py in /tmp, now tools/probe_cold_join.py): whatever is
+  10x slower is a hole in a plan, not a slow loop: 20-300 ms -> 0.1-3 ms each.
+- probe_cold_join.py found two wrong answers in its first ten seconds, both older
+  than the step it was written for (LEFT JOIN … WHERE p.x IS NULL in a process of
+  its own). probe_cold.py has LEFT JOINs and IS NULL, but never on the same table.
+- Returning kind of failure: what changed since an index was stored. Rows that
+  count though they lie elsewhere, and indexes that age by pages while the rule
+  counted rows. A probe on a file has to change rows of all pages now and then.
+- Next: 1. the same everyday queries for writes and for the server; 2. the leading
+  table's first rows for joins in memory (Ideas); 3. EXISTS with a join in it over
+  a table in the file; 4. `(a, b) IN (SELECT …)` by an index.

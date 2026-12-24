@@ -310,7 +310,7 @@ bool scan_vec_late(Scan *sc, const Expr *where, const Expr *e, const Expr **own,
     const Source *src = &sc->sl->src[0];
     Table *t = src->t;
     EvalCtx *ctx = sc->ctx;
-    int metric, col;
+    int metric, col = -1;
     const Expr *q;
     const char *name, *how;
     if (!where || t->rows.len < FEW || t->origin || t->stream || t->gen || !vec_distance_term(e, src, &metric, &col, &q)) return false;

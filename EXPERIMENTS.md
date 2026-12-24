@@ -48,6 +48,7 @@ Status is one of: default, kept, dropped, in progress.
 | Area | Method | Status | Key numbers | Branch or commit |
 |---|---|---|---|---|
 | text_index | pair_runs (explorer, 2026-12-24): the word pairs as sorted runs, one per range of rows, merged by the logarithm of the table | dropped by the explorer | phrases asked first 6.7 -> 8.9 ms per 200, keyword benchmark no better than all pairs made at the end of a load; the load 1013 -> 643 ms (main: 1552 -> 1009 ms by a better sign of a load's end, below) | exp/text_index-pair_runs at 91611df |
+| vector_scan | prepared (exp/vector_scan-prepared): a bulk load also measures what CREATE VECTOR INDEX measures (the estimate's numbers, ivf_rank's slacks) | dropped (2026-12-24) | vec_index_build 41 -> 0.3 ms, but the load takes as much longer: load + index 645-697 -> 653-731 ms | exp/vector_scan-prepared at 599b8cc |
 | vector_index | flat (exact scan, no index data) | kept (default before 2026-12-19) | quick vec_index_query 0.28 s (30 queries) | main |
 | filter_scan | rows: WHERE evaluated on each row block | kept (default before 2026-12-19) | see above | main |
 | filter_scan | `column LIKE 'text%' / '%text%'` tested block by block on the rows the column copies leave (scan_cc.c, 2026-12-23 17:55 UTC): rows and texts prefetched 24 and 10 ahead, eight bytes at a time looked at for the pattern's first character | default (ASCII patterns without `_`) | 200k rows: count with '%fix login%' 14.3-16.7 -> 5.7 ms, '%1234 ship%' 16.1 -> 2.8, 'Task 1234%' 12.0 -> 4.6 (sqlite3 12-17) | main |
@@ -342,6 +343,13 @@ int8 copy up to date, which it does not use.
 memmove, positions instead of slots because scans read it in order.
 
 ## Ideas
+- vector_index: **the default index's numbers in idle time** (from
+  exp/vector_scan-prepared, 2026-12-24): the 40-110 ms that CREATE VECTOR INDEX
+  still measures could be done when no input comes after a load (vectors_idle).
+  Nobody waits longer then, and the statement is quick if it comes after a pause.
+- join in memory: **the leading table's first rows** (lead.c does it for tables in
+  the file): `GROUP BY u.id ORDER BY u.id LIMIT 10` over a join groups all rows
+  when the tables are in memory.
 - search: **what a search reads every time** (from exp/statements-batched,
   2026-12-23): in a bench block a search takes 160-200 us against 95-137 in
   the engine alone, as the client shares the caches; the largest part that
@@ -357,13 +365,6 @@ memmove, positions instead of slots because scans read it in order.
   cells in buffers of its own, strung together in order; about 30 ms of the
   load on 2 cores, 50 on 8), and pages packed right into the pager's buffer
   (pack_leaves' copy of every page is copied again by pager_write).
-- Release a correlated subquery's memory after each run: with a million
-  different keys (no use for the memo) a subquery over a join takes more
-  than 1.5 KB a run, so the statement ends with "too_complex" at 1536 MB.
-  Needs a second arena for what a run allocates, and every value kept in
-  the syntax tree (ExprCache, InCache, Select.cache, fts matches) moved to
-  the statement's; ASan with the arena freed after each run would find
-  what was missed. It would also save page faults (about 0.2 of 0.7 us).
 - storage: **rows without gaps to close** (2026-12-22 18:00 UTC): deleting a
   row, or inserting one in the middle, moves the pointers of the rows
   before or after it, whichever are fewer (since 2026-12-23 18:50 UTC; the
@@ -3569,3 +3570,19 @@ writer pay instead of the first reader, but a table that grows by single rows ch
 its last page each time.
 Still slow: EXISTS with a join in it over all rows; a join ordered by a column without
 an index that holds all rows.
+
+## vector_scan: prepared (proposal exp/vector_scan-prepared at 599b8cc, reviewed 2026-12-24 18:20 UTC)
+Idea (the explorer's): lists are made by the bulk load since method clusters; what
+is left of CREATE VECTOR INDEX is measuring (`search_mode`, `rank_prepare`). The load
+does that, too, when it has made new lists, and the index finds it done.
+The proposal says it plainly: work moves from one statement into another, it does not
+get less. Main's numbers (200,000 x 384, 2 cores Xeon @ 2.10 GHz, medians of 12,
+switch on and off in turn, two rounds): load 731 / 653 ms with, 654 / 611 without;
+index 0.4 / 0.3 with, 41.7 / 34.9 without; together 731 / 653 with, 697 / 645 without.
+Answers are the same.
+Decision: dropped. Nobody waits less: who makes the index waits as long as before,
+who loads vectors without one waits 6% longer for nothing. Only the benchmark's number
+for the index would fall, because it does not count the load, and that is no reason.
+(Clusters moved the lists into the load for a gain of its own: exact searches without
+an index became 9-24 times faster.) The code is small and correct, so the part that
+would help is under Ideas: the same call in idle time.
