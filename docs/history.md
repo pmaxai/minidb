@@ -1748,6 +1748,15 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
+  application_id are kept in the database, with transactions and branches (the
+  way applications number their schema; both answered nothing before);
+  query_only refuses writes; journal_mode, synchronous, cache_size … answer
+  as SQLite does and change nothing.
+- 11:28 UTC (24 Dec) FULL and RIGHT JOINs become LEFT and inner joins where
+  WHERE allows it (75 s -> 0.1 ms for one of the probe's); conditions with a
+  subquery in an ON are tested early; a join ends when a table has no row for a
+  constant key.
 - 08:14 UTC (24 Dec) ALTER TABLE … RENAME rewrites triggers as SQLite does
   (trigger_names.c; tools/probe_alter.py has triggers now: 210,000 statements,
   1 differs); UPDATE t AS x, DELETE FROM t AS x, INSERT INTO t AS x, INDEXED

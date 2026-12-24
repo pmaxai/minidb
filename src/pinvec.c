@@ -114,7 +114,7 @@ static Expr *steady(const Pinning *p, Expr *x) {
             const Row *r = only_row(p, m);
             Value v;
             if (r) v = col < t->ncols ? r->vals[col] : v_int(r->rowid);
-            else if (!t->origin || col >= t->ncols || !file_value(p, m, col, &v)) return NULL;
+            else if (!t->origin || t->origin->part || col >= t->ncols || !file_value(p, m, col, &v)) return NULL;
             Expr *lit = arena_alloc(a, sizeof *lit);
             lit->kind = EX_LITERAL;
             lit->off = x->off;

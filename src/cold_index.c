@@ -419,7 +419,7 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
 int64_t cold_counted(Scan *sc, const Expr *where) {
     Db *db = sc->ctx->db;
     Table *to = sc->sl->n == 1 ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
-    if (!t || !where || sc->done || to->cold_work || to->matched || to->fts || db->dry || db->plan) return -1;
+    if (!t || !where || sc->done || to->cold_work || to->matched || to->fts || t->part || db->dry || db->plan) return -1;
     int nxp;
     const XPath *xp = xpaths_of(db, to, &nxp);
     Terms ts;

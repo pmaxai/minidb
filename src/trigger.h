@@ -63,6 +63,8 @@ typedef struct Nest {
     __typeof__(((Db *)0)->ctes) ctes;
     __typeof__(((Db *)0)->sub_groups) groups;
     bool memo, steady;
+    uint64_t colds; /* cold_nest_end, cache_end_to */
+    size_t caches;
     struct RetRows *ret;
     __typeof__(((Db *)0)->plan) plan;
 } Nest;

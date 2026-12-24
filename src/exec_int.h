@@ -131,6 +131,8 @@ struct Db {
     struct IvfFile *ivf_file;     /* what searches of cold tables read last (vec_cold.c), … */
     uint64_t ivf_file_uid;        /* … of the index data with this uid */
     uint64_t new_defs;            /* table_for_def */
+    bool parts;                   /* the catalog has stand-ins that a transaction keeps, maybe (cold_txn.c) */
+    Table *part_file;             /* … the table in the file, for one that is written to now */
     bool (*stop)(void *ud);       /* store_save_indexes: give up? */
     void *stop_ud;
     struct FtsFile *fts_file;     /* the same for keyword indexes (fts_cold.c) */
@@ -179,6 +181,8 @@ Table *table_for_write(Db *db, Table *t);
 /* The same for a change of its definition alone: a table whose rows were not
  * read yet stays so (table_def_only: may it?). */
 Table *table_for_def(Db *db, Table *t);
+/* The level a transaction's changes are at now; 0: none is open. */
+int txn_level(const Db *db);
 bool table_def_only(const Db *db, const Table *t);
 /* DROP TABLE: frees t, or keeps it for ROLLBACK. */
 void txn_drop_table(Db *db, Table *t);

@@ -27,6 +27,8 @@ static int depth(const Db *db) {
     return (int)db->savepoints.len;
 }
 
+int txn_level(const Db *db) { return db->in_txn ? depth(db) : 0; }
+
 void txn_mark_new(Db *db, Table *t) {
     t->txn_level = db->in_txn ? depth(db) : 0;
 }
@@ -58,7 +60,7 @@ Table *table_for_write(Db *db, Table *t) {
     return c;
 }
 
-bool table_def_only(const Db *db, const Table *t) { return t->cold && db->pager && !db->hub && !t->view_sql && !t->fts; }
+bool table_def_only(const Db *db, const Table *t) { return t->cold && !t->part && db->pager && !db->hub && !t->view_sql && !t->fts; }
 
 Table *table_for_def(Db *db, Table *t) {
     if (!table_def_only(db, t)) return table_for_write(db, t);

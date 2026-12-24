@@ -161,7 +161,9 @@ static Table *open_source(Db *db, FromItem *it, EvalCtx *ctx) {
     }
     const bool names = cold && cold->cold && db->dry && !cold->view_sql; /* (what the query's names mean needs no rows) */
     if (cold && cold->origin && !names) return cold_write_source(db, cold, ctx->err);
-    if (cold && !names && (cold = cold_source(db, cold)) != NULL) return cold;
+    /* (one that a transaction keeps: the rows that WHERE names, or all) */
+    const bool whole = cold && cold->part && !(ctx->sel && ctx->sel->nfrom == 1 && ctx->sel->where && !cold->fts);
+    if (cold && !names && !whole && (cold = cold_source(db, cold)) != NULL) return cold;
     Table *t = names ? cold : db_table(db, it->name);
     if (name_probe && t == name_probe->t && name_probe->col < 0) vec_push(&name_probe->places, it->off | PLACE_FROM);
     if (t && t->view_sql) return view_open(db, t, it, ctx);

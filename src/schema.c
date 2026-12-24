@@ -313,7 +313,7 @@ static void describe_index(StrBuf *sb, const Table *t, const TableKey *k, bool u
     sb_printf(sb, "], \"unique\": %s}", unique ? "true" : "false");
 }
 
-static void describe_table(StrBuf *sb, Db *db, const Table *t) {
+static void describe_table(StrBuf *sb, Db *db, Table *t) {
     sb_puts(sb, "{\"name\": ");
     json_str(sb, t->name);
     sb_printf(sb, ", \"rows\": %llu, \"columns\": [", (unsigned long long)store_count(db, t));

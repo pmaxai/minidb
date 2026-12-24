@@ -14,7 +14,9 @@
  * the table as it was (cold_write_source): they are done before the first
  * row changes. Not for a SET whose subquery reads the table (SQLite shows it
  * the rows that have changed), ON CONFLICT clauses and OR FAIL / OR
- * ROLLBACK, nor in the server (its tables are shared). */
+ * ROLLBACK, nor in the server (its tables are shared).
+ *
+ * In a transaction the stand-in stays after its statement: cold_txn.c. */
 #ifndef MINIDB_COLD_WRITE_H
 #define MINIDB_COLD_WRITE_H
 
@@ -40,6 +42,17 @@ uint64_t cold_delete_all(Table *t);
 /* The rows that new rows (values converted, rowid in slot rowid_col or
  * NULL for the next one) could collide with. */
 bool cold_insert_rows(Db *db, Table *t, Value *const *rows, size_t n, int rowid_col, DbError *err);
+/* cold_txn.c: … gets rows of the file as well; all of them (then t is a
+ * table like any other); each kept one of the catalog does; after COMMIT
+ * they are cold tables again. */
+struct Need;
+bool cold_write_more(Db *db, Table *t, const struct Need *need);
+bool cold_write_complete(Db *db, Table *t);
+bool cold_write_complete_all(Db *db);
+/* A stand-in for reading t, one that is kept: need's rows of the file that
+ * did not change, and all that did. */
+bool cold_part_rows(Db *db, const Table *t, Table *to, const struct Need *need);
+void cold_write_cool(Db *db);
 /* After the statement, before the commit; and after the commit (or
  * without one: ok = false). */
 void cold_write_settle(Db *db, Table *t);

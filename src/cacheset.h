@@ -51,6 +51,9 @@ typedef struct CacheSet {
 CacheSet *cache_use(const Table *t);
 /* The statement is over: lets go of the sets this thread holds. */
 void cache_end(void);
+/* A statement inside another: how many are held; those held since go. */
+size_t cache_held(void);
+void cache_end_to(size_t n);
 /* The set if it has been made (cache_use would return it), for uses that
  * must not make one; does not wait. */
 CacheSet *cache_peek(const Table *t);

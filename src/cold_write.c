@@ -79,19 +79,60 @@ static bool replaces_rowids(const Table *t, const Update *u) {
  * takes, 60-100 us, in rows read while the whole table is. */
 enum { SYNC_ROWS = 500 };
 
+/* A statement that reads nothing but the table's rows it changes. */
+static bool alone(const Stmt *st) {
+    if (st->nctes) return false;
+    if (st->kind == ST_DELETE) return !expr_has_subquery(st->del->where);
+    if (st->kind == ST_UPDATE) {
+        const Update *u = st->update;
+        if (u->from || expr_has_subquery(u->where)) return false;
+        for (int i = 0; i < u->n; i++) {
+            if (expr_has_subquery(u->exprs[i])) return false;
+        }
+        return true;
+    }
+    const Insert *ins = st->insert;
+    if (ins->select) return false;
+    for (int r = 0; r < ins->nrows; r++) {
+        for (int i = 0; i < ins->row_len && !(ins->lits && ins->lits[r]); i++) {
+            if (expr_has_subquery(ins->rows[r][i])) return false;
+        }
+    }
+    return true;
+}
+
+/* t, kept by the transaction, goes on. */
+static Table *again(Db *db, const Stmt *st, Table *t) {
+    enum { FEW = 4096 }; /* (each statement looks at all rows that are here) */
+    if (t->txn_level != txn_level(db) || t->rows.len > FEW || t->unsorted || !alone(st)) return NULL;
+    Table *file = table_shell(t);
+    file->log.len = 0;
+    file->cold_work = t->part_work;
+    if (!cold_charge(file, 0)) {
+        table_free(file);
+        return NULL;
+    }
+    db->part_file = t->origin = file;
+    t->part = t->cold = false;
+    t->cold_work = 0;
+    return t;
+}
+
 Table *cold_write_begin(Db *db, const Stmt *st) {
-    if (!db->pager || db->hub || db->in_txn) return NULL;
+    if (!db->pager || db->hub) return NULL;
     const char *name = target_table(db, st);
     Table *t = name ? catalog_find(&db->catalog, name) : NULL;
     if (!t || !t->cold || t->root_rows < LARGE_TABLE_ROWS || t->view_sql || t->last_rowid == INT64_MAX ||
-        t->refs != 1 || table_changed(t) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
+        t->refs != 1 || (table_changed(t) && !t->part) || t->conflicts || t->norowid || has_triggers(db, t) || !fk_leaves_cold(db, t, st) || !cold_charge(t, db->group.more ? SYNC_ROWS : 0)) {
         return NULL;
     }
     if (st->kind == ST_UPDATE && replaces_rowids(t, st->update)) return NULL;
+    if (t->part) return again(db, st, t);
     Table *to = table_shell(t);
     to->cold = false;
     to->mem_gen = to->root_gen;
     to->origin = t;
+    to->txn_level = txn_level(db);
     catalog_put(&db->catalog, to);
     return to;
 }
@@ -110,6 +151,10 @@ Table *cold_write_source(Db *db, Table *t, DbError *err) {
  * other then. */
 static bool fill_whole(Db *db, Table *to) {
     Table *t = to->origin;
+    if (to->partial) { /* (kept by a transaction) */
+        to->cold_work = 1;
+        return cold_write_complete(db, to);
+    }
     if (!store_ready(db, t)) return false;
     rows_share(t, to);
     to->mem_gen = t->mem_gen;
@@ -120,6 +165,7 @@ static bool fill_whole(Db *db, Table *to) {
 }
 
 static bool fill_need(Db *db, Table *to, const Need *need) {
+    if (to->partial) return cold_write_more(db, to, need);
     to->partial = true;
     return cold_read(db, to->origin, to, need);
 }
@@ -207,7 +253,7 @@ bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError
 }
 
 uint64_t cold_delete_all(Table *t) {
-    if (!t->origin || filled(t)) return 0;
+    if (!t->origin || filled(t) || t->partial) return 0;
     t->cold_work = 1;
     t->partial = false;
     t->last_rowid = 0;
@@ -365,9 +411,15 @@ void cold_write_settle(Db *db, Table *t) {
 void cold_write_end(Db *db, Table *t, bool ok) {
     Table *was = t->origin;
     t->origin = NULL;
-    if (filled(t) && !t->partial) { /* all rows are here: it is the table now */
+    const bool whole = filled(t) && !t->partial, own = !db->in_txn || was == db->part_file || was->txn_level == txn_level(db); /* (else a snapshot has it) */
+    if (whole || (db->in_txn && (ok || was == db->part_file))) {
         t->cold_work = 0;
-        table_free(was);
+        if (!whole) {
+            t->part = t->cold = db->parts = true;
+            t->part_work = was->cold_work;
+        }
+        if (own) table_free(was);
+        db->part_file = NULL;
         return;
     }
     if (ok && !was->cold) { /* (a subquery had read all its rows, as they were) */
