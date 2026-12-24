@@ -10,14 +10,14 @@
 {"ok": true, "columns": ["(1,2) IN ((1,2),(3,4))"], "rows": [[1]]}
 {"ok": true, "columns": ["(1,2) IN (SELECT x,y FROM u)"], "rows": [[1]]}
 {"ok": true, "columns": ["(4,5) IN (SELECT x,y FROM u)"], "rows": [[null]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 1 columns - expected 2", "line": 13, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 1 columns - expected 2", "line": 13, "column": 8, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
 {"ok": true, "columns": ["(1,2)=(SELECT x,y FROM u)"], "rows": [[1]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 15, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 1", "line": 15, "column": 8, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
 {"ok": true, "columns": ["(1,2) IN (VALUES(1,2))"], "rows": [[1]]}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["a", "b", "c"], "rows": [[2, 1, 3], [4, 5, 6]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "2 columns assigned 3 values", "line": 19, "column": 20, "hint": "give as many values as columns: SET (a, b) = (1, 2)"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "2 columns assigned 1 values", "line": 20, "column": 20, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2 columns assigned 1 values", "line": 20, "column": 20, "hint": "expected as many values as columns: SET (a, b) = (1, 2) or = (SELECT x, y …)"}}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["a", "b", "c"], "rows": [[null, null, 3], [null, null, 6]]}
 {"ok": true, "changes": 1}
@@ -43,7 +43,7 @@
 {"ok": true, "columns": ["(SELECT x,y FROM u) = (1,2)"], "rows": [[1]]}
 {"ok": true, "columns": ["(1,2) = (SELECT x,y FROM u WHERE 0)"], "rows": [[null]]}
 {"ok": true, "columns": ["(1,2) IN (SELECT * FROM u)"], "rows": [[1]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 3", "line": 46, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "sub-select returns 2 columns - expected 3", "line": 46, "column": 8, "hint": "expected a subquery with that many columns; as a value it has one: name the column wanted instead of *"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 47, "column": 17, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "row value misused", "line": 48, "column": 8, "hint": "a row value (a, b) can be compared with another of the same size or a subquery, tested with IN (SELECT …), or assigned with UPDATE … SET (a, b) = …"}}
 {"ok": true, "columns": ["(1,2) = (1,2) = 1"], "rows": [[1]]}

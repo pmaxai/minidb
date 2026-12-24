@@ -7,7 +7,7 @@
 {"ok": true, "columns": ["column1", "column2"], "rows": [[5, 6], [7, 8]]}
 {"ok": true, "columns": ["(WITH b AS (SELECT 1) SELECT c FROM x)"], "rows": [[4]]}
 {"ok": true, "columns": ["n"], "rows": [[42]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: b", "line": 11, "column": 1, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "circular reference: b", "line": 11, "column": 1, "hint": "a query cannot read itself: WITH RECURSIVE name AS (first rows UNION ALL SELECT … FROM name) can"}}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["c", "(SELECT count(*) FROM b)"], "rows": [[4, 2]]}
 {"ok": true, "columns": ["q"], "rows": [[3]]}

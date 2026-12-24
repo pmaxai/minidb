@@ -1701,7 +1701,7 @@ search, keyword index from the file, column indexes through writes).
   2. joins and GROUP BY one per process without reading whole tables;
   3. groups along an index; 4. closing the gap in Table.rows (DELETE).
 
-## Done entries moved 2026-12-24 01:50 UTC
+## Done entries moved 2026-12-24 00:55 UTC
 - 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
   table and the few rows they leave of the small ones (cold_join.c): one per
   process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms

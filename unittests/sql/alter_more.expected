@@ -32,7 +32,7 @@
 {"ok": true, "changes": 2}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["a", "b", "c"], "rows": [[5, 10, 11], [5, 10, 11]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 40, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot add a STORED column", "line": 40, "column": 21, "hint": "expected a VIRTUAL generated column in ALTER TABLE ADD COLUMN; for STORED ones make a new table and copy the rows"}}
 {"ok": true, "columns": ["name", "hidden"], "rows": [["a", 0], ["b", 3], ["c", 3]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "error in table r after drop column: must have at least one non-generated column", "line": 42, "column": 27, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'a'"}}
 {"ok": true, "changes": 0}

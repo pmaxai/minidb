@@ -10,14 +10,14 @@
 {"ok": true, "columns": ["y", "one"], "rows": [["x", 1]]}
 {"ok": true, "columns": ["id", "sum(k) OVER w1", "sum(id) OVER (w1 ORDER BY id)"], "rows": [[1, 10, 1], [2, 20, 2], [3, 20, 3], [4, 10, 5], [10, 11, 10]]}
 {"ok": true, "columns": ["id", "sum(id) OVER (b)"], "rows": [[1, 1], [2, 2], [3, 3], [4, 5], [10, 10]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot override PARTITION clause of window: w", "line": 14, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot override ORDER BY clause of window: w", "line": 15, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "cannot override frame specification of window: w", "line": 16, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override PARTITION clause of window: w", "line": 14, "column": 21, "hint": "expected OVER (name …) to add only what WINDOW name leaves out"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override ORDER BY clause of window: w", "line": 15, "column": 21, "hint": "expected OVER (name …) to add only what WINDOW name leaves out"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot override frame specification of window: w", "line": 16, "column": 21, "hint": "expected OVER (name …) to add only what WINDOW name leaves out"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "no such window: nosuch", "line": 17, "column": 21, "hint": "define it after HAVING: WINDOW nosuch AS (PARTITION BY … ORDER BY …)"}}
 {"ok": true, "columns": ["q"], "rows": [[20], [11], [10], [4], [3], [2], [1], [null]]}
 {"ok": true, "columns": ["id", "s"], "rows": [[null, "x"], [1, "x"], [2, "y"], [3, "z"], [4, "x"], [10, "big"], [11, "x"], [12, "big"], [21, "y"], [21, "z"]]}
 {"ok": true, "columns": ["q"], "rows": [[null], [1], [2], [3], [4], [10], [11], [20]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 21, "column": 49, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 21, "column": 49, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "near 'ORDER': syntax error", "line": 22, "column": 17, "hint": "VALUES takes no ORDER BY here: write SELECT * FROM (VALUES …) ORDER BY …"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "near 'LIMIT': syntax error", "line": 23, "column": 31, "hint": "VALUES takes no LIMIT here: write SELECT * FROM (VALUES …) LIMIT …"}}
 {"ok": true, "columns": ["json_error_position('{\"a\":[1,2}')", "json_error_position('[1]')", "json_error_position(NULL)"], "rows": [[10, 0, null]]}

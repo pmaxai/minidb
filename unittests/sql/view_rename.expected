@@ -22,7 +22,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name", "the cost"], "rows": [["b", 2.5], ["a", 1.5]]}
 {"ok": true, "columns": ["the cost", "op", "name"], "rows": [[1.5, 9.5, "a"], [2.5, 8.5, "b"]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 26, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 26, "column": 30, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
 {"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
 {"ok": true, "columns": ["price", "n"], "rows": [[1.5, 1], [2.5, 1]]}
 {"ok": true, "columns": ["price"], "rows": [[1]]}
@@ -31,7 +31,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name", "the cost"], "rows": [["b", 2.5], ["a", 1.5]]}
 {"ok": true, "columns": ["the cost", "op", "name"], "rows": [[1.5, 9.5, "a"], [2.5, 8.5, "b"]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 35, "column": 30, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2nd ORDER BY term out of range - should be between 1 and 2", "line": 35, "column": 30, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
 {"ok": true, "columns": ["p"], "rows": [[11.0], [12.0]]}
 {"ok": true, "columns": ["price", "n"], "rows": [[1.5, 1], [2.5, 1]]}
 {"ok": true, "columns": ["price"], "rows": [[1]]}

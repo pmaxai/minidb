@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 01:50 UTC
+Updated: 2026-12-24 01:17 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tree at 298ae46, -place at 6280b3f merged 20:51 UTC 23 Dec)
-Last run: unfinished: this run is still working (01:50 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (01:00 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,7 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
-- 01:50 UTC (24 Dec) fix: distances of vectors of 32 or more dimensions with
+- 01:17 UTC (24 Dec) errors: two swapped letters count as one edit and names as
+  close are all suggested (conut() gave concat(), dtae() tan()); fts5, JSON
+  aggregate, window and table functions are suggested, too; 45 errors that
+  only said "check the statement" say the way out now; a wrong number of
+  values names the columns. tools/probe_typos.py: 8,195 misspelt names in the
+  tests' queries, 742 problems -> 0 (in the gate).
+- 00:55 UTC (24 Dec) fix: distances of vectors of 32 or more dimensions with
   numbers beyond 1e18 were NULL or infinite, with ones below 1e-20 wrong (sums
   in 32 bits; distance.c computes those again in 64). tools/twist_shell.py:
   the same work in roundabout ways (rollbacks, branches, views, style); all

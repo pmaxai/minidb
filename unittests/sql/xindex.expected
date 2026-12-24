@@ -17,9 +17,9 @@
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.b", "line": 17, "column": 1, "hint": "table t already has a row with t.b = \"n\" in the partial index ub"}}
 {"ok": true, "changes": 2}
 {"ok": true, "columns": ["id", "a", "b", "c", "deleted"], "rows": [[2, 2, "X", 5, 0], [3, 0, "w", 2, 0], [4, 30, "n", 30, 1], [5, 31, "n", 31, 1]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in partial index WHERE clauses", "line": 20, "column": 38, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in index expressions", "line": 21, "column": 22, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in partial index WHERE clauses", "line": 22, "column": 31, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in partial index WHERE clauses", "line": 20, "column": 38, "hint": "expected functions that give the same for the same row (not random() or datetime('now')): use DEFAULT for such values"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic functions prohibited in index expressions", "line": 21, "column": 22, "hint": "expected functions that give the same for the same row (not random() or datetime('now')): use DEFAULT for such values"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in partial index WHERE clauses", "line": 22, "column": 31, "hint": "expected an expression of the row's own columns: check other tables with a query of its own"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 23, "column": 22, "hint": "columns of t: id, a, b, c, deleted"}}
 {"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function max()", "line": 24, "column": 22, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
 {"ok": true, "changes": 0}

@@ -5,11 +5,11 @@
 {"ok": true, "columns": ["b", "a"], "rows": [["y", 1], ["x", 2], ["z", 2], ["x", 3]]}
 {"ok": true, "columns": ["k", "count(*)"], "rows": [[0, 2], [1, 2]]}
 {"ok": false, "error": {"code": "misuse_of_aggregate", "message": "aggregate functions are not allowed in the GROUP BY clause", "line": 12, "column": 11, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st GROUP BY term out of range - should be between 1 and 2", "line": 13, "column": 36, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st GROUP BY term out of range - should be between 1 and 2", "line": 14, "column": 36, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st GROUP BY term out of range - should be between 1 and 2", "line": 13, "column": 36, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st GROUP BY term out of range - should be between 1 and 2", "line": 14, "column": 36, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
 {"ok": true, "columns": ["a", "count(*)"], "rows": [[2, 4]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 16, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 17, "column": 26, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 16, "column": 26, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 17, "column": 26, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
 {"ok": true, "columns": ["a"], "rows": [[1], [2], [2], [3]]}
 {"ok": true, "columns": ["a"], "rows": [[3], [2], [2], [1]]}
 {"ok": true, "columns": ["a"], "rows": [[1], [2], [2], [3]]}
@@ -17,5 +17,5 @@
 {"ok": true, "columns": ["a"], "rows": [[1], [2], [2], [3]]}
 {"ok": true, "columns": ["a"], "rows": [[2], [1], [2], [3]]}
 {"ok": true, "columns": ["a"], "rows": [[5], [3], [2], [1]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 25, "column": 41, "hint": "check the statement at this position against the SQL syntax"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 26, "column": 41, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term out of range - should be between 1 and 1", "line": 25, "column": 41, "hint": "a number in ORDER BY or GROUP BY is the place of a result column, counted from 1"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "1st ORDER BY term does not match any column in the result set", "line": 26, "column": 41, "hint": "expected the name or the place of a result column: after UNION, INTERSECT or EXCEPT, ORDER BY sorts the result; put it into a subquery to sort by something else"}}

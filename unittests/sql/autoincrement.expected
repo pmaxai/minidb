@@ -16,4 +16,4 @@
 {"ok": true, "columns": ["name", "seq"], "rows": [["a", 11]]}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["name", "seq"], "rows": [["a", 11]]}
-{"ok": false, "error": {"code": "syntax_error", "message": "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", "line": 19, "column": 18, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY", "line": 19, "column": 18, "hint": "expected INTEGER PRIMARY KEY AUTOINCREMENT, with the type INTEGER; ids count up without AUTOINCREMENT, too"}}

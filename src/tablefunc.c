@@ -207,6 +207,17 @@ static Table *table_info_fn(FromItem *s, EvalCtx *ctx, int kind) {
     return t;
 }
 
+bool no_table_function(const FromItem *s, DbError *err) {
+    static const char *const names[] = {"json_each", "json_tree", "read_vectors", "pragma_table_info", "pragma_table_xinfo",
+                                        "pragma_table_list", "pragma_index_list", "pragma_index_info", "pragma_index_xinfo"};
+    db_error(err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
+    NameHint h;
+    name_hint_init(&h, s->name);
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) name_hint_add(&h, names[i]);
+    name_hint_set(&h, err, "table-valued functions");
+    return false;
+}
+
 Table *table_function(FromItem *s, EvalCtx *ctx) {
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
@@ -215,7 +226,7 @@ Table *table_function(FromItem *s, EvalCtx *ctx) {
         return db_serial_only(ctx->db, ctx->err, s->off) ? NULL : table_info_fn(s, ctx, kind);
     }
     if (ascii_casecmp_n(s->name, strlen(s->name), "read_vectors", 12) != 0) {
-        db_error(ctx->err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
+        no_table_function(s, ctx->err);
         return NULL;
     }
     return read_vectors(s, ctx);

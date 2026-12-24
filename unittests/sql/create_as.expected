@@ -9,7 +9,7 @@
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "table_exists", "message": "table z already exists", "line": 12, "column": 14, "hint": "use CREATE TABLE IF NOT EXISTS, or DROP TABLE first"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "no such column: nosuch", "line": 13, "column": 26, "hint": "columns of t: id, a, b, c, d, e"}}
-{"ok": false, "error": {"code": "no_such_table", "message": "no such table: q", "line": 14, "column": 15, "hint": "did you mean 'x'? tables: x, z, t, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: q", "line": 14, "column": 15, "hint": "did you mean 'x', 'z' or 't'? tables: x, z, t, y, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["count(*)"], "rows": [[0]]}
 {"ok": true, "changes": 1}

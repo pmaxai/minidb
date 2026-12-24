@@ -12,7 +12,7 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "unknown fts5 command: 'nosuch'", "line": 12, "column": 18, "hint": "expected one of optimize, rebuild, integrity-check, flush, merge, automerge, usermerge, crisismerge, deletemerge, pgsz, hashsize, secure-delete"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "unknown fts5 command: ''", "line": 13, "column": 18, "hint": "expected one of optimize, rebuild, integrity-check, flush, merge, automerge, usermerge, crisismerge, deletemerge, pgsz, hashsize, secure-delete"}}
 {"ok": false, "error": {"code": "syntax_error", "message": "the rank function of an fts5 table cannot be changed", "line": 14, "column": 18, "hint": "expected ORDER BY bm25(docs, w1, w2, …) in the query instead: it takes column weights"}}
-{"ok": false, "error": {"code": "syntax_error", "message": "2 values for 1 columns", "line": 15, "column": 18, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "2 values for 1 columns", "line": 15, "column": 18, "hint": "expected one value for every column named, in their order"}}
 {"ok": false, "error": {"code": "no_such_column", "message": "table docs has no column named doc", "line": 16, "column": 18, "hint": "columns of docs: title, body"}}
 {"ok": true, "columns": ["rowid", "snippet(docs, -1, '[', ']', '…', 6)"], "rows": [[1, "…[Monday], but nobody saw the [parcel]…"], [2, "The new café opens on [Monday]."]]}
 {"ok": true, "columns": ["rowid", "snippet(docs, 1, '[', ']', '…', 6)"], "rows": [[2, "The new café opens on [Monday]."], [1, "…it left on [Monday], but nobody…"]]}

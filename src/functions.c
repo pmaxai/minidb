@@ -649,14 +649,18 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         db_error(err, "no_such_function", e->off, "no such function: %s", e->name);
         NameHint h;
         name_hint_init(&h, e->name);
+        static const char *const others[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg", /* aggregates */
+                                             "json_group_array", "json_group_object", "bm25", "highlight", "snippet" /* fts5 */};
+        for (size_t i = 0; i < sizeof others / sizeof *others; i++) name_hint_add(&h, others[i]);
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
         for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
         for (size_t i = 0; i < n_date_functions; i++) name_hint_add(&h, date_functions[i].name);
         for (size_t i = 0; i < n_json_functions; i++) name_hint_add(&h, json_functions[i].name);
         for (size_t i = 0; i < n_conn_functions; i++) name_hint_add(&h, conn_functions[i].name);
-        static const char *const aggs[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg"};
-        for (size_t i = 0; i < sizeof aggs / sizeof *aggs; i++) name_hint_add(&h, aggs[i]);
-        if (h.best) db_error_hint(err, "did you mean %s()?", h.best);
+        for (size_t i = 0; i < sizeof window_only / sizeof *window_only; i++) name_hint_add(&h, window_only[i]);
+        char best[256];
+        name_hint_best(&h, "", "()", best, sizeof best);
+        if (h.nbest) db_error_hint(err, "did you mean %s?", best);
         return NULL;
     }
     if (e->nargs < f->min_args || (f->max_args >= 0 && e->nargs > f->max_args) || e->star_arg) {

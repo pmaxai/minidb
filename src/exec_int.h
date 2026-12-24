@@ -921,6 +921,8 @@ bool keyed_select(Db *db, const struct Stmt *st, Output *out);
 /* Runs the table function of a FROM item; returns a temporary table the
  * caller frees, or NULL with ctx->err set. */
 Table *table_function(FromItem *it, EvalCtx *ctx);
+/* The error for a name that is no table-valued function; returns false. */
+bool no_table_function(const FromItem *it, DbError *err);
 /* pragma_<listing>: its kind (pragma.h), else -1. */
 int pragma_kind_of(const char *name);
 /* The columns of a table function's result, without rows (for a lateral
