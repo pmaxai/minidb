@@ -432,23 +432,25 @@ static bool bind_window(Expr *e, const BindScope *sc, DbError *err) {
     return true;
 }
 
-/* The fts5 source that l names (table name or alias, also as t.t), or
- * -1. With col: l may also be a column of an fts5 source (*col set). */
+/* The fts5 source that l names, or -1: by the hidden column that is called
+ * as the table (docs MATCH …, f.docs MATCH … in FROM docs f), or by its
+ * alias (f MATCH …, which SQLite does not take). With col: l may also be a
+ * column of an fts5 source (*col set). */
 static int fts_source(const Expr *l, const SourceList *sl, int *col) {
+    int found = -1;
     if (col) *col = -1;
     for (int k = 0; sl && l->kind == EX_COLUMN && k < sl->n; k++) {
         const Source *s = &sl->src[k];
-        if (!s->t->fts) continue;
-        size_t ns = strlen(s->name);
-        if (l->table && ascii_casecmp_n(s->name, ns, l->table, strlen(l->table)) != 0) continue;
-        if (ascii_casecmp_n(s->name, ns, l->name, strlen(l->name)) == 0) return k;
-        int c = table_find_column(s->t, l->name);
+        if (!s->t->fts || (l->table && !same_name(s->name, l->table))) continue;
+        if (same_name(s->name, l->name)) return k;
+        const int c = table_find_column(s->t, l->name);
         if (col && c >= 0) {
             *col = c;
             return k;
         }
+        if (same_name(s->t->name, l->name)) found = found == -1 ? k : -2; /* (of two: neither) */
     }
-    return -1;
+    return found < 0 ? -1 : found;
 }
 
 /* t MATCH q (or t = q): t names an fts5 table of this query; the left
@@ -500,9 +502,11 @@ static bool bind_rank(Expr *e, const BindScope *sc) {
         if (e->table && !same_name(s->name, e->table)) continue;
         e->kind = EX_FTS_AUX;
         e->fts_fn = FTS_FN_RANK;
+        e->fts_w = s->rank_w ? s->rank_w : s->t->fts->rank_w;
         e->fts_slot = &s->match;
         e->fts_table = s->t;
         e->col = sl->n == 1 ? 0 : s->base;
+        e->fts_join = sl->n > 1;
         e->depth = 0;
         e->konst = false;
         return true;
@@ -692,7 +696,8 @@ bool bind_scoped(Expr *e, const BindScope *sc, DbError *err) {
         e->kind = EX_MATCH; /* t = 'query' is t MATCH 'query' */
     }
     if (e->kind == EX_MATCH) return bind_match(e, sc, err);
-    if (e->kind == EX_FUNC && !e->win && fts_function(e->name)) {
+    if (e->kind == EX_FTS_AUX && e->fts_fn == FTS_FN_RANK) return bind_rank(e, sc); /* (a subquery's, which runs again) */
+    if ((e->kind == EX_FUNC && !e->win && fts_function(e->name)) || e->kind == EX_FTS_AUX) {
         return bind_fts_func(e, sc, err);
     }
     AggKind akind = e->kind == EX_FUNC ? aggregate_kind(e) : AGG_NONE;

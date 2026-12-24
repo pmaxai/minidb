@@ -23,6 +23,10 @@ bool delete_quietly(Db *db, Delete *d, long long *changes, DbError *err);
  * (fts_command.c). */
 bool is_fts_command(const Table *t, const Insert *ins);
 bool fts_command(Db *db, const Table *t, const Insert *ins, Output *out, DbError *err);
+/* The command 'rebuild' for the table called name. */
+bool fts_rebuild(Db *db, const char *name, DbError *err);
+/* 'rank': the function that the hidden column rank is. */
+bool fts_set_rank(Db *db, const Table *t, Value rank, uint32_t off, DbError *err);
 
 /* A constraint violation (what OR FAIL / OR ROLLBACK apply to; not a
  * datatype mismatch). */

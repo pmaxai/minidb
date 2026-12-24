@@ -68,6 +68,12 @@ tools/serve_shell.py probe_triggers.py --rounds 8
 tools/param_shell.py probe_triggers.py --rounds 8
 ./minidb-check probe_triggers.py --rounds 12 --temp --file
 ./minidb-check probe_temp.py
+./minidb probe_fts_shapes.py --rounds 25
+./minidb-check probe_fts_shapes.py --rounds 5 --file
+tools/param_shell.py probe_fts_shapes.py --rounds 6
+./minidb probe_vec_shapes.py --rounds 6
+./minidb-check probe_vec_shapes.py --rounds 2 --file
+./minidb probe_fts_topk.py --rows 400 --dml 0.05
 ./minidb probe_fkeys.py --rounds 60
 ./minidb-check probe_fkeys.py --rounds 15 --seed 500 --file
 tools/serve_shell.py probe_fkeys.py --rounds 6 --plain

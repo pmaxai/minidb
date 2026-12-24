@@ -9,7 +9,7 @@ scan_rank_topk / fts_match_topk) on random rows and queries:
 
 usage: tools/probe_fts_topk.py [--bin ./minidb] [--rows 80] [--queries 600] [--seed 1] [--dml P]
 (--dml P: before each query, with probability P, an INSERT, UPDATE or
-DELETE changes the table, in all three engines)
+DELETE changes the table, or the rank function is set, in all three engines)
 Exit 1 if anything differs."""
 import argparse
 import json
@@ -29,10 +29,18 @@ FORMS = [
     ("SELECT rowid AS id, rank AS s FROM t WHERE t MATCH {q} ORDER BY s, id LIMIT {k}", "exact"),
     ("SELECT rowid, bm25(t) FROM t WHERE t MATCH {q} ORDER BY bm25(t), rowid LIMIT {k}", "exact"),
     ("SELECT rowid, rank FROM t WHERE x MATCH {q} ORDER BY rank, rowid LIMIT {k}", "exact"),
-    ("SELECT rowid, bm25(t, 2, 1) FROM t WHERE t MATCH {q} ORDER BY bm25(t, 2, 1), rowid LIMIT {k}", "exact"),
+    ("SELECT rowid, bm25(t, {w}) FROM t WHERE t MATCH {q} ORDER BY bm25(t, {w}), rowid LIMIT {k}", "exact"),
+    ("SELECT rowid, bm25(t, {w}) AS s FROM t WHERE t MATCH {q} ORDER BY s {d}, rowid LIMIT {k}", "exact"),
+    ("SELECT rowid, bm25(t, {w}) AS s FROM t WHERE t MATCH {q} ORDER BY s LIMIT {k}", "scores"),
     ("SELECT rowid, rank FROM t WHERE t MATCH {q} ORDER BY 2, 1 LIMIT {k}", "exact"),
+    ("SELECT rowid, rank FROM t WHERE t MATCH {q} AND rank MATCH 'bm25({w})' ORDER BY rank, rowid LIMIT {k}", "exact"),
+    ("SELECT rowid, rank, bm25(t) FROM t({q}, 'bm25({w})') ORDER BY rank LIMIT {k}", "scores"),
     ("SELECT count(*) FROM (SELECT rowid FROM t WHERE t MATCH {q} ORDER BY rank LIMIT {k})", "exact"),
 ]
+
+
+def weights(r):
+    return ", ".join(r.choice(["0", "1", "5.0", "10", "0.1", "2.5", "0.3", "3", "1.0"]) for _ in range(r.choice([1, 2, 2, 3])))
 
 
 def lit(s):
@@ -64,12 +72,14 @@ def main():
     next_id = a.rows + 1
     for _ in range(a.queries):
         if rng.random() < a.dml:
-            op = rng.choice(["ins", "upd", "upd", "del"])
+            op = rng.choice(["ins", "upd", "upd", "del", "rank"])
             rid = rng.randint(1, next_id)
             if op == "ins":
                 stmts.append(("INSERT INTO t(rowid, x, y) VALUES (%d, %s, %s)" % (next_id, lit(md.rand_text(rng)),
                                                                               lit(md.rand_text(rng))), "dml"))
                 next_id += 1
+            elif op == "rank":
+                stmts.append(("INSERT INTO t(t, rank) VALUES ('rank', 'bm25(%s)')" % weights(rng), "dml"))
             elif op == "upd":
                 col = rng.choice(["x", "y"])
                 stmts.append(("UPDATE t SET %s = %s WHERE rowid = %d" % (col, lit(md.rand_text(rng)), rid), "dml"))
@@ -77,8 +87,8 @@ def main():
                 stmts.append(("DELETE FROM t WHERE rowid = %d" % rid, "dml"))
         form, kind = rng.choice(FORMS)
         q = md.rand_query(rng)
-        stmts.append((form.format(q=lit(q), k=rng.choice([0, 1, 2, 3, 5, 10, 100]), o=rng.choice([0, 0, 1, 3])), kind))
-    create = "CREATE VIRTUAL TABLE t USING fts5(x, y)"
+        stmts.append((form.format(q=lit(q), k=rng.choice([0, 1, 2, 3, 5, 10, 100]), o=rng.choice([0, 0, 1, 3]), w=weights(rng), d=rng.choice(["ASC", "DESC"])), kind))
+    create = rng.choice(["CREATE VIRTUAL TABLE t USING fts5(x, y)", "CREATE VIRTUAL TABLE t USING fts5(x, u UNINDEXED, y)", "CREATE VIRTUAL TABLE t USING fts5(x, y, z)"])
     sql = [create + ";"] + ["INSERT INTO t(rowid, x, y) VALUES (%d, %s, %s);" % (r[0], lit(r[1]), lit(r[2])) for r in rows]
     sql += [s + ";" for s, _ in stmts]
     env = dict(os.environ)

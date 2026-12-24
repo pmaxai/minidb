@@ -29,6 +29,8 @@ bool pragma_setting(struct Db *db, const struct PragmaStmt *pr, struct Output *o
 bool pragma_stored(const struct PragmaStmt *pr);
 bool pragma_stores(const struct PragmaStmt *pr);
 bool pragma_query_only(const struct Db *db);
+/* PRAGMA writable_schema = ON: a dump is being loaded (restore.h). */
+bool pragma_restoring(const struct Db *db);
 
 /* PRAGMA table_info's rows (cid, name, type, notnull, dflt_value, pk) for
  * table or view name (NULL: none), each to emit; also the table function

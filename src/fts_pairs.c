@@ -1,7 +1,9 @@
 /* The rows of two words that stand next to each other, for phrases
  * (fts_index_int.h). A search asks for one pair: it is found from the rows
  * that hold both words, and kept; once finding them one by one has cost half
- * as much as all of them would, all are made. */
+ * as much as all of them would, all are made. When many rows have been
+ * loaded, they are made at the end of that (fts_pairs_loaded): searches
+ * come next. */
 #include "fts_index_int.h"
 
 #include <stdlib.h>
@@ -172,7 +174,7 @@ void fts_pairs_free(FtsPairs *p) {
         free(p->all->tf);
         free(p->all);
     }
-    *p = (FtsPairs){0};
+    *p = (FtsPairs){.base = p->base};
 }
 
 /* ---- upkeep ---- */
@@ -265,6 +267,26 @@ static bool kept(const FtsPairs *p, const AllPairs *all, uint32_t a, uint32_t b,
     *tf = all->tf + all->start[no];
     *n = all->start[no + 1] - all->start[no];
     return true;
+}
+
+/* t's index in memory, if it has none though many of its words came by
+ * INSERTs since it was made, or with the last one's `added` rows. */
+static FtsIndex *without_pairs(const Table *t, size_t added) {
+    enum { WORDS_MIN = 50000 };
+    CacheSet *cs = t->fts && fts_pairs_on() ? cache_peek(t) : NULL;
+    FtsIndex *ix = cs ? cs->fts : NULL;
+    if (!ix || ix->cold || ix->pairs.all || ix->tf_full || ix->ids.len < WORDS_MIN) return NULL;
+    return (ix->ids.len - ix->pairs.base) * 3 >= ix->ids.len || added * 3 >= t->rows.len ? ix : NULL;
+}
+
+bool fts_pairs_wanted(const Table *t, size_t added) { return without_pairs(t, added) != NULL; }
+
+void fts_pairs_loaded(const Table *t, size_t added) {
+    FtsIndex *ix = without_pairs(t, added);
+    if (!ix || !fts_index_is(ix, t)) return;
+    cache_build_lock(ix->cset);
+    if (!ix->pairs.all) __atomic_store_n(&ix->pairs.all, make_all(ix), __ATOMIC_RELEASE);
+    cache_build_unlock(ix->cset);
 }
 
 bool fts_pair_find(FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf, size_t *n) {

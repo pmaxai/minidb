@@ -1,0 +1,51 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid", "bm25(b)"], "rows": [[1, -8.8e-07], [2, -1.1578947368421053e-06], [3, -1.0e-06]]}
+{"ok": true, "columns": ["rowid", "bm25(big)"], "rows": [[1, -8.8e-07], [2, -1.1578947368421053e-06], [3, -1.0e-06]]}
+{"ok": true, "columns": ["rowid", "highlight(b, 1, '<', '>')"], "rows": [[1, "c d"], [2, "<a>"], [3, "c <a>"]]}
+{"ok": true, "columns": ["rowid", "highlight(big, 1, '<', '>')"], "rows": [[1, "c d"], [2, "<a>"], [3, "c <a>"]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.1578947368421053e-06], [3, -1.0e-06], [1, -8.8e-07]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3], [3, 1], [3, 2], [3, 3], [4, 1], [4, 2], [4, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3]]}
+{"ok": true, "columns": ["id", "rowid"], "rows": [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [3, 1], [3, 3], [4, null]]}
+{"ok": true, "columns": ["rowid", "rowid"], "rows": [[1, 1], [1, 2], [2, 1], [2, 2], [3, 1], [3, 2]]}
+{"ok": true, "columns": ["rowid", "rowid"], "rows": [[1, 1], [1, 2], [2, 1], [2, 2], [3, 1], [3, 2]]}
+{"ok": true, "columns": ["title"], "rows": [["a b"]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "unable to use function MATCH in the requested context", "line": 28, "column": 31, "hint": "MATCH needs the name of an fts5 table of the FROM list on its left (no NOT), e.g. SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "unable to use function MATCH in the requested context", "line": 29, "column": 31, "hint": "MATCH needs the name of an fts5 table of the FROM list on its left (no NOT), e.g. SELECT * FROM docs_fts WHERE docs_fts MATCH 'word'"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: big", "line": 30, "column": 8, "hint": "columns of big: title, body"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: big", "line": 31, "column": 8, "hint": "columns of big: title, body"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: b.big", "line": 32, "column": 8, "hint": "columns of big: title, body"}}
+{"ok": true, "columns": ["title", "body"], "rows": [["a b", "c d"], ["b", "a"], ["c", "c a"]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["(SELECT z FROM (SELECT highlight(big, 0, '<', '>') AS z FROM big WHERE big MATCH 'a') LIMIT 1)"], "rows": [["<a> b"], ["<a> b"], ["<a> b"]]}
+{"ok": true, "columns": ["id", "(SELECT rowid FROM big WHERE big MATCH qs.q ORDER BY rank, rowid LIMIT 1)"], "rows": [[1, 2], [2, 2], [3, 1], [4, null]]}
+{"ok": true, "columns": ["id", "(SELECT round(bm25(big, 2, 1), 9) FROM big WHERE big MATCH qs.q ORDER BY rank, rowid LIMIT 1)"], "rows": [[1, -1.158e-06], [2, -1.517e-06], [3, -0.449527429], [4, null]]}
+{"ok": true, "columns": ["id", "(SELECT highlight(big, 1, '<', '>') FROM big WHERE big MATCH qs.q ORDER BY bm25(big), rowid LIMIT 1)"], "rows": [[1, "<a>"], [2, "a"], [3, "<c> <d>"], [4, null]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(s, '|') FROM (SELECT snippet(big, 0, '[', ']', '…', 3) AS s, rank FROM big WHERE big MATCH qs.q ORDER BY rank, rowid))"], "rows": [[1, "b|c|[a] b"], [2, "[b]|a [b]"], [3, "a b|[c]"], [4, null]]}
+{"ok": true, "columns": ["id", "rowid", "round(b.rank, 9)"], "rows": [[1, 1, -8.8e-07], [1, 2, -1.158e-06], [1, 3, -1.0e-06], [2, 1, -8.8e-07], [2, 2, -1.158e-06], [3, 1, -0.449527429], [3, 3, -1.375e-06]]}
+{"ok": true, "columns": ["id"], "rows": [[1], [2], [3]]}
+{"ok": true, "columns": ["id"], "rows": [[2]]}
+{"ok": true, "columns": ["id", "(SELECT rowid FROM big WHERE big MATCH qs.q AND rank MATCH 'bm25(5.0, 0.1)' ORDER BY rank, rowid LIMIT 1)"], "rows": [[1, 1], [2, 2], [3, 1], [4, null]]}
+{"ok": true, "columns": ["id", "round(r, 9)"], "rows": [[3, -2.375e-06]]}
+{"ok": true, "columns": ["id", "rowid", "round(x.rank, 9)"], "rows": [[1, 1, -8.8e-07], [2, 2, -1.158e-06], [3, 3, -1.0e-06], [4, null, null]]}
+{"ok": true, "columns": ["rowid"], "rows": [[1], [2]]}

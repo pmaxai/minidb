@@ -48,6 +48,7 @@ typedef struct FtsPairs {
     VEC(PairPost) lists;
     AllPairs *all; /* NULL: not made */
     uint64_t work; /* what finding pairs one by one has cost, in ns */
+    size_t base;   /* words of the rows that were there when the index was made */
 } FtsPairs;
 
 /* An index whose words are read from the file as they are asked for

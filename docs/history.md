@@ -1678,6 +1678,26 @@ search, keyword index from the file, column indexes through writes).
   21.9 -> 2.0 ms, a day of a year's times 32.5 -> 2.7, the last three
   42.9 -> 1.8. tools/probe_cold_ends.py (12,100 processes 0 differ).
 
+## Reflection 45
+2026-12-24 00:20 UTC, reflection 45 (same run, 13 commits since the last).
+- Deep checks at 23:55 UTC: full checking run 6388/6388, fuzzer 15 min
+  (11,035 scripts, 0 problems), small_limits, threads, arm64, all 30 methods,
+  the full run on builds that see no AVX2, no AVX-512, no AMX: ok.
+- Gains: speed first (transactions, single changes, queries in a process of
+  their own: 10-100x), then 9 wrong answers or crashes found in 4 hours by
+  running old probes in new ways: stand-ins for the program (a process per
+  query, literals as parameters, a server), damage aimed at the pages'
+  fields, other compile settings, macOS's types.
+- Lesson: three of the nine were this run's own (23 Dec 17:42-20:32), each in
+  a new short cut for tables still in the file, each past a green gate. A new
+  short cut needs the stand-ins at once, not a probe of its own only (which
+  asks what its author thought of).
+- Waste: chasing the order of ties; SQL leaves it open and SQLite's own
+  versions differ.
+- Next: 1. compounds and joins with ORDER BY … LIMIT that read everything
+  (probe_slow: INTERSECT 2 ms against 0.02); 2. the text model with FP16
+  (Ideas, for the explorer); 3. groups of a join of large cold tables.
+
 ## Reflection 44
 2026-12-23 16:57 UTC, reflection 44 (same run, 13 commits since the last).
 - Deep checks: full checking run 6388/6388, fuzzer 15 min (11,133 scripts,
@@ -1726,3 +1746,22 @@ search, keyword index from the file, column indexes through writes).
   value per group when its key is equal to a GROUP BY term, so more joins
   take the order of their sizes. tools/probe_join_groups.py (22,000
   queries 0 differ).
+
+## Done entries moved 2026-12-24 12:10 UTC
+- 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
+  by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
+  VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
+  gate now (test_realtext had failed unseen for an hour).
+  exp/vector_index-qplanes merged as default, too (the query's planes with
+  AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
+- 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
+  million numbers of 11 classes, before 1-7% of a class differed;
+  tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
+  become part of WHERE (HAVING k = 17, 200,000 rows: 1.8 ms -> 10 us, by the
+  index), others are checked before the sums are finished, so groups they
+  drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
+  A damaged row count in the file could make a DELETE run for hours
+  (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
+- 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
+  estimate's sample relative to its lists' means: searches below recall 1
+  x1.03-1.09, 200,000 rows now by groups, too).

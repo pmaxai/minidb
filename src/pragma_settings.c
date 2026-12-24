@@ -11,6 +11,7 @@
 #include "exec_int.h"
 #include "parser.h"
 #include "pragma.h"
+#include "restore.h"
 #include "store.h"
 
 typedef struct Setting {
@@ -27,12 +28,13 @@ static const char *const temp_words[] = {"default", "file", "memory", NULL};
 static const char *const lock_words[] = {"normal", "exclusive", NULL};
 static const char *const delete_words[] = {"off", "on", "fast", NULL};
 
-enum { USER_VERSION, APPLICATION_ID, QUERY_ONLY, JOURNAL_MODE };
+enum { USER_VERSION, APPLICATION_ID, QUERY_ONLY, JOURNAL_MODE, WRITABLE_SCHEMA };
 static const Setting settings[] = {
     [USER_VERSION] = {"user_version", "user_version", 0, NULL, STORED, false},
     [APPLICATION_ID] = {"application_id", "application_id", 0, NULL, STORED, false},
     [QUERY_ONLY] = {"query_only", "query_only", 0, NULL, SETS, false},
     [JOURNAL_MODE] = {"journal_mode", "journal_mode", 0, journal_words, SHOWS, true},
+    [WRITABLE_SCHEMA] = {"writable_schema", "writable_schema", 0, NULL, SETS, false}, /* (dumps: restore.c) */
     {"synchronous", "synchronous", 2, sync_words, SETS, false},
     {"cache_size", "cache_size", -2000, NULL, SETS, false},
     {"busy_timeout", "timeout", 0, NULL, SHOWS, false},
@@ -54,7 +56,6 @@ static const Setting settings[] = {
     {"freelist_count", "freelist_count", 0, NULL, FIXED, false},
     {"legacy_alter_table", "legacy_alter_table", 0, NULL, FIXED, false},
     {"ignore_check_constraints", "ignore_check_constraints", 0, NULL, FIXED, false},
-    {"writable_schema", "writable_schema", 0, NULL, FIXED, false},
 };
 #define NSETTINGS ((int)(sizeof settings / sizeof *settings))
 _Static_assert(sizeof settings / sizeof *settings <= (size_t)SETTINGS_MOST, "Db.settings has room for all");
@@ -72,9 +73,11 @@ bool pragma_stored(const PragmaStmt *pr) {
     return i >= 0 && settings[i].how == STORED;
 }
 
-bool pragma_stores(const PragmaStmt *pr) { return pr->has_value && pragma_stored(pr); }
+bool pragma_stores(const PragmaStmt *pr) { return pr->has_value && (pragma_stored(pr) || setting_of(pr) == WRITABLE_SCHEMA); } /* (its end: restore_end) */
 
 bool pragma_query_only(const Db *db) { return db->settings[QUERY_ONLY].v != 0; }
+
+bool pragma_restoring(const Db *db) { return db->settings[WRITABLE_SCHEMA].v != 0; }
 
 /* A leading whole number, 0 without one or beyond 32 bits (as SQLite). */
 static int64_t number(const char *s) {
@@ -180,7 +183,10 @@ bool pragma_setting(Db *db, const PragmaStmt *pr, Output *out, DbError *err, boo
         int64_t v;
         if (value_of(db, pr, s, &v, err)) {
             if (s->how == STORED && !store(db, i, v, err)) return false;
+            const bool ends = i == WRITABLE_SCHEMA && own->v && !v;
             *own = (SessionSetting){v, true};
+            if (i == WRITABLE_SCHEMA && v) db->restore_from = catalog_next_seq();
+            if (ends && !restore_end(db, err)) return false;
         } else if (err->set) {
             return false;
         }

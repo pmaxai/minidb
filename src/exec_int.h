@@ -58,6 +58,7 @@ struct Db {
     HashMap vindexes; /* name (case-insensitive) → VecIndex* */
     Arena stmt_arena;
     struct Trig *trig; /* triggers, parsed (trigger.c; NULL: none yet) */
+    uint64_t restore_from; /* Table.seq of what a dump being loaded makes: from here on (restore.c) */
     bool temp_used;     /* there has been a TEMP object: PRAGMA database_list has a line temp */
     bool temp_triggers; /* there may be TEMP triggers on stored tables (temp.h) */
     struct FkState *fk; /* PRAGMA foreign_keys (fkey.c; NULL: never on) */
@@ -417,6 +418,7 @@ typedef struct Source {
     bool *hidden;     /* per column: the right side of USING (not in *,
                          not for unqualified names); NULL = none */
     struct FtsMatchCache *match; /* fts5 source: its `t MATCH q` (bm25/rank) */
+    const double *rank_w;        /* … FromItem.rank_w */
     const FromItem *lateral; /* a table function run again for each row of the levels before it */
     /* per column: merged by a RIGHT / FULL JOIN's USING with column
      * using_c of source using_k - 1 (0: not): the column is then SQLite's
@@ -661,10 +663,17 @@ void sub_groups_free(Db *db);
  * subquery: only with subs); false if there is no such term. */
 bool scan_rowid_bounds(Scan *sc, Table *t, const Expr *where, int64_t *lo, int64_t *hi);
 bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int64_t **ids, int *n);
+/* `rank MATCH 'bm25(10.0, 5.0)'` (or = …) in WHERE, before it is bound: what
+ * the column rank of that fts5 table is in this query (FromItem.rank_w); the
+ * term goes. fts_rank_set: the same for t('query', 'bm25(…)'). False: no such
+ * function. */
+bool fts_rank_terms(EvalCtx *ctx, Select *s, SourceList *sl, Expr **where);
+bool fts_rank_set(EvalCtx *ctx, FromItem *it, Source *s, const Expr *text);
 /* A `t MATCH constant` term of the AND chain w; NULL: none. */
 const Expr *fts_match_term(const Expr *w, const Table *t);
-/* Is e the plain rank (rank, bm25(t)) of the MATCH fc? */
-bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc);
+/* Is e the rank (rank, bm25(t), bm25(t, constants)) of the MATCH fc? plain:
+ * without weights. */
+bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc, bool plain);
 /* Joins: row r (NULL: all NULLs) of source k into the wide row. */
 void scan_fill(Scan *sc, int k, const Row *r);
 /* access.c: which column of source k a join's expression is (ncols: the
@@ -681,7 +690,7 @@ size_t scan_cc_next(Scan *sc, Table *t);
 bool scan_narrow_match(Scan *sc, Table *t, const Expr *where);
 /* After scan_narrow, for SELECT … FROM t WHERE t MATCH const ORDER BY
  * rank [, …] LIMIT k (no other WHERE terms, no DISTINCT; rank or bm25(t)
- * without weights, also through a result alias): the scan visits only the
+ * also with constant weights, also through a result alias): the scan visits only the
  * rows whose rank can be among the first k (fts_match_topk). False on an
  * error (ctx->err set). */
 bool scan_rank_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int *ref, int64_t k);

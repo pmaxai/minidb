@@ -4,7 +4,7 @@ Updated: 2026-12-24 08:34 UTC
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
-Last run: unfinished: this run is still working (03:44 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (12:10 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,22 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 12:10 UTC (24 Dec) keyword search as applications write it: MATCH by the
+  table's name when it has an alias, rank / bm25() / highlight() in subqueries
+  that run again (both were errors), rank of a LEFT JOIN's missing row is NULL;
+  the rank function can be set (INSERT INTO t(t, rank) …, rank MATCH 'bm25(10, 1)').
+  Speed: bm25() with weights from the postings: 200 searches of 200,000 documents
+  6.6 -> 1.0 s, one in a process of its own 148 -> 19 ms. Fix: word pairs are
+  made when a load ends, not in the searches (keyword 0.036 -> 0.015 s, hybrid
+  0.057 -> 0.013). The dump of an SQLite database loads, with fts5 tables (restore.c).
+- 11:56 UTC (24 Dec) TEMP tables, views and triggers are a session's own
+  everywhere (temp.c): in the server, TEMP triggers on stored tables, over USE
+  BRANCH; changes to them take no lock. sqlite_sequence can be written.
+  tools/probe_temp.py, probe_triggers.py --temp: 300,000 statements, 0 differ.
+- 11:28 UTC (24 Dec) FULL and RIGHT JOINs become LEFT and inner joins where
+  WHERE allows it (75 s -> 0.1 ms for one of the probe's); conditions with a
+  subquery in an ON are tested early; a join ends when a table has no row for a
+  constant key.
 - 08:34 UTC (24 Dec) settings (pragma_settings.c): PRAGMA user_version and
   application_id are kept in the database, with transactions and branches (the
   way applications number their schema; both answered nothing before);
@@ -66,23 +82,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   tools/probe_triggers.py: 600,000 random statements against SQLite, also
   through a server, with parameters, a process per statement and on files:
   0 differ but one (a subquery SQLite runs once per statement).
-- 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
-  by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
-  VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
-  gate now (test_realtext had failed unseen for an hour).
-  exp/vector_index-qplanes merged as default, too (the query's planes with
-  AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
-- 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
-  million numbers of 11 classes, before 1-7% of a class differed;
-  tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
-  become part of WHERE (HAVING k = 17, 200,000 rows: 1.8 ms -> 10 us, by the
-  index), others are checked before the sums are finished, so groups they
-  drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
-  A damaged row count in the file could make a DELETE run for hours
-  (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
-- 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
-  estimate's sample relative to its lists' means: searches below recall 1
-  x1.03-1.09, 200,000 rows now by groups, too).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -94,7 +93,7 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 3. Hub sessions store no indexes yet (index data is written inside their
    commits).
 4. SQL not done (found by trying everyday statements, 04:45 UTC):
-   TEMP triggers on stored tables, TEMP tables in the server, a stored rank function of fts5 tables; compounds with a COLLATE term in ORDER BY or 4+ cores of
+   fts5vocab; compounds with a COLLATE term in ORDER BY or 4+ cores of
    mixed collations (probe_compound --coll 2 of 6400). The unique keys of
    indexes on expressions / partial ones (xindex.c) are kept through
    appends and in-place UPDATEs, made again after a DELETE.
@@ -119,21 +118,23 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
-2026-12-24 00:20 UTC, reflection 45 (same run, 13 commits since the last).
-- Deep checks at 23:55 UTC: full checking run 6388/6388, fuzzer 15 min
-  (11,035 scripts, 0 problems), small_limits, threads, arm64, all 30 methods,
-  the full run on builds that see no AVX2, no AVX-512, no AMX: ok.
-- Gains: speed first (transactions, single changes, queries in a process of
-  their own: 10-100x), then 9 wrong answers or crashes found in 4 hours by
-  running old probes in new ways: stand-ins for the program (a process per
-  query, literals as parameters, a server), damage aimed at the pages'
-  fields, other compile settings, macOS's types.
-- Lesson: three of the nine were this run's own (23 Dec 17:42-20:32), each in
-  a new short cut for tables still in the file, each past a green gate. A new
-  short cut needs the stand-ins at once, not a probe of its own only (which
-  asks what its author thought of).
-- Waste: chasing the order of ties; SQL leaves it open and SQLite's own
-  versions differ.
-- Next: 1. compounds and joins with ORDER BY … LIMIT that read everything
-  (probe_slow: INTERSECT 2 ms against 0.02); 2. the text model with FP16
-  (Ideas, for the explorer); 3. groups of a join of large cold tables.
+2026-12-24 12:10 UTC, reflection 46 (same run, 22 commits since the last).
+- Deep checks at 11:17 UTC: full checking run 6388/6388, fuzzer 11 min (8,053
+  scripts, 0 problems), damaged files, small_limits, threads, arm64, macOS,
+  all methods: ok. warnings.sh found variables another gcc may warn about
+  (fixed), small_limits.sh a query that took 75 s (FULL JOIN, fixed).
+- Wasted, and worse: my speed step b2a513e moved work out of the load into the
+  first searches. The quick benchmark (20,000 documents) said "level"; the full
+  one was 2.5x slower on keyword and 4x on hybrid for an hour and a half, until
+  the explorer wrote it down. Rule (docs/DEVELOPMENT.md): after a change to what
+  is made when, run that group of the FULL benchmark, `bench.py --only …`.
+- Gains: probes that write queries as applications do (probe_fts_shapes.py)
+  found in its first minute that `FROM docs_fts f … WHERE docs_fts MATCH 'x'` and
+  every subquery with rank or bm25() that runs twice were errors, since stage 8.
+  Older probes varied the query text, never the way the table is named.
+- Returning kind of failure: names. Aliases, hidden columns, NEW, keywords, TEMP:
+  each module had its own idea of what a name reaches.
+- Next: 1. shapes for the other parts (JSON, dates, windows as applications write
+  them); 2. a rule in tools/ab.py or gate.sh that runs the full keyword, vector
+  and hybrid benchmarks when their sources changed; 3. the explorer's pair_runs;
+  4. ORDER BY a.id, b.id LIMIT k over a cross join reads a whole group.

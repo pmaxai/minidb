@@ -586,6 +586,7 @@ bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err) {
     if (ok && !ins->nups && b.rows.len && (!by_row || (t = db_table_in(db, ins->table, ins->schema)))) { /* (another version now) */
         bool vectors = false;
         for (int c = 0; c < t->ncols; c++) vectors |= t->cols[c].vec_dims > 0;
+        if (t->fts && !db->hub && !out->more && !t->partial) vectors = fts_pairs_wanted(t, b.rows.len); /* (… or words) */
         if (vectors && !db->loaded) db->loaded = xstrndup(t->name, strlen(t->name)), db->loaded_rows = b.rows.len;
     }
     vec_free(&b.rows);

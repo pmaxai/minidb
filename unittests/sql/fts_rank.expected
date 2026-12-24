@@ -1,0 +1,42 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 4}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.4193548387096776e-06], [4, -9.565217391304349e-07], [1, -8.8e-07]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.981981981981982e-06], [1, -1.9130434782608697e-06], [4, -1.746031746031746e-06]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -1.9130434782608697e-06]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid rank function for fts5 table ft: nosuch(10.0)", "line": 7, "column": 66, "hint": "expected rank MATCH 'bm25(10.0, 5.0)': bm25 with a weight per column"}}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.981981981981982e-06], [1, -1.9130434782608697e-06], [4, -1.746031746031746e-06]]}
+{"ok": true, "columns": ["rowid", "bm25(ft)"], "rows": [[2, -1.4193548387096776e-06], [1, -8.8e-07], [4, -9.565217391304349e-07]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.981981981981982e-06], [1, -1.9130434782608697e-06], [4, -1.746031746031746e-06]]}
+{"ok": true, "columns": ["rowid", "rank", "bm25(ft)"], "rows": [[2, -1.981981981981982e-06, -1.4193548387096776e-06], [4, -1.746031746031746e-06, -9.565217391304349e-07], [1, -1.9130434782608697e-06, -8.8e-07]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.7254901960784317e-06], [4, -1.3333333333333334e-06]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid rank function for fts5 table ft: nosuch(1)", "line": 15, "column": 16, "hint": "expected INSERT INTO ft(ft, rank) VALUES ('rank', 'bm25(10.0, 5.0)'): bm25 with a weight per column"}}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.7254901960784317e-06], [4, -1.3333333333333334e-06]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid rank function for fts5 table ft: bm25(1.0", "line": 17, "column": 16, "hint": "expected INSERT INTO ft(ft, rank) VALUES ('rank', 'bm25(10.0, 5.0)'): bm25 with a weight per column"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid rank function for fts5 table ft: bm25('x')", "line": 18, "column": 16, "hint": "expected INSERT INTO ft(ft, rank) VALUES ('rank', 'bm25(10.0, 5.0)'): bm25 with a weight per column"}}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.7254901960784317e-06], [4, -1.3333333333333334e-06]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[2, -1.4193548387096776e-06], [4, -9.565217391304349e-07]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2], [4], [1]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE VIRTUAL TABLE ft USING fts5(title, body)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["1653,253,603,953,1303,2003,2353,2703"]]}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["1653,253,603,953,1303,2003,2353,2703"]]}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["36,421,1191,1576,2346,2731,91,201"]]}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["36,421,1191,1576,2346,2731,91,201"]]}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["36,91,146,201,256,311,366,421"]]}
+{"ok": true, "columns": ["group_concat(rowid)"], "rows": [["36,91,146,201,256,311,366,421"]]}
+{"ok": true, "columns": ["rowid", "rank"], "rows": []}
+{"ok": true, "columns": ["rowid", "bm25(big, 2)"], "rows": []}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -1.2251651778812598], [6, -1.2251651778812598], [11, -1.2251651778812598]]}
+{"ok": true, "columns": ["rowid", "bm25(big, 0, 3)"], "rows": [[1, -1.2251651778812598], [6, -1.2251651778812598], [11, -1.2251651778812598]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "rank"], "rows": [[1, -1.2251651778812598], [6, -1.2251651778812598], [11, -1.2251651778812598]]}

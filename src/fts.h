@@ -29,6 +29,10 @@ typedef struct FtsTable {
      * are copies all the same: what INSERTs (of triggers) and the commands
      * 'rebuild', 'delete' and 'delete-all' make of them (fts_command.c). */
     char *content, *content_rowid;
+    /* INSERT INTO t(t, rank) VALUES ('rank', 'bm25(10.0, 5.0)'): that text,
+     * and its weight per column; else NULL */
+    char *rank;
+    double *rank_w;
 } FtsTable;
 
 /* Checks the module and its arguments, adds the columns to t and sets
@@ -37,6 +41,10 @@ typedef struct FtsTable {
  * (they must match). */
 bool fts_table_create(Table *t, const CreateTable *c, bool loading, DbError *err);
 FtsTable *fts_table_clone(const FtsTable *f);
+/* The rank function (FtsTable.rank). False: not bm25() with numbers. */
+bool fts_table_rank(FtsTable *f, const char *text);
+/* The weights in such a text, one for each of ncols columns. */
+bool fts_rank_weights(const char *text, int ncols, double *w);
 /* ALTER TABLE … RENAME TO: the name in sql becomes "new_name". */
 void fts_table_rename(FtsTable *f, const char *new_name);
 /* The error for statements an fts5 table refuses (CREATE INDEX, ADD

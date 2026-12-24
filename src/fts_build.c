@@ -431,6 +431,7 @@ bool fts_build_from(FtsIndex *ix, const Table *t, const FtsFile *f) {
         }
         ix->slots.n = ix->slots.live = n;
         ix->ntok = (int64_t)f->ntok;
+        ix->pairs.base = ix->ids.len;
         ix->ver = t->version;
         ix->serial = fts_new_serial();
     }
@@ -460,6 +461,7 @@ FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a) {
         clear(ix);
         hm_init(&ix->terms, false);
         add_rows(ix, t, 0, a);
+        ix->pairs.base = ix->ids.len;
         if (t->uid && t->rows.len >= STORED_INDEX_ROWS) made = true;
     }
     ix->ver = t->version;

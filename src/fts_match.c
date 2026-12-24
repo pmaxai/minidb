@@ -574,6 +574,23 @@ static double weight_value(Value v) {
     return value_as_real(v);
 }
 
+bool fts_weights(EvalCtx *ctx, const Expr *e, const FtsTable *f, const double **out) {
+    *out = e->fts_fn == FTS_FN_RANK ? e->fts_w : NULL;
+    if (e->fts_fn != FTS_FN_BM25 || e->nargs < 2) return true;
+    double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
+    bool plain = true;
+    for (int c = 0; c < f->ncols; c++) {
+        w[c] = 1.0;
+        if (c + 1 >= e->nargs) continue;
+        Value v;
+        if (!eval_expr(ctx, e->args[c + 1], &v)) return false;
+        w[c] = weight_value(v);
+        plain &= w[c] == 1.0;
+    }
+    if (!plain) *out = w;
+    return true;
+}
+
 static int cmp_i64(const void *a, const void *b) {
     int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
     return x < y ? -1 : x > y;
@@ -660,18 +677,18 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out) {
 static bool aux_eval(EvalCtx *ctx, const Expr *e, FtsMatchCache *fc, Value *out) {
     if (e->fts_fn == FTS_FN_HIGHLIGHT) return fts_highlight(ctx, e, fc, out);
     if (e->fts_fn == FTS_FN_SNIPPET) return fts_snippet(ctx, e, fc, out);
-    if (!fc || !fc->q) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
+    const bool none = e->fts_join && ctx->row[e->col + e->fts_table->ncols].type == VT_NULL; /* (a LEFT JOIN's row of NULLs) */
+    if (!fc || !fc->q || none) { /* no MATCH: SQLite's rank is NULL, bm25 -0.0 */
         *out = e->fts_fn == FTS_FN_RANK ? v_null() : v_real(-0.0);
         return true;
     }
     const FtsTable *f = fts_match_table(fc)->fts;
-    double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
-    for (int c = 0; c < f->ncols; c++) {
-        w[c] = 1.0;
-        if (e->fts_fn != FTS_FN_BM25 || c + 1 >= e->nargs) continue;
-        Value v;
-        if (!eval_expr(ctx, e->args[c + 1], &v)) return false;
-        w[c] = weight_value(v);
+    const double *w;
+    if (!fts_weights(ctx, e, f, &w)) return false;
+    if (!w) {
+        double *ones = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
+        for (int c = 0; c < f->ncols; c++) ones[c] = 1.0;
+        w = ones;
     }
     if (!fts_bm25_stats(ctx, fc)) return false;
     ColToks *cols = row_toks(ctx, fc, fc->q, ctx->row + e->col);

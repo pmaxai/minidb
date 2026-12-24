@@ -34,6 +34,23 @@ static void enc_fkey(StrBuf *sb, const ForeignKey *f) {
 }
 
 /* The CREATE texts: the table's, then one per index of columns. */
+/* An fts5 table's CREATE text, then the rank function if it has its own. */
+enum { RANK_FOLLOWS = 1 };
+
+static void enc_fts(StrBuf *sb, const FtsTable *f) {
+    if (!f || !f->rank) {
+        enc_str(sb, f ? f->sql : NULL);
+        return;
+    }
+    StrBuf all;
+    sb_init(&all);
+    sb_puts(&all, f->sql);
+    sb_putc(&all, RANK_FOLLOWS);
+    sb_puts(&all, f->rank);
+    enc_str(sb, sb_cstr(&all));
+    sb_free(&all);
+}
+
 static bool has_texts(const Table *t) {
     bool any = t->sql;
     for (size_t i = 0; i < t->keys.len; i++) any |= t->keys.items[i].sql != NULL;
@@ -68,7 +85,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_u32(sb, (uint32_t)t->nchecks);
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i].sql);
     enc_str(sb, t->view_sql);
-    enc_str(sb, t->fts ? t->fts->sql : NULL);
+    enc_fts(sb, t->fts);
     const bool texts = has_texts(t);
     bool places = false; /* (where the CHECKs were written) */
     for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
@@ -179,11 +196,15 @@ static bool dec_checks(Dec *d, Arena *a, Table *t) {
     return d->ok;
 }
 
-/* The fts5 part of a table is made again from its CREATE text. */
-static bool make_fts(Table *t, const char *sql, Arena *a) {
+/* The fts5 part of a table is made again from its CREATE text (and the rank
+ * function behind it: enc_fts). */
+static bool make_fts(Table *t, const char *kept, Arena *a) {
     DbError err = {0};
+    const char *end = strchr(kept, RANK_FOLLOWS);
+    const char *sql = end ? arena_strndup(a, kept, (size_t)(end - kept)) : kept;
     Stmt *st = parse_statement(a, sql, strlen(sql), &err);
-    return st && st->kind == ST_CREATE_TABLE && st->create->module && fts_table_create(t, st->create, true, &err);
+    return st && st->kind == ST_CREATE_TABLE && st->create->module && fts_table_create(t, st->create, true, &err) &&
+           (!end || fts_table_rank(t->fts, end + 1));
 }
 
 static void dec_triggers(Dec *d, Arena *a, Table *t) {

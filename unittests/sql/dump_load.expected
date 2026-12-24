@@ -1,0 +1,148 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "body", "tag"], "rows": [[10, "hello worlds", 1.5], [12, "running fast", null], [99, {"blob": "00"}, "x"]]}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[2, "two"], [3, "three"]]}
+{"ok": true, "columns": ["rowid", "round(rank, 6)"], "rows": [[10, -0.424082]]}
+{"ok": true, "columns": ["type", "name"], "rows": [["trigger", "ai"], ["table", "docs"], ["table", "f"], ["table", "ft"], ["index", "i"], ["table", "sqlite_sequence"], ["table", "u"]]}
+{"ok": true, "columns": ["name", "seq"], "rows": [["docs", 3]]}
+{"ok": true, "columns": ["user_version"], "rows": [[0]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["rowid"], "rows": [[2], [4]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["rowid", "body", "tag"], "rows": [[10, "hello worlds", 1.5], [12, "running fast", null], [99, {"blob": "00"}, "x"]]}
+{"ok": true, "columns": ["rowid", "title"], "rows": [[2, "two"], [3, "three"]]}
+{"ok": true, "columns": ["writable_schema"], "rows": [[0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be modified", "line": 139, "column": 13, "hint": "it lists what is there: CREATE, ALTER TABLE and DROP change it"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "table sqlite_master may not be modified", "line": 141, "column": 13, "hint": "only the dump of an SQLite database does, with the text of a CREATE VIRTUAL TABLE: expected CREATE, ALTER TABLE or DROP"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such module: fts4", "line": 142, "column": 13, "hint": "expected fts5, found 'fts4'; the table's rows come next, into g_content(id, c0, c1, …): expected a CREATE VIRTUAL TABLE of your own and INSERT INTO it (rowid, …) SELECT * FROM g_content"}}
+{"ok": false, "error": {"code": "no_such_tokenizer", "message": "no such tokenizer: porter", "line": 143, "column": 13, "hint": "available tokenizers: unicode61, trigram; the table's rows come next, into g_content(id, c0, c1, …): expected a CREATE VIRTUAL TABLE of your own and INSERT INTO it (rowid, …) SELECT * FROM g_content"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "a contentless fts5 table cannot be loaded from a dump: h", "line": 146, "column": 13, "hint": "a dump has its index only, in SQLite's own format: create it without content = '' and insert the text again"}}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["id", "c0"], "rows": [[5, "kept"]]}
+{"ok": true, "columns": ["name"], "rows": [["g_content"]]}

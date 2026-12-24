@@ -19,6 +19,7 @@
 #include "reader.h"
 #include "store.h"
 #include "temp.h"
+#include "restore.h"
 #include "fkey.h"
 #include "trigger.h"
 
@@ -443,7 +444,8 @@ static bool exec_dml(Db *db, Stmt *st, Output *out, DbError *err) {
     Output *o = out;
     const char *table = st->kind == ST_INSERT ? st->insert->table : st->kind == ST_UPDATE ? st->update->table : st->del->table;
     const char schema = st->kind == ST_INSERT ? st->insert->schema : st->kind == ST_UPDATE ? st->update->schema : st->del->schema;
-    bool undo = false; /* RETURNING may fail when the changes are made */
+    bool undo = false, restored; /* RETURNING may fail when the changes are made */
+    if (st->kind == ST_INSERT && restore_insert(db, st, out, err, &restored)) return restored;
     const bool counts = sequence_open(db, table, schema);
     if (st->nret) {
         if (!returning_check(db, st, table, err)) {
@@ -523,7 +525,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         ctes_push(db, st->ctes, st->nctes, NULL);
         switch (st->kind) {
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
-        case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, text, out, &err); break;
+        case ST_CREATE_TABLE: if (!restore_create(db, st->create, out, &err, &ok)) ok = exec_create_table(db, st->create, text, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
         case ST_INSERT:
         case ST_UPDATE:

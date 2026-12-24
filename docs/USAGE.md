@@ -544,7 +544,7 @@ INSERT INTO u (email) VALUES ('ann@X.org');
   runs, instead of scanning the table once per outer row.
 - `t MATCH 'constant'` on an fts5 table reads only the rows the posting
   index finds (see "Keyword search"); with `ORDER BY rank LIMIT k` (or
-  `bm25(t)` without weights) the candidates are scored in one pass and
+  `bm25(t, …)` with constant weights) the candidates are scored in one pass and
   only those that can be among the first `k` go on through the query.
 - `ORDER BY vec_distance_cosine(col, constant) LIMIT k` (also
   `vec_distance_l2`, either argument order, `DESC`, with any `WHERE`):
@@ -1304,8 +1304,9 @@ prefixes `parc*`, `^first`, `NEAR(a b, 5)`, column filters `col:`,
 `{a b}:`, `-col:`, brackets, and `AND`, `OR`, `NOT` (upper case only;
 neighbours without an operator are joined by AND, which binds tighter
 than `NOT`, then `AND`, then `OR`). `t = 'query'` is the same as
-`t MATCH 'query'`; the left side may be the table's name or alias, or
-one of its columns. As in SQLite, `FROM t('query')` is the same as `FROM t
+`t MATCH 'query'`; the left side may be the table's name (also when it
+has an alias: `FROM notes n … WHERE notes MATCH`), its alias, or one of its
+columns. As in SQLite, `FROM t('query')` is the same as `FROM t
 WHERE t MATCH 'query'` (in a `LEFT JOIN` the condition joins its `ON`):
 `SELECT rowid, title FROM notes('parc*') ORDER BY rank;` gives
 `{"ok": true, "columns": ["rowid", "title"], "rows": [[10, "Lost parcel"], [11, "Invoice"]]}`. A broken query is a `syntax_error` with what was
@@ -1325,7 +1326,10 @@ on thousands of random queries; `tools/fts_matchdiff.py --bm25`):
 `bm25(t [, w1, w2, …])` is the BM25 score of the row for the query
 (lower = better; optional weights per column, default 1.0), the hidden
 column `rank` is `bm25(t)` (NULL without a `MATCH`), so `ORDER BY rank`
-lists the best rows first; `highlight(t, column_number, open, close)`
+lists the best rows first (what `rank` is can be set: for the table, kept with
+it, by `INSERT INTO notes(notes, rank) VALUES ('rank', 'bm25(10.0, 1.0)')`, for
+one query by `… AND rank MATCH 'bm25(10.0, 1.0)'` or `FROM notes('query',
+'bm25(10.0, 1.0)')`); `highlight(t, column_number, open, close)`
 returns the column's text with each hit wrapped (neighbouring and
 overlapping hits share one wrapping):
 
@@ -1394,8 +1398,7 @@ The same triggers work for vectors: `INSERT INTO docs_vec(id, emb) VALUES
 SQLite's maintenance commands for fts5 tables are accepted (`optimize`,
 `integrity-check`, `merge`, `automerge`, …) and have nothing to do: the
 index always matches the table (so does `rebuild` on a table with its own
-text). Only the `rank` setting is refused; `ORDER BY bm25(t, w1, w2)` takes
-column weights in the query.
+text); `rank` sets what the hidden column `rank` is (see above).
 
 ```sql
 INSERT INTO notes(notes) VALUES ('optimize');
@@ -1419,8 +1422,10 @@ about 0.05 ms each, prefixes and `a NOT b` with a very common `a` about
 0.3 ms). Word pairs are found when a phrase first asks for them; once that
 has cost half as much as all pairs of the table would (some hundred phrases),
 all are made (`MINIDB_FTS_PAIRS=0` does without).
-Not yet: a top-k that skips rows which cannot reach the best k (every
-candidate row is scored).
+Weights per column (`bm25(t, 10.0, 1.0)`) cost about the same: a row's words
+are only looked up in its columns if its rank could be among the best with all
+hits in the heaviest column. Not yet: a top-k that skips rows without looking
+at their counts at all.
 
 ## Switchable methods
 
@@ -1516,6 +1521,20 @@ memory (sort buffers, temporary tables, intermediate values) passes 1.5
 GB, and a statement whose output would pass 512 MB (each output line is
 built in memory first; add a `LIMIT`).
 
+## Coming from SQLite
+
+The dump of an SQLite database is a script that minidb runs:
+`sqlite3 old.db .dump | ./minidb new.db`, or in Python
+`"\n".join(sqlite3.connect("old.db").iterdump())`. Tables, indexes, views,
+triggers, `AUTOINCREMENT` counters, `user_version` (which a dump does not have:
+set it) and fts5 tables arrive as they were: of those the dump has the inner
+tables (`t_content`, `t_data` …), from which the rows are taken; the index is
+made anew. Not taken over: a contentless fts5 table (`content = ''`: its text is
+not in the dump), virtual tables of other modules (fts4, rtree, vec0 …), fts5
+tables with a tokenizer that minidb does not have. The error says so, and their
+inner tables are kept as ordinary ones, so that `INSERT INTO t(rowid, …) SELECT *
+FROM t_content` can fill a table of your own.
+
 ## Planned (not done yet)
 
-A stored `rank` function for fts5 tables.
+`fts5vocab`; virtual tables of other modules.

@@ -8,6 +8,7 @@
 
 #include "strbuf.h"
 #include "util.h"
+#include "value.h"
 
 static char *dupstr(const char *s) { return xstrndup(s, strlen(s)); }
 
@@ -264,7 +265,47 @@ FtsTable *fts_table_clone(const FtsTable *f) {
     int unknown = 0;
     char msg[64];
     c->tok = fts_tokenizer_new((const char *const *)c->tok_argv, c->tok_argc, &unknown, msg, sizeof msg);
+    if (f->rank) fts_table_rank(c, f->rank);
     return c;
+}
+
+/* bm25( [number [, number …]] ) */
+bool fts_rank_weights(const char *text, int ncols, double *w) {
+    const char *p = text + strspn(text, " \t\n");
+    if (ascii_casecmp_n(p, 4, "bm25", 4) != 0) return false;
+    p += 4 + strspn(p + 4, " \t\n");
+    if (*p++ != '(') return false;
+    for (int c = 0; c < ncols; c++) w[c] = 1.0;
+    p += strspn(p, " \t\n");
+    bool ok = *p == ')';
+    for (int c = 0; !ok; c++) {
+        const size_t n = strspn(p, "+-0123456789.eE");
+        bool whole;
+        const Value v = text_to_number(p, (uint32_t)n, &whole);
+        if (!n || !whole) break;
+        if (c < ncols) w[c] = v.type == VT_INT ? (double)v.u.i : v.u.r;
+        p += n + strspn(p + n, " \t\n");
+        ok = *p == ')';
+        if (!ok && *p != ',') break;
+        if (!ok) p += 1 + strspn(p + 1, " \t\n");
+    }
+    return ok && !p[1 + strspn(p + 1, " \t\n")];
+}
+
+bool fts_table_rank(FtsTable *f, const char *text) {
+    double *w = xmalloc(sizeof *w * ((size_t)f->ncols + 1));
+    const bool ok = fts_rank_weights(text, f->ncols, w);
+    bool plain = true;
+    for (int c = 0; c < f->ncols && ok; c++) plain &= w[c] == 1.0;
+    if (ok) {
+        char *kept = dupstr(text);
+        free(f->rank);
+        free(f->rank_w);
+        f->rank = kept;
+        f->rank_w = plain ? NULL : w;
+    }
+    if (!ok || plain) free(w);
+    return ok;
 }
 
 #define SQL_PREFIX "CREATE VIRTUAL TABLE "
@@ -302,5 +343,7 @@ void fts_table_free(FtsTable *f) {
     free(f->unindexed);
     free(f->content);
     free(f->content_rowid);
+    free(f->rank);
+    free(f->rank_w);
     free(f);
 }

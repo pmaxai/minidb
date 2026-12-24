@@ -432,19 +432,22 @@ void fts_cold_end(Table *to) {
 /* ---- the rows ---- */
 
 /* The slots of the rows that may match (*exact: they all do), or of those
- * that can be among the first k by rank; false: not to be found this way. */
-static bool find_slots(Scan *sc, const FtsIndex *ix, const Expr *m, bool rank, const uint32_t **slots, size_t *n, bool *exact) {
+ * that can be among the first k by `rank` (or NULL); false: not to be found
+ * this way. */
+static bool find_slots(Scan *sc, const FtsIndex *ix, const Expr *m, const Expr *rank, const uint32_t **slots, size_t *n, bool *exact) {
     EvalCtx *ctx = sc->ctx;
     Value q;
+    const double *w = NULL;
+    if (rank && !fts_weights(ctx, rank, fts_match_table(m->fts)->fts, &w)) return false;
     FqNode *tree = eval_expr(ctx, m->b, &q) ? fts_match_query(ctx, m->fts, q) : NULL;
     if (!tree) return false;
     if (m->fts->only_col >= 0) tree = fts_query_restrict(ctx->arena, tree, ix->ncols, m->fts->only_col);
     const FtsCand c = fts_index_candidates(ix, tree, ctx->arena);
-    if (c.all || ix->cold->failed || (!fts_cands_exact(tree) && ix->byid.len > WORDS_FOR_PLACES)) return false;
+    if (c.all || ix->cold->failed || ((w || !fts_cands_exact(tree)) && ix->byid.len > WORDS_FOR_PLACES)) return false;
     *slots = c.pos;
     *n = c.n;
     *exact = m->fts->only_col < 0 && fts_cands_exact(tree);
-    return !rank || fts_match_topk(ctx, m->fts, q, c.pos, c.n, (size_t)sc->topk_k, false, true, slots, n);
+    return !rank || fts_match_topk(ctx, m->fts, q, c.pos, c.n, (size_t)sc->topk_k, false, true, w, slots, n);
 }
 
 typedef struct FoundRow {
@@ -530,7 +533,7 @@ bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool
     cs->fts = ix;
     /* `WHERE t MATCH q ORDER BY rank LIMIT k` and nothing else */
     const Expr *e = sc->topk_e;
-    const bool rank = sc->sl->n == 1 && m == where && fts_by_rank(e, m->fts);
+    const Expr *rank = sc->sl->n == 1 && m == where && fts_by_rank(e, m->fts, false) ? e : NULL;
     DbError *saved = sc->ctx->err, scratch = {0};
     sc->ctx->err = &scratch;
     const uint32_t *slots;

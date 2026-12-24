@@ -91,6 +91,10 @@ bool fts_index_has_tf(const FtsIndex *ix);
  * False when not known (a count saturated, or FQ_ID_ANY). */
 bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf,
                          size_t *n);
+/* After an INSERT of `added` rows that no other statement waits for: are the
+ * pairs of all rows worth making now? Makes them. */
+bool fts_pairs_wanted(const Table *t, size_t added);
+void fts_pairs_loaded(const Table *t, size_t added);
 size_t fts_index_nterms(const FtsIndex *ix);
 /* Tokens of row r in all indexed columns (bm25's |D|). */
 size_t fts_index_row_len(const FtsIndex *ix, size_t r);

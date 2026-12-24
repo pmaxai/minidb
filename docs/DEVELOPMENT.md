@@ -182,6 +182,8 @@ probe_strings, probe_upsert).
 | `tools/probe_sub_groups.py [--bin B] [--seed S] [--rounds N] [--queries N] [--rows N]` | scalar subqueries that aggregate the rows of one key (integers, reals, texts, NULL, no type), run for thousands of outer rows; every answer against sqlite3 (subgroups.c) |
 | `tools/samples.py FILE.sql [--db PATH] [--top N] [--lines FUNCTION]` | a sampling profiler (`tools/sampler.c`, preloaded) for machines without perf and code valgrind does not run (AVX-512, AMX): where the processor time goes, by function, line and caller |
 | `tools/probe_having.py [--bin B] [--seed S] [--rounds N] [--queries N]` | HAVING with conditions on the GROUP BY keys (having.c: moved to WHERE or checked before the aggregates' results): plain and expression keys, result names, NOCASE, joins, correlated subqueries, sums that overflow, with and without indexes, vs sqlite3; in the gate |
+| `tools/probe_fts_shapes.py [--bin B] [--seed S] [--rounds N] [--queries N] [--file] [--why]` | keyword searches as applications write them (aliases, joins with the content before or after, IN, EXISTS, correlated and scalar subqueries, WITH, UNION, LEFT JOIN, groups, windows, weights, highlight) vs sqlite3 |
+| `tools/probe_vec_shapes.py [--bin B] [--seed S] [--rounds N] [--queries N] [--file]` | the same for vector searches, with SQLite's distance functions written in Python; also hybrid ones |
 | `tools/probe_temp.py [--bin B]` | TEMP tables, views and triggers of two sessions (processes, clients of a server) under the same names, while the other one commits, changes the schema and branches |
 | `tools/probe_triggers.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--temp]` | random triggers (BEFORE, AFTER, UPDATE OF, WHEN, RAISE, INSTEAD OF; bodies that change and read their own table and others) and random changes, transactions and savepoints; every fourth round a keyword table with external content kept in step by triggers: after each statement its answer, changes(), total_changes(), last_insert_rowid() and all tables vs sqlite3; in the gate, also through the stand-ins |
 | `tools/probe_fkeys.py [--bin B] [--seed S] [--rounds N] [--steps N] [--file] [--triggers] [--plain] [--process] [--orphans]` | random foreign keys (by INTEGER PRIMARY KEY, UNIQUE, two columns, to the table itself; mixed types and collations; all actions; deferred) with and without triggers, random changes, REPLACE, upserts, transactions, DROP TABLE vs sqlite3; `--plain` without changes() and the like (for `serve_shell.py`), `--process` every statement a process of its own (cold tables; best with a small `LARGE_TABLE_ROWS`), `--orphans` with rows that refer to nothing from the start, where SQLite's counting differs; in the gate |
@@ -244,6 +246,9 @@ The benchmark times one pass of each query set, so costs of first use
 (copies built lazily) count.
 
 Compare a change against the commit before it in the same run:
+At full size, not only `--quick`: a change to what is made when (while
+rows are loaded, or by the first search) showed nothing with 20,000
+documents and made the full keyword benchmark 2.5x slower.
 `git worktree add -f /tmp/before <commit> && (cd /tmp/before && ./build.sh)`,
 then `python3 tools/ab.py -n 5 --bench vec_exact,hybrid /tmp/before/minidb
 ./minidb` (or `--sql FILE`) runs them alternately and prints medians. For

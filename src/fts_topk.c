@@ -2,6 +2,7 @@
  * the first k, from the postings (fts_match.h). */
 #include "fts_match_int.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -217,8 +218,131 @@ static bool bag_counts(const FtsIndex *ix, const FqTerm *const *terms, int np, c
     return true;
 }
 
+/* ---- weights ----
+ * bm25(t, 10.0, 1.0): a hit counts as much as its column weighs. The
+ * postings say how often a word is in a row, not where: that is counted in
+ * all columns but the longest, which has the rest. Rows whose rank would not
+ * do if all hits had the largest weight are not looked at. */
+
+/* The column with most of the tokens, by some of the rows. */
+static int longest_column(const FtsIndex *ix, const FtsTable *f, const uint32_t *pos, size_t n) {
+    size_t *sum = xcalloc((size_t)f->ncols + 1, sizeof *sum);
+    int best = 0;
+    for (size_t i = 0; i < n; i += n / 32 + 1) {
+        for (int c = 0; c < f->ncols; c++) {
+            size_t m;
+            fts_index_row_col(ix, pos[i], c, &m);
+            if (!f->unindexed[c]) sum[c] += m;
+        }
+    }
+    for (int c = 1; c < f->ncols; c++) {
+        if (sum[c] > sum[best]) best = c;
+    }
+    free(sum);
+    return best;
+}
+
+/* n hits of weight w more, as if each were added (fts_bm25_row). */
+static double add_hits(double sum, double w, double n, bool whole) {
+    if (whole) return sum + w * n;
+    for (; n > 0; n--) sum += w;
+    return sum;
+}
+
+typedef struct Weighted {
+    FtsMatchCache *fc;
+    const FtsIndex *ix;
+    const FqTerm *const *terms;
+    const double *w;
+    int rest;            /* the longest column */
+    bool flat, whole;    /* every word there counts; sums of the weights are exact in any order */
+    double *count, *tf;  /* per word and column; per word */
+} Weighted;
+
+/* fts_bm25_row of slot r, where word j is x->tf[j] times. */
+static double weighted_rank(Weighted *x, uint32_t r) {
+    FtsMatchCache *fc = x->fc;
+    const FtsTable *f = fts_match_table(fc)->fts;
+    const int np = fc->nphr, nc = f->ncols;
+    memset(x->count, 0, sizeof *x->count * (size_t)np * (size_t)nc);
+    for (int j = 0; j < np; j++) x->count[j * nc + x->rest] = x->tf[j];
+    for (int c = 0; c < nc; c++) {
+        size_t m;
+        if (c == x->rest || f->unindexed[c]) continue;
+        const uint32_t *id = fts_index_row_col(x->ix, r, c, &m);
+        for (size_t s = 0; s < m; s++) {
+            for (int j = 0; j < np; j++) {
+                const double hit = fq_term_has(x->terms[j], id[s]);
+                x->count[j * nc + c] += hit;
+                x->count[j * nc + x->rest] -= hit;
+            }
+        }
+    }
+    if (!x->flat) {
+        int next = 0;
+        for (int j = 0; j < np; j++) fc->freq[j] = 0.0;
+        bag_hits(fc->q, true, x->tf, fc->freq, &next); /* (which words count) */
+    }
+    const double k1 = 1.2, b = 0.75, D = (double)fts_index_row_len(x->ix, r);
+    double score = 0.0;
+    for (int j = 0; j < np; j++) {
+        double fr = 0.0;
+        for (int c = 0; c < nc && (x->flat || fc->freq[j] != 0); c++) fr = add_hits(fr, x->w[c], x->count[j * nc + c], x->whole);
+        score += fc->idf[j] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
+    }
+    return -1.0 * score;
+}
+
+static void weighted_topk(EvalCtx *ctx, FtsMatchCache *fc, const FtsIndex *ix, const FqTerm *const *terms, const uint32_t *pos, size_t n,
+                          const double *tfm, const double *w, bool desc, TopK *tk) {
+    enum { BLOCK = 128 };
+    if (!tk->k) return;
+    const FtsTable *f = fts_match_table(fc)->fts;
+    Arena *a = ctx->arena;
+    const int np = fc->nphr, nc = f->ncols;
+    Weighted x = {fc, ix, terms, w, longest_column(ix, f, pos, n), flat_tree(fc->q, FQ_OR) || flat_tree(fc->q, FQ_AND), true,
+                  arena_alloc(a, sizeof(double) * ((size_t)np * (size_t)nc + 1)), arena_alloc(a, sizeof(double) * ((size_t)np + 1))};
+    bool bounded = !desc;
+    double most = 0;
+    for (int c = 0; c < nc; c++) {
+        const double k = w[c] * 1024;
+        x.whole &= k >= -1e9 && k <= 1e9 && k == (double)(int64_t)k;
+        bounded &= w[c] >= 0;
+        most = w[c] > most && !f->unindexed[c] ? w[c] : most;
+    }
+    const double k1 = 1.2, b = 0.75;
+    for (size_t from = 0; from < n; from += BLOCK) {
+        const size_t to = from + BLOCK < n ? from + BLOCK : n;
+        uint32_t left[BLOCK];
+        double best[BLOCK]; /* no rank is better */
+        size_t m = 0;
+        for (size_t i = from; i < to; i++) {
+            double top = HUGE_VAL;
+            if (bounded) {
+                const double K = k1 * (1 - b + b * (double)fts_index_row_len(ix, pos[i]) / fc->avgdl);
+                top = 0;
+                for (int j = 0; j < np; j++) {
+                    const double fr = tfm[(size_t)j * n + i] * most;
+                    if (fr > 0) top += fc->idf[j] * (fr * (k1 + 1.0) / (fr + K));
+                }
+                top *= 1 + 1e-9; /* (rounded otherwise) */
+            }
+            best[m] = -top;
+            if (tk->nh < tk->k || -top <= tk->h[0]) left[m++] = (uint32_t)i;
+        }
+        for (size_t s = 0; s < m; s++) fts_index_prefetch(ix, pos[left[s]], false);
+        for (size_t s = 0; s < m; s++) {
+            if (s + 4 < m) fts_index_prefetch(ix, pos[left[s + 4]], true);
+            if (tk->nh == tk->k && best[s] > tk->h[0]) continue;
+            for (int j = 0; j < np; j++) x.tf[j] = tfm[(size_t)j * n + left[s]];
+            const double sc = weighted_rank(&x, pos[left[s]]);
+            topk_add(tk, desc ? -sc : sc, pos[left[s]]);
+        }
+    }
+}
+
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    bool cands_exact, const uint32_t **out, size_t *nout) {
+                    bool cands_exact, const double *weights, const uint32_t **out, size_t *nout) {
     if (!fts_ensure_query(ctx, fc, q)) return false;
     const FtsIndex *ix = fts_index_get(fts_match_table(fc), ctx->arena);
     if (!ix || !fts_bm25_stats(ctx, fc)) return false;
@@ -226,7 +350,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     pos = fts_index_slots(ix, pos, n, ctx->arena);
     const FtsTable *f = fts_match_table(fc)->fts;
     double *w = arena_alloc(ctx->arena, sizeof(double) * ((size_t)f->ncols + 1));
-    for (int c = 0; c < f->ncols; c++) w[c] = 1.0;
+    for (int c = 0; c < f->ncols; c++) w[c] = weights ? weights[c] : 1.0;
     size_t kk = k < n ? k : n; /* (LIMIT may be near INT64_MAX: at most n rows anyway) */
     TopK tk = {arena_alloc_raw(ctx->arena, sizeof(double) * (kk + 1)), kk, 0,
                arena_alloc_raw(ctx->arena, sizeof(Scored) * (n + 1)), 0};
@@ -241,7 +365,11 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
         for (int j = 0; j < fc->nphr; j++) terms[j] = &fc->phr[j].node->phrases[fc->phr[j].i].terms[0];
     }
     double *tfm = exact ? arena_alloc_raw(ctx->arena, sizeof(double) * ((size_t)fc->nphr * n + 1)) : NULL;
-    if (exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm, ctx->arena)) {
+    const bool counted = exact && bag_counts(ix, terms, fc->nphr, pos, n, tfm, ctx->arena);
+    if (counted && weights) {
+        weighted_topk(ctx, fc, ix, terms, pos, n, tfm, w, desc, &tk);
+        n = 0;
+    } else if (counted) {
         /* counts from the postings, row lengths from the forward index:
          * bm25_bag's arithmetic without reading the rows' tokens */
         const double k1 = 1.2, b = 0.75;
@@ -300,7 +428,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
                 while (h < fc->nhit_rows && fc->hit_rows[h] < pos[i]) h++;
                 if (h == fc->nhit_rows || fc->hit_rows[h] != pos[i]) continue;
                 double sc;
-                if (fc->hit_tf) { /* bm25_row's arithmetic with the pair's count */
+                if (fc->hit_tf && !weights) { /* bm25_row's arithmetic with the pair's count */
                     const double k1 = 1.2, b = 0.75;
                     double fr = fc->hit_tf[h], D = (double)fts_index_row_len(ix, pos[i]), score = 0.0;
                     score += fc->idf[0] * ((fr * (k1 + 1.0)) / (fr + k1 * (1 - b + b * D / fc->avgdl)));
@@ -315,7 +443,7 @@ bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *po
     }
     for (size_t i = 0; i < n; i++) {
         ColToks *cols = fts_forward_row(ctx, fc, ix, pos[i]);
-        if (exact) {
+        if (exact && !weights) {
             double sc = bm25_bag(fc, cols, terms, tf);
             topk_add(&tk, desc ? -sc : sc, pos[i]);
             continue;

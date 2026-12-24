@@ -134,6 +134,8 @@ struct Expr {
      * highlight's column, open and close texts */
     int fts_fn;
     struct FtsMatchCache **fts_slot;
+    const double *fts_w;   /* rank: its weight per column, or NULL (all 1) */
+    bool fts_join;         /* the row is a join's, which may have none of this table */
     const struct Table *fts_table;
     /* EX_IN (allocated by the parser): a hash set of the values of the
      * subquery (or constant list), built in the statement arena the second
@@ -219,6 +221,7 @@ typedef struct FromItem {
     const char *name;      /* table or table-function name */
     uint32_t off;
     char schema;           /* written main.name ('m') / temp.name ('t'), else 0 */
+    const double *rank_w;  /* fts5: what `rank` weighs the columns with in this query (fts_rank_terms), or NULL */
     bool stored;           /* read by a stored view or trigger: no TEMP table is meant (temp.h) */
     const char *alias;     /* NULL if none */
     bool is_func;          /* name(args): a table-valued function */

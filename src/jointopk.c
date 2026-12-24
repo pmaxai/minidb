@@ -20,7 +20,7 @@ static int ranked_source(const Scan *sc, const Expr *e, const Expr **own) {
     const SourceList *sl = sc->sl;
     if (e->kind == EX_FTS_AUX) {
         for (int k = 0; k < sl->n; k++) {
-            if (!sl->src[k].t->fts || !fts_by_rank(e, sl->src[k].match)) continue;
+            if (!sl->src[k].t->fts || !fts_by_rank(e, sl->src[k].match, false)) continue;
             *own = e;
             return k;
         }

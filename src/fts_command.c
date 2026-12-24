@@ -96,6 +96,25 @@ static bool rebuild(Db *db, const Table *t, uint32_t off, DbError *err) {
     return ok;
 }
 
+bool fts_rebuild(Db *db, const char *name, DbError *err) {
+    const Table *t = db_table(db, name);
+    return t && t->fts && rebuild(db, t, ERR_AT_STATEMENT, err);
+}
+
+bool fts_set_rank(Db *db, const Table *t, Value rank, uint32_t off, DbError *err) {
+    const char *text = rank.type == VT_TEXT ? arena_strndup(&db->stmt_arena, rank.u.s, rank.n) : "";
+    FtsTable *now = fts_table_clone(t->fts);
+    const bool ok = fts_table_rank(now, text);
+    fts_table_free(now);
+    if (!ok) {
+        db_error(err, "syntax_error", off, "invalid rank function for fts5 table %s: %s", t->name, text);
+        db_error_hint(err, "expected INSERT INTO %s(%s, rank) VALUES ('rank', 'bm25(10.0, 5.0)'): bm25 with a weight per column", t->name, t->name);
+        return false;
+    }
+    Table *w = table_for_write(db, db_table(db, t->name));
+    return fts_table_rank(w->fts, text);
+}
+
 /* 'delete' and 'delete-all' (rowid: the former's). */
 static bool remove_rows(Db *db, const Table *t, bool all, Value rowid, uint32_t off, DbError *err) {
     if (!t->fts->content) {
@@ -116,11 +135,7 @@ static bool remove_rows(Db *db, const Table *t, bool all, Value rowid, uint32_t 
 static bool run_command(Db *db, const Table *t, Value name, Value arg, Value rowid, uint32_t off, DbError *err) {
     char cmd[32];
     snprintf(cmd, sizeof cmd, "%.*s", name.type == VT_TEXT ? (int)name.n : 0, name.type == VT_TEXT ? name.u.s : "");
-    if (same_name(cmd, "rank")) {
-        db_error(err, "syntax_error", off, "the rank function of an fts5 table cannot be changed");
-        db_error_hint(err, "expected ORDER BY bm25(%s, w1, w2, …) in the query instead: it takes column weights", t->name);
-        return false;
-    }
+    if (same_name(cmd, "rank")) return fts_set_rank(db, t, arg, off, err);
     for (size_t i = 0; i < sizeof commands / sizeof *commands; i++) {
         if (!same_name(cmd, commands[i].name)) continue;
         if (same_name(cmd, "rebuild")) return rebuild(db, t, off, err);

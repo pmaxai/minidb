@@ -335,11 +335,11 @@ static bool fts_table_call(Db *db, Select *s, int k, EvalCtx *ctx) {
     Table *t = db_table(db, it->name);
     if (!t || !t->fts) return true;
     bool left = k > 0 && it->join == JOIN_LEFT;
-    if (it->nargs > 1 || (left && it->nargs && (it->nusing || it->natural))) {
-        db_error(ctx->err, it->nargs > 1 ? "wrong_argument_count" : "syntax_error", it->off,
-                 it->nargs > 1 ? "too many arguments to fts5 table %s()" : "%s('query') in a LEFT JOIN with USING or NATURAL",
+    if (it->nargs > 2 || (left && it->nargs && (it->nusing || it->natural))) {
+        db_error(ctx->err, it->nargs > 2 ? "wrong_argument_count" : "syntax_error", it->off,
+                 it->nargs > 2 ? "too many arguments to fts5 table %s()" : "%s('query') in a LEFT JOIN with USING or NATURAL",
                  it->name);
-        if (it->nargs > 1) db_error_hint(ctx->err, "%s('query') takes one argument, the MATCH query", it->name);
+        if (it->nargs > 2) db_error_hint(ctx->err, "%s('query') takes the MATCH query, and a rank function: 'bm25(10.0, 5.0)'", it->name);
         else db_error_hint(ctx->err, "write LEFT JOIN %s ON … AND %s MATCH 'query'", it->name, it->name);
         return false;
     }
@@ -409,6 +409,8 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         }
         Table *t = open_source(db, it, ctx);
         if (!t) return false;
+        if (t->fts && it->nargs == 2 && !it->rank_w && !fts_rank_set(ctx, it, &(Source){.t = t}, it->args[1])) return false;
+        sl->src[k].rank_w = it->rank_w;
         if (!it->used) it->used = arena_alloc(a, sizeof(bool) * (size_t)(t->ncols + 1));
         sl->src[k].used = it->used;
         sl->src[k].flat = it->flat;
@@ -429,6 +431,10 @@ bool build_sources(Db *db, Select *s, SourceList *sl, EvalCtx *ctx) {
         }
         sl->src[k].base = sl->width;
         sl->width += t->ncols + 1;
+    }
+    for (int k = 0; k < sl->n; k++) {
+        if (sl->src[k].t->fts && !fts_rank_terms(ctx, s, sl, &s->where)) return false;
+        if (sl->src[k].t->fts) break;
     }
     /* USING columns refer to earlier sources, so wide offsets must exist;
      * with one source there is no join to apply. */

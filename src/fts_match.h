@@ -28,7 +28,11 @@ bool fts_match_row(EvalCtx *ctx, FtsMatchCache *fc, const Value *row, Value q, V
  * scores (statistics computed once per query: one pass over the table). */
 bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out);
 
-/* `… WHERE t MATCH q ORDER BY rank LIMIT k` (or bm25(t) without
+/* The weights per column of e, rank or a bm25() (NULL: all 1; allocated in
+ * the statement arena). False: an argument gives an error (ctx->err). */
+bool fts_weights(EvalCtx *ctx, const Expr *e, const struct FtsTable *f, const double **w);
+
+/* `… WHERE t MATCH q ORDER BY rank LIMIT k` (or bm25(t, w …), w: its
  * weights): of the candidate rows pos[0..n) (ascending positions, from
  * the posting index), the rows that match and whose rank is among the k
  * best (smallest; desc: largest), plus every row tied with the k-th, so
@@ -36,7 +40,7 @@ bool fts_aux_eval(EvalCtx *ctx, const Expr *e, Value *out);
  * rows. *out: ascending positions (statement arena). False with ctx->err
  * set on an error, or without it when the index is unusable. */
 bool fts_match_topk(EvalCtx *ctx, FtsMatchCache *fc, Value q, const uint32_t *pos, size_t n, size_t k, bool desc,
-                    bool cands_exact, const uint32_t **out, size_t *nout);
+                    bool cands_exact, const double *w, const uint32_t **out, size_t *nout);
 
 /* The same for queries where one word or prefix alone makes the rank
  * (`word`, `word NOT …`) and is in many rows: finds the candidates itself.

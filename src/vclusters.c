@@ -2,6 +2,7 @@
 #include "cacheset.h"
 #include "colcache.h"
 #include "exec_int.h"
+#include "fts_index.h"
 #include "ivf.h"
 #include "methods.h"
 #include "vcache.h"
@@ -84,6 +85,11 @@ void vectors_loaded(Db *db) {
     db->behind = db->loaded;
     db->loaded = NULL;
     if (db->over && db->over(db->over_ud)) return; /* (nobody will search) */
+    if (t && t->fts) {
+        fts_pairs_loaded(t, added);
+        cache_end();
+        return;
+    }
     const bool bulk = n >= MIN_ROWS && (added >= MIN_ROWS || added * 8 >= n);
     bool vectors = false;
     for (int c = 0; n && c < t->ncols; c++) {
