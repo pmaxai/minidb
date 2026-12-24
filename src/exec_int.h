@@ -638,7 +638,7 @@ typedef struct Scan {
     /* joins whose last item is a RIGHT or FULL JOIN: rowids of its rows
      * that matched; after the loops, the others with NULLs before them */
     bool rj;
-    struct HashMap *rj_hit;
+    struct RowidSet *rj_hit;
     bool rj_phase;
     size_t rj_pos;
     bool started, done;

@@ -139,7 +139,7 @@ typedef struct Collector {
      * max-heap (worst on top), ties broken by arrival order (seq), which
      * gives the same rows and order as a stable sort of all rows */
     size_t k;              /* 0 = collect everything */
-    bool big;              /* … too many for a heap: rows are kept as they come and cut down to the best k now and then, */
+    bool big;              /* … without a heap: rows are kept as they come and cut down to the best k now and then, */
     const Value *cut;      /* … whose worst has these sort keys (NULL: not cut yet) */
     VEC(size_t) seqs;      /* parallel to rows when k > 0 */
     size_t seq;

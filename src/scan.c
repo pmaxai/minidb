@@ -9,6 +9,7 @@
 #include "fts_match.h"
 #include "fts_query.h"
 #include "exec_int.h"
+#include "rowidset.h"
 #include "rows.h"
 #include "pragma.h"
 #include "hub.h"
@@ -663,15 +664,12 @@ static bool right_unmatched(Scan *sc) {
     }
     while (sc->rj_pos < t->rows.len) {
         const Row *r = t->rows.items[sc->rj_pos++];
-        if (sc->rj_hit && hm_get(sc->rj_hit, (const char *)&r->rowid, 8, NULL)) continue;
+        if (sc->rj_hit && rowid_has(sc->rj_hit, r->rowid)) continue;
         for (int j = 0; j < n - 1; j++) scan_fill(sc, j, NULL);
         scan_fill(sc, n - 1, r);
         return true;
     }
-    if (sc->rj_hit) {
-        hm_free(sc->rj_hit);
-        sc->rj_hit = NULL;
-    }
+    sc->rj_hit = NULL;
     return false;
 }
 
@@ -731,11 +729,8 @@ static bool scan_next_join(Scan *sc, bool *ok) {
         }
         if (produced && (sc->early_at >> (L & 63) & 1) && !early_pass(sc, L)) continue;
         if (r && produced && sc->rj && k == n - 1) { /* (a RIGHT / FULL JOIN row that matched) */
-            if (!sc->rj_hit) {
-                sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof(HashMap));
-                hm_init(sc->rj_hit, false);
-            }
-            hm_put(sc->rj_hit, (const char *)&r->rowid, 8, NULL);
+            if (!sc->rj_hit) sc->rj_hit = arena_alloc(sc->ctx->arena, sizeof *sc->rj_hit);
+            rowid_add(sc->rj_hit, sc->ctx->arena, r->rowid);
         }
         if (produced) {
             if (L == n - 1) {

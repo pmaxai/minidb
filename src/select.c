@@ -130,6 +130,23 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     }
 }
 
+/* Could rows of t that are equal in all ORDER BY terms come as an index
+ * walked backwards has them (presorted_scan)? Not if a term is the rowid, nor
+ * if no index begins with the first term. */
+static bool ties_by_index(const Select *s, const ResultCol *rcs, const int *ref, const Table *t) {
+    int first = -2;
+    for (int i = 0; i < s->norder; i++) {
+        const Expr *e = ref[i] >= 0 ? rcs[ref[i]].e : s->order[i].e;
+        const int col = e->kind == EX_COLUMN && !e->depth ? e->col : -2;
+        if (col == -1 || (col >= 0 && col == t->ipk)) return false;
+        if (!i) first = col;
+    }
+    bool walks = first == -2 && t->xindexes.len; /* (an expression's index) */
+    for (size_t i = 0; i < t->keys.len; i++) walks = walks || t->keys.items[i].cols[0] == first;
+    for (size_t i = 0; i < t->indexes.len; i++) walks = walks || t->indexes.items[i].cols[0] == first;
+    return walks || (first >= 0 && t->xindexes.len);
+}
+
 /* keep: the rows themselves are the result (collector_keep, ncols 0). */
 static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool keep) {
     const SourceList *sl = r->sl;
@@ -175,10 +192,7 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     }
     sc.topk_exact = keep;
     sc.can_stream = !keep && !r->embeds; /* (rows of embed() wait in batches) */
-    if (sl->n == 1 && any_desc(s)) { /* (walked backwards, an index decides the order of ties: presorted_scan) */
-        const Table *t = sl->src[0].t;
-        if (t->indexes.len || t->keys.len) sc.can_stream = false;
-    }
+    if (sl->n == 1 && any_desc(s) && ties_by_index(s, rcs, ref, sl->src[0].t)) sc.can_stream = false;
     scan_narrow(&sc, s->where);
     scan_covering(&sc, s);
     const int64_t most = limit > INT64_MAX - offset ? INT64_MAX : limit + offset; /* LIMIT 9223372036854775807 OFFSET 3 */

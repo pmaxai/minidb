@@ -21,10 +21,12 @@ for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
         if k < 0.35: return f"{r.randint(0,6)}.5"
         return str(r.randint(0, 6))
     setup = ["CREATE TABLE t (id INTEGER PRIMARY KEY, a, b INTEGER, c TEXT, d TEXT COLLATE NOCASE)",
-             "CREATE TABLE s (k, m INTEGER, n TEXT, p TEXT COLLATE NOCASE)"]
+             "CREATE TABLE s (k, m INTEGER, n TEXT, p TEXT COLLATE NOCASE)", "CREATE TABLE u (x INTEGER, y TEXT COLLATE NOCASE)"]
     setup.append("INSERT INTO t VALUES " + ", ".join(f"({i}, {val()}, {val()}, {val()}, {val()})" for i in range(1, 60)))
     ns = r.randint(0, 25)
     if ns: setup.append("INSERT INTO s VALUES " + ", ".join(f"({val()}, {val()}, {val()}, {val()})" for i in range(ns)))
+    nu = r.randint(0, 20)
+    if nu: setup.append("INSERT INTO u VALUES " + ", ".join(f"({val()}, {val()})" for i in range(nu)))
     qs = []
     for _ in range(60):
         oc = r.choice(['a', 'b', 'c', 'd', 'id'])
@@ -33,6 +35,18 @@ for seed in range(int(sys.argv[2]) if len(sys.argv) > 2 else 20):
         rest = r.choice(["", f" AND s.m > {r.randint(0,5)}", f" AND s.n IS NOT NULL", f" AND (s.k < 3 OR s.p = 'a')", f" AND s.m IN (1, 2, 3)"])
         rest2 = r.choice(["", " AND t.b > 1", " OR t.a IS NULL"])
         neg = r.choice(["", "NOT "])
+        kind = r.choice(["JOIN", "JOIN", "LEFT JOIN", "FULL JOIN"])
+        join = f"s {kind} u ON {r.choice(['u.x = s.k', 'u.y = s.n', 's.p = u.y', 'u.x = s.m AND u.y <> 1', 'u.x > s.m', 'u.x = s.k AND s.m = t.b'])}"
+        far = r.choice([f"u.x = t.{oc}", f"t.{oc} = u.y"])
+        more = r.choice(["", rest, " AND u.y IS NOT NULL", " AND u.x < 4", " AND u.x IS NULL", " AND u.x + s.m > 3"])
+        if r.random() < 0.4:
+            qs.append(r.choice([
+                f"SELECT id FROM t WHERE {neg}EXISTS (SELECT 1 FROM {join} WHERE {r.choice([eq, far])}{more}){rest2} ORDER BY id",
+                f"SELECT id, {neg}EXISTS (SELECT * FROM {join} WHERE {r.choice([eq, far])}{more}) FROM t ORDER BY id",
+                f"SELECT count(*) FROM t WHERE {neg}EXISTS (SELECT 1 FROM s, u WHERE {far} AND u.x = s.k{more})",
+                f"SELECT id FROM t WHERE EXISTS (SELECT 1 FROM {join} WHERE {eq} AND EXISTS (SELECT 1 FROM u z JOIN s w ON w.k = z.x WHERE z.x = u.x)) ORDER BY id",
+            ]))
+            continue
         qs.append(r.choice([
             f"SELECT id FROM t WHERE {neg}EXISTS (SELECT 1 FROM s WHERE {eq}{rest}){rest2} ORDER BY id",
             f"SELECT id, {neg}EXISTS (SELECT * FROM s WHERE {eq}{rest}) FROM t ORDER BY id",
