@@ -194,6 +194,7 @@ static void make(LoadedModel *m, Ahead *first) {
     workers = 1;
     counts[1] += nb;
     counts[2] += nb > 0;
+    pthread_cond_broadcast(&cv); /* (whoever asked for one of its texts while the ids were made can go in now) */
     pthread_mutex_unlock(&mu);
     if (b) bert_batch_work(b);
     pthread_mutex_lock(&mu);

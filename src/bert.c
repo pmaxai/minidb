@@ -474,6 +474,7 @@ struct BertBatch {
     float *outs;
     int *left;              /* rows of text i and of all after it */
     atomic_int next, inside; /* the first text not taken; threads at work */
+    atomic_int passes;       /* taken so far */
 };
 
 /* A pass of fewer rows than this reads the weights (10 MB of minilm's in 8
@@ -493,6 +494,7 @@ BertBatch *bert_batch_new(const Bert *m, const int32_t *const *ids, const int *l
     for (int i = n - 1; i >= 0; i--) b->left[i] = b->left[i + 1] + lens[i];
     atomic_init(&b->next, 0);
     atomic_init(&b->inside, 0);
+    atomic_init(&b->passes, 0);
     return b;
 }
 
@@ -509,13 +511,18 @@ void bert_batch_work(BertBatch *b) {
                 pool_nosplit = nosplit;
                 return;
             }
-            const int sharers = i == 0 ? b->threads : atomic_load(&b->inside);
+            /* the first passes leave a share for each thread still to
+             * come (the second of two takes all the rest: one pass each);
+             * after them, a share for each thread at work */
+            const int taken = atomic_load(&b->passes);
+            const int sharers = taken < b->threads ? b->threads - taken : atomic_load(&b->inside);
             int want = (b->left[i] + sharers - 1) / (sharers > 0 ? sharers : 1), rows = 0;
             if (want < PASS_LEAST) want = PASS_LEAST;
             if (want > budget) want = budget;
             e = i;
             while (e < b->n && (e == i || rows + b->lens[e] <= want)) rows += b->lens[e++];
         } while (!atomic_compare_exchange_weak(&b->next, &i, e));
+        atomic_fetch_add(&b->passes, 1);
         forward(b->m, b->ids + i, b->lens + i, e - i, b->outs + (size_t)i * (size_t)b->m->hidden);
     }
 }
