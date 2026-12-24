@@ -14,7 +14,7 @@
 static bool same_cols(const Expr *x, const Expr *y) {
     if (!x) return true;
     if (x->kind == EX_COLUMN && (x->col != y->col || x->depth != y->depth)) return false;
-    if (x->kind == EX_FUNC && (!x->fdef || x->fdef->nondet)) return false;
+    if (x->kind == EX_FUNC && aggregate_kind(x) == AGG_NONE && (!x->fdef || x->fdef->nondet)) return false;
     if (!same_cols(x->a, y->a) || !same_cols(x->b, y->b) || !same_cols(x->c, y->c)) return false;
     for (int i = 0; i < x->nargs; i++) {
         if (!same_cols(x->args[i], y->args[i])) return false;
@@ -22,13 +22,15 @@ static bool same_cols(const Expr *x, const Expr *y) {
     return true;
 }
 
+bool expr_same(const Expr *x, const Expr *y) { return expr_alike(x, y) && same_cols(x, y); }
+
 /* e is a GROUP BY term (a BINARY one: others put different values into a
  * group). */
 static bool is_key(const Expr *e, const Select *s) {
     for (int i = 0; i < s->ngroup; i++) {
         const Expr *g = s->group[i];
         if (g->kind != e->kind || expr_collation(g)) continue;
-        if (g->kind == EX_COLUMN ? g->depth == e->depth && g->col == e->col : expr_alike(e, g) && same_cols(e, g)) return true;
+        if (g->kind == EX_COLUMN ? g->depth == e->depth && g->col == e->col : expr_same(e, g)) return true;
     }
     return false;
 }

@@ -405,6 +405,9 @@ void push_into(EvalCtx *ctx, const FromItem *it, struct Select *sub, const char 
 /* Written alike (compound.c; a column's table may be left out on either
  * side): in one query, the same value. */
 bool expr_alike(const Expr *x, const Expr *y);
+/* … and both bound, on the same columns, without a random() in it: the same
+ * value for the same row (having.c). */
+bool expr_same(const Expr *x, const Expr *y);
 /* Column c's expression, to be bound where its name stands (a query
  * `depth` levels further in than the one that reads the subquery). */
 Expr *flat_column(const Flat *f, int c, uint32_t off, uint32_t end, int depth);

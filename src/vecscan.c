@@ -347,7 +347,7 @@ static bool vec_topk(Scan *sc, const Select *s, const ResultCol *rcs, const int 
     if (!eval_silent(ctx, qe, &q)) return true;
     if (q.type == VT_TEXT) {
         DbError scratch = {0};
-        if (!vector_from_json(ctx->arena, q.u.s, q.n, &q, &scratch, qe->off)) return true;
+        if (!vector_of_text(ctx, (Expr *)qe, q, &q, &scratch)) return true;
     }
     if (q.type != VT_VECTOR) return true;
     bool desc = s->order[0].desc;

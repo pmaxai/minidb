@@ -59,6 +59,13 @@ static bool resolve_order(const Select *s, const BindScope *base, const ResultCo
         scope.aliases = rcs;
         scope.nalias = ncols;
         if (!bind_scoped(e, &scope, err)) return false;
+        /* written out again (ORDER BY vec_distance_cosine(emb, '[…]'), or
+         * count(*), next to the same in the result): computed once */
+        for (int c = 0; c < ncols && e->kind != EX_COLUMN && e->kind != EX_LITERAL; c++) {
+            if (!expr_same(e, rcs[c].e)) continue;
+            ref[i] = c;
+            break;
+        }
     }
     return true;
 }

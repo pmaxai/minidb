@@ -467,6 +467,21 @@ static bool fn_max(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value 
     return minmax(argc, argv, out, 1);
 }
 
+bool vector_of_text(EvalCtx *ctx, Expr *from, Value v, Value *out, DbError *err) {
+    const bool kept = from->konst && from->kind != EX_FUNC;
+    if (kept && from->cache_store.done) {
+        *out = from->cache_store.v;
+        return true;
+    }
+    /* (a type error found while running: the statement's start) */
+    if (!vector_from_json(kept && ctx->keep ? ctx->keep : ctx->arena, v.u.s, v.n, out, err, ERR_AT_STATEMENT)) return false;
+    if (kept) {
+        from->cache_store.v = *out;
+        from->cache_store.done = true;
+    }
+    return true;
+}
+
 /* Argument i as a vector: vectors as is, JSON text parsed. *out NULL if
  * the argument is NULL. */
 static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *out) {
@@ -474,24 +489,7 @@ static bool arg_vector(EvalCtx *ctx, const Expr *call, int i, Value v, Value *ou
         *out = v;
         return true;
     }
-    if (v.type == VT_TEXT) {
-        /* A constant text argument, e.g. vec_distance_cosine(emb, '[…]'),
-         * is parsed once per statement, not once per row. Calls are left
-         * out: their cache holds their own result. */
-        Expr *arg = call->args[i];
-        bool cacheable = arg->konst && arg->kind != EX_FUNC;
-        if (cacheable && arg->cache_store.done) {
-            *out = arg->cache_store.v;
-            return true;
-        }
-        /* (a type error found while running: the statement's start) */
-        if (!vector_from_json(cacheable && ctx->keep ? ctx->keep : ctx->arena, v.u.s, v.n, out, ctx->err, ERR_AT_STATEMENT)) return false;
-        if (cacheable) {
-            arg->cache_store.v = *out;
-            arg->cache_store.done = true;
-        }
-        return true;
-    }
+    if (v.type == VT_TEXT) return vector_of_text(ctx, call->args[i], v, out, ctx->err);
     db_error(ctx->err, "syntax_error", ERR_AT_STATEMENT, "%s(): argument %d is not a vector",
              call->name, i + 1);
     db_error_hint(ctx->err, "use vector('[...]') or a VECTOR column");

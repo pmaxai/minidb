@@ -3391,3 +3391,18 @@ Review (merged with main at dcc75d9; Xeon @ 2.10GHz, 2 cores): `bits_query` alon
 all 16. Gate and clang ok.
 Decision: default (`MINIDB_IVF_QPLANES=plain`: as before). A repeated query vector's
 planes (approach 3) stay an idea; so do the tables' 1.6 us (`bits_tables`) with AVX-512.
+
+## search: what a statement does besides searching (speed step, 2026-12-24 04:58-05:05 UTC)
+tools/samples.py (the sampler; valgrind has no AVX-512) on 40,000 searches over
+60,000 rows: 22% of all time read the 384 numbers of the query vector, half of
+it a second time for the distances of the 10 rows found. The parsed vector is
+now kept in the literal (`vector_of_text`), where the distance function looks
+first. Median per search, one at a time through a pipe (tests' form, distance as
+an alias, spelled out in ORDER BY again): 68.0 -> 60.9 us, 65.0 -> 51.3, 78.8 ->
+60.7 (the last with ORDER BY terms that are the same expression as a result column
+taken from it); 1M rows 144.6 -> 143.4.
+Seen and left: `ORDER BY 1 - distance DESC` searches exactly whatever
+`vector_recall` says (SPEC stage 3 allows approximate answers for the distance
+function itself only): 115 us. Triggers on a bulk load (4.9 us a row with two
+statements) have a flat profile, 7,000 instructions a statement; leaving out the
+set-up for a WHEN that is not there: -1.4%, not kept.

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 04:33 UTC
+Updated: 2026-12-24 05:05 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
+  for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
+  search; an ORDER BY term written out as in the result list is computed once
+  (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
 - 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
   content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
   way to a keyword index over an existing table works now. Triggers run
@@ -79,12 +83,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 20:51 UTC (23 Dec) proposals merged, both as defaults: exp/vector_index-tree
   (groups of lists: searches at 1M vectors x1.2-2.4 with the same answers) and
   exp/vector_index-place (without AMX tiles: hybrid 0.096 -> 0.014 s).
-- 20:32 UTC (23 Dec) speed: queries in a process of their own: a LIMIT along an
-  index or the rowids stops when enough rows pass; groups, counts and sets
-  come from an index's stored data alone if it has the columns (cold_cover.c):
-  25-88 -> 2-22 ms. IN and EXISTS sets of close integers are bits (inset.c);
-  pages written with OR use the index's range (1.7 -> 0.05 ms in memory).
-  tools/probe_cold_cover.py (in the gate).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

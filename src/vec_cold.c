@@ -10,6 +10,7 @@
 #include "codec.h"
 #include "distance.h"
 #include "exec_int.h"
+#include "functions.h"
 #include "ivf_file.h"
 #include "pragma.h"
 #include "rowmem.h"
@@ -194,7 +195,7 @@ static bool cold_topk(Scan *sc, Table *t, Table *to, const Expr *where) {
     DbError *saved = ctx->err, scratch = {0};
     ctx->err = &scratch;
     bool ok = eval_expr(ctx, qe, &q);
-    if (ok && q.type == VT_TEXT) ok = vector_from_json(ctx->arena, q.u.s, q.n, &q, &scratch, qe->off);
+    if (ok && q.type == VT_TEXT) ok = vector_of_text(ctx, (Expr *)qe, q, &q, &scratch);
     ctx->err = saved;
     if (!ok || q.type != VT_VECTOR) return false;
     const size_t max = (size_t)(t->root_rows / 16) + 1000, k = (size_t)sc->topk_k;

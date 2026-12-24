@@ -36,7 +36,7 @@ static bool distance_cap(EvalCtx *ctx, const Source *src, const Expr *w, Distanc
     if (!eval_silent(ctx, c, &v) || (v.type != VT_INT && v.type != VT_REAL) || !eval_silent(ctx, qe, &out->q)) return false;
     if (!score_below(&s, op, v.type == VT_INT ? (double)v.u.i : v.u.r, &out->below)) return false;
     DbError scratch = {0};
-    if (out->q.type == VT_TEXT && !vector_from_json(ctx->arena, out->q.u.s, out->q.n, &out->q, &scratch, qe->off)) return false;
+    if (out->q.type == VT_TEXT && !vector_of_text(ctx, (Expr *)qe, out->q, &out->q, &scratch)) return false;
     return out->q.type == VT_VECTOR;
 }
 

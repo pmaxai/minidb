@@ -23,5 +23,10 @@ const FuncDef *find_function(const char *name);
  * wrong_argument_count set; bind runs it so errors come before any row. */
 const FuncDef *check_function(const Expr *e, DbError *err);
 bool call_function(EvalCtx *ctx, const Expr *e, Value *out);
+/* Text v, the value of `from`, as a vector. A constant, e.g. the '[…]' of
+ * vec_distance_cosine(emb, '[…]'), is parsed once per statement, not once
+ * per row and once more by the search that finds the rows. (Calls are left
+ * out: their cache holds their own result.) */
+bool vector_of_text(EvalCtx *ctx, Expr *from, Value v, Value *out, DbError *err);
 
 #endif
