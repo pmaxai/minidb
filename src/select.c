@@ -164,11 +164,13 @@ static int join_topk(Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ct
     Scan sc;
     const Expr *e = ref[0] >= 0 ? rcs[ref[0]].e : s->order[0].e;
     Score one;
-    if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one) || !one.n)) return 0;
+    if (sl->n == 1 && (e->kind == EX_COLUMN || !score_of(ctx, e, &one) || (!one.n && e->kind != EX_FTS_AUX))) return 0;
     scan_init(&sc, sl, s->from, ctx);
+    const bool filtered = sl->n == 1 && one.in->kind == EX_FTS_AUX && scan_rank_filtered(&sc, s->where);
+    if (sl->n == 1 && !filtered && !one.n) return 0;
     if (!join_topk_plan(&j, &sc, e, &s->order[0], most) || !no_row_kept(s, rcs, ncols)) return 0;
     j.exact = j.exact || c->keep;
-    if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
+    if (sl->n == 1 && !filtered) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     for (;; j.take *= 8) {
         bool all, ok = true;
         if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) return sc.failed ? -1 : 0;

@@ -1361,6 +1361,22 @@ SELECT rowid, snippet(notes, -1, '[', ']', '…', 4) FROM notes WHERE notes MATC
 -- {"ok": true, "columns": ["rowid", "snippet(notes, -1, '[', ']', '…', 4)"], "rows": [[10, "…arrived at the [depot]"], [12, "The new [café] opens…"]]}
 ```
 
+The query may come from a row of another table (saved searches, a table of
+topics); each finds its rows from the index, whichever table is written first:
+
+```sql
+CREATE TABLE topics (id INTEGER PRIMARY KEY, query TEXT);
+INSERT INTO topics VALUES (1, 'parc*'), (2, 'cafe OR depot'), (3, 'kilo NOT parcels');
+SELECT t.id, n.rowid, n.title FROM topics t JOIN notes n ON notes MATCH t.query ORDER BY t.id, n.rank;
+-- {"ok": true, "columns": ["id", "rowid", "title"], "rows": [[1, 10, "Lost parcel"], [1, 11, "Invoice"], [2, 12, "Café opening"], [2, 10, "Lost parcel"]]}
+SELECT t.id, count(n.rowid) FROM topics t LEFT JOIN notes n ON notes MATCH t.query GROUP BY t.id;
+-- {"ok": true, "columns": ["id", "count(n.rowid)"], "rows": [[1, 2], [2, 2], [3, 0]]}
+```
+
+`ORDER BY rank LIMIT k` reads only the best rows, also with further
+conditions (`AND rowid > 100`, `AND rowid IN (SELECT …)`, a join with the table
+of the documents): the best rows are tested first, more only if too few pass.
+
 ### An index over another table's text
 
 `content = 'table'` (and `content_rowid = 'column'`) makes the keyword table

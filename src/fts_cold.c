@@ -524,7 +524,7 @@ static bool read_rows(Db *db, FtsIndex *ix, const Table *t, Table *to, const uin
 bool fts_cold_fill(Scan *sc, int k, Table *t, Table *to, const Expr *where, bool *ok) {
     Db *db = sc->ctx->db;
     Arena *a = sc->ctx->arena;
-    const Expr *m = fts_match_term(where, to);
+    const Expr *m = fts_match_term(where, to, false);
     CacheSet *cs = m && cold_charge(t, 0) ? cache_use(to) : NULL;
     if (!cs) return false;
     fts_cold_end(to);

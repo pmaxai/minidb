@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 08:34 UTC
+Updated: 2026-12-24 12:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
-Last run: unfinished: this run is still working (12:10 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (12:40 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 12:40 UTC (24 Dec) speed of keyword searches as applications write them
+  (tools/probe_fts_shapes.py's queries on 10,000 documents: 200 of them 2.8-4.1 s
+  -> 0.4 s, sqlite3 2.6): ORDER BY rank LIMIT k with further conditions tests the
+  best rows first (4.8 -> 0.4 ms), count(*) of a MATCH from the postings (3.5 ->
+  0.1 ms), MATCH by a text of an enclosing query or of another table of a join
+  (access.c LP_MATCH: 60 -> 1 ms), snippet() only for the rows of the answer
+  (collect.c: sort keys first), rank in joins from the forward index.
 - 12:10 UTC (24 Dec) keyword search as applications write it: MATCH by the
   table's name when it has an alias, rank / bm25() / highlight() in subqueries
   that run again (both were errors), rank of a LEFT JOIN's missing row is NULL;
@@ -75,13 +82,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
   search; an ORDER BY term written out as in the result list is computed once
   (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
-- 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
-  content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
-  way to a keyword index over an existing table works now. Triggers run
-  statements inside statements, row by row; tables without cost nothing.
-  tools/probe_triggers.py: 600,000 random statements against SQLite, also
-  through a server, with parameters, a process per statement and on files:
-  0 differ but one (a subquery SQLite runs once per statement).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

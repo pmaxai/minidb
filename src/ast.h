@@ -147,6 +147,7 @@ struct Expr {
         const struct Table *t; /* the fts5 table */
         uint32_t off;          /* error position */
         int only_col;          /* col MATCH q: that column only; -1 = all */
+        bool joined;           /* rows are a join's: copies, with the rowid behind them */
         struct FqNode *q;      /* parsed query (statement arena) for qtext */
         /* an earlier MATCH on the same table in this query: SQLite ANDs
          * them, so bm25/rank/highlight use comb = AND(its query, q) */

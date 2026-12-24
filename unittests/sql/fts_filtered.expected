@@ -1,0 +1,31 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3000}
+{"ok": true, "columns": ["rowid", "round(rank, 6)"], "rows": [[35, -0.427243], [70, -0.427243], [105, -0.427243]]}
+{"ok": true, "columns": ["rowid", "snippet(f, 1, '[', ']', '..', 3)"], "rows": [[35, "..x35 [alpha] [alpha]"], [70, "..x70 [alpha] [alpha]"], [105, "..x105 [alpha] [alpha]"]]}
+{"ok": true, "columns": ["rowid"], "rows": [[70], [210], [350], [490]]}
+{"ok": true, "columns": ["rowid"], "rows": [[35], [2100], [40], [7]]}
+{"ok": true, "columns": ["rowid"], "rows": [[2990], [2991], [2992], [2993]]}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid"], "rows": []}
+{"ok": true, "columns": ["rowid", "-rank > 0"], "rows": [[35, 1], [105, 1]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH f USING FTS5 POSTINGS (MATCH)"], [3, 0, 0, "TOP 44 BY rank FROM THE POSTINGS"], [4, 0, 0, "USE TEMP B-TREE FOR ORDER BY"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1286]]}
+{"ok": true, "columns": ["count(*)", "count(*) + 1", "min(rowid)"], "rows": [[857, 858, 5]]}
+{"ok": true, "columns": ["count(*)", "title"], "rows": [[429, "beta alpha"]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[1]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[857]]}
+{"ok": true, "columns": ["count(*)"], "rows": [[0]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 7}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SCAN qs"], [3, 0, 0, "SEARCH f USING FTS5 POSTINGS (MATCH)"]]}
+{"ok": true, "columns": ["id", "count(*)", "min(f.rowid)"], "rows": [[1, 1286, 1], [2, 396, 1], [3, 1, 17], [4, 112, 3], [5, 231, 5], [7, 1, 17]]}
+{"ok": true, "columns": ["id", "count(*)"], "rows": [[1, 1286], [2, 396], [3, 1], [4, 112], [5, 231], [7, 1]]}
+{"ok": true, "columns": ["id", "rowid", "round(f.rank, 6)", "bm25(f) IS NULL", "highlight(f, 0, '<', '>')"], "rows": [[3, 17, -7.918053, 0, "moon"], [6, null, null, 1, null]]}
+{"ok": true, "columns": ["id", "rowid", "cat"], "rows": [[3, 17, 1], [7, 17, 1], [4, 33, 1], [4, 37, 1]]}
+{"ok": true, "columns": ["id", "(SELECT group_concat(rowid) FROM (SELECT f.rowid FROM f WHERE f MATCH qs.q ORDER BY rank, rowid LIMIT 3))"], "rows": [[1, "35,70,105"], [2, "1,8,22"], [3, "17"], [4, "3,31,32"], [5, "18,31,44"], [6, null], [7, "17"]]}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["id", "count(*)"], "rows": [[1, 1286], [2, 397], [3, 1]]}
+{"ok": true, "changes": 1}
+{"ok": false, "error": {"code": "syntax_error", "message": "fts5: syntax error near \"\"", "line": 36, "column": 43, "hint": "expected a word, \"phrase\", column filter or '(', found the end of the query"}}

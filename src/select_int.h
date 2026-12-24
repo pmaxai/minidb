@@ -120,9 +120,8 @@ typedef struct Collector {
     size_t seq;
     const Value *last;     /* the sort keys of the row collected last */
     bool sorted; /* the rows come in ORDER BY order: no keys, no sort (collector_sorted) */
-    bool plain;            /* every result and sort key is a column or a constant: a row that
-                            * is not among the best k is left before its results are computed */
     Value *keys;           /* room for one row's sort keys then */
+    bool first_tells;      /* … of which the others cannot fail: the first alone may drop the row */
     int keep;              /* collector_keep: 1 + the width of a row to copy */
 } Collector;
 /* The last row comes after every row kept in the first n ORDER BY terms,
@@ -133,7 +132,8 @@ bool collector_past(const Collector *c, int n);
 void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref, EvalCtx *ctx, int64_t limit,
                     int64_t offset);
 void collector_free(Collector *c);
-/* Evaluates the result columns and sort keys for the current row. */
+/* Evaluates the sort keys and the result columns for the current row (the
+ * columns only if it can be among the best k). */
 bool collect_row(Collector *c);
 /* Before the first row, no result columns: what goes to the sink is the
  * rows themselves (kept_row), copied if width is not 0 (joins). */

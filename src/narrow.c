@@ -156,7 +156,7 @@ bool scan_index_order(Scan *sc, int col) {
 }
 
 int64_t scan_skip(Scan *sc, int64_t n) {
-    if (sc->done || sc->failed || sc->started || sc->sl->n != 1 || sc->cc_n || sc->cc_nlike || n <= 0) return 0;
+    if (sc->done || sc->failed || sc->sl->n != 1 || sc->cc_n || sc->cc_nlike || n <= 0) return 0;
     const Table *t = sc->sl->src[0].t;
     if (t->gen || t->stream) return 0;
     const size_t end = sc->ix ? sc->ix_n : sc->reverse ? sc->rev_hi - sc->rev_lo : sc->narrowed ? sc->end : t->rows.len;
@@ -357,14 +357,12 @@ bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int
     return true;
 }
 
-/* Does e read no row of this query (constants, enclosing queries' columns,
- * subqueries that depend on no more), and give one value while it runs? */
-static bool reads_no_row(const SourceList *sl, const Expr *e) {
+bool reads_no_row(const SourceList *sl, const Expr *e) {
     if (!e || e->konst) return true;
     if (e->kind == EX_COLUMN) return e->depth > 0;
     if (e->win || e->agg_out || e->kind == EX_STAR || e->kind == EX_MATCH || e->kind == EX_FTS_AUX) return false;
     if (e->kind == EX_FUNC && (!e->fdef || e->fdef->nondet)) return false;
-    if (e->sub && access_reads(sl, e)) return false; /* (UINT32_MAX: not known) */
+    if (e->sub && (!sl || access_reads(sl, e))) return false; /* (UINT32_MAX: not known) */
     if (!reads_no_row(sl, e->a) || !reads_no_row(sl, e->b) || !reads_no_row(sl, e->c)) return false;
     for (int i = 0; i < e->nargs; i++) {
         if (!reads_no_row(sl, e->args[i])) return false;

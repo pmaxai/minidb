@@ -23,7 +23,7 @@
 #include <stdint.h>
 #include <string.h>
 
-typedef enum { LP_SCAN, LP_NEAR, LP_RANGE, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
+typedef enum { LP_SCAN, LP_NEAR, LP_MATCH, LP_RANGE, LP_HASH, LP_INDEX, LP_ROWID } PathKind; /* later = preferred */
 typedef enum { LM_ALL, LM_RANGE, LM_LIST } RoundMode;
 
 struct LevelPath {
@@ -36,6 +36,7 @@ struct LevelPath {
     JoinHash *hash;           /* LP_HASH */
     RangeLevel *range;        /* LP_RANGE: rows between two values (joinrange.h) */
     struct NearLevel *near;   /* LP_NEAR: rows near a vector (vecscan.h) */
+    struct MatchLevel *match; /* LP_MATCH: rows that match a text (exec_int.h; term: exactly those) */
     uint32_t mask;            /* LP_SCAN, LP_RANGE by rowids: terms on this table alone (early_own), tested on all its rows when it starts again */
     int starts;
     const uint32_t *own;      /* … the rows that pass, nown of them */
@@ -300,6 +301,10 @@ void access_plan_join(Scan *sc, const Expr *where) {
             if (by) *p = (LevelPath){.kind = LP_INDEX, .keyed = by};
         }
         if (p->kind == LP_HASH && !p->by && !sc->rj && p->key->konst) memset(p, 0, sizeof *p); /* (a term on this table alone: early_own has it) */
+        if (p->kind == LP_SCAN && !p->by && (p->match = match_level_find(sc, k, where)) != NULL) {
+            p->kind = LP_MATCH;
+            p->term = match_level_term(p->match);
+        }
         if (p->kind == LP_SCAN && !p->by && (p->near = near_level_find(sc, k, where)) != NULL) p->kind = LP_NEAR;
         if (p->kind == LP_SCAN && !p->by && (p->range = range_level_find(sc, k, where)) != NULL) p->kind = LP_RANGE;
         const bool many = p->kind == LP_SCAN || (p->kind == LP_RANGE && range_level_one_side(p->range));
@@ -400,6 +405,13 @@ static void find_level_rows(Scan *sc, int k) {
         if (near_level_rows(sc, k, p->near, &p->list, &p->n)) p->mode = LM_LIST;
         return;
     }
+    if (p->kind == LP_MATCH) {
+        bool exact = false;
+        if (match_level_rows(sc, k, p->match, &p->list, &p->n, &exact)) p->mode = LM_LIST;
+        if (exact) sc->unsure &= ~(1ull << (k & 63));
+        else sc->unsure |= 1ull << (k & 63);
+        return;
+    }
     Value key;
     sc->unsure |= 1ull << (k & 63); /* (until the rows of exactly this key are found) */
     if (p->keyed) {
@@ -455,7 +467,7 @@ bool access_level_void(const Scan *sc, int k) {
 
 uint32_t access_exact_terms(const Scan *sc, int k) {
     const LevelPath *p = &sc->paths[k];
-    if (p->kind != LP_INDEX || p->by) return 0;
+    if ((p->kind != LP_INDEX && p->kind != LP_MATCH) || p->by) return 0;
     return p->keyed ? keyed_level_bits(sc, p->keyed) : access_term_bit(sc, p->term);
 }
 
@@ -508,6 +520,8 @@ void access_plan_note(Scan *sc) {
             plan_note(sc->ctx->db, "%sSEARCH %s USING INTEGER PRIMARY KEY (rowid=?)", outer, src->name);
         } else if (p->kind == LP_RANGE) {
             range_level_note(sc, k, p->range, outer);
+        } else if (p->kind == LP_MATCH) {
+            plan_note(sc->ctx->db, "%sSEARCH %s USING FTS5 POSTINGS (MATCH)", outer, src->name);
         } else if (p->kind == LP_NEAR) {
             near_level_note(sc, k, p->near, outer);
         } else if (p->kind == LP_HASH) {

@@ -669,8 +669,24 @@ bool scan_rowid_list(Scan *sc, Table *t, const Expr *where, bool subs, const int
  * function. */
 bool fts_rank_terms(EvalCtx *ctx, Select *s, SourceList *sl, Expr **where);
 bool fts_rank_set(EvalCtx *ctx, FromItem *it, Source *s, const Expr *text);
-/* A `t MATCH constant` term of the AND chain w; NULL: none. */
-const Expr *fts_match_term(const Expr *w, const Table *t);
+/* Does e read no row of this query (constants, enclosing queries' columns,
+ * subqueries that depend on no more; sl NULL: no subqueries), and give one
+ * value while it runs? */
+bool reads_no_row(const SourceList *sl, const Expr *e);
+/* A `t MATCH constant` term of the AND chain w; NULL: none. runs: the query
+ * may be another one each time this (sub)query runs (reads_no_row). */
+const Expr *fts_match_term(const Expr *w, const Table *t, bool runs);
+/* One table: a MATCH with other conditions, which leave most of its rowids:
+ * its best rows are worth testing first. */
+bool scan_rank_filtered(Scan *sc, const Expr *where);
+/* A join level (fts_narrow.c, access.c LP_MATCH) whose rows match a text of
+ * the levels before it: … FROM topics q JOIN docs_fts f ON f MATCH q.text.
+ * Its term; when it starts anew, the positions (ascending) of the rows that
+ * can match, valid until the next call (*exact: that all do). False: not
+ * known. */
+struct MatchLevel *match_level_find(Scan *sc, int k, const Expr *where);
+const Expr *match_level_term(const struct MatchLevel *ml);
+bool match_level_rows(Scan *sc, int k, struct MatchLevel *ml, const uint32_t **list, size_t *n, bool *exact);
 /* Is e the rank (rank, bm25(t), bm25(t, constants)) of the MATCH fc? plain:
  * without weights. */
 bool fts_by_rank(const Expr *e, const struct FtsMatchCache *fc, bool plain);

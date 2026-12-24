@@ -1748,6 +1748,13 @@ search, keyword index from the file, column indexes through writes).
   queries 0 differ).
 
 ## Done entries moved 2026-12-24 12:10 UTC
+- 04:33 UTC (24 Dec) CREATE TRIGGER (trigger.c) and fts5 tables with external
+  content (content = 'docs', 'rebuild', 'delete', 'delete-all'): the usual
+  way to a keyword index over an existing table works now. Triggers run
+  statements inside statements, row by row; tables without cost nothing.
+  tools/probe_triggers.py: 600,000 random statements against SQLite, also
+  through a server, with parameters, a process per statement and on files:
+  0 differ but one (a subquery SQLite runs once per statement).
 - 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
   by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
   VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the

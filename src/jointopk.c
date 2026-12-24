@@ -3,7 +3,8 @@
  * vec_distance_cosine(c.emb, …) LIMIT 10; also by a score made of one
  * (1 - distance, score.c), then of one table as well. The nearest (best) rows of that
  * one table are found as in a query of it alone (vector index, int8 copy,
- * postings), some more than k, and only they are joined. If too few come
+ * postings), some more than k, and only they are joined; of one table alone,
+ * a MATCH's best rows, which its other conditions then test. If too few come
  * through the join, more of them are taken, up to an eighth of the table;
  * then the join runs as ever. Rows left out come after all rows joined, so
  * k rows from the join are the answer. */
@@ -120,7 +121,12 @@ static bool best_joined(JoinTopk *j, Scan *sc, const Select *s, bool *all) {
     const int k = j->src;
     EvalCtx *ctx = sc->ctx;
     Arena *a = ctx->arena;
-    if (sc->sl->n == 1) return take_best(j, sc, s->where, all);
+    if (sc->sl->n == 1) {
+        const Expr *m = j->e->kind == EX_FTS_AUX ? fts_match_term(s->where, sc->sl->src[0].t, true) : NULL;
+        if (!take_best(j, sc, m ? m : s->where, all)) return false;
+        sc->exact = sc->exact && (!m || m == s->where);
+        return true;
+    }
     sc->first = k + 1;
     Source *src = &sc->sl->src[k];
     const bool cold = src->t->origin && !src->t->fts; /* (its rows first: those of the others go by them) */

@@ -287,14 +287,20 @@ void jc_source_loops(Plan *p, int s) {
     int wide = t->ipk < 0;
     for (int c = 0; c < t->ncols; c++) wide += width(&t->cols[c]);
     wide = jc_l((uint64_t)wide * 4);
-    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked) */
-        add_loop(p, (Loop){.src = s, .need = before, .run = 199, .out = 46, .order = BY_ROWID});
+    if (t->fts) { /* (fts5's own estimates: 25 rows whatever is asked, and no other way than by its MATCH) */
+        uint64_t match = 0;
         for (int i = 0; i < p->nt; i++) {
             const Term *x = &p->t[i];
-            const bool match = x->w->kind == EX_MATCH && jc_for_source(p, x, s) && x->reads == 1u << s;
-            const Handle *h = jc_handle(x, s, t->ncols);
-            if (match) add_loop(p, (Loop){.src = s, .need = before, .terms = 1ull << i, .run = 100, .out = 46, .finds = true, .order = BY_ROWID});
-            else if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i, .run = 33, .finds = true, .order = BY_ONE_ROW});
+            if (x->w->kind != EX_MATCH || !jc_for_source(p, x, s)) continue;
+            const uint32_t text = access_reads(sc->sl, x->w->b); /* (the tables it is of) */
+            if (text >> s & 1) continue;
+            match |= 1ull << i;
+            before |= text;
+        }
+        add_loop(p, (Loop){.src = s, .need = before, .terms = match, .run = match ? 100 : 199, .out = 46, .finds = match != 0, .order = BY_ROWID});
+        for (int i = 0; i < p->nt; i++) {
+            const Handle *h = jc_handle(&p->t[i], s, t->ncols);
+            if (h && h->how == H_EQ) add_loop(p, (Loop){.src = s, .need = before | h->need, .terms = 1ull << i | match, .run = match ? 66 : 33, .out = match ? 46 : 0, .finds = true, .order = match ? BY_ROWID : BY_ONE_ROW});
         }
         return;
     }
