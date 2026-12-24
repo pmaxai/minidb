@@ -227,7 +227,7 @@ bool triggers_rename(Db *db, const Table *t, int col, const NewName *to, DbError
     for (size_t i = 0; i < fresh.len; i++) {
         Fresh *f = &fresh.items[i];
         if (ok) {
-            Table *w = table_for_write(db, db_table(db, f->name));
+            Table *w = table_for_def(db, catalog_find(&db->catalog, f->name));
             Trigger *x = &w->triggers.items[f->at];
             free(x->sql);
             x->sql = f->sql;

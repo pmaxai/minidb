@@ -24,8 +24,11 @@
  * this; NULL if not. */
 Table *cold_write_begin(Db *db, const Stmt *st);
 /* t (from the catalog; nothing is done if it is no stand-in) gets the
- * rows WHERE can keep, all rows with whole. */
-bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, bool whole);
+ * rows WHERE can keep, all rows with whole. asked: WHERE as it was before
+ * it was bound (cold_write_asked), for a scan of the file if no index
+ * tells them. */
+bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, const Expr *asked, EvalCtx *ctx, bool whole);
+const Expr *cold_write_asked(Db *db, const Table *t, const Expr *where);
 /* … those with these rowids (UPDATE … FROM: the keys of the map). */
 bool cold_write_ids(Db *db, Table *t, const HashMap *rowids, bool whole, DbError *err);
 /* The stand-in t in FROM: the table it stands for, or a stand-in for

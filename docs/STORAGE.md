@@ -172,6 +172,13 @@ Subqueries, `UPDATE … FROM` (whose join runs first and names the rows) and
 `INSERT … SELECT` read the table as it was (`cold_write_source`), since they
 are done before the first row changes; a SET whose subquery reads the table
 that changes, `ON CONFLICT` and WITHOUT ROWID tables read it whole.
+Where no index knows WHERE's rows, a scan of the file finds their rowids
+first, without keeping a row; if they are many, the table is read.
+
+`RENAME`, `DROP INDEX`, `CREATE TRIGGER` and `ADD COLUMN` with nothing but
+NULL in it change the definition alone: a table that was not read stays so
+(`table_for_def`), and its rows stay as they are in the file, where values
+that are missing at a row's end are NULL.
 
 ### Indexes in the file
 

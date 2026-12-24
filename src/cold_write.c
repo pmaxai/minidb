@@ -1,5 +1,6 @@
 #include "cold_write.h"
 
+#include "ast_copy.h"
 #include "astwalk.h"
 #include "btree.h"
 #include "cold_int.h"
@@ -123,7 +124,55 @@ static bool fill_need(Db *db, Table *to, const Need *need) {
     return cold_read(db, to->origin, to, need);
 }
 
-bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, bool whole) {
+const Expr *cold_write_asked(Db *db, const Table *t, const Expr *where) {
+    return !t->origin || filled(t) || !where || expr_has_subquery(where) ? NULL : ast_copy_expr(&db->stmt_arena, where, NULL, NULL);
+}
+
+typedef struct FoundIds {
+    Arena *a;
+    int64_t *id;
+    int n, cap;
+} FoundIds;
+
+static bool no_names(RowSink *k, int ncols, const char *const *names) {
+    (void)k, (void)ncols, (void)names;
+    return true;
+}
+
+static bool found_id(RowSink *k, const Value *vals) {
+    FoundIds *f = k->ud;
+    if (f->n < f->cap && vals[0].type == VT_INT) f->id[f->n++] = vals[0].u.i;
+    return true;
+}
+
+/* The rows of the table in the file that WHERE keeps, by a scan that keeps
+ * no row; false: too many of them, or an error (which the statement meets
+ * again). */
+static bool scanned(Db *db, const Table *t, const Source *src, const Expr *asked, Need *need) {
+    const uint64_t most = cold_index_most(db, t->origin);
+    Arena *a = &db->stmt_arena;
+    FoundIds f = {a, NULL, 0, (int)most + 1};
+    f.id = arena_alloc_raw(a, sizeof *f.id * ((size_t)f.cap + 1));
+    Select *q = arena_alloc(a, sizeof *q);
+    Expr *id = arena_alloc(a, sizeof *id), *limit = arena_alloc(a, sizeof *limit);
+    *id = (Expr){.kind = EX_COLUMN, .name = OWN_ROWID, .table = src->name};
+    *limit = (Expr){.kind = EX_LITERAL, .lit = v_int(f.cap)};
+    q->ncols = q->nfrom = 1;
+    q->cols = arena_alloc(a, sizeof *q->cols * 2);
+    q->cols[0] = (ResultCol){id, NULL, "rowid"};
+    q->from = arena_alloc(a, sizeof *q->from * 2);
+    q->from[0].name = t->name;
+    q->from[0].alias = src->name;
+    q->where = (Expr *)asked;
+    q->limit = limit;
+    DbError err = {0};
+    RowSink sink = {.begin = no_names, .row = found_id, .ud = &f, .err = &err};
+    if (!run_select(db, q, &sink, &err, NULL) || f.n == f.cap) return false;
+    *need = (Need){.ids = f.id, .nids = cold_unique_ids(f.id, (size_t)f.n)};
+    return true;
+}
+
+bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, const Expr *asked, EvalCtx *ctx, bool whole) {
     if (!t->origin || filled(t)) return true;
     Db *db = ctx->db;
     Need need;
@@ -133,6 +182,8 @@ bool cold_write_rows(Table *t, const SourceList *sl, Expr *where, EvalCtx *ctx, 
     if (!t->origin->cold) whole = true; /* (a subquery had it read) */
     if (!whole && cold_find_need(&sc, t->origin, where, &need, &ok) && ok && need.n <= t->origin->root_rows / 4 &&
         cold_charge(t->origin, cold_cost(db, t->origin, &need))) {
+        ok = fill_need(db, t, &need);
+    } else if (ok && !whole && asked && !need.make.k && !need.make.xp && cold_stream_pays(db, t->origin) && scanned(db, t, &sl->src[0], asked, &need) && t->origin->cold) {
         ok = fill_need(db, t, &need);
     } else if (ok) {
         ok = fill_whole(db, t);
