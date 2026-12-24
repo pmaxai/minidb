@@ -32,6 +32,51 @@ static bool among(const int64_t *ids, int n, int64_t id) {
     return lo < n && ids[lo] == id;
 }
 
+typedef struct LastRows {
+    const int64_t *ids; /* the rows that changed, */
+    int n;
+    int64_t at[64];     /* … and those of a slice that did not */
+    size_t m;
+} LastRows;
+
+static bool last_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
+    (void)data, (void)len;
+    LastRows *l = ud;
+    if (!among(l->ids, l->n, rowid)) l->at[l->m++] = rowid; /* (rows come in ascending order) */
+    return true;
+}
+
+size_t cold_last_rows(Db *db, const Table *t, int64_t *out, size_t want) {
+    const size_t block = sizeof((LastRows *)0)->at / sizeof(int64_t);
+    LastRows l;
+    int64_t *ids = logged(t, &l.n);
+    l.ids = ids;
+    size_t got = 0;
+    for (uint64_t end = t->root_rows; end && got < want;) {
+        const uint64_t n = end < block ? end : block;
+        l.m = 0;
+        if (!bt_slice(db->pager, t->root, end - n, n, last_row, &l)) break;
+        while (l.m && got < want) out[got++] = l.at[--l.m];
+        end -= n;
+    }
+    free(ids);
+    return got;
+}
+
+void cold_write_settle(Db *db, Table *t) {
+    if (!t->partial || !t->last_unsure) return;
+    /* the largest rowid left: of the rows here, or the last one in the
+     * file that no change named */
+    int64_t last = 0;
+    const bool found = cold_last_rows(db, t, &last, 1) == 1;
+    if (t->rows.len) {
+        const int64_t m = t->rows.items[t->rows.len - 1]->rowid;
+        if (!found || m > last) last = m;
+    }
+    t->last_rowid = last;
+    t->last_unsure = false;
+}
+
 typedef struct Adding {
     Fill f;
     const int64_t *ids; /* the changed rows, */

@@ -345,6 +345,9 @@ bool table_set_constraints(Table *t, const CreateTable *c, DbError *err);
 bool cons_prepare(Db *db, Table *t, const struct SourceList *sl, Cons *cs, DbError *err);
 /* The DEFAULT value of column col (NULL if none), before affinity. */
 bool cons_default(Cons *cs, int col, Value *out);
+/* Does a NULL in one of these rows become its column's DEFAULT (NOT NULL
+ * with OR REPLACE)? cons_check decides so, after the rows were filled. */
+bool cons_nulls_default(const Cons *cs, Value *const *rows, size_t n, OnConflict stmt);
 /* The value of generated column col for a row (vals, rowid), before
  * affinity. Computed in Cons.gen_order, a generated column may read
  * others. */
@@ -638,7 +641,7 @@ typedef struct Scan {
     /* joins whose last item is a RIGHT or FULL JOIN: rowids of its rows
      * that matched; after the loops, the others with NULLs before them */
     bool rj;
-    struct HashMap *rj_hit;
+    struct RowidSet *rj_hit;
     bool rj_phase;
     size_t rj_pos;
     bool started, done;

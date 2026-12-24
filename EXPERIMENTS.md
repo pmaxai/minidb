@@ -39,7 +39,7 @@
 | vector_scan | clusters: bulk loads (16384+ rows) also make the lists of an ivf index (vclusters.c); exact searches without an index walk them (cosine), all rows only for queries far from every cluster; CREATE VECTOR INDEX takes them over; else as sq8 | default (2026-12-21) | full, one run each: vec_exact 0.027 -> 0.003 s, vec1m_scan 0.80 -> 0.033, vec_index_build 0.33 -> 0.019, vec1m_build 2.5 -> 0.043; loading 200k x 384 +12%, 1M +30% | exp/vector_scan-clusters |
 | vector_scan | sq8: int8 copy of the column (per row: scale, exact error norm; built on first use or by a bulk INSERT, kept in the Table, rows re-coded when their Row changes) scanned for rigorous [lb, ub] distance bounds (AVX2/AVX-512/VNNI dots), only rows with lb ≤ k-th smallest ub get exact distances (vcache.c); on VNNI processors a 4-bit copy filters first (MINIDB_SQ8_NO_4BIT=1: off) | default (2026-12-19) | 20:30: 4-bit first filter: full vec_exact 0.069 → 0.030 s (bulk-load coding before: 0.123 → 0.081 s); before: full, 3 alternations, medians vs f32: vec_exact 0.264 → 0.148 s (cache build ~50 ms included), hybrid 1.83 → 1.33 s, ivf benches unchanged; 100 queries over 200k×384 ~26 → ~9 ms each; ~200 of 200k rows re-ranked; answers identical (probe_vec_index --area vector_scan) ; 2026-12-20 4-bit pass 16 rows at a time (transposed sums, AVX-512 bounds): vec_parts exact 35.7 -> 30.3 / 23.0 -> 21.9 ms | exp/vector_scan-sq8 |
 | vector_scan | f32: top-k pushdown: `ORDER BY vec_distance_*(col, const) LIMIT k` distances in one loop, all cores (vecscan.c), executor re-ranks the k (+ties); + software prefetch (row headers 32 rows ahead, all vector lines 8 rows ahead) | default | full, 2 alternations: vec_exact 0.60 → 0.27 s, vec_index_query 6.5 → 2.6 s, filter50 2.1 → 1.2 s, hybrid 2.35 → 1.36 s (default before 2026-12-19, now method f32, also below 16384 rows). Prefetch (2026-12-19, 2.30 GHz): 100 exact queries over 200k×384 in memory, middles of 4: 2.9 → 2.3 s (prefetch distance 4: 2.6 s); quick middles of 3: vec_exact 0.025 → 0.018, vec_index_query 0.090 → 0.064, filter50 0.033 → 0.029 s; + row headers 16 ahead in the WHERE pass: 100 queries `WHERE cat < 50` over 200k×384, medians of 5: 2.52 → 2.11 s; + numeric fast path for `col op number` AND chains (stored numbers compared directly, other rows evaluated): `cat < 50` medians of 3 2.38 → 2.08 s, 400 queries `cat = 7` medians of 4 3.16 → 2.40 s (an earlier attempt without prefetch gained nothing: row misses dominated) | main |
-| sort | keysort.c (2026-12-23 16:50 UTC): 8-byte prefixes of the values from the left (the next 7 bytes of longer texts, then the next column), each by a stable LSD radix sort over the bytes that differ, comparisons only for close reals, large integers, vectors and 63+ equal bytes; ORDER BY … LIMIT above 256 keeps up to 2 k rows and cuts them down to k instead of a heap | default for column indexes, ORDER BY, groups, windows (before: qsort / merge sort by comparison) | 600k rows, CREATE INDEX and first lookup: integers 86 -> 32 ms, times 442 -> 130, (small int, time) 387 -> 118, reals 203 -> 47 (sqlite3 186-363); 300k rows ORDER BY … LIMIT 1 OFFSET 299999: 265-633 -> 27-113 ms (sqlite3 402-719); 200k groups 118 -> 45 | main |
+| sort | keysort.c (2026-12-23 16:50 UTC): 8-byte prefixes of the values from the left (the next 7 bytes of longer texts, then the next column), each by a stable LSD radix sort over the bytes that differ, comparisons only for close reals, large integers, vectors and 63+ equal bytes; ORDER BY … LIMIT above 256 (since 24 Dec also of plain columns above 3) keeps up to 2 k rows and cuts them down to k instead of a heap | default for column indexes, ORDER BY, groups, windows (before: qsort / merge sort by comparison) | 600k rows, CREATE INDEX and first lookup: integers 86 -> 32 ms, times 442 -> 130, (small int, time) 387 -> 118, reals 203 -> 47 (sqlite3 186-363); 300k rows ORDER BY … LIMIT 1 OFFSET 299999: 265-633 -> 27-113 ms (sqlite3 402-719); 200k groups 118 -> 45 | main |
 
 Status is one of: default, kept, dropped, in progress.
 
@@ -3576,8 +3576,17 @@ lookup that finds this has the index stored again (once 80-150 ms): 2-3 ms.
 Not done: counting the changed pages at the commit, which knows them, would make the
 writer pay instead of the first reader, but a table that grows by single rows changes
 its last page each time.
-Still slow: EXISTS with a join in it over all rows; a join ordered by a column without
-an index that holds all rows.
+Then EXISTS and NOT EXISTS over a join as a set of the values asked for, like those over
+one table (subquery.c exists_plan): over all rows of the file 512 -> 134 ms and 243 -> 72.
+The rows a RIGHT or FULL JOIN has matched in a file are a set of numbers of its own
+(rowidset.c), not a general hash table: 15% faster, and it no longer leaks when the
+query stops early (found by the checking build with a process per statement).
+ORDER BY … DESC LIMIT goes over the file without keeping rows, too, when equal rows cannot
+show an index's order (select.c ties_by_index), and the best k of plain columns are cut out
+of 2 k + 200 rows at a time instead of kept in a heap: rows that come in the opposite
+order (`ORDER BY created DESC, id LIMIT 20` of 200,000 posts written in time order)
+replaced one in the heap each: 58 -> 38 ms (sqlite3 10); other orders as before, 15 ms.
+Still slow: a join ordered by a column without an index that holds all rows.
 
 ## vector_scan: prepared (proposal exp/vector_scan-prepared at 599b8cc, reviewed 2026-12-24 18:20 UTC)
 Idea (the explorer's): lists are made by the bulk load since method clusters; what
@@ -3613,6 +3622,14 @@ Found by the probe when it got foreign keys: a statement inside another (the loo
 parent row, a trigger) let go of the rows that the outer INSERT … SELECT had read from a
 table in the file, so their texts were stored damaged (since 21 Dec). Now it ends only
 what it took itself (cold_nest_end). unittests/file: tests of several processes on a file.
+Two more bugs that lost or damaged rows (22:10 UTC). In a transaction that deleted the
+last rows of such a table, the next INSERT got rowid 1 and took the place of the row that
+had it: the look at the file's last row did not pass over rows the transaction had
+deleted (in 14e5dd2 only, two hours). INSERT OR REPLACE of a NULL into a NOT NULL UNIQUE
+column with a DEFAULT kept the row that already had the default's value: the conflict
+was looked up with the NULL (since 21 Dec; found by the explorer's run of
+tools/probe_cold_write.py with seed 145202). The probe now makes both cases often, and
+has triggers.
 Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
 ROWID tables.
 

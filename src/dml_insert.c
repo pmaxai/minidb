@@ -296,7 +296,8 @@ bool insert_store(Db *db, InsertBuf *b, Output *out, DbError *err) {
     if (t->norowid) find_labels(b, &cs);
     size_t n = b->rows.len;
     int rowid_col = t->ipk >= 0 ? t->ipk : cs.rowid_given ? t->ncols : -1;
-    if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, err)) return false;
+    const bool nulls = t->origin && cons_nulls_default(&cs, b->rows.items, n, b->ins->conflict);
+    if (!cold_insert_rows(db, t, b->rows.items, n, rowid_col, nulls, err)) return false;
     int64_t *rowids = arena_alloc(b->a, sizeof(int64_t) * (n + 1));
     bool *skip = arena_alloc(b->a, n + 1);
     /* (only REPLACE deletes rows) */
@@ -420,7 +421,7 @@ bool insert_upsert(Db *db, InsertBuf *b, Output *out, DbError *err) {
         int64_t rowid = 0;
         const bool rowid_known = ok && insert_rowid(b, raw, full, &rowid);
         /* excluded's rowid if the row brings none: the one it would get */
-        const int64_t own = rowid_known ? rowid : (t->rows.len || t->autoinc) && t->last_rowid < INT64_MAX ? t->last_rowid + 1 : 1;
+        const int64_t own = rowid_known ? rowid : table_top_rowid(t) < INT64_MAX ? table_top_rowid(t) + 1 : 1;
         /* NOT NULL and CHECK count before any conflict, as in SQLite */
         int checked = 1;
         if (ok) {

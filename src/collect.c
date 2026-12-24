@@ -81,7 +81,7 @@ void distinct_key(StrBuf *sb, const Value *vals, int n) {
     }
 }
 
-enum { HEAP_MOST = 256 };
+enum { HEAP_MOST = 256, HEAP_FEW = 3, CUT_ROOM = 200 };
 
 static const Expr *key_expr(const Collector *c, int i) { return c->ref[i] >= 0 ? c->rcs[c->ref[i]].e : c->s->order[i].e; }
 
@@ -97,7 +97,12 @@ void collector_init(Collector *c, Select *s, ResultCol *rcs, int ncols, int *ref
     sb_init(&c->key);
     if (s->norder && !s->distinct && limit >= 0 && offset >= 0 && limit < 1000000 && offset < 1000000) {
         c->k = (size_t)(limit + offset);
-        c->big = c->k > HEAP_MOST;
+        /* (a heap takes a row out for every better one: with rows that come in
+         * the opposite order, cutting many down at once is twice as fast. But
+         * it computes the columns of some rows more, which could fail) */
+        bool plain = c->k > HEAP_FEW;
+        for (int i = 0; i < ncols; i++) plain = plain && rcs[i].e->kind == EX_COLUMN;
+        c->big = plain || c->k > HEAP_MOST;
         c->keys = arena_alloc(ctx->arena, sizeof(Value) * (size_t)(s->norder + 1));
         /* (a row worse by the first key: SQLite computes the others all the
          * same, and tells their errors) */
@@ -154,7 +159,7 @@ static void heap_add(Collector *c, SortRow sr) {
     if (c->big) {
         if (c->cut && compare_keys(&sp, sr.keys, c->cut) >= 0) return;
         vec_push(&c->rows, sr);
-        if (c->rows.len >= 2 * c->k) cut_down(c);
+        if (c->rows.len >= 2 * c->k + CUT_ROOM) cut_down(c);
         return;
     }
     size_t seq = c->seq++;

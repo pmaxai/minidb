@@ -447,7 +447,7 @@ static Expr *is_rowid(Arena *a, int64_t rowid, uint32_t off) {
  * then another would be free). */
 static void fix_rowid(InsertBuf *b) {
     Table *t = b->t;
-    const int64_t rowid = t->rows.len || t->autoinc ? t->last_rowid + 1 : 1;
+    const int64_t rowid = table_top_rowid(t) + 1;
     b->rows.items[0][t->ipk >= 0 ? t->ipk : t->ncols] = v_int(rowid);
     if (t->ipk >= 0) return;
     int *target = arena_alloc(b->a, sizeof *target * (size_t)(b->ntarget + 1));

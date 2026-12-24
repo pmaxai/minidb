@@ -95,5 +95,5 @@ Each area: one small interface, a method registry (methods.c), `MINIDB_<AREA>` s
   statement; CTEs / FROM subqueries become temp tables with SQLite's
   expression affinity. Bind marks constant subtrees (`Expr.konst`);
   constant calls cache their result per statement (`Expr.cache`).
-  `ORDER BY … LIMIT k`: k-row heap, or an early stop when the scan is in
+  `ORDER BY … LIMIT k`: the best k cut out now and then, or a heap, or an early stop when the scan is in
   that order. Generated columns: `Column.gen_sql`, re-parsed per statement.

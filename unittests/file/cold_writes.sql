@@ -41,3 +41,29 @@ SELECT * FROM src WHERE id IN (1, 9500);
 UPDATE src SET extra = 'x' WHERE id = 1;
 SELECT count(*), count(extra), min(length(body)) FROM src;
 PRAGMA integrity_check;
+-- process: a NULL that becomes the default meets the row that has it
+CREATE TABLE b(k INTEGER, v TEXT NOT NULL DEFAULT 'dflt');
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 6000) INSERT INTO b SELECT i, CASE i WHEN 4000 THEN 'dflt' ELSE 'v' || i END FROM c;
+CREATE UNIQUE INDEX b_v ON b(v);
+CREATE TABLE b2(k INTEGER, w INT NOT NULL ON CONFLICT REPLACE DEFAULT (3 * 7));
+INSERT INTO b2 SELECT k, k FROM b;
+CREATE UNIQUE INDEX b2_w ON b2(w);
+-- process
+INSERT OR REPLACE INTO b(k, v) VALUES (-1, NULL);
+-- process
+INSERT INTO b2(k, w) VALUES (-2, NULL);
+-- process
+SELECT rowid, * FROM b WHERE k < 0 OR k = 4000;
+SELECT rowid, * FROM b2 WHERE k < 0 OR k = 21;
+PRAGMA integrity_check;
+-- process: the last rows go in a transaction, the next one gets their number
+BEGIN;
+DELETE FROM b2 WHERE rowid > 5990;
+INSERT INTO b2 VALUES (-3, 77001) RETURNING rowid;
+DELETE FROM b2 WHERE rowid > 5985;
+INSERT INTO b2 VALUES (-4, 77002), (-5, 77003) RETURNING rowid;
+COMMIT;
+-- process
+SELECT rowid, * FROM b2 WHERE rowid < 3 OR k < 0;
+SELECT count(*), max(rowid) FROM b2;
+PRAGMA integrity_check;

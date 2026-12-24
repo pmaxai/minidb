@@ -405,6 +405,9 @@ void table_insert(Table *t, const Value *vals);
 void table_insert_rowid(Table *t, const Value *vals, int64_t rowid);
 /* The same with the row in b's chunks (rowmem.h; NULL: a block of its own). */
 void table_insert_bulk(struct RowBulk *b, Table *t, const Value *vals, int64_t rowid);
+/* The largest rowid, which the next one is above; 0 if there are no rows
+ * (a stand-in for a table in the file may hold none of them). */
+int64_t table_top_rowid(const Table *t);
 /* last_rowid recomputed from the rows (after deletes or rowid changes). */
 void table_reset_last_rowid(Table *t);
 

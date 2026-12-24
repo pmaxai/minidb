@@ -160,15 +160,14 @@ Select *sub_without_key(const EvalCtx *ctx, const Select *sub, const SubKey *k) 
     return d;
 }
 
-/* EXISTS (SELECT … FROM one source WHERE inner = outer AND rest), the
- * outer side a column of the query one level up and rest local: the
+/* EXISTS (SELECT … FROM one source or a join WHERE inner = outer AND rest),
+ * the outer side a column of the query one level up and rest local: the
  * inner values of the rows that pass rest, found once (a query of their
  * own), go into a hash set, and each outer row is a probe instead of a
  * query (SQLite: a bloom filter and an automatic index). Sets
  * sub->xstate; false when it does not apply or the values are not to be
  * had (the query is then run per row as before), or not yet (*later). */
 static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
-    if (sub->nfrom != 1) return false;
     for (int i = 0; i < sub->ncols; i++) {
         if (!sub->cols[i].e || has_aggregate(sub->cols[i].e)) return false; /* (one row whatever WHERE says) */
     }
@@ -183,11 +182,18 @@ static bool exists_plan(EvalCtx *ctx, Select *sub, uint32_t off, bool *later) {
     }
     const Table *own = sub_table(ctx, sub, 0);
     const Table *changing = ((const Db *)ctx->db)->changing;
-    if (changing && (!own || own == changing)) return false;
-    const bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
-    const size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
+    bool looks_up = own && (in->col < 0 || in->col == own->ipk || colidx_of(own, in->col));
+    size_t rows = !own ? 0 : own->cold ? own->root_rows : own->rows.len;
     /* (ns a row: a table in the file is read, or only an index of it) */
-    const int each = !own || !own->cold ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
+    int each = !own || !own->cold ? 50 : !k.rest && in->col >= 0 && cold_cover_ready(ctx->db, own, in->col) ? 15 : 100;
+    if (changing && (!own || own == changing)) return false;
+    for (int i = 1; i < sub->nfrom; i++) { /* (a join: once for all rows of its tables) */
+        const Table *t = sub_table(ctx, sub, i);
+        if (changing && (!t || t == changing)) return false;
+        rows += !t ? 0 : t->cold ? t->root_rows : t->rows.len;
+        each = 100;
+        looks_up = true;
+    }
     if (looks_up && rows > 4096 && sub->xspent < (int64_t)rows * each) {
         *later = true; /* (few outer rows may be all there are: as long as running it for each costs less than the values) */
         return false;

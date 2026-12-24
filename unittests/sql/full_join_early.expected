@@ -1,0 +1,8 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 5}
+{"ok": true, "columns": ["EXISTS (SELECT 1 FROM t a FULL JOIN t b ON a.x = b.x)"], "rows": [[1]]}
+{"ok": true, "columns": ["x", "x"], "rows": [[1, 1], [2, 2]]}
+{"ok": true, "columns": ["(SELECT a.x FROM t a RIGHT JOIN t b ON a.x = b.x + 1)"], "rows": [[2]]}
+{"ok": true, "columns": ["count(*)", "count(a.x)", "count(b.x)"], "rows": [[8, 4, 4]]}
+{"ok": true, "columns": ["x"], "rows": [[2], [3], [3]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 9, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
