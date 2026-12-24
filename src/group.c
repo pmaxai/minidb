@@ -262,6 +262,19 @@ static bool walked_back(const Select *s, const ResultCol *rcs, const int *ref, c
     return true;
 }
 
+/* Can the order of the rows make the groups' order another one than that of
+ * the GROUP BY terms, or make ORDER BY's directions count for it? */
+static bool order_shows(const Select *s, const Table *t) {
+    if (s->ngroup > 1 || (s->ngroup && s->norder == 1)) return true;
+    for (size_t k = 0; s->ngroup && k < t->indexes.len; k++) {
+        if (t->indexes.items[k].desc) return true;
+    }
+    for (size_t k = 0; s->ngroup && k < t->keys.len; k++) {
+        if (t->keys.items[k].desc) return true;
+    }
+    return false;
+}
+
 /* GROUP BY a column that SQLite walks an index for (group_by_index): the
  * rows of a group then come in the index's order, or backwards for ORDER
  * BY that column DESC. Followed when it shows: a bare column or an
@@ -501,7 +514,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     const bool one_end = !wins->len && !near && scan_to_end(&sc, s, calls.items, kinds, nagg, bare);
     if (!near) group_walk(&sc, s, rcs, ref, kinds, nagg, bare, a);
     const GroupOrder *order = sc.groups;
-    if (s->ngroup && sl->n == 1 && !near) {
+    if (sl->n == 1 && !near && order_shows(s, sl->src[0].t)) {
         Scan one;
         scan_init(&one, sl, s->from, ctx);
         order = access_row_order(&one, s->where).groups;

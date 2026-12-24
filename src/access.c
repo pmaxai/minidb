@@ -435,7 +435,7 @@ static void find_level_rows(Scan *sc, int k) {
 void access_level_start(Scan *sc, int k) {
     find_level_rows(sc, k);
     LevelPath *p = &sc->paths[k];
-    if (!sc->by_key || !sc->by_key[k]) return;
+    if (!sc->by_key || !sc->by_key[k] || k == (sc->ord ? sc->ord[0] : 0)) return; /* (the outermost one: scan_covering) */
     const Table *t = sc->sl->src[k].t;
     if (p->mode == LM_LIST && p->n > 1) {
         order_rows(sc, t, sc->by_key[k], p);
