@@ -1,4 +1,5 @@
 /* CREATE TABLE (also … AS SELECT) and DROP TABLE. */
+#include "def_text.h"
 #include "dml.h"
 #include "fkey.h"
 #include "fts_index.h"
@@ -30,6 +31,15 @@ typedef struct CtasSink {
     long long rows;
 } CtasSink;
 
+/* The columns and constraints of c (not whether its expressions bind). */
+bool table_define(Table *t, const CreateTable *c, DbError *err) {
+    for (int i = 0; i < c->ncols; i++) {
+        table_add_column(t, c->cols[i].name, c->cols[i].type);
+        t->cols[i].coll = c->cols[i].coll;
+    }
+    return table_set_constraints(t, c, err) && fk_define(t, c, err);
+}
+
 static bool ctas_begin(RowSink *k, int ncols, const char *const *names) {
     CtasSink *cs = k->ud;
     cs->t = catalog_create(&cs->db->catalog, cs->c->name);
@@ -55,7 +65,7 @@ static bool ctas_row(RowSink *k, const Value *vals) {
     return true;
 }
 
-bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
+bool exec_create_table(Db *db, CreateTable *c, const char *text, Output *out, DbError *err) {
     if (c->temp && db->hub) { /* (the server's sessions share one catalog) */
         db_error(err, "syntax_error", c->name_off, "TEMP tables are not supported by the server yet");
         db_error_hint(err, "create a table with a name of the session's own and drop it at the end");
@@ -76,6 +86,7 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
             if (cs.t) catalog_drop(&db->catalog, c->name);
             return false;
         }
+        table_text_of_query(cs.t);
         out_changes(out, cs.rows);
         return true;
     }
@@ -101,14 +112,11 @@ bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err) {
         out_changes(out, 0);
         return true;
     }
-    for (int i = 0; i < c->ncols; i++) {
-        table_add_column(t, c->cols[i].name, c->cols[i].type);
-        t->cols[i].coll = c->cols[i].coll;
-    }
-    if (!table_set_constraints(t, c, err) || !fk_define(t, c, err) || !create_exprs_ok(db, t, c, err) || (c->strict && !table_set_strict(t, err))) {
+    if (!table_define(t, c, err) || !create_exprs_ok(db, t, c, err) || (c->strict && !table_set_strict(t, err))) {
         catalog_drop(&db->catalog, c->name);
         return false;
     }
+    table_text_keep(t, text, c);
     out_changes(out, 0);
     return true;
 }

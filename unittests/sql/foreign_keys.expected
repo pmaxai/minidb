@@ -1,7 +1,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p (id INTEGER PRIMARY KEY, k TEXT COLLATE NOCASE, a, b, UNIQUE (k), UNIQUE (a, b))"], ["CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES p (k) ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES p (a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r (x NOT NULL REFERENCES p (id) ON DELETE RESTRICT, y REFERENCES c (id))"]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p(id INTEGER PRIMARY KEY, k TEXT COLLATE NOCASE UNIQUE, a, b, UNIQUE (a, b))"], ["CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES p(k) ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES p(a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r(x REFERENCES p(id) ON DELETE RESTRICT MATCH FULL NOT NULL, y CONSTRAINT f REFERENCES c(id) NOT DEFERRABLE INITIALLY DEFERRED)"]]}
 {"ok": true, "columns": ["foreign_keys"], "rows": [[0]]}
 {"ok": true, "changes": 1}
 {"ok": true, "columns": ["table", "rowid", "parent", "fkid"], "rows": [["c", 100, "p", 1], ["c", 100, "p", 2]]}
@@ -63,7 +63,7 @@
 {"ok": false, "error": {"code": "syntax_error", "message": "error in table c after drop column: unknown column \"b\" in foreign key definition", "line": 68, "column": 27, "hint": "a constraint, a generated column or a view uses the column: change that first"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE c (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parents ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES parents (\"the key\") ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES parents (a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r (x NOT NULL REFERENCES parents (id) ON DELETE RESTRICT, y REFERENCES c (id))"]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES \"parents\" ON DELETE CASCADE ON UPDATE CASCADE, pk TEXT DEFAULT 'one' REFERENCES \"parents\"(\"the key\") ON DELETE SET DEFAULT, a, b, FOREIGN KEY (a, b) REFERENCES \"parents\"(a, b) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED)"], ["CREATE TABLE r(x REFERENCES \"parents\"(id) ON DELETE RESTRICT MATCH FULL NOT NULL, y CONSTRAINT f REFERENCES c(id) NOT DEFERRABLE INITIALLY DEFERRED)"]]}
 {"ok": false, "error": {"code": "check_violation", "message": "FOREIGN KEY constraint failed", "line": 72, "column": 1, "hint": "a row of c would have pk = 'one', but parents has no such row by its column the key: insert that first, or delete or change the row of c"}}
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "duplicate column name: more", "line": 74, "column": 26, "hint": "expected column names that differ (letter case does not count): rename or leave out one of them"}}

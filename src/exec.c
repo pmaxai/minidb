@@ -500,7 +500,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         ctes_push(db, st->ctes, st->nctes, NULL);
         switch (st->kind) {
         case ST_SELECT: ok = exec_select(db, st->select, out, &err); break;
-        case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, out, &err); break;
+        case ST_CREATE_TABLE: ok = exec_create_table(db, st->create, text, out, &err); break;
         case ST_DROP_TABLE: ok = exec_drop_table(db, st->drop, out, &err); break;
         case ST_INSERT:
         case ST_UPDATE:
@@ -508,7 +508,7 @@ static void execute(Db *db, Stmt *st, const char *text, size_t len, int line, in
         case ST_BEGIN:
         case ST_COMMIT:
         case ST_ROLLBACK: ok = exec_txn(db, st->kind, st->off, out, &err); break;
-        case ST_ALTER_TABLE: ok = exec_alter_table(db, st->alter, out, &err); break;
+        case ST_ALTER_TABLE: ok = exec_alter_table(db, st->alter, text, out, &err); break;
         case ST_CREATE_INDEX: ok = exec_create_index(db, st->index, out, &err); break;
         case ST_CREATE_VECTOR_INDEX: ok = exec_create_vector_index(db, st->vindex, out, &err); break;
         case ST_DROP_INDEX: ok = exec_drop_index(db, st->drop_index, out, &err); break;

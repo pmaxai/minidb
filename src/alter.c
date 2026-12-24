@@ -1,4 +1,5 @@
 /* ALTER TABLE … ADD COLUMN and … RENAME TO. */
+#include "def_text.h"
 #include "xindex.h"
 #include "fts.h"
 #include "exec_int.h"
@@ -23,7 +24,8 @@ static void undo_add(Table *t, int nchecks_before) {
     while (t->nchecks > nchecks_before) free(t->checks[--t->nchecks].sql);
 }
 
-static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbError *err) {
+static bool add_column(Db *db, Table *t, const AlterTable *al, const char *text, Output *out, DbError *err) {
+    const CreateTable *c = al->add;
     Arena *a = &db->stmt_arena;
     const ColumnDef *cd = &c->cols[0];
     if (table_find_column(t, cd->name) >= 0) {
@@ -117,6 +119,7 @@ static bool add_column(Db *db, Table *t, const CreateTable *c, Output *out, DbEr
     }
     table_log_all(t);
     table_touch(t);
+    table_text_added(db, t, text + al->from, al->to - al->from);
     out_changes(out, 0);
     return true;
 }
@@ -133,19 +136,26 @@ static bool rename_table(Db *db, Table *t, const AlterTable *al, Output *out, Db
     fk_rename(db, t, NULL, al->new_name);
     hm_remove(&db->catalog.tables, t->name, strlen(t->name), NULL);
     vindex_rename_table(db, t->name, al->new_name);
-    free(t->name);
+    char *old = t->name;
     t->name = xstrndup(al->new_name, strlen(al->new_name));
     if (t->fts) fts_table_rename(t->fts, t->name);
     hm_put(&db->catalog.tables, t->name, strlen(t->name), t);
+    table_texts_renamed(db, t, old, true, &to);
+    free(old);
     out_changes(out, 0);
     return true;
 }
 
-static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
+static bool alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err) {
     Table *t = db_table_in(db, al->table, al->schema);
     if (!t) {
         db_error(err, "no_such_table", al->table_off, "no such table: %s%s", schema_prefix(al->schema), al->table);
         table_list_hint(db, err, al->table);
+        return false;
+    }
+    if (t->view_sql && al->cons) {
+        db_error(err, "syntax_error", al->table_off, "cannot edit constraints of view \"%s\"", al->table);
+        db_error_hint(err, "constraints belong to the tables that %s reads", al->table);
         return false;
     }
     if (t->view_sql) {
@@ -155,16 +165,17 @@ static bool alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
     }
     if (t->fts && !(al->rename && !al->column)) return fts_refuse(t, "altered", al->table_off, err);
     t = table_for_write(db, t);
+    if (al->cons) return alter_constraint(db, t, al, text, out, err);
     if (al->rename && al->column) return alter_rename_column(db, t, al, out, err);
     if (al->rename) return rename_table(db, t, al, out, err);
     if (al->drop_column) return alter_drop_column(db, t, al, out, err);
-    return add_column(db, t, al->add, out, err);
+    return add_column(db, t, al, text, out, err);
 }
 
-bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err) {
-    if (!al->rename || !(views_exist(db) || triggers_exist(db))) return alter_table(db, al, out, err);
+bool exec_alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err) {
+    if (!al->rename || !(views_exist(db) || triggers_exist(db))) return alter_table(db, al, text, out, err);
     txn_stmt_begin(db); /* (a view may stop working through another one, a trigger on it, too) */
-    const bool ok = alter_table(db, al, out, err) && views_bind(db, " after rename", err) && triggers_bind(db, " after rename", err);
+    const bool ok = alter_table(db, al, text, out, err) && views_bind(db, " after rename", err) && triggers_bind(db, " after rename", err);
     txn_stmt_end(db, ok);
     return ok;
 }

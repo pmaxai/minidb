@@ -4,9 +4,11 @@ TABLE (defaults, NOT NULL, CHECK, UNIQUE, generated columns, COLLATE, STRICT),
 ALTER TABLE (ADD, DROP, RENAME COLUMN, RENAME TO), indexes (also on
 expressions and partial), views over the table and triggers on it (that name
 its columns and those of another table, ALTERed too), among INSERTs, UPDATEs and
-DELETEs, transactions rolled back. After every statement: the rows, PRAGMA
-table_xinfo and index_list, the views' rows, what sqlite_schema lists, the
-triggers' texts and the table they write to.
+DELETEs, transactions rolled back; constraints with names, REFERENCES,
+comments and odd spacing, ADD CHECK, DROP CONSTRAINT, SET and DROP NOT NULL.
+After every statement: the rows, PRAGMA table_xinfo and index_list, the
+views' rows, all of sqlite_schema with the CREATE texts, the triggers' texts
+and the table they write to.
 
   tools/probe_alter.py [--bin ./minidb] [--seed N] [--rounds N] [--steps N]
 """
@@ -26,11 +28,27 @@ def q(n):
     return f'"{n}"' if " " in n or n.lower() == "order" else n
 
 
+def spaced(r, sql):
+    """sql with comments, line ends and more spaces at some of its spaces."""
+    if r.random() < 0.6:
+        return sql
+    out, quote = "", None
+    for c in sql:
+        if quote:
+            quote = None if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        elif c == " " and r.random() < 0.15:
+            c = r.choice(["  ", "\n  ", " /* a, b */ ", " -- c)\n", "\t", "/**/"])
+        out += c
+    return out
+
+
 class Model:
     """What the table may look like now (only to write likely statements)."""
 
     def __init__(self, r):
-        self.r, self.t, self.cols, self.ix, self.views, self.n = r, "t", [], [], [], 0
+        self.r, self.t, self.cols, self.ix, self.views, self.n, self.cons = r, "t", [], [], [], 0, 0
         self.log, self.lcols, self.trs = "log", ["m", "n", "o"], []
 
     def name(self):
@@ -63,8 +81,33 @@ class Model:
         else:
             for x in r.sample([f" DEFAULT {self.lit()}", " DEFAULT (1 + 2)", " NOT NULL", " UNIQUE", f" CHECK ({self.expr(True)})", " COLLATE NOCASE", " DEFAULT 'it''s'", " DEFAULT -5"],
                               r.choice([0, 0, 1, 1, 2])):
-                s += x
+                s += self.named() + x
+            if r.random() < 0.07:
+                s += self.named() + self.references()
         return n, s
+
+    def named(self):
+        if self.r.random() < 0.8:
+            return ""
+        self.cons += 1
+        name = self.r.choice(["k", "K", "c"]) + str(self.cons % 5)
+        return " CONSTRAINT " + (f'"{name}"' if self.r.random() < 0.2 else name)
+
+    def references(self):
+        return f" REFERENCES {self.r.choice([self.t, self.log, 'gone'])}" + self.r.choice(["", f"({self.col()})", " ON DELETE CASCADE", " MATCH FULL NOT DEFERRABLE", " ON UPDATE SET NULL DEFERRABLE INITIALLY DEFERRED"])
+
+    def constraint(self):
+        """The forms of ALTER TABLE for constraints."""
+        r, t = self.r, self.t
+        name = r.choice(["k", "K", "c"]) + str(r.randint(0, 4))
+        return r.choice([f"ALTER TABLE {t} ADD CHECK ({self.expr(True)} IS NOT 77)", f"ALTER TABLE {t} ADD CONSTRAINT {name} CHECK ({self.expr(True)}){r.choice(['', ' ON CONFLICT FAIL'])}",
+                         f"ALTER TABLE {t} DROP CONSTRAINT {name}", f"ALTER TABLE {t} DROP CONSTRAINT {name}", f"ALTER TABLE {t} DROP CONSTRAINT {name}",
+                         f"ALTER TABLE {t} ALTER {r.choice(['', 'COLUMN '])}{self.col()} SET NOT NULL{r.choice(['', ' ON CONFLICT REPLACE'])}", f"ALTER TABLE {t} ALTER {self.col()} DROP NOT NULL"])
+
+    def ctas(self):
+        self.n += 1
+        names = self.r.sample(NAMES + ["key", "select", "1x", "abort", "a.b", "Ünï"], self.r.randint(1, 6))
+        return f"CREATE TABLE ct{self.n} AS SELECT " + ", ".join(self.r.choice(["1", "'x'", "2.5", "NULL", "x'01'", "CAST(1 AS NUMERIC)", "-1"]) + f' AS "{n}"' for n in names)
 
     def create(self):
         r = self.r
@@ -76,9 +119,10 @@ class Model:
             n, s = self.coldef()
             defs.append(s)
             self.cols.append(n)
-        if r.random() < 0.2:
-            defs.append(r.choice([f"UNIQUE ({self.col()}, {self.col()})", f"CHECK ({self.expr(True)})", f"PRIMARY KEY ({self.col()})"]))
-        return f"CREATE TABLE t ({', '.join(defs)})"
+        for _ in range(r.choice([0, 0, 0, 1, 2])):
+            defs.append(self.named().strip() + " " + r.choice([f"FOREIGN KEY ({self.col()}){self.references()}",f"UNIQUE ({self.col()}, {self.col()})", f"CHECK ({self.expr(True)})", f"PRIMARY KEY ({self.col()})"]))
+        return f"CREATE TABLE t{r.choice(['', ' '])}({r.choice([', ', ', ', ','])
+                                                     .join(defs)}{r.choice(['', '', ' '])})"
 
     def trigger(self):
         """CREATE TRIGGER on the table; its statements read NEW, OLD, the table and log."""
@@ -115,6 +159,10 @@ class Model:
             k = r.random()
             return self.trigger() if k < 0.45 else self.change_log() if k < 0.9 or not self.trs else f"DROP TRIGGER {r.choice(self.trs)}"
         k = r.random()
+        if r.random() < 0.12:
+            return self.constraint()
+        if r.random() < 0.01:
+            return self.ctas()
         if k < 0.3:
             cs = r.sample(self.cols, r.randint(1, len(self.cols))) if self.cols else ["a"]
             return f"INSERT {r.choice(['', '', 'OR IGNORE ', 'OR REPLACE '])}INTO {t} ({', '.join(map(q, cs))}) VALUES " + ", ".join(
@@ -157,6 +205,7 @@ def main():
     ap.add_argument("--steps", type=int, default=30)
     ap.add_argument("--triggers", type=float, default=0.5, help="share of the rounds with triggers")
     ap.add_argument("--messages", action="store_true", help="also compare the errors' texts")
+    ap.add_argument("--dump", action="store_true", help="print the statements of a round that differs")
     a = ap.parse_args()
     bad = total = fails = 0
     for seed in range(a.seed, a.seed + a.rounds):
@@ -173,13 +222,14 @@ def main():
                 want.append(str(e))
                 return False
         m = Model(r)
-        while not add(m.create()):
+        while not add(spaced(r, m.create())):
             pass
         m.with_triggers = r.random() < a.triggers
         if m.with_triggers:
             add("CREATE TABLE log(m, n, o)")
         for _ in range(a.steps):
-            add(m.step())
+            st = m.step()
+            add(spaced(r, st) if st.startswith(("CREATE", "ALTER")) and "TRIGGER" not in st and "VIEW" not in st else st)
             try:
                 m.t = db.execute("SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 't%'").fetchone()[0]
                 m.cols = [x[1] for x in db.execute(f"PRAGMA table_xinfo({m.t})")]
@@ -194,7 +244,7 @@ def main():
             add(f"SELECT * FROM {m.t}")
             add(f"PRAGMA table_xinfo({m.t})")
             add(f"PRAGMA index_list({m.t})")
-            add("SELECT type, name, tbl_name, sql IS NULL FROM sqlite_schema ORDER BY name")
+            add("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY name")
             for v in m.views[-2:]:
                 add(f"SELECT * FROM {v}")
         p = subprocess.run([a.bin, "--json"], input=";\n".join(sts) + ";\n", capture_output=True, text=True, errors="replace")
@@ -219,6 +269,8 @@ def main():
                 same = g["ok"] and (gr == w or (" FROM v" in st and sorted(map(repr, gr)) == sorted(map(repr, w))))  # (SQLite may walk an index)
             if not same:
                 bad += 1
+                if a.dump:
+                    print(";\n".join(s for s in sts[:i + 1] if not s.startswith(("SELECT", "PRAGMA"))) + f";\n{st};")
                 before = [s for s in sts[:i + 1] if not s.startswith(("SELECT", "PRAGMA"))]
                 if isinstance(w, list) and g.get("rows") is not None:
                     gr = [[plain(v) for v in row] for row in g["rows"]]

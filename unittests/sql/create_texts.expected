@@ -1,0 +1,35 @@
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "missing datatype for a2.a", "line": 3, "column": 1, "hint": "expected one of INT, INTEGER, REAL, TEXT, BLOB and ANY after the column's name: STRICT tables need a type"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 1}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "generated columns cannot be part of the PRIMARY KEY", "line": 28, "column": 65, "hint": "expected ordinary columns in the PRIMARY KEY; a UNIQUE index may hold generated ones"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["type", "name", "sql"], "rows": [["table", "a1", "CREATE TABLE a1(a,b)"], ["table", "a2", "CREATE TABLE a2 ( a INT , b INT ) STRICT /* c */ "], ["table", "a3", "CREATE TABLE a3(a PRIMARY KEY) WITHOUT ROWID  "], ["table", "a 4", "CREATE TABLE \"a 4\" (a -- hi\n, b /* x */ )"], ["table", "a5", "CREATE TABLE a5(a, b /* x */, c INT /* y */, d, e   TEXT  DEFAULT 'x')"], ["table", "a6", "CREATE TABLE a6(a, b, d INT, CHECK (a > 0), UNIQUE (b))"], ["index", "sqlite_autoindex_a6_1", null], ["table", "a7", "CREATE TABLE a7(c  INT /* k */ )"], ["table", "a8", "CREATE TABLE a8(\n  x,\n  \"y z\",\n  r,\n  \"key\",\n  \"select\",\n  \"1a\",\n  \"a\"\"b\" NUM\n)"], ["table", "a9", "CREATE TABLE a9(x)"], ["table", "b1", "CREATE TABLE b1(\"abort\",\"Generated\",\"a.b\")"], ["table", "p2", "CREATE TABLE \"p2\"(\"Id\" INTEGER PRIMARY KEY, y UNIQUE)"], ["index", "sqlite_autoindex_p2_1", null], ["table", "c2", "CREATE TABLE \"c2\"(z REFERENCES \"p2\", b REFERENCES \"p2\"(\"Id\"), c REFERENCES \"p2\" (\"y\"), FOREIGN KEY (z, b) REFERENCES \"p2\" (\"Id\", y))"], ["table", "d 3", "CREATE TABLE \"d 3\"(q, b AS (q+1), CHECK(\"d 3\".q > q), PRIMARY KEY (q), UNIQUE(\"q\",b COLLATE nocase), FOREIGN KEY (q) REFERENCES \"d 3\"(q))"], ["index", "sqlite_autoindex_d 3_1", null], ["index", "sqlite_autoindex_d 3_2", null], ["index", "i1", "CREATE INDEX i1 ON  \"c2\" ( z , b desc ) "], ["index", "i2", "CREATE UNIQUE INDEX i2 ON \"c2\"(c COLLATE nocase)"], ["index", "i 3", "CREATE INDEX \"i 3\" ON \"c2\"(\"z\")"]]}

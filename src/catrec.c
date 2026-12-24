@@ -33,6 +33,20 @@ static void enc_fkey(StrBuf *sb, const ForeignKey *f) {
     enc_u8(sb, f->on_update);
 }
 
+/* The CREATE texts: the table's, then one per index of columns. */
+static bool has_texts(const Table *t) {
+    bool any = t->sql;
+    for (size_t i = 0; i < t->keys.len; i++) any |= t->keys.items[i].sql != NULL;
+    for (size_t i = 0; i < t->indexes.len; i++) any |= t->indexes.items[i].sql != NULL;
+    return any;
+}
+
+static void enc_texts(StrBuf *sb, const Table *t) {
+    enc_str(sb, t->sql);
+    for (size_t i = 0; i < t->keys.len; i++) enc_str(sb, t->keys.items[i].sql);
+    for (size_t i = 0; i < t->indexes.len; i++) enc_str(sb, t->indexes.items[i].sql);
+}
+
 void catrec_enc_def(StrBuf *sb, const Table *t) {
     enc_str(sb, t->name);
     enc_i64(sb, (int64_t)t->seq);
@@ -55,9 +69,10 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
     for (int i = 0; i < t->nchecks; i++) enc_str(sb, t->checks[i].sql);
     enc_str(sb, t->view_sql);
     enc_str(sb, t->fts ? t->fts->sql : NULL);
+    const bool texts = has_texts(t);
     bool places = false; /* (where the CHECKs were written) */
     for (int i = 0; i < t->nchecks; i++) places |= t->checks[i].col != CHECK_ANYWHERE;
-    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len || t->fkeys.len || t->norowid) { /* (later additions: older records end before them) */
+    if (t->xindexes.len || t->strict || t->autoinc || t->conflicts || places || t->triggers.len || t->fkeys.len || t->norowid || texts) { /* (later additions: older records end before them) */
         enc_u32(sb, (uint32_t)t->xindexes.len);
         for (size_t i = 0; i < t->xindexes.len; i++) {
             const XIndex *x = &t->xindexes.items[i];
@@ -71,8 +86,9 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
          * PRIMARY KEY, every key), 8 = after them, the column of each CHECK
          * (TableCheck.col + 2; since 2026-12-23), 16 = after them, the
          * triggers, 32 = after them, the foreign keys (both since 2026-12-24),
-         * 64 = WITHOUT ROWID */
-        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4 | (t->fkeys.len > 0) << 5 | t->norowid << 6));
+         * 64 = WITHOUT ROWID, 128 = at the end, its text and those of
+         * its keys and indexes (Table.sql, TableKey.sql) */
+        enc_u8(sb, (uint8_t)(t->strict | t->autoinc << 1 | t->conflicts << 2 | places << 3 | (t->triggers.len > 0) << 4 | (t->fkeys.len > 0) << 5 | t->norowid << 6 | texts << 7));
         for (int i = 0; t->conflicts && i < t->ncols; i++) enc_u8(sb, t->cols[i].nn_conflict);
         if (t->conflicts) enc_u8(sb, t->ipk_conflict);
         for (size_t i = 0; t->conflicts && i < t->keys.len; i++) enc_u8(sb, t->keys.items[i].conflict);
@@ -87,6 +103,7 @@ void catrec_enc_def(StrBuf *sb, const Table *t) {
         }
         if (t->fkeys.len) enc_u32(sb, (uint32_t)t->fkeys.len);
         for (size_t i = 0; i < t->fkeys.len; i++) enc_fkey(sb, &t->fkeys.items[i]);
+        if (texts) enc_texts(sb, t);
     }
 }
 
@@ -185,6 +202,17 @@ static void dec_triggers(Dec *d, Arena *a, Table *t) {
     }
 }
 
+static char *dec_text(Dec *d, Arena *a) {
+    const char *s = d->ok ? dec_str(d, a) : NULL;
+    return s ? xstrndup(s, strlen(s)) : NULL;
+}
+
+static void dec_texts(Dec *d, Arena *a, Table *t) {
+    t->sql = dec_text(d, a);
+    for (size_t i = 0; i < t->keys.len; i++) t->keys.items[i].sql = dec_text(d, a);
+    for (size_t i = 0; i < t->indexes.len; i++) t->indexes.items[i].sql = dec_text(d, a);
+}
+
 static void dec_fkeys(Dec *d, Arena *a, Table *t) {
     const uint32_t count = dec_u32(d);
     if (!d->ok || count > (uint32_t)(d->end - d->p)) d->ok = false;
@@ -269,6 +297,7 @@ Table *catrec_dec_def(Dec *d, Arena *a) {
         }
         if (flags & 16) dec_triggers(d, a, t);
         if (flags & 32) dec_fkeys(d, a, t);
+        if (flags & 128) dec_texts(d, a, t);
         ok = ok && d->ok;
     }
     if (ok) return t;

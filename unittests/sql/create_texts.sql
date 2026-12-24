@@ -1,0 +1,37 @@
+-- sqlite_schema shows CREATE statements as they were written, with what ALTER TABLE changed (SQLite 3.55 gave the same)
+CREATE TABLE a1(a,b) ;
+CREATE TABLE a2 ( a , b ) STRICT ;
+CREATE TABLE a2 ( a INT , b INT ) STRICT /* c */ ;
+CREATE TABLE a3(a PRIMARY KEY) WITHOUT ROWID  ;
+CREATE TABLE IF NOT EXISTS main . "a 4" (a -- hi
+, b /* x */ ) ;
+CREATE TABLE a5(a, b /* x */);
+ALTER TABLE a5 ADD COLUMN c INT /* y */ ;
+ALTER TABLE a5 ADD d;
+ALTER TABLE a5 ADD   e   TEXT  DEFAULT 'x'   ;
+CREATE TABLE a6(a, b, CHECK (a > 0), UNIQUE (b));
+ALTER TABLE a6 ADD COLUMN c INT;
+ALTER TABLE a6 DROP COLUMN c;
+ALTER TABLE a6 ADD COLUMN d INT;
+CREATE TABLE a7(a,b , c  INT /* k */ ,d);
+ALTER TABLE a7 DROP COLUMN b;
+ALTER TABLE a7 DROP COLUMN d;
+ALTER TABLE a7 DROP COLUMN a;
+CREATE TABLE a8 AS SELECT 1 AS x, 'a' AS "y z", 2.5 AS r, x'00' AS key, NULL AS "select", 1 AS "1a", CAST(1 AS NUMERIC) AS "a""b";
+CREATE TABLE a9 AS SELECT 1 AS x;
+CREATE TABLE b1 AS SELECT 1 AS abort, 2 AS "Generated", 3 AS "a.b";
+CREATE TABLE p1(id INTEGER PRIMARY KEY, x UNIQUE);
+CREATE TABLE c1(a REFERENCES p1, b REFERENCES p1(id), c REFERENCES "p1" ("x"), FOREIGN KEY (a, b) REFERENCES p1 (id, x));
+ALTER TABLE p1 RENAME id TO "Id";
+ALTER TABLE p1 RENAME x TO y;
+ALTER TABLE p1 RENAME TO p2;
+CREATE TABLE d1(a, b AS (a+1), CHECK(d1.a > a), PRIMARY KEY (a, b), UNIQUE("a"), FOREIGN KEY (a) REFERENCES d1(a));
+CREATE TABLE d2(a, b AS (a+1), CHECK(d2.a > a), PRIMARY KEY (a), UNIQUE("a",b COLLATE nocase), FOREIGN KEY (a) REFERENCES d2(a));
+ALTER TABLE d2 RENAME a TO q;
+ALTER TABLE d2 RENAME TO "d 3";
+CREATE INDEX i1 ON  c1 ( a , b desc ) ;
+CREATE UNIQUE INDEX if not exists main.i2 ON c1(c COLLATE nocase);
+CREATE INDEX "i 3" ON c1("a");
+ALTER TABLE c1 RENAME a TO z;
+ALTER TABLE c1 RENAME TO c2;
+SELECT type, name, sql FROM sqlite_schema;

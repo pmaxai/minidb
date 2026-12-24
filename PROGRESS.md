@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 09:02 UTC
+Updated: 2026-12-24 09:13 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,7 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
-- 09:02 UTC (24 Dec) names and stored expressions as in SQLite: a keyword is a
+- 09:13 UTC (24 Dec) sqlite_schema shows CREATE TABLE and CREATE INDEX as they
+  were written, with what ALTER TABLE changed, letter for letter as SQLite
+  (table_text.c; tools/probe_alter.py compares them now: a million statements,
+  0 differ); ALTER TABLE ADD [CONSTRAINT x] CHECK, DROP CONSTRAINT, ALTER c SET /
+  DROP NOT NULL (SQLite 3.53; ADD CONSTRAINT had made a column of that name).
+  Fix: NEW.rowid and NEW.id compared with a text without a rowid's affinity.
+- 09:01 UTC (24 Dec) names and stored expressions as in SQLite: a keyword is a
   name only in quotes (tools/probe_keywords.py: 147 words in 38 places, 2,000
   of 5,600 statements were taken that SQLite refuses; the error says how to
   write it); 'now' in a CHECK, generated column or index is an error (an index
@@ -78,14 +84,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   gate now (test_realtext had failed unseen for an hour).
   exp/vector_index-qplanes merged as default, too (the query's planes with
   AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
-- 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
-  million numbers of 11 classes, before 1-7% of a class differed;
-  tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
-  become part of WHERE (HAVING k = 17, 200,000 rows: 1.8 ms -> 10 us, by the
-  index), others are checked before the sums are finished, so groups they
-  drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
-  A damaged row count in the file could make a DELETE run for hours
-  (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

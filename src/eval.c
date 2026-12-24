@@ -167,6 +167,7 @@ Value op_unary(OpKind op, Value a) {
  * NO_AFFINITY. */
 static int expr_affinity(const Expr *e) {
     if (e->kind == EX_COLUMN) return e->aff;
+    if (e->kind == EX_LITERAL) return e->of_rowid ? AFF_INTEGER : NO_AFFINITY;
     if (e->kind == EX_CAST) return e->cast_aff;
     if (e->kind == EX_COLLATE) return expr_affinity(e->a); /* (SQLite: COLLATE keeps its operand's) */
     /* (SELECT …): its first result column's, known once it ran */

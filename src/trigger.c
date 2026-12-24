@@ -304,7 +304,7 @@ static TrigRow row_of(Db *db, const Table *t, const Value *vals, Value rowid) {
         names[i] = arena_strndup(a, t->cols[i].name, strlen(t->cols[i].name));
         colls[i] = t->cols[i].coll;
     }
-    return (TrigRow){t->ncols, names, vals, colls, !t->norowid, rowid};
+    return (TrigRow){t->ncols, names, vals, colls, !t->norowid, rowid, t->ipk};
 }
 
 bool trig_action(Db *db, const Table *t, const char *text, const Row *old, const Row *now, DbError *err) {
@@ -885,7 +885,7 @@ bool trig_no_row(Db *db, const Table *t, TrigRow *r, DbError *err) {
     }
     ViewRows v;
     if (!view_rows(db, t->name, NULL, 0, NULL, 0, NULL, true, &v, err)) return false;
-    *r = (TrigRow){v.n, v.names, arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1)), v.colls, false, v_null()};
+    *r = (TrigRow){v.n, v.names, arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1)), v.colls, false, v_null(), -1};
     return true;
 }
 
@@ -917,7 +917,7 @@ bool trig_view_insert(Db *db, const Insert *ins, const TrigSet *s, uint32_t off,
     for (size_t k = 0; k < r.rows.len && ok; k++) {
         Value *full = arena_alloc(a, sizeof(Value) * (size_t)(v.n + 1));
         for (int i = 0; i < r.want; i++) full[target[i]] = r.rows.items[k][i];
-        const TrigRow nw = {v.n, v.names, full, v.colls, true, v_int(-1)};
+        const TrigRow nw = {v.n, v.names, full, v.colls, true, v_int(-1), -1};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, &nw, NULL, ins->conflict, &skip, err);
     }
@@ -944,7 +944,7 @@ bool trig_view_update(Db *db, Update *u, const TrigSet *s, uint32_t off, Output 
         Value *now = arena_alloc_raw(a, sizeof(Value) * (size_t)(n + 1));
         memcpy(now, was, sizeof(Value) * (size_t)n);
         for (int i = 0; i < u->n; i++) now[target[i]] = apply_affinity(a, was[n + i], (Affinity)v.aff[target[i]]);
-        const TrigRow old = {n, v.names, was, v.colls, false, v_null()}, nw = {n, v.names, now, v.colls, false, v_null()};
+        const TrigRow old = {n, v.names, was, v.colls, false, v_null(), -1}, nw = {n, v.names, now, v.colls, false, v_null(), -1};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, &nw, &old, u->conflict, &skip, err);
     }
@@ -958,7 +958,7 @@ bool trig_view_delete(Db *db, Delete *d, const TrigSet *s, Output *out, DbError 
     bool ok = true;
     start(db);
     for (size_t k = 0; k < v.rows.len && ok; k++) {
-        const TrigRow old = {v.n, v.names, v.rows.items[k], v.colls, false, v_null()};
+        const TrigRow old = {v.n, v.names, v.rows.items[k], v.colls, false, v_null(), -1};
         bool skip;
         ok = fire(db, s, TR_INSTEAD, NULL, &old, OC_NONE, &skip, err);
     }

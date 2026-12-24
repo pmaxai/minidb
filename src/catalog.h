@@ -51,6 +51,7 @@ typedef struct TableKey {
     bool primary;
     unsigned char conflict; /* ON CONFLICT … of the constraint (OnConflict; OC_NONE: none) */
     char *name;        /* CREATE [UNIQUE] INDEX name; NULL for constraints */
+    char *sql;         /* … its text as written (table_text.h); NULL: not known */
     uint64_t seq;      /* creation order among tables and indexes (catalog_next_seq) */
 } TableKey;
 /* CREATE [UNIQUE] INDEX with an expression or a WHERE (partial index):
@@ -199,6 +200,7 @@ typedef struct Table {
     VEC(XIndex) xindexes;  /* indexes on expressions or with a WHERE (owned) */
     VEC(Trigger) triggers; /* in creation order (owned) */
     VEC(ForeignKey) fkeys; /* as written (owned) */
+    char *sql;             /* CREATE TABLE's text as written, ALTERs worked in (table_text.h); NULL: not known */
     bool norowid;          /* CREATE TABLE … WITHOUT ROWID: rowids are labels in key order (labels.h) */
     bool strict;           /* CREATE TABLE … STRICT (Column.strict) */
     bool temp;             /* CREATE TEMP TABLE: this process's own, never written to the file

@@ -138,7 +138,10 @@ SELECT name FROM emp WHERE dept IS DISTINCT FROM 'dev';
   `TEXT`, `NUM` or none from each result's affinity, as SQLite; `changes`
   counts the rows); `DROP TABLE`; `ALTER TABLE … ADD COLUMN / RENAME TO /
   RENAME COLUMN / DROP COLUMN` (views and triggers that use the table
-  follow a new name; a column that one reads cannot be dropped). `CREATE [UNIQUE]
+  follow a new name; a column that one reads cannot be dropped), `ADD
+  [CONSTRAINT name] CHECK (…) / DROP CONSTRAINT name / ALTER [COLUMN] c SET NOT
+  NULL / … DROP NOT NULL` (as SQLite since 3.53; the rows that are there must
+  keep a new constraint, and the error names one that does not). `CREATE [UNIQUE]
   INDEX`, `DROP INDEX`
   (unique indexes are enforced). See "Indexes and query plans" below.
   Collations `BINARY`, `NOCASE` (ASCII letters fold) and `RTRIM`
@@ -225,7 +228,8 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   (`s` holds `(1, 10), (2, 20), (3, 5), (4, 40)`.)
 - Self-description: `SELECT * FROM minidb_schema;` lists tables and named
   indexes (vector indexes too) with `type`, `name`, `table_name` and
-  `sql` (rebuilt from the catalog, so it shows `ALTER TABLE` changes;
+  `sql` (as the statement was written, with what `ALTER TABLE` changed, as in
+  SQLite; for tables made before 2026-12-24 a text made from the catalog;
   tables and indexes together in creation order, as SQLite's
   `sqlite_schema`: an index created after a later table comes after that
   table; a table dropped and created again moves to the end).
@@ -234,6 +238,17 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   automatic indexes of keys, without a text, and `sqlite_sequence`):
   ```
   SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';
+  ```
+  ```
+  CREATE TABLE stock (id INTEGER PRIMARY KEY, n INT, CONSTRAINT some CHECK (n >= 0));
+  INSERT INTO stock VALUES (1, 5), (2, NULL);
+  ALTER TABLE stock ADD CONSTRAINT few CHECK (n < 50);
+  ALTER TABLE stock ALTER COLUMN n SET NOT NULL;
+  {"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: stock.n", "line": 4, "column": 13, "hint": "a row that is there breaks it: column stock.n of table stock cannot be NULL (value: null)"}}
+  ALTER TABLE stock DROP CONSTRAINT some;
+  ALTER TABLE stock RENAME n TO pieces;
+  SELECT sql FROM sqlite_schema;
+  {"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE stock (id INTEGER PRIMARY KEY, pieces INT, CONSTRAINT few CHECK (pieces < 50))"]]}
   ```
   Also `minidb_methods`
   and `minidb_models` (below). The columns of a table or view, as SQLite

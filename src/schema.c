@@ -146,6 +146,11 @@ static void add_autoindexes(Table *out, const Table *t, StrBuf *sql) {
 }
 
 static void add_index(Table *out, const Table *t, const TableKey *k, bool unique, StrBuf *sql) {
+    if (k->sql) { /* (as written) */
+        sb_puts(sql, k->sql);
+        add_row(out, "index", k->name, t->name, sql);
+        return;
+    }
     sb_printf(sql, "CREATE %sINDEX ", unique ? "UNIQUE " : "");
     sb_name(sql, k->name);
     sb_puts(sql, " ON ");
@@ -261,7 +266,8 @@ Table *schema_table(Db *db, bool sqlite) {
                 sb_clear(&sql);
                 sb_puts(&sql, nt->view_sql);
             } else {
-                schema_table_sql(&sql, nt);
+                if (nt->sql) sb_puts(&sql, nt->sql);
+                else schema_table_sql(&sql, nt);
             }
             add_row(out, nt->view_sql ? "view" : "table", nt->name, nt->name, &sql);
             if (sqlite) add_autoindexes(out, nt, &sql);

@@ -6,7 +6,9 @@
 
 #include "exec_int.h"
 
-bool exec_create_table(Db *db, CreateTable *c, Output *out, DbError *err);
+/* text: the source that c's places count in. */
+bool exec_create_table(Db *db, CreateTable *c, const char *text, Output *out, DbError *err);
+bool table_define(Table *t, const CreateTable *c, DbError *err);
 bool exec_drop_table(Db *db, DropTable *d, Output *out, DbError *err);
 bool exec_insert(Db *db, Stmt *st, Output *out, DbError *err);
 bool exec_update(Db *db, Update *u, uint32_t stmt_off, Output *out, DbError *err);

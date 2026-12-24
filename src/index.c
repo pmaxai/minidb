@@ -138,6 +138,7 @@ bool exec_create_index(Db *db, IndexDef *d, Output *out, DbError *err) {
         return false;
     }
     k.name = xstrndup(d->name, strlen(d->name));
+    k.sql = xstrndup(d->sql, strlen(d->sql));
     if (d->unique) vec_push(&t->keys, k);
     else vec_push(&t->indexes, k);
     colidx_make(t, d->unique ? &t->keys.items[t->keys.len - 1] : &t->indexes.items[t->indexes.len - 1]);

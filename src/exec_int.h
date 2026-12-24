@@ -1070,10 +1070,12 @@ bool view_write_error(const Table *t, uint32_t off, DbError *err);
 bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err);
 
 /* ---- alter.c ---- */
-bool exec_alter_table(Db *db, AlterTable *al, Output *out, DbError *err);
+bool exec_alter_table(Db *db, AlterTable *al, const char *text, Output *out, DbError *err);
 /* ---- alter_col.c ---- */
 bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);
-/* t's CHECKs, generated columns and indexes on expressions, after its column
+/* The forms of AlterCons (alter_cons.c); src: the source al's places count in. */
+bool alter_constraint(Db *db, Table *t, const AlterTable *al, const char *src, Output *out, DbError *err);
+/* t's CHECKs, generated columns and indexes, after its column
  * (or, with table, t itself) old got the name `to`. */
 void alter_texts(Table *t, const char *old, bool table, const NewName *to);
 bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbError *err);

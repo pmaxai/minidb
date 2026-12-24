@@ -207,23 +207,6 @@ bool exec_pragma(Db *db, const PragmaStmt *pr, Output *out, DbError *err) {
     return true;
 }
 
-/* Whether the '(' at s[0] is closed by the ')' at s[n - 1] (strings and
- * quoted names skipped). */
-static bool encloses(const char *s, size_t n) {
-    int depth = 0;
-    for (size_t i = 0; i < n; i++) {
-        const char c = s[i];
-        if (c == '\'' || c == '"' || c == '`' || c == '[') {
-            const char close = c == '[' ? ']' : c;
-            for (i++; i < n && s[i] != close; i++) {}
-            continue;
-        }
-        if (c == '(') depth++;
-        else if (c == ')' && --depth == 0) return i == n - 1;
-    }
-    return false;
-}
-
 /* A view's columns: its query run until its first row would come. */
 typedef struct ViewCols {
     void (*emit)(void *ud, const Value *row);
@@ -288,7 +271,7 @@ bool pragma_table_info_rows(Db *db, const char *name, bool xinfo, void (*emit)(v
         Value dflt = v_null();
         if (c->default_sql) { /* (SQLite: DEFAULT (expr) shows expr) */
             size_t n = strlen(c->default_sql), off = 0;
-            if (n >= 2 && c->default_sql[0] == '(' && c->default_sql[n - 1] == ')' && encloses(c->default_sql, n)) off = 1;
+            if (c->default_sql[0] == '(') off = 1; /* (parse_default: then it ends with the ')') */
             dflt = v_text(c->default_sql + off, (uint32_t)(n - 2 * off));
         }
         /* (table_xinfo: hidden 2 = a VIRTUAL generated column, 3 = STORED) */

@@ -36,6 +36,7 @@ void table_key_free(TableKey *k) {
     free(k->colls);
     free(k->desc);
     free(k->name);
+    free(k->sql);
 }
 
 void trigger_clear(Trigger *t) {
@@ -56,6 +57,7 @@ void table_free(Table *t) {
     if (__atomic_sub_fetch(&t->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     cte_gen_free(t->gen);
     free(t->view_sql);
+    free(t->sql);
     rows_free(t);
     colidx_free_all(t->colidx);
     xvals_free(t->xvals);
@@ -218,6 +220,7 @@ static void clone_keys(TableKey **dst, size_t *dlen, size_t *dcap, const TableKe
         (*dst)[i].colls = key_colls_dup(src[i].colls, src[i].n);
         (*dst)[i].desc = key_desc_dup(src[i].desc, src[i].n);
         (*dst)[i].name = dup_or_null(src[i].name);
+        (*dst)[i].sql = dup_or_null(src[i].sql);
     }
 }
 
@@ -273,6 +276,7 @@ static Table *copy_def(Table *t) {
     if (t->strict) table_set_strict(c, NULL);
     c->autoinc = t->autoinc;
     c->norowid = t->norowid;
+    c->sql = dup_or_null(t->sql);
     c->temp = t->temp;
     return c;
 }

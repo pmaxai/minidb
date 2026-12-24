@@ -70,7 +70,8 @@ static Expr *ex(const Copy *c, const Expr *e) {
         const Value *v = r ? row_value(r, e->name, &coll) : NULL;
         if (v) {
             if (name_probe && name_probe->rows && v != &r->rowid && v - r->vals == name_probe->col) vec_push(&name_probe->places, e->off);
-            *o = (Expr){.kind = EX_LITERAL, .off = e->off, .end = e->end, .lit = *v, .bound = true, .of_row = true, .coll = coll, .height = e->height};
+            *o = (Expr){.kind = EX_LITERAL, .off = e->off, .end = e->end, .lit = *v, .bound = true, .of_row = true,
+                        .of_rowid = v == &r->rowid || v - r->vals == r->ipk, .coll = coll, .height = e->height};
             return o;
         }
     }

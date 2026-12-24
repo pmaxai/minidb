@@ -2,7 +2,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["type", "name", "sql"], "rows": [["table", "t", "CREATE TABLE t (a)"], ["index", "i", "CREATE INDEX i ON t (a)"], ["view", "v", "CREATE VIEW v AS SELECT 1"], ["table", "t2", "CREATE TABLE t2 (b)"]]}
+{"ok": true, "columns": ["type", "name", "sql"], "rows": [["table", "t", "CREATE TABLE t(a)"], ["index", "i", "CREATE INDEX i ON t(a)"], ["view", "v", "CREATE VIEW v AS SELECT 1"], ["table", "t2", "CREATE TABLE \"t2\"(b)"]]}
 {"ok": true, "columns": ["a", "a"], "rows": []}
 {"ok": false, "error": {"code": "no_such_table", "message": "no such table: temp.t", "line": 7, "column": 20, "hint": "did you mean 't'? tables: t, t2, v, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
 {"ok": true, "changes": 0}

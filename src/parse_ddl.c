@@ -146,6 +146,8 @@ typedef struct Parts {
     VEC(uint32_t) offs; /* where each CHECK starts */
     VEC(int) at;        /* the column it was written at; -1: none */
     VEC(FkDef) fks;
+    VEC(ConsSpan) spans;
+    int col;            /* the column being read; -1: none any more */
 } Parts;
 
 /* … into c; frees the vectors. */
@@ -163,11 +165,24 @@ static void take_parts(Parser *p, CreateTable *c, Parts *x) {
     c->nfks = (int)x->fks.len;
     c->fks = arena_alloc(p->a, sizeof(FkDef) * (x->fks.len + 1));
     if (x->fks.len) memcpy(c->fks, x->fks.items, sizeof(FkDef) * x->fks.len);
+    c->nspans = (int)x->spans.len;
+    c->spans = arena_alloc(p->a, sizeof(ConsSpan) * (x->spans.len + 1));
+    if (x->spans.len) memcpy(c->spans, x->spans.items, sizeof(ConsSpan) * x->spans.len);
+    vec_free(&x->spans);
     vec_free(&x->keys);
     vec_free(&x->checks);
     vec_free(&x->offs);
     vec_free(&x->at);
     vec_free(&x->fks);
+}
+
+/* CHECK already consumed. */
+static void add_check(Parser *p, Parts *x) {
+    uint32_t at = 0;
+    const char *c = parse_check_at(p, &at);
+    if (!c) return;
+    vec_push(&x->checks, c);
+    vec_push(&x->offs, at);
 }
 
 static KeyDef single_key(Parser *p, const ColumnDef *cd, bool primary) {
@@ -214,8 +229,7 @@ static bool fk_columns(Parser *p, const char ***names, uint32_t **offs, int *n) 
  * [MATCH name] …; f->cols are there. */
 static bool parse_references(Parser *p, FkDef *f) {
     if (!parse_name(p, &f->parent, &f->parent_off, "a table name")) return false;
-    uint32_t *offs;
-    if (tok_is_op(&p->tok, "(") && !fk_columns(p, &f->to, &offs, &f->nto)) return false;
+    if (tok_is_op(&p->tok, "(") && !fk_columns(p, &f->to, &f->to_offs, &f->nto)) return false;
     while (!failed(p)) {
         const char *skipped;
         uint32_t off;
@@ -245,85 +259,104 @@ static bool parse_references(Parser *p, FkDef *f) {
     return !failed(p);
 }
 
+/* A constraint that starts at `from` ends with the last token. */
+static void add_span(Parser *p, Parts *x, uint32_t from, const char *name, ConsKind kind) {
+    vec_push(&x->spans, ((ConsSpan){from, p->prev.off + p->prev.n, name, x->col, kind}));
+}
+
+/* CONSTRAINT name, if it is there. */
+static bool constraint_name(Parser *p, const char **name) {
+    uint32_t off;
+    return !accept_kw(p, "CONSTRAINT") || parse_name(p, name, &off, "a constraint name");
+}
+
+/* DEFAULT, COLLATE and AS (…): what a column has that is no constraint
+ * (a CONSTRAINT name before it is a constraint of its own). */
+static bool parse_column_property(Parser *p, ColumnDef *cd) {
+    if (accept_kw(p, "DEFAULT")) {
+        cd->default_sql = parse_default(p);
+    } else if (accept_kw(p, "COLLATE")) {
+        const int c = parse_collation(p);
+        if (c >= 0) cd->coll = c;
+    } else if (tok_is_kw(&p->tok, "GENERATED") || tok_is_kw(&p->tok, "AS")) {
+        cd->gen_off = p->tok.off;
+        if (accept_kw(p, "GENERATED") && !accept_kw(p, "ALWAYS")) return syntax_error(p, "ALWAYS");
+        if (!accept_kw(p, "AS")) return syntax_error(p, "AS");
+        cd->gen_sql = parse_check_at(p, &cd->gen_expr_off);
+        cd->gen_stored = accept_kw(p, "STORED");
+        if (!cd->gen_stored) accept_kw(p, "VIRTUAL");
+    } else {
+        return false;
+    }
+    return true;
+}
+
+/* The constraint at the current token into cd and x; false: there is none. */
+static bool parse_column_constraint(Parser *p, ColumnDef *cd, Parts *x, ConsKind *kind) {
+    if (accept_kw(p, "PRIMARY")) {
+        if (!accept_kw(p, "KEY")) return syntax_error(p, "KEY");
+        KeyDef k = single_key(p, cd, true);
+        if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
+        k.conflict = (unsigned char)conflict_clause(p);
+        if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
+        vec_push(&x->keys, k);
+        *kind = CK_KEY;
+    } else if (accept_kw(p, "NOT")) {
+        if (!accept_kw(p, "NULL")) return syntax_error(p, "NULL");
+        cd->nn_conflict = (unsigned char)conflict_clause(p);
+        cd->not_null = true;
+        *kind = CK_NOT_NULL;
+    } else if (accept_kw(p, "NULL")) {
+        conflict_clause(p); /* (says nothing) */
+        *kind = CK_NULL;
+    } else if (accept_kw(p, "UNIQUE")) {
+        KeyDef k = single_key(p, cd, false);
+        k.conflict = (unsigned char)conflict_clause(p);
+        vec_push(&x->keys, k);
+        *kind = CK_KEY;
+    } else if (accept_kw(p, "CHECK")) {
+        add_check(p, x);
+        *kind = CK_CHECK;
+    } else if (accept_kw(p, "REFERENCES")) {
+        FkDef f = {.n = 1, .of_column = true};
+        const KeyDef k = single_key(p, cd, false);
+        f.cols = k.cols, f.offs = k.offs;
+        if (parse_references(p, &f)) vec_push(&x->fks, f);
+        *kind = CK_REFERENCES;
+    } else {
+        return false;
+    }
+    return !failed(p);
+}
+
 /* Column constraints after the type, up to ',' or ')'. */
 static void parse_column_constraints(Parser *p, ColumnDef *cd, Parts *x) {
     const size_t fk0 = x->fks.len;
     while (!failed(p)) {
-        if (accept_kw(p, "CONSTRAINT")) {
-            const char *n;
-            uint32_t off;
-            if (!parse_name(p, &n, &off, "a constraint name")) return;
-        } else if (accept_kw(p, "PRIMARY")) {
-            if (!accept_kw(p, "KEY")) {
-                syntax_error(p, "KEY");
-                return;
-            }
-            KeyDef k = single_key(p, cd, true);
-            if (!accept_kw(p, "ASC")) k.desc = accept_kw(p, "DESC");
-            k.conflict = (unsigned char)conflict_clause(p);
-            if (accept_kw(p, "AUTOINCREMENT")) cd->autoinc = true;
-            vec_push(&x->keys, k);
-        } else if (tok_is_kw(&p->tok, "DEFERRABLE") || not_deferrable(p)) {
+        const uint32_t from = p->tok.off;
+        const char *name = NULL;
+        ConsKind kind = CK_NAME;
+        if (tok_is_kw(&p->tok, "DEFERRABLE") || not_deferrable(p)) { /* (belongs to the REFERENCES before) */
             const bool late = parse_deferrable(p);
             if (x->fks.len > fk0) x->fks.items[x->fks.len - 1].deferred = late;
-        } else if (accept_kw(p, "NOT")) {
-            if (!accept_kw(p, "NULL")) {
-                syntax_error(p, "NULL");
-                return;
-            }
-            cd->nn_conflict = (unsigned char)conflict_clause(p);
-            cd->not_null = true;
-        } else if (accept_kw(p, "NULL")) {
-            conflict_clause(p); /* (says nothing) */
-        } else if (accept_kw(p, "UNIQUE")) {
-            KeyDef k = single_key(p, cd, false);
-            k.conflict = (unsigned char)conflict_clause(p);
-            vec_push(&x->keys, k);
-        } else if (accept_kw(p, "CHECK")) {
-            uint32_t at = 0;
-            const char *c = parse_check_at(p, &at);
-            if (c) {
-                vec_push(&x->checks, c);
-                vec_push(&x->offs, at);
-            }
-        } else if (accept_kw(p, "DEFAULT")) {
-            cd->default_sql = parse_default(p);
-        } else if (accept_kw(p, "COLLATE")) {
-            int c = parse_collation(p);
-            if (c < 0) return;
-            cd->coll = c;
-        } else if (tok_is_kw(&p->tok, "GENERATED") || tok_is_kw(&p->tok, "AS")) {
-            cd->gen_off = p->tok.off;
-            if (accept_kw(p, "GENERATED") && !accept_kw(p, "ALWAYS")) {
-                syntax_error(p, "ALWAYS");
-                return;
-            }
-            if (!accept_kw(p, "AS")) {
-                syntax_error(p, "AS");
-                return;
-            }
-            cd->gen_sql = parse_check_at(p, &cd->gen_expr_off);
-            cd->gen_stored = accept_kw(p, "STORED");
-            if (!cd->gen_stored) accept_kw(p, "VIRTUAL");
-        } else if (accept_kw(p, "REFERENCES")) {
-            FkDef f = {.n = 1, .of_column = true};
-            const KeyDef k = single_key(p, cd, false);
-            f.cols = k.cols, f.offs = k.offs;
-            if (!parse_references(p, &f)) return;
-            vec_push(&x->fks, f);
-        } else {
+            if (x->spans.len) x->spans.items[x->spans.len - 1].to = p->prev.off + p->prev.n;
+        } else if (!constraint_name(p, &name)) {
             return;
+        } else if (parse_column_constraint(p, cd, x, &kind) || name) {
+            add_span(p, x, from, name, kind);
+        } else if (!parse_column_property(p, cd)) {
+            break;
         }
     }
+    cd->end = p->tok.off;
 }
 
 static void parse_table_constraint(Parser *p, Parts *x) {
-    if (accept_kw(p, "CONSTRAINT")) {
-        const char *n;
-        uint32_t off;
-        if (!parse_name(p, &n, &off, "a constraint name")) return;
-    }
+    const uint32_t from = p->tok.off;
+    const char *name = NULL;
+    ConsKind kind = CK_KEY;
     KeyDef k = {0};
+    if (!constraint_name(p, &name)) return;
     if (accept_kw(p, "PRIMARY")) {
         if (!accept_kw(p, "KEY")) {
             syntax_error(p, "KEY");
@@ -338,13 +371,9 @@ static void parse_table_constraint(Parser *p, Parts *x) {
         k.conflict = (unsigned char)conflict_clause(p);
         vec_push(&x->keys, k);
     } else if (accept_kw(p, "CHECK")) {
-        uint32_t at = 0;
-        const char *c = parse_check_at(p, &at);
-        if (c) {
-            vec_push(&x->checks, c);
-            vec_push(&x->offs, at);
-        }
+        add_check(p, x);
         conflict_clause(p); /* (a CHECK takes one, which says nothing, as in SQLite) */
+        kind = CK_CHECK;
     } else if (accept_kw(p, "FOREIGN")) {
         FkDef f = {0};
         if (!accept_kw(p, "KEY")) {
@@ -359,9 +388,13 @@ static void parse_table_constraint(Parser *p, Parts *x) {
         if (!parse_references(p, &f)) return;
         f.deferred = parse_deferrable(p);
         vec_push(&x->fks, f);
-    } else if (!tok_is_op(&p->tok, ",") && !tok_is_op(&p->tok, ")")) { /* (a name alone says nothing) */
+        kind = CK_REFERENCES;
+    } else if (tok_is_op(&p->tok, ",") || tok_is_op(&p->tok, ")") || tok_is_kw(&p->tok, "CONSTRAINT")) {
+        kind = CK_NAME; /* (says nothing) */
+    } else {
         syntax_error(p, "PRIMARY KEY, UNIQUE, CHECK or FOREIGN KEY");
     }
+    add_span(p, x, from, name, kind);
 }
 
 static bool is_table_constraint(const Token *t) {
@@ -459,8 +492,10 @@ CreateTable *parse_create_table(Parser *p) {
     if (!expect_op(p, "(")) return NULL;
     VEC(ColumnDef) cols = {0};
     Parts x = {0};
+    uint32_t comma = 0;
     for (bool constraints = false;;) {
         if (is_table_constraint(&p->tok) && cols.len) {
+            if (!constraints) c->cons_at = comma, x.col = -1;
             constraints = true;
             while (!failed(p) && is_table_constraint(&p->tok)) parse_table_constraint(p, &x); /* (commas between them may be left out) */
         } else if (constraints) {
@@ -471,11 +506,16 @@ CreateTable *parse_create_table(Parser *p) {
             cd.type = parse_type_name(p);
             parse_column_constraints(p, &cd, &x);
             vec_push(&cols, cd);
+            x.col++;
         }
         while (x.at.len < x.checks.len) vec_push(&x.at, constraints ? -1 : (int)cols.len - 1);
+        comma = p->tok.off;
         if (failed(p) || !accept_op(p, ",")) break;
     }
+    c->close_at = p->tok.off;
+    if (!c->cons_at) c->cons_at = c->close_at;
     if (!failed(p)) expect_op(p, ")");
+    c->end = c->close_at + 1;
     while (!failed(p) && (tok_is_kw(&p->tok, "STRICT") || tok_is_kw(&p->tok, "WITHOUT"))) { /* table options */
         if (accept_kw(p, "STRICT")) {
             c->strict = true;
@@ -489,6 +529,7 @@ CreateTable *parse_create_table(Parser *p) {
             advance(p);
             c->norowid = at + 1;
         }
+        c->end = p->tok.off; /* (as SQLite: up to the ';') */
         if (!accept_op(p, ",")) break;
     }
     if (!failed(p)) {
@@ -541,6 +582,56 @@ VecIndexDef *parse_vector_index(Parser *p) {
     return d;
 }
 
+/* Where what ALTER TABLE adds ends: SQLite takes comments after it, too
+ * (but one up to the line's end would hide what comes after it). */
+static uint32_t added_end(Parser *p) {
+    const uint32_t last = p->prev.off + p->prev.n;
+    uint32_t end = p->tok.off;
+    while (end > last && strchr(" \t\r\n\f", p->lx.src[end - 1])) end--;
+    for (uint32_t i = last; i + 1 < end; i++) {
+        if (p->lx.src[i] == '-' && p->lx.src[i + 1] == '-') return last;
+    }
+    return end;
+}
+
+/* ALTER [COLUMN] c SET NOT NULL [ON CONFLICT …], … DROP NOT NULL. */
+static AlterTable *alter_not_null(Parser *p, AlterTable *al) {
+    accept_kw(p, "COLUMN");
+    if (!parse_name(p, &al->column, &al->column_off, "a column name")) return NULL;
+    const bool set = accept_kw(p, "SET");
+    if (!set && !accept_kw(p, "DROP")) syntax_error(p, "SET NOT NULL or DROP NOT NULL");
+    al->cons = set ? AC_SET_NOT_NULL : AC_DROP_NOT_NULL;
+    al->from = p->tok.off;
+    if (!failed(p) && (!accept_kw(p, "NOT") || !accept_kw(p, "NULL"))) syntax_error(p, "NOT NULL");
+    if (failed(p)) {
+        db_error_hint(p->err, "expected SET NOT NULL or DROP NOT NULL; other changes of a column: CREATE TABLE new (…), INSERT INTO new SELECT … FROM %s, DROP TABLE %s, "
+                              "ALTER TABLE new RENAME TO %s", al->table, al->table, al->table);
+        return NULL;
+    }
+    if (set) conflict_clause(p);
+    al->to = added_end(p);
+    return failed(p) ? NULL : al;
+}
+
+/* After ADD: [CONSTRAINT name] CHECK (expr) [ON CONFLICT …]. */
+static AlterTable *alter_add_check(Parser *p, AlterTable *al) {
+    al->cons = AC_ADD_CHECK;
+    al->from = p->tok.off;
+    if (accept_kw(p, "CONSTRAINT") && !parse_name(p, &al->cons_name, &al->cons_off, "a constraint name")) return NULL;
+    if (!accept_kw(p, "CHECK")) {
+        const bool unique = tok_is_kw(&p->tok, "UNIQUE"), foreign = tok_is_kw(&p->tok, "FOREIGN");
+        syntax_error(p, "CHECK (…)");
+        if (unique) db_error_hint(p->err, "a table that is there gets a UNIQUE key by CREATE UNIQUE INDEX name ON %s (…)", al->table);
+        else db_error_hint(p->err, "ALTER TABLE adds CHECKs and columns%s; for other constraints: CREATE TABLE new (…), INSERT INTO new SELECT … FROM %s, DROP TABLE %s, "
+                                   "ALTER TABLE new RENAME TO %s", foreign ? " (also with REFERENCES)" : "", al->table, al->table, al->table);
+        return NULL;
+    }
+    al->check = parse_check_at(p, &al->check_off);
+    conflict_clause(p);
+    al->to = added_end(p);
+    return failed(p) ? NULL : al;
+}
+
 /* After ALTER TABLE. */
 AlterTable *parse_alter(Parser *p) {
     AlterTable *al = arena_alloc(p->a, sizeof(AlterTable));
@@ -559,17 +650,24 @@ AlterTable *parse_alter(Parser *p) {
         al->new_quoted = p->tok.kind != TK_IDENT;
         return parse_name(p, &al->new_name, &al->new_name_off, "a column name") ? al : NULL;
     }
+    if (accept_kw(p, "ALTER")) return alter_not_null(p, al);
     if (accept_kw(p, "DROP")) {
+        if (accept_kw(p, "CONSTRAINT")) {
+            al->cons = AC_DROP;
+            return parse_name(p, &al->cons_name, &al->cons_off, "a constraint name") ? al : NULL;
+        }
         accept_kw(p, "COLUMN");
         al->drop_column = true;
         return parse_name(p, &al->column, &al->column_off, "a column name") ? al : NULL;
     }
-    if (!accept_kw(p, "ADD")) return syntax_error(p, "ADD, RENAME or DROP");
+    if (!accept_kw(p, "ADD")) return syntax_error(p, "ADD, RENAME, DROP or ALTER");
+    if (is_table_constraint(&p->tok)) return alter_add_check(p, al);
     accept_kw(p, "COLUMN");
     CreateTable *c = arena_alloc(p->a, sizeof(CreateTable));
     c->name = al->table;
     c->name_off = al->table_off;
     ColumnDef *cd = arena_alloc(p->a, sizeof(ColumnDef));
+    al->from = p->tok.off;
     if (!parse_name(p, &cd->name, &cd->off, "a column name")) return NULL;
     cd->type = parse_type_name(p);
     Parts x = {0};
@@ -578,6 +676,7 @@ AlterTable *parse_alter(Parser *p) {
     c->ncols = 1;
     take_parts(p, c, &x);
     al->add = c;
+    al->to = added_end(p);
     return failed(p) ? NULL : al;
 }
 
@@ -646,7 +745,7 @@ IndexDef *parse_index(Parser *p, bool unique, uint32_t start) {
     /* (as SQLite stores it: its own CREATE [UNIQUE] INDEX, then the text
      * from the name on, without IF NOT EXISTS) */
     (void)start;
-    size_t end = p->prev.off + p->prev.n;
+    size_t end = p->tok.kind == TK_EOF || tok_is_op(&p->tok, ";") ? p->tok.off : p->prev.off + p->prev.n; /* (up to the ';') */
     const char *head = unique ? "CREATE UNIQUE INDEX " : "CREATE INDEX ";
     size_t hn = strlen(head), tn = end - d->name_off;
     char *sql = arena_alloc_raw(p->a, hn + tn + 1);

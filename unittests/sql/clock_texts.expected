@@ -32,4 +32,4 @@
 {"ok": true, "changes": 0}
 {"ok": false, "error": {"code": "syntax_error", "message": "error in index ai after drop column: no such column: d", "line": 35, "column": 31, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'd'"}}
 {"ok": true, "columns": ["d", "b"], "rows": [[3, 4], [5, 4]]}
-{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE \"n 1\" (d, b, CHECK (\"n 1\".\"d\" > 0), CHECK (b < \"n 1\".\"d\" + 10))"], ["CREATE INDEX ai ON \"n 1\"(b) WHERE \"n 1\".\"d\" > 1"]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE \"n 1\"(\"d\", b, CHECK (\"n 1\".\"d\" > 0), CHECK (b < \"n 1\".\"d\" + 10))"], ["CREATE INDEX ai ON \"n 1\"(b) WHERE \"n 1\".\"d\" > 1"]]}

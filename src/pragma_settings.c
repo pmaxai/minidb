@@ -127,6 +127,7 @@ static int64_t stored(Db *db, int i) {
 static bool store(Db *db, int i, int64_t v, DbError *err) {
     if (!db_table(db, STORE)) {
         Table *t = catalog_create(&db->catalog, STORE);
+        txn_mark_new(db, t);
         table_add_column(t, "value", "INT");
         for (int k = USER_VERSION; k <= APPLICATION_ID; k++) {
             const Value first = v_int(k == i ? v : 0);

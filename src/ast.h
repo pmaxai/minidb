@@ -111,6 +111,7 @@ struct Expr {
     bool truefalse;        /* EX_LITERAL TRUE or FALSE (not a column number in ORDER/GROUP BY) */
     bool bound;            /* EX_LITERAL: a parameter's value (not a column number either) */
     bool of_row;           /* EX_LITERAL for a trigger's NEW.column or OLD.column: it has the column's collation (coll) */
+    bool of_rowid;         /* … NEW.rowid: with a rowid's INTEGER affinity (the other columns have none, as in SQLite) */
     bool clock;            /* EX_FUNC: CURRENT_DATE, _TIME, _TIMESTAMP (not date() …) */
     unsigned char pure;    /* EX_FUNC in a text that must always say the same (PureUse): 'now' is an error */
     int coll;              /* Collation: EX_COLLATE's; EX_COLUMN's column's and a comparison's (bind);
@@ -357,6 +358,7 @@ typedef struct ColumnDef {
     bool gen_stored;         /* STORED (VIRTUAL columns are stored too) */
     bool autoinc;            /* PRIMARY KEY AUTOINCREMENT */
     int coll;                /* COLLATE (Collation) */
+    uint32_t end;            /* where the ',' or ')' after it stands */
 } ColumnDef;
 
 /* PRIMARY KEY or UNIQUE over named columns (column or table constraint). */
@@ -382,11 +384,21 @@ typedef struct FkDef {
     const char *parent;
     uint32_t parent_off;
     const char **to;         /* NULL: the parent's PRIMARY KEY */
+    uint32_t *to_offs;
     int nto;
     unsigned char on_delete, on_update; /* FkAction */
     bool deferred;           /* DEFERRABLE INITIALLY DEFERRED */
     bool of_column;          /* written at its column */
 } FkDef;
+
+/* Where a constraint of CREATE TABLE stands, its CONSTRAINT name included. */
+typedef enum ConsKind { CK_NAME, CK_NOT_NULL, CK_NULL, CK_CHECK, CK_KEY, CK_REFERENCES } ConsKind; /* CK_NAME: CONSTRAINT x alone */
+typedef struct ConsSpan {
+    uint32_t from, to;
+    const char *name;        /* NULL: none */
+    int col;                 /* the column (its number) it was written at; -1: none */
+    ConsKind kind;
+} ConsSpan;
 
 typedef struct CreateTable {
     const char *name;
@@ -406,6 +418,11 @@ typedef struct CreateTable {
     int nchecks;
     FkDef *fks;
     int nfks;
+    ConsSpan *spans;       /* the constraints in the order they are written in */
+    int nspans;
+    uint32_t cons_at;      /* the ',' before the first table constraint, else as close_at */
+    uint32_t close_at;     /* the ')' after columns and constraints */
+    uint32_t end;          /* of the text that sqlite_schema shows (from name_off) */
     /* CREATE VIRTUAL TABLE name USING module(args): module != NULL, the
      * arguments as raw source texts (split at top-level commas), and the
      * text SQLite stores: "CREATE VIRTUAL TABLE " + source from the name. */
@@ -421,7 +438,10 @@ typedef struct CreateTable {
 } CreateTable;
 
 /* ALTER TABLE table ADD [COLUMN] coldef | RENAME TO new_name
- * | RENAME [COLUMN] column TO new_name | DROP [COLUMN] column */
+ * | RENAME [COLUMN] column TO new_name | DROP [COLUMN] column
+ * | ADD [CONSTRAINT name] CHECK (…) | DROP CONSTRAINT name
+ * | ALTER [COLUMN] column (SET | DROP) NOT NULL */
+typedef enum AlterCons { AC_NONE, AC_ADD_CHECK, AC_DROP, AC_SET_NOT_NULL, AC_DROP_NOT_NULL } AlterCons;
 typedef struct AlterTable {
     const char *table;
     uint32_t table_off;
@@ -434,6 +454,12 @@ typedef struct AlterTable {
     uint32_t new_name_off;
     bool new_quoted;       /* new_name stands in quotes */
     CreateTable *add;      /* ADD COLUMN: one column and its constraints */
+    AlterCons cons;        /* a change of the constraints: */
+    const char *cons_name; /* CONSTRAINT name; NULL: none */
+    uint32_t cons_off;
+    const char *check;     /* ADD CHECK: the expression's text, and where it starts */
+    uint32_t check_off;
+    uint32_t from, to;     /* what is added, as written (a column, a CHECK, NOT NULL …) */
 } AlterTable;
 
 typedef struct DropTable {

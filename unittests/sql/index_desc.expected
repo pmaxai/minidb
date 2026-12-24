@@ -2,7 +2,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["name", "sql"], "rows": [["i", "CREATE INDEX i ON t (a DESC, b)"], ["u", "CREATE UNIQUE INDEX u ON t (c DESC)"], ["k", "CREATE INDEX k ON t (b COLLATE NOCASE DESC, a)"]]}
+{"ok": true, "columns": ["name", "sql"], "rows": [["i", "CREATE INDEX i ON t(a DESC, b)"], ["u", "CREATE UNIQUE INDEX u ON t(c DESC)"], ["k", "CREATE INDEX k ON t(b COLLATE NOCASE DESC, a ASC)"]]}
 {"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 0, "a", 1, "BINARY", 1], [1, 1, "b", 0, "BINARY", 1], [2, -1, null, 0, "BINARY", 0]]}
 {"ok": true, "columns": ["seqno", "cid", "name", "desc", "coll", "key"], "rows": [[0, 1, "b", 1, "NOCASE", 1], [1, 0, "a", 0, "BINARY", 1], [2, -1, null, 0, "BINARY", 0]]}
 {"ok": true, "columns": ["name", "desc"], "rows": [["c", 1], [null, 0]]}
@@ -10,4 +10,4 @@
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: t.c", "line": 10, "column": 1, "hint": "table t already has a row with t.c = 2"}}
 {"ok": true, "columns": ["a"], "rows": [[2]]}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["sql"], "rows": [["CREATE INDEX i ON t (aa DESC, b)"]]}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE INDEX i ON t(aa DESC, b)"]]}

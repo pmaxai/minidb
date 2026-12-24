@@ -24,6 +24,13 @@ static void count_names(const Table *t, const char *text, int col, int *hits, in
     }
 }
 
+static void index_renamed(char **sql, const char *old, bool table, const NewName *to) {
+    if (!*sql) return;
+    char *fresh = index_text_renamed(*sql, old, table, to);
+    free(*sql);
+    *sql = fresh;
+}
+
 void alter_texts(Table *t, const char *old, bool table, const NewName *to) {
     for (int i = 0; i < t->nchecks; i++) {
         char *fresh = expr_text_renamed(t->checks[i].sql, old, table, to);
@@ -36,12 +43,9 @@ void alter_texts(Table *t, const char *old, bool table, const NewName *to) {
         free(t->cols[i].gen_sql);
         t->cols[i].gen_sql = fresh;
     }
-    for (size_t i = 0; i < t->xindexes.len; i++) { /* index expressions and WHEREs */
-        XIndex *x = &t->xindexes.items[i];
-        char *fresh = index_text_renamed(x->sql, old, table, to);
-        free(x->sql);
-        x->sql = fresh;
-    }
+    for (size_t i = 0; i < t->xindexes.len; i++) index_renamed(&t->xindexes.items[i].sql, old, table, to);
+    for (size_t i = 0; i < t->keys.len; i++) index_renamed(&t->keys.items[i].sql, old, table, to);
+    for (size_t i = 0; i < t->indexes.len; i++) index_renamed(&t->indexes.items[i].sql, old, table, to);
 }
 
 static int find_col(const Table *t, const AlterTable *al, DbError *err) {
@@ -66,8 +70,10 @@ bool alter_rename_column(Db *db, Table *t, const AlterTable *al, Output *out, Db
     if (!triggers_rename(db, t, col, &to, err) || !views_rename(db, t, col, &to, err)) return false;
     alter_texts(t, t->cols[col].name, false, &to);
     fk_rename(db, t, t->cols[col].name, al->new_name);
-    free(t->cols[col].name);
+    char *old = t->cols[col].name;
     t->cols[col].name = xstrndup(al->new_name, strlen(al->new_name));
+    table_texts_renamed(db, t, old, false, &to);
+    free(old);
     out_changes(out, 0);
     return true;
 }
@@ -201,6 +207,7 @@ bool alter_drop_column(Db *db, Table *t, const AlterTable *al, Output *out, DbEr
     for (size_t i = 0; i < t->auto_keys.len; i++) table_key_free(&t->auto_keys.items[i]);
     t->auto_keys.len = 0; /* automatic indexes are made again when wanted */
     vindex_shift_column(db, t->name, col);
+    table_text_dropped(db, t, col);
     out_changes(out, 0);
     return true;
 }

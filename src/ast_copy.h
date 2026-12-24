@@ -14,6 +14,7 @@ typedef struct TrigRow {
     const int *colls; /* the columns' collations */
     bool has_rowid; /* (not a view's row) */
     Value rowid;
+    int ipk; /* the column that is the rowid; -1: none */
 } TrigRow;
 
 /* nw, old: NULL if there is none (the names stay, and are unknown then).

@@ -1,0 +1,33 @@
+-- NEW.rowid and NEW.id (an INTEGER PRIMARY KEY) compare as rowids do, NEW's other columns as plain values
+CREATE TABLE t (id INTEGER PRIMARY KEY, a INT, b TEXT, c REAL, d, e NUMERIC, f BLOB);
+CREATE TABLE log(id INTEGER PRIMARY KEY, m, n);
+CREATE TRIGGER g AFTER INSERT ON t BEGIN
+INSERT INTO log(m, n) VALUES ('a', new.a = '2'), ('b', new.b = 2), ('c', new.c = '2'), ('d', new.d = '2'), ('e', new.e = '2'), ('f', new.f = '2'), ('r', new.rowid = '1'), ('r2', new.rowid IS NOT '1');
+INSERT INTO log(m, n) SELECT 'a2', new.a = x FROM (SELECT '2' AS x);
+INSERT INTO log(m, n) SELECT 'b2', new.b = x FROM (SELECT 2 AS x);
+INSERT INTO log(m, n) SELECT 'd2', new.d = x FROM (SELECT '2' AS x);
+INSERT INTO log(m, n) SELECT 'r3', new.rowid IN ('1', '3');
+INSERT INTO log(m, n) SELECT 'a3', new.a IN ('2', '3');
+INSERT INTO log(m, n) SELECT 'b3', new.b IN (2, 3);
+INSERT INTO log(m, n) SELECT 'a4', new.a BETWEEN '1' AND '3';
+INSERT INTO log(m, n) SELECT 'r4', new.rowid BETWEEN '1' AND '3';
+INSERT INTO log(m, n) SELECT 'b4', CASE new.b WHEN 2 THEN 'y' ELSE 'n' END;
+INSERT INTO log(m, n) SELECT 'b5', new.b IN (SELECT a FROM t);
+INSERT INTO log(m, n) SELECT 'a5', new.a IN (SELECT b FROM t);
+INSERT INTO log(m, n) SELECT 'a6', count(*) FROM t WHERE b = new.a;
+INSERT INTO log(m, n) SELECT 'b6', count(*) FROM t WHERE a = new.b;
+INSERT INTO log(m, n) SELECT 'r5', count(*) FROM t WHERE b = new.rowid + 1;
+INSERT INTO log(m, n) SELECT 't', typeof(new.a) || typeof(new.b) || typeof(new.c) || typeof(new.d) || typeof(new.e) || typeof(new.f);
+INSERT INTO log(m, n) SELECT 'i1', new.id = '2';
+INSERT INTO log(m, n) SELECT 'i2', new.id = '2' || '';
+INSERT INTO log(m, n) SELECT 'i3', count(*) FROM t WHERE b = new.id;
+INSERT INTO log(m, n) SELECT 'i4', count(*) FROM t WHERE new.id = b AND id = new.id;
+INSERT INTO log(m, n) SELECT 'i5', count(*) FROM t WHERE b = new.id OR b = '7';
+INSERT INTO log(m, n) SELECT 'i6', count(*) FROM t WHERE b IN (new.id, 5);
+INSERT INTO log(m, n) SELECT 'i7', new.id IN (SELECT b FROM t);
+END;
+CREATE INDEX tb ON t(b);
+INSERT INTO t VALUES (3, 1, '03', 1, 1, 1, 1);
+INSERT INTO t VALUES (4, 1, '4.0', 1, 1, 1, 1);
+INSERT INTO t VALUES (2, 2, 2, 2, 2, 2, 2);
+SELECT m, n FROM log ORDER BY id;

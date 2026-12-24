@@ -29,7 +29,7 @@
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "columns": ["id", "a", "b", "c", "deleted"], "rows": [[2, 2, "X", 5, 0], [3, 0, "w", 2, 0], [4, 30, "n", 30, 1], [5, 31, "n", 31, 1], [6, 9, "q", 9, 0]]}
-{"ok": true, "columns": ["name", "sql"], "rows": [["ia", "CREATE INDEX ia on t(lower(a))"], ["ub", "CREATE UNIQUE INDEX ub on t(b) where deleted = 0"], ["ue", "CREATE UNIQUE INDEX ue on t(a + c)"], ["ip", "CREATE INDEX ip on t(c) where c > 0"], ["iq", "CREATE INDEX iq on t ( c desc , a collate nocase ) where c  is not null"], ["uk", "CREATE UNIQUE INDEX uk ON t (c)"]]}
+{"ok": true, "columns": ["name", "sql"], "rows": [["ia", "CREATE INDEX ia on t(lower(a))"], ["ub", "CREATE UNIQUE INDEX ub on t(b) where deleted = 0"], ["ue", "CREATE UNIQUE INDEX ue on t(a + c)"], ["ip", "CREATE INDEX ip on t(c) where c > 0"], ["iq", "CREATE INDEX iq on t ( c desc , a collate nocase ) where c  is not null"], ["uk", "CREATE UNIQUE INDEX uk on t(c)"]]}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}
@@ -38,7 +38,7 @@
 {"ok": true, "columns": ["name", "sql"], "rows": [["ue3", "CREATE UNIQUE INDEX ue3 on t3(aa + c)"], ["lower", "CREATE INDEX \"lower\" on t3(\"aa\" + lower(b) collate nocase) where aa is not null and \"c\" > 0"]]}
 {"ok": false, "error": {"code": "syntax_error", "message": "error in index ue3 after drop column: no such column: c", "line": 39, "column": 28, "hint": "expected a column that no PRIMARY KEY, UNIQUE, index, CHECK on several columns, generated column or vector index uses, found 'c'"}}
 {"ok": true, "changes": 0}
-{"ok": true, "columns": ["name", "table_name", "sql"], "rows": [["t4", "t4", "CREATE TABLE t4 (id integer PRIMARY KEY, aa, b text COLLATE NOCASE, c, deleted int DEFAULT 0)"], ["ue3", "t4", "CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"], ["lower", "t4", "CREATE INDEX \"lower\" on \"t4\"(\"aa\" + lower(b) collate nocase) where aa is not null and \"c\" > 0"]]}
+{"ok": true, "columns": ["name", "table_name", "sql"], "rows": [["t4", "t4", "CREATE TABLE \"t4\"(id integer primary key, aa, b text collate nocase, c, deleted int default 0)"], ["ue3", "t4", "CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"], ["lower", "t4", "CREATE INDEX \"lower\" on \"t4\"(\"aa\" + lower(b) collate nocase) where aa is not null and \"c\" > 0"]]}
 {"ok": false, "error": {"code": "unique_violation", "message": "UNIQUE constraint failed: index 'ue3'", "line": 42, "column": 1, "hint": "table t4 already has a row with the key 2 of the index ue3: CREATE UNIQUE INDEX ue3 on \"t4\"(aa + c)"}}
 {"ok": true, "changes": 0}
 {"ok": true, "changes": 0}

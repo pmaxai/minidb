@@ -1,0 +1,191 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "constraint may not be dropped: x", "line": 56, "column": 31, "hint": "only CHECK, NOT NULL and REFERENCES constraints can be dropped; else: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "constraint x already exists", "line": 68, "column": 30, "hint": "choose another name, or ALTER TABLE t DROP CONSTRAINT x first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "constraint x already exists", "line": 71, "column": 30, "hint": "choose another name, or ALTER TABLE t DROP CONSTRAINT x first"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "constraint Y already exists", "line": 73, "column": 30, "hint": "choose another name, or ALTER TABLE t DROP CONSTRAINT Y first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: rowid", "line": 82, "column": 21, "hint": "columns of t: a, b, c"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 83, "column": 30, "hint": "expected a constraint name, found the keyword 'CHECK'; as a name it needs quotes: \"CHECK\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 84, "column": 31, "hint": "expected a constraint name, found the keyword 'CHECK'; as a name it needs quotes: \"CHECK\""}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: t.a", "line": 91, "column": 13, "hint": "a row that is there breaks it: column t.a of table t cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: t.a", "line": 92, "column": 13, "hint": "a row that is there breaks it: column t.a of table t cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: a > 1", "line": 93, "column": 13, "hint": "a row that is there breaks it: table t, constraint CHECK (a > 1); values: a = 1"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "subqueries prohibited in CHECK constraints", "line": 96, "column": 26, "hint": "expected an expression of the row's own columns: check other tables with a query of its own"}}
+{"ok": false, "error": {"code": "misuse_of_aggregate", "message": "misuse of aggregate function sum()", "line": 97, "column": 26, "hint": "aggregates are allowed in the SELECT list, HAVING and ORDER BY"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "non-deterministic use of date() in a CHECK constraint", "line": 98, "column": 1, "hint": "'now' and 'localtime' give another value every time: compare with the time in a BEFORE INSERT trigger, or in the statement"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function abs()", "line": 99, "column": 26, "hint": "abs() takes 1 argument"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: nope", "line": 100, "column": 26, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: t", "line": 104, "column": 12, "hint": "did you mean 't9'? tables: t9, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: t.b", "line": 108, "column": 13, "hint": "a row that is there breaks it: column t.b of table t cannot be NULL (value: null)"}}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: b>7", "line": 109, "column": 13, "hint": "a row that is there breaks it: table t, constraint CHECK (b>7); values: b = 5"}}
+{"ok": false, "error": {"code": "check_violation", "message": "CHECK constraint failed: b>7", "line": 110, "column": 13, "hint": "a row that is there breaks it: table t, constraint CHECK (b>7); values: b = 5"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: c", "line": 112, "column": 26, "hint": "did you mean 'a' or 'b'? columns of t: a, b"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "constraint b already exists", "line": 114, "column": 30, "hint": "choose another name, or ALTER TABLE t DROP CONSTRAINT b first"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE t(a,b, CHECK (b>4), CONSTRAINT b CHECK (b<100), CONSTRAINT \"x y\" CHECK (b<200))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE t(a,b, CHECK (b>4), CONSTRAINT \"x y\" CHECK (b<200))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE t(a,b, CHECK (b>4))"]]}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 121, "column": 21, "hint": "columns of t: a, b"}}
+{"ok": false, "error": {"code": "no_such_column", "message": "no such column: nope", "line": 122, "column": 21, "hint": "columns of t: a, b"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'DEFAULT': syntax error", "line": 124, "column": 27, "hint": "expected SET NOT NULL or DROP NOT NULL; other changes of a column: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'TYPE': syntax error", "line": 125, "column": 23, "hint": "expected SET NOT NULL or DROP NOT NULL; other changes of a column: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ';': syntax error", "line": 126, "column": 33, "hint": "ALTER TABLE adds CHECKs and columns; for other constraints: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'INT': syntax error", "line": 127, "column": 25, "hint": "expected '(', found 'INT'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CONSTRAINT': syntax error", "line": 128, "column": 26, "hint": "expected a column name, found the keyword 'CONSTRAINT'; as a name it needs quotes: \"CONSTRAINT\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FOREIGN': syntax error", "line": 129, "column": 19, "hint": "ALTER TABLE adds CHECKs and columns (also with REFERENCES); for other constraints: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 130, "column": 20, "hint": "expected a column name, found the keyword 'CHECK'; as a name it needs quotes: \"CHECK\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CONSTRAINT': syntax error", "line": 131, "column": 27, "hint": "expected a column name, found the keyword 'CONSTRAINT'; as a name it needs quotes: \"CONSTRAINT\""}}
+{"ok": false, "error": {"code": "syntax_error", "message": "no such constraint: nope", "line": 132, "column": 31, "hint": "no constraint of t has a name; see its text: SELECT sql FROM sqlite_schema WHERE name = 't'"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nope", "line": 133, "column": 13, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: nope", "line": 134, "column": 13, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 135, "column": 29, "hint": "expected end of statement, found 'CHECK'"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near ',': syntax error", "line": 137, "column": 45, "hint": "expected end of statement, found ','"}}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table: sqlite_schema", "line": 138, "column": 13, "hint": "tables: t, minidb_methods, minidb_models, minidb_schema, minidb_branches"}}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot edit constraints of view \"v\"", "line": 140, "column": 13, "hint": "constraints belong to the tables that v reads"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot edit constraints of view \"v\"", "line": 141, "column": 13, "hint": "constraints belong to the tables that v reads"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "cannot edit constraints of view \"v\"", "line": 142, "column": 13, "hint": "constraints belong to the tables that v reads"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b CONSTRAINT dd DEFAULT 5, c CONSTRAINT cc COLLATE nocase, d CONSTRAINT gg AS (a), CONSTRAINT ff FOREIGN KEY(b) REFERENCES t(a) ON UPDATE CASCADE, CONSTRAINT hh, CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c CONSTRAINT cc COLLATE nocase, d CONSTRAINT gg AS (a), CONSTRAINT ff FOREIGN KEY(b) REFERENCES t(a) ON UPDATE CASCADE, CONSTRAINT hh, CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d CONSTRAINT gg AS (a), CONSTRAINT ff FOREIGN KEY(b) REFERENCES t(a) ON UPDATE CASCADE, CONSTRAINT hh, CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d AS (a), CONSTRAINT ff FOREIGN KEY(b) REFERENCES t(a) ON UPDATE CASCADE, CONSTRAINT hh, CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d AS (a), CONSTRAINT hh, CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d AS (a), CONSTRAINT ii CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d AS (a), CONSTRAINT jj CHECK (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a NOT NULL, b DEFAULT 5, c COLLATE nocase, d AS (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a, b DEFAULT 5, c COLLATE nocase, d AS (a))"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE f(a, b DEFAULT 5, c COLLATE nocase NOT NULL ON CONFLICT REPLACE, d AS (a) NOT NULL)"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "table p has more than one primary key", "line": 166, "column": 103, "hint": "expected one PRIMARY KEY; for several columns write PRIMARY KEY (a, b) after the last column"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "missing datatype for p.b", "line": 167, "column": 1, "hint": "expected one of INT, INTEGER, REAL, TEXT, BLOB and ANY after the column's name: STRICT tables need a type"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p(a INTEGER PRIMARY KEY, b NOT NULL, c, d UNIQUE CHECK (d) , e, f)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p(a INTEGER PRIMARY KEY NOT NULL, b NOT NULL, c NOT NULL, d UNIQUE CHECK (d)  NOT NULL, e NOT NULL, f NOT NULL)"]]}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CHECK': syntax error", "line": 183, "column": 36, "hint": "expected end of statement, found 'CHECK'"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'CONSTRAINT': syntax error", "line": 184, "column": 36, "hint": "expected end of statement, found 'CONSTRAINT'"}}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE p(a INTEGER PRIMARY KEY NOT NULL, b NOT NULL, c NOT NULL, d UNIQUE CHECK (d)  NOT NULL, e NOT NULL, f NOT NULL ON CONFLICT ABORT)"]]}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": false, "error": {"code": "not_null_violation", "message": "NOT NULL constraint failed: w.a", "line": 188, "column": 1, "hint": "column w.a of table w cannot be NULL (value: null)"}}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["sql"], "rows": [["CREATE TABLE w(a NOT NULL, b, PRIMARY KEY (a)) WITHOUT ROWID"]]}
+{"ok": true, "columns": ["name", "sql"], "rows": [["t", "CREATE TABLE t(a,b, CHECK (b>4), CHECK (a) ON CONFLICT FAIL)"], ["v", "CREATE VIEW v AS SELECT * FROM t"], ["f", "CREATE TABLE f(a, b DEFAULT 5, c COLLATE nocase NOT NULL ON CONFLICT REPLACE, d AS (a) NOT NULL)"], ["p", "CREATE TABLE p(a INTEGER PRIMARY KEY NOT NULL, b NOT NULL, c NOT NULL, d UNIQUE CHECK (d)  NOT NULL, e NOT NULL, f NOT NULL ON CONFLICT ABORT)"], ["sqlite_autoindex_p_1", null], ["w", "CREATE TABLE w(a NOT NULL, b, PRIMARY KEY (a)) WITHOUT ROWID"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'UNIQUE': syntax error", "line": 192, "column": 32, "hint": "a table that is there gets a UNIQUE key by CREATE UNIQUE INDEX name ON t (…)"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'PRIMARY': syntax error", "line": 193, "column": 19, "hint": "ALTER TABLE adds CHECKs and columns; for other constraints: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'FOREIGN': syntax error", "line": 194, "column": 19, "hint": "ALTER TABLE adds CHECKs and columns (also with REFERENCES); for other constraints: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "near 'DEFAULT': syntax error", "line": 195, "column": 34, "hint": "expected SET NOT NULL or DROP NOT NULL; other changes of a column: CREATE TABLE new (…), INSERT INTO new SELECT … FROM t, DROP TABLE t, ALTER TABLE new RENAME TO t"}}
