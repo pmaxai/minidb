@@ -2,12 +2,14 @@
 """Vectors with very large and very small numbers (their squares overflow a
 float, or vanish): exact searches with a vector index must give the distances
 that searches without one give, also after changes, the default ones most of
-them, and nothing may crash.
+them, the distances must be those of method scalar_f64, and nothing may
+crash.
 
 usage: tools/probe_vec_huge.py [--bin ./minidb] [--rounds 20] [--seed 1]
 """
 import argparse
 import json
+import os
 import random
 import subprocess
 import sys
@@ -45,15 +47,21 @@ def main():
     for seed in range(a.seed, a.seed + a.rounds):
         load, index, after = script(random.Random(seed))
         out = []
-        for stmts in (load + after, load + [index, "PRAGMA vector_recall = 'exact';"] + after, load + [index] + after):
-            p = subprocess.run([a.bin, "--json"], input="\n".join(stmts), text=True, capture_output=True, timeout=300)
+        for stmts, method in ((load + after, "scalar_f64"), (load + after, ""), (load + [index, "PRAGMA vector_recall = 'exact';"] + after, ""),
+                              (load + [index] + after, "")):
+            env = {**os.environ, "MINIDB_DISTANCE": method} if method else None
+            p = subprocess.run([a.bin, "--json"], input="\n".join(stmts), text=True, capture_output=True, timeout=300, env=env)
             if p.returncode or "ERROR" in p.stderr or "runtime error" in p.stderr:
                 print(f"seed {seed}: exit {p.returncode} {p.stderr[-300:]}")
                 bad += 1
             out.append([[v[1] for v in json.loads(x).get("rows") or []] for x in p.stdout.splitlines()[-len(after):]])
         hit = asked = 0
-        for q, want, exact, near in zip(after, *out):
+        for q, true, want, exact, near in zip(after, *out):
             total += 1
+            if not all(x == y or (x and y and abs(x - y) <= 1e-6 * abs(x) + 1e-7 * ("cosine" in q)) for x, y in zip(true, want)):
+                print(f"seed {seed}: {q[:200]}\n  in 64 bits {true}\n  as usual {want}")
+                bad += 1
+                break
             if exact != want:
                 print(f"seed {seed}: {q[:200]}\n  with an index {exact}\n  without {want}")
                 bad += 1

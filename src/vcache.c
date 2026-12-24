@@ -147,7 +147,7 @@ static bool code_row(VCache *vc, size_t i, Row *r) {
     float mx;
     stat_k(v.u.v, d, &ss, &mx);
     if (!isfinite(ss) || !isfinite(mx)) return false;
-    if (!vc->l2 && !(ss > 0)) {
+    if (!vc->l2 && !(ss > 1e-30)) { /* (less: floats lose squares) */
         if (mx == 0) vc->err[i] = 0;
         return false;
     }

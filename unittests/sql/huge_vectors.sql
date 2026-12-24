@@ -16,3 +16,9 @@ SELECT count(*) FROM (SELECT id FROM t ORDER BY vec_distance_l2(e, vector('[2e25
 CREATE VECTOR INDEX tc ON t(e) METRIC cosine;
 INSERT INTO t VALUES (9001, vector('[3e38,3e38,3e38,3e38]')), (9002, vector('[1e-30,1e-30,1e-30,1e-30]'));
 SELECT id FROM t WHERE id > 8000 ORDER BY vec_distance_cosine(e, vector('[5,5,5,5]')), id LIMIT 2;
+-- sums of squares that 32-bit floats have no room for (32 dimensions and more)
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 40)
+SELECT round(vec_distance_l2(vector('[' || group_concat('1e20') || ']'), vector('[' || group_concat('0') || ']')) / 1e20, 4) AS far,
+       round(vec_distance_l2(vector('[' || group_concat('1e-25') || ']'), vector('[' || group_concat('0') || ']')) * 1e25, 4) AS near,
+       round(vec_distance_cosine(vector('[' || group_concat('1e-25') || ']'), vector('[' || group_concat(x % 2) || ']')), 6) AS small,
+       round(vec_distance_cosine(vector('[' || group_concat('1e25') || ']'), vector('[' || group_concat(x % 2) || ']')), 6) AS large FROM c;

@@ -1700,3 +1700,29 @@ search, keyword index from the file, column indexes through writes).
 - Next: 1. subqueries per row as one grouped pass (counts per parent);
   2. joins and GROUP BY one per process without reading whole tables;
   3. groups along an index; 4. closing the gap in Table.rows (DELETE).
+
+## Done entries moved 2026-12-24 01:50 UTC
+- 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
+  table and the few rows they leave of the small ones (cold_join.c): one per
+  process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms
+  (scan_cc.c). PRAGMA integrity_check finds NULLs in NOT NULL columns and
+  equal entries of unique indexes, too (integrity.c). UPDATE OR IGNORE and
+  RETURNING take the rows in the index's order also at its first use.
+- 17:12 UTC (23 Dec) speed: a correlated subquery that aggregates the rows of one
+  key is computed for all keys at once when its runs have cost as much
+  (subgroups.c): a count per task, 200k tasks, 374 -> 141 ms. Fix: since
+  16:53 a process that read a changed table with its stored index could
+  crash (colidx_load.c, no sort key). The gate runs short probes with new
+  random numbers now (tools/gate_probes.sh), which find such things.
+- 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
+  indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
+  (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
+  indexes on 600k rows 86-442 -> 32-130 ms, ORDER BY of 300k rows with a
+  LIMIT 265-633 -> 27-113, 200k groups 118 -> 45, a window's sort 460 -> 176.
+- 16:19 UTC (23 Dec) speed: joins with GROUP BY group the large table's rows
+  before they join them (joingroups.c; group.c's loop is groupscan.c now):
+  400k rows with 20k, a count per key 70 -> 18 ms (sqlite3 188), a sum per
+  column of the joined table 61 -> 10. A joined table's columns count as one
+  value per group when its key is equal to a GROUP BY term, so more joins
+  take the order of their sizes. tools/probe_join_groups.py (22,000
+  queries 0 differ).

@@ -51,5 +51,7 @@ tools/serve_shell.py probe_index_values.py --rounds 8
 tools/serve_shell.py probe_txn.py
 tools/param_shell.py probe_upsert.py --rounds 8
 tools/serve_shell.py probe_upsert.py --rounds 8
+tools/twist_shell.py probe_index_pick.py --rounds 6
+tools/twist_shell.py probe_changes.py --steps 200
 LIST
 [ $bad = 0 ] || exit 1

@@ -2,6 +2,7 @@
 #include "distance.h"
 #include "neon.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -236,13 +237,20 @@ const DistanceMethod *distance_method(void) {
     return chosen;
 }
 
+/* 32-bit sums overflow for numbers beyond 1e18, and lose products below
+ * 1e-38: sums that say so (or are of vectors as good as equal) are made
+ * again in 64 bits. */
+static bool in_range(double x) { return x > 1e-30 && x <= DBL_MAX; }
+
 double distance_l2(const float *a, const float *b, uint32_t n) {
-    return sqrt(distance_method()->l2sq(a, b, n));
+    const double r = distance_method()->l2sq(a, b, n);
+    return sqrt(in_range(r) ? r : l2sq_scalar(a, b, n));
 }
 
 bool distance_cosine(const float *a, const float *b, uint32_t n, double *out) {
     double r[3];
     distance_method()->cos3(a, b, n, r);
+    if (!in_range(r[1]) || !in_range(r[2])) cos3_scalar(a, b, n, r);
     if (r[1] == 0 || r[2] == 0) return false;
     double d = 1.0 - r[0] / (sqrt(r[1]) * sqrt(r[2]));
     *out = d < 0 ? 0 : d; /* rounding can give -2e-16 for equal vectors */

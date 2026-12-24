@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 00:20 UTC
+Updated: 2026-12-24 01:50 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
 Proposals: none waiting (exp/vector_index-tree at 298ae46, -place at 6280b3f merged 20:51 UTC 23 Dec)
-Last run: unfinished: this run is still working (00:20 UTC 24 Dec); everything so far is pushed and passed the gate
+Last run: unfinished: this run is still working (01:50 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 01:50 UTC (24 Dec) fix: distances of vectors of 32 or more dimensions with
+  numbers beyond 1e18 were NULL or infinite, with ones below 1e-20 wrong (sums
+  in 32 bits; distance.c computes those again in 64). tools/twist_shell.py:
+  the same work in roundabout ways (rollbacks, branches, views, style); all
+  four stand-ins also work in a conversation; in the gate.
 - 23:55 UTC (23 Dec) fixes, found with stand-ins for the program that any probe
   can use (tools/cold_shell.py: a process per query; param_shell.py: literals
   as parameters of prepared statements; serve_shell.py: through a server): a
@@ -64,30 +69,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - 18:33 UTC (23 Dec) fix: filters gave wrong rows after about 20 single DELETEs in
   a large table whose column has NULLs or reals (a block's count came back
   to 0; since 22 Dec 06:34).
-- 17:42 UTC (23 Dec) speed: joins on tables in the file use conditions on each
-  table and the few rows they leave of the small ones (cold_join.c): one per
-  process 50-87 -> 3-17 ms; `LIKE '%text%'` over 200k rows 14-17 -> 3-6 ms
-  (scan_cc.c). PRAGMA integrity_check finds NULLs in NOT NULL columns and
-  equal entries of unique indexes, too (integrity.c). UPDATE OR IGNORE and
-  RETURNING take the rows in the index's order also at its first use.
-- 17:12 UTC (23 Dec) speed: a correlated subquery that aggregates the rows of one
-  key is computed for all keys at once when its runs have cost as much
-  (subgroups.c): a count per task, 200k tasks, 374 -> 141 ms. Fix: since
-  16:53 a process that read a changed table with its stored index could
-  crash (colidx_load.c, no sort key). The gate runs short probes with new
-  random numbers now (tools/gate_probes.sh), which find such things.
-- 16:48 UTC (23 Dec) speed: a radix sort by lists of values (keysort.c) for column
-  indexes, ORDER BY, GROUP BY and windows; an aggregate's state is 64 bytes
-  (was 152); a large LIMIT cuts a buffer down instead of keeping a heap:
-  indexes on 600k rows 86-442 -> 32-130 ms, ORDER BY of 300k rows with a
-  LIMIT 265-633 -> 27-113, 200k groups 118 -> 45, a window's sort 460 -> 176.
-- 16:19 UTC (23 Dec) speed: joins with GROUP BY group the large table's rows
-  before they join them (joingroups.c; group.c's loop is groupscan.c now):
-  400k rows with 20k, a count per key 70 -> 18 ms (sqlite3 188), a sum per
-  column of the joined table 61 -> 10. A joined table's columns count as one
-  value per group when its key is equal to a GROUP BY term, so more joins
-  take the order of their sizes. tools/probe_join_groups.py (22,000
-  queries 0 differ).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

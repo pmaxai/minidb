@@ -14,6 +14,7 @@ Other modes than --json run the program itself.
 """
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -68,6 +69,36 @@ class Splitter:
             i += 1
         self.text, self.at = t[start:], i - start
         return out
+
+
+def statements(splitter, first=None):
+    """The statements of standard input, each as soon as it is there. first:
+    called with the text that came at once (all of it, if the input is not a
+    conversation) before the first one."""
+    rest, text = b"", ""
+    while True:
+        piece = os.read(0, 1 << 20)
+        while first and piece and select.select([0], [], [], 0.05)[0]:
+            more = os.read(0, 1 << 20)
+            piece += more
+            if not more:
+                break
+        rest += piece
+        cut = len(rest)
+        if piece:  # (not in the middle of a character)
+            while cut and len(rest) - cut < 4 and rest[cut - 1] & 0xC0 == 0x80:
+                cut -= 1
+            if cut and rest[cut - 1] >= 0xC0:
+                cut -= 1
+            else:
+                cut = len(rest)
+        text, rest = rest[:cut].decode("utf-8", "surrogateescape"), rest[cut:]
+        if first:
+            first(text)
+            first = None
+        yield from splitter.feed(text)
+        if not piece:
+            return
 
 
 class Shell:
@@ -165,23 +196,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         sh = Shell(keep, path or os.path.join(tmp, "x.db"))
         sp = Splitter()
-        rest = b""
-        while True:
-            piece = os.read(0, 1 << 20)
-            rest += piece
-            cut = len(rest)
-            if piece:  # (not in the middle of a character)
-                while cut and len(rest) - cut < 4 and rest[cut - 1] & 0xC0 == 0x80:
-                    cut -= 1
-                if cut and rest[cut - 1] >= 0xC0:
-                    cut -= 1
-                else:
-                    cut = len(rest)
-            text, rest = rest[:cut].decode("utf-8", "surrogateescape"), rest[cut:]
-            for sql in sp.feed(text):
-                sh.run(sql)
-            if not piece:
-                break
+        for sql in statements(sp):
+            sh.run(sql)
         if sp.text.strip():
             sh.run(sp.text)
         sh.session.stdin.close()
