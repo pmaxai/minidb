@@ -411,13 +411,9 @@ static void embed_transformer(LoadedModel *m, const char *text, size_t n, float 
 
 /* ---- for embed_ahead.c (embed_int.h) ---- */
 
-LoadedModel *embed_loaded(const ModelInfo *info) {
-    scan_once();
-    return __atomic_load_n(&loaded[info - known->m], __ATOMIC_ACQUIRE);
-}
-
 const Bert *embed_bert(const LoadedModel *m) { return m->bert; }
 size_t embed_model_index(const LoadedModel *m) { return (size_t)(m->info - known->m); }
+size_t embed_info_index(const ModelInfo *info) { return (size_t)(info - known->m); }
 size_t embed_models(void) { return known ? known->n : 0; }
 size_t embed_dims(const LoadedModel *m) { return (size_t)m->info->dims; }
 size_t embed_recent_max(void) { return RECENT_KEY_MAX; }

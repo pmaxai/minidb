@@ -18,7 +18,8 @@
  * bits as made alone, and nothing else changes: a statement that never
  * asks (an error before, a branch not taken) only cost the batch its text.
  * Method `single` (MINIDB_EMBED_QUERIES=single): every statement makes its
- * own.
+ * own. MINIDB_EMBED_QUERIES_TRACE=1 prints at the end how many texts
+ * were noted and made in how many batches.
  *
  * Ownership: noted texts are copied and belong to this module until made
  * or embed_ahead_clear. */
@@ -34,9 +35,9 @@
 /* Method together? */
 bool embed_ahead_on(void);
 /* sql: a statement that one of several threads will run soon. Notes the
- * texts of its embed() calls of literals, for transformer models that are
- * loaded already. Reports nothing: what is wrong with the statement, the
- * statement says when it runs. */
+ * texts of its embed() calls of literals, for transformer models (loaded
+ * or not: the statement that asks first loads it). Reports nothing: what
+ * is wrong with the statement, the statement says when it runs. */
 void embed_ahead_scan(const char *sql, size_t len);
 /* More statements are being looked through right now, or no more for the
  * moment: a thread about to make a batch waits for the rest of them (for

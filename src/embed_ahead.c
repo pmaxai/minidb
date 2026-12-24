@@ -30,7 +30,7 @@ bool embed_ahead_on(void) {
 typedef enum { A_WAITS, A_MAKING, A_MADE } AheadState;
 
 typedef struct Ahead {
-    LoadedModel *m;
+    size_t model; /* its place among the models (embed_int.h) */
     char *text;
     size_t n;
     float *vec; /* once made, for the threads that wait for it (the others find a recent result) */
@@ -69,18 +69,20 @@ void embed_ahead_counts(uint64_t out[EMBED_AHEAD_COUNTS]) {
     pthread_mutex_unlock(&mu);
 }
 
-static void note(LoadedModel *m, const char *text, size_t n) {
-    if (!embed_bert(m) || n > embed_recent_max()) return; /* (what is made must stay findable) */
+/* The model need not be loaded: the statement that asks first loads it. */
+static void note(const ModelInfo *info, const char *text, size_t n) {
+    if (strcmp(info->kind, "static") == 0 || n > embed_recent_max()) return; /* (what is made must stay findable) */
     pthread_mutex_lock(&mu);
     if (!by_text) {
         by_models = embed_models();
         by_text = xcalloc(by_models + 1, sizeof *by_text);
     }
-    HashMap *by = &by_text[embed_model_index(m)];
+    const size_t model = embed_info_index(info);
+    HashMap *by = &by_text[model];
     void *have;
     if (aheads.len < AHEAD_MOST && !(by->slots && hm_get(by, text, n, &have))) {
         Ahead *w = xcalloc(1, sizeof *w);
-        w->m = m;
+        w->model = model;
         w->text = xmalloc(n + 1);
         if (n) memcpy(w->text, text, n);
         w->text[n] = 0;
@@ -103,7 +105,7 @@ static void ahead_free(Ahead *w) {
 /* Forgets w, which no thread uses. Lock held. */
 static void drop(Ahead *w) {
     void *was;
-    hm_remove(&by_text[embed_model_index(w->m)], w->text, w->n, &was);
+    hm_remove(&by_text[w->model], w->text, w->n, &was);
     for (size_t i = 0; i < aheads.len; i++) {
         if (aheads.items[i] != w) continue;
         memmove(&aheads.items[i], &aheads.items[i + 1], sizeof(Ahead *) * (aheads.len - i - 1));
@@ -149,8 +151,7 @@ static void gather(void) {
 /* Makes the batch of `first` and of the texts of its model that wait: this
  * thread, and those that ask for one of them meanwhile. Lock held, and let
  * go of while the batch is made. */
-static void make(Ahead *first) {
-    LoadedModel *m = first->m;
+static void make(LoadedModel *m, Ahead *first) {
     const size_t dims = embed_dims(m);
     Ahead *take[BATCH_TEXTS];
     char *texts[BATCH_TEXTS];
@@ -158,7 +159,7 @@ static void make(Ahead *first) {
     take[k++] = first;
     for (size_t i = 0; i < aheads.len && k < BATCH_TEXTS; i++) {
         Ahead *w = aheads.items[i];
-        if (w == first || w->m != m || w->state != A_WAITS || bytes + w->n > BATCH_BYTES) continue;
+        if (w == first || w->model != first->model || w->state != A_WAITS || bytes + w->n > BATCH_BYTES) continue;
         bytes += w->n;
         take[k++] = w;
     }
@@ -242,7 +243,7 @@ bool embed_ahead_take(LoadedModel *m, const char *text, size_t n, float *out) {
                 gather(); /* (once; another thread may have begun meanwhile) */
                 gathered = true;
             } else {
-                make(w);
+                make(m, w);
             }
         } else if (w->state == A_MAKING && batch) {
             BertBatch *b = batch;
@@ -303,10 +304,9 @@ static void call(Arena *a, const Token *arg, int n) {
     if (model && strlen(model) != mn) return; /* (a zero byte in the name: not ours to read) */
     DbError ignored = {0};
     const ModelInfo *info = embed_model_info(model, &ignored, 0);
-    LoadedModel *m = info ? embed_loaded(info) : NULL;
-    if (!m) return;
+    if (!info) return;
     text = embed_with_prompt(info, purpose, pn, text, tn, a, &len);
-    note(m, text, len);
+    note(info, text, len);
 }
 
 void embed_ahead_scan(const char *sql, size_t len) {

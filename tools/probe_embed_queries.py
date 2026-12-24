@@ -83,9 +83,26 @@ def statement(rng, pool, models):
 
 def run(binary, script, env):
     p = subprocess.run([binary, "--json"], input=script.encode("utf-8"), capture_output=True, env=env)
-    made = re.search(rb"embed_queries together: \d+ texts noted, (\d+) made in (\d+) batches", p.stderr)
+    made = re.search(rb"embed_queries together: (\d+) texts noted, (\d+) made in (\d+) batches", p.stderr)
     err = b"\n".join(line for line in p.stderr.splitlines() if not line.startswith(b"minidb: "))
-    return p.stdout, p.returncode, err, (int(made.group(1)), int(made.group(2))) if made else (0, 0)
+    return p.stdout, p.returncode, err, tuple(int(g) for g in made.groups()) if made else (0, 0, 0)
+
+
+def looked_through(binary, env):
+    """Which calls the look through a statement takes: a script whose noted texts can be counted."""
+    script = "\n".join([
+        "SELECT vec_dims(embed('one two three'));",                              # 1
+        "SELECT 'embed(''in a string'')', vec_dims(EMBED ( 'four''s five' ));",  # 2
+        "SELECT /* embed('in a comment') */ vec_dims(Embed('six', 'minilm')); -- embed('at the end')",  # 3
+        "SELECT vec_dims(embed(lower('NOT A LITERAL'))), vec_dims(embed('a' || 'b'));",
+        "SELECT vec_dims(embed('one two three')), \"embed\"('quoted name') IS NULL;",  # (noted before; a quoted name is no call)
+        "SELECT vec_dims(embed('seven', 'no_such_model'));",
+        "SELECT vec_dims(embed('eight', 'minilm', 'query')), vec_dims(embed('nine', 'minilm', 'query', 'too many'));",  # 4
+        "SELECT embedded('ten'), xembed('eleven'), vec_dims(embed(NULL)), vec_dims(embed(12));",
+        "SELECT vec_dims(embed('thirteen')) FROM (SELECT 1) WHERE 0;",           # 5 (never asked for)
+    ]) + "\n"
+    got = run(binary, script, env)
+    return got[3][0], 5
 
 
 def main():
@@ -97,29 +114,33 @@ def main():
     rng = random.Random(args.seed)
     base = dict(os.environ)
     base.setdefault("MINIDB_MODELS", os.path.join(ROOT, "models"))
-    base["MINIDB_STATEMENTS_TRACE"] = "1"
-    for k in ("MINIDB_STATEMENTS", "MINIDB_EMBED_QUERIES"):
+    base["MINIDB_EMBED_QUERIES_TRACE"] = "1"
+    for k in ("MINIDB_STATEMENTS", "MINIDB_EMBED_QUERIES", "MINIDB_STATEMENTS_TRACE"):
         base.pop(k, None)
     models = sorted(d for d in os.listdir(base["MINIDB_MODELS"]) if os.path.isdir(os.path.join(base["MINIDB_MODELS"], d)))
     serial = dict(base, MINIDB_STATEMENTS="serial")
     together = dict(base, MINIDB_STATEMENTS_MIN_US="0")
     single = dict(base, MINIDB_STATEMENTS_MIN_US="0", MINIDB_EMBED_QUERIES="single")
     statements = texts = batches = differ = 0
+    noted, expected = looked_through(args.bin, together)
+    if noted != expected and "minilm" in models:
+        print(f"the look through a statement noted {noted} texts of the fixed script, not {expected}")
+        differ += 1
     for r in range(args.rounds):
         pool = [text(rng)]
         lines = ["CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT, v VECTOR(384) GENERATED ALWAYS AS (embed(body)) STORED);",
                  "INSERT INTO docs (body) VALUES " + ", ".join(f"({quote(text(rng))})" for _ in range(rng.randint(1, 12))) + ";"]
         for m in models:
-            if rng.random() < 0.8:
-                lines.append(f"SELECT vec_dims(embed('warm up', {quote(m)}));")  # (a model not loaded is not looked ahead for)
+            if rng.random() < 0.5:
+                lines.append(f"SELECT vec_dims(embed('warm up', {quote(m)}));")  # (else the run's first statement loads it)
         lines += [statement(rng, pool, models) for _ in range(rng.randint(2, 90))]
         script = "\n".join(lines) + "\n"
         want = run(args.bin, script, serial)
         for name, env in (("together", together), ("single", single)):
             got = run(args.bin, script, env)
             if name == "together":
-                texts += got[3][0]
-                batches += got[3][1]
+                texts += got[3][1]
+                batches += got[3][2]
             if got[:3] == want[:3] and not got[2] and got[1] == 0:
                 continue
             differ += 1

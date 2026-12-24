@@ -17,6 +17,7 @@ const Bert *embed_bert(const LoadedModel *m);
 /* The model's place among the models (below embed_models()), and its
  * vectors' size. */
 size_t embed_model_index(const LoadedModel *m);
+size_t embed_info_index(const ModelInfo *info);
 size_t embed_models(void);
 size_t embed_dims(const LoadedModel *m);
 /* Texts longer than this are not kept among the recent results. */

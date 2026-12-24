@@ -496,7 +496,15 @@ Pipeline *pipeline_new(Db *db, Output *out) {
 bool pipeline_batches(const Pipeline *p) { return p->batches; }
 
 void pipeline_trace(const Pipeline *p) {
-    const char *env = p ? getenv("MINIDB_STATEMENTS_TRACE") : NULL;
+    if (!p) return;
+    const char *env = getenv("MINIDB_EMBED_QUERIES_TRACE"); /* (a switch of its own: tools read the other lines) */
+    if (p->embeds && env && *env && *env != '0') {
+        uint64_t n[EMBED_AHEAD_COUNTS];
+        embed_ahead_counts(n);
+        fprintf(stderr, "minidb: embed_queries together: %llu texts noted, %llu made in %llu batches, %llu times by two threads\n",
+                (unsigned long long)n[0], (unsigned long long)n[1], (unsigned long long)n[2], (unsigned long long)n[3]);
+    }
+    env = getenv("MINIDB_STATEMENTS_TRACE");
     if (!env || !*env || *env == '0') return;
     fprintf(stderr, "minidb: statements parallel: %llu runs, %llu statements in them, %llu given back, %d threads"
                     "%s%.0llu\n",
@@ -506,12 +514,6 @@ void pipeline_trace(const Pipeline *p) {
     if (p->batches) {
         fprintf(stderr, "minidb: statements batched: %llu answers of runs handed over in %llu writes\n",
                 (unsigned long long)p->n_sent, (unsigned long long)p->n_writes);
-    }
-    if (p->embeds) {
-        uint64_t n[EMBED_AHEAD_COUNTS];
-        embed_ahead_counts(n);
-        fprintf(stderr, "minidb: embed_queries together: %llu texts noted, %llu made in %llu batches, %llu times by two threads\n",
-                (unsigned long long)n[0], (unsigned long long)n[1], (unsigned long long)n[2], (unsigned long long)n[3]);
     }
 }
 
