@@ -1,10 +1,10 @@
 # Progress
-Updated: 2026-12-24 03:46 UTC
+Updated: 2026-12-24 03:44 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
-Proposals: none waiting (exp/vector_index-tables at fa06951 merged 03:34 UTC 24 Dec; exp/vector_index-qplanes in progress)
-Last run: unfinished: this run is still working (01:55 UTC 24 Dec); everything so far is pushed and passed the gate
+Proposals: none waiting (exp/vector_index-tables and -qplanes merged 03:44 UTC 24 Dec)
+Last run: unfinished: this run is still working (03:44 UTC 24 Dec); everything so far is pushed and passed the gate
 
 ## Status
 stages 1-16: full run 6388/6388, also with the checking build. `CC=clang`,
@@ -26,6 +26,8 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
   VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
   gate now (test_realtext had failed unseen for an hour).
+  exp/vector_index-qplanes merged as default, too (the query's planes with
+  AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
 - 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
   million numbers of 11 classes, before 1-7% of a class differed;
   tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons

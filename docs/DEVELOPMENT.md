@@ -261,7 +261,8 @@ timed apart), `MINIDB_IVF_SAMPLE=lists` (the estimate below recall 1 takes a
 query's spread from the sample rows and their lists' means, not from the rows
 relative to the means; `ab` as above), `MINIDB_IVF_SCAN=tables`/`planes` (how
 searches below recall 1 read a list's first codes; default tables without AVX-512
-VPOPCNTDQ, else planes; `ab` as above: `tools/scan_ab.py`), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
+VPOPCNTDQ, else planes; `ab` as above: `tools/scan_ab.py`), `MINIDB_IVF_QPLANES=plain`
+(a query's bit planes without AVX2: `tools/qplanes_ab.py`), `MINIDB_IVF_F32_CENTROIDS=1` (an ivf
 query's pass over the centroids in f32 instead of 8 bits / bf16 with
 error bounds), `MINIDB_IVF_BF16_CENTROIDS=1` (the exact search's pass in
 bf16 instead of 8 bits), `MINIDB_INT8_ISA=avx512`/`avxvnni`/`avx2` (the vector instructions

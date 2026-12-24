@@ -6,7 +6,7 @@
 | vector_index | ivf: ~2√n k-means lists (rows placed via coarse groups, or on AMX tiles against every centroid; far queries detected before reading rows), members sorted by distance to the centroid; exact search in lower-bound order with list and annulus (triangle-inequality) pruning; WHERE per candidate, filter-first scan under 20% selectivity, early fallback for far queries | kept (default before 2026-12-21; ivf_est is this at recall 1) (2026-12-19) | full, same run vs flat: build 0.002 → 0.64 s, vec_index_query 2.89 → 0.126 s, filter50 0.98 → 0.051 s, filter1 0.38 → 0.28 s (scan), insert 0.14 → 0.11 s, hybrid 1.57 → 1.51 s (its real-text queries are far from the bench's clusters: scan); recall 1.000; 2026-12-20 build: argmax folded into the AMX write-back + AVX2 Lloyd sums: CREATE VECTOR INDEX 200k medians of 6 0.272 -> 0.220 s ; 2026-12-20: list-ordered int8 copies (vec_index_query ~0.021 -> ~0.018 s, build +7%) | exp/vector_index-ivf |
 | vector_index | groups of lists (ivf_groups.c, ivf_est_groups.c, 2026-12-23; the estimate's sample relative to its lists' means, 2026-12-24, MINIDB_IVF_SAMPLE): lists whose centroids lie together share a bound; exact searches walk groups and lists in one order, those below recall 1 open a group only when the estimate cannot do without its lists; same answers; from 256 lists on when they are clusters; `MINIDB_IVF_GROUPS=0`: without | default (all ivf methods) | one process, 1M, CPU per search: r95 128 -> 100 us, r99 150 -> 125, exact 233 -> 190, with cat < 10 120 -> 84, 109 -> 84, 139 -> 71, exact cat = 7 105 -> 44; the relative sample x1.03-1.09 more | exp/vector_index-tree at 298ae46, exp/vector_index-relsample at f162e25 |
 | vector_index | placement by groups checked (ivf.c assign_run, 2026-12-23): without AMX tiles a row farther than 3x the usual squared distance from the centroid its near groups gave is tried against all; `MINIDB_IVF_PLACE=fast`: not | default (without tiles) | no tiles, 1M: exact search 68 -> 6 lists; hybrid 0.096 -> 0.014 s (0.207 -> 0.037 on the explorer's machine) | exp/vector_index-place at 6280b3f |
-| vector_index | first codes scanned by tables (ivf_bits.c bits_scan_cols, 2026-12-24): the signs by columns, 8 dimensions of 64 rows a line, partial sums of the query looked up with vpshufb; `MINIDB_IVF_SCAN=tables`/`planes` | default without VPOPCNTDQ, else kept | 1M, one process, CPU per search: imitated Cascade Lake r95 234 -> 152 us, r99 289 -> 187; AVX2 only 277 -> 183, 338 -> 241; with VPOPCNTDQ x0.97-1.01 | exp/vector_index-tables at fa06951 |
+| vector_index | first codes scanned by tables (ivf_bits.c bits_scan_cols, 2026-12-24): the signs by columns, 8 dimensions of 64 rows a line, partial sums of the query looked up with vpshufb; `MINIDB_IVF_SCAN=tables`/`planes` ; the query's planes made with AVX2 (planes_avx2): 3.1 -> 1.25 us a search | default without VPOPCNTDQ, else kept; the planes: default | 1M, one process, CPU per search: imitated Cascade Lake r95 234 -> 152 us, r99 289 -> 187; AVX2 only 277 -> 183, 338 -> 241; with VPOPCNTDQ x0.97-1.01 | exp/vector_index-tables at fa06951, exp/vector_index-qplanes at b481915 |
 | vector_index | ivf stored in the file (ivf_file.c, vec_cold.c, 2026-12-21): centroids, member rowids and distances (15 MB per 1M rows; no vectors, no codes), written once; later changes found by the births of the table's pages; searched without reading the table (exact, rows fetched by rowid), or loaded instead of clustering again | default | 1M x 384 in a 2 GB file, fresh process: first search 4.2 s -> 0.025 s, 50 searches 4.2 -> 0.48 s (~9 ms each, 3400 rows looked at); search with the table read 4.1 -> 3.1 s | main |
 | vector_index | ivf_est: the ivf lists read in the order of what may be in them; below recall 1 the search stops when the nearest rows expected in the unread lists (from the spread of rows around their centroids in the direction of the query) are fewer than a quarter of what the target allows; rows judged by short codes first (1 bit per dimension, then 3: 64 + 128 bytes for 384 dimensions, ivf_bits.c) | kept (default 2026-12-21 to 2026-12-22) | full, medians of 5 alternating runs against ivf: hybrid 0.30 -> 0.074 s, vec1m_r95 0.032 -> 0.021, r99 0.033 -> 0.021, r99_f10 0.042 -> 0.028, vec_index_query 0.026 -> 0.021, build equal; tools/probe_recall.py: 537 of 540 groups of queries on random data at the target | main |
 | vector_index | ivf_rank: the ivf_est lists read as far; below recall 1 without a filter the codes' error bounds scaled by a factor calibrated per target on 40 rows as queries (at CREATE for 0.95/0.99, k 10), the k-th distance from the estimates, rows ranked by their 3-bit estimate, exact distances for the best 3k+10 (5k+20 at 0.99) and then for the others whose bound is within the exact k-th | default (2026-12-22 08:10 UTC) | 1M bench, A/B vs ivf_est, medians of 3: vec1m_r95 0.017 -> 0.012 s, r99 0.019 -> 0.014, filters, exact, hybrid, vec_index_query equal, build 1M 0.043 -> 0.128 s, 200k 0.019 -> 0.048 (calibration); CPU per r95 search 240.7 -> 215.9 us (refined 1076 -> 468, exact 115 -> 40); probe_recall 120 groups 0 below target | exp/vector_index-rank |
@@ -3325,3 +3325,69 @@ planes, which need no second copy of the codes (60 bytes a row).
 `MINIDB_IVF_SCAN=tables`, `planes` or `ab` choose. (The two failures of main's probes it
 names: the hang of damaged files was fixed at 05324a2; probe_index_values --seed
 70159 is looked at next.)
+
+## vector_index: the query's bit planes with AVX2 (proposal exp/vector_index-qplanes at b481915, reviewed 2026-12-24 03:50 UTC)
+Every search below recall 1 first turns the query into bit planes for the two short
+codes (`src/ivf_bits.c` `bits_query`: 4 planes for the signs, 6 for the 3-bit codes).
+`planes` does that one dimension at a time in doubles (a division, two conversions and
+two sums each): 15,400 cycles a query at 384 dimensions on this machine, whatever the
+size of the index. A search of 60,000 rows takes about 170,000 cycles in all, one of
+200,000 rows 330,000: this fixed part is 9% and 5% of them (2% at 1M rows here; main's
+machine searches 1M rows in 100 us, where it should be about 4%).
+
+Approaches considered:
+
+1. **The same arithmetic, 4 dimensions at a time (built).** AVX2: 4 doubles per step
+   with the same division and additions, so the levels are those of the plain loop; a
+   plane's word is one bit of each of 64 bytes, taken by two `movemask`s instead of
+   eight multiplications. Only the order in which the sums over the dimensions (Σ q²,
+   what rounding lost, the sum of the rounded numbers) add up differs, in their last
+   bits as doubles.
+2. **Floats, 8 or 16 dimensions at a time.** Twice as fast again, but a level changes
+   wherever a number lies within 1e-7 of a boundary: other planes for about one query
+   in a thousand, so answers that differ now and then. Not needed once 1 is at 4,500
+   cycles.
+3. **Unusual: keep the planes of the last queries.** A table of the last few query
+   vectors (by hash) with their planes: the same vector searched again (another filter,
+   the next page) costs nothing. Helps only repeated queries, and needs memory per
+   thread. Not built.
+4. **Make the 4-bit planes only when needed.** They are needed by every refinement
+   (`bits_refine` reads both codes), so nearly always: nothing to gain.
+
+Built: 1. `planes_avx2` next to `planes_plain` (the old function under a new name);
+`planes` picks by the processor and the switch. `bits_query` itself is untouched.
+
+Results (explorer, 2026-12-24, machine: 2 cores, Intel Xeon 2.80 GHz model 85 (Cascade Lake), bench data 384 dimensions)
+`bits_query` alone (both sets of planes, 20,000 calls): 15,390 -> 4,470 cycles.
+
+Searches, processes of both kinds in turn, 8 each, 400 queries, thread CPU time per
+search (medians; 60,000 rows of the bench's 1M):
+
+| Search | plain (main) | AVX2 | |
+|---|---|---|---|
+| target 0.95 | 74.5 us | 69.1 us | x1.08 |
+| target 0.99 | 79.4 | 71.5 | x1.11 |
+| target 0.95, cat < 50 | 62.8 | 58.6 | x1.07 |
+
+The answers of all 1,200 searches are the same, byte for byte, in all 16 processes.
+
+Again after main 1cef9bb was merged, on a machine that had become slower and less even
+(the same code took 81 instead of 69 us): 60,000 rows x1.09, x1.06 and x1.22 (8
+processes each); 200,000 rows, 6 processes each: 0.95 167.4 -> 162.1 us (x1.03), 0.99
+176.3 -> 171.6 (x1.03); the same answers in all processes. What is saved is the same 4
+us a search at every size (10,900 cycles at 2.8 GHz).
+
+Command to repeat them: `python3 tools/qplanes_ab.py` (`--rows 200000` for more rows)
+
+Risks (explorer):
+- Not bit for bit the plain loop's numbers: the step and the two sums can differ in the
+  last bits of a double (their floats, which is all a search uses, differ then about
+  once in 1e8 queries), and a level where a number falls on a boundary to 16 digits.
+  The planes were the same in every case tried.
+
+Review (merged with main at dcc75d9; Xeon @ 2.10GHz, 2 cores): `bits_query` alone 3.1 ->
+1.25 us; `tools/qplanes_ab.py` (60,000 rows, 8 processes each): r95 37.1 -> 33.7 us
+(x1.10), r99 40.4 -> 38.3 (x1.06), cat < 50 32.6 -> 30.9 (x1.06), the same answers in
+all 16. Gate and clang ok.
+Decision: default (`MINIDB_IVF_QPLANES=plain`: as before). A repeated query vector's
+planes (approach 3) stay an idea; so do the tables' 1.6 us (`bits_tables`) with AVX-512.
