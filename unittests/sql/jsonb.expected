@@ -1,0 +1,26 @@
+{"ok": true, "columns": ["hex(jsonb('[1,2,\"a\",null,true,false,1.5]'))", "typeof(jsonb('[]'))", "json(jsonb('{\"a\":[1,2]}'))", "jsonb(NULL)"], "rows": [["CB0D13311332176100010235312E35", "blob", "{\"a\":[1,2]}", null]]}
+{"ok": true, "columns": ["hex(jsonb('{a:0x10,b:.5,c:''it\"s'',d:\"\\x41\",e:\"\\n\"}'))", "json(jsonb('{a:0x10,b:.5,c:''it\"s'',d:\"\\x41\",e:\"\\n\"}'))"], "rows": [["CC1F176144307831301762262E35176349697422731764495C7834311765285C6E", "{\"a\":16,\"b\":0.5,\"c\":\"it\\\"s\",\"d\":\"\\u0041\",\"e\":\"\\n\"}"]]}
+{"ok": true, "columns": ["hex(jsonb('\"' || printf('%.*c', 300, 'x') || '\"')) LIKE 'D7012C7878%'", "length(jsonb('\"' || printf('%.*c', 70000, 'x') || '\"'))"], "rows": [[1, 70005]]}
+{"ok": true, "columns": ["json_extract(jsonb('{\"a\":{\"b\":5}}'), '$.a.b')", "jsonb('{\"a\":[1]}') -> 'a'", "jsonb('{\"a\":[1]}') ->> '$.a[0]'", "json_type(jsonb('[1]'))", "json_array_length(jsonb('[1,2]'))"], "rows": [[5, "[1]", 1, "array", 2]]}
+{"ok": true, "columns": ["typeof(jsonb_extract('{\"a\":[1]}', '$.a'))", "jsonb_extract('{\"a\":\"x\"}', '$.a')", "json(jsonb_extract('{\"a\":\"x\"}', '$.a', '$.b'))"], "rows": [["blob", "x", "[\"x\",null]"]]}
+{"ok": true, "columns": ["json(jsonb_set('{\"a\":1}', '$.b', jsonb('[2]')))", "json(jsonb_insert('[1]', '$[1]', 2))", "json(jsonb_replace('[1]', '$[0]', 2))", "json(jsonb_remove('[1,2]', '$[0]'))", "json(jsonb_patch('{\"a\":1}', '{\"b\":2}'))"], "rows": [["{\"a\":1,\"b\":[2]}", "[1,2]", "[2]", "[2]", "{\"a\":1,\"b\":2}"]]}
+{"ok": true, "columns": ["json_array(jsonb('[1]'), x'00')", "json_object('k', jsonb('{}'))", "hex(jsonb_array('a\"b', 1.5, NULL))", "hex(jsonb_object('k\"', json('[1]')))"], "rows": [["[[1],null]", "{\"k\":{}}", "AB48615C226235312E3500", "7C386B5C222B1331"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "JSON cannot hold BLOB values", "line": 9, "column": 8, "hint": "convert the blob first, e.g. hex(x)"}}
+{"ok": true, "columns": ["json_group_array(jsonb('[1]'))", "hex(jsonb_group_array(1))", "hex(jsonb_group_object('a', 2))", "typeof(jsonb_group_array(1) OVER ())"], "rows": [["[[1]]", "2B1331", "4C17611332", "blob"]]}
+{"ok": true, "columns": ["json_valid(jsonb('[1]'))", "json_valid(jsonb('[1]'), 4)", "json_valid(jsonb('[1]'), 8)", "json_valid(x'1b03', 4)", "json_valid(x'1b03', 8)", "json_valid(x'33343536', 8)", "json_error_position(x'1b03')", "json_error_position(jsonb('[1]'))"], "rows": [[0, 1, 1, 1, 0, 1, 2, 0]]}
+{"ok": true, "columns": ["json(x'33343536')", "json(x'5b315d')", "json(x'31')", "hex(jsonb(x'5b315d'))"], "rows": [["456", "[1]", "1", "2B1331"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "malformed JSON", "line": 13, "column": 8, "hint": "expected JSON text such as '{\"a\": 1}' or '[1, 2]'"}}
+{"ok": true, "columns": ["key", "value", "type", "atom", "id", "parent", "fullkey", "path"], "rows": [["a", "[1]", "array", null, 1, null, "$.a", "$"], ["b", 2, "integer", 2, 6, null, "$.b", "$"]]}
+{"ok": true, "columns": ["key", "hex(value)", "type", "id", "parent", "path"], "rows": [[null, "9C17612B133117621778", "object", 0, null, "$"], ["a", "2B1331", "array", 1, 0, "$"], [0, "31", "integer", 4, 1, "$.a"], ["b", "78", "text", 6, 0, "$"]]}
+{"ok": true, "columns": ["json_array_insert('[1,2,3]', '$[1]', 9)", "json_array_insert('[1,2,3]', '$[#]', 9)", "json_array_insert('{\"a\":[1]}', '$.a[0]', 9, '$.b[0]', 8)", "json_array_insert('[1]', '$[0]', 8, '$[0]', 9)", "json(jsonb_array_insert('[1]', '$[5]', 2))"], "rows": [["[1,9,2,3]", "[1,2,3,9]", "{\"a\":[9,1],\"b\":[8]}", "[9,8,1]", "[1]"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "not an array element: '$.a'", "line": 17, "column": 8, "hint": "expected a path to a place in an array, e.g. '$.tags[0]', or '$.tags[#]' for its end"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "json_set() needs an odd number of arguments", "line": 18, "column": 8, "hint": "jsonb_set(json, path, value, path, value, …)"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 3}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 2}
+{"ok": true, "columns": ["id", "typeof(doc)", "json(doc)"], "rows": [[1, "blob", "{\"kind\":\"a\",\"n\":11}"], [3, "blob", "{\"kind\":\"a\",\"n\":13}"]]}
+{"ok": true, "columns": ["sqlite_compileoption_used('ENABLE_FTS5')", "sqlite_compileoption_used('THREADSAFE=2')", "sqlite_compileoption_get(0)", "sqlite_compileoption_get(-1)"], "rows": [[1, 0, "ENABLE_FTS5", null]]}
+{"ok": true, "columns": ["compile_options"], "rows": [["ENABLE_FTS5"], ["ENABLE_MATH_FUNCTIONS"], ["ENABLE_PERCENTILE"], ["THREADSAFE=1"]]}
+{"ok": true, "columns": ["seq", "name"], "rows": [[0, "RTRIM"], [1, "NOCASE"], [2, "BINARY"]]}
+{"ok": true, "columns": ["name", "type", "narg"], "rows": [["count", "w", 0], ["count", "w", 1], ["jsonb", "s", 1], ["lag", "w", 1], ["lag", "w", 2], ["lag", "w", 3]]}

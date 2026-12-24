@@ -1,0 +1,27 @@
+-- SQLite's binary JSON: jsonb_… functions, blobs as arguments (values from SQLite 3.55; tools/probe_jsonb.py compares many more)
+SELECT hex(jsonb('[1,2,"a",null,true,false,1.5]')), typeof(jsonb('[]')), json(jsonb('{"a":[1,2]}')), jsonb(NULL);
+SELECT hex(jsonb('{a:0x10,b:.5,c:''it"s'',d:"\x41",e:"\n"}')), json(jsonb('{a:0x10,b:.5,c:''it"s'',d:"\x41",e:"\n"}'));
+SELECT hex(jsonb('"' || printf('%.*c', 300, 'x') || '"')) LIKE 'D7012C7878%', length(jsonb('"' || printf('%.*c', 70000, 'x') || '"'));
+SELECT json_extract(jsonb('{"a":{"b":5}}'), '$.a.b'), jsonb('{"a":[1]}') -> 'a', jsonb('{"a":[1]}') ->> '$.a[0]', json_type(jsonb('[1]')), json_array_length(jsonb('[1,2]'));
+SELECT typeof(jsonb_extract('{"a":[1]}', '$.a')), jsonb_extract('{"a":"x"}', '$.a'), json(jsonb_extract('{"a":"x"}', '$.a', '$.b'));
+SELECT json(jsonb_set('{"a":1}', '$.b', jsonb('[2]'))), json(jsonb_insert('[1]', '$[1]', 2)), json(jsonb_replace('[1]', '$[0]', 2)), json(jsonb_remove('[1,2]', '$[0]')), json(jsonb_patch('{"a":1}', '{"b":2}'));
+SELECT json_array(jsonb('[1]'), x'00'), json_object('k', jsonb('{}')), hex(jsonb_array('a"b', 1.5, NULL)), hex(jsonb_object('k"', json('[1]')));
+SELECT json_array(x'41');
+SELECT json_group_array(jsonb('[1]')), hex(jsonb_group_array(1)), hex(jsonb_group_object('a', 2)), typeof(jsonb_group_array(1) OVER ()) FROM (SELECT 1);
+SELECT json_valid(jsonb('[1]')), json_valid(jsonb('[1]'), 4), json_valid(jsonb('[1]'), 8), json_valid(x'1b03', 4), json_valid(x'1b03', 8), json_valid(x'33343536', 8), json_error_position(x'1b03'), json_error_position(jsonb('[1]'));
+SELECT json(x'33343536'), json(x'5b315d'), json(x'31'), hex(jsonb(x'5b315d'));
+SELECT json(x'0bff');
+SELECT * FROM json_each(jsonb('{"a":[1],"b":2}'));
+SELECT key, hex(value), type, id, parent, path FROM jsonb_tree('{"a":[1],"b":"x"}');
+SELECT json_array_insert('[1,2,3]', '$[1]', 9), json_array_insert('[1,2,3]', '$[#]', 9), json_array_insert('{"a":[1]}', '$.a[0]', 9, '$.b[0]', 8), json_array_insert('[1]', '$[0]', 8, '$[0]', 9), json(jsonb_array_insert('[1]', '$[5]', 2));
+SELECT json_array_insert('{"a":[1]}', '$.a', 9);
+SELECT jsonb_set('[1]', '$[0]');
+CREATE TABLE d(id INTEGER PRIMARY KEY, doc BLOB, kind AS (doc ->> '$.kind'));
+INSERT INTO d(doc) VALUES (jsonb('{"kind":"a","n":1}')), (jsonb('{"kind":"b","n":2}')), ('{"kind":"a","n":3}');
+CREATE INDEX dk ON d(kind);
+UPDATE d SET doc = jsonb_set(doc, '$.n', (doc ->> 'n') + 10) WHERE kind = 'a';
+SELECT id, typeof(doc), json(doc) FROM d WHERE kind = 'a';
+SELECT sqlite_compileoption_used('ENABLE_FTS5'), sqlite_compileoption_used('THREADSAFE=2'), sqlite_compileoption_get(0), sqlite_compileoption_get(-1);
+PRAGMA compile_options;
+PRAGMA collation_list;
+SELECT name, type, narg FROM pragma_function_list WHERE name IN ('jsonb', 'lag', 'count') ORDER BY name, narg;

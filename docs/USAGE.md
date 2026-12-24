@@ -288,8 +288,10 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   PRAGMA table_list;
   {"ok": true, "columns": ["schema", "name", "type", "ncol", "wr", "strict"], "rows": [["main", "emp", "table", 2, 0, 0], ["main", "names", "view", 1, 0, 0], ["main", "sqlite_schema", "table", 5, 0, 0]]}
   ```
-  `PRAGMA database_list` and `encoding` answer too, and those of foreign
-  keys (see "Foreign keys"). `PRAGMA user_version` and `application_id`
+  `PRAGMA database_list`, `collation_list`, `compile_options` and `encoding`
+  answer too, `PRAGMA function_list` (or `FROM pragma_function_list`) names
+  every SQL function with its numbers of arguments, and there are those of
+  foreign keys (see "Foreign keys"). `PRAGMA user_version` and `application_id`
   keep a number each in the database (part of the transaction, and of the
   branch):
   ```sql
@@ -657,10 +659,12 @@ SELECT last_insert_rowid(), changes(), total_changes();
 {"ok": true, "columns": ["last_insert_rowid()", "changes()", "total_changes()"], "rows": [[2, 2, 2]]}
 ```
 
-JSON (text, JSON5 input accepted): `json`, `json_valid`, `json_type`,
+JSON (text, JSON5 input accepted; also SQLite's binary JSON: every function
+takes such a blob, and the `jsonb_…` name of one that gives JSON gives a blob:
+`jsonb`, `jsonb_array`, `jsonb_set`, `jsonb_group_array`, `jsonb_each` …): `json`, `json_valid`, `json_type`,
 `json_extract`, `->` (JSON) and `->>` (SQL value), `json_array`,
 `json_object`, `json_array_length`, `json_set`/`json_insert`/
-`json_replace`/`json_remove`, `json_quote`, `json_patch` (RFC 7396 merge),
+`json_replace`/`json_remove`, `json_array_insert`, `json_quote`, `json_patch` (RFC 7396 merge),
 `json_pretty` (indent 4 spaces or the second argument),
 `json_error_position` (0 = valid, else the character where it goes wrong),
 `json_group_array`,

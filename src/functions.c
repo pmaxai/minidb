@@ -632,56 +632,71 @@ static const FuncDef functions[] = {
     {"min", 2, -1, fn_min, false},          {"max", 2, -1, fn_max, false},
 };
 
+/* Aggregates, and what only a window or a keyword search has: computed
+ * elsewhere (aggregate.c, window.c, fts), here by name and arguments. */
+static const FuncDef aggregates[] = {
+    {"count", 0, 1, NULL, false},           {"sum", 1, 1, NULL, false},              {"total", 1, 1, NULL, false},
+    {"avg", 1, 1, NULL, false},             {"min", 1, 1, NULL, false},              {"max", 1, 1, NULL, false},
+    {"group_concat", 1, 2, NULL, false},    {"string_agg", 2, 2, NULL, false},       {"json_group_array", 1, 1, NULL, false},
+    {"json_group_object", 2, 2, NULL, false}, {"jsonb_group_array", 1, 1, NULL, false}, {"jsonb_group_object", 2, 2, NULL, false},
+    {"median", 1, 1, NULL, false},          {"percentile", 2, 2, NULL, false},       {"percentile_cont", 2, 2, NULL, false},
+    {"percentile_disc", 2, 2, NULL, false}, {"bm25", 1, -1, NULL, false},            {"highlight", 4, 4, NULL, false},
+    {"snippet", 6, 6, NULL, false},
+};
+static const FuncDef window_only[] = {
+    {"row_number", 0, 0, NULL, false}, {"rank", 0, 0, NULL, false},        {"dense_rank", 0, 0, NULL, false}, {"percent_rank", 0, 0, NULL, false},
+    {"cume_dist", 0, 0, NULL, false},  {"ntile", 1, 1, NULL, false},       {"lag", 1, 3, NULL, false},        {"lead", 1, 3, NULL, false},
+    {"first_value", 1, 1, NULL, false}, {"last_value", 1, 1, NULL, false}, {"nth_value", 2, 2, NULL, false},
+};
+
+static const size_t n_functions = sizeof functions / sizeof *functions, n_aggregates = sizeof aggregates / sizeof *aggregates,
+                    n_window_only = sizeof window_only / sizeof *window_only;
+static const struct FuncSet {
+    const FuncDef *f;
+    const size_t *n;
+    bool scalar;
+} sets[] = {{functions, &n_functions, true},           {more_functions, &n_more_functions, true}, {date_functions, &n_date_functions, true},
+            {conn_functions, &n_conn_functions, true}, {json_functions, &n_json_functions, true}, {aggregates, &n_aggregates, false},
+            {window_only, &n_window_only, false}};
+
+const FuncDef *function_at(size_t i, bool *scalar) {
+    for (size_t k = 0; k < sizeof sets / sizeof *sets; k++) {
+        *scalar = sets[k].scalar;
+        if (i < *sets[k].n) return &sets[k].f[i];
+        i -= *sets[k].n;
+    }
+    return NULL;
+}
+
 const FuncDef *find_function(const char *name) {
-    size_t n = strlen(name);
-    for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) {
-        const char *fname = functions[i].name;
-        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &functions[i];
-    }
-    for (size_t i = 0; i < n_more_functions; i++) {
-        const char *fname = more_functions[i].name;
-        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &more_functions[i];
-    }
-    for (size_t i = 0; i < n_date_functions; i++) {
-        const char *fname = date_functions[i].name;
-        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &date_functions[i];
-    }
-    for (size_t i = 0; i < n_conn_functions; i++) {
-        const char *fname = conn_functions[i].name;
-        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &conn_functions[i];
-    }
-    for (size_t i = 0; i < n_json_functions; i++) {
-        const char *fname = json_functions[i].name;
-        if (ascii_casecmp_n(fname, strlen(fname), name, n) == 0) return &json_functions[i];
+    const size_t n = strlen(name);
+    for (const struct FuncSet *s = sets; s->scalar; s++) {
+        for (size_t i = 0; i < *s->n; i++) {
+            const char *f = s->f[i].name;
+            if ((f[0] | 0x20) == (name[0] | 0x20) && ascii_casecmp_n(f, strlen(f), name, n) == 0) return &s->f[i];
+        }
     }
     return NULL;
 }
 
 const FuncDef *check_function(const Expr *e, DbError *err) {
     const FuncDef *f = find_function(e->name);
-    static const char *const window_only[] = {"row_number", "rank", "dense_rank", "percent_rank", "cume_dist",
-                                              "ntile", "lag", "lead", "first_value", "last_value", "nth_value"};
     for (size_t i = 0; !f && i < sizeof window_only / sizeof *window_only; i++) {
-        if (ascii_casecmp_n(window_only[i], strlen(window_only[i]), e->name, strlen(e->name)) != 0) continue;
-        db_error(err, "misuse_of_aggregate", e->off, "misuse of window function %s()", window_only[i]);
+        const char *w = window_only[i].name;
+        if (ascii_casecmp_n(w, strlen(w), e->name, strlen(e->name)) != 0) continue;
+        db_error(err, "misuse_of_aggregate", e->off, "misuse of window function %s()", w);
         db_error_hint(err, "%s() is a window function: it needs OVER, e.g. %s() OVER (ORDER BY …); window functions "
                            "are allowed in the SELECT list and ORDER BY",
-                      window_only[i], window_only[i]);
+                      w, w);
         return NULL;
     }
     if (!f) {
         db_error(err, "no_such_function", e->off, "no such function: %s", e->name);
         NameHint h;
         name_hint_init(&h, e->name);
-        static const char *const others[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg", /* aggregates */
-                                             "json_group_array", "json_group_object", "median", "percentile", "percentile_cont", "percentile_disc", "bm25", "highlight", "snippet" /* fts5 */};
-        for (size_t i = 0; i < sizeof others / sizeof *others; i++) name_hint_add(&h, others[i]);
-        for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
-        for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
-        for (size_t i = 0; i < n_date_functions; i++) name_hint_add(&h, date_functions[i].name);
-        for (size_t i = 0; i < n_json_functions; i++) name_hint_add(&h, json_functions[i].name);
-        for (size_t i = 0; i < n_conn_functions; i++) name_hint_add(&h, conn_functions[i].name);
-        for (size_t i = 0; i < sizeof window_only / sizeof *window_only; i++) name_hint_add(&h, window_only[i]);
+        const FuncDef *g;
+        bool scalar;
+        for (size_t i = 0; (g = function_at(i, &scalar)); i++) name_hint_add(&h, g->name);
         char best[256];
         name_hint_best(&h, "", "()", best, sizeof best);
         if (h.nbest) db_error_hint(err, "did you mean %s?", best);

@@ -28,6 +28,10 @@ bool json_arrow(EvalCtx *ctx, const Expr *e, Value left, Value right, bool sql, 
 /* json_group_array / json_group_object: one element into sb (count = the
  * elements so far, this one included); the result around the body. */
 bool json_agg_append(EvalCtx *ctx, StrBuf *sb, bool object, Value v, Value val, int64_t count);
-Value json_agg_result(EvalCtx *ctx, const char *body, size_t n, bool object);
+Value json_agg_result(EvalCtx *ctx, const Expr *call, const char *body, size_t n, bool object);
+/* The tree of a JSON text, or of a blob: JSONB, or a text's bytes; NULL: malformed. */
+struct Jv *json_tree_of(EvalCtx *ctx, Value v);
+/* v as a JSONB blob. */
+Value jsonb_result(EvalCtx *ctx, const struct Jv *v);
 
 #endif

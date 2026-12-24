@@ -93,7 +93,8 @@ static Table *read_vectors(FromItem *s, EvalCtx *ctx) {
 
 typedef struct EachCtx {
     Table *t;
-    Arena *a;
+    EvalCtx *ctx;
+    bool binary; /* arrays and objects as JSONB */
 } EachCtx;
 
 static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t parent, const char *fullkey, size_t fklen,
@@ -102,7 +103,7 @@ static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t paren
     Value vals[8];
     bool container = v->t == JV_ARRAY || v->t == JV_OBJECT;
     vals[0] = key;
-    vals[1] = jv_to_sql(ec->a, v);
+    vals[1] = container && ec->binary ? jsonb_result(ec->ctx, v) : jv_to_sql(ec->ctx->arena, v);
     const char *tn = jv_type_name(v);
     vals[2] = v_text(tn, (uint32_t)strlen(tn));
     vals[3] = container ? v_null() : vals[1];
@@ -113,14 +114,25 @@ static void each_row(void *ud, const Jv *v, Value key, int64_t id, int64_t paren
     table_insert(ec->t, vals);
     /* the value of an array or object stays JSON for JSON functions that
      * read it in this statement (the row is not moved) */
-    if (container) json_mark(ec->t->rows.items[ec->t->rows.len - 1]->vals[1].u.s);
+    if (container && !ec->binary) json_mark(ec->t->rows.items[ec->t->rows.len - 1]->vals[1].u.s);
+}
+
+/* json_each, json_tree, jsonb_each, jsonb_tree: false if s is another one. */
+static bool is_each(const FromItem *s, bool *tree, bool *binary) {
+    static const char *const names[] = {"json_each", "json_tree", "jsonb_each", "jsonb_tree"};
+    for (int i = 0; i < 4; i++) {
+        if (ascii_casecmp_n(s->name, strlen(s->name), names[i], strlen(names[i])) != 0) continue;
+        *tree = i % 2, *binary = i >= 2;
+        return true;
+    }
+    return false;
 }
 
 /* json_each(json [, path]) / json_tree(json [, path]): one row per
  * element (key, value, type, atom, id, parent, fullkey, path). */
-static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
+static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree, bool binary) {
     DbError *err = ctx->err;
-    const char *fname = tree ? "json_tree" : "json_each";
+    const char *fname = binary ? (tree ? "jsonb_tree" : "jsonb_each") : tree ? "json_tree" : "json_each";
     if (s->nargs < 1 || s->nargs > 2) {
         db_error(err, "wrong_argument_count", s->off, "%s() takes 1 or 2 arguments", fname);
         db_error_hint(err, "%s(json) or %s(json, path)", fname, fname);
@@ -135,8 +147,7 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
     }
     Table *t = table_function_shape(s);
     if (doc.type == VT_NULL || path.type == VT_NULL) return t;
-    Value dt = value_to_text(ctx->arena, doc);
-    Jv *j = dt.type == VT_TEXT ? jv_parse(ctx->arena, dt.u.s, dt.n, NULL) : NULL;
+    Jv *j = json_tree_of(ctx, doc);
     if (!j) {
         table_free(t);
         db_error(err, "syntax_error", s->args[0]->off, "malformed JSON");
@@ -144,7 +155,7 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
         return NULL;
     }
     Value pt = value_to_text(ctx->arena, path);
-    EachCtx ec = {t, ctx->arena};
+    EachCtx ec = {t, ctx, binary};
     if (jv_walk(ctx->arena, j, pt.u.s, pt.n, tree, each_row, &ec) == JV_PATHERR) {
         table_free(t);
         db_error(err, "syntax_error", s->args[1]->off, "bad JSON path: '%.*s'", (int)pt.n, pt.u.s);
@@ -204,9 +215,9 @@ int pragma_kind_of(const char *name) {
 }
 
 Table *table_function_shape(const FromItem *s) {
-    bool tree = ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0;
-    if (tree || ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) {
-        Table *t = table_new(tree ? "json_tree" : "json_each");
+    bool tree, binary;
+    if (is_each(s, &tree, &binary)) {
+        Table *t = table_new(binary ? (tree ? "jsonb_tree" : "jsonb_each") : tree ? "json_tree" : "json_each");
         static const char *const cols[] = {"key", "value", "type", "atom", "id", "parent", "fullkey", "path"};
         for (int i = 0; i < 8; i++) table_add_column(t, cols[i], "");
         return t;
@@ -254,9 +265,9 @@ static Table *table_info_fn(FromItem *s, EvalCtx *ctx, int kind) {
 }
 
 bool no_table_function(const FromItem *s, DbError *err) {
-    static const char *const names[] = {"json_each", "json_tree", "generate_series", "read_vectors", "pragma_table_info", "pragma_table_xinfo",
+    static const char *const names[] = {"json_each", "json_tree", "jsonb_each", "jsonb_tree", "generate_series", "read_vectors", "pragma_table_info", "pragma_table_xinfo",
                                         "pragma_table_list", "pragma_index_list", "pragma_index_info", "pragma_index_xinfo",
-                                        "pragma_foreign_key_list", "pragma_foreign_key_check", "pragma_database_list"};
+                                        "pragma_foreign_key_list", "pragma_foreign_key_check", "pragma_function_list", "pragma_database_list"};
     db_error(err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
     NameHint h;
     name_hint_init(&h, s->name);
@@ -266,8 +277,8 @@ bool no_table_function(const FromItem *s, DbError *err) {
 }
 
 Table *table_function(FromItem *s, EvalCtx *ctx) {
-    if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
-    if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
+    bool tree, binary;
+    if (is_each(s, &tree, &binary)) return json_each_fn(s, ctx, tree, binary);
     if (is_series(s)) return series_fn(s, ctx);
     int kind = pragma_kind_of(s->name);
     if (kind >= 0) { /* (some of the listings are the main session's own) */

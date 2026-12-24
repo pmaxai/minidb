@@ -148,9 +148,10 @@ static Jv *parse_string(JP *p) {
     p->json5 = true;
     StrBuf sb;
     sb_init(&sb);
-    bool ok = true;
+    bool ok = true, forms = false; /* forms: something only JSON5 writes this way */
     for (size_t k = start; k < j && ok; k++) {
         unsigned char c = (unsigned char)p->s[k];
+        if (c < 0x20 || c == '"' || (c == '\\' && !strchr("\"\\/bfnrtu", p->s[k + 1]))) forms = true;
         if (c == '"') {
             sb_puts(&sb, "\\\"");
         } else if (c < 0x20) {
@@ -208,6 +209,7 @@ static Jv *parse_string(JP *p) {
     if (ok) {
         v->s = arena_strndup(p->a, sb.buf ? sb.buf : "", sb.len);
         v->n = (uint32_t)sb.len;
+        if (forms) v->raw = p->s + start;
     }
     sb_free(&sb);
     p->i = j + 1;
@@ -267,6 +269,7 @@ static Jv *parse_number(JP *p) {
         v->s = arena_strndup(p->a, buf, strlen(buf));
         v->n = (uint32_t)strlen(buf);
         v->raw_n = (uint32_t)(p->i - st - (plus ? 1 : 0));
+        v->raw = s + st + (plus ? 1 : 0);
         return v;
     }
     size_t d0 = p->i;
@@ -311,6 +314,7 @@ static Jv *parse_number(JP *p) {
     }
     v->s = arena_strndup(p->a, sb.buf, sb.len);
     v->n = (uint32_t)sb.len;
+    if (lead_dot || trail_dot) v->raw = s + st + (plus ? 1 : 0);
     sb_free(&sb);
     return v;
 }
@@ -766,14 +770,14 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
 
 /* The value the rest of a path makes when it is missing (set/insert):
  * containers on the way, val at the end. */
-static JvRc create_rest(Arena *a, const char *p, const char *end, Jv *val, Jv **out) {
+static JvRc create_rest(Arena *a, const char *p, const char *end, JvEdit how, Jv *val, Jv **out) {
     if (p == end) {
         *out = val;
         return JV_FOUND;
     }
     if (*p != '.' && *p != '[') return JV_PATHERR;
     Jv *c = jv_new(a, *p == '.' ? JV_OBJECT : JV_ARRAY);
-    JvRc rc = edit_rec(a, c, p, end, JV_EDIT_INSERT, val);
+    JvRc rc = edit_rec(a, c, p, end, how, val);
     if (rc == JV_FOUND) *out = c;
     return rc;
 }
@@ -793,14 +797,17 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
             if (how == JV_EDIT_REMOVE) {
                 memmove(v->kids + i, v->kids + i + 2, sizeof(Jv *) * (v->nk - i - 2));
                 v->nk -= 2;
+            } else if (how == JV_EDIT_ARRAY) {
+                return JV_NOARRAY;
             } else if (how != JV_EDIT_INSERT) {
                 v->kids[i + 1] = val;
             }
             return JV_FOUND;
         }
-        if (how != JV_EDIT_SET && how != JV_EDIT_INSERT) return JV_NOTFOUND;
+        if (how == JV_EDIT_REPLACE || how == JV_EDIT_REMOVE) return JV_NOTFOUND;
+        if (how == JV_EDIT_ARRAY && end[-1] != ']') return JV_NOARRAY;
         Jv *nv = NULL;
-        JvRc rc = create_rest(a, next, end, val, &nv);
+        JvRc rc = create_rest(a, next, end, how, val, &nv);
         if (rc != JV_FOUND) return rc;
         jv_push(a, v, key_node(a, key, klen));
         jv_push(a, v, nv);
@@ -815,14 +822,18 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
             if (how == JV_EDIT_REMOVE) {
                 memmove(v->kids + ix, v->kids + ix + 1, sizeof(Jv *) * (size_t)(v->nk - ix - 1));
                 v->nk--;
+            } else if (how == JV_EDIT_ARRAY) {
+                jv_push(a, v, val);
+                memmove(v->kids + ix + 1, v->kids + ix, sizeof(Jv *) * (size_t)(v->nk - 1 - ix));
+                v->kids[ix] = val;
             } else if (how != JV_EDIT_INSERT) {
                 v->kids[ix] = val;
             }
             return JV_FOUND;
         }
-        if (ix != v->nk || (how != JV_EDIT_SET && how != JV_EDIT_INSERT)) return JV_NOTFOUND;
+        if (ix != v->nk || how == JV_EDIT_REPLACE || how == JV_EDIT_REMOVE) return JV_NOTFOUND;
         Jv *nv = NULL;
-        JvRc rc = create_rest(a, next, end, val, &nv);
+        JvRc rc = create_rest(a, next, end, how, val, &nv);
         if (rc == JV_FOUND) jv_push(a, v, nv);
         return rc;
     }
@@ -832,6 +843,7 @@ static JvRc edit_rec(Arena *a, Jv *v, const char *p, const char *end, JvEdit how
 JvRc jv_edit(Arena *a, Jv **root, const char *path, size_t n, JvEdit how, Jv *val) {
     if (!n || path[0] != '$') return JV_PATHERR;
     if (n == 1) {
+        if (how == JV_EDIT_ARRAY) return JV_NOARRAY;
         if (how == JV_EDIT_REMOVE) *root = NULL;
         else if (how != JV_EDIT_INSERT) *root = val;
         return JV_FOUND;

@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 09:13 UTC
+Updated: 2026-12-24 09:40 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,10 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 09:40 UTC (24 Dec) SQLite's binary JSON (jsonb.c): the jsonb_ functions,
+  blobs of it wherever JSON is taken, jsonb_each, jsonb_tree,
+  json_array_insert; PRAGMA function_list, compile_options, collation_list.
+  tools/probe_jsonb.py: 400,000 statements byte for byte, 0 differ.
 - 09:13 UTC (24 Dec) sqlite_schema shows CREATE TABLE and CREATE INDEX as they
   were written, with what ALTER TABLE changed, letter for letter as SQLite
   (table_text.c; tools/probe_alter.py compares them now: a million statements,
@@ -78,12 +82,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   tools/probe_triggers.py: 600,000 random statements against SQLite, also
   through a server, with parameters, a process per statement and on files:
   0 differ but one (a subquery SQLite runs once per statement).
-- 03:34 UTC (24 Dec) proposal merged: exp/vector_index-tables (first codes scanned
-  by tables: searches below recall 1 x1.35-1.55 on processors without AVX-512
-  VPOPCNTDQ, default there; with it level, planes stay). Unit tests are in the
-  gate now (test_realtext had failed unseen for an hour).
-  exp/vector_index-qplanes merged as default, too (the query's planes with
-  AVX2: 1.9 us less per search below recall 1, 60,000 rows x1.06-1.10).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

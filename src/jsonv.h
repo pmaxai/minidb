@@ -24,6 +24,7 @@ struct Jv {
     const char *s; /* INT/REAL: canonical number; TEXT: JSON-escaped content without quotes */
     uint32_t n;
     uint32_t raw_n; /* bytes as written in the input (SQLite's binary JSON keeps those; id offsets) */
+    const char *raw; /* INT/REAL/TEXT written in a JSON5 form: that form; NULL: s */
     Jv **kids;     /* ARRAY: elements; OBJECT: key, value, key, value, … (keys are TEXT) */
     uint32_t nk, cap;
 };
@@ -52,7 +53,7 @@ Value jv_unescape(Arena *a, const char *s, size_t n);
 Jv *jv_new(Arena *a, JvType t);
 void jv_push(Arena *a, Jv *container, Jv *kid);
 
-typedef enum { JV_FOUND, JV_NOTFOUND, JV_PATHERR } JvRc;
+typedef enum { JV_FOUND, JV_NOTFOUND, JV_PATHERR, JV_NOARRAY } JvRc; /* NOARRAY: JV_EDIT_ARRAY at no element of an array */
 
 /* The node at a path ("$", "$.a.b[2]", "$.\"x.y\"", "$[#-1]"), parsed
  * while walking: a malformed step is JV_PATHERR only when reached. */
@@ -60,7 +61,8 @@ JvRc jv_find(Jv *root, const char *path, size_t n, Jv **out);
 /* The member `key` of an object, or NULL. */
 Jv *jv_get_key(Jv *obj, const char *key, size_t klen);
 
-typedef enum { JV_EDIT_SET, JV_EDIT_INSERT, JV_EDIT_REPLACE, JV_EDIT_REMOVE } JvEdit;
+/* JV_EDIT_ARRAY: before the element of an array (json_array_insert). */
+typedef enum { JV_EDIT_SET, JV_EDIT_INSERT, JV_EDIT_REPLACE, JV_EDIT_REMOVE, JV_EDIT_ARRAY } JvEdit;
 /* Applies one edit; *root may be replaced (set/replace of '$') or become
  * NULL (remove of '$'). set/insert create missing members (and the
  * containers on the way; an array grows only at its end). */
@@ -75,5 +77,16 @@ typedef void (*JvRowFn)(void *ud, const Jv *v, Value key, int64_t id, int64_t pa
  * node itself if it is no container) or json_tree (the node and all
  * below it). */
 JvRc jv_walk(Arena *a, Jv *root, const char *path, size_t n, bool tree, JvRowFn fn, void *ud);
+
+/* ---- SQLite's binary JSON (jsonb.c) ---- */
+
+/* v as JSONB. */
+void jsonb_write(StrBuf *sb, const Jv *v);
+/* Does the blob look like JSONB (its first element fills it)? */
+bool jsonb_looks(const void *p, size_t n);
+/* The tree, or NULL if something in it is not JSONB. */
+Jv *jsonb_read(Arena *a, const void *p, size_t n);
+/* 0: JSONB through and through, else where (from 1 on) it stops being that. */
+size_t jsonb_error(Arena *a, const void *p, size_t n);
 
 #endif

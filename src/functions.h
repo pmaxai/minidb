@@ -18,6 +18,9 @@ typedef struct FuncDef {
 } FuncDef;
 
 const FuncDef *find_function(const char *name);
+/* The i-th function (scalar ones, then aggregates and window functions, whose
+ * fn is NULL); NULL after the last. */
+const FuncDef *function_at(size_t i, bool *scalar);
 /* Evaluates the arguments and calls the function. */
 /* The scalar function a call names, or NULL with no_such_function /
  * wrong_argument_count set; bind runs it so errors come before any row. */

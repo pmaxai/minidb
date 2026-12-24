@@ -8,5 +8,7 @@
 
 extern const FuncDef conn_functions[];
 extern const size_t n_conn_functions;
+/* PRAGMA compile_options: the i-th, NULL after the last. */
+const char *compile_option(size_t i);
 
 #endif

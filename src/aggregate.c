@@ -21,8 +21,8 @@ AggKind aggregate_kind(const Expr *e) {
     if (name_is(e, "min") && e->nargs == 1) return AGG_MIN;
     if (name_is(e, "max") && e->nargs == 1) return AGG_MAX;
     if (name_is(e, "group_concat") || name_is(e, "string_agg")) return AGG_GROUP_CONCAT;
-    if (name_is(e, "json_group_array")) return AGG_JSON_ARRAY;
-    if (name_is(e, "json_group_object")) return AGG_JSON_OBJECT;
+    if (name_is(e, "json_group_array") || name_is(e, "jsonb_group_array")) return AGG_JSON_ARRAY;
+    if (name_is(e, "json_group_object") || name_is(e, "jsonb_group_object")) return AGG_JSON_OBJECT;
     if (name_is(e, "median") || name_is(e, "percentile") || name_is(e, "percentile_cont") || name_is(e, "percentile_disc")) return AGG_PERCENTILE;
     return AGG_NONE;
 }
@@ -549,7 +549,7 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
         *out = !st->count ? v_null() : mo && mo->buf ? v_text(mo->buf, (uint32_t)mo->len) : v_text("", 0);
         return true;
     case AGG_JSON_ARRAY:
-    case AGG_JSON_OBJECT: *out = json_agg_result(ctx, mo && mo->buf ? mo->buf : "", mo ? mo->len : 0, kind == AGG_JSON_OBJECT); return true;
+    case AGG_JSON_OBJECT: *out = json_agg_result(ctx, call, mo && mo->buf ? mo->buf : "", mo ? mo->len : 0, kind == AGG_JSON_OBJECT); return true;
     case AGG_PERCENTILE: *out = percentile_value(mo, call); return true;
     default: break;
     }

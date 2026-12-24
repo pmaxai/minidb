@@ -7,6 +7,8 @@
  * sqlite_autoindex_<table>_<n>. Vector indexes are minidb's own: not listed. */
 #include "exec_int.h"
 #include "fkey.h"
+#include "func_conn.h"
+#include "functions.h"
 #include "pragma.h"
 #include "xindex.h"
 
@@ -164,15 +166,31 @@ static bool table_list_rows(Db *db, const char *only, void (*emit)(void *, const
     return ok;
 }
 
-enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_TABLE_XINFO, PL_TABLE_LIST, PL_DATABASE_LIST, PL_FOREIGN_KEY_LIST, PL_FOREIGN_KEY_CHECK, PL_N };
+/* A row per function and number of arguments (-1: any). */
+static void function_list_rows(void (*emit)(void *, const Value *), void *ud) {
+    enum { DETERMINISTIC = 0x800, INNOCUOUS = 0x200000 }; /* (SQLite's flags) */
+    const FuncDef *f;
+    bool scalar;
+    for (size_t i = 0; (f = function_at(i, &scalar)); i++) {
+        const int last = f->max_args < 0 ? -1 : f->max_args;
+        for (int n = last < 0 ? -1 : f->min_args; n <= last; n++) {
+            emit(ud, (const Value[6]){text(f->name), v_int(1), text(scalar ? "s" : "w"), text("utf8"), v_int(n), v_int(INNOCUOUS | (scalar && !f->nondet ? DETERMINISTIC : 0))});
+        }
+    }
+}
+
+enum { PL_TABLE_INFO, PL_INDEX_LIST, PL_INDEX_INFO, PL_INDEX_XINFO, PL_TABLE_XINFO, PL_TABLE_LIST, PL_DATABASE_LIST, PL_FOREIGN_KEY_LIST, PL_FOREIGN_KEY_CHECK, PL_FUNCTION_LIST, PL_COLLATION_LIST, PL_COMPILE_OPTIONS, PL_N };
 static const char *const pl_names[PL_N] = {"table_info", "index_list", "index_info", "index_xinfo", "table_xinfo", "table_list", "database_list",
-                                           "foreign_key_list", "foreign_key_check"};
+                                           "foreign_key_list", "foreign_key_check", "function_list", "collation_list", "compile_options"};
 static const char *const cols_table_list[] = {"schema", "name", "type", "ncol", "wr", "strict"};
 static const char *const cols_database_list[] = {"seq", "name", "file"};
 static const char *const cols_table_info[] = {"cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"};
 static const char *const cols_index_list[] = {"seq", "name", "unique", "origin", "partial"};
 static const char *const cols_foreign_key_list[] = {"id", "seq", "table", "from", "to", "on_update", "on_delete", "match"};
 static const char *const cols_foreign_key_check[] = {"table", "rowid", "parent", "fkid"};
+static const char *const cols_function_list[] = {"name", "builtin", "type", "enc", "narg", "flags"};
+static const char *const cols_collation_list[] = {"seq", "name"};
+static const char *const cols_compile_options[] = {"compile_options"};
 static const char *const cols_index_info[] = {"seqno", "cid", "name", "desc", "coll", "key"};
 
 int pragma_list_kind(const char *name, size_t n) {
@@ -182,7 +200,7 @@ int pragma_list_kind(const char *name, size_t n) {
     return -1;
 }
 
-bool pragma_list_alone(int kind) { return kind == PL_TABLE_LIST || kind == PL_DATABASE_LIST || kind == PL_FOREIGN_KEY_CHECK; }
+bool pragma_list_alone(int kind) { return kind == PL_TABLE_LIST || kind == PL_DATABASE_LIST || kind >= PL_FOREIGN_KEY_CHECK; }
 
 const char *const *pragma_list_cols(int kind, int *ncols) {
     switch (kind) {
@@ -190,6 +208,9 @@ const char *const *pragma_list_cols(int kind, int *ncols) {
     case PL_DATABASE_LIST: *ncols = 3; return cols_database_list;
     case PL_FOREIGN_KEY_LIST: *ncols = 8; return cols_foreign_key_list;
     case PL_FOREIGN_KEY_CHECK: *ncols = 4; return cols_foreign_key_check;
+    case PL_FUNCTION_LIST: *ncols = 6; return cols_function_list;
+    case PL_COLLATION_LIST: *ncols = 2; return cols_collation_list;
+    case PL_COMPILE_OPTIONS: *ncols = 1; return cols_compile_options;
     case PL_TABLE_INFO: *ncols = 6; return cols_table_info;
     case PL_TABLE_XINFO: *ncols = 7; return cols_table_info;
     case PL_INDEX_LIST: *ncols = 5; return cols_index_list;
@@ -207,6 +228,15 @@ bool pragma_list_rows(Db *db, int kind, const char *arg, void (*emit)(void *, co
     case PL_INDEX_LIST: return index_list_rows(db, arg, emit, ud);
     case PL_FOREIGN_KEY_LIST: return fk_list_rows(db, arg, emit, ud);
     case PL_FOREIGN_KEY_CHECK: return fk_check_rows(db, arg, emit, ud, err);
+    case PL_FUNCTION_LIST: function_list_rows(emit, ud); return true;
+    case PL_COLLATION_LIST:
+        for (int i = 0; i < 3; i++) emit(ud, (const Value[2]){v_int(i), text(collation_name(2 - i))}); /* (SQLite's order) */
+        return true;
+    case PL_COMPILE_OPTIONS: {
+        const char *o;
+        for (size_t i = 0; (o = compile_option(i)); i++) emit(ud, (const Value[1]){text(o)});
+        return true;
+    }
     default: return index_info_rows(db, arg, kind == PL_INDEX_XINFO, emit, ud, err);
     }
 }
