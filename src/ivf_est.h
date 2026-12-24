@@ -29,6 +29,13 @@ struct IvfEst {
     int ns;
     float *vec;     /* ns × dims */
     IvfBytes *vec8;
+    /* … and each of them less the mean of its list (ns × dims; rel8: in 8
+     * bits, NULL without that kernel): a query's spread from one product a
+     * row, without the products with those lists' means. NULL: not made
+     * (MINIDB_IVF_SAMPLE=lists, or an estimate read from the file): the two
+     * products with vec and the means then */
+    float *rel;
+    IvfBytes *rel8;
     float *norm2;
     uint32_t *list;
     float tail[NEARS][IVF_TAIL]; /* share of rows at z ≥ Z0 + i / Z_STEPS */
@@ -93,6 +100,9 @@ typedef struct EstGroups {
     int nslist;
     IvfBytes *smean8;
     int *spos;      /* by list: its place in slist, -1: not there */
+    /* (all four only when a query may need them: no IvfEst.rel, or both
+     * ways are timed; lists_too: groups save enough even with them) */
+    bool lists_too;
 } EstGroups;
 void est_groups_free(EstGroups *g);
 void est_groups_stats(Ivf *ix);        /* after the lists' statistics changed */
