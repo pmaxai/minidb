@@ -306,7 +306,7 @@ static void call(Arena *a, const Token *arg, int n) {
     const ModelInfo *info = embed_model_info(model, &ignored, 0);
     if (!info) return;
     text = embed_with_prompt(info, purpose, pn, text, tn, a, &len);
-    note(info, text, len);
+    if (!embed_recent_has(info, text, len)) note(info, text, len); /* (a text asked for before is there already) */
 }
 
 void embed_ahead_scan(const char *sql, size_t len) {

@@ -27,6 +27,9 @@ size_t embed_recent_max(void);
 void embed_ids(LoadedModel *m, const char *text, size_t n, IdVec *ids);
 /* The encoder's vector as embed_text gives it. */
 void embed_finish(LoadedModel *m, float *vec);
+/* Is the text's vector among the recent results of info's model (false
+ * for a model that is not loaded)? */
+bool embed_recent_has(const ModelInfo *info, const char *text, size_t n);
 /* The recent results of the n texts: have[i] says whether text i was
  * there, and its vector is then at vecs + i × dims. */
 void embed_recent_find(LoadedModel *m, char *const *texts, const size_t *lens, size_t n, float *vecs, bool *have);

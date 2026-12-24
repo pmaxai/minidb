@@ -420,6 +420,15 @@ size_t embed_recent_max(void) { return RECENT_KEY_MAX; }
 void embed_ids(LoadedModel *m, const char *text, size_t n, IdVec *ids) { transformer_ids(m, text, n, ids); }
 void embed_finish(LoadedModel *m, float *vec) { normalize_out(m, vec); }
 
+bool embed_recent_has(const ModelInfo *info, const char *text, size_t n) {
+    LoadedModel *m = __atomic_load_n(&loaded[info - known->m], __ATOMIC_ACQUIRE);
+    if (!m) return false;
+    enter();
+    const bool has = recent_get(m, text, n) != NULL;
+    leave();
+    return has;
+}
+
 void embed_recent_find(LoadedModel *m, char *const *texts, const size_t *lens, size_t n, float *vecs, bool *have) {
     const size_t bytes = sizeof(float) * (size_t)m->info->dims;
     enter();
