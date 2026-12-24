@@ -159,6 +159,7 @@ def content_script(r, steps):
 
 
 LOOKS = ["SELECT changes(), total_changes(), last_insert_rowid();", "SELECT * FROM t ORDER BY id;", "SELECT * FROM u ORDER BY id;", "SELECT * FROM log ORDER BY n;"]
+AGAIN = LOOKS[1:] + ["SELECT * FROM docs ORDER BY id;"]
 
 
 def main():
@@ -174,7 +175,9 @@ def main():
         s = (content_script if seed % 4 == 0 else script)(random.Random(seed), a.steps)
         db = sqlite3.connect(":memory:", isolation_level=None)
         with tempfile.TemporaryDirectory() as d:
-            run = subprocess.run([a.bin, "--json"] + ([os.path.join(d, "t.db")] if a.file else []), input="\n".join(s) + "\n", capture_output=True, text=True)
+            path = [os.path.join(d, "t.db")] if a.file else []
+            run = subprocess.run([a.bin, "--json"] + path, input="\n".join(s) + "\n", capture_output=True, text=True)
+            again = subprocess.run([a.bin, "--json"] + path, input="\n".join(AGAIN) + "\n", capture_output=True, text=True) if a.file else None
         out = run.stdout.splitlines()
         if len(out) != len(s):
             print("seed %d: %d answers for %d statements\n%s" % (seed, len(out), len(s), run.stderr[:1500]))
@@ -199,6 +202,19 @@ def main():
                 if differ <= 8:
                     print("seed %d: %s\n  after %s\n  minidb %s\n  sqlite %s" % (seed, q, last, line[:700], str(want)[:700]))
                 break
+        else:
+            if again: # what the file has
+                if db.in_transaction:
+                    db.rollback()
+                for q, line in zip(AGAIN, again.stdout.splitlines()):
+                    got = json.loads(line)
+                    try:
+                        want = [list(x) for x in db.execute(q).fetchall()]
+                    except sqlite3.Error:
+                        want = None # (that script has no such table)
+                    if got.get("rows") != want:
+                        differ += 1
+                        print("seed %d: %s of the file\n  minidb %s\n  sqlite %s" % (seed, q, line[:700], str(want)[:700]))
     print("%d statements, %d fail, %d differ" % (asked, failed, differ))
     return differ != 0
 

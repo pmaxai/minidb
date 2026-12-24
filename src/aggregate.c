@@ -23,6 +23,7 @@ AggKind aggregate_kind(const Expr *e) {
     if (name_is(e, "group_concat") || name_is(e, "string_agg")) return AGG_GROUP_CONCAT;
     if (name_is(e, "json_group_array")) return AGG_JSON_ARRAY;
     if (name_is(e, "json_group_object")) return AGG_JSON_OBJECT;
+    if (name_is(e, "median") || name_is(e, "percentile") || name_is(e, "percentile_cont") || name_is(e, "percentile_disc")) return AGG_PERCENTILE;
     return AGG_NONE;
 }
 
@@ -41,6 +42,10 @@ bool agg_check_args(const Expr *e, AggKind kind, DbError *err) {
     } else if (kind == AGG_JSON_OBJECT) {
         lo = hi = 2;
         takes = "2 arguments: the label and the value";
+    }
+    if (kind == AGG_PERCENTILE && !name_is(e, "median")) {
+        lo = hi = 2;
+        takes = "2 arguments: the value and the fraction";
     }
     bool star_ok = kind == AGG_COUNT_STAR;
     const int n = e->nargs - e->agg_filter;
@@ -68,6 +73,9 @@ struct AggMore {
      * agg_final; not for count/min/max, whose result has no order */
     Value *ord;
     size_t nord, ord_cap;
+    /* median and percentiles: the inputs, sorted by agg_final */
+    double *nums, fraction; /* (of 1) */
+    size_t nnums, nums_cap;
 };
 
 static struct AggMore *more_of(AggState *st, EvalCtx *ctx) {
@@ -87,6 +95,61 @@ static void value_key(StrBuf *sb, Value v) {
     else if (v.type == VT_REAL) sb_append(sb, (const char *)&v.u.r, 8);
     else if (v.type == VT_TEXT || v.type == VT_BLOB) sb_append(sb, v.u.s, v.n);
     else if (v.type == VT_VECTOR) sb_append(sb, (const char *)v.u.v, (size_t)v.n * sizeof(float));
+}
+
+/* One row of median(x) and percentile…(x, fraction), as SQLite's
+ * percentile.c: the fraction is looked at first, also for a NULL. */
+static bool percentile_step(AggState *st, const Expr *call, EvalCtx *ctx, Value v) {
+    struct AggMore *mo = more_of(st, ctx);
+    double f = 0.5;
+    if (call->nargs > 1) {
+        const double most = name_is(call, "percentile") ? 100 : 1;
+        Value x;
+        if (!eval_expr(ctx, call->args[1], &x)) return false;
+        if (x.type == VT_TEXT) x = apply_affinity(ctx->arena, x, AFF_NUMERIC);
+        f = x.type == VT_INT ? (double)x.u.i : x.type == VT_REAL ? x.u.r : -1;
+        if (!(f >= 0 && f <= most)) {
+            db_error(ctx->err, "syntax_error", call->args[1]->off, "the fraction argument to %s() is not between 0.0 and %.1f", call->name, most);
+            db_error_hint(ctx->err, "percentile(x, 50) is percentile_cont(x, 0.5) and median(x)");
+            return false;
+        }
+        f /= most;
+        if (mo->nums_cap && fabs(f - mo->fraction) > 0.001) {
+            return db_error(ctx->err, "syntax_error", call->args[1]->off, "the fraction argument to %s() is not the same for all input rows", call->name);
+        }
+    }
+    if (!mo->nums_cap) {
+        mo->fraction = f;
+        mo->nums_cap = 16;
+        mo->nums = arena_alloc_raw(ctx->arena, sizeof(double) * mo->nums_cap);
+    }
+    if (v.type == VT_NULL) return true;
+    if (v.type != VT_INT && v.type != VT_REAL) return db_error(ctx->err, "syntax_error", call->off, "input to %s() is not numeric", call->name);
+    const double x = v.type == VT_INT ? (double)v.u.i : v.u.r;
+    if (isinf(x)) return db_error(ctx->err, "syntax_error", call->off, "Inf input to %s()", call->name);
+    if (mo->nnums == mo->nums_cap) {
+        mo->nums = arena_realloc(ctx->arena, mo->nums, sizeof(double) * mo->nums_cap, sizeof(double) * mo->nums_cap * 2);
+        mo->nums_cap *= 2;
+    }
+    mo->nums[mo->nnums++] = x;
+    return true;
+}
+
+static int by_size(const void *a, const void *b) {
+    const double x = *(const double *)a, y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static Value percentile_value(struct AggMore *mo, const Expr *call) {
+    if (!mo || !mo->nnums) return v_null();
+    const size_t last = mo->nnums - 1;
+    qsort(mo->nums, mo->nnums, sizeof *mo->nums, by_size);
+    const double at = mo->fraction * (double)last;
+    const size_t i = (size_t)at;
+    const double lo = mo->nums[i];
+    if (name_is(call, "percentile_disc")) return v_real(lo);
+    const double hi = (double)i == at || i == last ? lo : mo->nums[i + 1];
+    return v_real(lo + (hi - lo) * (at - (double)i));
 }
 
 /* The separator of group_concat(x, sep) for this row (',' by default). */
@@ -257,6 +320,7 @@ static inline bool step_value(AggState *st, AggKind kind, const Expr *call, Eval
         if (kind == AGG_JSON_OBJECT && !eval_expr(ctx, call->args[1], &val)) return false;
         return agg_add(st, kind, v, val, ctx);
     }
+    if (kind == AGG_PERCENTILE) return (v.type != VT_NULL && call->distinct && seen_before(st, call, ctx, v)) || percentile_step(st, call, ctx, v);
     if (kind == AGG_MIN || kind == AGG_MAX) st->hit = st->count == 0;
     if (v.type == VT_NULL) return true;
     if (call->distinct && seen_before(st, call, ctx, v)) return true;
@@ -486,6 +550,7 @@ bool agg_final(AggState *st, AggKind kind, const Expr *call, EvalCtx *ctx, Value
         return true;
     case AGG_JSON_ARRAY:
     case AGG_JSON_OBJECT: *out = json_agg_result(ctx, mo && mo->buf ? mo->buf : "", mo ? mo->len : 0, kind == AGG_JSON_OBJECT); return true;
+    case AGG_PERCENTILE: *out = percentile_value(mo, call); return true;
     default: break;
     }
     *out = v_null();

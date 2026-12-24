@@ -348,7 +348,7 @@ static void start(Db *db) {
 static bool finish(Db *db, bool ok, long long changes, Output *out, DbError *err) {
     if (!db->trig->depth) ok = fk_end(db, ok, err);
     const bool stay = !ok && db->failed == OC_FAIL;
-    db->partial |= stay && changes > 0;
+    db->partial |= stay; /* (of no row, the triggers may have changed something) */
     if (ok) out_changes(out, changes);
     else out->changes = changes;
     return ok;

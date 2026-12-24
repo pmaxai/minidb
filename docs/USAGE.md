@@ -311,9 +311,12 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   `1.5` or `'abc'` fail with "datatype mismatch", as in SQLite.
 - Transactions: `BEGIN`, `COMMIT`, `ROLLBACK`. Every statement outside a
   transaction is committed to the file before its line is printed.
-- Functions: `typeof abs coalesce ifnull nullif iif length lower upper
-  substr substring trim ltrim rtrim replace instr round hex quote min max`,
-  aggregates `count sum total avg min max group_concat string_agg` (with
+- Functions: `typeof abs coalesce ifnull nullif iif if length lower upper
+  substr substring trim ltrim rtrim replace instr round hex quote min max
+  like glob unistr unistr_quote` (`coalesce`, `ifnull` and `iif` compute only
+  the arguments they need; `iif(c1, v1, c2, v2, …, otherwise)`),
+  aggregates `count sum total avg min max group_concat string_agg median
+  percentile percentile_cont percentile_disc` (with
   `DISTINCT`, and `ORDER BY` inside the call as in SQLite 3.44+:
   `group_concat(x, ', ' ORDER BY y DESC)`, and `FILTER (WHERE …)`, also
   on aggregate window functions and `json_group_array`/`object`, whose
@@ -326,6 +329,10 @@ UPDATE c SET (first, n) = ('Di', n * 10) WHERE last = 'Ng';
   SELECT d, count(*) FILTER (WHERE amt > 0), sum(amt) FILTER (WHERE amt < 0) FROM s GROUP BY d;
   {"ok": true, "columns": ["d", "count(*) FILTER (WHERE amt > 0)", "sum(amt) FILTER (WHERE amt < 0)"], "rows": [["a", 1, -2], ["b", 1, null]]}
   ```
+
+- `generate_series(start, stop [, step])` in `FROM` gives the numbers from
+  start to stop in a column `value`, also with arguments from the tables before
+  it (as SQLite's shell has it; 20 million rows at most).
 
 ```
 SELECT dept, count(*) AS n, avg(salary) AS avg_salary FROM emp GROUP BY dept HAVING n > 1;
@@ -582,7 +589,8 @@ the outer row, whose own lines follow), `LEFT-JOIN SEARCH …`, `SEARCH t USING 
 
 Date and time functions (`date`, `time`, `datetime`, `julianday`,
 `unixepoch`, `strftime` with every SQLite format, `timediff`, the
-modifiers incl. `floor`/`ceiling`, `auto`, `subsec`, `localtime`/`utc`,
+modifiers incl. `floor`/`ceiling`, `end of month` (year, day), `weekday -5`
+(the Friday before), `auto`, `subsec`, `localtime`/`utc`,
 and `CURRENT_DATE`/`CURRENT_TIME`/`CURRENT_TIMESTAMP`; `'now'` is read
 once per statement), `printf`/`format` (SQLite's own formatting: flags
 `- + 0 # ! ,`, `*` widths, `%q %Q %w %c %z`, floats with 16 significant

@@ -1,5 +1,5 @@
 /* Aggregate functions (count, sum, total, avg, min, max, group_concat,
- * string_agg), with DISTINCT and ORDER BY inside the call.
+ * string_agg, json_group_*, median, percentile…), with DISTINCT and ORDER BY inside the call.
  *
  * Ownership: AggState lives in the statement arena; agg_free() releases the
  * heap hash set used by DISTINCT aggregates. Results go to the arena. */
@@ -10,7 +10,8 @@
 #include "hashmap.h"
 
 typedef enum { AGG_NONE = 0, AGG_COUNT, AGG_COUNT_STAR, AGG_SUM, AGG_TOTAL, AGG_AVG,
-               AGG_MIN, AGG_MAX, AGG_GROUP_CONCAT, AGG_JSON_ARRAY, AGG_JSON_OBJECT } AggKind;
+               AGG_MIN, AGG_MAX, AGG_GROUP_CONCAT, AGG_JSON_ARRAY, AGG_JSON_OBJECT,
+               AGG_PERCENTILE /* median, percentile, percentile_cont, percentile_disc */ } AggKind;
 
 /* (64 bytes: there may be one for every other row) */
 typedef struct AggState {

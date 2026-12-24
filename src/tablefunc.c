@@ -155,6 +155,47 @@ static Table *json_each_fn(FromItem *s, EvalCtx *ctx, bool tree) {
     return t;
 }
 
+enum { SERIES_ROWS_MAX = 20 * 1000 * 1000 };
+
+static bool is_series(const FromItem *s) { return ascii_casecmp_n(s->name, strlen(s->name), "generate_series", 15) == 0; }
+
+/* generate_series(start [, stop [, step]]) as SQLite's shell has it
+ * (series.html): value from start on by step up to stop. */
+static Table *series_fn(FromItem *s, EvalCtx *ctx) {
+    if (s->nargs < 1 || s->nargs > 3) {
+        db_error(ctx->err, "wrong_argument_count", s->off, s->nargs ? "too many arguments on generate_series() - max 3" : "first argument to \"generate_series()\" missing or unusable");
+        db_error_hint(ctx->err, "generate_series(start, stop [, step])");
+        return NULL;
+    }
+    int64_t a[3] = {0, 4294967295, 1};
+    bool null = false;
+    for (int i = 0; i < s->nargs; i++) {
+        Value v;
+        if ((!s->lateral && !bind_expr(s->args[i], NULL, ctx->err)) || !eval_expr(ctx, s->args[i], &v)) return NULL;
+        null |= v.type == VT_NULL;
+        const Value n = value_to_numeric(v);
+        a[i] = n.type == VT_INT ? n.u.i : n.type == VT_REAL ? value_cast(ctx->arena, n, AFF_INTEGER).u.i : 0;
+    }
+    Table *t = table_function_shape(s);
+    const int64_t step = a[2] ? a[2] : 1;
+    if (null || (step > 0 ? a[0] > a[1] : a[0] < a[1])) return t;
+    const uint64_t span = step > 0 ? (uint64_t)a[1] - (uint64_t)a[0] : (uint64_t)a[0] - (uint64_t)a[1];
+    const uint64_t n = span / (step > 0 ? (uint64_t)step : -(uint64_t)step);
+    if (n >= SERIES_ROWS_MAX) {
+        table_free(t);
+        db_error(ctx->err, "too_complex", s->off, "generate_series() would have more than %d rows", SERIES_ROWS_MAX);
+        db_error_hint(ctx->err, s->nargs < 2 ? "without a second argument it goes on to 4294967295: say where it stops" : "take a step, or several statements");
+        return NULL;
+    }
+    RowBulk bulk = {0};
+    for (uint64_t i = 0; i <= n; i++) {
+        const Value v = v_int((int64_t)((uint64_t)a[0] + i * (uint64_t)step));
+        table_insert_bulk(&bulk, t, &v, (int64_t)i + 1);
+    }
+    row_bulk_end(&bulk);
+    return t;
+}
+
 /* pragma_<listing>: its kind (pragma_list_kind), else -1. */
 int pragma_kind_of(const char *name) {
     size_t n = strlen(name);
@@ -174,6 +215,11 @@ Table *table_function_shape(const FromItem *s) {
         Table *t = table_new("read_vectors");
         table_add_column(t, "n", "INTEGER");
         table_add_column(t, "v", "");
+        return t;
+    }
+    if (is_series(s)) {
+        Table *t = table_new("generate_series");
+        table_add_column(t, "value", "INTEGER");
         return t;
     }
     int kind = pragma_kind_of(s->name);
@@ -208,8 +254,9 @@ static Table *table_info_fn(FromItem *s, EvalCtx *ctx, int kind) {
 }
 
 bool no_table_function(const FromItem *s, DbError *err) {
-    static const char *const names[] = {"json_each", "json_tree", "read_vectors", "pragma_table_info", "pragma_table_xinfo",
-                                        "pragma_table_list", "pragma_index_list", "pragma_index_info", "pragma_index_xinfo"};
+    static const char *const names[] = {"json_each", "json_tree", "generate_series", "read_vectors", "pragma_table_info", "pragma_table_xinfo",
+                                        "pragma_table_list", "pragma_index_list", "pragma_index_info", "pragma_index_xinfo",
+                                        "pragma_foreign_key_list", "pragma_foreign_key_check", "pragma_database_list"};
     db_error(err, "no_such_table", s->off, "no such table-valued function: %s", s->name);
     NameHint h;
     name_hint_init(&h, s->name);
@@ -221,6 +268,7 @@ bool no_table_function(const FromItem *s, DbError *err) {
 Table *table_function(FromItem *s, EvalCtx *ctx) {
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_each", 9) == 0) return json_each_fn(s, ctx, false);
     if (ascii_casecmp_n(s->name, strlen(s->name), "json_tree", 9) == 0) return json_each_fn(s, ctx, true);
+    if (is_series(s)) return series_fn(s, ctx);
     int kind = pragma_kind_of(s->name);
     if (kind >= 0) { /* (some of the listings are the main session's own) */
         return db_serial_only(ctx->db, ctx->err, s->off) ? NULL : table_info_fn(s, ctx, kind);

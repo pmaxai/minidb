@@ -14,6 +14,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -490,18 +491,42 @@ static int parse_modifier(const char *z, DateTime *p, int idx) {
         break;
     case 'w':
         if (ascii_casecmp_n(z, strlen(z) < 8 ? strlen(z) : 8, "weekday ", 8) == 0 &&
-            atof_whole(z + 8, strlen(z + 8), &r) && r >= 0.0 && r < 7.0 && (n = (int)r) == r) {
+            atof_whole(z + 8, strlen(z + 8), &r) && r > -7.0 && r < 7.0 && (n = (int)r) == r) {
+            const bool back = signbit(r); /* (weekday -5: the last Friday up to that day, -0: Sunday) */
+            n = abs(n);
             compute_ymd_hms(p);
             p->tz = 0;
             p->validJD = false;
             compute_jd(p);
             int64_t Z = ((p->iJD + 129600000) / 86400000) % 7;
-            if (Z > n) Z -= 7;
+            if (Z > n && !back) Z -= 7;
+            if (Z < n && back) Z += 7;
             p->iJD += (n - Z) * 86400000LL;
             clear_ymd_hms_tz(p);
             rc = 0;
         }
         break;
+    case 'e': { /* end of month, year, day: its last millisecond */
+        const char *what = z + 7;
+        if (ascii_casecmp_n(z, strlen(z) < 7 ? strlen(z) : 7, "end of ", 7) != 0 || (!p->validJD && !p->validYMD && !p->validHMS)) break;
+        const bool month = streq_nocase(what, "month"), year = streq_nocase(what, "year");
+        if (!month && !year && !streq_nocase(what, "day")) break;
+        compute_ymd(p);
+        p->validHMS = true;
+        p->h = p->m = 0;
+        p->s = 0.0;
+        p->rawS = false;
+        p->tz = 0;
+        p->validJD = false;
+        if (year) p->M = 12;
+        const bool leap = p->Y % 4 == 0 && (p->Y % 100 != 0 || p->Y % 400 == 0);
+        if (year || month) p->D = p->M == 2 ? 28 + leap : 30 + (p->M + p->M / 8) % 2;
+        compute_jd(p);
+        p->iJD += 86400000 - 1;
+        clear_ymd_hms_tz(p);
+        rc = 0;
+        break;
+    }
     case 's':
         if (ascii_casecmp_n(z, strlen(z) < 9 ? strlen(z) : 9, "start of ", 9) != 0) {
             if (streq_nocase(z, "subsec") || streq_nocase(z, "subsecond")) {

@@ -25,7 +25,7 @@ static bool of_group(const Expr *e) {
     if (e->kind == EX_COLUMN || e->sub || e->win || e->kind == EX_STAR || e->agg_out) return false;
     if (e->kind == EX_FUNC && aggregate_kind(e) != AGG_NONE) {
         const AggKind k = aggregate_kind(e);
-        if (k == AGG_GROUP_CONCAT || k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT) return false;
+        if (k == AGG_GROUP_CONCAT || k == AGG_JSON_ARRAY || k == AGG_JSON_OBJECT || k == AGG_PERCENTILE) return false;
         for (int i = 0; i < e->nargs; i++) {
             if (!sub_local(e->args[i])) return false;
         }

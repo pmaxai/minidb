@@ -72,10 +72,35 @@ static bool fn_nullif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Val
     return true;
 }
 
+/* iif(c1, v1, c2, v2, …, otherwise) */
 static bool fn_iif(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
     UNUSED_ARGS;
-    *out = value_truth(argv[0]) == 1 ? argv[1] : (argc > 2 ? argv[2] : v_null());
+    int i = 0;
+    while (i + 1 < argc && value_truth(argv[i]) != 1) i += 2;
+    *out = i + 1 < argc ? argv[i + 1] : i < argc ? argv[i] : v_null();
     return true;
+}
+
+/* coalesce, ifnull, iif: arguments behind the one that is the result are
+ * not computed (they may fail, or take long). */
+static bool call_lazily(EvalCtx *ctx, const Expr *e, bool cases, Value *out) {
+    int i = 0;
+    for (; i + 1 < e->nargs; i += 1 + cases) {
+        if (!eval_expr(ctx, e->args[i], out)) return false;
+        if (cases ? value_truth(*out) == 1 : out->type != VT_NULL) return !cases || eval_expr(ctx, e->args[i + 1], out);
+    }
+    *out = v_null();
+    return i >= e->nargs || eval_expr(ctx, e->args[i], out);
+}
+
+/* like(p, x [, e]): x LIKE p [ESCAPE e]; glob(p, x): x GLOB p. */
+static bool fn_like(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    return like_values(ctx, argv[1], argv[0], argc > 2 ? &argv[2] : NULL, false, call->off, out);
+}
+
+static bool fn_glob(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)argc;
+    return like_values(ctx, argv[1], argv[0], NULL, true, call->off, out);
 }
 
 static bool fn_length(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
@@ -596,7 +621,8 @@ static const FuncDef functions[] = {
     {"embed", 1, 3, fn_embed, false},
     {"typeof", 1, 1, fn_typeof, false},     {"abs", 1, 1, fn_abs, false},
     {"coalesce", 2, -1, fn_coalesce, false}, {"ifnull", 2, 2, fn_coalesce, false},
-    {"nullif", 2, 2, fn_nullif, false},     {"iif", 2, 3, fn_iif, false},
+    {"nullif", 2, 2, fn_nullif, false},     {"iif", 2, -1, fn_iif, false},
+    {"if", 2, -1, fn_iif, false},           {"like", 2, 3, fn_like, false}, {"glob", 2, 2, fn_glob, false},
     {"length", 1, 1, fn_length, false},     {"lower", 1, 1, fn_lower, false},
     {"upper", 1, 1, fn_upper, false},       {"substr", 2, 3, fn_substr, false},
     {"substring", 2, 3, fn_substr, false},  {"trim", 1, 2, fn_trim, false},
@@ -648,7 +674,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
         NameHint h;
         name_hint_init(&h, e->name);
         static const char *const others[] = {"count", "sum", "total", "avg", "min", "max", "group_concat", "string_agg", /* aggregates */
-                                             "json_group_array", "json_group_object", "bm25", "highlight", "snippet" /* fts5 */};
+                                             "json_group_array", "json_group_object", "median", "percentile", "percentile_cont", "percentile_disc", "bm25", "highlight", "snippet" /* fts5 */};
         for (size_t i = 0; i < sizeof others / sizeof *others; i++) name_hint_add(&h, others[i]);
         for (size_t i = 0; i < sizeof functions / sizeof *functions; i++) name_hint_add(&h, functions[i].name);
         for (size_t i = 0; i < n_more_functions; i++) name_hint_add(&h, more_functions[i].name);
@@ -676,6 +702,7 @@ const FuncDef *check_function(const Expr *e, DbError *err) {
 }
 
 static bool call(EvalCtx *ctx, const FuncDef *f, const Expr *e, Value *out) {
+    if (f->fn == fn_coalesce || f->fn == fn_iif) return call_lazily(ctx, e, f->fn == fn_iif, out);
     Value stackv[8];
     Value *argv = e->nargs <= 8 ? stackv : arena_alloc(ctx->arena, sizeof(Value) * (size_t)e->nargs);
     for (int i = 0; i < e->nargs; i++) {

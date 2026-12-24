@@ -1128,6 +1128,13 @@ static Expr *parse_special(Parser *p, Expr *left, bool neg) {
             e->c = parse_expr(p, PREC_EQ + 1);
             if (!e->c) return NULL;
         }
+    } else if (accept_kw(p, "REGEXP")) { /* (SQLite calls regexp(pattern, x), which nobody has defined) */
+        e = new_expr(p, EX_FUNC, p->prev.off);
+        e->name = "regexp";
+        e->nargs = 2;
+        e->args = arena_alloc(p->a, sizeof(Expr *) * 3);
+        e->args[1] = left;
+        if (!(e->args[0] = parse_expr(p, PREC_EQ + 1))) return NULL;
     } else if (accept_kw(p, "MATCH")) {
         e = new_expr(p, EX_MATCH, left->off);
         e->a = left;
@@ -1230,7 +1237,7 @@ Expr *parse_expr(Parser *p, int min_prec) {
         }
         if (min_prec <= PREC_EQ && (tok_is_kw(&p->tok, "IN") || tok_is_kw(&p->tok, "LIKE") ||
                                     tok_is_kw(&p->tok, "GLOB") || tok_is_kw(&p->tok, "BETWEEN") ||
-                                    tok_is_kw(&p->tok, "MATCH") ||
+                                    tok_is_kw(&p->tok, "MATCH") || tok_is_kw(&p->tok, "REGEXP") ||
                                     tok_is_kw(&p->tok, "NOT"))) {
             bool neg = accept_kw(p, "NOT");
             if (neg && accept_kw(p, "NULL")) {

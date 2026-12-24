@@ -59,6 +59,8 @@ static inline bool expr_fixed(const Expr *e) { return e->konst || (e->kind == EX
 static inline int expr_collation(const Expr *e) {
     return e ? e->coll : 0; /* (set by bind for every node; 0 = BINARY) */
 }
+/* a LIKE pat [ESCAPE *escape], or a GLOB pat (off: of the escape, for its error). */
+bool like_values(EvalCtx *ctx, Value a, Value pat, const Value *escape, bool glob, uint32_t off, Value *out);
 /* The collation comparing bound l and r (SQLite's
  * sqlite3BinaryCompareCollSeq; bind.c). */
 int compare_collation(const Expr *l, const Expr *r);

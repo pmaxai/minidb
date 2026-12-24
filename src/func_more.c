@@ -3,6 +3,7 @@
 
 #include "catalog.h"
 #include "strbuf.h"
+#include "unicode.h"
 #include "util.h"
 
 #include <math.h>
@@ -383,6 +384,68 @@ static bool fn_likelihood(EvalCtx *ctx, const Expr *call, int argc, Value *argv,
     return true;
 }
 
+static int hex_digit(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
+
+/* unistr('caf\\00e9'): \\XXXX, \\uXXXX, \\+XXXXXX and \\UXXXXXXXX are code points, \\\\ a backslash. */
+static bool fn_unistr(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    (void)argc;
+    if (argv[0].type == VT_NULL) {
+        *out = v_null();
+        return true;
+    }
+    const Value t = value_to_text(ctx->arena, argv[0]);
+    char *o = arena_alloc_raw(ctx->arena, (size_t)t.n + 1); /* (an escape is longer than what it stands for) */
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < t.n;) {
+        if (t.u.s[i] != '\\') {
+            o[n++] = t.u.s[i++];
+            continue;
+        }
+        const char c = i + 1 < t.n ? t.u.s[i + 1] : 0;
+        if (c == '\\') {
+            o[n++] = c;
+            i += 2;
+            continue;
+        }
+        const uint32_t from = i + (hex_digit(c) >= 0 ? 1 : 2), len = c == '+' ? 6 : c == 'U' ? 8 : c == 'u' || hex_digit(c) >= 0 ? 4 : 0;
+        uint32_t cp = 0, k = 0;
+        for (; k < len && from + k < t.n && hex_digit(t.u.s[from + k]) >= 0; k++) cp = cp << 4 | (uint32_t)hex_digit(t.u.s[from + k]);
+        if (!len || k < len) {
+            db_error(ctx->err, "syntax_error", call->off, "invalid Unicode escape");
+            db_error_hint(ctx->err, "expected \\XXXX, \\uXXXX, \\+XXXXXX or \\UXXXXXXXX (hexadecimal digits), or \\\\ for a backslash");
+            return false;
+        }
+        n += (uint32_t)utf8_put(o + n, cp > 0x10FFFF || (cp >= 0xD800 && cp < 0xE000) ? 0xFFFD : cp);
+        i = from + len;
+    }
+    *out = v_text(o, n);
+    return true;
+}
+
+/* quote(x), but a text with control characters as unistr('…'). */
+static bool fn_unistr_quote(EvalCtx *ctx, const Expr *call, int argc, Value *argv, Value *out) {
+    const Value x = argv[0];
+    bool control = false;
+    for (uint32_t i = 0; x.type == VT_TEXT && i < x.n && x.u.s[i]; i++) control |= (unsigned char)x.u.s[i] < 32;
+    if (!control) return find_function("quote")->fn(ctx, call, argc, argv, out);
+    if ((size_t)x.n * 6 > MAX_TEXT_BYTES) return text_too_big(ctx, call->off);
+    StrBuf sb = {0};
+    sb_puts(&sb, "unistr('");
+    for (uint32_t i = 0; i < x.n && x.u.s[i]; i++) {
+        const unsigned char c = (unsigned char)x.u.s[i];
+        if (c < 32) {
+            sb_printf(&sb, "\\u%04x", c);
+            continue;
+        }
+        if (c == '\'' || c == '\\') sb_putc(&sb, (char)c);
+        sb_putc(&sb, (char)c);
+    }
+    sb_puts(&sb, "')");
+    *out = v_text(arena_strndup(ctx->arena, sb.buf, sb.len), (uint32_t)sb.len);
+    sb_free(&sb);
+    return true;
+}
+
 const FuncDef more_functions[] = {
     {"printf", 0, -1, fn_printf, false},     {"format", 0, -1, fn_printf, false},     {"sqrt", 1, 1, fn_sqrt, false},
     {"exp", 1, 1, fn_exp, false},            {"ln", 1, 1, fn_ln, false},              {"log", 1, 2, fn_log, false},
@@ -399,5 +462,6 @@ const FuncDef more_functions[] = {
     {"octet_length", 1, 1, fn_octet_length, false}, {"unhex", 1, 2, fn_unhex, false}, {"zeroblob", 1, 1, fn_zeroblob, false},
     {"random", 0, 0, fn_random, true}, {"randomblob", 1, 1, fn_randomblob, true}, {"likely", 1, 1, fn_likely, false},
     {"unlikely", 1, 1, fn_likely, false},    {"likelihood", 2, 2, fn_likelihood, false},
+    {"unistr", 1, 1, fn_unistr, false},      {"unistr_quote", 1, 1, fn_unistr_quote, false},
 };
 const size_t n_more_functions = sizeof more_functions / sizeof more_functions[0];

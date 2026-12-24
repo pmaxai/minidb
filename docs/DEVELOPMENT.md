@@ -59,7 +59,8 @@ key's `x % c` by a reciprocal multiply) against `%` on 15M dividends.
 
 ## Comparison tools (references allowed by SPEC hard rule 2)
 
-**Which SQLite.** The tests come from a SQLite between 3.52 and 3.54; the
+**Which SQLite.** The tests come from a SQLite between 3.52 and 3.54, the
+manual in `reference/` is 3.54's (`'end of month'`, `weekday -5`); the
 Python here may bring another one (`python3 -c "import sqlite3;
 print(sqlite3.sqlite_version)"`: 3.55.0 in the containers since 2026-12-23,
 3.53.1 before; `/usr/bin/python3` has 3.45.1). Before following a

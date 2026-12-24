@@ -586,29 +586,30 @@ static bool eval_between(EvalCtx *ctx, const Expr *e, Value *out) {
     return true;
 }
 
-static bool eval_like(EvalCtx *ctx, const Expr *e, Value *out) {
-    Value a, pat, esc = v_null();
-    if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &pat)) return false;
-    if (e->c && !eval_expr(ctx, e->c, &esc)) return false;
-    if (a.type == VT_NULL || pat.type == VT_NULL || (e->c && esc.type == VT_NULL)) {
+bool like_values(EvalCtx *ctx, Value a, Value pat, const Value *escape, bool glob, uint32_t off, Value *out) {
+    if (a.type == VT_NULL || pat.type == VT_NULL || (escape && escape->type == VT_NULL)) {
         *out = v_null();
         return true;
     }
     a = value_to_text(ctx->arena, a);
     pat = value_to_text(ctx->arena, pat);
     uint32_t esc_cp = 0;
-    if (e->c) {
-        esc = value_to_text(ctx->arena, esc);
+    if (escape) {
+        const Value esc = value_to_text(ctx->arena, *escape);
         size_t i = 0;
         esc_cp = utf8_next(esc.u.s, esc.n, &i);
-        if (esc.n == 0 || i != esc.n) {
-            return db_error(ctx->err, "syntax_error", e->c->off,
-                            "ESCAPE expression must be a single character");
-        }
+        if (esc.n == 0 || i != esc.n) return db_error(ctx->err, "syntax_error", off, "ESCAPE expression must be a single character");
     }
-    bool m = e->glob ? glob_match(pat.u.s, pat.n, a.u.s, a.n)
-                     : like_match(pat.u.s, pat.n, a.u.s, a.n, esc_cp);
-    *out = v_int(m != e->negated);
+    *out = v_int(glob ? glob_match(pat.u.s, pat.n, a.u.s, a.n) : like_match(pat.u.s, pat.n, a.u.s, a.n, esc_cp));
+    return true;
+}
+
+static bool eval_like(EvalCtx *ctx, const Expr *e, Value *out) {
+    Value a, pat, esc = v_null();
+    if (!eval_expr(ctx, e->a, &a) || !eval_expr(ctx, e->b, &pat)) return false;
+    if (e->c && !eval_expr(ctx, e->c, &esc)) return false;
+    if (!like_values(ctx, a, pat, e->c ? &esc : NULL, e->glob, e->c ? e->c->off : e->off, out)) return false;
+    *out = negate_if(*out, e->negated);
     return true;
 }
 

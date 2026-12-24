@@ -1,0 +1,65 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 9}
+{"ok": true, "columns": ["coalesce(1, abs(-9223372036854775808))"], "rows": [[1]]}
+{"ok": true, "columns": ["ifnull(1, abs(-9223372036854775808))"], "rows": [[1]]}
+{"ok": true, "columns": ["iif(1,2,abs(-9223372036854775808))"], "rows": [[2]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 7, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["if(1,2,3)", "if(0,2)", "if(0,1,1,2)", "if(0,1,0,2,9)", "iif(0,1,1,5)", "iif(null,1,2)"], "rows": [[2, null, 2, 9, 5, 2]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function iif()", "line": 9, "column": 8, "hint": "iif() takes at least 2 arguments"}}
+{"ok": true, "columns": ["like(null,'a')", "like('a',null)", "like(1,1)", "glob(1,1)", "like('a%','abc')", "like('A_','ab')", "like('a!%','a%','!')", "glob('a*','abc')", "glob('A*','abc')"], "rows": [[null, null, 1, 1, 1, 1, 1, 1, 0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "ESCAPE expression must be a single character", "line": 11, "column": 8, "hint": "expected one character after ESCAPE, e.g. LIKE '10\\%' ESCAPE '\\'"}}
+{"ok": true, "columns": ["like('a%','abc',null)"], "rows": [[null]]}
+{"ok": true, "columns": ["unistr('a\\00e9b \\+01F600 \\u20ac \\U0001F600 \\\\')"], "rows": [["aéb 😀 € 😀 \\"]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid Unicode escape", "line": 14, "column": 8, "hint": "expected \\XXXX, \\uXXXX, \\+XXXXXX or \\UXXXXXXXX (hexadecimal digits), or \\\\ for a backslash"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid Unicode escape", "line": 15, "column": 8, "hint": "expected \\XXXX, \\uXXXX, \\+XXXXXX or \\UXXXXXXXX (hexadecimal digits), or \\\\ for a backslash"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "invalid Unicode escape", "line": 16, "column": 8, "hint": "expected \\XXXX, \\uXXXX, \\+XXXXXX or \\UXXXXXXXX (hexadecimal digits), or \\\\ for a backslash"}}
+{"ok": true, "columns": ["unistr(null)", "unistr(12)", "typeof(unistr(12))", "hex(unistr('\\0000x'))"], "rows": [[null, "12", "text", "0078"]]}
+{"ok": true, "columns": ["unistr_quote('abc')", "unistr_quote('a''b')", "unistr_quote(1.5)", "unistr_quote(null)", "unistr_quote(x'00ff')", "unistr_quote('a\\b')", "unistr_quote('a\\b'||char(9,27,127,1))"], "rows": [["'abc'", "'a''b'", "1.5", "NULL", "X'00FF'", "'a\\b'", "unistr('a\\\\b\\u0009\\u001b\\u0001')"]]}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 19, "column": 12, "hint": "no function with a similar name exists; check the name"}}
+{"ok": false, "error": {"code": "no_such_function", "message": "no such function: regexp", "line": 20, "column": 14, "hint": "no function with a similar name exists; check the name"}}
+{"ok": true, "columns": ["g", "median(x)"], "rows": [[1, 2.0], [2, 5.0], [4, null], [5, 1.5]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "input to median() is not numeric", "line": 22, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["median(x)"], "rows": [[null]]}
+{"ok": true, "columns": ["percentile(x,25)", "percentile_cont(x,0.25)", "percentile_disc(x,0.25)", "percentile(x,100)", "percentile_disc(x,0.5)"], "rows": [[1.5, 1.5, 1.0, 10.0, 2.0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "the fraction argument to percentile() is not between 0.0 and 100.0", "line": 25, "column": 21, "hint": "percentile(x, 50) is percentile_cont(x, 0.5) and median(x)"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "the fraction argument to percentile() is not the same for all input rows", "line": 26, "column": 21, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": false, "error": {"code": "syntax_error", "message": "the fraction argument to percentile_cont() is not between 0.0 and 1.0", "line": 27, "column": 26, "hint": "percentile(x, 50) is percentile_cont(x, 0.5) and median(x)"}}
+{"ok": true, "columns": ["typeof(median(x))", "typeof(percentile_disc(x,0.5))"], "rows": [["real", "real"]]}
+{"ok": true, "columns": ["g", "x", "median(x) over (partition by g order by x)"], "rows": [[1, 1, 1.0], [1, 2, 1.5], [1, 10, 2.0], [5, 1, 1.0], [5, 2, 1.5]]}
+{"ok": true, "columns": ["median(distinct x)"], "rows": [[2.0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "the fraction argument to percentile() is not between 0.0 and 100.0", "line": 31, "column": 21, "hint": "percentile(x, 50) is percentile_cont(x, 0.5) and median(x)"}}
+{"ok": true, "columns": ["percentile(x,'50')"], "rows": [[2.0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "the fraction argument to percentile() is not between 0.0 and 100.0", "line": 33, "column": 21, "hint": "percentile(x, 50) is percentile_cont(x, 0.5) and median(x)"}}
+{"ok": true, "columns": ["median(x) filter (where x>1)"], "rows": [[6.0]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "Inf input to median()", "line": 35, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["percentile(x,50)"], "rows": [[null]]}
+{"ok": false, "error": {"code": "syntax_error", "message": "input to median() is not numeric", "line": 37, "column": 8, "hint": "check the statement at this position against the SQL syntax"}}
+{"ok": true, "columns": ["percentile_disc(x,0.0)", "percentile_disc(x,1.0)", "percentile_disc(x,0.34)"], "rows": [[1.0, 10.0, 1.0]]}
+{"ok": true, "columns": ["median(x) over (order by rowid rows between 1 preceding and 1 following)"], "rows": [[1.5], [2.0], [6.0]]}
+{"ok": true, "columns": ["g", "percentile(x, 50)"], "rows": [[2, 5.0], [1, 2.0], [5, 1.5]]}
+{"ok": true, "columns": ["x like 'A%'", "like('A%', x)"], "rows": [[0, 0], [0, 0], [0, 0], [0, 0], [null, null], [1, 1], [null, null], [0, 0], [0, 0]]}
+{"ok": true, "columns": ["median(x)", "g"], "rows": [[2.0, 1]]}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function median()", "line": 43, "column": 8, "hint": "median() takes 1 argument"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function percentile()", "line": 44, "column": 8, "hint": "percentile() takes 2 arguments: the value and the fraction"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "wrong number of arguments to function median()", "line": 45, "column": 8, "hint": "median() takes 1 argument"}}
+{"ok": true, "columns": ["value"], "rows": [[5], [10], [15], [20], [25], [30]]}
+{"ok": true, "columns": ["value", "rowid"], "rows": [[10, 1], [6, 2], [2, 3]]}
+{"ok": true, "columns": ["count(*)", "sum(value)"], "rows": [[100000, 5000050000]]}
+{"ok": false, "error": {"code": "too_complex", "message": "generate_series() would have more than 20000000 rows", "line": 49, "column": 15, "hint": "without a second argument it goes on to 4294967295: say where it stops"}}
+{"ok": false, "error": {"code": "wrong_argument_count", "message": "first argument to \"generate_series()\" missing or unusable", "line": 50, "column": 15, "hint": "generate_series(start, stop [, step])"}}
+{"ok": true, "columns": ["value"], "rows": []}
+{"ok": true, "columns": ["g", "value"], "rows": [[1, 1], [1, 1], [2, 1], [2, 2], [3, 1], [3, 2], [3, 3], [5, 1], [5, 2], [5, 3], [5, 4], [5, 5]]}
+{"ok": true, "columns": ["value"], "rows": [[9223372036854775800], [9223372036854775803], [9223372036854775806]]}
+{"ok": true, "columns": ["value"], "rows": [[-9223372036854775807], [0], [9223372036854775807]]}
+{"ok": false, "error": {"code": "no_such_table", "message": "no such table-valued function: genrate_series", "line": 55, "column": 15, "hint": "did you mean 'generate_series'? table-valued functions: json_each, json_tree, generate_series, read_vectors, pragma_table_info, pragma_table_xinfo, pragma_table_list, pragma_index_list, pragma_index_info, pragma_index_xinfo, pragma_foreign_key_list, pragma_foreign_key_check, pragma_database_list"}}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 1}
+{"ok": true, "columns": ["x"], "rows": [["typeof integer 010case"], ["in"], ["nocase bob"]]}
+{"ok": true, "columns": ["date('2024-02-10', 'end of month')", "datetime('2024-02-10', 'end of year')", "datetime('2024-02-10', 'end of day', 'subsec')", "date('2024-02-10', 'end of week')"], "rows": [["2024-02-29", "2024-12-31 23:59:59", "2024-02-10 23:59:59.999", null]]}
+{"ok": true, "columns": ["date('2026-01-01', 'end of year', 'weekday -5')", "date('2024-02-11', 'weekday -0')", "date('2024-02-12', 'weekday -0')", "date('2024-02-12', 'weekday -7')"], "rows": [["2026-12-25", "2024-02-11", "2024-02-11", null]]}

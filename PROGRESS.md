@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 06:22 UTC
+Updated: 2026-12-24 06:55 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,13 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 06:55 UTC (24 Dec) functions agents try: generate_series, median,
+  percentile, percentile_cont/_disc (also over windows), like(), glob(),
+  if(), unistr(), iif of any length, dates with 'end of month' and
+  'weekday -5'; coalesce and iif compute only what they need. A script of 44
+  forms and 4,000 random calls against SQLite: no new difference. Fix: what a
+  BEFORE trigger had changed before INSERT OR FAIL failed on its first row was
+  not written to the file (found by the triggers' probe through a server).
 - 06:22 UTC (24 Dec) foreign keys (fkey.c …): REFERENCES and FOREIGN KEY were
   skipped and lost; now kept, shown and, after PRAGMA foreign_keys = ON,
   enforced as in SQLite (all actions, deferred, to the table itself, DROP
@@ -79,14 +86,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   searches at recall 0.95 found none of the nearest rows where numbers of 1e6
   stand next to differences of 1 (floats cannot tell the lists apart: exact
   search then).
-- 22:38 UTC (23 Dec) fixes: since 20:32 a query in a process of its own along an
-  index with a long IN list or a function of constants could crash or give
-  wrong rows (sets kept in an arena that was reset: `eval_borrow`, eval.h;
-  tools/probe_cold_kept.py); an l2 index over vectors whose squares overflow
-  a float crashed (tools/probe_vec_huge.py); swapped pages in a damaged file
-  are an error now (btree.c checks the rowids' order; fuzz_file.py aims at
-  the pages' fields). tools/macos.sh and tools/warnings.sh: compile checks
-  for macOS and for what another gcc could warn about.
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's
@@ -105,7 +104,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
    mixed collations (probe_compound --coll 2 of 6400). The unique keys of
    indexes on expressions / partial ones (xindex.c) are kept through
    appends and in-place UPDATEs, made again after a DELETE.
-   generate_series (not in SQLite's library, but agents try it).
    An UPDATE of an AUTOINCREMENT id counts for the next one (SQLite's
    sequence knows INSERTs only).
 5. Lookups: UPDATE ... SET id = id + 1000 WHERE a > 0 (index on a):
