@@ -92,6 +92,7 @@ size_t fts_index_nslots(const FtsIndex *ix) { return ix->cold ? fts_cold_nslots(
 bool fts_index_live(const FtsIndex *ix, size_t r) { return ix->cold ? fts_cold_live(ix, r) : ix->slots.row[r] != NULL; }
 int64_t fts_index_nrows(const FtsIndex *ix) { return ix->cold ? fts_cold_nrows(ix) : (int64_t)ix->slots.live; }
 bool fts_index_is_cold(const FtsIndex *ix) { return ix->cold != NULL; }
+uint64_t fts_index_serial(const FtsIndex *ix) { return ix->serial; }
 
 const uint32_t *fts_index_slots(const FtsIndex *ix, const uint32_t *pos, size_t n, Arena *a) {
     return ix->cold ? pos : slots_of_positions(&ix->slots, pos, n, a);

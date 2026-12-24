@@ -3615,3 +3615,13 @@ table in the file, so their texts were stored damaged (since 21 Dec). Now it end
 what it took itself (cold_nest_end). unittests/file: tests of several processes on a file.
 Still slow: ON DELETE CASCADE, ADD COLUMN with a DEFAULT (both under Ideas), WITHOUT
 ROWID tables.
+
+## text_index: the best k by rank with further conditions, in a file (2026-12-24, main)
+Bug, 12:40-21:20 UTC of this day: since 2021582 a search `t MATCH … AND rowid < 500 ORDER
+BY rank LIMIT 5` tests the conditions on the best rows first and takes eight times as many
+while too few pass. In a process of its own the stand-in kept the rows of the first round,
+so up to 8% of such queries missed rows (tools/probe_fts_cold.py, new; tools/
+probe_fts_shapes.py --file has fewer documents than tables that stay in the file).
+Now each round empties it, and what bm25 kept of an index that was opened belongs to that
+one. Found by running all probes with a process per statement on a build with small limits
+(tools/procs_shell.py, small_limits.sh).

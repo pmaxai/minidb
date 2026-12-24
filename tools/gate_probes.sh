@@ -47,6 +47,8 @@ done << 'LIST'
 ./minidb-check probe_cold_kept.py --rounds 1
 ./minidb probe_cold_join.py --rounds 12
 ./minidb-check probe_cold_join.py --rounds 2
+./minidb probe_fts_cold.py --rounds 3
+./minidb-check probe_fts_cold.py --rounds 1
 tools/cold_shell.py probe_sub_groups.py --rounds 2 --queries 30
 tools/procs_shell.py probe_alter.py --rounds 4
 tools/procs_shell.py probe_txn.py --statements 300

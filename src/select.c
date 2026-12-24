@@ -1,5 +1,6 @@
 /* SELECT pipeline: see exec_int.h. */
 #include "select_int.h"
+#include "cold.h"
 #include "colindex.h"
 #include "func_json.h"
 #include "rows.h"
@@ -107,7 +108,10 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     else if (sl->n == 1) j.take = (size_t)most + 8; /* (a few may go again: jointopk.c drop_last) */
     for (;; j.take *= 8) {
         bool all, ok = true;
-        if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) return sc.failed ? -1 : 0;
+        if (j.take > j.rows / 8 || !join_topk_round(&j, &sc, s, &all)) {
+            cold_unfill(&sc); /* (with only the best rows of the round before) */
+            return sc.failed ? -1 : 0;
+        }
         while (ok && scan_next(&sc, &ok)) {
             bool keep = true;
             if (!sc.exact) ok = where_ok(ctx, s->where, &keep);
