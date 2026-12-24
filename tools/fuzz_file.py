@@ -70,7 +70,8 @@ PRAGMA integrity_check;
 
 STATEMENTS = [x.strip() + ";\n" for x in QUERIES.split(";") if x.strip()]
 
-KINDS = ["flip", "flip_many", "fields", "fields", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
+PAGE_HDR = 16  # (src/pager.h)
+KINDS = ["flip", "flip_many", "fields", "fields", "nodes", "nodes", "zero_page", "rand_page", "trunc", "header", "swap_pages"]
 EDGES = [b"\xff\xff\xff\xff", b"\0\0\0\0", b"\xff\xff\xff\x7f", b"\0\0\0\x80", b"\1\0\0\0", b"\0\0\xc0\x7f"]
 
 
@@ -92,6 +93,15 @@ def damage(base, kind, rng, ps=4096):
             else:
                 j &= ~3
                 b[j:j + 4] = rng.choice(EDGES)[:len(b) - j]
+    elif kind == "nodes":  # an entry of a tree's inner node: child, rows, largest rowid, generation
+        nodes = [p for p in range(npages) if b[p * ps] == 2]
+        for _ in range(rng.randint(1, 3) if nodes else 0):
+            p = rng.choice(nodes)
+            cnt = max(1, int.from_bytes(b[p * ps + 2:p * ps + 4], "little"))
+            j = p * ps + PAGE_HDR + 24 * rng.randrange(min(cnt, 169)) + rng.choice([0, 4, 4, 8, 12, 16])
+            old = int.from_bytes(b[j:j + 4], "little")
+            new = rng.choice([int.from_bytes(rng.choice(EDGES), "little"), old + 1, old - 1, old * 2, rng.getrandbits(32), rng.randrange(npages)])
+            b[j:j + 4] = (new & 0xFFFFFFFF).to_bytes(4, "little")
     elif kind == "zero_page":
         p = rng.randrange(npages)
         b[p * ps:(p + 1) * ps] = bytes(len(b[p * ps:(p + 1) * ps]))

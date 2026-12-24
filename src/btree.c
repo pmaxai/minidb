@@ -474,7 +474,7 @@ static bool slice_node(Pager *p, PageNo pg, Slice *s, int64_t max, int depth) {
 
 bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void *ud) {
     Slice s = {.skip = from, .left = n, .fn = fn, .ud = ud};
-    return !root || !n || slice_node(p, root, &s, INT64_MAX, 0);
+    return !root || !n || (slice_node(p, root, &s, INT64_MAX, 0) && !s.left);
 }
 
 bool bt_in_page(uint32_t len) { return len <= LOCAL_MAX; }

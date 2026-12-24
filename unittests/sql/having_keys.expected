@@ -1,0 +1,13 @@
+{"ok": true, "changes": 0}
+{"ok": true, "changes": 6}
+{"ok": true, "changes": 0}
+{"ok": true, "columns": ["k", "sum(big)"], "rows": [[1, 11]]}
+{"ok": true, "columns": ["k", "sum(big)"], "rows": [[null, 15], [1, 11]]}
+{"ok": false, "error": {"code": "internal_error", "message": "integer overflow", "line": 7, "column": 1, "hint": "the result does not fit in 64 bits: total(x) and x * 1.0 count in REAL numbers"}}
+{"ok": true, "columns": ["g", "sum(big)"], "rows": [[null, 15]]}
+{"ok": true, "columns": ["odd", "sum(big)"], "rows": [[1, 11]]}
+{"ok": true, "columns": ["lower(c)", "count(*)"], "rows": [["b", 2]]}
+{"ok": true, "columns": ["x", "count(*)"], "rows": [[1, 2]]}
+{"ok": true, "columns": ["id", "parent", "notused", "detail"], "rows": [[2, 0, 0, "SEARCH t USING INDEX tk (k=?)"], [3, 0, 0, "USE HASH TABLE FOR GROUP BY, GROUPS SORTED BY KEY"]]}
+{"ok": true, "columns": ["k", "(SELECT count(*) || '/' || max(id) FROM t GROUP BY t.k HAVING t.k = u.k)"], "rows": [[1, "2/2"], [1, "2/2"], [2, "2/4"], [2, "2/4"], [null, null], [null, null]]}
+{"ok": true, "columns": ["k", "count(*)", "sum(count(*)) OVER ()"], "rows": [[1, 2, 4], [2, 2, 4]]}

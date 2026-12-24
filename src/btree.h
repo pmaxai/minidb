@@ -71,8 +71,8 @@ bool bt_get_old(Pager *p, PageNo root, int64_t rowid, uint64_t since, BtVisit fn
 
 /* How many rows have a rowid below rowid (upto: or equal to it). */
 bool bt_rank(Pager *p, PageNo root, int64_t rowid, bool upto, uint64_t *n);
-/* Calls fn for n rows (or what there is) from the from-th on (0 = the
- * first), in rowid order; stops as bt_scan. */
+/* Calls fn for n rows from the from-th on (0 = the first), in rowid order;
+ * stops as bt_scan. False also if there are not so many (a damaged count). */
 bool bt_slice(Pager *p, PageNo root, uint64_t from, uint64_t n, BtVisit fn, void *ud);
 
 /* A value of len bytes lies in one piece in a page: what fn gets is then

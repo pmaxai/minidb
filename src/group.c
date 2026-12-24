@@ -434,6 +434,8 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         vec_free(&calls);
         return false;
     }
+    Expr *on_keys, *on_all;
+    having_split(a, s, &on_keys, &on_all);
     int nagg = (int)calls.len;
     AggKind *kinds = arena_alloc(a, sizeof(AggKind) * (size_t)(nagg + 1));
     for (int i = 0; i < nagg; i++) kinds[i] = aggregate_kind(calls.items[i]);
@@ -524,13 +526,15 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
         Group *gr = &gs.groups.items[g];
         if (g + 8 < gs.groups.len) __builtin_prefetch(gs.groups.items[g + 8].states);
         if (g + 4 < gs.groups.len) __builtin_prefetch(gs.groups.items[g + 4].row);
-        for (int i = 0; i < nagg && ok; i++) ok = agg_final(&gr->states[i], kinds[i], calls.items[i], ctx, &agg_vals[i]);
-        if (!ok) break;
         ctx->row = gr->row;
         ctx->rowid = gr->rowid;
-        ctx->agg_vals = agg_vals;
         bool keep;
-        ok = where_ok(ctx, s->having, &keep);
+        ok = where_ok(ctx, on_keys, &keep);
+        if (!ok || !keep) continue;
+        for (int i = 0; i < nagg && ok; i++) ok = agg_final(&gr->states[i], kinds[i], calls.items[i], ctx, &agg_vals[i]);
+        if (!ok) break;
+        ctx->agg_vals = agg_vals;
+        ok = where_ok(ctx, on_all, &keep);
         if (ok && keep && wins->len) {
             Value *copy = arena_alloc_raw(a, sizeof(Value) * (size_t)(nagg + 1));
             memcpy(copy, agg_vals, sizeof(Value) * (size_t)nagg);

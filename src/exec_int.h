@@ -902,6 +902,10 @@ bool bind_unrun(EvalCtx *ctx);
 /* where (not bound yet) with the terms that hold subqueries after all
  * others: those cost more, and the others may spare them (as in SQLite). */
 Expr *subs_last(Arena *a, Expr *where);
+/* HAVING's terms (bound) on GROUP BY terms alone: those that can find rows
+ * become WHERE's, *keys are others, *rest what needs the aggregates
+ * (having.c). */
+void having_split(Arena *a, Select *s, Expr **keys, Expr **rest);
 /* ---- compound.c ---- */
 /* UNION [ALL] / INTERSECT / EXCEPT: w->compound is the first core. */
 bool run_compound(Db *db, Select *w, RowSink *sink, DbError *err, EvalCtx *outer);

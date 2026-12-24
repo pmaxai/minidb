@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 01:55 UTC
+Updated: 2026-12-24 03:09 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,14 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 03:09 UTC (24 Dec) a REAL as text has SQLite's digits, all of them (2.6
+  million numbers of 11 classes, before 1-7% of a class differed;
+  tools/realtext.py, in the gate). HAVING on GROUP BY keys: comparisons
+  become part of WHERE (HAVING k = 17, 200,000 rows: 1.8 ms -> 10 us, by the
+  index), others are checked before the sums are finished, so groups they
+  drop cannot overflow (tools/probe_having.py: 75,000 queries, 0 differ).
+  A damaged row count in the file could make a DELETE run for hours
+  (bt_slice says now when rows are missing; fuzz_file.py damages inner nodes).
 - 01:55 UTC (24 Dec) proposal merged as default: exp/vector_index-relsample (the
   estimate's sample relative to its lists' means: searches below recall 1
   x1.03-1.09, 200,000 rows now by groups, too).
@@ -106,9 +114,7 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 6. Memory of a 1M x 384 load: 2.9-3.0 GB anonymous at the peak (rows
    1.5 GB, then the int8 copies and the clusters made after the load);
    read_vectors maps its file since 02:00 UTC (load 4.5 -> 3.8 s).
-7. REAL -> text: 3-7% of random doubles print differently from SQLite 3.53
-   (tools/realtext.py; what SQLite does: EXPERIMENTS.md Ideas).
-8. Window functions with text or 3+ keys still sort with compare_keys
+7. Window functions with text or 3+ keys still sort with compare_keys
    (integer keys: records since 02:57 UTC, 22 -> 10 ms on 50k rows).
 
 ## Parked (tried 3 times)
@@ -117,9 +123,9 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
 - Not a test: SPEC "SQL behaviour" says a REAL turned into text uses the
   shortest digits that read back; the tests are "generated from real
   SQLite" 3.52+ (they expect (0.1 + 0.2) || '' = 0.30000000000000004,
-  which older SQLite prints as 0.3), and 3.52+ prints 15 digits if they
-  read back, else 17 (1/3.0 -> 0.33333333333333332). minidb follows real
-  SQLite since 2026-12-19.
+  which older SQLite prints as 0.3), and 3.52+ prints 17 digits unless a
+  short number is behind them (1/3.0 -> 0.33333333333333332). minidb
+  follows real SQLite since 2026-12-19, digit for digit since 2026-12-24.
 
 ## Reflection (latest only; older ones in docs/history.md)
 2026-12-24 00:20 UTC, reflection 45 (same run, 13 commits since the last).
