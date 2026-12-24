@@ -1,5 +1,6 @@
 /* GROUP BY and aggregates. */
 #include "select_int.h"
+#include "cold.h"
 #include "colindex.h"
 
 #include <string.h>
@@ -531,6 +532,10 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     }
     sc.any_order = !wins->len && !bare && !any_coll;
     for (int i = 0; i < nagg; i++) sc.any_order = sc.any_order && in_any_order(calls.items[i], kinds[i]);
+    bool counts_only = !near && !wins->len && !s->ngroup && !bare && nagg > 0;
+    for (int i = 0; i < nagg; i++) counts_only = counts_only && kinds[i] == AGG_COUNT_STAR;
+    const int64_t counted = counts_only ? cold_counted(&sc, s->where) : -1;
+    if (counted >= 0) sc.done = true;
     if (!near) scan_narrow(&sc, s->where);
     /* (a column that is not BINARY: as long as the scan has no order yet) */
     const bool texts = nagg && calls.items[0]->nargs == 1 && calls.items[0]->args[0]->kind == EX_COLUMN && calls.items[0]->args[0]->coll;
@@ -578,6 +583,7 @@ static bool grouped(Select *s, const SourceList *sl, ResultCol *rcs, int ncols, 
     if (ok && s->ngroup == 0 && gs.groups.len == 0 && !((Db *)ctx->db)->dry) {
         Group ng = {0};
         ng.states = arena_alloc(a, sizeof(AggState) * (size_t)(nagg + 1));
+        for (int i = 0; i < nagg && counted >= 0; i++) ng.states[i].count = counted;
         int width = sl->n == 1 ? sl->src[0].t->ncols : sl->width;
         if (sl->n) ng.row = arena_alloc(a, sizeof(Value) * (size_t)(width + 1)); /* all NULL */
         vec_push(&gs.groups, ng);

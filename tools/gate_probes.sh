@@ -45,6 +45,8 @@ done << 'LIST'
 ./minidb-check fuzz_file.py --rounds 100
 ./minidb probe_cold_kept.py --rounds 2
 ./minidb-check probe_cold_kept.py --rounds 1
+./minidb probe_cold_join.py --rounds 12
+./minidb-check probe_cold_join.py --rounds 2
 tools/cold_shell.py probe_sub_groups.py --rounds 2 --queries 30
 tools/param_shell.py probe_index_pick.py --rounds 8
 tools/serve_shell.py probe_index_values.py --rounds 8

@@ -569,6 +569,11 @@ typedef struct Scan {
     const Expr *derived; /* joins: terms on constants that follow from the query's (access_derive) */
     const Expr *own;    /* … outer's WHERE */
     Table **past;       /* joins: … per level that is a function run again and again: a table that holds the rows it had */
+    int lead;           /* joins with tables in the file: 1 + the source of which only the first lead_rows rows (of those that
+                         * pass the conditions on it alone) are read, in the order of its column order_by (the last ones:
+                         * last_rows); 0: none */
+    int64_t lead_rows;
+    bool lead_all;      /* … and there were no more */
     struct Scan *outer; /* joins: the outermost table's rows, found as a scan of that table alone (access_plan_outer; NULL: paths) */
     struct SemiFilter *semi; /* joins: level-0 rows that may match (access_plan_semi) */
     const uint32_t *semi_ix; /* … listed from column copies: level 0 walks only these (NULL = all) */

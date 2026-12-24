@@ -37,6 +37,9 @@ Table *cold_source(Db *db, Table *t);
 /* Fills the stand-ins among sc's sources, or replaces them by their
  * tables; false with ctx->err set when the file cannot be read. */
 bool cold_fill(Scan *sc, const Expr *where);
+/* How many rows of its one table in the file pass WHERE, if an index there
+ * tells it without a look at them (before scan_narrow); -1: not so. */
+int64_t cold_counted(Scan *sc, const Expr *where);
 /* The stand-ins of sc's tables are empty again: another scan of them wants
  * other rows (no row of theirs is used any more). */
 void cold_unfill(Scan *sc);

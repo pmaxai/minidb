@@ -134,10 +134,15 @@ many entries alike, a binary search reads a few of their rows:
 each through the index stored in the file (`colidx_file.c`, `vec_cold.c`,
 `fts_cold.c`), or in a join those that its conditions on this table alone
 find, or that the other side's few rows name (few after the conditions on
-that side and its joins with tables already there), by one or two columns (`cold_join.c`; also through an OR of terms that each need
+that side and its joins with tables already there), by one or two columns (`cold_join.c`). A join with
+`ORDER BY … LIMIT` by a column of one table begins with the first rows of that table in this order
+(`join_lead`, select.c), looks up the others for them, and takes eight times as many while too few come
+through. Rows changed since the index was stored only count if they do not lie behind the part of the
+index that was read. count(*) of the rows an index names exactly needs no row (`cold_counted`).
+An OR of terms names rows, too, if each of them needs
 a row of a joined table, as `kw.id IS NOT NULL OR mv.id IS NOT NULL` with
 `LEFT JOIN kw ON kw.id = t.id`: the union of what each names, which is how
-the stage 8 hybrid search reads 60 rows of its table). Phrases are found
+the stage 8 hybrid search reads 60 rows of its table. Phrases are found
 with the places of their words in the stored index, pair by pair, as the
 pair index in memory does. A query that needs all rows once gets them in blocks that
 are not kept, texts read in place in the mapping; if it reads nothing but

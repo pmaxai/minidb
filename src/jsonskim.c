@@ -97,7 +97,7 @@ static bool word(Skim *k, const char *w, size_t n) {
 
 /* The value at p; at: the steps taken to it (-1: it is not on the way). */
 static bool value(Skim *k, int at) {
-    if (k->p >= k->end || ++k->depth > DEEPEST) return false;
+    if (k->p >= k->end || (++k->depth > DEEPEST && (*k->p == '{' || *k->p == '['))) return false;
     const char *from = k->p, *s = NULL;
     const bool here = at == k->nsteps && !k->found;
     const SkimStep *next = at >= 0 && at < k->nsteps && !k->found ? &k->step[at] : NULL;

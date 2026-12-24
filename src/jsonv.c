@@ -110,6 +110,35 @@ static void put_u00(StrBuf *sb, unsigned c) {
     sb_putc(sb, hx[c & 15]);
 }
 
+static bool word_ends(const JP *p, size_t i) {
+    const char c = i < p->n ? p->s[i] : ' ';
+    return !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'));
+}
+
+/* Not a value: the place of the error is `at`. */
+static Jv *wrong(JP *p, size_t at) {
+    p->i = at;
+    return NULL;
+}
+
+/* Where the string that starts at i and ends with q goes wrong: after the
+ * backslash of a bad escape, or at the end of the text. */
+static size_t string_error(const JP *p, size_t i, char q) {
+    for (; i < p->n && p->s[i] != q; i++) {
+        if (p->s[i] != '\\') continue;
+        const char *s = p->s + ++i;
+        const size_t left = p->n - i;
+        const char e = left ? *s : 0;
+        const size_t hex = e == 'u' ? 4 : e == 'x' ? 2 : 0;
+        for (size_t k = 1; k <= hex; k++) {
+            if (k >= left || hexv(s[k]) < 0) return i;
+        }
+        if (e == '0' && left > 1 && s[1] >= '0' && s[1] <= '9') return i;
+        if (!hex && !(e && strchr("\"\\/bfnrt'v0\n\r", e)) && !(left > 2 && memcmp(s, "\xE2\x80", 2) == 0 && (s[2] == '\xA8' || s[2] == '\xA9'))) return i;
+    }
+    return p->n;
+}
+
 /* A string starting at p->i (quote q): its canonical escaped content
  * (as written where it is canonical already). */
 static Jv *parse_string(JP *p) {
@@ -123,21 +152,21 @@ static Jv *parse_string(JP *p) {
         unsigned char c = (unsigned char)p->s[j];
         if (c < 0x20) canon = false;
         if (c == '\\') {
-            if (j + 1 >= p->n) return NULL;
+            if (j + 1 >= p->n) return wrong(p, string_error(p, start, q));
             char e = p->s[j + 1];
             if (e == 'u') {
-                if (j + 5 >= p->n) return NULL;
+                if (j + 5 >= p->n) return wrong(p, string_error(p, start, q));
                 for (int k = 2; k < 6; k++) {
-                    if (hexv(p->s[j + (size_t)k]) < 0) return NULL;
+                    if (hexv(p->s[j + (size_t)k]) < 0) return wrong(p, string_error(p, start, q));
                 }
                 j += 5;
                 continue;
             }
-            if (!strchr("\"\\/bfnrt", e)) canon = false;
+            if (!e || !strchr("\"\\/bfnrt", e)) canon = false;
             j++;
         }
     }
-    if (j >= p->n) return NULL;
+    if (j >= p->n) return wrong(p, string_error(p, start, q));
     Jv *v = jv_new(p->a, JV_TEXT);
     v->raw_n = (uint32_t)(j - start);
     if (canon) {
@@ -214,7 +243,7 @@ static Jv *parse_string(JP *p) {
     }
     sb_free(&sb);
     p->i = j + 1;
-    return ok ? v : NULL;
+    return ok ? v : wrong(p, string_error(p, start, q));
 }
 
 static bool word_at(JP *p, const char *w) {
@@ -227,22 +256,31 @@ static bool ident_char(unsigned char c) {
            c >= 0x80;
 }
 
+/* The name w (small letters) in letters of either case. */
+static bool name_at(const JP *p, const char *w) {
+    size_t i = p->i;
+    while (*w && i < p->n && (p->s[i] | 0x20) == *w) w++, i++;
+    return !*w && word_ends(p, i);
+}
+
 static Jv *parse_number(JP *p) {
     size_t st = p->i;
     const char *s = p->s;
     bool neg = false, plus = false;
     if (s[p->i] == '-') neg = true, p->i++;
     else if (s[p->i] == '+') plus = true, p->i++;
-    if (word_at(p, "Infinity")) {
-        p->i += 8;
+    const bool inf = name_at(p, "inf"); /* (SQLite reads this and the names below, too) */
+    if (inf || name_at(p, "infinity")) {
+        p->i += inf ? 3 : 8;
         p->json5 = true;
         Jv *v = jv_new(p->a, JV_REAL);
         v->s = neg ? "-9e999" : "9e999";
         v->n = v->raw_n = neg ? 6 : 5;
         return v;
     }
-    if (word_at(p, "NaN")) {
-        p->i += 3;
+    const size_t nan = name_at(p, "nan") ? 3 : name_at(p, "qnan") || name_at(p, "snan") ? 4 : 0;
+    if (nan && !neg && !plus) {
+        p->i += nan;
         p->json5 = true;
         return jv_new(p->a, JV_NULL);
     }
@@ -255,7 +293,7 @@ static Jv *parse_number(JP *p) {
             x = x * 16 + (uint64_t)hexv(s[j]);
             j++;
         }
-        if (j == p->i + 2) return NULL;
+        if (j == p->i + 2) return wrong(p, p->i + 1);
         p->i = j;
         p->json5 = true;
         char buf[40];
@@ -277,7 +315,7 @@ static Jv *parse_number(JP *p) {
     bool lead_dot = false, trail_dot = false, real = false;
     while (p->i < p->n && s[p->i] >= '0' && s[p->i] <= '9') p->i++;
     size_t intd = p->i - d0;
-    if (intd > 1 && s[d0] == '0') return NULL; /* leading zeros */
+    if (intd > 1 && s[d0] == '0') return wrong(p, st + 1); /* leading zeros */
     if (p->i < p->n && s[p->i] == '.') {
         real = true;
         p->i++;
@@ -285,14 +323,14 @@ static Jv *parse_number(JP *p) {
         while (p->i < p->n && s[p->i] >= '0' && s[p->i] <= '9') p->i++;
         if (p->i == f0) trail_dot = true;
         if (!intd) lead_dot = true;
-        if (!intd && p->i == f0) return NULL;
+        if (!intd && p->i == f0) return wrong(p, neg || plus ? p->i : st);
     } else if (!intd) {
-        return NULL;
+        return wrong(p, st);
     }
     if (p->i < p->n && (s[p->i] == 'e' || s[p->i] == 'E')) {
         size_t j = p->i + 1;
         if (j < p->n && (s[j] == '+' || s[j] == '-')) j++;
-        if (!(j < p->n && s[j] >= '0' && s[j] <= '9')) return NULL;
+        if (!(j < p->n && s[j] >= '0' && s[j] <= '9')) return wrong(p, j - 1); /* (at the e or its sign) */
         while (j < p->n && s[j] >= '0' && s[j] <= '9') j++;
         p->i = j;
         real = true;
@@ -340,10 +378,11 @@ static Jv *parse_key(JP *p) {
 }
 
 static Jv *parse_value(JP *p) {
+    const size_t from = p->i;
     ws(p);
-    if (p->i >= p->n) return NULL;
-    if (++p->depth > 1000) return NULL;
-    char c = p->s[p->i];
+    if (p->i >= p->n) return wrong(p, from);
+    const char c = p->s[p->i];
+    if (++p->depth > 1000 && (c == '{' || c == '[')) return NULL;
     Jv *v = NULL;
     if (c == '{') {
         p->i++;
@@ -383,12 +422,14 @@ static Jv *parse_value(JP *p) {
     } else if (c == '[') {
         p->i++;
         v = jv_new(p->a, JV_ARRAY);
+        size_t at = p->i;
         ws(p);
         if (p->i < p->n && p->s[p->i] == ']') {
             p->i++;
         } else {
             for (;;) {
                 ws(p);
+                if (p->i >= p->n) return wrong(p, at);
                 if (p->i < p->n && p->s[p->i] == ']' && v->nk) {
                     p->json5 = true;
                     p->i++;
@@ -399,7 +440,7 @@ static Jv *parse_value(JP *p) {
                 jv_push(p->a, v, e);
                 ws(p);
                 if (p->i < p->n && p->s[p->i] == ',') {
-                    p->i++;
+                    at = ++p->i;
                     continue;
                 }
                 if (p->i < p->n && p->s[p->i] == ']') {
@@ -411,16 +452,16 @@ static Jv *parse_value(JP *p) {
         }
     } else if (c == '"' || c == '\'') {
         v = parse_string(p);
-    } else if (word_at(p, "true")) {
+    } else if (word_at(p, "true") && word_ends(p, p->i + 4)) {
         p->i += 4;
         v = jv_new(p->a, JV_TRUE);
-    } else if (word_at(p, "false")) {
+    } else if (word_at(p, "false") && word_ends(p, p->i + 5)) {
         p->i += 5;
         v = jv_new(p->a, JV_FALSE);
-    } else if (word_at(p, "null")) {
+    } else if (word_at(p, "null") && word_ends(p, p->i + 4)) {
         p->i += 4;
         v = jv_new(p->a, JV_NULL);
-    } else if (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9') || c == 'I' || c == 'N') {
+    } else if (c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9') || (c && strchr("IiNnQqSs", c))) {
         v = parse_number(p);
     }
     p->depth--;

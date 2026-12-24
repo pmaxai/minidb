@@ -3542,3 +3542,19 @@ Weakness: answers are held back for up to 100 ms, though only for a client that
 sent the next statement already.
 Not built: a group over the end of a read (a statement whose successor has only
 begun to arrive commits alone), about 1 ms of embed_docs_potion.
+
+## storage: joins of a process per query (2026-12-24, main)
+Everyday joins on a file of 200,000 posts, 100,000 comments, a process each, next to
+sqlite3. `ORDER BY … LIMIT` of a join read all rows of the table it orders by: now its
+first 4 * k + 32 rows in this order lead and the others are looked up, eight times as
+many while too few come through: 38-85 -> 0.1-0.4 ms. An index's rows are looked up
+for up to a third of what reading the table costs (before: an eighth): LEFT JOIN of
+users and their posts 31 -> 2 ms. count(*) of what an index names exactly from its
+entries alone: 28 -> 0 ms (a partial index), a count per row of 50 posts 22 -> 2.5 ms.
+Bugs found on the way by tools/probe_cold_join.py and probe_cold_cover.py, all of them
+older than this step: `LEFT JOIN p … WHERE p.uid IS NULL` in a process of its own read
+only the rows of p with NULL, so partners of the others seemed to be missing;
+`ORDER BY … LIMIT k` along an index whose WHERE says more counted rows changed since
+the index was stored as found, though they may lie behind rows it had not read.
+Still slow: groups of a LEFT JOIN with a LIMIT (`GROUP BY u.id ORDER BY u.id LIMIT 10`
+reads all, 33 ms; sqlite3 0.1), EXISTS with a join in it over all rows.

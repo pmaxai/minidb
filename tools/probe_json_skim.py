@@ -77,7 +77,7 @@ def main():
     while len(st) < a.n:
         d = doc(r)
         if r.random() < 0.01:
-            d = "[" * r.choice([900, 1001, 1010]) + "1" + "]" * r.choice([900, 1001, 1010])
+            d = "[" * r.choice([900, 1000, 1001, 1010]) + "1" + "]" * r.choice([900, 1000, 1001, 1010])
         if r.random() < 0.5:
             d = broken(r, d)
         d, p = q(blank(r) + d + blank(r)), q(path(r))

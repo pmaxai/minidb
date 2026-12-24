@@ -177,12 +177,14 @@ static const KeyRows *passing(const JoinFill *f, int j) {
 static bool rejects_null(const Expr *w) {
     const bool col = w->a && w->a->kind == EX_COLUMN;
     if (w->kind == EX_IN || w->kind == EX_BETWEEN || w->kind == EX_LIKE) return col && !w->negated;
-    return w->kind == EX_BINARY && w->op >= OP_EQ && w->op <= OP_GE && (col || w->b->kind == EX_COLUMN);
+    if (w->kind != EX_BINARY) return false;
+    if (w->op == OP_ISNOT) return col && w->b->kind == EX_LITERAL && w->b->lit.type == VT_NULL;
+    return w->op != OP_IS && w->op >= OP_EQ && w->op <= OP_GE && (col || w->b->kind == EX_COLUMN);
 }
 
 /* The rows of k by the terms on it alone, as a scan of that table finds
  * them. */
-static bool own_terms(const JoinFill *f, Need *need, bool *ok) {
+static bool own_terms(const JoinFill *f, bool lead, Need *need, bool *ok) {
     Scan *sc = f->sc;
     Arena *a = sc->ctx->arena;
     const Expr *w[AND_TERMS];
@@ -194,17 +196,27 @@ static bool own_terms(const JoinFill *f, Need *need, bool *ok) {
         if (own) *and = (Expr){.kind = EX_BINARY, .op = OP_AND, .a = own, .b = e, .off = e->off};
         own = and;
     }
-    if (!own) return false;
-    Source *src = arena_alloc(a, sizeof *src);
-    *src = sc->sl->src[k];
-    src->base = 0;
-    SourceList *one = arena_alloc(a, sizeof *one);
-    *one = (SourceList){.src = src, .n = 1, .width = src->t->ncols + 1};
-    EvalCtx *ctx = arena_alloc(a, sizeof *ctx);
-    *ctx = *sc->ctx;
-    Scan *x = arena_alloc(a, sizeof *x);
-    scan_init(x, one, &sc->items[k], ctx);
-    return cold_find_need(x, f->t, own, need, ok) && *ok;
+    if (!own && !lead) return false;
+    Scan *x = access_alone(sc, k);
+    if (!lead) return cold_find_need(x, f->t, own, need, ok) && *ok;
+    const uint64_t most = (uint64_t)sc->lead_rows;
+    const bool rowid = sc->order_by == f->t->ncols || sc->order_by == f->t->ipk;
+    x->first_rows = sc->lead_rows;
+    x->last_rows = sc->last_rows;
+    x->order_by = rowid ? -1 : sc->order_by;
+    x->order_coll = sc->order_coll;
+    x->order_rowid = rowid;
+    if (!cold_find_need(x, f->t, own, need, ok) || !*ok || need->ends) return false;
+    if (need->ids) return sc->lead_all = !need->part, true;
+    sc->lead_all = need->n < most || need->n == f->t->root_rows;
+    if (sc->lead_all) return true;
+    if (!rowid) { /* (a range of rowids, in another order: all of it) */
+        sc->lead_all = true;
+        return need->n < f->t->root_rows / 16;
+    }
+    if (sc->last_rows) need->from += need->n - most; /* (not all of a range) */
+    need->n = most;
+    return true;
 }
 
 /* The rows x's key comes from (j < 0: a constant, *n is 1); false: too
@@ -352,6 +364,22 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
         left += open[k] = to->origin && !to->cold_work;
     }
     access_drop_right(sc, where);
+    if (sc->lead) { /* that one first: the others are looked up for its rows */
+        const int k = sc->lead - 1;
+        Table *to = sc->sl->src[k].t, *t = to->origin;
+        const JoinFill f = {sc, where, k, t, open, rows};
+        Need need = {0};
+        bool ok = true;
+        const bool some = open[k] && !sc->rj && !sc->fills[k] && !to->matched && own_terms(&f, true, &need, &ok);
+        if (!ok) return cold_unreadable(sc);
+        if (some && cold_charge(t, cold_cost(db, t, &need))) {
+            if (!cold_read(db, t, to, &need)) return cold_unreadable(sc);
+            open[k] = false;
+            left--;
+        } else {
+            sc->lead = 0;
+        }
+    }
     for (int k = 0; sc->rj && k < n; k++) { /* RIGHT / FULL JOIN: every row of every item */
         if (open[k] && !cold_give_way(sc, k)) return false;
         if (open[k]) open[k] = false, left--;
@@ -371,7 +399,7 @@ bool cold_fill_join(Scan *sc, const Expr *where) {
             const JoinFill f = {sc, where, k, t, open, rows};
             Need need = {0}, keys = {0};
             bool ok = true;
-            const bool own = own_terms(&f, &need, &ok);
+            const bool own = own_terms(&f, false, &need, &ok);
             if (!ok) return cold_unreadable(sc);
             if ((!own || cold_cost(db, t, &need) > 1000) && join_need(&f, where, &keys)) {
                 if (!own || cold_cost(db, t, &keys) < cold_cost(db, t, &need)) need = keys;

@@ -44,7 +44,7 @@ bool cold_index_open(Db *db, const Table *t, const Index *ix, ColdIndex *c) {
     return true;
 }
 
-uint64_t cold_index_most(Db *db, const Table *t) { return t->root_rows / 8 / cold_descent(db, t) + 100; }
+uint64_t cold_index_most(Db *db, const Table *t) { return t->root_rows / 3 / cold_descent(db, t) + 100; }
 
 bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t most, uint64_t *total) {
     c->run = arena_alloc_raw(a, sizeof *c->run * 2 * ((size_t)n + 1));
@@ -73,12 +73,32 @@ typedef struct Later {
     int col;
     const KeyPair *p;
     int n;
+    const Value *end; /* not NULL: only those whose column (rowid: -1) does not lie behind it in the order wanted */
+    int by, coll;
+    bool back;
     Arena a;
     VEC(int64_t) ids;
 } Later;
 
+/* Does the row lie behind l->end? */
+static bool behind(Later *l, int64_t rowid, const uint8_t *data, uint32_t len, bool *ok) {
+    Value v = v_int(rowid);
+    if (l->by >= 0) {
+        Dec d = {data, data + len, true};
+        for (int c = 0; c < l->by && d.p < d.end; c++) dec_skip(&d);
+        v = d.p < d.end ? dec_value(&d, &l->a) : v_null();
+        *ok = d.ok;
+    }
+    const int cmp = !*ok ? 0 : value_compare(value_coll_key(&l->a, v, l->coll), *l->end);
+    arena_reset(&l->a);
+    return l->back ? cmp < 0 : cmp > 0;
+}
+
 static bool later_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len) {
     Later *l = ud;
+    bool ok = true;
+    if (l->end && behind(l, rowid, data, len, &ok)) return true;
+    if (!ok) return false;
     if (l->p && l->col >= 0) {
         Dec d = {data, data + len, true};
         for (int c = 0; c < l->col && d.p < d.end; c++) dec_skip(&d);
@@ -94,8 +114,10 @@ static bool later_row(void *ud, int64_t rowid, const uint8_t *data, uint32_t len
     return true;
 }
 
-static bool changed_since(const ColdIndex *c, bool all, uint64_t most, Later *l) {
-    *l = (Later){.col = c->col, .p = all ? NULL : c->p, .n = c->n};
+static bool changed_since(const ColdIndex *c, uint64_t most, Later *l) {
+    l->col = c->col;
+    l->p = c->p;
+    l->n = c->n;
     arena_init(&l->a, 4096);
     const bool ok = store_changed_rows(c->db, c->t, c->made, (size_t)c->t->root_rows / 16 + 1000, later_row, l) && l->ids.len <= most;
     arena_free(&l->a);
@@ -103,8 +125,8 @@ static bool changed_since(const ColdIndex *c, bool all, uint64_t most, Later *l)
 }
 
 bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
-    Later l;
-    bool ok = changed_since(c, false, cold_index_most(c->db, c->t), &l);
+    Later l = {0};
+    bool ok = changed_since(c, cold_index_most(c->db, c->t), &l);
     if (ok) {
         int64_t *ids = arena_alloc_raw(a, sizeof *ids * ((size_t)c->total + l.ids.len + 1));
         size_t m = l.ids.len;
@@ -125,9 +147,9 @@ bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need) {
 bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i, uint64_t k, bool back, Need *need) {
     enum { BATCH = 64 };
     const uint64_t most = cold_index_most(c->db, c->t);
-    Later l;
+    Later l = {0};
     if (k > most || (i > 0 && !c->one)) return false;
-    bool ok = changed_since(c, !c->p, most, &l);
+    bool ok = true;
     ColdLook look;
     cold_look_begin(&look, c);
     VEC(int64_t) ids = {0};
@@ -162,12 +184,21 @@ bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i,
         at += n;
     }
     cold_look_end(&look);
+    if (ok && got >= k && k) {
+        l.by = i < 0 ? -1 : c->k ? c->k->cols[i] : c->xp->e[i]->col;
+        l.coll = i < 0 ? 0 : c->k ? key_coll(c->t, c->k, i) : c->xp->coll[i];
+        l.back = back;
+        if (i < 0) lastv = v_int(ids.items[ids.len - 1]);
+        l.end = &lastv;
+    }
+    ok = ok && changed_since(c, most, &l);
     if (ok) {
         int64_t *all = arena_alloc_raw(a, sizeof *all * (ids.len + l.ids.len + 1));
         if (ids.len) memcpy(all, ids.items, sizeof *all * ids.len);
         if (l.ids.len) memcpy(all + ids.len, l.ids.items, sizeof *all * l.ids.len);
         need->nids = cold_unique_ids(all, ids.len + l.ids.len);
         need->ids = all;
+        need->part = got >= k;
         need->looked = c->looked;
     }
     vec_free(&ids);
@@ -259,7 +290,7 @@ static bool first_passing(Scan *sc, ColdIndex *c, const Expr *where, uint64_t fr
         for (int j = 0; j < x.nids && ok; j++) ok = bt_get(c->db->pager, c->t->root, x.ids[j], passes, &p);
         looked += (uint64_t)x.nids;
         if (!ok) break;
-        found = p.n >= k || (uint64_t)x.nids < m; /* (or these are all) */
+        found = p.n >= k || !x.part;
         x.looked = c->looked + looked;
         if (found) *need = x;
     }
@@ -370,6 +401,35 @@ bool cold_by_index(Scan *sc, const Table *t, const Expr *where, Need *need) {
     }
     if ((have < 0 || best.total / 16 > (uint64_t)sc->first_rows + 16) && passing_by_order(sc, t, where, &ts, p, n, need)) return true;
     return have >= 0 && cold_index_ids(&best, a, need);
+}
+
+/* ---- only how many ---- */
+
+int64_t cold_counted(Scan *sc, const Expr *where) {
+    Db *db = sc->ctx->db;
+    Table *to = sc->sl->n == 1 ? sc->sl->src[0].t : NULL, *t = to ? to->origin : NULL;
+    if (!t || !where || sc->done || to->cold_work || to->matched || to->fts || db->dry || db->plan) return -1;
+    int nxp;
+    const XPath *xp = xpaths_of(db, to, &nxp);
+    Terms ts;
+    ix_terms(sc->ctx->arena, where, to, nxp > 0, &ts);
+    if (!ts.all) return -1;
+    Pick p[PICKS];
+    const int n = ix_picks(to, xp, nxp, &ts, p);
+    for (int i = 0; i < n; i++) {
+        const Pick *q = &p[i];
+        if ((!q->ix.k && !q->ix.xp) || q->ix.automatic || q->in >= 0 || q->used != (1u << ts.n) - 1) continue;
+        KeyPair *pairs;
+        int np;
+        ColdIndex c;
+        if (!ix_pairs(sc, to, &ts, q, &pairs, &np) || np != 1 || !cold_index_open(db, t, &q->ix, &c) || c.made < t->root_gen) continue;
+        bool exact = true;
+        for (int j = 0; j < ts.n; j++) exact = exact && (!(q->on_items >> j & 1) || ts.t[j].exact);
+        c.exactly = true;
+        uint64_t total;
+        if (exact && cold_index_count(&c, sc->ctx->arena, pairs, np, UINT64_MAX, &total) && c.exact) return (int64_t)total;
+    }
+    return -1;
 }
 
 /* ---- made anew ---- */

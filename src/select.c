@@ -1,5 +1,6 @@
 /* SELECT pipeline: see exec_int.h. */
 #include "select_int.h"
+#include "cold.h"
 #include "colindex.h"
 #include "func_json.h"
 #include "rows.h"
@@ -126,6 +127,46 @@ static int join_topk(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most
     }
 }
 
+/* … or a join of tables in the file by a column of one of them: the first
+ * rows of that one in ORDER BY's order, joined with what they look up; eight
+ * times as many while too few come through. As join_topk. */
+static int join_lead(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t most, Collector *c) {
+    enum { MOST = 1000 };
+    const SourceList *sl = r->sl;
+    const OrderTerm *o = &s->order[0];
+    const Expr *e = r->ref[0] >= 0 ? r->rcs[r->ref[0]].e : o->e;
+    if (sl->n < 2 || ((const Db *)ctx->db)->plan || most < 1 || most > MOST || c->keep || r->embeds || o->nulls || e->kind != EX_COLUMN || e->depth) return 0;
+    const int k = access_src_of_col(sl, e->col);
+    const Table *t = k < 0 ? NULL : sl->src[k].t->origin;
+    if (!t || sl->src[k].t->cold_work || (k && s->from[k].join == JOIN_LEFT)) return 0;
+    const int col = access_level_col(sl, k, e); /* (all rows that are equal in it to the last one are read, too) */
+    for (int64_t take = 4 * most + 32;; take *= 8) {
+        Scan sc;
+        scan_init(&sc, sl, s->from, ctx);
+        sc.can_stream = true;
+        sc.lead = 1 + k;
+        sc.lead_rows = take;
+        sc.order_by = col;
+        sc.order_coll = expr_collation(e);
+        sc.last_rows = o->desc;
+        bool ok = true;
+        if ((uint64_t)take <= t->root_rows / 16) scan_narrow(&sc, s->where);
+        else sc.lead = 0;
+        if (sc.failed) return -1;
+        while (sc.lead && ok && scan_next(&sc, &ok)) {
+            bool pass = true;
+            if (!sc.exact) ok = where_ok(ctx, s->where, &pass);
+            if (ok && pass) ok = collect_row(c);
+        }
+        if (!ok) return -1;
+        if (sc.lead && (sc.lead_all || (int64_t)c->rows.len >= most)) return 1;
+        collector_free(c); /* too few came through the join */
+        collector_init(c, s, r->rcs, r->ncols, r->ref, ctx, most, 0);
+        cold_unfill(&sc);
+        if (!sc.lead) return 0;
+    }
+}
+
 /* keep: the rows themselves are the result (collector_keep, ncols 0). */
 static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64_t limit, int64_t offset, RowSink *sink, bool keep) {
     const SourceList *sl = r->sl;
@@ -137,7 +178,8 @@ static bool select_buffered(Select *s, const ReadySelect *r, EvalCtx *ctx, int64
     if (keep) collector_keep(&c, sl->n > 1 ? sl->width : 0);
     bool ok = true;
     if (sl->n && limit > 0 && limit < INT64_MAX - offset && !s->distinct) {
-        const int got = join_topk(s, r, ctx, limit + offset, &c);
+        int got = join_topk(s, r, ctx, limit + offset, &c);
+        if (!got) got = join_lead(s, r, ctx, limit + offset, &c);
         if (got) {
             ok = got > 0 && collector_finish(&c, limit, offset, sink);
             collector_free(&c);

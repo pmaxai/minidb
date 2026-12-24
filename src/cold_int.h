@@ -14,6 +14,7 @@ typedef struct Need {
     uint64_t from, n;
     const int64_t *ids;
     int nids;
+    bool part; /* only the first ones in an order (cold_index_first) */
     uint64_t looked; /* rows read to find that out */
     bool ends; /* the first and the last row */
     Index make; /* an index that could tell, but is not in the file (k, xp NULL: none) */
@@ -95,8 +96,9 @@ bool cold_index_count(ColdIndex *c, Arena *a, const KeyPair *p, int n, uint64_t 
 /* Their rows (perhaps a few others), as rowids in a: need->ids. */
 bool cold_index_ids(const ColdIndex *c, Arena *a, Need *need);
 /* The first (back: last) k rows of the entries [from, to), which are in the
- * order of item i (0 or 1; -1: of their rowids), with all that have the last one's value there,
- * and every row changed since the index was stored (that c->p may ask for). */
+ * order of item i (a column, 0 or 1; -1: of their rowids), with all that have the last one's value
+ * there, and every row changed since the index was stored that does not lie behind that one (and
+ * that c->p may ask for). need->part: there may be more. */
 bool cold_index_first(ColdIndex *c, Arena *a, uint64_t from, uint64_t to, int i, uint64_t k, bool back, Need *need);
 /* The rows of the one source that WHERE can be true for by the index that
  * finds the fewest; false: none can (need->make: one could). */
