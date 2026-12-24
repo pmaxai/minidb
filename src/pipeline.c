@@ -86,6 +86,7 @@ struct Pipeline {
     int64_t unsent_at, batch_ns; /* since when the first waits; at most so long */
     uint64_t n_sent, n_writes;   /* (trace) */
     int sleepers;         /* workers waiting for jobs */
+    uint64_t handed;      /* (experiment) jobs handed out, for workers that spin */
     bool active;          /* a run: workers take jobs */
     bool back;            /* a job was given back: no more are taken */
     bool quit;
@@ -388,6 +389,17 @@ static void *worker_main(void *arg) {
     pthread_mutex_lock(&p->mu);
     for (;;) {
         while (!p->quit && !job_waits(p)) {
+            static int64_t spin_ns = -1;
+            if (spin_ns < 0) spin_ns = getenv("MINIDB_SPIN_WORKER_US") ? atoll(getenv("MINIDB_SPIN_WORKER_US")) * 1000 : 0;
+            if (spin_ns > 0) {
+                const uint64_t seen = __atomic_load_n(&p->handed, __ATOMIC_ACQUIRE);
+                const int64_t until = pipeline_now() + spin_ns;
+                pthread_mutex_unlock(&p->mu);
+                while (__atomic_load_n(&p->handed, __ATOMIC_ACQUIRE) == seen && !__atomic_load_n(&p->quit, __ATOMIC_RELAXED) && pipeline_now() < until) __builtin_ia32_pause();
+                pthread_mutex_lock(&p->mu);
+                if (p->quit || job_waits(p)) break;
+                if (__atomic_load_n(&p->handed, __ATOMIC_ACQUIRE) != seen) continue;
+            }
             p->sleepers++;
             pthread_cond_wait(&p->work, &p->mu);
             p->sleepers--;
@@ -627,6 +639,7 @@ bool pipeline_run(Pipeline *p, StmtReader *rd, const char **text, size_t *len, i
             j->col = *col;
             j->state = J_QUEUED;
             p->tail++;
+            __atomic_add_fetch(&p->handed, 1, __ATOMIC_RELEASE);
             if (p->sleepers) pthread_cond_signal(&p->work);
             pthread_mutex_unlock(&p->mu);
             have = reader_next_ready(rd, text, len, line, col);

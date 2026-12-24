@@ -5,7 +5,9 @@
  * Reads SQL from standard input and runs each statement as soon as it is
  * complete. Exit code 0 whenever the input was processed. */
 #include <stdbool.h>
+#include <poll.h>
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -76,6 +78,18 @@ static void idle(void *ud) {
     out_sync(s->out);
     db_idle(s->db, STDIN_FILENO);
     if (s->pl) pipeline_idle(s->pl, s->rd);
+    static long spin_us = -1;
+    if (spin_us < 0) spin_us = getenv("MINIDB_SPIN_MAIN_US") ? atol(getenv("MINIDB_SPIN_MAIN_US")) : 0;
+    if (spin_us > 0) {
+        struct timespec t0, t;
+        clock_gettime(CLOCK_MONOTONIC, &t0);
+        for (;;) {
+            struct pollfd f = {.fd = STDIN_FILENO, .events = POLLIN};
+            if (poll(&f, 1, 0) != 0) break;
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            if ((t.tv_sec - t0.tv_sec) * 1000000L + (t.tv_nsec - t0.tv_nsec) / 1000 > spin_us) break;
+        }
+    }
 }
 
 int main(int argc, char **argv) {
