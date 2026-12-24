@@ -613,12 +613,12 @@ static Expr *parse_cast(Parser *p) {
 /* SQLite keywords that are never names (no fallback to an identifier):
  * as a bare word where an expression starts they are a syntax error. */
 bool is_reserved_word(const Token *t) {
-    /* by length (2..13), so most names compare against nothing */
+    /* by length (2..13), so most names compare against nothing; the usual ones first */
     static const char *const words[14] = {
-        [2] = "AS IN IS ON OR TO ",
-        [3] = "ADD ALL AND NOT SET ",
-        [4] = "CASE DROP ELSE FROM INTO JOIN NULL THEN WHEN ",
-        [5] = "ALTER CHECK GROUP INDEX LIMIT ORDER TABLE UNION USING WHERE ",
+        [2] = "AS ON IN IS OR TO ",
+        [3] = "AND SET NOT ALL ADD ",
+        [4] = "FROM JOIN NULL INTO CASE WHEN THEN ELSE DROP ",
+        [5] = "WHERE ORDER GROUP LIMIT TABLE UNION USING INDEX CHECK ALTER ",
         [6] = "COMMIT CREATE DELETE ESCAPE EXCEPT EXISTS HAVING INSERT ISNULL SELECT UNIQUE UPDATE VALUES ",
         [7] = "BETWEEN COLLATE DEFAULT FOREIGN NOTHING NOTNULL PRIMARY ",
         [8] = "DISTINCT ",
@@ -628,7 +628,11 @@ bool is_reserved_word(const Token *t) {
         [12] = "",
         [13] = "AUTOINCREMENT ",
     };
+    /* … and their first letters (bit 0: A) */
+    static const uint32_t firsts[14] = {0x0, 0x0, 0x84101, 0x42001, 0x48233c, 0x584945, 0x34019c, 0xa02e, 0x8, 0x20100, 0x2000c, 0x80000, 0x0, 0x1};
     if (t->kind != TK_IDENT || t->n < 2 || t->n > 13) return false;
+    const unsigned first = ((unsigned char)t->p[0] & ~0x20u) - 'A';
+    if (first > 25 || !(firsts[t->n] >> first & 1)) return false;
     for (const char *w = words[t->n]; *w; w += t->n + 1) {
         uint32_t k = 0;
         while (k < t->n && (t->p[k] & ~0x20) == w[k]) k++;

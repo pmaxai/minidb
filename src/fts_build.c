@@ -10,6 +10,7 @@
 #include "fts.h"
 #include "fts_cold.h"
 #include "fts_file.h"
+#include "threads.h"
 
 uint64_t fts_new_serial(void) {
     static uint64_t last;
@@ -27,7 +28,7 @@ bool fts_index_made(void) {
 /* ---- lists of slots with counts ---- */
 
 /* The first of the n slots in pos that is not below s. */
-static uint32_t find(const uint32_t *pos, uint32_t n, uint32_t s) {
+uint32_t fts_list_find(const uint32_t *pos, uint32_t n, uint32_t s) {
     if (!n || pos[n - 1] <= s) return n && pos[n - 1] == s ? n - 1 : n;
     uint32_t lo = 0, hi = n - 1;
     while (lo < hi) {
@@ -39,8 +40,8 @@ static uint32_t find(const uint32_t *pos, uint32_t n, uint32_t s) {
 }
 
 /* One more of slot s in a list (room for one more entry). */
-static void list_insert(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
-    uint32_t at = find(pos, *n, s);
+void fts_list_insert(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
+    uint32_t at = fts_list_find(pos, *n, s);
     if (at < *n && pos[at] == s) {
         if (tf[at] == UINT16_MAX) ix->tf_full = true;
         else tf[at]++;
@@ -53,19 +54,10 @@ static void list_insert(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, 
     ++*n;
 }
 
-static inline void list_count(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
-    if (*n && pos[*n - 1] >= s) {
-        list_insert(ix, pos, tf, n, s);
-    } else { /* (rows come in order when there are many) */
-        pos[*n] = s;
-        tf[(*n)++] = 1;
-    }
-}
-
 /* Slot s out of a list (it may be gone already: a word that is twice in
  * the row). */
-static void list_drop(uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
-    uint32_t at = find(pos, *n, s);
+void fts_list_drop(uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
+    uint32_t at = fts_list_find(pos, *n, s);
     if (at == *n || pos[at] != s) return;
     --*n;
     memmove(pos + at, pos + at + 1, sizeof *pos * (*n - at));
@@ -117,164 +109,8 @@ static int add_token(void *ctx, const char *tok, size_t len, size_t start, size_
         p->pos = xrealloc(p->pos, sizeof *p->pos * p->cap);
         p->tf = xrealloc(p->tf, sizeof *p->tf * p->cap);
     }
-    list_count(ix, p->pos, p->tf, &p->n, b->slot);
+    fts_list_count(ix, p->pos, p->tf, &p->n, b->slot);
     return 0;
-}
-
-/* ---- adjacent pairs ---- */
-
-bool fts_pairs_on(void) {
-    static _Thread_local int on = -1;
-    if (on < 0) {
-        const char *e = getenv("MINIDB_FTS_PAIRS");
-        on = !(e && strcmp(e, "0") == 0);
-    }
-    return on;
-}
-
-static void pair_grow(FtsIndex *ix) {
-    size_t ocap = ix->pcap, cap = ocap ? ocap * 2 : 1024;
-    uint64_t *ok = ix->pkey;
-    uint32_t *ov = ix->pval;
-    ix->pkey = xcalloc(cap, sizeof *ix->pkey);
-    ix->pval = xcalloc(cap, sizeof *ix->pval);
-    ix->pcap = cap;
-    for (size_t i = 0; i < ocap; i++) {
-        if (!ok[i]) continue;
-        size_t j = fts_pair_slot(ix, ok[i]);
-        while (ix->pkey[j]) j = (j + 1) & (cap - 1);
-        ix->pkey[j] = ok[i];
-        ix->pval[j] = ov[i];
-    }
-    free(ok);
-    free(ov);
-}
-
-/* The entry of a right before b, NULL if there is none. */
-static PairPost *pair_get(FtsIndex *ix, uint32_t a, uint32_t b, bool make) {
-    if (make && (ix->pn + 1) * 2 > ix->pcap) pair_grow(ix);
-    if (!ix->pcap) return NULL;
-    uint64_t key = ((uint64_t)a << 32 | b) + 1;
-    size_t i = fts_pair_slot(ix, key);
-    while (ix->pkey[i] && ix->pkey[i] != key) i = (i + 1) & (ix->pcap - 1);
-    if (!ix->pkey[i]) {
-        if (!make) return NULL;
-        ix->pkey[i] = key;
-        ix->pval[i] = (uint32_t)ix->pairs.len;
-        ix->pn++;
-        vec_push(&ix->pairs, ((PairPost){0}));
-    }
-    return &ix->pairs.items[ix->pval[i]];
-}
-
-void fts_pair_put(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t *pos, uint16_t *tf, uint32_t n) {
-    PairPost *p = pair_get(ix, a, b, true);
-    free(p->pos);
-    free(p->tf);
-    *p = (PairPost){.n = n, .cap = n + 1, .pos = pos, .tf = tf};
-}
-
-/* One more occurrence of a right before b in slot s. */
-static void pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s) {
-    PairPost *p = pair_get(ix, a, b, true);
-    if (!p->cap && p->n == 2 && p->r[0] != s && p->r[1] != s) { /* inline → arrays */
-        p->cap = 8;
-        p->pos = xmalloc(sizeof *p->pos * p->cap);
-        p->tf = xmalloc(sizeof *p->tf * p->cap);
-        memcpy(p->pos, p->r, sizeof p->r);
-        memcpy(p->tf, p->t, sizeof p->t);
-    } else if (p->cap && p->n == p->cap) {
-        p->cap *= 2;
-        p->pos = xrealloc(p->pos, sizeof *p->pos * p->cap);
-        p->tf = xrealloc(p->tf, sizeof *p->tf * p->cap);
-    }
-    list_count(ix, p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, s);
-}
-
-/* The pairs of every live slot at once, from the forward index (there
- * are none yet): all (pair, slot) in slot order, sorted by pair (radix,
- * stable), then each pair's list in one go. Twice as quick as one hash
- * lookup per pair of neighbours. */
-typedef struct PairAt {
-    uint64_t key;
-    uint32_t slot;
-} PairAt;
-
-static void pairs_all(FtsIndex *ix) {
-    const size_t w = (size_t)ix->ncols + 1;
-    size_t n = 0;
-    for (size_t s = 0; s < ix->slots.n; s++) {
-        const size_t *cs = ix->cs.items + s * w;
-        for (int c = 0; ix->slots.row[s] && c < ix->ncols; c++) n += cs[c + 1] > cs[c] ? cs[c + 1] - cs[c] - 1 : 0;
-    }
-    if (!n) return;
-    int bits = 1;
-    while (bits < 32 && ((size_t)1 << bits) < ix->byid.len) bits++;
-    PairAt *v = xmalloc(sizeof *v * n), *tmp = xmalloc(sizeof *tmp * n);
-    size_t k = 0;
-    for (size_t s = 0; s < ix->slots.n; s++) {
-        const size_t *cs = ix->cs.items + s * w;
-        for (int c = 0; ix->slots.row[s] && c < ix->ncols; c++) {
-            for (size_t i = cs[c] + 1; i < cs[c + 1]; i++) {
-                v[k++] = (PairAt){(uint64_t)ix->ids.items[i - 1] << bits | ix->ids.items[i], (uint32_t)s};
-            }
-        }
-    }
-    enum { DIGIT = 11 };
-    size_t *count = xmalloc(sizeof *count * ((size_t)1 << DIGIT));
-    for (int shift = 0; shift < 2 * bits; shift += DIGIT) { /* (least significant digit first) */
-        memset(count, 0, sizeof *count << DIGIT);
-        for (size_t i = 0; i < n; i++) count[(v[i].key >> shift) & ((1u << DIGIT) - 1)]++;
-        for (size_t d = 0, sum = 0; d < (size_t)1 << DIGIT; d++) {
-            const size_t c = count[d];
-            count[d] = sum;
-            sum += c;
-        }
-        for (size_t i = 0; i < n; i++) tmp[count[(v[i].key >> shift) & ((1u << DIGIT) - 1)]++] = v[i];
-        PairAt *x = v;
-        v = tmp, tmp = x;
-    }
-    free(count);
-    size_t distinct = 0;
-    for (size_t i = 0; i < n; i++) distinct += !i || v[i].key != v[i - 1].key;
-    size_t cap = 1024;
-    while (cap < 2 * (distinct + 1)) cap *= 2;
-    ix->pkey = xcalloc(cap, sizeof *ix->pkey);
-    ix->pval = xcalloc(cap, sizeof *ix->pval);
-    ix->pcap = cap;
-    vec_reserve(&ix->pairs, distinct);
-    const uint64_t low = ((uint64_t)1 << bits) - 1;
-    for (size_t i = 0; i < n;) {
-        size_t e = i, rows = 0;
-        for (; e < n && v[e].key == v[i].key; e++) rows += e == i || v[e].slot != v[e - 1].slot;
-        PairPost p = {0};
-        uint32_t *pos = p.r;
-        uint16_t *tf = p.t;
-        if (rows > 2) {
-            p.cap = (uint32_t)rows;
-            pos = p.pos = xmalloc(sizeof *p.pos * rows);
-            tf = p.tf = xmalloc(sizeof *p.tf * rows);
-        }
-        for (size_t j = i; j < e; j++) {
-            if (j > i && v[j].slot == v[j - 1].slot) {
-                if (tf[p.n - 1] == UINT16_MAX) ix->tf_full = true;
-                else tf[p.n - 1]++;
-                continue;
-            }
-            pos[p.n] = v[j].slot;
-            tf[p.n++] = 1;
-        }
-        const uint64_t key = ((v[i].key >> bits) << 32 | (v[i].key & low)) + 1;
-        size_t at = fts_pair_slot(ix, key);
-        while (ix->pkey[at]) at = (at + 1) & (cap - 1);
-        ix->pkey[at] = key;
-        ix->pval[at] = (uint32_t)ix->pairs.len;
-        ix->pn++;
-        vec_push(&ix->pairs, p);
-        i = e;
-    }
-    free(v);
-    free(tmp);
 }
 
 /* ---- rows ---- */
@@ -347,16 +183,7 @@ static void clear(FtsIndex *ix) {
     ix->mkey = NULL;
     ix->mval = NULL;
     ix->mcap = 0;
-    for (size_t i = 0; i < ix->pairs.len; i++) {
-        free(ix->pairs.items[i].pos);
-        free(ix->pairs.items[i].tf);
-    }
-    vec_free(&ix->pairs);
-    free(ix->pkey);
-    free(ix->pval);
-    ix->pkey = NULL;
-    ix->pval = NULL;
-    ix->pcap = ix->pn = 0;
+    fts_pairs_free(&ix->pairs);
 }
 
 void fts_index_free(FtsIndex *ix) {
@@ -374,9 +201,7 @@ static void set_len(FtsIndex *ix, size_t s) {
 }
 
 /* row into slot s: its tokens into the lists and at the end of ids. */
-/* pairs: its neighbours into the pair index too (else pairs_all does that
- * for all rows afterwards). */
-static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a, bool pairs) {
+static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a) {
     const FtsTable *f = t->fts;
     Builder b = {ix, s};
     size_t *cs = ix->cs.items + (size_t)s * ((size_t)f->ncols + 1);
@@ -388,8 +213,8 @@ static void row_in(FtsIndex *ix, const Table *t, uint32_t s, Row *row, Arena *a,
         if (v.type != VT_TEXT && v.type != VT_BLOB) v = value_to_text(a, v);
         size_t first = ix->ids.len;
         fts_tokenize(f->tok, v.u.s, v.n, &b, add_token);
-        if (!pairs || !fts_pairs_on()) continue;
-        for (size_t k = first + 1; k < ix->ids.len; k++) pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], s);
+        if (!fts_pairs_kept(&ix->pairs)) continue;
+        for (size_t k = first + 1; k < ix->ids.len; k++) fts_pair_add(ix, ix->ids.items[k - 1], ix->ids.items[k], s);
     }
     cs[f->ncols] = ix->ids.len;
     set_len(ix, s);
@@ -405,13 +230,10 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
     ix->ntok -= (int64_t)(cs[ix->ncols] - cs[0]);
     for (size_t k = cs[0]; lists && k < cs[ix->ncols]; k++) {
         Posting *p = ix->byid.items[ids[k]];
-        list_drop(p->pos, p->tf, &p->n, s);
+        fts_list_drop(p->pos, p->tf, &p->n, s);
     }
-    for (int c = 0; lists && c < ix->ncols; c++) {
-        for (size_t k = cs[c] + 1; k < cs[c + 1]; k++) {
-            PairPost *p = pair_get(ix, ids[k - 1], ids[k], false);
-            if (p) list_drop(p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, s);
-        }
+    for (int c = 0; lists && c < ix->ncols && fts_pairs_kept(&ix->pairs); c++) {
+        for (size_t k = cs[c] + 1; k < cs[c + 1]; k++) fts_pair_drop(ix, ids[k - 1], ids[k], s);
     }
     ix->len.items[s] = 0;
     map_drop(ix, (uintptr_t)ix->slots.row[s]->vals);
@@ -419,14 +241,14 @@ static void row_out(FtsIndex *ix, uint32_t s, bool lists) {
 }
 
 /* The rows from position from on into new slots. */
-static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a, bool pairs) {
+static void add_rows(FtsIndex *ix, const Table *t, size_t from, Arena *a) {
     const size_t n = t->rows.len - from, w = (size_t)ix->ncols + 1, end = ix->slots.n + n;
     slots_reserve(&ix->slots, end);
     fts_map_reserve(ix, end);
     ix->cs.len = ix->slots.n * w;
     vec_reserve(&ix->cs, end * w);
     vec_reserve(&ix->len, end);
-    for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->slots.n + i), t->rows.items[from + i], a, pairs);
+    for (size_t i = 0; i < n; i++) row_in(ix, t, (uint32_t)(ix->slots.n + i), t->rows.items[from + i], a);
     ix->cs.len = end * w;
     ix->len.len = end;
     ix->slots.n = end;
@@ -457,10 +279,7 @@ static void pack(FtsIndex *ix) {
         Posting *p = ix->byid.items[i];
         list_map(p->pos, p->tf, &p->n, map);
     }
-    for (size_t i = 0; gaps && i < ix->pairs.len; i++) {
-        PairPost *p = &ix->pairs.items[i];
-        list_map(p->cap ? p->pos : p->r, p->cap ? p->tf : p->t, &p->n, map);
-    }
+    if (gaps) fts_pairs_free(&ix->pairs); /* (made again when phrases want them) */
     free(ix->ids.items);
     ix->ids.items = ids.items, ix->ids.len = ids.len, ix->ids.cap = ids.cap;
     ix->cs.len = ix->slots.n * w;
@@ -480,12 +299,12 @@ static bool update(FtsIndex *ix, const Table *t, Arena *a) {
         const bool lists = d.gone.len <= 16 || d.gone.len < live / 1000;
         for (size_t i = 0; i < d.changed.len; i++) {
             row_out(ix, d.changed.items[i], true);
-            row_in(ix, t, d.changed.items[i], t->rows.items[d.pos.items[i]], a, true);
+            row_in(ix, t, d.changed.items[i], t->rows.items[d.pos.items[i]], a);
         }
         for (size_t i = 0; i < d.gone.len; i++) row_out(ix, d.gone.items[i], lists);
         slots_bury(&ix->slots, d.gone.items, d.gone.len);
         if (!lists || slots_sparse(&ix->slots) || ix->ids.len > (size_t)ix->ntok * 2 + 4096) pack(ix);
-        if (d.from < t->rows.len) add_rows(ix, t, d.from, a, true);
+        if (d.from < t->rows.len) add_rows(ix, t, d.from, a);
     }
     rowdiff_free(&d);
     return ok;
@@ -493,35 +312,88 @@ static bool update(FtsIndex *ix, const Table *t, Arena *a) {
 
 /* ---- from the index stored in the file ---- */
 
-/* Word no of f as term no of ix, with its rows (the file's row numbers are
- * the slots) and their places written into ids at each row's start. */
-static bool stored_word(FtsIndex *ix, const FtsFile *f, uint32_t no, const size_t *start, uint32_t *ids) {
-    FtsWord w;
-    if (!fts_file_word(f, no, &w)) return false;
-    Posting *p = xcalloc(1, sizeof *p + w.len + 1);
-    memcpy(p->key, w.key, w.len);
-    free(w.key);
-    p->len = w.len;
-    p->id = no;
-    p->n = w.rows;
-    p->cap = w.rows + 1;
-    p->pos = xmalloc(sizeof *p->pos * p->cap);
-    p->tf = xmalloc(sizeof *p->tf * p->cap);
-    hm_put(&ix->terms, p->key, p->len, p);
-    vec_push(&ix->byid, p);
-    uint32_t *first = xmalloc(sizeof *first * ((size_t)w.rows + 2)), *places = NULL;
-    bool ok = !w.rows || (fts_file_rows(f, &w, p->pos, p->tf) && fts_file_places(f, &w, p->tf, first, &places));
-    for (uint32_t i = 0; ok && i < w.rows; i++) {
-        const uint32_t r = p->pos[i];
-        ix->tf_full |= p->tf[i] == UINT16_MAX;
-        for (uint32_t k = first[i]; ok && k < first[i + 1]; k++) {
-            ok = places[k] < f->len[r] && ids[start[r] + places[k]] == UINT32_MAX;
-            if (ok) ids[start[r] + places[k]] = no;
+/* The words from … to − 1 of f, whose terms are there but empty, with their
+ * rows (the file's row numbers are the slots) and their places written into
+ * ids at each row's start: a job of several threads. */
+typedef struct WordsJob {
+    const FtsFile *f;
+    const FtsWord *w;
+    Posting *const *terms;
+    const size_t *start; /* per row, in ids */
+    uint32_t *ids;
+    uint32_t from, to;
+    uint64_t places; /* written */
+    bool ok, tf_full;
+} WordsJob;
+
+static void *words_run(void *job) {
+    WordsJob *j = job;
+    for (uint32_t no = j->from; no < j->to && j->ok; no++) {
+        const FtsWord *w = &j->w[no];
+        Posting *p = j->terms[no];
+        uint32_t *first = xmalloc(sizeof *first * ((size_t)w->rows + 2)), *places = NULL;
+        bool ok = !w->rows || (fts_file_rows(j->f, w, p->pos, p->tf) && fts_file_places(j->f, w, p->tf, first, &places));
+        for (uint32_t i = 0; ok && i < w->rows; i++) {
+            const uint32_t r = p->pos[i];
+            uint32_t *at = j->ids + j->start[r];
+            j->tf_full |= p->tf[i] == UINT16_MAX;
+            j->places += p->tf[i];
+            for (uint32_t k = first[i]; ok && k < first[i + 1]; k++) {
+                /* (atomic: in a damaged file two words may claim one place) */
+                ok = places[k] < j->f->len[r] && __atomic_load_n(&at[places[k]], __ATOMIC_RELAXED) == UINT32_MAX;
+                if (ok) __atomic_store_n(&at[places[k]], no, __ATOMIC_RELAXED);
+            }
         }
+        free(first);
+        free(places);
+        j->ok = ok;
     }
-    free(first);
-    free(places);
-    return ok;
+    return NULL;
+}
+
+/* All words of f into ix (new) and ids. */
+static bool stored_words(FtsIndex *ix, const FtsFile *file, const size_t *start, uint32_t *ids) {
+    enum { JOBS = 16 };
+    FtsFile f = *file;
+    uint8_t *all = fts_file_all(file, &f.all_from);
+    f.all = all;
+    FtsWord *w = xcalloc((size_t)f.nterms + 1, sizeof *w);
+    bool ok = all != NULL;
+    for (uint32_t no = 0; no < f.nterms && ok; no++) {
+        ok = fts_file_word(&f, no, &w[no]);
+        if (!ok) break;
+        Posting *p = xcalloc(1, sizeof *p + w[no].len + 1);
+        memcpy(p->key, w[no].key, w[no].len);
+        free(w[no].key);
+        p->len = w[no].len;
+        p->id = no;
+        p->n = w[no].rows;
+        p->cap = w[no].rows + 1;
+        p->pos = xmalloc(sizeof *p->pos * p->cap);
+        p->tf = xmalloc(sizeof *p->tf * p->cap);
+        hm_put(&ix->terms, p->key, p->len, p);
+        vec_push(&ix->byid, p);
+    }
+    WordsJob jobs[JOBS];
+    int nt = threads_max() < JOBS ? threads_max() : JOBS;
+    if (file->ntok < 100000) nt = 1;
+    uint32_t no = 0;
+    for (int i = 0; i < nt; i++) { /* (by the bytes of their data) */
+        const uint32_t from = no;
+        const uint64_t until = f.all_from + (f.at_words - f.all_from) / (uint64_t)nt * (uint64_t)(i + 1);
+        while (ok && no < f.nterms && (i + 1 == nt || w[no].at < until)) no++;
+        jobs[i] = (WordsJob){&f, w, ix->byid.items, start, ids, from, no, 0, ok, false};
+    }
+    if (ok) threads_run(jobs, sizeof *jobs, nt, words_run);
+    uint64_t places = 0;
+    for (int i = 0; i < nt; i++) {
+        ok = ok && jobs[i].ok;
+        ix->tf_full |= jobs[i].tf_full;
+        places += jobs[i].places;
+    }
+    free(w);
+    free(all);
+    return ok && places == file->ntok;
 }
 
 bool fts_build_from(FtsIndex *ix, const Table *t, const FtsFile *f) {
@@ -540,7 +412,7 @@ bool fts_build_from(FtsIndex *ix, const Table *t, const FtsFile *f) {
     vec_reserve(&ix->ids, start[n] + 1);
     ix->ids.len = start[n];
     memset(ix->ids.items, 0xFF, sizeof *ix->ids.items * start[n]);
-    for (uint32_t no = 0; ok && no < f->nterms; no++) ok = stored_word(ix, f, no, start, ix->ids.items);
+    ok = stored_words(ix, f, start, ix->ids.items);
     for (size_t k = 0; ok && k < start[n]; k++) ok = ix->ids.items[k] != UINT32_MAX; /* (every place once) */
     if (ok) {
         slots_reserve(&ix->slots, n);
@@ -558,7 +430,6 @@ bool fts_build_from(FtsIndex *ix, const Table *t, const FtsFile *f) {
             fts_map_put(ix, (uintptr_t)t->rows.items[s]->vals, (uint32_t)s);
         }
         ix->slots.n = ix->slots.live = n;
-        if (fts_pairs_on()) pairs_all(ix);
         ix->ntok = (int64_t)f->ntok;
         ix->ver = t->version;
         ix->serial = fts_new_serial();
@@ -588,8 +459,7 @@ FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a) {
     if (!ix->slots.n || !update(ix, t, a)) {
         clear(ix);
         hm_init(&ix->terms, false);
-        add_rows(ix, t, 0, a, false);
-        if (fts_pairs_on()) pairs_all(ix);
+        add_rows(ix, t, 0, a);
         if (t->uid && t->rows.len >= STORED_INDEX_ROWS) made = true;
     }
     ix->ver = t->version;

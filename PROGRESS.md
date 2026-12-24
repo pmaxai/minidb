@@ -1,5 +1,5 @@
 # Progress
-Updated: 2026-12-24 09:48 UTC
+Updated: 2026-12-24 10:30 UTC
 
 ## Session
 Focus: build | since: 2026-12-22 14:57 UTC (role main; the explorer works on exp/ branches)
@@ -22,6 +22,11 @@ None open. Small things left of "lookups that scan": GROUP BY and DISTINCT of an
 with a LIMIT by its index, joincost.c does not know indexes on expressions.
 
 ## Done (latest 10, newest first)
+- 10:30 UTC (24 Dec) speed: the keyword index's word pairs are found when a
+  phrase asks for one, and all at once only when that has cost half as much
+  (fts_pairs.c, flat arrays); a stored index is decoded on several threads:
+  200,000 documents loaded and searched 556 -> 344 ms, a process that asks 55
+  searches of a file 252 -> 121 ms, 200 different phrases 272 -> 228.
 - 09:48 UTC (24 Dec) errors: statements as PostgreSQL, MySQL, SQL Server,
   pgvector or sqlite-vec have them (ILIKE, x::text, now(), <=>, SHOW TABLES,
   ON DUPLICATE KEY, vec0 …: ~100 words, ~300 functions; dialect.c) say how it
@@ -76,10 +81,6 @@ with a LIMIT by its index, joincost.c does not know indexes on expressions.
   server, files, a process per statement). Actions run for all rows of a table
   at once where nobody can tell: a tree of 100,000 rows goes in 13 ms (row by
   row 806, SQLite 235). NEW.x and OLD.x in triggers have their column's collation.
-- 05:05 UTC (24 Dec) speed: a search parsed its query vector's text twice (once
-  for the index, once for the distances shown): 60,000 rows 68 -> 61 us a
-  search; an ORDER BY term written out as in the result list is computed once
-  (distance twice: 79 -> 61 us; ORDER BY sum(v): 16 -> 11 ms).
 
 ## Next (at most 10)
 1. Search speed: "the encoder sideways" (embed of long texts), the estimate's

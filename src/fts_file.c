@@ -209,6 +209,39 @@ bool fts_file_rank(const FtsFile *f, int64_t rowid, uint32_t *rank) {
     return true;
 }
 
+uint8_t *fts_file_all(const FtsFile *f, uint64_t *from) {
+    *from = f->at_rowids + 8 * (uint64_t)f->nrows;
+    const size_t n = (size_t)(f->at_terms + RECORD * ((uint64_t)f->nterms + 1) - *from);
+    uint8_t *all = xmalloc(n + 1);
+    if (blob_read(f->p, f->root, *from, n, all)) return all;
+    free(all);
+    return NULL;
+}
+
+/* n bytes from `at` of a word's data, words or records: in f->all, or read
+ * into *own (malloc'd, the caller's). NULL if they cannot be read. */
+static const uint8_t *data_at(const FtsFile *f, uint64_t at, size_t n, uint8_t **own) {
+    *own = NULL;
+    if (f->all) {
+        const uint64_t end = f->at_terms + RECORD * ((uint64_t)f->nterms + 1);
+        return at >= f->all_from && at + n <= end ? f->all + (at - f->all_from) : NULL;
+    }
+    *own = xmalloc(n + 1);
+    if (blob_read(f->p, f->root, at, n, *own)) return *own;
+    free(*own);
+    *own = NULL;
+    return NULL;
+}
+
+/* … into out. */
+static bool data_into(const FtsFile *f, uint64_t at, size_t n, void *out) {
+    if (!f->all) return blob_read(f->p, f->root, at, n, out);
+    uint8_t *own;
+    const uint8_t *p = data_at(f, at, n, &own);
+    if (p) memcpy(out, p, n);
+    return p != NULL;
+}
+
 typedef struct Record {
     uint64_t at;
     uint32_t rows, row_bytes, place_bytes, word;
@@ -216,7 +249,7 @@ typedef struct Record {
 
 static bool record(const FtsFile *f, uint32_t no, Record *r) {
     char b[RECORD];
-    if (!blob_read(f->p, f->root, f->at_terms + RECORD * (uint64_t)no, RECORD, b)) return false;
+    if (!data_into(f, f->at_terms + RECORD * (uint64_t)no, RECORD, b)) return false;
     memcpy(&r->at, b, 8);
     memcpy(&r->rows, b + 8, 16);
     return true;
@@ -260,7 +293,7 @@ bool fts_file_word(const FtsFile *f, uint32_t no, FtsWord *w) {
     w->at = r.at, w->rows = r.rows, w->row_bytes = r.row_bytes, w->place_bytes = r.place_bytes;
     w->key = xmalloc((size_t)w->len + 1);
     w->key[w->len] = 0;
-    if (blob_read(f->p, f->root, f->at_words + r.word, w->len, w->key)) return true;
+    if (data_into(f, f->at_words + r.word, w->len, w->key)) return true;
     free(w->key);
     w->key = NULL;
     return false;
@@ -285,9 +318,9 @@ static inline bool get_varint(const uint8_t **p, const uint8_t *end, uint32_t *v
 }
 
 bool fts_file_rows(const FtsFile *f, const FtsWord *w, uint32_t *rows, uint16_t *often) {
-    uint8_t *buf = xmalloc((size_t)w->row_bytes + 1);
-    bool ok = blob_read(f->p, f->root, w->at, w->row_bytes, buf);
-    const uint8_t *p = buf, *end = buf + w->row_bytes;
+    uint8_t *own;
+    const uint8_t *p = data_at(f, w->at, w->row_bytes, &own), *end = p ? p + w->row_bytes : NULL;
+    bool ok = p != NULL;
     uint64_t row = 0;
     for (uint32_t i = 0; i < w->rows && ok; i++) {
         uint32_t v = 0, tf = 1;
@@ -299,7 +332,7 @@ bool fts_file_rows(const FtsFile *f, const FtsWord *w, uint32_t *rows, uint16_t 
         often[i] = (uint16_t)tf;
     }
     ok = ok && p == end;
-    free(buf);
+    free(own);
     return ok;
 }
 
@@ -312,10 +345,10 @@ bool fts_file_places(const FtsFile *f, const FtsWord *w, const uint16_t *often, 
     first[w->rows] = (uint32_t)n;
     *places = NULL;
     if (n > w->place_bytes) return false;
-    uint8_t *buf = xmalloc((size_t)w->place_bytes + 1);
+    uint8_t *own;
     uint32_t *out = xmalloc(sizeof *out * ((size_t)n + 1));
-    bool ok = blob_read(f->p, f->root, w->at + w->row_bytes, w->place_bytes, buf);
-    const uint8_t *p = buf, *end = buf + w->place_bytes;
+    const uint8_t *p = data_at(f, w->at + w->row_bytes, w->place_bytes, &own), *end = p ? p + w->place_bytes : NULL;
+    bool ok = p != NULL;
     for (uint32_t i = 0; i < w->rows && ok; i++) {
         uint32_t last = 0;
         for (uint32_t k = first[i]; k < first[i + 1] && ok; k++) {
@@ -325,7 +358,7 @@ bool fts_file_places(const FtsFile *f, const FtsWord *w, const uint16_t *often, 
         }
     }
     ok = ok && p == end;
-    free(buf);
+    free(own);
     if (ok) {
         *places = out;
         return true;

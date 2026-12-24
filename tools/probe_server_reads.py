@@ -23,7 +23,21 @@ from probe_server import Client, ROOT
 SETUP = ["CREATE TABLE o (id INTEGER PRIMARY KEY, cust INT, day TEXT, amount REAL, status TEXT, note TEXT)",
          "CREATE TABLE c (id INTEGER PRIMARY KEY, name TEXT, city TEXT, vip INT)",
          "CREATE TABLE p (k TEXT, v, w INT)",
-         "CREATE INDEX o_cust ON o (cust)", "CREATE INDEX o_day ON o (day, status)"]
+         "CREATE INDEX o_cust ON o (cust)", "CREATE INDEX o_day ON o (day, status)", "CREATE VIRTUAL TABLE f USING fts5(body, more)"]
+WORDS = ["red", "green", "blue", "big", "small", "old", "new", "car", "house", "tree", "sky", "sea"]
+
+
+def words(r, n):
+    return " ".join(r.choices(WORDS, [1 / (i + 1) for i in range(len(WORDS))], k=n))
+
+
+def phrases(r):
+    """Keyword searches, each client in an order of its own (every pair of words is found once, then all are)."""
+    out = []
+    for _ in range(14):
+        q = r.choice([f'"{words(r, 2)}"', f'"{words(r, 2)}"', f'"{words(r, 3)}"', f'"{words(r, 2)}" OR {words(r, 1)}', f'{words(r, 1)} NOT "{words(r, 2)}"', "s*"])
+        out.append(r.choice([f"SELECT count(*), sum(rowid) FROM f WHERE f MATCH '{q}'", f"SELECT rowid, round(rank, 6) FROM f WHERE f MATCH '{q}' ORDER BY rank, rowid LIMIT 5"]))
+    return out
 
 
 def order(r, i, customers):
@@ -38,6 +52,7 @@ def fill(r, rows, customers):
     out.append("INSERT INTO c VALUES " + ", ".join("(%d, 'cust %d', 'city %d', %d)" % (i, i, i % 20, i % 10 == 0) for i in range(customers)))
     out.append("INSERT INTO p VALUES " + ", ".join("('cust %d', %s, %d)" % (
         r.randrange(customers), r.choice(["%d" % (i % 90), "'%d'" % (i % 90), "'x'", "NULL", "1.5"]), r.randrange(300)) for i in range(rows // 3)))
+    out.append("INSERT INTO f (rowid, body, more) VALUES " + ", ".join("(%d, '%s', '%s')" % (i, words(r, r.randint(1, 14)), words(r, 3)) for i in range(1, rows // 3)))
     return out
 
 
@@ -49,6 +64,9 @@ def change(r, rows, customers, step):
         ["DELETE FROM o WHERE id = %d" % some, "DELETE FROM p WHERE rowid = %d" % r.randint(1, rows // 3)],
         ["INSERT INTO o VALUES " + ", ".join(order(r, rows + 100 * step + j, customers) for j in range(20)),
          "INSERT INTO p VALUES ('cust 3', '7', 7)"],
+        ["INSERT INTO f (body, more) VALUES ('%s', '%s')" % (words(r, 9), words(r, 2)), "DELETE FROM f WHERE rowid = %d" % r.randint(1, rows // 3),
+         "UPDATE f SET body = '%s' WHERE rowid = %d" % (words(r, 7), r.randint(1, rows // 3))],
+        ["DELETE FROM f WHERE rowid BETWEEN %d AND %d" % (some // 3, some // 3 + rows // 30)],
         ["UPDATE p SET w = w + 1", "UPDATE c SET city = 'city x' WHERE id = %d" % r.randrange(customers), "UPDATE o SET day = '2026-06-15' WHERE id < 9"],
     ])
 
@@ -121,7 +139,7 @@ def main():
             if not got["ok"]:
                 problems.append("%s: %s" % (sql[:200], got))
         # the same statement for every client at once, then the next one
-        qs = queries(r, a.rows, customers)
+        qs, ph = queries(r, a.rows, customers), phrases(r)
         gate = threading.Barrier(a.clients)
         answers = [[] for _ in clients]
 
@@ -130,6 +148,11 @@ def main():
                 for sql in qs:
                     gate.wait()
                     answers[k].append(clients[k].ask(sql))
+                gate.wait()
+                mine = list(range(len(ph)))
+                random.Random(k).shuffle(mine)
+                own = {i: clients[k].ask(ph[i]) for i in mine}
+                answers[k] += [own[i] for i in range(len(ph))]
             except Exception as e:  # noqa: BLE001
                 gate.abort()
                 problems.append("client %d: %r" % (k, e))
@@ -141,7 +164,7 @@ def main():
             t.join()
         if problems:
             break
-        for i, sql in enumerate(qs):
+        for i, sql in enumerate(qs + ph):
             want = [list(row) for row in lite.execute(sql)]
             for k in range(a.clients):
                 asked += 1

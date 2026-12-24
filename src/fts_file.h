@@ -40,7 +40,13 @@ typedef struct FtsFile {
     uint64_t ntok, at_rowids, at_words, at_terms;
     uint32_t *len;  /* per row: its words in all columns */
     void *lens;     /* the lengths as they are (ncols > 1), else NULL */
+    const uint8_t *all; /* the words' data and all after it, from all_from on, in memory (fts_file_all); NULL: read piece by piece */
+    uint64_t all_from;
 } FtsFile;
+
+/* All of the words' data at once (malloc'd, NULL if it cannot be read): a
+ * copy of f with this as `all` serves several threads. */
+uint8_t *fts_file_all(const FtsFile *f, uint64_t *from);
 
 /* NULL if the data is damaged. */
 FtsFile *fts_file_open(Pager *p, PageNo root, uint64_t len);

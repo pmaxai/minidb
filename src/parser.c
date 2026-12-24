@@ -13,6 +13,7 @@
 static bool is_reserved_after_expr(const Token *t) {
     static const char *kws[] = {"FROM", "WHERE", "GROUP", "HAVING", "ORDER", "LIMIT",     "UNION",
                                 "EXCEPT", "INTERSECT", "OFFSET", "WINDOW", "RETURNING", NULL};
+    if (t->n < 5 && !(t->n == 4 && (t->p[0] | 0x20) == 'f')) return false; /* (most names and "=") */
     for (int i = 0; kws[i]; i++) {
         if (tok_is_kw(t, kws[i])) return true;
     }

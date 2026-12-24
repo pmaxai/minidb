@@ -1385,8 +1385,9 @@ the rows' text; longer phrases read only the rows where each word pair
 occurs. 200 mixed `ORDER BY rank LIMIT 10` queries over 200,000 short
 documents take about 0.03–0.04 s (single words and two-word phrases
 about 0.05 ms each, prefixes and `a NOT b` with a very common `a` about
-0.3 ms). The pair index costs about 0.25 s and 45 MB per 200,000
-documents when they are inserted (`MINIDB_FTS_PAIRS=0` leaves it out).
+0.3 ms). Word pairs are found when a phrase first asks for them; once that
+has cost half as much as all pairs of the table would (some hundred phrases),
+all are made (`MINIDB_FTS_PAIRS=0` does without).
 Not yet: a top-k that skips rows which cannot reach the best k (every
 candidate row is scored).
 

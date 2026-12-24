@@ -25,18 +25,7 @@ bool fts_index_pair_rows(const FtsIndex *ix, uint32_t a, uint32_t b, const uint3
     *n = 0;
     if (ix->tf_full || a == FQ_ID_ANY || b == FQ_ID_ANY || !fts_pairs_on()) return false;
     if (a == FQ_ID_NONE || b == FQ_ID_NONE) return true; /* (a word no row holds) */
-    if (ix->cold) fts_cold_need_pair((FtsIndex *)ix, a, b); /* (lazily, as its words) */
-    if (!ix->pcap) return true;
-    uint64_t key = ((uint64_t)a << 32 | b) + 1;
-    for (size_t i = fts_pair_slot(ix, key); ix->pkey[i]; i = (i + 1) & (ix->pcap - 1)) {
-        if (ix->pkey[i] != key) continue;
-        const PairPost *p = &ix->pairs.items[ix->pval[i]];
-        *pos = p->cap ? p->pos : p->r;
-        *tf = p->cap ? p->tf : p->t;
-        *n = p->n;
-        return true;
-    }
-    return !ix->cold; /* (cold: the file's bytes made no sense) */
+    return fts_pair_find((FtsIndex *)ix, a, b, pos, tf, n);
 }
 
 /* The id of a plain (not prefix) term, FQ_ID_NONE if no row holds it. */

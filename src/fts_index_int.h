@@ -22,14 +22,33 @@ typedef struct Posting {
 
 /* Rows holding term a right before term b (in one column), with how
  * often: 2-word phrases read these instead of testing every row with
- * both words. Most pairs occur in one or two rows: those stay inline. */
+ * both words. */
 typedef struct PairPost {
-    uint32_t n, cap;     /* cap 0: rows in r/t (n ≤ 2) */
-    uint32_t r[2];
-    uint16_t t[2];
+    uint32_t n, cap;
     uint32_t *pos;
     uint16_t *tf;
 } PairPost;
+
+/* Every pair at once: those of term a are first[a] … first[a + 1] − 1, the
+ * later terms ascending in second; the rows of pair i are pos[start[i]] …
+ * pos[start[i + 1] − 1]. Terms from nterms on came later. */
+typedef struct AllPairs {
+    uint32_t nterms;
+    uint32_t *first, *second, *start, *pos;
+    uint16_t *tf;
+} AllPairs;
+
+typedef struct FtsPairs {
+    /* pairs with a list of their own: those that phrases asked for before
+     * `all` was made, then those that changed since: (a << 32 | b) + 1 →
+     * lists[] (open addressing, 0 = empty) */
+    uint64_t *key;
+    uint32_t *val;
+    size_t cap, n;
+    VEC(PairPost) lists;
+    AllPairs *all; /* NULL: not made */
+    uint64_t work; /* what finding pairs one by one has cost, in ns */
+} FtsPairs;
 
 /* An index whose words are read from the file as they are asked for
  * (fts_cold.h). */
@@ -60,26 +79,32 @@ struct FtsIndex {
     uintptr_t *mkey;
     uint32_t *mval;
     size_t mcap;
-    /* adjacent pairs: (a << 32 | b) + 1 → pairs[] index (0 = empty) */
-    uint64_t *pkey;
-    uint32_t *pval;
-    size_t pcap, pn;
-    VEC(PairPost) pairs;
+    FtsPairs pairs;    /* neighbours */
 };
 
 static inline size_t fts_map_slot(const FtsIndex *ix, uintptr_t key) {
     uint64_t h = (uint64_t)key * 0x9E3779B97F4A7C15ull;
     return (size_t)(h >> 20) & (ix->mcap - 1);
 }
-static inline size_t fts_pair_slot(const FtsIndex *ix, uint64_t key) {
-    uint64_t h = key * 0x9E3779B97F4A7C15ull;
-    return (size_t)(h >> 23) & (ix->pcap - 1);
-}
 /* The pair index (MINIDB_FTS_PAIRS=0: without it, for measurements). */
 bool fts_pairs_on(void);
-/* The rows of a right before b, all at once: pos and tf (malloc'd, room for
- * n + 1) are the index's from here on. */
+/* The rows of a right before b: false if they are not known (a cold index
+ * whose file makes no sense, counts too large). Finds them if need be. */
+bool fts_pair_find(FtsIndex *ix, uint32_t a, uint32_t b, const uint32_t **pos, const uint16_t **tf, size_t *n);
+/* … all at once: pos and tf (malloc'd, room for n + 1) are the index's from
+ * here on. */
 void fts_pair_put(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t *pos, uint16_t *tf, uint32_t n);
+/* Upkeep, one row after the other: a is right before b (once more) in slot
+ * s; slot s goes. Nothing to do while no pairs are kept. */
+static inline bool fts_pairs_kept(const FtsPairs *p) { return p->n || p->all; }
+void fts_pair_add(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s);
+void fts_pair_drop(FtsIndex *ix, uint32_t a, uint32_t b, uint32_t s);
+void fts_pairs_free(FtsPairs *p);
+/* Slot s out of a list (it may be gone already); fts_list_count, below: one
+ * more of slot s in it (room for one more entry). */
+void fts_list_drop(uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s);
+/* The first of the n slots in pos that is not below s. */
+uint32_t fts_list_find(const uint32_t *pos, uint32_t n, uint32_t s);
 /* The postings of the words a term stands for: *n of them at the
  * returned place (a prefix: in the order of their bytes). */
 Posting *const *fts_term_postings(FtsIndex *ix, const FqTerm *t, size_t *n, Arena *a);
@@ -95,5 +120,17 @@ struct FtsFile;
 bool fts_build_from(FtsIndex *ix, const Table *t, const struct FtsFile *f);
 /* The set's index, brought up to date with t. */
 FtsIndex *fts_index_sync(CacheSet *cs, const Table *t, Arena *a);
+
+/* (fts_list_count's rare case) */
+void fts_list_insert(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s);
+static inline void fts_list_count(FtsIndex *ix, uint32_t *pos, uint16_t *tf, uint32_t *n, uint32_t s) {
+    if (*n && pos[*n - 1] >= s) {
+        fts_list_insert(ix, pos, tf, n, s);
+    } else { /* (rows come in order when there are many) */
+        pos[*n] = s;
+        tf[(*n)++] = 1;
+    }
+}
+
 
 #endif
